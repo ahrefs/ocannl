@@ -325,7 +325,7 @@ let assignment ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body ()
    [Ir.Indexing.prod_project_for]. *)
 let prod_slot_tensor_dims debug loc (setup : array_setup) =
   match setup.tensor with
-  | Some t -> [%expr Lazy.force [%e t].Tensor.value.Ir.Tnode.dims]
+  | Some t -> [%expr Ir.Tnode.dims_array [%e t].Tensor.value]
   | None ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc

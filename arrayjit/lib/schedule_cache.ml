@@ -155,7 +155,7 @@ let unnumbered_storage ~decision ~aliasing (opt : _ LL.optimized_over) ~add ~ran
       match (decision tn : Tn.decision option) with
       | None | Some Tn.Virtual -> None
       | Some ((Tn.Local | Tn.On_device) as decision) ->
-          let dims = Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string in
+          let dims = Indexing.Dims.map (Lazy.force tn.Tn.dims) ~f:Int.to_string in
           Some
             (String.concat
                [
@@ -247,7 +247,7 @@ let canonical_of ~static_indices ~node_tag ~companions (llc : LL.t) : canonical 
         in
         add
           (Printf.sprintf "t%d=[%s;%s%s%s]" i
-             (String.concat_array ~sep:"," (Array.map dims ~f:Int.to_string))
+             (String.concat_array ~sep:"," (Indexing.Dims.map dims ~f:Int.to_string))
              (Sexp.to_string (Ops.sexp_of_prec (Lazy.force tn.Tn.storage_prec)))
              hc (node_tag tn))
   in
@@ -526,12 +526,12 @@ let minted_roles_of_op canonical (saved_op : saved_optop) : mint_role list =
       List.init (List.length breakpoints + 1) ~f:(fun j -> Partition_seg j)
   | Coalesce _ -> [ Coalesce_merged ]
   | Expand_zero { tn } ->
-      let rank = Array.length (Lazy.force (tn_of_ref canonical tn).Tn.dims) in
+      let rank = Indexing.Dims.length (Lazy.force (tn_of_ref canonical tn).Tn.dims) in
       List.init rank ~f:(fun j -> Expand_axis j)
   | Tensorize _ -> [ Tensorize_lane ]
   | Fold_mma _ -> [ Fold_mma_lane; Fold_mma_block ]
   | Split_reduce { target; _ } ->
-      let rank = Array.length (Lazy.force (tn_of_ref canonical target).Tn.dims) in
+      let rank = Indexing.Dims.length (Lazy.force (tn_of_ref canonical target).Tn.dims) in
       Split_reduce_block :: Split_reduce_inner
       :: List.init rank ~f:(fun j -> Split_reduce_combine j)
   | Swap _ | Retype _ | Unroll _ | Pad _ | Stage _ | Privatize _ | Fuse_epilogue _ -> []

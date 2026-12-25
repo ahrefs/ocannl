@@ -118,7 +118,9 @@ let unsound name =
    The cases here are about per-axis arithmetic, not buffer extents, so every axis gets a roomy
    extent; a map of the wrong rank for the node is viewed as one unknown coordinate. *)
 let roomy rank = Array.create ~len:rank 64
-let view_in ~rank idcs = Aff.view ~dims:(roomy rank) (Idx.Index_vec.of_array idcs)
+
+let view_in ~rank idcs =
+  Aff.view ~dims:(Ir.Indexing.Dims.of_array (roomy rank)) (Idx.Index_vec.of_array idcs)
 
 let rec check_conflict ~name ~query_ranges ~oracle_ranges ~dup_left ~dup_right ~pairs ~left ~right =
   check_conflict_sides ~name ~query_ranges ~right_query_ranges:query_ranges ~oracle_ranges
@@ -166,7 +168,10 @@ let oracle_covers ~oracle_ranges ~dims idcs =
 
 let check_covers ~name ~query_ranges ~oracle_ranges ~dims idcs =
   let range s = find_range query_ranges s in
-  let query = Aff.covers_box ~range (Aff.view ~dims (Idx.Index_vec.of_array idcs)) in
+  let query =
+    Aff.covers_box ~range
+      (Aff.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array idcs))
+  in
   let oracle = oracle_covers ~oracle_ranges ~dims idcs in
   let ok = (not query) || oracle in
   if not ok then unsound name;
@@ -579,7 +584,10 @@ let () =
   let check_containment ~name ?(static_ranges = []) ?(thread = fun _ -> false) ~read ~writes () =
     let static_range s = find_range static_ranges s in
     let dims = roomy (Idx.Index_vec.length read.Aff.a_map) in
-    let query = Aff.read_covered_before ~thread ~static_range ~dims ~read ~writes () in
+    let query =
+      Aff.read_covered_before ~thread ~static_range ~dims:(Ir.Indexing.Dims.of_array dims) ~read
+        ~writes ()
+    in
     let oracle = oracle_covered ~static_ranges ~thread ~read ~writes in
     let qs = match query with `Covered -> "Covered" | `Unknown _ -> "Unknown" in
     let os =
@@ -877,7 +885,7 @@ let () =
     let got =
       Aff.within_box
         ~range:(fun x -> find_range ranges x)
-        (Aff.view ?dyn_axis ~dims (Idx.Index_vec.of_array idcs))
+        (Aff.view ?dyn_axis ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array idcs))
     in
     Stdio.printf "%-52s %b (want %b)\n" name got expected;
     Verdict.claim name (Bool.equal got expected)
@@ -981,7 +989,8 @@ let ucb_query ?(hide = []) ~dims writes =
     if List.mem hide s ~equal:Idx.equal_symbol then None else find_range w.w_ranges s
   in
   Aff.union_covers_box
-    (List.map writes ~f:(fun w -> (range w, Aff.view ~dims (Idx.Index_vec.of_array w.w_idcs))))
+    (List.map writes ~f:(fun w ->
+         (range w, Aff.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array w.w_idcs))))
 
 (* Whether the query promises exactness on this set: every access a box (a dead range writes the
    empty box, which the query's declining it represents exactly). *)

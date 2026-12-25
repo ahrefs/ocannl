@@ -93,8 +93,8 @@ let lookup env s = List.Assoc.find env s ~equal:Idx.equal_symbol
    separation check ([Low_level.unseparated_thread_write]). The box queries view the raw map. *)
 module Q = struct
   let view ~range ~vec ~dims (a : acc) =
-    Aff.view ~range ?dyn_axis:a.dyn ?vec:(Option.map a.vec ~f:vec) ~dims
-      (Idx.Index_vec.of_array a.map)
+    Aff.view ~range ?dyn_axis:a.dyn ?vec:(Option.map a.vec ~f:vec)
+      ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array a.map)
 
   let pair_conflict ~dims ~range ~dup_left ~dup_right ~pairs left right =
     let view = view ~range ~vec:(fun l -> Aff.Run l) ~dims in
@@ -106,10 +106,12 @@ module Q = struct
       ~coords:(view ~range ~vec:(fun l -> Aff.Blocks l) ~dims a)
 
   let within_box ~dims ~range map =
-    Aff.within_box ~range (Aff.view ~dims (Idx.Index_vec.of_array map))
+    Aff.within_box ~range
+      (Aff.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array map))
 
   let covers_box ~dims ~range map =
-    Aff.covers_box ~range (Aff.view ~dims (Idx.Index_vec.of_array map))
+    Aff.covers_box ~range
+      (Aff.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array map))
 end
 
 let show_verdict = function
@@ -518,7 +520,7 @@ let covered ?(control = false) ~name ~dims ~(read : acc * (Idx.symbol * (int * i
     ~(writes : (acc * (Idx.symbol * (int * int)) list) list) () =
   let read_acc, read_loops = read in
   let query =
-    Aff.read_covered_before ~dims
+    Aff.read_covered_before ~dims:(Ir.Indexing.Dims.of_array dims)
       ~read:(access ~write:false ~loops:read_loops ~path:1 read_acc)
       ~writes:(List.map writes ~f:(fun (w, loops) -> access ~loops ~path:0 w))
       ()
@@ -678,7 +680,7 @@ let () =
         List.concat_map (envs loops (List.map loops ~f:fst)) ~f:(fun env -> cells ~dims env a) )
     in
     let la, lcells = side left and ra, rcells = side right in
-    let query = Aff.may_touch_same_cell ~dims la ra in
+    let query = Aff.may_touch_same_cell ~dims:(Ir.Indexing.Dims.of_array dims) la ra in
     let oracle = intersects lcells rcells in
     (* Disjointness over a population the enumeration actually produced. *)
     let disjoint = (not (List.is_empty lcells)) && not (intersects lcells rcells) in
@@ -827,7 +829,8 @@ let () =
     ~writes:shifted_write ();
   p "read_covered_before proves the write [i-(b+1)], i in [b+1, b+2], covers a 2-cell read"
     (match
-       Aff.read_covered_before ~dims:[| 2 |]
+       Aff.read_covered_before
+         ~dims:(Ir.Indexing.Dims.of_array [| 2 |])
          ~read:(access ~write:false ~loops:(snd read) ~path:1 (fst read))
          ~writes:(List.map shifted_write ~f:(fun (w, loops) -> access ~loops ~path:0 w))
          ()

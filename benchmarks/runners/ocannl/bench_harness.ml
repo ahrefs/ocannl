@@ -1046,7 +1046,7 @@ let dump_params loss =
       let tn = p.Tensor.value in
       Stdio.printf "param %a dims [%s]\n" Tn.Debug_name.output (Tn.debug_name tn)
         (String.concat ~sep:";"
-           (Array.to_list (Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string))))
+           (Array.to_list (Ir.Indexing.Dims.map (Lazy.force tn.Tn.dims) ~f:Int.to_string))))
 
 (** Captures [comp]'s optimized lowering, the input every diagnostic below works from. Supplying a
     [?lowered_transform] bypasses the default annotator, so the routine this links is the
@@ -1571,7 +1571,7 @@ let segment_writer_key ?(routine_segments = []) (seg : Ir.Low_level.optimized) =
     |> List.dedup_and_sort ~compare:Int.compare
   in
   let dims_str tn =
-    String.concat_array ~sep:"x" (Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string)
+    String.concat_array ~sep:"x" (Ir.Indexing.Dims.map (Lazy.force tn.Tn.dims) ~f:Int.to_string)
   in
   let key_of_writer tn =
     if String.equal tn.Tn.namespace Tn.default_namespace then Some (Printf.sprintf "u:%d" tn.Tn.uid)

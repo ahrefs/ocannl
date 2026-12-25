@@ -60,7 +60,11 @@ let () =
      second sibling's [s = 5..7] reads past the end, so the query must say no; ranged by the first
      binding ([0..1]) alone it would say yes. *)
   let range = R.find (LL.loop_ranges siblings) in
-  let coords = Ir.Affine.view ~range ~dims:[| 4 |] (Idx.Index_vec.singleton (iter shared)) in
+  let coords =
+    Ir.Affine.view ~range
+      ~dims:(Ir.Indexing.Dims.of_array [| 4 |])
+      (Idx.Index_vec.singleton (iter shared))
+  in
   p "an access-validity query ranged by loop_ranges sees the second sibling's out-of-bounds cells"
     (not (Ir.Affine.within_box ~range coords));
   p

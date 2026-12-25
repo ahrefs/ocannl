@@ -1768,8 +1768,12 @@ let pp_offset_by ~axis_doc dims n =
       let idx_doc = axis_doc i in
       if PPrint.is_empty !doc then doc := idx_doc
       else if PPrint.is_empty idx_doc then
-        doc := parens !doc ^^ string (" * " ^ Int.to_string dims.(i))
-      else doc := parens !doc ^^ string (" * " ^ Int.to_string dims.(i) ^ " + ") ^^ idx_doc
+        doc := parens !doc ^^ string (" * " ^ Int.to_string (Indexing.Dims.get dims i))
+      else
+        doc :=
+          parens !doc
+          ^^ string (" * " ^ Int.to_string (Indexing.Dims.get dims i) ^ " + ")
+          ^^ idx_doc
     done;
     !doc
   end
@@ -1913,11 +1917,8 @@ let pp_tn_offset ctx tn (idcs, dims) =
   | None -> pp_array_offset (idcs, dims)
   | Some _ when n < 2 -> pp_array_offset (idcs, dims)
   | Some kind -> (
-      let c = dims.(n - 1) in
-      let prefix_doc =
-        pp_array_offset
-          (Indexing.Index_vec.sub idcs ~pos:0 ~len:(n - 1), Array.sub dims ~pos:0 ~len:(n - 1))
-      in
+      let c = Indexing.Dims.get dims (n - 1) in
+      let prefix_doc = pp_array_offset (Indexing.Index_vec.sub idcs ~pos:0 ~len:(n - 1), dims) in
       let col_doc = pp_axis_index (Indexing.Index_vec.get idcs (n - 1)) in
       let col_doc = if PPrint.is_empty col_doc then string "0" else col_doc in
       if PPrint.is_empty prefix_doc then col_doc
@@ -4857,7 +4858,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       let dims = Lazy.force tn.Tn.dims in
       let n = Indexing.Index_vec.length idcs in
       n > 0
-      && (n = 1 || dims.(n - 1) % lanes = 0)
+      && (n = 1 || Indexing.Dims.get dims (n - 1) % lanes = 0)
       &&
       match Indexing.Index_vec.get idcs (n - 1) with
       | Indexing.Iterator _ -> true
@@ -6384,7 +6385,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           empty
         else
           (pp_ll ctx) ~in_loop
-            (Low_level.loop_over_dims (Lazy.force tn.dims) ~body:(fun idcs ->
+            (Low_level.loop_over_dims (Tn.dims_array tn) ~body:(fun idcs ->
                  Set { tn; idcs; llsc = Constant 0.0; debug = get_code_ident tn ^ " := 0" }))
     | Set { tn; idcs; llsc; debug } ->
         pp_set ctx ~scalar:pp_scalar
@@ -7495,11 +7496,11 @@ module C_syntax (Raw : C_syntax_config) = struct
             | Some Low_level.Swizzle_elem -> empty
             | None ->
                 let dims = Lazy.force tn.Tn.dims in
-                let n = Array.length dims in
+                let n = Indexing.Dims.length dims in
                 if
                   n >= 2
                   &&
-                  let c = dims.(n - 1) in
+                  let c = Indexing.Dims.get dims (n - 1) in
                   c > 0
                   && c land (c - 1) <> 0
                   && c * Ops.prec_in_bytes (Lazy.force tn.storage_prec) % 16 = 0

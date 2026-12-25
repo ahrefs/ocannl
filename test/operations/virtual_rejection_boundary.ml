@@ -1572,7 +1572,8 @@ let row_trailing_sub_axis_write () =
   p
     (label ^ ": the common layout keeps the node's axis order")
     (match
-       Ir.Affine.common_layout ~dims:[| 1; 2 |]
+       Ir.Affine.common_layout
+         ~dims:(Ir.Indexing.Dims.of_array [| 1; 2 |])
          (Idx.Index_vec.of_list [ fixed 0; Idx.Sub_axis ])
          (Idx.Index_vec.of_list [ fixed 0; iter u ])
      with

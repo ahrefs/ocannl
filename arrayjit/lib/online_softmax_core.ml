@@ -325,14 +325,14 @@ let find_normalizer r (a : int) : normalizer option =
        replace the zeroing when those are all of them. *)
     let covers_node (tn : Tn.t) (sg : signature) =
       let dims = Lazy.force tn.Tn.dims in
-      Array.length dims = Array.length sg
+      Idx.Dims.length dims = Array.length sg
       && Array.for_alli sg ~f:(fun a slot ->
           match slot with
-          | Fixed k -> k = 0 && dims.(a) = 1
+          | Fixed k -> k = 0 && Idx.Dims.get dims a = 1
           | Role role ->
               Option.equal Int.equal
                 (List.Assoc.find voc.extents ~equal:equal_role role)
-                (Some (dims.(a) - 1)))
+                (Some (Idx.Dims.get dims a - 1)))
     in
     let zeroed tn sg pos =
       match r.stmts.(pos) with

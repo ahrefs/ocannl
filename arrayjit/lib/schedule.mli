@@ -1712,10 +1712,9 @@ val check_resolved :
     are selected during rendering by [C_syntax.collect_parallel_grid] and passed to
     {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
     pool-dispatch races. The placements judged are those a private {!Low_level.seal} of [opt]
-    decides. Because the tensor nodes still carry shared mutable fields ([Tn.dims]), a caller
-    mutating those after calling {!Validated.check} invalidates the attestation; [Low_level.t] index
-    vectors ({!Indexing.Index_vec.t}) and store [debug] fields are immutable by type
-    (ahrefs/ocannl#2923). *)
+    decides. Once forced, physical dimensions ({!Indexing.Dims.t}) and storage precision
+    ({!Tnode.Prec_cell}) are fixed. Lowered index vectors ({!Indexing.Index_vec.t}) and store
+    [debug] fields are also immutable. The attestation does not capture the kernel for emission. *)
 module Validated : sig
   type t
 

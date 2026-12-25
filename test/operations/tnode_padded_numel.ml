@@ -434,3 +434,25 @@ let () =
       in
       p "create_with_reshape (rank-0 scalar): init_buffer accepts 1-element source"
         (Array.equal Int.equal (Nd.dims (Lazy.force buf_scalar)) [||]))
+
+(* The shape owns the input until the first force. From then on no array a caller can write may
+   change the physical extents used in validation (gh-ocannl-3026). *)
+let () =
+  let shape = [| 2; 3 |] in
+  let tn = make_node ~name:"shape" shape in
+  shape.(0) <- 4;
+  let semantic = Tn.dims_without_padding tn in
+  shape.(0) <- 5;
+  p "unpadded dimensions snapshot the shape at first force" (Tn.num_elems tn = 12);
+  semantic.(1) <- 7;
+  p "writing returned semantic dimensions leaves the node unchanged" (Tn.num_elems tn = 12);
+  let dims = [| 2; 3 |] in
+  let ndarray = Nd.create_array ~debug:"dims" Ops.single ~dims ~padding:None in
+  let host, _ =
+    Tn.create_from_padded ~id:!next_id ~label:Tn.Label.empty ~ndarray ~padding:None ()
+  in
+  dims.(0) <- 5;
+  (Nd.dims ndarray).(1) <- 7;
+  p "host dimensions are independent of the node" (Tn.num_elems host = 6);
+  (Tn.dims_without_padding host).(0) <- 9;
+  p "writing returned host dimensions leaves the node unchanged" (Tn.num_elems host = 6)

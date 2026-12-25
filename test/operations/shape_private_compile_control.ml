@@ -302,6 +302,8 @@ let () =
         (Printf.sprintf "assigning a tensor node's %s is rejected as a private-type write" field)
         (Printf.sprintf "let write (tn : tnode) = tn.%s <- tn.%s\n" field field)
         (private_write field));
+  rejected ~anywhere:true "writing an element of a tensor node's dimensions is rejected"
+    "let write (tn : tnode) = (Lazy.force tn.dims).(0) <- 9\n" [ "Indexing"; "Dims"; "t" ];
   rejected "a record update of a tensor node is rejected as a private-type construction"
     "let copy (tn : tnode) : tnode = { tn with id = 0 }\n" private_construction;
   rejected "a record literal of a tensor node is rejected as a private-type construction"

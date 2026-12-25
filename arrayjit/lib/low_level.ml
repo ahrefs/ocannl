@@ -1437,7 +1437,7 @@ let unflat_lines lines =
 let nonempty_stmts (llc : t) : t list =
   List.filter (flat_lines [ llc ]) ~f:(function Noop | Comment _ -> false | _ -> true)
 
-let loop_over_dims dims ~body =
+let loop_over_extents extents ~body =
   let rec for_loop rev_idcs : _ -> t = function
     | [] -> body @@ Indexing.Index_vec.of_list_rev rev_idcs
     | d :: product when not @@ Indexing.iterated d ->
@@ -1453,7 +1453,9 @@ let loop_over_dims dims ~body =
             axis = Serial;
           }
   in
-  for_loop [] (Array.to_list dims)
+  for_loop [] extents
+
+let loop_over_dims dims ~body = loop_over_extents (Array.to_list dims) ~body
 
 let unroll_dims dims ~body =
   if Array.is_empty dims then body Indexing.Index_vec.empty ~offset:0
@@ -2812,7 +2814,7 @@ let is_complex_comp ~is_scalar_constexpr ~is_accessing ~is_complex llsc =
         ~scalar:(is_accessing_comp ~is_scalar_constexpr ~is_accessing)
         llsc
 
-let is_scalar_dims tn = Array.for_all ~f:(( = ) 1) @@ Lazy.force tn.Tn.dims
+let is_scalar_dims tn = Indexing.Dims.for_all ~f:(( = ) 1) @@ Lazy.force tn.Tn.dims
 
 type capture_candidate = { candidate_tn : Tn.t; fixed_index_capture : bool }
 
@@ -4954,7 +4956,7 @@ let instantiate_lane_extract ~(placements : Tn.Placements.open_)
     let dims = Lazy.force self.Tn.dims in
     (* Flat row-major offset of an index vector over [dims], as affine terms plus a constant. *)
     let flat_of arr =
-      if Indexing.Index_vec.length arr <> Array.length dims then
+      if Indexing.Index_vec.length arr <> Indexing.Dims.length dims then
         raise @@ Lane_rejected Lane_extract_layout;
       let module C = Indexing.Checked.Int in
       let exact = function Some v -> v | None -> raise @@ Lane_rejected Lane_extract_layout in
@@ -4966,7 +4968,7 @@ let instantiate_lane_extract ~(placements : Tn.Placements.open_)
             List.iter ts ~f:(fun (c, s) -> terms := (exact (C.mul c !stride), s) :: !terms)
         | Indexing.Flattened -> ()
         | Indexing.Concatenated -> raise @@ Lane_rejected Lane_extract_layout);
-        stride := exact (C.mul !stride dims.(i))
+        stride := exact (C.mul !stride (Indexing.Dims.get dims i))
       done;
       (exact (Indexing.coalesce_affine_terms_opt !terms), !offset)
     in
@@ -5576,7 +5578,7 @@ let derive_component_guards ~(facts : template_facts) ~(coverage_exempt : bool) 
         (let dims = Lazy.force self.Tn.dims in
          let def_ext = Affine.axis_extents ~dims def_args_arr
          and call_ext = Affine.axis_extents ~dims call_args in
-         fun i -> i < Array.length dims && def_ext.(i) = 1 && call_ext.(i) = 1)
+         fun i -> i < Indexing.Dims.length dims && def_ext.(i) = 1 && call_ext.(i) = 1)
     in
     let same_unit_cell i (lhs_ind : Indexing.axis_index) (rhs_ind : Indexing.axis_index) =
       (match lhs_ind with Indexing.Fixed_idx 0 -> true | _ -> false)
@@ -10337,7 +10339,7 @@ let exact_index_interval ienv (idx : Indexing.axis_index) =
 let out_of_range_read env tn idcs =
   match Lazy.force tn.Tn.dims with
   | exception _ -> None
-  | dims when Array.length dims <> Indexing.Index_vec.length idcs -> None
+  | dims when Indexing.Dims.length dims <> Indexing.Index_vec.length idcs -> None
   | dims ->
       (* Buffer coordinates: lowering has already shifted a padded node's semantic index by its left
          margin ([Assignments]' [apply_padding_offset]), so the margins are in range. A component
@@ -10346,10 +10348,10 @@ let out_of_range_read env tn idcs =
       let extent k =
         let rec run j acc =
           if j >= 0 && Indexing.equal_axis_index (Indexing.Index_vec.get idcs j) Sub_axis then
-            run (j - 1) (dims.(j) * acc)
+            run (j - 1) (Indexing.Dims.get dims j * acc)
           else acc
         in
-        Some (0, run (k - 1) dims.(k) - 1)
+        Some (0, run (k - 1) (Indexing.Dims.get dims k) - 1)
       in
       Indexing.Index_vec.find_mapi idcs ~f:(fun k idx ->
           Option.bind
@@ -13406,7 +13408,7 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
               | Some (lo, hi) -> acc * (hi - lo + 1)
               | None -> acc)
         in
-        trips <= Array.fold (Lazy.force tn.Tn.dims) ~init:1 ~f:( * )
+        trips <= Indexing.Dims.fold (Lazy.force tn.Tn.dims) ~init:1 ~f:( * )
       in
       let guarded_rewrite syms = if pays syms then rewrite ~seed:(guarded syms) else None in
       let writes_tn llc =
@@ -13595,7 +13597,7 @@ let gather_of_reduction ~ienv ~eval_prec ~(k : Indexing.symbol) ~from_ ~to_
       match if count = 1 && only_plain then axis else None with
       | None -> None
       | Some dyn_axis ->
-          let class_count = from_ + (Lazy.force table.Tn.dims).(dyn_axis) in
+          let class_count = from_ + Indexing.Dims.get (Lazy.force table.Tn.dims) dyn_axis in
           (* the loop must span exactly [0, class_count) over the gathered axis, and the index
              expression must be free of the reduction variable *)
           if (not (from_ = 0)) || to_ <> class_count - 1 then None
@@ -13677,7 +13679,7 @@ let try_rewrite_transposed_loop ~ienv (llc : t) : t option =
               Option.bind
                 (match_transposed_one_hot_contribution ~ienv ~eval_prec ~from_ ~to_ k contribution)
                 ~f:(fun (index_expr, grad_arg) ->
-                  let class_count = from_ + (Lazy.force tn.Tn.dims).(dyn_axis) in
+                  let class_count = from_ + Indexing.Dims.get (Lazy.force tn.Tn.dims) dyn_axis in
                   (* The loop must span exactly [0, class_count) over the written axis; the index
                      expression is free of [k] by construction ([match_one_hot_cmpeq]); the
                      contribution must be loop-invariant and must not read (or re-write, via a
@@ -15917,7 +15919,7 @@ let classify_affine_window_frames ~(arith : checked_index_arith) ~dims ~all ~di 
       | Affine { symbols = [ (a, i) ]; offset } when a > 0 ->
           let _, imax = loop_position i in
           ignore (arith.add (arith.mul a imax) offset : int);
-          ignore (arith.checked dims.(axis) : int);
+          ignore (arith.checked (Indexing.Dims.get dims axis) : int);
           (pairs, i :: syms)
       | Affine { symbols = [ (a, i); (b, j) ]; offset } when a > 0 && b > 0 ->
           ((axis, (a, i), (b, j), offset) :: pairs, i :: j :: syms)
@@ -15934,7 +15936,7 @@ let classify_affine_window_frames ~(arith : checked_index_arith) ~dims ~all ~di 
       let g = Utils.gcd (arith.checked a) (arith.checked b) in
       ignore (arith.add (arith.mul a imax) (arith.mul b jmax) : int);
       ignore (arith.checked offset : int);
-      ignore (arith.checked dims.(axis) : int);
+      ignore (arith.checked (Indexing.Dims.get dims axis) : int);
       let na = a / g and nb = b / g in
       if imax < nb || jmax < na then None
       else
@@ -15989,7 +15991,9 @@ let enumerate_affine_window_residues ~(arith : checked_index_arith) ~dims ~max_r
               min
                 (arith.add f.Affine_window_frame.imax (arith.mul f.Affine_window_frame.b_step qmax))
                 (fdiv_int
-                   (arith.add (dims.(f.Affine_window_frame.axis) - 1) (-phase_offset))
+                   (arith.add
+                      (Indexing.Dims.get dims f.Affine_window_frame.axis - 1)
+                      (-phase_offset))
                    f.Affine_window_frame.a)
             in
             Option.some_if (lo <= hi) (f, r, qmax, lo, hi)))
@@ -16177,8 +16181,8 @@ let affine_window loops guards d di llsc leaf : t option =
   try
     let dims = Lazy.force d.Tn.dims in
     if
-      Array.length dims <> Indexing.Index_vec.length di
-      || Array.exists dims ~f:(fun dim -> dim <= 0)
+      Indexing.Dims.length dims <> Indexing.Index_vec.length di
+      || Indexing.Dims.exists dims ~f:(fun dim -> dim <= 0)
       || List.contains_dup (List.map all ~f:fst) ~compare:Indexing.compare_symbol
       || Option.is_none (accum_update_parts ~tn:d ~idcs:di llsc)
     then raise Affine_window_unsupported;
@@ -16354,7 +16358,7 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
           ~kind:(Minted { role = Minted_device; by = Site "2444:scatter-accum" })
           (Tn.Specified acc_prec) ~id:(fresh_scatter_accum_id ())
           ~label:(Tn.Label.cons "scatter_acc" target.Tn.label)
-          ~unpadded_dims:(lazy (Lazy.force target.Tn.dims))
+          ~unpadded_dims:(lazy (Tn.dims_array target))
           ~padding:(lazy None)
           ()
       in
@@ -16456,10 +16460,10 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
             then raise Decline;
             let dims = Lazy.force tn.Tn.dims in
             if
-              Array.is_empty dims
-              || Array.exists dims ~f:(fun d -> d <= 0)
+              Indexing.Dims.is_empty dims
+              || Indexing.Dims.exists dims ~f:(fun d -> d <= 0)
               || dyn_axis < 0
-              || dyn_axis >= Array.length dims
+              || dyn_axis >= Indexing.Dims.length dims
             then raise Decline;
             let has_multi_hit_loop =
               List.exists enclosing_loops ~f:(fun (s, from_, to_) ->
@@ -16499,7 +16503,7 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
             if touches_other ~site tn stmt then raise Decline;
             let acc = scatter_accum_node ~target:tn acc_prec in
             let load_stmt =
-              loop_over_dims dims ~body:(fun c ->
+              loop_over_extents (Indexing.Dims.to_list dims) ~body:(fun c ->
                   Set { tn = acc; idcs = c; llsc = Get (tn, c); debug = "" })
             in
             if routine_local plc tn then begin
@@ -16531,7 +16535,7 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
                   });
             let scatter_stmt = describe_operand_precisions (replace_site ~site ~replacement stmt) in
             let store_stmt =
-              loop_over_dims dims ~body:(fun c ->
+              loop_over_extents (Indexing.Dims.to_list dims) ~body:(fun c ->
                   Set { tn; idcs = c; llsc = Get (acc, c); debug = "" })
             in
             Some [ load_stmt; scatter_stmt; store_stmt ]
@@ -16695,7 +16699,11 @@ let instantiate_at_synthetic_read ~(placements : Tn.Placements.open_) ~static_in
             p
         | _ ->
             let s = pricing_symbol () in
-            let static_range = Option.some_if (a < Array.length dims && dims.(a) > 0) dims.(a) in
+            let static_range =
+              Option.some_if
+                (a < Indexing.Dims.length dims && Indexing.Dims.get dims a > 0)
+                (Indexing.Dims.get dims a)
+            in
             reader := Indexing.make_static_symbol ?static_range s :: !reader;
             Indexing.Iterator s)
   in
@@ -18130,8 +18138,8 @@ let lane_selected_writes ?(shared = Set.empty (module Tn)) (llc : t) : Tn.t list
    sit between the tile roles (gh-ocannl-528). *)
 let fragment_target_ld ~(row_sym : Indexing.symbol option) ((tn : Tnode.t), idcs) =
   let dims = Lazy.force tn.Tnode.dims in
-  let rank = Array.length dims in
-  let default = if rank >= 1 then dims.(rank - 1) else 1 in
+  let rank = Indexing.Dims.length dims in
+  let default = if rank >= 1 then Indexing.Dims.get dims (rank - 1) else 1 in
   match row_sym with
   | None -> default
   | Some s -> (
@@ -18141,7 +18149,7 @@ let fragment_target_ld ~(row_sym : Indexing.symbol option) ((tn : Tnode.t), idcs
       | Some (p, _) ->
           let ld = ref 1 in
           for x = p + 1 to rank - 1 do
-            ld := !ld * dims.(x)
+            ld := !ld * Indexing.Dims.get dims x
           done;
           !ld
       | None -> default)
@@ -18213,8 +18221,8 @@ let mma_operand_layout (swizzle : swizzle_kind option) ~ld ~idcs ~dims =
   | None -> `Plain
   | Some Swizzle_elem -> `Decline "element-granularity swizzle (no intrinsic load form matches it)"
   | Some Swizzle_b128 ->
-      if Array.length dims <> 2 then `Decline "b128-swizzled operand of rank <> 2"
-      else if ld <> dims.(1) then
+      if Indexing.Dims.length dims <> 2 then `Decline "b128-swizzled operand of rank <> 2"
+      else if ld <> Indexing.Dims.get dims 1 then
         `Decline "b128-swizzled operand whose leading dimension is not its minor dim"
       else if
         not

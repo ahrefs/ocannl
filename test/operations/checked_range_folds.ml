@@ -487,10 +487,12 @@ let () =
   let module Af = Ir.Affine in
   let m = Int.max_value in
   let s = sym () and t = sym () and f = sym () and i = sym () and j = sym () in
-  let dims22 = [| 2; 2 |] in
+  let dims22 = Idx.Dims.of_array [| 2; 2 |] in
   let flat = Idx.Index_vec.of_list [ Idx.Sub_axis; iter t ] in
   let iv = Idx.Index_vec.of_array in
-  let af_view ?range ?vec ~dims a = Af.view ?range ?vec ~dims (iv a) in
+  let af_view ?range ?vec ~dims a =
+    Af.view ?range ?vec ~dims:(Ir.Indexing.Dims.of_array dims) (iv a)
+  in
   p "merge: co * k.size overflow declines common_layout"
     (Option.is_none (Af.common_layout ~dims:dims22 (iv [| aff [ (m, s) ] 0; fixed 0 |]) flat));
   p "merge: offset * k.size overflow declines common_layout"
@@ -592,10 +594,14 @@ let () =
     (Af.union_covers_box [ (rg_ij, af_view ~dims:[| 2; 4 |] [| iter i; iter j |]) ]);
   p "axis_extents: flattened [|M; M|] extent overflow refuses loudly"
     (raises_invalid_arg_naming ~substr:"overflow" (fun () ->
-         Af.axis_extents ~dims:[| m; m |] (iv [| Idx.Sub_axis; iter f |])));
+         Af.axis_extents
+           ~dims:(Ir.Indexing.Dims.of_array [| m; m |])
+           (iv [| Idx.Sub_axis; iter f |])));
   p "control: axis_extents [|M; 1|] retains exact size M"
     (Array.equal Int.equal
-       (Af.axis_extents ~dims:[| m; 1 |] (iv [| Idx.Sub_axis; iter f |]))
+       (Af.axis_extents
+          ~dims:(Ir.Indexing.Dims.of_array [| m; 1 |])
+          (iv [| Idx.Sub_axis; iter f |]))
        [| m; m |]);
   (* [apply_vec] with [Blocks 4] on size [M]: [(M + 3) / 4] wrapped negative at base. *)
   let rg_s0 x = Option.some_if (Idx.equal_symbol x s) (0, 0) in
@@ -606,7 +612,7 @@ let () =
 let () =
   Stdio.printf "\n=== Affine.equation_of and terms_of ===\n";
   let module Af = Ir.Affine in
-  let af_view ~dims a = Af.view ~dims (Idx.Index_vec.of_array a) in
+  let af_view ~dims a = Af.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array a) in
   let is_cross = function Af.Cross_thread _ -> true | _ -> false in
   let is_disjoint = function Af.Disjoint -> true | _ -> false in
   let is_same = function Af.Same_thread -> true | _ -> false in

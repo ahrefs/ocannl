@@ -217,14 +217,14 @@ let definition r tn =
    the cells it skips. *)
 let covers_whole (n : nest) =
   let dims = Lazy.force n.tn.Tn.dims in
-  Array.length dims = Idx.Index_vec.length n.idcs
+  Idx.Dims.length dims = Idx.Index_vec.length n.idcs
   && List.length n.loops
      = Idx.Index_vec.count n.idcs ~f:(function Idx.Iterator _ -> true | _ -> false)
   && Idx.Index_vec.for_alli n.idcs ~f:(fun a -> function
-    | Idx.Fixed_idx k -> k = 0 && dims.(a) = 1
+    | Idx.Fixed_idx k -> k = 0 && Idx.Dims.get dims a = 1
     | Idx.Iterator s -> (
         match List.find n.loops ~f:(fun lp -> Idx.equal_symbol lp.index s) with
-        | Some lp -> lp.from_ = 0 && lp.to_ = dims.(a) - 1
+        | Some lp -> lp.from_ = 0 && lp.to_ = Idx.Dims.get dims a - 1
         | None -> false)
     | _ -> false)
   && not

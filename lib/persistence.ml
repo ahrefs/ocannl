@@ -488,7 +488,7 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
   let new_entries =
     List.map tn_list ~f:(fun tn ->
         let prec = Lazy.force tn.Tn.storage_prec in
-        let dims = Lazy.force tn.Tn.dims in
+        let dims = Tn.dims_array tn in
         let padding = Lazy.force tn.Tn.padding in
         let byte_length =
           compute_byte_length ~subject:("checkpoint tensor " ^ Tn.id tn) prec dims padding
@@ -682,7 +682,7 @@ let restore ~ctx ?mmap ?check_metadata t_set path =
                   failwith ("restore: precision mismatch for tensor " ^ Tn.id tn);
                 (* Verify padded dims match *)
                 let tn_dims = Lazy.force tn.Tn.dims in
-                if not (Array.equal Int.equal tn_dims meta.dims) then
+                if not (Ir.Indexing.Dims.equal_array tn_dims meta.dims) then
                   failwith ("restore: dimension mismatch for tensor " ^ Tn.id tn);
                 (* Verify padding matches *)
                 let tn_padding = Lazy.force tn.Tn.padding in
