@@ -1113,11 +1113,11 @@ to it by bare name in the others.</p>
 <li><strong><code>%cd</code> state that starts from zero</strong>:
 <code>{ tensor_name; zero_valid = true }</code> declares that
 allocation’s zero is a correct value of the tensor
-(<code>Tnode.mark_zero_valid</code>), for a routine that reads it before
-writing it. The rest of its behavior is unchanged, and without the
-declaration the routine still runs from that zero, but the
-<code>debug_fill_fresh_outputs</code> configuration key, on in the test
-suite, starts an undeclared tensor from NaN so that a dropped
+(<code>Tensor.zero_valid_term ~zero_valid:true</code>), for a routine
+that reads it before writing it. The rest of its behavior is unchanged,
+and without the declaration the routine still runs from that zero, but
+the <code>debug_fill_fresh_outputs</code> configuration key, on in the
+test suite, starts an undeclared tensor from NaN so that a dropped
 initialization shows. An accumulation opening with <code>=+</code>,
 <code>=-</code> or <code>=||</code> needs no declaration: zero is its
 neutral element, so the operator states the start. A statement reading
