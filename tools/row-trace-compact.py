@@ -18,9 +18,9 @@ are out of scope. Each distinct call (kind, stage, rendered operands) prints at 
 
 LINE is the 1-based trace line where the scope opens. Operands are the logged arguments on entry.
 In particular, `:=` shows the value before the solver substitutes any newly solved dimensions.
-Only inequalities log their own stage. Equations and solutions inherit the stage logged at the
-start of `process_constraint`. A direct call or a trace missing that context shows ?. A row reads
-`BEG,..V..,DIMS` as in the solver, V the id of the row variable, or `BEG,<bc>,DIMS` for a closed
+Each call's logged stage takes precedence. For older traces, equations and solutions without a
+stage inherit the one logged at the start of `process_constraint`. With neither, they show ?.
+A row reads `BEG,..V..,DIMS` as in the solver, V the id of the row variable, or `BEG,<bc>,DIMS` for a closed
 (Broadcastable) row, with one comma-separated element per axis:
 
   3          a solved dim of the default basis
@@ -171,6 +171,7 @@ def events(trace):
             begun, arguments, name = number, {}, None
             kind = call[1]
             if kind != "solve_row_ineq":
+                # A logged stage overwrites this fallback for older traces.
                 arguments["stage"] = stage
             continue
         template = TEMPLATE.match(line)
