@@ -16,7 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 # affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py tools/dune_sexp.py
 #
-# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 36e, 36f, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
+# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b-36g, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
 #
 # Legs:
 #   9. `repeat` forces and preserves three identical dune runs while holding the
@@ -77,6 +77,9 @@
 #      `--- ` banners and indented quotes; every kill matches the documented
 #      `RUN_AGAINST_BASE_RED` pattern in `docs/agent-notes/build-and-test.md`,
 #      while a compile error (`BUILD FAILED` / `Error:`) does not (gh-ocannl-2964).
+#  36g. failed claims have a separate display budget in both sections, and
+#      keep their action header even when ordinary lines exhaust their budget.
+#      Both limits count distinct omissions, and a passing run has no digest.
 #  38. `repeat` stops after a refused first iteration and exits 2 under the
 #      same verdict, while a merely red iteration is still repeated in full.
 #  83. `repeat` has both bounds (gh-ocannl-1252): a test past the per-test cap
@@ -1337,6 +1340,99 @@ DUNE
   [ "$failed" = 1 ] || report 0 "$label"
 }
 harness_leg_run '36f: golden-diff and script-rule kills match RUN_AGAINST_BASE_RED #digest' leg_36_golden_and_script_kills
+
+leg_36_claim_budget() {
+  local claim_tools=$TMP/claim-budget-bin mode rc out actual expected
+  local expected_output=$TMP/claim-budget-expected
+  local site='  File "fixture/claims/dune", line 1'
+  local later_site='  File "fixture/claims/dune", line 9'
+  local fingerprint='fingerprint:'
+  local context='batch context (outside recognized failed actions):'
+  local omitted='  Omitted %s distinct lines. See the full log.\n'
+  mkdir -p "$claim_tools"
+  cat >"$claim_tools/dune" <<'DUNE'
+#!/usr/bin/env bash
+case $1 in
+  --version) echo 3.24.0; exit 0 ;;
+  promotion) exit 0 ;;
+  show) exit 2 ;;
+esac
+claims() {
+  awk -v count="$1" 'BEGIN {
+    for (i = 1; i <= count; i++) printf "%s: claim %d\n", i % 2 ? "FAIL" : "FAILED", i
+  }'
+}
+site() {
+  printf 'File "fixture/claims/dune", line %s:\n(cd _build/default/fixture/claims && ./claims.sh)\n' "$1"
+}
+{
+  case $CLAIM_BUDGET_MODE in
+    fingerprint)
+      site 1
+      claims 60
+      site 9
+      printf 'FAIL: later site\n' ;;
+    context|pass)
+      claims 60 ;;
+    ordinary)
+      awk 'BEGIN {
+        for (i = 1; i <= 60; i++) printf "Exception: diagnostic %d\n", i
+        print "Exception: diagnostic 60"
+      }' ;;
+    runaway)
+      claims 2002
+      printf 'FAILED: claim 2002\n' ;;
+    full-site-budget)
+      site 1
+      awk 'BEGIN { for (i = 1; i <= 39; i++) printf "Exception: diagnostic %d\n", i }'
+      site 9
+      printf 'FAIL: later site\n'
+      site 10
+      printf 'Exception: omitted with site\n' ;;
+  esac
+} >&2
+[ "$CLAIM_BUDGET_MODE" = pass ]
+DUNE
+  chmod +x "$claim_tools/dune"
+  for mode in fingerprint context ordinary runaway full-site-budget pass; do
+    rc=0
+    out=$(CLAIM_BUDGET_MODE=$mode OCANNL_TOOL_TEST_RUNS=$TMP/claim-budget-$mode PATH=$claim_tools:$PATH \
+      "$repeat_root/tools/test-run.sh" run build @cheap 2>&1) || rc=$?
+    actual=$(awk '/^fingerprint:$|^batch context / { section = 1 } section' <<<"$out")
+    case $mode in
+      fingerprint)
+        printf '%s\n' "$fingerprint" "$site"
+        awk 'BEGIN { for (i = 1; i <= 60; i++) printf "    %s: claim %d\n", i % 2 ? "FAIL" : "FAILED", i }'
+        printf '%s\n' "$later_site" '    FAIL: later site' ;;
+      context|runaway)
+        printf '%s\n' "$context"
+        awk -v mode="$mode" 'BEGIN {
+          count = mode == "context" ? 60 : 2000
+          for (i = 1; i <= count; i++) printf "  %s: claim %d\n", i % 2 ? "FAIL" : "FAILED", i
+        }'
+        if [ "$mode" = runaway ]; then printf "$omitted" 2; fi ;;
+      ordinary)
+        printf '%s\n' "$context"
+        awk 'BEGIN { for (i = 1; i <= 40; i++) printf "  Exception: diagnostic %d\n", i }'
+        printf "$omitted" 20 ;;
+      full-site-budget)
+        printf '%s\n' "$fingerprint" "$site"
+        awk 'BEGIN { for (i = 1; i <= 39; i++) printf "    Exception: diagnostic %d\n", i }'
+        printf '%s\n' "$later_site" '    FAIL: later site'
+        printf "$omitted" 2 ;;
+      pass) ;;
+    esac >"$expected_output"
+    expected=$(cat "$expected_output")
+    if { [ "$mode" = pass ] && [ "$rc" = 0 ]; } || { [ "$mode" != pass ] && [ "$rc" = 1 ]; }; then
+      if [ "$actual" = "$expected" ]; then
+        report 0 "digest display budgets ($mode)"
+        continue
+      fi
+    fi
+    report 1 "digest display budgets ($mode)" "exit $rc; first differences: $(diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") | sed -n '1,12p')"
+  done
+}
+harness_leg_run '36g: failed claims stay visible beyond the ordinary diagnostic limit #digest' leg_36_claim_budget
 
 # Leg 87 (gh-ocannl-1281): a red run whose log carries, at a line's start, the
 # line a GPU backend's device-init deadline writes before its process dies by
