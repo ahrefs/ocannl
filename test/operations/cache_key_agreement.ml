@@ -395,6 +395,9 @@ let codegen_not_traced =
     ( "schedule_log_declines",
       "resolved once by the module-level lazy C_syntax.log_declines; logs rendering declines to \
        stderr without altering emitted source" );
+    ( "schedule_log_launches",
+      "resolved once by the module-level lazy Schedule.log_launches; logs launch geometry to \
+       stderr without altering emitted source" );
     ( "cuda_printf_fifo_size",
       "read once at device initialization under debug_log_from_routines; sets the device printf \
        FIFO size without altering emitted source" );

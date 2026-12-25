@@ -34,9 +34,11 @@ let modules =
       (* CUDA's arm tables and descriptor, extracted from cuda_backend.ml (gh-ocannl-1214). *)
       "cuda_mma.ml";
       "hip_backend.ml";
+      "hip_mma.ml";
       "metal_backend.ml";
       "metal_mma.ml";
       "metal_runner.ml";
+      "schedule.ml";
       "schedule_cache.ml";
       "schedule_transforms.ml";
       "schedule_presets.ml";
