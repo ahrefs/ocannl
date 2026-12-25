@@ -245,6 +245,16 @@ let () =
   controls transforms;
   controls fission;
   controls sketches;
+  let late_raise =
+    {|let plan_nest () = ()
+                     let zero_expansion () = invalid_arg "x"|}
+  in
+  claim "the preset scan reaches beyond plan_nest"
+    (match classify Presets late_raise with
+    | Ok (_, [ { what = "invalid_arg"; _ } ]) -> true
+    | _ -> false);
+  claim "the preset scan requires plan_nest"
+    (Result.is_error (classify Presets "let zero_expansion () = ()"));
   p "control: refuse must precede the entry point"
     (Result.is_error (classify sketches "let sketch_schedule x = x\nlet refuse x = Error x"));
   p "control: empty source is refused" (Result.is_error (classify transforms ""));
