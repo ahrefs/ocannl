@@ -1,6 +1,6 @@
 (** Analytic cost model, the extraction half (gh-ocannl-491 task 1): per-kernel compulsory memory
     footprints, arithmetic-op counts, arithmetic intensity, and the roofline lower-bound time under
-    advisory envelope constants ({!Backend_intf.hardware_limits}'s [peak_flops] /
+    advisory envelope constants ({!Device_description.hardware_limits}'s [peak_flops] /
     [peak_memory_bandwidth]).
 
     The analysis is pure and backend-free: it reads a (typically optimized) {!Low_level.t} through
@@ -152,7 +152,7 @@ val roofline_seconds :
   float option
 (** The roofline lower-bound time: [max (flops/peak_flops) (bytes/peak_memory_bandwidth)] over the
     envelope constants present ([peak_flops] in FLOP/s, [peak_memory_bandwidth] in bytes/s — the
-    advisory {!Backend_intf.hardware_limits} fields); [None] when neither is given. Monotone:
+    advisory {!Device_description.hardware_limits} fields); [None] when neither is given. Monotone:
     raising either constant never increases the bound. A lower bound only up to the model's
     upper-bound byte/op counts — rank with it, do not predict. *)
 
@@ -572,11 +572,11 @@ type rates = {
 }
 [@@deriving sexp_of]
 (** The device's untimed ranking readings (section contract): the {!preset_rates} and the four that
-    only order candidates. Field names match {!Backend_intf.type-untimed_limits} except [capacity]
-    ([cache_capacity]) and [wg_capacity] ([workgroup_capacity]), which keep the [Autotune.seed_gate]
-    tag spelling, so none collide with {!Backend_intf.hardware_limits}'s [Untimed] labels. Envelope
-    ceilings ([peak_flops], [peak_memory_bandwidth]) travel separately as optional arguments to
-    {!ranking_legs_of}, matching {!roofline_seconds}. *)
+    only order candidates. Field names match {!Device_description.type-untimed_limits} except
+    [capacity] ([cache_capacity]) and [wg_capacity] ([workgroup_capacity]), which keep the
+    [Autotune.seed_gate] tag spelling, so none collide with {!Device_description.hardware_limits}'s
+    [Untimed] labels. Envelope ceilings ([peak_flops], [peak_memory_bandwidth]) travel separately as
+    optional arguments to {!ranking_legs_of}, matching {!roofline_seconds}. *)
 
 val no_rates : rates
 (** All-absent {!rates}: every reading [None], [wg_capacity = Auto] and [lane_width = 1], pricing

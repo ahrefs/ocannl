@@ -16,7 +16,7 @@ include Hardware_gate
    entry; a workgroup widened past one loop ({!plan_nest}) checks the [.y]/[.z] entries it reaches
    itself. That is what keeps [check_hardware_limits_classified] a backstop rather than the first
    line of defence. *)
-let clamp_block_size ~(limits : Backend_intf.hardware_limits) block_size =
+let clamp_block_size ~(limits : Device_description.hardware_limits) block_size =
   let clamp cap n = Option.value_map cap ~default:n ~f:(min n) in
   clamp limits.max_threads_per_workgroup block_size
   |> clamp (Option.map limits.max_workgroup_dims ~f:(fun (x, _, _) -> x))
@@ -104,8 +104,8 @@ let plan_threads p =
    [max_block] caps the workgroup's loop count; [force_split] splits a lane that fits the block size
    anyway (factor = its extent, a one-block [Grid] outer), the one extra [Grid] slot a nest can grow
    to meet a common topology. A one-loop chain is always split, as the presets do. *)
-let plan_nest ~block_size ~fill ~(limits : Backend_intf.hardware_limits) ~max_block ~force_split
-    chain =
+let plan_nest ~block_size ~fill ~(limits : Device_description.hardware_limits) ~max_block
+    ~force_split chain =
   let wg_cap k =
     Option.value_map limits.max_workgroup_dims ~default:Int.max_value ~f:(fun (x, y, z) ->
         match k with 0 -> x | 1 -> y | _ -> z)
@@ -307,13 +307,13 @@ let gpu_lane_preamble_reduction () =
   Utils.registered_keyword ~arg_name:"gpu_lane_preamble_reduction"
     ~expected:"auto, refused, duplicated or cooperative" ~parse:lane_preamble_reduction_of_string
 
-(* [auto] resolves from the device's economics ({!Backend_intf.hardware_limits}'s
+(* [auto] resolves from the device's economics ({!Device_description.hardware_limits}'s
    [lane_scalar_recompute_cheap]): the lanes recompute each pair's scalar preamble ([p], [ds]) once
    per lane, which Metal and CUDA absorb and HIP does not (gh-ocannl-1124). *)
-let resolve_lane_preamble_reduction (limits : Backend_intf.hardware_limits) = function
+let resolve_lane_preamble_reduction (limits : Device_description.hardware_limits) = function
   | Some mode -> mode
   | None ->
-      if limits.Backend_intf.lane_scalar_recompute_cheap then Preamble_cooperative
+      if limits.Device_description.lane_scalar_recompute_cheap then Preamble_cooperative
       else Preamble_refused
 
 let lane_preamble_reduction_for limits =
@@ -331,12 +331,12 @@ let gpu_lane_all_reduce_simdgroups () =
   Utils.registered_keyword ~arg_name:"gpu_lane_all_reduce_simdgroups"
     ~expected:"auto or a positive integer" ~parse:lane_all_reduce_simdgroups_of_string
 
-(* [auto] resolves from the device's measured economics ({!Backend_intf.hardware_limits}'s
+(* [auto] resolves from the device's measured economics ({!Device_description.hardware_limits}'s
    [lane_all_reduce_simdgroups]): one simdgroup wherever the barriers' cost was not measured to be
    repaid. *)
-let resolve_lane_all_reduce_simdgroups (limits : Backend_intf.hardware_limits) = function
+let resolve_lane_all_reduce_simdgroups (limits : Device_description.hardware_limits) = function
   | Some k -> k
-  | None -> limits.Backend_intf.lane_all_reduce_simdgroups
+  | None -> limits.Device_description.lane_all_reduce_simdgroups
 
 let lane_all_reduce_simdgroups_for limits =
   resolve_lane_all_reduce_simdgroups limits (gpu_lane_all_reduce_simdgroups ())
@@ -365,9 +365,10 @@ let gpu_serial_lanes () =
    whole row in one thread -- but the fused backward's dV loses: cut from dK to keep its lanes, it
    took 2.30 ms beside dK's 1.03 ms, where the two merged on the plain plan take 1.72 ms
    (gh-ocannl-1167). *)
-let resolve_serial_lanes (limits : Backend_intf.hardware_limits) = function
+let resolve_serial_lanes (limits : Device_description.hardware_limits) = function
   | Some mode -> mode
-  | None -> if limits.Backend_intf.lane_scalar_recompute_cheap then Lanes_cut else Lanes_admitted
+  | None ->
+      if limits.Device_description.lane_scalar_recompute_cheap then Lanes_cut else Lanes_admitted
 
 let serial_lanes_for limits = resolve_serial_lanes limits (gpu_serial_lanes ())
 
@@ -377,7 +378,7 @@ let serial_lanes_for limits = resolve_serial_lanes limits (gpu_serial_lanes ())
    is the default; a block size is clamped to the device's caps before any schedule reads it. The
    keys are matched by name because the fingerprint walks the class's keys by name; any other key,
    and a value its parser rejects, passes through unchanged, which renders it (never under-keys). *)
-let resolve_search_shaping_value (limits : Backend_intf.hardware_limits) ~key value =
+let resolve_search_shaping_value (limits : Device_description.hardware_limits) ~key value =
   let resolved parse resolve render =
     Option.value_map (parse value) ~default:value ~f:(fun mode -> render (resolve limits mode))
   in
@@ -418,7 +419,7 @@ let resolve_search_shaping_value (limits : Backend_intf.hardware_limits) ~key va
    than its plain path, it runs no analysis. GPU only: the CPU preset parallelizes one outermost
    loop across pool chunks, where a lane loop would only add structure that runs serially inside a
    chunk. Not taken at all unless [enabled] ({!serial_lanes_for}, gh-ocannl-1167). *)
-let lane_geometry ~block_size ~min_parallel ~(limits : Backend_intf.hardware_limits)
+let lane_geometry ~block_size ~min_parallel ~(limits : Device_description.hardware_limits)
     ~standard_threads ~(enabled : bool Lazy.t)
     ~(preamble_reduction : lane_preamble_reduction Lazy.t) ~(all_reduce_simdgroups : int Lazy.t)
     (opt : Low_level.optimized) : schedule option =
@@ -502,7 +503,7 @@ let lane_geometry ~block_size ~min_parallel ~(limits : Backend_intf.hardware_lim
                   (* Under [cooperative] every admitted reduction is retyped or the lanes are
                      declined: a reduction the renderer could not all-reduce -- not exactly the
                      lane's unsplit extent, or that extent not [k] whole simdgroups
-                     ({!Backend_intf.hardware_limits}' [simdgroup_width]) for [k] up to
+                     ({!Device_description.hardware_limits}' [simdgroup_width]) for [k] up to
                      [all_reduce_simdgroups] (gh-ocannl-1168: past one simdgroup the all-reduce
                      pays two barriers per pair, so a device takes it only where measured) --
                      would run serially in every lane, the duplicated arm measured as a regression,
@@ -539,14 +540,14 @@ let lane_geometry ~block_size ~min_parallel ~(limits : Backend_intf.hardware_lim
 (* The default GPU preset's cooperative fold: [Some] schedule when [opt] is one fold nest the
    backend's MMA units can take (the conditions in the [Fold_mma] section comment above
    [apply_fold_mma]), and the transform itself, dry-run here, accepts it. *)
-let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.optimized) :
+let fold_mma_schedule ~(limits : Device_description.hardware_limits) (opt : Low_level.optimized) :
     schedule option =
-  let* mma = limits.Backend_intf.mma in
-  let width = mma.Backend_intf.mma_simd_width in
+  let* mma = limits.Device_description.mma in
+  let width = mma.Device_description.mma_simd_width in
   let* tm, tn, tk =
-    List.Assoc.find mma.Backend_intf.mma_format_tiles
-      (Backend_intf.Mma_f32, Backend_intf.Mma_f32, Backend_intf.Mma_f32)
-      ~equal:Backend_intf.equal_mma_format_triple
+    List.Assoc.find mma.Device_description.mma_format_tiles
+      (Device_description.Mma_f32, Device_description.Mma_f32, Device_description.Mma_f32)
+      ~equal:Device_description.equal_mma_format_triple
   in
   let* site =
     match Low_level.nonempty_stmts opt.Low_level.llc with
@@ -575,7 +576,8 @@ let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.
     List.for_all [ x_tn; y_tn; v_tn; site.fs_s; site.fs_u ] ~f:f32
     && (q_loop.to_ + 1) % width = 0
     && divides tm width && divides tn bk && divides tk dq && divides tn dv && divides tk bk
-    && Option.for_all limits.Backend_intf.max_workgroup_memory_bytes ~f:(fun m -> shared_bytes <= m)
+    && Option.for_all limits.Device_description.max_workgroup_memory_bytes ~f:(fun m ->
+        shared_bytes <= m)
   in
   let* () = Option.some_if ok () in
   let op, lane, block = fold_mma ~query:site.fs_query ~width in
@@ -667,7 +669,7 @@ let lane_plans ~block_size ~min_parallel ~fill ~limits ~two_loop_chains (opt : L
       Option.some_if gain (chains, List.filter_opt plans)
 
 let default_gpu_presets ?block_size ?min_parallel ?workgroup_fill ?preamble_reduction
-    ?all_reduce_simdgroups ?lanes ?(limits = Backend_intf.no_hardware_limits)
+    ?all_reduce_simdgroups ?lanes ?(limits = Device_description.no_hardware_limits)
     (opt : Low_level.optimized) : schedule =
   let block_size, min_parallel = preset_sizes ~limits ?block_size ?min_parallel () in
   let fill = Option.value workgroup_fill ~default:(gpu_schedule_workgroup_fill ()) in
@@ -697,7 +699,8 @@ let default_gpu_presets ?block_size ?min_parallel ?workgroup_fill ?preamble_redu
        opt)
 
 let default_gpu ?block_size ?min_parallel ?workgroup_fill ?preamble_reduction ?all_reduce_simdgroups
-    ?lanes ?(limits = Backend_intf.no_hardware_limits) (opt : Low_level.optimized) : schedule =
+    ?lanes ?(limits = Device_description.no_hardware_limits) (opt : Low_level.optimized) : schedule
+    =
   (* The block fold on matrix units comes first: its kernel is one fold nest the presets would give
      scalar geometry. *)
   match fold_mma_schedule ~limits opt with
@@ -1900,7 +1903,7 @@ let crossing_promotions plc (segs_with_replicas : (('u, 's) segment * 'u funit l
    expanded nests get the same geometry policy as {!default_gpu}'s chains. Below [min_parallel]
    (largest node) the zeros stay whole-node — a serial kernel renders them as [memset]. *)
 let zero_expansion ?block_size ?min_parallel ?workgroup_fill
-    ~(limits : Backend_intf.hardware_limits) (tns : Tn.t list) : schedule =
+    ~(limits : Device_description.hardware_limits) (tns : Tn.t list) : schedule =
   let block_size, min_parallel = preset_sizes ~limits ?block_size ?min_parallel () in
   let dims tn = Lazy.force tn.Tn.dims in
   let numel tn = Array.fold (dims tn) ~init:1 ~f:( * ) in
@@ -2668,12 +2671,12 @@ let seedable_shared_target ~limits lowered =
   fun tn ->
     let d_prec = Lazy.force tn.Tn.storage_prec in
     Hashtbl.find_or_add by_precision d_prec ~default:(fun () ->
-        Option.exists limits.Backend_intf.mma ~f:(fun mma ->
+        Option.exists limits.Device_description.mma ~f:(fun mma ->
             let ps = Lazy.force operands in
             List.exists ps ~f:(fun a_prec ->
                 List.exists ps ~f:(fun b_prec ->
                     Option.is_some
-                      (Backend_intf.mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec)))))
+                      (Device_description.mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec)))))
 
 (* gh-ocannl-1554: whether some schedule can keep the existing node [tn] off the device -- the
    premise the device-memory floor ([Backends.link_floor]) leaves such a node out on. The only
@@ -2686,19 +2689,19 @@ let seedable_shared_target ~limits lowered =
    [check_hardware_limits_classified] holds to [max_workgroup_memory_bytes] for every kernel a
    compile emits: a larger node cannot leave the device in any kernel the hardware gate admits. An
    unknown limit bounds nothing. *)
-let may_keep_off_device ?(shared_target = fun _ -> true) ~(facts : Backend_intf.backend_facts)
-    ~(limits : Backend_intf.hardware_limits) plc tn (node : Low_level.traced_array) =
-  facts.Backend_intf.workgroup_shared_placement
+let may_keep_off_device ?(shared_target = fun _ -> true) ~(facts : Device_description.backend_facts)
+    ~(limits : Device_description.hardware_limits) plc tn (node : Low_level.traced_array) =
+  facts.Device_description.workgroup_shared_placement
   && (not (settled_on_device plc tn))
   && node.Low_level.has_assignment && node.Low_level.read_by_other
-  && Option.for_all limits.Backend_intf.max_workgroup_memory_bytes ~f:(fun limit ->
+  && Option.for_all limits.Device_description.max_workgroup_memory_bytes ~f:(fun limit ->
       (* The peek is the forced size's value without forcing it; see [thread_private_bytes]. *)
       Tn.size_in_bytes_peek tn <= limit)
   && shared_target tn
 
 (* gh-ocannl-1331: the default pipeline's [Search_shaping] keys that only one kind of backend reads
    -- the GPU presets, lane geometry and fission mapping, and the CPU preset's threshold -- each
-   through the predicate its read sites are gated on ([Backend_intf.binds_hardware_grid] /
+   through the predicate its read sites are gated on ([Device_description.binds_hardware_grid] /
    [renders_on_host_pool], or the [is_gpu] / [is_cpu] the tuner derives from them). Any other key is
    read wherever a search runs: an omission over-keys, which costs a warm cache its records but
    never replays one across regimes. *)
@@ -2707,9 +2710,9 @@ let search_shaping_key_read ~facts key =
   | "automatic_gpu_schedule" | "gpu_fission_keep_mapping" | "gpu_schedule_block_size"
   | "gpu_schedule_min_parallel" | "gpu_schedule_workgroup_fill" | "gpu_lane_preamble_reduction"
   | "gpu_lane_all_reduce_simdgroups" | "gpu_serial_lanes" ->
-      Backend_intf.binds_hardware_grid facts
+      Device_description.binds_hardware_grid facts
   | "automatic_cpu_schedule" | "cpu_schedule_min_work" | "cpu_schedule_channel_vectors" ->
-      Backend_intf.renders_on_host_pool facts
+      Device_description.renders_on_host_pool facts
   | _ -> true
 
 let schedule_fission = lazy (Utils.registered_flag ~arg_name:"schedule_fission")
@@ -2719,19 +2722,19 @@ let log_launches = lazy (Utils.get_global_flag ~default:false ~arg_name:"schedul
 
 let automatic_schedule_active ~facts =
   (not (Utils.debug_log_from_routines ()))
-  && ((Backend_intf.binds_hardware_grid facts && Lazy.force automatic_gpu_schedule)
-     || (Backend_intf.renders_on_host_pool facts && Lazy.force automatic_cpu_schedule))
+  && ((Device_description.binds_hardware_grid facts && Lazy.force automatic_gpu_schedule)
+     || (Device_description.renders_on_host_pool facts && Lazy.force automatic_cpu_schedule))
 
 let default_pipeline_fissions () = Lazy.force schedule_fission
 
-let scatter_packets_enabled ~(facts : Backend_intf.backend_facts) =
+let scatter_packets_enabled ~(facts : Device_description.backend_facts) =
   facts.seeds_untuned_default && automatic_schedule_active ~facts && default_pipeline_fissions ()
 
 let default_schedule_fingerprint ~facts =
   if not (automatic_schedule_active ~facts) then "inactive"
   else
     let fission = Lazy.force schedule_fission in
-    if Backend_intf.binds_hardware_grid facts then
+    if Device_description.binds_hardware_grid facts then
       let bs = Utils.registered_int ~arg_name:"gpu_schedule_block_size" in
       let mp = Utils.registered_int ~arg_name:"gpu_schedule_min_parallel" in
       let fill = gpu_schedule_workgroup_fill () in
@@ -2771,20 +2774,20 @@ let default_schedule_fingerprint ~facts =
         "cpu:policy=scratch-chains-v1+fork-join-v1+channel-vectors-v1:fission=%{fission#Bool}:min_work=%{mw#Int}:channel_vectors=%{cv#Bool}"]
 
 (* The whole-routine default schedule: {!maybe_default_schedules_classified} without fission. *)
-let maybe_default_schedule_classified ~facts ?(limits = Backend_intf.no_hardware_limits)
+let maybe_default_schedule_classified ~facts ?(limits = Device_description.no_hardware_limits)
     ~static_indices (opt : Low_level.optimized) : (Low_level.optimized, refusal) Result.t =
   (* [automatic_schedule_active] keeps logged runs serial: runtime kernel logging is
      line-interleaved under parallel execution, and serial logs stay deterministic and readable. *)
   if not (automatic_schedule_active ~facts) then Ok opt
-  else if Backend_intf.binds_hardware_grid facts then
+  else if Device_description.binds_hardware_grid facts then
     apply_classified ~static_indices (default_gpu ~limits opt) opt
   else apply_classified ~static_indices (cpu_preset opt) opt
 
-let maybe_default_schedules_classified ~facts ?(limits = Backend_intf.no_hardware_limits)
+let maybe_default_schedules_classified ~facts ?(limits = Device_description.no_hardware_limits)
     ~static_indices (opt : Low_level.optimized) : (Low_level.optimized list, refusal) Result.t =
   if not (automatic_schedule_active ~facts) then Ok [ opt ]
   else
-    let gpu = Backend_intf.binds_hardware_grid facts in
+    let gpu = Device_description.binds_hardware_grid facts in
     if not (Lazy.force schedule_fission) then
       Result.map (maybe_default_schedule_classified ~facts ~limits ~static_indices opt) ~f:(fun o ->
           [ o ])
@@ -2813,12 +2816,13 @@ type resolved_bindings = {
   rb_deferred_lanes : Indexing.symbol list;
 }
 
-let axis_is_bound ~(facts : Backend_intf.legality_facts) (a : Low_level.hardware_axis_info) : bool =
+let axis_is_bound ~(facts : Device_description.legality_facts) (a : Low_level.hardware_axis_info) :
+    bool =
   match a.Low_level.ha_kind with
   | `Grid -> facts.binds_grid
   | `Workgroup -> facts.binds_workgroup && a.Low_level.ha_slot >= 0 && a.Low_level.ha_slot <= 2
 
-let resolve_bindings ~(facts : Backend_intf.legality_facts)
+let resolve_bindings ~(facts : Device_description.legality_facts)
     ?(parallel_grid = Set.empty (module Indexing.Symbol)) (llc : Low_level.t) : resolved_bindings =
   let rb_hardware_axes = Low_level.hardware_axes llc in
   let rb_active_slots =
@@ -2944,7 +2948,7 @@ type warp_reduce_decision =
   | Wr_bound_lane
   | Wr_violation of warp_reduce_violation
 
-let decide_warp_reduce ~(facts : Backend_intf.legality_facts)
+let decide_warp_reduce ~(facts : Device_description.legality_facts)
     ~(hardware_axes : Low_level.hardware_axis_info list) ~(loop_ranges : Affine.Loop_ranges.t)
     ~(dominating_guards : Low_level.scalar_arg list)
     ~(inserted_collectives : Low_level.inserted_collective list Lazy.t) ~(index : Indexing.symbol)
@@ -3163,7 +3167,7 @@ let dynamic_access_of_transformed_tile (opt : _ Low_level.optimized_over) : (Tn.
     in
     Low_level.Access_fold.fold ~policy ~hooks ~init:None opt.Low_level.llc
 
-let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.sealed_routine) :
+let check_entry ~(facts : Device_description.legality_facts) (opt : Low_level.sealed_routine) :
     (bool, legality_violation) Result.t =
   let serial_workgroup_staging =
     (not facts.has_workgroup_staging)
@@ -3188,7 +3192,7 @@ let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.sealed_r
               | Some (tn, is_write) -> Error (Dynamic_access_of_transformed_tile { tn; is_write })
               | None -> Ok serial_workgroup_staging)))
 
-let check_resolved ~(facts : Backend_intf.legality_facts) ~storage ?bindings ?parallel_grid
+let check_resolved ~(facts : Device_description.legality_facts) ~storage ?bindings ?parallel_grid
     ?loop_ranges ?inserted_collectives (opt : Low_level.sealed_routine) :
     (unit, legality_violation) Result.t =
   let llc = opt.Low_level.llc in
@@ -3269,9 +3273,9 @@ let check_resolved ~(facts : Backend_intf.legality_facts) ~storage ?bindings ?pa
   walk ~dominating_guards:[] llc
 
 module Validated = struct
-  type t = { facts : Backend_intf.legality_facts }
+  type t = { facts : Device_description.legality_facts }
 
-  let check ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized) :
+  let check ~(facts : Device_description.legality_facts) (opt : Low_level.optimized) :
       (t, legality_violation) Result.t =
     let ( let* ) r f = Result.bind r ~f in
     let opt = Low_level.seal opt in

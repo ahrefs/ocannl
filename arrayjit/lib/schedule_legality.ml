@@ -690,11 +690,11 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
   | Privatize _ | Expand_zero _ | Fuse_epilogue _ | Fold_mma _ ->
       Op_unknown "not modeled by the oracle (the op's own preconditions apply)"
 
-let facts_bind_kind (facts : Backend_intf.legality_facts) = function
+let facts_bind_kind (facts : Device_description.legality_facts) = function
   | `Grid -> facts.binds_grid
   | `Workgroup -> facts.binds_workgroup
 
-let facts_bind_axis (facts : Backend_intf.legality_facts) = function
+let facts_bind_axis (facts : Device_description.legality_facts) = function
   | Low_level.Grid -> facts.binds_grid
   | Low_level.Workgroup | Low_level.Workgroup_reduce -> facts.binds_workgroup
   | Low_level.Serial | Low_level.Vectorized | Low_level.Unrolled -> false
@@ -725,7 +725,7 @@ let format_binding_race ~site ~tn ~idcs ~reason =
    store separation ({!Low_level.unseparated_thread_write} with [active = []], preserving enclosing
    guards and ranges while never checking sibling-nest coverage) for bound [Grid]/[Workgroup] moves.
    [Retype] needs no IR application; only [Split] uses pure {!apply_split}. *)
-let hardware_move_verdict ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized)
+let hardware_move_verdict ~(facts : Device_description.legality_facts) (opt : Low_level.optimized)
     (op : optop) : op_verdict option =
   let storage =
     thread_storage ~workgroup_shared:opt.Low_level.workgroup_shared

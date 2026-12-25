@@ -1,7 +1,7 @@
 (** HIP's rocWMMA tables as pure functions of storage precisions and the numerics policy: the
     bf16-residency predicate, the one combination table both [Hip_backend] mma hooks consult, the
-    arm table it publishes ({!Backend_intf.codegen_capabilities.mma_arm}), and the capability
-    descriptor ({!Backend_intf.mma_capability}) autotune seeds from.
+    arm table it publishes ({!Device_description.codegen_capabilities.mma_arm}), and the capability
+    descriptor ({!Device_description.mma_capability}) autotune seeds from.
 
     They live here, outside the [hipjit]-gated [Hip_backend], so they are tested wherever OCANNL
     builds, with no toolkit and no device ([test/operations/mma_format_arm_tables], gh-ocannl-1246).
@@ -46,12 +46,12 @@ val mma_arm :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
-  Backend_intf.mma_arm option
+  scope:Device_description.mma_emission_scope ->
+  Device_description.mma_arm option
 (** {!mma_accumulator} projected to an arm, the same in both emission scopes (gh-ocannl-1153): the
     backend's [C_syntax.C_syntax_config.mma_arm]. *)
 
-val capability : Backend_intf.mma_capability
+val capability : Device_description.mma_capability
 (** The tile-MMA descriptor of a device set that qualifies for rocWMMA. Its [mma_format_tiles] lists
     the STORAGE triples {!mma_accumulator} has an arm for; [test/operations/mma_format_arm_tables]
     checks the correspondence both ways under every numerics policy. *)
@@ -65,9 +65,11 @@ val accepts :
   m:int ->
   n:int ->
   k:int ->
-  d:[ `Resident of [ `Plain | `Swizzled_b128 ] | `Addressed of int * Backend_intf.mma_operand_place ] ->
-  a:int * Backend_intf.mma_operand_place ->
-  b:int * Backend_intf.mma_operand_place ->
+  d:
+    [ `Resident of [ `Plain | `Swizzled_b128 ]
+    | `Addressed of int * Device_description.mma_operand_place ] ->
+  a:int * Device_description.mma_operand_place ->
+  b:int * Device_description.mma_operand_place ->
   bool
 (** Whether a rocWMMA rendering takes a statement, short of the device gate ([Hip_backend]'s
     [mma_supported]): the triple has an arm ({!mma_accumulator}), every layout is plain, {!tile}
@@ -101,8 +103,8 @@ val operand_fragments :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
-  Backend_intf.mma_fragments option
+  scope:Device_description.mma_emission_scope ->
+  Device_description.mma_fragments option
 (** How {!k_loop_lines} brings the operands of a triple with an arm into registers: the {!tile}
     cube, each fragment once per reduction step, whole. The backend's
     [C_syntax_config.mma_operand_fragments]; [test/operations/mma_format_arm_tables] counts the
@@ -112,19 +114,19 @@ val operand_loads :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
+  scope:Device_description.mma_emission_scope ->
   ta:bool ->
   tb:bool ->
-  a:Backend_intf.mma_operand_place ->
-  b:Backend_intf.mma_operand_place ->
-  Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+  a:Device_description.mma_operand_place ->
+  b:Device_description.mma_operand_place ->
+  Device_description.mma_operand_load * Device_description.mma_operand_load
 (** [(Fragment_load, Fragment_load)]: no [ldmatrix] analogue — {!accepts} declines a swizzled
     operand, and every load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The answer
     describes accepted calls, and is the same for precisions with no arm. The backend's
     [C_syntax_config.mma_operand_loads]. *)
 
-val mma_peak_f16 : Backend_intf.mma_peak
+val mma_peak_f16 : Device_description.mma_peak
 (** Advisory dense RDNA3 WMMA peak for FP16 operands (gh-ocannl-1092), reporting-only. *)
 
-val mma_peak_bf16 : Backend_intf.mma_peak
+val mma_peak_bf16 : Device_description.mma_peak
 (** Advisory dense RDNA3 WMMA peak for BF16 operands (gh-ocannl-1092), reporting-only. *)

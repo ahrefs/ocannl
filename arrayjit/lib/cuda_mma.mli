@@ -1,8 +1,8 @@
 (** CUDA's tensor-core tables as pure functions of storage precisions, the numerics policy and the
     compute capability: the one arm variant the backend's [mma_syntax] and [mma_fragment_syntax]
     hooks dispatch on, its arch floors, markers and tiles, the capability descriptor
-    ({!Backend_intf.mma_capability}) autotune seeds from, and the nvrtc arch-target policy that
-    reads the floors back out of rendered source.
+    ({!Device_description.mma_capability}) autotune seeds from, and the nvrtc arch-target policy
+    that reads the floors back out of rendered source.
 
     They live here, outside the [cudajit]-gated [Cuda_backend], so they are tested wherever OCANNL
     builds, with no toolkit and no device ([test/operations/cuda_mma_cutoffs], gh-ocannl-1214;
@@ -11,9 +11,9 @@
     {b One resolution} (gh-ocannl-1232). Every CUDA mma cutoff is written once, in {!arm_floor}.
     {!resolve_arm} is the single table from a storage triple, the policy and the emission scope to
     an arm; the hooks match on its result (so they have no dispatch order to restate), {!mma_arm}
-    projects it into {!Backend_intf.codegen_capabilities}, {!val-capability} names each descriptor
-    entry by the arm it seeds, and {!gpu_arch_options} maps each arm's rendering marker to that
-    arm's floor. Compute capabilities are [major * 10 + minor] throughout. *)
+    projects it into {!Device_description.codegen_capabilities}, {!val-capability} names each
+    descriptor entry by the arm it seeds, and {!gpu_arch_options} maps each arm's rendering marker
+    to that arm's floor. Compute capabilities are [major * 10 + minor] throughout. *)
 
 (** {1 The arm variant} *)
 
@@ -77,7 +77,7 @@ val resolve_arm :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
+  scope:Device_description.mma_emission_scope ->
   arm option
 (** The arm the hooks render a storage triple with in an emission scope on a device of compute
     capability [cc], under the current numerics policy; [None]: no tensor-core form, the scalar
@@ -109,7 +109,7 @@ val arm_floor : arm -> int
 
 val arm_marker : arm -> string
 (** The marker the arm's rendering comment carries in parentheses (e.g. [wmma-tf32], [mma-bf16]),
-    published as [Backend_intf.mma_arm.arm_name]; {!gpu_arch_options} reads it back. *)
+    published as [Device_description.mma_arm.arm_name]; {!gpu_arch_options} reads it back. *)
 
 val arm_tile : arm -> int * int * int
 (** The intrinsic tile [(m, n, k)]: 16x8x32 for fp8, 16x8x16 for m16n8k16, 16x8x8 for m16n8k8,
@@ -122,7 +122,7 @@ val arm_ldmatrix_operands : arm -> ta:bool -> tb:bool -> a:bool -> b:bool -> boo
     arms use [ldmatrix] in both; m16n8k8 and wmma never. Shared by emission and its census, and the
     per-arm place an operand-load description for the cost model hangs (gh-ocannl-1254). *)
 
-val ldmatrix_eligible : Backend_intf.mma_operand_place -> bool
+val ldmatrix_eligible : Device_description.mma_operand_place -> bool
 (** Whether an operand can be loaded with [ldmatrix] at all (gh-ocannl-481 item 3): the swizzled
     16-byte-unit layout in shared memory, the only combination whose per-lane row addresses
     [ldmatrix] can both reach and de-conflict. The emission's eligibility test. *)
@@ -132,35 +132,35 @@ val operand_loads :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
+  scope:Device_description.mma_emission_scope ->
   ta:bool ->
   tb:bool ->
-  a:Backend_intf.mma_operand_place ->
-  b:Backend_intf.mma_operand_place ->
-  Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+  a:Device_description.mma_operand_place ->
+  b:Device_description.mma_operand_place ->
+  Device_description.mma_operand_load * Device_description.mma_operand_load
 (** How an accepted call loads each operand: whole fragments under a wmma arm; under an inline-PTX
     arm, [ldmatrix] where {!arm_ldmatrix_operands} of the scope's arm ({!resolve_arm}) over each
     operand's {!ldmatrix_eligible} says so, else per-lane gathers. The backend's
     [C_syntax_config.mma_operand_loads], so the rendering census and
-    {!Backend_intf.codegen_capabilities.mma_operand_loads} — what the cost model's load tie-break
-    reads (gh-ocannl-1254) — both answer with the emission's own rule. A triple with no arm answers
-    {!Backend_intf.gathered_operands}. *)
+    {!Device_description.codegen_capabilities.mma_operand_loads} — what the cost model's load
+    tie-break reads (gh-ocannl-1254) — both answer with the emission's own rule. A triple with no
+    arm answers {!Device_description.gathered_operands}. *)
 
 val operand_fragments :
   cc:int ->
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
-  Backend_intf.mma_fragments option
+  scope:Device_description.mma_emission_scope ->
+  Device_description.mma_fragments option
 (** The scope's arm ({!resolve_arm}) as its emission loads operands: {!arm_tile} — the arm's own
     tile, not the descriptor's (uniform f16 under [Fp16_wide] emits m16n8k16, or below its floor
     m16n8k8, per statement under an advertised 16x16x16) — and whether it reloads each operand's
     fragment for every tile of the other operand's free axis (the inline-PTX bodies load both
     fragments inside their [m x n x k] tile loops; wmma loads each fragment once per reduction step
     and reuses it); [None] with no arm. The backend's [C_syntax_config.mma_operand_fragments],
-    published as {!Backend_intf.codegen_capabilities.mma_operand_fragments} for the cost model's
-    operand-load count (gh-ocannl-1254). *)
+    published as {!Device_description.codegen_capabilities.mma_operand_fragments} for the cost
+    model's operand-load count (gh-ocannl-1254). *)
 
 (** {1 Per-arm rendering data} *)
 
@@ -189,9 +189,11 @@ val wmma_accepts :
   m:int ->
   n:int ->
   k:int ->
-  d:[ `Resident of [ `Plain | `Swizzled_b128 ] | `Addressed of int * Backend_intf.mma_operand_place ] ->
-  a:int * Backend_intf.mma_operand_place ->
-  b:int * Backend_intf.mma_operand_place ->
+  d:
+    [ `Resident of [ `Plain | `Swizzled_b128 ]
+    | `Addressed of int * Device_description.mma_operand_place ] ->
+  a:int * Device_description.mma_operand_place ->
+  b:int * Device_description.mma_operand_place ->
   bool
 (** Whether a wmma arm renders a statement on a device of compute capability [cc]: every layout
     plain, {!arm_tile} dividing the extents, the leading dimensions meeting {!type-wmma_info}'s
@@ -234,8 +236,8 @@ val inline_ptx_accepts :
   m:int ->
   n:int ->
   k:int ->
-  a:Backend_intf.mma_operand_place ->
-  b:Backend_intf.mma_operand_place ->
+  a:Device_description.mma_operand_place ->
+  b:Device_description.mma_operand_place ->
   bool
 (** Whether an inline-PTX arm renders a statement's operands on a device of compute capability [cc]:
     {!arm_tile} dividing the extents, every operand plain or {!ldmatrix_eligible} (the latter not
@@ -284,8 +286,8 @@ val mma_arm :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
-  Backend_intf.mma_arm option
+  scope:Device_description.mma_emission_scope ->
+  Device_description.mma_arm option
 (** {!resolve_arm} projected to its marker, accumulator and floor (gh-ocannl-1153): the backend's
     [C_syntax.C_syntax_config.mma_arm], at the attached devices' minimum compute capability. *)
 
@@ -293,15 +295,15 @@ val async_copy_floor : int
 (** The [cp.async] staging arm's arch floor (gh-ocannl-487 phase 2): the backend renders it, and
     {!val-capability} proposes software-pipelined depths, exactly at and above it. *)
 
-val capability : cc:int -> Backend_intf.mma_capability option
+val capability : cc:int -> Device_description.mma_capability option
 (** The tile-MMA descriptor of a device of compute capability [cc]; [None] below every arm's floor.
     Each entry is named by the arm it seeds and takes that arm's floor and tile. *)
 
 type mma_peaks = {
-  f16 : Backend_intf.mma_peak option;
-  bf16 : Backend_intf.mma_peak option;
-  tf32 : Backend_intf.mma_peak option;
-  fp8 : Backend_intf.mma_peak option;
+  f16 : Device_description.mma_peak option;
+  bf16 : Device_description.mma_peak option;
+  tf32 : Device_description.mma_peak option;
+  fp8 : Device_description.mma_peak option;
 }
 (** Per-format advisory dense tensor-core peaks (gh-ocannl-1092), reporting-only. *)
 

@@ -55,15 +55,16 @@ type launch_excess = {
     and a seeding refutation witness say the same thing about the same candidate. *)
 
 val launch_geometry_excess :
-  limits:Backend_intf.hardware_limits -> launch_geometry -> launch_excess option
+  limits:Device_description.hardware_limits -> launch_geometry -> launch_excess option
 (** The one static reading of a device's per-dimension launch caps (gh-ocannl-709), consulted both
     by {!check_hardware_limits_classified} (on the lowered code's geometry) and by autotune's
     seeding pre-filter (on a candidate's predicted geometry), so the two cannot disagree about what
     a device permits and a cap is never encoded twice. [None] = every predicted dimension fits. Rows
     are tested in the order [.x]/[.y]/[.z] workgroup, [.y] grid, [.z] grid fold; a [None] cap
-    ({!field:Backend_intf.max_workgroup_dims} on the C backends, {!field:Backend_intf.max_grid_yz}
-    on Metal) exempts its dimensions. The workgroup thread PRODUCT is deliberately not a row: it is
-    not a per-dimension geometry question, and only the gate checks it. *)
+    ({!field:Device_description.max_workgroup_dims} on the C backends,
+    {!field:Device_description.max_grid_yz} on Metal) exempts its dimensions. The workgroup thread
+    PRODUCT is deliberately not a row: it is not a per-dimension geometry question, and only the
+    gate checks it. *)
 
 val checked_align_up : align:int -> int -> int option
 (** Smallest multiple of [align] at least [bytes] in [[0, Int.max_value]], or [None] if [bytes < 0]
@@ -78,7 +79,7 @@ val checked_pipelined_tile_bytes :
     {!workgroup_memory_bytes} and {!C_syntax.C_syntax.local_decl_bytes}. *)
 
 val kernel_workgroup_bytes :
-  capabilities:Backend_intf.codegen_capabilities ->
+  capabilities:Device_description.codegen_capabilities ->
   workgroup_threads:int ->
   arrays:int list ->
   mma_triples:(Ops.prec * Ops.prec * Ops.prec) list ->
@@ -86,20 +87,21 @@ val kernel_workgroup_bytes :
 (** The workgroup-shared charge of a kernel launching [workgroup_threads] threads per workgroup,
     declaring [arrays] (each one array's declared bytes) and tile-MMA emission scopes of the
     [(d, a, b)] storage triples [mma_triples]. The allocations include the backend's per-kernel
-    {!field:Backend_intf.mma_kernel_workgroup_bytes} over [workgroup_threads] and the triples
+    {!field:Device_description.mma_kernel_workgroup_bytes} over [workgroup_threads] and the triples
     (gh-ocannl-1255, gh-ocannl-2372). Each size is rounded up to
-    {!field:Backend_intf.workgroup_allocation_alignment} (gh-ocannl-1330), with
-    {!field:Backend_intf.workgroup_start_alignment} padding between arrays, charged for the largest
-    possible footprint across array orders (gh-ocannl-2465). Raises {!Utils.User_error} if any
-    allocation size is negative or rounding or summing overflows [int]. {!workgroup_memory_bytes}
-    and the seeding predictions ([Sketch_families]) use the same charge. *)
+    {!field:Device_description.workgroup_allocation_alignment} (gh-ocannl-1330), with
+    {!field:Device_description.workgroup_start_alignment} padding between arrays, charged for the
+    largest possible footprint across array orders (gh-ocannl-2465). Raises {!Utils.User_error} if
+    any allocation size is negative or rounding or summing overflows [int].
+    {!workgroup_memory_bytes} and the seeding predictions ([Sketch_families]) use the same charge.
+*)
 
 val workgroup_memory_bytes :
-  capabilities:Backend_intf.codegen_capabilities -> Low_level.optimized -> int
+  capabilities:Device_description.codegen_capabilities -> Low_level.optimized -> int
 (** The static workgroup-shared bytes the kernel will declare, charged by {!kernel_workgroup_bytes}
     (Metal rounds every [threadgroup] array up to 4 bytes, gh-ocannl-1330): its [workgroup_shared]
     tiles (a pipelined tile, one array of rotating copies, counted once per copy) plus, once for the
-    kernel, the rendering backend's {!field:Backend_intf.mma_kernel_workgroup_bytes} over the
+    kernel, the rendering backend's {!field:Device_description.mma_kernel_workgroup_bytes} over the
     launch's workgroup thread count and the storage triples of its tile-MMA emission scopes — Metal
     declares one 64-float staging scratch slot per simdgroup when any of them converts its
     destination boundary (gh-ocannl-1205, gh-ocannl-1255, gh-ocannl-2372). A scope is one [Tile_mma]
@@ -107,13 +109,13 @@ val workgroup_memory_bytes :
     rendered only around exactly one [Tile_mma], so it is the same list. Plus, per lane all-reduce
     site that stages per-simdgroup partials ([Low_level.lane_all_reduce_sites]'
     [lar_cross_simdgroup], gh-ocannl-1168), the backend's
-    {!field:Backend_intf.lane_all_reduce_workgroup_bytes} for its extent at the larger of its
+    {!field:Device_description.lane_all_reduce_workgroup_bytes} for its extent at the larger of its
     local's compute and accumulator precisions. Plus, per warp-shuffle reduction into a cell
     ([Low_level.warp_reduce_cell_sites], gh-ocannl-1452), the backend's
-    {!field:Backend_intf.warp_reduce_workgroup_bytes} for its extent at the accumulator residency of
-    the cell's storage precision: the per-warp partials its multi-warp form declares. Pass the
-    compiling context's [Context.codegen_capabilities]; the capability-free
-    {!Backend_intf.no_codegen_capabilities} counts the tiles alone. Sizes a node by
+    {!field:Device_description.warp_reduce_workgroup_bytes} for its extent at the accumulator
+    residency of the cell's storage precision: the per-warp partials its multi-warp form declares.
+    Pass the compiling context's [Context.codegen_capabilities]; the capability-free
+    {!Device_description.no_codegen_capabilities} counts the tiles alone. Sizes a node by
     {!Tnode.size_in_bytes_peek}, and raises {!Utils.User_error} (naming the node) if a pipelined
     tile's byte size or the running total overflows [int]. *)
 
@@ -126,33 +128,36 @@ val thread_private_bytes : Low_level.optimized -> int
     overflows [int]. An upper estimate of what codegen declares — the CPU backends' per-chunk
     privatization and Metal's simdgroup fragments are rendering decisions that can drop arrays from
     the function scope — and of the device compiler's frame, which may drop an array it proves dead;
-    checked by {!check_hardware_limits_classified} against {!Backend_intf.hardware_limits}'
+    checked by {!check_hardware_limits_classified} against {!Device_description.hardware_limits}'
     [max_thread_private_bytes]. *)
 
 val check_hardware_limits :
   name:string ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
+  limits:Device_description.hardware_limits ->
+  capabilities:Device_description.codegen_capabilities ->
   Low_level.optimized ->
   unit
 (** Validates the scheduled kernel [name] against the device limits, raising [Utils.User_error] on
     violation: the launch's workgroup size (the product of {!Low_level.val-launch_dims}' block
-    dimensions) against {!field:Backend_intf.max_threads_per_workgroup}, the
-    {!workgroup_memory_bytes} estimate against {!field:Backend_intf.max_workgroup_memory_bytes}, the
-    {!thread_private_bytes} estimate against {!field:Backend_intf.max_thread_private_bytes}, and
-    then the launch geometry dimension by dimension through the shared {!launch_geometry_excess} —
-    the workgroup's [.x]/[.y]/[.z] extents against {!field:Backend_intf.max_workgroup_dims} (a
-    separate hardware fact from the thread product: CUDA caps [maxThreadsDim.z] at 64 while the
-    product cap is 1024 — gh-ocannl-679), and both 16-bit-capped grid dimensions, the [.y] extent
-    ([grid.(1)], a blocktiled matmul's row-block count) and the folded [.z] extent ([grid.(2)], the
-    product of the Grid slots [>= 2] — gh-ocannl-643), against {!field:Backend_intf.max_grid_yz}.
-    [grid.(0)] is deliberately ungated: it is 2^31-scale wherever hardware axes bind. Backend
-    [compile] calls this after any [?lowered_transform] (or the default annotator, which already
-    respects the limits), turning driver-level launch failures into early, named errors. A no-op for
-    all-[None] limits. *)
+    dimensions) against {!field:Device_description.max_threads_per_workgroup}, the
+    {!workgroup_memory_bytes} estimate against
+    {!field:Device_description.max_workgroup_memory_bytes}, the {!thread_private_bytes} estimate
+    against {!field:Device_description.max_thread_private_bytes}, and then the launch geometry
+    dimension by dimension through the shared {!launch_geometry_excess} — the workgroup's
+    [.x]/[.y]/[.z] extents against {!field:Device_description.max_workgroup_dims} (a separate
+    hardware fact from the thread product: CUDA caps [maxThreadsDim.z] at 64 while the product cap
+    is 1024 — gh-ocannl-679), and both 16-bit-capped grid dimensions, the [.y] extent ([grid.(1)], a
+    blocktiled matmul's row-block count) and the folded [.z] extent ([grid.(2)], the product of the
+    Grid slots [>= 2] — gh-ocannl-643), against {!field:Device_description.max_grid_yz}. [grid.(0)]
+    is deliberately ungated: it is 2^31-scale wherever hardware axes bind. Backend [compile] calls
+    this after any [?lowered_transform] (or the default annotator, which already respects the
+    limits), turning driver-level launch failures into early, named errors. A no-op for all-[None]
+    limits. *)
 
 val with_gate_capabilities :
-  (Backend_intf.codegen_capabilities -> Backend_intf.codegen_capabilities) -> f:(unit -> 'a) -> 'a
+  (Device_description.codegen_capabilities -> Device_description.codegen_capabilities) ->
+  f:(unit -> 'a) ->
+  'a
 (** Test seam (gh-ocannl-1330): runs [f] with {!check_hardware_limits_classified} judging by
     [adjust capabilities] instead of the capabilities it is handed, in the calling domain only,
     restoring the previous adjustment on return or exception. The default is the identity and no
@@ -163,8 +168,8 @@ val with_gate_capabilities :
 
 val check_hardware_limits_classified :
   name:string ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
+  limits:Device_description.hardware_limits ->
+  capabilities:Device_description.codegen_capabilities ->
   Low_level.optimized ->
   unit
 (** Internal candidate-facing variant of {!check_hardware_limits}; transports excess thread,

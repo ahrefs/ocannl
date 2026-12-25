@@ -184,12 +184,12 @@ type optop =
           loops whose load nest is wrapped in a {e fresh} extent-[w] [Workgroup] lane loop —
           positionally the same slot 0 the tensorized micro-kernel's lane loop binds, with extent
           agreement enforced downstream by [Low_level.validate_parallel]'s barrier-strength
-          uniformity (pass the backend's {!field:Backend_intf.mma_simd_width} to both ops). The lane
-          is folded linearly into the innermost fresh copy loop: extent [<= w] replaces the loop by
-          the lane index under a [lane < extent] guard (folds when equal); an extent divisible by
-          [w] iterates [extent / w] chunks at [w*step + lane]; otherwise the whole nest is
-          restricted to lane 0 (division is not expressible in affine indices). The lane loop covers
-          workgroup slot 0 for the staging-point coverage rule by construction.
+          uniformity (pass the backend's {!field:Device_description.mma_simd_width} to both ops).
+          The lane is folded linearly into the innermost fresh copy loop: extent [<= w] replaces the
+          loop by the lane index under a [lane < extent] guard (folds when equal); an extent
+          divisible by [w] iterates [extent / w] chunks at [w*step + lane]; otherwise the whole nest
+          is restricted to lane 0 (division is not expressible in affine indices). The lane loop
+          covers workgroup slot 0 for the staging-point coverage rule by construction.
 
           [swizzle = Some kind] stores the tile in an XOR-swizzled layout (the
           bank-conflict-avoidance follow-up of docs/design/tensorize-mma.md): the tile node is
@@ -418,8 +418,8 @@ type optop =
       k : Indexing.symbol;
       lane : Indexing.symbol;  (** Fresh symbol for the cooperating lane loop; see {!tensorize}. *)
       simd_width : int;
-          (** Extent of the lane loop (the backend's {!field:Backend_intf.mma_simd_width}; 32 on
-              Metal and CUDA). *)
+          (** Extent of the lane loop (the backend's {!field:Device_description.mma_simd_width}; 32
+              on Metal and CUDA). *)
       tile : Register_tile.t option;
           (** The C-tile geometry of the register-tiled CPU rendering (gh-ocannl-619): [rm] rows by
               [rn] vectors of [lanes], held across the k-loop. [None] (the default, and what every
@@ -854,8 +854,8 @@ val or_raise_transform : ('a, refusal) Result.t -> 'a
     on [Error cause]. A wrapper is an entry whose signature is a plain value
     ({!maybe_default_schedules}, {!fission_scheduled}, {!Schedule_cache.tn_of_ref}) or a transform
     for one ([Context.compile]'s, a tool's, a test's). An entry that returns an outcome takes a
-    transform that returns its refusals ({!Backend_intf.type-lowered_transform}): raising into one
-    is a round trip, since it catches the cause again (gh-ocannl-3027). *)
+    transform that returns its refusals as values. Raising a refusal there only makes the caller
+    catch the same cause again (gh-ocannl-3027). *)
 
 val apply_classified :
   ?static_indices:Indexing.static_symbol list ->
@@ -993,7 +993,7 @@ val loop_iterations_independent : decision:(Tnode.t -> Tnode.decision) -> Low_le
     [Invalid_argument] on any other statement. *)
 
 val op_legality :
-  ?facts:Backend_intf.legality_facts ->
+  ?facts:Device_description.legality_facts ->
   ?static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   optop ->
@@ -1060,7 +1060,7 @@ val op_legality :
     cases stay [Op_unknown]. *)
 
 val schedule_legality :
-  ?facts:Backend_intf.legality_facts ->
+  ?facts:Device_description.legality_facts ->
   ?static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   schedule ->
@@ -1096,18 +1096,18 @@ val aligned_chains :
 type lane_preamble_reduction = Preamble_refused | Preamble_duplicated | Preamble_cooperative
 [@@deriving sexp_of, equal]
 
-val lane_preamble_reduction_for : Backend_intf.hardware_limits -> lane_preamble_reduction
+val lane_preamble_reduction_for : Device_description.hardware_limits -> lane_preamble_reduction
 (** The treatment {!default_gpu} applies at [limits] absent an explicit [?preamble_reduction]: the
     configured mode, or under [auto] the device's economics — [Preamble_cooperative] where
-    {!Backend_intf.hardware_limits}' [lane_scalar_recompute_cheap] holds (measured: Metal, CUDA),
-    [Preamble_refused] otherwise (HIP, the C backends, anything unmeasured), since the lanes
+    {!Device_description.hardware_limits}' [lane_scalar_recompute_cheap] holds (measured: Metal,
+    CUDA), [Preamble_refused] otherwise (HIP, the C backends, anything unmeasured), since the lanes
     recompute each pair's scalar preamble once per lane (gh-ocannl-1124). *)
 
-val lane_all_reduce_simdgroups_for : Backend_intf.hardware_limits -> int
+val lane_all_reduce_simdgroups_for : Device_description.hardware_limits -> int
 (** The most simdgroups a [Preamble_cooperative] reduction may span at [limits] absent an explicit
     [?all_reduce_simdgroups]: the configured count, or under [auto] the device's measured
-    {!Backend_intf.hardware_limits}' [lane_all_reduce_simdgroups] (1 wherever unmeasured, so a head
-    wider than one simdgroup keeps its plain plan; gh-ocannl-1168). *)
+    {!Device_description.hardware_limits}' [lane_all_reduce_simdgroups] (1 wherever unmeasured, so a
+    head wider than one simdgroup keeps its plain plan; gh-ocannl-1168). *)
 
 (** How {!default_gpu} weighs its lane geometry (gh-ocannl-1167). Every lane recomputes its nest's
     per-pair scalar preamble, which the plain plan pays once per thread. [Lanes_cut]: taken wherever
@@ -1123,13 +1123,14 @@ type serial_lanes = Lanes_cut | Lanes_admitted | Lanes_off [@@deriving sexp_of, 
 val gpu_serial_lanes : unit -> serial_lanes option
 (** Config [gpu_serial_lanes] ([auto], the default, is [None] | [cut] | [admitted] | [off]). *)
 
-val serial_lanes_for : Backend_intf.hardware_limits -> serial_lanes
+val serial_lanes_for : Device_description.hardware_limits -> serial_lanes
 (** The configured mode, or under [auto] the device's economics: [Lanes_cut] where
-    {!Backend_intf.hardware_limits}' [lane_scalar_recompute_cheap] holds (measured: Metal, CUDA),
-    [Lanes_admitted] otherwise (HIP: the forward value pass wins on lanes in its own kernel, the
-    fused backward's dV loses when cut from dK for them). *)
+    {!Device_description.hardware_limits}' [lane_scalar_recompute_cheap] holds (measured: Metal,
+    CUDA), [Lanes_admitted] otherwise (HIP: the forward value pass wins on lanes in its own kernel,
+    the fused backward's dV loses when cut from dK for them). *)
 
-val resolve_search_shaping_value : Backend_intf.hardware_limits -> key:string -> string -> string
+val resolve_search_shaping_value :
+  Device_description.hardware_limits -> key:string -> string -> string
 (** What the canonical value of the configuration key [key] ([Utils.canonical_config_value])
     resolves to on the device [limits] describes, for [Utils.config_class_fingerprint ~resolve]
     (gh-ocannl-1272): an [auto] lane mode becomes the mode {!lane_preamble_reduction_for},
@@ -1144,7 +1145,7 @@ val default_gpu :
   ?preamble_reduction:lane_preamble_reduction ->
   ?all_reduce_simdgroups:int ->
   ?lanes:bool ->
-  ?limits:Backend_intf.hardware_limits ->
+  ?limits:Device_description.hardware_limits ->
   Low_level.optimized ->
   schedule
 (** The default GPU annotator preset (schedule-ir-optops §6): for each top-level loop nest whose
@@ -1152,7 +1153,7 @@ val default_gpu :
     chain (gh-ocannl-1133) — the leading loops [Grid] ([Grid] slots [>= 2] fold onto [.z]), the
     innermost the [Workgroup] lane, split [Grid] blocks x [Workgroup] by [block_size] when it is
     longer (default from config [gpu_schedule_block_size] = 256, clamped to [limits]'
-    {!field:Backend_intf.max_threads_per_workgroup} and [.x] workgroup cap when given — the
+    {!field:Device_description.max_threads_per_workgroup} and [.x] workgroup cap when given — the
     configured block size is a target, the device's workgroup capacity a hard cap). While the
     workgroup holds fewer than [workgroup_fill] threads (default from config
     [gpu_schedule_workgroup_fill] = 256), the loops just above the lane join it as further
@@ -1261,13 +1262,13 @@ val code_footprint : Low_level.t -> Set.M(Tnode).t * bool
     segment's traced store is filtered to — and whether it reads the merge buffer. *)
 
 val seedable_shared_target :
-  limits:Backend_intf.hardware_limits -> Low_level.optimized -> Tnode.t -> bool
+  limits:Device_description.hardware_limits -> Low_level.optimized -> Tnode.t -> bool
 (** Whether the GPU families could seed a shared twin at this destination precision. *)
 
 val may_keep_off_device :
   ?shared_target:(Tnode.t -> bool) ->
-  facts:Backend_intf.backend_facts ->
-  limits:Backend_intf.hardware_limits ->
+  facts:Device_description.backend_facts ->
+  limits:Device_description.hardware_limits ->
   Tnode.Placements.open_ ->
   Tnode.t ->
   Low_level.traced_array ->
@@ -1281,15 +1282,15 @@ val may_keep_off_device :
     kernel a compile emits, so a node larger than that limit cannot leave the device. [None] as the
     limit bounds nothing. *)
 
-val search_shaping_key_read : facts:Backend_intf.backend_facts -> string -> bool
+val search_shaping_key_read : facts:Device_description.backend_facts -> string -> bool
 (** Whether a search on a backend with [facts] can read the default pipeline's configuration key
     [key] (gh-ocannl-1331): the GPU-only keys ([automatic_gpu_schedule], [gpu_schedule_*], the lane
-    modes, [gpu_fission_keep_mapping]) exactly where {!Backend_intf.binds_hardware_grid} holds, the
-    CPU-only ones ([automatic_cpu_schedule], [cpu_schedule_min_work]) where
-    {!Backend_intf.renders_on_host_pool} does, and any other key everywhere.
+    modes, [gpu_fission_keep_mapping]) exactly where {!Device_description.binds_hardware_grid}
+    holds, the CPU-only ones ([automatic_cpu_schedule], [cpu_schedule_min_work]) where
+    {!Device_description.renders_on_host_pool} does, and any other key everywhere.
     [Autotune.search_shaping_key_read] adds the seeded plan's keys. *)
 
-val automatic_schedule_active : facts:Backend_intf.backend_facts -> bool
+val automatic_schedule_active : facts:Device_description.backend_facts -> bool
 (** Whether {!maybe_default_schedules} would apply a default preset on this backend rather than the
     identity: the backend binds Grid loops, the corresponding config gate ([automatic_gpu_schedule]
     / [automatic_cpu_schedule]) is on, and runtime kernel logging ([debug_log_from_routines]) is
@@ -1301,10 +1302,10 @@ val default_pipeline_fissions : unit -> bool
     default pipeline fissions into per-segment kernels (subject to {!automatic_schedule_active}), or
     applies the whole-routine default schedule instead. *)
 
-val scatter_packets_enabled : facts:Backend_intf.backend_facts -> bool
+val scatter_packets_enabled : facts:Device_description.backend_facts -> bool
 (** Whether the automatic fission pipeline uses row-owned packets for eligible scatters. *)
 
-val default_schedule_fingerprint : facts:Backend_intf.backend_facts -> string
+val default_schedule_fingerprint : facts:Device_description.backend_facts -> string
 (** A stable summary of the policy and configuration that shape the untuned default pipeline on this
     backend: the {!automatic_schedule_active} gate (["inactive"] when it is off — the untuned
     default is then the unscheduled serial form), the policy's version tags (bumped when a change
@@ -1318,7 +1319,7 @@ val zero_expansion :
   ?block_size:int ->
   ?min_parallel:int ->
   ?workgroup_fill:int ->
-  limits:Backend_intf.hardware_limits ->
+  limits:Device_description.hardware_limits ->
   Tnode.t list ->
   schedule
 (** The expand-and-annotate schedule {!maybe_default_schedules} applies to a fission segment of
@@ -1356,7 +1357,7 @@ val mapping_probe :
 (** [mapping_probe ?lane_trade kernel]: the probes, no lane trade unless given. *)
 
 val fission_keep_mapping :
-  is_gpu:bool -> limits:Backend_intf.hardware_limits -> mapping_probe option
+  is_gpu:bool -> limits:Device_description.hardware_limits -> mapping_probe option
 (** The [keep_mapping] probes {!maybe_default_schedules} passes to {!fission_scheduled}:
     {!default_gpu} at [limits] on a GPU backend while config [gpu_fission_keep_mapping] is on (the
     default), [None] otherwise -- with its lane geometry unless {!serial_lanes_for} is [Lanes_off],
@@ -1512,8 +1513,8 @@ val fission_replay :
     before returning or re-raising. *)
 
 val maybe_default_schedules_classified :
-  facts:Backend_intf.backend_facts ->
-  ?limits:Backend_intf.hardware_limits ->
+  facts:Device_description.backend_facts ->
+  ?limits:Device_description.hardware_limits ->
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   (Low_level.optimized list, refusal) Result.t
@@ -1521,18 +1522,18 @@ val maybe_default_schedules_classified :
     fission declines as [Error refusal] rather than raising {!Schedule_outcome.Cause_at}. *)
 
 val maybe_default_schedules :
-  facts:Backend_intf.backend_facts ->
-  ?limits:Backend_intf.hardware_limits ->
+  facts:Device_description.backend_facts ->
+  ?limits:Device_description.hardware_limits ->
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   Low_level.optimized list
 (** The implicit transform applied by backend [compile] when the caller passes no
     [?lowered_transform]: {!apply_classified} (op refusals stay typed) of {!default_gpu} on GPU
     backends, of {!cpu_preset} ({!default_cpu}, plus {!channel_vectors} under its gate) on CPU
-    backends, the identity otherwise. [limits] (default {!Backend_intf.no_hardware_limits}) should
-    be the compiling backend's {!Backend_intf.Backend_device_common.hardware_limits}. Disabled by
-    config [automatic_gpu_schedule=false] / [automatic_cpu_schedule=false] respectively, and skipped
-    when runtime kernel logging ([debug_log_from_routines]) is active, to keep logs serial and
+    backends, the identity otherwise. [limits] (default {!Device_description.no_hardware_limits})
+    should be the hardware limits reported by the compiling backend. Disabled by config
+    [automatic_gpu_schedule=false] / [automatic_cpu_schedule=false] respectively, and skipped when
+    runtime kernel logging ([debug_log_from_routines]) is active, to keep logs serial and
     deterministic. With kernel fission: the routine's top-level statements are partitioned into
     segments at the cross-workgroup dependency edges the default annotator's interference analysis
     would otherwise reject wholesale — materialized producer/consumer (and WAW/WAR) pairs of sibling
@@ -1563,14 +1564,14 @@ type resolved_bindings = {
   rb_thread_axes : (Indexing.symbol * Low_level.thread_slot) list;
   rb_deferred_lanes : Indexing.symbol list;
 }
-(** Per-program hardware bindings derived from {!Backend_intf.type-legality_facts}, an optional cc
-    pool-parallel [Grid] set, and a lowered kernel. Shared by finished-kernel legality
+(** Per-program hardware bindings derived from {!Device_description.type-legality_facts}, an
+    optional cc pool-parallel [Grid] set, and a lowered kernel. Shared by finished-kernel legality
     ({!check_resolved}) and [C_syntax]'s render context so the two cannot disagree on which axes
     bind, which slots are active, or which [Workgroup_reduce] lanes are deferred to the warp
     shuffle. *)
 
 val resolve_bindings :
-  facts:Backend_intf.legality_facts ->
+  facts:Device_description.legality_facts ->
   ?parallel_grid:Set.M(Indexing.Symbol).t ->
   Low_level.t ->
   resolved_bindings
@@ -1633,7 +1634,7 @@ type warp_reduce_decision =
           binding would race. *)
 
 val decide_warp_reduce :
-  facts:Backend_intf.legality_facts ->
+  facts:Device_description.legality_facts ->
   hardware_axes:Low_level.hardware_axis_info list ->
   loop_ranges:Affine.Loop_ranges.t ->
   dominating_guards:Low_level.scalar_arg list ->
@@ -1646,8 +1647,8 @@ val decide_warp_reduce :
 (** One pure warp-reduce decision over explicit inputs, shared by {!check_resolved} and [C_syntax]'s
     [try_warp_reduce]. *)
 
-(** Structured reasons a finished kernel is illegal for a given {!Backend_intf.type-legality_facts}.
-*)
+(** Structured reasons a finished kernel is illegal for a given
+    {!Device_description.type-legality_facts}. *)
 type legality_violation =
   | Parallel_violation of Low_level.parallel_violation
   | Pipeline_violation of pipeline_violation
@@ -1665,7 +1666,7 @@ type legality_violation =
 val legality_violation_message : legality_violation -> string
 
 val check_entry :
-  facts:Backend_intf.legality_facts ->
+  facts:Device_description.legality_facts ->
   Low_level.sealed_routine ->
   (bool, legality_violation) Result.t
 (** Stage A of finished-kernel validation: judges the pre-collapse scheduled kernel (parallel
@@ -1682,7 +1683,7 @@ val thread_storage :
     shared by all of them where it is decided [On_device], else private to each. *)
 
 val check_resolved :
-  facts:Backend_intf.legality_facts ->
+  facts:Device_description.legality_facts ->
   storage:(Tnode.t -> Low_level.thread_storage) ->
   ?bindings:resolved_bindings ->
   ?parallel_grid:Set.M(Indexing.Symbol).t ->
@@ -1701,7 +1702,8 @@ val check_resolved :
     that placement does not hold. *)
 
 (** Opaque attestation that a kernel passed finished-kernel legality under a specific
-    {!Backend_intf.type-legality_facts}. Exposes no mutable IR, placement table, or traced store.
+    {!Device_description.type-legality_facts}. Exposes no mutable IR, placement table, or traced
+    store.
 
     What [t] attests: {!Validated.check} ran Stage A ({!check_entry}), applied
     {!Low_level.guard_annotated_extents} for the backend's bound hardware kinds when not under
@@ -1718,7 +1720,9 @@ module Validated : sig
   type t
 
   val check :
-    facts:Backend_intf.legality_facts -> Low_level.optimized -> (t, legality_violation) Result.t
+    facts:Device_description.legality_facts ->
+    Low_level.optimized ->
+    (t, legality_violation) Result.t
 
-  val facts : t -> Backend_intf.legality_facts
+  val facts : t -> Device_description.legality_facts
 end

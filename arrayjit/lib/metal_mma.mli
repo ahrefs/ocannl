@@ -1,7 +1,8 @@
 (** Metal's [simdgroup_matrix] tables and text as pure functions of storage precisions and the
     numerics policy: the one combination resolver both mma hooks consult, the arm table
-    [Metal_backend] publishes ({!Backend_intf.codegen_capabilities.mma_arm}), the capability
-    descriptor ({!Backend_intf.mma_capability}) autotune seeds from, and the MSL the hooks render.
+    [Metal_backend] publishes ({!Device_description.codegen_capabilities.mma_arm}), the capability
+    descriptor ({!Device_description.mma_capability}) autotune seeds from, and the MSL the hooks
+    render.
 
     They live here, outside the [metal]-gated [Metal_backend], so they are tested wherever OCANNL
     builds, with no device ([test/operations/mma_format_arm_tables], gh-ocannl-1246). The backend
@@ -39,12 +40,12 @@ val mma_arm :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
-  Backend_intf.mma_arm option
+  scope:Device_description.mma_emission_scope ->
+  Device_description.mma_arm option
 (** {!mma_accumulator} projected to an arm, the same in both emission scopes (gh-ocannl-1153): the
     backend's [C_syntax.C_syntax_config.mma_arm]. *)
 
-val capability : Backend_intf.mma_capability
+val capability : Device_description.mma_capability
 (** The tile-MMA descriptor of an Apple7+ device. Its [mma_format_tiles] lists the STORAGE triples
     {!mma_accumulator} has an arm for; [test/operations/mma_format_arm_tables] checks the
     correspondence both ways under every numerics policy. *)
@@ -75,8 +76,8 @@ val operand_fragments :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
-  Backend_intf.mma_fragments option
+  scope:Device_description.mma_emission_scope ->
+  Device_description.mma_fragments option
 (** How {!k_loop_lines} brings the operands of a triple with an arm ({!mma_accumulator}) into
     registers: the {!tile} cube, each fragment once per reduction step, whole. The backend's
     [C_syntax_config.mma_operand_fragments]; [test/operations/mma_format_arm_tables] counts the
@@ -86,12 +87,12 @@ val operand_loads :
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   d_prec:Ops.prec ->
-  scope:Backend_intf.mma_emission_scope ->
+  scope:Device_description.mma_emission_scope ->
   ta:bool ->
   tb:bool ->
-  a:Backend_intf.mma_operand_place ->
-  b:Backend_intf.mma_operand_place ->
-  Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+  a:Device_description.mma_operand_place ->
+  b:Device_description.mma_operand_place ->
+  Device_description.mma_operand_load * Device_description.mma_operand_load
 (** [(Fragment_load, Fragment_load)]: Metal has no [ldmatrix] analogue — the hooks decline a
     swizzled operand, and every load {!k_loop_lines} emits is a whole-fragment [simdgroup_load]. The
     answer describes accepted calls, and is the same for precisions with no arm. The backend's

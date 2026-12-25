@@ -35,7 +35,7 @@ type launch_excess = {
   lx_phrase : string;
 }
 
-let launch_geometry_excess ~(limits : Backend_intf.hardware_limits) (geom : launch_geometry) :
+let launch_geometry_excess ~(limits : Device_description.hardware_limits) (geom : launch_geometry) :
     launch_excess option =
   let wg f = Option.map limits.max_workgroup_dims ~f in
   let requests what requested limit =
@@ -179,15 +179,16 @@ let checked_add_bytes ~what a b =
 (* gh-ocannl-1330: one workgroup-shared array's charge, its declared bytes rounded up to the
    backend's allocation granule — Metal allocates each [threadgroup] array in 4-byte units, so exact
    sizes summed under-count odd-length [half] tiles. An empty allocation declares nothing. *)
-let workgroup_allocation_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~what bytes =
-  let align = max 1 capabilities.Backend_intf.workgroup_allocation_alignment in
+let workgroup_allocation_bytes ~(capabilities : Device_description.codegen_capabilities) ~what bytes
+    =
+  let align = max 1 capabilities.Device_description.workgroup_allocation_alignment in
   checked_align_up_bytes ~what ~align bytes
 
 (* The gate and the seeding predictions lay out the same allocations, including the backend's
    tile-MMA scratch once per kernel (gh-ocannl-1255, gh-ocannl-2372). Each array may carry a node
    label so refusals inside {!workgroup_memory_bytes} name the offending node even when overflow
    happens during allocation rounding or start-alignment padding. *)
-let kernel_workgroup_bytes_labeled ~(capabilities : Backend_intf.codegen_capabilities)
+let kernel_workgroup_bytes_labeled ~(capabilities : Device_description.codegen_capabilities)
     ~workgroup_threads ~arrays ~mma_triples =
   let alloc_what = function
     | None -> "Schedule.workgroup_allocation_bytes"
@@ -201,9 +202,10 @@ let kernel_workgroup_bytes_labeled ~(capabilities : Backend_intf.codegen_capabil
     workgroup_allocation_bytes ~capabilities ~what:(alloc_what label) bytes
   in
   let scratch =
-    capabilities.Backend_intf.mma_kernel_workgroup_bytes ~workgroup_threads ~triples:mma_triples
+    capabilities.Device_description.mma_kernel_workgroup_bytes ~workgroup_threads
+      ~triples:mma_triples
   in
-  let align = capabilities.Backend_intf.workgroup_start_alignment in
+  let align = capabilities.Device_description.workgroup_start_alignment in
   if align <= 1 then
     List.fold arrays ~init:(alloc ~label:None scratch) ~f:(fun acc (label, bytes) ->
         checked_add_bytes ~what:(sum_what label) acc (alloc ~label bytes))
@@ -225,13 +227,13 @@ let kernel_workgroup_bytes_labeled ~(capabilities : Backend_intf.codegen_capabil
     in
     Int.max 0 (padded - trailing)
 
-let kernel_workgroup_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~workgroup_threads
-    ~arrays ~mma_triples =
+let kernel_workgroup_bytes ~(capabilities : Device_description.codegen_capabilities)
+    ~workgroup_threads ~arrays ~mma_triples =
   kernel_workgroup_bytes_labeled ~capabilities ~workgroup_threads
     ~arrays:(List.map arrays ~f:(fun bytes -> (None, bytes)))
     ~mma_triples
 
-let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
+let workgroup_memory_bytes ~(capabilities : Device_description.codegen_capabilities)
     (opt : Low_level.optimized) : int =
   let node_name tn = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
   let staged =
@@ -266,7 +268,7 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
         if not site.Low_level.lar_cross_simdgroup then None
         else
           let bytes p =
-            capabilities.Backend_intf.lane_all_reduce_workgroup_bytes ~extent:site.lar_extent
+            capabilities.Device_description.lane_all_reduce_workgroup_bytes ~extent:site.lar_extent
               ~prec:p
           in
           let tn = site.lar_local.Low_level.tn in
@@ -284,7 +286,8 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
       ~f:(fun site ->
         let tn = site.Low_level.wrc_cell in
         ( Some (node_name tn),
-          capabilities.Backend_intf.warp_reduce_workgroup_bytes ~extent:site.Low_level.wrc_extent
+          capabilities.Device_description.warp_reduce_workgroup_bytes
+            ~extent:site.Low_level.wrc_extent
             ~prec:(capabilities.accum_prec (prec tn)) ))
   in
   let workgroup_threads = Low_level.launch_block_threads (Low_level.launch_dims opt.llc) in
@@ -326,7 +329,8 @@ let thread_private_bytes (opt : Low_level.optimized) : int =
    [Autotune.Seam] (which this module cannot reuse: [Autotune] depends on it). The default is the
    identity and no configuration selects anything else. *)
 let gate_capabilities_seam :
-    (Backend_intf.codegen_capabilities -> Backend_intf.codegen_capabilities) Stdlib.Domain.DLS.key =
+    (Device_description.codegen_capabilities -> Device_description.codegen_capabilities)
+    Stdlib.Domain.DLS.key =
   Stdlib.Domain.DLS.new_key (fun () -> Fn.id)
 
 let with_gate_capabilities adjust ~f =
@@ -334,8 +338,8 @@ let with_gate_capabilities adjust ~f =
   Stdlib.Domain.DLS.set gate_capabilities_seam adjust;
   Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set gate_capabilities_seam prior)
 
-let check_hardware_limits_classified ~name ~(limits : Backend_intf.hardware_limits) ~capabilities
-    (opt : Low_level.optimized) : unit =
+let check_hardware_limits_classified ~name ~(limits : Device_description.hardware_limits)
+    ~capabilities (opt : Low_level.optimized) : unit =
   let capabilities = (Stdlib.Domain.DLS.get gate_capabilities_seam) capabilities in
   let exceeded resource ~requested ~limit detail =
     raise
