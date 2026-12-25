@@ -713,34 +713,18 @@ let record_persist_roles ctx id (comp : Asgns.comp) =
   if not (List.is_empty pr_persists && List.is_empty pr_recomputes) then
     Hashtbl.set ctx.ledger.persist_roles ~key:id ~data:{ pr_persists; pr_recomputes }
 
-(* The ledger, frontier and routine record of a link. *)
-let finish_link ctx comp wrapped
+let link_dependencies frontier
     {
-      lp_task = task;
-      lp_bindings = lowered_bindings;
-      lp_name = name;
       lp_inputs = backend_inputs;
-      lp_merge_buffer_input = merge_buffer_input;
       lp_outputs = backend_outputs;
-    }
-    {
-      rc_mma = mma;
-      rc_peel = peel;
-      rc_render = render;
-      rc_volatility = volatility;
-      rc_grid = grid;
-      rc_segments = segments;
-    } compiled_kernels =
-  (* Allocate unique ID from shared ledger *)
-  let id = ctx.ledger.next_id in
-  ctx.ledger.next_id <- id + 1;
-
+      lp_merge_buffer_input = merge_buffer_input;
+      _;
+    } =
   (* Use the backend routine's precise access sets for dependency tracking. [backend_inputs] =
      materialized read-only and read-before-write nodes. A merge-buffer input is a separate read of
      the transfer slab: it depends on the synthetic transfer routine recorded by [copy], not on a
      writer of the node's ordinary context buffer. [backend_outputs] = all materialized written-to
      nodes. *)
-  let frontier = ctx.frontier in
   let empty_int_set = Set.empty (module Int) in
 
   (* RAW: for each ordinary input, depend on its last writer. *)
@@ -768,18 +752,20 @@ let finish_link ctx comp wrapped
   in
 
   (* WAW + WAR: for each backend output, depend on last writer and all last readers *)
-  let deps =
-    Set.fold backend_outputs ~init:deps ~f:(fun deps tn ->
-        let deps =
-          match Map.find frontier.last_writer tn with
-          | Some writer_id -> Set.add deps writer_id
-          | None -> deps
-        in
-        match Map.find frontier.last_readers tn with
-        | Some readers -> Set.union deps readers
-        | None -> deps)
-  in
+  Set.fold backend_outputs ~init:deps ~f:(fun deps tn ->
+      let deps =
+        match Map.find frontier.last_writer tn with
+        | Some writer_id -> Set.add deps writer_id
+        | None -> deps
+      in
+      match Map.find frontier.last_readers tn with
+      | Some readers -> Set.union deps readers
+      | None -> deps)
 
+let register_fragments_and_advance ctx comp ~id
+    { lp_name = name; lp_inputs = backend_inputs; lp_outputs = backend_outputs; _ } =
+  let frontier = ctx.frontier in
+  let empty_int_set = Set.empty (module Int) in
   (* Build updated frontier (immutable — only in returned context) *)
   let new_last_writer =
     Set.fold backend_outputs ~init:frontier.last_writer ~f:(fun lw tn ->
@@ -822,22 +808,18 @@ let finish_link ctx comp wrapped
   let record nodes map =
     Set.fold nodes ~init:map ~f:(fun map tn -> Map.set map ~key:tn.Tn.uid ~data:(id, name))
   in
-  let new_frontier =
-    {
-      frontier with
-      last_writer = new_last_writer;
-      last_readers = new_last_readers;
-      owners;
-      lineage_routines = Set.add frontier.lineage_routines id;
-      grad_roles;
-      fetch_defined = record (forward_fetched frontier comp) frontier.fetch_defined;
-      overwriters = record (overwritten comp) frontier.overwriters;
-    }
-  in
+  {
+    frontier with
+    last_writer = new_last_writer;
+    last_readers = new_last_readers;
+    owners;
+    lineage_routines = Set.add frontier.lineage_routines id;
+    grad_roles;
+    fetch_defined = record (forward_fetched frontier comp) frontier.fetch_defined;
+    overwriters = record (overwritten comp) frontier.overwriters;
+  }
 
-  (* Register in shared ledger *)
-  Hashtbl.set ctx.ledger.routine_names ~key:id ~data:name;
-  let updated_ctx = derive ~frontier:new_frontier ctx wrapped in
+let register_link_buffers updated_ctx comp ~id ~merge_buffer_input =
   (* gh-ocannl-1781: the gradient buffers this routine resets and accumulates into without zeroing
      -- the ones its context holds; a gradient left [Local] or virtual lives within one run. *)
   (let key tn = buffer_key updated_ctx tn in
@@ -855,12 +837,47 @@ let finish_link ctx comp wrapped
              }))
    in
    if not (List.is_empty gb_resets && List.is_empty gb_accumulates) then
-     Hashtbl.set ctx.ledger.grad_buffers ~key:id ~data:{ gb_resets; gb_accumulates });
+     Hashtbl.set updated_ctx.ledger.grad_buffers ~key:id ~data:{ gb_resets; gb_accumulates });
   record_persist_roles updated_ctx id comp;
   Option.iter merge_buffer_input ~f:(fun _ ->
-      let _, transfer_id = Option.value_exn ~here:[%here] frontier.merge_buffer_writer in
-      Hashtbl.update ctx.ledger.merge_buffer_readers transfer_id ~f:(fun readers ->
-          (id, updated_ctx.context_id) :: Option.value readers ~default:[]));
+      let _, transfer_id =
+        Option.value_exn ~here:[%here] updated_ctx.frontier.merge_buffer_writer
+      in
+      Hashtbl.update updated_ctx.ledger.merge_buffer_readers transfer_id ~f:(fun readers ->
+          (id, updated_ctx.context_id) :: Option.value readers ~default:[]))
+
+(* The ledger, frontier and routine record of a link. *)
+let finish_link ctx comp wrapped
+    ({
+       lp_task = task;
+       lp_bindings = lowered_bindings;
+       lp_name = name;
+       lp_inputs = backend_inputs;
+       lp_merge_buffer_input = merge_buffer_input;
+       lp_outputs = backend_outputs;
+     } as payload)
+    {
+      rc_mma = mma;
+      rc_peel = peel;
+      rc_render = render;
+      rc_volatility = volatility;
+      rc_grid = grid;
+      rc_segments = segments;
+    } compiled_kernels =
+  (* Allocate unique ID from shared ledger *)
+  let id = ctx.ledger.next_id in
+  ctx.ledger.next_id <- id + 1;
+
+  (* Dependencies read the parent frontier. Only the returned lineage sees this routine as a
+     writer. *)
+  let deps = link_dependencies ctx.frontier payload in
+
+  let new_frontier = register_fragments_and_advance ctx comp ~id payload in
+
+  (* Register in shared ledger *)
+  Hashtbl.set ctx.ledger.routine_names ~key:id ~data:name;
+  let updated_ctx = derive ~frontier:new_frontier ctx wrapped in
+  register_link_buffers updated_ctx comp ~id ~merge_buffer_input;
 
   (* Required inputs for the initialization check below: the backend routine's materialized
      read-only / read-before-write nodes, resolved against this compile's placements (the
@@ -3171,6 +3188,84 @@ let from_host ctx (tn : Tn.t) (nd : Nd.t) : t =
   check_host_write_lasts ~fn:"from_host" ctx tn;
   upload ctx tn nd
 
+(* A same-backend merge transfer reads the source node immediately. If that source context was
+   obtained by compiling a writer but the writer has not run, device synchronization has no event to
+   wait for and the transfer would silently copy the old/zero buffer. This is a cross-lineage edge,
+   so it cannot live in the destination routine's integer dependency set; enforce it before
+   scheduling the transfer. *)
+let check_merge_source_ready src tn =
+  let current_writer = Option.bind (buffer_key src tn) ~f:(Map.find src.ledger.current_writers) in
+  let pending_writer =
+    match current_writer with
+    | Some Released_writer -> None
+    | Some (Routine_writer writer_id) when Set.mem src.ledger.executed writer_id -> None
+    | Some (Routine_writer writer_id) -> Some writer_id
+    | None when Set.mem src.initialized_nodes tn -> None
+    | None -> (
+        match Map.find src.frontier.last_writer tn with
+        | Some writer_id when not (Set.mem src.ledger.executed writer_id) -> Some writer_id
+        | _ -> None)
+  in
+  match pending_writer with
+  | Some writer_id ->
+      let writer_name =
+        Option.value (Hashtbl.find src.ledger.routine_names writer_id) ~default:"<unknown>"
+      in
+      failwith
+        (Stdlib.Format.asprintf
+           "Context.copy: cannot fill the merge buffer from node %a before source writer %s \
+            (id=%d) executes"
+           Tn.Debug_name.pp (Tn.debug_name tn) writer_name writer_id)
+  | _ -> ()
+
+(* The merge buffer is single-tenant. Compiling a consumer registers it against the current transfer
+   generation; overwriting before every such reader has executed would leave that consumer runnable
+   while changing the bytes it will read. *)
+let check_merge_destination_ready dst =
+  Option.iter dst.ledger.current_merge_buffer_writer ~f:(fun transfer_id ->
+      let readers =
+        Option.value (Hashtbl.find dst.ledger.merge_buffer_readers transfer_id) ~default:[]
+      in
+      let pending =
+        List.filter_map readers ~f:(fun (reader_id, _) ->
+            if Set.mem dst.ledger.executed reader_id then None else Some reader_id)
+        |> Set.of_list (module Int)
+      in
+      if not (Set.is_empty pending) then
+        let pending_names =
+          Set.to_list pending
+          |> List.map ~f:(fun reader_id ->
+              Printf.sprintf "%s (id=%d)"
+                (Option.value
+                   (Hashtbl.find dst.ledger.routine_names reader_id)
+                   ~default:"<unknown>")
+                reader_id)
+          |> String.concat ~sep:", "
+        in
+        failwith
+          (Printf.sprintf
+             "Context.copy: cannot overwrite the merge buffer before pending consumers execute: %s"
+             pending_names))
+
+(* [Context.copy] schedules transfers eagerly, so by the time it returns this synthetic routine is
+   executed. Keeping its id in the immutable destination frontier still gives a later merge-buffer
+   consumer the real read edge; it also preserves sibling-compilation semantics. *)
+let record_merge_transfer dst tn ~name =
+  (* gh-ocannl-1654: the retired transfer leaves no record behind -- its name included, so a long
+     merge loop keeps the ledger bounded. Its id is never reused: a consumer compiled against it
+     keeps depending on it, and is refused as depending on a superseded fill (see
+     [check_lineage_runnable]), the only kind of id the ledger forgets the name of. *)
+  Option.iter dst.ledger.current_merge_buffer_writer ~f:(fun old_transfer_id ->
+      dst.ledger.executed <- Set.remove dst.ledger.executed old_transfer_id;
+      Hashtbl.remove dst.ledger.merge_buffer_readers old_transfer_id;
+      Hashtbl.remove dst.ledger.routine_names old_transfer_id);
+  let transfer_id = dst.ledger.next_id in
+  dst.ledger.next_id <- transfer_id + 1;
+  Hashtbl.set dst.ledger.routine_names ~key:transfer_id ~data:name;
+  dst.ledger.executed <- Set.add dst.ledger.executed transfer_id;
+  dst.ledger.current_merge_buffer_writer <- Some transfer_id;
+  { dst with frontier = { dst.frontier with merge_buffer_writer = Some (tn, transfer_id) } }
+
 (** Copies [tn]'s device buffer from [src] into [dst] (or into [dst]'s stream's merge buffer for
     [~into_merge_buffer:Copy]), returning the updated destination context. When both contexts come
     from the same backend, {!Backends.pair_contexts} recovers type equality and the copy dispatches
@@ -3206,85 +3301,6 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
              (Stdlib.Format.asprintf "Context.copy: cannot fill the merge buffer with node %a: %s"
                 Tn.Debug_name.pp (Tn.debug_name tn) what)
   in
-  (* A same-backend merge transfer reads the source node immediately. If that source context was
-     obtained by compiling a writer but the writer has not run, device synchronization has no event
-     to wait for and the transfer would silently copy the old/zero buffer. This is a cross-lineage
-     edge, so it cannot live in the destination routine's integer dependency set; enforce it before
-     scheduling the transfer. *)
-  let check_merge_source_ready () =
-    let current_writer = Option.bind (buffer_key src tn) ~f:(Map.find src.ledger.current_writers) in
-    let pending_writer =
-      match current_writer with
-      | Some Released_writer -> None
-      | Some (Routine_writer writer_id) when Set.mem src.ledger.executed writer_id -> None
-      | Some (Routine_writer writer_id) -> Some writer_id
-      | None when Set.mem src.initialized_nodes tn -> None
-      | None -> (
-          match Map.find src.frontier.last_writer tn with
-          | Some writer_id when not (Set.mem src.ledger.executed writer_id) -> Some writer_id
-          | _ -> None)
-    in
-    match pending_writer with
-    | Some writer_id ->
-        let writer_name =
-          Option.value (Hashtbl.find src.ledger.routine_names writer_id) ~default:"<unknown>"
-        in
-        failwith
-          (Stdlib.Format.asprintf
-             "Context.copy: cannot fill the merge buffer from node %a before source writer %s \
-              (id=%d) executes"
-             Tn.Debug_name.pp (Tn.debug_name tn) writer_name writer_id)
-    | _ -> ()
-  in
-  (* The merge buffer is single-tenant. Compiling a consumer registers it against the current
-     transfer generation; overwriting before every such reader has executed would leave that
-     consumer runnable while changing the bytes it will read. *)
-  let check_merge_destination_ready () =
-    Option.iter dst.ledger.current_merge_buffer_writer ~f:(fun transfer_id ->
-        let readers =
-          Option.value (Hashtbl.find dst.ledger.merge_buffer_readers transfer_id) ~default:[]
-        in
-        let pending =
-          List.filter_map readers ~f:(fun (reader_id, _) ->
-              if Set.mem dst.ledger.executed reader_id then None else Some reader_id)
-          |> Set.of_list (module Int)
-        in
-        if not (Set.is_empty pending) then
-          let pending_names =
-            Set.to_list pending
-            |> List.map ~f:(fun reader_id ->
-                Printf.sprintf "%s (id=%d)"
-                  (Option.value
-                     (Hashtbl.find dst.ledger.routine_names reader_id)
-                     ~default:"<unknown>")
-                  reader_id)
-            |> String.concat ~sep:", "
-          in
-          failwith
-            (Printf.sprintf
-               "Context.copy: cannot overwrite the merge buffer before pending consumers execute: \
-                %s"
-               pending_names))
-  in
-  (* [Context.copy] schedules transfers eagerly, so by the time it returns this synthetic routine is
-     executed. Keeping its id in the immutable destination frontier still gives a later merge-buffer
-     consumer the real read edge; it also preserves sibling-compilation semantics. *)
-  let record_merge_transfer dst ~name =
-    (* gh-ocannl-1654: the retired transfer leaves no record behind -- its name included, so a long
-       merge loop keeps the ledger bounded. Its id is never reused: a consumer compiled against it
-       keeps depending on it, and is refused as depending on a superseded fill (see
-       [check_lineage_runnable]), the only kind of id the ledger forgets the name of. *)
-    Option.iter dst.ledger.current_merge_buffer_writer ~f:(fun old_transfer_id ->
-        dst.ledger.executed <- Set.remove dst.ledger.executed old_transfer_id;
-        Hashtbl.remove dst.ledger.merge_buffer_readers old_transfer_id;
-        Hashtbl.remove dst.ledger.routine_names old_transfer_id);
-    let transfer_id = dst.ledger.next_id in
-    dst.ledger.next_id <- transfer_id + 1;
-    Hashtbl.set dst.ledger.routine_names ~key:transfer_id ~data:name;
-    dst.ledger.executed <- Set.add dst.ledger.executed transfer_id;
-    dst.ledger.current_merge_buffer_writer <- Some transfer_id;
-    { dst with frontier = { dst.frontier with merge_buffer_writer = Some (tn, transfer_id) } }
-  in
   let same (type d r e) (impl : (d, r, e) Backends.backend_impl) (sctx : (d, r, e) BI.context)
       (dctx : (d, r, e) BI.context) =
     let (module Backend) = impl.Backends.bi_module in
@@ -3297,13 +3313,13 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
         (match into_merge_buffer with
         | BI.No -> ()
         | BI.Copy ->
-            check_merge_source_ready ();
-            check_merge_destination_ready ());
+            check_merge_source_ready src tn;
+            check_merge_destination_ready dst);
         Ir.Task.run r.BI.schedule;
         let dst = derive dst (rewrap r.BI.context) in
         match into_merge_buffer with
         | BI.No -> record_external_writes dst (Set.singleton (module Tn) tn)
-        | BI.Copy -> record_merge_transfer dst ~name:r.BI.name)
+        | BI.Copy -> record_merge_transfer dst tn ~name:r.BI.name)
     | None ->
         if not (Map.mem sctx.BI.ctx_buffers tn) then
           host_roundtrip "the node is absent from the source context"

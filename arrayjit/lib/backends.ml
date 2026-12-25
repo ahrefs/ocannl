@@ -1191,6 +1191,33 @@ module With_device_wedge_guard (Device : Lowered_backend) = struct
   let bounded_await = Some bounded_wait
 end
 
+let log_arena_savings ~name ~alias_spans gl =
+  if gl.gl_arena && log_buffer_aliasing () then
+    let _, bump_sizes =
+      plan_pool_segments ~cap:(pool_cap ()) ~what:"Backends.allocate_delta"
+        ~debug_name:(fun i ->
+          Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
+            (Tn.debug_name (fst (List.nth_exn gl.gl_group i))))
+        (layout_items gl.gl_group)
+    in
+    let dedicated = pool_bytes bump_sizes and total = pool_bytes gl.gl_pools in
+    let savings =
+      match (dedicated, total) with
+      | Some d, Some t ->
+          Printf.sprintf "%.1f%% saved" (100. *. Float.of_int (d - t) /. Float.of_int (max 1 d))
+      | _ -> "savings unknown"
+    in
+    let planned =
+      Option.value_map alias_spans ~default:0 ~f:(fun spans ->
+          List.count gl.gl_group ~f:(fun (key, _) -> Hashtbl.mem spans key))
+    in
+    Stdlib.Printf.eprintf
+      "buffer aliasing: %s: working pool %s bytes, dedicated packing %s bytes (%s; %d/%d nodes \
+       liveness-planned)\n\
+       %!"
+      name (pool_bytes_string total) (pool_bytes_string dedicated) savings planned
+      (List.length gl.gl_group)
+
 (* These stores have no loop to stage, privatize or split, no zero to expand and no scalar
    destination for a loop-free epilogue. Fission can separate stores but cannot separate a store's
    operands. A general nest has no such guarantee. *)
@@ -1616,34 +1643,12 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
             (List.dedup_and_sort !(tx.minted) ~compare:Int.compare))
     in
     let pack (gl : group_layout) ~(register : Tn.t -> alloc:(unit -> buffer_loc) -> unit) : unit =
+      (* Mint the whole group before any placement. Both allocation failures and upload failures
+         must unwind exactly the pools already recorded by this transaction. *)
       let pool_ids = allocate_group_pools tx device gl in
       List.iter2_exn gl.gl_group gl.gl_places ~f:(fun entry (index, offset) ->
           place entry ~pool_id:pool_ids.(index) ~offset ~register);
-      if gl.gl_arena && log_buffer_aliasing () then
-        let _, bump_sizes =
-          plan_pool_segments ~cap:(pool_cap ()) ~what:"Backends.allocate_delta"
-            ~debug_name:(fun i ->
-              Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
-                (Tn.debug_name (fst (List.nth_exn gl.gl_group i))))
-            (layout_items gl.gl_group)
-        in
-        let dedicated = pool_bytes bump_sizes and total = pool_bytes gl.gl_pools in
-        let savings =
-          match (dedicated, total) with
-          | Some d, Some t ->
-              Printf.sprintf "%.1f%% saved" (100. *. Float.of_int (d - t) /. Float.of_int (max 1 d))
-          | _ -> "savings unknown"
-        in
-        let planned =
-          Option.value_map alias_spans ~default:0 ~f:(fun spans ->
-              List.count gl.gl_group ~f:(fun (key, _) -> Hashtbl.mem spans key))
-        in
-        Stdlib.Printf.eprintf
-          "buffer aliasing: %s: working pool %s bytes, dedicated packing %s bytes (%s; %d/%d nodes \
-           liveness-planned)\n\
-           %!"
-          name (pool_bytes_string total) (pool_bytes_string dedicated) savings planned
-          (List.length gl.gl_group)
+      log_arena_savings ~name ~alias_spans gl
     in
     let passes () =
       (* Pass 2a: working delta -> context-owned pool(s), recorded directly. *)
@@ -1825,6 +1830,49 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
         | _ -> ());
         Stdlib.Printexc.raise_with_backtrace exn backtrace
 
+  let link_procedure context (code : code) ctx_buffers =
+    match code.proc with
+    | Either.First single ->
+        let bindings, schedule = link context single ctx_buffers in
+        (bindings, schedule, None)
+    | Either.Second { batch; count } ->
+        (* Fissioned routine: every segment kernel links against the routine's one ctx_buffers delta
+           and shares the one bindings assoc; the combined task launches the segments in order on
+           the routine's stream, whose FIFO ordering supplies the grid-wide synchronization at each
+           segment boundary (the same contract consecutive routines on one stream already rely
+           on). *)
+        let bindings, tasks = link_batch context batch ctx_buffers in
+        let tasks = Array.to_list tasks in
+        assert (List.length tasks = count);
+        (* Device-side ordering at each segment boundary: the cut is where the kernel-internal code
+           lacks grid-wide synchronization, so the stream must provide it. Queue FIFO alone is not
+           enough on Metal — command buffers over untracked resources may overlap in execution
+           (caught by test_random_histograms). Backends that can order the batch device-side more
+           cheaply (one Metal command buffer with a serial compute pass) provide
+           [sequence_segments]; the fallback chains an event per boundary: schedule each next
+           segment to wait for all work enqueued so far. No host blocking. *)
+        let schedule, release_hook =
+          match
+            sequence_segments context ~name:code.name ~bindings
+              ~uses_merge_buffer:(Option.is_some code.expected_merge_node)
+              tasks
+          with
+          | Some (fused, release) -> (fused, Some release)
+          | None ->
+              ( Task.Task
+                  {
+                    context_lifetime = tasks;
+                    description = "fissioned segments of " ^ code.name;
+                    work =
+                      (fun () ->
+                        List.iteri tasks ~f:(fun i t ->
+                            if i > 0 then will_wait_for context (all_work context.device);
+                            Task.run t));
+                  },
+                None )
+        in
+        (bindings, schedule, release_hook)
+
   let%debug3_sexp link context (code : code) =
     verify_prior_context ~placements:code.lowered.Low_level.optimize_ctx.placements
       ~ctx_arrays:context.ctx_buffers ~from_prior_context:code.from_prior_context;
@@ -1855,49 +1903,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           let ctx = code.lowered.Low_level.optimize_ctx in
           { ctx with placements = Tn.Placements.start ctx.placements }
         in
-        let bindings, schedule, release_hook =
-          match code.proc with
-          | Either.First single ->
-              let bindings, schedule = link context single ctx_buffers in
-              (bindings, schedule, None)
-          | Either.Second { batch; count } ->
-              (* Fissioned routine: every segment kernel links against the routine's one ctx_buffers
-                 delta and shares the one bindings assoc; the combined task launches the segments in
-                 order on the routine's stream, whose FIFO ordering supplies the grid-wide
-                 synchronization at each segment boundary (the same contract consecutive routines on
-                 one stream already rely on). *)
-              let bindings, tasks = link_batch context batch ctx_buffers in
-              let tasks = Array.to_list tasks in
-              assert (List.length tasks = count);
-              (* Device-side ordering at each segment boundary: the cut is where the kernel-internal
-                 code lacks grid-wide synchronization, so the stream must provide it. Queue FIFO
-                 alone is not enough on Metal — command buffers over untracked resources may overlap
-                 in execution (caught by test_random_histograms). Backends that can order the batch
-                 device-side more cheaply (one Metal command buffer with a serial compute pass)
-                 provide [sequence_segments]; the fallback chains an event per boundary: schedule
-                 each next segment to wait for all work enqueued so far. No host blocking. *)
-              let schedule, release_hook =
-                match
-                  sequence_segments context ~name:code.name ~bindings
-                    ~uses_merge_buffer:(Option.is_some code.expected_merge_node)
-                    tasks
-                with
-                | Some (fused, release) -> (fused, Some release)
-                | None ->
-                    ( Task.Task
-                        {
-                          context_lifetime = tasks;
-                          description = "fissioned segments of " ^ code.name;
-                          work =
-                            (fun () ->
-                              List.iteri tasks ~f:(fun i t ->
-                                  if i > 0 then will_wait_for context (all_work context.device);
-                                  Task.run t));
-                        },
-                      None )
-              in
-              (bindings, schedule, release_hook)
-        in
+        let bindings, schedule, release_hook = link_procedure context code ctx_buffers in
         let context = make_child ~ctx_buffers ~optimize_ctx context in
         (* gh-ocannl-1654: a failure from here on discards the child unreleased; its holds are given
            back so the delta's discard ([free_delta]) can reclaim the pools nothing else holds. *)
@@ -1938,6 +1944,40 @@ type retired_location = Pool of int | Location of Backend_intf.buffer_loc
 let debug_check_upload_arenas =
   lazy (Utils.get_global_flag ~default:false ~arg_name:"debug_check_upload_arenas")
 
+(* Called under the owners mutex. Releasing a shared pool trims only tenants no remaining tip holds.
+   Mark the pool released last so a refused free can be retried. *)
+let release_owned_pool ~on_retire ~free_pool (ctx : (_, _, _) context) pool_id =
+  let owners = ctx.upload_arenas.pool_owners in
+  if not (Set.mem ctx.released_pool_ids pool_id) then (
+    let tips = Option.value (Hashtbl.find owners pool_id) ~default:[ ctx.upload_tip ] in
+    let remaining = List.filter tips ~f:(fun tip -> not (phys_equal tip ctx.upload_tip)) in
+    if not (List.is_empty remaining) then (
+      Hashtbl.set owners ~key:pool_id ~data:remaining;
+      List.iter ctx.upload_arenas.arenas ~f:(fun a ->
+          if a.arena_pool_id = pool_id then (
+            let kept =
+              List.drop_while a.tenants ~f:(fun t ->
+                  not (List.exists remaining ~f:(fun tip -> holds_tenant !tip a t)))
+            in
+            (* The trimmed tail is room [upload_slot] hands out again, at the same locations
+               (gh-ocannl-1738). A zero-sized tenant can share a kept one's location, which
+               stays. *)
+            let trimmed = List.length a.tenants - List.length kept in
+            List.iter (List.take a.tenants trimmed) ~f:(fun t ->
+                if not (List.exists kept ~f:(fun k -> k.tenant_offset = t.tenant_offset)) then
+                  on_retire (Location { pool_id; offset = t.tenant_offset }));
+            a.tenants <- kept)))
+    else (
+      Resource_fault_injection.hit
+        ~artifact:(Pool { device_id = ctx.device.device_id; pool_id; constant = Some false })
+        Finalize_before_free;
+      free_and_forget_pool ctx.device ~free_pool pool_id;
+      on_retire (Pool pool_id);
+      Hashtbl.remove owners pool_id;
+      ctx.upload_arenas.arenas <-
+        List.filter ctx.upload_arenas.arenas ~f:(fun a -> a.arena_pool_id <> pool_id));
+    ctx.released_pool_ids <- Set.add ctx.released_pool_ids pool_id)
+
 let finalize ?(on_retire = fun (_ : retired_location) -> ()) ?user_hooks (type dev runner event)
     (module Backend : Backend with type dev = dev and type runner = runner and type event = event)
     (ctx : Backend.context) : unit =
@@ -1957,7 +1997,6 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) ?user_hooks (type d
           ~artifact:(Context_handle { device_id = ctx.device.device_id })
           Finalize_before_await;
         Backend.await ctx.device;
-        let owners = ctx.upload_arenas.pool_owners in
         let pools =
           owned_pool_ids ~device:ctx.device ~root:ctx.constant_root
             ~owned_elsewhere:(fun key ->
@@ -1965,43 +2004,7 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) ?user_hooks (type d
             ctx.ctx_buffers
         in
         Stdlib.Mutex.protect ctx.upload_arenas.owners_mutex (fun () ->
-            Set.iter pools ~f:(fun pool_id ->
-                if not (Set.mem ctx.released_pool_ids pool_id) then (
-                  let tips =
-                    Option.value (Hashtbl.find owners pool_id) ~default:[ ctx.upload_tip ]
-                  in
-                  let remaining =
-                    List.filter tips ~f:(fun tip -> not (phys_equal tip ctx.upload_tip))
-                  in
-                  if not (List.is_empty remaining) then (
-                    Hashtbl.set owners ~key:pool_id ~data:remaining;
-                    List.iter ctx.upload_arenas.arenas ~f:(fun a ->
-                        if a.arena_pool_id = pool_id then (
-                          let kept =
-                            List.drop_while a.tenants ~f:(fun t ->
-                                not (List.exists remaining ~f:(fun tip -> holds_tenant !tip a t)))
-                          in
-                          (* The trimmed tail is room [upload_slot] hands out again, at the same
-                             locations (gh-ocannl-1738). A zero-sized tenant can share a kept one's
-                             location, which stays. *)
-                          let trimmed = List.length a.tenants - List.length kept in
-                          List.iter (List.take a.tenants trimmed) ~f:(fun t ->
-                              if
-                                not
-                                  (List.exists kept ~f:(fun k -> k.tenant_offset = t.tenant_offset))
-                              then on_retire (Location { pool_id; offset = t.tenant_offset }));
-                          a.tenants <- kept)))
-                  else (
-                    Resource_fault_injection.hit
-                      ~artifact:
-                        (Pool { device_id = ctx.device.device_id; pool_id; constant = Some false })
-                      Finalize_before_free;
-                    free_and_forget_pool ctx.device ~free_pool pool_id;
-                    on_retire (Pool pool_id);
-                    Hashtbl.remove owners pool_id;
-                    ctx.upload_arenas.arenas <-
-                      List.filter ctx.upload_arenas.arenas ~f:(fun a -> a.arena_pool_id <> pool_id));
-                  ctx.released_pool_ids <- Set.add ctx.released_pool_ids pool_id))))
+            Set.iter pools ~f:(release_owned_pool ~on_retire ~free_pool ctx)))
   in
   (* gh-ocannl-1445, gh-ocannl-778, gh-ocannl-2547: the routines' release hooks (cached graph
      execs), once the pools are freed. Not part of [cleanup]: [ctx.finalized] stays committed when a
