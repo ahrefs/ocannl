@@ -202,7 +202,7 @@ let equal_outcome o1 o2 = String.equal (outcome_to_string o1) (outcome_to_string
 
 (* Solve [items] in [order]: one constraint per Stage 1 pass ([batched] puts them in one), after
    [pins], each fixing a variable to a value first. *)
-let solve ?(batched = false) ?(pins = []) items order =
+let solve ?(batched = false) ?(pins = []) ?(close_u = true) items order =
   let v = Row.get_var () and u = Row.get_var () and k = Row.get_var () in
   let vars = [ ("v", v); ("u", u); ("k", k) ] in
   let pins =
@@ -218,7 +218,7 @@ let solve ?(batched = false) ?(pins = []) items order =
     run
       (registered
       @ List.map [ Row.Stage2; Stage3 ] ~f:(fun s -> (s, []))
-      @ [ (Row.Stage4, [ close [ v; u; k ] ]) ]
+      @ [ (Row.Stage4, [ close (if close_u then [ v; u; k ] else [ v; k ]) ]) ]
       @ List.map closing ~f:(fun s -> (s, [])))
   with
   | Error _ -> Refused
@@ -232,12 +232,15 @@ let solve ?(batched = false) ?(pins = []) items order =
 
 let store_name items = String.concat ~sep:" ; " (List.map items ~f:(fun i -> i.name))
 let orders items = permutations (List.init (List.length items) ~f:Fn.id)
-let outcomes items = List.map (orders items) ~f:(solve items)
-let batch items = solve ~batched:true items (List.init (List.length items) ~f:Fn.id)
+let outcomes ?close_u items = List.map (orders items) ~f:(solve ?close_u items)
+
+let batch ?close_u items =
+  solve ?close_u ~batched:true items (List.init (List.length items) ~f:Fn.id)
 
 type store = { items : item list; outs : outcome list; batched : outcome Lazy.t }
 
-let store items = { items; outs = outcomes items; batched = lazy (batch items) }
+let store ?close_u items =
+  { items; outs = outcomes ?close_u items; batched = lazy (batch ?close_u items) }
 
 let bounded_outcomes_path () =
   let flag = "--dump-bounded-outcomes" in
@@ -404,7 +407,7 @@ let () =
           || String.is_prefix i.name ~prefix:"w(s1,k1"
           || String.is_prefix i.name ~prefix:"w(s2"))
   in
-  let stores = List.map (choose 2 pool @ choose 3 held) ~f:store in
+  let stores = List.map (choose 2 pool @ choose 3 held) ~f:(fun items -> store items) in
   let original =
     List.filter stores ~f:(fun { items; _ } ->
         List.for_all items ~f:(fun i -> not (String.is_prefix i.name ~prefix:"stride(")))
@@ -478,6 +481,28 @@ let () =
                           String.is_prefix b.name ~prefix:(Printf.sprintf "k >= %d " d)))
                 in
                 (store items, in_reach))))
+  in
+  (* The two impossible zero residuals below need a shared open [k] in the GLB trial. Keep these
+     named stores outside [pool] and the waiting-side bound rule's reach. Only the window has an
+     extent [u] to close; closing a dummy variable would invent a broadcast unit for the symbol. *)
+  let impossible_zero ~close_u name component =
+    let bound parts v k = ineq (Row.Concat ((Row.Var k :: parts) @ [ tagged 3 "rgb" ])) (Var v) in
+    ( store ~close_u
+        [
+          { name = "v >= [k; " ^ name ^ "; 3 rgb]"; mk = (fun v u k -> bound [ component u ] v k) };
+          { name = "v >= [k; 3 rgb]"; mk = (fun v _ k -> bound [] v k) };
+        ],
+      false )
+  in
+  let bounded_stores =
+    bounded_stores
+    @ [
+        impossible_zero ~close_u:false "sym(3)" (fun _ ->
+            let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+            Row.get_sym_dim sym);
+        impossible_zero ~close_u:true "w(k3 default)(u)" (fun u ->
+            window ~kernel:(tagged 3 Row.default_basis) (Var u));
+      ]
   in
   Option.iter dump_path ~f:(fun path -> dump_bounded_outcomes path bounded_stores);
   let bounded_accepted =
@@ -1141,20 +1166,83 @@ let () =
         (impossible_zero (fun () ->
              let o = Row.get_var () in
              (window ~kernel:(plain 3) (Var o), [ o ])));
-      (* Positive padding still takes the eager nested-stacking path after cancellation. *)
-      p "a residual pair after cancelling 2 still links eagerly"
-        (let solve ~first =
+      (* gh-ocannl-3052: cancelling a claim-free size preserves equality of sums, which is weaker
+         than equality of the components' unit tags. *)
+      let equation c x y = eq (Row.Concat [ Var x; c ]) (Row.Concat [ Var y; c ]) in
+      let positive = equation (plain 2) in
+      let stated a b check () =
+        let x = Row.get_var () and y = Row.get_var () in
+        (Row.empty_env, [ positive x y; eq (Var x) a; eq (Var y) b ], check x y)
+      in
+      every ~min:7 "mixed unit tags survive after cancelling 2"
+        (stated (plain 1) bcast1 (fun x y -> function
+          | Ok ([], env) -> var_is env x 1 Row.default_basis && var_is env y 1 Row.bcast_if_1
+          | _ -> false));
+      every ~min:7 "different sizes conflict after cancelling 2"
+        (stated (plain 1) (plain 2) (fun _ _ -> refused));
+      every ~min:7 "different names conflict after cancelling 2"
+        (stated (tagged 3 "a") (tagged 3 "h") (fun _ _ -> refused));
+      p "unsized pair links at settlement after cancelling 2"
+        (let x = Row.get_var () and y = Row.get_var () in
+         match run [ (Row.Stage1, [ positive x y ]); (Row.Stage2, []) ] with
+         | Ok ([], env) -> Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
+         | _ -> false);
+      let zero_orders = List.cartesian_product [ Row.default_basis; "rgb" ] [ false; true ] in
+      let zero_case ~size_first (basis, batched) =
+        let x = Row.get_var () and y = Row.get_var () in
+        let init = env_with ~emptiable:[ x ] () in
+        let size = eq (Var x) (tagged 0 basis) in
+        let cs = if size_first then [ size; positive x y ] else [ positive x y; size ] in
+        let batches =
+          if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+        in
+        (y, run ~init (batches @ [ (Row.Stage2, []) ]))
+      in
+      p_all ~min:4
+        "cancelling 2 shares empty permission and preserves a forced zero claim given the equation \
+         first"
+        zero_orders ~f:(fun ((basis, _) as case) ->
+          match zero_case ~size_first:false case with
+          | y, Ok ([], env) -> var_is env y 0 basis
+          | _ -> false);
+      (* Size first folds [x; 2] before cancellation can expose the pair to permission sharing. *)
+      p_all ~min:4 "with zero first the plain residual waits and a missing named claim conflicts"
+        zero_orders ~f:(fun ((basis, _) as case) ->
+          match zero_case ~size_first:true case with
+          | y, Ok ([ Row.Dim_eq _ ], env) ->
+              String.equal basis Row.default_basis && not (Set.mem (Row.emptiable_vars env) y)
+          | _, Error msg ->
+              String.equal basis "rgb"
+              && String.is_substring msg ~substring:"conflicting dimension bases"
+          | _ -> false);
+      p "an open common component still refuses mixed units only equation-first"
+        (let solve first =
            let x = Row.get_var () and y = Row.get_var () in
-           let sum v = Row.Concat [ Var v; plain 2 ] in
-           let c = eq (sum x) (sum y) in
+           let pair = equation (Var (Row.get_var ())) x y in
            let sizes = [ eq (Var x) (plain 1); eq (Var y) bcast1 ] in
            run
              (List.map
-                (if first then c :: sizes else sizes @ [ c ])
+                (if first then pair :: sizes else sizes @ [ pair ])
                 ~f:(fun c -> (Row.Stage1, [ c ])))
          in
-         refused (solve ~first:true)
-         && match solve ~first:false with Ok ([], _) -> true | _ -> false);
+         refused (solve true) && match solve false with Ok ([], _) -> true | _ -> false);
+      p "cancelling open k links eagerly even when k later supplies a name"
+        (let x = Row.get_var () and y = Row.get_var () and k = Row.get_var () in
+         match run [ (Row.Stage1, [ equation (Var k) x y ]) ] with
+         | Ok ([], env) -> (
+             Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
+             &&
+             match
+               run ~init:env
+                 [
+                   (Row.Stage1, [ eq (Var k) (tagged 2 "rgb") ]);
+                   (Row.Stage1, [ eq (Var x) (plain 1) ]);
+                   (Row.Stage1, [ eq (Var y) (plain 1) ]);
+                 ]
+             with
+             | Ok ([], _) -> true
+             | _ -> false)
+         | _ -> false);
       every ~min:7 "incompatible named and plain bounds demote in every order" (fun () ->
           let k = Row.get_var () and v = Row.get_var () in
           ( Row.empty_env,

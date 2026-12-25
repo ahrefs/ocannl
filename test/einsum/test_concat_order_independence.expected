@@ -76,7 +76,14 @@ a Stage 4 batch checks the cancelled named component in either order: true
 zero settlement retains the named equation for a late conflict: true
 a rigid zero residual demotes matching named bounds through closing: true
 an impossible window residual demotes matching named bounds through closing: true
-a residual pair after cancelling 2 still links eagerly: true
+mixed unit tags survive after cancelling 2: true
+different sizes conflict after cancelling 2: true
+different names conflict after cancelling 2: true
+unsized pair links at settlement after cancelling 2: true
+cancelling 2 shares empty permission and preserves a forced zero claim given the equation first: true
+with zero first the plain residual waits and a missing named claim conflicts: true
+an open common component still refuses mixed units only equation-first: true
+cancelling open k links eagerly even when k later supplies a name: true
 incompatible named and plain bounds demote in every order: true
 unit sum and size four bounds demote in every order: true
 zero-residual bounds keep a shared claim or demote conflicting sums: true
