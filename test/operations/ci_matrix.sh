@@ -18,8 +18,10 @@
 # inputs, and executes the extracted checker and summary scripts against
 # hermetic stubs. Expressions, extra axes, alternate YAML/command forms, and
 # actions/upload-artifact's runtime implementation are outside this dialect.
-# Step-key reading (`step_keys`, shared by the harness shard check and the
-# windows-helper leg) accepts only four line forms in a 4-space step list:
+# Step-key reading (`named_step` + `step_keys`, shared by the harness shard
+# check and the windows-helper leg) extracts the complete step entry from
+# `workflow_steps` through the next `    - ` boundary (preserving intervening
+# comments) and accepts only four line forms in a 4-space step list:
 # blank or comment lines, value lines indented 7+ spaces, 6-space unquoted
 # `[A-Za-z_][A-Za-z0-9_-]*:` keys (colon at end of line or followed by a
 # space), and such a key after `    - ` on the step's first line; every other
@@ -565,6 +567,16 @@ def workflow_steps(text, job):
             zip(starts, [m.start() for m in starts[1:]] + [len(section[1])])]
 
 
+def named_step(text, job, name):
+    # Select the complete step entry from workflow_steps so intervening
+    # comments before the next `    - ` boundary cannot hide trailing keys.
+    header = '    - name: ' + name
+    matches = [step for step in workflow_steps(text, job)
+               if step.splitlines()[0] == header]
+    assert len(matches) == 1, 'step missing or repeated: ' + name
+    return matches[0]
+
+
 def dune_commands(step):
     if not re.search(r'^ +(?:- )?run:', step, re.M):
         return []
@@ -672,13 +684,13 @@ def harness_shards(text):
     n = len(shards)
     assert n > 1 and sorted(shards) == sorted('%d/%d' % (k, n) for k in range(1, n + 1)), \
         'harness shards must cover 1/N..N/N exactly once: %s' % shards
-    step = workflow_step(job, 'Run every gated leg and group alone')
+    step = named_step(text, 'harness-legs-alone', 'Run every gated leg and group alone')
     keys = step_keys(step, 'harness checker step')
     assert 'if' not in keys, \
         'every harness shard needs an unconditional checker step'
     assert 'continue-on-error' not in keys, \
         'harness checker step must not set continue-on-error'
-    assert keys == {'id', 'env', 'run'}, \
+    assert keys == {'name', 'id', 'env', 'run'}, \
         'harness checker step has unexpected keys: %s' % sorted(keys)
     assert re.findall(r'^      id: (.+)$', step, re.M) == ['run-legs'], \
         'harness checker step needs id: run-legs'
@@ -728,6 +740,19 @@ if leg == 'matrix':
     rejects_order(harness_shards, source.replace(checker_step, quoted_if, 1),
                   'a checker step with quoted if',
                   'unsupported key syntax:       "if": false')
+    upload_step_header = '    - name: Upload failed shell harness logs\n'
+    assert source.count(upload_step_header) == 1, 'harness upload step moved'
+    before_upload = source[:source.index(upload_step_header)].splitlines()[-1]
+    assert before_upload.startswith('    #'), \
+        'expected four-space comment before upload step: ' + before_upload
+    rejects_order(harness_shards,
+                  source.replace(upload_step_header, "      'continue-on-error': true\n" + upload_step_header, 1),
+                  'a checker step with quoted continue-on-error after comments',
+                  "unsupported key syntax:       'continue-on-error': true")
+    rejects_order(harness_shards,
+                  source.replace(upload_step_header, '      if: false\n' + upload_step_header, 1),
+                  'a checker step with if after comments',
+                  'needs an unconditional checker step')
 
     print('PASS per PR ci.yml runs the Dune-floor promotion harnesses and the CPU-torch tests, and nothing else')
     print('PASS per_pr_only dispatch runs the same job set as pull_request, turning off run, scheduled jobs, shard-balance and triage')
@@ -1526,10 +1551,9 @@ elif leg == 'windows-helper':
     win_shell = "'C:\\Progra~1\\Git\\bin\\bash.exe --noprofile --norc -eo pipefail {0}'"
 
     def check_windows_helper_step(text):
-        job = job_block(text, 'run')
-        step = workflow_step(job, 'Check mingw64 curl DLL compatibility (Windows)')
+        step = named_step(text, 'run', 'Check mingw64 curl DLL compatibility (Windows)')
         keys = step_keys(step, 'Windows curl DLL step')
-        assert keys == {'if', 'shell', 'run'}, \
+        assert keys == {'name', 'if', 'shell', 'run'}, \
             'Windows curl DLL step has unexpected keys: %s' % sorted(keys)
         cond = step_single_line(step, 'if', 'Windows curl DLL step')
         assert cond == "runner.os == 'Windows'", \
@@ -1549,9 +1573,11 @@ elif leg == 'windows-helper':
         return step, script, rewritten
 
     win_step, win_script, rewritten_script = check_windows_helper_step(source)
+    win_header = '    - name: Check mingw64 curl DLL compatibility (Windows)\n'
+    assert win_step.startswith(win_header), 'Windows curl DLL step header moved'
     for label, mutant, reason in (
             ('renamed step', source.replace(
-                '    - name: Check mingw64 curl DLL compatibility (Windows)\n',
+                win_header,
                 '    - name: Check mingw64 curl DLL compatibility (Renamed)\n', 1),
              'step missing or repeated'),
             ('runs on Linux', source.replace(
@@ -1585,11 +1611,14 @@ elif leg == 'windows-helper':
                 win_step, win_step.replace('-eo pipefail', '-e', 1), 1),
              'shell drifted'),
             ('unexpected step key', source.replace(
-                win_step, '      continue-on-error: true\n' + win_step, 1),
+                win_step, win_step.replace(win_header, win_header + '      continue-on-error: true\n', 1), 1),
              'unexpected keys'),
             ('quoted YAML step key', source.replace(
-                win_step, "      'continue-on-error': true\n" + win_step, 1),
+                win_step, win_step.replace(win_header, win_header + "      'continue-on-error': true\n", 1), 1),
              'unsupported key syntax'),
+            ('quoted YAML step key after four-space comment', source.replace(
+                win_step, win_step + "    # comment before next step\n      'continue-on-error': true\n", 1),
+             "unsupported key syntax:       'continue-on-error': true"),
             ('unrecognized /usr/bin path', source.replace(
                 win_step, win_step + '        /usr/bin/extra\n', 1),
              'unrewritten Windows/MSYS path'),
@@ -2428,6 +2457,15 @@ elif leg == 'harness-logs':
     rejects_order(check_harness_logs,
                   source.replace(checker_step, checker_step + "      'continue-on-error': true\n", 1),
                   'checker step with quoted continue-on-error',
+                  "unsupported key syntax:       'continue-on-error': true")
+    upload_step_header = '    - name: Upload failed shell harness logs\n'
+    assert source.count(upload_step_header) == 1, 'harness upload step moved'
+    before_upload = source[:source.index(upload_step_header)].splitlines()[-1]
+    assert before_upload.startswith('    #'), \
+        'expected four-space comment before upload step: ' + before_upload
+    rejects_order(check_harness_logs,
+                  source.replace(upload_step_header, "      'continue-on-error': true\n" + upload_step_header, 1),
+                  'checker step with quoted continue-on-error after comments',
                   "unsupported key syntax:       'continue-on-error': true")
 
     # Execute the extracted checker and summary scripts with hermetic stubs.
