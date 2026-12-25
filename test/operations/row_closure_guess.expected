@@ -48,6 +48,18 @@ a draw meeting a scalar stays one element: true
 a draw over a symbolic use site is refused, naming why: true
 so is a batched one, whose total the closed axis divides: true
 uniform1 is the route that sizes one: true
+pointwise rank one (prefix first) has six distinct draws matching both equal-marker twins: true
+pointwise rank one (suffix first) has six distinct draws matching both equal-marker twins: true
+pointwise rank two (prefix first) has six distinct draws matching both equal-marker twins: true
+pointwise rank two (suffix first) has six distinct draws matching both equal-marker twins: true
+independent reductions (prefix first) has six distinct draws matching both equal-marker twins: true
+independent reductions (suffix first) has six distinct draws matching both equal-marker twins: true
+rank two reductions (prefix first) has six distinct draws matching both equal-marker twins: true
+rank two reductions (suffix first) has six distinct draws matching both equal-marker twins: true
+first fixed (prefix first) has six distinct draws matching both equal-marker twins: true
+first fixed (suffix first) has six distinct draws matching both equal-marker twins: true
+second fixed (prefix first) has six distinct draws matching both equal-marker twins: true
+second fixed (suffix first) has six distinct draws matching both equal-marker twins: true
 uniform with only batch open mixed markers (prefix first) preserve six distinct draws: true
 uniform with only batch open mixed markers (suffix first) preserve six distinct draws: true
 uniform mixed markers (prefix first) preserve six distinct draws: true
@@ -68,3 +80,5 @@ packed parameter mixed markers (prefix first) preserve six distinct draws: true
 packed parameter mixed markers (suffix first) preserve six distinct draws: true
 a third consumer with an incompatible batch still permits scalar broadcast: true
 two and three block demands still share a one-block broadcast: true
+mixed pointwise batches sharing a counter still broadcast one block: true
+equal cell counts with different ordered axes still broadcast: true
