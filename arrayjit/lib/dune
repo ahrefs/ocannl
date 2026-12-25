@@ -133,6 +133,9 @@
   schedule_outcome
   vector_file
   register_tile
+  ll_ir
+  canonical_render
+  ll_print
   low_level
   lowered_nests
   rewrite_kit

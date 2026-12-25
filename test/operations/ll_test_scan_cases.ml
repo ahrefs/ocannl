@@ -72,11 +72,14 @@ let () =
      (counts finder).traversals = 1 && assignments finder = 0);
   p "constructors of a nested t and of another recursive type do not widen the Assignments census"
     (assignments "let rec f = function Loop x -> f x | Wrap y -> f y | z -> z\n" = 0);
-  p_all "a Seq qualified by Low_level or an alias of it is Low_level's, in neither column"
+  p_all "a Seq qualified by Low_level, Ll_ir or their aliases is in neither column"
     [
       "module LL = Ir.Low_level\n\
        let rec flat = function LL.Seq (a, b) -> flat a @ flat b | s -> [ s ]\n";
       "let rec flat = function Ir.Low_level.Seq (a, b) -> flat a @ flat b | s -> [ s ]\n";
+      "module LL = Ir.Ll_ir\n\
+       let rec flat = function LL.Seq (a, b) -> flat a @ flat b | s -> [ s ]\n";
+      "let rec flat = function Ir.Ll_ir.Seq (a, b) -> flat a @ flat b | s -> [ s ]\n";
       "module LL = Ir.Low_level\n\
        module L2 = (LL : S)\n\
        let rec flat = function L2.Seq (a, b) -> flat a @ flat b | s -> [ s ]\n";
@@ -483,7 +486,7 @@ let () =
   let write path data = Out_channel.write_all (Stdlib.Filename.concat root path) ~data in
   List.iter [ "test"; "arrayjit"; "arrayjit/test"; "arrayjit/lib" ] ~f:(fun dir ->
       Unix.mkdir (Stdlib.Filename.concat root dir) 0o700);
-  write "arrayjit/lib/low_level.ml" declaration;
+  write "arrayjit/lib/ll_ir.ml" declaration;
   write "arrayjit/lib/assignments.ml" assignments_declaration;
   Unix.mkdir (Stdlib.Filename.concat root "test/support") 0o700;
   write "test/support/ll_builders.ml" builders_source;
@@ -706,6 +709,10 @@ let () =
     ~message:
       "recursive in Assignments.t: Block_comment, Seq):\ntest/new.ml -- assignments_traversals=1\n"
     (run ());
+  write "arrayjit/lib/ll_ir.ml" "include Ll_ir\n";
+  check "shipping scanner refuses an empty IR constructor set" ~exit:1
+    ~message:"arrayjit/lib/ll_ir.ml: no IR constructors found" (run ());
+  write "arrayjit/lib/ll_ir.ml" declaration;
   write "arrayjit/lib/assignments.ml" "type t = Noop | Accum_op of { lhs : int }\n";
   check "an Assignments.t declaring no nesting constructor is refused, not read as an empty census"
     ~exit:1

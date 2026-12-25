@@ -1,5 +1,4 @@
-(** Modules that run AFTER lowering: rendering a kernel, compiling it, dispatching it, and building
-    the cache identity itself.
+(** Modules that render, compile or dispatch lowered code, or build the cache identity itself.
 
     A key whose only reads live here is invisible to the canonical digest by construction.
     [schedule_cache.ml] belongs here for the same reason as the backends (Codex P2 on PR #337): it
@@ -41,5 +40,9 @@ let modules =
       "schedule_cache.ml";
       "schedule_transforms.ml";
       "schedule_presets.ml";
+      (* The analysis cache uses this walk during lowering too. A key read only while rendering the
+         digest cannot be carried by the code being digested. *)
+      "canonical_render.ml";
+      "ll_print.ml";
       "serial_workgroup.ml";
     ]

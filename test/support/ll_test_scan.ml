@@ -1,10 +1,10 @@
 open Base
-(** A deliberately syntactic ratchet, not a type checker. Constructor names are derived from
-    Low_level's t/scalar_t declarations, independent of qualifier spelling (including opens and
-    aliases). A same-named foreign constructor is conservatively counted. Expressions and patterns
-    are separate: one record construction or one recursive binding inspecting at least two distinct
-    IR constructors warrants the harness. Quoted fixtures and comments are not AST nodes. Adoption
-    is linking the harness AND calling into its IR surface ({!surface}); linking it for an operand
+(** A deliberately syntactic ratchet, not a type checker. Constructor names are derived from Ll_ir's
+    t/scalar_t declarations, independent of qualifier spelling (including opens and aliases). A
+    same-named foreign constructor is conservatively counted. Expressions and patterns are separate:
+    one record construction or one recursive binding inspecting at least two distinct IR
+    constructors warrants the harness. Quoted fixtures and comments are not AST nodes. Adoption is
+    linking the harness AND calling into its IR surface ({!surface}); linking it for an operand
     helper alone adopts nothing (gh-ocannl-1052). In {!surface}, exported module bindings come only
     from top-level [module], [module rec], and [include] of an earlier harness module, never from
     [open] (see {!surface} for the closed set of recognised forms and deliberate exclusions). This
@@ -443,8 +443,8 @@ let census ~constructors:(constructors, record_constructors) source =
     traversals = List.count (recursive_bindings structure) ~f:(low_level_traversal constructors);
   }
 
-(** The module names that denote [Low_level] in [structure]: [Low_level] itself (as the last
-    component of a path, [Ir.Low_level]) and every module alias bound in the file to such a path
+(** The module names that denote [Low_level] in [structure]: [Low_level] or [Ll_ir] as the last
+    component of a path and every module alias bound in the file to such a path
     ([module LL = Ir.Low_level], [let module L = LL in], through a signature constraint), to a
     fixpoint. File-wide, not scoped: an alias name bound to [Low_level] anywhere counts everywhere,
     which can only drop a pattern from the census-only column. *)
@@ -481,7 +481,7 @@ let low_level_modules structure =
     in
     if Set.length grown = Set.length known then known else close grown
   in
-  close (Set.singleton (module String) "Low_level")
+  close (Set.of_list (module String) [ "Low_level"; "Ll_ir" ])
 
 (** [assignments_census ~constructors ~recursive source]: the private traversals of [Assignments.t]
     in [source], a census column that requires nothing (no harness exists for that type). A
