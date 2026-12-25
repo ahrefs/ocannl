@@ -233,6 +233,10 @@ done
 # environment above, whose updates could set one.
 # shellcheck source=credential-env.sh
 . "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
+# shellcheck source=box-jobs.sh
+. "$here/box-jobs.sh" || die "cannot read $here/box-jobs.sh"
+# shellcheck source=batch-backends.sh
+. "$here/batch-backends.sh" || die "cannot read $here/batch-backends.sh"
 pl=$here/codegen-corpus-diff.pl
 [ -f "$pl" ] || die "cannot read $pl"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
@@ -309,11 +313,7 @@ resolve_backend() {
     raw=auto
   fi
   raw=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
-  case $raw in
-    sync_cc) printf 'cc' ;;
-    multicore_cc) printf 'multidev_cc' ;;
-    *) printf '%s' "$raw" ;;
-  esac
+  batch_canonical "$raw"
 }
 
 base_backend=$(resolve_backend "$base") || exit 2
@@ -322,10 +322,10 @@ if [ "$list" = 0 ] && { [ "$logged" = 1 ] || [ "$logged_only" = 1 ]; } && [ "$al
   logged_flag=--logged
   [ "$logged_only" = 0 ] || logged_flag=--logged-only
   for b in "$base_backend" "$head_backend"; do
-    case $b in
-      cuda | hip | metal | auto)
-        die "$logged_flag with GPU backend '$b' is refused (routine logging through device printf costs 13 to 22 minutes per alias -- hours for the corpus); run $logged_flag on cc instead (OCANNL_BACKEND=cc), or pass --allow-gpu-logged to override" ;;
-    esac
+    # Only auto and known GPUs trigger this guard. Leave unknown names to the revision under test.
+    if [ "$b" = auto ] || { batch_known_backend "$b" && ! box_jobs_cpu_backend "$b"; }; then
+      die "$logged_flag with GPU backend '$b' is refused (routine logging through device printf costs 13 to 22 minutes per alias -- hours for the corpus); run $logged_flag on cc instead (OCANNL_BACKEND=cc), or pass --allow-gpu-logged to override"
+    fi
   done
 fi
 

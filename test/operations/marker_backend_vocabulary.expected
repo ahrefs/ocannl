@@ -29,6 +29,9 @@ every named box_jobs_gpu_backend exclusion is an OCANNL GPU backend: true
 tools/box-jobs.sh box_jobs_gpu_backend is OCANNL's GPU backends minus its named Metal exclusion: true
 tools/box-jobs.sh box_jobs_cpu_backend is exactly OCANNL's accepted CPU backend names: true
 tools/machine-verify.sh --backend case is exactly empty plus OCANNL's canonical backends: true
+tools/machine-verify-far.sh resolution fallback lists exactly OCANNL's GPU backends: true
+tools/machine-verify-far.sh optional-library control lists exactly OCANNL's GPU backends: true
+tools/vendor-idents-check.sh backend case lists exactly OCANNL's GPU backends: true
 tools/affected-tests.sh valid_marker_backend is exactly OCANNL's canonical backends plus none: true
 tools/affected-tests.sh ocannl-backend-default validation is OCANNL's canonical backends: true
 tools/affected-tests.sh GPU stanza/default regexes are each OCANNL's GPU backends: true
