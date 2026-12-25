@@ -10,6 +10,13 @@
    loop back-edges poll too); a handler whose scope allocates nothing, and raises nothing from C, is
    not reached by the sweep.
 
+   [~functions] selects allocations with any listed frame on the stack ([Exact] for whole frame
+   names, [Substrings] for fragments including binding closures). Each listed name must occur,
+   including names sharing a stack. [~within] is the alternative for custom predicates with their
+   own coverage checks. Named fresh sweeps pass the list after the child step in argv. The parent
+   reads exactly one SWEEP_COUNT line (points, branch_ok, one seen bit per name in order) or
+   SWEEP_POINT line (fired, escaped, clean). Other stdout is unrelated.
+
    [~within] narrows the count to the allocations whose call stack satisfies it (innermost frame
    first, as [Printexc.Slot.name] spells them: [Unix.open_process_out]), so one function inside a
    large call can be swept without re-running the call once per allocation of the rest.
@@ -23,6 +30,7 @@
 open Base
 
 type 'a t = {
+  missing : string list;
   points : int;  (** How many allocations were swept. *)
   swallowed : int;
       (** Of the runs that fired, how many ended other than by the [Break] escaping. *)
@@ -40,6 +48,36 @@ let frame_names callstack =
 
 (* Whether some frame of the stack is the function [name]. *)
 let in_function name frames = List.exists frames ~f:(String.equal name)
+
+type functions = Exact of string list | Substrings of string list
+
+let requested = function
+  | None -> []
+  | Some (Exact [] | Substrings []) -> invalid_arg "Interrupt_sweep: empty function list"
+  | Some (Exact names | Substrings names) -> names
+
+let selection ~counting within spec =
+  let matches =
+    match spec with
+    | None | Some (Exact _) -> in_function
+    | Some (Substrings _) ->
+        fun substring frames -> List.exists frames ~f:(String.is_substring ~substring)
+  in
+  let functions = requested spec in
+  let missing = ref functions in
+  let record frames = missing := List.filter !missing ~f:(fun name -> not (matches name frames)) in
+  let within =
+    match (within, functions) with
+    | _, [] -> within
+    | Some _, _ -> invalid_arg "Interrupt_sweep: choose either within or functions"
+    | None, _ ->
+        Some
+          (fun frames ->
+            let selected = List.exists functions ~f:(fun name -> matches name frames) in
+            if counting && selected then record frames;
+            selected)
+  in
+  (within, record, missing)
 
 (* Starts sampling every allocation, handing [callback] whether [~within] selects it. *)
 let track within callback =
@@ -97,8 +135,15 @@ let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
   let clean = if !fired then after ~fired_at:!fired_at else true in
   { fired = !fired; escaped; clean; outcome }
 
-let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
+let run ?within ?functions ?points ?(after = fun ~fired_at:_ -> true) f =
   let t0 = Unix.gettimeofday () in
+  let within, record, missing = selection ~counting:false within functions in
+  (* A cleanup after a Break may allocate under a required name without ever being interrupted
+     there. Credit only the stack where the interrupt fired. *)
+  let after ~fired_at =
+    record fired_at;
+    after ~fired_at
+  in
   let rec go k ~swallowed ~unclean ~unreached =
     let r = run_point ?within ~after ~k f in
     let swallowed = if r.fired && not r.escaped then swallowed + 1 else swallowed in
@@ -106,6 +151,7 @@ let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
     match points with
     | None when not r.fired ->
         {
+          missing = !missing;
           points = k - 1;
           swallowed;
           unclean;
@@ -118,6 +164,7 @@ let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
         let unreached = if r.fired then unreached else unreached + 1 in
         if k >= n then
           {
+            missing = !missing;
             points = n;
             swallowed;
             unclean;
@@ -130,6 +177,7 @@ let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
   match points with
   | Some n when n < 1 ->
       {
+        missing = !missing;
         points = 0;
         swallowed = 0;
         unclean = 0;
@@ -141,9 +189,14 @@ let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
 
 (* At least one allocation was swept, every one was reached, and at every one the [Break]
    escaped. *)
-let escapes { points; swallowed; unreached; _ } = points > 0 && swallowed = 0 && unreached = 0
+let escapes { points; swallowed; unreached; missing; _ } =
+  points > 0 && swallowed = 0 && unreached = 0 && List.is_empty missing
+
+let report_missing site missing =
+  List.iter missing ~f:(fun name -> Stdio.eprintf "%s: no sampled allocation in %s\n%!" site name)
 
 let report site r =
+  report_missing site r.missing;
   Stdio.eprintf
     "%s: %d swept allocations, %d swallowed, %d unclean, %d unreached, %.2fs wall (not part of the \
      golden)\n\
@@ -167,6 +220,7 @@ let fresh_case ?within ?(after = fun ~fired_at:_ -> true) ~uninterrupted run =
   { within; after; uninterrupted; run }
 
 type fresh_result = {
+  missing : string list;
   points : int;
   swallowed : int;
   unclean : int;
@@ -181,7 +235,15 @@ let point_prefix = "SWEEP_POINT "
 
 let find_child_args argv =
   let rec loop = function
-    | tag :: case :: step :: _ when String.equal tag child_tag -> Some (case, step)
+    | tag :: case :: step :: functions when String.equal tag child_tag ->
+        let spec =
+          match functions with
+          | [] -> None
+          | "exact" :: names -> Some (Exact names)
+          | "substrings" :: names -> Some (Substrings names)
+          | _ -> invalid_arg "Interrupt_sweep: invalid child selector"
+        in
+        Some (case, step, spec)
     | _ :: rest -> loop rest
     | [] -> None
   in
@@ -190,27 +252,35 @@ let find_child_args argv =
 let maybe_run_child cases =
   match find_child_args Stdlib.Sys.argv with
   | None -> ()
-  | Some (case, step) -> (
+  | Some (case, step, functions) -> (
       match List.Assoc.find cases ~equal:String.equal case with
       | None ->
           Stdio.eprintf "interrupt_sweep: unknown fresh-process case %S\n%!" case;
           Stdlib.exit 2
       | Some make_case -> (
           let c = make_case () in
+          let within, _, missing =
+            selection ~counting:(String.equal step "count") c.within functions
+          in
           match step with
           | "count" ->
-              let points, outcome = count ?within:c.within c.run in
+              let points, outcome = count ?within c.run in
               let branch_ok = c.uninterrupted outcome in
               if not branch_ok then
                 Stdio.eprintf "interrupt_sweep[%s] count branch failed: %s\n%!" case
                   (match outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
-              Stdio.printf "%spoints=%d branch_ok=%d\n%!" count_prefix points
-                (Bool.to_int branch_ok);
+              let seen =
+                String.of_char_list
+                  (List.map (requested functions) ~f:(fun name ->
+                       if List.mem !missing name ~equal:String.equal then '0' else '1'))
+              in
+              Stdio.printf "%spoints=%d branch_ok=%d seen=%s\n%!" count_prefix points
+                (Bool.to_int branch_ok) seen;
               Stdlib.exit 0
           | k_str -> (
               match Int.of_string_opt k_str with
               | Some k when k >= 1 ->
-                  let r = run_point ?within:c.within ~after:c.after ~k c.run in
+                  let r = run_point ?within ~after:c.after ~k c.run in
                   if r.fired && not r.escaped then
                     Stdio.eprintf "interrupt_sweep[%s] point %d swallowed: %s\n%!" case k
                       (match r.outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
@@ -223,11 +293,10 @@ let maybe_run_child cases =
                   Stdio.eprintf "interrupt_sweep: invalid step %S\n%!" k_str;
                   Stdlib.exit 2)))
 
-let parse_kv line =
-  String.split line ~on:' ' |> List.filter_map ~f:(fun tok -> String.lsplit2 tok ~on:'=')
-
-let find_prefixed_line prefix text =
-  String.split_lines text |> List.find_map ~f:(String.chop_prefix ~prefix)
+let fields prefix stdout =
+  match String.split_lines stdout |> List.filter_map ~f:(String.chop_prefix ~prefix) with
+  | [ line ] -> String.split line ~on:' ' |> List.map ~f:(String.lsplit2 ~on:'=')
+  | _ -> []
 
 let env_with overrides =
   let same_key a b = if Stdlib.Sys.win32 then String.Caseless.equal a b else String.equal a b in
@@ -246,6 +315,20 @@ let temp_dir_env dir =
 
 let parse_flag = function "1" -> Some true | "0" -> Some false | _ -> None
 
+let parse_count functions = function
+  | Unix.WEXITED 0, stdout, _ -> (
+      match fields count_prefix stdout with
+      | [ Some ("points", n); Some ("branch_ok", flag); Some ("seen", seen) ]
+        when String.length seen = List.length functions
+             && String.for_all seen ~f:(function '0' | '1' -> true | _ -> false) -> (
+          match (Int.of_string_opt n, parse_flag flag) with
+          | Some points, Some branch_ok when points >= 0 && String.equal n (Int.to_string points) ->
+              let missing = List.filteri functions ~f:(fun i _ -> Char.equal seen.[i] '0') in
+              Some (points, branch_ok, missing)
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
+
 (* Run a fresh-process child once without sweeping (e.g., to populate a cache directory or probe a
    host capability). Fails closed: returns [true] only when the child exits 0 and reports
    [branch_ok=1]. *)
@@ -253,47 +336,33 @@ let warm_fresh ?(quiet = false) ?(with_child_env = fun f -> f None) ?(extra_args
   let res =
     with_child_env (fun env -> Fresh_process.run ?env (extra_args @ [ child_tag; case; "count" ]))
   in
-  let status, stdout, _ = res in
-  let ok =
-    match (status, find_prefixed_line count_prefix stdout) with
-    | Unix.WEXITED 0, Some rest -> (
-        let kv = parse_kv rest in
-        match Option.bind (List.Assoc.find kv ~equal:String.equal "branch_ok") ~f:parse_flag with
-        | Some true -> true
-        | _ -> false)
-    | _ -> false
-  in
+  let ok = match parse_count [] res with Some (_, true, _) -> true | _ -> false in
   if (not ok) && not quiet then Fresh_process.report ~label:(case ^ " (warm)") res;
   ok
 
-let run_fresh ?(with_child_env = fun f -> f None)
+let run_fresh ?functions ?(with_child_env = fun f -> f None)
     ?(with_child :
        ((string array option -> Unix.process_status * string * string) ->
        (Unix.process_status * string * string) * bool)
        option) ?(extra_args = []) ~case () =
   let t0 = Unix.gettimeofday () in
+  let args =
+    match functions with
+    | None -> []
+    | Some (Exact names) -> "exact" :: names
+    | Some (Substrings names) -> "substrings" :: names
+  in
+  let functions = requested functions in
   let spawn step =
-    let exec env = Fresh_process.run ?env (extra_args @ [ child_tag; case; step ]) in
+    let exec env = Fresh_process.run ?env (extra_args @ (child_tag :: case :: step :: args)) in
     match with_child with Some run -> run exec | None -> (with_child_env exec, true)
   in
   let count_res, _ = spawn "count" in
-  let status, stdout, _stderr = count_res in
-  let parsed_count =
-    match (status, find_prefixed_line count_prefix stdout) with
-    | Unix.WEXITED 0, Some rest -> (
-        let kv = parse_kv rest in
-        match
-          ( Option.bind (List.Assoc.find kv ~equal:String.equal "points") ~f:Int.of_string_opt,
-            Option.bind (List.Assoc.find kv ~equal:String.equal "branch_ok") ~f:parse_flag )
-        with
-        | Some points, Some branch_ok -> Some (points, branch_ok)
-        | _ -> None)
-    | _ -> None
-  in
-  match parsed_count with
+  match parse_count functions count_res with
   | None ->
       Fresh_process.report ~label:(case ^ " (count)") count_res;
       {
+        missing = functions;
         points = 0;
         swallowed = 0;
         unclean = 0;
@@ -301,21 +370,17 @@ let run_fresh ?(with_child_env = fun f -> f None)
         branch_ok = false;
         wall_seconds = Unix.gettimeofday () -. t0;
       }
-  | Some (points, branch_ok) ->
+  | Some (points, branch_ok, missing) ->
       if (not branch_ok) || points = 0 then
         Fresh_process.report ~label:(case ^ " (count)") count_res;
       let swallowed = ref 0 and unclean = ref 0 and unreached = ref 0 in
       for k = 1 to points do
         let step_res, post_clean = spawn (Int.to_string k) in
         let status, stdout, _stderr = step_res in
-        match (status, find_prefixed_line point_prefix stdout) with
-        | Unix.WEXITED 0, Some rest -> (
-            let kv = parse_kv rest in
-            match
-              ( Option.bind (List.Assoc.find kv ~equal:String.equal "fired") ~f:parse_flag,
-                Option.bind (List.Assoc.find kv ~equal:String.equal "escaped") ~f:parse_flag,
-                Option.bind (List.Assoc.find kv ~equal:String.equal "clean") ~f:parse_flag )
-            with
+        match (status, fields point_prefix stdout) with
+        | ( Unix.WEXITED 0,
+            [ Some ("fired", fired); Some ("escaped", escaped); Some ("clean", clean) ] ) -> (
+            match (parse_flag fired, parse_flag escaped, parse_flag clean) with
             | Some fired, Some escaped, Some clean ->
                 if not fired then Int.incr unreached
                 else (
@@ -333,6 +398,7 @@ let run_fresh ?(with_child_env = fun f -> f None)
             Fresh_process.report ~label:(Printf.sprintf "%s (crashed %d)" case k) step_res
       done;
       {
+        missing;
         points;
         swallowed = !swallowed;
         unclean = !unclean;
@@ -341,9 +407,11 @@ let run_fresh ?(with_child_env = fun f -> f None)
         wall_seconds = Unix.gettimeofday () -. t0;
       }
 
-let fresh_escapes { points; swallowed; unreached; _ } = points > 0 && swallowed = 0 && unreached = 0
+let fresh_escapes { points; swallowed; unreached; missing; _ } =
+  points > 0 && swallowed = 0 && unreached = 0 && List.is_empty missing
 
 let report_fresh site r =
+  report_missing site r.missing;
   Stdio.eprintf
     "%s: %d swept allocations, %d swallowed, %d unclean, %d unreached, %.2fs wall (not part of the \
      golden)\n\
