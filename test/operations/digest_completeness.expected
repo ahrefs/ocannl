@@ -27,6 +27,7 @@ schedule_cache.ml
 schedule_transforms.ml
 schedule_presets.ml
 canonical_render.ml
+ll_print.ml
 serial_workgroup.ml
 
 aggregate -- picks the values other keys take; each of those carries its own classification
@@ -235,7 +236,7 @@ execution-neutral -- debug artifacts and where they go: the files are written be
   log_buffer_aliasing
   log_memory_budget
   output_dlls_in_build_directory [read at codegen]
-  output_prec_in_ll_files
+  output_prec_in_ll_files [read at codegen]
   schedule_log_declines [read at codegen]
   schedule_log_launches
 
@@ -302,7 +303,7 @@ execution-neutral -- how many nvrtc programs a CUDA batch's kernel cache misses 
 
 execution-neutral -- identifier spelling in generated code and in printouts
   cd_ident_style
-  ll_ident_style
+  ll_ident_style [read at codegen]
   print_decimals_precision
 
 execution-neutral -- host-side execution mechanics: where buffers sit, how many devices a scheduler opens, how launches are issued, how initialization is seeded, how checkpoint payloads reach host memory. The kernels are unchanged, and every candidate of a search meets the same mechanics as every other
