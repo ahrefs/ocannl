@@ -21,16 +21,17 @@
 
    No [Untimed] field is read outside [device_description.ml] (record literals SET them; a field
    access or a binding record pattern READS), the accessor [Backend_intf.untimed_limits] is
-   referenced only from [autotune.ml], and inside [autotune.ml] no top-level definition
-   [Autotune.tune] reaches references one that (transitively) reaches the accessor -- past two
-   sanctions: the seeded plan, wherever a definition [tune] reaches that names the plan's digest
-   calls it, and the seeded transform only where the search-less fallback spells it, the fallback
-   called only from search-less branches or a path marked as not searching (gh-ocannl-1491,
-   gh-ocannl-1570; its section below states the forms it reads). The codegen-stage modules are
-   thereby covered by the first rule. The reach is a call graph over [autotune.ml]'s top-level
-   bindings and modules by name, which over-approximates (a local shadowing a top-level name adds an
-   edge), so it can refuse wrongly but not pass wrongly within the file; other modules cannot reach
-   the fields at all.
+   referenced only from [arrayjit/lib/autotune.ml] and [arrayjit/lib/autotune_ranking.ml]. Across
+   those two files no top-level definition [Autotune.tune] reaches references one that
+   (transitively) reaches the accessor -- past two sanctions: the seeded plan, wherever a definition
+   [tune] reaches that names the plan's digest calls it, and the seeded transform only where the
+   search-less fallback spells it, the fallback called only from search-less branches or a path
+   marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its section below states the forms it
+   reads). The codegen-stage modules are thereby covered by the first rule. The same two files may
+   reference the Reporting accessor, with no sanctioned route from the forbidden roots. The graph
+   reads both implementations as one structure, matching top-level bindings and modules by name
+   (including the final component of qualified references). Shadowing can add edges. It does not
+   resolve aliases or trace calls through other compilation units.
 
    The scan rules are pure functions over source text, run on synthetic violations and their nearest
    honest neighbours before the repository. *)
@@ -53,8 +54,7 @@ module Ast_traverse = Ppxlib.Ast_traverse
    [arrayjit/lib/autotune.ml] into [arrayjit/autotune/autotune.ml], so
    [Config_key_scan.structure_with_inlined_functors] no longer inlines [Make] on [autotune.ml]
    alone. Expand a top-level [module Make (D : ...) = struct ... end] functor's body into top-level
-   items so the intra-file call graph over [autotune.ml] still sees [tune], [model_default], and
-   [seeded_default]. *)
+   items so the call graph still sees [tune], [model_default], and [seeded_default]. *)
 let structure_of source =
   List.concat_map (Test_scan.Config_key_scan.structure_with_inlined_functors source) ~f:(fun item ->
       match item.pstr_desc with
@@ -1491,25 +1491,32 @@ let () =
       | reads ->
           eprintf "%s reads %s\n" f (String.concat ~sep:", " reads);
           false);
-  let is_core_autotune f = String.is_suffix f ~suffix:"arrayjit/lib/autotune.ml" in
-  p_all ~min:20 "only autotune.ml references the Untimed accessor"
-    (List.filter outside_description ~f:(Fn.non is_core_autotune))
-    ~f:(fun f ->
+  let core name = List.find sources ~f:(String.is_suffix ~suffix:("arrayjit/lib/" ^ name)) in
+  let autotune = core "autotune.ml" and ranking = core "autotune_ranking.ml" in
+  let outside =
+    List.filter outside_description ~f:(fun path ->
+        not (List.mem [ autotune; ranking ] (Some path) ~equal:(Option.equal String.equal)))
+  in
+  p_all ~min:20 "only autotune.ml and autotune_ranking.ml may reference the Untimed accessor"
+    outside ~f:(fun f ->
       let ok = not (references ~name:accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f accessor;
       ok);
-  p_all ~min:20 "only autotune.ml references the Reporting accessor"
-    (List.filter outside_description ~f:(Fn.non is_core_autotune))
-    ~f:(fun f ->
+  p_all ~min:20 "only autotune.ml and autotune_ranking.ml may reference the Reporting accessor"
+    outside ~f:(fun f ->
       let ok = not (references ~name:reporting_accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f reporting_accessor;
       ok);
-  let autotune = List.find sources ~f:is_core_autotune in
-  p "the scan reads arrayjit/lib/autotune.ml" (Option.is_some autotune);
-  Option.iter autotune ~f:(fun f ->
-      let source = read f in
-      p "autotune.ml references the Untimed accessor" (references ~name:accessor source);
-      p "autotune.ml references the Reporting accessor" (references ~name:reporting_accessor source);
+  let pair = Option.both autotune ranking in
+  p "the scan reads arrayjit/lib/autotune.ml and autotune_ranking.ml" (Option.is_some pair);
+  Option.iter pair ~f:(fun (driver, ranking) ->
+      let driver = read driver and ranking = read ranking in
+      p "autotune.ml references the Untimed accessor" (references ~name:accessor driver);
+      p "autotune_ranking.ml references the Reporting accessor"
+        (references ~name:reporting_accessor ranking);
+      (* Parse once per walk in a shared offset space: a sanctioned fallback site must not suppress
+         an unrelated edge at the same byte offset in the other file. *)
+      let source = ranking ^ "\n;;\n" ^ driver in
       p "mma_peak_leg reaches the Reporting accessor (the reach is not blind)"
         (List.mem
            (reached_readers ~root:"mma_peak_leg" ~reader:reporting_accessor source)
@@ -1540,7 +1547,7 @@ let () =
            (reached_readers ~root:"model_default" ~reader:accessor source)
            "model_default" ~equal:String.equal);
       p "tune is a top-level definition of autotune.ml"
-        (List.Assoc.mem (top_level_graph source) "tune" ~equal:String.equal);
+        (List.Assoc.mem (top_level_graph driver) "tune" ~equal:String.equal);
       p "tune takes the ?search flag its search-less branches test"
         (List.exists (structure_of source) ~f:(fun item ->
              match item.pstr_desc with

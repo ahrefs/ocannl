@@ -674,11 +674,11 @@ let raw_entries =
         "[scanner-refusal:393f73abc235553841f56b85cc181a23] hardware_limits";
         "[scanner-refusal:5758c6b0bfac3da1f8b557f4a46aabf0] device_description.ml";
         "[scanner-refusal:64b56bcb2b373a99c284d784f57d5856] device_description.ml";
-        "[scanner-refusal:ef99980e8fef8e93f88e9ada52db5875] autotune.ml";
-        "[scanner-refusal:eb09835831cfa5c8bfec24cfddb4cb71] autotune.ml";
-        "[scanner-refusal:190f5d5f9cf7b1a188c423cc9c9159e6] arrayjit/lib/autotune.ml";
+        "[scanner-refusal:c00ad28503d8667c0386c275682c4e6b] autotune_ranking.ml";
+        "[scanner-refusal:66af7c384c9be6fe1b46e7cbbfe33fce] autotune_ranking.ml";
+        "[scanner-refusal:311b1a56c5c5a403a03e5298b0cb1f58] arrayjit/lib/autotune.ml";
         "[scanner-refusal:887690bba79db7186f007c0ee3bc4d55] autotune.ml";
-        "[scanner-refusal:0fccc4731b902ce5dbc0c1a0ff5289f7] autotune.ml";
+        "[scanner-refusal:55fef3f03be9d57247e704275e759c02] autotune_ranking.ml";
         "[scanner-refusal:cabfbf0ca35a6bd413475c234f5cbd49] mma_peak_leg";
         "[scanner-refusal:00ed6f66ef1266b0be031d37ef0bbd03] autotune search ranking";
         "[scanner-refusal:02907ae08467c5deca8ec391bc107c00] model_default";
