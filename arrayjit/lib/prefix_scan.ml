@@ -304,7 +304,7 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
         let* v = lin_of_index dom i in
         note v
     | LL.Get (tn, idcs) -> (
-        if Option.is_some (Lazy.force tn.Tn.padding) then None
+        if Option.is_some (Tn.get_padding tn) then None
         else
           let* idcs =
             Idx.Index_vec.to_list idcs
@@ -526,7 +526,7 @@ let operand rt ~(y : Tn.t) ~pos rhs =
         | Some (dpos, n)
           when dpos < first (* ahead of the read it replaces, not only of the reduction *)
                && covers_whole n
-               && Option.is_none (Lazy.force tn.Tn.padding) -> (
+               && Option.is_none (Tn.get_padding tn) -> (
             match instantiate n idcs with Some body -> go dpos body | None -> (s, first))
         | _ -> (s, first))
     | _ -> (s, first)

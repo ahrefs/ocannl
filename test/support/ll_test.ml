@@ -1606,7 +1606,7 @@ let substitute ~(from : Tn.t) ~(to_ : Tn.t) (llc : LL.t) : LL.t =
     shape and padding, under the caller's [id]: every field a client can pass to [Tn.create], so
     nothing but its identity (its [uid]) tells it from [tn]. The forgery {!substitute} plants. *)
 let look_alike ~id (tn : Tn.t) =
-  let padding = Lazy.force tn.Tn.padding in
+  let padding = Tn.get_padding tn in
   let unpadded =
     match padding with
     | None -> Tn.dims_array tn

@@ -261,12 +261,17 @@ module Debug_name : sig
   (** Writes the debug name to an output channel (e.g. [Stdio.printf "%a" Debug_name.output]). *)
 end
 
+(** A snapshot of the margins at layout commitment. *)
+module Padding : sig
+  type t
+end
+
 type t = private {
   storage_prec : Ops.prec Utils.Lazy.t;
   dims : Indexing.Dims.t Utils.Lazy.t;
       (** Physical extents including padding. Forcing fixes them independently of the shape's
           arrays. Nodes created from padded data already have their dimensions at construction. *)
-  padding : (Ops.axis_padding array * float) option Utils.Lazy.t;
+  padding : (Padding.t * float) option Utils.Lazy.t;
       (** If the tensor node is pre-padded, this is the pair of (left padding, right padding) per
           axis and the padding/neutral value. Both the margins and the neutral value are part of the
           node's identity: they commit when this lazy is forced (the node's first compilation), the
@@ -389,6 +394,7 @@ val dims_without_padding : t -> int array
 (** Force the dimensions and return an independent array of semantic extents. *)
 
 val get_padding : t -> (Ops.axis_padding array * float) option
+(** Force padding and return an independent copy of the margins with their neutral value. *)
 
 val ndarray_backed : t -> bool
 (** An ndarray supplied this node's initial values and storage precision, so its forward has no

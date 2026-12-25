@@ -796,6 +796,10 @@ files.
   locked axis as a `Row_proj.committed_padding` carrying the node's label and
   `Tnode.layout_at_creation` (set only by `create_from_padded`), and the check keeps every entry
   of a class rather than their elementwise minimum, so it can name the one the demand exceeds.
+- Committed tensor-node margins are a snapshot (gh-ocannl-3082). `Tnode.Padding.t` hides the
+  stored array, and `Tnode.get_padding` returns a copy. Physical dimensions and the reshape
+  initializer use the same snapshot. A shape-derived padding lazy takes that snapshot when
+  forced, while an already-resolved input takes it at node creation.
 - Padded (`=`-mode) windows: max/tropical-family accumulations lower with clamped window bounds
   and demand NO margins (gh-504: `Row_proj.proj_env.clamp_padded`; interval-based range guards in
   `Assignments.to_low_level`); add-family keeps physical halos committed as tensor-node identity

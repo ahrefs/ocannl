@@ -38,7 +38,7 @@ let make_wrapped_x tag =
 let padding_to_string (tn : Ir.Tnode.t) =
   if not (Lazy.is_val tn.Ir.Tnode.padding) then "UNFORCED"
   else
-    match Lazy.force tn.Ir.Tnode.padding with
+    match Ir.Tnode.get_padding tn with
     | None -> "None"
     | Some (arr, elem) ->
         Printf.sprintf "[%s] elem=%s"

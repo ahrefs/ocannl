@@ -489,7 +489,7 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
     List.map tn_list ~f:(fun tn ->
         let prec = Lazy.force tn.Tn.storage_prec in
         let dims = Tn.dims_array tn in
-        let padding = Lazy.force tn.Tn.padding in
+        let padding = Tn.get_padding tn in
         let byte_length =
           compute_byte_length ~subject:("checkpoint tensor " ^ Tn.id tn) prec dims padding
         in
@@ -567,9 +567,9 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
             write_zero_padding oc (meta.offset - !cursor);
             (match entry with
             | `Existing (_, copy) -> copy ~buf:copy_buf oc
-            | `New (_, tn) ->
+            | `New (meta, tn) ->
                 let nd = Hashtbl.find_exn host_of tn.Tn.uid in
-                let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+                let padding = Option.map ~f:fst meta.padding in
                 let _n = Nd.write_payload_to_channel ?padding nd oc in
                 ());
             cursor := meta.offset + meta.byte_length))
@@ -685,7 +685,7 @@ let restore ~ctx ?mmap ?check_metadata t_set path =
                 if not (Ir.Indexing.Dims.equal_array tn_dims meta.dims) then
                   failwith ("restore: dimension mismatch for tensor " ^ Tn.id tn);
                 (* Verify padding matches *)
-                let tn_padding = Lazy.force tn.Tn.padding in
+                let tn_padding = Tn.get_padding tn in
                 let padding_equal =
                   match (tn_padding, meta.padding) with
                   | None, None -> true

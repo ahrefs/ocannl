@@ -330,10 +330,17 @@ module Debug_name = struct
   let output = Stdlib.Out_channel.output_string
 end
 
+module Padding = struct
+  type t = Ops.axis_padding array [@@deriving sexp_of]
+
+  let of_array margins : t = Array.copy margins
+  let to_array (margins : t) = Array.copy margins
+end
+
 type t = {
   storage_prec : Ops.prec Lazy.t;
   dims : Indexing.Dims.t Lazy.t;
-  padding : (Ops.axis_padding array * float) option Lazy.t;
+  padding : (Padding.t * float) option Lazy.t;
   precision_from_data : (bool[@sexp_drop_if fun _ -> true]);
   layout_at_creation : (bool[@sexp_drop_if fun _ -> true]);
   id : int;
@@ -411,7 +418,10 @@ let dims_without_padding tn =
       let dims = Lazy.force tn.dims in
       Indexing.Dims.map2_exn dims padding ~f:(fun dim { left; right } -> dim - left - right)
 
-let get_padding tn = Lazy.force tn.padding
+let get_padding tn =
+  Option.map (Lazy.force tn.padding) ~f:(fun (margins, neutral) ->
+      (Padding.to_array margins, neutral))
+
 let ndarray_backed tn = tn.precision_from_data
 
 (* The "n" prefix of numeric idents, qualified by the namespace when non-default: [n42] vs
@@ -1522,6 +1532,13 @@ let namespace_or_current = function
       ns
   | None -> !current_namespace
 
+let freeze_padding = Option.map ~f:(fun (margins, neutral) -> (Padding.of_array margins, neutral))
+
+let freeze_lazy_padding padding =
+  (* [is_val] also sees an in-progress force as settled. Defer that case until the node needs it. *)
+  try Stdlib.Lazy.map_val freeze_padding padding
+  with Lazy.Undefined -> Lazy.map padding ~f:freeze_padding
+
 (* tn.dims stores buffer-inclusive (padded) dimensions. *)
 let padded_dims ~id ~label ~unpadded_dims ~padding =
   lazy
@@ -1554,6 +1571,7 @@ let padded_dims ~id ~label ~unpadded_dims ~padding =
 let create ?(frontend = false) ?(kind = Computed) ?(zero_valid = false) ?slice_of ?namespace ?stated
     delayed_prec ~id ~label ~unpadded_dims ~padding () =
   let namespace = namespace_or_current namespace in
+  let padding = freeze_lazy_padding padding in
   let tn =
     make
       ~prec_cell:(Prec_cell.make ?stated delayed_prec)
@@ -1577,6 +1595,7 @@ let create_from_padded ?(frontend = false) ?(mutable_ = true) ?(zero_valid = fal
   let namespace = namespace_or_current namespace in
   let dims_val = Indexing.Dims.of_array (Nd.dims ndarray) in
   validate_padded_numel_contract ~id ~label dims_val;
+  let padding = freeze_padding padding in
   let tn =
     make
       ~prec_cell:(Prec_cell.make (Specified (Nd.get_prec ndarray)))
@@ -1595,6 +1614,7 @@ let create_with_reshape ?(frontend = false) ?(mutable_ = true) ?(zero_valid = fa
   let node_name = get_debug_name ~namespace ~id ~label () in
   let debug = "Host array for " ^ node_name in
   let prec_val = Nd.get_prec base_ndarray in
+  let padding = freeze_lazy_padding padding in
   let dims = padded_dims ~id ~label ~unpadded_dims ~padding in
   let checked_count ~what d =
     match checked_numel_list (Array.to_list d) with

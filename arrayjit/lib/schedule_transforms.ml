@@ -2432,7 +2432,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
              "Schedule.Stage: hoisted staging requires a known-constant source, got %a"
              Tn.Debug_name.pp (Tn.debug_name source))
       else
-        match Lazy.force source.Tn.padding with
+        match Tn.get_padding source with
         | Some _ ->
             refuse
               (Stdlib.Format.asprintf

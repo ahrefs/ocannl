@@ -1,0 +1,13 @@
+Writing the constructor input preserves the logical extent: true
+Writing the constructor input preserves the physical extent: true
+Writing the constructor input preserves the committed padding: true
+Writing the accessor result preserves the logical extent: true
+Writing the accessor result preserves the physical extent: true
+Writing the accessor result preserves the committed padding: true
+Writing the lazy input after forcing physical extents preserves the logical extent: true
+Writing the lazy input after forcing physical extents preserves the physical extent: true
+Writing the lazy input after forcing physical extents preserves the committed padding: true
+Writing already-forced reshape input preserves the logical extent: true
+Writing already-forced reshape input preserves the physical extent: true
+Writing already-forced reshape input preserves the committed padding: true
+Reshape initializes cells using the committed margins: true

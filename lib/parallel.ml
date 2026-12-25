@@ -17,7 +17,7 @@ let host_data (tn : Tn.t) =
   match Ir.Host_inits.find tn with
   | Some nd ->
       let nd = Lazy.force nd in
-      let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+      let padding = Option.map ~f:fst (Tn.get_padding tn) in
       (nd, padding)
   | None ->
       invalid_arg
@@ -59,7 +59,7 @@ let host_values (t : Tensor.t) : float array =
   match Ir.Host_inits.find tn with
   | Some nd ->
       let nd = Lazy.force nd in
-      let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+      let padding = Option.map ~f:fst (Tn.get_padding tn) in
       Nd.retrieve_flat_values ?padding nd
   | None ->
       invalid_arg
@@ -327,13 +327,13 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
   let host_buffer_of (tn : Tn.t) =
     Nd.create_array
       ~debug:(Stdlib.Format.asprintf "parallel host buffer for %a" Tn.pp_label_name tn)
-      (Lazy.force tn.Tn.storage_prec) ~dims:(Tn.dims_array tn) ~padding:(Lazy.force tn.Tn.padding)
+      (Lazy.force tn.Tn.storage_prec) ~dims:(Tn.dims_array tn) ~padding:(Tn.get_padding tn)
   in
   let read_ctx_values ~ctx ~stream (tn : Tn.t) =
     let nd = host_buffer_of tn in
     ignore (Backend.to_host ctx tn nd : bool);
     Backend.await stream;
-    let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+    let padding = Option.map ~f:fst (Tn.get_padding tn) in
     Nd.retrieve_flat_values ?padding nd
   in
   (* Upload a literal (ndarray-backed) tensor's host data into an existing device buffer. *)

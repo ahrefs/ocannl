@@ -89,7 +89,7 @@ let test_separate_copies () =
   let ctx, routine = Context.compile ctx combined Train.IDX.empty in
   (* The clamped pool leaves its operand unpadded; the copy commits the conv's neutral. *)
   Verdict.p "pool operand stays unpadded"
-    (match Lazy.force input.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
   printf "conv operand's committed neutral: %s\n%!" (padding_elem_to_string input_c.shape);
   let ctx = Context.run ctx routine in
   let pooled_v, conv_v = check_values ctx pooled conv_out in
@@ -123,7 +123,7 @@ let test_single_operation_padding () =
   let fwd_pooled = Train.forward pooled in
   let ctx, routine = Context.compile ctx fwd_pooled Train.IDX.empty in
   Verdict.p "sole-consumer pool leaves the operand unpadded"
-    (match Lazy.force input.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
 
   printf "\n=== First forward pass (single max-pool operation) ===\n%!";
   let ctx = Context.run ctx routine in

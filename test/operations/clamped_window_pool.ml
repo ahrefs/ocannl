@@ -45,7 +45,7 @@ let named name (comp : Asgns.comp) : Asgns.comp =
 let padding_to_string (tn : Ir.Tnode.t) =
   if not (Lazy.is_val tn.Ir.Tnode.padding) then "UNFORCED"
   else
-    match Lazy.force tn.Ir.Tnode.padding with
+    match Ir.Tnode.get_padding tn with
     | None -> "None"
     | Some (arr, elem) ->
         Printf.sprintf "[%s] elem=%s"
@@ -115,9 +115,9 @@ let () =
   pr "clamped pool = [%s]\n" (fa want);
   p_close "clamped values match the -inf-margins semantics" want [| -14.; -12.; -10.; -9. |] ~tol;
   p "operand stays unpadded"
-    (match Lazy.force x.Tensor.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding x.Tensor.value with None -> true | Some _ -> false);
   p "result stays unpadded"
-    (match Lazy.force y.Tensor.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding y.Tensor.value with None -> true | Some _ -> false);
   (match !observed with
   | Some (ifs, wheres, _) ->
       p "clamp is a single Where range guard, no statement If" (ifs = 0 && wheres = 1)
@@ -182,7 +182,7 @@ let () =
   (let ifs, _, _ = !bwd_census in
    p "backward scatter writes are If-guarded" (ifs > 0));
   p "differentiable operand stays unpadded"
-    (match Lazy.force bx.Tensor.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding bx.Tensor.value with None -> true | Some _ -> false);
 
   (* === 4: Inception-style sharing — a padded 0-neutral conv commits margins on the shared operand;
      the padded max-pool reads the same buffer clamped and never sees the 0-margins (all-negative
