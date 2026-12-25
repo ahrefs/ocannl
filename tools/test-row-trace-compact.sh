@@ -42,10 +42,12 @@ templ() { # V
   printf '    %stempl_v = (Row_var %s)\n' "$P" "$1"
   printf '   12.8ms / 12705791ns - debug templ_v end\n'
 }
-equation() { # RHS
+equation() { # RHS [STAGE] (older traces omit the stage on both calls)
   printf '  debug unify_row begin "fixture/row_solver.ml":5876:30: 7.63ms / 7629213ns\n'
+  if [ "$#" -eq 2 ]; then printf '   %sstage = %s\n' "$P" "$2"; fi
   printf '   %seq = ((%s)\n (%s))\n' "$P" "$V83" "$1"
   printf '   debug record_row_solution begin "fixture/row_solver.ml":5759:36: 7.7ms / 7697212ns\n'
+  if [ "$#" -eq 2 ]; then printf '    %sstage = %s\n' "$P" "$2"; fi
   printf '    %srows = ()\n' "$P"
   printf '    %sv = (Row_var 83)\n' "$P"
   printf '    %svalue = ((beg_dims ()) (dims ())\n (bcast Broadcastable))\n' "$P"
@@ -89,6 +91,12 @@ fixture() {
   echo " ${P}stage = Stage7"
   echo '14.5ms / 14499530ns - debug solve_inequalities end'
   equation "$BC"
+  equation "$BC" Stage2
+  # A different enclosing stage distinguishes precedence from filling in a missing stage.
+  echo ' debug process_constraint begin "fixture/row_solver.ml":8979:35: 14.6ms / 14600000ns'
+  echo "  ${P}stage = Stage1"
+  equation "$BC" Stage3
+  echo ' 14.7ms / 14700000ns - debug process_constraint end'
 }
 fixture >"$TMP/trace"
 P=
@@ -107,6 +115,10 @@ cat >"$TMP/want" <<'WANT'
 110 Stage6a 83 := <bc>
 121 ? ..83.. = <bc>
 124 ? 83 := <bc>
+131 Stage2 ..83.. = <bc>
+135 Stage2 83 := <bc>
+145 Stage3 ..83.. = <bc>
+149 Stage3 83 := <bc>
 WANT
 # The tool's verdict on a trace, into $out and $err, its status in rc.
 digest() { # TOOL TRACE
@@ -129,7 +141,7 @@ fi
 check_digest() { # TOOL [TRACE]
   digest "$1" "${2:-$TMP/trace}"
   [ "$rc" = 0 ] && cmp -s "$out" "$TMP/want" &&
-    grep -qF 'row-trace-compact: 6 solve_row_ineq, 5 distinct, 4 unify_row, 3 distinct, 4 record_row_solution, 3 distinct, 1 template mints, 0 unparsed' "$err"
+    grep -qF 'row-trace-compact: 6 solve_row_ineq, 5 distinct, 6 unify_row, 5 distinct, 6 record_row_solution, 5 distinct, 1 template mints, 0 unparsed' "$err"
 }
 check_in_file() { check_digest "$1" "$TMP/trace-in-file"; } # TOOL
 # A crash inside the call: the arguments are logged, no scope edge follows.
@@ -202,6 +214,8 @@ if harness_leg 'each call prints once per stage, each template once, one element
     'key = (stage, left, right)' 'key = (left, right)'
   control 'equations and solutions inherit the constraint stage' check_digest no-inheritance \
     'arguments["stage"] = stage' 'arguments["stage"] = "?"'
+  control 'the logged stage overrides a known constraint stage' check_digest prefer-inherited \
+    'arguments[name] = logged[2]' 'arguments[name] = stage if name == "stage" and stage != "?" else logged[2]'
   control 'a direct call cannot inherit a closed constraint stage' check_digest no-reset \
     'if line.rstrip().endswith(" - debug process_constraint end"):' 'if False:'
   control 'an empty pass cannot supply the stage of a direct call' check_digest any-stage \

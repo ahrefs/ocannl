@@ -5755,8 +5755,8 @@ let%debug5_sexp match_flanks ~stage origin ~(v : row_var) ~(r1 : row) ~(r2 : row
    result is the constraints that stay in flight as they are, then those the caller solves on top of
    them in the resulting environment: [ineqs], what [v]'s bounds and constraint say of [value], and
    what the solution's visit of the other entries emitted. *)
-let%debug5_sexp record_row_solution ~stage origin ~(rows : row list) (v : row_var) (value : row)
-    ((ineqs : constraint_ list), env) : constraint_ list * constraint_ list * _ =
+let%debug5_sexp record_row_solution ~(stage : stage) origin ~(rows : row list) (v : row_var)
+    (value : row) ((ineqs : constraint_ list), env) : constraint_ list * constraint_ list * _ =
   (* Flank unification can have solved a dimension variable that also occurs in [value]'s absorbed
      axes: re-substitute in the post-flank [env] before handing it to [apply_row_constraint],
      [visit_rows_for_row_solution], or [solve_row] ([apply_row_constraint] writes no [Solved_dim] or
@@ -5872,7 +5872,7 @@ let%debug5_sexp crossing_alignment ~origin
   Row_eq { r1 = row_of_var var prov; r2 = value; origin }
 
 (* Equate two rows, no broadcasting. Does not resolve inequalities. *)
-let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list * _ =
+let%debug5_sexp rec unify_row ~(stage : stage) origin (eq : t * t) env : constraint_ list * _ =
   let solve = solve_equation ~stage origin in
   let r1 = subst_row env @@ fst eq and r2 = subst_row env @@ snd eq in
   validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] r1;
