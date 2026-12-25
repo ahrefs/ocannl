@@ -1401,6 +1401,17 @@ let check_program ?name ?as_written ctx comp =
   check_shared_gradient_reset ?name ctx comp;
   check_no_literal_write ?name comp
 
+(* A view and a separate device buffer for the same slice cannot coexist. A transfer may introduce
+   the buffer either before or after the routine that would redirect its users. *)
+let check_slice_buffer ~fn plc tn =
+  Option.iter (Tn.Placements.alias_of_open plc tn) ~f:(fun (parent, _) ->
+      raise
+        (Utils.User_error
+           (Stdlib.Format.asprintf
+              "Context.%s: slice %a cannot have its own buffer and be a view of parent %a. \
+               Transfer the parent instead."
+              fn Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name parent))))
+
 let check_storage ?name ctx comp plc =
   check_no_fetch_overwrite ?name ~plc ctx comp;
   check_persists_kept ?name comp;
@@ -1413,12 +1424,13 @@ let check_storage ?name ctx comp plc =
   in
   Set.iter (Asgns.context_candidates comp.asgns) ~f:(fun tn ->
       match Tn.slice_of tn with
+      | Some _ when mem ctx tn -> check_slice_buffer ~fn:"compile" plc tn
       | Some (parent, _)
         when not
                (Set.mem defined tn
                || Option.is_some (Tn.Placements.alias_of_open plc tn)
                || Map.mem ctx.frontier.fetch_defined tn.uid
-               || mem ctx tn || inherits_computation ctx tn) ->
+               || inherits_computation ctx tn) ->
           raise
             (Utils.User_error
                (Stdlib.Format.asprintf
@@ -3344,7 +3356,9 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
   (* gh-ocannl-2022: before [pair_contexts] and any transfer construction, which may allocate. A
      merge-buffer fill writes the transient slab, not the node. *)
   (match into_merge_buffer with
-  | BI.No -> check_copy_lasts ~src ~dst tn
+  | BI.No ->
+      check_copy_lasts ~src ~dst tn;
+      check_slice_buffer ~fn:"copy" (placements dst) tn
   | BI.Copy -> ());
   (* The fallback also serves nodes with no device buffer in [src]: [to_host] reads host-init
      literals and recomputes virtual nodes. A merge buffer cannot be filled host-side, so [Copy]

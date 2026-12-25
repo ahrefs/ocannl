@@ -224,7 +224,8 @@ val compile :
       same rule.
     - {b Slice without a producer.} A routine using an [\@|] slice without its defining fetch must
       inherit a view or a copy from its own lineage. Compile the slice's forward first and pass the
-      returned context to the consumer. A placement preference alone supplies no value.
+      returned context to the consumer. A placement preference alone supplies no value. A slice that
+      already has a buffer from {!copy} cannot become a view in that context.
     - {b Write to a constant literal.} Hoisted packing and link-time initialization use the
       registered values of [Tnode.known_host_constant] nodes, including [Tensor.ndarray] literals,
       default [Operation.init] tensors and numbers. Writes through a slice or directly to the
@@ -335,6 +336,9 @@ val copy : ?into_merge_buffer:Ir.Backend_intf.merge_buffer_use -> src:t -> dst:t
     recomputable virtual nodes ({!to_host}). For a [Virtual] source with a device buffer, the
     transfer copies the buffer, including a host seed. Use {!to_host} to read the node's value
     according to its placement.
+
+    An ordinary copy into a confirmed slice view in [dst] raises [Utils.User_error]. Transfer the
+    parent instead. A merge-buffer fill writes separate storage and is unaffected.
 
     A copy into a node that a routine of [dst]'s lineage fetch-defines (a [Tensor.term_init] or
     literal with at most [limit_constant_fill_size] values, a range, an embedded symbol: every run

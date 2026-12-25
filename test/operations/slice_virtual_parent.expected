@@ -42,6 +42,10 @@ slice resolution leaves the shared parent undeclared: true
 only the view inherits the parent and batch index: true
 only the copy has its own readable buffer: true
 interleaved consumer and later reader select every row: true
+a device copy cannot write a detached buffer for the view: true
+a device copy into a fresh sibling supplies its own readable slice: true
+a later alias cannot detach a copied buffer: true
+re-admission sees the buffer copied since lowering: true
 the copy cannot be overwritten: true
 a sibling cannot read an unfetched slice: true
 a sibling cannot write an unfetched slice: true
@@ -52,6 +56,10 @@ slice resolution leaves the shared parent undeclared: true
 only the view inherits the parent and batch index: true
 only the copy has its own readable buffer: true
 interleaved consumer and later reader select every row: true
+a device copy cannot write a detached buffer for the view: true
+a device copy into a fresh sibling supplies its own readable slice: true
+a later alias cannot detach a copied buffer: true
+re-admission sees the buffer copied since lowering: true
 the copy cannot be overwritten: true
 a sibling cannot read an unfetched slice: true
 a sibling cannot write an unfetched slice: true

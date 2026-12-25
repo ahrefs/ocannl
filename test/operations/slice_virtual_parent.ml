@@ -428,6 +428,24 @@ let siblings ~copy_first =
   in
   p_all ~min:batches "interleaved consumer and later reader select every row"
     (List.init batches ~f:Fn.id) ~f:(fun row -> run alias row && run copy row);
+  let detached f =
+    match f () with
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:"view" && String.is_substring msg ~substring:"parent"
+    | _ -> false
+  in
+  p "a device copy cannot write a detached buffer for the view"
+    (detached (fun () -> Context.copy ~src:b ~dst:a slice));
+  let staged = Context.lower ~name:("svp_" ^ tag ^ "_before_copy") materialized program bindings in
+  let seeded = Context.copy ~src:b ~dst:materialized slice in
+  p "a device copy into a fresh sibling supplies its own readable slice"
+    (Context.mem seeded slice
+    && Array.equal Float.equal (Context.get_values seeded slice)
+         (expected_row ~offset:0. (batches - 1)));
+  p "a later alias cannot detach a copied buffer"
+    (detached (fun () -> compile seeded "detach" program bindings));
+  p "re-admission sees the buffer copied since lowering"
+    (detached (fun () -> Context.compile_lowered seeded staged));
   let refused ctx name comp fragment =
     match compile ctx name comp bindings with
     | _ -> false
