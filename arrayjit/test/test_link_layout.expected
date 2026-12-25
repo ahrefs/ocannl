@@ -1,1 +1,3 @@
 two aligned buffers fit exactly and the third starts a second pool: true
+a cache hit keeps its location and adds no pool bytes: true
+shared literals and rooted constants occupy separate pools: true
