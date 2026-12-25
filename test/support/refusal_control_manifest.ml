@@ -1156,7 +1156,7 @@ let raw_entries =
         "[scanner-refusal:fccffb542fab0ec734024940e42605cc] exempt_floors";
         "[scanner-refusal:4dde956f3421b7ae6e9cff871b40d8b4] floor reader raised";
         "[scanner-refusal:0f307832357ee7ca58b9798a86530dac] arguments the rule's";
-        "[scanner-refusal:53b71ea33a69d24c941985f4eb35406b] prints the claim";
+        "[scanner-refusal:20e9cdd58a5e96c8a13475cc181c721e] prints the claim";
         "[scanner-refusal:7d1962ff34bbe1ed7b89a535dc0cfd7e] exempted literals that";
         "[scanner-refusal:ad023891a3bd7827b3905292c487055b] claim-shaped literal any";
         "[scanner-refusal:e1354d390a356f0c79420c25232b0b42] planted canaries the";
@@ -1480,7 +1480,7 @@ let raw_direct_evidence =
       "verdict_ratchet refuses a run handed no source, exiting 1: true" );
     ( "verdict_ratchet.ml:f3e306858423827e6575d13a17d57af6",
       "verdict_ratchet refuses a corpus built to trip its refusals, exiting 1: true" );
-    ( "verdict_ratchet.ml:53b71ea33a69d24c941985f4eb35406b",
+    ( "verdict_ratchet.ml:20e9cdd58a5e96c8a13475cc181c721e",
       "verdict_ratchet refuses a corpus built to trip its refusals, exiting 1: true" );
     ( "verdict_ratchet.ml:7d1962ff34bbe1ed7b89a535dc0cfd7e",
       "verdict_ratchet refuses a corpus built to trip its refusals, exiting 1: true" );

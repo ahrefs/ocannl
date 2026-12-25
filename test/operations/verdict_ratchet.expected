@@ -1029,6 +1029,11 @@ the readers agree that a claim name the source binds is its own: true
 names the qualified remedy for a quantified claim past an open of another module: true
 omits the qualified remedy for a quantified claim past an open of a standard library: true
 names the qualified remedy when either alternative claim function is ambiguous: true
+directs a raw computed claim to Verdict.pf: true
+directs a claim-shaped Verdict.pf label to describe the claim: true
+keeps an opened pf when correcting its label: true
+keeps claimf silent on success when correcting its label: true
+shows the original label for a raw print shadowing pf: true
 every synthetic control has a row in the mutation-run manifest: true
 every control phrase in the mutation-run manifest names a live control: true
 synthetic control labels are pairwise distinct: true
