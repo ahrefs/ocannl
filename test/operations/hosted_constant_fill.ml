@@ -104,9 +104,9 @@ let () =
   (* Part 3 (gh-633 review round 1, both P2s): a 1-element zero literal broadcast to a matmul
      operand lowers as whole-node [Zero_out] with the default size limit, and
      [Train.set_materialized] flips the node's intent from [Effectively_constant] to [On_device], so
-     eligibility must ride the persistent [host_constant] marker. Under the same hardware-annotating
-     schedule, the [Zero_out] used to be rejected outright by [validate_parallel]'s
-     multi-threaded-kernel rule.
+     eligibility must ride the persistent literal kind. Under the same hardware-annotating schedule,
+     the [Zero_out] used to be rejected outright by [validate_parallel]'s multi-threaded-kernel
+     rule.
 
      A zero constant's CONTENT cannot discriminate by value — its expected cells equal the
      allocator/init sentinel by design (review round 2) — so the mechanism is asserted structurally:

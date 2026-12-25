@@ -1,11 +1,11 @@
 (* ahrefs/ocannl#1000 (row Y1): [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through
-   the pre-Slice-7 intent adapter) against the default policy as [Placement_policy_check.expected]
-   writes it out, for both decisions and [Refined] provenance.
+   the effective declaration) against the default policy as [Placement_policy_check.expected] writes
+   it out, for both decisions and [Refined] provenance.
 
    Covers: 1. Multi-pattern compiled corpus visiting every reachable placement state ([Virtual],
    [Never_virtual] small and large, [On_device], [Effectively_constant], [None]), checked before
    sealing and after compile. 2. Exhaustive synthetic matrix exercising every arm of the single
-   internal resolver ([resolve_node] / [legacy_intent_of_node]), including [Effectively_constant] +
+   internal resolver ([resolve_node] / [intent_of_node]), including [Effectively_constant] +
    observable, [Effectively_constant] + [Proposed_never_virtual], [Never_virtual] + observable /
    small / large / disabled stack threshold, [None] + observable / unobserved, entry-over-intent
    precedence, inherited overrides, and [update]'s rejection of an [Effectively_constant] entry. *)
@@ -24,6 +24,67 @@ let prov_a = Tn.Site "99:test-setup"
 let prov_b = Tn.Site "991:test-setup"
 let mk = Ll_test.node_factory ~first_id:80000 ~dims:[| 4 |] ()
 
+(* Compare each constructor to a separate node carrying the old writer's declaration. [PPC.expected]
+   alone would miss a mistaken role that moves get and seal together. *)
+let () =
+  let module P = Tn.Placements in
+  let minted role = Tn.Minted { role; by = prov_a } in
+  let legacy : (Tn.kind * Tn.memory_mode * Tn.provenance) list =
+    [
+      (Literal_constant { persistent = false }, Effectively_constant, Site "24:literal-constant");
+      (Literal_constant { persistent = true }, Effectively_constant, Site "24:literal-constant");
+      (Host_data { mutable_ = false }, On_device, Site "49:ndarray-backed");
+      (Host_data { mutable_ = true }, On_device, Site "49:ndarray-backed");
+      (Parameter, On_device, Site "241:param-value");
+      (minted Minted_virtual, Virtual, prov_a);
+      (minted Minted_scratch, Never_virtual, prov_a);
+      (minted Minted_local, Local, prov_a);
+      (minted Minted_device, On_device, prov_a);
+      (minted Minted_packed_constant, Effectively_constant, prov_a);
+    ]
+  in
+  let check tn request =
+    let transition =
+      try
+        Option.iter request ~f:(fun mode -> Tn.update_memory_mode tn mode prov_b);
+        `Accepted
+      with
+      | Invalid_argument _ -> `Incompatible
+      | Utils.User_error _ -> `Refused
+    in
+    let sealed = P.seal P.empty ~nodes:(Set.singleton (module Tn) tn) ~provenance:prov_b in
+    let proposal d = Result.is_ok (P.propose P.empty tn d prov_b) in
+    ( transition,
+      P.get P.empty tn,
+      P.seal_node P.empty tn,
+      P.decided sealed tn,
+      proposal Virtual,
+      proposal Local,
+      proposal On_device )
+  in
+  let cases =
+    List.cartesian_product legacy
+      (List.cartesian_product [ 4; 4096 ]
+         (List.cartesian_product [ true; false ] [ None; Some Tn.On_device; Some Tn.Virtual ]))
+  in
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      p_all "kinds match the legacy writers through requests, proposals and both seals" cases
+        ~f:(fun ((kind, mode, by), (size, (obs, request))) ->
+          let dims = [| size |] in
+          let a = mk ~kind ~dims "kind" and b = mk ~dims "legacy" in
+          Tn.update_memory_mode b mode by;
+          if obs then (
+            Tn.set_observable a;
+            Tn.set_observable b);
+          Option.is_none a.memory_mode_intent && Poly.equal (check a request) (check b request)));
+  let raw = mk "fixed_raw" in
+  p "a raw node is born fixed"
+    (match Tn.promote_to_parameter raw with
+    | () -> false
+    | exception Invalid_argument _ -> Tn.equal_kind (Tn.kind raw) Computed)
+
 (* 1. Multi-pattern compiled corpus covering parameters, ndarray inputs, literal constants,
    cap-materialized small and large [Never_virtual] nodes, virtualized intermediates, explicit
    [set_virtual]/[set_materialized], and undecided nodes. *)
@@ -35,6 +96,15 @@ let () =
       ()
   in
   let w_param = TDSL.param ~value:0.5 "ppe_param" ~output_dims:[ 4 ] () in
+  p "host data and parameters start settled on device"
+    (Tn.equal_kind (Tn.kind x_small.value) (Host_data { mutable_ = false })
+    && Tn.equal_kind (Tn.kind w_param.value) Parameter
+    && Ir.Schedule.settled_on_device Tn.Placements.empty x_small.value
+    && Ir.Schedule.settled_on_device Tn.Placements.empty w_param.value);
+  p "forcing a parameter virtual is refused at the request"
+    (match Ocannl.Train.set_virtual w_param.value with
+    | () -> false
+    | exception Invalid_argument _ -> true);
   let lit = NTDSL.number ~label:[ "ppe_lit" ] 3.0 in
   let lit_obs = NTDSL.number ~label:[ "ppe_lit_obs" ] 7.0 in
   Tn.set_observable lit_obs.Tensor.value;
@@ -133,7 +203,7 @@ let () =
         (Tn.equal_decision (Tn.Placements.seal_node plc_cap large_cap) Tn.On_device))
 
 (* 2. Exhaustive synthetic resolver matrix covering every arm of [resolve_node] and
-   [legacy_intent_of_node]. *)
+   [intent_of_node]. *)
 let () =
   let cases = ref [] in
   let entries = ref Tn.Placements.empty in

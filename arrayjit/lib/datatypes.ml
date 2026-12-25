@@ -336,16 +336,6 @@ type atomic_int = int Atomic.t
 (** The current value as a sexp. *)
 let sexp_of_atomic_int flag = sexp_of_int @@ Atomic.get flag
 
-(** Prepends [elem] to a sexp list, or pairs it with an atom. *)
-let sexp_append ~elem = function
-  | Sexp.List l -> Sexp.List (elem :: l)
-  | Sexp.Atom _ as e2 -> Sexp.List [ elem; e2 ]
-
-(** Whether [elem] equals the atom, or is a member of the list. *)
-let sexp_mem ~elem = function
-  | Sexp.Atom _ as e2 -> Sexp.equal elem e2
-  | Sexp.List l -> Sexp.(List.mem ~equal l elem)
-
 (** {2 Rendering a double as text (gh-ocannl-623, gh-ocannl-713)} *)
 
 (** [s] with any exponent's leading zeros removed, so that the rendering does not depend on which C

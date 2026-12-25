@@ -81,7 +81,7 @@ type seen = {
   rows : string;
   prec : Tn.delayed_prec;
   intent : (Tn.memory_mode * Tn.provenance) option;
-  owned : bool;
+  kind : Tn.kind;
   observable : bool;
   roots : bool * bool;
 }
@@ -93,15 +93,15 @@ let see (t : Tensor.t) =
       String.concat ~sep:" | "
         (List.map [ sh.batch; sh.input; sh.output ] ~f:(fun r -> Sexp.to_string (Row.sexp_of_t r)));
     prec = Tn.Prec_cell.get t.value.delayed_prec_unsafe;
-    intent = t.value.memory_mode_intent;
-    owned = t.value.context_owned;
+    intent = Tn.declared_mode t.value;
+    kind = Tn.kind t.value;
     observable = t.value.observable;
     roots = (Tensor.is_fwd_root t, Tensor.is_bprop_root t);
   }
 
 let same_seen a b =
-  String.equal a.rows b.rows && phys_equal a.prec b.prec && phys_equal a.intent b.intent
-  && Bool.equal a.owned b.owned
+  String.equal a.rows b.rows && phys_equal a.prec b.prec && Poly.equal a.intent b.intent
+  && Tn.equal_kind a.kind b.kind
   && Bool.equal a.observable b.observable
   && Poly.equal a.roots b.roots
 
@@ -627,6 +627,48 @@ let wrappers () =
   p "negative control: a re-run without the rewind grows them"
     (not (List.equal Poly.equal second third))
 
+let kind_lifetime () =
+  Tensor.unsafe_reinitialize ();
+  let initial = NTDSL.ndarray [| 3. |] ~output_dims:[ 1 ] () in
+  let tn = initial.value in
+  let reuse ?label:_ ?node_label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+    initial
+  in
+  let ck = Tensor.checkpoint () in
+  let old_kind = Tn.kind tn and old_mode = Tn.declared_mode tn in
+  Train.set_materialized tn;
+  let materialized = Tn.declared_mode tn in
+  let param = Tensor.param ~t:reuse "ck_kind" () in
+  p "parameter promotion keeps the node and drops literal constancy"
+    (phys_equal tn param.value
+    && Poly.equal (Tn.declared_mode tn) materialized
+    && Tn.equal_kind (Tn.kind tn) Parameter
+    && not (Tn.known_host_constant tn));
+  Tensor.rewind ck;
+  p "rewind restores the initializer's kind, declaration and write refusal"
+    (Tn.equal_kind (Tn.kind tn) old_kind
+    && Poly.equal (Tn.declared_mode tn) old_mode
+    && Tn.known_host_constant tn
+    && refused_with
+         (fun () -> Context.set_values (Context.cpu ()) tn [| 9. |])
+         ~substrings:[ "gh-ocannl-2021" ]);
+  let open_value = NTDSL.term ~output_dims:[ 1 ] () in
+  let v = open_value.value in
+  Tn.update_memory_mode v Never_virtual (Site "99:test-setup");
+  let stale = Tn.snapshot_open v in
+  Tn.promote_to_parameter v;
+  Tn.promote_to_parameter v;
+  p "open promotion supersedes a constraint and is idempotent"
+    (Ir.Schedule.settled_on_device Tn.Placements.empty v && Tn.equal_kind (Tn.kind v) Parameter);
+  Shape.finish_inference ();
+  let fixed f = match f () with () -> false | exception Invalid_argument _ -> true in
+  p "closure fixes the kind with the shape, even across direct restore"
+    (initial.shape.closed && open_value.shape.closed
+    && fixed (fun () -> Tn.promote_to_parameter tn)
+    && fixed (fun () -> Tn.restore_open stale)
+    && Tn.equal_kind (Tn.kind v) Parameter)
+
 (* {2 External handouts} *)
 
 let handouts () =
@@ -714,5 +756,6 @@ let () =
       carried_row ();
       lifecycle ();
       wrappers ();
+      kind_lifetime ();
       handouts ();
       fresh_comparison ()

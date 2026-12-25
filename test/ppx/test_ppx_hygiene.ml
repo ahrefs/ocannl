@@ -134,6 +134,7 @@ let run_cd_make_vb_nested_quotation () =
   let __cd_declared = 4 in
   let captured = ref None in
   let check t =
+    if Option.is_some !captured then failwith "zero_valid evaluated twice";
     captured := Some t;
     true
   in

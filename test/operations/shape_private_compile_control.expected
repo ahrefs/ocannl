@@ -38,12 +38,10 @@ reading and pattern-matching a tensor node's fields compiles: true
 assigning a tensor node's bounds is rejected as a private-type write: true
 assigning a tensor node's memory_mode_intent is rejected as a private-type write: true
 assigning a tensor node's observable is rejected as a private-type write: true
-assigning a tensor node's context_owned is rejected as a private-type write: true
-assigning a tensor node's host_constant is rejected as a private-type write: true
+assigning a tensor node's kind_cell is rejected as a private-type write: true
 assigning a tensor node's zero_valid is rejected as a private-type write: true
 assigning a tensor node's alias_of is rejected as a private-type write: true
 assigning a tensor node's slice_of is rejected as a private-type write: true
-assigning a tensor node's backend_info is rejected as a private-type write: true
 assigning a tensor node's code_name is rejected as a private-type write: true
 a record update of a tensor node is rejected as a private-type construction: true
 a record literal of a tensor node is rejected as a private-type construction: true

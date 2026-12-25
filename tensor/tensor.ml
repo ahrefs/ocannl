@@ -741,7 +741,11 @@ end = struct
     record_checkpoint ()
 end
 
-let () = Shape.set_on_closure (Boundary.record_checkpoint [@alert "-session_boundary"])
+let () =
+  Shape.set_on_closure (fun () ->
+      (* Reset and rewind also re-anchor the checkpoint, without closing shapes. *)
+      List.iter !open_nodes ~f:Tn.seal_kind;
+      (Boundary.record_checkpoint [@alert "-session_boundary"]) ())
 
 (* gh-ocannl-2954: a host-backed literal lowers to [Noop] and never forces a shape read during
    lowering, so [Train] entry points call this after compilation to close inference when any node of
@@ -1203,9 +1207,10 @@ let debug_gc_backprop_roots =
    ([note_open_node]). The Tnode creators' [frontend_unrecorded] alert is an error in this library
    and waived only here, so no other site of it can create a node that a rewind would miss. [init]
    is a value node's terminal data: it picks the creator and the host initialization. [zero_valid]
-   marks a gradient node, an accumulator whose correct entry value is zero. *)
-let create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ?(zero_valid = false) ~init
-    () =
+   marks a gradient or a declared accumulator whose correct entry value is zero. *)
+let create_node ?(kind = Tn.Computed) ?slice_of ?stated delayed_prec ~id ~label ~unpadded_dims
+    ~padding ?(zero_valid = false) ~init () =
+  let mutable_ = match kind with Tn.Host_data { mutable_ } -> mutable_ | _ -> true in
   let tn =
     match (init : Asgns.init_data option) with
     | Some (Broadcast value) ->
@@ -1213,39 +1218,37 @@ let create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ?(zero_v
            (gh-ocannl-333): it is registered in [Host_inits], so each context uploads it at link
            time. *)
         let tn =
-          (Tn.create [@alert "-frontend_unrecorded"]) ?stated delayed_prec ~id ~label ~unpadded_dims
-            ~padding ()
+          (Tn.create [@alert "-frontend_unrecorded"]) ~frontend:true ~kind ~zero_valid ?slice_of
+            ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
         in
-        Tn.update_memory_mode tn On_device (Site "49:ndarray-backed");
         register_constant_host_init tn [| value |];
         tn
     | Some (Reshape data) ->
         let tn, init =
-          (Tn.create_with_reshape [@alert "-frontend_unrecorded"]) ~id ~label ~unpadded_dims
-            ~padding ~from_padded:false ~base_ndarray:data ()
+          (Tn.create_with_reshape [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
+            ~zero_valid ~id ~label ~unpadded_dims ~padding ~from_padded:false ~base_ndarray:data ()
         in
         Ir.Host_inits.register tn init;
         tn
     | Some (Keep_shape_no_padding data) ->
         let tn, init =
-          (Tn.create_from_padded [@alert "-frontend_unrecorded"]) ~id ~label ~ndarray:data
-            ~padding:None ()
+          (Tn.create_from_padded [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
+            ~zero_valid ~id ~label ~ndarray:data ~padding:None ()
         in
         Ir.Host_inits.register tn init;
         tn
     | Some (Padded { data; padding = padding_spec; padded_value }) ->
         let padding = Some (padding_spec, padded_value) in
         let tn, init =
-          (Tn.create_from_padded [@alert "-frontend_unrecorded"]) ~id ~label ~ndarray:data ~padding
-            ()
+          (Tn.create_from_padded [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
+            ~zero_valid ~id ~label ~ndarray:data ~padding ()
         in
         Ir.Host_inits.register tn init;
         tn
     | None ->
-        (Tn.create [@alert "-frontend_unrecorded"]) ?stated delayed_prec ~id ~label ~unpadded_dims
-          ~padding ()
+        (Tn.create [@alert "-frontend_unrecorded"]) ~frontend:true ~kind ~zero_valid ?slice_of
+          ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
   in
-  if zero_valid then Tn.mark_zero_valid tn;
   note_open_node tn;
   tn
 
@@ -1376,7 +1379,8 @@ let follow_if_free ti tn prec =
 
 (* Allocates the value node, computes child embedding flags and parameters, and builds the initial
    tensor record ahead of [op_asn]. *)
-let create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~ordered_ts =
+let create_value_tensor ~kind ~zero_valid ~slice_of ~id ~label ~top_down_prec ~shape ~terminal_op
+    ~orig_ts ~ordered_ts =
   let delayed_prec =
     delayed_prec_for ~top_down_prec ~ordered_ts ~default:!default_value_prec (fun t -> Some t.value)
   in
@@ -1384,7 +1388,7 @@ let create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~
   let unpadded_dims = lazy_to_dims shape in
   let padding = lazy (Shape.to_padding shape) in
   let v =
-    create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding
+    create_node ~kind ~zero_valid ?slice_of ?stated delayed_prec ~id ~label ~unpadded_dims ~padding
       ~init:
         (match terminal_op with
         | Some (Shape.Data init) -> Some init
@@ -1546,9 +1550,9 @@ let assemble_backprop ~t ~g ~ordered_ts ~is_bck_root ~terminal_backprop ~project
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
    are built by [term] too (and [force_param_diff] gives them an empty backprop besides). Decided by
    the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate. *)
-let%track7_sexp op ~(label : Tn.Label.t) ~shape_logic ?terminal_op ?(terminal_backprop = false)
-    ~op_asn ~grad_asn ?(grad_spec = If_needed) ?(top_down_prec = false) make_shape
-    (orig_ts : t list) : t =
+let%track7_sexp op ~(label : Tn.Label.t) ~shape_logic ?(kind = Tn.Computed) ?(zero_valid = false)
+    ?slice_of ?terminal_op ?(terminal_backprop = false) ~op_asn ~grad_asn ?(grad_spec = If_needed)
+    ?(top_down_prec = false) make_shape (orig_ts : t list) : t =
   List.iter orig_ts ~f:(fun t ->
       if t.value.id >= session_state.next_id then (
         (* A trace's tensors have ids from a reserved range above every session id (gh-ocannl-1751):
@@ -1580,7 +1584,8 @@ let%track7_sexp op ~(label : Tn.Label.t) ~shape_logic ?terminal_op ?(terminal_ba
   (* Split subtensors by whether they use top-down precision inference *)
   let top_down_ts = List.filter ordered_ts ~f:(fun t -> t.top_down_prec) in
   let v, unpadded_dims, embedded_nodes, t =
-    create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~ordered_ts
+    create_value_tensor ~kind ~zero_valid ~slice_of ~id ~label ~top_down_prec ~shape ~terminal_op
+      ~orig_ts ~ordered_ts
   in
   (* The operation's shape update step is created only once [op_asn] has returned: the step carries
      the neutral element of the operation's accumulation, read off the assignments [op_asn] builds,
@@ -1802,12 +1807,13 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
        ())
     rhses_list
 
-let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
-    ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
-    ?input_axes ?output_axes ?deduced () : t =
+let%track7_sexp make_unop ~slice_idx ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn
+    ~grad_asn ?grad_spec t1 ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes
+    ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~projections in
-  op
+  let slice_of = Option.map slice_idx ~f:(fun idx -> (t1.value, idx)) in
+  op ?slice_of
     ~label:(combine_label ?op_label ~label ?node_label ())
     ~shape_logic:(Shape.Transpose (transpose_op, t1.shape))
     ~op_asn ~grad_asn ?grad_spec ?top_down_prec
@@ -1815,7 +1821,13 @@ let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~gra
        ())
     [ t1 ]
 
-let%track7_sexp term_with_batch_alignment ~batch_alignment ?init_data ?fetch_op ?grad_spec
+let unop = make_unop ~slice_idx:None
+
+(* Batch_slice also projects operands of ordinary computations. Only a slice fetch makes a view. *)
+let slice_unop batch_idx =
+  make_unop ~slice_idx:(Some batch_idx) ~transpose_op:(Shape.Batch_slice batch_idx) ~op_label:"@|"
+
+let%track7_sexp make_term ~kind ~zero_valid ~batch_alignment ?init_data ?fetch_op ?grad_spec
     ?(label = []) ?node_label ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims
     ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let terminal_op =
@@ -1851,23 +1863,37 @@ let%track7_sexp term_with_batch_alignment ~batch_alignment ?init_data ?fetch_op 
   (* [terminal_op] serves both node creation (in [op]) and shape inference. *)
   op
     ~label:(combine_label ~label ?node_label ())
-    ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec ~top_down_prec
-    make_shape []
+    ~kind ~zero_valid ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec
+    ~top_down_prec make_shape []
+
+let terminal_kind = function Some _ -> Tn.Host_data { mutable_ = true } | None -> Tn.Computed
+
+let term_with_batch_alignment ~batch_alignment ?init_data =
+  make_term ~kind:(terminal_kind init_data) ~zero_valid:false ~batch_alignment ?init_data
 
 let term = term_with_batch_alignment ~batch_alignment:`Prefix
+
+let zero_valid_term ~zero_valid ?init_data =
+  make_term ~kind:(terminal_kind init_data) ~zero_valid ~batch_alignment:`Prefix ?init_data
+    ?fetch_op:None ~grad_spec:Prohibit_grad
+
+let init_term ~batch_alignment ~mutable_ ~init_data =
+  make_term
+    ~kind:(Tn.Host_data { mutable_ })
+    ~zero_valid:false ~batch_alignment ~init_data ?fetch_op:None
+
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
 (* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
    ([bcast_if_1], the broadcast top) by default, so a scalar constant broadcasts into a parameter of
    any shape rather than fusing as a fixed atom. *)
 let literal ~node_label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
-  let t =
-    term ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
-      ~output_axes:[ (axis_basis, 1) ]
-      ()
-  in
-  Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
-  t
+  make_term
+    ~kind:(Tn.Literal_constant { persistent = false })
+    ~zero_valid:false ~batch_alignment:`Prefix ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[]
+    ~fetch_op
+    ~output_axes:[ (axis_basis, 1) ]
+    ()
 
 let%track7_sexp number ?(label = []) ?node_label ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
   let t =
@@ -1918,16 +1944,16 @@ let ndarray ?(batch_alignment = `Prefix) ?prec ?(grad_spec = Prohibit_grad) valu
   let init_data, fetch_op = constant_fill ?prec ~debug:"Tensor.ndarray" values in
   (* Ideally, while the shape is known, the deduced argument will be used for verification. *)
   let t =
-    term_with_batch_alignment ~batch_alignment ?init_data ?fetch_op ~grad_spec ?batch_dims
+    let kind =
+      match init_data with
+      | Some _ -> Tn.Host_data { mutable_ = false }
+      | None -> Tn.Literal_constant { persistent = true }
+    in
+    make_term ~kind ~zero_valid:false ~batch_alignment ?init_data ?fetch_op ~grad_spec ?batch_dims
       ?batch_axes ~node_label ?top_down_prec ?input_dims ?output_dims ?input_axes ?output_axes
       ?deduced ()
   in
   Option.iter prec ~f:(Tn.update_prec t.value);
-  Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
-  (* The ndarray-backed path mints the node [On_device] (provenance 49), so the update above cannot
-     stick as [Effectively_constant] there; the explicit marker carries the constancy (consumed by
-     hoisted operand packing, gh-ocannl-470). *)
-  Tn.set_host_constant t.value;
   (* gh-ocannl-633: a below-threshold literal keeps its in-kernel init (the recipe virtualization
      inlines), but its values are also registered as host-init data like the ndarray-backed path
      above the threshold: a lineage that materializes the node drops the in-kernel init and
@@ -2065,11 +2091,7 @@ let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = [
   let v = t.value in
   (* Parameters live on device and are materialized; CPU access (init, inspection) is on-demand via
      the context (gh-ocannl-333). *)
-  Tn.update_memory_mode v On_device (Site "241:param-value");
-  Tn.set_context_owned v;
-  (* A host-constant initializer becomes mutable with the parameter: its registered initial values
-     no longer justify literal host-write refusal or hoisted packing (gh-ocannl-2021). *)
-  Tn.clear_host_constant v;
+  Tn.promote_to_parameter v;
   (* Never_virtual audit resolution (context-scoped memory modes): parameter gradients carry
      observation intent, not a materialization requirement -- users print and inspect them, and the
      optimizer step's read is an ordinary cross-routine use the lineage can serve (a fused
@@ -2910,7 +2932,7 @@ let render_dag_payload ~retrieve ?entries_per_axis ~labels ~indices ~prefix tn =
   optional_payload ~retrieve tn
     ~present:(fun arr ->
       `Box (Nd.render_array ~brief:true ~prefix ?entries_per_axis ~labels ~indices arr))
-    ~missing:(fun () -> prefix ^ " " ^ Tn.(debug_memory_mode tn.memory_mode_intent))
+    ~missing:(fun () -> prefix ^ " " ^ Tn.(debug_memory_mode (declared_mode tn)))
 
 let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve :
     dag_plan -> PrintBox_utils.dag = function

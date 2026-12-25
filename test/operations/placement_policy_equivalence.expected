@@ -1,3 +1,7 @@
+kinds match the legacy writers through requests, proposals and both seals: true
+a raw node is born fixed: true
+host data and parameters start settled on device: true
+forcing a parameter virtual is refused at the request: true
 frontend corpus (before sealing): node domain is non-empty: true
 frontend corpus (before sealing): seal_node and seal decide what the policy says, and seal records why: true
 frontend corpus (before sealing): source placement entries and peek answers are untouched: true

@@ -130,8 +130,7 @@ let part1 () =
     ~f:Float.equal;
   (* Read first: state the routine starts from allocation's zero by declaration (an embedded node
      marked zero-valid, as [Train.sgd_one]'s momentum), which the required-input set leaves out. *)
-  let state = node "fof_state" in
-  Tn.mark_zero_valid state;
+  let state = node ~zero_valid:true "fof_state" in
   let ctx, routine = bump_routine state ~name:"fof_bump" in
   p "embedded state read first is no required input" (not (Set.mem routine.inputs state));
   p "embedded state read first is not written first" (not (Set.mem routine.written_first state));
@@ -143,8 +142,7 @@ let part1 () =
   p_all "declared state carries its value to the next run"
     (Array.to_list (Context.get_values (Context.run ctx routine) state))
     ~f:(Float.equal 2.);
-  let state = node "fof_seeded_state" in
-  Tn.mark_zero_valid state;
+  let state = node ~zero_valid:true "fof_seeded_state" in
   let ctx, routine = bump_routine state ~name:"fof_seeded_bump" in
   p_all "declared state keeps a seed"
     (Array.to_list

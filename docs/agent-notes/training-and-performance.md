@@ -62,7 +62,7 @@ files.
   provenance, not lineage ancestry: the source holds no buffer of it (the round trip reads the
   literal or recomputes it), or the source ledger's `current_writers` names, for that buffer, the
   routine of the source's own lineage carrying the fetch. A source compiled with the forward but not
-  yet run still holds its seed. A copy that moves nothing (one buffer), a `host_constant` literal
+  yet run still holds its seed. A copy that moves nothing (one buffer), a host-constant literal
   (its link-time upload is no run) and a merge fill are let through. The autotuner's timing restore
   reaches no such node: a hosted constant has no written code and a view
   of a fetched parent no assignment (`timing_state_nodes`).

@@ -58,7 +58,7 @@ let retained_markers () = Tn.live_entries tile_roles
 let tile_node ~role ~(like : Tn.t) ~dims prec =
   let label = match role with `Scores -> "block_scores" | `Numerator -> "block_numerator" in
   let key = label ^ ":" ^ String.concat_array ~sep:"x" (Array.map dims ~f:Int.to_string) in
-  let tn = Minted.mint ~like ~key ~label ~dims:(lazy dims) prec in
+  let tn = Minted.mint ~kind:Computed ~like ~key ~label ~dims:(lazy dims) prec in
   Tn.Weak_table.replace tile_roles tn role;
   tn
 

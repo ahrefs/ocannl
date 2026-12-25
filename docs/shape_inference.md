@@ -603,8 +603,8 @@ Construction-time writes on operands' tensor nodes, audited for this contract:
 |---|---|
 | top-down precision links | deferred until the operation is registered; skipped on closed operands; every precision write that changes a node's precision counts as a session mutation |
 | `uint4x32` precision on operands (`Operation`) | refused when it would change a closed operand |
-| memory mode, context ownership, gradient observability (`Tensor.param`) | `param` over a closed tensor is refused |
-| memory mode, `host_constant` (literals), `slice_of` (`@\|`) | written on the new node only |
+| promotion to `Parameter`, device request, gradient observability (`Tensor.param`) | `param` over a closed tensor is refused |
+| initial kind, `zero_valid`, `slice_of` (`@\|`) | written on the new node only |
 | `alias_of` | written at lowering, not at construction |
 | `observable` (Train's loss) | only ever turned on; can pessimise placement, and so change a value only as [placement can](precision_inference.md#storage-compute-and-placement) |
 | static-symbol roles (`used_as_extent` / `used_as_slice`) | claims are deferred to a successful closure, dropped by a rewind; only `Shape` can write the flags |

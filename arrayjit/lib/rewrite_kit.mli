@@ -39,7 +39,7 @@ module Minted : sig
     module Key : Base.Hashtbl.Key.S
   end) : sig
     val mint :
-      ?memory_mode:Tnode.memory_mode * Tnode.provenance ->
+      kind:Tnode.kind ->
       like:Tnode.t ->
       key:Member.Key.t ->
       label:string ->
@@ -47,9 +47,8 @@ module Minted : sig
       Ops.prec ->
       Tnode.t
     (** The node memoized for [like] and [key], or a fresh one of the given shape and precision,
-        labelled [label] ahead of [like]'s label, with [memory_mode] requested. Everything a node is
-        created from must be determined by [like] and [key]: a memoized node is returned as it is.
-    *)
+        labelled [label] ahead of [like]'s label, of [kind]. Everything a node is created from must
+        be determined by [like] and [key]: a memoized node is returned as it is. *)
 
     val reset : unit -> unit
     val retained : unit -> int

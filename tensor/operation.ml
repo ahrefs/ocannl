@@ -808,10 +808,6 @@ let stop_gradient ?spec ?(capture_dims = []) =
 let slice (batch_idx : Idx.static_symbol) =
   let module NTDSL = Initial_NTDSL in
   let op_asn ~t ~t1 ~projections =
-    (* Mark the slice eagerly (before lowering decides alias eligibility) so direct host access of
-       the slice is rejected from birth -- otherwise a host write before any lowering would allocate
-       a detached buffer that the later alias redirect orphans (gh-ocannl-293 293a). *)
-    Tn.set_slice_of t.Tensor.value ~parent:t1.Tensor.value ~batch_idx;
     Asgns.to_comp
     @@ Asgns.Leaf
          (Fetch
@@ -823,7 +819,7 @@ let slice (batch_idx : Idx.static_symbol) =
   in
   let%cd grad_asn ~t:_ ~g ~t1 ~projections = g1 =+ g in
 
-  Tensor.unop ~transpose_op:(Batch_slice batch_idx) ~op_asn ~grad_asn ~op_label:"@|"
+  Tensor.slice_unop batch_idx ~op_asn ~grad_asn
 
 (* The embedded size-1 output axes below are internal broadcast fill (a scalar id / symbol that must
    multiply into a value of any shape), so they mint the claim-free broadcast top [1_(bcast_if_1)]
@@ -982,13 +978,9 @@ let init ?(batch_alignment = `Prefix) ?(mutable_ = false) ~l ~prec ?(b = []) ?(i
   let all_dims = Array.of_list (b @ o @ i) in
   let ndarray = Ir.Ndarray.init_array ~debug:l prec ~dims:all_dims ~padding:None ~f in
   fun ?grad_spec ?top_down_prec ?batch_axes ?input_axes ?output_axes ?deduced () ->
-    let t =
-      Tensor.term_with_batch_alignment ~batch_alignment ~init_data:(Asgns.Reshape ndarray)
-        ?grad_spec ~label:[ l ] ?top_down_prec ~batch_dims:b ?batch_axes ~input_dims:i
-        ~output_dims:o ?input_axes ?output_axes ?deduced ()
-    in
-    if Stdlib.not mutable_ then Tn.set_host_constant t.Tensor.value;
-    t
+    Tensor.init_term ~batch_alignment ~mutable_ ~init_data:(Asgns.Reshape ndarray) ?grad_spec
+      ~label:[ l ] ?top_down_prec ~batch_dims:b ?batch_axes ~input_dims:i ~output_dims:o ?input_axes
+      ?output_axes ?deduced ()
 
 module Make_DSL (Grad_spec : sig
   val grad_spec : Tensor.grad_spec

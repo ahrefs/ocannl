@@ -248,6 +248,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
       Indexing.Index_vec.of_array
         (Array.of_list_map slots.workgroup ~f:(fun s -> Indexing.Iterator s.sym))
     in
+    let kind = Tn.Minted { role = Minted_local; by = Site "1004:serial-workgroup-local" } in
     let minted_tns = ref [] in
     let record_minted tn = minted_tns := tn :: !minted_tns in
     let fragment_scope_tiles = ref fragment_scopes in
@@ -279,7 +280,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
         let orig_dims = Lazy.force tn.Tn.dims in
         let rep_id = fresh_serial_wg_id () in
         let rep =
-          Tn.create ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rep_id
+          Tn.create ~kind ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rep_id
             ~label:(Tn.Label.of_string (Printf.sprintf "wg_priv_%d__" rep_id))
             ~unpadded_dims:(lazy (Array.append wg_dims orig_dims))
             ~padding:(lazy None)
@@ -311,7 +312,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
         let prec = scope_prec id in
         let loc_id = fresh_serial_wg_id () in
         let tn =
-          Tn.create ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:loc_id
+          Tn.create ~kind ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:loc_id
             ~label:(Tn.Label.of_string (Printf.sprintf "wg_loc_%d__" loc_id))
             ~unpadded_dims:(lazy wg_dims)
             ~padding:(lazy None)
@@ -355,7 +356,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
       | None ->
           let rnd_id = fresh_serial_wg_id () in
           let tn =
-            Tn.create ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rnd_id
+            Tn.create ~kind ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rnd_id
               ~label:(Tn.Label.of_string (Printf.sprintf "wg_rnd_%d__" rnd_id))
               ~unpadded_dims:(lazy [| 1 |])
               ~padding:(lazy None)

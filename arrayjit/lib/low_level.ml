@@ -6976,6 +6976,7 @@ let footprint_prologue env ~opaque ~process_for tn (indices : Indexing.Index_vec
           in
           let scratch =
             Tn.create ~namespace:footprint_namespace
+              ~kind:(Minted { role = Minted_scratch; by = Site "153:footprint-scratch" })
               (Tn.Specified (Lazy.force tn.Tn.storage_prec))
               ~id:(fresh_footprint_id ())
               ~label:(Tn.Label.cons "footprint" tn.Tn.label)
@@ -6996,7 +6997,6 @@ let footprint_prologue env ~opaque ~process_for tn (indices : Indexing.Index_vec
              lowering minted a scratch of its own. A table entry stayed behind in the base's fork,
              and the candidate's placement queries met a node with no placement at all. Intent
              travels with the node; finalization still settles it per fork. *)
-          Tn.update_memory_mode scratch Never_virtual (Site "153:footprint-scratch");
           env.traced_store <-
             Map.add_exn env.traced_store ~key:scratch
               ~data:
@@ -11443,14 +11443,15 @@ let scatter_index_carrier ~(like : Tn.t) : Tn.t =
   | Some tn -> tn
   | None ->
       let tn =
-        Tn.create ~namespace:scatter_index_carrier_namespace (Tn.Specified Ops.single)
+        Tn.create ~namespace:scatter_index_carrier_namespace
+          ~kind:(Minted { role = Minted_virtual; by = Site "2816:scatter-index-carrier" })
+          (Tn.Specified Ops.single)
           ~id:(fresh_scatter_index_carrier_id ())
           ~label:(Tn.Label.cons "scatter_idx" like.Tn.label)
           ~unpadded_dims:(lazy [| 1 |])
           ~padding:(lazy None)
           ()
       in
-      Tn.update_memory_mode tn Tn.Virtual (Site "2816:scatter-index-carrier");
       Tn.Weak_table.replace scatter_index_carrier_memo like tn;
       tn
 
@@ -15450,7 +15451,7 @@ let reconcile_traced_store (plc : Tn.Placements.open_) (traced_store : traced_st
    or any write to the node is not a literal-constant store. Eligibility is the HOST-CONSTANT
    contract, [Tn.known_host_constant] — values declared forever equal to the registered host-init
    data — not the [Effectively_constant] intent: an explicitly materialized literal
-   ([Train.set_materialized] flips the intent to [On_device]) keeps the [host_constant] marker
+   ([Train.set_materialized] flips the intent to [On_device]) keeps its persistent literal kind
    (review of gh-ocannl-633, P2). The same contract is what makes any literal-constant write form
    droppable regardless of its indexing — every write such a node carries comes from its own fetch
    lowering and stores the registered values — which covers all three forms the lowering emits:
@@ -16349,8 +16350,9 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
   in
   Hashtbl.find_or_add bucket (Ops.prec_string acc_prec) ~default:(fun () ->
       let tn =
-        Tn.create ~namespace:scatter_accum_namespace (Tn.Specified acc_prec)
-          ~id:(fresh_scatter_accum_id ())
+        Tn.create ~namespace:scatter_accum_namespace
+          ~kind:(Minted { role = Minted_device; by = Site "2444:scatter-accum" })
+          (Tn.Specified acc_prec) ~id:(fresh_scatter_accum_id ())
           ~label:(Tn.Label.cons "scatter_acc" target.Tn.label)
           ~unpadded_dims:(lazy (Lazy.force target.Tn.dims))
           ~padding:(lazy None)
@@ -16360,7 +16362,6 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
          search's lowering copies keep it. [On_device] (like [Schedule.Split_reduce]'s partials)
          keeps vocab-sized tables off C stacks and per-thread GPU local memory while remaining
          [alias_eligible] in the working arena. *)
-      Tn.update_memory_mode tn On_device (Site "2444:scatter-accum");
       tn)
 
 (* gh-ocannl-2444: accumulate each allowlisted narrow-float [Set_dynamic] add-scatter into a
@@ -16774,7 +16775,7 @@ let recompute_price_key ~static_indices self world =
                   Tn.Placements.get placements tn,
                   Tn.bounds_candidate tn,
                   tn.Tn.observable,
-                  tn.Tn.host_constant,
+                  Tn.known_host_constant tn,
                   Host_inits.mem tn )))
       in
       emit_tn self;

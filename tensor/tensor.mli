@@ -9,7 +9,7 @@ type asgns = Ir.Assignments.t
 type comp = Ir.Assignments.comp
 
 (** Terminal fetches accepted by {!term}. Slices are built with {!Operation.slice} ([\@|]), which
-    marks {!Ir.Tnode.set_slice_of} and relates shapes via {!Shape.Batch_slice}. *)
+    marks {!Ir.Tnode.slice_of} and relates shapes via {!Shape.Batch_slice}. *)
 type fetch_op = Shape.terminal_fetch_op =
   | Constant of float
   | Constant_bits of int64
@@ -235,6 +235,16 @@ val unop :
 (** See {!binop} -- same comments apply. A [Shape.Uint4x32_to_prec transpose_op] converts to the
     result value node's storage precision. *)
 
+val slice_unop :
+  Ir.Indexing.static_symbol ->
+  op_asn:(t:t -> t1:t -> projections:projections -> comp) ->
+  grad_asn:(t:t -> g:tn -> t1:t -> projections:projections -> comp) ->
+  ?grad_spec:grad_spec ->
+  t ->
+  op_fun
+(** For {!Operation.slice}'s slice fetch. A custom computation using the same batch projection uses
+    {!unop} and has its own storage. *)
+
 val ternop :
   ?op_label:string ->
   ?ternary_op:Shape.ternary_type ->
@@ -291,6 +301,18 @@ val term_with_batch_alignment :
   ?grad_spec:grad_spec ->
   op_fun
 (** Like {!term}, with explicit alignment for the declared batch axes. *)
+
+val zero_valid_term : zero_valid:bool -> ?init_data:Ir.Assignments.init_data -> op_fun
+(** The non-differentiable [%cd] declaration route. [~zero_valid:true] allows the first read of a
+    read-only accumulator to consume the allocation's zero. *)
+
+val init_term :
+  batch_alignment:[ `Prefix | `Suffix ] ->
+  mutable_:bool ->
+  init_data:Ir.Assignments.init_data ->
+  ?grad_spec:grad_spec ->
+  op_fun
+(** Data terminal for [Operation.init], with explicit host mutability. *)
 
 val number :
   ?label:string list ->

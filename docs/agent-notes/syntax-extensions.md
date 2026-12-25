@@ -310,7 +310,7 @@ files.
   `test/ppx/test_cd_wrapped_operand_err.ml` (refusal expansions). Non-identifier explicit
   `~projections` expressions in `process_assign` bind once to a fresh `__cd_projections` temporary
   inside the assignment callback (identifiers stay unwrapped), and the remaining capturing fixed
-  binders across `%cd` and `%op` — `make_vb`'s `__cd_declared` (over `zero_valid` flags),
+  binders across `%cd` and `%op` —
   `~~(e1 e2; block)`'s `__comment_block`, `%op` `|>`'s `__x`, and `wrap_schemed`'s
   `__ocannl_body`/`__ocannl_scheme` — share `Ppx_shared.make_fresh_ident` and `fresh_in_set`, and
   `Ppx_shared.in_source_order` avoids identifiers and string tokens in both `exprs` and `f exprs`

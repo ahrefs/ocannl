@@ -11,7 +11,7 @@ type root = Declared of Tn.provenance | Observable | Reader of int
 
 (* This runs before optimization. A placement chosen for a lineage cannot protect a definition. *)
 let intent_root (tn : Tn.t) =
-  match tn.memory_mode_intent with
+  match Tn.declared_mode tn with
   | Some (_, provenance) when Tn.known_non_virtual tn -> Some (tn, Declared provenance)
   | _ when Tn.is_observable tn -> Some (tn, Observable)
   | _ -> None
@@ -63,7 +63,9 @@ end)
 (* Memoized per [like], label AND precision: one scalar per role and width, so a request at another
    precision is a node of its own rather than the first request's node at the wrong width. *)
 let scalar_node ~label ~(like : Tn.t) prec =
-  Minted.mint ~memory_mode:(Tn.Virtual, provenance) ~like
+  Minted.mint
+    ~kind:(Minted { role = Minted_virtual; by = provenance })
+    ~like
     ~key:(label ^ "@" ^ Ops.prec_string prec)
     ~label
     ~dims:(lazy [| 1 |])
