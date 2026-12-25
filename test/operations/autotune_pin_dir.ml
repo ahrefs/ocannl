@@ -49,9 +49,8 @@
    (nothing is keyed), waived where one of the operations it rests on was refused -- its own run's
    stores, replays and the lookups that verify them, children's included (each child reports its
    operations) -- and judged otherwise; a placement A/B's claims rest on the kind of entry they
-   read, its schedule pins or its placement decision. An unwaived check per directory (per kind for
-   the in-process legs), over its two or more real store attempts and gated on its producers'
-   identities, keeps a refusal that persists there from making those a permanent skip. The
+   read, its schedule pins or its placement decision. Unwaived checks per directory and kind, gated
+   on the producers' identities, keep persistent refusals from making those a permanent skip. The
    directories are private to this process and its children, which run one at a time: every handle a
    cache operation opens is closed when it returns, so no other process holds an entry while a leg
    clears its directory. *)
@@ -433,22 +432,39 @@ let is key value get = Option.equal String.equal (get key) (Some value)
    ([Cache_plant.rests_on]): skipped where one had no timing identity, waived where one of their
    operations was refused. A placement A/B's children also read and write the placement-decision
    store: a claim on its schedule pins rests on the schedule entries alone ([~kind:`Schedule]), a
-   claim on its decision on those alone. The unwaived store checks at the end of the file keep a
-   refusal that persists from making these a permanent skip. *)
+   claim on its decision on those alone. The placement check below and the schedule checks at the
+   end keep a persistent refusal from making these a permanent skip. *)
 let rests_on = Cache_plant.rests_on
 
-(* The children's real store attempts, for the unwaived checks, beside the schedule stores each
-   keyed child was bound to attempt in its directory: a chain child one, a placement child two (its
-   two arms). *)
-let child_stores = Cache_plant.store_ledger ()
+(* Only schedules count toward the schedule bounds. A recording child writes just one placement
+   decision, below the ledger's two-attempt minimum in each pin directory. *)
+let child_schedules = Cache_plant.store_ledger ()
+
+let placement_child ?pin ~schedules mode =
+  let dir = Option.value pin ~default:ordinary_dir in
+  let ((_, _, producer) as result) = child ?pin mode in
+  Cache_plant.charge child_schedules ~dir ~bound:schedules (Cache_plant.only `Schedule producer);
+  (* The ordinary controls require a clean comparison, including readable windows, to demonstrate
+     the competing winner. Keep the cold evidence for their other claims. *)
+  let retry () =
+    let ok, _, p = child ?pin mode in
+    claimf "retry of %s ran to completion" mode ok;
+    p
+  in
+  ignore
+    (Cache_plant.require_single_store ~kind:`Placement ~dir ~producer:Fn.id ~retry
+       (Printf.sprintf "child in %s: its placement decision was stored" dir)
+       producer
+      : Cache_plant.producer);
+  result
 
 let () =
   let record_ok, record, record' = child ~pin:pin_dir "--record" in
   let control_ok, control, control' = child "--control" in
   let replay_ok, replay, replay' = child ~pin:pin_dir "--replay" in
   let deferred_ok, deferred, deferred' = child ~pin:pin_dir "--replay-deferred" in
-  Cache_plant.charge child_stores ~dir:pin_dir ~bound:1 record';
-  Cache_plant.charge child_stores ~dir:ordinary_dir ~bound:1 control';
+  Cache_plant.charge child_schedules ~dir:pin_dir ~bound:1 record';
+  Cache_plant.charge child_schedules ~dir:ordinary_dir ~bound:1 control';
   p_all "every child ran to completion" [ record_ok; control_ok; replay_ok; deferred_ok ] ~f:Fn.id;
   p "record: the search ran, and its scripted refusals were counted"
     (is "outcome" "searched" record
@@ -489,11 +505,9 @@ let () =
 (* --- The placement A/B, across processes. --- *)
 
 let () =
-  let record_ok, record, record' = child ~pin:pin_dir "--place-record" in
-  let control_ok, control, control' = child "--place-control" in
+  let record_ok, record, record' = placement_child ~pin:pin_dir ~schedules:2 "--place-record" in
+  let control_ok, control, _ = placement_child ~schedules:2 "--place-control" in
   let replay_ok, replay, replay' = child ~pin:pin_dir "--place-replay" in
-  Cache_plant.charge child_stores ~dir:pin_dir ~bound:2 record';
-  Cache_plant.charge child_stores ~dir:ordinary_dir ~bound:2 control';
   p_all "placements: every child ran to completion" [ record_ok; control_ok; replay_ok ] ~f:Fn.id;
   p "placements: unpinned, the reversed ranking ships arm B"
     (is "arm" "B" control && is "contended" "0" control);
@@ -528,14 +542,13 @@ let () =
 (* --- Call-budgeted flip refinement under [autotune_pin_dir], across processes (gh-ocannl-2874). *)
 
 let () =
-  let rec_ok, rec_f, rec' = child ~pin:budget_pin_dir "--budget-record" in
-  let ctrl_ok, ctrl_f, ctrl' = child "--budget-control" in
+  let rec_ok, rec_f, rec' = placement_child ~pin:budget_pin_dir ~schedules:2 "--budget-record" in
+  let ctrl_ok, ctrl_f, _ = placement_child ~schedules:2 "--budget-control" in
   let rep_ok, rep_f, rep' = child ~pin:budget_pin_dir "--budget-replay" in
-  let uncut_ok, uncut_f, uncut' = child ~pin:uncut_pin_dir "--budget-uncut-contended" in
+  let uncut_ok, uncut_f, uncut' =
+    placement_child ~pin:uncut_pin_dir ~schedules:3 "--budget-uncut-contended"
+  in
   let tight_ok, tight_f, tight' = child ~pin:uncut_pin_dir "--budget-tight-replay" in
-  Cache_plant.charge child_stores ~dir:budget_pin_dir ~bound:2 rec';
-  Cache_plant.charge child_stores ~dir:ordinary_dir ~bound:2 ctrl';
-  Cache_plant.charge child_stores ~dir:uncut_pin_dir ~bound:3 uncut';
   p_all "budget placements: every child ran to completion"
     [ rec_ok; ctrl_ok; rep_ok; uncut_ok; tight_ok ]
     ~f:Fn.id;
@@ -1896,13 +1909,13 @@ let () =
    claims resting on it. --- *)
 
 let () =
-  Cache_plant.judge_stores child_stores ~dir:pin_dir
+  Cache_plant.judge_stores child_schedules ~dir:pin_dir
     "the pin directory: the children's stores were not all refused";
-  Cache_plant.judge_stores child_stores ~dir:ordinary_dir
+  Cache_plant.judge_stores child_schedules ~dir:ordinary_dir
     "the ordinary directory: the controls' stores were not all refused";
-  Cache_plant.judge_stores child_stores ~dir:budget_pin_dir
+  Cache_plant.judge_stores child_schedules ~dir:budget_pin_dir
     "the budget pin directory: the recording child's stores were not all refused";
-  Cache_plant.judge_stores child_stores ~dir:uncut_pin_dir
+  Cache_plant.judge_stores child_schedules ~dir:uncut_pin_dir
     "the uncut pin directory: the recording child's stores were not all refused";
   Cache_plant.judge_stores leg_schedules ~dir:legs_dir
     "the legs' directory: not every schedule store was refused";

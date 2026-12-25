@@ -586,7 +586,12 @@ let () =
   in
   p "they are exactly the Placement_shaping class"
     (same_keys placement_keys Utils.Placement_shaping);
-  let stated, shape_unchanged, ((arms, _, _, _) as chain) = warm_chain_with_stated placement_keys in
+  (* This control states a generous call budget. Its remaining share in the trace must be
+     independent of how long the warm lookups took. *)
+  let stated, shape_unchanged, ((arms, _, _, _) as chain) =
+    Autotune.Seam.with_value Autotune.call_budget_elapsed (fun _ -> 0.) @@ fun () ->
+    warm_chain_with_stated placement_keys
+  in
   p "the placement-level keys are stated for the warm chain" stated;
   p "stating them leaves the search-trajectory identity unchanged" shape_unchanged;
   p_all ~min:2 "under them the warm flip chain still replays both placement arms" arms ~f:(fun r ->

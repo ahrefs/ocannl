@@ -278,6 +278,22 @@ let of_kind kind ios =
     that reads one kind of entry, which a refusal of the other kind does not waive. *)
 let only kind p = { p with ios = of_kind kind p.ios }
 
+(** A singleton writer falls below {!not_every_store_refused}'s minimum. Retry once only on an
+    explicit refusal, so omitting the write cannot pass. Return the run whose store was judged for
+    callers that verify it by reading the directory back. *)
+let require_single_store ~dir ~kind ~producer ~retry ?(unreadable = fun _ -> false) label first =
+  let writes run =
+    List.filter (of_kind kind (producer run).ios) ~f:(fun io ->
+        String.equal io.dir dir && match io.op with SC.Store -> true | SC.Lookup -> false)
+  in
+  let run = match writes first with [ io ] when refused io -> retry () | _ -> first in
+  if not (producer run).keyed then
+    Verdict.announce_skip ~aggregation:`Environment ~backend:unkeyed_on label
+  else if unreadable run then
+    Verdict.announce_skip ~aggregation:`Environment ~backend:"unreadable timing window" label
+  else Verdict.claim label (match writes run with [ io ] -> not (refused io) | _ -> false);
+  run
+
 (** [rests_on producers label b] claims [b] under the waivers above, scoped to [producers]: skipped
     ({!unkeyed_on}) unless every producer was keyed, waived ({!refused_on}) where one of their
     operations was refused -- and only theirs. [?kind] keeps each producer's operations of that kind
