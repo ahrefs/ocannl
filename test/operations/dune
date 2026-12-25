@@ -18818,6 +18818,31 @@
  (action
   (diff shell_scripts_parse.expected shell_scripts_parse.actual)))
 
+; Bench_harness.compile_shipped_kernel must preserve a shipped kernel's statement order when
+; buffer_aliasing is enabled, without running sink_zero_outs a second time (gh-ocannl-3081).
+
+(test
+ (name shipped_kernel_order)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules shipped_kernel_order)
+ (libraries
+  base
+  stdio
+  unix
+  bench_harness
+  ocannl
+  arrayjit.verdict
+  ll_test
+  test_utils
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context)
+ (preprocess
+  (pps ppx_ocannl)))
+
 ; Every kernel a training step ships compiles and runs on its own, through the isolated per-kernel
 ; instrument itself (gh-ocannl-1391). Runs a training step, so it takes the shared training lock.
 
