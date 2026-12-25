@@ -113,12 +113,11 @@ jobs:
       # whether a dependency-solve break was platform-specific.
       fail-fast: false
       matrix:
-        # Windows is off the per-PR path: it runs 62-74min against 20min on
-        # macOS and 29min on ubuntu, so it set the whole matrix's latency while
-        # catching portability breaks that are rare and, when they do happen,
-        # are about line endings, float formatting and the mingw toolchain
-        # rather than about the change under review. It runs instead on the
-        # independent schedule above. Manual dispatch defaults to Linux/macOS;
+        # Windows is off the per-PR path. Its 62-74min runs used to set
+        # the whole matrix's latency. The rare portability failures usually
+        # involve line endings, float formatting or the mingw toolchain.
+        # Windows runs on the independent schedule above. Manual dispatch
+        # defaults to Linux/macOS;
         # select windows_only explicitly as the fallback AGENTS.md's Windows
         # verification placement names, never as a routine PR gate.
         #
@@ -221,20 +220,20 @@ jobs:
                {"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "train", "shard": "1/2"},
                {"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "train", "shard": "2/2"}]') }}
     runs-on: ${{ matrix.os }}
-    # Hard ceilings, not budgets: a hung job otherwise runs to GitHub's six-hour
-    # default. The ceiling is fixed when the job starts, before the opam cache
-    # step knows whether it hit, so it has to clear a COLD switch, not the
-    # designed ~15min: ubuntu has run 29-31min and macOS ~20min on a miss, so
-    # 45min means the job hung. Windows is the honest exception: its cold switch
-    # and the serialized train tier have run 47-175min on the scheduled matrix,
-    # so it gets a ceiling that only a genuine hang can reach. The scheduled OCaml
-    # floor job is the other exception (gh-ocannl-1588): it runs the whole `main`
-    # suite unsharded, so it has to clear the SUM of the two 5.5 `main` shards
+    # Without a limit a hung job can run for GitHub's default six hours.
+    # The job limit has to cover a cold switch because it is fixed before
+    # the opam cache lookup. Ubuntu has run 29-31min on a miss. The unsharded
+    # macOS main suite was still running at 45min after ~8min of setup in
+    # run 51498014656, so allow another 30min for main alone (gh-ocannl-3036).
+    # Windows with a cold switch and the serialized train tier has taken
+    # 47-175min on the scheduled matrix. The scheduled OCaml floor job
+    # runs the whole `main` suite unsharded (gh-ocannl-1588), so it has to
+    # clear the sum of the two 5.5 `main` shards
     # (up to ~60min by 2026-10, its own green runs 27-40min). At 45min it was
     # cancelled mid-suite on every scheduled run from 2026-10-20, so 90.
     # `tools/ci-durations.sh` prints the per-job distribution these have to
     # clear; re-read it before moving them.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 240 || matrix.ocaml-compiler == '5.3.x' && 90 || 45 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 240 || matrix.ocaml-compiler == '5.3.x' && 90 || matrix.os == 'macos-latest' && matrix.suite == 'main' && 75 || 45 }}
     # No dune shared cache in CI, and explicitly so. Two things rule it out.
     # Dune's `enabled-except-user-rules` mode -- its default, and what this job
     # used to set -- excludes OCaml compilation from the shared cache by
@@ -1292,11 +1291,10 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Formatting
     runs-on: ubuntu-latest
-    # Clears the job's ~5 minutes plus the apt pre-install's own cap (its fill:
-    # three capped attempts of 2 minutes, `apt-debs-cache`), so a slow mirror
-    # session costs those minutes rather than the job (gh-ocannl-1649). The
-    # Dune-floor job below has the same budget for the same reason.
-    timeout-minutes: 15
+    # Serial promotion took 8m34s of 13m38s in run 51498014656. Even with
+    # four workers, leave room for slower runners and the apt pre-install's
+    # three 2-minute attempts (gh-ocannl-1649, gh-ocannl-3036).
+    timeout-minutes: 25
     steps:
     - uses: actions/checkout@v7
       with:
@@ -1343,7 +1341,7 @@ jobs:
       if: ${{ !cancelled() && steps.install-formatting-deps.outcome == 'success' }}
       env:
         OCANNL_TOOL_HARNESS_STRICT: 1
-      run: tools/test-harnesses.sh --promotion --timings
+      run: tools/test-harnesses.sh --promotion --timings --jobs 4
     # The script's default command also builds the repository scans (gh-ocannl-1321), which need
     # the project's dependencies this switch does not hold; the build matrix runs them.
     - name: Check formatting and documentation comments
@@ -1422,7 +1420,7 @@ jobs:
     - name: Test promotion harnesses
       env:
         OCANNL_TOOL_HARNESS_STRICT: 1
-      run: tools/test-harnesses.sh --promotion --timings
+      run: tools/test-harnesses.sh --promotion --timings --jobs 4
     # The released-version solve (gh-ocannl-2667). Every satellite the opam
     # files pin through `pin-depends` installs as version `dev`, which sorts
     # above every release and so meets any `>=` floor: no other build asks
@@ -1863,8 +1861,8 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Shell harnesses (real dune)
     runs-on: ubuntu-latest
-    # Setup and the dune install take most of it; the budget is the fmt job's,
-    # for the same apt pre-install cap (gh-ocannl-1649).
+    # Allow for setup, the Dune install and the apt pre-install's three
+    # 2-minute attempts (gh-ocannl-1649).
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7

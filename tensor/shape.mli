@@ -430,7 +430,7 @@ val with_construction_window : (unit -> 'a) -> 'a
     the operation has not registered its constraints yet and a finalization there would close its
     operands without them (gh-ocannl-830). *)
 
-type registered_step = private update_step
+type registered_step = private update_step [@@deriving sexp_of]
 (** A step that passed registration. A rewind or reset can still discard it. *)
 
 val propagate_shapes : update_step -> registered_step
