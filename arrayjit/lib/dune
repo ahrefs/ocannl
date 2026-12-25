@@ -430,6 +430,7 @@
  (modules
   autotune_core
   autotune
+  autotune_calibration
   autotune_menu
   autotune_ranking
   autotune_settings
