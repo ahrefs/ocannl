@@ -1,4 +1,6 @@
-(* gh-ocannl-964: adoption ratchet over the two packages' test sources. *)
+(* gh-ocannl-964: adoption ratchet over the two packages' test sources. Read the top-level [t] and
+   [scalar_t] variants in ll_ir.ml directly. Includes and aliases in the Low_level facade do not
+   declare constructors. See Ll_test_scan for the test syntax counted. *)
 open Base
 open Stdio
 module Scan = Test_scan.Ll_test_scan
@@ -34,10 +36,12 @@ let exemptions =
 let scan ~exemptions root generated =
   let inventory = Inventory.of_dune_sandbox ~workspace_root:root ~generated in
   let sources = Inventory.select inventory ~f:Scan.test_source in
+  let ir_path = "arrayjit/lib/ll_ir.ml" in
   let constructors =
-    Scan.constructors
-      (In_channel.read_all (Stdlib.Filename.concat root "arrayjit/lib/low_level.ml"))
+    Scan.constructors (In_channel.read_all (Stdlib.Filename.concat root ir_path))
   in
+  if Set.is_empty (fst constructors) then
+    Verdict.fail (ir_path ^ ": no IR constructors found in t or scalar_t");
   let assignments_path = "arrayjit/lib/assignments.ml" in
   let recursive =
     Scan.recursive_constructors (In_channel.read_all (Stdlib.Filename.concat root assignments_path))
