@@ -330,8 +330,9 @@ def _listing(path):
 def compare_listings():
     ap = argparse.ArgumentParser(
         prog=f"{sys.argv[0]} --compare",
-        description="Compare explain rows in order, including repeats. Equality requires the same "
-                    "label, admission and scored status (rank_ms=n/a is unscored).")
+        description="Compare explain rows in listing order, including repeats. Equality requires "
+                    "the same label, admission and scored status (rank_ms=n/a is unscored). "
+                    "The ranking by score can change even when the listings compare equal.")
     ap.add_argument("before")
     ap.add_argument("after")
     ap.add_argument("--scores", action="store_true", help="also compare rank_ms exactly as printed")

@@ -61,6 +61,13 @@ class ListingComparisonTest(unittest.TestCase):
                                               "missing winner in second listing: 'c'"])
 
     def test_bad_input(self):
-        for after in ("", 'rank-site: pick label="a"\n', None, 'rank-site: explain label="a"\n'):
+        for after, reason in (
+            ("", "no explain rows"),
+            ('rank-site: pick label="a"\n', "no explain rows"),
+            (None, "[Errno 2]"),
+            ('rank-site: explain label="a"\n', "explain row 1 needs"),
+        ):
             with self.subTest(after=after):
-                self.assertIn("after", self.compare(row("a"), after, status=2))
+                diagnostic = self.compare(row("a"), after, status=2).splitlines()[-1]
+                self.assertIn("after", diagnostic)
+                self.assertIn(reason, diagnostic)
