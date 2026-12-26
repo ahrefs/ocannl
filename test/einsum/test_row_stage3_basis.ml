@@ -1152,12 +1152,113 @@ let () =
     (match check_late_single_row ~d:9 ~lo:9 ~hi:12 with
     | `Solved s -> String.equal s "[9(default)]"
     | _ -> false);
-  (* Marked mixed-marker single-row controls alongside the unmarked range 1..4 mixed [6] pin: an
-     over-capacity marked draw must refuse [6] under 1..4 rather than cutting to [] and
-     broadcasting, while a fitting 5..8 range keeps [6]. *)
   let range_constr lo hi =
     Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
   in
+  (* gh-ocannl-3102: put the minimum and the total in separate passes so neither order relies on
+     worklist reversal. A leading factor counts even on a different row. *)
+  let indexed ?use ~marked ~first ~label ~prefix ~lo ~hi ~minimum expected =
+    let x = Row.get_var () in
+    if marked then Row.add_resolve_at_use_dim x;
+    let axis = closed_row ~dims:[ Var x ] () in
+    let r : Row.row_group =
+      match prefix with
+      | `None -> One_row axis
+      | `Same -> One_row { axis with beg_dims = [ dim_default 2 ] }
+      | `Other -> Two_rows (closed_row ~dims:[ dim_default 2 ] (), axis)
+    in
+    let total = Row.Rows_constr { r; constr = range_constr lo hi; origin } in
+    let bound =
+      Row.Dim_constr { d = Var x; constr = At_least_dim { d_min = minimum; sites = [] }; origin }
+    in
+    let a, b = if first then (bound, total) else (total, bound) in
+    let solve () =
+      let cs, env = Row.solve_inequalities ~stage:Stage1 [ a ] Row.empty_env in
+      let caps =
+        Option.to_list
+          (Option.map use ~f:(fun d ->
+               Row.Dim_ineq { res = dim_default d; opnd = Var x; from_ = Sexp.List []; origin }))
+      in
+      let cs, env =
+        Row.solve_inequalities ~stage:Stage5 ((b :: Row.Shape_row (axis, origin) :: caps) @ cs) env
+      in
+      let cs, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env in
+      if List.is_empty cs then dim_str env x else "pending"
+    in
+    let actual = try solve () with Row.Shape_error _ -> "refused" in
+    pf "%s, %s first, minimum %d with total %d..%d -> %s" label
+      (if first then "index" else "range")
+      minimum lo hi expected (String.equal actual expected)
+  in
+  List.iter [ true; false ] ~f:(fun first ->
+      let draw = indexed ~first ~marked:true in
+      draw ~label:"draw [x]" ~prefix:`None ~lo:5 ~hi:8 ~minimum:6 "8(default)";
+      draw ~label:"draw [x]" ~prefix:`None ~lo:9 ~hi:12 ~minimum:6 "12(default)";
+      draw ~label:"draw [x]" ~prefix:`None ~lo:9 ~hi:12 ~minimum:1 "12(default)";
+      draw ~label:"draw [2; x]" ~prefix:`Same ~lo:9 ~hi:12 ~minimum:5 "6(default)";
+      draw ~label:"draw [2] by [x]" ~prefix:`Other ~lo:9 ~hi:12 ~minimum:5 "6(default)";
+      draw ~label:"draw [x]" ~prefix:`None ~lo:9 ~hi:12 ~minimum:13 "refused";
+      indexed ~use:7 ~first ~marked:true ~label:"draw [x] bounded by 7" ~prefix:`None ~lo:5 ~hi:8
+        ~minimum:6 "7(default)";
+      indexed ~first ~marked:false ~label:"unmarked [x]" ~prefix:`None ~lo:5 ~hi:8 ~minimum:6
+        "6(default)");
+  (* Both minima close in the same pass. Maximising only the draw breaks the broadcast inequality
+     even though both minima fit. *)
+  Verdict.case "draw and separately indexed result" (fun () ->
+      let x = Row.get_var () and y = Row.get_var () in
+      Row.add_resolve_at_use_dim x;
+      let r = closed_row ~dims:[ Var x ] () in
+      let bound v =
+        Row.Dim_constr { d = Var v; constr = At_least_dim { d_min = 6; sites = [] }; origin }
+      in
+      let cs, env =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            Row.Rows_constr { r = One_row r; constr = range_constr 5 8; origin };
+            bound x;
+            bound y;
+            Row.Dim_ineq { res = Var y; opnd = Var x; from_ = Sexp.List []; origin };
+          ]
+          Row.empty_env
+      in
+      let cs, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env in
+      p_empty ~over:[ x; y ] "draw and separately indexed result leave no pending constraint" cs;
+      p "draw and separately indexed result retain their common minimum 6 in 5..8"
+        (String.equal (dim_str env x) "6(default)" && String.equal (dim_str env y) "6(default)"));
+  (* The second total cannot supply an upper bound for y alone, but it rules out widening both
+     operands of v to 8 when z takes its own minimum of 2. *)
+  Verdict.case "two totals on indexed operands" (fun () ->
+      let x = Row.get_var () and y = Row.get_var () and z = Row.get_var () and v = Row.get_var () in
+      List.iter [ x; y; z ] ~f:Row.add_resolve_at_use_dim;
+      let total dims lo hi =
+        Row.Rows_constr { r = One_row (closed_row ~dims ()); constr = range_constr lo hi; origin }
+      in
+      let bound w d_min =
+        Row.Dim_constr { d = Var w; constr = At_least_dim { d_min; sites = [] }; origin }
+      in
+      let link w = Row.Dim_ineq { res = Var v; opnd = Var w; from_ = Sexp.List []; origin } in
+      let cs, env =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            total [ Var x ] 5 8;
+            total [ Var z; Var y ] 9 12;
+            link x;
+            link y;
+            bound v 6;
+            bound z 2;
+            Row.Shape_row (closed_row ~dims:[ Var x; Var y; Var z ] (), origin);
+          ]
+          Row.empty_env
+      in
+      let cs, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env in
+      p_empty ~over:[ x; y; z; v ] "two totals on indexed operands leave no pending constraint" cs;
+      p "two totals on indexed operands keep [6] and [2; 6]"
+        (List.equal String.equal
+           (List.map [ x; z; y; v ] ~f:(dim_str env))
+           [ "6(default)"; "2(default)"; "6(default)"; "6(default)" ]));
+  (* Marked mixed-marker single-row controls alongside the unmarked range 1..4 mixed [6] pin: an
+     over-capacity marked draw must refuse [6] under 1..4 rather than cutting to [] and
+     broadcasting, while a fitting 5..8 range keeps [6]. *)
   let six_mixed =
     [ closed_row ~beg_dims:[ dim_default 6 ] (); closed_row ~dims:[ dim_default 6 ] () ]
   in

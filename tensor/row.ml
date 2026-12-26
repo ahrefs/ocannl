@@ -7121,19 +7121,19 @@ let can_guess_dim_to_one env has_uniq_constr_unless =
           | _ -> false)
 
 (* gh-ocannl-2318: the entry-level half of gh-ocannl-2229's stage-7 selection, shared with it: a
-   non-parameter axis a fixed index bounds below by more than 1 ([At_least_dim]), with no GLB yet,
-   that may be guessed. Its minimum, when stage 7 closes it. The selection's other two conditions
-   need the whole store, so the early uses here ([below_pending_minimum], the packed draw's role
-   arm) do not check them: an axis in a parameter's bound component or held by a window or concat
-   equation keeps its minimal rule at stage 7, and a leaf or draw that waited on it then closes
-   minimal too, only later. *)
-let pending_minimum_size env v =
+   non-parameter axis with a fixed-index minimum ([At_least_dim]), no GLB yet, that may be guessed.
+   Only Stage 7 itself considers a minimum of 1, when a packed range can raise it. The selection's
+   other two conditions need the whole store, so the early uses here ([below_pending_minimum], the
+   packed draw's role arm) do not check them: an axis in a parameter's bound component or held by a
+   window or concat equation keeps its minimal rule at stage 7, and a leaf or draw that waited on it
+   then closes minimal too, only later. *)
+let pending_minimum_size ?(include_unit = false) env v =
   match find_dim env.dim_env v with
   | Some
       (Bounds_dim
          { is_in_param = false; glb; constr = At_least_dim { d_min; _ }; has_uniq_constr_unless; _ })
     when Option.is_none (non_self_glb v glb)
-         && d_min > 1
+         && (include_unit || d_min > 1)
          && can_guess_dim_to_one env has_uniq_constr_unless ->
       Some d_min
   | _ -> None
@@ -7491,6 +7491,7 @@ let subst_row_group env group =
 type pending_packed_group = { group : row_group; constr : row_constraint }
 
 type packed_group_lookup = {
+  get_totals : unit -> (row_group * row_constraint) list;
   groups_of : environment -> row_var -> pending_packed_group list;
   has_other_pending_total : environment -> group:row_group -> dim_var -> bool;
 }
@@ -7563,7 +7564,7 @@ let make_packed_group_lookup ~get_totals =
         Set.mem (total_vars env other_constr) counter
         && not (equal_row_group self_group (subst_row_group env other_group)))
   in
-  { groups_of; has_other_pending_total }
+  { groups_of; has_other_pending_total; get_totals }
 
 (* The dropped axes are the middle of the original closed word between the retained [beg_dims]
    prefix and [dims] suffix. Keeping the original also distinguishes a dropped unresolved last axis
@@ -8860,7 +8861,73 @@ let%track5_sexp close_row_terminal ~held_caps ~packed_groups ~held_totals ~defer
           [%log6 "terminal row: keeping", (_r : row), "as", (r1 : row)];
           Env_result.make (Terminal_row (is_param, r1, origin) :: term_dims ()) env)
 
-let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr =
+(* A draw that has closed by role leaves its range on the worklist and its mark on the axis. Through
+   a pointwise chain or at index zero the range can still be on the draw row, with its prospective
+   axes in the closed GLB. Read either form without closing the row or changing the broadcast
+   inequalities. *)
+let indexed_totals env totals =
+  (* A total that cannot supply a size still competes for it. In particular a second draw can
+     constrain the product of two indexed axes. Retain its variables even when its remaining rows
+     only expose them through their bounds. *)
+  let add_row vars (r : row) =
+    let vars = Set.union vars (dim_vars_of_row r) in
+    match r.bcast with
+    | Broadcastable -> vars
+    | Row_var u -> (
+        match find_row env.row_env u with
+        | Some (Bounds_row { glb = Some glb; _ }) ->
+            Set.union vars (dim_vars_of_row (subst_row env glb))
+        | _ -> vars)
+  in
+  let inspect ~marked rows constr =
+    let vars = List.fold rows ~init:(total_vars env constr) ~f:add_row in
+    let upper =
+      match constr with
+      | Total_elems { numerator = Range_elems { hi; _ }; divided_by = []; _ }
+        when List.for_all rows ~f:(fun r -> is_broadcastable r.bcast) -> (
+          let dims = List.concat_map rows ~f:(fun r -> r.beg_dims @ r.dims) in
+          match collect_factors dims with
+          | Some (product, [ x ])
+            when product > 0 && marked x
+                 && List.for_all dims ~f:(function Dim _ | Var _ -> true | _ -> false) ->
+              Some (hi / product)
+          | _ -> None)
+      | _ -> None
+    in
+    (vars, upper)
+  in
+  List.map totals ~f:(fun (group, constr) ->
+      inspect ~marked:(is_resolve_at_use_dim_in env)
+        (row_group_to_list (subst_row_group env group))
+        constr)
+  @ List.filter_map (row_bindings env.row_env) ~f:(function
+    | u, Bounds_row { glb; constr = Total_elems _ as constr; is_in_param; _ } ->
+        let rows = List.map (Option.to_list glb) ~f:(subst_row env) in
+        let marked _ =
+          (not is_in_param) && is_resolve_at_use u && not (List.exists rows ~f:(rank_refutes_glb u))
+        in
+        Some (inspect ~marked rows constr)
+    | _ -> None)
+
+(* Follow the operand links through intermediate results. A second index or a use-site bound may
+   choose another size in this pass. Leave the defaults alone unless the indexed axis is the sole
+   demand on the whole operand component. *)
+let indexed_extent env totals v d_min =
+  if List.is_empty totals then d_min
+  else
+    let operands = opnd_closure dim_param_ops env v in
+    let free w =
+      match find_dim env.dim_env w with
+      | Some (Bounds_dim { res; glb = None; is_in_param = false; constr; _ }) ->
+          (equal_dim_var w v || equal_dim_constraint constr Unconstrained_dim)
+          && List.for_all res ~f:(Set.mem operands)
+      | _ -> false
+    in
+    match List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem operands)) with
+    | [ (_, Some hi) ] when Set.for_all operands ~f:free -> Int.max d_min hi
+    | _ -> d_min
+
+let%debug5_sexp eliminate_dim_entry ~get_totals stage origin env v ~defer_guess ~glb constr =
   let glb = non_self_glb v glb in
   let guess_dim () =
     refuse_concat_component_guess env v;
@@ -8894,6 +8961,7 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
   | Some _, Unconstrained_dim when is_stage6_up stage -> None
   | None, At_least_dim { d_min = d; _ } when is_stage7 stage && not defer_guess ->
+      let d = indexed_extent env (indexed_totals env (get_totals ())) v d in
       Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d ~site:58 (); origin })
   | None, _ when is_stage7 stage && not defer_guess ->
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
@@ -8923,7 +8991,9 @@ let%track5_sexp process_shape_row ~held_caps ~held_bounds ~packed_groups ~deferr
             raise @@ unresolved_param_dim_error env v [ Row_mismatch [ r ] ]
         | Some (Bounds_dim { glb; constr; has_uniq_constr_unless; _ })
           when is_stage4_up stage && can_guess_dim_to_one env has_uniq_constr_unless ->
-            Option.to_list @@ eliminate_dim_entry stage origin env v ~defer_guess ~glb constr
+            Option.to_list
+            @@ eliminate_dim_entry ~get_totals:packed_groups.get_totals stage origin env v
+                 ~defer_guess ~glb constr
         | Some (Solved_dim _) -> assert false
         | Some (Bounds_dim { has_uniq_constr_unless; _ })
           when final && (not defer_guess) && can_guess_dim_to_one env has_uniq_constr_unless ->
@@ -9360,16 +9430,17 @@ let concat_bounded_waiting ~parameter_axes ineqs env =
         | _ -> [])
     | _ -> [])
 
-(* gh-ocannl-2229: a fixed-index input without a use-site GLB closes to its minimum at stage 7. Do
-   that before unconstrained result axes guess to 1, then let the existing leaf-before-result stages
-   propagate the concrete bound. Otherwise an intermediate result in [(u *. 2) *. 2] guesses 1
-   before the outer result's index sizes it, so [u] repeats.
+(* gh-ocannl-2229: a fixed-index input without a use-site GLB takes its stage 7 default (the minimum
+   unless a packed draw supplies a range, gh-ocannl-3102). Do that before unconstrained result axes
+   guess to 1, then let the existing leaf-before-result stages propagate the concrete bound.
+   Otherwise an intermediate result in [(u *. 2) *. 2] guesses 1 before the outer result's index
+   sizes it, so [u] repeats.
 
    Boundary: only non-parameter axes outside a parameter's unresolved bound component, with no GLB
-   and a minimum above 1. This also respects held window and shared-claim concat dependencies. It is
-   a closing order, not a stronger broadcast inequality: an operand may still be top. In particular
-   [=> ...|0] outputs keep their stage-7 minimal rule (layer_norm's mean must broadcast), and a
-   fixed index alone still cannot size a parameter. *)
+   and a chosen size above 1. This also respects held window and shared-claim concat dependencies.
+   It is a closing order, not a stronger broadcast inequality: an operand may still be top. In
+   particular [=> ...|0] outputs keep their stage-7 minimal rule (layer_norm's mean must broadcast),
+   and a fixed index alone still cannot size a parameter. *)
 let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list) env :
     constraint_ list =
   if not (is_stage7 stage) then []
@@ -9395,13 +9466,16 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
         | _ -> [])
       |> parameter_bounds dim_var_set_empty
     in
+    let totals = lazy (indexed_totals env (pending_total_constrs ineqs)) in
     let fixed =
       entries
       |> List.filter_map ~f:(fun (v, entry) ->
-          match (entry, pending_minimum_size env v) with
+          match (entry, pending_minimum_size ~include_unit:true env v) with
           | Bounds_dim { origin; _ }, Some d_min
             when (not (Set.mem parameter_axes v)) && not (Set.mem waiting v) ->
-              Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:d_min (); origin })
+              let d = indexed_extent env (Lazy.force totals) v d_min in
+              if d <= 1 then None
+              else Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d (); origin })
           | _ -> None)
     in
     (* gh-ocannl-2268: in the same pass, a bounded waiting concatenation side takes its GLB. *)
