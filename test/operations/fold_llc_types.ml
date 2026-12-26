@@ -962,7 +962,54 @@ let case_literal_truth () =
   in
   p "double comparison stays when only single rounds the operands equal"
     (stays Ops.double (binary Ops.double Ops.Cmpeq 16777216. 16777217.));
-  p "single subnormal truth stays on the device" (stays Ops.single (c 0x1p-140))
+  p "single subnormal truth stays on the device" (stays Ops.single (c 0x1p-140));
+  (* gh-ocannl-3074: at an integer precision the device converts a constant guard before testing it,
+     so fractional literals (+/-0.5) truncate to zero and must not fold to true, while ordinary
+     integers and fractional floating literals still fold in one pass. *)
+  let is_signed_int prec =
+    match Ops.integer_range prec with Some (lo, _) -> Float.(lo < 0.) | None -> false
+  in
+  let int_guard_cases prec =
+    let base = [ (0.5, false, false); (0., false, true); (1., true, true); (2., true, true) ] in
+    if is_signed_int prec then (-0.5, false, false) :: (-1., true, true) :: base else base
+  in
+  List.iter Ops.integer_precs ~f:(fun prec ->
+      let ps = Ops.prec_string prec in
+      let cases = int_guard_cases prec in
+      let n = List.length cases in
+      let name = "flt_int_if_" ^ ps in
+      let out = fresh_node ~dims:[| n |] ~prec:Ops.single name in
+      materialize out;
+      let i = sym () in
+      let lo k = c (Float.of_int (k + 1)) in
+      let hi k = c (Float.of_int (k + 1 + n)) in
+      let raw =
+        List.mapi cases ~f:(fun k (value, _, _) ->
+            seq (set out [| fixed k |] (lo k)) (if_at prec (c value) (set out [| fixed k |] (hi k))))
+        |> List.reduce_exn ~f:seq
+      in
+      let simplified = LL.simplify_llc [] raw in
+      let run suffix code =
+        let run_name = name ^ suffix in
+        let o =
+          optimize_scoped ~name:run_name ~raw:(loop_n i n (set out [| iter i |] (tick i))) code
+        in
+        execute ~name:run_name o ~seed:[ (out, blank n) ] ~read:[ out ] |> List.hd_exn
+      in
+      let reference = run "_raw" raw in
+      let got = run "_simplified" simplified in
+      let expected =
+        Array.of_list_mapi cases ~f:(fun k (_, taken, _) ->
+            Float.of_int (k + 1 + if taken then n else 0))
+      in
+      p_all2 (name ^ ": as written matches worked values") reference expected ~f:Float.equal;
+      p_all2 (name ^ ": simplified matches as written") got reference ~f:Float.equal;
+      p (name ^ ": stable on second pass") (LL.equal simplified (LL.simplify_llc [] simplified));
+      p_all (name ^ ": one-pass fold matches integer-guard rule") ((1.5, true, false) :: cases)
+        ~f:(fun (value, taken, should_fold) ->
+          if should_fold then folds prec (c value) taken else stays prec (c value)));
+  p_all "fractional float If literals still fold in one pass" [ Ops.half; Ops.single; Ops.double ]
+    ~f:(fun prec -> folds prec (c 0.5) true && folds prec (c (-0.5)) true)
 
 let case_precision_agreement () =
   let sx = [| 1.; 2.; 3.; 4. |] and sy = [| 5.; 6.; 7.; 8. |] in

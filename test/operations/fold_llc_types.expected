@@ -258,3 +258,28 @@ ordinary Not and If literals still fold: true
 half predicates read rounded operands: true
 double comparison stays when only single rounds the operands equal: true
 single subnormal truth stays on the device: true
+flt_int_if_byte: as written matches worked values: true
+flt_int_if_byte: simplified matches as written: true
+flt_int_if_byte: stable on second pass: true
+flt_int_if_byte: one-pass fold matches integer-guard rule: true
+flt_int_if_uint16: as written matches worked values: true
+flt_int_if_uint16: simplified matches as written: true
+flt_int_if_uint16: stable on second pass: true
+flt_int_if_uint16: one-pass fold matches integer-guard rule: true
+flt_int_if_int32: as written matches worked values: true
+flt_int_if_int32: simplified matches as written: true
+flt_int_if_int32: stable on second pass: true
+flt_int_if_int32: one-pass fold matches integer-guard rule: true
+flt_int_if_uint32: as written matches worked values: true
+flt_int_if_uint32: simplified matches as written: true
+flt_int_if_uint32: stable on second pass: true
+flt_int_if_uint32: one-pass fold matches integer-guard rule: true
+flt_int_if_int64: as written matches worked values: true
+flt_int_if_int64: simplified matches as written: true
+flt_int_if_int64: stable on second pass: true
+flt_int_if_int64: one-pass fold matches integer-guard rule: true
+flt_int_if_uint64: as written matches worked values: true
+flt_int_if_uint64: simplified matches as written: true
+flt_int_if_uint64: stable on second pass: true
+flt_int_if_uint64: one-pass fold matches integer-guard rule: true
+fractional float If literals still fold in one pass: true

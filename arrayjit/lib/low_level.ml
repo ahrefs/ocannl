@@ -104,21 +104,25 @@ let eval_prec_candidates (prec : Ops.prec) : Ops.prec list =
 (* gh-ocannl-3049: unlike arithmetic results, a truth cannot be rounded after the fold. Even a
    widened evaluation reads the narrow literal that [close_constants] would leave. A nonzero f32
    subnormal (including widened bf16) can flush to zero on Metal and under CUDA fast math. Leave
-   that case to the device. Half and fp8 subnormals widen to normal f32. *)
+   that case to the device. Half and fp8 subnormals widen to normal f32. At an integer precision the
+   device converts each constant first (truncating toward zero), so decline non-integral literals
+   just like the unary and binary constant-fold arms (gh-ocannl-3074). *)
 let literal_truth ~prec op x y =
-  let x = Ops.round_to_prec prec x and y = Ops.round_to_prec prec y in
-  let candidate p =
-    let round v =
-      match p with Ops.Single_prec _ -> Int32.float_of_bits (Int32.bits_of_float v) | _ -> v
+  if Ops.is_integer prec && not (Float.is_integer x && Float.is_integer y) then None
+  else
+    let x = Ops.round_to_prec prec x and y = Ops.round_to_prec prec y in
+    let candidate p =
+      let round v =
+        match p with Ops.Single_prec _ -> Int32.float_of_bits (Int32.bits_of_float v) | _ -> v
+      in
+      let x = round x and y = round y in
+      let subnormal v = Float.(v <> 0. && abs v < 0x1p-126) in
+      if Ops.equal_prec p Ops.single && (subnormal x || subnormal y) then None
+      else Some Float.(Ops.interpret_binop op x y <> 0.)
     in
-    let x = round x and y = round y in
-    let subnormal v = Float.(v <> 0. && abs v < 0x1p-126) in
-    if Ops.equal_prec p Ops.single && (subnormal x || subnormal y) then None
-    else Some Float.(Ops.interpret_binop op x y <> 0.)
-  in
-  match List.map (eval_prec_candidates prec) ~f:candidate with
-  | Some b :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some b)) -> Some b
-  | _ -> None
+    match List.map (eval_prec_candidates prec) ~f:candidate with
+    | Some b :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some b)) -> Some b
+    | _ -> None
 
 (* A unit payload exposes the gate predicate without rounding the payload being selected.
    [Interval.at_prec] alone widens non-integral literals to the whole line. *)
