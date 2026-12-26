@@ -161,29 +161,45 @@ end
 let pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
   let module NTDSL = Initial_NTDSL in
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:+ v1 / v2 in
-  (* Divide the quotient by the denominator at its own projection. Forming 1/y² first can overflow
-     even when x/y² is finite. An einsum can sum several quotients into one output, so recover each
-     quotient before the reduction in that case. *)
-  let grad_asn =
-    match (t2.Tensor.diff, spec) with
-    | None, _ ->
-        let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections = g1 =+ g / v2 in
-        grad_asn
-    | Some _, None ->
-        let%cd grad_asn ~t ~g ~t1 ~t2 ~projections =
-          g1 =+ g / v2;
-          { slope_lhs } =: t / v2;
-          g2 =- g * slope_lhs
-        in
-        grad_asn
-    | Some _, Some _ ->
-        let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections =
-          g1 =+ g / v2;
-          { quotient_pspace } =: v1 / v2;
-          { slope_pspace } =: quotient_pspace / v2;
-          g2 =- g * slope_pspace
-        in
-        grad_asn
+  let grad_asn ~t ~g ~t1 ~t2 ~projections =
+    let temporary label shape =
+      let tmp = NTDSL.term ~label:[ label ] () in
+      Shape.infer_equal tmp.shape shape;
+      (* A raw assignment does not link precisions. Follow the quotient even if its precision will
+         only be settled by a later consumer. *)
+      Tn.update_infer_prec tmp.value t.Tensor.value.storage_prec;
+      tmp
+    in
+    let%cd numerator ~projections = g1 =+ g / v2 in
+    let denominator =
+      match (t2.Tensor.diff, spec) with
+      | None, _ -> Asgns.empty_comp
+      | Some _, None ->
+          (* Divide the forward quotient again. Forming 1/y² can overflow even when x/y² is
+             finite. *)
+          let slope_lhs = temporary "slope_lhs" t.shape in
+          let%cd update ~projections =
+            slope_lhs =: t / v2;
+            g2 =- g * slope_lhs
+          in
+          update ~projections
+      | Some _, Some _ ->
+          (* The forward value may be a sum, and some reductions have no product-space proxy. Sum
+             the weighted quotients at each denominator index before dividing again. *)
+          let inverse_rhs2 = temporary "inverse_rhs2" t2.shape in
+          let weighted_rhs2 = temporary "weighted_rhs2" t2.shape in
+          let divided_rhs2 = temporary "divided_rhs2" t2.shape in
+          let%cd update ~projections =
+            inverse_rhs2 =: recip t2 ~logic:".";
+            weighted_rhs2 =:+ mul3 v1 inverse_rhs2 g;
+            divided_rhs2 =: weighted_rhs2 / t2 ~logic:".";
+            (* A diagonal or fixed index can leave cells untouched. Keep their zero contribution
+               even if the unused denominator is also zero. *)
+            t2.grad =- where weighted_rhs2 divided_rhs2 weighted_rhs2 ~logic:"."
+          in
+          update ~projections
+    in
+    Asgns.sequence [ numerator ~projections; denominator ]
   in
 
   Tensor.binop

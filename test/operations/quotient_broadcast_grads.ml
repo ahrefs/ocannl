@@ -23,8 +23,10 @@ let run ~backend ~when_ name prec eps =
       (name ^ " " ^ label)
       (fun label -> p_close label (Lazy.force got) want ~tol:(fun x -> eps *. max 1. (abs_float x)))
   in
-  Tensor.default_value_prec := prec;
-  Tensor.default_grad_prec := prec;
+  (* Exercise explicit double operands and gradient destinations with single defaults. A temporary
+     that silently takes the default cannot hold the double slope below. *)
+  Tensor.default_value_prec := Ir.Ops.single;
+  Tensor.default_grad_prec := Ir.Ops.single;
   let leaf ?(batch_dims = []) l o =
     (* A plain size-one axis is fixed. Only the broadcast basis admits a larger use site. *)
     let output_axes =
@@ -36,9 +38,13 @@ let run ~backend ~when_ name prec eps =
         ~padding:None
         ~f:(fun _ -> 0.)
     in
-    Tensor.init_term ~batch_alignment:`Prefix ~mutable_:true
-      ~init_data:(Ir.Assignments.Reshape data) ~grad_spec:Tensor.Require_grad ~label:[ l ]
-      ~batch_dims ~input_dims:[] ~output_axes ()
+    let t =
+      Tensor.init_term ~batch_alignment:`Prefix ~mutable_:true
+        ~init_data:(Ir.Assignments.Reshape data) ~grad_spec:Tensor.Require_grad ~label:[ l ]
+        ~batch_dims ~input_dims:[] ~output_axes ()
+    in
+    Ir.Tnode.update_prec (Option.get t.Tensor.diff).grad prec;
+    t
   in
   let weights ?(b = []) o values =
     Tensor.term_init ~prec ~grad_spec:Prohibit_grad ~label:[ "upstream" ] ~batch_dims:b
@@ -72,27 +78,61 @@ let run ~backend ~when_ name prec eps =
   let matrix = ([ 2; 2 ], [| 2.; 4.; 8.; 16. |]) in
   quotient "fewer axes" ([ 2 ], [| 2.; 8. |]) matrix [| 0.75; 2. |] [| -0.5; -2.; -0.0625; -0.5 |];
   (* In FP32, 1 / tiny² overflows while (tiny / tiny) / tiny is finite. *)
-  let tiny = 0x1p-65 in
+  let tiny = if Ir.Ops.equal_prec prec Ir.Ops.double then 0x1p-165 else 0x1p-65 in
+  let large = 1. /. tiny in
   let small = ([ 2; 2 ], [| tiny; 4.; 8.; 16. |]) in
-  quotient "small divisor" small small [| 0x1p65; 1.; 0.25; 1. |] [| -0x1p65; -1.; -0.25; -1. |];
+  quotient "small divisor" small small [| large; 1.; 0.25; 1. |] [| -.large; -1.; -0.25; -1. |];
+  quotient ~spec:"ij;ij=>ij" "specified small divisor" small small [| large; 1.; 0.25; 1. |]
+    [| -.large; -1.; -0.25; -1. |];
   let column = ([ 2; 1 ], [| 2.; 8. |]) in
   quotient "singleton axis" column matrix [| 1.5; 1.25 |] [| -0.5; -0.5; -0.25; -0.5 |];
   let row = ([ 1; 2 ], [| 2.; 4. |]) in
   quotient "two-way" column row [| 1.5; 5. |] [| -4.5; -8.5 |];
   quotient "full numerator" matrix row [| 0.5; 1.; 1.; 4. |] [| -4.5; -17. |];
+  quotient ~spec:"ij;j=>ij" "shared divisor" matrix
+    ([ 2 ], snd row)
+    [| 0.5; 1.; 1.; 4. |] [| -4.5; -17. |];
   quotient ~spec:"ij;ji=>ij" "transposed" matrix matrix [| 0.5; 0.5; 0.5; 1. |]
     [| -0.5; -1.; -0.25; -1. |];
-  let reduced =
-    lazy
-      (Tensor.unsafe_reinitialize ();
-       let dims, values = matrix in
-       let x = leaf "x" dims and y = leaf "y" dims in
-       let z = TDSL.pointdiv ~spec:"ij;ij=>i" x y () in
-       let w = weights [ 2 ] [| 1.; 4. |] in
-       let loss = TDSL.O.(einsum1 "i=>0" (z *. w)) in
-       List.hd (gradients loss [ (y, values); (x, values) ]))
+  (* The full reduction contracts multiple rows. The batch reduction leaves both result rows open.
+     Neither spec has a product-space proxy shape. *)
+  let row_reduction spec label loss_of dy =
+    Verdict.case
+      (name ^ " " ^ label)
+      (fun () ->
+        let got =
+          lazy
+            (Tensor.unsafe_reinitialize ();
+             let operand l = leaf ~batch_dims:[ 2 ] l [ 2 ] in
+             let x = operand "x" and y = operand "y" in
+             let z = TDSL.pointdiv ~spec x y () in
+             List.hd (gradients (loss_of z) [ (y, snd matrix); (x, [| 2.; 8.; 4.; 16. |]) ]))
+        in
+        check label got dy)
   in
-  check "row reduction denominator" reduced [| -0.5; -0.25; -0.5; -0.25 |];
+  row_reduction "...|...; ...|... => |->0" "full reduction denominator" Fun.id
+    [| -0.5; -0.5; -0.0625; -0.0625 |];
+  row_reduction "...|...; ...|... => |..." "batch reduction denominator"
+    (fun z ->
+      let w = weights [ 2 ] [| 1.; 4. |] in
+      TDSL.O.(einsum1 "i=>0" (z *. w)))
+    [| -0.5; -2.; -0.0625; -0.25 |];
+  let vector_result spec label ys dy =
+    let got =
+      lazy
+        (Tensor.unsafe_reinitialize ();
+         let dims, xs = matrix in
+         let x = leaf "x" dims and y = leaf "y" dims in
+         let z = TDSL.pointdiv ~spec x y () in
+         let w = weights [ 2 ] [| 1.; 4. |] in
+         let loss = TDSL.O.(einsum1 "i=>0" (z *. w)) in
+         List.hd (gradients loss [ (y, ys); (x, xs) ]))
+    in
+    check label got dy
+  in
+  vector_result "ij;ij=>i" "row reduction denominator" (snd matrix) [| -0.5; -0.25; -0.5; -0.25 |];
+  (* Off-diagonal zeros are never divisors. Their gradients must stay zero. *)
+  vector_result "ii;ii=>i" "diagonal denominator" [| 2.; 0.; 0.; 16. |] [| -0.5; 0.; 0.; -0.25 |];
   Verdict.case (name ^ " batch only") (fun () ->
       let batch_only =
         lazy
