@@ -1034,16 +1034,20 @@ OCANNL_LOG_LEVEL_UTILS=9'
     report 1 'traced-check.sh without --build-dir creates a temp dir, sets all gates=9, and removes it on exit' \
       "exit $rc; bdir=$own_bdir; env=$(cat "$TMP/traced-env" 2>/dev/null); out=$(cat "$TMP/out")"
   fi
-  # Refuses _build, symlink, regular file, and missing targets.
+  # Refuses _build, symlink, symlinked ancestor pointing at _build, regular file (and child),
+  # and missing targets.
   mkdir -p "$R/_build" "$TMP/traced-sym-target"
   ln -s "$TMP/traced-sym-target" "$TMP/traced-sym"
+  ln -s "$R/_build" "$TMP/traced-build-alias"
   printf 'not a dir\n' >"$TMP/traced-file"
   bad_dest=
   for dest_case in \
       "$R/_build|separate from _build" \
       "_build|separate from _build" \
+      "$TMP/traced-build-alias/new/traced|separate from _build" \
       "$TMP/traced-sym|refuses symlink" \
-      "$TMP/traced-file|refuses non-directory"; do
+      "$TMP/traced-file|refuses non-directory" \
+      "$TMP/traced-file/sub|ancestor is not a directory"; do
     d=${dest_case%%|*} want=${dest_case#*|}
     rc=0
     (cd "$R" && PATH=$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
@@ -1051,8 +1055,8 @@ OCANNL_LOG_LEVEL_UTILS=9'
     { [ "$rc" = 2 ] && has "$want"; } || bad_dest+=" [$d: exit $rc $(cat "$TMP/out")]"
   done
   if [ -z "$bad_dest" ]; then
-    report 0 'traced-check.sh refuses _build, symlink, and non-directory --build-dir with exit 2'
-  else report 1 'traced-check.sh refuses _build, symlink, and non-directory --build-dir with exit 2' "$bad_dest"; fi
+    report 0 'traced-check.sh refuses _build, symlink, symlinked _build ancestor, and non-directory --build-dir with exit 2'
+  else report 1 'traced-check.sh refuses _build, symlink, symlinked _build ancestor, and non-directory --build-dir with exit 2' "$bad_dest"; fi
   # Fails closed when OCANNL_LOG_LEVEL_UTILS is missing.
   printf '(library (name arrayjit_utils) (preprocessor_deps (env_var OCANNL_LOG_LEVEL_LOW_LEVEL)))\n' >"$R/arrayjit/lib/$dune_f"
   rc=0

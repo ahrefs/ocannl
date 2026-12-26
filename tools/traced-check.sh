@@ -27,7 +27,7 @@
 #
 # Exit status: 0 on build success, dune's nonzero status (or 1) on derivation/build failure,
 # 2 on usage or build-directory refusal.
-set -u
+set -uo pipefail
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 
 me=traced-check
@@ -96,7 +96,7 @@ refuse_primary_dir() {
 }
 
 resolve_build_dir() {
-  local raw=$1 abs parent base parent_phys phys
+  local raw=$1 abs phys anc suffix seg next anc_phys cand
   case $raw in
     /*) abs=$raw ;;
     *) abs=$caller_pwd/$raw ;;
@@ -121,23 +121,32 @@ resolve_build_dir() {
     build_dir=$phys
     return 0
   fi
-  parent=$(dirname -- "$abs")
-  base=$(basename -- "$abs")
-  if [ "$base" = '.' ] || [ "$base" = '..' ]; then
-    echo "$me: invalid --build-dir path: $raw" >&2
+  # Absent path: walk up to the longest existing ancestor, resolve it physically, and check the
+  # resulting path so a symlinked ancestor pointing at `_build` cannot bypass isolation.
+  anc=$abs
+  suffix=
+  while [ ! -e "$anc" ] && [ ! -L "$anc" ]; do
+    seg=$(basename -- "$anc")
+    if [ "$seg" = '.' ] || [ "$seg" = '..' ]; then
+      echo "$me: invalid --build-dir path: $raw" >&2
+      exit 2
+    fi
+    suffix="/$seg$suffix"
+    next=$(dirname -- "$anc")
+    [ "$next" != "$anc" ] || break
+    anc=$next
+  done
+  if [ ! -d "$anc" ]; then
+    echo "$me: --build-dir ancestor is not a directory: $raw" >&2
     exit 2
   fi
-  if [ -d "$parent" ]; then
-    parent_phys=$(CDPATH= cd -P -- "$parent" && pwd -P) || {
-      echo "$me: cannot resolve parent of --build-dir: $raw" >&2
-      exit 2
-    }
-    refuse_primary_dir "$parent_phys/$base" "$raw"
-    build_dir=$parent_phys/$base
-  else
-    refuse_primary_dir "$abs" "$raw"
-    build_dir=$abs
-  fi
+  anc_phys=$(CDPATH= cd -P -- "$anc" && pwd -P) || {
+    echo "$me: cannot resolve ancestor of --build-dir: $raw" >&2
+    exit 2
+  }
+  cand=$anc_phys$suffix
+  refuse_primary_dir "$cand" "$raw"
+  build_dir=$cand
 }
 
 cleanup() {
@@ -176,15 +185,24 @@ for f in "${dune_files[@]}"; do
   fi
 done
 
+stripped=$(sed 's/;.*//' "${dune_files[@]}") || {
+  echo "$me: failed to read library dune files" >&2
+  exit 1
+}
+pipe_rc=0
 vars=$(
-  sed 's/;.*//' "${dune_files[@]}" \
+  printf '%s\n' "$stripped" \
     | tr '\n' ' ' \
     | env LC_ALL=C grep -oE '\(env_var[[:space:]]+OCANNL_LOG_LEVEL_[A-Z0-9_]+\)' \
     | sed -E 's/^\(env_var[[:space:]]+([^)]+)\)$/\1/' \
     | env LC_ALL=C sort -u
-)
+) || pipe_rc=$?
 if [ -z "$vars" ]; then
   echo "$me: No OCANNL_LOG_LEVEL_* declarations found" >&2
+  exit 1
+fi
+if [ "$pipe_rc" != 0 ]; then
+  echo "$me: gate derivation pipeline failed (exit $pipe_rc)" >&2
   exit 1
 fi
 if ! printf '%s\n' "$vars" | env LC_ALL=C grep -qx 'OCANNL_LOG_LEVEL_UTILS'; then
