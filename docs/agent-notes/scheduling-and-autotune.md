@@ -3859,8 +3859,9 @@ files.
   on cc, an unclassified `Failure` on Metal) and a fissioned one raised
   an exception over the virtual node (now `Schedule.fission: … is virtual or constant`), fatal under strict classification. Before the cache and
   the search, `tune` lowers the routine analysis-only (`Context.lowered_for_decisions`) in BOTH the
-  caller's and the timing context and compares their `lineage_identity` (autotune.ml): the code with
-  loop binders canonically numbered and every tensor node anchored to its actual id
+  caller's and the timing context and compares their `lineage_identity`. In `autotune_placement.ml`
+  this function hashes the code with loop binders canonically numbered and every tensor node
+  anchored to its actual id
   (`Schedule_cache.canonicalize_code` with an id `node_tag`). The canonical form alone
   alpha-renames nodes (`u := x` against `u := y`, `x - y` against `y - x`), and an access set
   misses `x + y` against `x - y` (review rounds 5-7). A mismatch reports `Lineage_refused`, searches nothing, warns on
@@ -4335,8 +4336,9 @@ files.
   rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
   without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
 - **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
-  `autotune.ml`, `autotune_calibration.ml`, `autotune_menu.ml`, `autotune_ranking.ml`,
-  `autotune_settings.ml`, `autotune_spec.ml`, `autotune_timing.ml`, `autotune_types.ml`,
+  `autotune.ml`, `autotune_calibration.ml`, `autotune_menu.ml`, `autotune_placement.ml`,
+  `autotune_ranking.ml`, `autotune_settings.ml`, `autotune_sites.ml`, `autotune_spec.ml`,
+  `autotune_timing.ml`, `autotune_types.ml`,
   `seeded_memo.ml`, `sketch_sites.ml`, `sketch_geometry.ml`, `sketch_builders.ml` and
   `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
@@ -4349,3 +4351,5 @@ files.
   `Autotune.x`. What only the search consumes is exported below its interface's `(**/**)`. A seam on
   the search call lives with its settings and report in `autotune_settings.ml`. The candidate types
   and labels live in `autotune_spec.ml` and the action menu in `autotune_menu.ml`.
+  `autotune_sites.ml` checks dispatchability, proposes privatizations and finds split-reduce sites.
+  `autotune_placement.ml` ranks placement flips and compares lowerings of the same computation.

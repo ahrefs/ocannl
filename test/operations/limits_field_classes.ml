@@ -28,8 +28,8 @@
    search-less branches or a path marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its
    section below states the forms it reads). The codegen-stage modules are thereby covered by the
    first rule. The same two files may reference the Reporting accessor, with no sanctioned route
-   from the forbidden roots. The graph reads the driver, ranking, calibration and sites as one
-   structure so that a call from [tune] through [emit_calibration] into ranking cannot hide a
+   from the forbidden roots. The graph reads the driver, ranking, calibration, sites and placement
+   as one structure so that a call from [tune] through [emit_calibration] into ranking cannot hide a
    forbidden read. Only the driver and ranking may use the accessors. The graph matches top-level
    bindings and modules by name (including the final component of qualified references). Shadowing
    can add edges. It does not resolve aliases or trace calls through other compilation units.
@@ -1508,11 +1508,14 @@ let () =
       let ok = not (references ~name:reporting_accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f reporting_accessor;
       ok);
-  let helpers = Option.all [ core "autotune_calibration.ml"; core "autotune_sites.ml" ] in
+  let helpers =
+    Option.all
+      [ core "autotune_calibration.ml"; core "autotune_sites.ml"; core "autotune_placement.ml" ]
+  in
   let inputs = Option.both (Option.both autotune ranking) helpers in
   p
-    "the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml, autotune_calibration.ml and \
-     autotune_sites.ml"
+    "the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml, autotune_calibration.ml, \
+     autotune_sites.ml and autotune_placement.ml"
     (Option.is_some inputs);
   Option.iter inputs ~f:(fun ((driver, ranking), helpers) ->
       let driver = read driver and ranking = read ranking in
