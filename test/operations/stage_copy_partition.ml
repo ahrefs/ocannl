@@ -1328,3 +1328,152 @@ let () =
   check "scp_2578_overlap" "gh2578: overlapping windows keep the split on independent rows" x
     [ (i, 8); (j, 8); (k, 12) ]
     (get x [| iter k; aff [ (1, i); (1, j) ] 0 |])
+
+(* gh-ocannl-3088: forced 4-then-8 fallback copy tie. Free workgroup slots have widths 4 (slot 0)
+   and 8 (slot 1); w[j, k] (unpadded transposed [8; 32] = 128 B minor -> fallback) reuses slot 2
+   (j_w = 8) with iterated loops k_i (extent 8, stride 1) and j_t (extent 4, stride K). The greedy
+   smallest-stride rule stays after exclusive CUDA ABBA timing: slot 0 divides k_i in 2 steps and
+   slot 1 drops onto j_t under slot1 < 4, leaving x unguarded. *)
+let () =
+  let b = 2 and m = 32 and n = 32 and k = 16 in
+  let wv =
+    Array.init (n * k)
+      ~f:(Ll_test.cycle_flat ~dims:[| n; k |] ~modulus:13 ~offset:(-6.) ~stride:0.125)
+  in
+  let xv =
+    Array.init
+      (b * m * k)
+      ~f:(Ll_test.cycle_flat ~dims:[| b; m; k |] ~modulus:17 ~offset:(-8.) ~stride:0.125)
+  in
+  let want =
+    Array.init
+      (b * m * n)
+      ~f:(fun flat ->
+        let row = flat / n and j = flat % n in
+        List.sum
+          (module Float)
+          (List.range 0 k)
+          ~f:(fun kk -> xv.((row * k) + kk) *. wv.((j * k) + kk)))
+  in
+  p_exists "gh3088: host serial reference has a nonzero cell" (Array.to_list want) ~f:(fun v ->
+      Float.(v <> 0.));
+  let w = NTDSL.ndarray wv ~label:[ "scp_3088_w" ] ~output_dims:[ n ] ~input_dims:[ k ] () in
+  let x = NTDSL.ndarray xv ~label:[ "scp_3088_x" ] ~batch_dims:[ b; m ] ~output_dims:[ k ] () in
+  let d = NTDSL.matmul w x () in
+  Train.set_materialized d.Tensor.value;
+  let comp = named "scp_3088_4then8" (Train.forward d) in
+  let schedule (opt : LL.optimized) : Sched.schedule =
+    let paths = Ll_test.nest_paths opt.LL.llc in
+    let sb, si, sj, sk =
+      match List.find_exn paths ~f:(fun p -> List.length p = 4) with
+      | [ sb; si; sj; sk ] -> (sb, si, sj, sk)
+      | _ -> assert false
+    in
+    let ez, zsyms = Sched.expand_zero ~tn:d.Tensor.value in
+    let zb, zi, zj = match zsyms with [ zb; zi; zj ] -> (zb, zi, zj) | _ -> assert false in
+    let rz_b = Sched.Retype { axis = zb; ty = LL.Grid } in
+    let sp_zi, _, zi_i = Sched.split ~axis:zi ~factor:32 ~outer:LL.Grid ~inner:LL.Serial in
+    let sp_zi2, zi_w_hi, zi_w_lo =
+      Sched.split ~axis:zi_i ~factor:4 ~outer:LL.Workgroup ~inner:LL.Workgroup
+    in
+    let sp_zj, zj_o, zj_i = Sched.split ~axis:zj ~factor:32 ~outer:LL.Grid ~inner:LL.Serial in
+    let sp_zj2, zj_w, _zj_t =
+      Sched.split ~axis:zj_i ~factor:4 ~outer:LL.Workgroup ~inner:LL.Serial
+    in
+    let z_swaps =
+      [
+        Sched.Swap { outer = zi_w_lo; inner = zj_o };
+        Sched.Swap { outer = zi_w_hi; inner = zj_o };
+        Sched.Swap { outer = zi_w_lo; inner = zj_w };
+        Sched.Swap { outer = zi_w_hi; inner = zj_w };
+      ]
+    in
+    let r_b = Sched.Retype { axis = sb; ty = LL.Grid } in
+    let sp_i, _, i_i = Sched.split ~axis:si ~factor:32 ~outer:LL.Grid ~inner:LL.Serial in
+    let sp_i2, i_w_hi, i_w_lo =
+      Sched.split ~axis:i_i ~factor:4 ~outer:LL.Workgroup ~inner:LL.Workgroup
+    in
+    let sp_j, j_o, j_i = Sched.split ~axis:sj ~factor:32 ~outer:LL.Grid ~inner:LL.Serial in
+    let sp_j2, j_w, j_t = Sched.split ~axis:j_i ~factor:4 ~outer:LL.Workgroup ~inner:LL.Serial in
+    let sp_k, k_o, k_i = Sched.split ~axis:sk ~factor:8 ~outer:LL.Serial ~inner:LL.Serial in
+    let m_swaps =
+      [
+        Sched.Swap { outer = i_w_lo; inner = j_o };
+        Sched.Swap { outer = i_w_hi; inner = j_o };
+        Sched.Swap { outer = i_w_lo; inner = j_w };
+        Sched.Swap { outer = i_w_hi; inner = j_w };
+        Sched.Swap { outer = j_t; inner = k_o };
+        Sched.Swap { outer = j_t; inner = k_i };
+      ]
+    in
+    [ ez; rz_b; sp_zi; sp_zi2; sp_zj; sp_zj2 ]
+    @ z_swaps
+    @ [ r_b; sp_i; sp_i2; sp_j; sp_j2; sp_k ]
+    @ m_swaps
+    @ [
+        Sched.stage ~source:x.Tensor.value ~tile_loops:[ i_w_hi; i_w_lo; k_i ] ~shared:true ();
+        Sched.stage ~source:w.Tensor.value ~tile_loops:[ k_i; j_w; j_t ] ~shared:true ();
+        Sched.privatize ~accum_prec:Fn.id ~target:d.Tensor.value ~over:k_o;
+        Sched.Unroll { axis = j_t; materialize = true };
+      ]
+  in
+  let transform opt = Sched.apply (schedule opt) opt in
+  let post = transform (Ll_test.captured_lowering ~name:"scp_3088_cap" comp) in
+  p "gh3088: 4-then-8 fixture launches a (4, 8, 8) workgroup"
+    (Array.equal Int.equal (LL.launch_dims post.LL.llc).block [| 4; 8; 8 |]);
+  let wg_syms_at slot =
+    LL.hardware_axes post.LL.llc
+    |> List.filter_map ~f:(fun a ->
+        if Poly.equal a.LL.ha_kind `Workgroup && Int.equal a.LL.ha_slot slot then Some a.LL.ha_index
+        else None)
+  in
+  let slot0_syms = wg_syms_at 0 and slot1_syms = wg_syms_at 1 in
+  let w_reads =
+    LL.affine_accesses post.LL.llc
+    |> List.filter ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
+        (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn w.Tensor.value)
+  in
+  let coeff_on sym coeff = function
+    | Ir.Indexing.Iterator s -> coeff = 1 && Ir.Indexing.equal_symbol sym s
+    | Ir.Indexing.Affine { symbols; _ } ->
+        List.exists symbols ~f:(fun (c, s) -> c = coeff && Ir.Indexing.equal_symbol sym s)
+    | Ir.Indexing.Fixed_idx _ | Ir.Indexing.Sub_axis | Ir.Indexing.Concat _ -> false
+  in
+  let guards = ref [] and step2_syms = ref [] in
+  Ll_test.walk post.LL.llc ~on_stmt:(function
+    | LL.If { cond = c, _; body } -> guards := (c, body) :: !guards
+    | LL.For_loop { axis = Serial; index; from_ = 0; to_ = 1; _ } ->
+        step2_syms := index :: !step2_syms
+    | _ -> ());
+  p_all ~min:1 "gh3088: slot 0 (width 4) divides w's unit-stride K loop in two steps" w_reads
+    ~f:(fun a ->
+      let minor = Ir.Indexing.Index_vec.get a.a_map 1 in
+      List.exists slot0_syms ~f:(fun s -> coeff_on s 1 minor)
+      && (not (List.exists slot1_syms ~f:(fun s -> coeff_on s 1 minor)))
+      && List.exists !step2_syms ~f:(fun s -> coeff_on s 4 minor));
+  p "gh3088: slot 1 (width 8) drops onto w's J loop under guard t < 4, leaving x unguarded"
+    (match !guards with
+    | [ (LL.Binop (Cmplt, (Embed_index (Iterator t), _), (Constant 4., _)), body) ] ->
+        let reads = ref [] in
+        Ll_test.walk body ~on_get:(fun tn -> reads := tn :: !reads);
+        List.equal Ir.Tnode.equal !reads [ w.Tensor.value ]
+        && List.exists slot1_syms ~f:(Ir.Indexing.equal_symbol t)
+        && (not (List.is_empty w_reads))
+        && List.for_all w_reads ~f:(fun a ->
+            let major = Ir.Indexing.Index_vec.get a.a_map 0 in
+            coeff_on t 1 major)
+    | _ -> false);
+  let stores = Ll_test.tile_store_partitions ~tiles:post.LL.workgroup_shared post.LL.llc in
+  p_all ~min:2 "gh3088: both tile stores are partitioned across all three workgroup axes" stores
+    ~f:(fun (n_wg, named_all) -> n_wg = 3 && named_all);
+  let gpu_leg = Verdict.leg ~when_:has_shared ~on:backend_name () in
+  in_leg ~leg:gpu_leg "gh3088: executed 4-then-8 fixture matches the serial reference" (fun label ->
+      let ctx, routine =
+        Context.compile ~name:"scp_3088_4then8"
+          ~lowered_transform:(fun o -> [ transform o ])
+          (Context.auto ()) comp Ir.Indexing.Empty
+      in
+      let prefill = Array.init (b * m * n) ~f:(fun c -> Float.of_int (1000 + c)) in
+      let ctx = Context.set_values ctx d.Tensor.value prefill in
+      let ctx = Context.run ctx routine in
+      p_close label (Context.get_values ctx d.Tensor.value) want ~tol:(fun _ -> 0.))

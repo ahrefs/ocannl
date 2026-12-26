@@ -130,3 +130,9 @@ gh2577: both wgrad stores use all three workgroup axes: true
 gh2577: staged wgrad matches materialized unstaged execution: true
 gh2578: equal source strides keep the innermost divide: true
 gh2578: overlapping windows keep the split on independent rows: true
+gh3088: host serial reference has a nonzero cell: true
+gh3088: 4-then-8 fixture launches a (4, 8, 8) workgroup: true
+gh3088: slot 0 (width 4) divides w's unit-stride K loop in two steps: true
+gh3088: slot 1 (width 8) drops onto w's J loop under guard t < 4, leaving x unguarded: true
+gh3088: both tile stores are partitioned across all three workgroup axes: true
+gh3088: executed 4-then-8 fixture matches the serial reference: true
