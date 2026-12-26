@@ -886,16 +886,22 @@ files.
   resolve. HIP supplies no matrix rate, so its default remains scalar. In an exclusive mirrored
   window on minix-amd-linux (Radeon 8060S gfx1151, unified memory; `265e98bb0528d5a40881e39e4d5aebb39c3f5c5a`),
   defaults matched `model_default_tensorize=false` byte-for-byte in emitted `.hip` sources, seeds
-  (0 matrix tiles), and losses on all six cells (`gpt2_mini` inference passed with 1.19% f32
-  control drift, f16 `1.0050x`, bf16 `0.9926x`; `gpt2_mini_train` b8 f32 control hit 11.89% max
-  paired drift from unified gfx1151's ~1.3 ms per-process bimodal jump, gh-ocannl-2308, leaving its
-  timing control inconclusive under the 3% cap). With explicit `model_mma_rate=1.0e13` (HIP's
-  `peak_flops` ceiling) and `model_staged_copy_rate=5.0e11` (discrete RDNA3's rate), selective
-  admission switched 24/33 inference and 66/99 b8 training seeds to `mma-gpu 32x32x16 simd32` (0
-  scalar fallbacks) and beat the rate-matched scalar control on every pair: infer f16 `0.843x`
-  (`2.526 → 2.129 ms`), infer bf16 `0.758x` (`3.016 → 2.291 ms`), train b8 f16 `0.902x`
-  (`11.036 → 10.026 ms`), and train b8 bf16 `0.831x` (`11.473 → 9.536 ms`), with max relative loss
-  deltas `3.0e-6`–`6.3e-5`. The reproducible profile disables this change in summation order.
+  (`shipped_mma` `not-requested`, 0 statements, 0 scalar fallbacks across all 4/4 rounds), and
+  losses on all six cells (`gpt2_mini` inference passed with 1.19% f32 control drift, f16
+  `1.0050x`, bf16 `0.9926x`; `gpt2_mini_train` b8 f32 control hit 11.89% max paired drift from a
+  single fast `S` outlier at 12.98 ms against `S`'s other three rounds at 13.99–14.40 ms and `D`'s
+  unsplit 13.70–14.52 ms — consistent with prior unified gfx1151 per-process mode jumps,
+  gh-ocannl-2308, though this 4-round window does not establish recurring modes across arms —
+  leaving its timing control inconclusive under the 3% cap). With explicit `model_mma_rate=1.0e13`
+  (HIP's `peak_flops` ceiling) and `model_staged_copy_rate=5.0e11` (discrete RDNA3's rate),
+  selective admission switched 24/33 inference and 66/99 b8 training seeds to
+  `mma-gpu 32x32x16 simd32`, confirmed by `shipped_mma` (`tensorization="tensorized"`, 24 emitted
+  MMA statements in inference and 66 in training, 0 scalar fallbacks in all 4/4 rounds per cell;
+  rate-matched scalar control `R` reported `not-requested`, 0 statements, 0 fallbacks in all 4/4
+  rounds), and beat `R` on every pair: infer f16 `0.843x` (`2.526 → 2.129 ms`), infer bf16
+  `0.758x` (`3.016 → 2.291 ms`), train b8 f16 `0.902x` (`11.036 → 10.026 ms`), and train b8 bf16
+  `0.831x` (`11.473 → 9.536 ms`), with max relative loss deltas `3.0e-6`–`6.3e-5`. The
+  reproducible profile disables this change in summation order.
 - **Why the seed excludes short reductions and companions** (gh-ocannl-2360). In the
   original experiment, a prototype admitting staged untwinned
   GPU MMA leaves (`32x32x32`, `16x32x32`, `32x32x16`) in `Autotune.seeded_default` at
