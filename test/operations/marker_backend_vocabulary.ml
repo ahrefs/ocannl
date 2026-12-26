@@ -384,24 +384,26 @@ let () =
    [%valid_marker_backend ... qw(...)] line (["none"] plus canonical backends), the [unless $b =~
    /^(?:...)$/;] line following the [invalid backend ... ocannl-backend-default:] diagnostic
    (canonical backends), every line starting with [push @gpu_stanzas] or [has_gpu =>] (requiring a
-   [/^(?:...)$/] literal with GPU backends, at least one site), and [sub gpu_source]'s unique
-   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends). 5. [tools/machine-verify-far.sh]: two
-   unique, single-line literals (GPU backends): the wildcard arm assigning [gpu_backends="..." ;;]
-   when the Bash helper itself fails, and the [for other in ...; do] header for optional-library
-   negative controls. Only these lines, not their enclosing blocks, are read. 6.
-   [tools/vendor-idents-check.sh]: the unique [case ${1:-} in] block's non-wildcard arm (GPU
-   backends). This wrapper also runs in the isolated sweep leg fixture without the batch helpers. -
-   Closed shell [case] grammar (ahrefs/ocannl#2666 decision, issuecomment-7901876118): only two
-   layouts are accepted — (a) single-line [case ... in <arms> esac] with no ['#'] after [in] and
-   [esac] at end of line, or (b) multiline [case ... in] with an empty or comment-only header tail,
-   standalone [esac] closing line, and no inline ['#'] on any non-comment arm line; both split on
-   [";;"] and refuse [';&'] fallthrough or unmodeled layouts. - Deliberately does NOT read:
-   leading-[#] comment lines, diagnostic/usage/help text, per-machine or per-driver policy tables
-   ([box_jobs_sweep_cap], [box_jobs_local_hazard], sweep unit placement and the CUDA/HIP window-kind
-   rule in [sweep.sh]), optional opam library names ([--expect-lib]'s [cudajit | hipjit | metal]),
-   scripts outside those six files, quoted [";;"] inside a wildcard message, or shell
-   expansions/dynamic lists. Any structural change outside these literal shapes fails closed as a
-   parse error rather than silently passing. *)
+   [/^(?:...)$/] literal with GPU backends, at least one site), [sub gpu_source]'s unique
+   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends), and the unique multiline [my
+   $gpu_capability_pred_re = qr/\b(?: ... )\b/x;] block (the GPU-only [backend_facts] predicates
+   derived from [BI.facts_inconsistencies] on [BI.cc_facts], plus the named [Autotune] wrappers;
+   ahrefs/ocannl#2996). 5. [tools/machine-verify-far.sh]: two unique, single-line literals (GPU
+   backends): the wildcard arm assigning [gpu_backends="..." ;;] when the Bash helper itself fails,
+   and the [for other in ...; do] header for optional-library negative controls. Only these lines,
+   not their enclosing blocks, are read. 6. [tools/vendor-idents-check.sh]: the unique [case ${1:-}
+   in] block's non-wildcard arm (GPU backends). This wrapper also runs in the isolated sweep leg
+   fixture without the batch helpers. - Closed shell [case] grammar (ahrefs/ocannl#2666 decision,
+   issuecomment-7901876118): only two layouts are accepted — (a) single-line [case ... in <arms>
+   esac] with no ['#'] after [in] and [esac] at end of line, or (b) multiline [case ... in] with an
+   empty or comment-only header tail, standalone [esac] closing line, and no inline ['#'] on any
+   non-comment arm line; both split on [";;"] and refuse [';&'] fallthrough or unmodeled layouts. -
+   Deliberately does NOT read: leading-[#] comment lines, diagnostic/usage/help text, per-machine or
+   per-driver policy tables ([box_jobs_sweep_cap], [box_jobs_local_hazard], sweep unit placement and
+   the CUDA/HIP window-kind rule in [sweep.sh]), optional opam library names ([--expect-lib]'s
+   [cudajit | hipjit | metal]), scripts outside those six files, quoted [";;"] inside a wildcard
+   message, or shell expansions/dynamic lists. Any structural change outside these literal shapes
+   fails closed as a parse error rather than silently passing. *)
 module Shell_vocab = struct
   let lines_with_numbers content =
     String.split content ~on:'\n'
@@ -459,7 +461,7 @@ module Shell_vocab = struct
     let s = String.lstrip s in
     String.is_empty s || String.is_prefix s ~prefix:"#"
 
-  let block_body ~where ~header content =
+  let find_unique_header ~where ~header content =
     let lines = lines_with_numbers content in
     let rec find_headers acc = function
       | [] -> List.rev acc
@@ -471,7 +473,10 @@ module Shell_vocab = struct
           in
           find_headers acc rest
     in
-    match extract_single ~what:where (find_headers [] lines) with
+    extract_single ~what:where (find_headers [] lines)
+
+  let block_body ~where ~header content =
+    match find_unique_header ~where ~header content with
     | Error _ as err -> err
     | Ok (_, after_header) ->
         let rec collect acc = function
@@ -819,7 +824,131 @@ module Shell_vocab = struct
             | Ok on_words, Ok quoted_words -> Ok (on_words, quoted_words)
             | (Error _ as err), _ | _, (Error _ as err) -> err)
         | (Error _ as err), _ | _, (Error _ as err) -> err)
+
+  let is_cap_ident s =
+    (not (String.is_empty s))
+    && (match s.[0] with 'A' .. 'Z' | 'a' .. 'z' | '_' -> true | _ -> false)
+    && String.for_all s ~f:(function
+      | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' -> true
+      | _ -> false)
+
+  let parse_affected_gpu_capability_preds content =
+    let where = "affected-tests.sh $gpu_capability_pred_re" in
+    let open_prefix = "my $gpu_capability_pred_re = qr/\\b(?:" in
+    let close_line = ")\\b/x;" in
+    match find_unique_header ~where ~header:open_prefix content with
+    | Error _ as err -> err
+    | Ok ((_, header_line), after_header) -> (
+        let header_tail = String.chop_prefix_exn (String.lstrip header_line) ~prefix:open_prefix in
+        if not (trailing_comment_or_empty header_tail) then
+          Error (where ^ ": unexpected tokens after opening qr/\\b(?:")
+        else
+          let rec collect acc = function
+            | [] -> Error (where ^ ": unterminated regex")
+            | (_, line) :: _ when String.equal (String.strip line) close_line ->
+                Ok (String.concat ~sep:" " (List.rev acc))
+            | (_, line) :: rest ->
+                if is_comment_line line then collect acc rest
+                else if String.contains line '#' then
+                  Error (where ^ ": inline '#' is not supported inside regex")
+                else collect (line :: acc) rest
+          in
+          match collect [] after_header with
+          | Error _ as err -> err
+          | Ok body -> (
+              let tokens = split_pipe body in
+              if List.is_empty tokens then Error (where ^ ": empty capability list")
+              else
+                match List.find tokens ~f:(Fn.non is_cap_ident) with
+                | Some bad -> Error (Printf.sprintf "%s: invalid capability token %S" where bad)
+                | None -> Ok tokens))
 end
+
+(* Derive the GPU-only capability facts directly from [facts_inconsistencies] on [BI.cc_facts],
+   never from a second list of names (ahrefs/ocannl#2996).
+
+   Exhaustive destructuring of [BI.cc_facts] and exhaustive matching on [queued_timing] and
+   [select_blend_policy] ensure a new [backend_facts] field or variant fails to compile here rather
+   than silently escaping the probe. Two fields are excluded because they are not capability
+   predicates: - [grid_execution]: the discriminator itself ([binds_hardware_grid] is matched
+   directly by [gpu_source] outside [$gpu_capability_pred_re]). - [node_ident_prefix]: the dialect's
+   C identifier prefix (["t_"] vs [""]), not a capability predicate (the eighth relation in
+   [facts_inconsistencies]). *)
+let derive_gpu_capability_facts ~facts_inconsistencies =
+  let BI.
+        {
+          grid_execution = _;
+          workgroup_shared_placement;
+          seeds_untuned_default;
+          sinks_untuned_reductions;
+          splits_untuned_reductions;
+          queued_timing;
+          retries_contended_window;
+          host_load_attributable;
+          node_ident_prefix = _;
+          source_extension = _;
+          select_blend_policy;
+          renders_lane_bounds_check;
+          disables_barrier_loop_unroll;
+        } =
+    BI.cc_facts
+  in
+  let queued_timing_name = function
+    | BI.Queued_legacy -> "Queued_legacy"
+    | BI.Queued_deep -> "Queued_deep"
+  in
+  let queued_timing_probes =
+    List.filter_map [ BI.Queued_legacy; BI.Queued_deep ] ~f:(fun qt ->
+        Option.some_if
+          (not (BI.equal_queued_timing qt queued_timing))
+          (queued_timing_name qt, { BI.cc_facts with queued_timing = qt }))
+  in
+  let select_blend_name = function
+    | BI.No_blend -> "No_blend"
+    | BI.Blend_load_free -> "Blend_load_free"
+    | BI.Blend_serial_loop -> "Blend_serial_loop"
+    | BI.Blend_speculable -> "Blend_speculable"
+  in
+  let select_blend_probes =
+    List.filter_map [ BI.No_blend; BI.Blend_load_free; BI.Blend_serial_loop; BI.Blend_speculable ]
+      ~f:(fun policy ->
+        Option.some_if
+          (not (BI.equal_select_blend_policy policy select_blend_policy))
+          (select_blend_name policy, { BI.cc_facts with select_blend_policy = policy }))
+  in
+  let probes =
+    [
+      ( "workgroup_shared_placement",
+        { BI.cc_facts with workgroup_shared_placement = not workgroup_shared_placement } );
+      ( "seeds_untuned_default",
+        { BI.cc_facts with seeds_untuned_default = not seeds_untuned_default } );
+      ( "sinks_untuned_reductions",
+        { BI.cc_facts with sinks_untuned_reductions = not sinks_untuned_reductions } );
+      ( "splits_untuned_reductions",
+        { BI.cc_facts with splits_untuned_reductions = not splits_untuned_reductions } );
+      ( "retries_contended_window",
+        { BI.cc_facts with retries_contended_window = not retries_contended_window } );
+      ( "host_load_attributable",
+        { BI.cc_facts with host_load_attributable = not host_load_attributable } );
+      ("source_extension", { BI.cc_facts with source_extension = ".cu" });
+      ( "renders_lane_bounds_check",
+        { BI.cc_facts with renders_lane_bounds_check = not renders_lane_bounds_check } );
+      ( "disables_barrier_loop_unroll",
+        { BI.cc_facts with disables_barrier_loop_unroll = not disables_barrier_loop_unroll } );
+    ]
+    @ queued_timing_probes @ select_blend_probes
+  in
+  List.filter_map probes ~f:(fun (name, tweaked) ->
+      Option.some_if (not (List.is_empty (facts_inconsistencies tweaked))) name)
+
+(* Functions of [Autotune] wrapping GPU-only [backend_facts] predicates, not fields of
+   [backend_facts] itself; named apart from the [facts_inconsistencies] derivation with their
+   reason. *)
+let autotune_gpu_capability_wrappers =
+  [
+    ("seeded_default_backend", "Autotune.seeded_default_backend wraps seeds_untuned_default");
+    ("seeded_split_backend", "Autotune.seeded_split_backend wraps splits_untuned_reductions");
+  ]
 
 type derived_shell_vocab = {
   canonical : string list;
@@ -910,6 +1039,7 @@ let () =
   let aff_default = Shell_vocab.parse_affected_default_backends affected_tests in
   let aff_gpu_greps = Shell_vocab.parse_affected_gpu_grep_sites affected_tests in
   let aff_gpu_source = Shell_vocab.parse_affected_gpu_source affected_tests in
+  let aff_gpu_cap_preds = Shell_vocab.parse_affected_gpu_capability_preds affected_tests in
   Verdict.p "tools/batch-backends.sh BATCH_ALL_BACKENDS is exactly OCANNL's canonical backends"
     (check_shell_words ~site:"tools/batch-backends.sh (BATCH_ALL_BACKENDS)"
        ~expected:vocab.canonical batch_all);
@@ -995,6 +1125,46 @@ let () =
   in
   Verdict.p "tools/affected-tests.sh gpu_source regexes are each OCANNL's GPU backends"
     gpu_source_ok;
+  let derived_gpu_cap_facts =
+    derive_gpu_capability_facts ~facts_inconsistencies:BI.facts_inconsistencies
+  in
+  let autotune_wrapper_names = List.map autotune_gpu_capability_wrappers ~f:fst in
+  let expected_gpu_cap_preds = derived_gpu_cap_facts @ autotune_wrapper_names in
+  Verdict.p
+    "tools/affected-tests.sh gpu_capability_pred_re is exactly the facts_inconsistencies GPU-only \
+     capability facts plus the named Autotune wrappers"
+    (check_shell_words ~site:"tools/affected-tests.sh ($gpu_capability_pred_re)"
+       ~expected:expected_gpu_cap_preds aff_gpu_cap_preds);
+  let render_gpu_cap_re names =
+    Printf.sprintf "my $gpu_capability_pred_re = qr/\\b(?:\n  %s\n)\\b/x;\n"
+      (String.concat ~sep:" | " names)
+  in
+  let removed_gpu_cap =
+    match derived_gpu_cap_facts with _ :: tl -> tl @ autotune_wrapper_names | [] -> []
+  in
+  Verdict.p "control: adding a name to gpu_capability_pred_re is reported"
+    (not
+       (check_shell_words ~quiet:true ~site:"ctl" ~expected:expected_gpu_cap_preds
+          (Shell_vocab.parse_affected_gpu_capability_preds
+             (render_gpu_cap_re ("host_load_attributable" :: expected_gpu_cap_preds)))));
+  Verdict.p "control: removing a name from gpu_capability_pred_re is reported"
+    (not
+       (check_shell_words ~quiet:true ~site:"ctl" ~expected:expected_gpu_cap_preds
+          (Shell_vocab.parse_affected_gpu_capability_preds (render_gpu_cap_re removed_gpu_cap))));
+  Verdict.p
+    "control: a new GPU-only fact in facts_inconsistencies fails gpu_capability_pred_re parity"
+    (let extended_inconsistencies facts =
+       BI.facts_inconsistencies facts
+       @ Option.to_list
+           (Option.some_if
+              ((not facts.BI.host_load_attributable) && not (BI.binds_hardware_grid facts))
+              "synthetic GPU-only host_load_attributable")
+     in
+     let extended_expected =
+       derive_gpu_capability_facts ~facts_inconsistencies:extended_inconsistencies
+       @ autotune_wrapper_names
+     in
+     not (check_shell_words ~quiet:true ~site:"ctl" ~expected:extended_expected aff_gpu_cap_preds));
   (* Synthetic controls for the shell vocabulary pins: a hypothetical backend fails every affected
      site, duplicates fail even when the set matches, stale exclusions are refused, unparseable
      sites fail closed, and comments are past the boundary. *)
@@ -1106,6 +1276,13 @@ let () =
                canonical_pipe))
     && Result.is_error (Shell_vocab.parse_batch_canonical header_arm_batch_canonical)
     && Result.is_error (Shell_vocab.parse_affected_gpu_grep_sites "")
+    && Result.is_error (Shell_vocab.parse_affected_gpu_capability_preds "")
+    && Result.is_error
+         (Shell_vocab.parse_affected_gpu_capability_preds
+            "my $gpu_capability_pred_re = qr/\\b(?:\n  foo bar\n)\\b/x;\n")
+    && Result.is_error
+         (Shell_vocab.parse_affected_gpu_capability_preds
+            "my $gpu_capability_pred_re = qr/\\b(?:\n  | Queued_deep\n)\\b/x;\n")
     && Result.is_error
          (Shell_vocab.parse_affected_gpu_grep_sites
             (Printf.sprintf

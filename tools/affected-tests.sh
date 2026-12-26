@@ -87,6 +87,10 @@
 # listed `Module.def` targets match the current diff (gh-ocannl-2382).
 # Comments are ignored for source tokens; this reads whole files, not scopes or
 # gate expressions.
+# An alias pinned off-GPU by `; ocannl-backend:` can still be selected by its
+# source text: safely ruling out indirect GPU executions from dune files alone
+# is brittle (ahrefs/ocannl#2996), and over-selecting a few short runs is
+# preferable to silently hiding a GPU test.
 # It may overselect (an unused name, a CPU leg beside a GPU literal) and miss
 # computed gates, CPU-negated gates without a GPU literal/predicate, generated
 # sources or gates hidden in helpers. It does not prove backend coverage, and
