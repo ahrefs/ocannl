@@ -23,7 +23,6 @@ let uniform1_basic_test () =
   Ir.Tnode.update_prec uniform1_floats.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized uniform1_floats.value;
   let ctx = Ocannl.Train.forward_once ctx uniform1_floats in
   let result1 = Context.get_values ctx uniform1_floats.value in
 
@@ -46,7 +45,6 @@ let uniform1_basic_test () =
   in
 
   Ir.Tnode.update_prec uniform_floats.value Ir.Ops.single;
-  Ocannl.Train.set_materialized uniform_floats.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_floats in
   let result_vec = Context.get_values ctx uniform_floats.value in
 
@@ -73,7 +71,6 @@ let uniform_at1_test () =
   Ir.Tnode.update_prec uniform_at1_floats.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized uniform_at1_floats.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_at1_floats in
   let result = Context.get_values ctx uniform_at1_floats.value in
 
@@ -107,7 +104,6 @@ let uniform1_shape_preservation_test () =
   Ir.Tnode.update_prec uniform1_tensor.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized uniform1_tensor.value;
   let ctx = Ocannl.Train.forward_once ctx uniform1_tensor in
   let result = Context.get_values ctx uniform1_tensor.value in
 
@@ -124,7 +120,6 @@ let uniform1_shape_preservation_test () =
   in
 
   Ir.Tnode.update_prec uniform_vec.value Ir.Ops.single;
-  Ocannl.Train.set_materialized uniform_vec.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_vec in
   let result_vec = Context.get_values ctx uniform_vec.value in
 

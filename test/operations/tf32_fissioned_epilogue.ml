@@ -116,8 +116,9 @@ let compile ?pipeline_depth name =
     | None -> (Context.decide_materialized ctx [ prod ], LL.Scheduled.whole)
     | Some pipeline_depth -> (ctx, fun opt -> transform ~pipeline_depth ~a ~b ~prod opt)
   in
+  let requests = if Option.is_none pipeline_depth then [ (prod, Ir.Tnode.Observe) ] else [] in
   let ctx, routine =
-    Context.compile ~name ~kernels_transform:lowered_transform ctx (Train.forward out)
+    Context.compile ~requests ~name ~kernels_transform:lowered_transform ctx (Train.forward out)
       Ir.Indexing.Empty
   in
   Stdio.eprintf "%s: shipped %d segments, mma %s (not part of the golden)\n%!" name

@@ -52,9 +52,15 @@ let run ~virtual_counter ~prec ~packed output_dims =
     else Operation.uint4x32_to_prec_uniform1 ~grad_spec bits ~label:[ "fxu" ] ()
   in
   Ir.Tnode.update_prec u.value prec;
-  if virtual_counter then Train.set_virtual counter.value else Train.set_materialized counter.value;
   Generated.arm routine;
-  let ctx = Train.forward_once ctx u in
+  let ctx =
+    Train.forward_once
+      ~requests:
+        [
+          (counter.value, if virtual_counter then Ir.Tnode.Require_virtual else Ir.Tnode.Materialize);
+        ]
+      ctx u
+  in
   let values = Context.get_values ctx u.value in
   (values, Generated.read routine, counter.value)
 

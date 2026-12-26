@@ -29,8 +29,8 @@ open Verdict.Claims
 
 let mk = node_factory ~first_id:2000 ~dims:[| 6 |] ()
 
-let optimize ?materialized ?static_indices llc =
-  optimize ?materialized ?static_indices ~name:"virtual_affine" llc
+let optimize ~requests ?materialized ?static_indices llc =
+  optimize ~requests ?materialized ?static_indices ~name:"virtual_affine" llc
 
 (* The materialized arm's prefill of a zero-initialized producer: per cell, negative, so off the
    zero init and every producer value. A fresh device buffer is already zero, so without it a
@@ -41,7 +41,7 @@ let prefill tn = (tn, Array.init (Tn.num_elems tn) ~f:(fun k -> -.(100. +. Float
 (* === Case 1: structural affine match === *)
 let case_structural_match () =
   let tgt = mk ~dims:[| 6 |] "smatch" and out = mk ~dims:[| 6 |] "out1" in
-  materialize out;
+  let requests = stored out in
   let oh = sym () and wh = sym () and a = sym () and b = sym () in
   (* Injective + surjective scatter over [0, 6): no zero-init (lowering payoff). *)
   let prod = loop_n oh 3 (loop_n wh 2 (set tgt [| aff [ (2, oh); (1, wh) ] 0 |] (tag oh wh))) in
@@ -50,7 +50,7 @@ let case_structural_match () =
       (loop_n b 2 (set out [| aff [ (2, a); (1, b) ] 0 |] (get tgt [| aff [ (2, a); (1, b) ] 0 |])))
   in
   let llc = seq prod cons in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p "structural-match producer virtual" (known_virtual o tgt);
   p "structural-match producer inlined (no array reads survive)" (count_get o tgt = 0);
   p "structural-match producer setter dropped" (count_set o tgt = 0);
@@ -65,7 +65,9 @@ let case_structural_match () =
   let scattered = Array.init 6 ~f:(fun n -> Float.of_int (1 + (10 * (n / 2)) + (n % 2))) in
   let seed = [ (out, blank 6) ] and read = [ out ] in
   let virt = execute ~name:"va_structural" o ~seed ~read in
-  let mat = execute ~name:"va_structural_mat" (optimize ~materialized:[ tgt ] llc) ~seed ~read in
+  let mat =
+    execute ~name:"va_structural_mat" (optimize ~requests ~materialized:[ tgt ] llc) ~seed ~read
+  in
   p "structural-match: every cell holds the value of the iteration bound to it"
     (same virt [ scattered ]);
   p "structural-match: virtual and materialized arms agree" (same virt mat)
@@ -84,7 +86,7 @@ let case_structural_match () =
    component, does not hide the read. *)
 let case_structural_bounds ~name ~zero_init ~lo ~u_n ~v_n ~contained () =
   let tgt = mk ~dims:[| 6 |] (name ^ "_x") and out = mk ~dims:[| u_n; v_n |] (name ^ "_out") in
-  materialize out;
+  let requests = stored out in
   let s = sym () and t = sym () and u = sym () and v = sym () in
   let scatter =
     loop_n s 3
@@ -99,7 +101,7 @@ let case_structural_bounds ~name ~zero_init ~lo ~u_n ~v_n ~contained () =
          (set out [| iter u; aff [ (1, v) ] (-lo) |] (get tgt [| aff [ (2, u); (1, v) ] (-lo) |])))
   in
   let llc = seq prod cons in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p (name ^ " producer virtual") (known_virtual o tgt);
   p (name ^ " producer inlined (no array reads survive)") (count_get o tgt = 0);
   let wh, le, lt = count_guard_ops o in
@@ -124,7 +126,7 @@ let case_structural_bounds ~name ~zero_init ~lo ~u_n ~v_n ~contained () =
   let mat =
     execute
       ~name:("va_" ^ name ^ "_mat")
-      (optimize ~materialized:[ tgt ] llc)
+      (optimize ~requests ~materialized:[ tgt ] llc)
       ~seed:(if zero_init then prefill tgt :: seed else seed)
       ~read
   in
@@ -141,7 +143,7 @@ let case_structural_bounds ~name ~zero_init ~lo ~u_n ~v_n ~contained () =
    [h] loop, a range guard); the contained one keeps the guard-free pairwise form. *)
 let case_normalized_bounds ~name ~u_n ~v_n ~contained () =
   let tgt = mk ~dims:[| 3; 2 |] (name ^ "_x") and out = mk ~dims:[| u_n; v_n |] (name ^ "_out") in
-  materialize out;
+  let requests = stored out in
   let h = sym () and e = sym () and u = sym () and v = sym () in
   let prod = loop_n h 3 (loop_n e 2 (set tgt [| iter h; iter e |] (tag h e))) in
   let cons =
@@ -150,7 +152,7 @@ let case_normalized_bounds ~name ~u_n ~v_n ~contained () =
          (set out [| iter u; iter v |] (get tgt [| Idx.Sub_axis; aff [ (2, u); (1, v) ] 0 |])))
   in
   let llc = seq prod cons in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p (name ^ " producer virtual") (known_virtual o tgt);
   p (name ^ " producer inlined (no array reads survive)") (count_get o tgt = 0);
   let wh, le, lt = count_guard_ops o in
@@ -167,7 +169,7 @@ let case_normalized_bounds ~name ~u_n ~v_n ~contained () =
   let seed = [ (out, blank (u_n * v_n)) ] and read = [ out ] in
   let virt = execute ~name:("va_" ^ name) o ~seed ~read in
   let mat =
-    execute ~name:("va_" ^ name ^ "_mat") (optimize ~materialized:[ tgt ] llc) ~seed ~read
+    execute ~name:("va_" ^ name ^ "_mat") (optimize ~requests ~materialized:[ tgt ] llc) ~seed ~read
   in
   p (name ^ ": every cell holds the value of the iteration that wrote it") (same virt [ expected ]);
   p (name ^ ": virtual and materialized arms agree") (same virt mat)
@@ -182,9 +184,9 @@ let case_normalized_bounds ~name ~u_n ~v_n ~contained () =
    cannot agree by accident. *)
 let case_zeroed ~name ~dims ~prod ~read ~guarded ~expected () =
   let tgt = mk ~dims (name ^ "_x") and out = mk ~dims:[| Array.length expected |] (name ^ "_out") in
-  materialize out;
+  let requests = stored out in
   let llc = seq (zero tgt) (seq (prod tgt) (read tgt out)) in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p (name ^ " producer virtual") (known_virtual o tgt);
   p (name ^ " producer inlined (no array reads survive)") (count_get o tgt = 0);
   let wh, le, lt = count_guard_ops o in
@@ -197,7 +199,7 @@ let case_zeroed ~name ~dims ~prod ~read ~guarded ~expected () =
   let mat =
     execute
       ~name:("va_" ^ name ^ "_mat")
-      (optimize ~materialized:[ tgt ] llc)
+      (optimize ~requests ~materialized:[ tgt ] llc)
       ~seed:(prefill tgt :: seed) ~read
   in
   p (name ^ ": each cell holds its write or the zero") (same virt [ expected ]);
@@ -316,7 +318,7 @@ let zeroed_cases () =
    bound could stand in for the unknown one; each launch is a separate run of one optimized form. *)
 let case_zeroed_static ~name ~launch ~expected () =
   let tgt = mk ~dims:[| 4 |] (name ^ "_x") and out = mk ~dims:[| 1 |] (name ^ "_out") in
-  materialize out;
+  let requests = stored out in
   let param, bindings = Idx.get_static_symbol Idx.Empty in
   let s = sym () in
   let llc =
@@ -325,7 +327,7 @@ let case_zeroed_static ~name ~launch ~expected () =
          (loop_n s 2 (set tgt [| iter s |] (tick s)))
          (set out [| fixed 0 |] (get tgt [| iter param.Idx.static_symbol |])))
   in
-  let o = optimize ~static_indices:[ param ] llc in
+  let o = optimize ~requests ~static_indices:[ param ] llc in
   p (name ^ " producer virtual") (known_virtual o tgt);
   p (name ^ " producer inlined (no array reads survive)") (count_get o tgt = 0);
   let wh, _, _ = count_guard_ops o in
@@ -337,7 +339,7 @@ let case_zeroed_static ~name ~launch ~expected () =
     execute
       ~name:("va_" ^ name ^ "_mat")
       ~bindings ~launch
-      (optimize ~materialized:[ tgt ] ~static_indices:[ param ] llc)
+      (optimize ~requests ~materialized:[ tgt ] ~static_indices:[ param ] llc)
       ~seed:(prefill tgt :: seed) ~read
   in
   p (name ^ ": the cell holds its write or the zero") (same virt [ expected ]);
@@ -346,12 +348,12 @@ let case_zeroed_static ~name ~launch ~expected () =
 (* === Case 2: unit-coefficient solving at a plain iterator === *)
 let case_unit_solve_plain () =
   let tgt = mk ~dims:[| 6 |] "usolve" and out = mk ~dims:[| 6 |] "out2" in
-  materialize out;
+  let requests = stored out in
   let oh = sym () and wh = sym () and t = sym () in
   let prod = loop_n oh 3 (loop_n wh 2 (set tgt [| aff [ (2, oh); (1, wh) ] 0 |] (tag oh wh))) in
   let cons = loop_n t 6 (set out [| iter t |] (get tgt [| iter t |])) in
   let llc = seq prod cons in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p "unit-solve(plain) producer virtual" (known_virtual o tgt);
   p "unit-solve(plain) producer inlined (no array reads survive)" (count_get o tgt = 0);
   p "unit-solve(plain) producer setter dropped" (count_set o tgt = 0);
@@ -367,7 +369,9 @@ let case_unit_solve_plain () =
   let scattered = Array.init 6 ~f:(fun n -> Float.of_int (1 + (10 * (n / 2)) + (n % 2))) in
   let seed = [ (out, blank 6) ] and read = [ out ] in
   let virt = execute ~name:"va_unit_solve" o ~seed ~read in
-  let mat = execute ~name:"va_unit_solve_mat" (optimize ~materialized:[ tgt ] llc) ~seed ~read in
+  let mat =
+    execute ~name:"va_unit_solve_mat" (optimize ~requests ~materialized:[ tgt ] llc) ~seed ~read
+  in
   p "unit-solve(plain): every cell holds the value of the one iteration that scattered it"
     (same virt [ scattered ]);
   p "unit-solve(plain): virtual and materialized arms agree" (same virt mat)
@@ -391,11 +395,14 @@ let case_scatter_replay ~name ~height ~reading ~policy ~capped () =
   in
   let prod = scatter_into tgt in
   let matched = mk ~dims (name ^ "_matched") and reduced = mk ~dims:[| cols |] (name ^ "_sum") in
-  (match reading with
-  | `Observed | `Committed_observer -> Tn.set_observable matched
-  | `Overwritten | `Plain -> ()
-  | `Matching | `Both -> materialize matched);
-  materialize reduced;
+  let requests =
+    stored reduced
+    @
+    match reading with
+    | `Observed | `Committed_observer -> [ (matched, Tn.Observe) ]
+    | `Overwritten | `Plain -> []
+    | `Matching | `Both -> stored matched
+  in
   let matching_read =
     scatter_nest (fun i j u v ->
         let at = scatter_indices i j u v in
@@ -440,7 +447,7 @@ let case_scatter_replay ~name ~height ~reading ~policy ~capped () =
     Exn.protect
       ~f:(fun () ->
         settings.LL.max_inline_reduction <- (match policy with `No_cap -> -1 | _ -> 16);
-        optimize_in ctx ~name llc)
+        optimize_in ~requests ctx ~name llc)
       ~finally:(fun () -> settings.LL.max_inline_reduction <- saved_cap)
   in
   let assert_case claim = p (name ^ ": " ^ claim) in
@@ -495,7 +502,7 @@ let case_scatter_replay ~name ~height ~reading ~policy ~capped () =
   in
   let mat =
     execute ~name:(name ^ "_mat")
-      (optimize ~materialized:[ tgt; matched ] llc)
+      (optimize ~requests ~materialized:[ tgt; matched ] llc)
       ~seed:(prefill tgt :: seed) ~read
   in
   assert_case "the executed outputs match the scatter and its reduction" (same actual expected);
@@ -504,7 +511,7 @@ let case_scatter_replay ~name ~height ~reading ~policy ~capped () =
 (* === Case 3: triangular (s1, s1 + s2), unit-coefficient solving after pinning s1 === *)
 let case_triangular () =
   let tgt = mk ~dims:[| 3; 4 |] "tri" and out = mk ~dims:[| 3; 4 |] "out3" in
-  materialize out;
+  let requests = stored out in
   let s1 = sym () and s2 = sym () and a = sym () and b = sym () in
   (* Triangular map is injective but not surjective, so it carries a zero-init. *)
   let prod =
@@ -515,7 +522,7 @@ let case_triangular () =
     loop_n a 3 (loop_n b 4 (set out [| iter a; iter b |] (get tgt [| iter a; iter b |])))
   in
   let llc = seq prod cons in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p "triangular producer virtual" (known_virtual o tgt);
   p "triangular producer inlined (no array reads survive)" (count_get o tgt = 0);
   p "triangular consumer setter kept" (count_set o out = 1);
@@ -536,7 +543,7 @@ let case_triangular () =
   let virt = execute ~name:"va_triangular" o ~seed ~read in
   let mat =
     execute ~name:"va_triangular_mat"
-      (optimize ~materialized:[ tgt ] llc)
+      (optimize ~requests ~materialized:[ tgt ] llc)
       ~seed:(prefill tgt :: seed) ~read
   in
   p "triangular: executed values are the scattered band over the zero-init" (same virt [ expected ]);
@@ -545,14 +552,14 @@ let case_triangular () =
 (* === Case 4: non-injective i+j (both ranges > 1) stays non-virtual === *)
 let case_noninjective () =
   let tgt = mk ~dims:[| 5 |] "ni" and out = mk ~dims:[| 5 |] "out4" in
-  materialize out;
+  let requests = stored out in
   let i = sym () and j = sym () and a = sym () and b = sym () in
   let prod = loop_n i 3 (loop_n j 3 (set tgt [| aff [ (1, i); (1, j) ] 0 |] (c 1.))) in
   let cons =
     loop_n a 3
       (loop_n b 3 (set out [| aff [ (1, a); (1, b) ] 0 |] (get tgt [| aff [ (1, a); (1, b) ] 0 |])))
   in
-  let o = optimize (seq prod cons) in
+  let o = optimize ~requests (seq prod cons) in
   (* i+j with both ranges > 1 is not injective: the dropped producer loops fold over a fiber, so the
      producer must stay materialized (the reason is the injectivity soundness line). *)
   p "non-injective producer stays non-virtual" (known_non_virtual o tgt);
@@ -575,12 +582,12 @@ let case_noninjective () =
 (* === Case 5: Stage A diagonal [i;i] still virtualizes (no regression) === *)
 let case_stage_a_diagonal () =
   let d = mk ~dims:[| 3; 3 |] "diag" and out = mk ~dims:[| 3; 3 |] "out5" in
-  materialize out;
+  let requests = stored out in
   let i = sym () and a = sym () and b = sym () in
   let prod = seq (zero d) (loop_n i 3 (set d [| iter i; iter i |] (add (c 4.) (embed i)))) in
   let cons = loop_n a 3 (loop_n b 3 (set out [| iter a; iter b |] (get d [| iter a; iter b |]))) in
   let llc = seq prod cons in
-  let o = optimize llc in
+  let o = optimize ~requests llc in
   p "stage-a diagonal producer virtual" (known_virtual o d);
   p "stage-a diagonal inlined (no array reads survive)" (count_get o d = 0);
   let expected =
@@ -590,7 +597,7 @@ let case_stage_a_diagonal () =
   let virt = execute ~name:"va_stage_a" o ~seed ~read in
   let mat =
     execute ~name:"va_stage_a_mat"
-      (optimize ~materialized:[ d ] llc)
+      (optimize ~requests ~materialized:[ d ] llc)
       ~seed:(prefill d :: seed) ~read
   in
   p "stage-a diagonal: executed values are the diagonal over the zero-init" (same virt [ expected ]);

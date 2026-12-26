@@ -557,9 +557,7 @@ let () =
   let make_mat prec dims label =
     let node = Ll_test.node_factory ~prec ~first_id:!next_id ~dims () in
     next_id := !next_id + 10;
-    let tn = node label in
-    Ll_test.materialize tn;
-    tn
+    node label
   in
   let probe ~name ?(vec_style = `Vec_extensions)
       ?(vec_file = { Ir.Vector_file.bytes = 32; registers = 16 }) ?(routine_logging = false)
@@ -610,7 +608,9 @@ let () =
           Utils.settings.output_debug_files_in_build_directory <- saved_debug_files)
         ~f:(fun () ->
           Utils.settings.output_debug_files_in_build_directory <- false;
-          Ll_test.optimize_scoped ~name ~raw:raw_touch llc)
+          Ll_test.optimize_scoped
+            ~requests:(List.concat_map [ d_tn; a_tn; b_tn ] ~f:Ll_test.stored)
+            ~name ~raw:raw_touch llc)
     in
     let optimized = { base_opt with LL.swizzled = swizzled_map; pipelined = pipelined_map } in
     let module Syntax = Ir.C_syntax.C_syntax (struct

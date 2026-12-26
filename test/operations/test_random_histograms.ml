@@ -67,7 +67,6 @@ let test_uniform_at_with_shape () =
   Ir.Tnode.update_prec uniform_values.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized uniform_values.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_values in
   let result = Context.get_values ctx uniform_values.value in
 
@@ -116,7 +115,6 @@ let test_normal_at_with_shape () =
   Ir.Tnode.update_prec normal_values.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized normal_values.value;
   let ctx = Ocannl.Train.forward_once ctx normal_values in
   let result = Context.get_values ctx normal_values.value in
 
@@ -216,7 +214,6 @@ let test_counter_bifurcation () =
     let target = TDSL.range num_values in
     let%op uniform_values = O.uniform_at counter + (target *. 0.0) in
     Ir.Tnode.update_prec uniform_values.value Ir.Ops.single;
-    Ocannl.Train.set_materialized uniform_values.value;
     let ctx = Ocannl.Train.forward_once ctx uniform_values in
     Context.get_values ctx uniform_values.value
   in
@@ -268,7 +265,6 @@ let test_kaiming_at_with_proper_shape () =
   Ir.Tnode.update_prec kaiming_values.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized kaiming_values.value;
   let ctx = Ocannl.Train.forward_once ctx kaiming_values in
   let result = Context.get_values ctx kaiming_values.value in
 
@@ -314,7 +310,6 @@ let test_xavier_at_with_proper_shape () =
   Ir.Tnode.update_prec xavier_values.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized xavier_values.value;
   let ctx = Ocannl.Train.forward_once ctx xavier_values in
   let result = Context.get_values ctx xavier_values.value in
 

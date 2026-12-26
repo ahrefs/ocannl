@@ -36,13 +36,14 @@ let run n placement =
       ()
   in
   let s = init_then_sum src v () in
-  (match placement with
-  | Virtual -> Train.set_virtual s.Tensor.value
-  | Materialized -> Train.set_materialized s.Tensor.value
-  | Auto -> ());
+  let requests =
+    match placement with
+    | Virtual -> [ (s.Tensor.value, Tn.Require_virtual) ]
+    | Materialized -> [ (s.Tensor.value, Tn.Materialize) ]
+    | Auto -> []
+  in
   let%op y = s + s in
-  Train.set_materialized y.Tensor.value;
-  let ctx = Train.forward_once (Context.auto ()) y in
+  let ctx = Train.forward_once ~requests (Context.auto ()) y in
   let plc = Context.placements ctx in
   p
     (name placement ^ ": accumulator placement")

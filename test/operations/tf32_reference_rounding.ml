@@ -89,8 +89,8 @@ let emulation () =
   let%op x = xs @| batch_n in
   let%op w = ws @| batch_n in
   let%op out = x +* "ij; j => i" w in
-  Train.every_non_literal_materialized out;
-  let comp = Train.forward out in
+  let requests = Train.materialize_non_literals out in
+  let comp = Train.forward out |> Ir.Assignments.with_requests requests in
   let values ~rounded =
     let ctx, routine, stmts =
       if rounded then
@@ -164,8 +164,8 @@ let hardware ~leg =
        let%op a = as_ @| batch_n in
        let%op e = es @| batch_n in
        let%op out = a +* "ik; kj => ij" e in
-       Train.every_non_literal_materialized out;
-       let comp = Train.forward out in
+       let requests = Train.materialize_non_literals out in
+       let comp = Train.forward out |> Ir.Assignments.with_requests requests in
        let ctx = Context.auto () in
        let static_indices = [ batch_n ] in
        let opt = Bench_harness.capture_lowering ctx comp bindings in

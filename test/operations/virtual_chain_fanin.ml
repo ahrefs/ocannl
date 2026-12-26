@@ -88,16 +88,9 @@ type chain = {
 let build_chain ~first_id () =
   let mk = node_factory ~first_id ~dims:[| dim |] () in
   let x0 = mk "x0" in
-  materialize x0;
-  let ws =
-    Array.init n_links ~f:(fun k ->
-        let w = mk (Printf.sprintf "w%d" (k + 1)) in
-        materialize w;
-        w)
-  in
+  let ws = Array.init n_links ~f:(fun k -> mk (Printf.sprintf "w%d" (k + 1))) in
   let xs = Array.init n_links ~f:(fun k -> mk (Printf.sprintf "x%d" (k + 1))) in
   let out = mk "out" in
-  materialize out;
   let link k =
     let prev = if k = 0 then x0 else xs.(k - 1) in
     let s = sym () in
@@ -110,6 +103,10 @@ let build_chain ~first_id () =
   in
   { x0; ws; xs; out; links; consumer; mk }
 
+let chain_inputs ?(links = n_links) c =
+  List.concat_map (c.x0 :: List.take (Array.to_list c.ws) links) ~f:stored
+
+let chain_requests c = stored c.out @ chain_inputs c
 let x0_vals = Array.init dim ~f:(fun i -> Float.of_int (i + 1))
 let w_vals k = Array.init dim ~f:(fun i -> Float.of_int ((100 * (k + 1)) + (10 * (i + 1))))
 
@@ -133,7 +130,7 @@ let phase1 () =
   assert ((LL.virtualize_settings ()).max_inline_fanin = 8);
   let c = build_chain ~first_id:3000 () in
   let llc = List.reduce_exn ~f:seq (c.links @ [ c.consumer ]) in
-  let o = optimize ~name:"vcf_chain" llc in
+  let o = optimize ~requests:(chain_requests c) ~name:"vcf_chain" llc in
   p "chain: x7 stays virtual (fan-in 8, at the cap)" (known_virtual o c.xs.(6));
   p "chain: x8 materialized by the fan-in cap" (known_non_virtual o c.xs.(7));
   p "chain: x9 and x10 virtual again past the reset"
@@ -157,7 +154,7 @@ let phase1 () =
   let o_off =
     with_virtualize_settings
       { (virtualize_settings_snapshot ()) with max_inline_fanin = -1 }
-      (fun () -> optimize ~name:"vcf_chain_off" llc)
+      (fun () -> optimize ~requests:(chain_requests c) ~name:"vcf_chain_off" llc)
   in
   p_all "cap disabled: whole chain virtual (the pre-fix behavior)" (Array.to_list c.xs)
     ~f:(known_virtual o_off);
@@ -171,12 +168,10 @@ let phase1b () =
   let ws =
     Array.init 9 ~f:(fun k ->
         let w = mk (Printf.sprintf "sw%d" (k + 1)) in
-        materialize w;
         w)
   in
   let y = mk "y" and out = mk "sout" and lv = mk "lv" in
-  materialize out;
-  virtualize lv;
+  let inputs = List.concat_map (Array.to_list ws) ~f:stored in
   let i = sym () and j = sym () in
   let id = LL.get_scope lv in
   (* y[i] = Local_scope{ lv := w1[i] + ... + w9[i] }: nine loads, all inside the scope body. *)
@@ -196,7 +191,9 @@ let phase1b () =
             }))
   in
   let consumer = loop_n j dim (set out [| iter j |] (get y [| iter j |])) in
-  let o = optimize ~name:"vcf_scope" (seq producer consumer) in
+  let o =
+    optimize ~requests:(inlined lv @ stored out @ inputs) ~name:"vcf_scope" (seq producer consumer)
+  in
   p "scope: producer materialized (scope-body loads count, fan-in 9)" (known_non_virtual o y);
   let seed = (out, blank dim) :: (Array.to_list ws |> List.mapi ~f:(fun k w -> (w, w_vals k))) in
   let expected =
@@ -210,8 +207,6 @@ let phase1b () =
      exactly 8 materialized nodes: fan-in 8, at the cap — a phantom self contributor would make it 9
      and flip the decision. *)
   let y2 = mk "y2" and out2 = mk "sout2" and lv2 = mk "lv2" in
-  materialize out2;
-  virtualize lv2;
   let i2 = sym () and j2 = sym () in
   let id2 = LL.get_scope lv2 in
   let body2 =
@@ -235,7 +230,11 @@ let phase1b () =
                })))
   in
   let consumer2 = loop_n j2 dim (set out2 [| iter j2 |] (get y2 [| iter j2 |])) in
-  let o2 = optimize ~name:"vcf_scope_rmw" (seq producer2 consumer2) in
+  let o2 =
+    optimize
+      ~requests:(inlined lv2 @ stored out2 @ inputs)
+      ~name:"vcf_scope_rmw" (seq producer2 consumer2)
+  in
   p "scope rmw: self-read excluded, producer stays virtual (fan-in 8)" (known_virtual o2 y2);
   let expected2 =
     Array.init dim ~f:(fun i ->
@@ -254,8 +253,7 @@ let phase1b () =
      the union is the charge (gh-ocannl-1775; phase 1c). Both arms execute in the parity leg (mask
      alternates). *)
   let y4 = mk "y4" and out4 = mk "wout" and m = mk "m" in
-  materialize out4;
-  materialize m;
+  let requests = stored out4 @ stored m @ inputs in
   let i4 = sym () and j4 = sym () in
   let arm pos =
     Array.fold (Array.sub ws ~pos ~len:4) ~init:(Ll_test.c 0.) ~f:(fun acc w ->
@@ -268,10 +266,12 @@ let phase1b () =
          (LL.Ternop (Ir.Ops.Where, (get m [| iter i4 |], single), (arm 0, single), (arm 4, single))))
   in
   let consumer4 = loop_n j4 dim (set out4 [| iter j4 |] (get y4 [| iter j4 |])) in
-  let o4 = optimize ~name:"vcf_where" (seq producer4 consumer4) in
+  let o4 = optimize ~requests ~name:"vcf_where" (seq producer4 consumer4) in
   p "where, short-circuiting: producer stays virtual (fan-in 5: mask + the wider arm)"
     (known_virtual o4 y4);
-  let o4b = optimize ~blends_value_selects:true ~name:"vcf_where_blend" (seq producer4 consumer4) in
+  let o4b =
+    optimize ~requests ~blends_value_selects:true ~name:"vcf_where_blend" (seq producer4 consumer4)
+  in
   p "where, blended: producer materialized (fan-in 9: mask + both arms)" (known_non_virtual o4b y4);
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
   let expected4 =
@@ -294,9 +294,6 @@ let phase1b () =
      sink rather than joining the per-arm maximum: mask + two hoisted 4-load bodies is fan-in 9 —
      over the cap — where the arm-expression maximum alone would report 5. *)
   let y5 = mk "y5" and out5 = mk "hout" and lva = mk "lva" and lvb = mk "lvb" in
-  materialize out5;
-  virtualize lva;
-  virtualize lvb;
   let i5 = sym () and j5 = sym () in
   let ida = LL.get_scope lva and idb = LL.get_scope lvb in
   let scope_arm sid pos =
@@ -323,7 +320,11 @@ let phase1b () =
               (scope_arm idb 4, single) )))
   in
   let consumer5 = loop_n j5 dim (set out5 [| iter j5 |] (get y5 [| iter j5 |])) in
-  let o5 = optimize ~name:"vcf_where_scopes" (seq producer5 consumer5) in
+  let o5 =
+    optimize
+      ~requests:(inlined lva @ inlined lvb @ stored out5 @ stored m @ inputs)
+      ~name:"vcf_where_scopes" (seq producer5 consumer5)
+  in
   p "where scopes: producer materialized (hoisted bodies both charge, fan-in 9)"
     (known_non_virtual o5 y5);
   let seed5 =
@@ -346,11 +347,10 @@ let phase1c () =
   let ws =
     Array.init 9 ~f:(fun k ->
         let w = mk (Printf.sprintf "bw%d" (k + 1)) in
-        materialize w;
         w)
   in
   let m = mk "bm" in
-  materialize m;
+  let inputs = List.concat_map (m :: Array.to_list ws) ~f:stored in
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
   let arm i ks =
     List.fold ks ~init:(Ll_test.c 0.) ~f:(fun acc k -> add acc (get ws.(k) [| iter i |]))
@@ -362,7 +362,6 @@ let phase1c () =
   (* [y[i] = where cond then else; out[i] = y[i]] with fresh nodes per fixture. *)
   let fixture label ~cond ~then_ks ~else_ks =
     let y = mk ("y_" ^ label) and out = mk ("o_" ^ label) in
-    materialize out;
     let i = sym () and j = sym () in
     let producer =
       loop_n i dim
@@ -385,9 +384,13 @@ let phase1c () =
   let then_ks = [ 0; 1; 2 ] and else_ks = [ 3; 4; 5; 6; 7 ] in
   let y, out, llc = fixture "unequal" ~cond:mask_cond ~then_ks ~else_ks in
   let expected = mask_ref ~then_ks ~else_ks in
-  let o_branch = optimize ~name:"vcf_sel_branch" llc in
-  let o_blend = optimize ~blends_value_selects:true ~name:"vcf_sel_blend" llc in
-  let o_mat = optimize ~materialized:[ y ] ~name:"vcf_sel_mat" llc in
+  let o_branch = optimize ~requests:(stored out @ inputs) ~name:"vcf_sel_branch" llc in
+  let o_blend =
+    optimize ~requests:(stored out @ inputs) ~blends_value_selects:true ~name:"vcf_sel_blend" llc
+  in
+  let o_mat =
+    optimize ~requests:(stored out @ inputs) ~materialized:[ y ] ~name:"vcf_sel_mat" llc
+  in
   p "select, short-circuiting: the producer stays virtual (fan-in 6: mask + the wider arm)"
     (known_virtual o_branch y);
   p "select, blended: the producer is materialized by the fan-in cap (fan-in 9: mask + both arms)"
@@ -404,7 +407,11 @@ let phase1c () =
      cached analysis cannot carry whichever backend specialized it first. *)
   let decisions first =
     let an = LL.analyze_proc [] llc in
-    let spec b = LL.specialize_proc ~blends_value_selects:b (LL.empty_optimize_ctx ()) an in
+    let spec b =
+      LL.specialize_proc ~blends_value_selects:b
+        (admit ~requests:(stored out @ inputs) (LL.empty_optimize_ctx ()))
+        an
+    in
     let o1 = spec first in
     let o2 = spec (not first) in
     let o3 = spec first in
@@ -417,7 +424,9 @@ let phase1c () =
      mask + {w1..w5} and {w3..w7} is 1 + 7 = 8, at the cap, where the sizes' sum would be 11. *)
   let then_ks = [ 0; 1; 2; 3; 4 ] and else_ks = [ 2; 3; 4; 5; 6 ] in
   let y, out, llc = fixture "shared" ~cond:mask_cond ~then_ks ~else_ks in
-  let o = optimize ~blends_value_selects:true ~name:"vcf_sel_shared" llc in
+  let o =
+    optimize ~requests:(stored out @ inputs) ~blends_value_selects:true ~name:"vcf_sel_shared" llc
+  in
   p "select, blended, shared sources: the producer stays virtual (union fan-in 8, at the cap)"
     (known_virtual o y);
   let got = execute ~name:"vcf_sel_shared" o ~seed:(seed out) ~read:[ out ] in
@@ -429,7 +438,9 @@ let phase1c () =
   let then_ks = [ 0; 1; 2; 3 ] and else_ks = [ 4; 5; 6; 7; 8 ] in
   let index_cond i = (lt (embed i) (ic 2), iprec ()) in
   let y, out, llc = fixture "index" ~cond:index_cond ~then_ks ~else_ks in
-  let o = optimize ~blends_value_selects:true ~name:"vcf_sel_index" llc in
+  let o =
+    optimize ~requests:(stored out @ inputs) ~blends_value_selects:true ~name:"vcf_sel_index" llc
+  in
   p "select, blended, index condition: the producer stays virtual (fan-in 5: the wider arm)"
     (known_virtual o y);
   let got = execute ~name:"vcf_sel_index" o ~seed:(seed out) ~read:[ out ] in
@@ -445,7 +456,6 @@ let phase1c () =
   let cross blends =
     let tag = if blends then "blend" else "branch" in
     let y = mk ("yx_" ^ tag) and z = mk ("zx_" ^ tag) and out = mk ("ox_" ^ tag) in
-    materialize out;
     let i = sym () and j = sym () and k = sym () in
     let llc_a =
       loop_n i dim
@@ -460,9 +470,14 @@ let phase1c () =
     in
     let ctx = LL.empty_optimize_ctx () in
     let o_a, o_a_next =
-      optimize_chain ~blends_value_selects:blends ctx ~name:("vcf_selx_a_" ^ tag) llc_a
+      optimize_chain ~requests:inputs ~blends_value_selects:blends ctx ~name:("vcf_selx_a_" ^ tag)
+        llc_a
     in
-    let o_b = optimize_in ~blends_value_selects:blends o_a_next ~name:("vcf_selx_b_" ^ tag) llc_b in
+    let o_b =
+      optimize_in
+        ~requests:(stored out @ inputs)
+        ~blends_value_selects:blends o_a_next ~name:("vcf_selx_b_" ^ tag) llc_b
+    in
     let got = execute ~name:("vcf_selx_b_" ^ tag) o_b ~seed:(seed out) ~read:[ out ] in
     (known_virtual o_a y, o_b, z, got)
   in
@@ -496,11 +511,10 @@ let phase1d () =
   let ws =
     Array.init 11 ~f:(fun k ->
         let w = mk (Printf.sprintf "ew%d" (k + 1)) in
-        materialize w;
         w)
   in
   let m = mk "em" in
-  materialize m;
+  let inputs = List.concat_map (m :: Array.to_list ws) ~f:stored in
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
   let sum i ks =
     List.fold ks ~init:(Ll_test.c 0.) ~f:(fun acc k -> add acc (get ws.(k) [| iter i |]))
@@ -516,7 +530,6 @@ let phase1d () =
      [out[i] = y[i]]; fresh nodes per fixture. *)
   let fixture label ~direct_ks ~v_ks ~v_first =
     let v = mk ("ev_" ^ label) and y = mk ("ey_" ^ label) and out = mk ("eo_" ^ label) in
-    materialize out;
     let i = sym () and j = sym () and k = sym () in
     let v_setter = loop_n k dim (set v [| iter k |] (sum k v_ks)) in
     let direct = (sum i direct_ks, single) and via_v = (get v [| iter i |], single) in
@@ -536,8 +549,12 @@ let phase1d () =
   let wide_ks = [ 3; 4; 5; 6; 7; 8; 9; 10 ] and narrow_ks = [ 3; 4; 5; 6; 7 ] in
   let readings label ~v_ks ~v_first =
     let v, y, out, llc, expected = fixture label ~direct_ks ~v_ks ~v_first in
-    let o_branch = optimize ~name:("vcf_exp_branch_" ^ label) llc in
-    let o_blend = optimize ~blends_value_selects:true ~name:("vcf_exp_blend_" ^ label) llc in
+    let o_branch = optimize ~requests:(stored out @ inputs) ~name:("vcf_exp_branch_" ^ label) llc in
+    let o_blend =
+      optimize
+        ~requests:(stored out @ inputs)
+        ~blends_value_selects:true ~name:("vcf_exp_blend_" ^ label) llc
+    in
     let run tag o =
       execute ~name:("vcf_exp_" ^ tag ^ "_" ^ label) o ~seed:(seed out) ~read:[ out ]
     in
@@ -585,7 +602,6 @@ let phase1d () =
     let tag = if blends then "blend" else "branch" in
     let v = mk ("evx_" ^ tag) and y = mk ("eyx_" ^ tag) in
     let z = mk ("ezx_" ^ tag) and out = mk ("eox_" ^ tag) in
-    materialize out;
     let i = sym () and j = sym () and k = sym () and l = sym () in
     let llc_a =
       seq
@@ -606,9 +622,14 @@ let phase1d () =
     in
     let ctx = LL.empty_optimize_ctx () in
     let o_a, o_a_next =
-      optimize_chain ~blends_value_selects:blends ctx ~name:("vcf_expx_a_" ^ tag) llc_a
+      optimize_chain ~requests:inputs ~blends_value_selects:blends ctx ~name:("vcf_expx_a_" ^ tag)
+        llc_a
     in
-    let o_b = optimize_in ~blends_value_selects:blends o_a_next ~name:("vcf_expx_b_" ^ tag) llc_b in
+    let o_b =
+      optimize_in
+        ~requests:(stored out @ inputs)
+        ~blends_value_selects:blends o_a_next ~name:("vcf_expx_b_" ^ tag) llc_b
+    in
     let got = execute ~name:("vcf_expx_b_" ^ tag) o_b ~seed:(seed out) ~read:[ out ] in
     let expected =
       Array.init dim ~f:(fun i -> if i % 2 <> 0 then sum_ref direct_ks i else sum_ref wide_ks i)
@@ -656,8 +677,6 @@ let phase2 () =
     in
     let last = List.last_exn xs in
     let%op loss = last ++ "i=>0" in
-    Train.set_materialized loss.Tensor.value;
-    Tn.set_observable loss.Tensor.value;
     (xs, loss)
   in
   let run ~cap =
@@ -723,8 +742,6 @@ let phase2b () =
   let then_ks = [ 1; 2; 3 ] and else_ks = [ 4; 5; 6; 7; 8 ] in
   let y = TDSL.O.where mask (sum then_ks) (sum else_ks) in
   let%op loss = y ++ "i=>0" in
-  Train.set_materialized loss.Tensor.value;
-  Tn.set_observable loss.Tensor.value;
   let ctx = Context.auto () in
   let blends = Ir.Backend_intf.charges_select_arm_union (Context.backend_facts ctx) in
   Stdio.eprintf
@@ -779,8 +796,6 @@ let phase2c () =
   let wide = sum else_ks in
   let y = TDSL.O.where mask (sum then_ks) wide in
   let%op loss = y ++ "i=>0" in
-  Train.set_materialized loss.Tensor.value;
-  Tn.set_observable loss.Tensor.value;
   let ctx = Context.auto () in
   let blends = Ir.Backend_intf.charges_select_arm_union (Context.backend_facts ctx) in
   Stdio.eprintf
@@ -818,7 +833,6 @@ let phase3 () =
      its same-position read leaves x5 virtual. Phase 4 exercises the copy-out-free, fully-virtual
      variant (gh-ocannl-611). *)
   let out_a = c.mk "out_a" in
-  materialize out_a;
   let copy_out =
     let s = sym () in
     loop_n s dim (set out_a [| iter s |] (get c.xs.(split - 1) [| iter s |]))
@@ -826,10 +840,14 @@ let phase3 () =
   let llc_a = List.reduce_exn ~f:seq (List.take c.links split @ [ copy_out ]) in
   let llc_b = List.reduce_exn ~f:seq (List.drop c.links split @ [ c.consumer ]) in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, o_a_next = optimize_chain ctx ~name:"vcf_xchain_a" llc_a in
+  let o_a, o_a_next =
+    optimize_chain
+      ~requests:(stored out_a @ chain_inputs ~links:split c)
+      ctx ~name:"vcf_xchain_a" llc_a
+  in
   p_alli "cross-routine: routine A leaves x1..x5 virtual" (Array.to_list c.xs) ~f:(fun k tn ->
       k >= split || known_virtual o_a tn);
-  let o_b = optimize_in o_a_next ~name:"vcf_xchain_b" llc_b in
+  let o_b = optimize_in ~requests:(chain_requests c) o_a_next ~name:"vcf_xchain_b" llc_b in
   (* Routine B never sets x5, yet x5's stored computation is replayed when inlined: its fan-in (6:
      {x0, w1..w5}) is derived from the computation, so x6 sees 7, x7 sees 8, and x8 trips the cap
      exactly as in the single-routine reading. *)
@@ -846,9 +864,8 @@ let phase3 () =
      fresh links; x5's fan-in is {w6} ∪ {x0, w1..w5} = 7, so the second fresh link (fan-in 9) trips
      the cap while the first (fan-in 8) stays virtual. *)
   let c2 = build_chain ~first_id:3300 () in
+  let out_a2 = c2.mk "out_a2" in
   let llc_a2 =
-    let out_a2 = c2.mk "out_a2" in
-    materialize out_a2;
     let s = sym () in
     List.reduce_exn ~f:seq
       (List.take c2.links split
@@ -879,9 +896,15 @@ let phase3 () =
     loop_n s dim (set c2.out [| iter s |] (get c2.xs.(7) [| iter s |]))
   in
   let ctx2 = LL.empty_optimize_ctx () in
-  let _, o_a2_next = optimize_chain ctx2 ~name:"vcf_xupd_a" llc_a2 in
+  let _, o_a2_next =
+    optimize_chain
+      ~requests:(stored out_a2 @ chain_inputs ~links:split c2)
+      ctx2 ~name:"vcf_xupd_a" llc_a2
+  in
   let o_b2 =
-    optimize_in o_a2_next ~name:"vcf_xupd_b"
+    optimize_in
+      ~requests:(stored c2.out @ chain_inputs ~links:9 c2)
+      o_a2_next ~name:"vcf_xupd_b"
       (List.reduce_exn ~f:seq [ upd; link6; link7; link8; consumer2 ])
   in
   p "cross-routine update: x6 stays virtual (fan-in 8, prefix counted through the update)"
@@ -904,7 +927,9 @@ let phase4 () =
   let llc_a = List.reduce_exn ~f:seq (List.take c.links split) in
   let llc_b = List.reduce_exn ~f:seq (List.drop c.links split @ [ c.consumer ]) in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"vcf_allvirt_a" llc_a in
+  let o_a, ctx =
+    optimize_chain ~requests:(chain_inputs ~links:split c) ctx ~name:"vcf_allvirt_a" llc_a
+  in
   p "all-virtual: routine A optimizes to an empty schedule"
     (match o_a.LL.llc with LL.Noop -> true | _ -> false);
   (* Review round 1 (P2): the interface must match the empty schedule — the deferred computations'
@@ -919,7 +944,9 @@ let phase4 () =
   (* The empty routine must remain compilable and runnable end to end. *)
   let ctx_a = run ~name:"vcf_allvirt_a" o_a ~seed:[] in
   p "all-virtual: routine A compiles and runs as a no-op" true;
-  let o_b = optimize_in (linked_state ctx_a o_a) ~name:"vcf_allvirt_b" llc_b in
+  let o_b =
+    optimize_in ~requests:(chain_requests c) (linked_state ctx_a o_a) ~name:"vcf_allvirt_b" llc_b
+  in
   p "all-virtual: fan-in decisions unchanged in routine B (x8 trips the cap)"
     (known_virtual o_b c.xs.(6) && known_non_virtual o_b c.xs.(7) && known_virtual o_b c.xs.(8));
   (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b) in
@@ -937,15 +964,13 @@ let phase5 () =
      routine B consumes v (splicing the ell read) and THEN overwrites ell. *)
   let mk = node_factory ~first_id:3500 ~dims:[| dim |] () in
   let ell = mk "ell" in
-  materialize ell;
   let v = mk "v" and out = mk "vout" in
-  materialize out;
   let ctx = LL.empty_optimize_ctx () in
   let llc_a =
     let s = sym () in
     loop_n s dim (set v [| iter s |] (add (get ell [| iter s |]) (c 100.)))
   in
-  let o_a, o_a_next = optimize_chain ctx ~name:"vcf_prewrite_a" llc_a in
+  let o_a, o_a_next = optimize_chain ~requests:(stored ell) ctx ~name:"vcf_prewrite_a" llc_a in
   p "pre-write splice: routine A defers v" (known_virtual o_a v);
   let llc_b =
     let s = sym () and s2 = sym () in
@@ -953,7 +978,7 @@ let phase5 () =
       (loop_n s dim (set out [| iter s |] (get v [| iter s |])))
       (loop_n s2 dim (set ell [| iter s2 |] (ramp 1000. s2)))
   in
-  let o_b = optimize_in o_a_next ~name:"vcf_prewrite_b" llc_b in
+  let o_b = optimize_in ~requests:(stored ell @ stored out) o_a_next ~name:"vcf_prewrite_b" llc_b in
   p "pre-write splice: ell flips to read_before_write" (read_before_write o_b ell);
   p "pre-write splice: ell is an input of routine B"
     (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b) in
@@ -973,16 +998,14 @@ let phase5 () =
      change which transfer the read observes. The splice raises instead of emitting an undeclared
      merge parameter. *)
   let msrc = mk "msrc" in
-  materialize msrc;
   let mv = mk "mv" and mout = mk "mout" in
-  materialize mout;
   let ctx2 = LL.empty_optimize_ctx () in
   let llc_ma =
     let s = sym () in
     loop_n s dim
       (set mv [| iter s |] (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s))))
   in
-  let o_ma, ctx2 = optimize_chain ctx2 ~name:"vcf_merge_a" llc_ma in
+  let o_ma, ctx2 = optimize_chain ~requests:(stored msrc) ctx2 ~name:"vcf_merge_a" llc_ma in
   p "merge splice: routine A defers the merge-reading node" (known_virtual o_ma mv);
   p "merge splice: the deferred-away merge declaration is dropped from routine A"
     (Option.is_none o_ma.LL.merge_node);
@@ -992,7 +1015,7 @@ let phase5 () =
   in
   let rejected =
     try
-      ignore (optimize_in ctx2 ~name:"vcf_merge_b" llc_mb : LL.optimized);
+      ignore (optimize_in ~requests:(stored mout) ctx2 ~name:"vcf_merge_b" llc_mb : LL.optimized);
       false
     with Utils.User_error msg -> String.is_substring msg ~substring:"merge buffer"
   in
@@ -1003,7 +1026,6 @@ let phase5 () =
      final code this case is indistinguishable from legitimate same-routine inlining of a declared
      merge read. *)
   let mout2 = mk "mout2" in
-  materialize mout2;
   let llc_mb2 =
     let s = sym () in
     loop_n s dim
@@ -1013,7 +1035,7 @@ let phase5 () =
   in
   let rejected2 =
     try
-      ignore (optimize_in ctx2 ~name:"vcf_merge_b2" llc_mb2 : LL.optimized);
+      ignore (optimize_in ~requests:(stored mout2) ctx2 ~name:"vcf_merge_b2" llc_mb2 : LL.optimized);
       false
     with Utils.User_error msg -> String.is_substring msg ~substring:"merge buffer"
   in
@@ -1022,16 +1044,16 @@ let phase5 () =
      mint an ordinary traced entry for its SOURCE — the merge buffer is the parameter, and a phantom
      source entry would double the transfer buffer's allocation. *)
   let msrc3 = mk "msrc3" in
-  materialize msrc3;
   let mtar = mk "mtar" in
-  materialize mtar;
   let ctx7 = LL.empty_optimize_ctx () in
   let llc_m3 =
     let s = sym () in
     loop_n s dim
       (set mtar [| iter s |] (LL.Get_merge_buffer (msrc3, Idx.Index_vec.singleton (iter s))))
   in
-  let o_m3 = optimize_in ctx7 ~name:"vcf_merge_self" llc_m3 in
+  let o_m3 =
+    optimize_in ~requests:(stored msrc3 @ stored mtar) ctx7 ~name:"vcf_merge_self" llc_m3
+  in
   p "same-routine merge read: source is the merge param, not an ordinary entry"
     ((match o_m3.LL.merge_node with Some m -> Tn.equal m msrc3 | None -> false)
     && not (Map.mem o_m3.LL.traced_store msrc3));
@@ -1044,15 +1066,13 @@ let phase5 () =
      reads are judged — that split is gh-ocannl-618's, pinned in splice_semantics.ml (raw side) and
      by the same-position splice below (round 6). *)
   let ell2 = mk "ell2" in
-  materialize ell2;
   let v2 = mk "v2" and out2 = mk "pout" in
-  materialize out2;
   let ctx3 = LL.empty_optimize_ctx () in
   let llc_a3 =
     let s = sym () in
     loop_n s dim (set v2 [| iter s |] (add (get ell2 [| iter s |]) (c 100.)))
   in
-  let o_a3, o_a3_next = optimize_chain ctx3 ~name:"vcf_partial_a" llc_a3 in
+  let o_a3, o_a3_next = optimize_chain ~requests:(stored ell2) ctx3 ~name:"vcf_partial_a" llc_a3 in
   p "partial-write splice: routine A defers v2" (known_virtual o_a3 v2);
   let llc_b3 =
     let s = sym () in
@@ -1060,7 +1080,9 @@ let phase5 () =
       (set ell2 [| fixed 0 |] (c 5000.))
       (loop_n s (dim - 1) (set out2 [| iter s |] (get v2 [| aff [ (1, s) ] 1 |])))
   in
-  let o_b3 = optimize_in o_a3_next ~name:"vcf_partial_b" llc_b3 in
+  let o_b3 =
+    optimize_in ~requests:(stored ell2 @ stored out2) o_a3_next ~name:"vcf_partial_b" llc_b3
+  in
   p "partial-write splice: ell2 stays read_before_write (per-cell coverage)"
     (read_before_write o_b3 ell2);
   p "partial-write splice: ell2 is an input of routine B"
@@ -1081,23 +1103,19 @@ let phase5 () =
      not enter the first-write tracking and dead accesses are filtered from the coverage query.
      Routine B: a dead full write of ell3, then the spliced read, then a live write. *)
   let ell3 = mk "ell3" in
-  materialize ell3;
   let v3 = mk "v3" and out3 = mk "dout" in
-  materialize out3;
   let ctx4 = LL.empty_optimize_ctx () in
   let llc_a4 =
     let s = sym () in
     loop_n s dim (set v3 [| iter s |] (add (get ell3 [| iter s |]) (c 100.)))
   in
-  let o_a4, o_a4_next = optimize_chain ctx4 ~name:"vcf_dead_a" llc_a4 in
+  let o_a4, o_a4_next = optimize_chain ~requests:(stored ell3) ctx4 ~name:"vcf_dead_a" llc_a4 in
   p "dead-write splice: routine A defers v3" (known_virtual o_a4 v3);
   (* ghost/ghost2 are mentioned ONLY inside a dead loop: since round 13 drops dead loops at
      virtualization, nothing about them survives — no registry entry, no parameter, no interface
      presence (rounds 4 and 13). *)
   let ghost = mk "ghost" in
-  materialize ghost;
   let ghost2 = mk "ghost2" in
-  materialize ghost2;
   let llc_b4 =
     let s0 = sym () and s = sym () and s2 = sym () and s4 = sym () in
     List.reduce_exn ~f:seq
@@ -1108,7 +1126,11 @@ let phase5 () =
         loop_n s2 dim (set ell3 [| iter s2 |] (ramp 2000. s2));
       ]
   in
-  let o_b4 = optimize_in o_a4_next ~name:"vcf_dead_b" llc_b4 in
+  let o_b4 =
+    optimize_in
+      ~requests:(List.concat_map [ ell3; ghost; ghost2; out3 ] ~f:stored)
+      o_a4_next ~name:"vcf_dead_b" llc_b4
+  in
   p "dead-write splice: ell3 is read-before-write (a dead write supplies no coverage)"
     (read_before_write o_b4 ell3);
   p "dead-only mention: dead code is dropped wholesale, nothing registered"
@@ -1134,11 +1156,8 @@ let phase5 () =
      parameters. v5 := Arg2(msrc.merge + extra, ell5): the whole first operand is discarded, so
      consuming v5 in a later routine is legal and computes the second operand. *)
   let ell5 = mk "ell5" in
-  materialize ell5;
   let extra = mk "extra" in
-  materialize extra;
   let v5 = mk "v5" and out5 = mk "aout" in
-  materialize out5;
   let ctx5 = LL.empty_optimize_ctx () in
   let llc_a5 =
     let s = sym () in
@@ -1151,13 +1170,17 @@ let phase5 () =
                (get extra [| iter s |]))
             (get ell5 [| iter s |])))
   in
-  let o_a5, o_a5_next = optimize_chain ctx5 ~name:"vcf_proj_a" llc_a5 in
+  let o_a5, o_a5_next =
+    optimize_chain
+      ~requests:(List.concat_map [ msrc; extra; ell5 ] ~f:stored)
+      ctx5 ~name:"vcf_proj_a" llc_a5
+  in
   p "discarded operand: routine A defers v5" (known_virtual o_a5 v5);
   let llc_b5 =
     let s = sym () in
     loop_n s dim (set out5 [| iter s |] (get v5 [| iter s |]))
   in
-  let o_b5 = optimize_in o_a5_next ~name:"vcf_proj_b" llc_b5 in
+  let o_b5 = optimize_in ~requests:(stored out5) o_a5_next ~name:"vcf_proj_b" llc_b5 in
   p "discarded operand: no phantom input from the discarded read"
     (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b5) in
      (not (Set.mem ins extra)) && Set.mem ins ell5);
@@ -1172,17 +1195,14 @@ let phase5 () =
      placement decisions, not the interface: guarded writes are pre-filtered). Both branches execute
      below; the offset read keeps the splice off the rmw_exempt position. *)
   let flag = mk ~dims:[| 1 |] "flag" in
-  materialize flag;
   let ell7 = mk "ell7" in
-  materialize ell7;
   let v7 = mk "v7" and out7 = mk "gout" in
-  materialize out7;
   let ctx6 = LL.empty_optimize_ctx () in
   let llc_a6 =
     let s = sym () in
     loop_n s dim (set v7 [| iter s |] (add (get ell7 [| iter s |]) (c 100.)))
   in
-  let o_a6, o_a6_next = optimize_chain ctx6 ~name:"vcf_guard_a" llc_a6 in
+  let o_a6, o_a6_next = optimize_chain ~requests:(stored ell7) ctx6 ~name:"vcf_guard_a" llc_a6 in
   p "guarded-write splice: routine A defers v7" (known_virtual o_a6 v7);
   let llc_b6 =
     let sg = sym () and s = sym () in
@@ -1194,7 +1214,11 @@ let phase5 () =
          })
       (loop_n s (dim - 1) (set out7 [| iter s |] (get v7 [| aff [ (1, s) ] 1 |])))
   in
-  let o_b6 = optimize_in o_a6_next ~name:"vcf_guard_b" llc_b6 in
+  let o_b6 =
+    optimize_in
+      ~requests:(List.concat_map [ flag; ell7; out7 ] ~f:stored)
+      o_a6_next ~name:"vcf_guard_b" llc_b6
+  in
   p "guarded-write splice: ell7 stays read_before_write (guarded write is not definite)"
     (read_before_write o_b6 ell7);
   p "guarded-write splice: ell7 is an input of routine B"
@@ -1228,14 +1252,13 @@ let phase5 () =
      write, ell9[i] = v9[i] splices to ell9[i] = ell9[i] + 100, and the cells the partial write
      missed require their incoming values. *)
   let ell9 = mk "ell9" in
-  materialize ell9;
   let v9 = mk "v9" in
   let ctx8 = LL.empty_optimize_ctx () in
   let llc_a8 =
     let s = sym () in
     loop_n s dim (set v9 [| iter s |] (add (get ell9 [| iter s |]) (c 100.)))
   in
-  let o_a8, o_a8_next = optimize_chain ctx8 ~name:"vcf_rmw_a" llc_a8 in
+  let o_a8, o_a8_next = optimize_chain ~requests:(stored ell9) ctx8 ~name:"vcf_rmw_a" llc_a8 in
   p "same-position splice: routine A defers v9" (known_virtual o_a8 v9);
   let llc_b8 =
     let s = sym () in
@@ -1243,7 +1266,7 @@ let phase5 () =
       (set ell9 [| fixed 0 |] (c 5000.))
       (loop_n s dim (set ell9 [| iter s |] (get v9 [| iter s |])))
   in
-  let o_b8 = optimize_in o_a8_next ~name:"vcf_rmw_b" llc_b8 in
+  let o_b8 = optimize_in ~requests:(stored ell9) o_a8_next ~name:"vcf_rmw_b" llc_b8 in
   p "same-position splice: ell9 is read-before-write (rmw is not exempt from the interface)"
     (read_before_write o_b8 ell9);
   let ell9_old = Array.init dim ~f:(fun i -> 5. +. Float.of_int i) in
@@ -1254,13 +1277,9 @@ let phase5 () =
      — a sibling's merge read must not taint the candidate. Routine A's one loop computes both sib
      (materialized, from the merge buffer) and v10 (virtual, from ell10). *)
   let msrc4 = mk "msrc4" in
-  materialize msrc4;
   let sib = mk "sib" in
-  materialize sib;
   let ell10 = mk "ell10" in
-  materialize ell10;
   let v10 = mk "v10" and out10 = mk "shout" in
-  materialize out10;
   let ctx9 = LL.empty_optimize_ctx () in
   let llc_a9 =
     let s = sym () in
@@ -1269,13 +1288,17 @@ let phase5 () =
          (set sib [| iter s |] (LL.Get_merge_buffer (msrc4, Idx.Index_vec.singleton (iter s))))
          (set v10 [| iter s |] (add (get ell10 [| iter s |]) (c 100.))))
   in
-  let o_a9, o_a9_next = optimize_chain ctx9 ~name:"vcf_shared_a" llc_a9 in
+  let o_a9, o_a9_next =
+    optimize_chain
+      ~requests:(List.concat_map [ msrc4; sib; ell10 ] ~f:stored)
+      ctx9 ~name:"vcf_shared_a" llc_a9
+  in
   p "sibling merge: v10 stays virtual in the shared loop" (known_virtual o_a9 v10);
   let llc_b9 =
     let s = sym () in
     loop_n s dim (set out10 [| iter s |] (get v10 [| iter s |]))
   in
-  let o_b9 = optimize_in o_a9_next ~name:"vcf_shared_b" llc_b9 in
+  let o_b9 = optimize_in ~requests:(stored out10) o_a9_next ~name:"vcf_shared_b" llc_b9 in
   let ell10_vals = Array.init dim ~f:(fun i -> 60. +. Float.of_int i) in
   let got9 =
     execute ~name:"vcf_shared_b" o_b9
@@ -1288,17 +1311,14 @@ let phase5 () =
      local assignment to it) still records the spliced leaf reads — the strictness key is what the
      inlined bodies read, not whether the consumed node lacks local setters. *)
   let ell12 = mk "ell12" in
-  materialize ell12;
   let d12 = mk "d12" in
-  materialize d12;
   let v12 = mk "v12" and out12 = mk "uout" in
-  materialize out12;
   let ctx10 = LL.empty_optimize_ctx () in
   let llc_a10 =
     let s = sym () in
     loop_n s dim (set v12 [| iter s |] (add (get ell12 [| iter s |]) (c 100.)))
   in
-  let o_a10, o_a10_next = optimize_chain ctx10 ~name:"vcf_upd_a" llc_a10 in
+  let o_a10, o_a10_next = optimize_chain ~requests:(stored ell12) ctx10 ~name:"vcf_upd_a" llc_a10 in
   p "update splice: routine A defers v12" (known_virtual o_a10 v12);
   let llc_b10 =
     let s = sym () and s2 = sym () and s3 = sym () in
@@ -1309,7 +1329,11 @@ let phase5 () =
         loop_n s3 dim (set ell12 [| iter s3 |] (ramp 3000. s3));
       ]
   in
-  let o_b10 = optimize_in o_a10_next ~name:"vcf_upd_b" llc_b10 in
+  let o_b10 =
+    optimize_in
+      ~requests:(List.concat_map [ ell12; d12; out12 ] ~f:stored)
+      o_a10_next ~name:"vcf_upd_b" llc_b10
+  in
   p "update splice: ell12 is read-before-write despite the local v12 assignment"
     (read_before_write o_b10 ell12);
   let ell12_old = Array.init dim ~f:(fun i -> 9. +. Float.of_int i) in
@@ -1330,20 +1354,15 @@ let phase5 () =
      body (guards-taken coverage: the false branch performs neither access), so it must stay off the
      interface even though the routine splices v13 elsewhere. *)
   let gflag = mk ~dims:[| 1 |] "gflag" in
-  materialize gflag;
   let ew = mk "ew" in
-  materialize ew;
   let ell13 = mk "ell13" in
-  materialize ell13;
   let v13 = mk "v13" and out13 = mk "ewout" and out14 = mk "vout14" in
-  materialize out13;
-  materialize out14;
   let ctx11 = LL.empty_optimize_ctx () in
   let llc_a11 =
     let s = sym () in
     loop_n s dim (set v13 [| iter s |] (add (get ell13 [| iter s |]) (c 100.)))
   in
-  let o_a11, o_a11_next = optimize_chain ctx11 ~name:"vcf_raw_a" llc_a11 in
+  let o_a11, o_a11_next = optimize_chain ~requests:(stored ell13) ctx11 ~name:"vcf_raw_a" llc_a11 in
   p "raw-read isolation: routine A defers v13" (known_virtual o_a11 v13);
   let llc_b11 =
     let sg = sym () and sh = sym () and s = sym () in
@@ -1358,7 +1377,11 @@ let phase5 () =
          })
       (loop_n s dim (set out14 [| iter s |] (get v13 [| iter s |])))
   in
-  let o_b11 = optimize_in o_a11_next ~name:"vcf_raw_b" llc_b11 in
+  let o_b11 =
+    optimize_in
+      ~requests:(List.concat_map [ gflag; ew; ell13; out13; out14 ] ~f:stored)
+      o_a11_next ~name:"vcf_raw_b" llc_b11
+  in
   p "raw-read isolation: ew keeps its raw guards-taken verdict (not an input)"
     ((not (read_before_write o_b11 ew))
     && (not (Set.mem o_b11.LL.spliced_rbw ew))
@@ -1384,19 +1407,17 @@ let phase5 () =
      mark its node as spliced — extra3 reaches routine B only through Arg2's dead first operand, so
      B's own raw guarded-write-then-read of extra3 keeps its raw guards-taken verdict. *)
   let extra3 = mk "extra3" in
-  materialize extra3;
   let ell14 = mk "ell14" in
-  materialize ell14;
   let v14 = mk "v14" and out16 = mk "pjout" and out17 = mk "pjout2" in
-  materialize out16;
-  materialize out17;
   let ctx12 = LL.empty_optimize_ctx () in
   let llc_a12 =
     let s = sym () in
     loop_n s dim
       (set v14 [| iter s |] (binop Ir.Ops.Arg2 (get extra3 [| iter s |]) (get ell14 [| iter s |])))
   in
-  let o_a12, o_a12_next = optimize_chain ctx12 ~name:"vcf_proj2_a" llc_a12 in
+  let o_a12, o_a12_next =
+    optimize_chain ~requests:(stored extra3 @ stored ell14) ctx12 ~name:"vcf_proj2_a" llc_a12
+  in
   p "discarded-splice: routine A defers v14" (known_virtual o_a12 v14);
   let llc_b12 =
     let sg = sym () and sh = sym () and s = sym () in
@@ -1411,7 +1432,11 @@ let phase5 () =
          })
       (loop_n s dim (set out17 [| iter s |] (get v14 [| iter s |])))
   in
-  let o_b12 = optimize_in o_a12_next ~name:"vcf_proj2_b" llc_b12 in
+  let o_b12 =
+    optimize_in
+      ~requests:(List.concat_map [ gflag; ell14; out16; out17 ] ~f:stored)
+      o_a12_next ~name:"vcf_proj2_b" llc_b12
+  in
   p "discarded-splice: extra3 keeps its raw verdict (discarded operand did not splice it)"
     ((not (read_before_write o_b12 extra3)) && not (Set.mem o_b12.LL.spliced_rbw extra3));
   let ell14_vals = Array.init dim ~f:(fun i -> 33. +. Float.of_int i) in
@@ -1433,15 +1458,15 @@ let phase5 () =
      [If] body the write precedes the consume, so the false path performs neither access and no
      entry value is required. Contrast vcf_guard above, where the read sits OUTSIDE the guard. *)
   let leaf15 = mk "leaf15" in
-  materialize leaf15;
   let v15 = mk "v15" and out18 = mk "dgout" in
-  materialize out18;
   let ctx13 = LL.empty_optimize_ctx () in
   let llc_a13 =
     let s = sym () in
     loop_n s dim (set v15 [| iter s |] (add (get leaf15 [| iter s |]) (c 100.)))
   in
-  let o_a13, o_a13_next = optimize_chain ctx13 ~name:"vcf_domg_a" llc_a13 in
+  let o_a13, o_a13_next =
+    optimize_chain ~requests:(stored leaf15) ctx13 ~name:"vcf_domg_a" llc_a13
+  in
   p "dominated-guard splice: routine A defers v15" (known_virtual o_a13 v15);
   let llc_b13 =
     let sg = sym () and sh = sym () in
@@ -1454,7 +1479,11 @@ let phase5 () =
             (loop_n sh dim (set out18 [| iter sh |] (get v15 [| iter sh |])));
       }
   in
-  let o_b13 = optimize_in o_a13_next ~name:"vcf_domg_b" llc_b13 in
+  let o_b13 =
+    optimize_in
+      ~requests:(List.concat_map [ gflag; leaf15; out18 ] ~f:stored)
+      o_a13_next ~name:"vcf_domg_b" llc_b13
+  in
   p "dominated-guard splice: the same-guard write covers, leaf15 is not an input"
     ((not (read_before_write o_b13 leaf15))
     && (not (Set.mem o_b13.LL.spliced_rbw leaf15))
@@ -1478,15 +1507,15 @@ let phase5 () =
      inline is never attempted; mv is the merge-tainted deferred node from the merge-splice pins
      above, on the same lineage. *)
   let ell16 = mk "ell16" in
-  materialize ell16;
   let out19 = mk "prjout3" in
-  materialize out19;
   let llc_b14 =
     let s = sym () in
     loop_n s dim
       (set out19 [| iter s |] (binop Ir.Ops.Arg2 (get mv [| iter s |]) (get ell16 [| iter s |])))
   in
-  let o_b14 = optimize_in ctx2 ~name:"vcf_proj3_b" llc_b14 in
+  let o_b14 =
+    optimize_in ~requests:(stored ell16 @ stored out19) ctx2 ~name:"vcf_proj3_b" llc_b14
+  in
   let ell16_vals = Array.init dim ~f:(fun i -> 71. +. Float.of_int i) in
   let got14 =
     execute ~name:"vcf_proj3_b" o_b14
@@ -1500,12 +1529,8 @@ let phase5 () =
      routine's live merge read of msrc5 stays the declared node while the dead read of msrc6 is
      ignored. *)
   let msrc5 = mk "msrc5" in
-  materialize msrc5;
   let msrc6 = mk "msrc6" in
-  materialize msrc6;
   let mtar2 = mk "mtar2" and mtar3 = mk "mtar3" in
-  materialize mtar2;
-  materialize mtar3;
   let ctx14 = LL.empty_optimize_ctx () in
   let llc_m5 =
     let s = sym () and sd = sym () in
@@ -1515,20 +1540,20 @@ let phase5 () =
       (loop ~upto:(-1) sd
          (set mtar3 [| iter sd |] (LL.Get_merge_buffer (msrc6, Idx.Index_vec.singleton (iter sd)))))
   in
-  let o_m5 = optimize_in ctx14 ~name:"vcf_merge_dead" llc_m5 in
+  let o_m5 =
+    optimize_in
+      ~requests:(List.concat_map [ msrc5; msrc6; mtar2; mtar3 ] ~f:stored)
+      ctx14 ~name:"vcf_merge_dead" llc_m5
+  in
   p "dead merge read: ignored, the live declaration stands"
     (match o_m5.LL.merge_node with Some m -> Tn.equal m msrc5 | None -> false);
   (* Review round 10, P2: a merge read only inside a DEAD loop of a stored computation must not
      taint it — the dead component replays zero times when inlined, mirroring the raw tracer. *)
   let msrc7 = mk "msrc7" in
-  materialize msrc7;
   let ell17 = mk "ell17" in
-  materialize ell17;
   let v16 = mk "v16" and out20 = mk "dtout" in
-  materialize out20;
   let ctx15 = LL.empty_optimize_ctx () in
   let lv16 = mk "lv16" in
-  virtualize lv16;
   let id16 = LL.get_scope lv16 in
   let llc_a15 =
     let s = sym () and sd = sym () in
@@ -1550,13 +1575,17 @@ let phase5 () =
               mint = LL.Inlined_computation;
             }))
   in
-  let o_a15, o_a15_next = optimize_chain ctx15 ~name:"vcf_dtaint_a" llc_a15 in
+  let o_a15, o_a15_next =
+    optimize_chain
+      ~requests:(inlined lv16 @ stored msrc7 @ stored ell17)
+      ctx15 ~name:"vcf_dtaint_a" llc_a15
+  in
   p "dead-taint: routine A defers v16" (known_virtual o_a15 v16);
   let llc_b15 =
     let s = sym () in
     loop_n s dim (set out20 [| iter s |] (get v16 [| iter s |]))
   in
-  let o_b15 = optimize_in o_a15_next ~name:"vcf_dtaint_b" llc_b15 in
+  let o_b15 = optimize_in ~requests:(stored out20) o_a15_next ~name:"vcf_dtaint_b" llc_b15 in
   let ell17_vals = Array.init dim ~f:(fun i -> 84. +. Float.of_int i) in
   let got15 =
     execute ~name:"vcf_dtaint_b" o_b15
@@ -1571,12 +1600,12 @@ let phase5 () =
      fallback — a materialized Get — is unavailable: the deferring routine already dropped the
      setters, so no routine writes the buffer. The consumer fails actionably instead. *)
   let ell18 = mk "ell18" in
-  materialize ell18;
   let v17 = mk "v17" and out21 = mk "flout" in
-  materialize out21;
   let ctx16 = LL.empty_optimize_ctx () in
   let llc_a16 = set v17 [| fixed 0 |] (add (get ell18 [| fixed 0 |]) (c 100.)) in
-  let o_a16, o_a16_next = optimize_chain ctx16 ~name:"vcf_fail_a" llc_a16 in
+  let o_a16, o_a16_next =
+    optimize_chain ~requests:(stored ell18) ctx16 ~name:"vcf_fail_a" llc_a16
+  in
   p "failed-inline: routine A defers v17" (known_virtual o_a16 v17);
   let llc_b16 =
     let s = sym () in
@@ -1584,7 +1613,8 @@ let phase5 () =
   in
   let rejected_fail =
     try
-      ignore (optimize_in o_a16_next ~name:"vcf_fail_b" llc_b16 : LL.optimized);
+      ignore
+        (optimize_in ~requests:(stored out21) o_a16_next ~name:"vcf_fail_b" llc_b16 : LL.optimized);
       false
     with Utils.User_error msg -> String.is_substring msg ~substring:"could not be inlined"
   in
@@ -1593,9 +1623,7 @@ let phase5 () =
      its components' union covers it -- the consumer splices the guarded replay. Each cell's value
      is distinct ([ell] + 100 + 10k). *)
   let ell_cu = mk "ell_cu" in
-  materialize ell_cu;
   let v_cu = mk "v_cu" and out_cu = mk "cuout" in
-  materialize out_cu;
   let ctx_cu = LL.empty_optimize_ctx () in
   let llc_a_cu =
     List.reduce_exn ~f:seq
@@ -1604,11 +1632,13 @@ let phase5 () =
              [| fixed k |]
              (add (get ell_cu [| fixed k |]) (c (100. +. (10. *. Float.of_int k))))))
   in
-  let o_a_cu, o_a_cu_next = optimize_chain ctx_cu ~name:"vcf_cunion_a" llc_a_cu in
+  let o_a_cu, o_a_cu_next =
+    optimize_chain ~requests:(stored ell_cu) ctx_cu ~name:"vcf_cunion_a" llc_a_cu
+  in
   p "inherited cell union: routine A defers v_cu" (known_virtual o_a_cu v_cu);
   let o_b_cu =
     let s = sym () in
-    optimize_in o_a_cu_next ~name:"vcf_cunion_b"
+    optimize_in ~requests:(stored out_cu) o_a_cu_next ~name:"vcf_cunion_b"
       (loop_n s dim (set out_cu [| iter s |] (get v_cu [| iter s |])))
   in
   let ell_cu_vals = Array.init dim ~f:(fun i -> 70. +. Float.of_int i) in
@@ -1623,12 +1653,10 @@ let phase5 () =
      there ([13:call-site-index-mismatch]): with no materialization fallback, the consumer fails
      actionably rather than reading a zero. *)
   let ell_cd = mk "ell_cd" in
-  materialize ell_cd;
   let v_cd = mk "v_cd" and out_cd = mk ~dims:[| 1 |] "cdout" in
-  materialize out_cd;
   let ctx_cd = LL.empty_optimize_ctx () in
   let o_a_cd, o_a_cd_next =
-    optimize_chain ctx_cd ~name:"vcf_cdisj_a"
+    optimize_chain ~requests:(stored ell_cd) ctx_cd ~name:"vcf_cdisj_a"
       (seq
          (set v_cd [| fixed 0 |] (add (get ell_cd [| fixed 0 |]) (c 100.)))
          (set v_cd [| fixed 1 |] (add (get ell_cd [| fixed 1 |]) (c 110.))))
@@ -1637,7 +1665,7 @@ let phase5 () =
   p "inherited all-disjoint: consuming a cell no component writes fails actionably"
     (try
        ignore
-         (optimize_in o_a_cd_next ~name:"vcf_cdisj_b"
+         (optimize_in ~requests:(stored out_cd) o_a_cd_next ~name:"vcf_cdisj_b"
             (set out_cd [| fixed 0 |] (get v_cd [| fixed 3 |]))
            : LL.optimized);
        false
@@ -1648,17 +1676,14 @@ let phase5 () =
      never routes through inline_computation, and a dynamic read cannot be served by recomputation;
      pre-fix this died in cleanup's cryptic already-virtual collision. *)
   let ell21 = mk "ell21" in
-  materialize ell21;
   let sel = mk ~dims:[| 1 |] "sel" in
-  materialize sel;
   let v18 = mk "v18" and out22 = mk "gdout" in
-  materialize out22;
   let ctx17 = LL.empty_optimize_ctx () in
   let llc_a17 =
     let s = sym () in
     loop_n s dim (set v18 [| iter s |] (add (get ell21 [| iter s |]) (c 100.)))
   in
-  let o_a17, o_a17_next = optimize_chain ctx17 ~name:"vcf_gd_a" llc_a17 in
+  let o_a17, o_a17_next = optimize_chain ~requests:(stored ell21) ctx17 ~name:"vcf_gd_a" llc_a17 in
   p "dynamic-table: routine A defers v18" (known_virtual o_a17 v18);
   let llc_b17 =
     let s = sym () in
@@ -1675,7 +1700,9 @@ let phase5 () =
   in
   let rejected_gd =
     try
-      ignore (optimize_in o_a17_next ~name:"vcf_gd_b" llc_b17 : LL.optimized);
+      ignore
+        (optimize_in ~requests:(stored sel @ stored out22) o_a17_next ~name:"vcf_gd_b" llc_b17
+          : LL.optimized);
       false
     with Utils.User_error msg -> String.is_substring msg ~substring:"dynamic-gather"
   in
@@ -1684,16 +1711,16 @@ let phase5 () =
      dead loop must not reject the routine — dead loops are dropped at virtualization before any
      splice is attempted. mv is the tainted node from the merge-splice pins, same lineage. *)
   let ell22 = mk "ell22" in
-  materialize ell22;
   let out23 = mk "dcout" in
-  materialize out23;
   let llc_b18 =
     let sd = sym () and s = sym () in
     seq
       (loop ~upto:(-1) sd (set out23 [| iter sd |] (get mv [| iter sd |])))
       (loop_n s dim (set out23 [| iter s |] (get ell22 [| iter s |])))
   in
-  let o_b18 = optimize_in ctx2 ~name:"vcf_deadcons_b" llc_b18 in
+  let o_b18 =
+    optimize_in ~requests:(stored ell22 @ stored out23) ctx2 ~name:"vcf_deadcons_b" llc_b18
+  in
   let ell22_vals = Array.init dim ~f:(fun i -> 91. +. Float.of_int i) in
   let got18 =
     execute ~name:"vcf_deadcons_b" o_b18
@@ -1791,7 +1818,6 @@ let phase6 () =
   in
   let _ctx_d2 = Context.run ctx_f2 r_d2 in
   let out11 = TDSL.O.( + ) v11 v11 in
-  Train.set_materialized out11.Tensor.value;
   let overwrite_w4 : Ir.Assignments.comp =
     Ir.Assignments.comp
       ~embedded:(Set.singleton (module Tn) w4.Tensor.value)
@@ -1809,7 +1835,9 @@ let phase6 () =
   let rejected_w =
     try
       let _c, _r =
-        Context.compile ~name:"vcf_p6_overwrite" ctx_f2 comp_consume_then_write Ir.Indexing.Empty
+        Context.compile
+          ~requests:[ (out11.Tensor.value, Tn.Materialize) ]
+          ~name:"vcf_p6_overwrite" ctx_f2 comp_consume_then_write Ir.Indexing.Empty
       in
       false
     with Utils.User_error msg -> String.is_substring msg ~substring:"lacks node"
@@ -1824,11 +1852,9 @@ let phase7 () =
   let ws =
     Array.init 10 ~f:(fun k ->
         let w = mk (Printf.sprintf "cw%d" (k + 1)) in
-        materialize w;
         w)
   in
   let m = mk "cm" in
-  materialize m;
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
   let dw_vals = Array.init cells ~f:(fun j -> Float.of_int (5000 + j)) in
   let sum i ks =
@@ -1843,7 +1869,7 @@ let phase7 () =
     let d = mk ~dims:[| cells |] ("cd_" ^ label) in
     let dw = mk ~dims:[| cells |] ("cdw_" ^ label) in
     let out = mk ~dims:[| cells |] ("co_" ^ label) and out2 = mk ("co2_" ^ label) in
-    List.iter [ dw; out; out2 ] ~f:materialize;
+    let requests = List.concat_map (dw :: out :: out2 :: m :: Array.to_list ws) ~f:stored in
     let i1 = sym () and i2 = sym () and i3 = sym () in
     let j1 = sym () and j2 = sym () and i4 = sym () in
     let tail_value, tail_ref =
@@ -1879,7 +1905,7 @@ let phase7 () =
     let seed =
       (dw, dw_vals) :: (m, m_vals) :: (Array.to_list ws |> List.mapi ~f:(fun k w -> (w, w_vals k)))
     in
-    (a, b, d, llc, seed, [ out; out2 ], expected)
+    (a, b, d, llc, requests, seed, [ out; out2 ], expected)
   in
   let fanin (o : LL.optimized) tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
   let on_cap o tn =
@@ -1887,38 +1913,38 @@ let phase7 () =
   in
   let runs ~name o (seed, read, expected) = same (execute ~name o ~seed ~read) expected in
   (* The cap itself: eight inputs stay, and the consumer's one more trips it. *)
-  let a, b, d, llc, seed, read, expected =
+  let a, b, d, llc, requests, seed, read, expected =
     fixture "at" ~first:[ 0; 1; 2; 3; 4 ] ~second:[ 5; 6; 7 ] ~tail:(`Plain [])
   in
-  let o = optimize ~name:"vcf_cycle_at" llc in
+  let o = optimize ~requests ~name:"vcf_cycle_at" llc in
   p "cycle at the cap: both members charged the 8 inputs" (fanin o a = 8 && fanin o b = 8);
   p "cycle at the cap: both stay virtual" (known_virtual o a && known_virtual o b);
   p "cycle at the cap: the consumer is charged the shared set, and lands" (on_cap o d);
   p "cycle at the cap: executes the reference" (runs ~name:"vcf_cycle_at" o (seed, read, expected));
   (* One above: both land, and the consumer is reset to the member and its own input. *)
-  let a, b, d, llc, seed, read, expected =
+  let a, b, d, llc, requests, seed, read, expected =
     fixture "over" ~first:[ 0; 1; 2; 3; 4 ] ~second:[ 5; 6; 7; 8 ] ~tail:(`Plain [])
   in
-  let o = optimize ~name:"vcf_cycle_over" llc in
+  let o = optimize ~requests ~name:"vcf_cycle_over" llc in
   p "cycle one above the cap: both members charged the 9 inputs" (fanin o a = 9 && fanin o b = 9);
   p "cycle one above the cap: both land on it" (on_cap o a && on_cap o b);
   p "cycle one above the cap: the landing resets the consumer" (fanin o d = 2 && known_virtual o d);
   p "cycle one above the cap: executes the reference"
     (runs ~name:"vcf_cycle_over" o (seed, read, expected));
   (* Inputs both setters load count once. *)
-  let a, b, _, llc, seed, read, expected =
+  let a, b, _, llc, requests, seed, read, expected =
     fixture "dedup" ~first:[ 0; 1; 2; 3; 4 ] ~second:[ 2; 3; 4; 5; 6 ] ~tail:(`Plain [])
   in
-  let o = optimize ~name:"vcf_cycle_dedup" llc in
+  let o = optimize ~requests ~name:"vcf_cycle_dedup" llc in
   p "cycle, overlapping inputs: charged 7, not 10" (fanin o a = 7 && fanin o b = 7);
   p "cycle, overlapping inputs: executes the reference"
     (runs ~name:"vcf_cycle_dedup" o (seed, read, expected));
   (* A read through the cycle replays [a]'s two setters: each node's own widest setter, 4 and 1,
      would leave this under the cap. *)
-  let a, b, _, llc, seed, read, expected =
+  let a, b, _, llc, requests, seed, read, expected =
     fixture "setters" ~first:[ 0; 1; 2; 3 ] ~second:[ 8 ] ~tail:(`Plain [ 4; 5; 6; 7 ])
   in
-  let o = optimize ~name:"vcf_cycle_setters" llc in
+  let o = optimize ~requests ~name:"vcf_cycle_setters" llc in
   p "cycle: the union crosses a member's setters" (fanin o a = 9 && fanin o b = 9);
   p "cycle: the crossing union lands both" (on_cap o a && on_cap o b);
   p "cycle, across setters: executes the reference"
@@ -1928,11 +1954,11 @@ let phase7 () =
      counts too, whether or not the backend blends. *)
   let selects ~blends =
     let label = if blends then "blend" else "branch" in
-    let a, b, _, llc, seed, read, expected =
+    let a, b, _, llc, requests, seed, read, expected =
       fixture label ~first:[ 0; 1 ] ~second:[ 2; 3 ] ~tail:(`Select ([ 4; 5; 6 ], [ 7 ]))
     in
     let name = "vcf_cycle_" ^ label in
-    let o = optimize ~blends_value_selects:blends ~name llc in
+    let o = optimize ~requests ~blends_value_selects:blends ~name llc in
     p
       (Printf.sprintf "cycle, %s select: all arms' inputs are charged" label)
       (fanin o a = 9 && fanin o b = 9 && on_cap o a && on_cap o b);
@@ -1943,21 +1969,21 @@ let phase7 () =
   selects ~blends:false;
   selects ~blends:true;
   (* A member materialized ahead of the pass is a boundary: there is no cycle left to charge. *)
-  let a, b, _, llc, seed, read, expected =
+  let a, b, _, llc, requests, seed, read, expected =
     fixture "preset" ~first:[ 0; 1; 2; 3; 4 ] ~second:[ 5; 6; 7; 8 ] ~tail:(`Plain [])
   in
-  let o = optimize ~materialized:[ b ] ~name:"vcf_cycle_preset" llc in
+  let o = optimize ~requests ~materialized:[ b ] ~name:"vcf_cycle_preset" llc in
   p "cycle with a materialized member: the traversal stops there"
     (fanin o a = 5 && known_virtual o a);
   p "cycle with a materialized member: executes the reference"
     (runs ~name:"vcf_cycle_preset" o (seed, read, expected));
   (* Sharing a charge is not sharing a decision: an exempt member stays. *)
-  let a, b, _, llc, seed, read, expected =
+  let a, b, _, llc, requests, seed, read, expected =
     fixture "exempt" ~first:[ 0; 1; 2; 3; 4 ] ~second:[ 5; 6; 7; 8 ] ~tail:(`Plain [])
   in
   let ctx = LL.empty_optimize_ctx () in
   let ctx = LL.decide_search ctx [ (a, Tn.Search_request.Inline) ] in
-  let o = optimize_in ctx ~name:"vcf_cycle_exempt" llc in
+  let o = optimize_in ~requests ctx ~name:"vcf_cycle_exempt" llc in
   p "cycle with an exempt member: it is charged the set and does not land"
     (fanin o a = 9 && not (on_cap o a));
   p "cycle with an exempt member: the other member lands" (on_cap o b);
@@ -1973,9 +1999,9 @@ let phase8 () =
     let cells = dim * List.length groups in
     let mk = node_factory ~first_id ~dims:[| cells |] () in
     let ws = Array.init 5 ~f:(fun k -> mk (Printf.sprintf "tw%d" k)) in
-    Array.iter ws ~f:materialize;
     let a = mk "ta" and d = mk "td" and out = mk "tout" in
-    materialize out;
+    let inputs = List.concat_map (Array.to_list ws) ~f:stored in
+    let requests = stored out @ inputs in
     let sum idx ks =
       List.fold ks ~init:(Ll_test.c 0.) ~f:(fun acc k -> add acc (get ws.(k) [| idx |]))
     in
@@ -2008,7 +2034,7 @@ let phase8 () =
       ~f:(fun (order, setters) ->
         let name = "vcf_ties_" ^ label ^ "_" ^ order in
         let llc = List.reduce_exn ~f:seq (setters @ [ consumer; output ]) in
-        let o = optimize ~name llc in
+        let o = optimize ~requests ~name llc in
         let fanin tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
         let prefix = "setter maxima, " ^ label ^ " " ^ order ^ ": " in
         p (prefix ^ "producer keeps the maximum per-read charge") (fanin a = 2 && known_virtual o a);
@@ -2018,13 +2044,13 @@ let phase8 () =
           && Option.equal Tn.equal_provenance (rejection_code o d) (Some Tn.Inline_fanin_cap));
         let got = execute ~name o ~seed ~read:[ out ] in
         let mat_name = name ^ "_mat" in
-        let mat = optimize ~materialized:[ a; d ] ~name:mat_name llc in
+        let mat = optimize ~requests ~materialized:[ a; d ] ~name:mat_name llc in
         let got_mat = execute ~name:mat_name mat ~seed ~read:[ out ] in
         p
           (prefix ^ "execution matches the reference and materialized reading")
           (same got expected && same got got_mat);
         (LL.virtualize_settings ()).max_inline_fanin <- 2;
-        let own_cap = optimize ~name:(name ^ "_own_cap") llc in
+        let own_cap = optimize ~requests ~name:(name ^ "_own_cap") llc in
         (LL.virtualize_settings ()).max_inline_fanin <- cap;
         p
           (prefix ^ "producer stays virtual at its own per-read cap")
@@ -2047,9 +2073,9 @@ let phase9 () =
           let first_id = 8600 + (20 * ((2 * inherited_order) + local_order)) in
           let mk = node_factory ~first_id ~dims:[| cells |] () in
           let ws = Array.init 6 ~f:(fun k -> mk (Printf.sprintf "iw%d" k)) in
-          Array.iter ws ~f:materialize;
           let x = mk "ix" and downstream = mk "idown" and out = mk "iout" in
-          materialize out;
+          let inputs = List.concat_map (Array.to_list ws) ~f:stored in
+          let requests = stored out @ inputs in
           let sum idx ks =
             List.fold ks ~init:(Ll_test.c 0.) ~f:(fun acc k -> add acc (get ws.(k) [| idx |]))
           in
@@ -2083,8 +2109,8 @@ let phase9 () =
           let label = order reverse_inherited ^ "_" ^ order reverse_local in
           let name = "vcf_inherited_ties_" ^ label in
           let ctx = LL.empty_optimize_ctx () in
-          let o_a, o_a_next = optimize_chain ctx ~name:(name ^ "_a") llc_a in
-          let o_b = optimize_in o_a_next ~name:(name ^ "_b") llc_b in
+          let o_a, o_a_next = optimize_chain ~requests:inputs ctx ~name:(name ^ "_a") llc_a in
+          let o_b = optimize_in ~requests o_a_next ~name:(name ^ "_b") llc_b in
           let prefix = "inherited/local ties, " ^ label ^ ": " in
           p (prefix ^ "routine A commits the inherited setters virtual") (known_virtual o_a x);
           let fanin tn = (Map.find_exn o_b.traced_store tn).LL.inline_fanin in
@@ -2109,7 +2135,9 @@ let phase9 () =
           in
           let got = execute ~name:(name ^ "_b") o_b ~seed ~read:[ out ] in
           let mat_name = name ^ "_mat" in
-          let mat = optimize ~materialized:[ x; downstream ] ~name:mat_name (seq llc_a llc_b) in
+          let mat =
+            optimize ~requests ~materialized:[ x; downstream ] ~name:mat_name (seq llc_a llc_b)
+          in
           let got_mat = execute ~name:mat_name mat ~seed ~read:[ out ] in
           p
             (prefix ^ "execution matches the reference and materialized reading")
@@ -2137,7 +2165,7 @@ let phase10 () =
   let m = mk "sm" and n = mk "sn" in
   let x = mk "sx" and y = mk "sy" and z = mk "sz" and w = mk "sw" and v = mk "sv" in
   let leaves = [ x; y; z; w; v ] in
-  List.iter (m :: n :: leaves) ~f:materialize;
+  let inputs = List.concat_map (m :: n :: leaves) ~f:stored in
   (* [m] alternates per cell and [n] per pair of cells, so [dim = 4] covers all four mask
      combinations; every leaf varies with its identity and the cell, away from zero. *)
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
@@ -2186,10 +2214,11 @@ let phase10 () =
         List.map [ false; true ] ~f:(fun inverted ->
             let label = (if blends then "blend_" else "branch_") ^ spelling inverted in
             let p_ = mk ("sp_" ^ label) and c_ = mk ("sc_" ^ label) and out = mk ("so_" ^ label) in
-            materialize out;
             let llc = seq (seq (producer p_ ~inverted) (consumer c_ p_)) (output out c_) in
             let name = "vcf_arm_ties_" ^ label in
-            let o = optimize ~blends_value_selects:blends ~name llc in
+            let o =
+              optimize ~requests:(stored out @ inputs) ~blends_value_selects:blends ~name llc
+            in
             let prefix = Printf.sprintf "select arm ties, %s, %s: " reading (spelling inverted) in
             p
               (prefix
@@ -2205,7 +2234,9 @@ let phase10 () =
             let got = execute ~name o ~seed:(seed out) ~read:[ out ] in
             let mat_name = name ^ "_mat" in
             let mat =
-              optimize ~blends_value_selects:blends ~materialized:[ p_; c_ ] ~name:mat_name llc
+              optimize
+                ~requests:(stored out @ inputs)
+                ~blends_value_selects:blends ~materialized:[ p_; c_ ] ~name:mat_name llc
             in
             let got_mat = execute ~name:mat_name mat ~seed:(seed out) ~read:[ out ] in
             p
@@ -2213,7 +2244,7 @@ let phase10 () =
               (same got expected && same got got_mat);
             if not blends then (
               (LL.virtualize_settings ()).max_inline_fanin <- 3;
-              let own = optimize ~name:(name ^ "_own_cap") llc in
+              let own = optimize ~requests:(stored out @ inputs) ~name:(name ^ "_own_cap") llc in
               (LL.virtualize_settings ()).max_inline_fanin <- 4;
               p
                 (prefix ^ "the producer stays virtual at its own per-read cap (3)")
@@ -2228,11 +2259,17 @@ let phase10 () =
   List.iter [ false; true ] ~f:(fun inverted ->
       let label = "x_" ^ spelling inverted in
       let p_ = mk ("sp_" ^ label) and c_ = mk ("sc_" ^ label) and out = mk ("so_" ^ label) in
-      materialize out;
       let ctx = LL.empty_optimize_ctx () in
       let name = "vcf_arm_ties_" ^ label in
-      let o_a, o_a_next = optimize_chain ctx ~name:(name ^ "_a") (producer p_ ~inverted) in
-      let o_b = optimize_in o_a_next ~name:(name ^ "_b") (seq (consumer c_ p_) (output out c_)) in
+      let o_a, o_a_next =
+        optimize_chain ~requests:inputs ctx ~name:(name ^ "_a") (producer p_ ~inverted)
+      in
+      let o_b =
+        optimize_in
+          ~requests:(stored out @ inputs)
+          o_a_next ~name:(name ^ "_b")
+          (seq (consumer c_ p_) (output out c_))
+      in
       let prefix = Printf.sprintf "cross-routine select arm ties, %s: " (spelling inverted) in
       p (prefix ^ "routine A commits the producer virtual") (known_virtual o_a p_);
       p
@@ -2257,7 +2294,6 @@ let phase10 () =
     List.map [ false; true ] ~f:(fun inverted ->
         let label = "succ_" ^ spelling inverted in
         let q = mk ("sq_" ^ label) and out = mk ("so_" ^ label) in
-        materialize out;
         let i = sym () in
         let idx = [| iter i |] in
         let first =
@@ -2267,14 +2303,14 @@ let phase10 () =
         let second = where_at (get n idx) (add (get x idx) (get w idx)) (get v idx) in
         let llc = seq (loop_n i dim (set q idx (add first second))) (output out q) in
         let name = "vcf_arm_ties_" ^ label in
-        let o = optimize ~name llc in
+        let o = optimize ~requests:(stored out @ inputs) ~name llc in
         let prefix = Printf.sprintf "successive select ties, %s: " (spelling inverted) in
         p
           (prefix ^ "the node's own charge is the widest path (5), materialized by the fan-in cap")
           (fanin o q = 5 && is_fanin_cap o q);
         let got = execute ~name o ~seed:(seed out) ~read:[ out ] in
         let mat_name = name ^ "_mat" in
-        let mat = optimize ~materialized:[ q ] ~name:mat_name llc in
+        let mat = optimize ~requests:(stored out @ inputs) ~materialized:[ q ] ~name:mat_name llc in
         let got_mat = execute ~name:mat_name mat ~seed:(seed out) ~read:[ out ] in
         p
           (prefix ^ "execution matches the reference and the materialized reading")
@@ -2306,7 +2342,7 @@ let phase11 () =
   let mk = node_factory ~first_id:8800 ~dims:[| dim |] () in
   let m = mk "nm" and x = mk "nx" and y = mk "ny" and z = mk "nz" and w = mk "nw" in
   let leaves = [ x; y; z; w ] in
-  List.iter (m :: leaves) ~f:materialize;
+  let inputs = List.concat_map (m :: leaves) ~f:stored in
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
   let vals k = Array.init dim ~f:(fun i -> Float.of_int ((100 * (k + 1)) + (10 * (i + 1)))) in
   let seed out =
@@ -2342,10 +2378,10 @@ let phase11 () =
       (set c_ idx (List.fold extra ~init:(get p_ idx) ~f:(fun acc tn -> add acc (get tn idx))))
   in
   let full_ref i = select_ref i +. xv.(i) +. yv.(i) +. wv.(i) in
-  let check_exec ?blends ~name ~materialized ~seed ~out ~expected llc o =
+  let check_exec ?blends ~requests ~name ~materialized ~seed ~out ~expected llc o =
     let got = execute ~name o ~seed ~read:[ out ] in
     let mat_name = name ^ "_mat" in
-    let mat = optimize ?blends_value_selects:blends ~materialized ~name:mat_name llc in
+    let mat = optimize ~requests ?blends_value_selects:blends ~materialized ~name:mat_name llc in
     let got_mat = execute ~name:mat_name mat ~seed ~read:[ out ] in
     same got expected && same got got_mat
   in
@@ -2355,10 +2391,9 @@ let phase11 () =
       List.iter [ false; true ] ~f:(fun inverted ->
           let label = (if blends then "blend_" else "branch_") ^ spelling inverted in
           let p_ = mk ("np_" ^ label) and c_ = mk ("nc_" ^ label) and out = mk ("no_" ^ label) in
-          materialize out;
           let llc = seq (seq (producer p_ ~inverted) (consumer c_ p_)) (copy out c_) in
           let name = "vcf_narrow_" ^ label in
-          let o = optimize ~blends_value_selects:blends ~name llc in
+          let o = optimize ~requests:(stored out @ inputs) ~blends_value_selects:blends ~name llc in
           let prefix = Printf.sprintf "narrower arm, %s, %s: " reading (spelling inverted) in
           p
             (prefix
@@ -2373,29 +2408,31 @@ let phase11 () =
             (fanin o c_ = 5 && is_fanin_cap o c_);
           p
             (prefix ^ "execution matches the reference and the materialized reading")
-            (check_exec ~blends ~name ~materialized:[ p_; c_ ] ~seed:(seed out) ~out
+            (check_exec
+               ~requests:(stored out @ inputs)
+               ~blends ~name ~materialized:[ p_; c_ ] ~seed:(seed out) ~out
                ~expected:[ Array.init dim ~f:full_ref ]
                llc o)));
   (* The control: the max over alternatives, not their union. *)
   (let p_ = mk "np_ctl" and c_ = mk "nc_ctl" and out = mk "no_ctl" in
-   materialize out;
    let llc = seq (seq (producer p_ ~inverted:false) (consumer ~extra:[ w ] c_ p_)) (copy out c_) in
-   let o = optimize ~name:"vcf_narrow_ctl" llc in
+   let o = optimize ~requests:(stored out @ inputs) ~name:"vcf_narrow_ctl" llc in
    p
      "narrower arm, a consumer adding only w: charged the wider arm with w (4), not the union (5), \
       virtual at cap 4"
      (fanin o c_ = 4 && known_virtual o c_);
    p "narrower arm, a consumer adding only w: execution matches the reference"
-     (check_exec ~name:"vcf_narrow_ctl" ~materialized:[ p_; c_ ] ~seed:(seed out) ~out
+     (check_exec
+        ~requests:(stored out @ inputs)
+        ~name:"vcf_narrow_ctl" ~materialized:[ p_; c_ ] ~seed:(seed out) ~out
         ~expected:[ Array.init dim ~f:(fun i -> select_ref i +. wv.(i)) ]
         llc o));
   (* Through a virtual copy. *)
   (let p_ = mk "np_cp" and q_ = mk "nq_cp" and c_ = mk "nc_cp" and out = mk "no_cp" in
-   materialize out;
    let llc =
      List.reduce_exn ~f:seq [ producer p_ ~inverted:false; copy q_ p_; consumer c_ q_; copy out c_ ]
    in
-   let o = optimize ~name:"vcf_narrow_copy" llc in
+   let o = optimize ~requests:(stored out @ inputs) ~name:"vcf_narrow_copy" llc in
    p "narrower arm through a virtual copy: the copy stays virtual (3)"
      (fanin o q_ = 3 && known_virtual o q_);
    p
@@ -2403,25 +2440,34 @@ let phase11 () =
       cap"
      (fanin o c_ = 5 && is_fanin_cap o c_);
    p "narrower arm through a virtual copy: execution matches the reference"
-     (check_exec ~name:"vcf_narrow_copy" ~materialized:[ p_; q_; c_ ] ~seed:(seed out) ~out
+     (check_exec
+        ~requests:(stored out @ inputs)
+        ~name:"vcf_narrow_copy" ~materialized:[ p_; q_; c_ ] ~seed:(seed out) ~out
         ~expected:[ Array.init dim ~f:full_ref ]
         llc o));
   (* A materialized producer counts once. *)
   (let p_ = mk "np_mat" and c_ = mk "nc_mat" and out = mk "no_mat" in
-   materialize out;
    let llc = seq (seq (producer p_ ~inverted:false) (consumer c_ p_)) (copy out c_) in
-   let o = optimize ~materialized:[ p_ ] ~name:"vcf_narrow_reset" llc in
+   let o =
+     optimize ~requests:(stored out @ inputs) ~materialized:[ p_ ] ~name:"vcf_narrow_reset" llc
+   in
    p "narrower arm, a materialized producer: the consumer is charged {p,x,y,w} (4), virtual"
      (fanin o c_ = 4 && known_virtual o c_));
   (* Across routines: routine A commits the producer [Virtual]; B's consumer replays it. *)
   List.iter [ false; true ] ~f:(fun inverted ->
       let label = "x_" ^ spelling inverted in
       let p_ = mk ("np_" ^ label) and c_ = mk ("nc_" ^ label) and out = mk ("no_" ^ label) in
-      materialize out;
       let ctx = LL.empty_optimize_ctx () in
       let name = "vcf_narrow_" ^ label in
-      let o_a, o_a_next = optimize_chain ctx ~name:(name ^ "_a") (producer p_ ~inverted) in
-      let o_b = optimize_in o_a_next ~name:(name ^ "_b") (seq (consumer c_ p_) (copy out c_)) in
+      let o_a, o_a_next =
+        optimize_chain ~requests:inputs ctx ~name:(name ^ "_a") (producer p_ ~inverted)
+      in
+      let o_b =
+        optimize_in
+          ~requests:(stored out @ inputs)
+          o_a_next ~name:(name ^ "_b")
+          (seq (consumer c_ p_) (copy out c_))
+      in
       let prefix = Printf.sprintf "cross-routine narrower arm, %s: " (spelling inverted) in
       p (prefix ^ "routine A commits the producer virtual") (known_virtual o_a p_);
       p
@@ -2434,7 +2480,6 @@ let phase11 () =
   let smk = node_factory ~first_id:8860 ~dims:[| cells |] () in
   let sx = smk "nsx" and sy = smk "nsy" and sz = smk "nsz" and sw = smk "nsw" in
   let sleaves = [ sx; sy; sz; sw ] in
-  List.iter sleaves ~f:materialize;
   let svals k = Array.init cells ~f:(fun i -> Float.of_int ((100 * (k + 1)) + i + 1)) in
   let sseed = List.mapi sleaves ~f:(fun k tn -> (tn, svals k)) in
   let slice_setter a part ks =
@@ -2457,12 +2502,12 @@ let phase11 () =
   List.iter [ false; true ] ~f:(fun reverse ->
       let order = if reverse then "reverse" else "forward" in
       let a = smk ("nsa_" ^ order) and d = smk ("nsd_" ^ order) and out = smk ("nso_" ^ order) in
-      materialize out;
+      let requests = List.concat_map (out :: sleaves) ~f:stored in
       let setters = [ slice_setter a 0 [ sx; sy ]; slice_setter a 1 [ sz ] ] in
       let setters = if reverse then List.rev setters else setters in
       let llc = List.reduce_exn ~f:seq (setters @ [ sconsumer d a [ sx; sy; sw ]; scopy out d ]) in
       let name = "vcf_narrow_setter_" ^ order in
-      let o = optimize ~name llc in
+      let o = optimize ~requests ~name llc in
       let prefix = "narrower setter, " ^ order ^ ": " in
       p
         (prefix ^ "the producer is charged its wider setter (2), virtual at cap 3")
@@ -2481,7 +2526,7 @@ let phase11 () =
       in
       p
         (prefix ^ "execution matches the reference and the materialized reading")
-        (check_exec ~name ~materialized:[ a; d ]
+        (check_exec ~requests ~name ~materialized:[ a; d ]
            ~seed:((out, blank cells) :: sseed)
            ~out ~expected llc o));
   (* The bound: one setter of width 2 and [cap_n + 1] single-source setters, one slice each. *)
@@ -2494,7 +2539,6 @@ let phase11 () =
   let singles = List.init n_single ~f:(fun k -> bmk (Printf.sprintf "nbs%d" k)) in
   let fresh = bmk "nbf" in
   let bleaves = (wa :: wb :: singles) @ [ fresh ] in
-  List.iter bleaves ~f:materialize;
   let bvals k = Array.init bcells ~f:(fun i -> Float.of_int ((1000 * (k + 1)) + i + 1)) in
   let bseed = List.mapi bleaves ~f:(fun k tn -> (tn, bvals k)) in
   let bsetter a part ks =
@@ -2510,7 +2554,7 @@ let phase11 () =
   List.iter [ false; true ] ~f:(fun reverse ->
       let order = if reverse then "reverse" else "forward" in
       let a = bmk ("nbx_" ^ order) and d = bmk ("nbd_" ^ order) and out = bmk ("nbo_" ^ order) in
-      materialize out;
+      let requests = List.concat_map (out :: bleaves) ~f:stored in
       let setters =
         bsetter a 0 [ wa; wb ] :: List.mapi singles ~f:(fun k s -> bsetter a (k + 1) [ s ])
       in
@@ -2525,7 +2569,7 @@ let phase11 () =
       in
       let llc = List.reduce_exn ~f:seq (setters @ [ consumer; output ]) in
       let name = "vcf_narrow_bound_" ^ order in
-      let o = optimize ~name llc in
+      let o = optimize ~requests ~name llc in
       let prefix = "alternatives bound, " ^ order ^ ": " in
       p
         (prefix ^ "the producer's own charge is its widest setter (2), taken before the cap merges")
@@ -2547,7 +2591,7 @@ let phase11 () =
       in
       p
         (prefix ^ "execution matches the reference and the materialized reading")
-        (check_exec ~name ~materialized:[ a; d ]
+        (check_exec ~requests ~name ~materialized:[ a; d ]
            ~seed:((out, blank bcells) :: bseed)
            ~out ~expected llc o))
 
@@ -2594,7 +2638,7 @@ let phase12 () =
   let x = lmk "mx" and y = lmk "my" and z = lmk "mz" and u = lmk "mu" and w = lmk "mw" in
   let m = lmk "mm" in
   let leaves = [ x; y; z; u; w ] in
-  List.iter (m :: leaves) ~f:materialize;
+  let inputs = List.concat_map (m :: leaves) ~f:stored in
   let vals k = Array.init (3 * dim) ~f:(fun i -> Float.of_int ((100 * (k + 1)) + i + 1)) in
   (* [m] differs between a cell and the one [dim] after it: parity of slice plus offset. *)
   let m_vals =
@@ -2616,7 +2660,11 @@ let phase12 () =
   let check_exec ?blends ~name ~materialized ~out ~expected llc o =
     let got = execute ~name o ~seed:(seed out) ~read:[ out ] in
     let mat_name = name ^ "_mat" in
-    let mat = optimize ?blends_value_selects:blends ~materialized ~name:mat_name llc in
+    let mat =
+      optimize
+        ~requests:(stored out @ inputs)
+        ?blends_value_selects:blends ~materialized ~name:mat_name llc
+    in
     let got_mat = execute ~name:mat_name mat ~seed:(seed out) ~read:[ out ] in
     same got [ expected ] && same got got_mat
   in
@@ -2654,12 +2702,11 @@ let phase12 () =
     let a = lmk ~dims:[| cells |] ("ma_" ^ label)
     and c_ = cmk ("mc_" ^ label)
     and out = cmk ("mo_" ^ label) in
-    materialize out;
     let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
     let setters = if reverse then List.rev setters else setters in
     let llc = List.reduce_exn ~f:seq (setters @ [ consumer ~offsets c_ a; copy out c_ ]) in
     let name = "vcf_sites_" ^ label in
-    let o = optimize ~name llc in
+    let o = optimize ~requests:(stored out @ inputs) ~name llc in
     let expected = Array.init dim ~f:(consumer_ref ~src:(slice_ref concat_parts) ~offsets) in
     (a, c_, o, check_exec ~name ~materialized:[ a; c_ ] ~out ~expected llc o)
   in
@@ -2689,11 +2736,10 @@ let phase12 () =
   (let parts = [ [ x; y ]; [ z ]; [ u ] ] in
    (LL.virtualize_settings ()).max_inline_fanin <- 3;
    let a = lmk "ma_three" and c_ = cmk "mc_three" and out = cmk "mo_three" in
-   materialize out;
    let setters = List.mapi parts ~f:(fun part ks -> slice_setter a part ks) in
    let offsets = [ 0; dim ] in
    let llc = List.reduce_exn ~f:seq (setters @ [ consumer ~extra:[] ~offsets c_ a; copy out c_ ]) in
-   let o = optimize ~name:"vcf_sites_three" llc in
+   let o = optimize ~requests:(stored out @ inputs) ~name:"vcf_sites_three" llc in
    p
      "two sites of a three-slice concat: charged the widest pair of slices (3), not their union \
       (4), virtual at cap 3"
@@ -2723,7 +2769,6 @@ let phase12 () =
           let p_ = lmk ~dims:[| cells |] ("mp_" ^ label)
           and c_ = cmk ("mq_" ^ label)
           and out = cmk ("mr_" ^ label) in
-          materialize out;
           let producer =
             let i = sym () in
             loop_n i cells (set p_ [| iter i |] (select ~inverted [| iter i |]))
@@ -2731,7 +2776,7 @@ let phase12 () =
           let offsets = [ 0; dim ] in
           let llc = List.reduce_exn ~f:seq [ producer; consumer ~offsets c_ p_; copy out c_ ] in
           let name = "vcf_sites_sel_" ^ label in
-          let o = optimize ~blends_value_selects:blends ~name llc in
+          let o = optimize ~requests:(stored out @ inputs) ~blends_value_selects:blends ~name llc in
           let prefix = Printf.sprintf "two-site select, %s, %s: " reading spelling in
           p
             (prefix
@@ -2773,10 +2818,9 @@ let phase12 () =
   ((LL.virtualize_settings ()).max_inline_fanin <- 3;
    (LL.virtualize_settings ()).max_visits <- dim;
    let a = lmk ~dims:[| cells |] "ma_red" and c_ = cmk "mc_red" and out = cmk "mo_red" in
-   materialize out;
    let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
    let llc = List.reduce_exn ~f:seq (setters @ [ reducer c_ a; copy out c_ ]) in
-   let o = optimize ~name:"vcf_sites_red" llc in
+   let o = optimize ~requests:(stored out @ inputs) ~name:"vcf_sites_red" llc in
    p "a reduction over a concat's two slices, visit cap at dim: the concat is inlined"
      (known_virtual o a && count_get o a = 0);
    no_footprint_scratch
@@ -2808,11 +2852,10 @@ let phase12 () =
       (LL.virtualize_settings ()).footprint_materialization <- true;
       let label = Printf.sprintf "land%d" size in
       let a = lmk ~dims:[| size |] ("ma_" ^ label) and c_ = cmk ("mc_" ^ label) in
-      materialize c_;
       let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
       let llc = List.reduce_exn ~f:seq (setters @ [ reducer c_ a ]) in
       let name = "vcf_sites_" ^ label in
-      let o = optimize ~name llc in
+      let o = optimize ~requests:(stored c_ @ inputs) ~name llc in
       let scratches = footprint_scratches o in
       let prefix = Printf.sprintf "the visit cap on a %d-cell concat read over %d: " size cells in
       if size = cells then (
@@ -2844,21 +2887,21 @@ let phase12 () =
     and b = cmk ("mb_exact_" ^ label)
     and c_ = cmk ("mc_exact_" ^ label)
     and out = cmk ("mo_exact_" ^ label) in
-    if persistent then Tn.set_observable a;
-    Tn.set_observable c_;
-    materialize out;
+    let requests =
+      stored out @ inputs @ [ (c_, Tn.Observe) ] @ if persistent then [ (a, Tn.Observe) ] else []
+    in
     let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
     let readers = if transitive then [ reducer b a; copy c_ b ] else [ reducer c_ a ] in
     let llc = List.reduce_exn ~f:seq (setters @ readers @ [ copy out c_ ]) in
     let name = "vcf_sites_exact_observed_" ^ label in
     let mat_name = name ^ "_mat" in
-    let mat = optimize ~materialized:[ a; b; c_ ] ~name:mat_name llc in
+    let mat = optimize ~requests ~materialized:[ a; b; c_ ] ~name:mat_name llc in
     let got_mat = execute ~name:mat_name mat ~seed:(seed out) ~read:[ c_; out ] in
     let opt_ctx = LL.empty_optimize_ctx () in
     let opt_ctx =
       if inline then LL.decide_search opt_ctx [ (c_, Tn.Search_request.Inline) ] else opt_ctx
     in
-    let o = optimize_in opt_ctx ~name llc in
+    let o = optimize_in ~requests opt_ctx ~name llc in
     let ctx = run ~name o ~seed:(seed out) in
     let what = "observed reduction over the exact-size concat (" ^ label ^ ")" in
     p
@@ -2910,8 +2953,7 @@ let phase12 () =
      value of [c_] for observation must also preserve the earlier value [early] captured. *)
   (let a = cmk "ma_late" and c_ = cmk "mc_late" and out = cmk "mo_late" in
    let early = cmk "me_late" and sink = cmk "msink_late" in
-   List.iter [ c_; early ] ~f:Tn.set_observable;
-   List.iter [ out; sink ] ~f:materialize;
+   let requests = stored out @ stored sink @ inputs @ [ (c_, Tn.Observe); (early, Tn.Observe) ] in
    let i = sym () in
    let producer =
      loop_n i dim (set a [| iter i |] (add (get x [| iter i |]) (get y [| iter i |])))
@@ -2923,7 +2965,7 @@ let phase12 () =
    let name = "vcf_sites_observed_late" in
    let opt_ctx = LL.empty_optimize_ctx () in
    let opt_ctx = LL.decide_search opt_ctx [ (a, Tn.Search_request.Inline) ] in
-   let o = optimize_in opt_ctx ~name llc in
+   let o = optimize_in ~requests opt_ctx ~name llc in
    (* Segment fission sees the reader as a crossing value. Its device placement must preserve the
       provenance that lets a later host replay keep the earlier capture. *)
    let o =
@@ -2937,7 +2979,7 @@ let phase12 () =
    let seed = (sink, blank dim) :: seed out in
    let ctx = run ~name o ~seed in
    let mat_name = name ^ "_mat" in
-   let mat = optimize ~materialized:[ a; c_; early ] ~name:mat_name llc in
+   let mat = optimize ~requests ~materialized:[ a; c_; early ] ~name:mat_name llc in
    let got_mat = execute ~name:mat_name mat ~seed ~read:[ c_; out; sink ] in
    let expected = Array.init dim ~f:(fun i -> v x i +. v y i) in
    let gathered = Array.init dim ~f:(fun i -> expected.(Float.to_int m_vals.(i))) in
@@ -2958,9 +3000,9 @@ let phase12 () =
   (* The outer gather leaves a persistent buffer. Its discarded scope body used to load [a]. *)
   (let a = cmk "ma_late_shield" and bridge = cmk "mb_late_shield" and c_ = cmk "mc_late_shield" in
    let out = cmk "mo_late_shield" and s1 = cmk "ms1_late_shield" and s2 = cmk "ms2_late_shield" in
-   Tn.set_observable bridge;
-   Tn.set_observable c_;
-   List.iter [ out; s1; s2 ] ~f:materialize;
+   let requests =
+     stored out @ stored s1 @ stored s2 @ inputs @ [ (bridge, Tn.Observe); (c_, Tn.Observe) ]
+   in
    let llc =
      List.reduce_exn ~f:seq
        [ copy a x; copy bridge a; copy c_ bridge; copy out c_; gather a s1; gather bridge s2 ]
@@ -2970,11 +3012,11 @@ let phase12 () =
    let opt_ctx =
      LL.decide_search opt_ctx [ (a, Tn.Search_request.Inline); (bridge, Tn.Search_request.Inline) ]
    in
-   let o = optimize_in opt_ctx ~name llc in
+   let o = optimize_in ~requests opt_ctx ~name llc in
    let seeds = (s1, blank dim) :: (s2, blank dim) :: seed out in
    let ctx = run ~name o ~seed:seeds in
    let mat_name = name ^ "_mat" in
-   let mat = optimize ~materialized:[ a; bridge; c_ ] ~name:mat_name llc in
+   let mat = optimize ~requests ~materialized:[ a; bridge; c_ ] ~name:mat_name llc in
    let read = [ c_; out; s1; s2 ] in
    let got_mat = execute ~name:mat_name mat ~seed:seeds ~read in
    let expected = Array.init dim ~f:(v x) in
@@ -2994,14 +3036,13 @@ let phase12 () =
    let a = lmk ~dims:[| 3 * dim |] "ma_footprint"
    and c_ = cmk "mc_footprint"
    and out = cmk "mo_footprint" in
-   materialize out;
    let concat =
      List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) |> List.reduce_exn ~f:seq
    in
    let reader = seq (reducer c_ a) (copy out c_) in
    let llc = seq concat reader in
    let name = "vcf_sites_footprint" in
-   let o = optimize ~name llc in
+   let o = optimize ~requests:(stored out @ inputs) ~name llc in
    p "a visit-capped footprint concat and w cost two loads, so the reduction stays virtual"
      (fanin o c_ = 2 && known_virtual o c_);
    p "the virtual reduction reads the concat's visit-cap buffer"
@@ -3020,9 +3061,9 @@ let phase12 () =
    in
    let expected = reduction_ref ~src:(fun i -> v x i +. v y i +. v z i) in
    let ctx = LL.empty_optimize_ctx () in
-   let o_a, o_a_next = optimize_chain ctx ~name:"vcf_sites_footprint_a" producer in
+   let o_a, o_a_next = optimize_chain ~requests:inputs ctx ~name:"vcf_sites_footprint_a" producer in
    let name = "vcf_sites_footprint_b" in
-   let o_b = optimize_in o_a_next ~name reader in
+   let o_b = optimize_in ~requests:(stored out @ inputs) o_a_next ~name reader in
    p "an inherited footprint can inline, so its reduction is charged four loads and capped"
      (known_virtual o_a a && fanin o_b c_ = 4 && is_fanin_cap o_b c_);
    p "the capped reduction reads the inherited producer through one footprint scratch"
@@ -3037,14 +3078,14 @@ let phase12 () =
       site, which offers placement search no flip, where a cap provenance would); without it the
       reader stays virtual over the visit cap's [Local] buffer and the read is refused as
       [Unobservable_local]. *)
-   Tn.set_observable c_;
+   let requests = stored out @ inputs @ [ (c_, Tn.Observe) ] in
    let mat_name = "vcf_sites_footprint_observed_mat" in
-   let mat = optimize ~materialized:[ a; c_ ] ~name:mat_name llc in
+   let mat = optimize ~requests ~materialized:[ a; c_ ] ~name:mat_name llc in
    let got_mat = execute ~name:mat_name mat ~seed:(seed out) ~read:[ c_; out ] in
    let observed_reader = Some (Tn.Site "159:footprint-observed-reader") in
    let observed_leg ~label ~what opt_ctx =
      let name = "vcf_sites_footprint_observed" ^ label in
-     let o = optimize_in opt_ctx ~name llc in
+     let o = optimize_in ~requests opt_ctx ~name llc in
      let ctx = run ~name o ~seed:(seed out) in
      p
        (what ^ ": the observed reduction is materialized as a footprint-observed reader")
@@ -3082,8 +3123,7 @@ let phase12 () =
    let perm i = weighted ~weights:[| 3; 1 |] ~modulus:cells ~offset:0. ~stride:1. [| i; 1 |] in
    let h = lmk "mh_onehot" and g = lmk "mg_onehot" in
    let a = lmk "ma_onehot" and s = omk "ms_onehot" and out = omk "mo_onehot" in
-   List.iter [ h; g; out ] ~f:materialize;
-   Tn.set_observable s;
+   let requests = stored h @ stored g @ stored out @ [ (s, Tn.Observe) ] in
    let g_vals =
      Array.init (3 * dim) ~f:(fun i ->
          weighted ~weights:[| 1 |] ~modulus:2 ~offset:1. ~stride:1. [| i |])
@@ -3115,7 +3155,7 @@ let phase12 () =
    in
    let name = "vcf_sites_footprint_onehot" in
    (LL.virtualize_settings ()).max_visits <- 1;
-   let o = optimize ~name llc in
+   let o = optimize ~requests ~name llc in
    let what = "an observable one-hot selector over a cap-backed footprint" in
    p
      (what ^ ": the selector is a one-hot producer, exempt from the heuristic caps")
@@ -3131,7 +3171,7 @@ let phase12 () =
      (known_non_virtual o s && Option.equal Tn.equal_provenance (rejection_code o s) observed_reader);
    let ctx = run ~name o ~seed:onehot_seed in
    let mat_name = name ^ "_mat" in
-   let mat = optimize ~materialized:[ a; s ] ~name:mat_name llc in
+   let mat = optimize ~requests ~materialized:[ a; s ] ~name:mat_name llc in
    let got_mat = execute ~name:mat_name mat ~seed:onehot_seed ~read:[ s; out ] in
    p
      (what ^ ": the selector and its copy read back like the reference and the materialized reading")
@@ -3151,18 +3191,20 @@ let phase12 () =
   and c_ = cmk "mc_x"
   and d = cmk "md_x"
   and out = cmk "mo_x" in
-  materialize out;
   let ctx = LL.empty_optimize_ctx () in
   (LL.virtualize_settings ()).max_inline_fanin <- -1;
   let offsets = [ 0; dim ] in
   let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
   let o_a, o_a_next =
-    optimize_chain ctx ~name:"vcf_sites_x_a"
+    optimize_chain ~requests:inputs ctx ~name:"vcf_sites_x_a"
       (List.reduce_exn ~f:seq (setters @ [ consumer ~extra:[] ~offsets c_ a ]))
   in
   (LL.virtualize_settings ()).max_inline_fanin <- 3;
   let o_b =
-    optimize_in o_a_next ~name:"vcf_sites_x_b" (seq (consumer ~offsets:[ 0 ] d c_) (copy out d))
+    optimize_in
+      ~requests:(stored out @ inputs)
+      o_a_next ~name:"vcf_sites_x_b"
+      (seq (consumer ~offsets:[ 0 ] d c_) (copy out d))
   in
   p "cross-routine two-site read: routine A commits the concat and its reader virtual"
     (known_virtual o_a a && known_virtual o_a c_);
@@ -3191,6 +3233,7 @@ type seq_fixture = {
   sm : Tn.t;
   sn : Tn.t;
   sval : Tn.t -> int -> float;
+  inputs : (Tn.t * Tn.request) list;
   sseed : ?n:int -> Tn.t -> (Tn.t * float array) list;
 }
 
@@ -3199,7 +3242,7 @@ let seq_fixture ~first_id =
   let sx = mk "sx" and sy = mk "sy" and sz = mk "sz" and su = mk "su" and sv = mk "sv" in
   let sw = mk "sw" and sm = mk "sm" and sn = mk "sn" in
   let leaves = [ sx; sy; sz; su; sv; sw ] in
-  List.iter (sm :: sn :: leaves) ~f:materialize;
+  let inputs = List.concat_map (sm :: sn :: leaves) ~f:stored in
   let vals k = Array.init (2 * dim) ~f:(fun i -> Float.of_int ((100 * (k + 1)) + i + 1)) in
   (* Masks taking both values within each slice: [m] the cell's parity, [n] that of slice plus
      offset -- equal to [m] in the first slice, its negation in the second. *)
@@ -3222,7 +3265,7 @@ let seq_fixture ~first_id =
   let sseed ?(n = 2 * dim) out =
     (out, blank n) :: (sm, m_vals) :: (sn, n_vals) :: List.mapi leaves ~f:(fun k tn -> (tn, vals k))
   in
-  { sx; sy; sz; su; sv; sw; sm; sn; sval; sseed }
+  { inputs; sx; sy; sz; su; sv; sw; sm; sn; sval; sseed }
 
 (* [a]'s slice [part] := the sum of [ks] there. *)
 let slice_sum a part ks =
@@ -3241,10 +3284,10 @@ let fanin_capped o tn =
   Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
 
 (* [out] after [o], against [expected] and against the reading materializing [materialized]. *)
-let parity ?blends ~name ~seed ~materialized ~out ~expected llc o =
+let parity ?blends ~requests ~name ~seed ~materialized ~out ~expected llc o =
   let got = execute ~name o ~seed ~read:[ out ] in
   let mat_name = name ^ "_mat" in
-  let mat = optimize ?blends_value_selects:blends ~materialized ~name:mat_name llc in
+  let mat = optimize ~requests ?blends_value_selects:blends ~materialized ~name:mat_name llc in
   let got_mat = execute ~name:mat_name mat ~seed ~read:[ out ] in
   same got [ expected ] && same got got_mat
 
@@ -3293,12 +3336,12 @@ let phase13 () =
       (LL.virtualize_settings ()).max_visits <- dim;
       let label = Printf.sprintf "red_cap%d" cap in
       let a = cmk ("sa_" ^ label) and c = rmk ("sc_" ^ label) and out = rmk ("so_" ^ label) in
-      materialize out;
+      let requests = stored out @ f.inputs in
       let llc =
         List.reduce_exn ~f:seq (concat a @ init_reduce c a @ [ copy_cells ~cells:dim out c ])
       in
       let name = "vcf_seq_" ^ label in
-      let o = optimize ~name llc in
+      let o = optimize ~requests ~name llc in
       let prefix = Printf.sprintf "init then reduction over a concat, cap %d: " cap in
       p
         (prefix ^ "the concat is inlined (visit cap at dim)")
@@ -3311,7 +3354,7 @@ let phase13 () =
       else p (prefix ^ "charged 4, virtual at the cap") (fanin_of o c = 4 && known_virtual o c);
       p
         (prefix ^ "execution matches the reference and the materialized reading")
-        (parity ~name ~seed:(f.sseed ~n:dim out) ~materialized:[ a; c ] ~out
+        (parity ~requests ~name ~seed:(f.sseed ~n:dim out) ~materialized:[ a; c ] ~out
            ~expected:(Array.init dim ~f:reduce_ref) llc o);
       (LL.virtualize_settings ()).max_visits <- saved_visits);
   (* The plain chain: three overlapping setters sharing inputs. *)
@@ -3327,10 +3370,10 @@ let phase13 () =
       (LL.virtualize_settings ()).max_inline_fanin <- cap;
       let label = Printf.sprintf "chain_cap%d" cap in
       let c = cmk ("sc_" ^ label) and out = cmk ("so_" ^ label) in
-      materialize out;
+      let requests = stored out @ f.inputs in
       let llc = List.reduce_exn ~f:seq (chain c chain_ks @ [ copy_cells ~cells out c ]) in
       let name = "vcf_seq_" ^ label in
-      let o = optimize ~name llc in
+      let o = optimize ~requests ~name llc in
       let prefix = Printf.sprintf "a three-setter update chain, cap %d: " cap in
       if cap = 3 then
         p
@@ -3339,7 +3382,7 @@ let phase13 () =
       else p (prefix ^ "charged 4, virtual at the cap") (fanin_of o c = 4 && known_virtual o c);
       p
         (prefix ^ "execution matches the reference and the materialized reading")
-        (parity ~name ~seed:(f.sseed out) ~materialized:[ c ] ~out
+        (parity ~requests ~name ~seed:(f.sseed out) ~materialized:[ c ] ~out
            ~expected:(Array.init cells ~f:(sum_ref (List.concat chain_ks)))
            llc o));
   (LL.virtualize_settings ()).max_inline_fanin <- 3;
@@ -3352,23 +3395,23 @@ let phase13 () =
         loop_n i dim (set c [| idx |] (if n = 0 then rhs else add (get c [| idx |]) rhs)))
   in
   (let c = cmk "sc_groups" and out = cmk "so_groups" in
-   materialize out;
+   let requests = stored out @ f.inputs in
    let g0 = [ [ f.sx ]; [ f.sy ] ] and g1 = [ [ f.sz ]; [ f.su; f.sv ] ] in
    let llc =
      List.reduce_exn ~f:seq (slice_chain c 0 g0 @ slice_chain c 1 g1 @ [ copy_cells ~cells out c ])
    in
-   let o = optimize ~name:"vcf_seq_groups" llc in
+   let o = optimize ~requests ~name:"vcf_seq_groups" llc in
    p
      "two slice groups, each an init and an update: charged the wider group (3), not their union \
       (5), virtual at cap 3"
      (fanin_of o c = 3 && known_virtual o c);
    p "two slice groups: execution matches the reference and the materialized reading"
-     (parity ~name:"vcf_seq_groups" ~seed:(f.sseed out) ~materialized:[ c ] ~out
+     (parity ~requests ~name:"vcf_seq_groups" ~seed:(f.sseed out) ~materialized:[ c ] ~out
         ~expected:
           (Array.init cells ~f:(fun i -> sum_ref (List.concat (if i < dim then g0 else g1)) i))
         llc o));
   (let c = cmk "sc_bridge" and out = cmk "so_bridge" in
-   materialize out;
+   let requests = stored out @ f.inputs in
    let init =
      let i = sym () in
      loop_n i cells (set c [| iter i |] (get f.sw [| iter i |]))
@@ -3387,13 +3430,13 @@ let phase13 () =
        ((init :: List.mapi updates ~f:(fun part ks -> update part (List.concat ks)))
        @ [ copy_cells ~cells out c ])
    in
-   let o = optimize ~name:"vcf_seq_bridge" llc in
+   let o = optimize ~requests ~name:"vcf_seq_bridge" llc in
    p
      "a broad init bridging two disjoint updates: one group, charged its union (4, a cell runs at \
       most 3), materialized by the fan-in cap"
      (fanin_of o c = 4 && fanin_capped o c);
    p "bridged updates: execution matches the reference and the materialized reading"
-     (parity ~name:"vcf_seq_bridge" ~seed:(f.sseed out) ~materialized:[ c ] ~out
+     (parity ~requests ~name:"vcf_seq_bridge" ~seed:(f.sseed out) ~materialized:[ c ] ~out
         ~expected:
           (Array.init cells ~f:(fun i ->
                v f.sw i +. sum_ref (List.concat (List.nth_exn updates (i / dim))) i))
@@ -3401,19 +3444,20 @@ let phase13 () =
   (* Across routines: A commits the concat and [c]'s init and update [Virtual] with the cap off; B's
      copy replays both stored components. *)
   (let a = cmk "sa_x" and c = rmk "sc_x" and d = rmk "sd_x" and out = rmk "so_x" in
-   materialize out;
+   let requests = stored out @ f.inputs in
    let ctx = LL.empty_optimize_ctx () in
    (LL.virtualize_settings ()).max_inline_fanin <- -1;
    (* Nothing reads [c] in A, so the reduction's [dim] reads of each cell of [a] are what the visit
       cap sees: lift it there, so A defers the concat too. *)
    (LL.virtualize_settings ()).max_visits <- dim;
    let o_a, o_a_next =
-     optimize_chain ctx ~name:"vcf_seq_x_a" (List.reduce_exn ~f:seq (concat a @ init_reduce c a))
+     optimize_chain ~requests:f.inputs ctx ~name:"vcf_seq_x_a"
+       (List.reduce_exn ~f:seq (concat a @ init_reduce c a))
    in
    (LL.virtualize_settings ()).max_visits <- saved_visits;
    (LL.virtualize_settings ()).max_inline_fanin <- 3;
    let o_b =
-     optimize_in o_a_next ~name:"vcf_seq_x_b"
+     optimize_in ~requests o_a_next ~name:"vcf_seq_x_b"
        (seq (copy_cells ~cells:dim d c) (copy_cells ~cells:dim out d))
    in
    p "cross-routine init and update: routine A commits the concat and the reduction virtual"
@@ -3429,16 +3473,20 @@ let phase13 () =
      site. The stored components write disjoint slices, so they stay apart: [{x,y,w}] = 3, virtual
      at cap 3 -- grouping them would charge [{x,y,z,w}] = 4. *)
   let a = cmk "sa_xd" and d = cmk "sd_xd" and out = cmk "so_xd" in
-  materialize out;
+  let requests = stored out @ f.inputs in
   let ctx = LL.empty_optimize_ctx () in
   (LL.virtualize_settings ()).max_inline_fanin <- -1;
-  let o_a, o_a_next = optimize_chain ctx ~name:"vcf_seq_xd_a" (List.reduce_exn ~f:seq (concat a)) in
+  let o_a, o_a_next =
+    optimize_chain ~requests:f.inputs ctx ~name:"vcf_seq_xd_a" (List.reduce_exn ~f:seq (concat a))
+  in
   (LL.virtualize_settings ()).max_inline_fanin <- 3;
   let reader =
     let j = sym () in
     loop_n j cells (set d [| iter j |] (add (get a [| iter j |]) (get f.sw [| iter j |])))
   in
-  let o_b = optimize_in o_a_next ~name:"vcf_seq_xd_b" (seq reader (copy_cells ~cells out d)) in
+  let o_b =
+    optimize_in ~requests o_a_next ~name:"vcf_seq_xd_b" (seq reader (copy_cells ~cells out d))
+  in
   p "cross-routine disjoint components: routine A commits the concat virtual" (known_virtual o_a a);
   p
     "cross-routine disjoint components: kept apart, so B's one-site reader is charged one slice \
@@ -3484,16 +3532,16 @@ let phase14 () =
     (LL.virtualize_settings ()).max_inline_fanin <- cap;
     let omk = if extent = cells then cmk else dmk in
     let a = cmk ("ra_" ^ label) and c = omk ("rc_" ^ label) and out = omk ("ro_" ^ label) in
-    materialize out;
+    let requests = stored out @ f.inputs in
     let consumer =
       let j = sym () in
       loop_n j extent (set c [| iter j |] (rhs a j))
     in
     let llc = List.reduce_exn ~f:seq (concat a @ [ consumer; copy_cells ~cells:extent out c ]) in
     let name = "vcf_reread_" ^ label in
-    let o = optimize ~blends_value_selects:blends ~name llc in
+    let o = optimize ~requests ~blends_value_selects:blends ~name llc in
     let exec_ok =
-      parity ~blends ~name ~seed:(f.sseed ~n:extent out) ~materialized:[ a; c ] ~out
+      parity ~requests ~blends ~name ~seed:(f.sseed ~n:extent out) ~materialized:[ a; c ] ~out
         ~expected:(Array.init extent ~f:expected) llc o
     in
     (c, o, exec_ok)

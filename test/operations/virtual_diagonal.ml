@@ -29,7 +29,9 @@ open Ll_test
 open Verdict.Claims
 
 let mk = node_factory ~first_id:2000 ~dims:[| 3; 3 |] ()
-let optimize ?materialized llc = optimize ?materialized ~name:"virtual_diagonal" llc
+
+let optimize ~requests ?materialized llc =
+  optimize ~requests ?materialized ~name:"virtual_diagonal" llc
 
 (* Every loop here has width 3, matching the default node dims. *)
 let loop s body = loop_n s 3 body
@@ -44,12 +46,12 @@ let prefill tn = (tn, Array.init (Tn.num_elems tn) ~f:(fun k -> -.(100. +. Float
    must be inlined, and exactly one equality guard must survive (j = k). *)
 let case_diagonal_generic () =
   let d = mk "d" and o = mk "o" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () and k = sym () in
   let producer = seq (zero d) (loop i (set d [| iter i; iter i |] (tick i))) in
   let consumer = loop j (loop k (set o [| iter j; iter k |] (get d [| iter j; iter k |]))) in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "diagonal-generic: producer virtual" (known_virtual opt d);
   p "diagonal-generic: read inlined (no array read of d)" (count_get opt d = 0);
   p "diagonal-generic: one equality guard survives" (count_where opt >= 1);
@@ -63,7 +65,7 @@ let case_diagonal_generic () =
   let virt = execute ~name:"vd_generic" opt ~seed ~read in
   let mat =
     execute ~name:"vd_generic_mat"
-      (optimize ~materialized:[ d ] llc)
+      (optimize ~requests ~materialized:[ d ] llc)
       ~seed:(prefill d :: seed) ~read
   in
   p "diagonal-generic: executed values are the diagonal" (same virt [ expected ]);
@@ -72,13 +74,13 @@ let case_diagonal_generic () =
 (* === Case 2: diagonal producer read at equal indices -> guard simplifies away === *)
 let case_diagonal_equal () =
   let d = mk "d" and o = mk "o" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () in
   let producer = seq (zero d) (loop i (set d [| iter i; iter i |] (tick i))) in
   (* read d[j,j]: the two call-site indices are syntactically equal, so no guard. *)
   let consumer = loop j (set o [| iter j; iter j |] (get d [| iter j; iter j |])) in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "diagonal-equal: producer virtual" (known_virtual opt d);
   p "diagonal-equal: read inlined (no array read of d)" (count_get opt d = 0);
   p "diagonal-equal: guard folded away (no Where)" (count_where opt = 0);
@@ -90,7 +92,9 @@ let case_diagonal_equal () =
   let seed = [ (o, blank 9) ] and read = [ o ] in
   let virt = execute ~name:"vd_equal" opt ~seed ~read in
   let mat =
-    execute ~name:"vd_equal_mat" (optimize ~materialized:[ d ] llc) ~seed:(prefill d :: seed) ~read
+    execute ~name:"vd_equal_mat"
+      (optimize ~requests ~materialized:[ d ] llc)
+      ~seed:(prefill d :: seed) ~read
   in
   p "diagonal-equal: executed values are the diagonal, off-diagonal untouched"
     (same virt [ expected ]);
@@ -100,7 +104,7 @@ let case_diagonal_equal () =
    consumer reads d[a,b,cc]. Repeated i guards (a = cc); j substituted normally. *)
 let case_partial_diagonal () =
   let d = mk ~dims:[| 3; 3; 3 |] "pd" and o = mk ~dims:[| 3; 3; 3 |] "po" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () in
   let a = sym () and b = sym () and cc = sym () in
   let producer = seq (zero d) (loop i (loop j (set d [| iter i; iter j; iter i |] (tag i j)))) in
@@ -109,7 +113,7 @@ let case_partial_diagonal () =
       (loop b (loop cc (set o [| iter a; iter b; iter cc |] (get d [| iter a; iter b; iter cc |]))))
   in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "partial-diagonal: producer virtual" (known_virtual opt d);
   p "partial-diagonal: read inlined (no array read of d)" (count_get opt d = 0);
   p "partial-diagonal: one equality guard survives" (count_where opt >= 1);
@@ -125,7 +129,7 @@ let case_partial_diagonal () =
   let virt = execute ~name:"vd_partial" opt ~seed ~read in
   let mat =
     execute ~name:"vd_partial_mat"
-      (optimize ~materialized:[ d ] llc)
+      (optimize ~requests ~materialized:[ d ] llc)
       ~seed:(prefill d :: seed) ~read
   in
   p "partial-diagonal: executed values guard the repeated axis only" (same virt [ expected ]);
@@ -136,12 +140,12 @@ let case_partial_diagonal () =
    guard (0 = j), NOT a Non_virtual 13 rejection. *)
 let case_static_dynamic () =
   let d = mk "d" and o = mk ~dims:[| 3 |] "o" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () in
   let producer = seq (zero d) (loop i (set d [| iter i; iter i |] (tick i))) in
   let consumer = loop j (set o [| iter j |] (get d [| fixed 0; iter j |])) in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "static-dynamic: producer virtual" (known_virtual opt d);
   p "static-dynamic: read inlined (no array read of d)" (count_get opt d = 0);
   p "static-dynamic: one equality guard survives" (count_where opt >= 1);
@@ -149,7 +153,7 @@ let case_static_dynamic () =
   let virt = execute ~name:"vd_static_dynamic" opt ~seed ~read in
   let mat =
     execute ~name:"vd_static_dynamic_mat"
-      (optimize ~materialized:[ d ] llc)
+      (optimize ~requests ~materialized:[ d ] llc)
       ~seed:(prefill d :: seed) ~read
   in
   p "static-dynamic: executed values are row 0 of the diagonal" (same virt [ [| 1.; 0.; 0. |] ]);
@@ -162,13 +166,13 @@ let case_single_symbol_affine () =
   (* One column wider than the diagonal cases: the producer's [i + 1] position reaches column 3, and
      the materialized arm writes it for real. *)
   let d = mk ~dims:[| 3; 4 |] "d" and o = mk ~dims:[| 3 |] "o" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () in
   let plus1 s = aff [ (1, s) ] 1 in
   let producer = seq (zero d) (loop i (set d [| iter i; plus1 i |] (tick i))) in
   let consumer = loop j (set o [| iter j |] (get d [| iter j; plus1 j |])) in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "single-affine: producer virtual" (known_virtual opt d);
   p "single-affine: read inlined (no array read of d)" (count_get opt d = 0);
   p "single-affine: no guard for matching affine" (count_where opt = 0);
@@ -176,7 +180,9 @@ let case_single_symbol_affine () =
   let seed = [ (o, blank 3) ] and read = [ o ] in
   let virt = execute ~name:"vd_affine" opt ~seed ~read in
   let mat =
-    execute ~name:"vd_affine_mat" (optimize ~materialized:[ d ] llc) ~seed:(prefill d :: seed) ~read
+    execute ~name:"vd_affine_mat"
+      (optimize ~requests ~materialized:[ d ] llc)
+      ~seed:(prefill d :: seed) ~read
   in
   p "single-affine: executed values track the producer index" (same virt [ [| 1.; 2.; 3. |] ]);
   p "single-affine: virtual and materialized arms agree" (same virt mat)
@@ -190,13 +196,13 @@ let case_single_symbol_affine_mismatch () =
   (* Wide enough for both the producer's [j + 1] writes and the consumer's [j + 2] reads, which the
      materialized arm performs against a real buffer. *)
   let d = mk ~dims:[| 3; 5 |] "d" and o = mk ~dims:[| 3 |] "o" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () in
   let plus ofs s = aff [ (1, s) ] ofs in
   let producer = seq (zero d) (loop i (set d [| iter i; plus 1 i |] (tick i))) in
   let consumer = loop j (set o [| iter j |] (get d [| iter j; plus 2 j |])) in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "single-affine-mismatch: producer virtual" (known_virtual opt d);
   p "single-affine-mismatch: read inlined (no array read of d)" (count_get opt d = 0);
   p "single-affine-mismatch: equality guard survives" (count_where opt >= 1);
@@ -206,7 +212,7 @@ let case_single_symbol_affine_mismatch () =
   let virt = execute ~name:"vd_affine_mismatch" opt ~seed ~read in
   let mat =
     execute ~name:"vd_affine_mismatch_mat"
-      (optimize ~materialized:[ d ] llc)
+      (optimize ~requests ~materialized:[ d ] llc)
       ~seed:(prefill d :: seed) ~read
   in
   p "single-affine-mismatch: executed values are the init value" (same virt [ [| 0.; 0.; 0. |] ]);
@@ -215,19 +221,21 @@ let case_single_symbol_affine_mismatch () =
 (* === Case 6: single-symbol (non-repeated) producer still virtualizes -- regression guard === *)
 let case_single_symbol () =
   let d = mk ~dims:[| 3 |] "d" and o = mk ~dims:[| 3 |] "o" in
-  materialize o;
+  let requests = stored o in
   let i = sym () and j = sym () in
   let producer = loop i (set d [| iter i |] (tick i)) in
   let consumer = loop j (set o [| iter j |] (get d [| iter j |])) in
   let llc = seq producer consumer in
-  let opt = optimize llc in
+  let opt = optimize ~requests llc in
   p "single-symbol: producer virtual" (known_virtual opt d);
   p "single-symbol: read inlined (no array read of d)" (count_get opt d = 0);
   p "single-symbol: no guard" (count_where opt = 0);
   let seed = [ (o, blank 3) ] and read = [ o ] in
   let virt = execute ~name:"vd_single" opt ~seed ~read in
   let mat =
-    execute ~name:"vd_single_mat" (optimize ~materialized:[ d ] llc) ~seed:(prefill d :: seed) ~read
+    execute ~name:"vd_single_mat"
+      (optimize ~requests ~materialized:[ d ] llc)
+      ~seed:(prefill d :: seed) ~read
   in
   p "single-symbol: executed values track the producer index" (same virt [ [| 1.; 2.; 3. |] ]);
   p "single-symbol: virtual and materialized arms agree" (same virt mat)

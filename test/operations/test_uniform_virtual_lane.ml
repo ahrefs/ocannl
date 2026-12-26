@@ -48,14 +48,17 @@ let run ~virtual_ ~prec ?(consumer_prec = prec) ?input_dims output_dims =
   let ctx = Context.auto () in
   let u = TDSL.uniform () ?input_dims ~output_dims () in
   Ir.Tnode.update_prec u.value prec;
-  if not virtual_ then Train.set_materialized u.value;
   let%op uvl = u *. 1. in
   Ir.Tnode.update_prec uvl.value consumer_prec;
   (* Every leg of every precision compiles under the one routine name [uvl_fwd], so each compile
      overwrites the previous one's artifact. Arming deletes it first: what is read back below is
      this run's kernel or nothing, never the previous leg's. *)
   Generated.arm "uvl_fwd";
-  let ctx = Train.forward_once ctx uvl in
+  let ctx =
+    Train.forward_once
+      ~requests:(if virtual_ then [] else [ (u.value, Ir.Tnode.Materialize) ])
+      ctx uvl
+  in
   let values = Context.get_values ctx uvl.value in
   (values, Generated.read "uvl_fwd")
 

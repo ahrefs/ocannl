@@ -31,7 +31,6 @@ let () =
   let x = make_tensor ~output_dims:[ 4 ] "x" [| 10.0; 20.0; 30.0; 40.0 |] in
   let b = make_tensor ~output_dims:[ 4 ] "b" [| 0.5; 0.5; 0.5; 0.5 |] in
   let%cd fwd = { out } =: fma a x b ~logic:"." in
-  Train.set_materialized out.value;
   let ctx, routine = Train.to_routine ctx Train.IDX.empty fwd in
   Train.run ctx routine;
   print_values ctx "fma pointwise (a*x + b)" out;
@@ -42,7 +41,6 @@ let () =
   let q = make_tensor ~output_dims:[ 1 ] "q" [| 2.0 |] in
   let r = make_tensor ~output_dims:[ 1 ] "r" [| 10.0 |] in
   let%cd fwd2 = { out2 } =: fma p q r ~logic:"@" in
-  Train.set_materialized out2.value;
   let ctx, routine2 = Train.to_routine ctx Train.IDX.empty fwd2 in
   Train.run ctx routine2;
   print_values ctx "fma compose-accumulate (p @ q + r)" out2;

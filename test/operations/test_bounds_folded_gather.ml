@@ -58,8 +58,9 @@ let inspect (t : Tensor.t) : int * int * int =
       [ (t.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
   let opt =
-    Ir.Assignments.lower optim_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-      ~name:"bfg_probe" [] comp.Ir.Assignments.asgns
+    Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+      ~name:"bfg_probe" []
+      (Ir.Assignments.resolve_comp optim_ctx comp)
   in
   let dyn = ref 0 and wheres = ref 0 and truncs = ref 0 in
   Ll_test.walk opt.LL.llc

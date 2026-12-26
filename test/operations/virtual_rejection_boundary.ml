@@ -132,8 +132,8 @@ let claim = function
       Printf.sprintf "rejected %s as %s" (phase_name ph) (Ir.Tnode.provenance_to_string code)
 
 (* One row: assert where the verdict was decided, then execute both readings of the same program. *)
-let row ~label ~llc ~cand ~out ~seed ~expected ~verdict =
-  let o = optimize ~name:label llc in
+let row ~requests ~label ~llc ~cand ~out ~seed ~expected ~verdict =
+  let o = optimize ~requests ~name:label llc in
   (match verdict with
   | Rejected (_, Ir.Tnode.Site site) -> Hash_set.add exercised site
   | Rejected _ | Accepted -> ());
@@ -152,7 +152,7 @@ let row ~label ~llc ~cand ~out ~seed ~expected ~verdict =
   let got = execute ~name:label o ~seed ~read:[ out ] in
   let mat =
     execute ~name:(label ^ "_mat")
-      (optimize ~materialized:[ cand ] ~name:(label ^ "_mat") llc)
+      (optimize ~requests ~materialized:[ cand ] ~name:(label ^ "_mat") llc)
       ~seed ~read:[ out ]
   in
   p (label ^ ": executed values are the reference") (same got [ expected ]);
@@ -164,8 +164,6 @@ let row ~label ~llc ~cand ~out ~seed ~expected ~verdict =
    cap speaks before the store phase can look at the shape at all. *)
 let row_visit_cap () =
   let a = mk "vcap_a" and x = mk ~dims:[| 1 |] "vcap_x" and out = mk "vcap_out" in
-  materialize a;
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -173,7 +171,9 @@ let row_visit_cap () =
          (loop_n s n (set x [| fixed 0 |] (add (get x [| fixed 0 |]) (get a [| iter s |]))))
          (loop_n t n (set out [| iter t |] (get x [| fixed 0 |]))))
   in
-  row ~label:"visit_cap" ~llc ~cand:x ~out
+  row
+    ~requests:(stored a @ stored out)
+    ~label:"visit_cap" ~llc ~cand:x ~out
     ~seed:[ (a, [| 1.; 2.; 3.; 4. |]) ]
     ~expected:(Array.create ~len:n 10.)
     ~verdict:(Rejected (Cap, Ir.Tnode.Visit_cap))
@@ -185,8 +185,6 @@ let row_visit_cap () =
    shape at both flag values; here it is one row of the boundary. *)
 let row_guarded_enclosing () =
   let flag = mk ~dims:[| 1 |] "genc_flag" and x = mk "genc_x" and out = mk "genc_out" in
-  materialize flag;
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -194,7 +192,9 @@ let row_guarded_enclosing () =
          (if_ (get flag [| fixed 0 |]) (loop_n s n (set x [| iter s |] (tick s))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"guard_enclosing" ~llc ~cand:x ~out
+  row
+    ~requests:(stored flag @ stored out)
+    ~label:"guard_enclosing" ~llc ~cand:x ~out
     ~seed:[ (flag, [| 0. |]) ]
     ~expected:(Array.create ~len:n 0.)
     ~verdict:(Rejected (Store, Ir.Tnode.Site "142:guarded-computation"))
@@ -203,8 +203,6 @@ let row_guarded_enclosing () =
    different arm. *)
 let row_guarded_interior () =
   let mask = mk "gint_mask" and x = mk "gint_x" and out = mk "gint_out" in
-  materialize mask;
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -212,7 +210,9 @@ let row_guarded_interior () =
          (loop_n s n (if_ (get mask [| iter s |]) (set x [| iter s |] (tick s))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"guard_interior" ~llc ~cand:x ~out
+  row
+    ~requests:(stored mask @ stored out)
+    ~label:"guard_interior" ~llc ~cand:x ~out
     ~seed:[ (mask, Array.init n ~f:(fun i -> Float.of_int (i % 2))) ]
     ~expected:(Array.init n ~f:(fun i -> if i % 2 = 1 then 1. +. Float.of_int i else 0.))
     ~verdict:(Rejected (Store, Ir.Tnode.Site "142:guarded-computation"))
@@ -222,7 +222,6 @@ let row_guarded_interior () =
    sits above the captured subtree and inlining would apply the update once instead of twice. *)
 let row_repetition_above () =
   let x = mk "rept_x" and out = mk "rept_out" in
-  materialize out;
   let k = sym () and t = sym () and u = sym () in
   let llc =
     seq (zero x)
@@ -230,7 +229,7 @@ let row_repetition_above () =
          (loop_n k 2 (loop_n t n (set x [| iter t |] (add (get x [| iter t |]) (c 1.)))))
          (loop_n u n (set out [| iter u |] (get x [| iter u |]))))
   in
-  row ~label:"repetition_above_capture" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"repetition_above_capture" ~llc ~cand:x ~out ~seed:[]
     ~expected:(Array.create ~len:n 2.)
     ~verdict:(Rejected (Store, Ir.Tnode.Site "147:enclosing-repetition-loop"))
 
@@ -238,7 +237,6 @@ let row_repetition_above () =
    the whole reduction. The producer varies with its iterator, clear of the zero init. *)
 let row_reduction_symbol_free () =
   let x = mk ~dims:[| 1 |] "rsf_x" and out = mk ~dims:[| 1 |] "rsf_out" in
-  materialize out;
   let s = sym () in
   let llc =
     seq (zero x)
@@ -246,14 +244,13 @@ let row_reduction_symbol_free () =
          (loop_n s n (set x [| fixed 0 |] (add (get x [| fixed 0 |]) (tick s))))
          (set out [| fixed 0 |] (get x [| fixed 0 |])))
   in
-  row ~label:"reduction_symbol_free" ~llc ~cand:x ~out ~seed:[] ~expected:[| 10. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"reduction_symbol_free" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 10. |] ~verdict:Accepted
 
 (* Capturing a scalar's whole loop must not make a sibling observe the final sum at each iteration:
    the original program exposes a different prefix after each update. *)
 let row_symbol_free_observer () =
   let x = mk ~dims:[| 1 |] "sfo_x" and out = mk "sfo_out" in
-  materialize out;
   let k = sym () in
   let llc =
     seq (zero x)
@@ -269,15 +266,13 @@ let row_symbol_free_observer () =
   Exn.protect
     ~finally:(fun () -> settings.max_visits <- saved)
     ~f:(fun () ->
-      row ~label:"symbol_free_intermediate_observer" ~llc ~cand:x ~out ~seed:[]
-        ~expected:[| 1.; 3.; 6.; 10. |]
+      row ~requests:(stored out) ~label:"symbol_free_intermediate_observer" ~llc ~cand:x ~out
+        ~seed:[] ~expected:[| 1.; 3.; 6.; 10. |]
         ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol"));
       (* A statement-local accumulator is also an observer: sum the prefixes in a register, then
          expose that sum after the loop. A census of tensor-buffer writers alone misses it. *)
       let local_tn = mk ~dims:[| 1 |] "sfo_local"
       and local_out = mk ~dims:[| 1 |] "sfo_local_out" in
-      virtualize local_tn;
-      materialize local_out;
       let id = LL.get_scope local_tn in
       let llc =
         seq (declare_local id)
@@ -291,8 +286,9 @@ let row_symbol_free_observer () =
                          (LL.Set_local (id, add (LL.Get_local id) (get x [| fixed 0 |])))))
                    (set local_out [| fixed 0 |] (LL.Get_local id)))))
       in
-      row ~label:"symbol_free_local_observer" ~llc ~cand:x ~out:local_out ~seed:[]
-        ~expected:[| 20. |]
+      row
+        ~requests:(inlined local_tn @ stored local_out)
+        ~label:"symbol_free_local_observer" ~llc ~cand:x ~out:local_out ~seed:[] ~expected:[| 20. |]
         ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol")))
 
 (* Two setters at different index maps WITHIN one captured subtree. The per-invocation index map is
@@ -300,14 +296,14 @@ let row_symbol_free_observer () =
    (below) do not. *)
 let row_two_setters_one_subtree () =
   let x = mk "two_x" and out = mk "two_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
       (loop_n s n (seq (set x [| iter s |] (tick s)) (set x [| fixed 0 |] (c 9.))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"two_setters_one_subtree" ~llc ~cand:x ~out ~seed:[] ~expected:[| 9.; 2.; 3.; 4. |]
+  row ~requests:(stored out) ~label:"two_setters_one_subtree" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 9.; 2.; 3.; 4. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "4:lhs-idcs-differ"))
 
 (* A sibling READ at a symbol bound outside the captured subtree: inlining would move the read to a
@@ -315,8 +311,6 @@ let row_two_setters_one_subtree () =
    is why an array reduction reports 9 and the constant reduction above reports 147. *)
 let row_escaping_read () =
   let b = mk "esc_b" and x = mk "esc_x" and out = mk "esc_out" in
-  materialize b;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -325,7 +319,9 @@ let row_escaping_read () =
             (loop_n s n (set x [| iter s |] (add (get x [| iter s |]) (get b [| iter k |])))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"escaping_sibling_read" ~llc ~cand:x ~out
+  row
+    ~requests:(stored b @ stored out)
+    ~label:"escaping_sibling_read" ~llc ~cand:x ~out
     ~seed:[ (b, [| 1.; 10.; 0.; 0. |]) ]
     ~expected:(Array.create ~len:n 11.)
     ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
@@ -334,8 +330,6 @@ let row_escaping_read () =
    reason it exists is the same — the write would move to a site where its symbol does not exist. *)
 let row_escaping_setter () =
   let x = mk "eset_x" and side = mk "eset_side" and out = mk "eset_out" in
-  materialize side;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq
@@ -343,7 +337,9 @@ let row_escaping_setter () =
          (loop_n s n (seq (set x [| iter s |] (tick s)) (set side [| iter k |] (ramp 5. k)))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"escaping_sibling_setter" ~llc ~cand:x ~out
+  row
+    ~requests:(stored side @ stored out)
+    ~label:"escaping_sibling_setter" ~llc ~cand:x ~out
     ~seed:[ (side, blank 2) ]
     ~expected:(Array.init n ~f:(fun i -> 1. +. Float.of_int i))
     ~verdict:(Rejected (Store, Ir.Tnode.Site "7:sibling-escaping-write-index"))
@@ -351,7 +347,6 @@ let row_escaping_setter () =
 (* The same escape through an [Embed_index] rather than an array read. *)
 let row_escaping_embed () =
   let x = mk "eemb_x" and out = mk "eemb_out" in
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -360,14 +355,14 @@ let row_escaping_embed () =
             (loop_n s n (set x [| iter s |] (add (get x [| iter s |]) (add (c 1.) (embed k))))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"escaping_embed_index" ~llc ~cand:x ~out ~seed:[] ~expected:(Array.create ~len:n 3.)
+  row ~requests:(stored out) ~label:"escaping_embed_index" ~llc ~cand:x ~out ~seed:[]
+    ~expected:(Array.create ~len:n 3.)
     ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol"))
 
 (* A multi-symbol affine LHS position that is not injective: dropping the producer loops would fold
    a fiber away. The injective siblings of this shape are [virtual_affine.ml]'s accepted cases. *)
 let row_noninjective () =
   let x = mk ~dims:[| 5 |] "nij_x" and out = mk ~dims:[| 5 |] "nij_out" in
-  materialize out;
   let i = sym () and j = sym () and a = sym () and b = sym () in
   let llc =
     seq (zero x)
@@ -377,7 +372,7 @@ let row_noninjective () =
             (loop_n b 3
                (set out [| aff [ (1, a); (1, b) ] 0 |] (get x [| aff [ (1, a); (1, b) ] 0 |])))))
   in
-  row ~label:"noninjective_multiaffine" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"noninjective_multiaffine" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 11.; 21.; 22.; 23. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "51:affine-not-injective"))
 
@@ -390,34 +385,31 @@ let row_noninjective () =
    every cell. *)
 let row_fixed_component () =
   let x = mk "fcmp_x" and out = mk "fcmp_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
       (loop_n s n (set x [| iter s |] (tick s)))
       (seq (set x [| fixed 0 |] (c 9.)) (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"fixed_component_symbolic_read" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_symbolic_read" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 9.; 2.; 3.; 4. |] ~verdict:Accepted
 
 (* The guard compares the producer's coordinate, not 0: a component at [Fixed_idx 2] lands on cell
    2, so a guard spelled against the first cell fails the oracle. *)
 let row_fixed_component_offset () =
   let x = mk "fcof_x" and out = mk "fcof_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
       (loop_n s n (set x [| iter s |] (tick s)))
       (seq (set x [| fixed 2 |] (c 9.)) (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"fixed_component_offset" ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 9.; 4. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"fixed_component_offset" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 1.; 2.; 9.; 4. |] ~verdict:Accepted
 
 (* An affine reader: [out[t] = x[t + 1]] meets the fixed component at [t = 1]. *)
 let row_fixed_component_affine_read () =
   let x = mk "fcaf_x" and out = mk ~dims:[| n - 1 |] "fcaf_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -426,15 +418,14 @@ let row_fixed_component_affine_read () =
          (set x [| fixed 2 |] (c 9.))
          (loop_n t (n - 1) (set out [| iter t |] (get x [| aff [ (1, t) ] 1 |]))))
   in
-  row ~label:"fixed_component_affine_read" ~llc ~cand:x ~out ~seed:[] ~expected:[| 2.; 9.; 4. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"fixed_component_affine_read" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 2.; 9.; 4. |] ~verdict:Accepted
 
 (* The covering writer AFTER the fixed one overwrites every cell, the fixed one included, so the
    fixed write is dead -- in both readings. Order among components does not matter to the coverage
    proof, and this row executes the order the other rows do not. *)
 let row_fixed_component_first () =
   let x = mk "fcfi_x" and out = mk "fcfi_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -443,14 +434,13 @@ let row_fixed_component_first () =
          (loop_n s n (set x [| iter s |] (tick s)))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"fixed_component_first" ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 3.; 4. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"fixed_component_first" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 1.; 2.; 3.; 4. |] ~verdict:Accepted
 
 (* An update rather than a store: the fixed component reads the cell's earlier value, which is the
    guard's own fallback local, so the guarded arm adds to the covering writer's value at cell 0. *)
 let row_fixed_component_accumulating () =
   let x = mk "fcac_x" and out = mk "fcac_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -459,7 +449,7 @@ let row_fixed_component_accumulating () =
          (set x [| fixed 0 |] (add (get x [| fixed 0 |]) (c 9.)))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"fixed_component_accumulating" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_accumulating" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 10.; 2.; 3.; 4. |] ~verdict:Accepted
 
 (* The union of a node [decide_placements] decides counts in full: the coverage rule already made
@@ -468,7 +458,6 @@ let row_fixed_component_accumulating () =
    held to (gh-ocannl-1954) would not cover this node, and the fixed guards would refuse. *)
 let row_fixed_component_accumulating_inside () =
   let x = mk "fcai_x" and out = mk "fcai_out" in
-  materialize out;
   let t = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -481,14 +470,13 @@ let row_fixed_component_accumulating_inside () =
         loop_n t n (set out [| iter t |] (add (get x [| iter t |]) (tick t)));
       ]
   in
-  row ~label:"fixed_component_accumulating_inside" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_accumulating_inside" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 32.; 34.; 41.; 38. |] ~verdict:Accepted
 
 (* No covering writer, but a [Zero_out]: every other cell is the zero the materialized buffer holds
    too. The consumer adds [tick t], so the zero cells stay distinct from one another. *)
 let row_fixed_component_zero_init () =
   let x = mk "fczi_x" and out = mk "fczi_out" in
-  materialize out;
   let t = sym () in
   let llc =
     seq (zero x)
@@ -496,20 +484,19 @@ let row_fixed_component_zero_init () =
          (set x [| fixed 2 |] (c 9.))
          (loop_n t n (set out [| iter t |] (add (get x [| iter t |]) (tick t)))))
   in
-  row ~label:"fixed_component_zero_init" ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 12.; 4. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"fixed_component_zero_init" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 1.; 2.; 12.; 4. |] ~verdict:Accepted
 
 (* Neither: the producer writes cell 2 only, so every other cell the reader reaches holds the
    buffer's ENTRY value. A guard falling back on an invented zero would print [0] there; the
    coverage rule instead places the node as an input, and the seeded entries survive. *)
 let row_fixed_component_uninitialized () =
   let x = mk "fcun_x" and out = mk "fcun_out" in
-  materialize out;
   let t = sym () in
   let llc =
     seq (set x [| fixed 2 |] (c 9.)) (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"fixed_component_uninitialized" ~llc ~cand:x ~out
+  row ~requests:(stored out) ~label:"fixed_component_uninitialized" ~llc ~cand:x ~out
     ~seed:[ (x, [| 101.; 102.; 103.; 104. |]) ]
     ~expected:[| 101.; 102.; 9.; 104. |]
     ~verdict:(Rejected (Coverage, Ir.Tnode.Read_before_write))
@@ -521,8 +508,6 @@ let row_fixed_component_uninitialized () =
 let declared_virtual_fixed_component () =
   let build label ~zeroed =
     let x = mk (label ^ "_x") and out = mk (label ^ "_out") in
-    virtualize x;
-    materialize out;
     let t = sym () in
     let producer = set x [| fixed 2 |] (c 9.) in
     let llc =
@@ -533,15 +518,15 @@ let declared_virtual_fixed_component () =
     (x, out, llc)
   in
   let x, out, llc = build "dvfc_zeroed" ~zeroed:true in
-  let o = optimize ~name:"dvfc_zeroed" llc in
+  let o = optimize ~requests:(inlined x @ stored out) ~name:"dvfc_zeroed" llc in
   p "declared_virtual_zeroed: inlined" (known_virtual o x && count_get o x = 0);
   p "declared_virtual_zeroed: executed values are the reference"
     (same
        (execute ~name:"dvfc_zeroed" o ~seed:[ (out, blank n) ] ~read:[ out ])
        [ [| 1.; 2.; 12.; 4. |] ]);
-  let _, _, llc = build "dvfc_uninit" ~zeroed:false in
+  let x, out, llc = build "dvfc_uninit" ~zeroed:false in
   p "declared_virtual_uninitialized: the fixed component refuses rather than reading a zero"
-    (match optimize ~name:"dvfc_uninit" llc with
+    (match optimize ~requests:(inlined x @ stored out) ~name:"dvfc_uninit" llc with
     | (_ : Ir.Low_level.optimized) -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"157:guard-fallback-unproven")
@@ -553,29 +538,27 @@ let declared_virtual_fixed_component () =
    refused the whole node as 13. *)
 let row_fixed_component_fixed_read () =
   let x = mk "fcfr_x" and out = mk ~dims:[| 1 |] "fcfr_out" in
-  materialize out;
   let s = sym () in
   let llc =
     seq
       (loop_n s n (set x [| iter s |] (tick s)))
       (seq (set x [| fixed 0 |] (c 9.)) (set out [| fixed 0 |] (get x [| fixed 2 |])))
   in
-  row ~label:"fixed_component_fixed_read" ~llc ~cand:x ~out ~seed:[] ~expected:[| 3. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"fixed_component_fixed_read" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 3. |] ~verdict:Accepted
 
 (* Components that cover the node only TOGETHER -- a loop over cells 0..2 and a fixed write at 3:
    their union defines every cell, so the fixed component's guard [3 == t] has a fallback, and the
    loop's range guard [0 <= t < 3] keeps it off cell 3. *)
 let row_fixed_component_partial_cover () =
   let x = mk "fcpc_x" and out = mk "fcpc_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
       (loop_n s (n - 1) (set x [| iter s |] (tick s)))
       (seq (set x [| fixed 3 |] (c 9.)) (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"fixed_component_partial_cover" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_partial_cover" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 2.; 3.; 9. |] ~verdict:Accepted
 
 (* Cell-by-cell writers and nothing else: no loop, no [Zero_out], every component a guard, and the
@@ -583,8 +566,6 @@ let row_fixed_component_partial_cover () =
    computed, not a literal table (next row). *)
 let row_fixed_component_cells () =
   let x = mk "fcce_x" and src = mk ~dims:[| 1 |] "fcce_src" and out = mk "fcce_out" in
-  materialize src;
-  materialize out;
   let t = sym () in
   let cells =
     List.init n ~f:(fun k ->
@@ -593,7 +574,9 @@ let row_fixed_component_cells () =
   let llc =
     List.reduce_exn ~f:seq (cells @ [ loop_n t n (set out [| iter t |] (get x [| iter t |])) ])
   in
-  row ~label:"fixed_component_cells" ~llc ~cand:x ~out
+  row
+    ~requests:(stored src @ stored out)
+    ~label:"fixed_component_cells" ~llc ~cand:x ~out
     ~seed:[ (src, [| 100. |]) ]
     ~expected:[| 131.; 132.; 133.; 134. |] ~verdict:Accepted
 
@@ -602,13 +585,12 @@ let row_fixed_component_cells () =
    the cost, and a parameter's initial values would become code -- refused as 13 as before. *)
 let row_fixed_component_literal_table () =
   let x = mk "fclt_x" and out = mk "fclt_out" in
-  materialize out;
   let t = sym () in
   let cells = List.init n ~f:(fun k -> set x [| fixed k |] (c (31. +. Float.of_int k))) in
   let llc =
     List.reduce_exn ~f:seq (cells @ [ loop_n t n (set out [| iter t |] (get x [| iter t |])) ])
   in
-  row ~label:"fixed_component_literal_table" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_literal_table" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 31.; 32.; 33.; 34. |]
     ~verdict:(Rejected (Consumption, Ir.Tnode.Site "13:call-site-index-mismatch"))
 
@@ -618,7 +600,6 @@ let row_fixed_component_literal_table () =
    writer wins and each accumulation reads the value before it. *)
 let row_fixed_component_overlaps () =
   let x = mk "fcov_x" and out = mk "fcov_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -632,7 +613,7 @@ let row_fixed_component_overlaps () =
         loop_n t n (set out [| iter t |] (get x [| iter t |]));
       ]
   in
-  row ~label:"fixed_component_overlaps" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_overlaps" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 101.; 2.; 50.; 65. |] ~verdict:Accepted
 
 (* Two dimensions: rows written by separate loops, and a fixed cell of row 1. Read along row 1 the
@@ -641,7 +622,6 @@ let row_fixed_component_overlaps () =
 let row_fixed_component_rows ~read_row =
   let label = Printf.sprintf "fixed_component_rows_read%d" read_row in
   let x = mk ~dims:[| 2; n |] (label ^ "_x") and out = mk (label ^ "_out") in
-  materialize out;
   let s = sym () and s2 = sym () and t = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -652,7 +632,7 @@ let row_fixed_component_rows ~read_row =
         loop_n t n (set out [| iter t |] (get x [| fixed read_row; iter t |]));
       ]
   in
-  row ~label ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[]
     ~expected:(if read_row = 0 then [| 10.; 11.; 12.; 13. |] else [| 20.; 21.; 9.; 23. |])
     ~verdict:Accepted
 
@@ -662,7 +642,6 @@ let row_fixed_component_rows ~read_row =
    position, the second would refuse the read site as 13. *)
 let row_fixed_component_disjoint_first () =
   let x = mk ~dims:[| 2; n |] "fcdf_x" and out = mk "fcdf_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -672,7 +651,7 @@ let row_fixed_component_disjoint_first () =
         loop_n t n (set out [| iter t |] (get x [| fixed 0; iter t |]));
       ]
   in
-  row ~label:"fixed_component_disjoint_first" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_disjoint_first" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 10.; 11.; 12.; 13. |] ~verdict:Accepted
 
 (* === Consumption-time rejection === *)
@@ -684,7 +663,6 @@ let row_fixed_component_disjoint_first () =
    (if costlier) reading. *)
 let row_fixed_component_read_covered_only () =
   let x = mk "fcro_x" and out = mk ~dims:[| n - 1 |] "fcro_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -693,7 +671,7 @@ let row_fixed_component_read_covered_only () =
          (set x [| fixed 2 |] (c 9.))
          (loop_n t (n - 1) (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"fixed_component_read_covered_only" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"fixed_component_read_covered_only" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 2.; 9. |]
     ~verdict:(Rejected (Consumption, Ir.Tnode.Site "13:call-site-index-mismatch"))
 
@@ -703,11 +681,9 @@ let row_fixed_component_read_covered_only () =
 let declared_virtual_union () =
   (* Cells read a materialized [src] (seeded 100), so no node here is a literal table. *)
   let src = mk ~dims:[| 1 |] "dvu_src" in
-  materialize src;
   let case ?(width = n) ~label ~dims ~writes ~read_at expect =
     let x = mk ~dims (label ^ "_x") and out = mk (label ^ "_out") in
-    virtualize x;
-    materialize out;
+    let requests = stored src @ inlined x @ stored out in
     let t = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -716,7 +692,7 @@ let declared_virtual_union () =
     match expect with
     | `Inlined expected -> (
         (* A declared node's refusal raises: a failed claim, not the end of every row after it. *)
-        match optimize ~name:label llc with
+        match optimize ~requests ~name:label llc with
         | exception Utils.User_error _ -> p (label ^ ": inlined") false
         | o ->
             p (label ^ ": inlined") (known_virtual o x && count_get o x = 0);
@@ -728,7 +704,7 @@ let declared_virtual_union () =
     | `Refused code ->
         p
           (label ^ ": refused as " ^ code)
-          (match optimize ~name:label llc with
+          (match optimize ~requests ~name:label llc with
           | (_ : Ir.Low_level.optimized) -> false
           | exception Utils.User_error msg -> String.is_substring msg ~substring:code)
   in
@@ -839,37 +815,35 @@ let declared_virtual_guards () =
     let program ~declare suffix =
       let x = mk ~dims (label ^ suffix ^ "_x")
       and out = mk ~dims:out_dims (label ^ suffix ^ "_out") in
-      declare x;
-      materialize out;
-      (x, out, build x out)
+      (x, out, declare x @ stored out, build x out)
     in
     let entries = Array.init (numel dims) ~f:(fun i -> 101. +. Float.of_int i) in
     let blank_out = blank (numel out_dims) in
-    let xm, outm, llc_m = program ~declare:materialize "_mat" in
+    let xm, outm, requests, llc_m = program ~declare:stored "_mat" in
     let reference =
       execute ~name:(label ^ "_mat")
-        (optimize ~name:(label ^ "_mat") llc_m)
+        (optimize ~requests ~name:(label ^ "_mat") llc_m)
         ~seed:[ (xm, entries); (outm, blank_out) ]
         ~read:[ outm ]
     in
     p (label ^ ": the materialized twin computes the stated values") (same reference [ expected ]);
-    let x, out, llc = program ~declare:virtualize "" in
+    let x, out, requests, llc = program ~declare:inlined "" in
     let run_virtual o = execute ~name:label o ~seed:[ (out, blank_out) ] ~read:[ out ] in
     match expect with
     | `Inlined ->
-        let o = optimize ~name:label llc in
+        let o = optimize ~requests ~name:label llc in
         p (label ^ ": inlined") (known_virtual o x && count_get o x = 0);
         p (label ^ ": executed values are the materialized twin's") (same (run_virtual o) reference)
     | `Refused code ->
         p
           (label ^ ": refused as " ^ code ^ ", or executed equal to the materialized twin")
-          (match optimize ~name:label llc with
+          (match optimize ~requests ~name:label llc with
           | o -> same (run_virtual o) reference
           | exception Utils.User_error msg -> String.is_substring msg ~substring:code)
     | `Refused_though_sound code ->
         p
           (label ^ ": refused as " ^ code ^ ", the node-level proof's price")
-          (match optimize ~name:label llc with
+          (match optimize ~requests ~name:label llc with
           | (_ : Ir.Low_level.optimized) -> false
           | exception Utils.User_error msg -> String.is_substring msg ~substring:code)
   in
@@ -1054,8 +1028,6 @@ let declared_virtual_guards () =
    is the classification. *)
 let declared_virtual_merge_opening () =
   let x = mk "dvm_x" and out = mk "dvm_out" in
-  virtualize x;
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -1063,7 +1035,7 @@ let declared_virtual_merge_opening () =
          (set x [| iter s |] (Ir.Low_level.Get_merge_buffer (x, Idx.Index_vec.singleton (iter s)))))
       (loop_n t n (set out [| iter t |] (add (get x [| iter t |]) (tick t))))
   in
-  let o = optimize ~name:"dvm" llc in
+  let o = optimize ~requests:(inlined x @ stored out) ~name:"dvm" llc in
   p "dvm_opening: a store from the node's merge buffer inlines"
     (known_virtual o x && count_get o x = 0)
 
@@ -1078,7 +1050,6 @@ let inherited_guard_fallback () =
     let program suffix =
       let x = mk ~dims:[| 3; 3 |] (label ^ suffix ^ "_x")
       and out = mk ~dims:[| 3; 3 |] (label ^ suffix ^ "_out") in
-      materialize out;
       let s = sym () and j = sym () and k = sym () in
       let diagonal = loop_n s 3 (set x [| iter s; iter s |] (tick s)) in
       let llc_a = if zeroed then seq (zero x) diagonal else diagonal in
@@ -1099,10 +1070,9 @@ let inherited_guard_fallback () =
     let blank_out = blank 9 in
     let reference =
       let xm, outm, llc_a, llc_b = program "_mat" in
-      materialize xm;
       let ctx = Ir.Low_level.empty_optimize_ctx () in
-      let o_a, o_a_next = optimize_chain ctx ~name:(label ^ "_ma") llc_a in
-      let o_b = optimize_in o_a_next ~name:(label ^ "_mb") llc_b in
+      let o_a, o_a_next = optimize_chain ~requests:(stored xm) ctx ~name:(label ^ "_ma") llc_a in
+      let o_b = optimize_in ~requests:(stored outm) o_a_next ~name:(label ^ "_mb") llc_b in
       let after_a =
         run ~name:(label ^ "_ma") o_a ~seed:[ (xm, Array.init 9 ~f:(fun i -> 101. +. fl i)) ]
       in
@@ -1117,7 +1087,7 @@ let inherited_guard_fallback () =
       let after_a = run ~name:(label ^ "_a") o_a ~seed:[] in
       execute ~ctx:after_a ~name:(label ^ "_b") o_b ~seed:[ (out, blank_out) ] ~read:[ out ]
     in
-    match optimize_in o_a_next ~name:(label ^ "_b") llc_b with
+    match optimize_in ~requests:(stored out) o_a_next ~name:(label ^ "_b") llc_b with
     | o_b when zeroed ->
         p (label ^ ": routine B inlines the template") (count_get o_b x = 0);
         p (label ^ ": executed values are the materialized twin's") (same (run_b o_b) reference)
@@ -1141,7 +1111,6 @@ let inherited_guard_fallback () =
    second by unit-coefficient solving), and the guards select between them over a shared init. *)
 let row_block_components () =
   let x = mk "blk_x" and out = mk "blk_out" in
-  materialize out;
   let s = sym () and s2 = sym () and t = sym () in
   let llc =
     seq
@@ -1150,15 +1119,14 @@ let row_block_components () =
          (loop_n s2 2 (set x [| aff [ (1, s2) ] 2 |] (add (c 20.) (embed s2))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"block_components" ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 20.; 21. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"block_components" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 1.; 2.; 20.; 21. |] ~verdict:Accepted
 
 (* The same selection when a component's loop does not start at 0 (gh-ocannl-1795): the second
    component writes cells 1..2 only, so its range guard is [1 <= t < 3]. A guard over the loop's
    WIDTH from 0 ([0 <= t < 2]) let it overwrite cell 0 with [20] and left cell 2 at [3]. *)
 let row_block_components_offset_loop () =
   let x = mk "blko_x" and out = mk "blko_out" in
-  materialize out;
   let s = sym () and s2 = sym () and t = sym () in
   let llc =
     seq
@@ -1167,14 +1135,13 @@ let row_block_components_offset_loop () =
          (loop ~from_:1 ~upto:2 s2 (set x [| iter s2 |] (ramp 20. s2)))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"block_components_offset_loop" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"block_components_offset_loop" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 21.; 22.; 4. |] ~verdict:Accepted
 
 (* The unit-coefficient solve's range guard, over the same offset loop: [x[s2 + 1]] for [s2] in 1..2
    writes cells 2..3, so [s2 = t - 1] must fall in [1, 3). *)
 let row_block_components_offset_affine () =
   let x = mk "blka_x" and out = mk "blka_out" in
-  materialize out;
   let s = sym () and s2 = sym () and t = sym () in
   let llc =
     seq
@@ -1183,7 +1150,7 @@ let row_block_components_offset_affine () =
          (loop ~from_:1 ~upto:2 s2 (set x [| aff [ (1, s2) ] 1 |] (ramp 20. s2)))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"block_components_offset_affine" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"block_components_offset_affine" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 2.; 21.; 22. |] ~verdict:Accepted
 
 (* A structural affine match binds producer symbols pairwise ([s + 1] read at [t + 1] binds [s :=
@@ -1194,7 +1161,6 @@ let row_block_components_offset_affine () =
 let row_block_components_structural ~cells =
   let label = "block_components_structural" ^ if cells then "_cells" else "_loop" in
   let x = mk (label ^ "_x") and out = mk ~dims:[| n - 1 |] (label ^ "_out") in
-  materialize out;
   let s = sym () and s2 = sym () and t = sym () in
   let base =
     if cells then [ set x [| fixed 0 |] (c 10.); set x [| fixed 3 |] (c 30.) ]
@@ -1208,7 +1174,7 @@ let row_block_components_structural ~cells =
           loop_n t (n - 1) (set out [| iter t |] (get x [| aff [ (1, t) ] 1 |]));
         ])
   in
-  row ~label ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[]
     ~expected:(if cells then [| 20.; 21.; 30. |] else [| 20.; 21.; 4. |])
     ~verdict:Accepted
 
@@ -1220,7 +1186,6 @@ let row_block_components_structural ~cells =
    review). *)
 let row_block_components_two_terms () =
   let x = mk ~dims:[| 6 |] "blk2_x" and out = mk ~dims:[| 2; n |] "blk2_out" in
-  materialize out;
   let s = sym () and t = sym () and u = sym () and v = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -1231,7 +1196,7 @@ let row_block_components_two_terms () =
           (loop_n v n (set out [| iter u; iter v |] (get x [| aff [ (2, u); (1, v) ] 0 |])));
       ]
   in
-  row ~label:"block_components_two_terms" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"block_components_two_terms" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 2.; 11.; 12.; 11.; 12.; 21.; 22. |]
     ~verdict:Accepted
 
@@ -1243,7 +1208,6 @@ let row_block_components_two_terms () =
 let row_block_components_two_terms_contained () =
   let label = "block_components_two_terms_contained" in
   let x = mk ~dims:[| 6 |] "blk2c_x" and out = mk ~dims:[| 3; 2 |] "blk2c_out" in
-  materialize out;
   let s = sym () and t = sym () and u = sym () and v = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -1254,11 +1218,12 @@ let row_block_components_two_terms_contained () =
           (loop_n v 2 (set out [| iter u; iter v |] (get x [| aff [ (2, u); (1, v) ] 0 |])));
       ]
   in
-  let o = optimize ~name:(label ^ "_shape") llc in
+  let o = optimize ~requests:(stored out) ~name:(label ^ "_shape") llc in
   p
     (label ^ ": the replay keeps no producer loop")
     (List.length (loop_sites ~in_scopes:true o.Ir.Low_level.llc) = 2);
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 11.; 12.; 21.; 22. |] ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 1.; 2.; 11.; 12.; 21.; 22. |] ~verdict:Accepted
 
 (* gh-ocannl-1690: one cell, two spellings. On an axis of extent 1 a producer position [Fixed_idx 0]
    and a read through a one-iteration loop address the same cell, so the read site is served with no
@@ -1269,9 +1234,9 @@ let row_block_components_two_terms_contained () =
    [13:call-site-index-mismatch] tried to retract that commitment and raised in
    [Tnode.update_memory_mode] instead of compiling. Since gh-ocannl-1735 the commitment lands only
    after every read site was asked, so a refusal declines instead ([row_constexpr_*] below). *)
-let unit_axis_row ~label ~x ~producer ~seed ~value ~committed =
+let unit_axis_row ~inputs ~label ~x ~producer ~seed ~value ~committed =
   let out = mk ~dims:[| n + 1 |] (label ^ "_out") in
-  materialize out;
+  let requests = stored out @ inputs in
   let t = sym () and u = sym () in
   let llc =
     seq producer
@@ -1283,9 +1248,9 @@ let unit_axis_row ~label ~x ~producer ~seed ~value ~committed =
     p
       (label ^ ": the candidate is committed virtual as a scalar constexpr")
       (Option.equal Ir.Tnode.equal_provenance
-         (rejection_code (optimize ~name:(label ^ "_probe") llc) x)
+         (rejection_code (optimize ~requests ~name:(label ^ "_probe") llc) x)
          (Some (Ir.Tnode.Site "40:scalar-constexpr")));
-  row ~label ~llc ~cand:x ~out ~seed
+  row ~requests ~label ~llc ~cand:x ~out ~seed
     ~expected:
       (Array.init (n + 1) ~f:(fun i -> if i < n then value +. 1. +. Float.of_int i else 2. *. value))
     ~verdict:Accepted
@@ -1293,7 +1258,7 @@ let unit_axis_row ~label ~x ~producer ~seed ~value ~committed =
 (* The issue's shape: a constant written at [Fixed_idx 0]. *)
 let row_unit_axis_fixed_producer () =
   let x = mk ~dims:[| 1 |] "ua_fixed_x" in
-  unit_axis_row ~label:"unit_axis_fixed_producer" ~x
+  unit_axis_row ~inputs:[] ~label:"unit_axis_fixed_producer" ~x
     ~producer:(set x [| fixed 0 |] (c 7.))
     ~seed:[] ~value:7. ~committed:true
 
@@ -1303,8 +1268,7 @@ let row_unit_axis_fixed_producer () =
    five reads trip the visit cap before any read site is asked. *)
 let row_unit_axis_computed_producer () =
   let x = mk ~dims:[| 1 |] "ua_comp_x" and inp = mk ~dims:[| 1 |] "ua_comp_in" in
-  materialize inp;
-  unit_axis_row ~label:"unit_axis_computed_producer" ~x
+  unit_axis_row ~inputs:(stored inp) ~label:"unit_axis_computed_producer" ~x
     ~producer:(set x [| fixed 0 |] (get inp [| fixed 0 |]))
     ~seed:[ (inp, [| 7. |]) ]
     ~value:7. ~committed:false
@@ -1314,7 +1278,7 @@ let row_unit_axis_computed_producer () =
 let row_unit_axis_loop_producer () =
   let x = mk ~dims:[| 1 |] "ua_loop_x" in
   let i = sym () in
-  unit_axis_row ~label:"unit_axis_loop_producer" ~x
+  unit_axis_row ~inputs:[] ~label:"unit_axis_loop_producer" ~x
     ~producer:(loop ~upto:0 i (set x [| iter i |] (c 7.)))
     ~seed:[] ~value:7. ~committed:true
 
@@ -1326,7 +1290,6 @@ let row_unit_axis_loop_producer () =
    the flat index) exactly as in [row_fixed_component]. *)
 let row_unit_axis_flattened () =
   let x = mk ~dims:[| n; 1 |] "ua_flat_x" and out = mk "ua_flat_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -1335,8 +1298,8 @@ let row_unit_axis_flattened () =
          (set x [| Idx.Sub_axis; fixed 0 |] (c 9.))
          (loop_n t n (set out [| iter t |] (get x [| Idx.Sub_axis; iter t |]))))
   in
-  row ~label:"unit_axis_flattened" ~llc ~cand:x ~out ~seed:[] ~expected:[| 9.; 2.; 3.; 4. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"unit_axis_flattened" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 9.; 2.; 3.; 4. |] ~verdict:Accepted
 
 (* === Mismatched coordinate layouts (gh-ocannl-1795, gh-ocannl-1898) ===
 
@@ -1358,7 +1321,6 @@ let row_unit_axis_flattened () =
    [s] loop, falling back on the [Zero_out] off the diagonal. *)
 let row_flattened_read_diagonal () =
   let x = mk ~dims:[| 2; 2 |] "frd_x" and out = mk "frd_out" in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -1366,8 +1328,8 @@ let row_flattened_read_diagonal () =
          (loop_n s 2 (set x [| iter s; iter s |] (tick s)))
          (loop_n t n (set out [| iter t |] (get x [| Idx.Sub_axis; iter t |]))))
   in
-  row ~label:"flattened_read_diagonal" ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 0.; 0.; 2. |]
-    ~verdict:Accepted
+  row ~requests:(stored out) ~label:"flattened_read_diagonal" ~llc ~cand:x ~out ~seed:[]
+    ~expected:[| 1.; 0.; 0.; 2. |] ~verdict:Accepted
 
 (* Was, into a fixed guard and the range guards: [2 == t] compared the producer's column with the
    flat index, and the covering component's guards bounded the flat index by the row count, which
@@ -1376,7 +1338,6 @@ let row_flattened_read_diagonal () =
    guard over the kept [s] loop), replayed in order over one local. *)
 let row_flattened_read_fixed_component () =
   let x = mk ~dims:[| 2; 4 |] "frf_x" and out = mk ~dims:[| 8 |] "frf_out" in
-  materialize out;
   let i = sym () and k = sym () and s = sym () and t = sym () in
   let llc =
     seq
@@ -1385,7 +1346,7 @@ let row_flattened_read_fixed_component () =
          (loop_n s 2 (set x [| iter s; fixed 2 |] (ramp 90. s)))
          (loop_n t 8 (set out [| iter t |] (get x [| Idx.Sub_axis; iter t |]))))
   in
-  row ~label:"flattened_read_fixed_component" ~llc ~cand:x ~out ~seed:[]
+  row ~requests:(stored out) ~label:"flattened_read_fixed_component" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 2.; 90.; 4.; 11.; 12.; 91.; 14. |]
     ~verdict:Accepted
 
@@ -1395,15 +1356,15 @@ let row_flattened_read_fixed_component () =
 let row_flattened_read_transpose () =
   let a = mk ~dims:[| 3; 2 |] "frt_a" and x = mk ~dims:[| 2; 3 |] "frt_x" in
   let out = mk ~dims:[| 6 |] "frt_out" in
-  materialize a;
-  materialize out;
   let i = sym () and k = sym () and t = sym () in
   let llc =
     seq
       (loop_n i 2 (loop_n k 3 (set x [| iter i; iter k |] (get a [| iter k; iter i |]))))
       (loop_n t 6 (set out [| iter t |] (get x [| Idx.Sub_axis; iter t |])))
   in
-  row ~label:"flattened_read_transpose" ~llc ~cand:x ~out
+  row
+    ~requests:(stored a @ stored out)
+    ~label:"flattened_read_transpose" ~llc ~cand:x ~out
     ~seed:[ (a, [| 1.; 2.; 3.; 4.; 5.; 6. |]) ]
     ~expected:[| 1.; 3.; 5.; 2.; 4.; 6. |] ~verdict:Accepted
 
@@ -1416,7 +1377,6 @@ let row_flattened_producer_axis_read ~transposed =
   in
   let x = mk ~dims:[| 2; 3 |] (label ^ "_x") in
   let out = mk ~dims:(if transposed then [| 3; 2 |] else [| 2; 3 |]) (label ^ "_out") in
-  materialize out;
   let f = sym () and i = sym () and k = sym () in
   let llc =
     seq
@@ -1432,7 +1392,7 @@ let row_flattened_producer_axis_read ~transposed =
   let expected =
     if transposed then [| 1.; 4.; 2.; 5.; 3.; 6. |] else [| 1.; 2.; 3.; 4.; 5.; 6. |]
   in
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[] ~expected ~verdict:Accepted
 
 (* A flattened producer of part of a zeroed node, read per axis past its loop. The [Zero_out] admits
    the read, so the coverage rule has nothing to say, and with one component pass 1 binds [f := 2h +
@@ -1442,7 +1402,6 @@ let row_flattened_producer_axis_read ~transposed =
 let row_flattened_producer_zero_partial () =
   let label = "flattened_producer_zero_partial" in
   let x = mk ~dims:[| 2; 2 |] (label ^ "_x") and out = mk (label ^ "_out") in
-  materialize out;
   let f = sym () and h = sym () and e = sym () in
   let llc =
     seq (zero x)
@@ -1451,7 +1410,8 @@ let row_flattened_producer_zero_partial () =
          (loop_n h 2
             (loop_n e 2 (set out [| aff [ (2, h); (1, e) ] 0 |] (get x [| iter h; iter e |])))))
   in
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 0.; 0. |] ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 0.; 0. |]
+    ~verdict:Accepted
 
 (* The same past a single-term structural match: normalized, the producer position [k + 1] meets the
    read's [t + 1], coefficients and offsets equal, so [k := t] binds pairwise, and it too takes the
@@ -1459,7 +1419,6 @@ let row_flattened_producer_zero_partial () =
 let row_flattened_read_zero_structural () =
   let label = "flattened_read_zero_structural" in
   let x = mk ~dims:[| 2; 3 |] (label ^ "_x") and out = mk ~dims:[| 5 |] (label ^ "_out") in
-  materialize out;
   let k = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -1467,7 +1426,8 @@ let row_flattened_read_zero_structural () =
          (loop_n k 2 (set x [| fixed 0; aff [ (1, k) ] 1 |] (tick k)))
          (loop_n t 5 (set out [| iter t |] (get x [| Idx.Sub_axis; aff [ (1, t) ] 1 |]))))
   in
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 0.; 0.; 0. |] ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 2.; 0.; 0.; 0. |]
+    ~verdict:Accepted
 
 (* A partial write read through a flattened index, ordinary node, no [Zero_out]. A normalized pair's
    guards rest on the coverage rule here, as any guard's do, so that rule must see through the
@@ -1477,7 +1437,6 @@ let row_flattened_read_zero_structural () =
 let flattened_read_partial_write ~label ~read_from ~verdict ~expected ~entry =
   let x = mk ~dims:[| 2; 2 |] (label ^ "_x")
   and out = mk ~dims:[| 4 - read_from |] (label ^ "_out") in
-  materialize out;
   let k = sym () and t = sym () in
   let llc =
     seq
@@ -1485,7 +1444,7 @@ let flattened_read_partial_write ~label ~read_from ~verdict ~expected ~entry =
       (loop ~from_:read_from ~upto:3 t
          (set out [| aff [ (1, t) ] (-read_from) |] (get x [| Idx.Sub_axis; iter t |])))
   in
-  row ~label ~llc ~cand:x ~out ~seed:(entry x) ~expected ~verdict
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:(entry x) ~expected ~verdict
 
 let row_flattened_read_past_partial () =
   flattened_read_partial_write ~label:"flattened_read_past_partial" ~read_from:0
@@ -1505,7 +1464,6 @@ let row_flattened_read_written_cells () =
    read covers; the producer writes the first two. *)
 let uncovered_read ~label ~dims ~span ~write_idx ~read_idx =
   let x = mk ~dims:[| dims |] (label ^ "_x") and out = mk ~dims:[| span |] (label ^ "_out") in
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -1520,7 +1478,7 @@ let row_uncovered_iterator ~span () =
   let label = Printf.sprintf "uncovered_iterator_%d" span in
   let x, out, llc = uncovered_read ~label ~dims:4 ~span ~write_idx:iter ~read_idx:iter in
   let written t = if t < 2 then Float.of_int (t + 1) else 101. +. Float.of_int t in
-  row ~label ~llc ~cand:x ~out
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out
     ~seed:(if span > 2 then [ (x, uncovered_entries ~dims:4) ] else [])
     ~expected:(Array.init span ~f:(fun t -> written t +. Float.of_int (t + 1)))
     ~verdict:(if span > 2 then Rejected (Coverage, Ir.Tnode.Read_before_write) else Accepted)
@@ -1530,7 +1488,7 @@ let row_uncovered_single_term ~span () =
   let doubled s = aff [ (2, s) ] 0 in
   let x, out, llc = uncovered_read ~label ~dims:6 ~span ~write_idx:doubled ~read_idx:doubled in
   let written t = if t < 2 then Float.of_int (t + 1) else 101. +. Float.of_int (2 * t) in
-  row ~label ~llc ~cand:x ~out
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out
     ~seed:(if span > 2 then [ (x, uncovered_entries ~dims:6) ] else [])
     ~expected:(Array.init span ~f:(fun t -> written t +. Float.of_int (t + 1)))
     ~verdict:(if span > 2 then Rejected (Coverage, Ir.Tnode.Read_before_write) else Accepted)
@@ -1543,7 +1501,6 @@ let row_uncovered_nested_template ~span () =
   let x = mk ~dims:[| 4 |] (label ^ "_x")
   and y = mk ~dims:[| 4 |] (label ^ "_y")
   and out = mk ~dims:[| span |] (label ^ "_out") in
-  materialize out;
   let s = sym () and t = sym () and u = sym () in
   let llc =
     seq
@@ -1553,7 +1510,7 @@ let row_uncovered_nested_template ~span () =
          (loop_n u span (set out [| iter u |] (add (get y [| iter u |]) (tick u)))))
   in
   let written t = if t < 2 then Float.of_int (t + 1) else 101. +. Float.of_int t in
-  row ~label ~llc ~cand:x ~out
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out
     ~seed:(if span > 2 then [ (x, uncovered_entries ~dims:4) ] else [])
     ~expected:(Array.init span ~f:(fun t -> written t +. (2. *. Float.of_int (t + 1))))
     ~verdict:(if span > 2 then Rejected (Coverage, Ir.Tnode.Read_before_write) else Accepted)
@@ -1567,7 +1524,6 @@ let row_uncovered_nested_template ~span () =
 let row_trailing_sub_axis_write () =
   let label = "trailing_sub_axis_write" in
   let x = mk ~dims:[| 1; 2 |] (label ^ "_x") and out = mk ~dims:[| 2 |] (label ^ "_out") in
-  materialize out;
   let u = sym () in
   p
     (label ^ ": the common layout keeps the node's axis order")
@@ -1587,7 +1543,8 @@ let row_trailing_sub_axis_write () =
          (set x [| fixed 0; Idx.Sub_axis |] (c 7.))
          (loop_n u 2 (set out [| iter u |] (add (get x [| fixed 0; iter u |]) (tick u)))))
   in
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 8.; 2. |] ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 8.; 2. |]
+    ~verdict:Accepted
 
 (* A partial frame: on dims [2; 3; 2] the producer flattens only the first two axes, [x[Sub_axis; f;
    g]], and the read is per axis. The common frame coarsens just those two -- the read becomes
@@ -1596,7 +1553,6 @@ let row_trailing_sub_axis_write () =
 let row_partial_frame () =
   let label = "partial_frame" in
   let x = mk ~dims:[| 2; 3; 2 |] (label ^ "_x") and out = mk ~dims:[| 2; 3; 2 |] (label ^ "_out") in
-  materialize out;
   let f = sym () and g = sym () and a = sym () and b = sym () and c' = sym () in
   let llc =
     seq
@@ -1608,21 +1564,21 @@ let row_partial_frame () =
   in
   (* Cell [(a, b, c)] is written at [f = 3a + b], [g = c]: [tag f g = 1 + 10f + g]. *)
   let expected = Array.init 12 ~f:(fun n -> Float.of_int (1 + (10 * (n / 2)) + (n % 2))) in
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[] ~expected ~verdict:Accepted
 
 (* A trailing [Sub_axis] is index 0 of its own axis: [x[t; Sub_axis]] reads column 0, normalized to
    [x[t; 0]], which binds the producer's [i := t] and [k := 0]. *)
 let row_trailing_sub_axis_read () =
   let label = "trailing_sub_axis_read" in
   let x = mk ~dims:[| 3; 2 |] (label ^ "_x") and out = mk ~dims:[| 3 |] (label ^ "_out") in
-  materialize out;
   let i = sym () and k = sym () and t = sym () in
   let llc =
     seq
       (loop_n i 3 (loop_n k 2 (set x [| iter i; iter k |] (tag i k))))
       (loop_n t 3 (set out [| iter t |] (get x [| iter t; Idx.Sub_axis |])))
   in
-  row ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 11.; 21. |] ~verdict:Accepted
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[] ~expected:[| 1.; 11.; 21. |]
+    ~verdict:Accepted
 
 (* === A refused scalar constexpr declines (gh-ocannl-1735) ===
 
@@ -1642,8 +1598,7 @@ let row_constexpr_guarded_setter ~flag_value =
   let flag = mk ~dims:[| 1 |] (label ^ "_flag")
   and x = mk ~dims:[| 1 |] (label ^ "_x")
   and out = mk (label ^ "_out") in
-  materialize flag;
-  materialize out;
+  let requests = stored flag @ stored out in
   let t = sym () in
   let llc =
     seq (zero x)
@@ -1653,8 +1608,8 @@ let row_constexpr_guarded_setter ~flag_value =
   in
   p
     (label ^ ": the candidate is a scalar constexpr")
-    (is_scalar_constexpr (optimize ~name:(label ^ "_probe") llc) x);
-  row ~label ~llc ~cand:x ~out
+    (is_scalar_constexpr (optimize ~requests ~name:(label ^ "_probe") llc) x);
+  row ~requests ~label ~llc ~cand:x ~out
     ~seed:[ (flag, [| flag_value |]) ]
     ~expected:(Array.init n ~f:(fun i -> (7. *. flag_value) +. 1. +. Float.of_int i))
     ~verdict:(Rejected (Store, Ir.Tnode.Site "142:guarded-computation"))
@@ -1670,7 +1625,6 @@ let row_constexpr_guarded_setter ~flag_value =
 let row_constexpr_flattened_read () =
   let label = "constexpr_flattened_read" in
   let x = mk ~dims:[| 1; 1 |] (label ^ "_x") and out = mk (label ^ "_out") in
-  materialize out;
   let t = sym () and u = sym () in
   let llc =
     seq
@@ -1680,8 +1634,8 @@ let row_constexpr_flattened_read () =
   in
   p
     (label ^ ": the candidate is a scalar constexpr")
-    (is_scalar_constexpr (optimize ~name:(label ^ "_probe") llc) x);
-  row ~label ~llc ~cand:x ~out ~seed:[]
+    (is_scalar_constexpr (optimize ~requests:(stored out) ~name:(label ^ "_probe") llc) x);
+  row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[]
     ~expected:(Array.init n ~f:(fun i -> 8. +. Float.of_int i))
     ~verdict:Accepted
 
@@ -1691,7 +1645,6 @@ let row_constexpr_flattened_read () =
 let row_constexpr_cap_exempt () =
   let label = "constexpr_cap_exempt" in
   let x = mk ~dims:[| 1 |] (label ^ "_x") and out = mk (label ^ "_out") in
-  materialize out;
   let t = sym () in
   let llc =
     seq
@@ -1707,9 +1660,9 @@ let row_constexpr_cap_exempt () =
       p
         (label ^ ": the candidate is committed virtual as a scalar constexpr")
         (Option.equal Ir.Tnode.equal_provenance
-           (rejection_code (optimize ~name:(label ^ "_probe") llc) x)
+           (rejection_code (optimize ~requests:(stored out) ~name:(label ^ "_probe") llc) x)
            (Some (Ir.Tnode.Site "40:scalar-constexpr")));
-      row ~label ~llc ~cand:x ~out ~seed:[]
+      row ~requests:(stored out) ~label ~llc ~cand:x ~out ~seed:[]
         ~expected:(Array.init n ~f:(fun i -> 8. +. Float.of_int i))
         ~verdict:Accepted)
 
@@ -1740,8 +1693,7 @@ let row_guarded_scope_read ~read () =
   let e = mk ~dims:[| extent |] (tag ^ "_e") in
   let x = mk ~dims:[| 3; 2; stride |] (tag ^ "_x") and cc = mk ~dims:[| 3 |] (tag ^ "_c") in
   let b = mk ~dims:[| extent |] (tag ^ "_b") and out = mk ~dims:[| extent |] (tag ^ "_out") in
-  materialize x;
-  materialize out;
+  let requests = stored x @ stored out in
   let i = sym () and k = sym () and i2 = sym () and j = sym () in
   let reduction =
     match read with
@@ -1804,8 +1756,8 @@ let row_guarded_scope_read ~read () =
         +. (300. *. Float.of_int j))
   in
   let cand = match read with `Init_chain -> e | `Row | `Constant | `Init -> b in
-  row ~label:tag ~llc ~cand ~out ~seed:[ (x, x_cells) ] ~expected ~verdict:Accepted;
-  let o = optimize ~name:(tag ^ "_strict") llc in
+  row ~requests ~label:tag ~llc ~cand ~out ~seed:[ (x, x_cells) ] ~expected ~verdict:Accepted;
+  let o = optimize ~requests ~name:(tag ^ "_strict") llc in
   let ifs, wheres, _ = census o.LL.llc in
   (match read with
   | `Row | `Constant | `Init ->
@@ -1835,8 +1787,6 @@ let row_guarded_scope_read ~read () =
    nothing. *)
 let row_hoisted_local () =
   let p_st = mk ~dims:[| 1 |] "hl_p" and x = mk "hl_x" and out = mk "hl_out" in
-  virtualize p_st;
-  materialize out;
   let p = LL.get_scope p_st in
   let s = sym () and t = sym () in
   let llc =
@@ -1847,7 +1797,9 @@ let row_hoisted_local () =
                (seq (LL.Set_local (p, tick s)) (set x [| iter s |] (LL.Get_local p)))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"hoisted_local" ~llc ~cand:x ~out ~seed:[]
+  row
+    ~requests:(inlined p_st @ stored out)
+    ~label:"hoisted_local" ~llc ~cand:x ~out ~seed:[]
     ~expected:(Array.init n ~f:(fun i -> 1. +. Float.of_int i))
     ~verdict:(Rejected (Store, Ir.Tnode.Site "19:declare-local"))
 
@@ -1861,9 +1813,6 @@ let row_hoisted_local () =
 let row_scan_recurrence () =
   let a = mk "scan_a" and x = mk "scan_x" and out = mk "scan_out" in
   let st = mk ~dims:[| 1 |] "scan_st" in
-  virtualize st;
-  materialize a;
-  materialize out;
   let s = sym () and t = sym () in
   let cr = carry ~init:(c 0.) st in
   let llc =
@@ -1872,7 +1821,9 @@ let row_scan_recurrence () =
          (seq (set_next cr (add (prev cr) (get a [| iter s |]))) (set x [| iter s |] (next cr))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"scan_recurrence" ~llc ~cand:x ~out
+  row
+    ~requests:(inlined st @ stored a @ stored out)
+    ~label:"scan_recurrence" ~llc ~cand:x ~out
     ~seed:[ (a, [| 1.; 2.; 3.; 4. |]) ]
     ~expected:[| 1.; 3.; 6.; 10. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "148:scan-recurrence"))
@@ -1888,11 +1839,9 @@ let virtual_store_refusal () =
       if committed then
         (* Seed a lineage decision without declaring the node itself virtual. *)
         Ir.Low_level.place ctx x Virtual (Site "40:scalar-constexpr")
-      else (
-        virtualize x;
-        ctx)
+      else admit ~requests:(inlined x) ctx
     in
-    let decided_by = if committed then "40:scalar-constexpr" else "99:test-setup" in
+    let decided_by = if committed then "40:scalar-constexpr" else "1006:request-virtual" in
     let k = sym () and j = sym () in
     let llc =
       seq (zero x)
@@ -1933,9 +1882,6 @@ let row_escaping_gather_read_width1 () =
   and idx = mk "egw1_idx"
   and x = mk "egw1_x"
   and out = mk "egw1_out" in
-  materialize tbl;
-  materialize idx;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq
@@ -1949,7 +1895,9 @@ let row_escaping_gather_read_width1 () =
                   ~dyn_value:(get idx [| iter s |], single)))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"escaping_gather_read_width1" ~llc ~cand:x ~out
+  row
+    ~requests:(List.concat_map [ tbl; idx; out ] ~f:stored)
+    ~label:"escaping_gather_read_width1" ~llc ~cand:x ~out
     ~seed:[ (tbl, [| 10.; 100.; 20.; 200.; 30.; 300.; 40.; 400. |]); (idx, [| 2.; 0.; 3.; 1. |]) ]
     ~expected:[| 300.; 100.; 400.; 200. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
@@ -1961,9 +1909,6 @@ let row_escaping_gather_read_width2 () =
   and idx = mk "egw2_idx"
   and x = mk "egw2_x"
   and out = mk "egw2_out" in
-  materialize tbl;
-  materialize idx;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -1980,7 +1925,9 @@ let row_escaping_gather_read_width2 () =
                         ~dyn_value:(get idx [| iter s |], single))))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  row ~label:"escaping_gather_read_width2" ~llc ~cand:x ~out
+  row
+    ~requests:(List.concat_map [ tbl; idx; out ] ~f:stored)
+    ~label:"escaping_gather_read_width2" ~llc ~cand:x ~out
     ~seed:[ (tbl, [| 10.; 100.; 20.; 200.; 30.; 300.; 40.; 400. |]); (idx, [| 2.; 0.; 3.; 1. |]) ]
     ~expected:[| 330.; 110.; 440.; 220. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
@@ -1992,9 +1939,6 @@ let row_virtual_gather_valid () =
   and idx = mk "vgv_idx"
   and x = mk "vgv_x"
   and out = mk "vgv_out" in
-  materialize tbl;
-  materialize idx;
-  materialize out;
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -2007,7 +1951,9 @@ let row_virtual_gather_valid () =
                ~dyn_value:(get idx [| iter s |], single))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"virtual_gather_valid" ~llc ~cand:x ~out
+  row
+    ~requests:(List.concat_map [ tbl; idx; out ] ~f:stored)
+    ~label:"virtual_gather_valid" ~llc ~cand:x ~out
     ~seed:[ (tbl, [| 10.; 100.; 20.; 200.; 30.; 300.; 40.; 400. |]); (idx, [| 2.; 0.; 3.; 1. |]) ]
     ~expected:[| 300.; 100.; 400.; 200. |] ~verdict:Accepted
 
@@ -2018,9 +1964,6 @@ let row_escaping_where_arm () =
   and b = mk ~dims:[| 2 |] "ewa_b"
   and x = mk "ewa_x"
   and out = mk "ewa_out" in
-  materialize flag;
-  materialize b;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq
@@ -2029,15 +1972,15 @@ let row_escaping_where_arm () =
             (set x [| iter s |] (where_ (get flag [| fixed 0 |]) (tick s) (get b [| iter k |])))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"escaping_where_arm" ~llc ~cand:x ~out
+  row
+    ~requests:(List.concat_map [ flag; b; out ] ~f:stored)
+    ~label:"escaping_where_arm" ~llc ~cand:x ~out
     ~seed:[ (flag, [| 1. |]); (b, [| 5.; 50. |]) ]
     ~expected:[| 1.; 2.; 3.; 4. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
 
 let row_escaping_scope_embed () =
   let st = mk ~dims:[| 1 |] "ese_st" and x = mk "ese_x" and out = mk "ese_out" in
-  virtualize st;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq
@@ -2045,7 +1988,9 @@ let row_escaping_scope_embed () =
          (loop_n s n (set x [| iter s |] (add (tick s) (scope st (embed k))))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"escaping_scope_embed" ~llc ~cand:x ~out ~seed:[] ~expected:[| 2.; 3.; 4.; 5. |]
+  row
+    ~requests:(inlined st @ stored out)
+    ~label:"escaping_scope_embed" ~llc ~cand:x ~out ~seed:[] ~expected:[| 2.; 3.; 4.; 5. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol"))
 
 let row_escaping_write_before_read () =
@@ -2053,9 +1998,6 @@ let row_escaping_write_before_read () =
   and b = mk ~dims:[| 2 |] "ewr_b"
   and x = mk "ewr_x"
   and out = mk "ewr_out" in
-  materialize side;
-  materialize b;
-  materialize out;
   let k = sym () and s = sym () and t = sym () in
   let llc =
     seq
@@ -2064,7 +2006,9 @@ let row_escaping_write_before_read () =
             (seq (set x [| iter s |] (tick s)) (set side [| iter k |] (get b [| iter k |])))))
       (loop_n t n (set out [| iter t |] (get x [| iter t |])))
   in
-  row ~label:"escaping_write_before_read" ~llc ~cand:x ~out
+  row
+    ~requests:(List.concat_map [ side; b; out ] ~f:stored)
+    ~label:"escaping_write_before_read" ~llc ~cand:x ~out
     ~seed:[ (side, blank 2); (b, [| 5.; 50. |]) ]
     ~expected:[| 1.; 2.; 3.; 4. |]
     ~verdict:(Rejected (Store, Ir.Tnode.Site "7:sibling-escaping-write-index"))

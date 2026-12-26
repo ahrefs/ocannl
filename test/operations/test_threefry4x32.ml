@@ -21,7 +21,6 @@ let%expect_test "threefry4x32 basic test" =
   Ir.Tnode.update_prec uniform_floats.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized uniform_floats.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_floats in
   let result = Context.get_values ctx uniform_floats.value in
 
@@ -59,7 +58,6 @@ let%expect_test "uint4x32_to_prec_uniform different precisions" =
   let test_precision prec prec_name =
     let uniform = O.uint4x32_to_prec_uniform random_bits in
     Ir.Tnode.update_prec uniform.value prec;
-    Ocannl.Train.set_materialized uniform.value;
     ctx := Ocannl.Train.forward_once !ctx uniform;
     let result = Context.get_values !ctx uniform.value in
     Stdio.printf "%s precision - first value: %.4g, second value: %.4g\n" prec_name result.(0)

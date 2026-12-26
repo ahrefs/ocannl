@@ -128,8 +128,9 @@ let optimized_of (t : Tensor.t) =
     LL.decide_search (LL.empty_optimize_ctx ())
       [ (t.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
-  Ir.Assignments.lower optim_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-    ~name:"wino_probe" [] t.Tensor.forward.Ir.Assignments.asgns
+  Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+    ~name:"wino_probe" []
+    (Ir.Assignments.resolve_comp optim_ctx t.Tensor.forward)
 
 (* {1 Runs} *)
 
@@ -157,7 +158,12 @@ let forward ~on build =
   let y, d, kern = build () in
   let ctx = Train.forward_once (Context.auto ()) y in
   let values = Context.get_values ctx y.Tensor.value in
-  let raw = Ir.Assignments.to_low_level y.Tensor.forward.Ir.Assignments.asgns in
+  let resolved = Ir.Assignments.resolve_comp (LL.empty_optimize_ctx ()) y.Tensor.forward in
+  let raw =
+    Ir.Assignments.to_low_level
+      ~placements:(Ir.Assignments.resolved_placements resolved)
+      (Ir.Assignments.resolved_code resolved)
+  in
   let opt = optimized_of y in
   let minted_again = List.equal Tn.equal (minted_of opt) (minted_of (optimized_of y)) in
   Winograd.set_enabled None;
@@ -349,9 +355,13 @@ let () =
       Set.to_list loss.Tensor.params
       |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
     in
-    List.iter params ~f:(fun p ->
-        Train.set_materialized (Option.value_exn ~here:[%here] p.Tensor.diff).Tensor.grad);
-    let ctx = Train.update_once (Context.auto ()) loss in
+    let ctx =
+      Train.update_once
+        ~requests:
+          (List.concat_map params ~f:(fun p ->
+               Ll_test.stored (Option.value_exn ~here:[%here] p.Tensor.diff).Tensor.grad))
+        (Context.auto ()) loss
+    in
     let grads =
       List.map params ~f:(fun p ->
           ( Test_utils.Node_lookup.stable_name p.Tensor.value,
@@ -495,7 +505,6 @@ let () =
   and k = node 50601 [| n_oc; 3; 3; n_ic |] "wak"
   and d = node 50602 [| n_b; n_o; n_o; n_oc |] "wad"
   and x5 = node 50603 [| n_b; n_o + 2; n_o + 2; n_ic; 3 |] "wax5" in
-  List.iter [ x; k; d; x5 ] ~f:B.materialize;
   (* Separability: the same conv, its input read at one more axis indexed by the window symbol. The
      tile transform has no value for that axis, so the nest must be left alone. *)
   let entangled = conv_nest ~x:x5 ~k ~d ~extra:(fun ~kh -> [| B.iter kh |]) () in
@@ -530,7 +539,11 @@ let () =
     ]
   in
   let run name llc =
-    let _o, got = B.optimize_and_execute ~name llc ~seed ~read:[ d ] in
+    let _o, got =
+      B.optimize_and_execute
+        ~requests:(List.concat_map [ x; k; d ] ~f:B.stored)
+        ~name llc ~seed ~read:[ d ]
+    in
     List.hd_exn got
   in
   let want = run "wino_acc_direct" llc in
@@ -582,7 +595,6 @@ let () =
   let x = node 50700 [| n_b; n_o_odd + 2; n_o_odd + 2; n_ic |] "wsx"
   and k = node 50701 [| n_oc; 3; 3; n_ic |] "wsk"
   and d = node 50702 [| n_b; n_o_odd; n_o_odd; n_oc |] "wsd" in
-  List.iter [ x; k; d ] ~f:B.materialize;
   let b = B.sym () and oh = B.sym () and ow = B.sym () and oc = B.sym () and ic = B.sym () in
   let kh = B.sym () and kw = B.sym () in
   let di = [| B.iter b; B.iter oh; B.iter ow; B.iter oc |] in
@@ -665,7 +677,6 @@ let () =
   let x = node 50800 [| n_b; n_o + 2; n_o + 2; n_ic |] "wox"
   and k = node 50801 [| n_oc; 3; 3; n_ic |] "wok"
   and d = node 50802 [| n_b; n_o; n_o; n_oc |] "wod" in
-  List.iter [ x; k; d ] ~f:B.materialize;
   let nest = conv_nest ~x ~k ~d in
   let check_declined ~what llc =
     Winograd.reset ();

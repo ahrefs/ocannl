@@ -188,13 +188,14 @@ let () =
   let parent2 = make_parent "parent2" [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch:2 ~out:3 in
   let%op elig = parent2 @| elig_n in
   let elig_fwd = Train.forward elig in
-  let raw code =
-    let resolved = Ir.Assignments.resolve_slices (Ir.Low_level.empty_optimize_ctx ()) code in
+  let raw comp =
+    let resolved = Ir.Assignments.resolve_comp (Ir.Low_level.empty_optimize_ctx ()) comp in
     let placements = Ir.Assignments.resolved_placements resolved in
-    (Ir.Assignments.to_low_level ~placements code, Ir.Tnode.Placements.alias_of_open placements)
+    (Ir.Assignments.to_low_level ~placements (Ir.Assignments.resolved_code resolved), placements)
   in
-  let elig_llc, alias = raw elig_fwd.Ir.Assignments.asgns in
-  Verdict.p "eligible slice is aliased" (Option.is_some (alias elig.value));
+  let elig_llc, placements = raw elig_fwd in
+  Verdict.p "eligible slice is aliased"
+    (Option.is_some (Ir.Tnode.Placements.alias_of_open placements elig.value));
   Verdict.p "eligible slice lowered with NO copy loop (0 writes to slice)"
     (count_writes_to elig_llc elig.value.Ir.Tnode.id = 0);
 
@@ -204,12 +205,16 @@ let () =
   let virt_n, _ = IDX.get_static_symbol ~static_range:2 IDX.empty in
   let vbase = make_parent "vbase" [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch:2 ~out:3 in
   let%op vparent = vbase + vbase in
-  Train.set_virtual vparent.value;
   let%op vslice = vparent @| virt_n in
-  let virt_fwd = Train.forward vslice in
-  let virt_llc, alias = raw virt_fwd.Ir.Assignments.asgns in
-  Verdict.p "virtual-parent known_virtual" (Ir.Tnode.known_virtual vparent.value);
-  Verdict.p "virtual-parent slice NOT aliased" (not (Option.is_some (alias vslice.value)));
+  let virt_fwd =
+    Train.forward vslice
+    |> Ir.Assignments.with_requests [ (vparent.value, Ir.Tnode.Require_virtual) ]
+  in
+  let virt_llc, placements = raw virt_fwd in
+  Verdict.p "virtual-parent known_virtual"
+    (Ir.Tnode.Placements.known_virtual placements vparent.value);
+  Verdict.p "virtual-parent slice NOT aliased"
+    (not (Option.is_some (Ir.Tnode.Placements.alias_of_open placements vslice.value)));
   Verdict.p "virtual-parent slice falls back to copy loop (writes to slice > 0)"
     (count_writes_to virt_llc vslice.value.Ir.Tnode.id > 0);
 
@@ -226,8 +231,9 @@ let () =
      self-referential vector write, so [vs] is still a forward root here. *)
   let vec_fwd = Train.forward vs in
   let%cd vecwrite = vs =: uniform () in
-  let vec_llc, alias = raw (Ir.Assignments.sequence [ vec_fwd; vecwrite ]).Ir.Assignments.asgns in
-  Verdict.p "vec-store slice is aliased" (Option.is_some (alias vs.value));
+  let vec_llc, placements = raw (Ir.Assignments.sequence [ vec_fwd; vecwrite ]) in
+  Verdict.p "vec-store slice is aliased"
+    (Option.is_some (Ir.Tnode.Placements.alias_of_open placements vs.value));
   Verdict.p "vec-store redirected: 0 vector writes to slice"
     (count_writes_to vec_llc vs.value.Ir.Tnode.id = 0);
   Verdict.p "vec-store redirected: parent receives the vector write (>0)"

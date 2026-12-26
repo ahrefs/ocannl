@@ -19,9 +19,12 @@ let draw ~packed ~materialized ~singleton =
     (if packed then TDSL.uniform () else TDSL.uniform1 ())
       ~batch_dims:[] ~input_dims:[] ~output_dims ()
   in
-  if materialized then Train.set_materialized u.value;
   let%op urz = u *. 1. in
-  let ctx = Train.forward_once (Context.auto ()) urz in
+  let ctx =
+    Train.forward_once
+      ~requests:(if materialized then [ (u.value, Ir.Tnode.Materialize) ] else [])
+      (Context.auto ()) urz
+  in
   let placements = Context.placements ctx in
   Verdict.pf "packed=%b materialized=%b singleton=%b uses the intended placement" packed
     materialized singleton

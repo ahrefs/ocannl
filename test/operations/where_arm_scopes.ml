@@ -51,10 +51,7 @@ let far = 1 lsl 26
 let xs = Array.init 8 ~f:(fun k -> Float.of_int ((3 * k) + 1))
 
 (* A virtual node for scope locals. *)
-let local_node ?(prec = single) () =
-  let v = if Ops.is_float prec then mk "v" else mk_int "v" in
-  virtualize v;
-  v
+let local_node ?(prec = single) () = if Ops.is_float prec then mk "v" else mk_int "v"
 
 (* A scope over a local of [v] (by default a fresh node) summing [x] at [at k] for [k] in [0, 2).
    Two scopes over one node and one input are alpha-equal, which the CSE passes merge. *)
@@ -103,9 +100,18 @@ let emission_order_claims ~name source =
              name (List.length ends))
           (in_text_order ends)
 
+(* The rendered tree owns its scope locals, even when only its raw carrier is optimized. *)
+let requests llc buffers =
+  let locals = ref [] in
+  walk llc ~on_scope:(fun id -> locals := id.LL.tn :: !locals);
+  List.concat_map buffers ~f:stored @ List.concat_map !locals ~f:inlined
+
 let run_row ~name ~inputs ~outputs llc =
-  List.iter (inputs @ outputs) ~f:materialize;
-  let o = optimize_scoped ~name ~raw:(raw ~inputs ~outputs) llc in
+  let o =
+    optimize_scoped
+      ~requests:(requests llc (inputs @ outputs))
+      ~name ~raw:(raw ~inputs ~outputs) llc
+  in
   let seed = List.map inputs ~f:(fun x -> (x, xs)) @ List.map outputs ~f:(fun o -> (o, blank n)) in
   let got = execute ~name o ~seed ~read:outputs in
   let source = Generated.main_logic (Generated.read name) in
@@ -252,7 +258,6 @@ let row_sibling () =
   let llc =
     loop (fun i ->
         let va = mk "va" in
-        virtualize va;
         let a = LL.get_scope va in
         let b, sb = sum_scope x ~at:(off_at ~pass:0 i) in
         (* Two assignments, so the scope cannot collapse into the arm's expression. *)
@@ -313,7 +318,6 @@ let row_unconditional_reader () =
     loop (fun i ->
         let b, sb = sum_scope x ~at:(in_range i) in
         let va = mk "va" in
-        virtualize va;
         let a = LL.get_scope va in
         let sa = scope_of a (LL.Set_local (a, mul (c 3.) (LL.Get_local b))) in
         set_at out (iter i) (add (where_ (lt (embed i) (ic 1)) sb (c 7.)) sa))
@@ -385,8 +389,13 @@ let row_blend () =
                (s, single),
                (c 7., single) )))
   in
-  List.iter [ x; m; out ] ~f:materialize;
-  let o = optimize_scoped ~name ~raw:(raw ~inputs:[ x; m ] ~outputs:[ out ]) llc in
+  let o =
+    optimize_scoped
+      ~requests:(requests llc [ x; m; out ])
+      ~name
+      ~raw:(raw ~inputs:[ x; m ] ~outputs:[ out ])
+      llc
+  in
   let mask = [| 0.; 1.; 0.; 1. |] in
   let got = execute ~name o ~seed:[ (x, xs); (m, mask); (out, blank n) ] ~read:[ out ] in
   values name got [ Array.init n ~f:(fun i -> if Float.(mask.(i) < 0.5) then sum2 i else 7.) ];
@@ -756,13 +765,17 @@ let row_condition_keys () =
    so a missing refusal fails a claim rather than faulting. The text goes to stderr: it spells scope
    ids, minted from a process-wide counter. *)
 let refused_row ~name ~inputs ~outputs ~naming llc =
-  List.iter (inputs @ outputs) ~f:materialize;
   p
     (name ^ ": the IR check names the unprotected read")
     (Option.exists (LL.unguarded_read_violation llc) ~f:(fun msg ->
          String.is_substring msg ~substring:"(gh-ocannl-2258)"));
   let msg =
-    match link ~name (optimize_scoped ~name ~raw:(raw ~inputs ~outputs) llc) with
+    match
+      link ~name
+        (optimize_scoped
+           ~requests:(requests llc (inputs @ outputs))
+           ~name ~raw:(raw ~inputs ~outputs) llc)
+    with
     | _ -> "compiled"
     | exception Invalid_argument msg -> msg
   in
@@ -904,20 +917,22 @@ let row_gate_collapsed () =
 let row_entry_gate () =
   let name = "was_entry_direct" in
   let x = mk "was_entry_direct_x" and out = mk ~dims:[| n |] "was_entry_direct_out" in
-  List.iter [ x; out ] ~f:materialize;
   let llc =
     loop (fun i ->
         let _, s = sum_scope x ~at:(off_at ~pass:0 i) in
         set_at out (iter i) (gate_idx i s))
   in
-  let msg = match optimize ~name llc with _ -> "optimized" | exception Invalid_argument m -> m in
+  let msg =
+    match optimize ~requests:(requests llc [ x; out ]) ~name llc with
+    | _ -> "optimized"
+    | exception Invalid_argument m -> m
+  in
   Stdio.eprintf "%s (not part of the golden): %s\n%!" name msg;
   p
     (name ^ ": the entry gate refuses it, naming the read")
     (String.is_prefix msg ~prefix:"Low_level.optimize_proc: a read of was_entry_direct_x ");
   let name = "was_entry_collapsed" in
   let x = mk "was_entry_collapsed_x" and out = mk ~dims:[| n |] "was_entry_collapsed_out" in
-  List.iter [ x; out ] ~f:materialize;
   let llc =
     loop (fun i ->
         let id = LL.get_scope (local_node ()) in
@@ -927,7 +942,13 @@ let row_entry_gate () =
   p
     (name ^ ": the entry view credits the single assignment as inline")
     (Option.is_none (LL.unguarded_read_violation ~inline_single_assignments:true llc));
-  let _, got = optimize_and_execute ~name llc ~seed:[ (x, xs); (out, blank n) ] ~read:[ out ] in
+  let _, got =
+    optimize_and_execute
+      ~requests:(requests llc [ x; out ])
+      ~name llc
+      ~seed:[ (x, xs); (out, blank n) ]
+      ~read:[ out ]
+  in
   values name got [ [| xs.(0); 0.; 0.; 0. |] ]
 
 (* gh-ocannl-2311: [r ? (g ? s : 0) : 0], [r] a value test reading a scope local (true at [i = 0]
@@ -970,9 +991,9 @@ let row_value_test_dropped () =
      twin and holds only the compile gate to the tree. *)
   let name = "was_value_test_dropped_entry" in
   let xe = mk (name ^ "_x") and oute = mk ~dims:[| n |] (name ^ "_out") in
-  List.iter [ xe; oute ] ~f:materialize;
+  let llc = program ~x:xe ~out:oute division in
   let msg =
-    match optimize ~name (program ~x:xe ~out:oute division) with
+    match optimize ~requests:(requests llc [ xe; oute ]) ~name llc with
     | _ -> "optimized"
     | exception Invalid_argument m -> m
   in
