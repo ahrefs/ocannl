@@ -83,17 +83,16 @@ uint64 neg where(1, x < y, Relu_gate(x, x < z)) / denom: CPU/Metal signed gate m
 single signed zero Neg (Where (1, x < y, x)): fold_llc keeps the inner Where: true
 single signed zero Neg (Where (1, x < y, x)): optimized matches unelided: true
 single signed zero Neg (Where (1, x < y, x)): optimized matches worked values: true
-double where(1, Tanh_approx x, y) + (x < y): fold_llc keeps the Where: true
+double where(1, Tanh_approx x, y) + (x < y): fold_llc folds the Where: true
 double where(1, Tanh_approx x, y) + (x < y): optimized matches unelided: true
 double where(1, Tanh_approx x, y) + (x < y): optimized matches worked values: true
-double where(1, Tanh_approx x, INFINITY) + (x < y): fold_llc keeps the Where: true
+double where(1, Tanh_approx x, INFINITY) + (x < y): fold_llc folds the Where: true
 double where(1, Tanh_approx x, INFINITY) + (x < y): optimized matches unelided: true
-double where(1, Tanh_approx x, INFINITY) + (x < y): GPU matches worked values: true
-double where(1, Tanh_approx x, INFINITY) + (x < y): cc matches worked values: true
-double where(0, where(1, INFINITY, y), Tanh_approx x) + (x < y): fold_llc keeps both Wheres: true
-double where(0, where(1, INFINITY, y), Tanh_approx x) + (x < y): optimized matches unelided: true
-double where(0, where(1, INFINITY, y), Tanh_approx x) + (x < y): optimized matches worked values: true
-int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: fold_llc keeps the Where: true
+double where(1, Tanh_approx x, INFINITY) + (x < y): optimized matches worked values: true
+double where(0, where(1, INFINITY, y), x < y) / three truths: fold_llc keeps both Wheres: true
+double where(0, where(1, INFINITY, y), x < y) / three truths: optimized matches unelided: true
+double where(0, where(1, INFINITY, y), x < y) / three truths: optimized matches worked values: true
+int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: fold_llc folds the Where: true
 int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: optimized matches unelided: true
 int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: optimized matches worked values: true
 nested where condition (interval true): inner Where folds while outer Where remains: true

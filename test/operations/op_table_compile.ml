@@ -65,9 +65,10 @@
    what both scope collapses assume, and Metal's floating [Not] (a [bool]) and the CUDA/HIP f32
    [Not] (a [double]) once broke it while compiling. A projection renders its selected operand
    alone, so it is probed through that operand. The exceptions are the nodes [typed_at] declines,
-   listed and reasoned where it is defined: truths, cc's [tanhf] at double, the packed Threefry
-   operators. Integer compute precisions are not probed (an integer scope never collapses), nor the
-   explicit-SIMD lanes. A probe failure names itself, so a [FAILED] line says when it is one. *)
+   listed and reasoned where it is defined: truths, C's [float]-typed nonfinite literals at double,
+   and the packed Threefry operators. Integer compute precisions are not probed (an integer scope
+   never collapses), nor the explicit-SIMD lanes. A probe failure names itself, so a [FAILED] line
+   says when it is one. *)
 
 open Base
 module Outcome = Ir.Schedule_outcome

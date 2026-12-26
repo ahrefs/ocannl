@@ -19,11 +19,11 @@
    3. C-type promotion beyond integer [float_valued]: [fold_llc] must not collapse a [Where] when
    the kept arm has a narrower C type ([c_int_typed] or [not renders_no_wider], e.g. [uint32]
    [-Where (1, x < y, x) / denom], [single] [Neg (Where (1, x < y, x))], [single] [Div], or [double]
-   [Where (1, Tanh_approx x, y) + (x < y)]) than the ternary, and [walk_scalar_operands] must not
-   replace a dead arm with [elided_operand] when neither arm is [typed_at_slot] (both [c_int_typed]
-   or narrower). Child simplification in [fold_llc]'s [Where] arm must also preserve each child's
-   typing and RNG obligations ([sin z * 0], [1 < 2], [mul_own rng_draw (c 0.)], [Or (1, rng_draw)]),
-   and every fold route must keep the replaced [Where]'s annotation for heterogeneous consumers.
+   [Where (1, INFINITY, y)]) than the ternary, and [walk_scalar_operands] must not replace a dead
+   arm with [elided_operand] when neither arm is [typed_at_slot] (both [c_int_typed] or narrower).
+   Child simplification in [fold_llc]'s [Where] arm must also preserve each child's typing and RNG
+   obligations ([sin z * 0], [1 < 2], [mul_own rng_draw (c 0.)], [Or (1, rng_draw)]), and every fold
+   route must keep the replaced [Where]'s annotation for heterogeneous consumers.
 
    4. On float slots ([single], [double]), [float_valued] cannot alter C arithmetic promotion, so
    nested shut gates over decided [Where] arms ([Relu_gate (-1., Where (1, gx, sin z))] and depth-2
@@ -59,7 +59,6 @@ let cpu_signed_gate_leg =
     ~when_:(not (String.equal backend_name "cuda" || String.equal backend_name "hip"))
     ~on:backend_name ()
 
-let cc_leg = Verdict.leg ~when_:(String.equal backend_name "cc") ~on:backend_name ()
 let dim = 4
 let next_first_id = ref 29280
 
@@ -98,7 +97,7 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
   and z = fresh_node ~prec (name ^ "_z")
   and out_opt = fresh_node ~prec (name ^ "_out_opt")
   and out_raw = fresh_node ~prec (name ^ "_out_raw") in
-  List.iter [ x; y; z; out_opt; out_raw ] ~f:materialize;
+  let requests out = List.concat_map [ x; y; z; out ] ~f:stored in
   let build out =
     let s = sym () in
     let at = [| iter s |] in
@@ -106,10 +105,12 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
   in
   let code_opt = build out_opt in
   let code_raw = build out_raw in
-  let o_opt = optimize ~name:(name ^ "_opt") code_opt in
+  let o_opt = optimize ~requests:(requests out_opt) ~name:(name ^ "_opt") code_opt in
   check_opt o_opt;
   let o_raw =
-    optimize_scoped ~name:(name ^ "_raw") ~raw:(raw_carrier ~out:out_raw [ x; y; z ]) code_raw
+    optimize_scoped ~requests:(requests out_raw) ~name:(name ^ "_raw")
+      ~raw:(raw_carrier ~out:out_raw [ x; y; z ])
+      code_raw
   in
   let sx, sy, sz = seed_vals in
   let is_f64 = Ops.equal_prec prec Ops.double in
@@ -128,15 +129,8 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
     in
     in_leg ~leg:f64_leg (label ^ ": optimized matches unelided") (fun claim ->
         p_all2 claim got_opt got_raw ~f:Float.equal);
-    match expected_gpu_gate with
-    | Some expected_gpu ->
-        in_leg ~leg:gpu_unsigned_gate_leg (label ^ ": GPU matches worked values") (fun claim ->
-            p_all2 claim got_opt expected_gpu ~f:Float.equal);
-        in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal)
-    | None ->
-        in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal))
+    in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
+        p_all2 claim got_opt expected ~f:Float.equal))
   else
     let prefill =
       if Ops.equal_prec prec Ops.uint32 || Ops.equal_prec prec Ops.uint64 then
@@ -494,10 +488,9 @@ let case_float_div_int_typed () =
       let denom = add_own t2 t3 in
       add_own x (binop_own Ops.Div (where_own (ic 1) t1 c_true) denom))
     ();
-  (* Observable C conversions beyond float [Div]: (a) [uint32] unsigned wrap on [-Where (1, x < y,
-     x) / denom] (and dual both-truth case); (b) [single] signed zero on [Neg (Where (1, x < y, x))]
-     with [x > y], observed via [Recip]; (c) [double] [Tanh_approx] float-to-double promotion on
-     [Where (1, Tanh_approx x, y) + (x < y)]. *)
+  (* Observable C conversions beyond float [Div]: [uint32] unsigned wrap on [-Where (1, x < y, x) /
+     denom] (and dual both-truth case), and [single] signed zero on [Neg (Where (1, x < y, x))] with
+     [x > y], observed via [Recip]. *)
   let expected_u32_wrap = Array.map sx ~f:(fun x -> x +. 2147483647.) in
   check_differential ~label:"uint32 neg where(1, x < y, x) / denom" ~name:"wet_u32_neg_wrap"
     ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:expected_u32_wrap
@@ -599,49 +592,43 @@ let case_float_div_int_typed () =
   check_differential ~label:"double where(1, Tanh_approx x, y) + (x < y)" ~name:"wet_f64_tanh"
     ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:expected_f64_tanh
     ~check_opt:(fun o ->
-      p "double where(1, Tanh_approx x, y) + (x < y): fold_llc keeps the Where" (count_where o > 0))
+      p "double where(1, Tanh_approx x, y) + (x < y): fold_llc folds the Where" (count_where o = 0))
     ~make_rhs:(fun _ x y _ ->
       let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
       add_own (where_own (ic 1) tanh_x y) (binop_own Ops.Cmplt x y))
     ();
-  (* Nonfinite C99 literals ([INFINITY], [-INFINITY], [NAN]) have type [float] even at [double].
-     Because [Tanh_approx x] cannot independently establish [double], [walk_scalar_operands] must
-     not replace [INFINITY] with double [0.0], preserving [float] rounding on cc ([1 + 2i]) while
-     CUDA/HIP compute [tanh] in [double] ([1 + 2i + x]). *)
-  let expected_f64_inf_cc = Array.init dim ~f:(fun i -> 1. +. Float.of_int (2 * i)) in
-  let expected_f64_inf_gpu = Array.mapi sx_tiny ~f:(fun i x -> 1. +. Float.of_int (2 * i) +. x) in
+  let expected_f64_inf = Array.mapi sx_tiny ~f:(fun i x -> 1. +. Float.of_int (2 * i) +. x) in
   check_differential ~label:"double where(1, Tanh_approx x, INFINITY) + (x < y)"
     ~name:"wet_f64_tanh_inf" ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two)
-    ~expected:expected_f64_inf_cc ~expected_gpu_gate:expected_f64_inf_gpu
+    ~expected:expected_f64_inf
     ~check_opt:(fun o ->
-      p "double where(1, Tanh_approx x, INFINITY) + (x < y): fold_llc keeps the Where"
-        (count_where o > 0))
+      p "double where(1, Tanh_approx x, INFINITY) + (x < y): fold_llc folds the Where"
+        (count_where o = 0))
     ~make_rhs:(fun s x y _ ->
       let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
       let sum = add_own (where_own (ic 1) tanh_x (c Float.infinity)) (binop_own Ops.Cmplt x y) in
       add_own (mul_own (embed s) (c 2.)) sum)
     ();
-  (* Nested nonfinite [Where (1, INFINITY, y)] is [double]-typed because [y] is [double]; folding it
-     to [float]-typed [INFINITY] would demote an enclosing [Where (0, ..., Tanh_approx x)] to
-     [float] on cc. *)
-  check_differential ~label:"double where(0, where(1, INFINITY, y), Tanh_approx x) + (x < y)"
-    ~name:"wet_f64_nested_inf" ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two)
-    ~expected:expected_f64_inf_gpu
+  (* The inner [Where] lends its [double] type to the outer [Where], even when dead. Replacing it
+     with C99 [INFINITY] reduces the quotient to float precision. Erasing the outer [Where] entirely
+     would leave integer division on cc. *)
+  let sx_small = [| 0.; 6.; 2.; 8. |]
+  and sy_mid = [| 4.; 5.; 6.; 7. |]
+  and sz_large = [| 10.; 11.; 12.; 13. |] in
+  check_differential ~label:"double where(0, where(1, INFINITY, y), x < y) / three truths"
+    ~name:"wet_f64_nested_inf" ~prec:Ops.double ~seed_vals:(sx_small, sy_mid, sz_large)
+    ~expected:[| 1. /. 3.; 0.; 1. /. 3.; 0. |]
     ~check_opt:(fun o ->
-      p
-        "double where(0, where(1, INFINITY, y), Tanh_approx x) + (x < y): fold_llc keeps both \
-         Wheres"
+      p "double where(0, where(1, INFINITY, y), x < y) / three truths: fold_llc keeps both Wheres"
         (count_where o = 2))
-    ~make_rhs:(fun s x y _ ->
-      let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
+    ~make_rhs:(fun _ x y z ->
+      let xy = binop_own Ops.Cmplt x y in
       let inner = where_own (ic 1) (c Float.infinity) y in
-      let sum = add_own (where_own (ic 0) inner tanh_x) (binop_own Ops.Cmplt x y) in
-      add_own (mul_own (embed s) (c 2.)) sum)
+      let denom = add_own xy (add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z)) in
+      binop_own Ops.Div (where_own (ic 0) inner xy) denom)
     ();
-  (* Integer-slot real arithmetic: [C_syntax.integer_op] routes [Real_valued] ops to [int_math_prec
-     = double] on f64 backends, where cc still renders [Tanh_approx] as [tanhf] ([float]). [Where
-     (1, Tanh_approx (x - i), Sin y)] promotes [tanhf(9)] to [double], so [tanhf(9) + tanhf(10 + i)]
-     stays [< 2] (truncating to [1]) instead of rounding to [2.0f]. *)
+  (* At an integer slot, tanh and sin both use [int_math_prec]. The sum remains below 2 at double
+     precision and truncates to 1. *)
   let sx_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int (9 + i)) in
   let sy_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int (1 + i)) in
   let sz_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int (10 + i)) in
@@ -651,8 +638,8 @@ let case_float_div_int_typed () =
     ~seed_vals:(sx_i32_tanh, sy_i32_tanh, sz_i32_tanh)
     ~expected:expected_i32_tanh ~f64_worked:true
     ~check_opt:(fun o ->
-      p "int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: fold_llc keeps the Where"
-        (count_where o > 0))
+      p "int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: fold_llc folds the Where"
+        (count_where o = 0))
     ~make_rhs:(fun s x y z ->
       let tanh_9 = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| binop_own Ops.Sub x (embed s) |] in
       let sin_y = LL.apply_op (Ops.Unop Ops.Sin) [| y |] in
@@ -1006,7 +993,7 @@ let case_simplify_llc_direct () =
     (loop_n s dim
        (set d_out at
           (where_own (ic 1) (LL.apply_op (Ops.Unop Ops.Tanh_approx) [| get d_x at |]) (get d_y at))))
-    (fun llc -> count_scalar ~f:is_where llc = 1);
+    (fun llc -> count_scalar ~f:is_where llc = 0);
   check_stmt "simplify_llc double where(1, INFINITY, y)"
     (loop_n s dim (set d_out at (where_own (ic 1) (c Float.infinity) (get d_y at))))
     (fun llc -> count_scalar ~f:is_where llc = 1);
@@ -1016,7 +1003,7 @@ let case_simplify_llc_direct () =
           (where_own (ic 1)
              (LL.apply_op (Ops.Unop Ops.Tanh_approx) [| get i32_x at |])
              (LL.apply_op (Ops.Unop Ops.Sin) [| get i32_y at |]))))
-    (fun llc -> count_scalar ~f:is_where llc = 1);
+    (fun llc -> count_scalar ~f:is_where llc = 0);
   check_stmt "simplify_llc uint32 where(1, x < y, Relu_gate(x, x < z))"
     (loop_n s dim
        (set u32_out at
