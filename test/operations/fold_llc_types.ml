@@ -1011,6 +1011,204 @@ let case_literal_truth () =
   p_all "fractional float If literals still fold in one pass" [ Ops.half; Ops.single; Ops.double ]
     ~f:(fun prec -> folds prec (c 0.5) true && folds prec (c (-0.5)) true)
 
+(* gh-ocannl-3086: a bare Constant Where condition shares [literal_truth] with [If] guards so
+   non-integral float literals (0.5) and narrow literals that round to zero (half 1e-8) fold in one
+   pass while retaining every [preserves_where_fold] safeguard and the replaced [Where]'s
+   annotation. *)
+let case_where_literal_condition () =
+  let count_where (llc : LL.t) =
+    count_scalar ~f:(function LL.Ternop (Ops.Where, _, _, _) -> true | _ -> false) llc
+  in
+  let check_exec ~name ~prec ~value ~taken ~folds =
+    let i = sym () in
+    let at = [| iter i |] in
+    let out = fresh_node ~prec:Ops.single name in
+    materialize out;
+    let lo = tick i and hi = add (tick i) (c 4.) in
+    let build x =
+      loop_n i dim
+        (set out at (LL.Ternop (Ops.Where, (c x, prec), (hi, Ops.single), (lo, Ops.single))))
+    in
+    let raw = build (Ops.round_to_prec prec value) in
+    let simplified = LL.simplify_llc [] (build value) in
+    let run suffix code =
+      let run_name = name ^ suffix in
+      let o = optimize_scoped ~name:run_name ~raw:(loop_n i dim (set out at lo)) code in
+      execute ~name:run_name o ~seed:[ (out, blank dim) ] ~read:[ out ] |> List.hd_exn
+    in
+    let reference = run "_raw" raw in
+    let got = run "_simplified" simplified in
+    let expected = if taken then [| 5.; 6.; 7.; 8. |] else [| 1.; 2.; 3.; 4. |] in
+    p_all2 (name ^ ": as written matches worked values") reference expected ~f:Float.equal;
+    p_all2 (name ^ ": simplified matches as written") got reference ~f:Float.equal;
+    p
+      (name ^ if folds then ": folds Where in one pass" else ": keeps Where unfolded")
+      (count_where simplified = if folds then 0 else 1);
+    p (name ^ ": stable on second pass") (LL.equal simplified (LL.simplify_llc [] simplified))
+  in
+  check_exec ~name:"flt_where_half_tiny" ~prec:Ops.half ~value:1e-8 ~taken:false ~folds:true;
+  check_exec ~name:"flt_where_half_05" ~prec:Ops.half ~value:0.5 ~taken:true ~folds:true;
+  check_exec ~name:"flt_where_single_05" ~prec:Ops.single ~value:0.5 ~taken:true ~folds:true;
+  check_exec ~name:"flt_where_double_05" ~prec:Ops.double ~value:0.5 ~taken:true ~folds:true;
+  check_exec ~name:"flt_where_int32_05" ~prec:Ops.int32 ~value:0.5 ~taken:false ~folds:false;
+  check_exec ~name:"flt_where_int32_0" ~prec:Ops.int32 ~value:0. ~taken:false ~folds:true;
+  check_exec ~name:"flt_where_int32_1" ~prec:Ops.int32 ~value:1. ~taken:true ~folds:true;
+  check_exec ~name:"flt_where_int32_m1" ~prec:Ops.int32 ~value:(-1.) ~taken:true ~folds:true;
+  let i = sym () in
+  let at = [| iter i |] in
+  let f_x = fresh_node ~prec:Ops.single "flt_wc_fx"
+  and f_y = fresh_node ~prec:Ops.single "flt_wc_fy"
+  and f_out = fresh_node ~prec:Ops.single "flt_wc_fout"
+  and h_y = fresh_node ~prec:Ops.half "flt_wc_hy"
+  and h_out = fresh_node ~prec:Ops.half "flt_wc_hout"
+  and i_x = fresh_node ~prec:Ops.int32 "flt_wc_ix"
+  and i_y = fresh_node ~prec:Ops.int32 "flt_wc_iy"
+  and i_out = fresh_node ~prec:Ops.int32 "flt_wc_iout"
+  and d_x = fresh_node ~prec:Ops.double "flt_wc_dx"
+  and d_y = fresh_node ~prec:Ops.double "flt_wc_dy"
+  and d_out = fresh_node ~prec:Ops.double "flt_wc_dout" in
+  let stays_unfolded code =
+    let s1 = LL.simplify_llc [] code in
+    count_where s1 = 1 && LL.equal s1 code && LL.equal s1 (LL.simplify_llc [] s1)
+  in
+  p "single subnormal Where condition stays unfolded"
+    (stays_unfolded
+       (loop_n i dim
+          (set f_out at
+             (LL.Ternop
+                ( Ops.Where,
+                  (c 0x1p-140, Ops.single),
+                  (get f_x at, Ops.single),
+                  (get f_y at, Ops.single) )))));
+  p "preserves_where_fold refuses bare 0.5 when dropped arm carries RNG pin"
+    (stays_unfolded
+       (loop_n i dim
+          (set h_out at
+             (LL.Ternop
+                (Ops.Where, (c 0.5, Ops.half), (get h_y at, Ops.half), (rng_draw, Ops.uint4x32))))));
+  p "preserves_where_fold refuses bare 0.5 when kept arm is C-int typed and dropped arm is not"
+    (stays_unfolded
+       (loop_n i dim
+          (set f_out at
+             (LL.Ternop
+                ( Ops.Where,
+                  (c 0.5, Ops.single),
+                  (binop_own Ops.Cmplt (get f_x at) (get f_y at), Ops.single),
+                  (get f_y at, Ops.single) )))));
+  p "preserves_where_fold refuses bare 0.5 when dropped arm is float_valued in int32 store"
+    (stays_unfolded
+       (loop_n i dim
+          (set i_out at
+             (LL.Ternop
+                ( Ops.Where,
+                  (c 0.5, Ops.single),
+                  (get i_x at, Ops.int32),
+                  (LL.Unop (Ops.Sin, (get i_y at, Ops.int32)), Ops.int32) )))));
+  p "preserves_where_fold refuses bare 0.5 when kept arm widens past double slot"
+    (stays_unfolded
+       (loop_n i dim
+          (set d_out at
+             (LL.Ternop
+                ( Ops.Where,
+                  (c 0.5, Ops.double),
+                  (LL.Unop (Ops.Tanh_approx, (get d_x at, Ops.double)), Ops.double),
+                  (get d_y at, Ops.double) )))));
+  let nested_ann =
+    LL.simplify_llc []
+      (loop_n i dim
+         (set f_out at
+            (LL.Ternop
+               ( Ops.Where,
+                 ( LL.Ternop
+                     ( Ops.Where,
+                       (c 0.5, Ops.single),
+                       (get f_x at, Ops.single),
+                       (get f_y at, Ops.single) ),
+                   Ops.double ),
+                 (get f_x at, Ops.single),
+                 (get f_y at, Ops.single) ))))
+  in
+  p "folded bare-constant Where keeps its own annotation for heterogeneous consumers"
+    (match find_set_rhs ~target:f_out nested_ann with
+    | Some (LL.Ternop (Ops.Where, (LL.Get (tn, _), prec), _, _)) ->
+        Tn.equal tn f_x && Ops.equal_prec prec Ops.double
+        && LL.equal nested_ann (LL.simplify_llc [] nested_ann)
+    | _ -> false);
+  p_all "ordinary integer and float 0/1 Where literals fold in one pass"
+    [ Ops.half; Ops.single; Ops.double ] ~f:(fun prec ->
+      let check v want_x =
+        let s1 =
+          LL.simplify_llc []
+            (loop_n i dim
+               (set f_out at
+                  (LL.Ternop
+                     (Ops.Where, (c v, prec), (get f_x at, Ops.single), (get f_y at, Ops.single)))))
+        in
+        count_where s1 = 0
+        && LL.equal s1 (LL.simplify_llc [] s1)
+        &&
+        match find_set_rhs ~target:f_out s1 with
+        | Some (LL.Get (tn, _)) -> Tn.equal tn (if want_x then f_x else f_y)
+        | _ -> false
+      in
+      check 0. false && check 1. true);
+  let b_cmp = fresh_node ~prec:Ops.int32 "flt_wc_bcmp" in
+  Tn.propose_bounds ~what:"fold_llc_types" b_cmp (Ir.Interval.of_int_range 0 3);
+  let cmp_folded =
+    LL.simplify_llc []
+      (loop_n i dim
+         (set f_out at
+            (LL.Ternop
+               ( Ops.Where,
+                 (LL.Binop (Ops.Cmplt, (get b_cmp at, Ops.int32), (c 10., Ops.int32)), Ops.int32),
+                 (get f_x at, Ops.single),
+                 (get f_y at, Ops.single) ))))
+  in
+  p "interval-decided comparison Where folds in one pass and settles bounds"
+    (count_where cmp_folded = 0
+    && LL.equal cmp_folded (LL.simplify_llc [] cmp_folded)
+    &&
+    match (find_set_rhs ~target:f_out cmp_folded, b_cmp.Tn.bounds) with
+    | Some (LL.Get (tn, _)), Tn.Bounds_settled _ -> Tn.equal tn f_x
+    | _ -> false);
+  p "out-of-range bare byte Where condition still raises Unrepresentable_integer_constant"
+    (match
+       LL.simplify_llc []
+         (loop_n i dim
+            (set f_out at
+               (LL.Ternop
+                  (Ops.Where, (c 300., Ops.byte), (get f_x at, Ops.single), (get f_y at, Ops.single)))))
+     with
+    | exception LL.Unrepresentable_integer_constant { tn; scope = None; prec; value } ->
+        Option.equal Tn.equal tn (Some f_out)
+        && Ops.equal_prec prec Ops.byte && Float.equal value 300.
+    | _ -> false);
+  let refused_fp16 code =
+    match LL.simplify_llc [] code with
+    | exception Utils.User_error msg -> String.is_substring msg ~substring:"is too big for FP16"
+    | _ -> false
+  in
+  p_all "fp16-cutoff bare half Where condition in half store is still refused" [ 70000.; 16380. ]
+    ~f:(fun v ->
+      refused_fp16
+        (loop_n i dim
+           (set h_out at
+              (LL.Ternop (Ops.Where, (c v, Ops.half), (get h_y at, Ops.half), (c 0., Ops.half))))));
+  let wide_half_cond =
+    LL.simplify_llc []
+      (loop_n i dim
+         (set f_out at
+            (LL.Ternop
+               (Ops.Where, (c 70000., Ops.half), (get f_x at, Ops.single), (get f_y at, Ops.single)))))
+  in
+  p "bare half 70000 Where condition in single store folds in one pass"
+    (count_where wide_half_cond = 0
+    && LL.equal wide_half_cond (LL.simplify_llc [] wide_half_cond)
+    &&
+    match find_set_rhs ~target:f_out wide_half_cond with
+    | Some (LL.Get (tn, _)) -> Tn.equal tn f_x
+    | _ -> false)
+
 let case_precision_agreement () =
   let sx = [| 1.; 2.; 3.; 4. |] and sy = [| 5.; 6.; 7.; 8. |] in
   let expected =
@@ -1328,4 +1526,5 @@ let () =
   case_precision_agreement ();
   case_guard_narrowing ();
   case_constant_unop ();
-  case_literal_truth ()
+  case_literal_truth ();
+  case_where_literal_condition ()
