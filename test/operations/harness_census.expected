@@ -194,7 +194,6 @@ tools/test-affected-tests-runner.sh	tools/prepush-rewrite.sh
 tools/test-affected-tests-runner.sh	tools/repeat-steps.sh
 tools/test-affected-tests-runner.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-runner.sh	tools/test-affected-tests-runner.sh
-tools/test-affected-tests-runner.sh	tools/test-harnesses.sh
 tools/test-affected-tests-runner.sh	tools/test-run.sh
 tools/test-affected-tests-sources.sh	scripts/harness-support.sh
 tools/test-affected-tests-sources.sh	tools/affected-tests.sh

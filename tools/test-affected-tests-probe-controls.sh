@@ -18,7 +18,6 @@ probe_fixture
 # the same tier: the list `tools/test-run.sh run` names siblings for when a hand-
 # written batch leaves them out. A base golden alone reaches only its own alias.
 if harness_leg 'sibling goldens'; then
-  probe_restore
   mkdir -p "$repo/p8" || exit 2
   cat >"$repo/p8/dune" <<'DUNE'
 (library (name sl) (modules sl))
@@ -60,12 +59,10 @@ DUNE
       report_mutant 0 "$siblings_label"
     else report_mutant 1 "$siblings_label" "exit $rc; $(cat "$out")"; fi
   fi
-  git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/p8" || exit 2
 fi
 # Literal dependencies (gh-ocannl-2304, gh-ocannl-2379): one stanza both names the script and
 # makes dune read it. A glob or source tree can also reach the script without naming it.
 if harness_leg 'literal dependencies'; then
-  probe_restore
   mkdir -p "$repo/p9/tree" "$repo/p9/alias-tree" "$repo/p9/wild" || exit 2
   cat >"$repo/p9/dune" <<'DUNE'
 (rule
@@ -198,7 +195,6 @@ DUNE
       report 0 "a shared include gives credit in $d"
     else report 1 "a shared include gives credit in $d" "exit $rc; stdout: $(cat "$out"); stderr: $(cat "$err")"; fi
   done
-  git_q reset -q --hard HEAD~2 && rm -rf "${repo:?}/p9" || exit 2
 fi
 # Probes that do not answer: an input the copy lacks (an ignored directory),
 # and a dune file including one. Each reads the change without the probe.
@@ -362,7 +358,6 @@ if harness_leg 'probe controls'; then
       report_mutant 0 "$probe_compare_label"
     else report_mutant 1 "$probe_compare_label" "mutant exit $rc; $(tr '\n' '|' <"$err")"; fi
   fi
-  probe_restore
 fi
 
 if harness_leg 'link_deps reach control'; then
@@ -376,7 +371,6 @@ if harness_leg 'link_deps reach control'; then
       expect_mutant "$link_label" 0 @p3/runtest-reads3 "$p3_scan"
     fi
   fi
-  probe_restore
 fi
 
 affected_close

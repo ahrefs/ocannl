@@ -130,7 +130,6 @@ if harness_leg 'probe dune edits'; then
   expect '--files names no revision, so a dune file keeps its whole directory' 0 $p3_all @p3/runtest-pc $p3_scan
   if grep -q 'its whole directory, because --files names no revision' "$err"; then report 0 'a dune file kept whole says why'
   else report 1 'a dune file kept whole says why' "$(cat "$err")"; fi
-  probe_restore
 fi
 leg_probe_merged_tree_dune_edits() {
   # gh-ocannl-2564: on a verified conflict-free two-parent merge (`MB..HEAD^2` inside the merged
@@ -144,7 +143,6 @@ leg_probe_merged_tree_dune_edits() {
   local ops_orig_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3'
 
   mfail() {
-    repo=$saved_repo
     rm -rf "$mrepo"
     harness_abandon "$1"
   }
@@ -350,7 +348,6 @@ DUNE
     report 1 '(e) same-stanza disjoint merge verdict is ok and names HEAD^1' "verdict=$verdict; $(tr '\n' '|' <"$err")"
   fi
 
-  repo=$saved_repo
   rm -rf "$mrepo"
 }
 harness_leg_run 'probe merged-tree dune edits' leg_probe_merged_tree_dune_edits
@@ -407,8 +404,6 @@ if harness_leg 'probe library split'; then
     if [ "$rc" = 0 ] && grep -qx @p7/t/runtest-p7c "$out"; then report_mutant 0 "$membership_label"
     else report_mutant 1 "$membership_label" "exit $rc; $(cat "$out")"; fi
   fi
-  git_q checkout -q -- p7/dune || exit 2
-  git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/p7" || exit 2
 fi
 
 affected_close

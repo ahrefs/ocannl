@@ -8,11 +8,21 @@
 # scripts/harness-support.sh's contract.
 #
 # This file holds the options, the fixture project every member starts from,
-# the helpers and controls, and, as functions, the fixtures that legs of more
-# than one member read (dune_shim, harness_fixture, probe_fixture): a member
-# calls the ones its legs need, ahead of them. A fixture one member reads sits
-# in that member. What this file names, every member reaches, so a script only
-# some legs run is named by their member and passed in (stage_runner).
+# the per-leg baseline reset, the helpers and controls, and, as functions, the
+# fixtures that legs of more than one member read (dune_shim, harness_fixture,
+# probe_fixture): a member calls the ones its legs need, ahead of them. A
+# fixture one member reads sits in that member. What this file names, every
+# member reaches, so a script only some legs run is named by their member and
+# passed in (stage_runner).
+#
+# Per-leg fixture baseline (gh-ocannl-2778): on the first selected leg of a
+# member (after its shared setup commits), this file records the branch, commit
+# and local git config of `$repo` (and of `$hrepo` when `harness_fixture` ran).
+# Before each subsequent selected leg, `harness_leg` restores `repo`/`hrepo`,
+# resets the recorded branch to that commit with a clean index and working tree,
+# removes stray local branches, and cleans untracked/ignored files (keeping
+# top-level `$repo/_build` so Dune stays warm). The ignored
+# `tools/affected-mutant.sh` is not a baseline change and is cleaned if left.
 #
 # Put --self-check before the shared options. It replaces each selected control's
 # literal edits to the fixture reader with identity edits and requires the same
@@ -55,6 +65,9 @@ export OCANNL_TOOL_FLEET_WORKER=none OCANNL_TOOL_TEST_RUNS=$TMP/runs
 export OCANNL_TOOL_AFFECTED_PROBE=0
 
 repo=$TMP/proj
+unset hrepo
+hrepo=''
+hfixture_registered=0
 mkdir -p "$repo/tools" "$repo/lib" "$repo/mid" "$repo/t1" "$repo/t2" "$repo/t3" "$repo/t4/sub" "$repo/t5" "$repo/t6" "$repo/t7" \
   "$repo/opt" "$repo/cfg" "$repo/docs" || exit 2
 cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
@@ -229,6 +242,84 @@ mutant_ignored() { # DIR
   mkdir -p "$1/.git/info" && printf '%s\n' '/tools/affected-mutant.sh' >>"$1/.git/info/exclude"
 }
 git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
+
+fixture_base_repo='' fixture_base_branch='' fixture_base_commit='' fixture_base_config=''
+hfixture_base_repo='' hfixture_base_branch='' hfixture_base_commit='' hfixture_base_config=''
+fixture_baseline_recorded=0
+
+_fixture_record_repo() { # DIR PREFIX KEEP_BUILD
+  local dir=$1 prefix=$2 keep_build=$3 branch commit dirty cfg_copy
+  branch=$(git -C "$dir" symbolic-ref --short HEAD 2>/dev/null) || return 1
+  commit=$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null) || return 1
+  dirty=$(git -C "$dir" status --porcelain --untracked-files=all 2>/dev/null) || return 1
+  if [ "$keep_build" = 1 ] && [ -n "$dirty" ]; then
+    dirty=$(printf '%s\n' "$dirty" | grep -v '^?? _build/' || true)
+  fi
+  if [ -n "$dirty" ]; then
+    printf 'test-affected-tests: fixture %s is not clean at baseline:\n%s\n' "$dir" "$dirty" >&2
+    return 1
+  fi
+  cfg_copy=$TMP/fixture-git-config-$prefix
+  cp "$dir/.git/config" "$cfg_copy" || return 1
+  printf -v "${prefix}_base_repo" '%s' "$dir"
+  printf -v "${prefix}_base_branch" '%s' "$branch"
+  printf -v "${prefix}_base_commit" '%s' "$commit"
+  printf -v "${prefix}_base_config" '%s' "$cfg_copy"
+}
+
+_fixture_reset_repo() { # DIR BRANCH COMMIT CFG_COPY KEEP_BUILD
+  local dir=$1 branch=$2 commit=$3 cfg_copy=$4 keep_build=$5 refs ref br
+  case $dir in "$TMP/"*) ;; *) return 1 ;; esac
+  [ -d "$dir/.git" ] || return 1
+  if [ -f "$cfg_copy" ] && ! cmp -s "$cfg_copy" "$dir/.git/config" 2>/dev/null; then
+    cp "$cfg_copy" "$dir/.git/config" || return 1
+  fi
+  git -C "$dir" checkout -q -f -B "$branch" "$commit" || return 1
+  git -C "$dir" reset -q --hard "$commit" || return 1
+  refs=$(git -C "$dir" for-each-ref --format='%(refname)' refs/heads) || return 1
+  while IFS= read -r ref; do
+    br=${ref#refs/heads/}
+    [ -z "$br" ] || [ "$br" = "$branch" ] || git -C "$dir" branch -q -D -- "$br" || return 1
+  done <<<"$refs"
+  if [ "$keep_build" = 1 ]; then
+    git -C "$dir" clean -qffdx -e /_build || return 1
+  else
+    git -C "$dir" clean -qffdx || return 1
+  fi
+}
+
+fixture_reset_for_leg() {
+  if [ "$fixture_baseline_recorded" = 0 ]; then
+    _fixture_record_repo "$repo" fixture 1 || return 1
+    if [ "$hfixture_registered" = 1 ]; then
+      _fixture_record_repo "$hrepo" hfixture 0 || return 1
+    fi
+    fixture_baseline_recorded=1
+    return 0
+  fi
+  repo=$fixture_base_repo
+  _fixture_reset_repo "$fixture_base_repo" "$fixture_base_branch" "$fixture_base_commit" "$fixture_base_config" 1 || return 1
+  if [ -n "$hfixture_base_repo" ]; then
+    hrepo=$hfixture_base_repo
+    _fixture_reset_repo "$hfixture_base_repo" "$hfixture_base_branch" "$hfixture_base_commit" "$hfixture_base_config" 0 || return 1
+  fi
+}
+
+_affected_orig_harness_leg_def=$(declare -f harness_leg) || exit 2
+case $_affected_orig_harness_leg_def in
+  'harness_leg '*) eval "_affected_harness_leg${_affected_orig_harness_leg_def#harness_leg}" ;;
+  *) echo 'test-affected-tests: unexpected declare -f harness_leg output' >&2; exit 2 ;;
+esac
+unset _affected_orig_harness_leg_def
+
+harness_leg() { # NAME
+  _affected_harness_leg "$1" || return 1
+  if ! fixture_reset_for_leg; then
+    echo "test-affected-tests: failed to reset fixture before leg '$1'" >&2
+    exit 2
+  fi
+  return 0
+}
 
 out=$TMP/out err=$TMP/err
 affected() { # ARGS... -> $out, $err, $rc
@@ -492,6 +583,7 @@ H
     git -C "$hrepo" add -A && git -C "$hrepo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm fixture ||
     exit 2
   cp "$hrepo/tools/test-c.sh" "$TMP/test-c.sh.orig" || exit 2
+  hfixture_registered=1
 }
 haffected() { # ARGS... -> $out, $err, $rc, run in the fixture with the recording dune first on PATH
   rc=0

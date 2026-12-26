@@ -75,9 +75,6 @@ if harness_leg 'source-only reach'; then
   printf '%s\n' '#!/usr/bin/env bash' "finish('./$stem.exe', b + 'test', 6, [])" >"$hrepo/tools/test-c.sh"
   haffected --harnesses --files "$sj"
   hexpect "the module's executable in a non-fixture call still reaches its harness ($sj)" 0 tools/test-c.sh
-  hc_restore
-  for f in "$ld" "$bd" "$rw" "$sj" "$od"; do unlink "$hrepo/$f" || exit 2; done
-  rmdir "$hrepo/${ld%/*}" "$hrepo/${bd%/*}" "$hrepo/${rw%/*}" "$hrepo/${sj%/*}" "$hrepo/${od%/*}" "$hrepo/test" || exit 2
 fi
 
 affected_close no-controls

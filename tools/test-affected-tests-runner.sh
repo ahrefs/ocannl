@@ -49,11 +49,9 @@ DUNE
     mv "$TMP/other" "$eager_dir/dune" && git_q commit -qm other-generator -- "$eager_dir/dune" || exit 2
   affected --referenced-only HEAD
   expect 'another generator writing the same target keeps the library whole' 0 @consumers/runtest-source @consumers/runtest-linked
-  git_q reset -q --hard HEAD~2 || exit 2
 fi
 
 if harness_leg 'comment-only library reach and merge plan'; then
-  comment_fixture_start=$(git_q rev-parse HEAD) || exit 2
   mkdir -p "$repo/comment_ranked" "$repo/test/training" || exit 2
   for i in $(seq 1 32); do
     printf '(test (name uses_%s) (modules uses_%s) (libraries core))\n' "$i" "$i" >>"$repo/comment_ranked/dune"
@@ -372,8 +370,6 @@ ML
      grep -qF 'affected: why @t1/runtest-t_leaf: LINK-ONLY: printed last' "$err"; then
     report 0 'an unknown-code owner (-open) stays link-only for a comment-only edit to its library'
   else report 1 'an unknown-code owner (-open) stays link-only for a comment-only edit to its library' "exit $rc, trailer $verdict; $(tail -n 8 "$err")"; fi
-
-  git_q reset -q --hard "$comment_fixture_start" || exit 2
 fi
 
 if harness_leg 'runner entry'; then
@@ -515,13 +511,11 @@ STUB
     if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: stubs/s.mli' "$err"; then report_mutant 0 "$stub_label"
     else report_mutant 1 "$stub_label" "mutant exit $rc; $(tr '\n' '|' <"$err")"; fi
   fi
-  rm -rf "${repo:?}/stubs" "${repo:?}/stubs2" "${repo:?}/tools/test-harnesses.sh" "${repo:?}/tools/test-h.sh"
 fi
 
 # From here on the reader has its probe: small projects of their own.
 unset OCANNL_TOOL_AFFECTED_PROBE
 if harness_leg 'targets-out and slow- alias backends'; then
-  saved_repo=$repo
   repo=$TMP/targets-slow-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/tests" || exit 2
   cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
@@ -1066,14 +1060,9 @@ DUNE
     report 1 'shared TARGETS_OPERAND_RE: missing definition in test-run.sh fails closed and preserves existing destination' \
       "exit $rc; file=$(cat "$comma_target" 2>&1); stderr=$(tail -n 3 "$err" | tr '\n' '|')"
   fi
-  cp "$TMP/ts-test-run.orig" "$repo/tools/test-run.sh" && chmod +x "$repo/tools/test-run.sh" || exit 2
-  rm -rf "$repo/tests,extra" "$comma_target"
-
-  repo=$saved_repo
 fi
 
 if harness_leg 'For_testing submodule descent and reach'; then
-  saved_repo=$repo
   repo=$TMP/ft-repo
   mkdir -p "$repo/tools" "$repo/ftlib" "$repo/ftppx" "$repo/fttests" "$repo/fttrain" || exit 2
   cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
@@ -1791,9 +1780,6 @@ DUNE
   else
     report 1 'negative control: a partially generated dependent library fails closed to ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
   fi
-  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_gen" || exit 2
-
-  repo=$saved_repo
 fi
 
 affected_close
