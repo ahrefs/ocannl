@@ -1,0 +1,137 @@
+open Ocannl.Operation.DSL_modules
+open Verdict.Claims
+module Train = Ocannl.Train
+
+let gradients loss inputs =
+  let grad (x, _) = (Option.get x.Tensor.diff).grad in
+  let requests = List.map (fun x -> (grad x, Ir.Tnode.Observe)) inputs in
+  let ctx, run =
+    Train.to_routine (Context.auto ()) ~requests Train.IDX.empty (Train.grad_update loss)
+  in
+  let ctx =
+    List.fold_left (fun ctx (x, values) -> Context.set_values ctx x.Tensor.value values) ctx inputs
+  in
+  let ctx = Context.run ctx run in
+  let result = List.map (fun x -> Context.get_values ctx (grad x)) inputs in
+  Context.release ctx;
+  result
+
+let run ~backend ~when_ name prec eps =
+  let leg = Verdict.leg ~when_ ~on:backend () in
+  let check ?(eps = eps) label got want =
+    in_leg ~leg
+      (name ^ " " ^ label)
+      (fun label -> p_close label (Lazy.force got) want ~tol:(fun x -> eps *. max 1. (abs_float x)))
+  in
+  Tensor.default_value_prec := prec;
+  Tensor.default_grad_prec := prec;
+  let leaf ?(batch_dims = []) l o =
+    (* A plain size-one axis is fixed. Only the broadcast basis admits a larger use site. *)
+    let output_axes =
+      List.map (fun d -> ((if d = 1 then Row.bcast_if_1 else Row.default_basis), d)) o
+    in
+    let data =
+      Ir.Ndarray.init_array ~debug:l prec
+        ~dims:(Array.of_list (batch_dims @ o))
+        ~padding:None
+        ~f:(fun _ -> 0.)
+    in
+    Tensor.init_term ~batch_alignment:`Prefix ~mutable_:true
+      ~init_data:(Ir.Assignments.Reshape data) ~grad_spec:Tensor.Require_grad ~label:[ l ]
+      ~batch_dims ~input_dims:[] ~output_axes ()
+  in
+  let weights ?(b = []) o values =
+    Tensor.term_init ~prec ~grad_spec:Prohibit_grad ~label:[ "upstream" ] ~batch_dims:b
+      ~output_dims:o ~input_dims:[] values ()
+  in
+  let upstream = [| 1.; 4.; 2.; 16. |] in
+  let scalar =
+    lazy
+      (let x = leaf "x" [ 2 ] in
+       let loss = TDSL.O.(!.0. + einsum1 "i=>" (!.1. /. x)) in
+       List.hd (gradients loss [ (x, [| 2.; 4. |]) ]))
+  in
+  check "scalar over vector" scalar [| -0.25; -0.0625 |];
+  (* Row-major oracles sum w / y and -w x / y² over the cells sharing each input. *)
+  let quotient ?spec label (xo, xs) (yo, ys) dx dy =
+    Verdict.case
+      (name ^ " " ^ label)
+      (fun () ->
+        let both =
+          lazy
+            (Tensor.unsafe_reinitialize ();
+             let x = leaf "x" xo and y = leaf "y" yo in
+             let z = TDSL.pointdiv ?spec x y () in
+             let w = weights [ 2; 2 ] upstream in
+             let loss = TDSL.O.(einsum1 "ij=>0" (z *. w)) in
+             gradients loss [ (x, xs); (y, ys) ])
+        in
+        check (label ^ ", gradient of x") (lazy (List.hd (Lazy.force both))) dx;
+        check (label ^ ", gradient of y") (lazy (List.nth (Lazy.force both) 1)) dy)
+  in
+  let matrix = ([ 2; 2 ], [| 2.; 4.; 8.; 16. |]) in
+  quotient "fewer axes" ([ 2 ], [| 2.; 8. |]) matrix [| 0.75; 2. |] [| -0.5; -2.; -0.0625; -0.5 |];
+  (* In FP32, 1 / tiny² overflows while (tiny / tiny) / tiny is finite. *)
+  let tiny = 0x1p-65 in
+  let small = ([ 2; 2 ], [| tiny; 4.; 8.; 16. |]) in
+  quotient "small divisor" small small [| 0x1p65; 1.; 0.25; 1. |] [| -0x1p65; -1.; -0.25; -1. |];
+  let column = ([ 2; 1 ], [| 2.; 8. |]) in
+  quotient "singleton axis" column matrix [| 1.5; 1.25 |] [| -0.5; -0.5; -0.25; -0.5 |];
+  let row = ([ 1; 2 ], [| 2.; 4. |]) in
+  quotient "two-way" column row [| 1.5; 5. |] [| -4.5; -8.5 |];
+  quotient "full numerator" matrix row [| 0.5; 1.; 1.; 4. |] [| -4.5; -17. |];
+  quotient ~spec:"ij;ji=>ij" "transposed" matrix matrix [| 0.5; 0.5; 0.5; 1. |]
+    [| -0.5; -1.; -0.25; -1. |];
+  let reduced =
+    lazy
+      (Tensor.unsafe_reinitialize ();
+       let dims, values = matrix in
+       let x = leaf "x" dims and y = leaf "y" dims in
+       let z = TDSL.pointdiv ~spec:"ij;ij=>i" x y () in
+       let w = weights [ 2 ] [| 1.; 4. |] in
+       let loss = TDSL.O.(einsum1 "i=>0" (z *. w)) in
+       List.hd (gradients loss [ (y, values); (x, values) ]))
+  in
+  check "row reduction denominator" reduced [| -0.5; -0.25; -0.5; -0.25 |];
+  Verdict.case (name ^ " batch only") (fun () ->
+      let batch_only =
+        lazy
+          (Tensor.unsafe_reinitialize ();
+           let x = leaf "x" [ 2 ] and y = leaf "y" ~batch_dims:[ 2 ] [] in
+           let w = weights ~b:[ 2 ] [ 2 ] upstream in
+           let loss = TDSL.O.(einsum1 "i|j=>0" (x /. y *. w)) in
+           List.hd (gradients loss [ (y, [| 2.; 4. |]); (x, [| 2.; 8. |]) ]))
+      in
+      check "batch-only denominator" batch_only [| -8.5; -8.25 |]);
+  Tensor.unsafe_reinitialize ();
+  let unary ?eps label op derivative =
+    let xs = [| 0.25; 1.; 4. |] in
+    let got =
+      lazy
+        (let x = leaf "x" [ 3 ] in
+         let w = weights [ 2; 3 ] [| 1.; 2.; 4.; 8.; 16.; 32. |] in
+         let loss = TDSL.O.(einsum1 "ij=>0" (op x *. w)) in
+         List.hd (gradients loss [ (x, xs) ]))
+    in
+    check ?eps (label ^ " before broadcast") got
+      (Array.map2 (fun x g -> g *. derivative x) xs [| 9.; 18.; 36. |])
+  in
+  unary "power" (fun x -> TDSL.O.(x **. 3.)) (fun x -> 3. *. x *. x);
+  unary "sin" (fun x -> TDSL.O.sin x) cos;
+  unary "cos" (fun x -> TDSL.O.cos x) (fun x -> -.sin x);
+  unary "log2" (fun x -> TDSL.O.log2 x) (fun x -> 1. /. (x *. log 2.));
+  unary "exp2" (fun x -> TDSL.O.exp2 x) (fun x -> log 2. *. (2. ** x));
+  unary "sqrt" (fun x -> TDSL.O.sqrt x) (fun x -> 0.5 /. sqrt x);
+  unary "recip" (fun x -> TDSL.O.recip x) (fun x -> -1. /. (x *. x));
+  unary "recip_sqrt" (fun x -> TDSL.O.recip_sqrt x) (fun x -> -0.5 /. (x *. sqrt x));
+  (* Tanh_approx uses tanhf even for FP64 on cc. *)
+  unary ~eps:1e-5 "tanh" (fun x -> TDSL.O.tanh x) (fun x -> 1. -. (tanh x ** 2.))
+
+let () =
+  let ctx = Context.auto () in
+  let backend = Context.backend_name ctx in
+  Printf.eprintf "quotient gradients on %s\n%!" backend;
+  let f64 = (Context.codegen_capabilities ctx).supports_f64 in
+  Context.release ctx;
+  run ~backend ~when_:true "FP32" Ir.Ops.single 1e-5;
+  run ~backend ~when_:f64 "FP64" Ir.Ops.double 1e-11

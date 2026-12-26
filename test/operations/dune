@@ -15459,6 +15459,15 @@
  (action
   (diff qkv_zero_init.expected qkv_zero_init-approximate.actual)))
 
+(test
+ (name quotient_broadcast_grads)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules quotient_broadcast_grads)
+ (libraries ocannl arrayjit.context arrayjit.verdict))
+
 ; gh-ocannl-2832: every registered ranking-score override refuses a malformed value with exit 64
 ; and its key name in a fresh process, before any device is opened.
 
