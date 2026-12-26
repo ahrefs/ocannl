@@ -690,6 +690,95 @@ grep -qxF 'STREAK: skipped on every known backend (2 consecutive sweeps): verdic
   <<<"$tsv_pass_box_out"
 absent 'skipped on every box' <<<"$tsv_pass_box_out"
 
+# Three parts of one commit advance each streak only once. The same reports
+# before the commit row was introduced alerted on the third part.
+part_dir=$tmp/streaks/parts
+mkdir "$part_dir"
+for i in 1 2 3; do
+  part_stamp=20261226T00000${i}Z
+  cp "$tmp/streaks/tsv/skip-fail-1.tsv" "$part_dir/$part_stamp-skip-coverage.tsv"
+  cp "$tmp/streaks/tsv/bypass-hit-1.tsv" "$part_dir/$part_stamp-bypass-rates.tsv"
+done
+part_rc=0
+parts_legacy=$("$streaks" --logs-dir "$part_dir") || part_rc=$?
+[ "$part_rc" -eq 1 ]
+grep -qxF 'result: ALERT -- 4 streak(s) reached 3 consecutive sweeps' <<<"$parts_legacy"
+for report in "$part_dir"/*.tsv; do
+  printf 'commit\t%040x\n' 1 >>"$report"
+done
+parts_one=$("$streaks" --logs-dir "$part_dir")
+grep -qxF 'result: CLEAR -- no streak reached 3 consecutive sweeps' <<<"$parts_one"
+
+# A unit reached again in a later part contributes both parts' counts to
+# the evidence, while the parts together add one to the streak.
+part_rc=0
+parts_combined=$("$streaks" --min-streak 2 \
+  --bypass-report "$tmp/streaks/tsv/bypass-hit-1.tsv" \
+  --bypass-report "$part_dir/20261226T000001Z-bypass-rates.tsv" \
+  --bypass-report "$part_dir/20261226T000002Z-bypass-rates.tsv") || part_rc=$?
+[ "$part_rc" -eq 1 ]
+grep -qxF 'STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/metal (4 of 4 bypassed, 0 checked)' \
+  <<<"$parts_combined"
+grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): verdict_skip_probe.exe: timing bound (median < 2x) (m4-max/cc 2 of 2, m4-max/metal 2 of 2)' \
+  <<<"$parts_combined"
+
+for i in 1 2; do
+  { cat "$tmp/streaks/tsv/skip-zero.tsv"; printf 'commit\t%040x\n' 1; } >"$part_dir/insufficient-$i.tsv"
+done
+parts_insufficient=$("$streaks" --skip-report "$part_dir/insufficient-1.tsv" \
+  --skip-report "$part_dir/insufficient-2.tsv" 2>"$part_dir/insufficient.err")
+grep -qxF 'result: CLEAR -- no streak reached 3 consecutive sweeps' <<<"$parts_insufficient"
+[ ! -s "$part_dir/insufficient.err" ]
+
+for i in 3 2; do
+  for family in skip-coverage bypass-rates; do
+    report=$part_dir/20261226T00000${i}Z-$family.tsv
+    sed '$d' "$report" >"$part_dir/records"
+    { cat "$part_dir/records"; printf 'commit\t%040x\n' "$i"; } >"$report"
+  done
+  if [ "$i" -eq 3 ]; then
+    part_rc=0
+    parts_two=$("$streaks" --min-streak 2 --logs-dir "$part_dir") || part_rc=$?
+    [ "$part_rc" -eq 1 ]
+    grep -qxF 'result: ALERT -- 4 streak(s) reached 2 consecutive sweeps' <<<"$parts_two"
+    [ "$(grep -c '(2 consecutive sweeps)' <<<"$parts_two")" -eq 4 ]
+  fi
+done
+part_rc=0
+parts_three=$("$streaks" --logs-dir "$part_dir") || part_rc=$?
+[ "$part_rc" -eq 1 ]
+grep -qxF 'result: ALERT -- 4 streak(s) reached 3 consecutive sweeps' <<<"$parts_three"
+
+# A checked claim clears regardless of part order. The checked unit and hit
+# unit differ here, so the unit streak survives the claim clearing.
+checked_part=$part_dir/bypass-checked.tsv
+{ cat "$tmp/streaks/tsv/bypass-zero-checked.tsv"; printf 'commit\t%040x\n' 3; } >"$checked_part"
+first_hit=$part_dir/20261226T000001Z-bypass-rates.tsv
+last_hit=$part_dir/20261226T000003Z-bypass-rates.tsv
+for order in before after; do
+  current_parts=(--bypass-report "$checked_part" --bypass-report "$last_hit")
+  if [ "$order" = after ]; then
+    current_parts=(--bypass-report "$last_hit" --bypass-report "$checked_part")
+  fi
+  part_rc=0
+  parts_checked=$("$streaks" --min-streak 2 --bypass-report "$first_hit" "${current_parts[@]}") ||
+    part_rc=$?
+  [ "$part_rc" -eq 1 ]
+  grep -qxF 'result: ALERT -- 1 streak(s) reached 2 consecutive sweeps' <<<"$parts_checked"
+  grep -qxF 'STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/metal (2 of 2 bypassed, 0 checked)' \
+    <<<"$parts_checked"
+done
+
+bad_commit=$part_dir/20261226T000004Z-bypass-rates.tsv
+{ sed '$d' "$last_hit"; printf 'commit\tshort\n'; } >"$bad_commit"
+cp "$tmp/streaks/tsv/bypass-hit-1.txt" "${bad_commit%.tsv}.txt"
+part_rc=0
+"$streaks" --logs-dir "$part_dir" --up-to 20261226T000004Z \
+  >"$part_dir/bad.out" 2>"$part_dir/bad.err" || part_rc=$?
+[ "$part_rc" -eq 2 ]
+[ ! -s "$part_dir/bad.out" ]
+grep -q 'expected a full commit SHA' "$part_dir/bad.err"
+
 # Directory discovery prefers .tsv over .txt per stamp and bridges legacy .txt
 # history into new .tsv summaries without splitting streaks or double-counting.
 mkdir -p "$tmp/streaks/mixed-dir"

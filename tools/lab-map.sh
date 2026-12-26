@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lab endpoint lookups and lock-contract checks, sourced by tools/sweep.sh.
 # The caller owns LAB_MAP, WAKE_LAB, LAB_HOSTS, LAB_LOCK_DIR and LAB_LANE_BOXES,
-# and provides ask_capped and die. Sourcing defines functions only.
+# and provides ask_capped (stderr in ASK_STDERR) and die. Sourcing defines functions only.
 
 # ------------------------------------------------------------------- the lab's endpoint map
 # Which box an ssh alias belongs to, and which alias reaches a box's native Ubuntu or its WSL guest,
@@ -110,11 +110,14 @@ lab_dest() { # box
 }
 
 lab_contract_check() { # -- sets LAB_CONTRACT; refuses the run on a broken contract
-  local box path want broken=
+  local box path want rc broken=
   [ -n "$LAB_LANE_BOXES" ] || return 0
   for box in $LAB_LANE_BOXES; do
     want=$LAB_LOCK_DIR/$box.lock
-    ask_capped path 60 "$WAKE_LAB" lock-path "$box" || path=
+    ask_capped path 60 "$WAKE_LAB" lock-path "$box" || {
+      rc=$?
+      die "$WAKE_LAB lock-path $box refused (exit $rc)${ASK_STDERR:+: $ASK_STDERR}"
+    }
     [ "$path" = "$want" ] ||
       broken="$broken; lock-path $box answers '$path' where a lane locks $want"
   done
