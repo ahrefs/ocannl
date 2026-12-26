@@ -90,7 +90,6 @@ let case ?(when_ = true) name ~expected ~twin run =
 
 let forward ?bindings ?launch_values y ~out_prec =
   Tn.update_prec y.Tensor.value out_prec;
-  Train.set_materialized y.Tensor.value;
   let ctx = Train.forward_once ?bindings ?launch_values (Context.auto ()) y in
   ((Context.get_values ctx y.Tensor.value).(0), ctx)
 
@@ -215,11 +214,11 @@ let cast_of_cast () =
       let inner = twin_of ~placement ~prec:Ops.half [| master |] in
       let outer = Ocannl.Operation.cast ~grad_spec:Tensor.If_needed inner () in
       Tn.update_prec outer.Tensor.value Ops.bfloat16;
-      (match placement with
-      | MP.Twin_auto -> ()
-      | Twin_virtual -> Train.set_virtual outer.Tensor.value
-      | Twin_materialized -> Train.set_materialized outer.Tensor.value);
-      outer)
+      match placement with
+      | MP.Twin_auto -> outer
+      | Twin_virtual -> Tensor.with_forward_requests [ (outer.Tensor.value, Require_virtual) ] outer
+      | Twin_materialized ->
+          Tensor.with_forward_requests [ (outer.Tensor.value, Materialize) ] outer)
     (fun ~label:_ t ->
       let%op y = t *. 3.0 in
       forward y ~out_prec:Ops.bfloat16)
@@ -259,7 +258,6 @@ let refresh () =
     (fun ~label t ->
       let%op y = (t *. 1.0) + (t *. 1.0) in
       Tn.update_prec y.Tensor.value Ops.single;
-      Train.set_materialized y.Tensor.value;
       let master = Set.choose_exn y.Tensor.params in
       let ctx = Train.init_params (Context.auto ()) IDX.empty y in
       let ctx, routine = Train.to_routine ctx IDX.empty (Train.forward y) in
@@ -288,11 +286,11 @@ let slice () =
       in
       let%op batch = xs @| batch_n in
       Tn.update_prec batch.Tensor.value prec;
-      (match placement with
-      | MP.Twin_auto -> ()
-      | Twin_virtual -> Train.set_virtual batch.Tensor.value
-      | Twin_materialized -> Train.set_materialized batch.Tensor.value);
-      batch)
+      match placement with
+      | MP.Twin_auto -> batch
+      | Twin_virtual -> Tensor.with_forward_requests [ (batch.Tensor.value, Require_virtual) ] batch
+      | Twin_materialized ->
+          Tensor.with_forward_requests [ (batch.Tensor.value, Materialize) ] batch)
     (fun ~label:_ t ->
       let%op y = t *. 3.0 in
       forward ~bindings ~launch_values:[ (batch_n, 1) ] y ~out_prec:prec)

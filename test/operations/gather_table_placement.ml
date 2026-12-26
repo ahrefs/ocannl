@@ -48,13 +48,13 @@ let () =
   let tbl = node "gtp_tbl" in
   let idx = node ~dims:[| 1 |] "gtp_idx" in
   let out = node ~dims:[| 1 |] "gtp_out" in
-  Ll_test.materialize idx;
-  Ll_test.materialize out;
   let k = Ll_test.sym () in
   let prog =
     Ll_test.seq (setter tbl k) (Ll_test.set_at out (Ll_test.fixed 0) (gather ~table:tbl ~idx))
   in
-  let o = Ll_test.optimize ~materialized:[ idx; out ] ~name:"gtp_only" prog in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:[ idx; out ] ~name:"gtp_only" prog
+  in
   p "a gather table left undecided is materialized by the gather" (Ll_test.known_non_virtual o tbl);
   let got =
     Ll_test.execute ~name:"gtp_only" o
@@ -73,15 +73,16 @@ let () =
   let tbl2 = node "gtp_tbl2" in
   let idx2 = node ~dims:[| 1 |] "gtp_idx2" in
   let out2 = node ~dims:[| 1 |] "gtp_out2" in
-  Ll_test.materialize idx2;
-  Ll_test.materialize out2;
   let k2 = Ll_test.sym () in
   let prog2 =
     Ll_test.seq (setter tbl2 k2)
       (Ll_test.set_at out2 (Ll_test.fixed 0)
          (Ll_test.add (Ll_test.get tbl2 [| Ll_test.fixed 1 |]) (gather ~table:tbl2 ~idx:idx2)))
   in
-  let o2 = Ll_test.optimize ~materialized:[ idx2; out2 ] ~name:"gtp_both" prog2 in
+  let o2 =
+    Ll_test.optimize ~requests:(Ll_test.stored out2) ~materialized:[ idx2; out2 ] ~name:"gtp_both"
+      prog2
+  in
   p "a table read both plainly and as a gather table is materialized"
     (Ll_test.known_non_virtual o2 tbl2);
   let got2 =
@@ -96,16 +97,16 @@ let () =
   let tbl3 = node "gtp_tbl3" in
   let idx3 = node ~dims:[| 1 |] "gtp_idx3" in
   let out3 = node ~dims:[| 1 |] "gtp_out3" in
-  Ll_test.virtualize tbl3;
-  Ll_test.materialize idx3;
-  Ll_test.materialize out3;
   let k3 = Ll_test.sym () in
   let prog3 =
     Ll_test.seq (setter tbl3 k3)
       (Ll_test.set_at out3 (Ll_test.fixed 0) (gather ~table:tbl3 ~idx:idx3))
   in
   let rejection =
-    match Ll_test.optimize ~materialized:[ idx3; out3 ] ~name:"gtp_virtual" prog3 with
+    match
+      Ll_test.optimize ~requests:(Ll_test.inlined tbl3) ~materialized:[ idx3; out3 ]
+        ~name:"gtp_virtual" prog3
+    with
     | (_ : LL.optimized) -> None
     | exception Utils.User_error msg -> Some msg
   in

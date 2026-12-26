@@ -188,7 +188,6 @@ let () =
 
   (* --- Unscheduled reference --- *)
   let%op d_ref = w * x in
-  Train.set_materialized d_ref.Tensor.value;
   let ref_comp = named "hbln_ref" (Train.forward d_ref) in
   let ctx_ref = Context.auto () in
   let ctx_ref, routine_ref =
@@ -202,7 +201,6 @@ let () =
 
   let run_tiled ~name ~bm ~bn ~bk ~tm ~tn =
     let%op d_tiled = w * x in
-    Train.set_materialized d_tiled.Tensor.value;
     let tiled_comp = named name (Train.forward d_tiled) in
     let ctx_t = Context.auto () in
     let ctx_t, routine_t =
@@ -295,7 +293,6 @@ let () =
   in
   let mk = Ll_test.node_factory ~first_id:980_000_000 ~dims:[| 16 |] () in
   let out_tn = mk "out" in
-  Ll_test.materialize out_tn;
   let tile_tn = mk "tile" in
   let wg_i = Ll_test.sym () in
   let outer_k = Ll_test.sym () in

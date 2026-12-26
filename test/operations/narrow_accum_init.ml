@@ -56,15 +56,13 @@ let accumulator ~prec ~src_prec ~init placement =
   let v = NTDSL.init ~l:"v" ~prec ~o:[ 2; 2 ] ~f:(fun idcs -> updates.(idcs.(1))) () in
   let s = init_then_sum src v () in
   Tn.update_prec s.Tensor.value prec;
-  (match placement with
-  | Virtual -> Train.set_virtual s.Tensor.value
-  | Materialized -> Train.set_materialized s.Tensor.value
-  | Auto -> ());
-  s
+  match placement with
+  | Virtual -> Tensor.with_forward_requests [ (s.Tensor.value, Require_virtual) ] s
+  | Materialized -> Tensor.with_forward_requests [ (s.Tensor.value, Materialize) ] s
+  | Auto -> s
 
 let forward y ~out_prec =
   Tn.update_prec y.Tensor.value out_prec;
-  Train.set_materialized y.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) y in
   ((Context.get_values ctx y.Tensor.value).(0), ctx)
 

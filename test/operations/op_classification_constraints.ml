@@ -85,9 +85,12 @@ let () =
       ]
   in
   let outputs = List.concat_map cases ~f:(fun (_, a, b) -> a @ b) in
-  List.iter outputs ~f:(fun t -> Train.set_materialized t.Tensor.value);
+  let requests =
+    List.concat_map outputs ~f:(fun t ->
+        [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ])
+  in
   let combined = List.reduce_exn outputs ~f:TDSL.O.add in
-  let ctx = Train.forward_once (Context.cpu ()) combined in
+  let ctx = Train.forward_once ~requests (Context.cpu ()) combined in
   List.iter cases ~f:(fun (name, a, b) ->
       let pairs = List.zip_exn a b in
       p_all (name ^ " values agree") pairs ~f:(fun (a, b) ->

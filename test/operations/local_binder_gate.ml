@@ -23,8 +23,6 @@ let cell = [| fixed 0 |]
    the placements of every row's hand-scoped routine. *)
 let program name =
   let a = mk (name ^ "_a") and b = mk (name ^ "_b") and out = mk (name ^ "_out") in
-  List.iter [ a; b ] ~f:virtualize;
-  materialize out;
   let raw =
     LL.unflat_lines
       [
@@ -33,15 +31,15 @@ let program name =
         set out cell (add (get a cell) (get b cell));
       ]
   in
-  (a, b, out, raw)
+  (a, b, out, (inlined a @ inlined b @ stored out, raw))
 
 (* The gate's spelling of a local over the node labelled [label]. *)
 let local (id : LL.scope_id) label = "v" ^ Int.to_string id.scope_id ^ "_" ^ label
 
 (* Compiles [scoped] and claims the gate refused it, naming each of [naming]. The text goes to
    stderr: it spells scope ids, which are minted from a process-wide counter. *)
-let refused ?validate_scans name ~raw ~naming scoped =
-  let o = optimize_scoped ?validate_scans ~name ~raw scoped in
+let refused ?validate_scans name ~raw:(requests, raw) ~naming scoped =
+  let o = optimize_scoped ~requests ?validate_scans ~name ~raw scoped in
   let msg = match link ~name o with _ -> "compiled" | exception Invalid_argument msg -> msg in
   Stdio.eprintf "%s (not part of the golden): %s\n%!" name msg;
   p
@@ -51,8 +49,8 @@ let refused ?validate_scans name ~raw ~naming scoped =
     ~f:(fun substring -> String.is_substring msg ~substring)
 
 (* Compiles and runs [scoped], claiming the gate let it through and [out] holds [want]. *)
-let accepted name ~raw ~out ~want scoped =
-  let o = optimize_scoped ~name ~raw scoped in
+let accepted name ~raw:(requests, raw) ~out ~want scoped =
+  let o = optimize_scoped ~requests ~name ~raw scoped in
   let got = execute ~name o ~seed:[ (out, blank 1) ] ~read:[ out ] in
   p (name ^ ": the gate leaves it alone, and it runs") (same got [ [| want |] ])
 

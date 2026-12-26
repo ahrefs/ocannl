@@ -28,7 +28,7 @@ let render (id : LL.scope_id) =
   let proc : LL.optimized =
     {
       traced_store = Map.empty (module Tn);
-      optimize_ctx = LL.empty_optimize_ctx ();
+      optimize_ctx = B.admit ~requests:(B.inlined id.tn) (LL.empty_optimize_ctx ());
       llc;
       merge_node = None;
       workgroup_shared = Set.empty (module Tn);
@@ -49,7 +49,6 @@ let render (id : LL.scope_id) =
 
 let () =
   let tn = B.node_factory ~first_id:0 ~dims:[||] () "z" in
-  B.virtualize tn;
   let short = render { tn; scope_id = 9 } in
   let wide = render { tn; scope_id = 10000 } in
   let pretty_lines batch = List.length (String.split_lines (batch.Driver.assemble [ 0 ])) in

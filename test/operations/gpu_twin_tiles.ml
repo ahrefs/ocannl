@@ -31,8 +31,9 @@ let product ~materialized =
     let t = NTDSL.init ~l:label ~prec:Ir.Ops.single ~i:[ n ] ~o:[ n ] ~f () in
     let c = Operation.cast ~grad_spec:Tensor.Prohibit_grad t () in
     Ir.Tnode.update_prec c.Tensor.value Ir.Ops.half;
-    (if materialized then Train.set_materialized else Train.set_virtual) c.Tensor.value;
-    c
+    Tensor.with_forward_requests
+      [ (c.Tensor.value, if materialized then Materialize else Require_virtual) ]
+      c
   in
   let a = input "gtt_a" a_values and b = input "gtt_b" b_values in
   let%op c = a * b in

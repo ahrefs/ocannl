@@ -60,10 +60,24 @@ let () =
   let grad t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad in
   List.iter [ z; y ] ~f:(fun t -> Tn.update_prec t.Tensor.value Ir.Ops.half);
   List.iter [ x; w; z; y ] ~f:(fun t -> Tn.update_prec (grad t) Ir.Ops.half);
-  List.iter [ x; w; z; y ] ~f:(fun t ->
-      Train.set_materialized t.Tensor.value;
-      Train.set_materialized (grad t));
-  let ctx = Train.update_once ctx loss in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (z.Tensor.value, Materialize);
+          (z.Tensor.value, Observe);
+          (y.Tensor.value, Materialize);
+          (y.Tensor.value, Observe);
+          (grad z, Materialize);
+          (grad z, Observe);
+          (grad x, Materialize);
+          (grad x, Observe);
+          (grad w, Materialize);
+          (grad w, Observe);
+          (grad y, Materialize);
+        ]
+      ctx loss
+  in
   (* z = [0.5; -1; 0; 2], y = relu z = [0.5; 0; 0; 2], loss = 2.5, y.grad = 1 everywhere. The gate
      is strict, so z.grad = [1; 0; 0; 1] -- the zero entry is closed. *)
   show ctx "z" z.Tensor.value;

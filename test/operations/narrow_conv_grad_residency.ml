@@ -56,9 +56,8 @@ let gradient ~stride prec =
   let grad (t : Tensor.t) = (Option.value_exn t.diff).Tensor.grad in
   let dx = grad x in
   Tn.update_prec dx prec;
-  Train.set_materialized dx;
-  Train.set_materialized (grad y);
-  (Train.grad_update ~accum_steps:1 loss, dx)
+  ( Train.grad_update ~accum_steps:1 loss |> Ir.Assignments.with_requests [ (grad y, Materialize) ],
+    dx )
 
 type schedule = Privatized | Split_privatized | Split_unrolled
 
@@ -237,9 +236,8 @@ let gradient_2d g prec =
   let grad (t : Tensor.t) = (Option.value_exn t.diff).Tensor.grad in
   let dx = grad x in
   Tn.update_prec dx prec;
-  Train.set_materialized dx;
-  Train.set_materialized (grad y);
-  (Train.grad_update ~accum_steps:1 loss, dx)
+  ( Train.grad_update ~accum_steps:1 loss |> Ir.Assignments.with_requests [ (grad y, Materialize) ],
+    dx )
 
 let run_fixture_2d g ~initial ~tag ?(privatize = false) prec =
   let comp, dx = gradient_2d g prec in
@@ -404,7 +402,6 @@ let () =
   let check_guarded_fp8 ~label ~first_id ~dims ~initial ~untouched ~updated ~expected_sunk_paths
       ~build () =
     let out = node_factory ~prec:Ir.Ops.fp8 ~first_id ~dims () ("ncgr_guarded_fp8_" ^ label) in
-    materialize out;
     let source = build out in
     let sunk = LL.sink_narrow_reduction_loops source in
     let _, reference =
@@ -500,7 +497,6 @@ let () =
       in
       let d = sym () and i = sym () in
       let out = node_factory ~prec:Ir.Ops.fp8 ~first_id:24795 ~dims:[| 3 |] () "ncgr_fp8_wide" in
-      materialize out;
       let cell = iter i in
       (* Guard [d < 4 * i - 4]: cells 0 and 1 receive zero updates; cell 2 receives four updates of
          0.5 onto 8.0 (0x48). *)

@@ -80,16 +80,7 @@ let next_id = ref 2412000
 let mk_node prec dims label =
   let id = !next_id in
   next_id := id + 10;
-  let tn = Ll_test.node_factory ~prec ~first_id:id ~dims () label in
-  Ll_test.materialize tn;
-  tn
-
-let mk_virtual prec dims label =
-  let id = !next_id in
-  next_id := id + 10;
-  let tn = Ll_test.node_factory ~prec ~first_id:id ~dims () label in
-  Ll_test.virtualize tn;
-  tn
+  Ll_test.node_factory ~prec ~first_id:id ~dims () label
 
 let bits_equal a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
@@ -131,7 +122,11 @@ let () =
             ]
         in
         let name = "lbs_good_" ^ ps in
-        let opt_good = Ll_test.optimize ~materialized:[ out_good; ref_out ] ~name llc_good in
+        let opt_good =
+          Ll_test.optimize
+            ~requests:(Ll_test.stored out_good @ Ll_test.stored ref_out)
+            ~materialized:[ out_good; ref_out ] ~name llc_good
+        in
         (* Distinct seeds on the two buffers so any skipped store shows up as a mismatch. *)
         let seed =
           [ (out_good, Array.create ~len:lanes 0.); (ref_out, Array.create ~len:lanes 1.) ]
@@ -175,7 +170,7 @@ let () =
   (* Valid: half draw (8 lanes) inside a Local_scope stored to a single node (4 lanes). *)
   let out = mk_node Ops.single [| 8 |] "lbs_scope_ok_out" in
   let ref_out = mk_node Ops.half [| 8 |] "lbs_scope_ok_ref" in
-  let u = mk_virtual Ops.half [| 8 |] "lbs_scope_ok_u" in
+  let u = mk_node Ops.half [| 8 |] "lbs_scope_ok_u" in
   let i = Ll_test.sym () in
   let scoped = Ll_test.scope ~orig_indices:[| Ll_test.iter i |] u (lane_extract (mod_lane i 8)) in
   let llc =
@@ -186,7 +181,11 @@ let () =
         Ll_test.loop_n i 8 (Ll_test.set_at out (Ll_test.iter i) scoped);
       ]
   in
-  let opt = Ll_test.optimize ~materialized:[ out; ref_out ] ~name:"lbs_scope_ok" llc in
+  let opt =
+    Ll_test.optimize
+      ~requests:(Ll_test.inlined u @ Ll_test.stored out @ Ll_test.stored ref_out)
+      ~materialized:[ out; ref_out ] ~name:"lbs_scope_ok" llc
+  in
   let values, ref_values =
     match
       Ll_test.execute ~name:"lbs_scope_ok" opt
@@ -202,13 +201,16 @@ let () =
     && List.length (List.dedup_and_sort (Array.to_list values) ~compare:Float.compare) > 1);
   (* Invalid: single Local_scope (4 lanes) with modulus 8 inside a half store (8 lanes). *)
   let out_bad = mk_node Ops.half [| 8 |] "lbs_scope_bad_out" in
-  let u_bad = mk_virtual Ops.single [| 8 |] "lbs_scope_bad_u" in
+  let u_bad = mk_node Ops.single [| 8 |] "lbs_scope_bad_u" in
   let i_bad = Ll_test.sym () in
   let scoped_bad =
     Ll_test.scope ~orig_indices:[| Ll_test.iter i_bad |] u_bad (lane_extract (mod_lane i_bad 8))
   in
   let llc_bad = Ll_test.loop_n i_bad 8 (Ll_test.set_at out_bad (Ll_test.iter i_bad) scoped_bad) in
-  let opt_bad = Ll_test.optimize ~materialized:[ out_bad ] ~name:"lbs_scope_bad" llc_bad in
+  let opt_bad =
+    Ll_test.optimize ~requests:(Ll_test.inlined u_bad) ~materialized:[ out_bad ]
+      ~name:"lbs_scope_bad" llc_bad
+  in
   check_refused "single Local_scope with modulus 8 inside half store is refused statically"
     ~needles:
       [
@@ -229,7 +231,10 @@ let () =
       (Ll_test.set_at out_ok (Ll_test.iter i_ok)
          (LL.Binop (Ops.Add, (lane_extract (mod_lane i_ok 8), Ops.half), (LL.Constant 1., Ops.half))))
   in
-  let opt_ok = Ll_test.optimize ~materialized:[ out_ok ] ~name:"lbs_arith_half_ok" llc_ok in
+  let opt_ok =
+    Ll_test.optimize ~requests:(Ll_test.stored out_ok) ~materialized:[ out_ok ]
+      ~name:"lbs_arith_half_ok" llc_ok
+  in
   let values =
     match
       Ll_test.execute ~name:"lbs_arith_half_ok" opt_ok
@@ -277,7 +282,11 @@ let () =
              (lane_extract (Ll_test.get idx_buf [| Ll_test.iter i |])));
       ]
   in
-  let opt = Ll_test.optimize ~materialized:[ out; ref_out; idx_buf ] ~name:"lbs_dyn" llc in
+  let opt =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored out @ Ll_test.stored ref_out)
+      ~materialized:[ out; ref_out; idx_buf ] ~name:"lbs_dyn" llc
+  in
   let values, ref_values =
     match
       Ll_test.execute ~name:"lbs_dyn" opt
@@ -326,7 +335,9 @@ let () =
       ]
   in
   let raw =
-    Ll_test.optimize_scoped ~materialized:[ out; ref_out ] ~name:"lbs_proj" ~raw:safe proj
+    Ll_test.optimize_scoped
+      ~requests:(Ll_test.stored out @ Ll_test.stored ref_out)
+      ~materialized:[ out; ref_out ] ~name:"lbs_proj" ~raw:safe proj
   in
   let values, ref_values =
     match
@@ -446,7 +457,11 @@ let () =
       (Ll_test.loop_n ~axis col 8 (Ll_test.set out [| Ll_test.iter row; Ll_test.iter col |] rhs))
   in
   let llc = LL.unflat_lines [ build LL.Vectorized out_vec; build LL.Serial out_ser ] in
-  let opt = Ll_test.optimize ~materialized:[ x; out_vec; out_ser ] ~name:"lbs_vec_bf16" llc in
+  let opt =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored out_vec @ Ll_test.stored out_ser)
+      ~materialized:[ x; out_vec; out_ser ] ~name:"lbs_vec_bf16" llc
+  in
   let seed =
     [
       (x, Array.init 8 ~f:(fun j -> Float.of_int (j + 1)));
@@ -495,7 +510,7 @@ let () =
     let ctx = Context.auto () in
     let draw = TDSL.uniform () ~output_dims:[ Array.length tags ] () in
     Tn.update_prec draw.value prec;
-    if materialized then Ocannl.Train.set_materialized draw.value;
+    let requests = if materialized then [ (draw.value, Tn.Materialize) ] else [] in
     let cond =
       if compare_draw then (
         let cmp = TDSL.lt draw (Tensor.number 0.5) () in
@@ -507,7 +522,7 @@ let () =
     let no = Tensor.term_init ~prec (Array.map tags ~f:Float.neg) () in
     let out = TDSL.where ~label:[ name ] cond yes no () in
     Tn.update_prec out.value prec;
-    let ctx = Ocannl.Train.forward_once ctx out in
+    let ctx = Ocannl.Train.forward_once ~requests ctx out in
     let virtual_ = Tn.Placements.known_virtual (Context.placements ctx) draw.value in
     (virtual_, Context.get_values ctx out.value)
   in

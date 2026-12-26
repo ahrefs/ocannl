@@ -225,17 +225,16 @@ let () =
       ~f:(fun idcs -> src_value idcs.(0) idcs.(1))
       ()
   in
-  Train.set_materialized src.Tensor.value;
   let%op mid = src *. 2.0 in
   (* Read column-major while [mid] was written row-major, so the array survives to the frame. *)
   let%op col_sums = mid ++ "ij => j" in
-  Train.set_materialized col_sums.Tensor.value;
   let%op total = col_sums ++ "j => 0" in
   (* A routine-local intermediate the fissioned candidates promote to device memory. *)
   let comp =
-    Ir.Assignments.For_tests.with_seed_proposals
-      [ (mid.Tensor.value, `Local, Site "991:test-setup") ]
-      (Train.forward total)
+    Train.forward total
+    |> Ir.Assignments.with_requests
+         [ (src.Tensor.value, Materialize); (col_sums.Tensor.value, Materialize) ]
+    |> Test_utils.with_scratch_proposals ~locals:[ mid.Tensor.value ]
   in
   let arm () =
     injected := None;

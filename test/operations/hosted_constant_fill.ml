@@ -102,11 +102,10 @@ let () =
       Printf.sprintf "got [%s]"
         (String.concat ~sep:"; " (Array.to_list (Array.map values2 ~f:Float.to_string))));
   (* Part 3 (gh-633 review round 1, both P2s): a 1-element zero literal broadcast to a matmul
-     operand lowers as whole-node [Zero_out] with the default size limit, and
-     [Train.set_materialized] flips the node's intent from [Effectively_constant] to [On_device], so
-     eligibility must ride the persistent literal kind. Under the same hardware-annotating schedule,
-     the [Zero_out] used to be rejected outright by [validate_parallel]'s multi-threaded-kernel
-     rule.
+     operand lowers as whole-node [Zero_out] with the default size limit. The storage request must
+     leave its persistent literal kind eligible for a link-time upload. Under the same
+     hardware-annotating schedule, the [Zero_out] used to be rejected outright by the
+     multi-threaded-kernel rule.
 
      A zero constant's CONTENT cannot discriminate by value — its expected cells equal the
      allocator/init sentinel by design (review round 2) — so the mechanism is asserted structurally:
@@ -121,7 +120,6 @@ let () =
      correctness of the upload machinery itself rides parts 1-2's nonzero constants, which share
      it. *)
   let mz = TDSL.ndarray [| 0. |] ~label:[ "mz" ] ~input_dims:[ k ] ~output_dims:[ m ] () in
-  Train.set_materialized mz.Tensor.value;
   let%op mc3 = (ma + mz) * mb in
   let comp3 = named "mm_zero_hosted" (Train.forward mc3) in
   let ctx3 = Context.auto () in
@@ -131,7 +129,10 @@ let () =
     grid_workgroup_schedule ~mc:mc3.Tensor.value opt
   in
   let ctx3, routine3 =
-    Context.compile ~lowered_transform:(fun o -> [ transform3 o ]) ctx3 comp3 Ir.Indexing.Empty
+    Context.compile
+      ~requests:[ (mz.Tensor.value, Materialize) ]
+      ~lowered_transform:(fun o -> [ transform3 o ])
+      ctx3 comp3 Ir.Indexing.Empty
   in
   let ctx3 = Context.run (prefill ctx3 mc3.Tensor.value) routine3 in
   let values3 = Context.get_values ctx3 mc3.Tensor.value in

@@ -58,12 +58,7 @@ let mk = node_factory ~first_id:16690 ~dims:[| 1 |] ()
 let floats bytes = bytes / 4
 let big_elems = floats (12 * 1024 * 1024)
 let grid_extent = 2
-
-let scratch label n =
-  let tn = mk ~dims:[| n |] label in
-  Tn.update_memory_mode tn Tn.Local (Site "99:test-setup");
-  tn
-
+let scratch label n = mk ~dims:[| n |] label
 let rev ~n x = aff [ (-1, x) ] (n - 1)
 
 (* The function-scope legs: each tile, of its own extent [n_t], holds [1 + x] at [x]; the output, of
@@ -72,7 +67,6 @@ let routine ~name tiles =
   let extent t = (Tn.dims_array t).(0) in
   let m = List.fold tiles ~init:Int.max_value ~f:(fun acc t -> min acc (extent t)) in
   let out = mk ~dims:[| m |] (name ^ "_out") in
-  materialize out;
   let fills =
     List.map tiles ~f:(fun t ->
         let x = sym () in
@@ -90,7 +84,7 @@ let routine ~name tiles =
     Array.init m ~f:(fun y ->
         Float.of_int (List.sum (module Int) tiles ~f:(fun t -> 1 + (extent t - 1 - y))))
   in
-  (optimize ~materialized:[ out ] ~name llc, out, want)
+  (optimize ~requests:(stored out) ~locals:tiles ~materialized:[ out ] ~name llc, out, want)
 
 (* The Grid legs: under a [Grid] loop over [g], the privatized tile holds [1 + 10 g + x] at [x],
    rewritten wholly by each iteration before it is read; the output at [g, x] is its cell [n - 1 -
@@ -100,8 +94,6 @@ let routine ~name tiles =
 let grid_routine ~name tile ~n =
   let out = mk ~dims:[| grid_extent; n |] (name ^ "_out") in
   let lead = mk ~dims:[| grid_extent |] (name ^ "_lead") in
-  materialize out;
-  materialize lead;
   let g = sym () and x = sym () and y = sym () and z = sym () in
   let llc =
     seq
@@ -116,7 +108,11 @@ let grid_routine ~name tile ~n =
         let g = cell / n and x = cell % n in
         Float.of_int (1 + (10 * g) + (n - 1 - x)))
   in
-  (optimize ~materialized:[ out ] ~name llc, out, want)
+  ( optimize
+      ~requests:((lead, Ir.Tnode.Materialize) :: stored out)
+      ~locals:[ tile ] ~materialized:[ out ] ~name llc,
+    out,
+    want )
 
 (* The emitted forms of a tile, by its identifier (its label: each is unique in its routine and
    clear of every reserved name; every tile is single precision), read structurally
@@ -233,8 +229,6 @@ let pair_leg ~mint =
   let first = scratch (name ^ "_first") n in
   let out = mk ~dims:[| grid_extent; n |] (name ^ "_out") in
   let lead = mk ~dims:[| grid_extent |] (name ^ "_lead") in
-  materialize out;
-  materialize lead;
   let g = sym () and x1 = sym () and x2 = sym () and y = sym () and z = sym () in
   let llc =
     seq
@@ -254,7 +248,14 @@ let pair_leg ~mint =
         let g = cell / n and x = cell % n in
         Float.of_int (100 + (2 * (1 + (10 * g) + (n - 1 - x)))))
   in
-  let src, got, want = run_leg ~name (optimize ~materialized:[ out ] ~name llc, out, want) in
+  let src, got, want =
+    run_leg ~name
+      ( optimize
+          ~requests:((lead, Ir.Tnode.Materialize) :: stored out)
+          ~locals:[ first; second ] ~materialized:[ out ] ~name llc,
+        out,
+        want )
+  in
   (* The renderer's table, replayed: keyed by uid, filled in access order. *)
   let table_first_ahead =
     let table = Hashtbl.create (module Int) in

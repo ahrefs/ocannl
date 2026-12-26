@@ -435,7 +435,6 @@ let () =
   (* Uniform: rows j < 3 of a [4; 128] input, summed into a seeded [s]; row 3 keeps its seed. *)
   let rows = 4 and n = 128 in
   let v = wnode ~dims:[| rows; n |] "wg_v" and s = wnode ~dims:[| rows |] "wg_s" in
-  List.iter [ v; s ] ~f:L.materialize;
   let v_of j i = Float.of_int (((j * 7) + (i * 3)) % 11) -. 5. in
   let s_seed = [| 0.5; 1.5; 2.5; -7. |] in
   let row_sum j = List.sum (module Float) (List.range 0 n) ~f:(v_of j) in
@@ -454,7 +453,7 @@ let () =
   in
   let name = "wshfl_grid_guard" in
   let o =
-    L.optimize_scoped ~materialized:[ v; s ] ~name
+    L.optimize_scoped ~requests:(Ll_test.stored s) ~materialized:[ v; s ] ~name
       ~raw:(nest ~grid:LL.Serial ~reduce:LL.Serial)
       (nest ~grid:LL.Grid ~reduce:LL.Workgroup_reduce)
   in
@@ -487,8 +486,6 @@ let () =
      so: {!Ll_test.lt}'s index-precision annotation would be refused there (gh-ocannl-1709). *)
   let n = 128 in
   let u = wnode ~dims:[| n |] "wf_u" and acc = wnode "wf_acc" and flag_node = wnode "wf_flag" in
-  List.iter [ u; acc ] ~f:L.materialize;
-  L.virtualize flag_node;
   let flag = LL.get_scope flag_node and i = L.sym () in
   let tree ~i reduce =
     L.loop_n ~axis:reduce i n (L.set_at acc f0 (L.add (L.get acc [| f0 |]) (L.get u [| it i |])))
@@ -508,7 +505,7 @@ let () =
   in
   let name = "wshfl_flag_guard" in
   let o =
-    L.optimize_scoped ~materialized:[ u; acc ] ~name
+    L.optimize_scoped ~requests:(L.inlined flag_node) ~materialized:[ u; acc ] ~name
       ~raw:(kernel ~tree_i:(L.sym ()) ~lanes:LL.Serial ~reduce:LL.Serial ())
       (kernel ~lanes:LL.Workgroup ~reduce:LL.Workgroup_reduce ())
   in
@@ -581,7 +578,6 @@ let () =
 let () =
   let rows = 4 and n = warp_size in
   let v = wnode ~dims:[| rows; n |] "wr_v" and s = wnode ~dims:[| rows |] "wr_s" in
-  List.iter [ v; s ] ~f:L.materialize;
   let v_of j i = Float.of_int (((j * 5) + (i * 3)) % 7) -. 3. in
   let s_seed = [| 0.5; 1.5; 2.5; -7. |] in
   let row_sum j = List.sum (module Float) (List.range 0 n) ~f:(v_of j) in
@@ -600,7 +596,7 @@ let () =
   in
   let name = "wshfl_row_guard" in
   let o =
-    L.optimize_scoped ~materialized:[ v; s ] ~name
+    L.optimize_scoped ~requests:(Ll_test.stored s) ~materialized:[ v; s ] ~name
       ~raw:(nest ~row:LL.Serial ~reduce:LL.Serial)
       (nest ~row:LL.Workgroup ~reduce:LL.Workgroup_reduce)
   in
@@ -649,8 +645,6 @@ let () =
   let u = wnode ~dims:[| n |] "wf32_u"
   and acc = wnode "wf32_acc"
   and flag_node = wnode "wf32_flag" in
-  List.iter [ u; acc ] ~f:L.materialize;
-  L.virtualize flag_node;
   let flag = LL.get_scope flag_node and i = L.sym () in
   let kernel ~tree_i ~lanes ~reduce =
     LL.unflat_lines
@@ -665,7 +659,7 @@ let () =
   in
   let name = "wshfl_flag_guard32" in
   let o =
-    L.optimize_scoped ~materialized:[ u; acc ] ~name
+    L.optimize_scoped ~requests:(L.inlined flag_node) ~materialized:[ u; acc ] ~name
       ~raw:(kernel ~tree_i:(L.sym ()) ~lanes:LL.Serial ~reduce:LL.Serial)
       (kernel ~tree_i:i ~lanes:LL.Workgroup ~reduce:LL.Workgroup_reduce)
   in
@@ -1179,10 +1173,10 @@ let () =
       ~padding:(lazy None)
       ()
   in
-  Tn.update_memory_mode side Tn.Local (Site "992:test-setup");
   let with_side opt =
     {
       opt with
+      LL.optimize_ctx = LL.place opt.LL.optimize_ctx side Tn.Local (Site "992:test-setup");
       LL.traced_store = Map.set opt.LL.traced_store ~key:side ~data:(LL.default_traced_array side);
     }
   in
@@ -1286,13 +1280,13 @@ let () =
       ~padding:(lazy None)
       ()
   in
-  Tn.update_memory_mode scratch Tn.Local (Site "993:test-setup");
   let lx = TDSL.ndarray gv ~label:[ "race_lx" ] ~output_dims:[ n ] () in
   let%op ls = lx ++ "i=>0" in
   let local_transform opt =
     let opt =
       {
         opt with
+        LL.optimize_ctx = LL.place opt.LL.optimize_ctx scratch Tn.Local (Site "993:test-setup");
         LL.traced_store =
           Map.set opt.LL.traced_store ~key:scratch ~data:(LL.default_traced_array scratch);
       }
@@ -1341,13 +1335,13 @@ let () =
       ~padding:(lazy None)
       ()
   in
-  Tn.update_memory_mode tile Tn.Local (Site "994:test-setup");
   let hx = TDSL.ndarray gv ~label:[ "race_hx" ] ~output_dims:[ n ] () in
   let%op hs = hx ++ "i=>0" in
   let staged_transform (opt : LL.optimized) =
     let opt =
       {
         opt with
+        LL.optimize_ctx = LL.place opt.LL.optimize_ctx tile Tn.Local (Site "994:test-setup");
         LL.traced_store = Map.set opt.LL.traced_store ~key:tile ~data:(LL.default_traced_array tile);
       }
     in
@@ -1649,7 +1643,6 @@ let () =
   let build_opt ~name ~materialized raw llc = L.optimize_scoped ~materialized ~name ~raw llc in
   (* 1. Partial workgroup .x extent (64 vs 128 sibling) -> Warp_reduce_partial_workgroup_x. *)
   (let v = vnode ~dims:[| 128 |] "v1463_px_v" and s = vnode "v1463_px_s" in
-   List.iter [ v; s ] ~f:L.materialize;
    let j = L.sym () and i = L.sym () in
    let mk ~wg ~red =
      LL.Seq
@@ -1716,7 +1709,6 @@ let () =
      check), missing staging capability, non-warp-multiple extent, debug_log_from_routines, and
      dynamic access of a swizzled tile. *)
   let v64 = vnode ~dims:[| 64 |] "v1463_ex_v" and s64 = vnode "v1463_ex_s" in
-  List.iter [ v64; s64 ] ~f:L.materialize;
   let col = L.sym () and lane = L.sym () in
   let mk64 ~col_ax ~red_ax =
     LL.Seq
@@ -1737,7 +1729,6 @@ let () =
   in
   (* Multi-warp without staging capability -> Warp_reduce_no_workgroup_staging. *)
   let v_mw = vnode ~dims:[| 64 |] "v1463_mw_v" and s_mw = vnode "v1463_mw_s" in
-  List.iter [ v_mw; s_mw ] ~f:L.materialize;
   let lane2 = L.sym () in
   let mk_mw ~red_ax =
     L.loop_n ~axis:red_ax lane2 64
@@ -1757,7 +1748,6 @@ let () =
   in
   (* Non-warp-multiple (48) -> Warp_reduce_extent_not_warp_multiple. *)
   let v48 = vnode ~dims:[| 48 |] "v1463_48_v" and s48 = vnode "v1463_48_s" in
-  List.iter [ v48; s48 ] ~f:L.materialize;
   let lane48 = L.sym () in
   let mk48 ~red_ax =
     L.loop_n ~axis:red_ax lane48 48
@@ -1777,7 +1767,6 @@ let () =
   in
   (* Debug logging enabled -> Warp_reduce_debug_logging. *)
   let v32 = vnode ~dims:[| 32 |] "v1463_32_v" and s32 = vnode "v1463_32_s" in
-  List.iter [ v32; s32 ] ~f:L.materialize;
   let lane32 = L.sym () in
   let mk32 ~red_ax =
     L.loop_n ~axis:red_ax lane32 32
@@ -1805,7 +1794,6 @@ let () =
   in
   (* Dynamic access of swizzled tile -> Dynamic_access_of_transformed_tile. *)
   let sw_tn = vnode ~dims:[| 32 |] "v1463_sw_tn" in
-  L.materialize sw_tn;
   let dyn_i = L.sym () in
   let raw_dyn =
     L.loop_n ~axis:LL.Serial dyn_i 32
@@ -1828,7 +1816,6 @@ let () =
   in
   let dyn_discarded_ok =
     let out_tn = vnode ~dims:[| 32 |] "v1463_sw_out" in
-    L.materialize out_tn;
     let raw_discard =
       L.loop_n ~axis:LL.Serial dyn_i 32
         (L.set_at out_tn (it dyn_i)

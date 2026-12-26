@@ -128,10 +128,12 @@ let () =
       let%op l1 = h *. 2. in
       let%op l2 = h *. 3. in
       let _l1_update = Train.grad_update l1 in
-      Train.set_materialized (LC.grad_of h);
       let ctx, r = compile (Context.auto ()) h_fwd in
       let ctx = Context.run ctx r in
-      let msg = LC.refusal "a loss over the trunk" (fun () -> Train.update_once ctx l2) in
+      let msg =
+        LC.refusal "a loss over the trunk" (fun () ->
+            Train.update_once ~requests:[ (LC.grad_of h, Materialize) ] ctx l2)
+      in
       p "names the unpropagated gradient, and not the reset"
         (LC.has msg
            ("The linked context lacks node " ^ Test_utils.Node_lookup.stable_name (LC.grad_of h))

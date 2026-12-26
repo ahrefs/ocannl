@@ -212,7 +212,6 @@ let () =
             let make = L.node_factory ~prec ~first_id:!next_reduce_id ~dims:[| rows; n |] () in
             let input = make (routine ^ "_input") in
             let output = make ~dims:[| rows |] (routine ^ "_output") in
-            List.iter [ input; output ] ~f:L.materialize;
             let row = L.sym () and col = L.sym () in
             let ri = [| L.iter row |] and cell = [| L.iter row; L.iter col |] in
             let llc =
@@ -223,7 +222,10 @@ let () =
                       (L.set output ri
                          (LL.Binop (op, (L.get output ri, prec), (L.get input cell, prec))))))
             in
-            let optimized = L.optimize ~materialized:[ input; output ] ~name:routine llc in
+            let optimized =
+              L.optimize ~requests:(Ll_test.stored output) ~materialized:[ input; output ]
+                ~name:routine llc
+            in
             let seed =
               [ (input, Array.init (rows * n) ~f:(fun i -> (fst cases.(i / n)) (i % n))) ]
             in

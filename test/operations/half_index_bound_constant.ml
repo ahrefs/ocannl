@@ -39,8 +39,6 @@ let refused_as_fp16 msg = String.is_substring msg ~substring:"is too big for FP1
 let guarded_copy ~first_id =
   let mk = Ll_test.node_factory ~prec:Ops.half ~first_id ~dims:[| n |] () in
   let src = mk "hib_src" and dst = mk "hib_dst" in
-  Ll_test.materialize src;
-  Ll_test.materialize dst;
   let i = Ll_test.sym () in
   let cond = Ll_test.lt (Ll_test.embed i) (Ll_test.ic bound) in
   let guarded =
@@ -55,7 +53,7 @@ let guarded_copy ~first_id =
 let check_guard () =
   let llc, src, dst = guarded_copy ~first_id:2112000 in
   let name = "hib_guard" in
-  match Ll_test.optimize ~materialized:[ src; dst ] ~name llc with
+  match Ll_test.optimize ~requests:(Ll_test.stored dst) ~materialized:[ src; dst ] ~name llc with
   | exception Utils.User_error msg ->
       Stdio.prerr_endline ("refusal (not part of the golden): " ^ msg);
       p ("an index bound of " ^ Int.to_string bound ^ " in a half node compiles") false
@@ -78,7 +76,6 @@ let check_value_controls () =
   let mk = Ll_test.node_factory ~prec:Ops.half ~first_id:2112010 ~dims:[| 2 |] () in
   let refused ~label llsc =
     let dst = mk ("hib_" ^ label) in
-    Ll_test.materialize dst;
     let i = Ll_test.sym () in
     let llc = Ll_test.loop_n i 2 (Ll_test.set_at dst (Ll_test.iter i) (llsc i)) in
     match Ll_test.optimize ~materialized:[ dst ] ~name:("hib_" ^ label) llc with
@@ -99,12 +96,13 @@ let check_value_controls () =
 let virtual_read ~first_id ~label c =
   let v = Ll_test.node_factory ~prec:Ops.half ~first_id ~dims:[| 1 |] () ("hib_v_" ^ label) in
   let dst = Ll_test.node_factory ~first_id:(first_id + 1) ~dims:[| 1 |] () ("hib_d_" ^ label) in
-  Ll_test.materialize dst;
   let at0 = [| Ll_test.fixed 0 |] in
   let llc =
     Ll_test.seq (Ll_test.set v at0 (LL.Constant c)) (Ll_test.set dst at0 (Ll_test.get v at0))
   in
-  match Ll_test.optimize ~materialized:[ dst ] ~name:("hib_" ^ label) llc with
+  match
+    Ll_test.optimize ~requests:(Ll_test.stored dst) ~materialized:[ dst ] ~name:("hib_" ^ label) llc
+  with
   | exception Utils.User_error msg -> Error msg
   | optimized ->
       Ok (List.hd_exn (Ll_test.execute ~name:("hib_" ^ label) optimized ~seed:[] ~read:[ dst ])).(0)

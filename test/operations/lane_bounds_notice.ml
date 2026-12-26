@@ -20,7 +20,6 @@
    key the key does not move, so a warning that changes no kernel enters no GPU cache tag. *)
 
 open Base
-open Ocannl
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module BI = Ir.Backend_intf
@@ -53,9 +52,10 @@ let compile () =
   let ctx =
     List.fold [ 1; 2; 3 ] ~init:base ~f:(fun ctx k ->
         let out = NTDSL.add data (NTDSL.number (Float.of_int k)) () in
-        Train.set_materialized out.Tensor.value;
         let ctx, routine =
-          Context.compile ~name:(Printf.sprintf "lbn_add%d" k) ctx (Tensor.consume_forward_code out)
+          Context.compile
+            ~requests:[ (out.Tensor.value, Materialize) ]
+            ~name:(Printf.sprintf "lbn_add%d" k) ctx (Tensor.consume_forward_code out)
             Ir.Indexing.Empty
         in
         Context.run ctx routine)

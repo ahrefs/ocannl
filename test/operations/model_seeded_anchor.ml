@@ -69,9 +69,7 @@ let values ~n ~stride =
 
 type site = { tag : string; single : bool; comp : Ir.Assignments.comp; out : Tensor.t }
 
-let site ~tag ~single out =
-  Train.set_materialized out.Tensor.value;
-  { tag; single; comp = Train.forward out; out }
+let site ~tag ~single out = { tag; single; comp = Train.forward out; out }
 
 (* [d[b,s,h,e] += w[h,e,k] * x[b,s,k]]: heads are interior batch loops, the batch outer ones. *)
 let qkv () =
@@ -129,11 +127,12 @@ let chain () =
   let qa = mat ~label:"msa_a" ~stride:389 and qb = mat ~label:"msa_b" ~stride:577 in
   let qc = mat ~label:"msa_c" ~stride:211 and qf = mat ~label:"msa_f" ~stride:701 in
   let%op qd = qa + qb in
-  Train.set_materialized qd.Tensor.value;
   let%op qe = qd * qc in
-  Train.set_materialized qe.Tensor.value;
   let%op qg = qf * qe in
-  site ~tag:"chain" ~single:false qg
+  site ~tag:"chain" ~single:false
+    (Tensor.with_forward_requests
+       [ (qd.Tensor.value, Materialize); (qe.Tensor.value, Materialize) ]
+       qg)
 
 type outcome = {
   o_site : site;

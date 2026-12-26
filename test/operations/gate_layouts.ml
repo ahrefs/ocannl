@@ -107,12 +107,13 @@ let run name x k y loss =
   let update = { update with asgns = A.Block_comment (name, update.asgns) } in
   Stdio.printf "Product gate cells %d, logical bytes %d\n" (N.num_elems gate)
     (N.size_in_bytes_peek gate);
-  List.iter
-    [ gate; grad x; grad k ]
-    ~f:(fun n ->
-      N.set_observable n;
-      Train.set_materialized n);
-  let ctx = Train.run_once ~f:(fun _ -> update) (Context.auto ()) loss in
+  let ctx =
+    Train.run_once
+      ~requests:
+        [ (gate, Materialize); (gate, Observe); (grad x, Materialize); (grad k, Materialize) ]
+      ~f:(fun _ -> update)
+      (Context.auto ()) loss
+  in
   let get = Context.get_values ctx in
   let bits = get gate and ga = get (grad x) and gb = get (grad k) in
   Context.release ctx;

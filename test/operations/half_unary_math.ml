@@ -92,7 +92,6 @@ let run ~prec ~name ~first_id =
   let n = List.length inputs and m = List.length ops in
   let node = Ll_test.node_factory ~prec ~first_id ~dims:[| n |] () in
   let input = node (name ^ "_in") and out = node ~dims:[| n * m |] (name ^ "_out") in
-  List.iter [ input; out ] ~f:Ll_test.materialize;
   let body =
     List.foldi ops ~init:LL.Noop ~f:(fun k acc (op, _, _) ->
         List.foldi inputs ~init:acc ~f:(fun i acc _ ->
@@ -101,7 +100,7 @@ let run ~prec ~name ~first_id =
                  [| Ll_test.fixed ((k * n) + i) |]
                  (LL.Unop (op, (Ll_test.get input [| Ll_test.fixed i |], prec))))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored out) ~name body in
   List.hd_exn
     (Ll_test.execute ~name o
        ~seed:[ (input, Array.of_list inputs); (out, Ll_test.blank (n * m)) ]

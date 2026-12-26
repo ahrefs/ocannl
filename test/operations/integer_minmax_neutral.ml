@@ -180,10 +180,12 @@ let run ?(transform = Fn.id) ~label (nodes : Tensor.t list) (result : Tensor.t) 
   Int.incr routine;
   let name = Printf.sprintf "imn_%s_%d" label !routine in
   let ctx = Context.auto () in
-  List.iter nodes ~f:(fun t -> Train.set_materialized t.Tensor.value);
+  let requests = List.map nodes ~f:(fun t -> (t.Tensor.value, Ir.Tnode.Materialize)) in
   let comp = Train.forward result in
   let comp = { comp with asgns = Asgns.Block_comment (name, comp.Asgns.asgns) } in
-  let ctx, r = Context.compile ~lowered_transform:(fun o -> [ transform o ]) ctx comp Idx.Empty in
+  let ctx, r =
+    Context.compile ~requests ~lowered_transform:(fun o -> [ transform o ]) ctx comp Idx.Empty
+  in
   let ctx = Context.run ctx r in
   cells (Context.to_host ctx result.Tensor.value)
 

@@ -23,7 +23,6 @@ let () =
               (* A shaped consumer also constrains term_init's omitted shape rows. *)
               let scale = NTDSL.ndarray [| 2. |] ~output_dims:[ n ] () in
               let%op y = x *. scale in
-              Train.set_materialized y.Tensor.value;
               let ctx = Train.forward_once (Context.cpu ()) y in
               p "the source stores double"
                 (Ir.Ops.equal_prec (Lazy.force x.Tensor.value.Ir.Tnode.storage_prec) Ir.Ops.double);

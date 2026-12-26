@@ -60,14 +60,16 @@ let () =
 
   let node = Ll_test.node_factory ~prec:Ops.single ~first_id:2893100 ~dims:[| 4 |] () in
   let x = node "hcc_x" and out = node "hcc_out" and virt = node "hcc_virt" in
-  List.iter [ x; out ] ~f:Ll_test.materialize;
-  Ll_test.virtualize virt;
   let i = Ll_test.sym () in
   let ix = [| Ll_test.iter i |] in
   let llc =
     Ll_test.loop_n i 4 (Ll_test.set out ix (Ll_test.add (Ll_test.get x ix) (Ll_test.c 2.)))
   in
-  let opt = Ll_test.optimize ~materialized:[ x; out ] ~name:"hcc_exec" llc in
+  let opt =
+    Ll_test.optimize
+      ~requests:(Ll_test.inlined virt @ Ll_test.stored out)
+      ~materialized:[ x; out ] ~name:"hcc_exec" llc
+  in
   let x_vals = [| 1.; 2.; 3.; 4. |] in
   let _, d_exec_ok =
     Context_test.census_delta (fun () ->
@@ -89,14 +91,15 @@ let () =
   in
   let _, d_opt_exec_ok =
     Context_test.census_delta (fun () ->
-        Ll_test.optimize_and_execute ~materialized:[ x; out ] ~name:"hcc_opt_exec_ok" llc
+        Ll_test.optimize_and_execute
+          ~requests:(Ll_test.inlined virt @ Ll_test.stored out)
+          ~materialized:[ x; out ] ~name:"hcc_opt_exec_ok" llc
           ~seed:[ (x, x_vals) ]
           ~read:[ out ])
   in
 
   let fp8_node = Ll_test.node_factory ~prec:Ops.fp8 ~first_id:2893150 ~dims:[| 4 |] () in
   let fp8_out = fp8_node "hcc_fp8_out" in
-  Ll_test.materialize fp8_out;
   let j = Ll_test.sym () in
   let jx = [| Ll_test.iter j |] in
   let fp8_code = Ll_test.loop_n j 4 (Ll_test.set fp8_out jx (Ll_test.get fp8_out jx)) in
@@ -115,14 +118,17 @@ let () =
   in
 
   let msrc = node "hcc_msrc" and mout = node "hcc_mout" in
-  List.iter [ msrc; mout ] ~f:Ll_test.materialize;
   let k = Ll_test.sym () in
   let mllc =
     Ll_test.loop_n k 4
       (Ll_test.set_at mout (Ll_test.iter k)
          (LL.Get_merge_buffer (msrc, Ir.Indexing.Index_vec.singleton (Ll_test.iter k))))
   in
-  let mopt = Ll_test.optimize ~materialized:[ mout ] ~name:"hcc_merge" mllc in
+  let mopt =
+    Ll_test.optimize
+      ~requests:((msrc, Ir.Tnode.Materialize) :: Ll_test.stored mout)
+      ~materialized:[ mout ] ~name:"hcc_merge" mllc
+  in
   let _, d_merge_ok =
     Context_test.census_delta (fun () ->
         Ll_test.with_merge_buffer_ctx ~src:msrc x_vals (fun ctx ->
@@ -149,7 +155,6 @@ let () =
     !merge_src_release_hits d_merge_src_fail.created d_merge_src_fail.released;
 
   let lf_out = node "hcc_lf_out" and lf_undecided = node "hcc_lf_undecided" in
-  Ll_test.materialize lf_out;
   let l = Ll_test.sym () in
   let lf_llc = Ll_test.loop_n l 4 (Ll_test.set_at lf_out (Ll_test.iter l) (Ll_test.c 3.)) in
   let lf_opt = Ll_test.optimize ~materialized:[ lf_out ] ~name:"hcc_lf" lf_llc in

@@ -18,12 +18,13 @@ let counter = Ll_test.node_factory ~first_id:26420 ~dims:[| 2 |] ()
 
 let exercise ~name ~root ~submit =
   let ctr = counter name in
-  Ll_test.materialize ctr;
   let open Ll_test in
   let i = sym () in
   let idx = [| iter i |] in
   let bump = loop_n i 2 (set ctr idx (add (get ctr idx) (tick i))) in
-  let ctx, routine = link ~ctx:root ~name (optimize ~name ~materialized:[ ctr ] bump) in
+  let ctx, routine =
+    link ~ctx:root ~name (optimize ~requests:(Ll_test.stored ctr) ~name ~materialized:[ ctr ] bump)
+  in
   let ctx = Context.set_values ctx ctr [| 5.; 8. |] in
   let run () = ignore (Context.run ctx routine : Context.t) in
   let sync () = Context.sync ctx in

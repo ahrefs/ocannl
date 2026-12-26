@@ -125,13 +125,12 @@ let () =
   let rows = 8 in
   let src_values = Array.init rows ~f:(fun i -> Float.of_int (i + 1)) in
   let src = Tensor.term_init src_values ~grad_spec:Tensor.Prohibit_grad () in
-  Train.set_materialized src.Tensor.value;
 
   (* Establish [src] on the device before the rejected compile: the declined routine never runs, so
      nothing it references would be initialized by it. This also fixes a baseline — the same
      reduction is recomputed in step 2, after the decline. *)
   let%op warm = src ++ "... => 0" in
-  let ctx = Train.forward_once ctx warm in
+  let ctx = Train.forward_once ~requests:[ (src.Tensor.value, Materialize) ] ctx warm in
   let expected = Array.fold src_values ~init:0.0 ~f:( +. ) in
   let warm_got = Context.get_values ctx warm.Tensor.value in
   p "scratch: the reduction is correct before the decline"
@@ -143,7 +142,9 @@ let () =
       ((* Built here, not alongside [warm]: two live forward roots sharing [src] as a non-embedded
           descendant is a [consume_forward_code] conflict. *)
        let%op out = src *. 2.0 in
-       let comp = Train.forward out in
+       let comp =
+         Train.forward out |> Ir.Assignments.with_requests [ (src.Tensor.value, Materialize) ]
+       in
        let outcome =
          Context.compile_outcome ~name:"hip_scratch_over_budget"
            ~lowered_transform:(fun o ->
@@ -184,7 +185,7 @@ let () =
      the half a structural assertion cannot cover — a validator that rejected by poisoning the
      stream would pass check 1 and fail here. --- *)
   let%op total = src ++ "... => 0" in
-  let ctx = Train.forward_once ctx total in
+  let ctx = Train.forward_once ~requests:[ (src.Tensor.value, Materialize) ] ctx total in
   let got = Context.get_values ctx total.Tensor.value in
   p "scratch: a reduction after the decline is still correct"
     (Array.length got = 1 && Float.(abs (got.(0) - expected) < 1e-4))

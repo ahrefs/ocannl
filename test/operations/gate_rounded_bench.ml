@@ -2,7 +2,6 @@
    outside the suite's debug configuration. Example arguments: product 64 32 16 32 5 31. Alternate
    fresh processes for the different arms and repeat the product control. *)
 open Base
-open Ocannl
 open Ocannl.Nn_blocks.DSL_modules
 module N = Ir.Tnode
 
@@ -57,11 +56,11 @@ let run arm ~rows ~cols ~repeats ~taps ~warmups ~samples =
   let x, z, dy, dx, dz = fixture ~rows ~cols ~repeats ~taps in
   Tensor.unsafe_reinitialize ();
   let r = Tropical_routes.build route ~name:("gb_" ^ arm) ~rows ~cols ~repeats ~taps ~x ~z ~dy in
-  List.iter [ r.dx; r.dz; r.output ] ~f:(fun n ->
-      N.set_observable n;
-      Train.set_materialized n);
-  if recompute then Train.set_virtual r.gate else Train.set_materialized r.gate;
-  let compiled, routine = Context.compile (Context.cpu ()) r.update Ir.Indexing.Empty in
+  let requests =
+    (r.gate, if recompute then N.Require_virtual else N.Materialize)
+    :: List.concat_map [ r.dx; r.dz; r.output ] ~f:(fun n -> [ (n, N.Materialize); (n, N.Observe) ])
+  in
+  let compiled, routine = Context.compile ~requests (Context.cpu ()) r.update Ir.Indexing.Empty in
   let ctx = ref compiled in
   Exn.protect
     ~finally:(fun () -> Context.release !ctx)

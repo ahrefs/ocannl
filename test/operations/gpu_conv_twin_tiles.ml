@@ -59,10 +59,12 @@ let product operands =
         let t = NTDSL.init ~l:label ~prec:Ir.Ops.single ~b ~i ~o ~f () in
         let c = Operation.cast ~grad_spec:Tensor.Prohibit_grad t () in
         Ir.Tnode.update_prec c.Tensor.value Ir.Ops.half;
-        (match mode with
-        | `Virtual -> Train.set_virtual c.Tensor.value
-        | `Materialized -> Train.set_materialized c.Tensor.value);
-        c
+        Tensor.with_forward_requests
+          [
+            ( c.Tensor.value,
+              match mode with `Virtual -> Require_virtual | `Materialized -> Materialize );
+          ]
+          c
   in
   let x =
     twin "gct_x" ~b:[ batch ] ~i:[] ~o:[ rows + window - 1; rows + window - 1; ic ] x_values

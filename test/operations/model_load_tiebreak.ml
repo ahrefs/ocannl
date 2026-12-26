@@ -155,7 +155,6 @@ let node = Ll_test.node_factory ~prec:Ir.Ops.fp8 ~first_id:125400 ~dims:[| 1 |] 
 let a = node ~dims:[| nm; nk |] "mlt_a"
 let b = node ~dims:[| nk; nn |] "mlt_b"
 let c = Ll_test.node_factory ~prec:Ir.Ops.single ~first_id:125410 ~dims:[| nm; nn |] () "mlt_c"
-let () = List.iter [ a; b; c ] ~f:Ll_test.materialize
 let it = Ll_test.iter
 
 (* [c[i,j] += a[i,k] * b[k,j]], the contraction innermost, as the matmul detection reads it. *)
@@ -193,7 +192,7 @@ let stand_in =
     max_resident_threads = Some (70 * 1536);
   }
 
-let base = Ll_test.optimize ~name:"mlt_mm" (matmul ())
+let base = Ll_test.optimize ~materialized:[ a; b; c ] ~name:"mlt_mm" (matmul ())
 
 (* The tile-MMA work the backend's hook accepts: what the score prices at the matrix units' rate
    (gh-ocannl-1442), the rest at the scalar issue rate. *)
@@ -746,7 +745,6 @@ let () =
   let w = NTDSL.init ~l:"mlt_w" ~prec:Ir.Ops.half ~o:[ 8; 32 ] ~i:[ 256 ] ~f:(fun _ -> 1.) () in
   let x = NTDSL.init ~l:"mlt_x" ~prec:Ir.Ops.half ~b:[ 8; 128 ] ~o:[ 256 ] ~f:(fun _ -> 1.) () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let rows =
     Utils.with_stated_config
       [ ("model_default_tensorize", "true"); ("gpu_default_sketch_min_reduction", "32") ]

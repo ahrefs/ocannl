@@ -30,7 +30,6 @@ let run ~prec =
   let u = TDSL.uniform () ~output_dims:[ 8 ] () in
   let%op y = u *. 2.0 in
   Tn.update_prec y.Tensor.value prec;
-  Train.set_materialized y.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) y in
   Context.get_values ctx y.Tensor.value
 
@@ -44,7 +43,6 @@ let run_sum ~prec =
   let u = TDSL.uniform () ~output_dims:[ 8 ] () in
   let%op y = u ++ "i => 0" in
   Tn.update_prec y.Tensor.value prec;
-  Train.set_materialized y.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) y in
   Context.get_values ctx y.Tensor.value
 

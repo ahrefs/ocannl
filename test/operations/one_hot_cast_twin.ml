@@ -144,8 +144,6 @@ let run_embedding_step ~vocab ~d_model ~ids_rows ~wte_vals ~coeff_vals ~prec =
     | Some (p, placement) -> MP.with_master_weights ~placement ~prec:p make_wte
   in
   let%op emb = wte_used * onehot in
-  Train.set_materialized emb.Tensor.value;
-  Tn.set_observable emb.Tensor.value;
   let coeff =
     TDSL.ndarray coeff_vals ~label:[ "coeff" ] ~batch_dims:[ batch; seq ] ~output_dims:[ d_model ]
       ()
@@ -156,7 +154,10 @@ let run_embedding_step ~vocab ~d_model ~ids_rows ~wte_vals ~coeff_vals ~prec =
         ~except:(fun tn -> Tn.equal tn loss.Tensor.value || Tn.equal tn coeff.Tensor.value)
         { Precision_policy.param_prec = None; activation_prec = Some p; grad_prec = Some p }
         loss);
-  let update = Train.grad_update loss in
+  let update =
+    Train.grad_update loss
+    |> Ir.Assignments.with_requests [ (emb.Tensor.value, Materialize); (emb.Tensor.value, Observe) ]
+  in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx IDX.empty loss in
   let ctx, routine, opt = compile_capturing ctx update in
@@ -292,8 +293,6 @@ let () =
       (* Pin output to single (f32): without Round_prec on the gathered value, reading [wte_master]
          directly into f32 would return [master_val] (> 1.0) instead of bf16-rounded [1.0]. *)
       Tn.update_prec emb.Tensor.value Ops.single;
-      Train.set_materialized emb.Tensor.value;
-      Tn.set_observable emb.Tensor.value;
       let ctx = Train.init_params (Context.auto ()) IDX.empty emb in
       let ctx, routine, opt = compile_capturing ctx (Train.forward emb) in
       (* Prefill output with a non-zero sentinel so an unwritten OOB row fails loudly. *)
@@ -388,8 +387,6 @@ let () =
           in
           let%op emb = wte_twin * Nn_blocks.one_hot_of_ids ~num_classes:vocab ids in
           Tn.update_prec emb.Tensor.value Ops.double;
-          Train.set_materialized emb.Tensor.value;
-          Tn.set_observable emb.Tensor.value;
           let ctx = Train.init_params (Context.auto ()) IDX.empty emb in
           let ctx, routine, opt = compile_capturing ctx (Train.forward emb) in
           let ctx = Context.run ctx routine in
@@ -422,8 +419,6 @@ let () =
       let ids = Ll_test.node_factory ~prec:Ops.int32 ~first_id:29501 ~dims:[| 1 |] () "nc_ids" in
       let sel = Ll_test.node_factory ~prec:Ops.byte ~first_id:29502 ~dims:[| vocab |] () "nc_sel" in
       let out = Ll_test.node_factory ~prec:Ops.single ~first_id:29503 ~dims:[| 1 |] () "nc_out" in
-      List.iter [ tbl; ids; out ] ~f:Ll_test.materialize;
-      Ll_test.virtualize sel;
       let k1 = Ll_test.sym () and k2 = Ll_test.sym () in
       let prog_narrow =
         LL.unflat_lines
@@ -450,7 +445,9 @@ let () =
           ]
       in
       let opt_narrow =
-        Ll_test.optimize ~materialized:[ tbl; ids; out ] ~name:"nc_narrow_sel" prog_narrow
+        Ll_test.optimize
+          ~requests:(Ll_test.stored out @ Ll_test.inlined sel)
+          ~materialized:[ tbl; ids; out ] ~name:"nc_narrow_sel" prog_narrow
       in
       let c_narrow = inspect_ir ~vocab opt_narrow in
       p "narrowing byte selector over int32 IDs is NOT rewritten to Get_dynamic"
@@ -476,7 +473,6 @@ let () =
       let out_bf =
         Ll_test.node_factory ~prec:Ops.bfloat16 ~first_id:29512 ~dims:[| 1 |] () "nc_bf_out"
       in
-      List.iter [ tbl_bf; ids_bf; out_bf ] ~f:Ll_test.materialize;
       let kb = Ll_test.sym () in
       let prog_bf =
         LL.unflat_lines
@@ -517,7 +513,6 @@ let () =
       let out_w =
         Ll_test.node_factory ~prec:Ops.single ~first_id:29522 ~dims:[| 1 |] () "nc_w_out"
       in
-      List.iter [ tbl_w; ids_w; out_w ] ~f:Ll_test.materialize;
       let kw = Ll_test.sym () in
       let prog_where_fwd =
         LL.unflat_lines
@@ -554,7 +549,6 @@ let () =
       let grad_w =
         Ll_test.node_factory ~prec:Ops.single ~first_id:29531 ~dims:[| 1 |] () "nc_w_grad"
       in
-      List.iter [ dtbl_w; grad_w ] ~f:Ll_test.materialize;
       let kwb = Ll_test.sym () in
       let prog_where_bwd =
         LL.unflat_lines

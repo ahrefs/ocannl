@@ -35,8 +35,9 @@ let fetched ?(values = [| 1.; 2. |]) ?(materialize = true) name =
       ~output_dims:[ Array.length values ]
       ~grad_spec:Tensor.Prohibit_grad ()
   in
-  if materialize then Train.set_materialized x.Tensor.value;
-  x
+  if materialize then
+    Tensor.with_forward_requests [ (x.Tensor.value, Materialize); (x.Tensor.value, Observe) ] x
+  else x
 
 let data_backed name =
   Operation.init ~mutable_:true ~l:name ~prec:Ir.Ops.single ~o:[ 2 ]
@@ -101,7 +102,7 @@ let () =
       (* Lowering drops this one's in-kernel fetch for a link-time upload (gh-ocannl-633), so the
          write would stay in the buffer until a schedule hoists the literal's registered values. *)
       let literal = TDSL.ndarray [| 1.; 2. |] ~label:[ "x_ndarray" ] ~output_dims:[ 2 ] () in
-      Train.set_materialized literal.Tensor.value;
+      let literal = Tensor.with_forward_requests [ (literal.Tensor.value, Materialize) ] literal in
       let ctx, _ = compile_forward ~node:"x_ndarray" (Context.auto ()) (double literal) in
       refused "a materialized literal the routine reads" ~fn:"set_values" ~node:"x_ndarray"
         (fun () -> write ctx literal));
@@ -127,11 +128,14 @@ let () =
       (* [doubled], constructed first, takes [x]'s forward code, so [reader] carries no fetch. *)
       let doubled = double x in
       let%cd reader = { y } =: x in
-      Train.set_materialized y.Tensor.value;
       match LC.accepted "the seed" (fun () -> write (Context.auto ()) x) with
       | None -> ()
       | Some ctx ->
-          let ctx, read = Context.compile ~name:"reader" ctx reader IDX.empty in
+          let ctx, read =
+            Context.compile
+              ~requests:[ (y.Tensor.value, Materialize); (y.Tensor.value, Observe) ]
+              ~name:"reader" ctx reader IDX.empty
+          in
           let ctx = Context.run ctx read in
           LC.exact "a routine that does not carry the fetch runs on the seed" (values ctx y)
             [| 9.; 10. |];
@@ -182,7 +186,7 @@ let () =
       (* [src] holds no buffer of the node, so the copy takes the host round trip, uploading the
          node's literal into [dst]. *)
       let x = TDSL.ndarray [| 1.; 2. |] ~label:[ "x_copy" ] ~output_dims:[ 2 ] () in
-      Train.set_materialized x.Tensor.value;
+      let x = Tensor.with_forward_requests [ (x.Tensor.value, Materialize) ] x in
       let ctx, routine = compile_forward ~node:"x_copy" (Context.auto ()) (double x) in
       let ctx = Context.run ctx routine in
       Option.iter
@@ -245,7 +249,7 @@ let () =
       (* A host literal's buffer holds its registered values in every context: its link-time upload
          is no run, so this leg is what the host-constant exemption accepts. *)
       let literal = TDSL.ndarray [| 1.; 2. |] ~label:[ "x_crosslit" ] ~output_dims:[ 2 ] () in
-      Train.set_materialized literal.Tensor.value;
+      let literal = Tensor.with_forward_requests [ (literal.Tensor.value, Materialize) ] literal in
       let doubled = double literal in
       let dst, routine = compile_forward ~node:"x_crosslit" (Context.cpu ~threads:4 ()) doubled in
       let dst = Context.run dst routine in

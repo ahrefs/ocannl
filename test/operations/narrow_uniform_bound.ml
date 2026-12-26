@@ -59,11 +59,10 @@ let node prec label n =
       ~padding:(lazy None)
       ()
   in
-  materialize tn;
   tn
 
 let run ~name llc tn n =
-  let o = optimize ~name llc in
+  let o = optimize ~requests:(Ll_test.stored tn) ~name llc in
   match execute ~name o ~seed:[ (tn, blank n) ] ~read:[ tn ] with
   | [ values ] -> values
   | _ -> assert false

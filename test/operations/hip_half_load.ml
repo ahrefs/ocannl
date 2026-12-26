@@ -32,7 +32,6 @@ let () =
     L.node_factory ~prec:Ops.single ~first_id:1182100 ~dims:[| queries; keys |] () "hhl_mask"
   in
   let nodes = [ scores; output; maxima; denominator; mask ] in
-  List.iter nodes ~f:L.materialize;
   let q = L.sym () and h = L.sym () and chunk = L.sym () and lane = L.sym () in
   let qi = L.iter q and hi = L.iter h and col = L.aff [ (256, chunk); (1, lane) ] 0 in
   let cell = [| qi; hi; col |] and row = [| qi; hi; L.fixed 0 |] in
@@ -54,7 +53,9 @@ let () =
             (L.loop_n ~axis:LL.Workgroup lane 256
                (L.set output cell (half_bin Ops.Div numerator (L.get denominator row))))))
   in
-  let optimized = L.optimize ~materialized:nodes ~name:"hip_half_load" llc in
+  let optimized =
+    L.optimize ~requests:(Ll_test.stored output) ~materialized:nodes ~name:"hip_half_load" llc
+  in
   let ctx, routine = L.link ~ctx ~name:"hip_half_load" optimized in
   let count = queries * heads * keys in
   let seed =

@@ -43,11 +43,10 @@ let optimize name body =
   let i = [| Ll_test.iter s |] in
   let in_bf = bnode (name ^ "_in_bf") and in_f = fnode (name ^ "_in_f") in
   let out_bf = bnode (name ^ "_out_bf") and out_f = fnode (name ^ "_out_f") in
-  List.iter [ in_bf; in_f; out_bf; out_f ] ~f:Ll_test.materialize;
   let get t = Ll_test.get t i in
   let store, out = body ~get ~in_bf ~in_f ~out_bf ~out_f in
   let llc = Ll_test.loop_n s n (Ll_test.set store i out) in
-  match Ll_test.optimize ~name llc with
+  match Ll_test.optimize ~materialized:[ in_bf; in_f; out_bf; out_f ] ~name llc with
   | (_ : LL.optimized) -> (Ok (), Test_utils.Node_lookup.stable_name store)
   | exception Invalid_argument msg -> (Error msg, Test_utils.Node_lookup.stable_name store)
 
@@ -66,9 +65,10 @@ let prelowered ?(scheduled = false) ?(value = fun ~x p -> LL.Binop (Ops.Add, (x,
   let s = Ll_test.sym () in
   let i = [| Ll_test.iter s |] in
   let in_bf = bnode (name ^ "_in_bf") and out_bf = bnode (name ^ "_out_bf") in
-  List.iter [ in_bf; out_bf ] ~f:Ll_test.materialize;
   let llc p = Ll_test.loop_n s n (Ll_test.set out_bf i (value ~x:(Ll_test.get in_bf i) p)) in
-  let o = Ll_test.optimize_scoped ~name ~raw:(llc bf) (llc annotate) in
+  let o =
+    Ll_test.optimize_scoped ~materialized:[ in_bf; out_bf ] ~name ~raw:(llc bf) (llc annotate)
+  in
   let o =
     if scheduled then Ir.Schedule.apply [ Ir.Schedule.Retype { axis = s; ty = LL.Serial } ] o else o
   in
@@ -84,8 +84,6 @@ let optimized_collapse name =
   let i1 = [| Ll_test.iter s1 |] and i2 = [| Ll_test.iter s2 |] in
   let in_bf = bnode (name ^ "_in_bf") and mid_f = fnode (name ^ "_mid_f") in
   let out_bf = bnode (name ^ "_out_bf") in
-  List.iter [ in_bf; out_bf ] ~f:Ll_test.materialize;
-  Ll_test.virtualize mid_f;
   let llc =
     LL.unflat_lines
       [
@@ -95,7 +93,9 @@ let optimized_collapse name =
              (LL.Binop (Ops.Add, (Ll_test.get in_bf i2, bf), (Ll_test.get mid_f i2, f32))));
       ]
   in
-  let o = Ll_test.optimize ~materialized:[ in_bf; out_bf ] ~name llc in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.inlined mid_f) ~materialized:[ in_bf; out_bf ] ~name llc
+  in
   (o, mid_f)
 
 (* A single store of [x + (x + x) * x] whose product's first operand is annotated bfloat16: stale,
@@ -120,11 +120,12 @@ let scheduled_collapse name =
   let i = [| Ll_test.iter s |] in
   let in_bf = bnode (name ^ "_in_bf") and mid_f = fnode (name ^ "_mid_f") in
   let out_bf = bnode (name ^ "_out_bf") in
-  List.iter [ in_bf; out_bf ] ~f:Ll_test.materialize;
   let x = (Ll_test.get in_bf i, bf) in
   let scope = Ll_test.scope mid_f ~orig_indices:i (fst x) in
   let sum operand = Ll_test.loop_n s n (Ll_test.set out_bf i (LL.Binop (Ops.Add, x, operand))) in
-  let o = Ll_test.optimize_scoped ~name ~raw:(sum x) (sum (scope, f32)) in
+  let o =
+    Ll_test.optimize_scoped ~materialized:[ in_bf; out_bf ] ~name ~raw:(sum x) (sum (scope, f32))
+  in
   let o = Ir.Schedule.apply [ Ir.Schedule.Retype { axis = s; ty = LL.Serial } ] o in
   (o, Ll_test.count_scopes o.LL.llc)
 
@@ -135,13 +136,12 @@ let scheduled_condition name =
   let s = Ll_test.sym () in
   let i = [| Ll_test.iter s |] in
   let in_bf = bnode (name ^ "_in_bf") and out_bf = bnode (name ^ "_out_bf") in
-  List.iter [ in_bf; out_bf ] ~f:Ll_test.materialize;
   let x = Ll_test.get in_bf i in
   let llc cond_prec =
     Ll_test.loop_n s n
       (Ll_test.set out_bf i (LL.Ternop (Ops.Where, (x, cond_prec), (x, bf), (LL.Constant 0., bf))))
   in
-  let o = Ll_test.optimize_scoped ~name ~raw:(llc bf) (llc half) in
+  let o = Ll_test.optimize_scoped ~materialized:[ in_bf; out_bf ] ~name ~raw:(llc bf) (llc half) in
   let o = Ir.Schedule.apply [ Ir.Schedule.Retype { axis = s; ty = LL.Serial } ] o in
   let conds = ref [] in
   Ll_test.walk o.LL.llc ~on_scalar:(function

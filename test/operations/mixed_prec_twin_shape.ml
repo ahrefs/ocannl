@@ -61,9 +61,10 @@ let leg ~label ~prec =
   let f = MP.with_master_weights ~prec make in
   let y = f x in
   let%op loss = y ++ "...|i=>0" in
-  Train.set_materialized y.Tensor.value;
   (* Shape inference is only forced by lowering. *)
-  ignore (Train.forward_once (Context.auto ()) loss : Context.t);
+  ignore
+    (Train.forward_once ~requests:[ (y.Tensor.value, Materialize) ] (Context.auto ()) loss
+      : Context.t);
   let master =
     Test_utils.Node_lookup.find_by_name_prefix_exn
       ~tnode:(fun t -> t.Tensor.value)

@@ -64,9 +64,6 @@ let make_small_matmul_opt () =
   let a = mk "icr_mm_a" in
   let b = mk "icr_mm_b" in
   let c = mk "icr_mm_c" in
-  materialize a;
-  materialize b;
-  materialize c;
   let i = sym () and j = sym () and k = sym () in
   let llc =
     loop_n i nn
@@ -196,7 +193,6 @@ let run_child mode extra =
           let open Ll_test in
           let mk = node_factory ~first_id:29200 ~dims:[| 4 |] () in
           let out = mk "icr_out" in
-          materialize out;
           let i = sym () in
           let llc = loop_n i 4 (set out [| iter i |] (Ir.Low_level.Constant 1.)) in
           ignore (optimize ~materialized:[ out ] ~name:"icr_virt" llc : Ir.Low_level.optimized);
@@ -208,7 +204,6 @@ let run_child mode extra =
           let open Ll_test in
           let mk = node_factory ~first_id:29201 ~dims:[| 4 |] () in
           let out = mk "icr_out2" in
-          materialize out;
           let i = sym () in
           let llc = loop_n i 4 (set out [| iter i |] (Ir.Low_level.Constant 1.)) in
           ignore (optimize ~materialized:[ out ] ~name:"icr_virt2" llc : Ir.Low_level.optimized);

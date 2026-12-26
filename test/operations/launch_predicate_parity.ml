@@ -403,14 +403,15 @@ let () =
   p_all "conv coverage: every GPU seed maps the covering zero companion" conv_gpu
     ~f:(valid_conv conv_opt);
   let biased_conv = make_conv2 "lpp_cb" in
-  Train.set_materialized biased_conv.Tensor.value;
+  let biased_conv =
+    Tensor.with_forward_requests [ (biased_conv.Tensor.value, Materialize) ] biased_conv
+  in
   let bias =
     NTDSL.init ~l:"lpp_cb_bias" ~prec:Ir.Ops.single ~o:[ 16 ]
       ~f:(fun ix -> Float.of_int (1 + ix.(0)))
       ()
   in
   let%op biased = biased_conv + bias in
-  Train.set_materialized biased.Tensor.value;
   let biased_opt = capture_conv_segment "lpp_conv_bias" biased in
   let biased_gpu =
     Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits:mma_limits biased_opt

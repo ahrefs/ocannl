@@ -42,7 +42,6 @@ let run ?(when_ = true) ~prec ~name ~narrow () =
           (let len = List.length cases in
            let node = Ll_test.node_factory ~prec ~first_id:18100 ~dims:[| len |] () in
            let input = node "ipow_input" and output = node "ipow_output" in
-           List.iter [ input; output ] ~f:Ll_test.materialize;
            let body =
              List.foldi cases ~init:LL.Noop ~f:(fun i acc (_, n) ->
                  let value =
@@ -53,7 +52,9 @@ let run ?(when_ = true) ~prec ~name ~narrow () =
                  in
                  Ll_test.seq acc (Ll_test.set output [| Ll_test.fixed i |] value))
            in
-           let o = Ll_test.optimize ~name body in
+           let o =
+             Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored output) ~name body
+           in
            let input_values = Array.of_list_map cases ~f:(fun (x, _) -> narrow x) in
            let got =
              List.hd_exn
@@ -87,7 +88,6 @@ let () =
       let base = 0.5657068490982056 in
       let node = Ll_test.node_factory ~first_id:18500 ~dims:[| 4 |] () in
       let input = node "ipow_round_input" and output = node "ipow_round_output" in
-      List.iter [ input; output ] ~f:Ll_test.materialize;
       let power x n = LL.Binop (ToPowOf, (x, Ops.single), (Ll_test.c n, Ops.single)) in
       let constant = Ll_test.set output [| Ll_test.fixed 0 |] (power (Ll_test.c base) 3.) in
       p "constant integer powers remain at target precision through simplification"
@@ -103,7 +103,10 @@ let () =
                     [| Ll_test.fixed ((2 * i) + 1) |]
                     (power (Ll_test.get input [| Ll_test.fixed 0 |]) n))))
       in
-      let o = Ll_test.optimize ~name:"ipow_round" body in
+      let o =
+        Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored output)
+          ~name:"ipow_round" body
+      in
       let got =
         List.hd_exn
           (Ll_test.execute ~name:"ipow_round" o
@@ -125,7 +128,6 @@ let () =
           let base = 0.5657068490982056 in
           let node = Ll_test.node_factory ~first_id:18550 ~dims:[| 2 |] () in
           let input = node "ipow_wrap_input" and output = node "ipow_wrap_output" in
-          List.iter [ input; output ] ~f:Ll_test.materialize;
           let power x = LL.Binop (ToPowOf, (x, Ops.single), (Ll_test.c 3., Ops.single)) in
           let wrapped = LL.Unop (Identity, (Ll_test.c base, Ops.single)) in
           let constant =
@@ -138,7 +140,11 @@ let () =
               [| Ll_test.fixed 1 |]
               (power (Ll_test.get input [| Ll_test.fixed 0 |]))
           in
-          let o = Ll_test.optimize ~name:"ipow_wrap" (Ll_test.seq constant materialized) in
+          let o =
+            Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored output)
+              ~name:"ipow_wrap"
+              (Ll_test.seq constant materialized)
+          in
           let got =
             List.hd_exn
               (Ll_test.execute ~name:"ipow_wrap" o
@@ -161,7 +167,6 @@ let () =
           Utils.set_log_level 2;
           let node = Ll_test.node_factory ~first_id:18700 ~dims:[| 1 |] () in
           let input = node "ipow_debug_input" and output = node "ipow_debug_output" in
-          List.iter [ input; output ] ~f:Ll_test.materialize;
           let body =
             Ll_test.set output
               [| Ll_test.fixed 0 |]
@@ -170,7 +175,7 @@ let () =
                    (Ll_test.get input [| Ll_test.fixed 0 |], Ops.single),
                    (Ll_test.c (-2.), Ops.single) ))
           in
-          let o = Ll_test.optimize ~name:"ipow_debug" body in
+          let o = Ll_test.optimize ~materialized:[ input; output ] ~name:"ipow_debug" body in
           ignore (Ll_test.link ~name:"ipow_debug" o);
           let src = Generated.read "ipow_debug" in
           p "runtime debug trace names the same integer-power helper as executed code"
@@ -184,7 +189,6 @@ let () =
       LL.optimize_integer_pow := true;
       let node = Ll_test.node_factory ~first_id:18600 ~dims:[| 2 |] () in
       let input = node "ipow_recip_input" and output = node "ipow_recip_output" in
-      List.iter [ input; output ] ~f:Ll_test.materialize;
       let body i =
         Ll_test.set output
           [| Ll_test.fixed i |]
@@ -199,7 +203,11 @@ let () =
       in
       p "negative powers retain reciprocal-after-positive-power ordering when unrolling is enabled"
         (match with_pow with LL.Set { llsc = LL.Binop (ToPowOf, _, _); _ } -> true | _ -> false);
-      let o = Ll_test.optimize ~name:"ipow_recip" (Ll_test.seq without_pow with_pow) in
+      let o =
+        Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored output)
+          ~name:"ipow_recip"
+          (Ll_test.seq without_pow with_pow)
+      in
       let got =
         List.hd_exn
           (Ll_test.execute ~name:"ipow_recip" o
@@ -229,7 +237,6 @@ let () =
       let len = List.length cases in
       let node = Ll_test.node_factory ~first_id:18200 ~dims:[| len |] () in
       let input = node "ipow_large_input" and output = node "ipow_large_output" in
-      List.iter [ input; output ] ~f:Ll_test.materialize;
       let body =
         List.foldi cases ~init:LL.Noop ~f:(fun i acc (_, n, _) ->
             Ll_test.seq acc
@@ -240,7 +247,10 @@ let () =
                       (Ll_test.get input [| Ll_test.fixed i |], Ops.single),
                       (Ll_test.c n, Ops.single) ))))
       in
-      let o = Ll_test.optimize ~name:"ipow_large" body in
+      let o =
+        Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored output)
+          ~name:"ipow_large" body
+      in
       let got =
         List.hd_exn
           (Ll_test.execute ~name:"ipow_large" o
@@ -263,8 +273,6 @@ let () =
       let input = node "ipow_once_input"
       and output = node "ipow_once_output"
       and local = node "ipow_local" in
-      List.iter [ input; output ] ~f:Ll_test.materialize;
-      Ll_test.virtualize local;
       let id = LL.get_scope local in
       let index = [| Ll_test.fixed 0 |] in
       let base =
@@ -291,7 +299,9 @@ let () =
         | _ -> false);
       let raw = Ll_test.set output index (Ll_test.add (Ll_test.get input index) (Ll_test.c 1.)) in
       let o =
-        Ll_test.optimize_scoped ~name:"ipow_once" ~raw
+        Ll_test.optimize_scoped ~materialized:[ input ]
+          ~requests:(Ll_test.inlined local @ Ll_test.stored output)
+          ~name:"ipow_once" ~raw
           (Ir.Fp_algebra.rewrite { LL.Fp_licence.exact with reassociate = true } body)
       in
       let got =
@@ -316,13 +326,15 @@ let () =
       LL.optimize_integer_pow := false;
       let node = Ll_test.node_factory ~first_id:18400 ~dims:[| 1 |] () in
       let input = node "ipow_fraction_input" and output = node "ipow_fraction_output" in
-      List.iter [ input; output ] ~f:Ll_test.materialize;
       let index = [| Ll_test.fixed 0 |] in
       let body =
         Ll_test.set output index
           (LL.Binop (ToPowOf, (Ll_test.get input index, Ops.single), (Ll_test.c 0.5, Ops.single)))
       in
-      let o = Ll_test.optimize ~name:"ipow_fraction" body in
+      let o =
+        Ll_test.optimize ~materialized:[ input ] ~requests:(Ll_test.stored output)
+          ~name:"ipow_fraction" body
+      in
       let got =
         List.hd_exn
           (Ll_test.execute ~name:"ipow_fraction" o

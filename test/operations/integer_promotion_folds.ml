@@ -121,7 +121,6 @@ let run case ~literal =
         Tn.propose_bounds ~what:"test" tn
           (Ir.Interval.of_int_range (bound Float.min) (bound Float.max)));
   let materialized = out :: List.map seed ~f:fst in
-  List.iter materialized ~f:Ll_test.materialize;
   let llc = Ll_test.loop_n s n body in
   let operators, strays, stable =
     if not (structural case.expect) then (0, 0, true)
@@ -137,7 +136,7 @@ let run case ~literal =
         Ll_test.count_scalar once ~f:(function LL.Constant c -> outside c | _ -> false),
         Sexp.equal (LL.sexp_of_t once) (LL.sexp_of_t twice) )
   in
-  let o = Ll_test.optimize ~materialized ~name llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized ~name llc in
   let values = Ll_test.execute ~name o ~seed ~read:[ out ] in
   let comparisons =
     Ll_test.count_scalar o.LL.llc ~f:(function
@@ -351,8 +350,9 @@ let () =
          (Ll_test.set out at (LL.Binop (Ops.Add, (Ll_test.get out at, single), (term, single)))))
   in
   let materialized = [ out; input; table ] in
-  List.iter materialized ~f:Ll_test.materialize;
-  let o = Ll_test.optimize ~materialized ~name (Ll_test.loop_n s n body) in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized ~name (Ll_test.loop_n s n body)
+  in
   let values =
     Ll_test.execute ~name o
       ~seed:[ (input, [| 256.; 1.; 2.; 3. |]); (table, [| 10.; 20.; 30.; 40. |]) ]

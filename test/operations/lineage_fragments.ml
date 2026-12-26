@@ -39,14 +39,17 @@ let unpropagated msg tn =
 let probe prefix =
   let w = leaf (prefix ^ "_w") in
   let%op t = w *. w in
-  Train.set_materialized (LC.grad_of w);
   (w, t)
 
 let () =
   case "A: a fresh graph trains" (fun () ->
       let w, t = probe "lf_a" in
       let%op loss = t *. 3. in
-      let ctx = Train.update_once (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+          (Context.auto ()) loss
+      in
       LC.exact "A: w.grad = 6 w" (Context.get_values ctx (LC.grad_of w)) [| 6.; 12.; 18. |]);
   (* B: [forward_once t], then a loss built on [t]. [forward_once] no longer drops [t]'s backprop
      (the once-contract retired, gh-ocannl-1724): the loss embeds it. Before, the gradient code for
@@ -60,31 +63,46 @@ let () =
       let%op loss = t *. 3. in
       Option.iter
         (LC.accepted "B: the loss compiles and runs in the once-run's lineage, w not materialized"
-           (fun () -> Train.update_once ctx loss))
+           (fun () ->
+             Train.update_once
+               ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+               ctx loss))
         ~f:(fun ctx ->
           LC.exact "B: w.grad equals the fresh graph's, w not materialized"
             (Context.get_values ctx (LC.grad_of w))
             [| 6.; 12.; 18. |]));
   case "B, w materialized" (fun () ->
       let w, t = probe "lf_bm" in
-      Train.set_materialized w.value;
-      let ctx = Train.forward_once (Context.auto ()) t in
+      let ctx =
+        Train.forward_once ~requests:[ (w.Tensor.value, Materialize) ] (Context.auto ()) t
+      in
       let%op loss = t *. 3. in
       Option.iter
         (LC.accepted "B: the loss compiles and runs in the once-run's lineage" (fun () ->
-             Train.update_once ctx loss))
+             Train.update_once
+               ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+               ctx loss))
         ~f:(fun ctx ->
           LC.exact "B: w.grad equals the fresh graph's"
             (Context.get_values ctx (LC.grad_of w))
             [| 6.; 12.; 18. |]));
   case "B': B with t.grad materialized" (fun () ->
       let w, t = probe "lf_b2" in
-      Train.set_materialized w.value;
-      Train.set_materialized (LC.grad_of t);
-      let ctx = Train.forward_once (Context.auto ()) t in
+      let ctx =
+        Train.forward_once ~requests:[ (w.Tensor.value, Materialize) ] (Context.auto ()) t
+      in
       let%op loss = t *. 3. in
       Option.iter
-        (LC.accepted "B': the loss compiles and runs" (fun () -> Train.update_once ctx loss))
+        (LC.accepted "B': the loss compiles and runs" (fun () ->
+             Train.update_once
+               ~requests:
+                 [
+                   (LC.grad_of w, Materialize);
+                   (LC.grad_of w, Observe);
+                   (LC.grad_of t, Materialize);
+                   (LC.grad_of t, Observe);
+                 ]
+               ctx loss))
         ~f:(fun ctx ->
           LC.exact "B': w.grad equals the fresh graph's"
             (Context.get_values ctx (LC.grad_of w))
@@ -137,25 +155,36 @@ let () =
         let w = leaf (prefix ^ "_w") in
         let%op u = w *. 2. in
         let%op t = u *. u in
-        Train.set_materialized (LC.grad_of w);
         (w, u, t)
       in
       let w_ref, u_ref, t_ref = graph "lf_vi_ref" in
-      Train.set_materialized u_ref.value;
       let%op loss_ref = t_ref *. 3. in
-      let ctx_ref = Train.update_once (Context.auto ()) loss_ref in
+      let ctx_ref =
+        Train.update_once
+          ~requests:
+            [
+              (u_ref.Tensor.value, Materialize);
+              (LC.grad_of w_ref, Materialize);
+              (LC.grad_of w_ref, Observe);
+            ]
+          (Context.auto ()) loss_ref
+      in
       let reference = Context.get_values ctx_ref (LC.grad_of w_ref) in
       (* loss = 3 (2 w)^2 = 12 w^2. *)
       LC.exact "the materialized reference: w.grad = 24 w" reference [| 24.; 48.; 72. |];
       let w, u, t = graph "lf_vi" in
       (* [w] materialized, so only [u] is the once-run's unstored intermediate. *)
-      Train.set_materialized w.value;
-      let ctx = Train.forward_once (Context.auto ()) t in
+      let ctx =
+        Train.forward_once ~requests:[ (w.Tensor.value, Materialize) ] (Context.auto ()) t
+      in
       p "u is not stored by the once-run" (not (Context.is_initialized ctx u.value));
       let%op loss = t *. 3. in
       Option.iter
         (LC.accepted "the loss over the once-run's virtual intermediate compiles and runs"
-           (fun () -> Train.update_once ctx loss))
+           (fun () ->
+             Train.update_once
+               ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+               ctx loss))
         ~f:(fun ctx ->
           LC.exact "w.grad equals the materialized reference's"
             (Context.get_values ctx (LC.grad_of w))
@@ -180,8 +209,17 @@ let () =
       let w, t = probe "lf_d" in
       let%op loss = t *. 3. in
       let ctx0 = Context.auto () in
-      let ctx1 = Train.update_once ctx0 loss in
-      let msg = LC.refusal "D" (fun () -> Train.update_once ctx1 loss) in
+      let ctx1 =
+        Train.update_once
+          ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+          ctx0 loss
+      in
+      let msg =
+        LC.refusal "D" (fun () ->
+            Train.update_once
+              ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+              ctx1 loss)
+      in
       p "D: the second, on the returned context, is refused naming loss's backprop fragment"
         (duplicate_named msg (LC.grad_of loss));
       p "D: backprop duplicate keeps its existing guidance"
@@ -193,7 +231,9 @@ let () =
               from a context that does not descend from that routine (a sibling).");
       Option.iter
         (LC.accepted "D: the same compile as a sibling is accepted" (fun () ->
-             Train.update_once ctx0 loss))
+             Train.update_once
+               ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+               ctx0 loss))
         ~f:(fun ctx ->
           LC.exact "D: the sibling trains w"
             (Context.get_values ctx (LC.grad_of w))
@@ -207,17 +247,26 @@ let () =
       ignore
         (LC.accepted "E: as a sibling it is accepted" (fun () ->
              Train.to_routine ctx0 IDX.empty (Train.forward t)));
-      let _w, t = probe "lf_f" in
+      let w, t = probe "lf_f" in
       let%op loss = t *. 3. in
-      let ctx1 = Train.update_once ctx0 loss in
+      let ctx1 =
+        Train.update_once
+          ~requests:[ (LC.grad_of w, Materialize); (LC.grad_of w, Observe) ]
+          ctx0 loss
+      in
       let msg =
-        LC.refusal "F" (fun () -> Train.to_routine ctx1 IDX.empty (Train.grad_update loss))
+        LC.refusal "F" (fun () ->
+            Train.to_routine ctx1 IDX.empty
+              (Train.grad_update loss
+              |> Ir.Assignments.with_requests [ (LC.grad_of w, Materialize) ]))
       in
       p "F: Train.grad_update loss in the once-run's lineage is refused"
         (duplicate_named msg (LC.grad_of loss));
       ignore
         (LC.accepted "F: as a sibling it is accepted" (fun () ->
-             Train.to_routine ctx0 IDX.empty (Train.grad_update loss))));
+             Train.to_routine ctx0 IDX.empty
+               (Train.grad_update loss
+               |> Ir.Assignments.with_requests [ (LC.grad_of w, Materialize) ]))));
   (* A shared non-parameter trunk [h]: [l1]'s construction embeds [h]'s backprop, so [l2]'s skips it
      and requires [(h.grad, Bprop)]. [h]'s forward is handed out first, as its own routine, so that
      both losses read a materialized [h] whichever is compiled first; [l1]'s code is handed out
@@ -377,8 +426,6 @@ let () =
      backprop root requires nothing of it: a second loss over a shared leaf compiles alone. *)
   case "term exemption" (fun () ->
       let v = leaf "lf_leaf_v" in
-      Train.set_materialized v.value;
-      Train.set_materialized (LC.grad_of v);
       let%op a = v *. 2. in
       let%op b = v *. 3. in
       p "a term owns no backprop fragment"
@@ -387,17 +434,24 @@ let () =
         (Set.is_empty (Option.value_exn ~here:[%here] b.diff).backprop.requires);
       (* [a]'s forward computes [v]; [v.grad] is zeroed by a routine of its own (zeroing owns
          nothing); [a]'s backprop is never compiled. *)
-      let ctx = Train.forward_once (Context.auto ()) a in
+      let ctx =
+        Train.forward_once ~requests:[ (v.Tensor.value, Materialize) ] (Context.auto ()) a
+      in
       let v_zero =
         let z = (Option.value_exn ~here:[%here] v.diff).zero_grads in
         { z with asgns = Asgns.Block_comment ("lf_leaf_v_zero", z.asgns) }
       in
-      let ctx, r = Train.to_routine ctx IDX.empty v_zero in
+      let ctx, r =
+        Train.to_routine ~requests:[ (LC.grad_of v, Materialize) ] ctx IDX.empty v_zero
+      in
       let ctx = Context.run ctx r in
       Option.iter
         (LC.accepted
            "a second loss over a shared Require_grad leaf trains without the first's backprop"
-           (fun () -> Train.update_once ctx b))
+           (fun () ->
+             Train.update_once
+               ~requests:[ (LC.grad_of v, Materialize); (LC.grad_of v, Observe) ]
+               ctx b))
         ~f:(fun ctx ->
           LC.exact "the leaf's gradient is the second loss's"
             (Context.get_values ctx (LC.grad_of v))

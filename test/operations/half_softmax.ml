@@ -58,9 +58,8 @@ let () =
   let%op m = x @^^ "i => 0" in
   let mn = einmin1 "i => 0" ~grad_spec:Tensor.Prohibit_grad x () in
   List.iter [ m; mn ] ~f:(fun t -> Tn.update_prec t.Tensor.value Ir.Ops.half);
-  List.iter [ x; m; mn ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  let ctx = Train.forward_once ctx m in
-  let ctx = Train.forward_once ctx mn in
+  let ctx = Train.forward_once ~requests:[ (x.Tensor.value, Materialize) ] ctx m in
+  let ctx = Train.forward_once ~requests:[ (x.Tensor.value, Materialize) ] ctx mn in
   show ctx "max of [1.5; -2; 3.25; 0.5] at half" m.Tensor.value;
   show ctx "min of [1.5; -2; 3.25; 0.5] at half" mn.Tensor.value;
 
@@ -84,7 +83,6 @@ let () =
   (* Half throughout -- params, activations and the constants folded into them -- so the sentinels
      have to survive in half nodes rather than in a single-precision temporary. *)
   Precision_policy.apply (Precision_policy.uniform Ir.Ops.half) probs;
-  Train.set_materialized probs.Tensor.value;
   let ctx = Train.forward_once ctx probs in
   let p = Context.get_values ctx probs.Tensor.value in
   (* Row [s] has [s + 1] live positions. The masked-out entries must be exactly zero (not merely

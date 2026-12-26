@@ -118,8 +118,6 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
       tn)
     else node ~dims:[| 1 |] (name ^ "_dp")
   in
-  L.virtualize dp_node;
-  List.iter [ a_tn; bv_tn; q_tn; k_tn ] ~f:L.materialize;
   let dp = LL.get_scope dp_node in
   let b = L.sym () and t = L.sym () and h = L.sym () and s = L.sym () in
   let e = L.sym () and d = L.sym () in
@@ -132,13 +130,12 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
                 (L.get a_tn [| L.iter b; L.iter s; L.iter h; L.iter e |])
                 (L.get bv_tn [| L.iter b; L.iter t; L.iter h; L.iter e |])) ))
   in
-  let flag_lane, guarded =
+  let flag_lane, flag_requests, guarded =
     match guard with
-    | None -> (None, [ reduction ])
-    | Some `Uniform -> (None, [ L.if_idx (L.lt (L.embed s) (L.ic (s_n - 2))) reduction ])
+    | None -> (None, [], [ reduction ])
+    | Some `Uniform -> (None, [], [ L.if_idx (L.lt (L.embed s) (L.ic (s_n - 2))) reduction ])
     | Some ((`Data_flag | `First_or_data_flag) as g) ->
         let flag_node = node ~dims:[| 1 |] (name ^ "_flag") in
-        L.virtualize flag_node;
         let flag = LL.get_scope flag_node in
         let flag_cmp = L.cmp_at Ir.Ops.single in
         let cond =
@@ -148,6 +145,7 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
               flag_cmp Ir.Ops.Or (flag_cmp Ir.Ops.Cmplt (L.embed s) (L.ic 1)) (LL.Get_local flag)
         in
         ( None,
+          L.inlined flag_node,
           [
             L.declare_local flag;
             LL.Set_local
@@ -159,12 +157,12 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
           ] )
     | Some `Lane_flag ->
         let flag_node = node ~dims:[| 1 |] (name ^ "_flag") in
-        L.virtualize flag_node;
         let flag = LL.get_scope flag_node and a = L.sym () in
         (* The flag is a [single] local, so its comparisons compute at [single] and say so:
            {!Ll_test.lt}'s index-precision annotation would be refused there (gh-ocannl-1709). *)
         let flag_cmp = L.cmp_at Ir.Ops.single in
         ( Some a,
+          L.inlined flag_node,
           [
             L.declare_local flag;
             L.loop_n a e_n
@@ -186,7 +184,11 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
                          (L.get q_tn [| L.iter b; L.iter s; L.iter h; L.iter d |])))));
            ])
   in
-  let opt = L.optimize ~materialized:[ a_tn; bv_tn; q_tn; k_tn ] ~name llc in
+  let opt =
+    L.optimize
+      ~requests:(L.stored k_tn @ L.inlined dp_node @ flag_requests)
+      ~materialized:[ a_tn; bv_tn; q_tn; k_tn ] ~name llc
+  in
   (* [K] when lane [d]'s [dp] sums the terms of [e] in [es d]: the whole range is the reference; a
      subset is what a wrong cross-simdgroup rendering would compute ([discriminates]). *)
   let skipped b s h =

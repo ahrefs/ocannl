@@ -91,7 +91,6 @@ let it = Ll_test.iter
 let wgrad =
   let dy = node ~dims:dy_dims "mi_w_dy" and x = node ~dims:x_dims "mi_w_x" in
   let dw = node ~dims:w_dims "mi_w_dw" in
-  List.iter [ dy; x; dw ] ~f:Ll_test.materialize;
   let build () =
     let b = Ll_test.sym () and s = Ll_test.sym () and o = Ll_test.sym () and i = Ll_test.sym () in
     Ll_test.seq (Ll_test.zero dw)
@@ -117,7 +116,6 @@ let wgrad =
 let dgrad =
   let dy = node ~dims:dy_dims "mi_d_dy" and w = node ~dims:w_dims "mi_d_w" in
   let dx = node ~dims:x_dims "mi_d_dx" in
-  List.iter [ dy; w; dx ] ~f:Ll_test.materialize;
   let build () =
     let b = Ll_test.sym () and s = Ll_test.sym () and o = Ll_test.sym () and i = Ll_test.sym () in
     Ll_test.seq (Ll_test.zero dx)
@@ -145,7 +143,6 @@ let dgrad =
 let lmhead =
   let dy = node ~dims:dy_dims "mi_l_dy" and x = node ~dims:x_dims "mi_l_x" in
   let dw = node ~dims:[| ni; no |] "mi_l_dw" in
-  List.iter [ dy; x; dw ] ~f:Ll_test.materialize;
   let build () =
     let b = Ll_test.sym () and s = Ll_test.sym () and v = Ll_test.sym () and e = Ll_test.sym () in
     Ll_test.seq (Ll_test.zero dw)
@@ -181,7 +178,6 @@ let hd_v = values ~dims:hd_dims ~modulus:5 ~stride:0.25
 let vgrad =
   let sm = node ~dims:sm_dims "mi_v_sm" and dy = node ~dims:hd_dims "mi_v_dy" in
   let dv = node ~dims:hd_dims "mi_v_dv" in
-  List.iter [ sm; dy; dv ] ~f:Ll_test.materialize;
   let build () =
     let b = Ll_test.sym () and s = Ll_test.sym () and h = Ll_test.sym () in
     let d = Ll_test.sym () and t = Ll_test.sym () in
@@ -210,19 +206,19 @@ let vgrad =
 let fwd_build () =
   let x = node ~dims:x_dims "mi_f_x" and w = node ~dims:w_dims "mi_f_w" in
   let y = node ~dims:dy_dims "mi_f_y" in
-  List.iter [ x; w; y ] ~f:Ll_test.materialize;
   let b = Ll_test.sym () and s = Ll_test.sym () and o = Ll_test.sym () and i = Ll_test.sym () in
-  Ll_test.seq (Ll_test.zero y)
-    (Ll_test.loop_n b nb
-       (Ll_test.loop_n s ns
-          (Ll_test.loop_n o no
-             (Ll_test.loop_n i ni
-                (Ll_test.set y
-                   [| it b; it s; it o |]
-                   (fma
-                      (Ll_test.get x [| it b; it s; it i |])
-                      (Ll_test.get w [| it o; it i |])
-                      (Ll_test.get y [| it b; it s; it o |])))))))
+  Ll_test.optimize ~materialized:[ x; w; y ] ~name:"mi_fwd"
+  @@ Ll_test.seq (Ll_test.zero y)
+       (Ll_test.loop_n b nb
+          (Ll_test.loop_n s ns
+             (Ll_test.loop_n o no
+                (Ll_test.loop_n i ni
+                   (Ll_test.set y
+                      [| it b; it s; it o |]
+                      (fma
+                         (Ll_test.get x [| it b; it s; it i |])
+                         (Ll_test.get w [| it o; it i |])
+                         (Ll_test.get y [| it b; it s; it o |])))))))
 
 (* A synthetic f32 mma capability makes the tensorized GPU branch seedable machine-independently, as
    in schedule_contraction_nest: interchanged sites reach [mma_eligible_sites] and the tensorized
@@ -264,7 +260,10 @@ let execute ~name (o : LL.optimized) (c : case) =
 
 let leg (c : case) ~expect_prefix ~ko_extents ~nk =
   let tag = c.tag in
-  let o = Ll_test.optimize ~name:("mi_" ^ tag) (c.build ()) in
+  let o =
+    Ll_test.optimize ~materialized:(List.map c.seed ~f:fst) ~requests:(Ll_test.stored c.out)
+      ~name:("mi_" ^ tag) (c.build ())
+  in
   p
     (tag ^ ": the plain matcher does not see the backward contraction")
     (Option.is_none (Autotune.detect_matmul o.LL.llc));
@@ -318,7 +317,11 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
                (Sched.sexp_of_schedule prefix));
       (* Replay from the original code: persisted against this compile, decoded against a fresh
          lowering of the same nest (fresh symbols), the schedule rebuilds the same program. *)
-      let fresh = Ll_test.optimize ~name:("mi_" ^ tag ^ "_fresh") (c.build ()) in
+      let fresh =
+        Ll_test.optimize ~materialized:(List.map c.seed ~f:fst) ~requests:(Ll_test.stored c.out)
+          ~name:("mi_" ^ tag ^ "_fresh")
+          (c.build ())
+      in
       p
         (tag ^ ": a fresh lowering has the same structural identity")
         (String.equal (digest o) (digest fresh));
@@ -424,7 +427,7 @@ let () =
   leg lmhead ~expect_prefix:5 ~ko_extents:[ nb ] ~nk:ns;
   (* Sink s below (h, d, t), then the minor-axis owner d below t. *)
   leg vgrad ~expect_prefix:4 ~ko_extents:[] ~nk:ns;
-  let f = Ll_test.optimize ~name:"mi_fwd" (fwd_build ()) in
+  let f = fwd_build () in
   p "fwd: a forward product is a plain site, with no prefix"
     (match Autotune.detect_matmul_canonical f with
     | Some (_, [], same) -> phys_equal same f

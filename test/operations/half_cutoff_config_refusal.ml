@@ -17,7 +17,6 @@ let lower_large_fp16_constant () =
   let dst =
     Ll_builders.node_factory ~prec:Ir.Ops.half ~first_id:26480 ~dims:[| 1 |] () "hccr_dst"
   in
-  Ll_builders.materialize dst;
   let llc = Ll_builders.set dst [| Ll_builders.fixed 0 |] (Ir.Low_level.Constant 70000.) in
   ignore (Ir.Low_level.simplify_llc [] llc : Ir.Low_level.t)
 

@@ -10,14 +10,17 @@ end
 let () =
   let init = Tensor.term_init [| 2.; -4.; 8.; -16. |] ~grad_spec:Prohibit_grad in
   let source = init () in
-  Train.set_materialized source.Tensor.value;
+  let source = Tensor.with_forward_requests [ (source.Tensor.value, Materialize) ] source in
   let positive = [%op { positive = [%oc init] }] in
   let negative = [%op { negative = -source }] in
   let tdsl = Extended.DSL_modules.TDSL.O.negative source in
   let ntdsl = Extended.DSL_modules.NTDSL.O.negative source in
-  List.iter [ positive; negative; tdsl; ntdsl ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
+  let requests =
+    List.concat_map [ positive; negative; tdsl; ntdsl ] ~f:(fun t ->
+        [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ])
+  in
   let result = TDSL.O.(positive + negative + tdsl + ntdsl) in
-  let ctx = Train.forward_once (Context.cpu ()) result in
+  let ctx = Train.forward_once ~requests (Context.cpu ()) result in
   let values t = Context.get_values ctx t.Tensor.value in
   p "original initializer retains its nonzero values"
     (Array.equal Float.equal (values positive) [| 2.; -4.; 8.; -16. |]);

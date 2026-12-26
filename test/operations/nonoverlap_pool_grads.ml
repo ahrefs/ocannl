@@ -83,9 +83,17 @@ let run_pool ~label ~dims pool =
   let y = pool x in
   let%op loss = y ++ "... | ... => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized y.Tensor.value;
-  Train.set_materialized (grad_of x);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (y.Tensor.value, Materialize);
+          (y.Tensor.value, Observe);
+          (grad_of x, Materialize);
+          (grad_of x, Observe);
+        ]
+      ~output_cd_file:false ctx loss
+  in
   (Context.get_values ctx y.Tensor.value, Context.get_values ctx (grad_of x))
 
 (* === Leg 1: dispatch — the lowered backward's gate proxies name the formulation. === *)
@@ -161,9 +169,11 @@ let () =
     in
     let loss = pool x in
     let ctx = Context.auto () in
-    Train.set_materialized loss.Tensor.value;
-    Train.set_materialized (grad_of x);
-    let ctx = Train.update_once ~output_cd_file:false ctx loss in
+    let ctx =
+      Train.update_once
+        ~requests:[ (grad_of x, Materialize); (grad_of x, Observe) ]
+        ~output_cd_file:false ctx loss
+    in
     (Context.get_values ctx loss.Tensor.value, Context.get_values ctx (grad_of x))
   in
   let l_ref, g_ref = run ~label:"pspace" (emax_gate ~nonoverlapping:false ()) in

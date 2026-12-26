@@ -73,9 +73,8 @@ let graph prefix =
   let x = TDSL.ndarray xv ~label:[ prefix ^ "x" ] ~batch_dims:[ b ] ~output_dims:[ n; k ] () in
   let w = TDSL.ndarray wv ~label:[ prefix ^ "w" ] ~output_dims:[ k; m ] () in
   let%op z = x +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z.Tensor.value;
   let%op r = z ++ "b|ij => b|i" in
-  r
+  Tensor.with_forward_requests [ (z.Tensor.value, Materialize) ] r
 
 let bitwise_equal a e =
   Array.equal (fun x y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y)) a e
@@ -194,10 +193,8 @@ let collide_graph () =
   let w = TDSL.ndarray fwv ~label:[ "hkf_w" ] ~output_dims:[ fk; fm ] () in
   let%op z1 = x1 +* "b|ik;kj=>b|ij" w in
   let%op z2 = x2 +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z1.Tensor.value;
-  Train.set_materialized z2.Tensor.value;
   let%op r = z1 + z2 ++ "b|ij => b|i" in
-  r
+  Tensor.with_forward_requests [ (z1.Tensor.value, Materialize); (z2.Tensor.value, Materialize) ] r
 
 let compile_run name r =
   let comp = named name (Train.forward r) in

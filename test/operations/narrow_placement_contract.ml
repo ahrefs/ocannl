@@ -30,8 +30,8 @@ let forms = [ ("materialized", Materialized); ("virtual", Virtual) ]
 
 let place form (t : Tensor.t) =
   match form with
-  | Virtual -> Train.set_virtual t.value
-  | Materialized -> Train.set_materialized t.value
+  | Virtual -> Tensor.with_forward_requests [ (t.Tensor.value, Require_virtual) ] t
+  | Materialized -> Tensor.with_forward_requests [ (t.Tensor.value, Materialize) ] t
 
 (* The placement the compile resolved, from the context that ran it: a declared intent alone would
    let a case compare a form with itself. *)
@@ -49,7 +49,6 @@ let leaf ~prec l v = NTDSL.init ~l ~prec ~o:[ 1 ] ~f:(fun _ -> v) ()
 
 let forward_values y ~out_prec =
   Tn.update_prec y.Tensor.value out_prec;
-  Train.set_materialized y.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) y in
   (Context.get_values ctx y.Tensor.value, ctx)
 
@@ -71,7 +70,7 @@ let check ?(leg = every_backend) name ~node ~read ~materialized ~virtual_ =
         lazy
           (Tensor.unsafe_reinitialize ();
            let t = node () in
-           place form t;
+           let t = place form t in
            let v, ctx = read t in
            Stdio.eprintf "%s: reads %h, predicted %h (not part of the golden)\n" label v expected;
            (placed ~label ctx t form, v))
@@ -132,7 +131,7 @@ let same_precision_cast prec ~wider =
   in_slots (name ^ " cast of virtual arithmetic to its own precision")
     ~prec ~wider ~rounded:1. ~unrounded:(1. +. e) ~node:(fun () ->
       let y = sum_of ~prec ~a:(leaf ~prec "a" 1.) ~e:(leaf ~prec "e" e) in
-      Train.set_virtual y.Tensor.value;
+      let y = Tensor.with_forward_requests [ (y.Tensor.value, Require_virtual) ] y in
       let t = Ocannl.Operation.cast y () in
       Tn.update_prec t.Tensor.value prec;
       t)
@@ -147,7 +146,7 @@ let narrowing_cast prec =
       let y =
         sum_of ~prec:Ops.single ~a:(leaf ~prec:Ops.single "a" 1.) ~e:(leaf ~prec:Ops.single "e" e)
       in
-      Train.set_virtual y.Tensor.value;
+      let y = Tensor.with_forward_requests [ (y.Tensor.value, Require_virtual) ] y in
       let t = Ocannl.Operation.cast y () in
       Tn.update_prec t.Tensor.value prec;
       t)
@@ -240,8 +239,7 @@ let narrow_condition prec =
   in
   let cells l a =
     let t = NTDSL.init ~l ~prec ~o:[ Array.length a ] ~f:(fun idcs -> a.(idcs.(0))) () in
-    Train.set_materialized t.Tensor.value;
-    t
+    Tensor.with_forward_requests [ (t.Tensor.value, Materialize) ] t
   in
   let slots =
     [
@@ -266,7 +264,7 @@ let narrow_condition prec =
               ~mask:(cells "m" (Array.map masks ~f:snd))
               ~then_:(cells "t" then_vals) ~else_:(cells "e" else_vals)
           in
-          place form t;
+          let t = place form t in
           let got, ctx = read t in
           Array.iteri masks ~f:(fun i (m_label, _) ->
               Stdio.eprintf "%s (%s): reads %h, predicted %h (not part of the golden)\n" label
@@ -288,9 +286,9 @@ let fp8_infinity_selection () =
       let inf = leaf ~prec:Ops.fp8 "inf" Float.infinity in
       let zero = leaf ~prec:Ops.fp8 "z" 0. in
       let mask = leaf ~prec:Ops.fp8 "m" 1. in
-      Train.set_materialized inf.Tensor.value;
-      Train.set_materialized zero.Tensor.value;
-      Train.set_materialized mask.Tensor.value;
+      let inf = Tensor.with_forward_requests [ (inf.Tensor.value, Materialize) ] inf
+      and zero = Tensor.with_forward_requests [ (zero.Tensor.value, Materialize) ] zero
+      and mask = Tensor.with_forward_requests [ (mask.Tensor.value, Materialize) ] mask in
       selection_of ~prec:Ops.fp8 ~mask ~then_:inf ~else_:zero)
     ~read:(fun t ->
       let y = Ocannl.Operation.cast t () in
@@ -310,7 +308,7 @@ let selection_over_virtual_arithmetic prec =
         (name ^ " selection of " ^ arm ^ " over virtual arithmetic, read in an f32 slot")
         ~node:(fun () ->
           let s = sum_of ~prec ~a:(leaf ~prec "a" 1.) ~e:(leaf ~prec "e" e) in
-          Train.set_virtual s.Tensor.value;
+          let s = Tensor.with_forward_requests [ (s.Tensor.value, Require_virtual) ] s in
           selection_of ~prec ~mask:(leaf ~prec:Ops.single "m" m)
             ~then_:(leaf ~prec:Ops.single "v" (1. +. e))
             ~else_:s)

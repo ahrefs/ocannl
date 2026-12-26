@@ -25,7 +25,6 @@ let elapsed clock = Mtime.Span.to_float_ns (Mtime_clock.count clock) /. 1e9
 let submit ctx =
   let mk = Ll_test.node_factory ~first_id:9_500 ~dims:[| 8 |] () in
   let x = mk "bounded_output" in
-  Ll_test.materialize x;
   let i = Ll_test.sym () in
   let llc = Ll_test.loop_n i 8 (Ll_test.set_at x (Ll_test.iter i) (Ll_test.c 7.)) in
   let name = "bounded_finite" in

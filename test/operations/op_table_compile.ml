@@ -547,7 +547,11 @@ let () =
       let inputs = List.map seed ~f:fst in
       let got =
         Ll_test.execute ~name
-          { (Ll_test.optimize ~materialized:(out :: inputs) ~name llc) with LL.llc }
+          {
+            (Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:(out :: inputs) ~name llc)
+            with
+            LL.llc;
+          }
           ~seed:(List.map seed ~f:(fun (tn, v) -> (tn, [| v |])))
           ~read:[ out ]
       in
@@ -588,7 +592,10 @@ let () =
     let inputs = List.map seed ~f:fst in
     let got =
       Ll_test.execute ~name
-        { (Ll_test.optimize ~materialized:(out :: inputs) ~name llc) with LL.llc }
+        {
+          (Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:(out :: inputs) ~name llc) with
+          LL.llc;
+        }
         ~seed:(List.map seed ~f:(fun (tn, v) -> (tn, [| v |])))
         ~read:[ out ]
     in
@@ -658,7 +665,9 @@ let () =
   let c v = (LL.Constant v, byte) in
   let llc = Ll_test.set out at0 (LL.Binop (Ops.Mod, c 10., (LL.Unop (Ops.Sqrt, c 8.), byte))) in
   let got =
-    Ll_test.execute ~name (Ll_test.optimize ~materialized:[ out ] ~name llc) ~seed:[] ~read:[ out ]
+    Ll_test.execute ~name
+      (Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:[ out ] ~name llc)
+      ~seed:[] ~read:[ out ]
   in
   p "byte Mod over folded constants agrees with the renderer" (Ll_test.same got [ [| 0. |] ]);
   let n = 4 in
@@ -676,8 +685,6 @@ let () =
     let ins =
       List.map inputs ~f:(fun (prec, suffix, values) -> (fresh ~prec suffix, prec, values))
     in
-    List.iter ins ~f:(fun (tn, _, _) -> Ll_test.materialize tn);
-    Ll_test.materialize t;
     let i = Ll_test.sym () in
     let at_i = [| Idx.Iterator i |] in
     let reads = List.map ins ~f:(fun (tn, prec, _) -> (Ll_test.get tn at_i, prec)) in
@@ -691,7 +698,7 @@ let () =
     let seed = (kn, [| k |]) :: List.map ins ~f:(fun (tn, _, values) -> (tn, values)) in
     let materialized = t :: kn :: List.map ins ~f:(fun (tn, _, _) -> tn) in
     let run ~name ~materialized =
-      let o = Ll_test.optimize ~materialized ~name llc in
+      let o = Ll_test.optimize ~requests:(Ll_test.stored t) ~materialized ~name llc in
       (o, Ll_test.execute ~name o ~seed ~read:[ t ])
     in
     let inlined_o, inlined = run ~name:("optbl_realv_" ^ tag ^ "_inl") ~materialized in
@@ -742,7 +749,10 @@ let () =
     let inputs = List.map seed ~f:fst in
     let got =
       Ll_test.execute ~name
-        { (Ll_test.optimize ~materialized:(out :: inputs) ~name llc) with LL.llc }
+        {
+          (Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:(out :: inputs) ~name llc) with
+          LL.llc;
+        }
         ~seed:(List.map seed ~f:(fun (tn, v) -> (tn, [| v |])))
         ~read:[ out ]
     in

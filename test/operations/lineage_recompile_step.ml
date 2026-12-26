@@ -42,10 +42,9 @@ let () =
   let%op y = w * x in
   let%op loss = (y *. y) ++ "...|...->... => 0" in
   let%op learning_rate = 0.0078125 in
-  Train.set_materialized w.Tensor.value;
-  Train.set_materialized learning_rate.Tensor.value;
   let comp =
     Ir.Assignments.sequence [ Train.grad_update loss; Train.sgd_update ~learning_rate loss ]
+    |> Ir.Assignments.with_requests [ (learning_rate.Tensor.value, Materialize) ]
   in
   (* gh-ocannl-1724: a lineage refuses a tensor fragment compiled twice. This test's recompiles in
      one lineage exercise lowering the same step again (gh-ocannl-1645/1653), which an unowned copy
@@ -168,12 +167,19 @@ let () =
   | _ -> p "the steps ran" false
 
 let check_reduction ~kind ~result ~input ~reduced ~out comp expected =
-  Train.set_materialized input.Tensor.value;
-  Train.set_materialized out.Tensor.value;
   let comp = Ll_test.unowned_copy ~name:(kind ^ "_reduction") comp in
   let fresh () = Train.init_params (Context.auto ()) IDX.empty input in
   let step ctx =
-    let ctx, routine = Context.compile ctx comp IDX.empty in
+    let ctx, routine =
+      Context.compile
+        ~requests:
+          [
+            (input.Tensor.value, Materialize);
+            (out.Tensor.value, Materialize);
+            (out.Tensor.value, Observe);
+          ]
+        ctx comp IDX.empty
+    in
     Context.run ctx routine
   in
   let values ctx = Context.get_values ctx out.Tensor.value in
