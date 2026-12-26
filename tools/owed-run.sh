@@ -124,8 +124,12 @@
 # `prune [--dry-run] [HEAD...]` deletes refs/owed-runs/<head> for each existing remote record whose
 # head is already reachable from the repository's master (all of them when no HEAD is named;
 # positional HEADs are deduplicated and intersected with the remote refs/owed-runs/* inventory):
-# the landing recipe runs it after a merge, so the refs do not accumulate. An unmerged head's
-# record is kept. `--dry-run` prints the refs that would be deleted and pushes nothing.
+# `post-merge` runs it after each merge, so the refs do not accumulate. Every delete push carries
+# `--force-with-lease=refs/owed-runs/<head>:<oid>` against the remote ref OID observed when the
+# inventory was read, so a concurrently updated record survives and the command exits 2. An
+# unmerged head's record is kept; this form does not query open PR heads (and needs no `gh`)
+# because a commit already reachable from master has nothing left to merge into master.
+# `--dry-run` prints the refs that would be deleted and pushes nothing.
 #
 # `prune [--dry-run] --superseded-by HEAD` and `prune [--dry-run] --pr N` (gh-ocannl-2884) delete
 # refs/owed-runs/<sha> (both run records and waivers, which share that ref) for earlier,
@@ -950,13 +954,33 @@ load_remote_owed_refs() {
   done <"$_owed_scratch/owed-refs"
 }
 
+# queue_prune_del HEAD / push_prune_dels: shared leased-delete helpers for positional/master-reachable
+# prune and prune_superseded (gh-ocannl-3068). Every delete is leased against the OID read by
+# load_remote_owed_refs so a concurrently replaced record survives and the push exits 2.
+queue_prune_del() {
+  local h=$1 oid
+  oid=$(awk -v h="$h" '$2 == h { print $1; exit }' "$_owed_scratch/owed-refs")
+  is_sha "$oid" || die "prune: could not read observed OID for refs/owed-runs/$h"
+  prune_leases+=("--force-with-lease=refs/owed-runs/$h:$oid")
+  prune_dels+=(":refs/owed-runs/$h")
+  prune_del_heads+=("$h")
+}
+
+push_prune_dels() {
+  [ ${#prune_dels[@]} -gt 0 ] || return 0
+  bounded push git -C "$root" push --quiet "${prune_leases[@]}" "$OWED_RUN_URL" "${prune_dels[@]}" ||
+    die "prune: the delete push to $OWED_RUN_URL failed"
+}
+
 prune_superseded() {
   local dry_run=$1 superseded_by=$2 pr_num=$3
-  local tip rc line kind_tok sha h oid
+  local tip rc line kind_tok sha h
   local match_merged='' match_unmerged='' match_count=0
   local pr_header='' pr_merged='' pr_head='' pr_merge='' pr_base_ref=''
   local fp_tips=() pr_commits=() open_heads=' '
-  local dels=() leases=() del_heads=()
+  prune_dels=()
+  prune_leases=()
+  prune_del_heads=()
   remote_owed=' '
   prune_cand_list=()
   prune_seen_cand=' '
@@ -1122,28 +1146,21 @@ prune_superseded() {
           echo "$me: kept refs/owed-runs/$h: ${h:0:8} is the current head of an open PR"
           continue ;;
       esac
-      oid=$(awk -v h="$h" '$2 == h { print $1; exit }' "$_owed_scratch/owed-refs")
-      is_sha "$oid" || die "prune: could not read observed OID for refs/owed-runs/$h"
-      leases+=("--force-with-lease=refs/owed-runs/$h:$oid")
-      dels+=(":refs/owed-runs/$h")
-      del_heads+=("$h")
+      queue_prune_del "$h"
     done
   fi
 
   if [ "$dry_run" = 1 ]; then
-    if [ ${#del_heads[@]} -gt 0 ]; then
-      for h in "${del_heads[@]}"; do
+    if [ ${#prune_del_heads[@]} -gt 0 ]; then
+      for h in "${prune_del_heads[@]}"; do
         echo "$me: dry-run: would prune refs/owed-runs/$h (superseded by PR #$pr_num)"
       done
     fi
-    echo "$me: dry-run: would prune ${#dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
+    echo "$me: dry-run: would prune ${#prune_dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
     return 0
   fi
-  if [ ${#dels[@]} -gt 0 ]; then
-    bounded push git -C "$root" push --quiet "${leases[@]}" "$OWED_RUN_URL" "${dels[@]}" ||
-      die "prune: the delete push to $OWED_RUN_URL failed"
-  fi
-  echo "$me: pruned ${#dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
+  push_prune_dels
+  echo "$me: pruned ${#prune_dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
 }
 
 verb=${1-}
@@ -1371,8 +1388,9 @@ EOF
         done <"$_owed_scratch/owed-refs"
       fi
       fetch_objects refs/heads/master || die "prune: could not fetch master from $OWED_RUN_URL"
-      dels=()
-      del_heads=()
+      prune_dels=()
+      prune_leases=()
+      prune_del_heads=()
       seen_pos=' '
       if [ ${#pos_heads[@]} -gt 0 ]; then
         for h in "${pos_heads[@]}"; do
@@ -1389,8 +1407,7 @@ EOF
             anc_rc=0
             git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
             if [ "$anc_rc" = 0 ]; then
-              dels+=(":refs/owed-runs/$h")
-              del_heads+=("$h")
+              queue_prune_del "$h"
               continue
             elif [ "$anc_rc" != 1 ]; then
               die "prune: could not compare ${h:0:8} with master at ${tip:0:8} (exit $anc_rc)"
@@ -1400,15 +1417,15 @@ EOF
         done
       fi
       if [ "$dry_run" = 1 ]; then
-        if [ ${#del_heads[@]} -gt 0 ]; then
-          for h in "${del_heads[@]}"; do
+        if [ ${#prune_del_heads[@]} -gt 0 ]; then
+          for h in "${prune_del_heads[@]}"; do
             echo "$me: dry-run: would prune refs/owed-runs/$h (on master at ${tip:0:8})"
           done
         fi
-        echo "$me: dry-run: would prune ${#dels[@]} record(s) of merged heads on $OWED_RUN_URL"
-      elif [ ${#dels[@]} -gt 0 ]; then
-        bounded push git -C "$root" push --quiet "$OWED_RUN_URL" "${dels[@]}" || die "prune: the delete push to $OWED_RUN_URL failed"
-        echo "$me: pruned ${#dels[@]} record(s) of merged heads on $OWED_RUN_URL"
+        echo "$me: dry-run: would prune ${#prune_dels[@]} record(s) of merged heads on $OWED_RUN_URL"
+      elif [ ${#prune_dels[@]} -gt 0 ]; then
+        push_prune_dels
+        echo "$me: pruned ${#prune_dels[@]} record(s) of merged heads on $OWED_RUN_URL"
       fi
     fi ;;
   -h | --help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//' ;;

@@ -1673,6 +1673,37 @@ LEASEGIT
     report 1 'rewinding master during lookup refuses prune without deleting records' \
       "rc=$rw_rc out=$rw_out; diff=$(diff -u <(printf '%s\n' "$rw_before") <(printf '%s\n' "$rw_after") || true)"
   fi
+
+  # 10. Positional/master-reachable prune leases each delete against the OID observed in
+  #     load_remote_owed_refs (gh-ocannl-3068): a record updated between that read and the push
+  #     survives and the command exits 2, without requiring gh or a PR lookup.
+  sp_owed add "$(run_line "$sp_pr101_head" 'runtest -j 4')"
+  sp_pos_lease_bin=$TMP/sp-pos-lease-gitbin
+  mkdir -p "$sp_pos_lease_bin"
+  sp_pos_new=$(printf 'owed-run record\n\n%s\n' "$(run_line "$sp_pr101_head" 'build @train -j 1')" |
+    git -C "$sp_work" commit-tree "$sp_pr101_head^{tree}" -p "$sp_pr101_head")
+  cat >"$sp_pos_lease_bin/git" <<POSLEASEGIT
+#!/bin/sh
+for a do
+  case \$a in
+    push)
+      "$GIT" -C "$sp_work" push -q -f "$sp_remote" "$sp_pos_new:refs/owed-runs/$sp_pr101_head"
+      exec "$GIT" "\$@" ;;
+  esac
+done
+exec "$GIT" "\$@"
+POSLEASEGIT
+  chmod +x "$sp_pos_lease_bin/git"
+  pos_lease_rc=0
+  (cd "$sp_work" && PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+    "$BASH" tools/owed-run.sh prune "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || pos_lease_rc=$?
+  pos_lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_pr101_head" | awk '{ print $1 }')
+  if [ "$pos_lease_rc" = 2 ] && [ "$pos_lease_oid" = "$sp_pos_new" ]; then
+    report 0 'positional prune rejects a concurrently updated record with --force-with-lease'
+  else
+    report 1 'positional prune rejects a concurrently updated record with --force-with-lease' \
+      "rc=$pos_lease_rc oid=$pos_lease_oid expected=$sp_pos_new out=$(cat "$TMP/owed-out")"
+  fi
 fi
 
 finish
