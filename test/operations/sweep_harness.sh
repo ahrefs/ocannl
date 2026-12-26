@@ -150,7 +150,7 @@ incremental=$(run_sweep)
 forced=$(run_sweep --force)
 slow_forced=$(run_sweep --slow --force)
 
-# Pin the shared budget at the actual sweep launch, preserving the weekday cap.
+# Pin the shared budget at the actual sweep launch, including the cap without --slow.
 . "$(dirname "$sweep")/per-test-cap.sh"
 grep -qF 'unit cap: 5400s (0 disables)' <<<"$incremental"
 grep -qF "unit cap: ${SLOW_RUN_CAP_DEFAULT}s (0 disables)" <<<"$slow_forced"
@@ -259,7 +259,7 @@ grep -qF 'has no @policy-invariance alias' <<<"$policy_ref_error" ||
 # One worktree per unit environment on a box (unit_worktree_name): a `_build` keeps only the last
 # environment's test results, so two environments sharing one re-executed each other's suite on
 # every incremental run. The box's first unit keeps `sweep`; cc-oracle-widen, cc's environment
-# exactly, shares it (its alias is one cc's Sunday @slow builds); each other variant gets its own,
+# exactly, shares it (its alias is one cc's weekly @slow builds); each other variant gets its own,
 # except the policy units, which all share `sweep-policy` whatever their backend and mode.
 wt_root=$tmp/home/ocannl-staging-worktrees
 for wt_case in cc:sweep cc-oracle-widen:sweep cc-outlined:sweep-cc-outlined \
@@ -584,7 +584,7 @@ grep -q '^environment status: insufficient (1 of 3 declared boxes completed; nee
 grep -q '^environment result: NOT AGGREGATED$' "$coverage_report"
 
 # The verdict and each finding must reach the sweep's OWN summary, not only the
-# report file: the scheduled routine's notification path quotes sweep output,
+# report file: the weekly sweep's notification quotes sweep output,
 # and a zero-coverage claim that lives only behind the report path is one no
 # human reads (gh-ocannl-792). Indented, so the `skip coverage:` pointer line
 # stays the one line the path is extracted from -- which the extraction above
@@ -1167,7 +1167,7 @@ grep -q '^File "test/operations/fixture.expected", line 1$' "$dune_fail_fp"
 # fingerprint of zero failures. Left empty it compares equal to the previous
 # empty one, so the diffing consumer reports no change; the sentinel makes the
 # file differ from a real fingerprint in either direction, and the summary
-# carries it to the human, the channel the scheduled routine actually quotes.
+# carries it to the human, the channel the weekly sweep quotes.
 SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT='a red suite that named no error site' \
   run_sweep >"$tmp/blank_fail.out" 2>&1
 grep -q 'm4-max/cc: fail' "$tmp/blank_fail.out"
@@ -1978,10 +1978,10 @@ exec 6>&- 5>&-
 # "this box's VM must not be destroyed" -- what `wake-lab.sh --hold` takes and its Windows-side
 # holder carries -- and it is deliberately not the lane's business: a hold keeps a VM alive FOR a
 # lane, so a lane that waited on it would be waiting on its own caller. That is not hypothetical.
-# Until 2026-09-18 both claims shared `<box>.lock`, and the cross-machine sweep routine -- which
+# Until 2026-09-18 both claims shared `<box>.lock`, and the sweep launcher -- which
 # holds rog and minix with `--hold` and then runs this script in the same session -- reserved the
 # boxes against its own sweep: every remote lane waited out LAB_LOCK_WAIT and skipped, and three of
-# the five backends that routine is the only gate for got zero coverage (run 20260918T050903Z,
+# the five backends that the sweep is the only gate for got zero coverage (run 20260918T050903Z,
 # ludics-lite#224). So: both hold locks genuinely HELD, and the lanes must still run to the point
 # of probing their boxes -- `skip (unreachable)`, never `skip (box ... reserved by ...)`.
 # The fixture goes in the lock directory `run_sweep_args` PINS, not one of its own: that helper
@@ -2414,6 +2414,21 @@ aggregator_missing_record=$(sed -n 's/^run:  *//p' <<<"$aggregator_missing")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$aggregator_missing_record")" = post-run-failed ]
 [ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $4 ":" $5 }' "$aggregator_missing_record")" = \
   m4-max/cc:pass:0 ]
+
+# Exit zero alone does not give the sweep a staged summary to publish.
+cat >"$tmp/lonely/tools/aggregate-skips.sh" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$tmp/lonely/tools/aggregate-skips.sh"
+set +e
+aggregator_no_summary=$(sweep=$tmp/lonely/tools/sweep.sh run_sweep --force 2>&1)
+aggregator_no_summary_rc=$?
+set -e
+[ "$aggregator_no_summary_rc" -eq 2 ]
+grep -q '^sweep: skip aggregator did not write .*skip-coverage\.tsv\.stage\.' <<<"$aggregator_no_summary"
+aggregator_no_summary_record=$(sed -n 's/^run:  *//p' <<<"$aggregator_no_summary")
+[ "$(awk -F '\t' '$1 == "run" { print $8 }' "$aggregator_no_summary_record")" = post-run-failed ]
 
 # The stamp names every per-run artifact, and two invocations a second apart can
 # otherwise choose the same one -- a cancelled run releases the lock inside the

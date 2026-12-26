@@ -1845,7 +1845,7 @@ prep_cmd() {
 # Lanes record concurrently, so the append takes an exclusive flock on the
 # history file for the one write of the whole row: a row is never interleaved
 # with another lane's. Rows land in COMPLETION order, not table order; every
-# consumer keys on the machine/backend columns (the routine's diff and staleness
+# consumer keys on the machine/backend columns (the weekly sweep's diff and staleness
 # steps take the most recent row per backend), none on position within a run.
 #
 # This append is also what the run record reads a unit's outcome from: the record
@@ -2630,7 +2630,7 @@ read_gpu_tokens() { # event host log remote-home
   rm -f "$answer"
 }
 
-# A leg that ran without the token it should have had says so once per unit, where the routine reads.
+# A leg that ran without the token it should have had says so on the unit's line in the sweep report.
 say_token_warning() { # log label
   local line
   [ "$TOKEN_WARNED" = 0 ] || return 0
@@ -3281,7 +3281,7 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
 # with the startup exit 2 and no run record: the alternative is a lane that sshes to a guessed
 # alias and files `skip (unreachable)` -- the row a sleeping box also writes -- for coverage that
 # was never attempted. Unselected units keep their placeholder; nothing reaches them. The resolved
-# destinations are printed in the header, so the routine's report can say which boot each GPU unit
+# destinations are printed in the header, so the weekly report can say which boot each GPU unit
 # ran against. Here, after the run lock rather than beside the unit table, because the map is asked
 # under `capped`, defined above.
 LAB_DESTS=
@@ -3483,7 +3483,10 @@ if [ "$FORCE" = 1 ] && [ -z "$TARGET" ]; then
   aggregate_rc=$?
   case $aggregate_rc in
     0 | 1)
-      if ! stamp_summary "$report_tsv_stage"; then
+      if [ ! -f "$report_tsv_stage" ]; then
+        rm -f "$report_stage" "$report_tsv_stage"
+        die_post_run "skip aggregator did not write $report_tsv_stage"
+      elif ! stamp_summary "$report_tsv_stage"; then
         rm -f "$report_stage" "$report_tsv_stage"
         die_post_run "cannot record the commit in $report_tsv_stage"
       fi
@@ -3555,7 +3558,10 @@ else
     rm -f "$bypass_stage" "$bypass_tsv_stage"
     die_post_run "bypass aggregation failed (exit $bypass_rc)"
   fi
-  if ! stamp_summary "$bypass_tsv_stage"; then
+  if [ ! -f "$bypass_tsv_stage" ]; then
+    rm -f "$bypass_stage" "$bypass_tsv_stage"
+    die_post_run "bypass aggregator did not write $bypass_tsv_stage"
+  elif ! stamp_summary "$bypass_tsv_stage"; then
     rm -f "$bypass_stage" "$bypass_tsv_stage"
     die_post_run "cannot record the commit in $bypass_tsv_stage"
   fi

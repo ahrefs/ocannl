@@ -59,8 +59,10 @@
 # N = 3 normally spans three weekly forced sweeps. Within each report family,
 # consecutive valid summaries with the same commit are parts of one sweep.
 # Bypass counts add across parts. An observation that clears in any part
-# wins. A report without a commit
-# row (including legacy text) retains its own sweep and its legacy rules.
+# wins. A skip streak can advance only if at least one part judges the complete
+# dimension. The summary has no inventory for combining incomplete dimensions.
+# A report without a commit row (including legacy text) retains its own sweep
+# and its legacy rules.
 # A change of commit or an intervening report without a usable commit ends
 # the group. Report counts below still count files.
 # 1. `skipped on every box`: `FAIL: skipped on every declared box: ...` and

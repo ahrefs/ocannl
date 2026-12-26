@@ -8064,10 +8064,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   skip on every box records it `Outside_sweep` owned by the plain run (below), or the intersection
   reads the fleet as never covering a claim the plain run covers. The sweep's stdout
   summary quotes the report's `result:` verdict and each `FAIL:`/`POTENTIAL:` finding line (indented, under the
-  `skip coverage:` line that carries the report path), so consumers of sweep output — the daily
-  scheduled routine's report and notification foremost — see zero-coverage findings without
-  opening the report file; the routine diffs the latest report's finding set against the previous
-  `*-skip-coverage.txt` and treats `FAIL`, or a changed finding set, as notify-worthy.
+  `skip coverage:` line that carries the report path), so the weekly sweep report and notification
+  surface zero-coverage findings without opening the report file. The skill diffs the latest
+  report's finding set against the previous `*-skip-coverage.txt` and reports a `FAIL` or a changed
+  finding set.
   The same report intersects environment-scoped records across the successful units and judges
   completeness by BOX, not backend: the canonical box set comes from the exact swept commit's
   `# measurement-boxes:` declaration in `benchmarks/fixtures/DIGESTS.txt`, read through
@@ -8154,14 +8154,14 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   bypassed (<n>%)` (or `no hatched claim reached`) and each claim bypassed at least once with the hatches it took, then `UNVERIFIED:`
   for a claim bypassed on EVERY unit that reached it -- this run checked it nowhere. The sweep's
   stdout quotes the `bypass rates:` result with the report path, each unit's line and each finding,
-  indented. A finding never fails the sweep (a valid hatch on a loaded night is no regression): the
-  routine reads a claim UNVERIFIED night after night, or a unit at 100%, as the coverage gap it is.
-  The rate is over THIS run's reaches; a rate over nights is a query over the retained reports and
-  `*.verdict-records` copies. Records from a commit predating the records, or with a malformed
+  indented. A finding never fails the sweep. The weekly sweep treats a persistent UNVERIFIED claim
+  or a unit repeatedly at 100% bypass as a coverage gap.
+  The rate is over THIS run's reaches. A rate over multiple sweeps is a query over the retained
+  reports and `*.verdict-records` copies. Records from a commit predating the records, or with a malformed
   hatched record, refuse the aggregation (exit 2, `post-run-failed`), as the skip aggregator does.
 
 - **Coverage streaks across consecutive sweeps** (gh-ocannl-2424, gh-ocannl-2553, gh-ocannl-2554): a
-  single-night skip or bypass can come from a box outage or contended host, while the same coverage
+  skip or bypass in one sweep can come from a box outage or contended host, while the same coverage
   gap persisting across several sweeps is coverage that silently stopped. Both
   `tools/aggregate-skips.sh` and `tools/aggregate-bypasses.sh` accept `--summary PATH` (sharing
   `tools/sweep-summary.sh` for atomic same-directory staging and publication) to emit a compact
@@ -8169,26 +8169,25 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `logs/<stamp>-bypass-rates.tsv`); `skip-coverage.tsv` records dimension verdicts, findings, and
   per-claim `EVALUATED` counts across supplied runs, while `bypass-rates.tsv` records every reached
   hatched claim per unit including 0%-bypass checked claims (`bypassed == 0`, `checked > 0`), which
-  the human `.txt` report omits from its `  bypassed` detail lines. `tools/sweep-streaks.sh`
+  the human `.txt` report omits from its `  bypassed` detail lines. The sweep appends a final
+  `commit` row with the full pinned SHA to both TSV summaries. `tools/sweep-streaks.sh`
   compares chronological saved reports (validating the `--up-to STAMP` report in both selected
   families before reading either family's older history, preferring `.tsv` per UTC stamp without
   falling back on a corrupted `.tsv`, and keeping its legacy `.txt` readers only for older reports
   that have no `.tsv` summary, including legacy pre-environment skip reports) and flags trailing
-  streaks of length `>= N` with default **`N = 3` consecutive judged reports** (`--min-streak N` /
-  `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`; single-report and two-report runs stay unreported
-  at the default). Under `--up-to STAMP`, a malformed older historical report (`< STAMP`) is treated
+  streaks of length `>= N` with default **`N = 3` consecutive judged sweeps** (`--min-streak N` /
+  `OCANNL_TOOL_SWEEP_STREAK_MIN`, integer `>= 2`). Under `--up-to STAMP`, a malformed older
+  historical report (`< STAMP`) is treated
   as inconclusive while checking continues across the remaining valid reports — emitting
   `WARNING: malformed history <file> (<reason>)` in stdout and a `sweep-streaks: malformed
   historical ...` diagnostic on stderr — so one drifted or corrupted historical file never blinds
   the detector (exit 0 clean/not-checked with no malformed history, 1 alert — emitting both
   `STREAK:` and any `WARNING: malformed history` lines — 2 CLI/I/O error or malformed
   current/explicit/non-`--up-to` report, 3 warnings-only with no alert: `CLEAR WITH WARNINGS` over
-  valid reports, or `NOT CHECKED` when no valid reports exist). Note that `N` counts saved reports
-  in each family, not calendar nights: bypass-rate reports are written by every unscoped sweep
-  (daily, so `N = 3` is ~3 nights), while skip-coverage reports are written only by forced unscoped
-  sweeps (weekly on Sundays, so `N = 3` is ~3 forced sweeps / ~3 weeks at the current cadence), and
-  same-day reruns each write a report and count as one sweep in that family's sequence (not
-  collapsed by UTC date). The four tracked streaks are: (1) a claim `FAIL`-skipped on every box
+  valid reports, or `NOT CHECKED` when no valid reports exist). The threshold normally spans three
+  weekly forced sweeps. See the header of `tools/sweep-streaks.sh` for how consecutive same-commit
+  summaries form a sweep and how earlier formats participate. The four tracked streaks are
+  (1) a claim `FAIL`-skipped on every box
   (`every declared box` and `every required sweep box` normalized together so streaks spanning
   `--unswept-box` adoption do not split), (2) a claim `FAIL`-skipped on every known backend, (3) a
   unit at 100% bypass (`B == R && C == 0` on exact counts, never the rounded percentage, so `199 of
@@ -8201,15 +8200,15 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `POTENTIAL` omits the claim, `C > 0` checked on the unit, or a `.tsv` bypass summary reaching the
   claim with `checked > 0`, including 0%-bypass checked claims; legacy `.txt` reports without `.tsv`
   still clear on omission in `CLEAR_CHECKED`/`UNVERIFIED`) resets the streak; a streak alerts only
-  when the latest report itself is a hit. `tools/sweep.sh` publishes the `.tsv` summary beside each
+  when the latest sweep is a hit. `tools/sweep.sh` publishes the `.tsv` summary beside each
   `.txt` report, runs `tools/sweep-streaks.sh` after publishing the run's skip and/or bypass reports
   (checking only the report family or families written by that run, up to `$stamp`), publishes
   `logs/<stamp>-streaks.txt` on exit 0, 1, and 3, quotes `coverage streaks:` plus each indented
   `STREAK:` and `WARNING:` line on stdout, and warns on stderr (`sweep: coverage streaks ALERT`
   and/or `sweep: coverage streaks WARNING` plus malformed-history diagnostics) without marking the
   run `post-run-failed`, while a malformed report from the current `$stamp`, an I/O error, or a
-  broken checker (exit 2) still fails post-run. **Who reads the notice**: the scheduled sweep
-  routine reads both the `STREAK:` findings (filing or updating **one standing issue per streak**,
+  broken checker (exit 2) still fails post-run. The weekly sweep skill reads both the `STREAK:`
+  findings (filing or updating **one standing issue per streak**,
   the way CI-red records are filed) and the `WARNING: malformed history` lines (filing or updating a
   standing issue for the malformed historical report(s) so they are repaired or removed rather than
   lingering silently), and the **CI-red triage routine** reads those standing issues.
@@ -8298,7 +8297,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
     Empty compares equal to empty, so a unit whose diagnostics the selectors cannot reach is
     otherwise filed as "unchanged since the last sweep" and reported to nobody — the one failure
     shape a diffing consumer cannot see. It gets a sentinel line in the file and a line in the
-    sweep's own summary, the channel the scheduled routine quotes.
+    sweep's own summary, the channel the weekly report quotes.
 - The comparison cursor lives under `~/.ocannl-sweep/unit-state`, keyed by machine, backend,
   target and slow scope. It retains the immediately previous judged verdict (skips, errors,
   timeouts and a red across a host toolchain change do not erase it) and the previous failing
@@ -8327,8 +8326,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   source-to-`.corrected` headers contribute their checked-in source first operand. The normalized
   fingerprint deliberately no longer carries enough source relationship to recover this provenance.
 - The per-machine worktrees are reused, not recreated, so a sweep is incremental against an
-  existing `_build` — seconds rather than minutes when little changed. That is what makes a daily
-  cadence affordable. A box keeps one worktree per distinct unit environment (`unit_worktree_name`:
+  existing `_build` during a run without `--force`, saving time when little changed.
+  A box keeps one worktree per distinct unit environment (`unit_worktree_name`:
   the box's first unit in `sweep`, any other environment in `sweep-<unit>`), because every test
   action depends on the ambient configuration record and the resolved backend (`test/config/dune`)
   and a `_build` holds only the last environment's results: before that, two units alternating in
