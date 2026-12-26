@@ -4915,6 +4915,14 @@ let closure_guesses_empty env v = marked env env.discardable_vars v && not (is_n
    it does not license closure to guess an unsized component to 0 (gh-ocannl-2418). *)
 let may_be_empty env v = marked env env.emptiable_vars v && not (is_non_zero env v)
 
+(* Transfer structural empty permission from [src] to [dst], blocking on a required non-zero
+   variable and leaving [env] physically unchanged when nothing is added (gh-ocannl-3000,
+   gh-ocannl-3070). *)
+let share_emptiable_var env ~src ~dst =
+  if may_be_empty env src && (not (is_non_zero env dst)) && not (may_be_empty env dst) then
+    add_zero_permissions ~emptiable_vars:(Set.singleton (module Dim_var) dst) env
+  else env
+
 (* A component of a concatenated einsum axis, or a variable equated with one (gh-ocannl-2418). *)
 let is_concat_component env v =
   refuse_retired_read ~table:"concat_component_vars" v.Dim_var.id;
@@ -5345,14 +5353,9 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
   let env =
     if Set.is_empty env.emptiable_vars then env
     else
-      let inherit_zero src dst =
-        if may_be_empty env src && (not (is_non_zero env dst)) && not (may_be_empty env dst) then
-          add_zero_permissions ~emptiable_vars:(Set.singleton (module Dim_var) dst) env
-        else env
-      in
       match (eq, dim1, dim2) with
-      | (Var src, Var dst), Dim { d = 0; _ }, Var _ -> inherit_zero src dst
-      | (Var dst, Var src), Var _, Dim { d = 0; _ } -> inherit_zero src dst
+      | (Var src, Var dst), Dim { d = 0; _ }, Var _ -> share_emptiable_var env ~src ~dst
+      | (Var dst, Var src), Var _, Dim { d = 0; _ } -> share_emptiable_var env ~src ~dst
       | _ -> env
   in
   let held = Dim_eq { d1 = dim1; d2 = dim2; origin } in
@@ -9204,30 +9207,39 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~h
           (* gh-ocannl-3070: a zero-solved emptiable endpoint beside claim-free positive padding
              would fold to a positive [Dim] inside [unify_dim] before cancellation exposes the pair.
              Rewrite to singleton sums so the next pass's [share_concat_emptiability] transfers
-             permission (respecting [non_zero]) and [unify_concat_dim] sees a zero total. *)
+             permission (respecting [non_zero]) and [unify_concat_dim] sees a zero total. For an
+             already-neutral pair whose zero endpoint gained permission earlier in this same pass,
+             transfer permission directly before [unify_dim] folds the zero side. *)
+          let is_permitted_zero v =
+            may_be_empty env v
+            && match subst_dim env (Var v) with Dim { d = 0; _ } -> true | _ -> false
+          in
+          let is_open v = match subst_dim env (Var v) with Var _ -> true | _ -> false in
           let recover_zero_pair () =
-            if (not (defers_concat_tags ~stage)) || Set.is_empty env.emptiable_vars then None
+            if (not (defers_concat_tags ~stage)) || Set.is_empty env.emptiable_vars then `Pass env
             else
               match (d1, d2) with
               | Concat xs, Concat ys -> (
                   match positive_padded_concat_pair xs ys with
-                  | Some (x, y) ->
-                      let is_permitted_zero v =
-                        may_be_empty env v
-                        && match subst_dim env (Var v) with Dim { d = 0; _ } -> true | _ -> false
-                      in
-                      let is_open v =
-                        match subst_dim env (Var v) with Var _ -> true | _ -> false
-                      in
-                      if (is_permitted_zero x && is_open y) || (is_permitted_zero y && is_open x)
-                      then Some (Dim_eq { d1 = Concat [ Var x ]; d2 = Concat [ Var y ]; origin })
-                      else None
-                  | None -> None)
-              | _ -> None
+                  | Some (x, y)
+                    when (is_permitted_zero x && is_open y) || (is_permitted_zero y && is_open x) ->
+                      `Rewrite (Dim_eq { d1 = Concat [ Var x ]; d2 = Concat [ Var y ]; origin })
+                  | _ -> (
+                      match
+                        Option.both
+                          (neutral_zero_padded_var_of_concat xs)
+                          (neutral_zero_padded_var_of_concat ys)
+                      with
+                      | Some (x, y) when is_permitted_zero x && is_open y ->
+                          `Pass (share_emptiable_var env ~src:x ~dst:y)
+                      | Some (x, y) when is_permitted_zero y && is_open x ->
+                          `Pass (share_emptiable_var env ~src:y ~dst:x)
+                      | _ -> `Pass env))
+              | _ -> `Pass env
           in
           match recover_zero_pair () with
-          | Some recovered -> ([ recovered ], env)
-          | None ->
+          | `Rewrite recovered -> ([ recovered ], env)
+          | `Pass env ->
               (* Substituted inside unify_dim. *)
               unify_dim ~stage origin (d1, d2) env))
   | Dim_size { dim; size; fallback; origin } -> (
@@ -9540,12 +9552,10 @@ let share_concat_emptiability ~stage ineqs env =
         | _ -> None)
     in
     let rec propagate env =
-      let share env x y =
-        if may_be_empty env x && (not (is_non_zero env y)) && not (may_be_empty env y) then
-          add_zero_permissions ~emptiable_vars:(Set.singleton (module Dim_var) y) env
-        else env
+      let next =
+        List.fold pairs ~init:env ~f:(fun env (x, y) ->
+            share_emptiable_var (share_emptiable_var env ~src:x ~dst:y) ~src:y ~dst:x)
       in
-      let next = List.fold pairs ~init:env ~f:(fun env (x, y) -> share (share env x y) y x) in
       if phys_equal next env then env else propagate next
     in
     propagate env

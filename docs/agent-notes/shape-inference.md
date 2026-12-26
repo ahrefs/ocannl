@@ -279,13 +279,16 @@ files.
     `positive_padded_concat_pair`) leaves a sole variable on each side where one is already a
     permitted zero (`may_be_empty` and substituted to `Dim 0`, with `solve_var_dim` and `unify_dim`
     preserving `emptiable_vars` across `Var = Var` aliases in either arrival order relative to
-    `Dim 0`) and the other is still an open
-    `Var`, `process_constraint` rewrites the equation to singleton sums `Concat [Var x] =
+    `Dim 0`, sharing the required-nonzero guard via `share_emptiable_var`) and the other is still
+    an open `Var`, `process_constraint` rewrites the equation to singleton sums `Concat [Var x] =
     Concat [Var y]` before `unify_dim` folds the concrete side. The next pass runs
     `share_concat_emptiability` (still respecting `non_zero`) and exposes a zero-total sum to
-    `unify_concat_dim`. Boundary: indirect paths where `[u; 2]` already folded into a bare
-    `Dim` (through a stored `Dim_var` or `subst_row`), literal-zero padding, and standalone
-    `[w; 2] = 2` remain unchanged.
+    `unify_concat_dim`. The alias preservation also resolves equation-first alias-after-zero
+    chains and neutral zero-padded pairs (`[x; 0] = [y; 0]`) after `x = w, w = 0`. Boundary:
+    indirect paths where `[u; 2]` already folded into a bare `Dim` (through a stored `Dim_var` or
+    `subst_row`), a literal zero replacing the source variable (`[0; 2] = [w; 2]`, distinct from
+    neutral zero padding beside an emptiable variable), and standalone `[w; 2] = 2` remain
+    unchanged.
     In `[k; u] = [k; w]`, `k` may later supply a name, so the residual sums alone cannot
     decide the claims. Mixed unit tags remain order-dependent while `k` is open.
     The bounded dump also includes

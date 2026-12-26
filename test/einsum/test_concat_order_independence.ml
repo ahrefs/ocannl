@@ -1264,14 +1264,19 @@ let () =
               && dim_is (subst_axis env lhs) total folded_basis
               && dim_is (subst_axis env rhs) total folded_basis
           | _ -> false);
-      p_all ~min:24 "alias-inherited zero propagates across positive padding in all orders"
-        (List.concat_map [ Row.default_basis; "rgb" ] ~f:(fun basis ->
-             List.concat_map [ false; true ] ~f:(fun batched ->
-                 List.map (permutations [ 0; 1; 2 ]) ~f:(fun perm -> (basis, batched, perm)))))
-        ~f:(fun (basis, batched, perm) ->
+      p_all ~min:48
+        "alias-inherited zero propagates across positive and neutral padding in all orders"
+        (List.concat_map [ `Positive; `Neutral ] ~f:(fun padding ->
+             List.concat_map [ Row.default_basis; "rgb" ] ~f:(fun basis ->
+                 List.concat_map [ false; true ] ~f:(fun batched ->
+                     List.map
+                       (permutations [ 0; 1; 2 ])
+                       ~f:(fun perm -> (padding, basis, batched, perm))))))
+        ~f:(fun (padding, basis, batched, perm) ->
           let w = Row.get_var () and x = Row.get_var () and y = Row.get_var () in
           let init = env_with ~emptiable:[ w ] () in
-          let items = [ eq (Var x) (Var w); eq (Var w) (tagged 0 basis); positive x y ] in
+          let concat_eq = match padding with `Positive -> positive x y | `Neutral -> pair x y in
+          let items = [ eq (Var x) (Var w); eq (Var w) (tagged 0 basis); concat_eq ] in
           let cs = List.map perm ~f:(List.nth_exn items) in
           let batches =
             if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
