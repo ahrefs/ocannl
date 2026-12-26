@@ -36,6 +36,10 @@ tools/affected-tests.sh valid_marker_backend is exactly OCANNL's canonical backe
 tools/affected-tests.sh ocannl-backend-default validation is OCANNL's canonical backends: true
 tools/affected-tests.sh GPU stanza/default regexes are each OCANNL's GPU backends: true
 tools/affected-tests.sh gpu_source regexes are each OCANNL's GPU backends: true
+tools/affected-tests.sh gpu_capability_pred_re is exactly the facts_inconsistencies GPU-only capability facts plus the named Autotune wrappers: true
+control: adding a name to gpu_capability_pred_re is reported: true
+control: removing a name from gpu_capability_pred_re is reported: true
+control: a new GPU-only fact in facts_inconsistencies fails gpu_capability_pred_re parity: true
 control: adding a hypothetical GPU backend fails every canonical, accepted and GPU shell site: true
 control: adding a hypothetical CPU backend fails box_jobs_cpu_backend and batch_canonical: true
 control: a duplicate name in a shell vocabulary list is refused: true

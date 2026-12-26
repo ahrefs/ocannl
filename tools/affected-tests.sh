@@ -78,13 +78,24 @@
 # `Autotune` capability predicate (`seeded_default_backend`,
 # `seeded_split_backend`, `seeds_untuned_default`, `sinks_untuned_reductions`,
 # `splits_untuned_reductions`, `workgroup_shared_placement`,
-# `retries_contended_window`, `disables_barrier_loop_unroll`, `Queued_deep`,
-# every one enforced GPU-only by `Backend_intf.facts_inconsistencies`), or
-# whose owner/rule has a valid stanza-local GPU ocannl-backend marker (using
+# `retries_contended_window`, `disables_barrier_loop_unroll`, `Queued_deep` --
+# the `backend_facts` entries and `Queued_deep` are pinned to
+# `Backend_intf.facts_inconsistencies` by `marker_backend_vocabulary`, while
+# `seeded_default_backend` and `seeded_split_backend` are `Autotune` wrappers),
+# or whose owner/rule has a valid stanza-local GPU ocannl-backend marker (using
 # the same strict rule as slow- backend reporting: malformed, duplicate, or
 # contradictory markers are ignored), or whose owner reads a declared
 # `; ocannl-backend-default:` naming a GPU backend (cuda, hip, metal) whose
 # listed `Module.def` targets match the current diff (gh-ocannl-2382).
+# Source-text selection is skipped when the alias's own rule carries a valid
+# `; ocannl-backend:` pin naming none of `cuda`, `hip`, `metal` (`none`, `cc`,
+# `multidev_cc`, read via `stanza_backend_decl` and `alias_rule_backends`), or
+# -- when no own rule declares a backend -- per owner when that owner's unique
+# stanza carries such a pin (ahrefs/ocannl#2996). Where both a rule and its
+# owner stanza carry a marker, the rule decides (matching `slow-` reporting),
+# suppressing owner GPU markers as well when the rule pins off-GPU. Fail-closed
+# boundary: no marker, `(env_var OCANNL_BACKEND)`, a malformed, duplicate, or
+# contradictory marker, or an unmatched/included stanza excludes nothing.
 # Comments are ignored for source tokens; this reads whole files, not scopes or
 # gate expressions.
 # It may overselect (an unused name, a CPU leg beside a GPU literal) and miss
@@ -4400,6 +4411,12 @@ for my $d (sort keys %$aliases) {
     # test/ppx), though only a golden named as above makes the action a known diff.
     my @near = grep { $_ !~ $artifact && index($_, "${unit}_") == 0 } @{$targets->{$d} // []};
     my %own = map { in_dir($d, $_) => 1 } @mine, @near;
+    # Rule-pin matching tracks only targets proven to belong to this alias's own
+    # rules (probe twins and `source_query` targets, or rule/alias stanza refs
+    # when the probe is off), never `@mine`/`@near` name-prefix guesses, so
+    # sibling targets like `foo_fast_math.actual` or `foo.cc.actual` cannot
+    # mask an ambient-backend `(test (name foo))`.
+    my %rule_own;
     # A golden pair diffs its golden against an output a rule makes. A golden
     # with no rule-made target beside it is diffed inside the alias's own action
     # (the run-and-diff shape: `runtest-kernel_attribution`, a `slow-` rule),
@@ -4413,11 +4430,14 @@ for my $d (sort keys %$aliases) {
     my $why;
     if ($probe_ok) {
       $why = blind_reason($d, $a);
-      $own{$_} = 1 for grep { $listed{(dir_of($_))[1]} } @{$twins{$d}{$a} // []};
+      for my $tw (grep { $listed{(dir_of($_))[1]} } @{$twins{$d}{$a} // []}) {
+        $own{$tw} = 1;
+        $rule_own{$tw} = 1;
+      }
     }
     push @al, { name => "\@" . in_dir($d, $a), dir => $d, alias => $a,
                 described => $probe_ok ? !defined $why : $golden ? 1 : 0, blind_why => $why,
-                owners => { map { $_ => 1 } grep { $st[$_]{units}{$unit} } @in }, own => [sort keys %own] };
+                owners => { map { $_ => 1 } grep { $st[$_]{units}{$unit} } @in }, own => [sort keys %own], rule_own => [sort keys %rule_own] };
   }
 }
 
@@ -4748,13 +4768,14 @@ sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
     return;
   }
   my %own = map { $_ => 1 } @{$a->{own}};
+  my %rule_own = map { $_ => 1 } @{$a->{rule_own} // []};
   for my $rule (@got) {
     my $tg = field($rule, "targets");
     my @t = map { atom($_, "targets") } map { items(field($tg // [], $_)) } "files", "directories";
     if (my @rel = grep { defined } map { strip_ctx($_) } @t) {
       for my $rel (@rel) {
         my $witness = $alias_witness{$rel};
-        unless ($witness) { $own{$rel} = 1; next }
+        unless ($witness) { $own{$rel} = 1; $rule_own{$rel} = 1; next }
         # A glob or a helper alias can pick up a witness. Its rule is evidence
         # only for the alias whose stanza declared those dependencies.
         my ($alias, $paths) = @$witness;
@@ -4775,7 +4796,9 @@ sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
       next if $k =~ /^(?:Env|Universe|Sandbox_config)$/;
       my ($where, $path) = $k eq "File" ? pair($v, "a File dependency") : ("", "");
       if ($where eq "In_build_dir" && (my @o = compiled_owners($path))) { $a->{owners}{$_} = 1 for @o }
-      elsif ($where eq "In_build_dir" && defined(my $rel = strip_ctx($path))) { $own{$rel} = 1 unless $alias_witness{$rel} }
+      elsif ($where eq "In_build_dir" && defined(my $rel = strip_ctx($path))) {
+        unless ($alias_witness{$rel}) { $own{$rel} = 1; $rule_own{$rel} = 1 }
+      }
       elsif ($where ne "External") {
         $a->{described} = 0;
         $a->{blind_why} = "$a->{name} needs @t, whose rule this reader does not follow";
@@ -4783,6 +4806,7 @@ sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
     }
   }
   $a->{own} = [sort keys %own];
+  $a->{rule_own} = [sort keys %rule_own];
 }
 source_query($_) for @al;
 @own_targets = sort { $a cmp $b } keys %{{ map { $_ => 1 } @own_targets, map { @{$_->{own}} } @al }};
@@ -7074,16 +7098,51 @@ sub declared_touch {   # reached owner index -> arrayref of matched default reco
   }
   return $declared_touch_cache{$o} = \@hits;
 }
+sub alias_rule_targets {   # alias -> hashref of targets proven to belong to its own rules
+  my ($a) = @_;
+  my %t = map { $_ => 1 } @{$a->{rule_own} // []};
+  if ($probe_ok && $a->{described}) {
+    for my $ow (@{$a->{rule_own} // []}) {
+      next unless (dir_of($ow))[1] =~ /^__affected_probe_/;
+      for my $u (@{$via{$ow} // []}) {
+        $t{$u} = 1 if (dir_of($u))[0] eq $a->{dir};
+      }
+    }
+  } else {
+    my $walk;
+    $walk = sub {
+      my ($x) = @_;
+      if (ref $x) { $walk->($_) for @$x; return }
+      for my $cand ($x, ($x =~ /^%\{(?:dep|read):([^}]+)\}$/ ? ($1) : ())) {
+        next if $cand =~ /%\{/;
+        my $p = rpath($a->{dir}, $cand);
+        $t{$p} = 1 if defined $p && (dir_of($p))[0] eq $a->{dir};
+      }
+    };
+    for my $ds (@{$backend_by_dir{$a->{dir}} // []}) {
+      if ($ds->{kind} eq "rule") {
+        my @aliases = map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases);
+        next unless grep { !ref && $_ eq $a->{alias} } @aliases;
+        $walk->($_) for dfields($ds->{x}, "deps"), dfields($ds->{x}, "action");
+      } elsif ($ds->{kind} eq "alias") {
+        my @names = @{dfield($ds->{x}, "name") // []};
+        next unless grep { !ref && $_ eq $a->{alias} } @names;
+        $walk->($_) for dfields($ds->{x}, "deps");
+      }
+    }
+  }
+  return \%t;
+}
 sub alias_rule_backends {   # alias -> hashref of backends explicitly pinned on its own rules, or undef
   my ($a) = @_;
   return undef unless @rule_backend_stanzas;
-  my %own = map { $_ => 1 } @{$a->{own}};
+  my $own = alias_rule_targets($a);
   my (%bks, $any);
   for my $ds (grep { $_->{dir} eq $a->{dir} } @rule_backend_stanzas) {
     my @aliases = map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases);
     my @targets = map { @{dfield($ds->{x}, $_) // []} } qw(target targets);
     next unless (grep { !ref && $_ eq $a->{alias} } @aliases)
-      || (grep { !ref && $own{rpath($ds->{dir}, $_) // ""} } @targets);
+      || (grep { !ref && $own->{rpath($ds->{dir}, $_) // ""} } @targets);
     $any = 1;
     $bks{$_} = 1 for @{$ds->{pinned_bks}};
   }
@@ -7277,30 +7336,81 @@ sub gpu_source {
       && ($ids =~ /\bon_(?:cuda|hip|metal)\b/ || $s =~ /"(?:cuda|hip|metal)"/ || $ids =~ $gpu_capability_pred_re)
       ? "$f declares a gated claim beside a GPU backend or capability predicate" : "";
 }
+sub alias_rule_has_non_pin_decl {   # alias -> true when any own rule declares env_var or a bad marker
+  my ($a) = @_;
+  my $own = alias_rule_targets($a);
+  for my $ds (grep { $_->{kind} eq "rule" } @{$backend_by_dir{$a->{dir}} // []}) {
+    my @aliases = map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases);
+    my @targets = map { @{dfield($ds->{x}, $_) // []} } qw(target targets);
+    next unless (grep { !ref && $_ eq $a->{alias} } @aliases)
+      || (grep { !ref && $own->{rpath($ds->{dir}, $_) // ""} } @targets);
+    my $d = stanza_backend_decl($ds);
+    return 1 if defined $d && (!ref $d || (@$d == 1 && $d->[0] eq "any"));
+  }
+  return 0;
+}
+sub owner_backend_decl {   # @st index -> stanza_backend_decl of its unique dune stanza, or undef
+  my ($i) = @_;
+  my $s = $st[$i];
+  my %n = map { $_ => 1 } @{$s->{names}};
+  my $lib = $s->{kind} eq "library";
+  my @m = grep {
+    $_->{dir} eq $s->{dir} && $_->{kind} =~ /^(?:library|executables?|tests?)$/
+      && ($_->{kind} eq "library") == $lib && grep { $n{$_} } dnames($_)
+  } @{$backend_by_dir{$s->{dir}} // []};
+  return undef unless @m == 1;
+  return stanza_backend_decl($m[0]);
+}
 if ($gpu_gated) {
   for my $a (grep { !$hidden{$_->{name}} && $tier{$_->{name}} } @al) {
     my $n = $a->{name};
     for my $dt (grep { $_->{has_gpu} } @{$a->{default_touches} // []}) {
       $gpu_reason{$n} //= "backend-default marker `$dt->{name}` (" . join(",", @{$dt->{backends}}) . ") matches $dt->{why}";
     }
+    my $rule_bks = alias_rule_backends($a);
+    my $rule_non_pin = alias_rule_has_non_pin_decl($a);
+    # Where the alias's own rule carries a valid backend pin (and no other own
+    # rule declares env_var or a malformed marker), the rule decides over its
+    # owners' markers: an off-GPU rule pin suppresses source-text selection and
+    # owner GPU markers, while a GPU rule pin selects the alias.
+    my $rule_pin = (!$rule_non_pin && defined $rule_bks)
+      ? {
+          has_gpu => (grep { /^(?:cuda|hip|metal)$/ } keys %$rule_bks) ? 1 : 0,
+        }
+      : undef;
+    my $rule_pins_off_gpu = $rule_pin && !$rule_pin->{has_gpu};
     for my $o (sort keys %{$a->{all_owners}}) {
-      for my $f (sort @{stanza_sources($o) // []}) {
-        my $why = gpu_source($f);
-        $gpu_reason{$n} //= $why if $why;
+      my $owner_pins_off_gpu = 0;
+      if (!$rule_pin && !$rule_non_pin) {
+        my $odecl = owner_backend_decl($o);
+        if (ref $odecl && !(@$odecl == 1 && $odecl->[0] eq "any")) {
+          my $owner_pin = {
+            has_gpu => (grep { /^(?:cuda|hip|metal)$/ } @$odecl) ? 1 : 0,
+          };
+          $owner_pins_off_gpu = !$owner_pin->{has_gpu};
+        }
       }
-      my %names = map { $_ => 1 } @{$st[$o]{names}};
-      for my $ds (@gpu_stanzas) {
-        next unless $ds->{dir} eq $st[$o]{dir} && $ds->{kind} =~ /^(?:library|executables?|tests?)$/;
-        $gpu_reason{$n} //= "a GPU ocannl-backend marker on its owner" if grep { $names{$_} } dnames($ds);
+      if (!$rule_pins_off_gpu && !$owner_pins_off_gpu) {
+        for my $f (sort @{stanza_sources($o) // []}) {
+          my $why = gpu_source($f);
+          $gpu_reason{$n} //= $why if $why;
+        }
+      }
+      if (!$rule_pins_off_gpu) {
+        my %names = map { $_ => 1 } @{$st[$o]{names}};
+        for my $ds (@gpu_stanzas) {
+          next unless $ds->{dir} eq $st[$o]{dir} && $ds->{kind} =~ /^(?:library|executables?|tests?)$/;
+          $gpu_reason{$n} //= "a GPU ocannl-backend marker on its owner" if grep { $names{$_} } dnames($ds);
+        }
       }
     }
     for my $ds (grep { $_->{dir} eq $a->{dir} && $_->{kind} eq "rule" } @gpu_stanzas) {
       my @aliases = map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases);
       my @targets = map { @{dfield($ds->{x}, $_) // []} } qw(target targets);
-      my %own = map { $_ => 1 } @{$a->{own}};
+      my $own = alias_rule_targets($a);
       $gpu_reason{$n} //= "a GPU ocannl-backend marker on its rule"
         if (grep { !ref && $_ eq $a->{alias} } @aliases)
-          || (grep { !ref && $own{rpath($ds->{dir}, $_) // ""} } @targets);
+          || (grep { !ref && $own->{rpath($ds->{dir}, $_) // ""} } @targets);
     }
   }
   # Keep the unfiltered verdict below: narrowing a cross-cutting list does not
