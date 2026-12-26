@@ -114,9 +114,9 @@
 #            branch name: no remote prefix is stripped and no Git ref or `alternates` file is read
 #            (an older `ship-pr` that passes `origin/master` therefore queries branch
 #            `origin/master` and fails closed to `unadmitted`). For `--plan --base REV`,
-#            `resolve_plan_base_to_loop_branch` resolves `REV` via `git rev-parse
-#            --symbolic-full-name --verify --quiet --end-of-options` exclusively in `$root`'s own
-#            Git directory. Closed allowlist of resolved symbolic full names: `refs/heads/<branch>`
+#            `resolve_plan_base_to_loop_branch` resolves `REV` via `git -c
+#            core.warnAmbiguousRefs=true rev-parse --symbolic-full-name --verify --quiet
+#            --end-of-options` exclusively in `$root`'s own Git directory. Closed allowlist of resolved symbolic full names: `refs/heads/<branch>`
 #            (a local branch or full `refs/heads/...` name) and `refs/remotes/<remote>/<branch>`
 #            (a remote-tracking ref or full `refs/remotes/...` name) where `<branch>` passes
 #            `valid_branch_name` and the ref matches exactly one configured remote whose GitHub URL
@@ -1428,9 +1428,10 @@ resolve_plan_base_to_loop_branch() {
       loop_why="base branch not identified or invalid ('$raw')"
       return 1 ;;
   esac
-  # Any ambiguous revname makes `rev-parse --symbolic-full-name` print nothing, so `--plan --base`
-  # fails closed (`base branch not identified`).
-  sym=$(git -C "$root" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
+  # Force `core.warnAmbiguousRefs=true` so any ambiguous revname makes `rev-parse
+  # --symbolic-full-name` print nothing regardless of repo/user config, and `--plan --base` fails
+  # closed (`base branch not identified`).
+  sym=$(git -C "$root" -c core.warnAmbiguousRefs=true rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
   case $sym in
     refs/heads/*)
       cand=${sym#refs/heads/}

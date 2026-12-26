@@ -6786,11 +6786,13 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `refs/remotes/<remote>/<branch>` matching exactly one configured remote for the loop repository,
   refusing and naming all matching remotes when two remotes fit the same ref, gh-ocannl-3069) AND
   `SHIP_PR_MERGE_REFRESH` set to exact `0` (first build) or `1` (moved-base refresh). When either
-  variable is absent or unreadable (including any older `ship-pr` checkout; one that passes
-  `origin/master` queries branch `origin/master` and fails closed to `unadmitted`), loop admission
-  fails closed to `tools/owed-run.sh check` (today's rule) without querying the reader or guessing
-  `master` from commit ancestry (which cannot distinguish a release branch at its fork point or a
-  stacked PR targeting a merged predecessor branch). In `--plan-merge`, only
+  variable is absent or invalid (including a pre-lukstafi/ludics#1854 `ship-pr` checkout that sets
+  neither), loop admission fails closed to `tools/owed-run.sh check` (today's rule) without
+  querying the reader or guessing `master` from commit ancestry (which cannot distinguish a release
+  branch at its fork point or a stacked PR targeting a merged predecessor branch). A
+  pre-lukstafi/ludics#1972 `ship-pr` dry run that passes `origin/master` passes `valid_branch_name`,
+  queries the reader for literal branch `origin/master` (which has no loop), and fails closed to
+  `unadmitted` / `tools/owed-run.sh check`. In `--plan-merge`, only
   `SHIP_PR_MERGE_REFRESH=0` prints `admitted`: `SHIP_PR_MERGE_REFRESH=1` withholds the plan
   verdict (exit 1, no `ship-pr-merge-plan:` line) so `ship-pr` falls back from `recheck
   --compile-only` to the full build and executes the refreshed first tier (the full build accepts

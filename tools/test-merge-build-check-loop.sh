@@ -801,8 +801,10 @@ FAKEOWED
     report 0 'local branch origin/master alongside refs/remotes/origin/master is not stripped'
   else report 1 'local branch origin/master alongside refs/remotes/origin/master is not stripped' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Ambiguous `--plan --base origin/master` (both local and remote exist) fails closed without querying reader;
-  # explicit full `refs/heads/...` and `refs/remotes/...` names resolve unambiguously.
+  # Ambiguous `--plan --base origin/master` (both local and remote exist) fails closed without querying reader,
+  # even when repository config disables `core.warnAmbiguousRefs`; explicit full `refs/heads/...` and
+  # `refs/remotes/...` names resolve unambiguously.
+  git -C "$LS_RB" update-ref refs/heads/remotes/origin/master "$ls_rb_local"
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
@@ -814,6 +816,23 @@ FAKEOWED
      has 'base branch not identified'; then
     report 0 'ambiguous --plan --base origin/master fails closed with base branch not identified'
   else report 1 'ambiguous --plan --base origin/master fails closed with base branch not identified' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  git -C "$LS_RB" config core.warnAmbiguousRefs false
+  for ambig_cfg_ref in origin/master remotes/origin/master; do
+    : >"$ls_calls"
+    OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+      OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+      FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+      FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_RB \
+      run "$TMP/dunebin" --plan --base "$ambig_cfg_ref"
+    if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+       has 'base branch not identified'; then
+      report 0 "ambiguous --plan --base $ambig_cfg_ref fails closed even with core.warnAmbiguousRefs=false"
+    else report 1 "ambiguous --plan --base $ambig_cfg_ref fails closed even with core.warnAmbiguousRefs=false" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  done
+  git -C "$LS_RB" config --unset core.warnAmbiguousRefs
+  git -C "$LS_RB" update-ref -d refs/heads/remotes/origin/master
 
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
