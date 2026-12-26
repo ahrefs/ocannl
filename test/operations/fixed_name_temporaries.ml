@@ -98,7 +98,6 @@ let n = 8
 let check_logged_sets ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "sets_a" and x = mk "sets_x" and y = mk "sets_y" in
-  List.iter [ a; x; y ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
@@ -108,7 +107,11 @@ let check_logged_sets ~first_id =
          (Ll_test.set_at y at (Ll_test.mul (get a [| at |]) (Ll_test.c 2.))))
   in
   let name = "fnt_sets" in
-  let o = Ll_test.optimize ~materialized:[ a; x; y ] ~name llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map [ a; x; y ] ~f:Ll_test.stored)
+      ~materialized:[ a; x; y ] ~name llc
+  in
   two_siblings "logged Sets" ~f:is_set o;
   let av = input n in
   let values = "logged Sets: both stores write their values" in
@@ -128,7 +131,6 @@ let check_logged_dynamic ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "dyn_a" and rows = mk "dyn_rows" and x = mk "dyn_x" and y = mk "dyn_y" in
   let z = mk "dyn_z" in
-  List.iter [ a; rows; x; y; z ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let row = (get rows [| at |], Ops.single) in
@@ -146,7 +148,9 @@ let check_logged_dynamic ~first_id =
   let raw = body ~store:(fun tn v -> Ll_test.set_at tn at (Ll_test.add v (get rows [| at |]))) in
   let name = "fnt_dynamic" in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ a; rows; x; y; z ] ~name ~raw (body ~store:scatter)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map [ a; rows; x; y; z ] ~f:Ll_test.stored)
+      ~materialized:[ a; rows; x; y; z ] ~name ~raw (body ~store:scatter)
   in
   two_siblings "logged Set_dynamics" ~f:is_set_dynamic o;
   p "a logged Set is a sibling of the logged Set_dynamics"
@@ -179,8 +183,6 @@ let check_logged_locals ~first_id =
   (* A node can spell another node's scope local on cc (gh-ocannl-2012). Its executed reads must
      survive the local declaration, including under logging. *)
   let a = mk (Printf.sprintf "v%d_loc_one" id1.scope_id) and x = mk "loc_x" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
-  List.iter [ one; two ] ~f:Ll_test.virtualize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let v1 = Ll_test.add (get a [| at |]) (Ll_test.c 1.) in
@@ -193,7 +195,11 @@ let check_logged_locals ~first_id =
          @ [ Ll_test.set_at x at (Ll_test.add (LL.Get_local id1) (LL.Get_local id2)) ]))
   in
   let name = "fnt_locals" in
-  let o = Ll_test.optimize_scoped ~materialized:[ a; x ] ~name ~raw scoped in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:(Ll_test.stored a @ Ll_test.stored x @ Ll_test.inlined one @ Ll_test.inlined two)
+      ~materialized:[ a; x ] ~name ~raw scoped
+  in
   two_siblings "logged Set_locals" ~f:is_set_local o;
   let av = input n in
   let values = "logged Set_locals: both carry their values" in
@@ -211,7 +217,6 @@ let threefry a b = LL.Binop (Ops.Threefry4x32_light, a, b)
 let check_two_packed_draws ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| 4 |] () in
   let a = mk "packed_a" and b = mk "packed_b" in
-  List.iter [ a; b ] ~f:Ll_test.materialize;
   let block () =
     ( threefry
         (threefry (LL.Constant_bits 7L, u4) (LL.Constant_bits 42L, u4), u4)
@@ -223,7 +228,12 @@ let check_two_packed_draws ~first_id =
       (block ())
   in
   let name = if logged then "fnt_packed_logged" else "fnt_packed" in
-  let o = Ll_test.optimize ~materialized:[ a; b ] ~name (Ll_test.seq (draw a) (draw b)) in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored a @ Ll_test.stored b)
+      ~materialized:[ a; b ] ~name
+      (Ll_test.seq (draw a) (draw b))
+  in
   two_siblings "packed draws" ~f:is_set_from_vec o;
   let in_range = "packed draws: every draw lies in [0, 1)" in
   let equal = "packed draws: both draw bitwise-equal values" in
@@ -251,7 +261,6 @@ let check_vectorized ~first_id =
   let a = mk "vget1__" and b = mk "vec_b" and x = mk "vec_x" and y = mk "vec_y" in
   let s1 = mk1 "vec_s1" and s2 = mk1 "vec_s2" in
   let nodes = [ a; b; x; y; s1; s2 ] in
-  List.iter nodes ~f:Ll_test.materialize;
   let i = Ll_test.sym () and j = Ll_test.sym () and k = Ll_test.sym () and l = Ll_test.sym () in
   let it = Ll_test.iter in
   let zero = Ll_test.fixed 0 in
@@ -274,7 +283,9 @@ let check_vectorized ~first_id =
   let o =
     Sched.apply
       (List.map [ i; j; k; l ] ~f:(fun axis -> Sched.Retype { axis; ty = LL.Vectorized }))
-      (Ll_test.optimize ~materialized:nodes ~name llc)
+      (Ll_test.optimize
+         ~requests:(List.concat_map nodes ~f:Ll_test.stored)
+         ~materialized:nodes ~name llc)
   in
   p "four vectorized loops are siblings in one block of the compiled routine"
     (siblings ~f:is_vectorized o.LL.llc >= 4);
@@ -320,7 +331,6 @@ let check_two_tiles ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| m; m |] () in
   let a = mk "tile_a" and b = mk "tile_b" and d1 = mk "tile_d1" and d2 = mk "tile_d2" in
   let nodes = [ a; b; d1; d2 ] in
-  List.iter nodes ~f:Ll_test.materialize;
   let it = Ll_test.iter in
   let micro_kernel d =
     let i = Ll_test.sym () and j = Ll_test.sym () and l = Ll_test.sym () in
@@ -344,7 +354,9 @@ let check_two_tiles ~first_id =
   in
   let name = "fnt_tiles" in
   let o =
-    Ll_test.optimize_scoped ~materialized:nodes ~name ~raw:(Ll_test.seq k1 k2)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map nodes ~f:Ll_test.stored)
+      ~materialized:nodes ~name ~raw:(Ll_test.seq k1 k2)
       (LL.For_loop
          {
            index = lane;

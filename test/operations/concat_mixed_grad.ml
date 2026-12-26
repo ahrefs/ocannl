@@ -24,10 +24,14 @@ let execute ~constant_grad ~left_values ~make ~width =
   let%op loss = (cat *. weights) ++ "...|... => |->0" in
   (* The reference materializes every operand, result and gradient, and gives the fixed operand a
      gradient too: it uses the existing scatter with no skipped target positions. *)
-  List.iter [ constant; left; right; cat ] ~f:(fun t ->
-      Train.set_materialized t.Tensor.value;
-      Option.iter t.diff ~f:(fun diff -> Train.set_materialized diff.Tensor.grad));
-  let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) loss in
+  let requests =
+    (cat.Tensor.value, Ir.Tnode.Observe)
+    :: List.concat_map [ constant; left; right; cat ] ~f:(fun t ->
+        (t.Tensor.value, Ir.Tnode.Materialize)
+        :: Option.value_map t.diff ~default:[] ~f:(fun diff ->
+            [ (diff.Tensor.grad, Ir.Tnode.Materialize); (diff.Tensor.grad, Ir.Tnode.Observe) ]))
+  in
+  let ctx = Train.update_once ~requests ~output_cd_file:false (Context.auto ()) loss in
   ( Context.get_values ctx cat.value,
     List.map parameters ~f:(fun t -> Context.get_values ctx (grad_of t)),
     Option.is_none constant.diff )
@@ -81,7 +85,6 @@ let () =
   let b = tensor ~grad:false [| 10. |] in
   let%op cat = (a, b) ++^ "a; b => a^b" in
   p "all-constant concat has no gradient" (Option.is_none cat.Tensor.diff);
-  Train.set_materialized cat.value;
   let ctx = Train.forward_once ~output_cd_file:false (Context.auto ()) cat in
   p_all2 "all-constant concat forward values"
     (Context.get_values ctx cat.value)

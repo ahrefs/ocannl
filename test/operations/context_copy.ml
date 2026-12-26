@@ -287,8 +287,13 @@ let scenario_strict_copy_authorization () =
       ~requests:[ (tn, Tn.Materialize) ]
   in
   let unauth_src = Context.run unauth_src_c unauth_src_r in
-  let perm_dst_same = Context.copy ~src:unauth_src ~dst:(Context.cpu ()) tn in
-  let perm_dst_cross = Context.copy ~src:unauth_src ~dst:(Context.cpu ~threads:2 ()) tn in
+  let perm_dst_same, perm_dst_cross =
+    Utils.with_stated_config
+      [ ("strict_observation_requests", "false") ]
+      (fun () ->
+        ( Context.copy ~src:unauth_src ~dst:(Context.cpu ()) tn,
+          Context.copy ~src:unauth_src ~dst:(Context.cpu ~threads:2 ()) tn ))
+  in
   Utils.with_stated_config
     [ ("strict_observation_requests", "true") ]
     (fun () ->

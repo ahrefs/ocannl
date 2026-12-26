@@ -77,14 +77,17 @@ let run () =
   let node = Ll_test.node_factory ~prec:Ops.half ~first_id:31000 ~dims:[| 2 |] () in
   let x = node (name ^ "_a") and y = node (name ^ "_b") and z = node (name ^ "_c") in
   let out = node (name ^ "_out") in
-  List.iter [ x; y; z; out ] ~f:Ll_test.materialize;
   let s = Ll_test.sym () in
   let i = [| Ll_test.iter s |] in
   let at v = (v, Ops.half) in
   let product = LL.Binop (Ops.Mul, at (Ll_test.get x i), at (Ll_test.get y i)) in
   let sum v = LL.Binop (Ops.Add, at v, at (Ll_test.get z i)) in
   let raw = Ll_test.loop_n s 2 (Ll_test.set out i (sum product)) in
-  let o = Ll_test.optimize_scoped ~name ~raw raw in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map [ x; y; z; out ] ~f:Ll_test.stored)
+      ~name ~raw raw
+  in
   List.hd_exn (Ll_test.execute ~name o ~seed:[ (x, a); (y, b); (z, c) ] ~read:[ out ])
 
 let () =

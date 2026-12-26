@@ -103,10 +103,9 @@ let diagonal = Array.init n ~f:(fun i -> reduced i i)
 (* === The headline: a diagonal reader under the reduction cap. === *)
 let case_diagonal_reduction () =
   let a = mk "a" and o = mk ~dims:[| n |] "o" in
-  materialize o;
   let i = sym () in
   let llc = seq (big_reduction a) (loop i (set o [| iter i |] (get a [| iter i; iter i |]))) in
-  let opt = optimize ~name:"fp_diag" llc in
+  let opt = optimize ~requests:(Ll_test.stored o) ~name:"fp_diag" llc in
   p "diagonal: the producer stays virtual" (known_virtual opt a);
   p "diagonal: no buffer read of the producer survives" (count_get opt a = 0);
   p "diagonal: exactly one scratch, 1-D of the reader's extent"
@@ -136,9 +135,13 @@ let case_diagonal_reduction () =
   let seed = [ (o, blank n) ] and read = [ o ] in
   let fp = execute ~name:"fp_diag" opt ~seed ~read in
   let mat =
-    execute ~name:"fp_diag_mat" (optimize ~materialized:[ a ] ~name:"fp_diag" llc) ~seed ~read
+    execute ~name:"fp_diag_mat"
+      (optimize ~requests:(Ll_test.stored o) ~materialized:[ a ] ~name:"fp_diag" llc)
+      ~seed ~read
   in
-  let inl = reduction_cap_off (fun () -> optimize ~name:"fp_diag_inl" llc) in
+  let inl =
+    reduction_cap_off (fun () -> optimize ~requests:(Ll_test.stored o) ~name:"fp_diag_inl" llc)
+  in
   p_empty "diagonal: the inlined arm really inlines (no scratch)"
     ~over:(Map.keys inl.LL.traced_store) (scratches inl);
   let inl = execute ~name:"fp_diag_inl" inl ~seed ~read in
@@ -149,8 +152,6 @@ let case_diagonal_reduction () =
 (* === The visit cap as trigger: a cheap producer read [n] times per diagonal cell. === *)
 let case_visit_cap () =
   let a = mk "av" and x = mk ~dims:[| n |] "xv" and o = mk "ov" in
-  materialize o;
-  materialize x;
   let i = sym () and j = sym () and i' = sym () and j' = sym () in
   (* Reading [x] makes the producer complex, so the visit cap applies. *)
   let producer =
@@ -160,7 +161,7 @@ let case_visit_cap () =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
   let llc = seq producer consumer in
-  let opt = optimize ~name:"fp_visit" llc in
+  let opt = optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_visit" llc in
   p "visit-cap: the producer stays virtual" (known_virtual opt a);
   p "visit-cap: one 1-D scratch over the reader's outer loop"
     (List.equal (List.equal Int.equal) (scratch_dims opt) [ [ n ] ]);
@@ -178,7 +179,11 @@ let case_visit_cap () =
   let seed = [ (x, xs); (o, blank (n * n)) ] and read = [ o ] in
   let fp = execute ~name:"fp_visit" opt ~seed ~read in
   let mat =
-    execute ~name:"fp_visit_mat" (optimize ~materialized:[ a ] ~name:"fp_visit" llc) ~seed ~read
+    execute ~name:"fp_visit_mat"
+      (optimize
+         ~requests:(Ll_test.stored x @ Ll_test.stored o)
+         ~materialized:[ a ] ~name:"fp_visit" llc)
+      ~seed ~read
   in
   p "visit-cap: executed values are the diagonal broadcast plus the column" (same fp [ expected ]);
   p "visit-cap: footprint and materialized arms agree" (same fp mat)
@@ -188,13 +193,12 @@ let case_visit_cap () =
    yielding a 2-D scratch with the same values. === *)
 let case_full_reader () =
   let a = mk "af" and o = mk "of" in
-  materialize o;
   let i = sym () and j = sym () in
   let llc =
     seq (big_reduction a)
       (loop i (loop j (set o [| iter i; iter j |] (get a [| iter i; iter j |]))))
   in
-  let opt = optimize ~name:"fp_full" llc in
+  let opt = optimize ~requests:(Ll_test.stored o) ~name:"fp_full" llc in
   p "full: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "full: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "full: the inline flip is offered, the footprint flip is not (as many cells as the node)"
@@ -212,7 +216,7 @@ let case_full_reader () =
   p "full: executed values are the reduction" (same mat [ expected ]);
   let ctx = LL.empty_optimize_ctx () in
   let ctx = LL.decide_search ctx [ (a, Tn.Search_request.Footprint) ] in
-  let pref = optimize_in ctx ~name:"fp_full_pref" llc in
+  let pref = optimize_in ~requests:(Ll_test.stored o) ctx ~name:"fp_full_pref" llc in
   p "full-preferred: the producer stays virtual" (known_virtual pref a);
   p "full-preferred: one 2-D scratch over the reader's box"
     (List.equal (List.equal Int.equal) (scratch_dims pref) [ [ n; n ] ]);
@@ -223,13 +227,12 @@ let case_full_reader () =
    box, unconditionally. The cap materializes; the guard keeps its cells. === *)
 let case_guarded_reader () =
   let a = mk "ag" and o = mk ~dims:[| n |] "og" in
-  materialize o;
   let i = sym () in
   let consumer =
     loop i (if_idx (lt (embed i) (ic (n - 1))) (set o [| iter i |] (get a [| iter i; iter i |])))
   in
   let llc = seq (big_reduction a) consumer in
-  let opt = optimize ~name:"fp_guarded" llc in
+  let opt = optimize ~requests:(Ll_test.stored o) ~name:"fp_guarded" llc in
   p "guarded: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "guarded: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "guarded: the footprint flip is not offered" (not (offers opt a Footprint));
@@ -240,22 +243,20 @@ let case_guarded_reader () =
 (* === The explicit preference on a node no cap refuses: the default inlines. === *)
 let case_preference () =
   let a = mk "ap" and x = mk ~dims:[| n |] "xp" and o = mk ~dims:[| n |] "op" in
-  materialize o;
-  materialize x;
   let i = sym () and j = sym () and i' = sym () in
   let producer =
     loop i (loop j (set a [| iter i; iter j |] (add (get x [| iter i |]) (tag i j))))
   in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq producer consumer in
-  let dflt = optimize ~name:"fp_pref_default" llc in
+  let dflt = optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_pref_default" llc in
   p "preference: the default inlines the producer (no buffer read)"
     (known_virtual dflt a && count_get dflt a = 0);
   p_empty "preference: the default mints no scratch" ~over:(Map.keys dflt.LL.traced_store)
     (scratches dflt);
   let ctx = LL.empty_optimize_ctx () in
   let ctx = LL.decide_search ctx [ (a, Tn.Search_request.Footprint) ] in
-  let pref = optimize_in ctx ~name:"fp_pref" llc in
+  let pref = optimize_in ~requests:(Ll_test.stored x @ Ll_test.stored o) ctx ~name:"fp_pref" llc in
   p "preference: the preference lands the producer on the footprint form"
     (known_virtual pref a && List.equal (List.equal Int.equal) (scratch_dims pref) [ [ n ] ]);
   let xs = Array.init n ~f:(fun i -> Float.of_int (7 + i)) in
@@ -272,15 +273,13 @@ let case_preference () =
    serve (a guarded reader) declines to the inlining it would get anyway. === *)
 let case_inherited () =
   let a = mk "ai" and o = mk ~dims:[| n |] "oi" and og = mk ~dims:[| n |] "oig" in
-  materialize o;
-  materialize og;
   let ctx = LL.empty_optimize_ctx () in
   let producer, ctx = optimize_chain ctx ~name:"fp_inh_producer" (big_reduction a) in
   p "inherited: the producer routine commits the node virtual with an empty schedule"
     (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
   let i = sym () in
   let consumer =
-    optimize_in ctx ~name:"fp_inh_consumer"
+    optimize_in ~requests:(Ll_test.stored o) ctx ~name:"fp_inh_consumer"
       (loop i (set o [| iter i |] (get a [| iter i; iter i |])))
   in
   p "inherited: the consumer footprint-scopes the inherited node"
@@ -295,7 +294,7 @@ let case_inherited () =
   p "inherited: executed values are the diagonal of the inherited reduction" (same got [ diagonal ]);
   let i = sym () in
   let guarded =
-    optimize_in ctx ~name:"fp_inh_guarded"
+    optimize_in ~requests:(Ll_test.stored og) ctx ~name:"fp_inh_guarded"
       (loop i
          (if_idx (lt (embed i) (ic (n - 1))) (set og [| iter i |] (get a [| iter i; iter i |]))))
   in
@@ -310,13 +309,12 @@ let case_inherited () =
 (* === Fixed indices only: a single-cell footprint under a loop the read does not mention. === *)
 let case_single_cell () =
   let a = mk "as" and o = mk ~dims:[| n |] "os" in
-  materialize o;
   let j = sym () in
   let llc =
     seq (big_reduction a)
       (loop j (set o [| iter j |] (add (get a [| fixed 0; fixed 0 |]) (embed j))))
   in
-  let opt = optimize ~name:"fp_cell" llc in
+  let opt = optimize ~requests:(Ll_test.stored o) ~name:"fp_cell" llc in
   p "single-cell: the producer stays virtual" (known_virtual opt a);
   p "single-cell: one single-cell scratch"
     (List.equal (List.equal Int.equal) (scratch_dims opt) [ [ 1 ] ]);
@@ -324,7 +322,9 @@ let case_single_cell () =
   let seed = [ (o, blank n) ] and read = [ o ] in
   let fp = execute ~name:"fp_cell" opt ~seed ~read in
   let mat =
-    execute ~name:"fp_cell_mat" (optimize ~materialized:[ a ] ~name:"fp_cell" llc) ~seed ~read
+    execute ~name:"fp_cell_mat"
+      (optimize ~requests:(Ll_test.stored o) ~materialized:[ a ] ~name:"fp_cell" llc)
+      ~seed ~read
   in
   p "single-cell: executed values are the corner cell plus the column" (same fp [ expected ]);
   p "single-cell: footprint and materialized arms agree" (same fp mat)
@@ -332,8 +332,6 @@ let case_single_cell () =
 (* === Two readers, two scratches: the diagonal and the first column. === *)
 let case_two_readers () =
   let a = mk "at" and o1 = mk ~dims:[| n |] "ot1" and o2 = mk ~dims:[| n |] "ot2" in
-  materialize o1;
-  materialize o2;
   let i = sym () and i' = sym () in
   let llc =
     seq (big_reduction a)
@@ -341,7 +339,7 @@ let case_two_readers () =
          (loop i (set o1 [| iter i |] (get a [| iter i; iter i |])))
          (loop i' (set o2 [| iter i' |] (get a [| iter i'; fixed 0 |]))))
   in
-  let opt = optimize ~name:"fp_two" llc in
+  let opt = optimize ~requests:(Ll_test.stored o1 @ Ll_test.stored o2) ~name:"fp_two" llc in
   p "two-readers: the producer stays virtual" (known_virtual opt a);
   p "two-readers: one scratch per reader"
     (List.equal (List.equal Int.equal) (scratch_dims opt) [ [ n ]; [ n ] ]);
@@ -349,7 +347,11 @@ let case_two_readers () =
   let seed = [ (o1, blank n); (o2, blank n) ] and read = [ o1; o2 ] in
   let fp = execute ~name:"fp_two" opt ~seed ~read in
   let mat =
-    execute ~name:"fp_two_mat" (optimize ~materialized:[ a ] ~name:"fp_two" llc) ~seed ~read
+    execute ~name:"fp_two_mat"
+      (optimize
+         ~requests:(Ll_test.stored o1 @ Ll_test.stored o2)
+         ~materialized:[ a ] ~name:"fp_two" llc)
+      ~seed ~read
   in
   p "two-readers: executed values are the diagonal and the column" (same fp [ diagonal; column ]);
   p "two-readers: footprint and materialized arms agree" (same fp mat)
@@ -359,7 +361,6 @@ let case_two_readers () =
    retracts to the cap's own materialization. === *)
 let case_candidate_consumer () =
   let a = mk "ac" and cc = mk ~dims:[| n |] "cc" and o = mk ~dims:[| n |] "oc" in
-  materialize o;
   let i = sym () and i' = sym () in
   let llc =
     seq (big_reduction a)
@@ -367,7 +368,7 @@ let case_candidate_consumer () =
          (loop i (set cc [| iter i |] (get a [| iter i; iter i |])))
          (loop i' (set o [| iter i' |] (get cc [| iter i' |]))))
   in
-  let opt = optimize ~name:"fp_candidate" llc in
+  let opt = optimize ~requests:(Ll_test.stored o) ~name:"fp_candidate" llc in
   p "candidate-consumer: the decision retracts to the reduction cap"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "candidate-consumer: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -382,9 +383,6 @@ let case_candidate_consumer () =
 let case_shared_loop () =
   let a = mk "ash" and x = mk ~dims:[| n |] "xsh" in
   let o1 = mk ~dims:[| n |] "osh1" and o2 = mk ~dims:[| n |] "osh2" in
-  materialize o1;
-  materialize o2;
-  materialize x;
   let i = sym () in
   let llc =
     seq (big_reduction a)
@@ -393,7 +391,9 @@ let case_shared_loop () =
             (set o1 [| iter i |] (get a [| iter i; iter i |]))
             (set o2 [| iter i |] (get x [| iter i |]))))
   in
-  let opt = optimize ~name:"fp_shared" llc in
+  let opt =
+    optimize ~requests:(List.concat_map [ x; o1; o2 ] ~f:Ll_test.stored) ~name:"fp_shared" llc
+  in
   p "shared-loop: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "shared-loop: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -406,10 +406,9 @@ let case_shared_loop () =
 (* === The key off restores the caps' full materialization. === *)
 let case_key_off () =
   let a = mk "ak" and o = mk ~dims:[| n |] "ok" in
-  materialize o;
   let i = sym () in
   let llc = seq (big_reduction a) (loop i (set o [| iter i |] (get a [| iter i; iter i |]))) in
-  let opt = footprint_off (fun () -> optimize ~name:"fp_off" llc) in
+  let opt = footprint_off (fun () -> optimize ~requests:(Ll_test.stored o) ~name:"fp_off" llc) in
   p "key-off: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "key-off: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "key-off: no footprint flip" (not (offers opt a Footprint));
@@ -446,13 +445,11 @@ let stmt_writing (o : LL.optimized) tn =
    producer would have read it, not as the reader finds it. === *)
 let case_intervening_write () =
   let a = mk "aw" and x = mk ~dims:[| n |] "xw" and o = mk ~dims:[| n |] "ow" in
-  materialize o;
-  materialize x;
   let t = sym () and i' = sym () in
   let rewrite = loop t (set x [| iter t |] (mul (c 2.) (get x [| iter t |]))) in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq (big_reduction_over x a) (seq rewrite consumer) in
-  let opt = optimize ~name:"fp_intervening" llc in
+  let opt = optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_intervening" llc in
   p "intervening: the producer stays virtual" (known_virtual opt a);
   p "intervening: one 1-D scratch" (List.equal (List.equal Int.equal) (scratch_dims opt) [ [ n ] ]);
   p "intervening: the prologue runs at the producer's position, ahead of the rewrite"
@@ -469,7 +466,9 @@ let case_intervening_write () =
   let fp = execute ~name:"fp_intervening" opt ~seed ~read in
   let mat =
     execute ~name:"fp_intervening_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_intervening" llc)
+      (optimize
+         ~requests:(Ll_test.stored x @ Ll_test.stored o)
+         ~materialized:[ a ] ~name:"fp_intervening" llc)
       ~seed ~read
   in
   p "intervening: the scratch holds the reduction over the input as it was at the producer"
@@ -481,7 +480,6 @@ let case_intervening_write () =
    materializes. === *)
 let case_reader_between_setters () =
   let a = mk "ab" and o = mk ~dims:[| n |] "ob" in
-  materialize o;
   let i = sym () and j = sym () and k = sym () and i' = sym () in
   let fill =
     loop i
@@ -493,7 +491,7 @@ let case_reader_between_setters () =
   in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq (zero a) (seq consumer fill) in
-  let opt = optimize ~name:"fp_between" llc in
+  let opt = optimize ~requests:(Ll_test.stored o) ~name:"fp_between" llc in
   p "between-setters: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "between-setters: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -507,14 +505,15 @@ let case_reader_between_setters () =
    both the automatic trigger and the explicit preference decline to inlining. === *)
 let case_inherited_recurrence () =
   let a = mk "ar" and o = mk ~dims:[| n |] "or" in
-  materialize o;
   let ctx = LL.empty_optimize_ctx () in
-  let producer, ctx = optimize_chain ctx ~name:"fp_rec_producer" (big_reduction_over o a) in
+  let producer, ctx =
+    optimize_chain ~requests:(Ll_test.stored o) ctx ~name:"fp_rec_producer" (big_reduction_over o a)
+  in
   p "recurrence: the producer routine leaves the node virtual" (known_virtual producer a);
   let ctx = LL.decide_search ctx [ (a, Tn.Search_request.Footprint) ] in
   let i' = sym () in
   let consumer =
-    optimize_in ctx ~name:"fp_rec_consumer"
+    optimize_in ~requests:(Ll_test.stored o) ctx ~name:"fp_rec_consumer"
       (loop i' (set o [| iter i' |] (add (get a [| iter i'; iter i' |]) (c 1.))))
   in
   p_empty "recurrence: the reader writes a template leaf, so no scratch"
@@ -531,16 +530,15 @@ let case_inherited_recurrence () =
    operand as a [read_only] input of the consumer. === *)
 let case_inherited_operand () =
   let a = mk "aio" and x = mk ~dims:[| n |] "xio" and o = mk ~dims:[| n |] "oio" in
-  materialize o;
-  materialize x;
   let ctx = LL.empty_optimize_ctx () in
   let producer, producer_next =
-    optimize_chain ctx ~name:"fp_operand_producer" (big_reduction_over x a)
+    optimize_chain ~requests:(Ll_test.stored x) ctx ~name:"fp_operand_producer"
+      (big_reduction_over x a)
   in
   p "inherited-operand: the producer routine leaves the node virtual" (known_virtual producer a);
   let i' = sym () in
   let consumer =
-    optimize_in producer_next ~name:"fp_operand_consumer"
+    optimize_in ~requests:(Ll_test.stored o) producer_next ~name:"fp_operand_consumer"
       (loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])))
   in
   p "inherited-operand: the consumer footprint-scopes the inherited node"
@@ -557,8 +555,6 @@ let case_inherited_operand () =
    is ineligible and the cap materializes. === *)
 let case_producer_statement_writes_input () =
   let a = mk "ap2" and x = mk ~dims:[| n |] "xp2" and o = mk ~dims:[| n |] "op2" in
-  materialize o;
-  materialize x;
   let i = sym () and j = sym () and k = sym () and i' = sym () in
   let producer =
     seq (zero a)
@@ -575,7 +571,9 @@ let case_producer_statement_writes_input () =
   in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq producer consumer in
-  let opt = optimize ~name:"fp_shared_producer" llc in
+  let opt =
+    optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_shared_producer" llc
+  in
   p "shared-producer: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "shared-producer: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -592,8 +590,6 @@ let case_producer_statement_writes_input () =
    cap materializes. === *)
 let case_input_written_between_setters () =
   let a = mk "ab2" and x = mk ~dims:[| n |] "xb2" and o = mk ~dims:[| n |] "ob2" in
-  materialize o;
-  materialize x;
   let accumulate () =
     let i = sym () and j = sym () and k = sym () in
     loop i
@@ -609,7 +605,9 @@ let case_input_written_between_setters () =
   let rewrite = loop t (set x [| iter t |] (mul (c 2.) (get x [| iter t |]))) in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq (zero a) (seq (accumulate ()) (seq rewrite (seq (accumulate ()) consumer))) in
-  let opt = optimize ~name:"fp_between_components" llc in
+  let opt =
+    optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_between_components" llc
+  in
   p "between-components: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "between-components: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -636,8 +634,6 @@ let case_input_written_between_setters () =
    the outcome is the materialized placement plus that copy. === *)
 let case_rejection_after_footprint () =
   let a = mk "arj" and o1 = mk ~dims:[| n |] "orj1" and o2 = mk ~dims:[| n |] "orj2" in
-  materialize o1;
-  materialize o2;
   let i = sym () and k = sym () and i1 = sym () and i2 = sym () in
   let i0 = sym () and j0 = sym () and u = sym () in
   let producer =
@@ -655,7 +651,7 @@ let case_rejection_after_footprint () =
          (loop i1 (set o1 [| iter i1 |] (get a [| iter i1; fixed 0 |])))
          (loop i2 (loop_n u 1 (set o2 [| iter i2 |] (get a [| iter i2; aff [ (1, u) ] 1 |])))))
   in
-  let opt = optimize ~name:"fp_rejection" llc in
+  let opt = optimize ~requests:(Ll_test.stored o1 @ Ll_test.stored o2) ~name:"fp_rejection" llc in
   p "rejection: the mismatched read commits the producer materialized"
     (known_non_virtual opt a && not (known_virtual opt a));
   (* Three buffer reads of the producer: its own accumulating self-read, the gather, the rejected
@@ -671,7 +667,9 @@ let case_rejection_after_footprint () =
   let got = execute ~name:"fp_rejection" opt ~seed ~read in
   let mat =
     execute ~name:"fp_rejection_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_rejection" llc)
+      (optimize
+         ~requests:(Ll_test.stored o1 @ Ll_test.stored o2)
+         ~materialized:[ a ] ~name:"fp_rejection" llc)
       ~seed ~read
   in
   p "rejection: executed values are the column and the untouched zeros"
@@ -687,7 +685,6 @@ let case_stored_template_refusal () =
   let a = mk "asr" and x = mk ~dims:[| n |] "xsr" in
   let o1 = mk ~dims:[| n |] "osr1" and o2 = mk ~dims:[| n |] "osr2" in
   let cc = mk ~dims:[| n |] "csr" in
-  List.iter [ x; o1; o2 ] ~f:materialize;
   let i = sym () and j = sym () and i1 = sym () and i2 = sym () and i3 = sym () in
   let i0 = sym () and j0 = sym () and u = sym () in
   let producer =
@@ -709,7 +706,11 @@ let case_stored_template_refusal () =
             (loop i2 (loop_n u 1 (set cc [| iter i2 |] (get a [| iter i2; aff [ (1, u) ] 1 |]))))
             (loop i3 (set o2 [| iter i3 |] (get cc [| iter i3 |])))))
   in
-  let opt = optimize ~name:"fp_stored_refused" llc in
+  let opt =
+    optimize
+      ~requests:(List.concat_map [ x; o1; o2 ] ~f:Ll_test.stored)
+      ~name:"fp_stored_refused" llc
+  in
   p "stored-refusal: the footprint retracts to a cap with its template retained"
     (is_cap opt a Tn.Inline_reduction_cap
     && defaults_to opt a Materialize
@@ -724,7 +725,11 @@ let case_stored_template_refusal () =
   in
   let ctx = LL.empty_optimize_ctx () in
   let ctx = LL.decide_search ctx [ (a, Tn.Search_request.Inline) ] in
-  let attempted = optimize_in ctx ~name:"fp_stored_refused_inline" llc in
+  let attempted =
+    optimize_in
+      ~requests:(List.concat_map [ x; o1; o2 ] ~f:Ll_test.stored)
+      ctx ~name:"fp_stored_refused_inline" llc
+  in
   p "stored-refusal: inline attempt refuses the mismatched column"
     (known_non_virtual attempted a
     && Option.exists (rejection_code attempted a) ~f:(fun p ->
@@ -744,7 +749,11 @@ let case_stored_template_refusal () =
   let replays =
     Exn.protect
       ~finally:(fun () -> LL.recompute_pricer := pricer)
-      ~f:(fun () -> List.init 6 ~f:(fun _ -> optimize ~name:"fp_stored_refused_replay" llc))
+      ~f:(fun () ->
+        List.init 6 ~f:(fun _ ->
+            optimize
+              ~requests:(List.concat_map [ x; o1; o2 ] ~f:Ll_test.stored)
+              ~name:"fp_stored_refused_replay" llc))
   in
   p "stored-refusal: six validated stored worlds price the refusal once" (!price_calls = 1);
   p_all "stored-refusal: warm worlds retain the refusal and private scratch" replays ~f:(fun o ->
@@ -773,7 +782,9 @@ let case_stored_template_refusal () =
   let got = execute ~name:"fp_stored_refused" opt ~seed ~read in
   let mat =
     execute ~name:"fp_stored_refused_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_stored_refused_mat" llc)
+      (optimize
+         ~requests:(List.concat_map [ x; o1; o2 ] ~f:Ll_test.stored)
+         ~materialized:[ a ] ~name:"fp_stored_refused_mat" llc)
       ~seed ~read
   in
   p "stored-refusal: executed values match the written column and untouched cells"
@@ -784,8 +795,6 @@ let case_stored_template_refusal () =
    there, invisible to the access relations — ineligible, the cap materializes. === *)
 let case_local_written_between_setters () =
   let a = mk "al" and o = mk ~dims:[| n |] "ol" and lt = mk ~dims:[| 1 |] "lt" in
-  materialize o;
-  virtualize lt;
   let l = LL.get_scope lt in
   let accumulate () =
     let i = sym () and j = sym () and k = sym () in
@@ -807,7 +816,9 @@ let case_local_written_between_setters () =
             (LL.Set_local (l, c 1.))
             (seq (accumulate ()) (seq (LL.Set_local (l, c 2.)) (seq (accumulate ()) consumer)))))
   in
-  let opt = optimize ~name:"fp_local_between" llc in
+  let opt =
+    optimize ~requests:(Ll_test.stored o @ Ll_test.inlined lt) ~name:"fp_local_between" llc
+  in
   p "local-between: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "local-between: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -816,7 +827,9 @@ let case_local_written_between_setters () =
   let got = execute ~name:"fp_local_between" opt ~seed ~read in
   let mat =
     execute ~name:"fp_local_between_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_local_between" llc)
+      (optimize
+         ~requests:(Ll_test.stored o @ Ll_test.inlined lt)
+         ~materialized:[ a ] ~name:"fp_local_between" llc)
       ~seed ~read
   in
   p "local-between: executed values fold the local's first value, then its second"
@@ -827,7 +840,6 @@ let case_local_written_between_setters () =
    preference still exempts the node from the caps, and the read falls through to inlining. === *)
 let case_preference_ineligible () =
   let a = mk "api" and o = mk ~dims:[| n |] "opi" in
-  materialize o;
   let i = sym () in
   let consumer =
     loop i (if_idx (lt (embed i) (ic (n - 1))) (set o [| iter i |] (get a [| iter i; iter i |])))
@@ -835,7 +847,7 @@ let case_preference_ineligible () =
   let llc = seq (big_reduction a) consumer in
   let ctx = LL.empty_optimize_ctx () in
   let ctx = LL.decide_search ctx [ (a, Tn.Search_request.Footprint) ] in
-  let opt = optimize_in ctx ~name:"fp_pref_ineligible" llc in
+  let opt = optimize_in ~requests:(Ll_test.stored o) ctx ~name:"fp_pref_ineligible" llc in
   p "preference-ineligible: the node stays virtual and its read is inlined"
     (known_virtual opt a && count_get opt a = 0);
   p_empty "preference-ineligible: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -848,14 +860,12 @@ let case_preference_ineligible () =
    input as it was there. === *)
 let case_dead_loop_writer () =
   let a = mk "ad" and x = mk ~dims:[| n |] "xd" and o = mk ~dims:[| n |] "od" in
-  materialize o;
-  materialize x;
   let t = sym () and dz = sym () and i' = sym () in
   let rewrite = loop t (set x [| iter t |] (mul (c 2.) (get x [| iter t |]))) in
   let dead = Ll_builders.loop ~from_:1 ~upto:0 dz (set a [| fixed 0; fixed 0 |] (c 7.)) in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq (big_reduction_over x a) (seq rewrite (seq dead consumer)) in
-  let opt = optimize ~name:"fp_dead_writer" llc in
+  let opt = optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_dead_writer" llc in
   p "dead-writer: the producer stays virtual, footprint-scoped"
     (known_virtual opt a && List.equal (List.equal Int.equal) (scratch_dims opt) [ [ n ] ]);
   p "dead-writer: the prologue precedes the rewrite"
@@ -872,7 +882,9 @@ let case_dead_loop_writer () =
   let fp = execute ~name:"fp_dead_writer" opt ~seed ~read in
   let mat =
     execute ~name:"fp_dead_writer_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_dead_writer" llc)
+      (optimize
+         ~requests:(Ll_test.stored x @ Ll_test.stored o)
+         ~materialized:[ a ] ~name:"fp_dead_writer" llc)
       ~seed ~read
   in
   p "dead-writer: the scratch holds the reduction over the input as it was at the producer"
@@ -884,8 +896,6 @@ let case_dead_loop_writer () =
    ineligible, the cap materializes. === *)
 let case_local_in_producer_statement () =
   let a = mk "als" and o = mk ~dims:[| n |] "ols" and lt = mk ~dims:[| 1 |] "lts" in
-  materialize o;
-  virtualize lt;
   let l = LL.get_scope lt in
   let i = sym () and j = sym () and k = sym () and i' = sym () in
   let producer =
@@ -903,7 +913,9 @@ let case_local_in_producer_statement () =
   in
   let consumer = loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])) in
   let llc = seq (declare_local l) (seq (LL.Set_local (l, c 0.)) (seq producer consumer)) in
-  let opt = optimize ~name:"fp_local_in_producer" llc in
+  let opt =
+    optimize ~requests:(Ll_test.stored o @ Ll_test.inlined lt) ~name:"fp_local_in_producer" llc
+  in
   p "local-in-producer: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "local-in-producer: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
@@ -918,8 +930,6 @@ let case_local_in_producer_statement () =
    at the last row. Ineligible; the cap materializes and the gate short-circuits. === *)
 let case_gated_read () =
   let a = mk "agt" and x = mk ~dims:[| n |] "xgt" and o = mk ~dims:[| n |] "ogt" in
-  materialize o;
-  materialize x;
   let i = sym () in
   let shifted = aff [ (1, i) ] 1 in
   let consumer =
@@ -929,7 +939,7 @@ let case_gated_read () =
          (where_ (lt (embed i) (ic (n - 1))) (get a [| shifted; shifted |]) (c 0.)))
   in
   let llc = seq (big_reduction_over x a) consumer in
-  let opt = optimize ~name:"fp_gated" llc in
+  let opt = optimize ~requests:(Ll_test.stored x @ Ll_test.stored o) ~name:"fp_gated" llc in
   p "gated-read: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
   p_empty "gated-read: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let xs = Array.init n ~f:(fun i -> Float.of_int (1 + i)) in
@@ -944,8 +954,6 @@ let case_gated_read () =
    the inlined read sees it updated — the site is ineligible, the read inlines. === *)
 let case_inherited_reader_writes_local () =
   let a = mk "airl" and o = mk ~dims:[| n |] "oirl" and lt = mk ~dims:[| 1 |] "ltrl" in
-  materialize o;
-  virtualize lt;
   let l = LL.get_scope lt in
   let ctx = LL.empty_optimize_ctx () in
   let i = sym () and j = sym () and k = sym () in
@@ -963,7 +971,9 @@ let case_inherited_reader_writes_local () =
                            (get a [| iter i; iter j |])
                            (add (LL.Get_local l) (add (tag i j) (mul (c 100.) (embed k)))))))))))
   in
-  let producer, producer_next = optimize_chain ctx ~name:"fp_irl_producer" producer in
+  let producer, producer_next =
+    optimize_chain ~requests:(Ll_test.inlined lt) ctx ~name:"fp_irl_producer" producer
+  in
   p "inherited-local: the producer routine leaves the node virtual" (known_virtual producer a);
   let i' = sym () in
   let consumer =
@@ -975,7 +985,9 @@ let case_inherited_reader_writes_local () =
                (LL.Set_local (l, add (LL.Get_local l) (c 1.)))
                (set o [| iter i' |] (get a [| iter i'; iter i' |])))))
   in
-  let consumer = optimize_in producer_next ~name:"fp_irl_consumer" consumer in
+  let consumer =
+    optimize_in ~requests:(Ll_test.stored o) producer_next ~name:"fp_irl_consumer" consumer
+  in
   p_empty "inherited-local: the reader writes a local, so no scratch"
     ~over:(Map.keys consumer.LL.traced_store)
     (scratches consumer);
@@ -995,7 +1007,6 @@ let case_inherited_reader_writes_local () =
 let case_inherited_template_read_only () =
   let a = mk "airo" and x = mk ~dims:[| n |] "xiro" and y = mk ~dims:[| n |] "yiro" in
   let o = mk "oiro" in
-  List.iter [ x; y; o ] ~f:materialize;
   let i = sym () and j = sym () in
   let producer_llc =
     loop i
@@ -1005,14 +1016,20 @@ let case_inherited_template_read_only () =
             (add (get x [| iter i |]) (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer, producer_next = optimize_chain ctx ~name:"fp_iro_producer" producer_llc in
+  let producer, producer_next =
+    optimize_chain
+      ~requests:(Ll_test.stored x @ Ll_test.stored y)
+      ctx ~name:"fp_iro_producer" producer_llc
+  in
   p "inherited-ro: the producer routine commits the node virtual with an empty schedule"
     (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer = optimize_in producer_next ~name:"fp_iro_consumer" consumer_llc in
+  let consumer =
+    optimize_in ~requests:(Ll_test.stored o) producer_next ~name:"fp_iro_consumer" consumer_llc
+  in
   p "inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer)"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   let inputs, _outputs = fst (LL.input_and_output_nodes (Ll_test.sealed consumer)) in
@@ -1033,7 +1050,9 @@ let case_inherited_template_read_only () =
   let fp = execute ~name:"fp_iro_consumer" consumer ~seed ~read in
   let mat =
     execute ~name:"fp_iro_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_iro_mat" (seq producer_llc consumer_llc))
+      (optimize
+         ~requests:(List.concat_map [ x; y; o ] ~f:Ll_test.stored)
+         ~materialized:[ a ] ~name:"fp_iro_mat" (seq producer_llc consumer_llc))
       ~seed ~read
   in
   p "inherited-ro: executed values match the OCaml oracle" (same fp [ expected ]);
@@ -1046,8 +1065,6 @@ let case_inherited_template_read_only () =
 let case_inherited_virtual_operand () =
   let a = mk "aivo" and v = mk ~dims:[| n |] "vivo" in
   let x = mk ~dims:[| n |] "xivo" and y = mk ~dims:[| n |] "yivo" and o = mk "oivo" in
-  virtualize v;
-  List.iter [ x; y; o ] ~f:materialize;
   let lv = LL.get_scope v in
   let i = sym () and j = sym () in
   let v_scope =
@@ -1062,13 +1079,19 @@ let case_inherited_virtual_operand () =
     loop i (loop j (set a [| iter i; iter j |] (add v_scope (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer, producer_next = optimize_chain ctx ~name:"fp_ivo_producer" producer_llc in
+  let producer, producer_next =
+    optimize_chain
+      ~requests:(Ll_test.stored x @ Ll_test.stored y @ Ll_test.inlined v)
+      ctx ~name:"fp_ivo_producer" producer_llc
+  in
   p "inherited-virt-op: the producer leaves the node virtual" (known_virtual producer a);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer = optimize_in producer_next ~name:"fp_ivo_consumer" consumer_llc in
+  let consumer =
+    optimize_in ~requests:(Ll_test.stored o) producer_next ~name:"fp_ivo_consumer" consumer_llc
+  in
   p "inherited-virt-op: the consumer footprints the inherited node"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
@@ -1089,7 +1112,9 @@ let case_inherited_virtual_operand () =
   let fp = execute ~name:"fp_ivo_consumer" consumer ~seed ~read in
   let mat =
     execute ~name:"fp_ivo_mat"
-      (optimize ~materialized:[ a ] ~name:"fp_ivo_mat" (seq producer_llc consumer_llc))
+      (optimize
+         ~requests:(List.concat_map [ x; y; o ] ~f:Ll_test.stored @ Ll_test.inlined v)
+         ~materialized:[ a ] ~name:"fp_ivo_mat" (seq producer_llc consumer_llc))
       ~seed ~read
   in
   p "inherited-virt-op: executed values match the OCaml oracle" (same fp [ expected ]);
@@ -1099,7 +1124,6 @@ let case_inherited_virtual_operand () =
    registers the merge source in [traced_store] or mutates its placement. === *)
 let case_merge_buffer_read_only () =
   let src = mk ~dims:[| n |] "mb_src" and out = mk ~dims:[| n |] "mb_out" in
-  materialize out;
   let i = sym () in
   let llc =
     loop i
@@ -1107,7 +1131,7 @@ let case_merge_buffer_read_only () =
          [| iter i |]
          (add (LL.Get_merge_buffer (src, Idx.Index_vec.singleton (iter i))) (c 1.)))
   in
-  let opt = optimize ~name:"fp_mb_ro" llc in
+  let opt = optimize ~requests:(Ll_test.stored out) ~name:"fp_mb_ro" llc in
   p "merge-ro: the routine records src as its merge node"
     (Option.exists opt.LL.merge_node ~f:(Tn.equal src));
   p "merge-ro: the written target is classified accessing and complex"
@@ -1120,8 +1144,6 @@ let case_merge_buffer_read_only () =
      false]), a distinct setter reading [Get_merge_buffer (src2, _)] must not flip [src2]'s existing
      record to [is_accessing = true] in the final traced store. *)
   let src2 = mk ~dims:[| n |] "mb_src_existing" and out2 = mk ~dims:[| n |] "mb_out_existing" in
-  materialize src2;
-  materialize out2;
   let i1 = sym () and i2 = sym () in
   let llc2 =
     seq
@@ -1131,7 +1153,9 @@ let case_merge_buffer_read_only () =
             [| iter i2 |]
             (add (LL.Get_merge_buffer (src2, Idx.Index_vec.singleton (iter i2))) (c 1.))))
   in
-  let opt2 = optimize ~name:"fp_mb_ro_existing" llc2 in
+  let opt2 =
+    optimize ~requests:(Ll_test.stored src2 @ Ll_test.stored out2) ~name:"fp_mb_ro_existing" llc2
+  in
   p "merge-ro-existing: the already-traced non-accessing source retains is_accessing = false"
     (let t = Map.find_exn opt2.LL.traced_store src2 in
      (not t.LL.is_accessing) && not t.LL.is_complex);
@@ -1145,8 +1169,6 @@ let case_merge_buffer_read_only () =
 let case_lexical_local_temporary () =
   let fresh = mk ~dims:[| 1 |] "lex_tmp_tn" in
   let x = mk ~dims:[| n |] "lex_tmp_x" and out = mk ~dims:[| n |] "lex_tmp_out" in
-  materialize x;
-  materialize out;
   let l = LL.get_scope fresh in
   let i = sym () in
   let llc =
@@ -1155,7 +1177,7 @@ let case_lexical_local_temporary () =
          (LL.Set_local (l, c 7.))
          (loop i (set out [| iter i |] (add (get x [| iter i |]) (LL.Get_local l)))))
   in
-  let opt = optimize ~name:"fp_lex_tmp" llc in
+  let opt = optimize ~requests:(Ll_test.stored x @ Ll_test.stored out) ~name:"fp_lex_tmp" llc in
   p "lexical-tmp: the lexical temporary commits virtual (not materialized)"
     (known_virtual opt fresh && not (known_non_virtual opt fresh));
   let xs = Array.init n ~f:(fun k -> Float.of_int (2 + (3 * k))) in
@@ -1168,7 +1190,6 @@ let case_lexical_local_temporary () =
    non-virtual by stage 1, and rejected by [scope_target_rejection]. === *)
 let case_undeclared_scope_target_rejected () =
   let fresh = mk ~dims:[| n |] "fresh_scope_tn" and out = mk ~dims:[| n |] "fresh_scope_out" in
-  materialize out;
   let i = sym () in
   let id = LL.get_scope fresh in
   let llc =
@@ -1178,7 +1199,7 @@ let case_undeclared_scope_target_rejected () =
          (scope_of ~orig_indices:[| iter i |] id (LL.Set_local (id, add (embed i) (c 1.)))))
   in
   let rejected =
-    match optimize ~name:"fp_undeclared_scope" llc with
+    match optimize ~requests:(Ll_test.stored out) ~name:"fp_undeclared_scope" llc with
     | (_ : LL.optimized) -> None
     | exception Invalid_argument msg -> Some msg
   in

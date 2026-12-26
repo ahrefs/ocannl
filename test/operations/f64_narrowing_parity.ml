@@ -156,13 +156,11 @@ let narrow_on_device fmt values =
       ~f:(fun idcs -> values.(idcs.(0)))
       ()
   in
-  Train.set_materialized src.Tensor.value;
   let dst = Operation.cast ~grad_spec:Tensor.Prohibit_grad ~label:[ "narrowed" ] src () in
   Ir.Tnode.update_prec dst.Tensor.value fmt.prec;
-  Train.set_materialized dst.Tensor.value;
   let routine = "cast_narrowed_fwd" in
   Test_utils.Generated.arm routine;
-  let ctx = Train.forward_once ctx dst in
+  let ctx = Train.forward_once ~requests:[ (src.Tensor.value, Ir.Tnode.Materialize) ] ctx dst in
   (Context.get_values ctx dst.Tensor.value, Test_utils.Generated.read routine)
 
 (* The host's two writers into a narrow buffer: per cell, and the bulk writer behind

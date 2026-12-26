@@ -39,11 +39,12 @@ let () =
   let%op q = wq * l in
   let%op k = wk * l in
   let%op v = wv * l in
-  Train.set_materialized q.Tensor.value;
-  Train.set_materialized k.Tensor.value;
-  Train.set_materialized v.Tensor.value;
   let%op total = q ++ "...|... => |->0" + (k ++ "...|... => |->0") + (v ++ "...|... => |->0") in
-  let ctx = Train.forward_once (Context.auto ()) total in
+  let ctx =
+    Train.forward_once
+      ~requests:(List.concat_map [ q; k; v ] ~f:(fun t -> Ll_test.stored t.Tensor.value))
+      (Context.auto ()) total
+  in
   let p name t =
     let vals = Context.get_values ctx t.Tensor.value in
     printf "%s:" name;
@@ -98,12 +99,13 @@ let () =
   let reader = NTDSL.slice index parent () in
   let later = NTDSL.add owner (NTDSL.number 1.) () in
   let out = NTDSL.add reader later () in
-  Ll_test.materialize_copying_slice ~copy_prec:Ir.Ops.half ~array:reader.Tensor.value
-    ~sliced:parent.Tensor.value;
-  Train.set_materialized out.Tensor.value;
+  Ir.Tnode.update_prec reader.Tensor.value Ir.Ops.half;
   let base = Context.auto () in
   let ctx, routine =
-    Context.compile ~name:"ffo_slice_order" base (Tensor.consume_forward_code out) bindings
+    Context.compile
+      ~requests:
+        (List.concat_map [ reader; parent; out ] ~f:(fun t -> Ll_test.stored t.Tensor.value))
+      ~name:"ffo_slice_order" base (Tensor.consume_forward_code out) bindings
   in
   Train.IDX.find_exn routine.bindings index := 1;
   let ctx = Context.run ctx routine in

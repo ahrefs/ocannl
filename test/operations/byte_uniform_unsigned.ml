@@ -14,7 +14,6 @@ let () =
   let mk = node_factory ~prec:Ops.byte ~first_id:2136000 ~dims:[| n |] () in
   let packed = mk "bu_packed" and direct = mk "bu_direct" and stored = mk "bu_stored" in
   let scalar = mk ~dims:[| 1 |] "bu_scalar" in
-  List.iter [ packed; direct; stored; scalar ] ~f:materialize;
   let key = LL.Constant_bits (-1L) in
   let i = sym () in
   let at = [| iter i |] in
@@ -35,7 +34,13 @@ let () =
           (below (LL.Unop (Ops.Uint4x32_to_prec_uniform1, (key, Ops.uint4x32))));
       ]
   in
-  let o = optimize ~name ~materialized:[ packed; direct; stored; scalar ] llc in
+  let o =
+    optimize
+      ~requests:(List.concat_map [ packed; direct; stored; scalar ] ~f:Ll_test.stored)
+      ~name
+      ~materialized:[ packed; direct; stored; scalar ]
+      llc
+  in
   let values = execute ~name o ~seed:[] ~read:[ packed; direct; stored; scalar ] in
   let draws = List.nth_exn values 0 and direct = List.nth_exn values 1 in
   let stored = List.nth_exn values 2 and scalar = List.nth_exn values 3 in

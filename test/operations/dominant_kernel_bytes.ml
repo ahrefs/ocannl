@@ -30,7 +30,6 @@ let node = Ll_test.node_factory ~first_id:152000 ~dims:[| 1 |] ()
 let dy = node ~dims:[| nk; nm |] "dkb_dy"
 let x = node ~dims:[| nk; nn |] "dkb_x"
 let dw = node ~dims:[| nm; nn |] "dkb_dw"
-let () = List.iter [ dy; x; dw ] ~f:Ll_test.materialize
 let it = Ll_test.iter
 
 (* [dw[o,i] += dy[k,o] * x[k,i]], loops (o, i, k): the contraction innermost, as the matmul
@@ -58,7 +57,11 @@ let limits =
     simdgroup_width = Some 32;
   }
 
-let base = Ll_test.optimize ~name:"dkb_wgrad" (wgrad ())
+let base =
+  Ll_test.optimize
+    ~requests:(List.concat_map [ dy; x; dw ] ~f:Ll_test.stored)
+    ~name:"dkb_wgrad" (wgrad ())
+
 let scheduled sched = Sched.apply sched base
 let untiled = scheduled (Sched.default_gpu ~limits base)
 

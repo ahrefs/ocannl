@@ -98,11 +98,11 @@ let%op y = (w * x) + b
 let%op loss = (y *. dy) ++ "... => 0"
 let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 
-let () =
-  Train.set_materialized (grad_of w);
-  Train.set_materialized (grad_of b)
+let comp =
+  Train.grad_update loss
+  |> Ir.Assignments.with_requests
+       [ (grad_of w, Ir.Tnode.Materialize); (grad_of b, Ir.Tnode.Materialize) ]
 
-let comp = Train.grad_update loss
 let static_indices = Ir.Indexing.bound_symbols Ir.Indexing.Empty
 
 (* === The structural part: the menu and the swap, on a plan derived for "cuda". === *)
@@ -339,9 +339,10 @@ let scatter_lowering () =
   let%op sp_loss =
     (sp_emb *. coeff) ++ "...|... => |->0" + ((sp_y *. sp_dy) ++ "...|... => |->0")
   in
-  Train.set_materialized (grad_of wte);
-  Train.set_materialized (grad_of sp_w);
-  Ll_test.captured_lowering ~name:"sw_scatter_lowering" (Train.grad_update sp_loss)
+  Ll_test.captured_lowering ~name:"sw_scatter_lowering"
+    (Train.grad_update sp_loss
+    |> Ir.Assignments.with_requests
+         [ (grad_of wte, Ir.Tnode.Materialize); (grad_of sp_w, Ir.Tnode.Materialize) ])
 
 let has_scatter (llc : LL.t) =
   let found = ref false in

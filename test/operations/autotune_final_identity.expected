@@ -4,7 +4,7 @@ aliasing off: an unchanged second compile accepts the stored winner: true
 aliasing on: (premise) the lowering seals the crossing node as scratch: true
 aliasing on: the search's winner cuts, and the cut promotes it: true
 aliasing on: an unchanged second compile accepts the stored winner: true
-observing the scratch node does not enter the key: true
+observing a virtual read of scratch does not enter the key: true
 the other program's winner is refused, for its final identity: true
 and the call searches again: true
 whose winner replaces the entry, and replays: true

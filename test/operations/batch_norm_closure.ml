@@ -76,7 +76,6 @@ let () =
       let x = result ~h ~w in
       let bn = Nn.batch_norm2d ~label:[ "bn" ] () in
       let y = bn ~train_step:(Some x) x in
-      Train.set_materialized y.Tensor.value;
       let ctx = Train.forward_once (context ()) y in
       let observations = batch * h * w in
       let data = Array.init (observations * in_channels) ~f:(fun i -> 0.5 *. Float.of_int i) in

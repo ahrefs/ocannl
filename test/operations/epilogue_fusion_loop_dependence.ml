@@ -50,8 +50,11 @@ let lane_loop ~lane body = loop ~axis:LL.Workgroup ~upto:0 lane body
    twin), with [frag] registered as the fragment the contraction would have minted ([is_fragment] is
    membership, gh-ocannl-1721). *)
 let optimized ?(static_indices = []) ~name (c : case) : LL.optimized =
-  List.iter (c.acc :: c.out :: c.frag :: List.map c.inputs ~f:fst) ~f:materialize;
-  let o = optimize ~static_indices ~name (scalar_fallbacks c.llc) in
+  let o =
+    optimize
+      ~requests:(List.concat_map (c.acc :: c.out :: c.frag :: List.map c.inputs ~f:fst) ~f:stored)
+      ~static_indices ~name (scalar_fallbacks c.llc)
+  in
   { o with LL.llc = c.llc; simdgroup_fragments = Set.singleton (module Tn) c.frag }
 
 let refusal ?static_indices ~name c =
@@ -336,7 +339,6 @@ let () =
      iterations of [x] and is refused naming [x]. *)
   let plain_after_rebuilt ?(relocated = false) ~separated tag =
     let d = node ~dims:[| 4 |] ("pa_d_" ^ tag) and out = node ~dims:[| 4 |] ("pa_out_" ^ tag) in
-    List.iter [ d; out ] ~f:materialize;
     let x = sym () and k = sym () and j = sym () and s = sym () and t = sym () in
     let scan_idx = if separated then aff [ (2, x); (1, s) ] 0 else iter s in
     let cell = aff [ (2, x); (1, j) ] 0 in
@@ -361,7 +363,9 @@ let () =
   in
   let d_sep, out_sep, _, t_sep, llc_sep, seed_sep = plain_after_rebuilt ~separated:true "sep" in
   let opt_sep =
-    optimize_scoped ~materialized:[ d_sep; out_sep ] ~name:"ep2951_pa_sep" ~raw:llc_sep llc_sep
+    optimize_scoped
+      ~requests:(Ll_test.stored d_sep @ Ll_test.stored out_sep)
+      ~materialized:[ d_sep; out_sep ] ~name:"ep2951_pa_sep" ~raw:llc_sep llc_sep
   in
   let want_sep = interp_plain ~out:out_sep ~seed:seed_sep llc_sep in
   p_all2 "plain After rebuilt-inner separated scan: unfused computes [63, 66, 77, 80]" want_sep
@@ -390,7 +394,9 @@ let () =
      (premise)"
     reloc_cf_vals [| 63.; 66.; 17.; 19. |] ~f:Float.equal;
   let opt_cf =
-    optimize_scoped ~materialized:[ d_cf; out_cf ] ~name:"ep2951_pa_cf" ~raw:llc_cf llc_cf
+    optimize_scoped
+      ~requests:(Ll_test.stored d_cf @ Ll_test.stored out_cf)
+      ~materialized:[ d_cf; out_cf ] ~name:"ep2951_pa_cf" ~raw:llc_cf llc_cf
   in
   let res_cf = Sched.fuse_epilogue_witness ~target:d_cf opt_cf in
   p "plain After rebuilt-inner conflicting scan: refused naming outer enclosing loop"
@@ -398,7 +404,6 @@ let () =
   (* Plain [Leaf] positive control: earlier separated [Scan_loop] writing [d[x]] fuses with equal
      values. *)
   let d_ls = node ~dims:[| 2 |] "pl_sep_d" and out_ls = node ~dims:[| 2 |] "pl_sep_out" in
-  List.iter [ d_ls; out_ls ] ~f:materialize;
   let x_ls = sym () and s_ls = sym () and t_ls = sym () in
   let llc_ls =
     seq
@@ -413,7 +418,9 @@ let () =
   p_all2 "plain Leaf separated earlier Scan_loop: unfused computes [18, 20]" want_ls [| 18.; 20. |]
     ~f:Float.equal;
   let opt_ls =
-    optimize_scoped ~materialized:[ d_ls; out_ls ] ~name:"ep2951_pl_sep" ~raw:llc_ls llc_ls
+    optimize_scoped
+      ~requests:(Ll_test.stored d_ls @ Ll_test.stored out_ls)
+      ~materialized:[ d_ls; out_ls ] ~name:"ep2951_pl_sep" ~raw:llc_ls llc_ls
   in
   (match Sched.fuse_epilogue_result ~target:d_ls opt_ls with
   | Error msg ->
@@ -429,7 +436,6 @@ let () =
   (* Plain [Leaf] opaque [Staged_compilation] before plain [Set] under a 2-trip enclosing loop:
      refused naming the enclosing loop and opaque staged code. *)
   let d_st = node ~dims:[| 2 |] "pl_st_d" and out_st = node ~dims:[| 2 |] "pl_st_out" in
-  List.iter [ d_st; out_st ] ~f:materialize;
   let x_st = sym () and t_st = sym () in
   let tail_st =
     loop_n t_st 2 (set out_st [| iter t_st |] (add (get d_st [| iter t_st |]) (c 10.)))
@@ -444,7 +450,9 @@ let () =
       tail_st
   in
   let opt_st =
-    optimize_scoped ~materialized:[ d_st; out_st ] ~name:"ep2951_pl_staged" ~raw:raw_st llc_st
+    optimize_scoped
+      ~requests:(Ll_test.stored d_st @ Ll_test.stored out_st)
+      ~materialized:[ d_st; out_st ] ~name:"ep2951_pl_staged" ~raw:raw_st llc_st
   in
   let res_st = Sched.fuse_epilogue_witness ~target:d_st opt_st in
   p "plain Leaf earlier opaque Staged_compilation: refused naming enclosing loop"
@@ -457,7 +465,6 @@ let () =
   let plain_leaf_nested ?(relocated = false) tag =
     let d = node ~dims:[| 2; 2 |] ("pln_d_" ^ tag)
     and out = node ~dims:[| 2; 2 |] ("pln_out_" ^ tag) in
-    List.iter [ d; out ] ~f:materialize;
     let x = sym () and y1 = sym () and y2 = sym () and s = sym () and tx = sym () and ty = sym () in
     let scan_y =
       loop_n y1 2
@@ -490,7 +497,9 @@ let () =
      (premise)"
     reloc_nl_vals [| 101.; 102.; 103.; 104. |] ~f:Float.equal;
   let opt_nl =
-    optimize_scoped ~materialized:[ d_nl; out_nl ] ~name:"ep2951_pl_nested" ~raw:llc_nl llc_nl
+    optimize_scoped
+      ~requests:(Ll_test.stored d_nl @ Ll_test.stored out_nl)
+      ~materialized:[ d_nl; out_nl ] ~name:"ep2951_pl_nested" ~raw:llc_nl llc_nl
   in
   p "plain Leaf nested loops earlier Scan_loop: refused naming outer enclosing loop"
     (refused_naming ~what:"plain Leaf nested" ~loop:x_nl

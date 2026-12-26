@@ -79,10 +79,13 @@ let () =
   Tensor.unsafe_reinitialize ();
   Row.reset_trial_replays ();
   let st, pt, y, q, z = build () in
-  Train.set_materialized st.Tensor.value;
   let ctx = Context.auto () in
   Stdio.eprintf "(not part of the golden) backend: %s\n%!" (Context.backend_name ctx);
-  match Train.forward_once ctx z with
+  match
+    Train.forward_once
+      ~requests:[ (st.Tensor.value, Ir.Tnode.Materialize); (st.Tensor.value, Ir.Tnode.Observe) ]
+      ctx z
+  with
   | exception Row.Shape_error (msg, trace) ->
       Stdio.eprintf "refused: %s\n%!" (Shape.error_to_string_hum msg trace);
       p "the inferred program is accepted" false

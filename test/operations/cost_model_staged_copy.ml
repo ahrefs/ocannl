@@ -134,7 +134,6 @@ let () =
     let w = NTDSL.init ~l:"gt_w" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 64 ] ~f:cell () in
     let x = NTDSL.init ~l:"gt_x" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 64 ] ~f:cell () in
     let%op d = w * x in
-    Train.set_materialized d.Tensor.value;
     let base =
       Context.lowered_for_decisions ~name:"gt_mm" (Context.cpu ()) (Train.forward d)
         Ir.Indexing.Empty
@@ -729,11 +728,10 @@ let () =
   let mat label = NTDSL.init ~l:label ~prec:Ir.Ops.single ~o:[ q ] ~i:[ q ] ~f:cell () in
   let qa = mat "scc_ca" and qb = mat "scc_cb" and qc = mat "scc_cc" and qf = mat "scc_cf" in
   let%op qd = qa + qb in
-  Train.set_materialized qd.Tensor.value;
+  let qd = Tensor.with_forward_requests [ (qd.Tensor.value, Ir.Tnode.Materialize) ] qd in
   let%op qe = qd * qc in
-  Train.set_materialized qe.Tensor.value;
+  let qe = Tensor.with_forward_requests [ (qe.Tensor.value, Ir.Tnode.Materialize) ] qe in
   let%op qg = qf * qe in
-  Train.set_materialized qg.Tensor.value;
   let target = Ll_test.cuda_model_target ~limits:cuda_like () in
   let facts = target.Autotune.mt_facts and capabilities = target.Autotune.mt_capabilities in
   let plan ?seed_gate ~tag limits =
@@ -793,7 +791,6 @@ let () =
   let w = NTDSL.init ~l:"scc_wout" ~prec:Ir.Ops.single ~o:[ nj ] ~i:[ nh; ne ] ~f:cell () in
   let x = NTDSL.init ~l:"scc_xout" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nh; ne ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let lowered =
     Context.lowered_for_decisions ~name:"scc_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
@@ -853,7 +850,6 @@ let () =
   let dy = NTDSL.init ~l:"scc_wg_dy" ~prec:Ir.Ops.single ~o:[ k_wg; 256 ] ~f:cell () in
   let xw = NTDSL.init ~l:"scc_wg_x" ~prec:Ir.Ops.single ~o:[ k_wg; 1024 ] ~f:cell () in
   let%op dw = dy +* "ko; ki => oi" xw in
-  Train.set_materialized dw.Tensor.value;
   let wg_lowered =
     Context.lowered_for_decisions ~name:"scc_wgrad" ctx (Train.forward dw) Ir.Indexing.Empty
   in

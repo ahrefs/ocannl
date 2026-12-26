@@ -51,9 +51,11 @@ let () =
   let w = TDSL.ndarray wv ~label:[ "mc_w" ] ~output_dims:[ n; n ] () in
   let bias = TDSL.ndarray bv ~label:[ "mc_b" ] ~output_dims:[ n ] () in
   let%op z = x +* "ik;kj=>ij" w in
-  Train.set_materialized z.Tensor.value;
   let%op y = relu (z + bias) in
-  let comp = named "mc_head" (Train.forward y) in
+  let comp =
+    named "mc_head" (Train.forward y)
+    |> Ir.Assignments.with_requests [ (z.Tensor.value, Ir.Tnode.Materialize) ]
+  in
 
   (* --- Executable parity, seed by seed. This is the discriminating pin for gh-ocannl-521: these
      are the UNFUSED tensorized seeds, applied whole-routine with the Zero_out and the companion

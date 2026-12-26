@@ -133,8 +133,9 @@ let () =
     let m = TDSL.ndarray values ~label:[ label ] ~output_dims:(Array.to_list dims) () in
     let t = Operation.cast ~grad_spec:Tensor.Prohibit_grad m () in
     Ir.Tnode.update_prec t.Tensor.value Ir.Ops.half;
-    (if materialize then Train.set_materialized else Train.set_virtual) t.Tensor.value;
-    t
+    Tensor.with_forward_requests
+      [ (t.Tensor.value, if materialize then Ir.Tnode.Materialize else Ir.Tnode.Require_virtual) ]
+      t
   in
   let same_bits got want =
     Array.equal (fun x y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y)) got want
@@ -218,7 +219,6 @@ let () =
   let offsets = node "gather_offsets" in
   let table_values = [| 9.; 1.; 4. |] in
   let table = node ~dims:[| Array.length table_values |] "gather_table" in
-  List.iter [ out; offsets; table ] ~f:materialize;
   let initial = blank n in
   initial.(0) <- 1.;
   let offset_values = Array.init n ~f:(fun i -> Float.of_int (i + 1)) in
@@ -233,7 +233,11 @@ let () =
         ~dyn_value:(get out [| fixed 0 |], Ir.Ops.single)
     in
     let body = set_at out at_i (add gathered (get offsets [| at_i |])) in
-    let optimized = optimize ~name (loop_n ~axis i n body) in
+    let optimized =
+      optimize
+        ~requests:(List.concat_map [ out; offsets; table ] ~f:Ll_test.stored)
+        ~name (loop_n ~axis i n body)
+    in
     List.hd_exn (execute ~name optimized ~seed ~read:[ out ])
   in
   let serial = run ~name:"simd_gather_serial" LL.Serial in
@@ -265,7 +269,6 @@ let () =
   let x = node "carried_x" in
   let y = node "carried_y" in
   let w = node ~dims:[| 2 * n |] "carried_w" in
-  List.iter [ x; y; w ] ~f:materialize;
   let initial_x = blank n in
   initial_x.(0) <- 100.;
   let w_values = Array.init (2 * n) ~f:(fun j -> Float.of_int (1000 + j)) in
@@ -274,7 +277,11 @@ let () =
     let at_i = iter i in
     let read = if carried then get x [| fixed 0 |] else get w [| aff [ (2, i) ] 0 |] in
     let body = seq (set_at y at_i (add read (tick i))) (set_at x at_i (mul (c 10.) (tick i))) in
-    let optimized = optimize ~name (loop_n ~axis i n body) in
+    let optimized =
+      optimize
+        ~requests:(List.concat_map [ x; y; w ] ~f:Ll_test.stored)
+        ~name (loop_n ~axis i n body)
+    in
     execute ~name optimized
       ~seed:[ (x, Array.copy initial_x); (y, blank n); (w, w_values) ]
       ~read:[ x; y ]
@@ -330,7 +337,12 @@ let () =
      and staged code never weakens a proven collision (a fixed-cell write) to unknown. *)
   let fixture ~name scoped =
     let i = sym () in
-    (optimize_scoped ~materialized:[ x; y; w ] ~name ~raw:(loop_n i n (twin_stmts i)) (scoped i), i)
+    ( optimize_scoped
+        ~requests:(List.concat_map [ x; y; w ] ~f:Ll_test.stored)
+        ~materialized:[ x; y; w ] ~name
+        ~raw:(loop_n i n (twin_stmts i))
+        (scoped i),
+      i )
   in
   let oracle ~name ~ty scoped =
     let optimized, i = fixture ~name scoped in
@@ -383,8 +395,6 @@ let () =
   let y = node "outer_local_y" in
   let out = node ~dims:[| 1 |] "outer_local_out" in
   let local_tn = node ~dims:[| 1 |] "outer_local_s" in
-  List.iter [ y; out ] ~f:materialize;
-  virtualize local_tn;
   let build ?(tail = true) ~name ~outer axis =
     let i = sym () in
     let at_i = iter i in
@@ -405,7 +415,10 @@ let () =
         in
         if tail then seq loop (set_at out (fixed 0) (c 0.)) else loop
     in
-    (optimize_scoped ~materialized:[ y; out ] ~name ~raw scoped, i)
+    ( optimize_scoped
+        ~requests:(Ll_test.stored y @ Ll_test.stored out @ Ll_test.inlined local_tn)
+        ~materialized:[ y; out ] ~name ~raw scoped,
+      i )
   in
   let run ~name ~outer axis =
     let optimized, _ = build ~name ~outer axis in
@@ -539,8 +552,6 @@ let () =
   let big_node = node_factory ~first_id:27690 ~dims:[| big_n |] () in
   let big_y = big_node "outer_local_big_y" in
   let big_loc_tn = big_node ~dims:[| 1 |] "outer_local_big_s" in
-  materialize big_y;
-  virtualize big_loc_tn;
   let build_big ~name ~outer =
     let i = sym () in
     let s = LL.get_scope big_loc_tn in
@@ -557,7 +568,9 @@ let () =
           (seq (declare_local s)
              (seq (LL.Set_local (s, tick i)) (set_at big_y (iter i) (LL.Get_local s))))
     in
-    optimize_scoped ~materialized:[ big_y ] ~name ~raw scoped
+    optimize_scoped
+      ~requests:(Ll_test.stored big_y @ Ll_test.inlined big_loc_tn)
+      ~materialized:[ big_y ] ~name ~raw scoped
   in
   let big_outer = build_big ~name:"outer_local_big_outer" ~outer:true in
   let big_inner = build_big ~name:"outer_local_big_inner" ~outer:false in
@@ -569,12 +582,16 @@ let () =
      [Schedule.loop_verdict] decide local ownership from [affine_relations] alone, without
      re-walking the IR. Reuse [inner_serial] and [y] so these structural probes emit no extra [.ll]
      dumps into [build_files/]. *)
-  let plc = inner_serial.LL.optimize_ctx.placements in
-  let with_llc llc = { inner_serial with LL.llc } in
   let cr_tn = node ~dims:[| 1 |] "scan_binder_cr" in
   let sc_tn = node ~dims:[| 1 |] "scope_binder_s" in
   let acc_tn = node ~dims:[| 1 |] "scan_binder_acc" in
-  List.iter [ cr_tn; sc_tn; acc_tn ] ~f:virtualize;
+  let optimize_ctx =
+    admit
+      ~requests:(List.concat_map [ cr_tn; sc_tn; acc_tn ] ~f:inlined)
+      inner_serial.LL.optimize_ctx
+  in
+  let plc = optimize_ctx.placements in
+  let with_llc llc = { inner_serial with LL.llc; optimize_ctx } in
   let i1 = sym () and k1 = sym () in
   let cr1 = carry ~init:(c 0.) cr_tn in
   let scan_in_loop =

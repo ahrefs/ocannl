@@ -86,9 +86,11 @@ let () =
   let w = TDSL.ndarray wv ~label:[ "bc_w" ] ~output_dims:[ k; m ] () in
   let bias = TDSL.ndarray bv ~label:[ "bc_b" ] ~output_dims:[ m ] () in
   let%op z = x +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z.Tensor.value;
   let%op y = relu (z + bias) in
-  let comp = named "bc_head" (Train.forward y) in
+  let comp =
+    named "bc_head" (Train.forward y)
+    |> Ir.Assignments.with_requests [ (z.Tensor.value, Ir.Tnode.Materialize) ]
+  in
 
   (* Capture the lowered routine once; enumerate GPU seeds regardless of the running backend —
      schedule CONSTRUCTION (where the gh-521 companion-coverage decline fires) is
@@ -302,9 +304,11 @@ let () =
   let x2 = TDSL.ndarray xv ~label:[ "bc_x2" ] ~batch_dims:[ b ] ~output_dims:[ n; k ] () in
   let w2 = TDSL.ndarray wv ~label:[ "bc_w2" ] ~output_dims:[ k; m ] () in
   let%op z2 = x2 +* "b|ik;kj=>b|ij" w2 in
-  Train.set_materialized z2.Tensor.value;
   let%op r2 = z2 ++ "b|ij => b|i" in
-  let comp2 = named "bc_rowsum" (Train.forward r2) in
+  let comp2 =
+    named "bc_rowsum" (Train.forward r2)
+    |> Ir.Assignments.with_requests [ (z2.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let captured2 = ref None in
   let _ctx, _r =
     Context.compile
@@ -374,9 +378,13 @@ let () =
     let x = TDSL.ndarray xv ~label:[ tag ^ "_x" ] ~batch_dims:[ b ] ~output_dims:[ n; k ] () in
     let w = TDSL.ndarray wv ~label:[ tag ^ "_w" ] ~output_dims:[ k; m ] () in
     let%op z = x +* "b|ik;kj=>b|ij" w in
-    Train.set_materialized z.Tensor.value;
     let%op r = z @^^ "b|ij => b|i" in
-    (named (tag ^ "_head") (Train.forward r), z, r)
+    ( named (tag ^ "_head")
+        (Train.forward r
+        |> Ir.Assignments.with_requests
+             [ (z.Tensor.value, Ir.Tnode.Materialize); (z.Tensor.value, Ir.Tnode.Observe) ]),
+      z,
+      r )
   in
   let comp, z, r = mk_comp "lm" in
   let limits = Context.hardware_limits (Context.auto ()) in

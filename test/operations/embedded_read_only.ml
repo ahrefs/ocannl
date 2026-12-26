@@ -56,11 +56,16 @@ let input_case ~zero_valid =
   Tensor.unsafe_reinitialize ();
   let x = Tensor.zero_valid_term ~zero_valid ~label:[ "embedded_input" ] ~output_dims:[ 4 ] () in
   let y = NTDSL.pointmul x (NTDSL.number 2.) () in
-  Train.set_materialized x.value;
-  Train.set_materialized y.value;
   let comp = Tensor.consume_forward_code y in
   let ctx, routine =
-    Context.compile ~name:"embedded_input" (Context.auto ()) comp Train.IDX.empty
+    Context.compile
+      ~requests:
+        [
+          (x.Tensor.value, Ir.Tnode.Materialize);
+          (y.Tensor.value, Ir.Tnode.Materialize);
+          (y.Tensor.value, Ir.Tnode.Observe);
+        ]
+      ~name:"embedded_input" (Context.auto ()) comp Train.IDX.empty
   in
   Verdict.p
     ((if zero_valid then "zero-valid" else "unmarked") ^ " input is embedded and read-only")
@@ -86,12 +91,13 @@ let () =
   let values = Array.init 32 ~f:(fun i -> Float.of_int (i + 1)) in
   let x = Tensor.term_init values ~grad_spec:Tensor.Prohibit_grad () in
   let y = NTDSL.pointmul x (NTDSL.number 2.) () in
-  Train.set_materialized y.value;
   let comp = Tensor.consume_forward_code y in
   Verdict.p "the literal is embedded and host-initialized"
     (Set.mem comp.embedded_nodes x.value && Ir.Host_inits.mem x.value);
   let ctx, routine =
-    Context.compile ~name:"embedded_literal" (Context.auto ()) comp Train.IDX.empty
+    Context.compile
+      ~requests:[ (y.Tensor.value, Ir.Tnode.Materialize); (y.Tensor.value, Ir.Tnode.Observe) ]
+      ~name:"embedded_literal" (Context.auto ()) comp Train.IDX.empty
   in
   let ctx = Context.run ctx routine in
   Verdict.p "embedded host literal initializes at link and runs"
@@ -112,9 +118,15 @@ let () =
   Ir.Ndarray.fill_from_float nd 3.;
   Ir.Host_inits.register x.value (lazy nd);
   let y = NTDSL.pointmul x (NTDSL.number 2.) () in
-  Train.set_materialized x.value;
-  Train.set_materialized y.value;
-  let comp = Tensor.consume_forward_code y in
+  let comp =
+    Tensor.consume_forward_code y
+    |> Ir.Assignments.with_requests
+         [
+           (x.Tensor.value, Ir.Tnode.Materialize);
+           (y.Tensor.value, Ir.Tnode.Materialize);
+           (y.Tensor.value, Ir.Tnode.Observe);
+         ]
+  in
   let ca, ra = Context.compile ~name:"embedded_shared_a" (Context.auto ()) comp Train.IDX.empty in
   let cb, rb = Context.compile ~name:"embedded_shared_b" (Context.auto ()) comp Train.IDX.empty in
   Verdict.p "embedded host data is a shared read, not a required input"

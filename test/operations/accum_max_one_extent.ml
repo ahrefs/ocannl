@@ -54,7 +54,6 @@ let sum_over_symbolic_axis ~range =
   let%op x = { x = 0.5 } in
   let%op y = x ++ "s=>0" [ "s" ] in
   Shape.set_sym_dim s extent;
-  Train.set_materialized y.Tensor.value;
   let fwd = Train.forward y in
   let accum = Option.value_exn ~here:[%here] (Ir_walkers.find_accum fwd.Asgns.asgns) in
   let projections =
@@ -124,10 +123,9 @@ let () =
   let legacy = Asgns.to_low_level one.fwd.Asgns.asgns in
   p "that lowering is what the bound path emitted: it contains no guard for static indices to fill"
     (count_ifs legacy = 0);
-  Ll_test.materialize one.x.Tensor.value;
-  Ll_test.materialize one.y.Tensor.value;
   let optimized =
     Ll_test.optimize
+      ~requests:(Ll_test.stored one.x.Tensor.value @ Ll_test.stored one.y.Tensor.value)
       ~materialized:[ one.x.Tensor.value; one.y.Tensor.value ]
       ~name:"accum_max_one_preboundary" legacy
   in

@@ -91,14 +91,14 @@ let () =
      re-simplification no longer consults any licence. *)
   let smk = node_factory ~first_id:100000 ~dims:[| 3 |] () in
   let source = smk ~dims:[| 1 |] "cache_source" and target = smk "cache_target" in
-  materialize source;
-  materialize target;
   let axis = sym () in
   let raw =
     loop ~from_:1 ~upto:2 axis
       (set target [| iter axis |] (add (add (get source [| fixed 0 |]) (embed axis)) (c 3.)))
   in
-  let opt = optimize ~name:"af_cache_unroll" raw in
+  let opt =
+    optimize ~requests:(Ll_test.stored source @ Ll_test.stored target) ~name:"af_cache_unroll" raw
+  in
   let scheduled_arm value =
     under value (fun () ->
         let scheduled = Ir.Schedule.apply [ Ir.Schedule.Unroll { axis; materialize = true } ] opt in
@@ -112,7 +112,10 @@ let () =
   let digest_arm value ~name raw =
     under value (fun () ->
         Ir.Schedule_cache.digest
-          (Ir.Schedule_cache.canonicalize (optimize ~name (Ir.Rewrites.apply raw))))
+          (Ir.Schedule_cache.canonicalize
+             (optimize
+                ~requests:(Ll_test.stored source @ Ll_test.stored target)
+                ~name (Ir.Rewrites.apply raw))))
   in
   let untouched =
     loop ~upto:2 axis (set target [| iter axis |] (mul (get source [| fixed 0 |]) (embed axis)))

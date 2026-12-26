@@ -133,9 +133,16 @@ let () =
   let%op r1 = y1 ++ "ij => 0" in
   let%op r2 = y2 ++ "ij => 0" in
   let%op r3 = y3 ++ "ij => 0" in
-  List.iter [ r1; r2; r3 ] ~f:(fun r -> Train.set_materialized r.Tensor.value);
   let%op loss = r3 + r2 + r1 in
-  let comp = Train.forward loss in
+  let comp =
+    Train.forward loss
+    |> Ir.Assignments.with_requests
+         [
+           (r1.Tensor.value, Ir.Tnode.Materialize);
+           (r2.Tensor.value, Ir.Tnode.Materialize);
+           (r3.Tensor.value, Ir.Tnode.Materialize);
+         ]
+  in
   (* The surface, as the chain reads it. *)
   let surface = Autotune.placement_surface (Context.auto ()) comp Ir.Indexing.Empty in
   let no_chain _ = None and no_tag _ = Some "" in
@@ -156,16 +163,17 @@ let () =
             (Tn.Search_request.to_string fa.LL.fa_flip)
             fa.LL.fa_recompute_cost
             (class_of (surface.Autotune.ps_twin_identity ~node_tag:no_tag ~chain:no_chain fc fa))));
-  let candidate (t : Tensor.t) =
+  let candidate ?(surface = surface) (t : Tensor.t) =
     List.find surface.Autotune.ps_candidates ~f:(fun fc -> Tn.equal fc.LL.fc_tn t.Tensor.value)
   in
-  let identity ?(node_tag = no_tag) ?(chain = no_chain) t =
-    Option.bind (candidate t) ~f:(fun fc ->
+  let identity ?(surface = surface) ?(node_tag = no_tag) ?(chain = no_chain) t =
+    Option.bind (candidate ~surface t) ~f:(fun fc ->
         Option.bind (List.hd fc.LL.fc_alternatives) ~f:(fun fa ->
             surface.Autotune.ps_twin_identity ~node_tag ~chain fc fa))
   in
-  let twins s t =
-    Option.is_some (identity s) && Option.equal String.equal (identity s) (identity t)
+  let twins ?(surface = surface) s t =
+    Option.is_some (identity ~surface s)
+    && Option.equal String.equal (identity ~surface s) (identity ~surface t)
   in
   p_all "every branch node is a flip candidate with an identity" [ x1; y1; x2; y2; x3; y3 ]
     ~f:(fun t -> Option.is_some (identity t));
@@ -393,21 +401,20 @@ let () =
   p_all "under an inheriting timing lineage, v1 and v2 are both measured, neither as a twin"
     [ v1; v2 ]
     ~f:(measured_untwinned timed_inherited);
-  (* Two per-node facts, each declared on one member of a still-twinned pair, last since both
-     declarations are monotone. The compile-time bounds candidate (the simplifier folds guards on
-     it): a proposal on [b2], an operand of [x2]'s producer, separates [x2] from [x1]. *)
+  (* A proposed bound on an operand of x2 separates it from x1. *)
   let x_were_twins = twins x1 x2 in
   let b2_unknown = Option.is_none (Tn.bounds_candidate b2.Tensor.value) in
   Tn.propose_bounds ~what:"flip_twins" b2.Tensor.value (Ir.Interval.of_int_range 0 3);
   p "a bounds candidate on x2's operand separates x2 from x1"
     (x_were_twins && b2_unknown && not (twins x1 x2));
-  (* Observability (an observable buffer is never aliased): declaring [y2] observable separates it
-     from [y1]. *)
-  let y_were_twins = twins y1 y2 in
-  let was_observable = Tn.is_observable y2.Tensor.value in
-  Tn.set_observable y2.Tensor.value;
+  (* Rebuild the surface with the observation on the producing computation. *)
+  let observed =
+    Autotune.placement_surface (Context.auto ())
+      (Ir.Assignments.with_requests [ (y2.Tensor.value, Tn.Observe) ] comp)
+      Ir.Indexing.Empty
+  in
   p "declaring y2 observable separates it from its twin y1"
-    (y_were_twins && (not was_observable) && not (twins y1 y2))
+    (twins y1 y2 && not (twins ~surface:observed y1 y2))
 
 (* Statement-level locals. A neighbourhood is closed over the scope locals it reads: a top-level
    statement defining one joins it, and a local no statement defines refuses the identity. No
@@ -424,8 +431,6 @@ let () =
   let s1 = node "ls1" and s2 = node "ls2" in
   let p1 = node ~dims:[| 1 |] "lp1" and p2 = node ~dims:[| 1 |] "lp2" in
   let x1 = node "lx1" and x2 = node "lx2" in
-  List.iter [ a1; a2; b1; b2; s1; s2 ] ~f:materialize;
-  List.iter [ p1; p2 ] ~f:virtualize;
   let p1 = LL.get_scope p1 and p2 = LL.get_scope p2 in
   let produce x p b =
     let i = sym () in
@@ -437,7 +442,10 @@ let () =
   in
   let identities name ~def2 =
     let o =
-      optimize ~name
+      optimize
+        ~requests:
+          (List.concat_map [ a1; a2; b1; b2; s1; s2 ] ~f:stored @ inlined p1.tn @ inlined p2.tn)
+        ~name
         (LL.unflat_lines
            (define_local p1 (mul (get a1 [| fixed 0 |]) (c 2.))
            @ Option.value_map def2 ~default:[] ~f:(define_local p2)

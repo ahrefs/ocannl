@@ -15,11 +15,14 @@ let () =
   let w = TDSL.param ~values:[| -2.; 3. |] "replay_w" ~output_dims:[ 2 ] () in
   let y = TDSL.O.( *. ) w w in
   let grad = (Option.value_exn w.Tensor.diff).grad in
-  Train.set_materialized grad;
   let first_forward = Tensor.consume_forward_code y in
   let first_backprop = Tensor.consume_backprop_code y in
   let ctx0 = Train.init_params (Context.auto ()) Train.IDX.empty y in
-  let ctx, first = Train.to_routine ctx0 Train.IDX.empty (Train.grad_update y) in
+  let ctx, first =
+    Train.to_routine
+      ~requests:[ (grad, Ir.Tnode.Materialize); (grad, Ir.Tnode.Observe) ]
+      ctx0 Train.IDX.empty (Train.grad_update y)
+  in
   let ctx = Context.run ctx first in
   values ctx "first handout computes squares" y.value [| 4.; 9. |];
   values ctx "first handout computes gradients" grad [| -4.; 6. |];
@@ -47,7 +50,11 @@ let () =
   let ctx_fwd, replay_forward = Train.to_routine ctx0 Train.IDX.empty (Train.forward y) in
   let ctx_fwd = Context.run ctx_fwd replay_forward in
   values ctx_fwd "recompiled forward reads changed inputs" y.value [| 25.; 49. |];
-  let ctx, replay_update = Train.to_routine ctx0 Train.IDX.empty (Train.grad_update y) in
+  let ctx, replay_update =
+    Train.to_routine
+      ~requests:[ (grad, Ir.Tnode.Materialize); (grad, Ir.Tnode.Observe) ]
+      ctx0 Train.IDX.empty (Train.grad_update y)
+  in
   let ctx = Context.run ctx replay_update in
   values ctx "recompiled backprop resets and recomputes gradients" grad [| 10.; -14. |];
   p "replay leaves the newer forward root intact" (Tensor.is_fwd_root z);

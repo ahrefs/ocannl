@@ -222,7 +222,6 @@ let () =
   let w = NTDSL.init ~l:"crt_wout" ~prec:Ir.Ops.single ~o:[ nj ] ~i:[ nh; ne ] ~f:cell () in
   let x = NTDSL.init ~l:"crt_xout" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nh; ne ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let lowered =
     Context.lowered_for_decisions ~name:"crt_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
@@ -289,7 +288,6 @@ let () =
   let w = NTDSL.init ~l:"crt_wx" ~prec:Ir.Ops.single ~o:[ nj ] ~i:[ nh; ne ] ~f:cell () in
   let x = NTDSL.init ~l:"crt_xx" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nh; ne ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let explain ~tag limits =
     let target = Ll_test.cuda_model_target ~limits () in
     (Autotune.model_explain ~name:("crt_x_" ^ tag) ~target (Context.cpu ()) (Train.forward d)

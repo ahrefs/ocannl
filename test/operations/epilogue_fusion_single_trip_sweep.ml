@@ -121,8 +121,10 @@ let all_twins : twin list ref = ref []
 let sweep ?(admits_partitioned = false) tag build =
   Tensor.unsafe_reinitialize ();
   let z, y = build () in
-  Train.set_materialized z.Tensor.value;
-  let fwd = named ("ep1712_" ^ tag) (Train.forward y) in
+  let fwd =
+    named ("ep1712_" ^ tag) (Train.forward y)
+    |> Ir.Assignments.with_requests [ (z.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let ctx = Context.auto () in
   let limits = Context.hardware_limits ctx in
   let capabilities = Context.codegen_capabilities ctx in

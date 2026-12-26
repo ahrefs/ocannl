@@ -88,10 +88,12 @@ let covered_leg ~name ~fill ~gather_into ~row ~expected =
   let tbl = node (name ^ "_tbl") in
   let idx = node ~dims:[| 1 |] (name ^ "_idx") in
   let out = node ~dims:[| Array.length expected |] (name ^ "_out") in
-  Ll_test.materialize idx;
-  Ll_test.materialize out;
   let prog = Ll_test.seq (fill tbl) (gather_into ~tbl ~idx ~out) in
-  let o = Ll_test.optimize ~materialized:[ idx; out ] ~name prog in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out ] ~name prog
+  in
   pf "%s: the gather is covered, so the table is not read-before-write" name
     (not (read_before_write o tbl));
   pf "%s: the table is not an input of the routine" name (not (is_input o tbl));
@@ -99,7 +101,11 @@ let covered_leg ~name ~fill ~gather_into ~row ~expected =
   let got = Ll_test.execute ~name o ~seed ~read:[ out ] in
   pf "%s: the gather reads the row the writes put there" name (Ll_test.same got [ expected ]);
   let name_mat = name ^ "_mat" in
-  let o_mat = Ll_test.optimize ~materialized:[ idx; out; tbl ] ~name:name_mat prog in
+  let o_mat =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out; tbl ] ~name:name_mat prog
+  in
   let got_mat = Ll_test.execute ~name:name_mat o_mat ~seed ~read:[ out ] in
   pf "%s: the materialized-table twin reads the same values" name (Ll_test.same got got_mat)
 
@@ -107,10 +113,12 @@ let uncovered_leg ~name ~fill ~row ~expected =
   let tbl = node (name ^ "_tbl") in
   let idx = node ~dims:[| 1 |] (name ^ "_idx") in
   let out = node ~dims:[| 2 |] (name ^ "_out") in
-  Ll_test.materialize idx;
-  Ll_test.materialize out;
   let prog = Ll_test.seq (fill tbl) (gather_row ~tbl ~idx ~out) in
-  let o = Ll_test.optimize ~materialized:[ idx; out ] ~name prog in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out ] ~name prog
+  in
   pf "%s: the gather is not covered, so the table stays read-before-write" name
     (read_before_write o tbl);
   pf "%s: the table stays an input of the routine" name (is_input o tbl);
@@ -163,8 +171,6 @@ let gather_leg ~name ~fill ~row ~expected =
   let tbl = node (name ^ "_tbl") in
   let idx = node ~dims:[| 1 |] (name ^ "_idx") in
   let out = node ~dims:[| 2 |] (name ^ "_out") in
-  Ll_test.materialize idx;
-  Ll_test.materialize out;
   let e = Ll_test.sym () in
   let prog =
     Ll_test.seq (fill ~tbl ~idx)
@@ -173,7 +179,11 @@ let gather_leg ~name ~fill ~row ~expected =
             [| Ll_test.iter e |]
             (Ll_test.get tbl [| Ll_test.fixed 0; Ll_test.iter e |])))
   in
-  let o = Ll_test.optimize ~materialized:[ idx; out ] ~name prog in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out ] ~name prog
+  in
   pf "%s: the gather is not covered, so the table stays read-before-write" name
     (read_before_write o tbl);
   pf "%s: the table stays an input of the routine" name (is_input o tbl);
@@ -182,7 +192,11 @@ let gather_leg ~name ~fill ~row ~expected =
   pf "%s: the gather reads the entry values of the row it names" name
     (Ll_test.same got [ expected ]);
   let name_mat = name ^ "_mat" in
-  let o_mat = Ll_test.optimize ~materialized:[ idx; out; tbl ] ~name:name_mat prog in
+  let o_mat =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out; tbl ] ~name:name_mat prog
+  in
   let got_mat = Ll_test.execute ~name:name_mat o_mat ~seed ~read:[ out ] in
   pf "%s: the materialized-table twin reads the same values" name (Ll_test.same got got_mat)
 
@@ -279,8 +293,6 @@ let () =
   let ctr = u4 (name ^ "_ctr") and rng = u4 (name ^ "_rng") in
   let u = node ~dims:[| cells |] (name ^ "_u") in
   let out = node ~dims:[| cells |] (name ^ "_out") in
-  Ll_test.materialize ctr;
-  Ll_test.materialize out;
   (* [u[lanes * b .. lanes * b + lanes - 1] := uniform(ctr[b])], the lowering's packed form. *)
   let store_u () =
     let b = Ll_test.sym () in
@@ -304,9 +316,16 @@ let () =
       (Ll_test.set out [| Ll_test.iter i |] (Ll_test.get u [| Ll_test.iter i |]))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, o_a_next = Ll_test.optimize_chain ctx ~name:(name ^ "_a") (store_u ()) in
+  let o_a, o_a_next =
+    Ll_test.optimize_chain ~requests:(Ll_test.stored ctr) ctx ~name:(name ^ "_a") (store_u ())
+  in
   pf "%s: routine A defers the uniform" name (Ll_test.known_virtual o_a u);
-  let o = Ll_test.optimize_in o_a_next ~name (Ll_test.seq (write_ctr ()) (read_u ())) in
+  let o =
+    Ll_test.optimize_in
+      ~requests:(Ll_test.stored ctr @ Ll_test.stored out)
+      o_a_next ~name
+      (Ll_test.seq (write_ctr ()) (read_u ()))
+  in
   let gathers_ctr =
     Ll_test.count_scalar o.LL.llc ~f:(function
       | LL.Get_dynamic { tn; _ } -> Tn.equal tn ctr
@@ -324,7 +343,9 @@ let () =
     (Context.backend_name (Lazy.force Ll_test.base_ctx));
   let name_mat = name ^ "_mat" in
   let o_mat =
-    Ll_test.optimize ~materialized:[ u ] ~name:name_mat
+    Ll_test.optimize
+      ~requests:(Ll_test.stored ctr @ Ll_test.stored out)
+      ~materialized:[ u ] ~name:name_mat
       (Ll_test.seq (write_ctr ()) (Ll_test.seq (store_u ()) (read_u ())))
   in
   let got_mat =
@@ -354,8 +375,6 @@ let first_touch_leg ~name ~dims ~write ~row ~expected =
   let idx = node ~dims:[| 1 |] (name ^ "_idx") in
   let cols = dims.(1) in
   let out = node ~dims:[| cols |] (name ^ "_out") in
-  Ll_test.materialize idx;
-  Ll_test.materialize out;
   let e = Ll_test.sym () in
   let prog =
     Ll_test.seq
@@ -363,7 +382,11 @@ let first_touch_leg ~name ~dims ~write ~row ~expected =
          (Ll_test.set out [| Ll_test.iter e |] (gather ~tbl ~idx (Ll_test.iter e))))
       (write tbl)
   in
-  let o = Ll_test.optimize ~materialized:[ idx; out ] ~name prog in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out ] ~name prog
+  in
   let traced = Map.find_exn o.LL.traced_store tbl in
   pf "%s: the gather counts as a read of the table by another node" name traced.LL.read_by_other;
   pf "%s: the table is not a scalar constexpr" name (not traced.LL.is_scalar_constexpr);
@@ -382,7 +405,11 @@ let first_touch_leg ~name ~dims ~write ~row ~expected =
   pf "%s: the gather reads the entry values, not the later write" name
     (Ll_test.same got [ expected ]);
   let name_mat = name ^ "_mat" in
-  let o_mat = Ll_test.optimize ~materialized:[ idx; out; tbl ] ~name:name_mat prog in
+  let o_mat =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored idx @ Ll_test.stored out)
+      ~materialized:[ idx; out; tbl ] ~name:name_mat prog
+  in
   let got_mat = Ll_test.execute ~name:name_mat o_mat ~seed ~read:[ out ] in
   pf "%s: the materialized-table twin reads the same values" name (Ll_test.same got got_mat)
 

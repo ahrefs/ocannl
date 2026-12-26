@@ -33,8 +33,7 @@ let () =
     (Option.is_none (Autotune.detect_matmul concat_output));
   (* Neither optimize nor codegen accepts residual Concat. Reuse an ordinary optimized lineage and
      replace only its code for this defensive site-detection probe. *)
-  materialize d;
-  let base = optimize ~name:"concat_dependency" ordinary in
+  let base = optimize ~requests:(Ll_test.stored d) ~name:"concat_dependency" ordinary in
   p "ordinary reduction remains eligible for split-reduce"
     (match Autotune.split_reduce_sites base with
     | [ site ] -> Idx.equal_symbol site.Autotune.sr_axis k

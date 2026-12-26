@@ -171,13 +171,24 @@ let () =
   let%op cat2 = (y1, y2) ++^ "...|a; ...|b => ...|a^b" in
   let%op loss2 = (cat2 *. w) ++ "...|... => |->0" in
   let ctx = Context.auto () in
-  Train.set_materialized cat2.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] y1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] y2.diff).grad;
-  let ctx = Train.update_once ~output_cd_file:false ctx loss2 in
+  let grad1 = (Option.value_exn ~here:[%here] y1.diff).grad in
+  let grad2 = (Option.value_exn ~here:[%here] y2.diff).grad in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (cat2.Tensor.value, Ir.Tnode.Materialize);
+          (cat2.Tensor.value, Ir.Tnode.Observe);
+          (grad1, Ir.Tnode.Materialize);
+          (grad1, Ir.Tnode.Observe);
+          (grad2, Ir.Tnode.Materialize);
+          (grad2, Ir.Tnode.Observe);
+        ]
+      ~output_cd_file:false ctx loss2
+  in
   let cat_v = Context.get_values ctx cat2.value in
-  let g1 = Context.get_values ctx (Option.value_exn ~here:[%here] y1.diff).grad in
-  let g2 = Context.get_values ctx (Option.value_exn ~here:[%here] y2.diff).grad in
+  let g1 = Context.get_values ctx grad1 in
+  let g2 = Context.get_values ctx grad2 in
   (* Row-major over (batch, concatenated axis): each batch row is the first segment then the second,
      so a swapped segment or a lost batch index changes the array. *)
   p "batched concat forward interleaves the segments within each batch row"

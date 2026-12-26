@@ -266,7 +266,6 @@ let run_cc_f64_kernel () =
   let name = "cc_trig_f64" in
   let node = Ll_test.node_factory ~prec:Ops.double ~first_id:24000 ~dims:[| n |] () in
   let inp = node (name ^ "_in") and out = node ~dims:[| 2 * n |] (name ^ "_out") in
-  List.iter [ inp; out ] ~f:Ll_test.materialize;
   let body =
     List.foldi [ Ops.Sin; Ops.Cos ] ~init:LL.Noop ~f:(fun k acc op ->
         List.foldi inputs ~init:acc ~f:(fun i acc _ ->
@@ -275,7 +274,7 @@ let run_cc_f64_kernel () =
                  [| Ll_test.fixed ((k * n) + i) |]
                  (LL.Unop (op, (Ll_test.get inp [| Ll_test.fixed i |], Ops.double))))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored inp @ Ll_test.stored out) ~name body in
   let got =
     List.hd_exn
       (Ll_test.execute ~name o
@@ -322,13 +321,12 @@ let eval_folded ~name ~prec ~first_id ~narrow inputs =
   let pairs = List.concat_map inputs ~f:(fun x -> [ (Ops.Sin, x); (Ops.Cos, x) ]) in
   let n = List.length pairs in
   let out = Ll_test.node_factory ~prec ~first_id ~dims:[| n |] () (name ^ "_out") in
-  Ll_test.materialize out;
   let body =
     List.foldi pairs ~init:LL.Noop ~f:(fun j acc (op, x) ->
         Ll_test.seq acc
           (Ll_test.set out [| Ll_test.fixed j |] (LL.Unop (op, (LL.Constant x, prec)))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored out) ~name body in
   let got = List.hd_exn (Ll_test.execute ~name o ~seed:[ (out, Ll_test.blank n) ] ~read:[ out ]) in
   let main = Generated.main_logic (Generated.read name) in
   let has_runtime_trig_call =

@@ -22,7 +22,6 @@ module Idx = Ir.Indexing
    this file used to spell for itself — in one of the three mutually incompatible argument
    conventions the hand-built-IR tests had drifted into. *)
 let mk = Ll_test.node_factory ~first_id:3000 ~dims:[| 3 |] ()
-let materialize = Ll_test.materialize
 let sym = Ll_test.sym
 let iter = Ll_test.iter
 let set s tn llsc = Ll_test.set_at tn (iter s) llsc
@@ -43,7 +42,8 @@ let build_llc (x, prod, oa, ob) =
   let use_b = loop k (set k ob (get k prod)) in
   seq producer (seq use_a use_b)
 
-let optimize llc ~static_indices = Ll_test.optimize ~static_indices ~name:"ac_test" llc
+let optimize ~requests llc ~static_indices =
+  Ll_test.optimize ~requests ~static_indices ~name:"ac_test" llc
 
 (* Runs [f] and reports whether the analysis cache registered a hit (and no miss) for it. *)
 let delta f =
@@ -55,20 +55,22 @@ let delta f =
 let phase1 () =
   let mk_tns () =
     let x = mk "ac_x" and prod = mk "ac_prod" and oa = mk "ac_oa" and ob = mk "ac_ob" in
-    materialize x;
-    materialize oa;
-    materialize ob;
     (x, prod, oa, ob)
   in
+  let compile ((x, _, oa, ob) as tns) =
+    optimize
+      ~requests:(List.concat_map [ x; oa; ob ] ~f:Ll_test.stored)
+      (build_llc tns) ~static_indices:[]
+  in
   let tns = mk_tns () in
-  let o1, h1, m1 = delta (fun () -> optimize (build_llc tns) ~static_indices:[]) in
+  let o1, h1, m1 = delta (fun () -> compile tns) in
   p "first compile misses" (Poly.equal (h1, m1) (`Hits 0, `Misses 1));
-  let o2, h2, m2 = delta (fun () -> optimize (build_llc tns) ~static_indices:[]) in
+  let o2, h2, m2 = delta (fun () -> compile tns) in
   p "alpha-variant sibling lowering hits" (Poly.equal (h2, m2) (`Hits 1, `Misses 0));
   p "hit reproduces the first result exactly"
     (Sexp.equal (LL.sexp_of_t o1.LL.llc) (LL.sexp_of_t o2.LL.llc));
   p "miss/hit pair has distinct source roots" (not (phys_equal o1.LL.source o2.LL.source));
-  let _o3, h3, m3 = delta (fun () -> optimize (build_llc (mk_tns ())) ~static_indices:[]) in
+  let _o3, h3, m3 = delta (fun () -> compile (mk_tns ())) in
   p "same structure over different tensor nodes misses" (Poly.equal (h3, m3) (`Hits 0, `Misses 1));
   (* Static symbols key by identity and by their (mutable) range facts. *)
   let mk_static () = Idx.make_static_symbol ~static_range:3 (sym ()) in
@@ -80,15 +82,35 @@ let phase1 () =
     let i = sym () in
     loop i (set i soa (mul (get i sx) (Ll_test.get sx [| iter s |])))
   in
-  let _, h4, m4 = delta (fun () -> optimize (static_llc static) ~static_indices:[ static ]) in
+  let _, h4, m4 =
+    delta (fun () ->
+        optimize
+          ~requests:(Ll_test.stored sx @ Ll_test.stored soa)
+          (static_llc static) ~static_indices:[ static ])
+  in
   p "static-indexed first compile misses" (Poly.equal (h4, m4) (`Hits 0, `Misses 1));
-  let _, h5, m5 = delta (fun () -> optimize (static_llc static) ~static_indices:[ static ]) in
+  let _, h5, m5 =
+    delta (fun () ->
+        optimize
+          ~requests:(Ll_test.stored sx @ Ll_test.stored soa)
+          (static_llc static) ~static_indices:[ static ])
+  in
   p "same static symbol hits" (Poly.equal (h5, m5) (`Hits 1, `Misses 0));
   let static' = mk_static () in
-  let _, h6, m6 = delta (fun () -> optimize (static_llc static') ~static_indices:[ static' ]) in
+  let _, h6, m6 =
+    delta (fun () ->
+        optimize
+          ~requests:(Ll_test.stored sx @ Ll_test.stored soa)
+          (static_llc static') ~static_indices:[ static' ])
+  in
   p "a fresh static symbol misses" (Poly.equal (h6, m6) (`Hits 0, `Misses 1));
   Idx.set_static_range static' (Some 2);
-  let _, h7, m7 = delta (fun () -> optimize (static_llc static') ~static_indices:[ static' ]) in
+  let _, h7, m7 =
+    delta (fun () ->
+        optimize
+          ~requests:(Ll_test.stored sx @ Ll_test.stored soa)
+          (static_llc static') ~static_indices:[ static' ])
+  in
   p "mutating the static's range misses" (Poly.equal (h7, m7) (`Hits 0, `Misses 1));
   (* ahrefs/ocannl#1000 Slice 1: sibling specializations over one cached analysis with an inherited
      template reading unmentioned operands share the analysis and keep reconciled inputs and
@@ -97,11 +119,12 @@ let phase1 () =
   let ix = Ll_test.node_factory ~first_id:3210 ~dims:[| 4 |] () "ac_ix" in
   let iy = Ll_test.node_factory ~first_id:3220 ~dims:[| 4 |] () "ac_iy" in
   let io = Ll_test.node_factory ~first_id:3230 ~dims:[| 4; 4 |] () "ac_io" in
-  List.iter [ ix; iy; io ] ~f:materialize;
   let inh_ctx = LL.empty_optimize_ctx () in
   let i = sym () and j = sym () in
   let _, inh_ctx =
-    Ll_test.optimize_chain inh_ctx ~name:"ac_inh_prod"
+    Ll_test.optimize_chain
+      ~requests:(Ll_test.stored ix @ Ll_test.stored iy)
+      inh_ctx ~name:"ac_inh_prod"
       (Ll_test.loop_n i 4
          (Ll_test.loop_n j 4
             (Ll_test.set ia
@@ -119,11 +142,15 @@ let phase1 () =
             (Ll_test.add (Ll_test.get ia [| iter i'; iter i' |]) (Ll_test.embed j'))))
   in
   let inh1, h8, m8 =
-    delta (fun () -> Ll_test.optimize_in inh_ctx ~name:"ac_inh_cons1" (build_consumer ()))
+    delta (fun () ->
+        Ll_test.optimize_in ~requests:(Ll_test.stored io) inh_ctx ~name:"ac_inh_cons1"
+          (build_consumer ()))
   in
   p "inherited-template consumer first compile misses" (Poly.equal (h8, m8) (`Hits 0, `Misses 1));
   let inh2, h9, m9 =
-    delta (fun () -> Ll_test.optimize_in inh_ctx ~name:"ac_inh_cons2" (build_consumer ()))
+    delta (fun () ->
+        Ll_test.optimize_in ~requests:(Ll_test.stored io) inh_ctx ~name:"ac_inh_cons2"
+          (build_consumer ()))
   in
   p "inherited-template alpha-variant sibling hits" (Poly.equal (h9, m9) (`Hits 1, `Misses 0));
   p_all "inherited-template sibling specializations both reconcile unmentioned inputs read_only"
@@ -155,22 +182,23 @@ let phase1 () =
           (String.concat ~sep:", " diff));
     (not (List.is_empty fa)) && List.equal String.equal diff []
   in
-  let run_virtual_arm ~ia_ctx ~build_c name = Ll_test.optimize_in ia_ctx ~name (build_c ()) in
+  let run_virtual_arm ~ia_ctx ~build_c name = build_c ia_ctx name in
   let run_mat_arm ~ia ~build_c name =
     let ctx = LL.empty_optimize_ctx () in
     let ctx = LL.decide_materialized ctx [ ia ] in
-    Ll_test.optimize_in ctx ~name (build_c ())
+    build_c ctx name
   in
   let mk_opposite_fixture first_id =
     let a = Ll_test.node_factory ~first_id ~dims:[| 4; 4 |] () "ac_opp_a" in
     let x = Ll_test.node_factory ~first_id:(first_id + 10) ~dims:[| 4 |] () "ac_opp_x" in
     let y = Ll_test.node_factory ~first_id:(first_id + 20) ~dims:[| 4 |] () "ac_opp_y" in
     let o = Ll_test.node_factory ~first_id:(first_id + 30) ~dims:[| 4; 4 |] () "ac_opp_o" in
-    List.iter [ x; y; o ] ~f:materialize;
     let ia_ctx = LL.empty_optimize_ctx () in
     let i = sym () and j = sym () in
     let _, ia_ctx =
-      Ll_test.optimize_chain ia_ctx ~name:"ac_opp_prod"
+      Ll_test.optimize_chain
+        ~requests:(Ll_test.stored x @ Ll_test.stored y)
+        ia_ctx ~name:"ac_opp_prod"
         (Ll_test.loop_n i 4
            (Ll_test.loop_n j 4
               (Ll_test.set a
@@ -179,13 +207,14 @@ let phase1 () =
                     (Ll_test.get x [| iter i |])
                     (Ll_test.add (Ll_test.get y [| iter j |]) (Ll_test.tag i j))))))
     in
-    let build_c () =
+    let build_c ctx name =
       let i' = sym () and j' = sym () in
-      Ll_test.loop_n i' 4
-        (Ll_test.loop_n j' 4
-           (Ll_test.set o
-              [| iter i'; iter j' |]
-              (Ll_test.add (Ll_test.get a [| iter i'; iter i' |]) (Ll_test.embed j'))))
+      Ll_test.optimize_in ~requests:(Ll_test.stored o) ctx ~name
+      @@ Ll_test.loop_n i' 4
+           (Ll_test.loop_n j' 4
+              (Ll_test.set o
+                 [| iter i'; iter j' |]
+                 (Ll_test.add (Ll_test.get a [| iter i'; iter i' |]) (Ll_test.embed j'))))
     in
     let known_set = Set.of_list (module Tn) [ a; x; y; o ] in
     (a, x, y, Set.mem known_set, ia_ctx, build_c)
@@ -275,9 +304,6 @@ let phase1 () =
   and dl_v = mk "ac_dl_v"
   and dl_w = mk "ac_dl_w"
   and dl_o = mk "ac_dl_o" in
-  List.iter [ dl_x; dl_o ] ~f:materialize;
-  Ll_test.virtualize dl_v;
-  Ll_test.virtualize dl_w;
   let dl_producer ~v ~w =
     let i = sym () in
     loop i
@@ -294,14 +320,18 @@ let phase1 () =
       (Ll_test.loop ~upto:(-1) i_dead (set i_dead dl_o (get i_dead dl_dead)))
   in
   let _, dl_ctx =
-    Ll_test.optimize_chain (LL.empty_optimize_ctx ()) ~name:"ac_dl_vw_prod"
-      (dl_producer ~v:dl_v ~w:dl_w)
+    Ll_test.optimize_chain
+      ~requests:(Ll_test.stored dl_x @ Ll_test.inlined dl_v @ Ll_test.inlined dl_w)
+      (LL.empty_optimize_ctx ()) ~name:"ac_dl_vw_prod" (dl_producer ~v:dl_v ~w:dl_w)
   in
   p "the inherited template reads the virtual node the consumer does not mention"
     (List.exists (Map.find_multi dl_ctx.LL.computations dl_w) ~f:(fun (_, body) ->
          Ll_test.count_scalar body ~f:(function LL.Get (tn, _) -> Tn.equal tn dl_v | _ -> false)
          > 0));
-  let dl_opt = Ll_test.optimize_in dl_ctx ~name:"ac_dl_cons" (dl_consumer ~w:dl_w) in
+  let dl_opt =
+    Ll_test.optimize_in ~requests:(Ll_test.stored dl_o) dl_ctx ~name:"ac_dl_cons"
+      (dl_consumer ~w:dl_w)
+  in
   let dl_inputs, dl_outputs = fst (LL.input_and_output_nodes (Ll_test.sealed dl_opt)) in
   let dl_entry = Map.find dl_opt.LL.traced_store in
   p_all "a node only a replayed template or a dropped loop mentions has no traced_store entry"
@@ -319,7 +349,9 @@ let phase1 () =
   let dl_got = dl_run ~name:"ac_dl_cons" dl_opt in
   let dl_mv = mk "ac_dl_mv" and dl_mw = mk "ac_dl_mw" in
   let dl_mat =
-    Ll_test.optimize ~materialized:[ dl_mv; dl_mw ] ~name:"ac_dl_mat"
+    Ll_test.optimize
+      ~requests:(Ll_test.stored dl_x @ Ll_test.stored dl_o)
+      ~materialized:[ dl_mv; dl_mw ] ~name:"ac_dl_mat"
       (seq (dl_producer ~v:dl_mv ~w:dl_mw) (dl_consumer ~w:dl_mw))
   in
   p "the replayed consumer computes 2x + 3, as its materialized run does"
@@ -333,10 +365,11 @@ let phase1 () =
   and rw_v = mk "ac_rw_v"
   and rw_a = mk "ac_rw_a"
   and rw_o = mk "ac_rw_o" in
-  List.iter [ rw_x; rw_z; rw_o ] ~f:materialize;
   let rw_opt =
     let i = sym () and r = sym () and j = sym () in
-    Ll_test.optimize ~name:"ac_rw"
+    Ll_test.optimize
+      ~requests:(List.concat_map [ rw_x; rw_z; rw_o ] ~f:Ll_test.stored)
+      ~name:"ac_rw"
       (seq
          (loop i
             (seq
@@ -355,16 +388,19 @@ let phase1 () =
             Tn.Search_request.equal fa.LL.fa_flip Inline && Option.is_none fa.LL.fa_refused)));
   (* Get_merge_buffer analysis reuse keeps the merge source out of traced_store and unplaced. *)
   let msrc = mk "ac_msrc" and mout = mk "ac_mout" in
-  materialize mout;
   let build_merge () =
     let i = sym () in
     loop i
       (set i mout
          (Ll_test.add (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter i))) (c 1.)))
   in
-  let mo1, h10, m10 = delta (fun () -> optimize (build_merge ()) ~static_indices:[]) in
+  let mo1, h10, m10 =
+    delta (fun () -> optimize ~requests:(Ll_test.stored mout) (build_merge ()) ~static_indices:[])
+  in
   p "merge-buffer first compile misses" (Poly.equal (h10, m10) (`Hits 0, `Misses 1));
-  let mo2, h11, m11 = delta (fun () -> optimize (build_merge ()) ~static_indices:[]) in
+  let mo2, h11, m11 =
+    delta (fun () -> optimize ~requests:(Ll_test.stored mout) (build_merge ()) ~static_indices:[])
+  in
   p "merge-buffer alpha-variant sibling hits" (Poly.equal (h11, m11) (`Hits 1, `Misses 0));
   p_all "merge-buffer sibling specializations keep merge_node and leave source unplaced"
     [ mo1; mo2 ] ~f:(fun o ->
@@ -420,9 +456,9 @@ let phase2 () =
   let fb_x = NTDSL.init ~l:"ac_fb_x" ~prec:Ir.Ops.single ~o:[ 4 ] ~f:(fun _ -> 1.) () in
   let%op fb_h = fb_x + 1. in
   let%op fb_y = fb_h + 2. in
-  Train.set_materialized fb_h.Tensor.value;
-  Train.set_materialized fb_y.Tensor.value;
-  let fb_comp = Train.forward fb_y in
+  let fb_comp =
+    Train.forward fb_y |> Ir.Assignments.with_requests [ (fb_h.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let fb_root = Context.auto () in
   let fb_lower name =
     LL.clear_analysis_cache ();
@@ -483,8 +519,9 @@ let phase2 () =
          Context.compile_lowered
            ~lowered_transform:(fun o -> [ o ])
            ~kernels_transform:LL.Scheduled.whole fb_root fb_l1));
-  let minted = mk "ac_fb_minted" in
-  materialize minted;
+  let minted =
+    mk ~kind:(Minted { role = Minted_device; by = Site "99:test-setup" }) "ac_fb_minted"
+  in
   let add_node (seg : LL.optimized) =
     {
       seg with

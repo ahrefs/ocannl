@@ -50,7 +50,6 @@ let harness () =
           NTDSL.range_of_shape ~label:[ Printf.sprintf "bls_a%d" k ] ~output_dims:[ 8; 8 ] ()
         in
         let%op c = a +* "ij; jk => ik" a in
-        Train.set_materialized c.Tensor.value;
         let ctx', routine =
           Context.compile ~name:(Printf.sprintf "bls_k%d" k) !ctx (Train.forward c)
             Ir.Indexing.Empty
@@ -194,7 +193,6 @@ let trace ?(cut = false) ?(stop = false) ~inject () =
   let a = NTDSL.range_of_shape ~label:[ "bls_a" ] ~output_dims:[ 16; 16 ] () in
   let b = NTDSL.range_of_shape ~label:[ "bls_b" ] ~output_dims:[ 16; 16 ] () in
   let%op c = a +* "ik; kj => ij" b in
-  Train.set_materialized c.Tensor.value;
   let ctx = Context.auto () in
   let t0 = Unix.gettimeofday () in
   let _ctx, _routine =
@@ -263,14 +261,22 @@ let seeded () =
       let a = cyc ~l:"bls_sa" ~modulus:5 ~offset:(-2.) in
       let b = cyc ~l:"bls_sb" ~modulus:7 ~offset:(-3.) in
       let%op c = a +* "ik; kj => ij" b in
-      List.iter [ a; b; c ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
       (* [Autotune.untuned_compile] is [seeded_default] under [model_default_schedule=false], which
          the rule states; its report says what the compile shipped. *)
       let choice = ref None in
       let ctx, routine =
         Autotune.seeded_default ~name:"bls_seeded"
           ~report:(fun c -> choice := Some c)
-          ctx (Train.forward c) Ir.Indexing.Empty
+          ctx
+          (Train.forward c
+          |> Ir.Assignments.with_requests
+               [
+                 (a.Tensor.value, Ir.Tnode.Materialize);
+                 (a.Tensor.value, Ir.Tnode.Observe);
+                 (b.Tensor.value, Ir.Tnode.Materialize);
+                 (b.Tensor.value, Ir.Tnode.Observe);
+               ])
+          Ir.Indexing.Empty
       in
       Train.run ctx routine;
       let av = Context.get_values ctx a.Tensor.value

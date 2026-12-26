@@ -6,12 +6,9 @@ module Sched = Ir.Schedule
 
 let node = node_factory ~first_id:2621000 ~dims:[| 2 |] ()
 
-let epilogue_program ~name ~prefix ~materialized ~consumer =
+let epilogue_program ~requests ~name ~prefix ~materialized ~consumer =
   let frag = node (prefix ^ "fragment") and acc = node (prefix ^ "acc") in
   let out = node (prefix ^ "out") and observed = node (prefix ^ "observed") in
-  Tn.update_memory_mode frag Tn.Never_virtual (Site "2621:test-fragment");
-  Tn.update_memory_mode acc Tn.Never_virtual (Site "2621:test-acc");
-  List.iter [ out; observed ] ~f:materialize;
   let i = sym () and k = sym () and lane = sym () and s = sym () and t = sym () in
   let reduce =
     loop_n i 2 (loop_n k 3 (set frag [| iter i |] (add (get frag [| iter i |]) (tag i k))))
@@ -22,7 +19,9 @@ let epilogue_program ~name ~prefix ~materialized ~consumer =
   let llc store = seq (zero frag) (seq (seq reduce store) (seq tail later)) in
   let materialized = if materialized then [ acc ] else [] in
   let opt =
-    optimize_scoped ~materialized ~name ~raw:(llc store)
+    optimize_scoped
+      ~requests:(requests @ stored out @ stored observed)
+      ~never_virtual:[ frag; acc ] ~materialized ~name ~raw:(llc store)
       (llc (loop_n ~axis:LL.Workgroup lane 1 store))
   in
   (* Supply the lane-0 store-back and fragment membership that Tensorize normally supplies. *)
@@ -31,7 +30,8 @@ let epilogue_program ~name ~prefix ~materialized ~consumer =
 let program ~name ~read_acc ~materialized =
   let g = sym () in
   let opt, acc, out, observed =
-    epilogue_program ~name ~prefix:"" ~materialized ~consumer:(fun ~acc ~out ~observed ->
+    epilogue_program ~requests:[] ~name ~prefix:"" ~materialized
+      ~consumer:(fun ~acc ~out ~observed ->
         let guard_node, limit = if read_acc then (acc, 20.) else (out, 40.) in
         (* The reduction yields 6 and 36, so the guard must take both branches. Only the condition
            reads the accumulator. *)
@@ -111,10 +111,10 @@ let () =
    [~merge_inputs] against a real backend merge buffer. *)
 let merge_program ~name ~read_acc ~materialized =
   let other_src = node "mother_src" in
-  materialize other_src;
   let g = sym () in
   let opt, acc, out, observed =
-    epilogue_program ~name ~prefix:"m" ~materialized ~consumer:(fun ~acc ~out:_ ~observed ->
+    epilogue_program ~requests:(stored other_src) ~name ~prefix:"m" ~materialized
+      ~consumer:(fun ~acc ~out:_ ~observed ->
         let merge_src = if read_acc then acc else other_src in
         loop_n g 2
           (set observed
@@ -199,11 +199,12 @@ let () =
      and that running the candidate (or unfused fallback on refusal) preserves every output cell. *)
   let check_plain_dependence ~label ~prefix ~enclosing_loop ?pre_sched ~d ~out ~llc ~want_unfused ()
       =
-    List.iter [ d; out ] ~f:materialize;
     let seed = [ (d, [| -99.; -98. |]); (out, [| -500.; -499. |]) ] in
     let run_seeded ~name opt = Array.concat (execute ~name opt ~seed ~read:[ out ]) in
     let unfused_opt =
-      optimize_scoped ~materialized:[ d; out ] ~name:(prefix ^ "_unfused") ~raw:llc llc
+      optimize_scoped
+        ~requests:(Ll_test.stored d @ Ll_test.stored out)
+        ~materialized:[ d; out ] ~name:(prefix ^ "_unfused") ~raw:llc llc
     in
     let unfused_vals = run_seeded ~name:(prefix ^ "_unfused") unfused_opt in
     p_all2 (label ^ ": unfused run matches closed form") unfused_vals want_unfused ~f:Float.equal;
@@ -212,7 +213,9 @@ let () =
       | None -> unfused_opt
       | Some ops -> (
           let pre_opt =
-            optimize_scoped ~materialized:[ d; out ] ~name:(prefix ^ "_pre") ~raw:llc llc
+            optimize_scoped
+              ~requests:(Ll_test.stored d @ Ll_test.stored out)
+              ~materialized:[ d; out ] ~name:(prefix ^ "_pre") ~raw:llc llc
           in
           match Sched.apply_classified ops pre_opt with
           | Ok pre_applied ->
@@ -231,7 +234,10 @@ let () =
     in
     let probe_opt =
       match pre_sched with
-      | None -> optimize_scoped ~materialized:[ d; out ] ~name:(prefix ^ "_fused") ~raw:llc llc
+      | None ->
+          optimize_scoped
+            ~requests:(Ll_test.stored d @ Ll_test.stored out)
+            ~materialized:[ d; out ] ~name:(prefix ^ "_fused") ~raw:llc llc
       | Some _ -> base_opt
     in
     let res =
@@ -261,7 +267,10 @@ let () =
       | Ok fused -> fused
       | Error _ -> (
           match pre_sched with
-          | None -> optimize_scoped ~materialized:[ d; out ] ~name:(prefix ^ "_cand") ~raw:llc llc
+          | None ->
+              optimize_scoped
+                ~requests:(Ll_test.stored d @ Ll_test.stored out)
+                ~materialized:[ d; out ] ~name:(prefix ^ "_cand") ~raw:llc llc
           | Some _ -> base_opt)
     in
     p_all2

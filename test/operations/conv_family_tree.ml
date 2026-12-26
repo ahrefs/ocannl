@@ -910,12 +910,10 @@ let real_site_pins name ~is_gpu ~limits ~target =
   (* The stem's activation, as in the network: computed in the routine, so its buffer takes the
      conv's padding margins. *)
   let%op x = relu x0 in
-  Ir.Tnode.update_memory_mode x.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
   let conv =
     Nn_blocks.conv2d ~label:[ "rs1c1" ] ~kernel_size:3 ~use_padding:true ~out_channels:16 ()
   in
   let%op y = relu (conv x) in
-  Ir.Tnode.update_memory_mode y.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
   let whole =
     (* The conv's kernel and bias are parameters: initialized into the context first, as a training
        run does, so the forward routine links against them. *)
@@ -927,7 +925,9 @@ let real_site_pins name ~is_gpu ~limits ~target =
         ~lowered_transform:(fun opt ->
           captured := Some opt;
           [ opt ])
-        ctx (Train.forward y) Ir.Indexing.Empty
+        ctx
+        (Train.forward y |> Ir.Assignments.with_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ])
+        Ir.Indexing.Empty
     in
     Option.value_exn !captured
   in

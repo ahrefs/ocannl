@@ -30,8 +30,8 @@ let () =
        let y = TDSL.ndarray xv ~label:[ "dmr_y" ] ~output_dims:[ side ] () in
        let%op big = x +* "a; b => ab" y in
        let%op total = big ++ "ab => 0" in
-       Train.set_materialized big.Tensor.value;
-       Train.forward total)
+       Train.forward total
+       |> Ir.Assignments.with_requests [ (big.Tensor.value, Ir.Tnode.Materialize) ])
   in
   let compiles = ref 0 in
   let compile () =

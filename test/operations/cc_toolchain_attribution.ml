@@ -97,7 +97,6 @@ let () =
       let%op y = (2. *. x) + 1. in
       y
   in
-  Train.set_materialized y.value;
   let comp = Train.forward y in
   let outcome =
     Context.compile_outcome ~name:"gh1350_attribution" ~provenance:Outcome.Candidate

@@ -95,10 +95,9 @@ let () =
     Tensor.unsafe_reinitialize ();
     let x, y = make_pool () in
     let ctx = Context.auto () in
-    Train.set_materialized x.Tensor.value;
-    Train.set_materialized y.Tensor.value;
     let ctx, routine =
       Context.compile
+        ~requests:[ (x.Tensor.value, Ir.Tnode.Materialize) ]
         ~lowered_transform:(fun o -> [ transform o ])
         ctx
         (named name (Train.forward y))
@@ -164,19 +163,24 @@ let () =
   let update = Train.grad_update loss in
   let bwd_census = ref (-1, -1, -1) in
   let ctx = Context.auto () in
-  Train.set_materialized bx.Tensor.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] bx.Tensor.diff).grad;
-  Train.set_materialized by.Tensor.value;
+  let grad = (Option.value_exn ~here:[%here] bx.Tensor.diff).grad in
   let ctx = Train.init_params ctx Train.IDX.empty loss in
   let ctx, routine =
     Context.compile
+      ~requests:
+        [
+          (bx.Tensor.value, Ir.Tnode.Materialize);
+          (by.Tensor.value, Ir.Tnode.Materialize);
+          (grad, Ir.Tnode.Materialize);
+          (grad, Ir.Tnode.Observe);
+        ]
       ~lowered_transform:(fun opt ->
         bwd_census := census opt.LL.llc;
         [ opt ])
       ctx update Idx.Empty
   in
   let ctx = Context.run ctx routine in
-  let bxg = Context.get_values ctx (Option.value_exn ~here:[%here] bx.Tensor.diff).grad in
+  let bxg = Context.get_values ctx grad in
   pr "pool input gradient = [%s]\n" (fa bxg);
   p_close "gradient lands on each clipped window's argmax" bxg [| 0.; 1.; 0.; 0.; 1.; 0. |] ~tol;
   (let ifs, _, _ = !bwd_census in
@@ -195,12 +199,9 @@ let () =
   let%op pooled = sx @^+ "2*o=+w; w => o" [ "w" ] (stretch 0.0) in
   Shape.set_dim w 3;
   let ctx = Context.auto () in
-  Train.set_materialized sx.Tensor.value;
-  Train.set_materialized pooled.Tensor.value;
-  Train.set_materialized conv_out.Tensor.value;
   (* [conv_out] embeds [sx]'s computation and compiles first, committing the conv's margins on
      [sx]'s buffer; the pool then compiles against the committed (0-neutral, padded) layout. *)
-  let ctx = Train.forward_once ctx conv_out in
+  let ctx = Train.forward_once ~requests:[ (sx.Tensor.value, Ir.Tnode.Materialize) ] ctx conv_out in
   let ctx = Train.forward_once ctx pooled in
   p "shared operand carries the conv's committed margins"
     (String.equal (padding_to_string sx.Tensor.value) "[1/2] elem=0.");
@@ -218,10 +219,8 @@ let () =
   let%op asum = ax +++ "2*o=+w; w => o" [ "w" ] (1.0 + 0.0) in
   Shape.set_dim w 3;
   let ctx = Context.auto () in
-  Train.set_materialized ax.Tensor.value;
-  Train.set_materialized asum.Tensor.value;
   let ctx = Train.init_params ctx Train.IDX.empty asum in
-  let _ctx = Train.forward_once ctx asum in
+  let _ctx = Train.forward_once ~requests:[ (ax.Tensor.value, Ir.Tnode.Materialize) ] ctx asum in
   p "padded add-family window still commits margins"
     (String.equal (padding_to_string ax.Tensor.value) "[1/2] elem=0.");
 
@@ -230,10 +229,17 @@ let () =
   let%op px = TDSL.range_of_shape ~output_dims:[ 4 ] () + 2. in
   let%cd prod = { product } =:* id px ~logic:"o=+w => o" [ "w" ] in
   Shape.set_dim w 3;
-  Train.set_materialized px.Tensor.value;
-  Train.set_materialized product.Tensor.value;
   let ctx = Context.auto () in
-  let ctx, routine = Context.compile ~name:"cw_product" ctx prod Idx.Empty in
+  let ctx, routine =
+    Context.compile
+      ~requests:
+        [
+          (px.Tensor.value, Ir.Tnode.Materialize);
+          (product.Tensor.value, Ir.Tnode.Materialize);
+          (product.Tensor.value, Ir.Tnode.Observe);
+        ]
+      ~name:"cw_product" ctx prod Idx.Empty
+  in
   let ctx = Context.run ctx routine in
   p "padded product commits margins with neutral one"
     (String.equal (padding_to_string px.Tensor.value) "[1/2] elem=1.");

@@ -368,7 +368,6 @@ let build (emit_dir : string) =
           ~padding:(lazy None)
           ()
       in
-      Ll_test.materialize tn;
       nodes := tn :: !nodes;
       tn
   in
@@ -610,7 +609,11 @@ let build (emit_dir : string) =
     (* [optimize_scoped] injects the nest AS WRITTEN past [LL.optimize], which is what keeps the
        [Vectorized] annotations, the [Tile_mma] statements and the exact loop shapes -- the subject
        of the census -- from being rewritten on the way to the backend. *)
-    let o = Ll_test.optimize_scoped ~materialized:!nodes ~name ~raw scoped in
+    let o =
+      Ll_test.optimize_scoped
+        ~requests:(List.concat_map !nodes ~f:Ll_test.stored)
+        ~materialized:!nodes ~name ~raw scoped
+    in
     ignore (Ll_test.link ~name o : Context.t * Context.routine);
     Stdio.Out_channel.write_all
       (Stdlib.Filename.concat emit_dir (name ^ ".c"))

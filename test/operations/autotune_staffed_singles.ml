@@ -914,19 +914,24 @@ let () =
   let m1 = matrix "ss_m1" red1 and v1 = vector "ss_v1" red1 in
   let m2 = matrix "ss_m2" red2 and v2 = vector "ss_v2" red2 in
   let%op y1 = m1 * v1 in
-  Train.set_materialized y1.Tensor.value;
   let%op y2 = m2 * v2 in
-  Train.set_materialized y2.Tensor.value;
   let%op z = y1 + y2 in
-  Train.set_materialized z.Tensor.value;
-  let comp = Train.forward z in
+  let comp =
+    Train.forward z
+    |> Ir.Assignments.with_requests
+         [ (y1.Tensor.value, Ir.Tnode.Materialize); (y2.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let comp =
     { comp with Ir.Assignments.asgns = Ir.Assignments.Block_comment ("ss_pair", comp.asgns) }
   in
   (* [Scripted_search.untuned], spelled out: the premise's executed reference is read from the run
      in this item. *)
   let reference =
-    let ctx, routine = Context.compile (Context.cpu ()) comp Ir.Indexing.Empty in
+    let ctx, routine =
+      Context.compile
+        ~requests:[ (z.Tensor.value, Materialize); (z.Tensor.value, Observe) ]
+        (Context.cpu ()) comp Ir.Indexing.Empty
+    in
     let ctx = Context.run ctx routine in
     let values = Context.get_values ctx z.Tensor.value in
     Context.release ctx;

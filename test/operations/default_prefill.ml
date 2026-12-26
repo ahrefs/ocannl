@@ -37,7 +37,6 @@ let raises f = match f () with _ -> false | exception Invalid_argument _ -> true
 let node = L.node_factory ~first_id:1774000 ~dims:[| 4 |] ()
 let x = node "dp_x"
 let y = node "dp_y"
-let () = List.iter [ x; y ] ~f:L.materialize
 let xv = [| 10.; 20.; 30.; 40. |]
 
 (* [y[i] = x[i] + 1] over the first two cells only: [y] is written and never read, [x] is read and
@@ -45,7 +44,9 @@ let xv = [| 10.; 20.; 30.; 40. |]
    exactly what the buffer held before the run. *)
 let partial_write () =
   let i = L.sym () in
-  L.optimize ~name:"dp_partial"
+  L.optimize
+    ~requests:(Ll_test.stored y @ [ (x, Ir.Tnode.Materialize) ])
+    ~name:"dp_partial"
     (L.loop ~upto:1 i (L.set_at y (L.iter i) (L.add (L.get x [| L.iter i |]) (L.c 1.))))
 
 let covered = [| 11.; 21. |]

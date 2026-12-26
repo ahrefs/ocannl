@@ -26,6 +26,7 @@ open Verdict.Claims
 module LL = Ir.Low_level
 module Tn = Ir.Tnode
 
+let stored_nodes nodes = List.concat_map nodes ~f:stored
 let dim = 4
 let mk = node_factory ~first_id:15510 ~dims:[| dim |] ()
 let x_vals = Array.init dim ~f:(fun i -> 40. +. Float.of_int i)
@@ -57,8 +58,9 @@ let case_duplicate ~label ~tag ~candidates ~with_reader =
       List.init candidates ~f:(fun k -> mk ~dims:[| 1 |] (tag ^ "outw" ^ Int.to_string k))
     in
     let r = mk ~dims:[| 1 |] (tag ^ "r") and out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
-    List.iter ([ x; k0; out_y; out_r ] @ outs) ~f:materialize;
-    if materialize_y then materialize y;
+    let requests =
+      stored_nodes ([ x; k0; out_y; out_r ] @ outs) @ if materialize_y then stored y else []
+    in
     let i = sym () and j = sym () and s2 = sym () in
     let setters =
       List.mapi ws ~f:(fun k w ->
@@ -86,12 +88,13 @@ let case_duplicate ~label ~tag ~candidates ~with_reader =
       @ List.map outs ~f:(fun o -> (o, blank 1))
     in
     let read = (out_y :: outs) @ if with_reader then [ out_r ] else [] in
-    (llc, y, r, seed, read)
+    (requests, llc, y, r, seed, read)
   in
   let ctx = LL.empty_optimize_ctx () in
-  let llc, y, r, seed, read = build ~materialize_y:false in
+  let requests, llc, y, r, seed, read = build ~materialize_y:false in
   match
-    try Ok (optimize_in ctx ~name:("cpse_" ^ tag) llc) with Utils.User_error msg -> Error msg
+    try Ok (optimize_in ~requests ctx ~name:("cpse_" ^ tag) llc)
+    with Utils.User_error msg -> Error msg
   with
   | Error msg -> p (label ^ ": the routine compiles (refused: " ^ msg ^ ")") false
   | Ok o ->
@@ -105,11 +108,11 @@ let case_duplicate ~label ~tag ~candidates ~with_reader =
         (label ^ ": y executes to k, accumulated once")
         (Array.to_list (List.hd_exn got))
         ~f:(Float.equal k_val);
-      let llc_m, _, _, seed_m, read_m = build ~materialize_y:true in
+      let requests, llc_m, _, _, seed_m, read_m = build ~materialize_y:true in
       let got_m =
         execute
           ~name:("cpse_" ^ tag ^ "_m")
-          (optimize ~name:("cpse_" ^ tag ^ "_m") llc_m)
+          (optimize ~requests ~name:("cpse_" ^ tag ^ "_m") llc_m)
           ~seed:seed_m ~read:read_m
       in
       p_all2
@@ -129,9 +132,11 @@ let case_nested_under_width1 () =
     let x = mk ~dims:[| 1 |] (tag ^ "x" ^ sfx) and k = mk (tag ^ "k" ^ sfx) in
     let w = mk ~dims:[| 1 |] (tag ^ "w" ^ sfx) and y = mk (tag ^ "y" ^ sfx) in
     let out_y = mk (tag ^ "outy" ^ sfx) and out_w = mk ~dims:[| 1 |] (tag ^ "outw" ^ sfx) in
-    List.iter [ x; k; out_y; out_w ] ~f:materialize;
-    if materialize_w then materialize w;
-    if materialize_y then materialize y;
+    let requests =
+      stored_nodes [ x; k; out_y; out_w ]
+      @ (if materialize_w then stored w else [])
+      @ if materialize_y then stored y else []
+    in
     let i = sym () and j = sym () and s2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -146,12 +151,12 @@ let case_nested_under_width1 () =
         ]
     in
     let seed = [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1) ] in
-    (llc, w, y, seed, [ out_y; out_w ])
+    (requests, llc, w, y, seed, [ out_y; out_w ])
   in
   let run ~sfx ~materialize_w ~materialize_y =
     let ctx = LL.empty_optimize_ctx () in
-    let llc, w, y, seed, read = build ~sfx ~materialize_w ~materialize_y in
-    let o = optimize_in ctx ~name:("cpse_" ^ tag ^ sfx) llc in
+    let requests, llc, w, y, seed, read = build ~sfx ~materialize_w ~materialize_y in
+    let o = optimize_in ~requests ctx ~name:("cpse_" ^ tag ^ sfx) llc in
     (o.LL.optimize_ctx, o, w, y, execute ~name:("cpse_" ^ tag ^ sfx) o ~seed ~read)
   in
   let ctx, o, w, y, got = run ~sfx:"" ~materialize_w:false ~materialize_y:false in
@@ -181,8 +186,9 @@ let case_nested_reader_and_declared_virtual () =
     let r = mk ~dims:[| 1 |] (tag ^ "r") in
     let out_y = mk (tag ^ "outy") and out_w = mk ~dims:[| 1 |] (tag ^ "outw") in
     let out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
-    List.iter [ x; k; out_y; out_w; out_r ] ~f:materialize;
-    if materialize_y then materialize y;
+    let requests =
+      stored_nodes [ x; k; out_y; out_w; out_r ] @ if materialize_y then stored y else []
+    in
     let i = sym () and j = sym () and s2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -203,12 +209,12 @@ let case_nested_reader_and_declared_virtual () =
     let seed =
       [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1); (out_r, blank 1) ]
     in
-    (llc, w, y, r, seed, [ out_y; out_w; out_r ])
+    (requests, llc, w, y, r, seed, [ out_y; out_w; out_r ])
   in
   let label = "nested loop-varying inner candidate with later reader" in
   let ctx = LL.empty_optimize_ctx () in
-  let llc, w, y, r, seed, read = build_reader ~tag:"nlr" ~materialize_y:false in
-  let o = optimize_in ctx ~name:"cpse_nlr" llc in
+  let requests, llc, w, y, r, seed, read = build_reader ~tag:"nlr" ~materialize_y:false in
+  let o = optimize_in ~requests ctx ~name:"cpse_nlr" llc in
   p
     (label ^ ": w, y, and r all stay virtual")
     (known_virtual o w && known_virtual o y && known_virtual o r);
@@ -216,9 +222,9 @@ let case_nested_reader_and_declared_virtual () =
     (label ^ ": y holds one accumulating component and no buffer reads of y or r survive")
     (stored_sets o.LL.optimize_ctx y = 1 && count_get o y = 0 && count_get o r = 0);
   let got = execute ~name:"cpse_nlr" o ~seed ~read in
-  let llc_m, _, _, _, seed_m, read_m = build_reader ~tag:"nlrm" ~materialize_y:true in
+  let requests, llc_m, _, _, _, seed_m, read_m = build_reader ~tag:"nlrm" ~materialize_y:true in
   let got_m =
-    execute ~name:"cpse_nlrm" (optimize ~name:"cpse_nlrm" llc_m) ~seed:seed_m ~read:read_m
+    execute ~name:"cpse_nlrm" (optimize ~requests ~name:"cpse_nlrm" llc_m) ~seed:seed_m ~read:read_m
   in
   p_all2 (label ^ ": y executes to k") (List.hd_exn got) k_vals ~f:Float.equal;
   p (label ^ ": r executes to k[0] + 1") (Float.equal (List.nth_exn got 2).(0) (k_vals.(0) +. 1.));
@@ -231,8 +237,9 @@ let case_nested_reader_and_declared_virtual () =
     let x = mk ~dims:[| 1 |] (tag ^ "x") and k = mk (tag ^ "k") in
     let w = mk ~dims:[| 1 |] (tag ^ "w") and y = mk (tag ^ "y") in
     let out_y = mk (tag ^ "outy") and out_w = mk ~dims:[| 1 |] (tag ^ "outw") in
-    List.iter [ x; k; out_y; out_w ] ~f:materialize;
-    if materialize_y then materialize y else virtualize y;
+    let requests =
+      stored_nodes [ x; k; out_y; out_w ] @ if materialize_y then stored y else inlined y
+    in
     let i = sym () and j = sym () and s2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -246,17 +253,19 @@ let case_nested_reader_and_declared_virtual () =
         ]
     in
     let seed = [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1) ] in
-    (llc, w, y, seed, [ out_y; out_w ])
+    (requests, llc, w, y, seed, [ out_y; out_w ])
   in
-  let llc_dv, w_dv, y_dv, seed_dv, read_dv = build_dv ~tag:"ndv" ~materialize_y:false in
-  let o_dv = optimize ~name:"cpse_ndv" llc_dv in
+  let requests, llc_dv, w_dv, y_dv, seed_dv, read_dv = build_dv ~tag:"ndv" ~materialize_y:false in
+  let o_dv = optimize ~requests ~name:"cpse_ndv" llc_dv in
   p
     (dv_label ^ ": compiles and keeps both w and declared-virtual y virtual")
     (known_virtual o_dv w_dv && known_virtual o_dv y_dv && count_get o_dv y_dv = 0);
   let got_dv = execute ~name:"cpse_ndv" o_dv ~seed:seed_dv ~read:read_dv in
-  let llc_dvm, _, _, seed_dvm, read_dvm = build_dv ~tag:"ndvm" ~materialize_y:true in
+  let requests, llc_dvm, _, _, seed_dvm, read_dvm = build_dv ~tag:"ndvm" ~materialize_y:true in
   let got_dvm =
-    execute ~name:"cpse_ndvm" (optimize ~name:"cpse_ndvm" llc_dvm) ~seed:seed_dvm ~read:read_dvm
+    execute ~name:"cpse_ndvm"
+      (optimize ~requests ~name:"cpse_ndvm" llc_dvm)
+      ~seed:seed_dvm ~read:read_dvm
   in
   p_all2
     (dv_label ^ ": executes in parity with materialized oracle")
@@ -273,8 +282,10 @@ let case_nested_dependent_overwrite () =
     let k1 = mk (tag ^ "k1") and k2 = mk (tag ^ "k2") in
     let y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
     let out_mid = mk ~dims:[| 1 |] (tag ^ "mid") and out_after = mk ~dims:[| 1 |] (tag ^ "after") in
-    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
-    if materialize_all then List.iter [ y; r ] ~f:materialize;
+    let requests =
+      stored_nodes [ k1; k2; out_mid; out_after ]
+      @ if materialize_all then stored_nodes [ y; r ] else []
+    in
     let i = sym () and j1 = sym () and j2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -291,18 +302,18 @@ let case_nested_dependent_overwrite () =
         ]
     in
     let seed = [ (k1, k1_vals); (k2, k2_vals); (out_mid, blank 1); (out_after, blank 1) ] in
-    (llc, y, r, seed, [ out_mid; out_after ])
+    (requests, llc, y, r, seed, [ out_mid; out_after ])
   in
-  let llc, y, r, seed, read = build ~tag:"now" ~materialize_all:false in
-  let o = optimize ~name:"cpse_now" llc in
+  let requests, llc, y, r, seed, read = build ~tag:"now" ~materialize_all:false in
+  let o = optimize ~requests ~name:"cpse_now" llc in
   p
     (label ^ ": both y and r stay virtual")
     (known_virtual o y && known_virtual o r && count_get o y = 0 && count_get o r = 0);
   let got = execute ~name:"cpse_now" o ~seed ~read in
   let got_mid, got_after = match got with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
-  let llc_m, _, _, seed_m, read_m = build ~tag:"nowm" ~materialize_all:true in
+  let requests, llc_m, _, _, seed_m, read_m = build ~tag:"nowm" ~materialize_all:true in
   let got_m =
-    execute ~name:"cpse_nowm" (optimize ~name:"cpse_nowm" llc_m) ~seed:seed_m ~read:read_m
+    execute ~name:"cpse_nowm" (optimize ~requests ~name:"cpse_nowm" llc_m) ~seed:seed_m ~read:read_m
   in
   let mat_mid = (List.hd_exn got_m).(0) in
   (* Materialized replay-time reference for [out_after]: re-evaluates [r] from [y] after [j2]
@@ -313,7 +324,7 @@ let case_nested_dependent_overwrite () =
     let y = mk "nowry"
     and r = mk ~dims:[| 1 |] "nowrr"
     and out_after = mk ~dims:[| 1 |] "nowrafter" in
-    List.iter [ k1; k2; y; r; out_after ] ~f:materialize;
+    let requests = stored_nodes [ k1; k2; y; r; out_after ] in
     let i = sym () and j1 = sym () and j2 = sym () in
     let llc_r =
       List.reduce_exn ~f:seq
@@ -330,7 +341,7 @@ let case_nested_dependent_overwrite () =
     in
     let got_r =
       execute ~name:"cpse_nowr"
-        (optimize ~name:"cpse_nowr" llc_r)
+        (optimize ~requests ~name:"cpse_nowr" llc_r)
         ~seed:[ (k1, k1_vals); (k2, k2_vals); (out_after, blank 1) ]
         ~read:[ out_after ]
     in
@@ -353,8 +364,9 @@ let case_bare_provisional_store () =
     let y = mk ~dims:[| 1 |] (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
     let out_y = mk ~dims:[| 1 |] (tag ^ "outy") and out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
     let out_w0 = mk ~dims:[| 1 |] (tag ^ "outw0") and out_w1 = mk ~dims:[| 1 |] (tag ^ "outw1") in
-    List.iter [ x; k0; out_y; out_r; out_w0; out_w1 ] ~f:materialize;
-    if materialize_y then materialize y;
+    let requests =
+      stored_nodes [ x; k0; out_y; out_r; out_w0; out_w1 ] @ if materialize_y then stored y else []
+    in
     let i = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -384,18 +396,18 @@ let case_bare_provisional_store () =
         (out_w1, blank 1);
       ]
     in
-    (llc, y, r, seed, [ out_y; out_r; out_w0; out_w1 ])
+    (requests, llc, y, r, seed, [ out_y; out_r; out_w0; out_w1 ])
   in
   let ctx = LL.empty_optimize_ctx () in
-  let llc, y, r, seed, read = build ~tag:"bp" ~materialize_y:false in
-  let o = optimize_in ctx ~name:"cpse_bp" llc in
+  let requests, llc, y, r, seed, read = build ~tag:"bp" ~materialize_y:false in
+  let o = optimize_in ~requests ctx ~name:"cpse_bp" llc in
   p
     (label ^ ": y and r stay virtual with one accumulating component")
     (known_virtual o y && known_virtual o r && stored_sets o.LL.optimize_ctx y = 1);
   let got = execute ~name:"cpse_bp" o ~seed ~read in
-  let llc_m, _, _, seed_m, read_m = build ~tag:"bpm" ~materialize_y:true in
+  let requests, llc_m, _, _, seed_m, read_m = build ~tag:"bpm" ~materialize_y:true in
   let got_m =
-    execute ~name:"cpse_bpm" (optimize ~name:"cpse_bpm" llc_m) ~seed:seed_m ~read:read_m
+    execute ~name:"cpse_bpm" (optimize ~requests ~name:"cpse_bpm" llc_m) ~seed:seed_m ~read:read_m
   in
   p
     (label ^ ": y executes to k once and r to k + 1")
@@ -423,8 +435,7 @@ let case_dead_arm_placement ~extra_cell =
     let r = mk2 ~dims:[| (if extra_cell then n + 1 else n) |] (tag ^ "r" ^ sfx) in
     let w = mk2 (tag ^ "w" ^ sfx) and o2 = mk2 (tag ^ "o2" ^ sfx) in
     let out = mk2 (tag ^ "out" ^ sfx) in
-    List.iter [ ell; x; o2; out ] ~f:materialize;
-    if materialize_r then materialize r;
+    let requests = stored_nodes [ ell; x; o2; out ] @ if materialize_r then stored r else [] in
     let s = sym () and s2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -448,21 +459,21 @@ let case_dead_arm_placement ~extra_cell =
         (out, blank n);
       ]
     in
-    (llc, r, w, seed, [ o2; out ])
+    (requests, llc, r, w, seed, [ o2; out ])
   in
-  let llc, r, w, seed, read = build ~sfx:"" ~materialize_r:false in
-  let o = optimize ~name:("cpse_" ^ tag) llc in
+  let requests, llc, r, w, seed, read = build ~sfx:"" ~materialize_r:false in
+  let o = optimize ~requests ~name:("cpse_" ^ tag) llc in
   p (label ^ ": the candidate w stays virtual") (known_virtual o w);
   p
     (label ^ ": r, read only where the sibling's arm is dead, is not materialized for it")
     (not (known_non_virtual o r));
   let got = execute ~name:("cpse_" ^ tag) o ~seed ~read in
   p_all2 (label ^ ": the sibling executes to its live arm") (List.hd_exn got) x_vals ~f:Float.equal;
-  let llc_m, _, _, seed_m, read_m = build ~sfx:"m" ~materialize_r:true in
+  let requests, llc_m, _, _, seed_m, read_m = build ~sfx:"m" ~materialize_r:true in
   let got_m =
     execute
       ~name:("cpse_" ^ tag ^ "_m")
-      (optimize ~name:("cpse_" ^ tag ^ "_m") llc_m)
+      (optimize ~requests ~name:("cpse_" ^ tag ^ "_m") llc_m)
       ~seed:seed_m ~read:read_m
   in
   p_all2
@@ -479,8 +490,9 @@ let case_dead_arm_splice () =
     let gflag = mk ~dims:[| 1 |] (tag ^ "gflag") and extra = mk (tag ^ "extra") in
     let v = mk (tag ^ "v") and x = mk (tag ^ "x") and w = mk (tag ^ "w") in
     let o2 = mk (tag ^ "o2") and ew_out = mk (tag ^ "ewout") and out = mk (tag ^ "out") in
-    List.iter [ gflag; extra; x; o2; ew_out; out ] ~f:materialize;
-    if v_materialized then materialize v;
+    let requests =
+      stored_nodes [ gflag; extra; x; o2; ew_out; out ] @ if v_materialized then stored v else []
+    in
     let llc_a =
       let s = sym () in
       loop_n s dim (set v [| iter s |] (add (get extra [| iter s |]) (c 100.)))
@@ -510,11 +522,11 @@ let case_dead_arm_splice () =
         (out, blank dim);
       ]
     in
-    (llc_a, llc_b, v, extra, w, seed, [ ew_out; o2; out ])
+    (requests, llc_a, llc_b, v, extra, w, seed, [ ew_out; o2; out ])
   in
-  let llc_a, llc_b, v, extra, w, seed, read = build ~v_materialized:false in
+  let requests, llc_a, llc_b, v, extra, w, seed, read = build ~v_materialized:false in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, o_a_next = optimize_chain ctx ~name:("cpse_" ^ tag ^ "_a") llc_a in
+  let o_a, o_a_next = optimize_chain ~requests ctx ~name:("cpse_" ^ tag ^ "_a") llc_a in
   p (label ^ ": routine A defers v") (known_virtual o_a v);
   let o_b = optimize_in o_a_next ~name:("cpse_" ^ tag ^ "_b") llc_b in
   p (label ^ ": the candidate w stays virtual") (known_virtual o_b w);
@@ -527,11 +539,11 @@ let case_dead_arm_splice () =
   p_all2
     (label ^ ": the sibling executes to its live arm")
     (List.nth_exn got 1) x_vals ~f:Float.equal;
-  let _, llc_bm, v_m, _, _, seed_m, read_m = build ~v_materialized:true in
+  let requests, _, llc_bm, v_m, _, _, seed_m, read_m = build ~v_materialized:true in
   let got_m =
     execute
       ~name:("cpse_" ^ tag ^ "_m")
-      (optimize ~name:("cpse_" ^ tag ^ "_m") llc_bm)
+      (optimize ~requests ~name:("cpse_" ^ tag ^ "_m") llc_bm)
       ~seed:((v_m, Array.init dim ~f:(fun i -> 9000. +. Float.of_int i)) :: seed_m)
       ~read:read_m
   in
@@ -553,10 +565,12 @@ let case_nested_enclosing_local () =
     let w = mk ~dims:[| 1 |] (tag ^ "w") and y = mk (tag ^ "y") in
     let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
     let out_y = mk (tag ^ "outy") and out_w = mk ~dims:[| 1 |] (tag ^ "outw") in
-    List.iter [ x; k; out_y; out_w ] ~f:materialize;
-    virtualize tmp_tn;
-    if materialize_w then materialize w;
-    if materialize_y then materialize y;
+    let requests =
+      stored_nodes [ x; k; out_y; out_w ]
+      @ inlined tmp_tn
+      @ (if materialize_w then stored w else [])
+      @ if materialize_y then stored y else []
+    in
     let tmp = LL.get_scope tmp_tn in
     let i = sym () and j = sym () and s2 = sym () in
     let llc =
@@ -573,24 +587,28 @@ let case_nested_enclosing_local () =
         ]
     in
     let seed = [ (x, [| 5. |]); (k, k_vals); (out_y, blank dim); (out_w, blank 1) ] in
-    (llc, y, seed, [ out_y; out_w ])
+    (requests, llc, y, seed, [ out_y; out_w ])
   in
   let expected_y = Array.map k_vals ~f:(fun v -> 10. +. v) in
-  let llc, y, seed, read = build ~tag:"nel" ~materialize_w:false ~materialize_y:false in
-  let o = optimize ~name:"cpse_nel" llc in
+  let requests, llc, y, seed, read = build ~tag:"nel" ~materialize_w:false ~materialize_y:false in
+  let o = optimize ~requests ~name:"cpse_nel" llc in
   p
     (label ^ ": y falls back to buffer with 19:declare-local")
     (Option.equal Tn.equal_provenance (rejection_code o y) (Some (Tn.Site "19:declare-local")));
   let got = execute ~name:"cpse_nel" o ~seed ~read in
-  let llc_w, y_w, seed_w, read_w = build ~tag:"nelw" ~materialize_w:true ~materialize_y:false in
-  let o_w = optimize ~name:"cpse_nelw" llc_w in
+  let requests, llc_w, y_w, seed_w, read_w =
+    build ~tag:"nelw" ~materialize_w:true ~materialize_y:false
+  in
+  let o_w = optimize ~requests ~name:"cpse_nelw" llc_w in
   p
     (label ^ ": with w materialized, y still falls back with 19:declare-local")
     (Option.equal Tn.equal_provenance (rejection_code o_w y_w) (Some (Tn.Site "19:declare-local")));
   let got_w = execute ~name:"cpse_nelw" o_w ~seed:seed_w ~read:read_w in
-  let llc_m, _, seed_m, read_m = build ~tag:"nelm" ~materialize_w:false ~materialize_y:true in
+  let requests, llc_m, _, seed_m, read_m =
+    build ~tag:"nelm" ~materialize_w:false ~materialize_y:true
+  in
   let got_m =
-    execute ~name:"cpse_nelm" (optimize ~name:"cpse_nelm" llc_m) ~seed:seed_m ~read:read_m
+    execute ~name:"cpse_nelm" (optimize ~requests ~name:"cpse_nelm" llc_m) ~seed:seed_m ~read:read_m
   in
   p_all2 (label ^ ": y executes to (x[0] + 5) + k") (List.hd_exn got) expected_y ~f:Float.equal;
   p_all2
@@ -609,8 +627,9 @@ let case_provisional_before_nested_overwrite () =
   let build ~tag ~materialize_all =
     let k = mk (tag ^ "k") and y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
     let out_r = mk ~dims:[| 1 |] (tag ^ "outr") and out_y = mk (tag ^ "outy") in
-    List.iter [ k; out_r; out_y ] ~f:materialize;
-    if materialize_all then List.iter [ y; r ] ~f:materialize;
+    let requests =
+      stored_nodes [ k; out_r; out_y ] @ if materialize_all then stored_nodes [ y; r ] else []
+    in
     let i = sym () and j = sym () and s2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -627,17 +646,17 @@ let case_provisional_before_nested_overwrite () =
         ]
     in
     let seed = [ (k, k_vals); (out_r, blank 1); (out_y, blank dim) ] in
-    (llc, y, r, seed, [ out_r; out_y ])
+    (requests, llc, y, r, seed, [ out_r; out_y ])
   in
-  let llc, y, r, seed, read = build ~tag:"pbn" ~materialize_all:false in
-  let o = optimize ~name:"cpse_pbn" llc in
+  let requests, llc, y, r, seed, read = build ~tag:"pbn" ~materialize_all:false in
+  let o = optimize ~requests ~name:"cpse_pbn" llc in
   p
     (label ^ ": both y and r stay virtual")
     (known_virtual o y && known_virtual o r && count_get o y = 0 && count_get o r = 0);
   let got = execute ~name:"cpse_pbn" o ~seed ~read in
-  let llc_m, _, _, seed_m, read_m = build ~tag:"pbnm" ~materialize_all:true in
+  let requests, llc_m, _, _, seed_m, read_m = build ~tag:"pbnm" ~materialize_all:true in
   let got_m =
-    execute ~name:"cpse_pbnm" (optimize ~name:"cpse_pbnm" llc_m) ~seed:seed_m ~read:read_m
+    execute ~name:"cpse_pbnm" (optimize ~requests ~name:"cpse_pbnm" llc_m) ~seed:seed_m ~read:read_m
   in
   let got_r, got_y = match got with [ a; b ] -> (a.(0), b) | _ -> assert false in
   p
@@ -660,8 +679,10 @@ let case_nested_transitive_chain () =
     let r = mk ~dims:[| 1 |] (tag ^ "r") and s = mk ~dims:[| 1 |] (tag ^ "s") in
     let out_y = mk (tag ^ "outy") and out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
     let out_s = mk ~dims:[| 1 |] (tag ^ "outs") in
-    List.iter [ k; out_y; out_r; out_s ] ~f:materialize;
-    if materialize_all then List.iter [ y; r; s ] ~f:materialize;
+    let requests =
+      stored_nodes [ k; out_y; out_r; out_s ]
+      @ if materialize_all then stored_nodes [ y; r; s ] else []
+    in
     let i = sym () and j = sym () and s2 = sym () in
     let llc =
       List.reduce_exn ~f:seq
@@ -679,10 +700,10 @@ let case_nested_transitive_chain () =
         ]
     in
     let seed = [ (k, k_vals); (out_y, blank dim); (out_r, blank 1); (out_s, blank 1) ] in
-    (llc, y, r, s, seed, [ out_y; out_r; out_s ])
+    (requests, llc, y, r, s, seed, [ out_y; out_r; out_s ])
   in
-  let llc, y, r, s, seed, read = build ~tag:"ntc" ~materialize_all:false in
-  let o = optimize ~name:"cpse_ntc" llc in
+  let requests, llc, y, r, s, seed, read = build ~tag:"ntc" ~materialize_all:false in
+  let o = optimize ~requests ~name:"cpse_ntc" llc in
   p
     (label ^ ": y, r, and s all stay virtual with no surviving buffer reads")
     (known_virtual o y && known_virtual o r && known_virtual o s
@@ -690,9 +711,9 @@ let case_nested_transitive_chain () =
     && count_get o r = 0
     && count_get o s = 0);
   let got = execute ~name:"cpse_ntc" o ~seed ~read in
-  let llc_m, _, _, _, seed_m, read_m = build ~tag:"ntcm" ~materialize_all:true in
+  let requests, llc_m, _, _, _, seed_m, read_m = build ~tag:"ntcm" ~materialize_all:true in
   let got_m =
-    execute ~name:"cpse_ntcm" (optimize ~name:"cpse_ntcm" llc_m) ~seed:seed_m ~read:read_m
+    execute ~name:"cpse_ntcm" (optimize ~requests ~name:"cpse_ntcm" llc_m) ~seed:seed_m ~read:read_m
   in
   let gy, gr, gs = match got with [ a; b; c ] -> (a, b.(0), c.(0)) | _ -> assert false in
   p_all2 (label ^ ": y executes to k + 1") gy
@@ -720,9 +741,11 @@ let case_top_level_local_two_routines () =
     let w = mk ~dims:[| 1 |] (tag ^ "w") and y = mk (tag ^ "y") in
     let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
     let out_w = mk ~dims:[| 1 |] (tag ^ "outw") and out_y = mk (tag ^ "outy") in
-    List.iter [ x; k; out_w; out_y ] ~f:materialize;
-    virtualize tmp_tn;
-    if materialize_y then materialize y else Tn.set_observable y;
+    let requests =
+      stored_nodes [ x; k; out_w ]
+      @ inlined tmp_tn
+      @ if materialize_y then stored y else [ (y, Tn.Observe) ]
+    in
     let tmp = LL.get_scope tmp_tn in
     let i = sym () and j = sym () and s2 = sym () in
     let llc1 =
@@ -737,11 +760,11 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = loop_n s2 dim (set out_y [| iter s2 |] (get y [| iter s2 |])) in
-    (llc1, llc2, x, k, w, y, out_w, out_y)
+    (requests, llc1, llc2, x, k, w, y, out_w, out_y)
   in
-  let llc1, llc2, x, k, w, y, out_w, out_y = build ~tag:"tlr" ~materialize_y:false in
+  let requests, llc1, llc2, x, k, w, y, out_w, out_y = build ~tag:"tlr" ~materialize_y:false in
   let opt_ctx = LL.empty_optimize_ctx () in
-  let o1 = optimize_in opt_ctx ~name:"cpse_tlr_r1" llc1 in
+  let o1 = optimize_in ~requests opt_ctx ~name:"cpse_tlr_r1" llc1 in
   p
     (label
    ^ ": routine 1 commits observable y On_device (Observed_reader_reads_local) and keeps w virtual"
@@ -752,20 +775,24 @@ let case_top_level_local_two_routines () =
   p
     (label ^ ": routine 1 settles y On_device (not Local)")
     (known_non_virtual o1 y && not (known_local o1 y));
-  let o2 = optimize_in (linked_state ctx1 o1) ~name:"cpse_tlr_r2" llc2 in
+  let o2 = optimize_in ~requests:(stored out_y) (linked_state ctx1 o1) ~name:"cpse_tlr_r2" llc2 in
   p (label ^ ": routine 2 reads y from buffer") (count_get o2 y = 1);
   let got_y =
     List.hd_exn
       (execute ~ctx:ctx1 ~name:"cpse_tlr_r2" o2 ~seed:[ (out_y, blank dim) ] ~read:[ out_y ])
   in
 
-  let llc1m, llc2m, xm, km, _, _, out_wm, out_ym = build ~tag:"tlrm" ~materialize_y:true in
+  let requests, llc1m, llc2m, xm, km, _, _, out_wm, out_ym =
+    build ~tag:"tlrm" ~materialize_y:true
+  in
   let opt_ctx_m = LL.empty_optimize_ctx () in
-  let o1m = optimize_in opt_ctx_m ~name:"cpse_tlrm_r1" llc1m in
+  let o1m = optimize_in ~requests opt_ctx_m ~name:"cpse_tlrm_r1" llc1m in
   let ctx1m =
     run ~name:"cpse_tlrm_r1" o1m ~seed:[ (xm, [| 5. |]); (km, k_vals); (out_wm, blank 1) ]
   in
-  let o2m = optimize_in (linked_state ctx1m o1m) ~name:"cpse_tlrm_r2" llc2m in
+  let o2m =
+    optimize_in ~requests:(stored out_ym) (linked_state ctx1m o1m) ~name:"cpse_tlrm_r2" llc2m
+  in
   let got_ym =
     List.hd_exn
       (execute ~ctx:ctx1m ~name:"cpse_tlrm_r2" o2m ~seed:[ (out_ym, blank dim) ] ~read:[ out_ym ])
@@ -777,10 +804,13 @@ let case_top_level_local_two_routines () =
      #2): [materialize_observable_readers] rejects the incompatible placement in Routine 1 with
      [19:declare-local] instead of publishing a virtual template that [Context.observability] could
      misclassify as recomputable before Routine 2 fails. *)
-  let llc1_dv, _, _, _, _, y_dv, _, _ = build ~tag:"tlrdv" ~materialize_y:false in
-  virtualize y_dv;
+  let requests, llc1_dv, _, _, _, _, y_dv, _, _ = build ~tag:"tlrdv" ~materialize_y:false in
   let dv_r1_rejected =
-    match optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrdv_r1" llc1_dv with
+    match
+      optimize_in
+        ~requests:(requests @ inlined y_dv)
+        (LL.empty_optimize_ctx ()) ~name:"cpse_tlrdv_r1" llc1_dv
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -803,9 +833,11 @@ let case_top_level_local_two_routines () =
     let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
     let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid")
     and out_after = mk ~dims:[| 1 |] (tag ^ "outafter") in
-    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
-    virtualize tmp_tn;
-    if materialize_r then materialize r else Tn.set_observable r;
+    let requests =
+      stored_nodes [ k1; k2; out_mid ]
+      @ inlined tmp_tn
+      @ if materialize_r then stored r else [ (r, Tn.Observe) ]
+    in
     let tmp = LL.get_scope tmp_tn in
     let i = sym () and j1 = sym () and j2 = sym () in
     let llc1 =
@@ -823,12 +855,12 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
-    (llc1, llc2, k1, k2, y, r, out_mid, out_after)
+    (requests, llc1, llc2, k1, k2, y, r, out_mid, out_after)
   in
-  let tllc1, tllc2, tk1, tk2, ty, tr, tout_mid, tout_after =
+  let requests, tllc1, tllc2, tk1, tk2, ty, tr, tout_mid, tout_after =
     build_trans_obs ~tag:"tlrto" ~materialize_r:false
   in
-  let to1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrto_r1" tllc1 in
+  let to1 = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"cpse_tlrto_r1" tllc1 in
   p
     (label
    ^ ": transitive observable r commits On_device (Observed_reader_reads_local) after late y local \
@@ -840,7 +872,9 @@ let case_top_level_local_two_routines () =
   let tctx1 =
     run ~name:"cpse_tlrto_r1" to1 ~seed:[ (tk1, k_vals); (tk2, k2_tr_vals); (tout_mid, blank 1) ]
   in
-  let to2 = optimize_in (linked_state tctx1 to1) ~name:"cpse_tlrto_r2" tllc2 in
+  let to2 =
+    optimize_in ~requests:(stored tout_after) (linked_state tctx1 to1) ~name:"cpse_tlrto_r2" tllc2
+  in
   p (label ^ ": transitive observable R2 reads r from buffer") (count_get to2 tr = 1);
   let got_t =
     execute ~ctx:tctx1 ~name:"cpse_tlrto_r2" to2
@@ -848,15 +882,18 @@ let case_top_level_local_two_routines () =
       ~read:[ tout_mid; tout_after ]
   in
   let got_t_mid, got_t_after = match got_t with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
-  let tllc1m, tllc2m, tk1m, tk2m, _, _, tout_midm, tout_afterm =
+  let requests, tllc1m, tllc2m, tk1m, tk2m, _, _, tout_midm, tout_afterm =
     build_trans_obs ~tag:"tlrtom" ~materialize_r:true
   in
-  let to1m = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtom_r1" tllc1m in
+  let to1m = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtom_r1" tllc1m in
   let tctx1m =
     run ~name:"cpse_tlrtom_r1" to1m
       ~seed:[ (tk1m, k_vals); (tk2m, k2_tr_vals); (tout_midm, blank 1) ]
   in
-  let to2m = optimize_in (linked_state tctx1m to1m) ~name:"cpse_tlrtom_r2" tllc2m in
+  let to2m =
+    optimize_in ~requests:(stored tout_afterm) (linked_state tctx1m to1m) ~name:"cpse_tlrtom_r2"
+      tllc2m
+  in
   let got_tm =
     execute ~ctx:tctx1m ~name:"cpse_tlrtom_r2" to2m
       ~seed:[ (tout_afterm, blank 1) ]
@@ -872,10 +909,15 @@ let case_top_level_local_two_routines () =
     && Float.equal got_t_mid got_tm_mid
     && Float.equal got_t_after got_tm_after);
 
-  let tllc1_dv, _, _, _, _, tr_dv, _, _ = build_trans_obs ~tag:"tlrtodv" ~materialize_r:false in
-  virtualize tr_dv;
+  let requests, tllc1_dv, _, _, _, _, tr_dv, _, _ =
+    build_trans_obs ~tag:"tlrtodv" ~materialize_r:false
+  in
   let tr_dv_rejected =
-    match optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtodv_r1" tllc1_dv with
+    match
+      optimize_in
+        ~requests:(requests @ inlined tr_dv)
+        (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtodv_r1" tllc1_dv
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -891,12 +933,14 @@ let case_top_level_local_two_routines () =
      ([Observed_reader_reads_local]) in Routine 1, so declared-virtual observable [r] sees [y]'s
      planned persistent buffer, stays virtual, and Routine 2 reads the final buffered [y[0] + 1]
      ((k2[0] + 5) + 1) while R1's [out_mid] retains the pre-overwrite [k1[0] + 1]. *)
-  let tyllc1, tyllc2, tyk1, tyk2, tyy, tyr, tyout_mid, tyout_after =
+  let requests, tyllc1, tyllc2, tyk1, tyk2, tyy, tyr, tyout_mid, tyout_after =
     build_trans_obs ~tag:"tlrtoyo" ~materialize_r:false
   in
-  Tn.set_observable tyy;
-  virtualize tyr;
-  let tyo1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtoyo_r1" tyllc1 in
+  let tyo1 =
+    optimize_in
+      ~requests:(requests @ [ (tyy, Tn.Observe) ] @ inlined tyr)
+      (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtoyo_r1" tyllc1
+  in
   p
     (label
    ^ ": observable y commits On_device (Observed_reader_reads_local) so declared-virtual \
@@ -910,7 +954,10 @@ let case_top_level_local_two_routines () =
     run ~name:"cpse_tlrtoyo_r1" tyo1
       ~seed:[ (tyk1, k_vals); (tyk2, k2_tr_vals); (tyout_mid, blank 1) ]
   in
-  let tyo2 = optimize_in (linked_state tyctx1 tyo1) ~name:"cpse_tlrtoyo_r2" tyllc2 in
+  let tyo2 =
+    optimize_in ~requests:(stored tyout_after) (linked_state tyctx1 tyo1) ~name:"cpse_tlrtoyo_r2"
+      tyllc2
+  in
   p
     (label ^ ": R2 with observable y keeps r virtual and reads y from buffer")
     (known_virtual tyo2 tyr && count_get tyo2 tyr = 0 && count_get tyo2 tyy = 1);
@@ -924,7 +971,6 @@ let case_top_level_local_two_routines () =
   in
   let mat_ty_after =
     let km = mk "tlrtoyomk" and ym = mk "tlrtoyomy" and om = mk ~dims:[| 1 |] "tlrtoyomo" in
-    List.iter [ km; ym; om ] ~f:materialize;
     let j = sym () in
     let llc_m =
       seq
@@ -933,7 +979,7 @@ let case_top_level_local_two_routines () =
     in
     (List.hd_exn
        (execute ~name:"cpse_tlrtoyom"
-          (optimize ~name:"cpse_tlrtoyom" llc_m)
+          (optimize ~requests:(stored_nodes [ km; ym; om ]) ~name:"cpse_tlrtoyom" llc_m)
           ~seed:[ (km, k2_tr_vals); (om, blank 1) ]
           ~read:[ om ])).(0)
   in
@@ -959,10 +1005,12 @@ let case_top_level_local_two_routines () =
     let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
     let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid")
     and out_after = mk ~dims:[| 1 |] (tag ^ "outafter") in
-    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
-    virtualize tmp_tn;
-    Tn.set_observable r;
-    if declare_r_virtual then virtualize r;
+    let requests =
+      stored_nodes [ k1; k2; out_mid ]
+      @ inlined tmp_tn
+      @ [ (r, Tn.Observe) ]
+      @ if declare_r_virtual then inlined r else []
+    in
     let tmp = LL.get_scope tmp_tn in
     let i = sym () and j1 = sym () and j2 = sym () in
     let llc1 =
@@ -983,7 +1031,7 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
-    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
+    let o1 = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
     p
       (label ^ " (" ^ tag ^ "): R1 keeps observable r and y virtual when retained y[0] elides tmp")
       (known_virtual o1 r && known_virtual o1 y);
@@ -994,7 +1042,11 @@ let case_top_level_local_two_routines () =
         ~seed:[ (k1, k_vals); (k2, k2_tr_vals); (out_mid, blank 1) ]
     in
     let got_r_host = Ir.Ndarray.get_as_float (Context.to_host ctx1 r) [| 0 |] in
-    let o2 = optimize_in (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
+    let o2 =
+      optimize_in ~requests:(stored out_after) (linked_state ctx1 o1)
+        ~name:("cpse_" ^ tag ^ "_r2")
+        llc2
+    in
     p
       (label ^ " (" ^ tag ^ "): R2 inlines r and y cleanly without tmp")
       (known_virtual o2 r && known_virtual o2 y && count_get o2 r = 0 && count_get o2 y = 0);
@@ -1008,7 +1060,6 @@ let case_top_level_local_two_routines () =
     let got_mid, got_after = match got with [ a; b ] -> (a.(0), b.(0)) | _ -> assert false in
     let mat_after =
       let km = mk (tag ^ "mk2") and ym = mk (tag ^ "my") and om = mk ~dims:[| 1 |] (tag ^ "mo") in
-      List.iter [ km; ym; om ] ~f:materialize;
       let jm = sym () in
       let llc_m =
         seq
@@ -1019,7 +1070,7 @@ let case_top_level_local_two_routines () =
       (List.hd_exn
          (execute
             ~name:("cpse_" ^ tag ^ "m")
-            (optimize ~name:("cpse_" ^ tag ^ "m") llc_m)
+            (optimize ~requests:(stored_nodes [ km; ym; om ]) ~name:("cpse_" ^ tag ^ "m") llc_m)
             ~seed:[ (km, k2_ia_vals2); (om, blank 1) ]
             ~read:[ om ])).(0)
     in
@@ -1045,9 +1096,9 @@ let case_top_level_local_two_routines () =
     let y = mk (tag ^ "y") and r = mk ~dims:[| 1 |] (tag ^ "r") in
     let scratch = mk ~dims:[| 1 |] (tag ^ "sc") in
     let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid") in
-    List.iter [ k1; k2; out_mid ] ~f:materialize;
-    Tn.update_memory_mode scratch Never_virtual (Site "99:test-setup");
-    if materialize_r then materialize r else Tn.set_observable r;
+    let requests =
+      stored_nodes [ k1; k2; out_mid ] @ if materialize_r then stored r else [ (r, Tn.Observe) ]
+    in
     let i = sym () and j1 = sym () and j2 = sym () in
     let llc1 =
       List.reduce_exn ~f:seq
@@ -1066,12 +1117,15 @@ let case_top_level_local_two_routines () =
                (where_ (lt (embed j2) (ic 1)) (get k2 [| iter j2 |]) (get scratch [| fixed 0 |])));
         ]
     in
-    (k1, k2, r, out_mid, llc1)
+    (requests, scratch, k1, k2, r, out_mid, llc1)
   in
-  let k1_sc, k2_sc, r_sc, out_mid_sc, llc_sc =
+  let requests, scratch, k1_sc, k2_sc, r_sc, out_mid_sc, llc_sc =
     build_scratch_retained ~tag:"tlriasc" ~materialize_r:false
   in
-  let o_sc = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlriasc_r1" llc_sc in
+  let o_sc =
+    optimize_in ~requests ~never_virtual:[ scratch ] (LL.empty_optimize_ctx ())
+      ~name:"cpse_tlriasc_r1" llc_sc
+  in
   p
     (label
    ^ " (tlriasc): undecided observable r materializes when unselected arm of retained y reads \
@@ -1084,10 +1138,13 @@ let case_top_level_local_two_routines () =
   let got_r_sc = Ir.Ndarray.get_as_float (Context.to_host ctx_sc r_sc) [| 0 |] in
   let got_mid_sc = Ir.Ndarray.get_as_float (Context.to_host ctx_sc out_mid_sc) [| 0 |] in
   Context.release ctx_sc;
-  let k1_scm, k2_scm, r_scm, out_mid_scm, llc_scm =
+  let requests, scratch, k1_scm, k2_scm, r_scm, out_mid_scm, llc_scm =
     build_scratch_retained ~tag:"tlriascm" ~materialize_r:true
   in
-  let o_scm = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlriascm_r1" llc_scm in
+  let o_scm =
+    optimize_in ~requests ~never_virtual:[ scratch ] (LL.empty_optimize_ctx ())
+      ~name:"cpse_tlriascm_r1" llc_scm
+  in
   let ctx_scm =
     run ~name:"cpse_tlriascm_r1" o_scm
       ~seed:[ (k1_scm, k_vals); (k2_scm, k2_tr_vals); (r_scm, blank 1); (out_mid_scm, blank 1) ]
@@ -1115,10 +1172,12 @@ let case_top_level_local_two_routines () =
     let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
     let out_mid = mk ~dims:[| 1 |] (tag ^ "outmid")
     and out_after = mk ~dims:[| 1 |] (tag ^ "outafter") in
-    List.iter [ k1; k2; out_mid; out_after ] ~f:materialize;
-    virtualize tmp_tn;
-    Tn.set_observable r;
-    if declare_r_virtual then virtualize r;
+    let requests =
+      stored_nodes [ k1; k2; out_mid ]
+      @ inlined tmp_tn
+      @ [ (r, Tn.Observe) ]
+      @ if declare_r_virtual then inlined r else []
+    in
     let tmp = LL.get_scope tmp_tn in
     let i = sym () and j1 = sym () and j2 = sym () in
     let arm_scope =
@@ -1147,7 +1206,7 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
-    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
+    let o1 = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
     p
       (label ^ " (" ^ tag ^ "): R1 keeps observable r and y virtual when selected arm supplies tmp")
       (known_virtual o1 r && known_virtual o1 y);
@@ -1157,7 +1216,11 @@ let case_top_level_local_two_routines () =
         o1
         ~seed:[ (k1, k_vals); (k2, k2_tr_vals); (out_mid, blank 1) ]
     in
-    let o2 = optimize_in (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
+    let o2 =
+      optimize_in ~requests:(stored out_after) (linked_state ctx1 o1)
+        ~name:("cpse_" ^ tag ^ "_r2")
+        llc2
+    in
     p
       (label ^ " (" ^ tag ^ "): R2 without top-level tmp inlines r and y cleanly")
       (known_virtual o2 r && known_virtual o2 y && count_get o2 r = 0 && count_get o2 y = 0);
@@ -1172,7 +1235,6 @@ let case_top_level_local_two_routines () =
     let mat_after =
       let km = mk (tag ^ "mk2") and tm = mk ~dims:[| 1 |] (tag ^ "mt") in
       let ym = mk ~dims:[| 1 |] (tag ^ "my") and om = mk ~dims:[| 1 |] (tag ^ "mo") in
-      List.iter [ km; tm; ym; om ] ~f:materialize;
       let llc_m =
         List.reduce_exn ~f:seq
           [
@@ -1187,7 +1249,7 @@ let case_top_level_local_two_routines () =
       (List.hd_exn
          (execute
             ~name:("cpse_" ^ tag ^ "m")
-            (optimize ~name:("cpse_" ^ tag ^ "m") llc_m)
+            (optimize ~requests:(stored_nodes [ km; tm; ym; om ]) ~name:("cpse_" ^ tag ^ "m") llc_m)
             ~seed:[ (km, k2_ia_vals2); (om, blank 1) ]
             ~read:[ om ])).(0)
     in
@@ -1210,8 +1272,6 @@ let case_top_level_local_two_routines () =
   let wu = mk ~dims:[| 1 |] "tlruw" and yu = mk "tlruy" in
   let tmp_u_tn = mk ~dims:[| 1 |] "tlrutmp" and out_wu = mk ~dims:[| 1 |] "tlruoutw" in
   let out_yu = mk "tlruouty" in
-  List.iter [ xu; ku; out_wu; out_yu ] ~f:materialize;
-  virtualize tmp_u_tn;
   let tmp_u = LL.get_scope tmp_u_tn in
   let iu = sym () and ju = sym () and su2 = sym () in
   let llc_u =
@@ -1227,10 +1287,14 @@ let case_top_level_local_two_routines () =
         ])
   in
   let llc_u2 = loop_n su2 dim (set out_yu [| iter su2 |] (get yu [| iter su2 |])) in
-  let ou, ou_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlru" llc_u in
+  let ou, ou_next =
+    optimize_chain
+      ~requests:(stored_nodes [ xu; ku; out_wu ] @ inlined tmp_u_tn)
+      (LL.empty_optimize_ctx ()) ~name:"cpse_tlru" llc_u
+  in
   p (label ^ ": unread unobservable y stays virtual in R1") (known_virtual ou yu);
   let u2_rejected =
-    match optimize_in ou_next ~name:"cpse_tlru_r2" llc_u2 with
+    match optimize_in ~requests:(stored out_yu) ou_next ~name:"cpse_tlru_r2" llc_u2 with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -1243,7 +1307,6 @@ let case_top_level_local_two_routines () =
   (* Superseding [yu] in Routine 2 with [Zero_out] + a fresh write drops the inherited [Get_local
      tmp_u] requirement, so Routine 2 compiles and executes cleanly without declaring [tmp_u]. *)
   let k2u = mk "tlruk2" and out_yu_sup = mk "tlruoutysup" in
-  List.iter [ k2u; out_yu_sup ] ~f:materialize;
   let ju2 = sym () and su3 = sym () in
   let llc_u_sup =
     List.reduce_exn ~f:seq
@@ -1253,7 +1316,9 @@ let case_top_level_local_two_routines () =
         loop_n su3 dim (set out_yu_sup [| iter su3 |] (get yu [| iter su3 |]));
       ]
   in
-  let ou_sup = optimize_in ou_next ~name:"cpse_tlru_sup" llc_u_sup in
+  let ou_sup =
+    optimize_in ~requests:(stored k2u @ stored out_yu_sup) ou_next ~name:"cpse_tlru_sup" llc_u_sup
+  in
   p
     (label ^ ": R2 superseding unread unobservable y without tmp inlines cleanly")
     (known_virtual ou_sup yu && count_get ou_sup yu = 0);
@@ -1265,7 +1330,6 @@ let case_top_level_local_two_routines () =
          ~read:[ out_yu_sup ])
   in
   let yu_m = mk "tlruym" and k2u_m = mk "tlruk2m" and out_yu_sup_m = mk "tlruoutysupm" in
-  List.iter [ yu_m; k2u_m; out_yu_sup_m ] ~f:materialize;
   let ju2m = sym () and su3m = sym () in
   let llc_u_sup_m =
     List.reduce_exn ~f:seq
@@ -1278,7 +1342,9 @@ let case_top_level_local_two_routines () =
   let got_sup_m =
     List.hd_exn
       (execute ~name:"cpse_tlru_supm"
-         (optimize ~name:"cpse_tlru_supm" llc_u_sup_m)
+         (optimize
+            ~requests:(stored_nodes [ yu_m; k2u_m; out_yu_sup_m ])
+            ~name:"cpse_tlru_supm" llc_u_sup_m)
          ~seed:[ (k2u_m, k2_vals); (out_yu_sup_m, blank dim) ]
          ~read:[ out_yu_sup_m ])
   in
@@ -1294,7 +1360,6 @@ let case_top_level_local_two_routines () =
   (* Consumer [Local_scope] supplying [tmp_u] keeps [yu] in scope for inherited replay without a
      top-level [Declare_local tmp_u] in Routine 2. *)
   let out_yu_sc = mk ~dims:[| 1 |] "tlruoutysc" in
-  materialize out_yu_sc;
   let llc_u_sc =
     set out_yu_sc
       [| fixed 0 |]
@@ -1303,7 +1368,7 @@ let case_top_level_local_two_routines () =
          tmp_u
          (seq (LL.Set_local (tmp_u, c 5.)) (LL.Set_local (tmp_u, get yu [| fixed 0 |]))))
   in
-  let ou_sc = optimize_in ou_next ~name:"cpse_tlru_sc" llc_u_sc in
+  let ou_sc = optimize_in ~requests:(stored out_yu_sc) ou_next ~name:"cpse_tlru_sc" llc_u_sc in
   p
     (label ^ ": R2 Local_scope supplying tmp_u inlines inherited y cleanly")
     (known_virtual ou_sc yu && count_get ou_sc yu = 0);
@@ -1316,7 +1381,6 @@ let case_top_level_local_two_routines () =
   let mat_add_k ~tag ~v =
     let km = mk (tag ^ "k") and tm = mk ~dims:[| 1 |] (tag ^ "t") in
     let ym = mk ~dims:[| 1 |] (tag ^ "y") and om = mk ~dims:[| 1 |] (tag ^ "o") in
-    List.iter [ km; tm; ym; om ] ~f:materialize;
     let llc_m =
       List.reduce_exn ~f:seq
         [
@@ -1327,7 +1391,7 @@ let case_top_level_local_two_routines () =
     in
     (List.hd_exn
        (execute ~name:("cpse_" ^ tag)
-          (optimize ~name:("cpse_" ^ tag) llc_m)
+          (optimize ~requests:(stored_nodes [ km; tm; ym; om ]) ~name:("cpse_" ^ tag) llc_m)
           ~seed:[ (km, k_vals); (om, blank 1) ]
           ~read:[ om ])).(0)
   in
@@ -1339,8 +1403,6 @@ let case_top_level_local_two_routines () =
   (* Consumer [Local_scope] whose body declares [tmp_u] via [Declare_local] also supplies [tmp_u] in
      scope for inherited replay. *)
   let res_sc_tn = mk ~dims:[| 1 |] "tlruressc" and out_yu_sc2 = mk ~dims:[| 1 |] "tlruoutysc2" in
-  materialize out_yu_sc2;
-  virtualize res_sc_tn;
   let res_sc = LL.get_scope res_sc_tn in
   let llc_u_sc2 =
     set out_yu_sc2
@@ -1351,7 +1413,11 @@ let case_top_level_local_two_routines () =
          (List.reduce_exn ~f:seq
             (define_local tmp_u (c 9.) @ [ LL.Set_local (res_sc, get yu [| fixed 0 |]) ])))
   in
-  let ou_sc2 = optimize_in ou_next ~name:"cpse_tlru_sc2" llc_u_sc2 in
+  let ou_sc2 =
+    optimize_in
+      ~requests:(stored out_yu_sc2 @ inlined res_sc_tn)
+      ou_next ~name:"cpse_tlru_sc2" llc_u_sc2
+  in
   p
     (label ^ ": R2 Local_scope declaring tmp_u in body inlines inherited y cleanly")
     (known_virtual ou_sc2 yu && count_get ou_sc2 yu = 0);
@@ -1371,8 +1437,6 @@ let case_top_level_local_two_routines () =
      before [Declare_local tmp_u] in the same body must be refused with [19:declare-local]. *)
   let res_sc_rev_tn = mk ~dims:[| 1 |] "tlruresscrev"
   and out_yu_sc_rev = mk ~dims:[| 1 |] "tlruoutyscrev" in
-  materialize out_yu_sc_rev;
-  virtualize res_sc_rev_tn;
   let res_sc_rev = LL.get_scope res_sc_rev_tn in
   let llc_u_sc_rev =
     set out_yu_sc_rev
@@ -1384,7 +1448,11 @@ let case_top_level_local_two_routines () =
             (LL.Set_local (res_sc_rev, get yu [| fixed 0 |]) :: define_local tmp_u (c 9.))))
   in
   let sc_rev_rejected =
-    match optimize_in ou_next ~name:"cpse_tlru_screv" llc_u_sc_rev with
+    match
+      optimize_in
+        ~requests:(stored out_yu_sc_rev @ inlined res_sc_rev_tn)
+        ou_next ~name:"cpse_tlru_screv" llc_u_sc_rev
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -1406,13 +1474,14 @@ let case_top_level_local_two_routines () =
       (seq (LL.Set_local (tmp_u, c 5.)) (LL.Set_local (tmp_u, add (LL.Get_local tmp_u) (c 1.))))
   in
   let out_sib1 = mk ~dims:[| 1 |] "tlruoutsib1" and out_sib2 = mk ~dims:[| 1 |] "tlruoutsib2" in
-  List.iter [ out_sib1; out_sib2 ] ~f:materialize;
   let llc_sib =
     seq
       (set out_sib1 [| fixed 0 |] (add (sib_scope ()) (get yu [| fixed 0 |])))
       (set out_sib2 [| fixed 0 |] (add (get yu [| fixed 0 |]) (sib_scope ())))
   in
-  let o_sib = optimize_in ou_next ~name:"cpse_tlru_sib" llc_sib in
+  let o_sib =
+    optimize_in ~requests:(stored out_sib1 @ stored out_sib2) ou_next ~name:"cpse_tlru_sib" llc_sib
+  in
   p
     (label ^ ": R2 sibling Local_scope supplying tmp_u inlines inherited y cleanly")
     (known_virtual o_sib yu && count_get o_sib yu = 0);
@@ -1426,7 +1495,6 @@ let case_top_level_local_two_routines () =
   let mat_sib =
     let km = mk "tlrusibmk" and tm = mk ~dims:[| 1 |] "tlrusibmt" in
     let ym = mk ~dims:[| 1 |] "tlrusibmy" and om = mk ~dims:[| 1 |] "tlrusibmo" in
-    List.iter [ km; tm; ym; om ] ~f:materialize;
     let llc_m =
       List.reduce_exn ~f:seq
         [
@@ -1438,7 +1506,7 @@ let case_top_level_local_two_routines () =
     in
     (List.hd_exn
        (execute ~name:"cpse_tlru_sibm"
-          (optimize ~name:"cpse_tlru_sibm" llc_m)
+          (optimize ~requests:(stored_nodes [ km; tm; ym; om ]) ~name:"cpse_tlru_sibm" llc_m)
           ~seed:[ (km, k_vals); (om, blank 1) ]
           ~read:[ om ])).(0)
   in
@@ -1454,14 +1522,17 @@ let case_top_level_local_two_routines () =
      inlining at the read site in both operand orders against [mat_sib]. *)
   let out_sib_fp1 = mk ~dims:[| 1 |] "tlruoutsibfp1"
   and out_sib_fp2 = mk ~dims:[| 1 |] "tlruoutsibfp2" in
-  List.iter [ out_sib_fp1; out_sib_fp2 ] ~f:materialize;
   let llc_sib_fp =
     seq
       (set out_sib_fp1 [| fixed 0 |] (add (sib_scope ()) (get yu [| fixed 0 |])))
       (set out_sib_fp2 [| fixed 0 |] (add (get yu [| fixed 0 |]) (sib_scope ())))
   in
   let fp_ctx = LL.decide_search ou_next [ (yu, Tn.Search_request.Footprint) ] in
-  let o_sib_fp = optimize_in fp_ctx ~name:"cpse_tlru_sib_fp" llc_sib_fp in
+  let o_sib_fp =
+    optimize_in
+      ~requests:(stored out_sib_fp1 @ stored out_sib_fp2)
+      fp_ctx ~name:"cpse_tlru_sib_fp" llc_sib_fp
+  in
   p
     (label ^ ": R2 footprint preference on sibling-bound inherited y falls back to clean inlining")
     (known_virtual o_sib_fp yu && count_get o_sib_fp yu = 0);
@@ -1489,9 +1560,9 @@ let case_top_level_local_two_routines () =
     let k = mk ~dims:[| 2 |] (tag ^ "k") in
     let r = mk ~dims:[| 2 |] (tag ^ "r") and tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
     let out_r = mk ~dims:[| 1 |] (tag ^ "outr") in
-    List.iter [ k; out_r ] ~f:materialize;
-    virtualize tmp_tn;
-    if materialize_r then materialize r else Tn.set_observable r;
+    let requests =
+      stored_nodes [ k ] @ inlined tmp_tn @ if materialize_r then stored r else [ (r, Tn.Observe) ]
+    in
     let tmp = LL.get_scope tmp_tn in
     let i = sym () in
     let cond_scope =
@@ -1513,10 +1584,12 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = set out_r [| fixed 0 |] (get r [| fixed 1 |]) in
-    (llc1, llc2, k, r, out_r)
+    (requests, llc1, llc2, k, r, out_r)
   in
-  let cb_llc1, cb_llc2, cb_k, cb_r, cb_out = build_cond_binder ~tag:"tlrcb" ~materialize_r:false in
-  let cb_o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcb_r1" cb_llc1 in
+  let requests, cb_llc1, cb_llc2, cb_k, cb_r, cb_out =
+    build_cond_binder ~tag:"tlrcb" ~materialize_r:false
+  in
+  let cb_o1 = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcb_r1" cb_llc1 in
   p
     (label
    ^ ": observable r with one-arm Where Local_scope commits On_device (Observed_reader_reads_local)"
@@ -1526,7 +1599,9 @@ let case_top_level_local_two_routines () =
     && known_non_virtual cb_o1 cb_r
     && not (known_local cb_o1 cb_r));
   let cb_ctx1 = run ~name:"cpse_tlrcb_r1" cb_o1 ~seed:[ (cb_k, cb_k_vals) ] in
-  let cb_o2 = optimize_in (linked_state cb_ctx1 cb_o1) ~name:"cpse_tlrcb_r2" cb_llc2 in
+  let cb_o2 =
+    optimize_in ~requests:(stored cb_out) (linked_state cb_ctx1 cb_o1) ~name:"cpse_tlrcb_r2" cb_llc2
+  in
   p
     (label ^ ": R2 reading false-arm cell r[1] without tmp reads from buffer")
     (count_get cb_o2 cb_r = 1);
@@ -1536,10 +1611,15 @@ let case_top_level_local_two_routines () =
           ~seed:[ (cb_out, blank 1) ]
           ~read:[ cb_out ])).(0)
   in
-  let cb_llc1m, cb_llc2m, cb_km, _, cb_outm = build_cond_binder ~tag:"tlrcbm" ~materialize_r:true in
-  let cb_o1m = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcbm_r1" cb_llc1m in
+  let requests, cb_llc1m, cb_llc2m, cb_km, _, cb_outm =
+    build_cond_binder ~tag:"tlrcbm" ~materialize_r:true
+  in
+  let cb_o1m = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcbm_r1" cb_llc1m in
   let cb_ctx1m = run ~name:"cpse_tlrcbm_r1" cb_o1m ~seed:[ (cb_km, cb_k_vals) ] in
-  let cb_o2m = optimize_in (linked_state cb_ctx1m cb_o1m) ~name:"cpse_tlrcbm_r2" cb_llc2m in
+  let cb_o2m =
+    optimize_in ~requests:(stored cb_outm) (linked_state cb_ctx1m cb_o1m) ~name:"cpse_tlrcbm_r2"
+      cb_llc2m
+  in
   let got_cbm =
     (List.hd_exn
        (execute ~ctx:cb_ctx1m ~name:"cpse_tlrcbm_r2" cb_o2m
@@ -1556,13 +1636,14 @@ let case_top_level_local_two_routines () =
      [19:declare-local]. *)
   let flag = mk ~dims:[| 1 |] "tlruflag" and out_arm = mk ~dims:[| 1 |] "tlruoutarm" in
   let out_arm_out = mk ~dims:[| 1 |] "tlruoutarmout" in
-  List.iter [ flag; out_arm; out_arm_out ] ~f:materialize;
   let llc_in_arm =
     set out_arm
       [| fixed 0 |]
       (where_ (get flag [| fixed 0 |]) (add (sib_scope ()) (get yu [| fixed 0 |])) (c 0.))
   in
-  let o_arm = optimize_in ou_next ~name:"cpse_tlru_arm" llc_in_arm in
+  let o_arm =
+    optimize_in ~requests:(stored flag @ stored out_arm) ou_next ~name:"cpse_tlru_arm" llc_in_arm
+  in
   p
     (label ^ ": R2 intra-arm sibling Local_scope inside undecided Where inlines inherited y cleanly")
     (known_virtual o_arm yu && count_get o_arm yu = 0);
@@ -1581,7 +1662,11 @@ let case_top_level_local_two_routines () =
       (add (where_ (get flag [| fixed 0 |]) (sib_scope ()) (c 0.)) (get yu [| fixed 0 |]))
   in
   let out_arm_rejected =
-    match optimize_in ou_next ~name:"cpse_tlru_arm_out" llc_out_arm with
+    match
+      optimize_in
+        ~requests:(stored flag @ stored out_arm_out)
+        ou_next ~name:"cpse_tlru_arm_out" llc_out_arm
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -1595,7 +1680,6 @@ let case_top_level_local_two_routines () =
   (* Statically open gate (Codex round 10): [Relu_gate(1., sib_scope ()) + yu[0]] provably evaluates
      its second operand, so [sib_scope ()] binds [tmp_u] for sibling [yu[0]] in the shared block. *)
   let out_open_gate = mk ~dims:[| 1 |] "tlruoutog" in
-  materialize out_open_gate;
   let llc_open_gate =
     set out_open_gate
       [| fixed 0 |]
@@ -1603,7 +1687,9 @@ let case_top_level_local_two_routines () =
          (LL.Binop (Ir.Ops.Relu_gate, (c 1., Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
          (get yu [| fixed 0 |]))
   in
-  let o_open_gate = optimize_in ou_next ~name:"cpse_tlru_og" llc_open_gate in
+  let o_open_gate =
+    optimize_in ~requests:(stored out_open_gate) ou_next ~name:"cpse_tlru_og" llc_open_gate
+  in
   p
     (label ^ ": R2 statically open Relu_gate sibling Local_scope inlines inherited y cleanly")
     (known_virtual o_open_gate yu && count_get o_open_gate yu = 0);
@@ -1621,7 +1707,6 @@ let case_top_level_local_two_routines () =
      yu[0]] provably satisfies [0 < 0.5 < 1], so [sib_scope ()] binds [tmp_u] for sibling [yu[0]] in
      the shared block. *)
   let out_open_sat01 = mk ~dims:[| 1 |] "tlruoutogs01" in
-  materialize out_open_sat01;
   let llc_open_sat01 =
     set out_open_sat01
       [| fixed 0 |]
@@ -1629,7 +1714,9 @@ let case_top_level_local_two_routines () =
          (LL.Binop (Ir.Ops.Satur01_gate, (c 0.5, Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
          (get yu [| fixed 0 |]))
   in
-  let o_open_sat01 = optimize_in ou_next ~name:"cpse_tlru_ogs01" llc_open_sat01 in
+  let o_open_sat01 =
+    optimize_in ~requests:(stored out_open_sat01) ou_next ~name:"cpse_tlru_ogs01" llc_open_sat01
+  in
   p
     (label ^ ": R2 statically open Satur01_gate sibling Local_scope inlines inherited y cleanly")
     (known_virtual o_open_sat01 yu && count_get o_open_sat01 yu = 0);
@@ -1650,7 +1737,6 @@ let case_top_level_local_two_routines () =
      [0x1p-126 -. 3. *. 0x1p-151] rounds to an f32 subnormal and refuses for FTZ soundness. *)
   let check_single_sat01_open ~tag ~desc gate_const =
     let out_tn = mk ~dims:[| 1 |] ("tlruout" ^ tag) in
-    materialize out_tn;
     let llc =
       set out_tn
         [| fixed 0 |]
@@ -1659,7 +1745,7 @@ let case_top_level_local_two_routines () =
               (Ir.Ops.Satur01_gate, (c gate_const, Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
            (get yu [| fixed 0 |]))
     in
-    let o = optimize_in ou_next ~name:("cpse_" ^ tag) llc in
+    let o = optimize_in ~requests:(stored out_tn) ou_next ~name:("cpse_" ^ tag) llc in
     p
       (label ^ ": R2 Satur01_gate (" ^ desc ^ ") inlines inherited y cleanly")
       (known_virtual o yu && count_get o yu = 0);
@@ -1675,7 +1761,6 @@ let case_top_level_local_two_routines () =
   in
   let check_single_sat01_refused ~tag ~desc ~expect_shut_mat gate_const =
     let out_tn = mk ~dims:[| 1 |] ("tlruout" ^ tag) in
-    materialize out_tn;
     let llc =
       set out_tn
         [| fixed 0 |]
@@ -1685,7 +1770,7 @@ let case_top_level_local_two_routines () =
            (get yu [| fixed 0 |]))
     in
     let refused =
-      match optimize_in ou_next ~name:("cpse_" ^ tag) llc with
+      match optimize_in ~requests:(stored out_tn) ou_next ~name:("cpse_" ^ tag) llc with
       | _ -> false
       | exception Utils.User_error msg ->
           String.is_substring msg ~substring:"19:declare-local"
@@ -1693,10 +1778,9 @@ let case_top_level_local_two_routines () =
                ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
     in
     p (label ^ ": R2 Satur01_gate (" ^ desc ^ ") refuses with 19:declare-local") refused;
-    if expect_shut_mat then (
+    if expect_shut_mat then
       let km = mk (tag ^ "mk") and tm = mk ~dims:[| 1 |] (tag ^ "mt") in
       let ym = mk ~dims:[| 1 |] (tag ^ "my") and om = mk ~dims:[| 1 |] (tag ^ "mo") in
-      List.iter [ km; tm; ym; om ] ~f:materialize;
       let llc_m =
         List.reduce_exn ~f:seq
           [
@@ -1717,13 +1801,16 @@ let case_top_level_local_two_routines () =
         (List.hd_exn
            (execute
               ~name:("cpse_" ^ tag ^ "_mat")
-              (optimize ~name:("cpse_" ^ tag ^ "_mat") llc_m)
+              (optimize
+                 ~requests:(stored_nodes [ km; tm; ym; om ])
+                 ~name:("cpse_" ^ tag ^ "_mat")
+                 llc_m)
               ~seed:[ (km, k_vals); (om, blank 1) ]
               ~read:[ om ])).(0)
       in
       p
         (label ^ ": R2 Satur01_gate (" ^ desc ^ ") materialized twin closes gate (mat_sib - 6.)")
-        (Float.equal got_mat (mat_sib -. 6.) && Float.equal got_mat (6. +. k_vals.(0))))
+        (Float.equal got_mat (mat_sib -. 6.) && Float.equal got_mat (6. +. k_vals.(0)))
   in
   check_single_sat01_open ~tag:"tlrus01rnd" ~desc:"single 1 - 3*2^-26 rounds below 1"
     (1. -. (3. *. 0x1p-26));
@@ -1746,8 +1833,6 @@ let case_top_level_local_two_routines () =
     let mk_p = node_factory ~prec ~first_id ~dims:[| 1 |] () in
     let kp = mk_p (prefix ^ "k") and yp = mk_p (prefix ^ "y") in
     let tmp_p_tn = mk_p (prefix ^ "tmp") in
-    materialize kp;
-    virtualize tmp_p_tn;
     let tmp_p = LL.get_scope tmp_p_tn in
     let kp_vals = [| 4. |] in
     let llc_r1 =
@@ -1756,7 +1841,11 @@ let case_top_level_local_two_routines () =
         @ [ set yp [| fixed 0 |] (add_own (LL.Get_local tmp_p) (get kp [| fixed 0 |])) ])
     in
     let _, ou_p_next =
-      optimize_chain (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ prefix ^ "_r1") llc_r1
+      optimize_chain
+        ~requests:(stored kp @ inlined tmp_p_tn)
+        (LL.empty_optimize_ctx ())
+        ~name:("cpse_" ^ prefix ^ "_r1")
+        llc_r1
     in
     let sib_scope_p () =
       scope_of
@@ -1770,7 +1859,6 @@ let case_top_level_local_two_routines () =
     let mat_p =
       let km = mk_p (prefix ^ "mk") and tm = mk_p (prefix ^ "mt") in
       let ym = mk_p (prefix ^ "my") and om = mk_p (prefix ^ "mo") in
-      List.iter [ km; tm; ym; om ] ~f:materialize;
       let llc_m =
         List.reduce_exn ~f:seq
           [
@@ -1783,13 +1871,15 @@ let case_top_level_local_two_routines () =
       (List.hd_exn
          (execute
             ~name:("cpse_" ^ prefix ^ "_m")
-            (optimize ~name:("cpse_" ^ prefix ^ "_m") llc_m)
+            (optimize
+               ~requests:(stored_nodes [ km; tm; ym; om ])
+               ~name:("cpse_" ^ prefix ^ "_m")
+               llc_m)
             ~seed:[ (km, kp_vals); (om, blank 1) ]
             ~read:[ om ])).(0)
     in
     List.iter open_cases ~f:(fun (tag, desc, gate_const) ->
         let out_tn = mk_p (prefix ^ "o" ^ tag) in
-        materialize out_tn;
         let llc =
           set out_tn
             [| fixed 0 |]
@@ -1797,7 +1887,9 @@ let case_top_level_local_two_routines () =
                (binop_own Ir.Ops.Satur01_gate (c gate_const) (sib_scope_p ()))
                (get yp [| fixed 0 |]))
         in
-        let o = optimize_in ou_p_next ~name:("cpse_" ^ prefix ^ tag) llc in
+        let o =
+          optimize_in ~requests:(stored out_tn) ou_p_next ~name:("cpse_" ^ prefix ^ tag) llc
+        in
         p
           (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc ^ ") inlines inherited y cleanly")
           (known_virtual o yp && count_get o yp = 0);
@@ -1814,7 +1906,6 @@ let case_top_level_local_two_routines () =
           (Float.equal got mat_p && Float.equal got expected));
     List.iter refused_cases ~f:(fun (tag, desc, expect_shut_mat, gate_const) ->
         let out_tn = mk_p (prefix ^ "o" ^ tag) in
-        materialize out_tn;
         let llc =
           set out_tn
             [| fixed 0 |]
@@ -1823,7 +1914,9 @@ let case_top_level_local_two_routines () =
                (get yp [| fixed 0 |]))
         in
         let refused =
-          match optimize_in ou_p_next ~name:("cpse_" ^ prefix ^ tag) llc with
+          match
+            optimize_in ~requests:(stored out_tn) ou_p_next ~name:("cpse_" ^ prefix ^ tag) llc
+          with
           | _ -> false
           | exception Utils.User_error msg ->
               String.is_substring msg ~substring:"19:declare-local"
@@ -1834,10 +1927,9 @@ let case_top_level_local_two_routines () =
           (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc
          ^ ") refuses with 19:declare-local")
           refused;
-        if expect_shut_mat then (
+        if expect_shut_mat then
           let km = mk_p (prefix ^ tag ^ "mk") and tm = mk_p (prefix ^ tag ^ "mt") in
           let ym = mk_p (prefix ^ tag ^ "my") and om = mk_p (prefix ^ tag ^ "mo") in
-          List.iter [ km; tm; ym; om ] ~f:materialize;
           let llc_m =
             List.reduce_exn ~f:seq
               [
@@ -1855,14 +1947,17 @@ let case_top_level_local_two_routines () =
             (List.hd_exn
                (execute
                   ~name:("cpse_" ^ prefix ^ tag ^ "_mat")
-                  (optimize ~name:("cpse_" ^ prefix ^ tag ^ "_mat") llc_m)
+                  (optimize
+                     ~requests:(stored_nodes [ km; tm; ym; om ])
+                     ~name:("cpse_" ^ prefix ^ tag ^ "_mat")
+                     llc_m)
                   ~seed:[ (km, kp_vals); (om, blank 1) ]
                   ~read:[ om ])).(0)
           in
           p
             (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc
            ^ ") materialized twin closes gate (mat - 6.)")
-            (Float.equal got_mat (mat_p -. 6.) && Float.equal got_mat (6. +. kp_vals.(0)))))
+            (Float.equal got_mat (mat_p -. 6.) && Float.equal got_mat (6. +. kp_vals.(0))))
   in
   check_narrow_sat01 ~prec:Ir.Ops.half ~first_id:15950 ~prefix:"tlruh" ~prec_label:"half"
     ~open_cases:
@@ -1904,12 +1999,10 @@ let case_top_level_local_two_routines () =
   let build_i32_open_gate ~tag ~materialize_y =
     let k_i32 = mk_i32 (tag ^ "k") and y_i32 = mk_i32 (tag ^ "y") in
     let out_i32 = mk_i32 (tag ^ "out") and tmp_i32_tn = mk_i32 (tag ^ "tmp") in
-    List.iter [ k_i32; out_i32 ] ~f:materialize;
-    if materialize_y then materialize y_i32
-    else (
-      virtualize y_i32;
-      Tn.set_observable y_i32);
-    virtualize tmp_i32_tn;
+    let requests =
+      stored k_i32 @ inlined tmp_i32_tn
+      @ if materialize_y then stored y_i32 else inlined y_i32 @ [ (y_i32, Tn.Observe) ]
+    in
     let tmp_i32 = LL.get_scope tmp_i32_tn in
     let tmp_scope =
       scope_of
@@ -1923,20 +2016,22 @@ let case_top_level_local_two_routines () =
         (add_own (binop_own Ir.Ops.Relu_gate (c 16777217.) tmp_scope) (LL.Get_local tmp_i32))
     in
     let llc_r2 = set out_i32 [| fixed 0 |] (get y_i32 [| fixed 0 |]) in
-    (k_i32, y_i32, out_i32, llc_r1, llc_r2)
+    (requests, k_i32, y_i32, out_i32, llc_r1, llc_r2)
   in
-  let k_i32, y_i32, out_i32, llc_i32_r1, llc_i32_r2 =
+  let requests, k_i32, y_i32, out_i32, llc_i32_r1, llc_i32_r2 =
     build_i32_open_gate ~tag:"tlruogi32" ~materialize_y:false
   in
   let o_i32_r1, o_i32_r1_next =
-    optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_r1" llc_i32_r1
+    optimize_chain ~requests (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_r1" llc_i32_r1
   in
   p
     (label
    ^ ": mixed-precision int32 observable Relu_gate(16777217, Local_scope tmp) + tmp stays virtual \
       in R1")
     (known_virtual o_i32_r1 y_i32);
-  let o_i32_r2 = optimize_in o_i32_r1_next ~name:"cpse_tlru_ogi32_r2" llc_i32_r2 in
+  let o_i32_r2 =
+    optimize_in ~requests:(stored out_i32) o_i32_r1_next ~name:"cpse_tlru_ogi32_r2" llc_i32_r2
+  in
   p
     (label ^ ": mixed-precision int32 observable Relu_gate(16777217, ...) inlines cleanly in R2")
     (known_virtual o_i32_r2 y_i32 && count_get o_i32_r2 y_i32 = 0);
@@ -1946,15 +2041,18 @@ let case_top_level_local_two_routines () =
           ~seed:[ (k_i32, [| 11. |]); (out_i32, blank 1) ]
           ~read:[ out_i32 ])).(0)
   in
-  let k_i32_m, y_i32_m, out_i32_m, llc_i32_m1, llc_i32_m2 =
+  let requests, k_i32_m, y_i32_m, out_i32_m, llc_i32_m1, llc_i32_m2 =
     build_i32_open_gate ~tag:"tlruogi32m" ~materialize_y:true
   in
-  let o_i32_m1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_m1" llc_i32_m1 in
+  let o_i32_m1 =
+    optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_m1" llc_i32_m1
+  in
   let ctx_i32_m =
     run ~name:"cpse_tlru_ogi32_m1" o_i32_m1 ~seed:[ (k_i32_m, [| 11. |]); (y_i32_m, blank 1) ]
   in
   let o_i32_m2 =
-    optimize_in (linked_state ctx_i32_m o_i32_m1) ~name:"cpse_tlru_ogi32_m2" llc_i32_m2
+    optimize_in ~requests:(stored out_i32_m) (linked_state ctx_i32_m o_i32_m1)
+      ~name:"cpse_tlru_ogi32_m2" llc_i32_m2
   in
   let mat_i32 =
     (List.hd_exn
@@ -1969,9 +2067,8 @@ let case_top_level_local_two_routines () =
   (* [If] condition [Local_scope] supplying [tmp_u] for the guarded body (emitted in one enclosing
      block by [C_syntax.pp_ll]). *)
   let out_if = mk ~dims:[| 1 |] "tlruoutif" in
-  materialize out_if;
   let llc_if = if_ (sib_scope ()) (set out_if [| fixed 0 |] (get yu [| fixed 0 |])) in
-  let o_if = optimize_in ou_next ~name:"cpse_tlru_if" llc_if in
+  let o_if = optimize_in ~requests:(stored out_if) ou_next ~name:"cpse_tlru_if" llc_if in
   p
     (label ^ ": R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body")
     (known_virtual o_if yu && count_get o_if yu = 0);
@@ -1991,8 +2088,6 @@ let case_top_level_local_two_routines () =
      [c.init] is NOT in scope inside [body] and reading [yu] there must be refused with
      [19:declare-local]. *)
   let scan_acc_tn = mk ~dims:[| 1 |] "tlruscanacc" and out_scan = mk ~dims:[| 1 |] "tlruoutscan" in
-  materialize out_scan;
-  virtualize scan_acc_tn;
   let scan_cr = carry ~init:(sib_scope ()) scan_acc_tn in
   let scan_idx = sym () in
   let llc_scan =
@@ -2000,7 +2095,11 @@ let case_top_level_local_two_routines () =
       (seq (set_next scan_cr (prev scan_cr)) (set out_scan [| fixed 0 |] (get yu [| fixed 0 |])))
   in
   let scan_rejected =
-    match optimize_in ou_next ~name:"cpse_tlru_scan" llc_scan with
+    match
+      optimize_in
+        ~requests:(stored out_scan @ inlined scan_acc_tn)
+        ou_next ~name:"cpse_tlru_scan" llc_scan
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -2024,10 +2123,6 @@ let case_top_level_local_two_routines () =
   let rt1 = mk ~dims:[| 1 |] "tlrtrt1" and rt2 = mk ~dims:[| 1 |] "tlrtrt2" in
   let tmp_t_tn = mk ~dims:[| 1 |] "tlrttmp" in
   let out_rt1 = mk ~dims:[| 1 |] "tlrtoutr1" and out_rt2 = mk ~dims:[| 1 |] "tlrtoutr2" in
-  List.iter [ kt; out_rt1; out_rt2 ] ~f:materialize;
-  virtualize tmp_t_tn;
-  Tn.set_observable rt1;
-  Tn.set_observable rt2;
   let tmp_t = LL.get_scope tmp_t_tn in
   let sib_t () =
     scope_of
@@ -2050,7 +2145,11 @@ let case_top_level_local_two_routines () =
                ]);
         ])
   in
-  let ot1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrt_r1" llc_t1 in
+  let ot1 =
+    optimize_in
+      ~requests:(stored kt @ inlined tmp_t_tn @ [ (rt1, Ir.Tnode.Observe); (rt2, Ir.Tnode.Observe) ])
+      (LL.empty_optimize_ctx ()) ~name:"cpse_tlrt_r1" llc_t1
+  in
   p
     (label ^ ": R1 keeps observable rt1 and rt2 virtual when sibling Local_scope supplies yt's tmp")
     (known_virtual ot1 rt1 && known_virtual ot1 rt2 && known_virtual ot1 yt);
@@ -2060,7 +2159,11 @@ let case_top_level_local_two_routines () =
       (set out_rt1 [| fixed 0 |] (get rt1 [| fixed 0 |]))
       (set out_rt2 [| fixed 0 |] (get rt2 [| fixed 0 |]))
   in
-  let ot2 = optimize_in (linked_state ctx_t1 ot1) ~name:"cpse_tlrt_r2" llc_t2 in
+  let ot2 =
+    optimize_in
+      ~requests:(stored out_rt1 @ stored out_rt2)
+      (linked_state ctx_t1 ot1) ~name:"cpse_tlrt_r2" llc_t2
+  in
   p
     (label
    ^ ": R2 transitive close_replay with sibling Local_scope inlines observable rt1, rt2, and yt \
@@ -2079,7 +2182,6 @@ let case_top_level_local_two_routines () =
   let mat_sib_t2 =
     let km = mk "tlrtmk" and tm = mk ~dims:[| 1 |] "tlrtmt" in
     let ym = mk ~dims:[| 1 |] "tlrtmy" and om = mk ~dims:[| 1 |] "tlrtmo" in
-    List.iter [ km; tm; ym; om ] ~f:materialize;
     let llc_m =
       List.reduce_exn ~f:seq
         [
@@ -2091,7 +2193,7 @@ let case_top_level_local_two_routines () =
     in
     (List.hd_exn
        (execute ~name:"cpse_tlrt_m"
-          (optimize ~name:"cpse_tlrt_m" llc_m)
+          (optimize ~requests:(stored_nodes [ km; tm; ym; om ]) ~name:"cpse_tlrt_m" llc_m)
           ~seed:[ (km, kt_vals2); (om, blank 1) ]
           ~read:[ om ])).(0)
   in
@@ -2108,8 +2210,6 @@ let case_top_level_local_two_routines () =
      2 reads [ys[0]] without any external declaration of [tmp_s]. *)
   let ys = mk ~dims:[| 1 |] "tlrsy" and tmp_s_tn = mk ~dims:[| 1 |] "tlrstmp" in
   let out_ys = mk ~dims:[| 1 |] "tlrsouty" in
-  materialize out_ys;
-  virtualize tmp_s_tn;
   let tmp_s = LL.get_scope tmp_s_tn in
   let llc_s1 =
     set ys
@@ -2123,9 +2223,12 @@ let case_top_level_local_two_routines () =
                (LL.Set_local (tmp_s, add (LL.Get_local tmp_s) (c 1.)))))
          (LL.Get_local tmp_s))
   in
-  let _, os1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrs_r1" llc_s1 in
+  let _, os1_next =
+    optimize_chain ~requests:(inlined tmp_s_tn) (LL.empty_optimize_ctx ()) ~name:"cpse_tlrs_r1"
+      llc_s1
+  in
   let llc_s2 = set out_ys [| fixed 0 |] (get ys [| fixed 0 |]) in
-  let os2 = optimize_in os1_next ~name:"cpse_tlrs_r2" llc_s2 in
+  let os2 = optimize_in ~requests:(stored out_ys) os1_next ~name:"cpse_tlrs_r2" llc_s2 in
   p
     (label ^ ": R2 reading self-contained sibling-scope template without tmp inlines cleanly")
     (known_virtual os2 ys && count_get os2 ys = 0);
@@ -2134,7 +2237,6 @@ let case_top_level_local_two_routines () =
   in
   let mat_s2 =
     let tm = mk ~dims:[| 1 |] "tlrsmt" and om = mk ~dims:[| 1 |] "tlrsmo" in
-    List.iter [ tm; om ] ~f:materialize;
     let llc_sm =
       List.reduce_exn ~f:seq
         [
@@ -2145,7 +2247,7 @@ let case_top_level_local_two_routines () =
     in
     (List.hd_exn
        (execute ~name:"cpse_tlrs_m"
-          (optimize ~name:"cpse_tlrs_m" llc_sm)
+          (optimize ~requests:(stored tm @ stored om) ~name:"cpse_tlrs_m" llc_sm)
           ~seed:[ (om, blank 1) ]
           ~read:[ om ])).(0)
   in
@@ -2158,8 +2260,6 @@ let case_top_level_local_two_routines () =
      omitted at instantiation, [yf[1]] inlines cleanly and executes to 7. *)
   let kf = mk "tlrfk" and yf = mk "tlrfy" and tmp_f_tn = mk ~dims:[| 1 |] "tlrftmp" in
   let out_yf = mk ~dims:[| 1 |] "tlrfouty" in
-  List.iter [ kf; out_yf ] ~f:materialize;
-  virtualize tmp_f_tn;
   let tmp_f = LL.get_scope tmp_f_tn in
   let llc_f1 =
     List.reduce_exn ~f:seq
@@ -2169,9 +2269,13 @@ let case_top_level_local_two_routines () =
           set yf [| fixed 1 |] (c 7.);
         ])
   in
-  let _, of1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrf_r1" llc_f1 in
+  let _, of1_next =
+    optimize_chain
+      ~requests:(stored kf @ inlined tmp_f_tn)
+      (LL.empty_optimize_ctx ()) ~name:"cpse_tlrf_r1" llc_f1
+  in
   let llc_f2 = set out_yf [| fixed 0 |] (get yf [| fixed 1 |]) in
-  let of2 = optimize_in of1_next ~name:"cpse_tlrf_r2" llc_f2 in
+  let of2 = optimize_in ~requests:(stored out_yf) of1_next ~name:"cpse_tlrf_r2" llc_f2 in
   p
     (label ^ ": R2 reading only fixed cell y[1] without tmp omits y[0] and inlines cleanly")
     (known_virtual of2 yf && count_get of2 yf = 0);
@@ -2180,13 +2284,12 @@ let case_top_level_local_two_routines () =
   in
   let mat_f2 =
     let yfm = mk "tlrfym" and out_yfm = mk ~dims:[| 1 |] "tlrfoutym" in
-    List.iter [ yfm; out_yfm ] ~f:materialize;
     let llc_fm =
       seq (set yfm [| fixed 1 |] (c 7.)) (set out_yfm [| fixed 0 |] (get yfm [| fixed 1 |]))
     in
     (List.hd_exn
        (execute ~name:"cpse_tlrf_m"
-          (optimize ~name:"cpse_tlrf_m" llc_fm)
+          (optimize ~requests:(stored yfm @ stored out_yfm) ~name:"cpse_tlrf_m" llc_fm)
           ~seed:[ (out_yfm, blank 1) ]
           ~read:[ out_yfm ])).(0)
   in
@@ -2199,8 +2302,6 @@ let case_top_level_local_two_routines () =
      before checking free locals, so [yw[1]] inlines cleanly and executes to 7. *)
   let yw = mk "tlrwy" and tmp_w_tn = mk ~dims:[| 1 |] "tlrwtmp" in
   let out_yw = mk ~dims:[| 1 |] "tlrwouty" in
-  materialize out_yw;
-  virtualize tmp_w_tn;
   let tmp_w = LL.get_scope tmp_w_tn in
   let iw = sym () in
   let llc_w1 =
@@ -2211,9 +2312,12 @@ let case_top_level_local_two_routines () =
             (set yw [| iter iw |] (where_ (lt (embed iw) (ic 1)) (LL.Get_local tmp_w) (c 7.)));
         ])
   in
-  let _, ow1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrw_r1" llc_w1 in
+  let _, ow1_next =
+    optimize_chain ~requests:(inlined tmp_w_tn) (LL.empty_optimize_ctx ()) ~name:"cpse_tlrw_r1"
+      llc_w1
+  in
   let llc_w2 = set out_yw [| fixed 0 |] (get yw [| fixed 1 |]) in
-  let ow2 = optimize_in ow1_next ~name:"cpse_tlrw_r2" llc_w2 in
+  let ow2 = optimize_in ~requests:(stored out_yw) ow1_next ~name:"cpse_tlrw_r2" llc_w2 in
   p
     (label ^ ": R2 reading dead-Where-arm cell yw[1] without tmp elides arm and inlines cleanly")
     (known_virtual ow2 yw && count_get ow2 yw = 0);
@@ -2222,7 +2326,6 @@ let case_top_level_local_two_routines () =
   in
   let mat_w2 =
     let ywm = mk "tlrwym" and out_ywm = mk ~dims:[| 1 |] "tlrwoutym" in
-    List.iter [ ywm; out_ywm ] ~f:materialize;
     let iwm = sym () in
     let llc_wm =
       seq
@@ -2231,7 +2334,7 @@ let case_top_level_local_two_routines () =
     in
     (List.hd_exn
        (execute ~name:"cpse_tlrw_m"
-          (optimize ~name:"cpse_tlrw_m" llc_wm)
+          (optimize ~requests:(stored ywm @ stored out_ywm) ~name:"cpse_tlrw_m" llc_wm)
           ~seed:[ (out_ywm, blank 1) ]
           ~read:[ out_ywm ])).(0)
   in
@@ -2247,8 +2350,6 @@ let case_top_level_local_two_routines () =
   let tmp_r_tn = mk ~dims:[| 1 |] "tlrrtmp" in
   let out_wr = mk ~dims:[| 1 |] "tlrroutw" in
   let out_yr1 = mk "tlrrouty1" and out_yr2 = mk "tlrrouty2" in
-  List.iter [ xr; kr; out_wr; out_yr1; out_yr2 ] ~f:materialize;
-  virtualize tmp_r_tn;
   let tmp_r = LL.get_scope tmp_r_tn in
   let ir = sym () and jr = sym () and s1 = sym () and s2 = sym () in
   let llc_r1 =
@@ -2265,10 +2366,14 @@ let case_top_level_local_two_routines () =
         ])
   in
   let llc_r2 = loop_n s2 dim (set out_yr2 [| iter s2 |] (get yr [| iter s2 |])) in
-  let or1, or1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrr_r1" llc_r1 in
+  let or1, or1_next =
+    optimize_chain
+      ~requests:(stored_nodes [ xr; kr; out_wr; out_yr1 ] @ inlined tmp_r_tn)
+      (LL.empty_optimize_ctx ()) ~name:"cpse_tlrr_r1" llc_r1
+  in
   p (label ^ ": read-in-R1 unobservable y stays virtual in R1") (known_virtual or1 yr);
   let r2_rejected =
-    match optimize_in or1_next ~name:"cpse_tlrr_r2" llc_r2 with
+    match optimize_in ~requests:(stored out_yr2) or1_next ~name:"cpse_tlrr_r2" llc_r2 with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
@@ -2287,12 +2392,13 @@ let case_top_level_local_two_routines () =
       let x = mk ~dims:[| 1 |] (tag ^ "x" ^ sfx) and k = mk (tag ^ "k" ^ sfx) in
       let v = mk (tag ^ "v" ^ sfx) and out_sib = mk (tag ^ "outsib" ^ sfx) in
       let out_v = mk (tag ^ "outv" ^ sfx) and tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp" ^ sfx) in
-      List.iter [ x; k; out_sib; out_v ] ~f:materialize;
-      virtualize tmp_tn;
-      if materialize_v then materialize v
-      else (
-        if declare_v_virtual then virtualize v;
-        Tn.set_observable v);
+      let requests =
+        stored_nodes [ x; k; out_sib ]
+        @ inlined tmp_tn
+        @
+        if materialize_v then stored v
+        else [ (v, Tn.Observe) ] @ if declare_v_virtual then inlined v else []
+      in
       let tmp = LL.get_scope tmp_tn in
       let i = sym () and s = sym () in
       let llc1 =
@@ -2306,10 +2412,10 @@ let case_top_level_local_two_routines () =
             ])
       in
       let llc2 = loop_n s dim (set out_v [| iter s |] (get v [| iter s |])) in
-      (llc1, llc2, x, k, v, out_sib, out_v)
+      (requests, llc1, llc2, x, k, v, out_sib, out_v)
     in
-    let llc1, llc2, x, k, v, out_sib, out_v = build ~sfx:"" ~materialize_v:false in
-    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
+    let requests, llc1, llc2, x, k, v, out_sib, out_v = build ~sfx:"" ~materialize_v:false in
+    let o1 = optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
     p
       (label ^ " (" ^ tag ^ "): R1 keeps observable v virtual despite sibling local read")
       (known_virtual o1 v);
@@ -2319,7 +2425,9 @@ let case_top_level_local_two_routines () =
         o1
         ~seed:[ (x, [| 5. |]); (k, k_vals); (out_sib, blank dim) ]
     in
-    let o2 = optimize_in (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
+    let o2 =
+      optimize_in ~requests:(stored out_v) (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2
+    in
     p
       (label ^ " (" ^ tag ^ "): R2 inlines observable v cleanly without tmp")
       (known_virtual o2 v && count_get o2 v = 0);
@@ -2330,15 +2438,21 @@ let case_top_level_local_two_routines () =
         ~seed:[ (out_v, blank dim) ]
         ~read:[ out_sib; out_v ]
     in
-    let llc1m, llc2m, xm, km, _, out_sibm, out_vm = build ~sfx:"m" ~materialize_v:true in
-    let o1m = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "m_r1") llc1m in
+    let requests, llc1m, llc2m, xm, km, _, out_sibm, out_vm = build ~sfx:"m" ~materialize_v:true in
+    let o1m =
+      optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "m_r1") llc1m
+    in
     let ctx1m =
       run
         ~name:("cpse_" ^ tag ^ "m_r1")
         o1m
         ~seed:[ (xm, [| 5. |]); (km, k_vals); (out_sibm, blank dim) ]
     in
-    let o2m = optimize_in (linked_state ctx1m o1m) ~name:("cpse_" ^ tag ^ "m_r2") llc2m in
+    let o2m =
+      optimize_in ~requests:(stored out_vm) (linked_state ctx1m o1m)
+        ~name:("cpse_" ^ tag ^ "m_r2")
+        llc2m
+    in
     let got_m =
       execute ~ctx:ctx1m
         ~name:("cpse_" ^ tag ^ "m_r2")
@@ -2357,9 +2471,11 @@ let case_top_level_local_two_routines () =
     let x = mk ~dims:[| 1 |] (tag ^ "x") and k = mk (tag ^ "k") in
     let v = mk (tag ^ "v") and out_sib = mk (tag ^ "outsib") and out_v = mk (tag ^ "outv") in
     let tmp_tn = mk ~dims:[| 1 |] (tag ^ "tmp") in
-    List.iter [ x; k; out_sib; out_v ] ~f:materialize;
-    virtualize tmp_tn;
-    if materialize_v then materialize v else virtualize v;
+    let requests =
+      stored_nodes [ x; k; out_sib; out_v ]
+      @ inlined tmp_tn
+      @ if materialize_v then stored v else inlined v
+    in
     let tmp = LL.get_scope tmp_tn in
     let o_idx = sym () and i = sym () and s = sym () in
     let llc =
@@ -2375,20 +2491,27 @@ let case_top_level_local_two_routines () =
                 ])))
         (loop_n s dim (set out_v [| iter s |] (get v [| iter s |])))
     in
-    ( llc,
+    ( requests,
+      llc,
       v,
       [ (x, [| 5. |]); (k, k_vals); (out_sib, blank dim); (out_v, blank dim) ],
       [ out_sib; out_v ] )
   in
-  let bllc, bv, bseed, bread = build_discarded_sibling_blk ~tag:"dsibb" ~materialize_v:false in
-  let ob = optimize ~name:"cpse_dsibb" bllc in
+  let requests, bllc, bv, bseed, bread =
+    build_discarded_sibling_blk ~tag:"dsibb" ~materialize_v:false
+  in
+  let ob = optimize ~requests ~name:"cpse_dsibb" bllc in
   p
     (label ^ ": block-scoped enclosing local in discarded sibling keeps declared-virtual v virtual")
     (known_virtual ob bv && count_get ob bv = 0);
   let got_b = execute ~name:"cpse_dsibb" ob ~seed:bseed ~read:bread in
-  let bllcm, _, bseedm, breadm = build_discarded_sibling_blk ~tag:"dsibbm" ~materialize_v:true in
+  let requests, bllcm, _, bseedm, breadm =
+    build_discarded_sibling_blk ~tag:"dsibbm" ~materialize_v:true
+  in
   let got_bm =
-    execute ~name:"cpse_dsibbm" (optimize ~name:"cpse_dsibbm" bllcm) ~seed:bseedm ~read:breadm
+    execute ~name:"cpse_dsibbm"
+      (optimize ~requests ~name:"cpse_dsibbm" bllcm)
+      ~seed:bseedm ~read:breadm
   in
   p_all2
     (label ^ ": block-scoped discarded sibling agrees with materialized oracle")
@@ -2403,15 +2526,19 @@ let case_top_level_local_two_routines () =
    first loop (which would raise [12:no-setter]). *)
 let case_reused_inner_symbol () =
   let k_vals = Array.init dim ~f:(fun j -> 15. +. (4. *. Float.of_int j)) in
-  let specialize_raw llc = LL.specialize_proc (LL.empty_optimize_ctx ()) (LL.analyze_proc [] llc) in
+  let specialize_raw ~requests llc =
+    LL.specialize_proc (admit ~requests (LL.empty_optimize_ctx ())) (LL.analyze_proc [] llc)
+  in
   let run_variant ~label ~tag ~declare_y_virtual =
     let build ~sfx ~materialize_y =
       let x = mk ~dims:[| 1 |] (tag ^ "x" ^ sfx) and k = mk (tag ^ "k" ^ sfx) in
       let w = mk ~dims:[| 1 |] (tag ^ "w" ^ sfx) and m = mk (tag ^ "m" ^ sfx) in
       let y = mk (tag ^ "y" ^ sfx) in
       let out_w = mk ~dims:[| 1 |] (tag ^ "outw" ^ sfx) and out_y = mk (tag ^ "outy" ^ sfx) in
-      List.iter [ x; k; m; out_w; out_y ] ~f:materialize;
-      if materialize_y then materialize y else if declare_y_virtual then virtualize y;
+      let requests =
+        stored_nodes [ x; k; m; out_w; out_y ]
+        @ if materialize_y then stored y else if declare_y_virtual then inlined y else []
+      in
       let i = sym () and j = sym () and s2 = sym () in
       let llc =
         List.reduce_exn ~f:seq
@@ -2430,17 +2557,17 @@ let case_reused_inner_symbol () =
       let seed =
         [ (x, [| 5. |]); (k, k_vals); (m, blank dim); (out_y, blank dim); (out_w, blank 1) ]
       in
-      (llc, w, y, seed, [ m; out_y; out_w ])
+      (requests, llc, w, y, seed, [ m; out_y; out_w ])
     in
-    let llc, w, y, seed, read = build ~sfx:"" ~materialize_y:false in
-    let o = specialize_raw llc in
+    let requests, llc, w, y, seed, read = build ~sfx:"" ~materialize_y:false in
+    let o = specialize_raw ~requests llc in
     p
       (label ^ ": compiles and keeps w and y virtual")
       (known_virtual o w && known_virtual o y && count_get o y = 0);
     let got = execute ~name:("cpse_" ^ tag) o ~seed ~read in
-    let llc_m, _, _, seed_m, read_m = build ~sfx:"m" ~materialize_y:true in
+    let requests, llc_m, _, _, seed_m, read_m = build ~sfx:"m" ~materialize_y:true in
     let got_m =
-      execute ~name:("cpse_" ^ tag ^ "m") (specialize_raw llc_m) ~seed:seed_m ~read:read_m
+      execute ~name:("cpse_" ^ tag ^ "m") (specialize_raw ~requests llc_m) ~seed:seed_m ~read:read_m
     in
     p_all2 (label ^ ": m executes to k + 2") (List.hd_exn got)
       (Array.map k_vals ~f:(fun v -> v +. 2.))
@@ -2494,15 +2621,13 @@ let case_float_precision_decisions () =
         && String.is_substring msg
              ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
   in
-  let try_opt ctx ~name llc =
-    try Ok (optimize_in ctx ~name llc) with Utils.User_error msg -> Error msg
+  let try_opt ~requests ctx ~name llc =
+    try Ok (optimize_in ~requests ctx ~name llc) with Utils.User_error msg -> Error msg
   in
   let setup_prec ~prec ~first_id ~prefix =
     let mk_p = node_factory ~prec ~first_id ~dims:[| dim |] () in
     let kp = mk_p (prefix ^ "k") and xp = mk_p (prefix ^ "x") and yp = mk_p (prefix ^ "y") in
     let tmp_tn = mk_p ~dims:[| 1 |] (prefix ^ "tmp") in
-    List.iter [ kp; xp ] ~f:materialize;
-    virtualize tmp_tn;
     let tmp = LL.get_scope tmp_tn in
     let i = sym () in
     let llc_r1 =
@@ -2512,7 +2637,11 @@ let case_float_precision_decisions () =
         )
     in
     let _, r1_next =
-      optimize_chain (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ prefix ^ "_r1") llc_r1
+      optimize_chain
+        ~requests:(stored kp @ stored xp @ inlined tmp_tn)
+        (LL.empty_optimize_ctx ())
+        ~name:("cpse_" ^ prefix ^ "_r1")
+        llc_r1
     in
     let sib_scope () =
       scope_of
@@ -2523,7 +2652,6 @@ let case_float_precision_decisions () =
     let mat_open ~tag gate_const =
       let km = mk_p (tag ^ "mk") and tm = mk_p ~dims:[| 1 |] (tag ^ "mt") in
       let ym = mk_p (tag ^ "my") and om = mk_p (tag ^ "mo") in
-      List.iter [ km; tm; ym; om ] ~f:materialize;
       let j1 = sym () and j2 = sym () in
       let llc_m =
         List.reduce_exn ~f:seq
@@ -2543,7 +2671,10 @@ let case_float_precision_decisions () =
       List.hd_exn
         (execute
            ~name:("cpse_" ^ tag ^ "_mat")
-           (optimize ~name:("cpse_" ^ tag ^ "_mat") llc_m)
+           (optimize
+              ~requests:(stored_nodes [ km; tm; ym; om ])
+              ~name:("cpse_" ^ tag ^ "_mat")
+              llc_m)
            ~seed:[ (km, k_vals); (om, blank dim) ]
            ~read:[ om ])
     in
@@ -2560,7 +2691,6 @@ let case_float_precision_decisions () =
            setup_prec ~prec ~first_id ~prefix
          in
          let out_tn = mk_p (prefix ^ "out") in
-         materialize out_tn;
          let i = sym () in
          let llc =
            loop_n i dim
@@ -2570,7 +2700,7 @@ let case_float_precision_decisions () =
                    (binop_own Ir.Ops.Relu_gate (c gate_const) (sib_scope ()))
                    (get yp [| iter i |])))
          in
-         let o = optimize_in r1_next ~name:("cpse_" ^ prefix) llc in
+         let o = optimize_in ~requests:(stored out_tn) r1_next ~name:("cpse_" ^ prefix) llc in
          let got =
            List.hd_exn
              (execute ~name:("cpse_" ^ prefix) o
@@ -2605,7 +2735,6 @@ let case_float_precision_decisions () =
     setup_prec ~prec:Ir.Ops.single ~first_id:16230 ~prefix:"fpds_e"
   in
   let out_shut = mk_s "fpds_shut_out" in
-  materialize out_shut;
   let i_shut = sym () in
   let llc_shut =
     loop_n i_shut dim
@@ -2615,7 +2744,7 @@ let case_float_precision_decisions () =
             (get xs [| iter i_shut |])
             (binop_own Ir.Ops.Relu_gate (c (-65537.)) (get ys [| iter i_shut |]))))
   in
-  let o_shut = optimize_in os_next ~name:"cpse_fpds_shut" llc_shut in
+  let o_shut = optimize_in ~requests:(stored out_shut) os_next ~name:"cpse_fpds_shut" llc_shut in
   p
     (label ^ ": single shut Relu_gate(-65537., ...) elides dead operand cleanly")
     (known_virtual o_shut ys && count_get o_shut ys = 0);
@@ -2627,7 +2756,6 @@ let case_float_precision_decisions () =
   in
   let mat_shut =
     let xm = mk_s "fpds_shutm_x" and ym = mk_s "fpds_shutm_y" and om = mk_s "fpds_shutm_o" in
-    List.iter [ xm; ym; om ] ~f:materialize;
     let jm = sym () in
     let llc_m =
       loop_n jm dim
@@ -2639,7 +2767,7 @@ let case_float_precision_decisions () =
     in
     List.hd_exn
       (execute ~name:"cpse_fpds_shutm"
-         (optimize ~name:"cpse_fpds_shutm" llc_m)
+         (optimize ~requests:(stored_nodes [ xm; ym; om ]) ~name:"cpse_fpds_shutm" llc_m)
          ~seed:[ (xm, x_vals_p); (ym, k_vals); (om, blank dim) ]
          ~read:[ om ])
   in
@@ -2651,7 +2779,6 @@ let case_float_precision_decisions () =
     got_shut x_vals_p ~f:Float.equal;
 
   let out_wh = mk_s "fpds_wh_out" in
-  materialize out_wh;
   let i_wh = sym () in
   let llc_wh =
     loop_n i_wh dim
@@ -2664,7 +2791,7 @@ let case_float_precision_decisions () =
               (get xs [| iter i_wh |], Ir.Ops.single),
               (get ys [| iter i_wh |], Ir.Ops.single) )))
   in
-  let o_wh = optimize_in os_next ~name:"cpse_fpds_wh" llc_wh in
+  let o_wh = optimize_in ~requests:(stored out_wh) os_next ~name:"cpse_fpds_wh" llc_wh in
   p
     (label ^ ": single Where(65536. < 65537., ...) elides dead arm cleanly")
     (known_virtual o_wh ys && count_get o_wh ys = 0);
@@ -2676,7 +2803,6 @@ let case_float_precision_decisions () =
   in
   let mat_wh =
     let xm = mk_s "fpds_whm_x" and ym = mk_s "fpds_whm_y" and om = mk_s "fpds_whm_o" in
-    List.iter [ xm; ym; om ] ~f:materialize;
     let jm = sym () in
     let llc_m =
       loop_n jm dim
@@ -2691,7 +2817,7 @@ let case_float_precision_decisions () =
     in
     List.hd_exn
       (execute ~name:"cpse_fpds_whm"
-         (optimize ~name:"cpse_fpds_whm" llc_m)
+         (optimize ~requests:(stored_nodes [ xm; ym; om ]) ~name:"cpse_fpds_whm" llc_m)
          ~seed:[ (xm, x_vals_p); (ym, k_vals); (om, blank dim) ]
          ~read:[ om ])
   in
@@ -2708,7 +2834,6 @@ let case_float_precision_decisions () =
      1..3]. Using [Embed_index] keeps [simplify_llc] from constant-folding the comparison in
      double. *)
   let out_s_ov = mk_s "fpds_ov_out" in
-  materialize out_s_ov;
   let i_ov = sym () in
   let ov_cond sym_i =
     ( LL.Binop
@@ -2729,10 +2854,10 @@ let case_float_precision_decisions () =
   in
   p
     (label ^ ": single Where(16777216. < 16777217 + i, ...) stays undecided and refuses")
-    (is_local_refusal ys (try_opt os_next ~name:"cpse_fpds_ov" llc_s_ov));
+    (is_local_refusal ys
+       (try_opt ~requests:(stored out_s_ov) os_next ~name:"cpse_fpds_ov" llc_s_ov));
   let mat_s_ov =
     let xm = mk_s "fpds_ovm_x" and ym = mk_s "fpds_ovm_y" and om = mk_s "fpds_ovm_o" in
-    List.iter [ xm; ym; om ] ~f:materialize;
     let jm = sym () in
     let llc_m =
       loop_n jm dim
@@ -2746,7 +2871,7 @@ let case_float_precision_decisions () =
     in
     List.hd_exn
       (execute ~name:"cpse_fpds_ovm"
-         (optimize ~name:"cpse_fpds_ovm" llc_m)
+         (optimize ~requests:(stored_nodes [ xm; ym; om ]) ~name:"cpse_fpds_ovm" llc_m)
          ~seed:[ (xm, x_vals_p); (ym, k_vals); (om, blank dim) ]
          ~read:[ om ])
   in
@@ -2764,7 +2889,6 @@ let case_float_precision_decisions () =
     ~desc:"double Relu_gate(65537., ...)" 65537.;
 
   let out_d_wh = mk_s "fpdd_wh_out" in
-  materialize out_d_wh;
   let id_wh = sym () in
   let llc_d_wh =
     loop_n id_wh dim
@@ -2783,7 +2907,8 @@ let case_float_precision_decisions () =
   p
     (label
    ^ ": double Where(16777216. < 16777217 + i, ...) on single node stays undecided and refuses")
-    (is_local_refusal ys (try_opt os_next ~name:"cpse_fpdd_wh" llc_d_wh));
+    (is_local_refusal ys
+       (try_opt ~requests:(stored out_d_wh) os_next ~name:"cpse_fpdd_wh" llc_d_wh));
 
   (* Narrow floats: [half] decides at 500. (above [bfloat16]'s 256. limit) and [bfloat16] decides at
      16. (above [fp8]'s 8. limit). *)
@@ -2801,7 +2926,6 @@ let case_float_precision_decisions () =
     setup_prec ~prec:Ir.Ops.half ~first_id:16400 ~prefix:"fpdh_u"
   in
   let out_h_cmp = mk_h "fpdh_cmp_out" in
-  materialize out_h_cmp;
   let ih1 = sym () in
   let llc_h_cmp =
     loop_n ih1 dim
@@ -2819,10 +2943,10 @@ let case_float_precision_decisions () =
   in
   p
     (label ^ ": half Where(2048. < 2049 + i, ...) stays undecided and refuses")
-    (is_local_refusal yh (try_opt oh_next ~name:"cpse_fpdh_cmp" llc_h_cmp));
+    (is_local_refusal yh
+       (try_opt ~requests:(stored out_h_cmp) oh_next ~name:"cpse_fpdh_cmp" llc_h_cmp));
 
   let out_h_open = mk_h "fpdh_1e8o_out" in
-  materialize out_h_open;
   let ih2 = sym () in
   let llc_h_open =
     loop_n ih2 dim
@@ -2832,10 +2956,10 @@ let case_float_precision_decisions () =
   in
   p
     (label ^ ": half open Relu_gate(1e-8, ...) stays undecided and refuses")
-    (is_local_refusal yh (try_opt oh_next ~name:"cpse_fpdh_1e8o" llc_h_open));
+    (is_local_refusal yh
+       (try_opt ~requests:(stored out_h_open) oh_next ~name:"cpse_fpdh_1e8o" llc_h_open));
 
   let out_h_shut = mk_h "fpdh_1e8s_out" in
-  materialize out_h_shut;
   let ih3 = sym () in
   let llc_h_shut =
     loop_n ih3 dim
@@ -2847,7 +2971,8 @@ let case_float_precision_decisions () =
   in
   p
     (label ^ ": half shut Relu_gate(1e-8, ...) stays undecided and refuses")
-    (is_local_refusal yh (try_opt oh_next ~name:"cpse_fpdh_1e8s" llc_h_shut));
+    (is_local_refusal yh
+       (try_opt ~requests:(stored out_h_shut) oh_next ~name:"cpse_fpdh_1e8s" llc_h_shut));
 
   (* Nested heterogeneous [Where] with a [double] guard inside a [single] [Relu_gate]
      (gh-ocannl-2958 review checkpoint #1): d = Embed_index(16777217 + i) - 16777216. (double) g =
@@ -2875,7 +3000,6 @@ let case_float_precision_decisions () =
     LL.Binop (Ir.Ops.Relu_gate, (cond, Ir.Ops.single), (payload, Ir.Ops.single))
   in
   let out_nw_ref = mk_s "fpdnw_ref_out" in
-  materialize out_nw_ref;
   let inw1 = sym () in
   let llc_nw_ref =
     loop_n inw1 dim
@@ -2883,13 +3007,13 @@ let case_float_precision_decisions () =
   in
   p
     (label ^ ": nested double-guarded Where in single Relu_gate stays undecided and refuses")
-    (is_local_refusal ys (try_opt os_next ~name:"cpse_fpdnw_ref" llc_nw_ref));
+    (is_local_refusal ys
+       (try_opt ~requests:(stored out_nw_ref) os_next ~name:"cpse_fpdnw_ref" llc_nw_ref));
 
   let mk_nw = node_factory ~prec:Ir.Ops.single ~first_id:16450 ~dims:[| dim |] () in
   let nw_x = mk_nw "fpdnw_x"
   and nw_out_opt = mk_nw "fpdnw_opt"
   and nw_out_raw = mk_nw "fpdnw_raw" in
-  List.iter [ nw_x; nw_out_opt; nw_out_raw ] ~f:materialize;
   let build_nw out =
     let s = sym () in
     loop_n s dim (set out [| iter s |] (nested_where_gate s (get nw_x [| iter s |])))
@@ -2898,9 +3022,15 @@ let case_float_precision_decisions () =
     let s = sym () in
     loop_n s dim (set out [| iter s |] (get src [| iter s |]))
   in
-  let o_nw_opt = optimize ~name:"cpse_fpdnw_opt" (build_nw nw_out_opt) in
+  let o_nw_opt =
+    optimize
+      ~requests:(stored nw_x @ stored nw_out_opt)
+      ~name:"cpse_fpdnw_opt" (build_nw nw_out_opt)
+  in
   let o_nw_raw =
-    optimize_scoped ~name:"cpse_fpdnw_raw"
+    optimize_scoped
+      ~requests:(stored nw_x @ stored nw_out_raw)
+      ~name:"cpse_fpdnw_raw"
       ~raw:(raw_carrier_1 ~out:nw_out_raw nw_x)
       (build_nw nw_out_raw)
   in
@@ -2939,27 +3069,32 @@ let case_float_precision_decisions () =
     LL.Binop (Ir.Ops.Relu_gate, (cond, Ir.Ops.half), (payload, Ir.Ops.half))
   in
   let out_m3_ref = mk_h "fpdm3_ref_out" in
-  materialize out_m3_ref;
   let im3 = sym () in
   let llc_m3_ref =
     loop_n im3 dim (set out_m3_ref [| iter im3 |] (mul3_half_gate (get yh [| iter im3 |])))
   in
   p
     (label ^ ": half Mul3(500., 500., 0.) Relu_gate stays undecided and refuses")
-    (is_local_refusal yh (try_opt oh_next ~name:"cpse_fpdm3_ref" llc_m3_ref));
+    (is_local_refusal yh
+       (try_opt ~requests:(stored out_m3_ref) oh_next ~name:"cpse_fpdm3_ref" llc_m3_ref));
 
   let mk_m3 = node_factory ~prec:Ir.Ops.half ~first_id:16480 ~dims:[| dim |] () in
   let m3_x = mk_m3 "fpdm3_x"
   and m3_out_opt = mk_m3 "fpdm3_opt"
   and m3_out_raw = mk_m3 "fpdm3_raw" in
-  List.iter [ m3_x; m3_out_opt; m3_out_raw ] ~f:materialize;
   let build_m3 out =
     let s = sym () in
     loop_n s dim (set out [| iter s |] (mul3_half_gate (get m3_x [| iter s |])))
   in
-  let o_m3_opt = optimize ~name:"cpse_fpdm3_opt" (build_m3 m3_out_opt) in
+  let o_m3_opt =
+    optimize
+      ~requests:(stored m3_x @ stored m3_out_opt)
+      ~name:"cpse_fpdm3_opt" (build_m3 m3_out_opt)
+  in
   let o_m3_raw =
-    optimize_scoped ~name:"cpse_fpdm3_raw"
+    optimize_scoped
+      ~requests:(stored m3_x @ stored m3_out_raw)
+      ~name:"cpse_fpdm3_raw"
       ~raw:(raw_carrier_1 ~out:m3_out_raw m3_x)
       (build_m3 m3_out_raw)
   in

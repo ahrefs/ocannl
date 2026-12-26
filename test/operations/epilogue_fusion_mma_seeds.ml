@@ -64,10 +64,12 @@ let census tag ~m ~n ~k =
   let bias = TDSL.ndarray bv ~label:[ "bias" ] ~output_dims:[ m ] () in
   let%op prod = ma * mb in
   let%op mc = relu (prod + bias) in
-  Train.set_materialized prod.Tensor.value;
   let ctx = Context.auto () in
   let limits = Context.hardware_limits ctx in
-  let fwd = named ("ep521_" ^ tag) (Train.forward mc) in
+  let fwd =
+    named ("ep521_" ^ tag) (Train.forward mc)
+    |> Ir.Assignments.with_requests [ (prod.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let capture = ref None in
   let _ctx, _r =
     Context.compile
@@ -257,9 +259,11 @@ let ksplit_tail () =
   let w = TDSL.ndarray wv ~label:[ "ks_w" ] ~output_dims:[ k; n ] () in
   let pos = TDSL.ndarray pv ~label:[ "ks_pos" ] ~output_dims:[ n ] () in
   let%op z = x +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z.Tensor.value;
   let%op y = z + pos in
-  let fwd = named "ep1670_ksplit" (Train.forward y) in
+  let fwd =
+    named "ep1670_ksplit" (Train.forward y)
+    |> Ir.Assignments.with_requests [ (z.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let ctx = Context.auto () in
   let limits = Context.hardware_limits ctx in
   let capture = ref None in

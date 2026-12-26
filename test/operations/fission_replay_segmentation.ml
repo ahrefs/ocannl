@@ -229,9 +229,12 @@ let () =
   let x = TDSL.ndarray xv ~label:[ "x" ] ~batch_dims:[ b ] ~output_dims:[ n; k ] () in
   let w = TDSL.ndarray wv ~label:[ "w" ] ~output_dims:[ k; m ] () in
   let%op z = x +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z.Tensor.value;
   let%op r = z @^^ "b|ij => b|i" in
-  let comp = Train.forward r in
+  let comp =
+    Train.forward r
+    |> Ir.Assignments.with_requests
+         [ (z.Tensor.value, Ir.Tnode.Materialize); (z.Tensor.value, Ir.Tnode.Observe) ]
+  in
   let name = "seg_replay" in
   let rut = lower comp in
   let limits = rut.limits in
@@ -438,12 +441,13 @@ let () =
   let w1 = TDSL.ndarray wv ~label:[ "w1" ] ~output_dims:[ m; m ] () in
   let w2 = TDSL.ndarray wv ~label:[ "w2" ] ~output_dims:[ m; m ] () in
   let%op x = x0 + x0 in
-  Train.set_materialized x.Tensor.value;
   let%op z1 = x +* "b|ik;kj=>b|ij" w1 in
-  Train.set_materialized z1.Tensor.value;
   let%op z2 = z1 +* "b|ik;kj=>b|ij" w2 in
-  Train.set_materialized z2.Tensor.value;
-  let comp = Train.forward z2 in
+  let comp =
+    Train.forward z2
+    |> Ir.Assignments.with_requests
+         [ (x.Tensor.value, Ir.Tnode.Materialize); (z1.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let rut = lower comp in
   let segmentation, tuples = fission rut () in
   let derived = List.map (save_segments_exn segmentation tuples) ~f:fst in
@@ -523,10 +527,10 @@ let () =
   let x0 = TDSL.ndarray xv ~label:[ "fx0" ] ~output_dims:[ b; s; k ] () in
   let w = TDSL.ndarray wv ~label:[ "fw" ] ~output_dims:[ h; j; k ] () in
   let%op x = x0 + x0 in
-  Train.set_materialized x.Tensor.value;
   let%op q = x +* "bsk;hjk=>bshj" w in
-  Train.set_materialized q.Tensor.value;
-  let comp = Train.forward q in
+  let comp =
+    Train.forward q |> Ir.Assignments.with_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let rut = lower comp in
   (* The structural leg (gh-ocannl-1275), backend-independent. The fold is GPU zero policy, so the
      executed legs below fold only on a GPU backend, and per-PR CI runs cc. Here the plan is derived

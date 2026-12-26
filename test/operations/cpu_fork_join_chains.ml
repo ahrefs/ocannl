@@ -34,11 +34,7 @@ let () = Unix.putenv "OCANNL_LEGALITY_CROSSCHECK" "true"
 let () = Utils.settings.output_debug_files_in_build_directory <- true
 let () = Generated.init ~backend_name
 let node = Ll_test.node_factory ~first_id:1458000 ~dims:[| 1 |] ()
-
-let mk ?(observe = true) label dims =
-  let tn = node ~dims label in
-  if observe then Ll_test.materialize tn;
-  tn
+let mk label dims = node ~dims label
 
 open Ll_test
 
@@ -73,7 +69,11 @@ let seed_of tns = List.map tns ~f:(fun (tn, n, f) -> (tn, Array.init n ~f))
    scheduled and the unscheduled kernels, and returns the scheduled code, the scheduled compile's
    generated source, and both readbacks. *)
 let direct ~name ~materialized ~seed ~read llc =
-  let o = Ll_test.optimize ~materialized ~name llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+      ~materialized ~name llc
+  in
   let scheduled = Sched.apply (Sched.default_cpu o) o in
   let got = Ll_test.execute ~ctx:(Context.cpu ()) ~name scheduled ~seed:(seed_of seed) ~read in
   let src = Generated.read name in
@@ -273,7 +273,11 @@ let () =
 let () =
   let llc, materialized, seed, (cheap, costly, copy, f, h) = gate_program () in
   let name = "fj_pipeline" in
-  let o = Ll_test.optimize ~materialized ~name llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+      ~materialized ~name llc
+  in
   let segments = ref [] in
   let ctx, routine =
     Context.link
@@ -318,12 +322,20 @@ let validates ~fork_join (o : LL.optimized) =
       false
 
 let slot_leg ~leg ~name ~materialized ~read build =
-  let o = Ll_test.optimize ~materialized ~name (build ~annotated:true) in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+      ~materialized ~name (build ~annotated:true)
+  in
   p (leg ^ ": fork-join validation accepts the program") (validates ~fork_join:true o);
   p (leg ^ ": hardware-thread validation refuses it") (not (validates ~fork_join:false o));
   let got = Ll_test.execute ~ctx:(Context.cpu ()) ~name o ~seed:[] ~read in
   let src = Generated.read name in
-  let serial = Ll_test.optimize ~materialized ~name:(name ^ "_serial") (build ~annotated:false) in
+  let serial =
+    Ll_test.optimize
+      ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+      ~materialized ~name:(name ^ "_serial") (build ~annotated:false)
+  in
   let want = Ll_test.execute ~ctx:(Context.cpu ()) ~name:(name ^ "_serial") serial ~seed:[] ~read in
   (o.LL.llc, src, got, want)
 
@@ -385,7 +397,7 @@ let () =
     LL.unflat_lines
       [ loop_n ~axis:LL.Grid k n (LL.unflat_lines [ LL.Zero_out a; set_at a (iter k) (tick k) ]) ]
   in
-  let o = Ll_test.optimize ~materialized:[ a ] ~name:"fj_zero" llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored a) ~materialized:[ a ] ~name:"fj_zero" llc in
   p "zero: fork-join validation refuses a whole-node Zero_out under a Grid loop"
     (not (validates ~fork_join:true o))
 
@@ -398,7 +410,9 @@ let () =
   let s = mk "s11" [| 1 |] in
   let k = sym () in
   let llc = LL.unflat_lines [ loop_n ~axis:LL.Grid k n (set_at s (aff [] 0) (tick k)) ] in
-  let o = Ll_test.optimize ~materialized:[ s ] ~name:"fj_collide" llc in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored s) ~materialized:[ s ] ~name:"fj_collide" llc
+  in
   p "collide: fork-join validation admits the colliding store" (validates ~fork_join:true o);
   p "collide: the renderer refuses the store as written from more than one thread"
     (match Ll_test.execute ~ctx:(Context.cpu ()) ~name:"fj_collide" o ~seed:[] ~read:[ s ] with

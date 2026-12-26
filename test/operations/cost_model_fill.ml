@@ -569,7 +569,6 @@ let () =
   let w = NTDSL.init ~l:"cf_wqkv" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~i:[ 256 ] ~f:cell () in
   let x = NTDSL.init ~l:"cf_xqkv" ~prec:Ir.Ops.single ~b:[ 8; 128 ] ~o:[ 256 ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let lowered =
     Context.lowered_for_decisions ~name:"cf_qkv" ctx (Train.forward d) Ir.Indexing.Empty
   in
@@ -700,7 +699,6 @@ let () =
   in
   let x = NTDSL.ndarray (cyc (k * size) 5 0.125) ~label:[ "cf_sw_x" ] ~output_dims:[ k; size ] () in
   let%op dw = dy +* "ko; ki => oi" x in
-  Train.set_materialized dw.Tensor.value;
   let lowered =
     Context.lowered_for_decisions ~name:"cf_sweep" ctx (Train.forward dw) Ir.Indexing.Empty
   in

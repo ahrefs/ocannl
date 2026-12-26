@@ -79,7 +79,6 @@ let make_failed_compile_case ~within =
   let ctx = Context.cpu () in
   let x = TDSL.range 4 in
   let%op y = x + 1. in
-  Train.set_materialized y.Tensor.value;
   let comp = Train.forward y in
   let after = make_temp_dir_clean () in
   let uninterrupted = function
@@ -762,8 +761,11 @@ let run directory witness_dir =
   let%op a = 2. *. x in
   let%op b = a + 1. in
   let%op c = b *. b in
-  List.iter [ a; b; c ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  let comp = Train.forward c in
+  let comp =
+    Train.forward c
+    |> Ir.Assignments.with_requests
+         [ (a.Tensor.value, Ir.Tnode.Materialize); (b.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let compiles = ref 0 in
   (* A fresh name per compile: the kernel's name is in its source, so no compile is a cache hit. *)
   let compile () =

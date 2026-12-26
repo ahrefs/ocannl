@@ -335,8 +335,10 @@ let () =
     let%op y = w * x in
     let%op loss = (y *. dy) ++ "... => 0" in
     let wgrad = (Option.value_exn ~here:[%here] w.Tensor.diff).Tensor.grad in
-    Train.set_materialized wgrad;
-    let comp = named (tag ^ "_wgrad") (Train.grad_update loss) in
+    let comp =
+      named (tag ^ "_wgrad") (Train.grad_update loss)
+      |> Ir.Assignments.with_requests [ (wgrad, Ir.Tnode.Materialize) ]
+    in
     let choice = ref None in
     let ctx = Context.auto () in
     (* Before the compile, from the same context: [model_explain] lowers for decisions only. *)
@@ -389,11 +391,11 @@ let () =
     let qa = mat ~label:"xc_a" ~modulus:11 and qb = mat ~label:"xc_b" ~modulus:7 in
     let qc = mat ~label:"xc_c" ~modulus:5 and qf = mat ~label:"xc_f" ~modulus:9 in
     let%op qd = qa + qb in
-    Train.set_materialized qd.Tensor.value;
     let%op qe = qd * qc in
-    Train.set_materialized qe.Tensor.value;
     let%op qg = qf * qe in
     named "explain_chain" (Train.forward qg)
+    |> Ir.Assignments.with_requests
+         [ (qd.Tensor.value, Ir.Tnode.Materialize); (qe.Tensor.value, Ir.Tnode.Materialize) ]
   in
   let chain_choice = ref None in
   let chain_ctx = Context.auto () in
@@ -455,9 +457,9 @@ let () =
     let ba = mat ~label:"bt_a" bav ~o:bm ~i:bk and bc = mat ~label:"bt_c" bcv ~o:bk ~i:bn in
     let bf = mat ~label:"bt_f" bfv ~o:bp ~i:bm and bt = mat ~label:"bt_t" btv ~o:bp ~i:bn in
     let%op be = ba * bc in
-    Train.set_materialized be.Tensor.value;
+    let be = Tensor.with_forward_requests [ (be.Tensor.value, Ir.Tnode.Materialize) ] be in
     let%op bg = bf * be in
-    Train.set_materialized bg.Tensor.value;
+    let bg = Tensor.with_forward_requests [ (bg.Tensor.value, Ir.Tnode.Materialize) ] bg in
     let%op bh = bg + bt in
     (named "below_threshold_chain" (Train.forward bh), bh)
   in
@@ -622,13 +624,12 @@ let () =
     let qb = mat ~label:"cp_b" qbv ~o:qm ~i:qk and qd = mat ~label:"cp_d" qdv ~o:qk ~i:qn in
     let qf = mat ~label:"cp_f" qfv ~o:qp ~i:qm in
     let%op qe = qa * qc in
-    Train.set_materialized qe.Tensor.value;
+    let qe = Tensor.with_forward_requests [ (qe.Tensor.value, Ir.Tnode.Materialize) ] qe in
     let%op qh = qb * qd in
-    Train.set_materialized qh.Tensor.value;
+    let qh = Tensor.with_forward_requests [ (qh.Tensor.value, Ir.Tnode.Materialize) ] qh in
     let%op qs = qe + qh in
-    Train.set_materialized qs.Tensor.value;
+    let qs = Tensor.with_forward_requests [ (qs.Tensor.value, Ir.Tnode.Materialize) ] qs in
     let%op qg = qf * qs in
-    Train.set_materialized qg.Tensor.value;
     (named "configured_price_chain" (Train.forward qg), qg)
   in
   Utils.state_config ~key:"cpu_schedule_min_work" ~data:"1000000000000";

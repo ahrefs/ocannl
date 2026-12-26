@@ -75,21 +75,30 @@ let aliased compiled tn =
 type program = {
   joined : bool;  (** The scratch is written and read in one loop, which no fission cuts. *)
   apart : bool;  (** The scratch and [mid] are read by statements of their own. *)
-  mid_as : Tn.memory_mode;
+  mid_as : [ `Local | `Never_virtual | `On_device ];
   reads_mid : bool;
-  observe_mid : bool;
+  observe_tap : bool;
 }
 
-let program { joined; apart; mid_as; reads_mid; observe_mid } =
+let program { joined; apart; mid_as; reads_mid; observe_tap } =
   let node = fresh_nodes () in
   let x = node "fik_x" and mid = node "fik_mid" and scratch = node "fik_scratch" in
   let out = node "fik_out" and out2 = node "fik_out2" and view = node "fik_view" in
-  let declare tn mode = Tn.update_memory_mode tn mode site in
-  List.iter [ x; out; out2 ] ~f:(fun tn -> declare tn Tn.On_device);
-  declare mid mid_as;
-  (* Only a constraint: the compile's one seal makes it scratch, by its size. *)
-  declare scratch (if apart then Tn.Never_virtual else Tn.Local);
-  declare view Tn.Virtual;
+  let tap = node "fik_tap" in
+  let locals, never_virtual, requests =
+    match mid_as with
+    | `Local -> ([ mid ], [], [])
+    | `Never_virtual -> ([], [ mid ], [])
+    | `On_device -> ([], [], [ (mid, Tn.Materialize) ])
+  in
+  let locals, never_virtual =
+    if apart then (locals, scratch :: never_virtual) else (scratch :: locals, never_virtual)
+  in
+  let requests =
+    requests
+    @ List.map [ x; out; out2 ] ~f:(fun tn -> (tn, Tn.Materialize))
+    @ inlined view @ inlined tap
+  in
   let copy source target k =
     let i = sym () in
     loop_n i n (set target [| iter i |] (add (get source [| iter i |]) (c k)))
@@ -104,20 +113,23 @@ let program { joined; apart; mid_as; reads_mid; observe_mid } =
       let j = sym () in
       seq (loop_n j n (fill j)) (loop_n k n (use k))
   in
-  let opt = optimize ~name:"fik" ~dump:false (seq (copy x mid 1.) rest) in
   let v = sym () in
   let read = get scratch [| iter v |] in
   let read = if reads_mid then add read (get mid [| iter v |]) else read in
-  let octx = opt.LL.optimize_ctx in
-  let computations =
-    Map.set octx.LL.computations ~key:view ~data:[ (None, loop_n v n (set view [| iter v |] read)) ]
+  (* The virtual readers need real writes in the source. Only a cut that makes a reader replayable
+     protects the buffers it reads from aliasing. *)
+  let requests =
+    requests @ [ (view, Tn.Observe) ] @ if observe_tap then [ (tap, Tn.Observe) ] else []
   in
-  Tn.set_observable view;
-  if observe_mid then Tn.set_observable mid;
-  (mid, { opt with LL.optimize_ctx = { octx with LL.computations } })
+  let readers = seq (loop_n v n (set view [| iter v |] read)) (copy mid tap 0.) in
+  let opt =
+    optimize ~requests ~locals ~never_virtual ~name:"fik" ~dump:false
+      (seq (seq (copy x mid 1.) rest) readers)
+  in
+  (mid, opt)
 
 let base =
-  { joined = false; apart = false; mid_as = Tn.Local; reads_mid = false; observe_mid = false }
+  { joined = false; apart = false; mid_as = `Local; reads_mid = false; observe_tap = false }
 
 (* [aliases]: whether the backend may alias [mid] in each. *)
 let check what ~plan ~aliases ~accepted one other =
@@ -139,14 +151,14 @@ let check what ~plan ~aliases ~accepted one other =
     (accepts ~stored:(compile ~plan one) ~by:(compile ~plan other))
 
 let () =
-  check "a cut that promotes the observed node" ~plan:[ 1; 2 ] ~aliases:(true, false)
-    ~accepted:false base { base with observe_mid = true };
+  check "a cut that promotes the observed tap’s source" ~plan:[ 1; 2 ] ~aliases:(true, false)
+    ~accepted:false base { base with observe_tap = true };
   check "a cut that promotes one of two scratch nodes" ~plan:[ 1; 2 ] ~aliases:(true, false)
     ~accepted:false { base with reads_mid = true }
-    { base with reads_mid = true; observe_mid = true };
+    { base with reads_mid = true; observe_tap = true };
   check "a cut that promotes neither" ~plan:[ 3 ] ~aliases:(false, false) ~accepted:true base
-    { base with observe_mid = true };
-  let inseparable = { base with joined = true; mid_as = Tn.On_device } in
+    { base with observe_tap = true };
+  let inseparable = { base with joined = true; mid_as = `On_device } in
   check "scratch that no cut separates" ~plan:[ 1; 1 ] ~aliases:(true, true) ~accepted:true
     inseparable
     { inseparable with reads_mid = true };
@@ -154,9 +166,9 @@ let () =
      whole routine: asked alone, the kernels of [mid] take [view] for replayable, whose reads they
      then keep from the planner. *)
   let apart = { base with apart = true } in
-  check "scratch in another kernel, the node observed" ~plan:[ 1; 1; 2 ] ~aliases:(true, false)
+  check "scratch in another kernel, the tap observed" ~plan:[ 1; 1; 2 ] ~aliases:(true, false)
     ~accepted:false { apart with reads_mid = true }
-    { apart with reads_mid = true; observe_mid = true };
+    { apart with reads_mid = true; observe_tap = true };
   check "scratch in another kernel, the node read by the view" ~plan:[ 1; 1; 2 ]
     ~aliases:(true, true) ~accepted:true apart { apart with reads_mid = true }
 
@@ -165,7 +177,7 @@ let whole p = compile ~plan:[ 3 ] (snd (program p))
 let () =
   let stored = whole base in
   p "a final identity says where each node lives"
-    (not (accepts ~stored ~by:(whole { base with mid_as = Tn.On_device })));
+    (not (accepts ~stored ~by:(whole { base with mid_as = `On_device })));
   p_all "an entry that records no identity is refused, even against another such"
     [ stored.identity; SC.unrecorded ] ~f:(fun found ->
       Result.is_error (SC.check_final_identity ~recorded:SC.unrecorded ~found))
@@ -173,7 +185,7 @@ let () =
 (* An earlier routine committed the scratch, or this compile's seal made it: a schedule could do
    different things with the two, and has none left to do. *)
 let () =
-  let mid, opt = program { base with mid_as = Tn.Never_virtual } in
+  let mid, opt = program { base with mid_as = `Never_virtual } in
   let committed =
     LL.with_placements opt
       (Tn.Placements.commit (LL.place opt.LL.optimize_ctx mid Tn.Local site).LL.placements)

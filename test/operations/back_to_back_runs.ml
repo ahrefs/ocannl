@@ -51,11 +51,6 @@ let counter = node "run_counter"
 let acc = node "spin_acc"
 let ones = node ~dims:[| m |] "spin_ones"
 let steps = node ~dims:[| m |] "spin_steps"
-
-let () =
-  List.iter [ counter; ones; steps ] ~f:Ll_test.materialize;
-  Tn.update_memory_mode acc Tn.Local (Site "99:test-setup")
-
 let f0 = Idx.Fixed_idx 0
 let get tn idcs : LL.scalar_t = Ll_test.get tn idcs
 
@@ -93,7 +88,11 @@ let llc =
         ) )
 
 let compile ~name =
-  let o = Ll_test.optimize ~materialized:[ counter; ones; steps ] ~name llc in
+  let o =
+    Ll_test.optimize ~locals:[ acc ]
+      ~requests:(List.concat_map [ counter; ones; steps ] ~f:Ll_test.stored)
+      ~materialized:[ counter; ones; steps ] ~name llc
+  in
   let ctx = Context.auto () in
   let ctx, routine =
     Context.link (Context.compile_lowered ctx (Context.lowering_as_written ~name o))

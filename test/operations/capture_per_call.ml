@@ -24,10 +24,6 @@ let filled width =
     ~f:(fun _ -> 2.)
     ()
 
-let observe y =
-  Train.set_materialized y.Tensor.value;
-  Ir.Tnode.set_observable y.Tensor.value
-
 let check_means ctx name ys =
   List.iter ys ~f:(fun (width, y) ->
       p_all ~min:2
@@ -40,10 +36,8 @@ let () =
       Tensor.unsafe_reinitialize ();
       let name = "unit-less, sequential" in
       let y3 = mean_last (filled 3) in
-      observe y3;
       let ctx = Train.forward_once (Context.auto ()) y3 in
       let y5 = mean_last (filled 5) in
-      observe y5;
       let ctx = Train.forward_once ctx y5 in
       check_means ctx name [ (3, y3); (5, y5) ];
       Context.release ctx);
@@ -51,7 +45,6 @@ let () =
       Tensor.unsafe_reinitialize ();
       let name = "unit-less, built together" in
       let ys = [ (3, mean_last (filled 3)); (5, mean_last (filled 5)) ] in
-      List.iter ys ~f:(fun (_, y) -> observe y);
       let ctx =
         List.fold ys ~init:(Context.auto ()) ~f:(fun ctx (_, y) -> Train.forward_once ctx y)
       in
@@ -63,7 +56,6 @@ let () =
       let f = scaled_mean () in
       let y3 = f (filled 3) and y5 = f (filled 5) in
       let ys = [ (3, y3); (5, y5) ] in
-      List.iter ys ~f:(fun (_, y) -> observe y);
       let ctx =
         List.fold ys ~init:(Context.auto ()) ~f:(fun ctx (_, y) -> Train.forward_once ctx y)
       in
@@ -87,7 +79,6 @@ let () =
             let x = batch n in
             (n, bn ~train_step:(Some x) x))
       in
-      List.iter ys ~f:(fun (_, y) -> observe y);
       let ctx =
         List.fold ys ~init:(Context.auto ()) ~f:(fun ctx (_, y) -> Train.forward_once ctx y)
       in
@@ -383,8 +374,6 @@ let () =
       let y1 = capture d w1 and y2 = capture d w2 in
       unsolved name d;
       fix w2 [ 5 ];
-      observe y1;
-      observe y2;
       let ctx = Train.forward_once (Context.auto ()) y1 in
       let ctx = Train.forward_once ctx y2 in
       List.iter
@@ -538,7 +527,6 @@ let () =
       let w2 = open_leaf "w2" in
       let y2 = capture ~spec:"..d.. => ..d.." d w2 in
       let z = NTDSL.einsum1 "ab => a" y2 () in
-      observe z;
       let ctx = Train.forward_once (Context.auto ()) z in
       p_all ~min:2
         (name ^ ": each of the 2 rows sums its 3 cells")
@@ -658,7 +646,6 @@ let () =
       let seq = symbol () in
       let d = closed_on_symbol name seq in
       let n = NTDSL.embed_dim d in
-      observe n;
       let values =
         match Train.forward_once (Context.auto ()) n with
         | ctx ->

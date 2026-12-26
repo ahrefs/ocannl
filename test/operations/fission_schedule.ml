@@ -80,9 +80,11 @@ let () =
   let a = TDSL.ndarray av ~label:[ "a" ] ~output_dims:[ n; n ] () in
   let b = TDSL.ndarray bv ~label:[ "b" ] ~output_dims:[ n; n ] () in
   let%op d = a + b in
-  Train.set_materialized d.Tensor.value;
   let%op e = d *. d in
-  let comp = named "fission_chain" (Train.forward e) in
+  let comp =
+    named "fission_chain" (Train.forward e)
+    |> Ir.Assignments.with_requests [ (d.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let ctx = Context.auto () in
   let ctx, routine = Context.compile ctx comp Ir.Indexing.Empty in
   let ctx = Context.run ctx routine in
@@ -100,9 +102,11 @@ let () =
   (* --- 2. Structural: the same chain analyzed for the metal backend, on captured lowered code
      (runs identically under every configured backend). --- *)
   let%op d2 = a + b in
-  Train.set_materialized d2.Tensor.value;
   let%op e2 = d2 *. d2 in
-  let comp2 = named "fission_capture" (Train.forward e2) in
+  let comp2 =
+    named "fission_capture" (Train.forward e2)
+    |> Ir.Assignments.with_requests [ (d2.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let stash = ref None in
   let _ctx, _routine =
     Context.compile
@@ -489,7 +493,7 @@ let () =
   let x = TDSL.ndarray xv ~label:[ "fx" ] ~batch_dims:[ b ] ~output_dims:[ n; k ] () in
   let w = TDSL.ndarray wv ~label:[ "fw" ] ~output_dims:[ k; m ] () in
   let%op z = x +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z.Tensor.value;
+  let z = Tensor.with_forward_requests [ (z.Tensor.value, Ir.Tnode.Materialize) ] z in
   let%op r = z @^^ "b|ij => b|i" in
   let opt = capture (named "arity_max" (Train.forward r)) in
   let ztn = z.Tensor.value and rtn = r.Tensor.value in
@@ -515,7 +519,7 @@ let () =
   let bv = Array.init m ~f:(fun i -> Float.of_int (i % 3) -. 1.) in
   let bias = TDSL.ndarray bv ~label:[ "fb2" ] ~output_dims:[ m ] () in
   let%op z2 = x2 +* "b|ik;kj=>b|ij" w2 in
-  Train.set_materialized z2.Tensor.value;
+  let z2 = Tensor.with_forward_requests [ (z2.Tensor.value, Ir.Tnode.Materialize) ] z2 in
   let%op y2 = relu (z2 + bias) in
   let opt2 = capture (named "arity_relu" (Train.forward y2)) in
   p "arity: bias+relu companion stays merged in both modes"
@@ -527,7 +531,7 @@ let () =
   let x3 = TDSL.ndarray xv ~label:[ "fx3" ] ~batch_dims:[ b ] ~output_dims:[ n; k ] () in
   let w3 = TDSL.ndarray wv ~label:[ "fw3" ] ~output_dims:[ k; m ] () in
   let%op z3 = x3 +* "b|ik;kj=>b|ij" w3 in
-  Train.set_materialized z3.Tensor.value;
+  let z3 = Tensor.with_forward_requests [ (z3.Tensor.value, Ir.Tnode.Materialize) ] z3 in
   let%op r3 = z3 ++ "b|ij => b|i" in
   let opt3 = capture (named "arity_sum" (Train.forward r3)) in
   p_all "arity: each covering zero folds into its own sum-reduce in both modes" [ false; true ]

@@ -53,7 +53,6 @@ let run directory =
   let name = "gh1197_ownership" in
   let x = TDSL.range 16 in
   let%op y = (2. *. x) + 1. in
-  Train.set_materialized y.value;
   let comp = Train.forward y in
   let outcome =
     Context.compile_outcome ~name ~provenance:Outcome.Candidate ~candidate:"ownership probe" ctx

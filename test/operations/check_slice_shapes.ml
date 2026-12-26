@@ -23,8 +23,10 @@ let () =
     Nn_blocks.conv2d ~label:[ "processed" ] ~use_padding:true ~out_channels:1 () batch_images
   in
 
-  Train.set_materialized batch_images.value;
-  let forward = Train.forward processed_images in
+  let forward =
+    Train.forward processed_images
+    |> Ir.Assignments.with_requests [ (batch_images.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   (* Force shape inference and tensor allocation *)
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings processed_images in

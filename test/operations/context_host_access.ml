@@ -59,8 +59,10 @@ let () =
      write its own node and leave the other one as the step left it. *)
   let x = TDSL.param ~values:[| 1.; 2.; 3.; 4. |] "x" ~output_dims:[ 4 ] () in
   let%op loss = (x *. x) ++ "...|...->... => 0" in
-  Train.set_materialized (Option.value_exn ~here:[%here] x.Tensor.diff).grad;
-  let update = Train.grad_update loss in
+  let grad = (Option.value_exn ~here:[%here] x.Tensor.diff).grad in
+  let update =
+    Train.grad_update loss |> Ir.Assignments.with_requests [ (grad, Ir.Tnode.Materialize) ]
+  in
   let ctx = Context.cpu () in
   let ctx = Train.init_params ctx Train.IDX.empty loss in
   let ctx, routine = Context.compile ctx update Train.IDX.empty in

@@ -26,10 +26,17 @@ let smoke name ~outputs =
   Verdict.case name (fun () ->
       Tensor.unsafe_reinitialize ();
       let roots, reads = outputs () in
-      List.iter reads ~f:(fun (_, t) ->
-          Train.set_materialized t.Tensor.value;
-          Ir.Tnode.set_observable t.Tensor.value);
-      let ctx = List.fold roots ~init:(Context.auto ()) ~f:Train.forward_once in
+      let ctx =
+        List.fold roots ~init:(Context.auto ()) ~f:(fun ctx root ->
+            let writes = Ir.Assignments.collect_written root.Tensor.forward.asgns in
+            let requests =
+              List.concat_map reads ~f:(fun (_, t) ->
+                  if Set.mem writes t.Tensor.value then
+                    [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ]
+                  else [])
+            in
+            Train.forward_once ~requests ctx root)
+      in
       List.iter reads ~f:(fun (what, t) ->
           Stdio.printf "%s %s dims: %s\n" name what (dims_string (dims_of t));
           p_all

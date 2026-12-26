@@ -107,12 +107,12 @@ let () =
   let%op loss =
     Nn_blocks.cross_entropy_loss ~spec:"...|v" ~normalize_by:!..batch () ~logits ~targets:batch_y
   in
-  Train.every_non_literal_materialized loss;
   let step =
     let update = Train.grad_update loss in
     let sgd = Train.sgd_update ~learning_rate:(TDSL.O.( !. ) 0.1) loss in
     Asgns.sequence [ update; sgd ]
   in
+  let step = Asgns.with_requests (Train.materialize_non_literals ~comp:step loss) step in
   let ctx = Train.init_params (Context.auto ()) bindings loss in
   (* The conv's kernel at 1/8 and its bias at 0: exact in tf32, so only the images' low bits differ
      between a tf32 and an f32 conv. *)

@@ -48,7 +48,6 @@ let () =
 
 let () =
   let y = node "y_unknown" and st = node "st" ~dims:[| 1 |] in
-  virtualize st;
   let i = sym () and s = sym () in
   p "a barrier reads as the cap"
     (work ~cap:777 (loop_n i 10 (seq LL.Workgroup_barrier (set_at y (iter i) (c 1.)))) = 777);

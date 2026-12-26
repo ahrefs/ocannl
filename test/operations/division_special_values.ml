@@ -121,7 +121,6 @@ let run c ~first_id =
   let node = Ll_test.node_factory ~prec:c.prec ~first_id ~dims:[| m |] () in
   let lhs = node (name ^ "_lhs") and rhs = node (name ^ "_rhs") in
   let out = node ~dims:[| m + n |] (name ^ "_out") in
-  List.iter [ lhs; rhs; out ] ~f:Ll_test.materialize;
   let get t j = (Ll_test.get t [| Ll_test.fixed j |], c.prec) in
   let set j v = Ll_test.set out [| Ll_test.fixed j |] v in
   let divisions =
@@ -132,7 +131,9 @@ let run c ~first_id =
     List.foldi xs ~init:divisions ~f:(fun i acc _ ->
         Ll_test.seq acc (set (m + i) (LL.Unop (Recip, get rhs (i * (n + 1))))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o =
+    Ll_test.optimize ~requests:(List.concat_map [ lhs; rhs; out ] ~f:Ll_test.stored) ~name body
+  in
   let got =
     List.hd_exn
       (Ll_test.execute ~name o

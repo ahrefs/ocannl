@@ -187,7 +187,6 @@ let () =
      the upper charges cond + select + the body's multiply, 3/iter, as a guards-taken bound, the
      floor the cheaper arm's 2/iter, and E2's read inside the body is no longer certain. *)
   let lv = fresh_tn "lv" [||] in
-  Ll_test.virtualize lv;
   let where_hoisted =
     for_over i
       (set kq

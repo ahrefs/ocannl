@@ -35,7 +35,8 @@ let node = node_factory ~first_id:2266000 ~dims:[| 2 |] ()
 let seq_all = function [] -> LL.Noop | s :: tl -> List.fold tl ~init:s ~f:seq
 
 type case = {
-  llc : LL.t;  (** The program under test. *)
+  requests : (Tn.t * Tn.request) list;
+  llc : LL.t;
   raw : LL.t;
       (** Its scope-free twin, which [optimize] accepts: the record's store and placements. *)
   acc : Tn.t;
@@ -50,8 +51,6 @@ let program ?(relocated = false) tag ~impure =
   let acc = node ("acc" ^ tag) and out = node ("out" ^ tag) and sink = node ("sink" ^ tag) in
   let bias = node ("bias" ^ tag) and x = node ~dims:[| 2; 3 |] ("x" ^ tag) in
   let v = node ("v" ^ tag) in
-  virtualize v;
-  List.iter [ acc; out; sink; bias; x ] ~f:materialize;
   let i = sym () and k = sym () and t = sym () in
   let id = LL.get_scope v in
   let reduce =
@@ -71,6 +70,7 @@ let program ?(relocated = false) tag ~impure =
     raw = build ~scoped:false;
     acc;
     out;
+    requests = inlined v @ List.concat_map [ acc; out; sink; bias; x ] ~f:stored;
     inputs =
       [
         (x, Array.init 6 ~f:(fun n -> Float.of_int (n + 1)));
@@ -78,7 +78,7 @@ let program ?(relocated = false) tag ~impure =
       ];
   }
 
-let record ~name c = optimize_scoped ~name ~raw:c.raw c.llc
+let record ~name c = optimize_scoped ~requests:c.requests ~name ~raw:c.raw c.llc
 
 let interpreted c llc =
   let memory = interp_memory c.inputs in
@@ -100,7 +100,7 @@ let () =
   let impure = program "i" ~impure:true in
   (* The entry gate: the ordinary pipeline never hands this program to a schedule. *)
   p "entry gate: optimize refuses a tensor write inside a scope body, naming validate_scope_bodies"
-    (match optimize ~name:"ep2266_entry" impure.llc with
+    (match optimize ~requests:impure.requests ~name:"ep2266_entry" impure.llc with
     | _ -> false
     | exception Invalid_argument msg ->
         Stdio.eprintf "entry gate: %s (not part of the golden)\n%!" msg;

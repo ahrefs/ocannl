@@ -31,8 +31,8 @@ let f64_leg = Verdict.leg ~when_:(Context.codegen_capabilities ctx0).supports_f6
    cases (sharing the random seed) do not conflict with its forward code. *)
 let fresh_session () = Tensor.unsafe_reinitialize ()
 
-let values (t : Tensor.t) =
-  let ctx = Train.forward_once (Context.auto ()) t in
+let values ?requests (t : Tensor.t) =
+  let ctx = Train.forward_once ?requests (Context.auto ()) t in
   Array.to_list (Context.get_values ctx t.value)
 
 let () =
@@ -156,8 +156,7 @@ let () =
            let%op noise = uniform () - 0.5 in
            let%op y = x + noise in
            Option.iter pin ~f:(Tn.update_prec noise.value);
-           Train.set_materialized noise.value;
-           values y)
+           values ~requests:[ (noise.Tensor.value, Ir.Tnode.Materialize) ] y)
       in
       let free = noise_values ~pin:None and pinned = noise_values ~pin:(Some Ops.single) in
       in_leg ~leg:f64_leg "double values: every value lies in [-0.5, 0.5)" (fun label ->
@@ -179,8 +178,7 @@ let () =
            let%op sum = one + tiny in
            let%op diff = sum - 1.0 in
            let%op y = x + diff in
-           Train.set_materialized sum.value;
-           values y)
+           values ~requests:[ (sum.Tensor.value, Ir.Tnode.Materialize) ] y)
       in
       in_leg ~leg:f64_leg
         "literal values: (1 + 2^-30) - 1 is exactly 2^-30 beneath a double consumer" (fun label ->
@@ -233,10 +231,9 @@ let () =
           let u = TDSL.O.uniform () in
           let%op noise = u - 0.5 in
           let%op y = x + noise in
-          Train.set_materialized noise.value;
           p "half default: the noise and the draw follow the single consumer"
             (is_prec noise Ops.single && is_prec u Ops.single);
-          let vs = values y in
+          let vs = values ~requests:[ (noise.Tensor.value, Ir.Tnode.Materialize) ] y in
           p_all "half default: every value lies in [-0.5, 0.5]" vs ~f:(fun v ->
               Float.(v >= -0.5 && v <= 0.5));
           p_exists "half default: some value of the noise is not f16-representable" vs ~f:(fun v ->

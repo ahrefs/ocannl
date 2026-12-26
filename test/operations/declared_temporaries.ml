@@ -73,11 +73,7 @@ type kernel = { name : string; o : LL.optimized; nodes : Tn.t list }
 (* One [Tile_mma] over [d += a * b] ([m x k] times [k x n]) in a lane loop, its serial micro-kernel
    the fallback. *)
 let tile ~name ~first_id ~m ~n ~k ~ab_prec =
-  let mk ~prec ~dims label =
-    let tn = Ll_test.node_factory ~prec ~first_id ~dims () (name ^ "_" ^ label) in
-    Ll_test.materialize tn;
-    tn
-  in
+  let mk ~prec ~dims label = Ll_test.node_factory ~prec ~first_id ~dims () (name ^ "_" ^ label) in
   let d = mk ~prec:Ops.single ~dims:[| m; n |] "d" in
   let a = mk ~prec:ab_prec ~dims:[| m; k |] "a" in
   let b = mk ~prec:ab_prec ~dims:[| k; n |] "b" in
@@ -91,7 +87,9 @@ let tile ~name ~first_id ~m ~n ~k ~ab_prec =
   let lane = Ll_test.sym () in
   let origin = [| Ll_test.fixed 0; Ll_test.fixed 0 |] in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ d; a; b ] ~name ~raw:fallback
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map [ d; a; b ] ~f:Ll_test.stored)
+      ~materialized:[ d; a; b ] ~name ~raw:fallback
       (LL.For_loop
          {
            index = lane;
@@ -114,7 +112,6 @@ let vectorized ~first_id =
   let a = mk "dt_vec_a" and b = mk "dt_vec_b" and x = mk "dt_vec_x" and y = mk "dt_vec_y" in
   let s1 = mk1 "dt_vec_s1" and s2 = mk1 "dt_vec_s2" in
   let nodes = [ a; b; x; y; s1; s2 ] in
-  List.iter nodes ~f:Ll_test.materialize;
   let i = Ll_test.sym () and j = Ll_test.sym () and k = Ll_test.sym () and l = Ll_test.sym () in
   let zero = Ll_test.fixed 0 in
   let llc =
@@ -135,7 +132,9 @@ let vectorized ~first_id =
   let o =
     Ir.Schedule.apply
       (List.map [ i; j; k; l ] ~f:(fun axis -> Ir.Schedule.Retype { axis; ty = LL.Vectorized }))
-      (Ll_test.optimize ~materialized:nodes ~name llc)
+      (Ll_test.optimize
+         ~requests:(List.concat_map nodes ~f:Ll_test.stored)
+         ~materialized:nodes ~name llc)
   in
   { name; o; nodes }
 
@@ -149,8 +148,6 @@ let scope_local ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let one = mk "dt_loc_one" and two = mk "dt_loc_two" in
   let a = mk "dt_loc_a" and x = mk "dt_loc_x" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
-  List.iter [ one; two ] ~f:Ll_test.virtualize;
   let id1 = LL.get_scope one in
   let id2 = LL.get_scope two in
   let i = Ll_test.sym () and r = Ll_test.sym () in
@@ -172,7 +169,11 @@ let scope_local ~first_id =
          (Ll_test.define_local id1 v1
          @ [ Ll_test.set_at x at (Ll_test.add (LL.Get_local id1) accumulated) ]))
   in
-  let o = Ll_test.optimize_scoped ~materialized:[ a; x ] ~name ~raw scoped in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:(Ll_test.stored a @ Ll_test.stored x @ Ll_test.inlined one @ Ll_test.inlined two)
+      ~materialized:[ a; x ] ~name ~raw scoped
+  in
   { name; o; nodes = [ a; x ] }
 
 (* A [Grid] loop rendered on the native pool, whose chunk body declares the chunk index and bounds
@@ -182,10 +183,11 @@ let grid ~first_id =
   let name = "dt_grid" in
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "dt_grid_a" and x = mk "dt_grid_x" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let o =
-    Ll_test.optimize ~materialized:[ a; x ] ~name
+    Ll_test.optimize
+      ~requests:(Ll_test.stored a @ Ll_test.stored x)
+      ~materialized:[ a; x ] ~name
       (Ll_test.loop_n ~axis:LL.Grid i n
          (Ll_test.set_at x (it i) (Ll_test.add (get a [| it i |]) (Ll_test.c 1.))))
   in
@@ -199,7 +201,6 @@ let logged_stores ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "dt_log_a" and x = mk "dt_log_x" in
   let r = Ll_test.node_factory ~first_id:(first_id + 50) ~dims:[| 4 |] () "dt_log_draw" in
-  List.iter [ a; x; r ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let u4 = Ops.uint4x32 in
   let threefry a b = LL.Binop (Ops.Threefry4x32_light, a, b) in
@@ -212,7 +213,9 @@ let logged_stores ~first_id =
         u4 )
   in
   let o =
-    Ll_test.optimize ~materialized:[ a; x; r ] ~name
+    Ll_test.optimize
+      ~requests:(List.concat_map [ a; x; r ] ~f:Ll_test.stored)
+      ~materialized:[ a; x; r ] ~name
       (LL.unflat_lines
          [
            Ll_test.loop_n i n
@@ -288,13 +291,16 @@ let plain_label = "probe_plain"
 let covered_by_rules names =
   let mk = Ll_test.node_factory ~first_id:2102900 ~dims:[| 1 |] () in
   let probes = List.map (plain_label :: names) ~f:(fun label -> (label, mk label)) in
-  List.iter probes ~f:(fun (_, tn) -> Ll_test.materialize tn);
   let llc =
     LL.unflat_lines
       (List.map probes ~f:(fun (_, tn) -> Ll_test.set_at tn (Ll_test.fixed 0) (Ll_test.c 1.)))
   in
   let name = "dt_probe" in
-  let o = Ll_test.optimize ~materialized:(List.map probes ~f:snd) ~name llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map probes ~f:(fun (_, tn) -> Ll_test.stored tn))
+      ~materialized:(List.map probes ~f:snd) ~name llc
+  in
   (* The names are minted while the kernel renders, before it compiles: a probe that fails to
      compile has answered too -- some probed name is unreserved and collided with what the probe
      routine itself declares (a logging temporary, under logging) -- and the answers say which. *)

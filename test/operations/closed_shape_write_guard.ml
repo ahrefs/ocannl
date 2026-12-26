@@ -96,9 +96,8 @@ let () =
      identical padded consumer of the now-closed operand -- the margins it needs are already
      there. *)
   let x3 = input "cg_x_padded" in
-  Train.set_materialized x3.value;
   let c1 = padded_conv x3 (kernel "cg_k3") in
-  let ctx = Train.forward_once ctx c1 in
+  let ctx = Train.forward_once ~requests:[ (x3.Tensor.value, Ir.Tnode.Materialize) ] ctx c1 in
   let c2 = padded_conv x3 (kernel "cg_k4") in
   let ctx = Train.forward_once ctx c2 in
   p_all2 "a second padded consumer of a closed, already-padded operand runs (equal writes)"

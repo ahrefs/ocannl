@@ -55,7 +55,6 @@ let compile_and_run routine =
   let ctx = Context.auto () in
   let x = TDSL.range 16 in
   let%op y = (3. *. x) + 1. in
-  Train.set_materialized y.value;
   let comp = Train.forward y in
   let ctx, compiled = Context.compile ~name:routine ctx comp Ir.Indexing.Empty in
   let ctx = Context.run ctx compiled in

@@ -34,7 +34,11 @@ let writes_of comp tn =
   List.rev positions
 
 let run_values comp tns =
-  List.iter tns ~f:Train.set_materialized;
+  let comp =
+    Ir.Assignments.with_requests
+      (List.concat_map tns ~f:(fun tn -> [ (tn, Ir.Tnode.Materialize); (tn, Ir.Tnode.Observe) ]))
+      comp
+  in
   let ctx, routine = Train.to_routine (Context.auto ()) IDX.empty comp in
   let ctx = Context.run ctx routine in
   List.map tns ~f:(Context.get_values ctx)

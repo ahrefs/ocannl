@@ -194,7 +194,6 @@ let test_einsum_diagonal () =
     let input = TDSL.ndarray [| 1.; 2.; 3.; 4.; 5. |] ~label:[ "input" ] ~output_dims:[ 5 ] () in
     let%op diagonal = input ++ "i=>ii" in
     let%op consumer = diagonal + 10 in
-    Train.set_materialized diagonal.value;
     (diagonal, consumer)
   in
   let run_arm name transform =
@@ -204,7 +203,9 @@ let test_einsum_diagonal () =
       Context.compile
         ~lowered_transform:(fun o -> [ transform diag.value o ])
         ctx
-        (named name (Train.forward out))
+        (named name
+           (Train.forward out
+           |> Ir.Assignments.with_requests [ (diag.Tensor.value, Ir.Tnode.Materialize) ]))
         Idx.Empty
     in
     let ctx = Context.set_values ctx diag.value (neg_prefill ~base:100. 25) in
@@ -448,8 +449,11 @@ let test_fragment_sites () =
     in
     let tail_syms, tail = make_tail ~d:acc ~out dims in
     let llc = seq_all [ zero acc; nest; tail ] in
-    List.iter [ acc; out; frag ] ~f:materialize;
-    let o = optimize ~name:("ep2834_frag_" ^ tag) (scalar_fallbacks llc) in
+    let o =
+      optimize
+        ~requests:(List.concat_map [ acc; out; frag ] ~f:Ll_test.stored)
+        ~name:("ep2834_frag_" ^ tag) (scalar_fallbacks llc)
+    in
     let opt =
       {
         o with
@@ -551,8 +555,11 @@ let test_wholek_site () =
     in
     let tail_syms, tail = make_tail ~d:acc ~out dims in
     let llc = seq_all [ zero acc; nest; tail ] in
-    List.iter [ acc; out; ma; mb ] ~f:materialize;
-    let o = optimize ~name:("ep2834_wk_" ^ tag) (scalar_fallbacks llc) in
+    let o =
+      optimize
+        ~requests:(List.concat_map [ acc; out; ma; mb ] ~f:Ll_test.stored)
+        ~name:("ep2834_wk_" ^ tag) (scalar_fallbacks llc)
+    in
     let opt = { o with LL.llc } in
     let inputs =
       [

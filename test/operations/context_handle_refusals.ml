@@ -48,10 +48,12 @@ let shift ~src ~dst =
        (Ll_test.add (Ll_test.get src [| Ll_test.iter i |]) (Ll_test.tick i)))
 
 let link_shift ?lctx ~ctx ~name ~src ~dst () =
-  Ll_test.materialize src;
-  Ll_test.materialize dst;
   let lctx = Option.value_or_thunk lctx ~default:LL.empty_optimize_ctx in
-  let o = Ll_test.optimize_in lctx ~materialized:[ src; dst ] ~name (shift ~src ~dst) in
+  let o =
+    Ll_test.optimize_in
+      ~requests:(Ll_test.stored src @ Ll_test.stored dst)
+      lctx ~materialized:[ src; dst ] ~name (shift ~src ~dst)
+  in
   Ll_test.link ~ctx ~name o
 
 let seed = [| 10.; 20.; 30.; 40. |]
@@ -65,6 +67,7 @@ let () =
   let x_b = node "chr_x_b" and out_b = node "chr_out_b" in
   let c_a, r_a = link_shift ~ctx:base ~name:"chr_a" ~src:x_a ~dst:out_a () in
   let c_b, r_b = link_shift ~ctx:base ~name:"chr_b" ~src:x_b ~dst:out_b () in
+  let c_b = Context.set_values c_b x_b seed in
   (* An upload into a buffer [c_a] already holds continues its linear chain: [c_a'] is the latest
      value, the one to release, and [c_a] shares its flag. *)
   let c_a' = Context.set_values c_a x_a seed in
@@ -93,7 +96,7 @@ let () =
     (refused ~needle:"Context.run: context" (fun () -> Context.run c_a' r_a)
     && refused ~needle:("backend " ^ Context.backend_name c_a') (fun () -> Context.sync c_a'));
   (* The compile sibling keeps its own flag, and the parent stays live. *)
-  let c_b = Context.run (Context.set_values c_b x_b seed) r_b in
+  let c_b = Context.run c_b r_b in
   p "chr_released: the compile sibling still runs and reads back"
     (Poly.equal (Context.get_values c_b out_b) shifted);
   let x_c = node "chr_x_c" and out_c = node "chr_out_c" in
@@ -112,7 +115,6 @@ let () =
   Verdict.case "chr_fork" @@ fun () ->
   let base = Context.auto () in
   let x = node "chr_fx" and out = node "chr_fout" and y = node "chr_fy" in
-  Ll_test.materialize y;
   let c, r = link_shift ~ctx:base ~name:"chr_fork" ~src:x ~dst:out () in
   let chain = Context.set_values c y seed in
   let fork = Context.set_values c y shifted in
@@ -177,7 +179,6 @@ let () =
   let base = Context.auto () in
   let x = node "chr_fcx" and out = node "chr_fcout" and y = node "chr_fcy" in
   let out2 = node "chr_fcout2" in
-  Ll_test.materialize y;
   let c, _r = link_shift ~ctx:base ~name:"chr_fc" ~src:x ~dst:out () in
   let chain = Context.set_values c y seed in
   let fork = Context.set_values c y shifted in
@@ -202,8 +203,10 @@ let () =
   Verdict.case "chr_unseeded" @@ fun () ->
   let base = Context.auto () in
   let ctr = node "chr_ctr" in
-  Ll_test.materialize ctr;
-  let o = Ll_test.optimize ~materialized:[ ctr ] ~name:"chr_bump" (bump ctr) in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored ctr) ~materialized:[ ctr ] ~name:"chr_bump"
+      (bump ctr)
+  in
   pf "chr_unseeded: the counter is read before written" (Ll_test.read_before_write o ctr);
   let c, r = Ll_test.link ~ctx:base ~name:"chr_bump" o in
   pf "chr_unseeded: the counter is both an input and an output of the routine"
@@ -220,14 +223,16 @@ let () =
   Verdict.case "chr_written_elsewhere" @@ fun () ->
   let base = Context.auto () in
   let ctr = node "chr_ctr_w" in
-  Ll_test.materialize ctr;
   let lctx = LL.empty_optimize_ctx () in
-  let o_fill = Ll_test.optimize_in lctx ~materialized:[ ctr ] ~name:"chr_fill" (fill ctr) in
+  let o_fill =
+    Ll_test.optimize_in ~requests:(Ll_test.stored ctr) lctx ~materialized:[ ctr ] ~name:"chr_fill"
+      (fill ctr)
+  in
   let c_fill, r_fill = Ll_test.link ~ctx:base ~name:"chr_fill" o_fill in
   pf "chr_written_elsewhere: the filler does not read the counter"
     (not (Set.mem r_fill.Context.inputs ctr));
   let o_bump =
-    Ll_test.optimize_in
+    Ll_test.optimize_in ~requests:(Ll_test.stored ctr)
       (Ll_test.linked_state c_fill o_fill)
       ~materialized:[ ctr ] ~name:"chr_bump_w" (bump ctr)
   in
@@ -250,9 +255,9 @@ let () =
   Verdict.case "chr_sibling_seed" @@ fun () ->
   let base = Context.auto () in
   let ctr = node "chr_ctr_s" in
-  Ll_test.materialize ctr;
   let link name =
-    Ll_test.link ~ctx:base ~name (Ll_test.optimize ~materialized:[ ctr ] ~name (bump ctr))
+    Ll_test.link ~ctx:base ~name
+      (Ll_test.optimize ~requests:(Ll_test.stored ctr) ~materialized:[ ctr ] ~name (bump ctr))
   in
   let c_a, _r_a = link "chr_bump_sa" and c_b, r_b = link "chr_bump_sb" in
   let c_a = Context.set_values c_a ctr seed in
@@ -271,12 +276,14 @@ let () =
   Verdict.case "chr_rollback" @@ fun () ->
   let base = Context.auto () in
   let ctr = node "chr_ctr_rb" in
-  Ll_test.materialize ctr;
   let lctx = LL.empty_optimize_ctx () in
-  let o_fill = Ll_test.optimize_in lctx ~materialized:[ ctr ] ~name:"chr_fill_rb" (fill ctr) in
+  let o_fill =
+    Ll_test.optimize_in ~requests:(Ll_test.stored ctr) lctx ~materialized:[ ctr ]
+      ~name:"chr_fill_rb" (fill ctr)
+  in
   let c_fill, r_fill = Ll_test.link ~ctx:base ~name:"chr_fill_rb" o_fill in
   let o_bump =
-    Ll_test.optimize_in
+    Ll_test.optimize_in ~requests:(Ll_test.stored ctr)
       (Ll_test.linked_state c_fill o_fill)
       ~materialized:[ ctr ] ~name:"chr_bump_rb" (bump ctr)
   in
@@ -318,8 +325,10 @@ let () =
   Context.release c;
   (* The mark does not excuse state the routine overwrites. *)
   let ctr = node ~zero_valid:true "chr_zv_ctr" in
-  Ll_test.materialize ctr;
-  let o = Ll_test.optimize ~materialized:[ ctr ] ~name:"chr_zv_bump" (bump ctr) in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored ctr) ~materialized:[ ctr ] ~name:"chr_zv_bump"
+      (bump ctr)
+  in
   let c, r = Ll_test.link ~ctx:base ~name:"chr_zv_bump" o in
   pf "chr_zero_valid: a zero-valid read-before-write input is still refused until seeded"
     (refused ~needle:"chr_zv_ctr (read before written)" (fun () -> Context.run c r));
@@ -342,9 +351,11 @@ let () =
   Context.release c_a;
   Context.release c_b;
   let src = node "chr_rob_src" in
-  Ll_test.materialize src;
   let lctx = LL.empty_optimize_ctx () in
-  let o_fill = Ll_test.optimize_in lctx ~materialized:[ src ] ~name:"chr_rob_fill" (fill src) in
+  let o_fill =
+    Ll_test.optimize_in ~requests:(Ll_test.stored src) lctx ~materialized:[ src ]
+      ~name:"chr_rob_fill" (fill src)
+  in
   let c_fill, r_fill = Ll_test.link ~ctx:base ~name:"chr_rob_fill" o_fill in
   let c_use, r_use =
     link_shift ~lctx ~ctx:c_fill ~name:"chr_rob_use" ~src ~dst:(node "chr_rob_use_out") ()

@@ -48,8 +48,6 @@ let limits =
 let () =
   let out = node ~dims:[| ni |] "asp_out" in
   let x = node ~dims:[| ni; nk |] "asp_x" in
-  Ll_test.materialize out;
-  Ll_test.materialize x;
   let i = Ll_test.sym () and k = Ll_test.sym () in
   let acc = LL.get_scope out in
   let scope_body =
@@ -86,7 +84,9 @@ let () =
   in
   let menu_of mint =
     let o =
-      Ll_test.optimize_scoped ~materialized:[ out; x ] ~name:"asp_probe" ~raw (program mint)
+      Ll_test.optimize_scoped
+        ~requests:(Ll_test.stored out @ Ll_test.stored x)
+        ~materialized:[ out; x ] ~name:"asp_probe" ~raw (program mint)
     in
     let canon = SC.canonicalize ~static_indices:[] ~with_placements:false o in
     let registry = SC.base_registry canon in

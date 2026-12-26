@@ -55,7 +55,6 @@ let () =
   let n_in = Array.length inputs in
   let mk = node_factory ~first_id:1099800 ~dims:[| n_in |] () in
   let input = mk "fpv_input" in
-  materialize input;
   let x i = get input [| fixed i |] in
   let sub = binop Ops.Sub and div = binop Ops.Div in
   (* (licence that changes it, what it shows, expression) *)
@@ -78,13 +77,17 @@ let () =
   let run ~first_id name licence =
     let omk = node_factory ~first_id ~dims:[| n_out |] () in
     let output = omk ("fpv_out_" ^ name) in
-    materialize output;
     let raw =
       List.foldi witnesses ~init:LL.Noop ~f:(fun k acc (_, _, rhs) ->
           seq acc (set output [| fixed k |] rhs))
     in
     let name = "fpv_" ^ name in
-    let o = optimize ~materialized:[ input; output ] ~name (Ir.Fp_algebra.rewrite licence raw) in
+    let o =
+      optimize
+        ~requests:(Ll_test.stored input @ Ll_test.stored output)
+        ~materialized:[ input; output ] ~name
+        (Ir.Fp_algebra.rewrite licence raw)
+    in
     List.hd_exn (execute ~name o ~seed:[ (input, inputs); (output, blank n_out) ] ~read:[ output ])
   in
   let runs =
@@ -120,8 +123,6 @@ let () =
       node_factory ~first_id:(if virtual_producer then 1099860 else 1099870) ~dims:[| 1 |] ()
     in
     let y = lmk ("fpv_y_" ^ name) and z = lmk ("fpv_z_" ^ name) in
-    materialize z;
-    if virtual_producer then virtualize y else materialize y;
     let raw =
       seq
         (set y [| fixed 0 |] (mul (x 0) (x 1)))
@@ -129,6 +130,7 @@ let () =
     in
     let o =
       optimize
+        ~requests:(stored input @ stored z @ if virtual_producer then inlined y else stored y)
         ~materialized:([ input; z ] @ if virtual_producer then [] else [ y ])
         ~name:("fpv_" ^ name)
         (Ir.Fp_algebra.rewrite contract raw)

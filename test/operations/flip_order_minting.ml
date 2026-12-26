@@ -303,7 +303,6 @@ let tie_surface ~b_first =
       let b = mk "b" in
       (a, b)
   in
-  List.iter [ x; y; out ] ~f:Ll_test.materialize;
   let pointwise f =
     let s = Ll_test.sym () in
     Ll_test.loop_n s 8 (f (Ll_test.iter s))
@@ -317,7 +316,12 @@ let tie_surface ~b_first =
         pointwise (fun i -> set_at out i (add (get a [| i |]) (get b [| i |])));
       ]
   in
-  let o = optimize ~name:(if b_first then "fo_tie_b_first" else "fo_tie_a_first") llc in
+  let o =
+    optimize
+      ~requests:(List.concat_map [ x; y; out ] ~f:Ll_test.stored)
+      ~name:(if b_first then "fo_tie_b_first" else "fo_tie_a_first")
+      llc
+  in
   ( (a, b),
     List.filter_map o.LL.flip_candidates ~f:(fun fc ->
         if Tn.equal fc.LL.fc_tn a || Tn.equal fc.LL.fc_tn b then
@@ -370,7 +374,6 @@ let cycle ~mint ~b_first =
       let a = mk "a" in
       (a, mk ~dims:[| 4 |] "b")
   in
-  List.iter (xs @ ys @ [ out; out2 ]) ~f:Ll_test.materialize;
   let open Ll_test in
   let over n f =
     let s = sym () in
@@ -387,7 +390,12 @@ let cycle ~mint ~b_first =
         over 4 (fun i -> set_at out2 (iter i) (get b [| iter i |]));
       ]
   in
-  let o = optimize ~name:(Printf.sprintf "fo_cycle_%d_%b" mint b_first) llc in
+  let o =
+    optimize
+      ~requests:(List.concat_map (xs @ ys @ [ out; out2 ]) ~f:Ll_test.stored)
+      ~name:(Printf.sprintf "fo_cycle_%d_%b" mint b_first)
+      llc
+  in
   let decided tn =
     ( (Map.find_exn o.LL.traced_store tn).LL.inline_fanin,
       Tn.debug_memory_mode (Tn.Placements.get o.LL.optimize_ctx.LL.placements tn) )
@@ -461,8 +469,6 @@ let sink ~order ~materialized_cycle =
   in
   let node name = List.Assoc.find_exn created ~equal:String.equal name in
   let a = node "a" and b = node "b" and t = node "t" in
-  List.iter (xs @ ys @ [ out; t ]) ~f:Ll_test.materialize;
-  if materialized_cycle then List.iter [ a; b ] ~f:Ll_test.materialize;
   let open Ll_test in
   let over n f =
     let s = sym () in
@@ -484,7 +490,14 @@ let sink ~order ~materialized_cycle =
   let name =
     Printf.sprintf "fo_sink_%s%s" (String.concat order) (if materialized_cycle then "_mat" else "")
   in
-  let o = optimize ~name llc in
+  let o =
+    optimize
+      ~requests:
+        (List.concat_map
+           (xs @ ys @ [ out; t ] @ if materialized_cycle then [ a; b ] else [])
+           ~f:Ll_test.stored)
+      ~name llc
+  in
   let input_value series k i = Float.of_int ((series * (k + 1)) + (10 * (i + 1))) in
   let seed_of series tns =
     List.mapi tns ~f:(fun k tn -> (tn, Array.init 8 ~f:(input_value series k)))

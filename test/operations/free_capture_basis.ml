@@ -46,8 +46,6 @@ let refused_with name ~sub f =
 
 (* The values [y] computes, in a context of its own. *)
 let values y =
-  Train.set_materialized y.Tensor.value;
-  Ir.Tnode.set_observable y.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) y in
   let vs = Array.to_list (Context.get_values ctx y.Tensor.value) in
   Context.release ctx;
