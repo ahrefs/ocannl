@@ -1,6 +1,6 @@
 
 Testing diagonal tensor initialization:
-HERE: test/einsum/test_surjectivity.ml:22:21
+HERE: test/einsum/test_surjectivity.ml:21:21
 ┌───────────────────────────────────────┐
 │[1]: =>_diagonal shape 0:5,1:5         │
 │┌──────┬──────────────────────────────┐│
@@ -16,7 +16,7 @@ HERE: test/einsum/test_surjectivity.ml:22:21
 
 
 Testing sparse assignment with fixed index:
-HERE: test/einsum/test_surjectivity.ml:36:21
+HERE: test/einsum/test_surjectivity.ml:35:21
 ┌─────────────────────────────┐
 │[1]: =>_sparse shape 0:4,1:1 │
 │┌──────┬──────┐              │
@@ -31,7 +31,7 @@ HERE: test/einsum/test_surjectivity.ml:36:21
 
 
 Testing multiple sparse axes:
-HERE: test/einsum/test_surjectivity.ml:50:21
+HERE: test/einsum/test_surjectivity.ml:49:21
 ┌───────────────────────────────────────┐
 │[1]: =>_result shape 0:3,1:2,2:4       │
 │┌──────┬──────────────────────────────┐│
@@ -50,7 +50,7 @@ HERE: test/einsum/test_surjectivity.ml:50:21
 
 
 Testing stride gap:
-HERE: test/einsum/test_surjectivity.ml:65:21
+HERE: test/einsum/test_surjectivity.ml:64:21
 ┌────────────────────────────────┐
 │[1]: =>_result shape 0:14       │
 │┌┬─────────────────────────────┐│

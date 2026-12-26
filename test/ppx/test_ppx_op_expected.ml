@@ -94,13 +94,13 @@ let z2 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey8") () in
     einsum ?label:(Some ["z2"]) ~spec_source:"stride*a+dilation*b,;b=>a,"
-      (String.concat ~sep:""
-         [Int.to_string stride;
+      (Stdlib.String.concat ""
+         [Stdlib.Int.to_string stride;
          "*";
          "a";
          if use_padding then "=" else "<";
          "+";
-         Int.to_string dilation;
+         Stdlib.Int.to_string dilation;
          "*";
          "b";
          "; ";
@@ -118,15 +118,15 @@ let z3 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey10") () in
     einsum ?label:(Some []) ~spec_source:"i, s*a+d*bc; bc => i, a, c"
-      (String.concat ~sep:""
+      (Stdlib.String.concat ""
          ["i";
          ", ";
-         Int.to_string s;
+         Stdlib.Int.to_string s;
          "*";
          "a";
          if use_padding then "=" else "<";
          "+";
-         Int.to_string d;
+         Stdlib.Int.to_string d;
          "*";
          "bc";
          "; ";
@@ -652,8 +652,8 @@ let _late_stride =
                           [Ir.Tnode.Label.of_list ["_late_stride"];
                           (x.Tensor.value).Ir.Tnode.label]))
         ~spec_source:"stride*o<+k; k => o"
-        (String.concat ~sep:""
-           [Int.to_string stride;
+        (Stdlib.String.concat ""
+           [Stdlib.Int.to_string stride;
            "*";
            "o";
            "<";
@@ -672,8 +672,8 @@ let _unit_stride =
       let __ocannl_body x =
         einsum ?label:(Some ["_unit_stride"])
           ~spec_source:"stride*o<+k; k => o"
-          (String.concat ~sep:""
-             [Int.to_string stride;
+          (Stdlib.String.concat ""
+             [Stdlib.Int.to_string stride;
              "*";
              "o";
              "<";

@@ -793,8 +793,12 @@ let run_proj_callback_einsum_lhs cond =
                       if cond
                       then
                         einsum1 ~spec_source:"lhs*o => o"
-                          (String.concat ~sep:""
-                             [Int.to_string lhs; "*"; "o"; " => "; "o"]) x
+                          (Stdlib.String.concat ""
+                             [Stdlib.Int.to_string lhs;
+                             "*";
+                             "o";
+                             " => ";
+                             "o"]) x
                       else b in
                     Ir.Assignments.sequence
                       (let __cd_fwd1 =
@@ -853,8 +857,12 @@ let run_proj_callback_einsum_lhs_underscore lhs =
                       if lhs
                       then
                         einsum1 ~spec_source:"lhs_*o => o"
-                          (String.concat ~sep:""
-                             [Int.to_string lhs_; "*"; "o"; " => "; "o"]) x
+                          (Stdlib.String.concat ""
+                             [Stdlib.Int.to_string lhs_;
+                             "*";
+                             "o";
+                             " => ";
+                             "o"]) x
                       else b in
                     Ir.Assignments.sequence
                       (let __cd_fwd1 =
@@ -971,8 +979,12 @@ let run_proj_callback_nested_lhs lhs =
                       then
                         let open! NTDSL.O in
                           einsum1 ~spec_source:"lhs_*o => o"
-                            (String.concat ~sep:""
-                               [Int.to_string lhs_; "*"; "o"; " => "; "o"]) x
+                            (Stdlib.String.concat ""
+                               [Stdlib.Int.to_string lhs_;
+                               "*";
+                               "o";
+                               " => ";
+                               "o"]) x
                       else b in
                     Ir.Assignments.sequence
                       (let __cd_fwd1 =
@@ -1058,8 +1070,8 @@ let run_proj_callback_nested_rhs rhs =
                                          (let open! NTDSL.O in
                                             einsum1
                                               ~spec_source:"rhs_*o => o"
-                                              (String.concat ~sep:""
-                                                 [Int.to_string rhs_;
+                                              (Stdlib.String.concat ""
+                                                 [Stdlib.Int.to_string rhs_;
                                                  "*";
                                                  "o";
                                                  " => ";

@@ -616,3 +616,15 @@
   (per_module
    ((pps ppx_ocannl)
     test_ppx_hygiene))))
+
+; Runtime einsum stride reconstruction compiles and runs without Base in scope (gh-ocannl-3028).
+
+(test
+ ; ocannl-backend: cc -- executes %op and %cd strided einsums through Context.cpu.
+ (name test_runtime_stride_no_base)
+ (package neural_nets_lib)
+ (modules test_runtime_stride_no_base)
+ (deps ocannl_config)
+ (libraries ocannl arrayjit.context arrayjit.verdict)
+ (preprocess
+  (pps ppx_ocannl)))
