@@ -990,7 +990,7 @@ if leg == 'matrix':
     print('PASS ubuntu main and train shards are exactly 1/N..N/N, over the aliases ci-shard.sh shards')
     print('PASS an ordinary dispatch runs one macOS job, main; the schedule adds its train job')
     print('PASS every build step piping into tee has pipefail; the PowerShell one exits with dune\'s status')
-    second = '{"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "main", "shard": "2/2"},'
+    second = '{"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "main", "shard": "2/3"},'
     train_second = '{"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "train", "shard": "2/2"},'
     train_last = train_second.rstrip(',') + "]'"
     assert source.count(train_second) == 1 and source.count(',\n               ' + train_last) == 1, \
@@ -1145,7 +1145,7 @@ if leg == 'matrix':
         *per_pr_drop_mutants,
         ('ordinary-dispatch shard dropped', source[:source.rindex(second)] + source[source.rindex(second) + len(second):]),
         ('scheduled shard dropped', source.replace(second, '', 1)),
-        ('shard renumbered', source.replace('"shard": "2/2"', '"shard": "2/3"', 1)),
+        ('shard renumbered', source.replace(second, second.replace('2/3', '2/2'), 1)),
         ('floor job sharded', source.replace('"ocaml-compiler": "5.3.x", "suite": "main"}', '"ocaml-compiler": "5.3.x", "suite": "main", "shard": "1/1"}')),
         ('suite alias drift', source.replace("'@default @runtest @bin-smoke'", "'@default @runtest'")),
         ('unsharded bash build without pipefail',

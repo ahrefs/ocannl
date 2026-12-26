@@ -32,19 +32,26 @@ def merge_run(r, text):
     holder = rest[-1][1]
     others = [s for s, k in rest[:-1]]
     overhead = sum(others) / len(others) if others else 0.0
-    weights, shared = {}, set()
+    samples = collections.defaultdict(list)
     for table in shards.values():
         for unit, seconds in table.items():
-            if unit == '@rest':
-                continue
-            if unit in weights:
-                shared.add(unit)
-            weights[unit] = max(weights.get(unit, 0.0), seconds)
+            if unit != '@rest':
+                samples[unit].append(seconds)
+    weights, shared = {}, set()
+    for unit, copies in sorted(samples.items()):
+        peak = max(copies)
+        other_total = sum(copies) - peak
+        if len(copies) == 1:
+            weights[unit] = peak
+        elif peak > 2 * other_total:
+            other_mean = other_total / (len(shards) - 1)
+            weights[unit] = peak - other_mean
+        else:
+            shared.add(unit)
+            print('ci-shard.sh: merge-weights: %s%s ran in %d shards, a shared dependency: fixed overhead '
+                  'of up to %.0fs in each, left out of the table'
+                  % (where, unit, len(copies), peak), file=sys.stderr)
     weights['@rest'] = max(0.0, shards[holder].get('@rest', 0.0) - overhead)
-    for u in sorted(shared):
-        print('ci-shard.sh: merge-weights: %s%s ran in %d shards, a shared dependency: fixed overhead '
-              'of up to %.0fs in each, left out of the table'
-              % (where, u, sum(u in t for t in shards.values()), weights[u]), file=sys.stderr)
     print('ci-shard.sh: merge-weights: %s%d shards; @rest overhead per shard %.0fs' % (where, n, overhead),
           file=sys.stderr)
     return weights, shared

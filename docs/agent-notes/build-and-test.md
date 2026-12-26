@@ -5962,7 +5962,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   file target finished. The targets live in the job's `SUITE_TARGETS`, which the Windows leg's
   PowerShell step splits into an array: PowerShell splats an unquoted `@word` on a command line to
   nothing, a plain `dune build` that runs no tests.
-- Per-PR ubuntu runs that suite as N jobs (`shard: K/N` in `ci.yml`'s matrix), macOS as one: as a
+- Ubuntu 5.5 runs that suite as three jobs on the schedule and ordinary dispatch
+  (`shard: K/N` in `ci.yml`'s matrix), macOS as one. The third shard gives the Ubuntu jobs
+  headroom under the 45-minute cap (gh-ocannl-3093). As a
   single job ubuntu had grown back to 18-32min, three quarters of its dune step executing
   `test/operations`, and macOS runners are the scarce ones. `tools/ci-shard.sh targets K/N` (suite
   `main`, the default; `train` above is the other) names
@@ -6013,7 +6015,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   `inline-test-runner.exe` a family) -- and a rule output named after no unit to the unit whose
   stanza names it, any key left unplaced reported loudly; and `tools/ci-shard.sh merge-weights` turns runs' shard
   logs, one file per run, into the replacement table, averaged over the runs (the script's header
-  has the fetch recipe). Refresh it from runs of the CURRENT code when `tools/ci-times.sh` shows
+  has the fetch recipe). A dominant copy contributes its excess over the other shards' mean.
+  The scheduled balance check compares the longest and shortest successful build steps across
+  the complete set of main shards. Refresh the table from runs of the CURRENT code when `tools/ci-times.sh` shows
   the shards drifting apart: `plan` balancing a table to the second while CI's shards ran 32 and
   14 minutes was a table measured before gh-ocannl-1340 made the autotune tests 2-3x faster. `dune show aliases`, which
   the script reads, prints on STDERR and exits 0 for a directory it does not know (and `dune
