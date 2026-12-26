@@ -140,21 +140,20 @@ let scan ?file label region content =
   let source = Option.value file ~default:label in
   match classify ?file region content with
   | Error e -> fail (source ^ ": " ^ e)
-  | Ok (over, unmarked) -> (
+  | Ok (over, unmarked) ->
       let diagnostic site =
         Printf.sprintf
           "%s:%d: a bare %s: return a typed refusal with [refuse], or mark it (* invariant: why \
            reaching it is a bug *)"
           source site.line site.what
       in
-      match region with
-      | Whole _ ->
-          (* [select] requires the anchor binding even when the file has no raises. *)
-          List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
-          p_empty (Printf.sprintf "%s: no unmarked raises" label) ~over unmarked
-      | Through bound ->
-          List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
-          p_empty (Printf.sprintf "%s: no unmarked raises through %s" label bound) ~over unmarked)
+      let claim_label =
+        match region with
+        | Whole _ -> Printf.sprintf "%s: no unmarked raises" label
+        | Through bound -> Printf.sprintf "%s: no unmarked raises through %s" label bound
+      in
+      List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
+      p_empty claim_label ~over unmarked
 
 (* One expression per source, so a miss cannot be hidden by a second match. *)
 let spellings =
