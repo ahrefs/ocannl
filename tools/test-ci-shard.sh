@@ -567,9 +567,10 @@ fi
 
 # merge-weights: CI runs' per-shard weigh lines -> the WEIGHTS block. The
 # lines sit wherever `gh run view --log` puts them (job and step columns, a
-# timestamp); a unit in several shards -- a shared dependency, which moving its
-# alias does not move -- is left out of the table, in every run once any run
-# saw it shared; @rest is the largest shard's beyond the others' mean (their
+# timestamp); comparable copies are treated as shared, and a dominant copy
+# contributes its excess over the other shards' mean. The fixture puts both
+# a dominant copy and two light copies of the same unit in one run.
+# @rest is the largest shard's beyond the others' mean (their
 # @rest is the overhead every shard pays); runs are averaged per unit over
 # the runs that measured it; units under 2 s are left to the default, counted
 # on stderr.
@@ -582,6 +583,8 @@ fi
   printf 'ci-shard-weight 3/3 tiny 1\n'
   printf 'ci-shard-weight 3/3 driver 3\n'
   printf 'ci-shard-weight 1/3 driver 4.4\n'
+  printf 'ci-shard-weight 2/3 heavy 6\n'
+  printf 'ci-shard-weight 3/3 heavy 4\n'
   printf 'unrelated ci-shard-weight-ish text\n'
 } >"$TMP/run.log"
 subject merge-weights "$TMP/run.log" >"$TMP/merge.out" 2>"$TMP/merge.err"
@@ -589,13 +592,13 @@ merge_rc=$?
 ok=0
 [ "$merge_rc" = 0 ] || ok=1
 [ "$(cat "$TMP/merge.out")" = '@rest 310
-heavy 100
+heavy 95
 light 50' ] || ok=1
 grep -q 'driver ran in 2 shards, a shared dependency: fixed overhead of up to 4s in each, left out of the table' \
   "$TMP/merge.err" || ok=1
 grep -q '3 shards; @rest overhead per shard 20s$' "$TMP/merge.err" || ok=1
 grep -q '1 run(s); 1 units under 2s, mean 1.0s' "$TMP/merge.err" || ok=1
-report $ok "merge-weights leaves a shared dependency out and nets @rest of the per-shard overhead" \
+report $ok "merge-weights keeps a dominant unit, omits a shared dependency and nets @rest of overhead" \
   "exit $merge_rc; $(cat "$TMP/merge.out" "$TMP/merge.err")"
 [ "$(subject merge-weights <"$TMP/run.log" 2>/dev/null)" = "$(cat "$TMP/merge.out")" ]
 report $? "merge-weights reads stdin without a LOG"
@@ -615,7 +618,7 @@ merge_rc=$?
 ok=0
 [ "$merge_rc" = 0 ] || ok=1
 [ "$(cat "$TMP/merge2.out")" = '@rest 175
-heavy 120
+heavy 118
 light 40
 newcomer 12' ] || ok=1
 grep -q 'run 1: 3 shards; @rest overhead per shard 20s$' "$TMP/merge2.err" || ok=1
@@ -912,27 +915,32 @@ argument_twin "merge-weights lines as arguments" \
   '{ sub(/ci-shard-merge-weights\.py" "\$MIN_WEIGHT" 3<<</, "ci-shard-merge-weights.py\" \"$MIN_WEIGHT\" \"${runs[@]}\" 3<<<") } { print }' big_merge_holds
 default_listings
 
-# The build steps start on different minutes. Each fixture also carries a training job.
+# Shard 3 is fastest. Comparing only the first two misses the warning.
 gap_fixture() {
   python3 - "$1" "$2" <<'PY_GAP_FIXTURE'
 import json
 import sys
 
-first, second = [
-    {"name": f"Build (ubuntu-latest, 5.5.x, main, {i}/2)", "steps": [{
+first, second, third = [
+    {"name": f"Build (ubuntu-latest, 5.5.x, main, {i}/3)", "steps": [{
         "name": "Build the shard",
         "started_at": f"2026-01-01T03:0{i}:00Z",
-        "completed_at": f"2026-01-01T03:{10 + i}:" + ("00Z" if i == 1 else sys.argv[1]),
+        "completed_at": f"2026-01-01T03:{minute}:" + (sys.argv[1] if i == 2 else "00Z"),
         "status": "completed",
         "conclusion": "success",
     }]}
-    for i in (1, 2)
+    for i, minute in enumerate((13, 12, 13), 1)
 ]
 second["steps"][0]["started_at"] = "2025-12-31T18:59:00.000-08:00"
 if sys.argv[2] == "failed":
     second["steps"][0]["conclusion"] = "failure"
 other = {"name": "Build (ubuntu-latest, 5.5.x, train, 1/2)", "steps": []}
-print(json.dumps([{"jobs": [other, first]}, {"jobs": [] if sys.argv[2] == "missing" else [second]}]))
+tail = [second]
+if sys.argv[2] != "missing":
+    tail.append(third)
+if sys.argv[2] == "duplicate":
+    tail.append(third)
+print(json.dumps([{"jobs": [other, first]}, {"jobs": tail}]))
 PY_GAP_FIXTURE
 }
 gap_fixture 00Z complete >"$TMP/gap.json"
@@ -953,6 +961,8 @@ gap_fixture 01Z failed >"$TMP/gap.json"
 out=$(subject check-gap "$TMP/gap.json") && [[ $out == "ci-shard: balance unavailable"* ]]
 report $? "main shard balance reports no verdict for a failed build" "$out"
 gap_fixture 01Z missing >"$TMP/gap.json"
-refused "a main shard record missing from Jobs JSON" 'expected one' subject check-gap "$TMP/gap.json"
+refused "a main shard record missing from Jobs JSON" 'expected all 3' subject check-gap "$TMP/gap.json"
+gap_fixture 01Z duplicate >"$TMP/gap.json"
+refused "a main shard record duplicated in Jobs JSON" 'duplicate main shard index 3' subject check-gap "$TMP/gap.json"
 
 finish

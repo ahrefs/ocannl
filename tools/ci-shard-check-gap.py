@@ -1,6 +1,32 @@
 from datetime import datetime, timedelta
 import json
+import re
 import sys
+
+
+MAIN_SHARD = re.compile(r"Build \(ubuntu-latest, 5\.5\.x, main, ([1-9][0-9]*)/([1-9][0-9]*)\)")
+
+
+def main_shards(jobs):
+    shards = {}
+    counts = set()
+    for job in jobs:
+        match = MAIN_SHARD.fullmatch(job["name"])
+        if match is None:
+            continue
+        index, count = map(int, match.groups())
+        if index in shards:
+            raise ValueError(f"duplicate main shard index {index}")
+        if index > count:
+            raise ValueError(f"main shard index {index} exceeds shard count {count}")
+        shards[index] = job
+        counts.add(count)
+    if len(counts) != 1:
+        raise ValueError("expected one common main shard count")
+    count = counts.pop()
+    if count < 2 or len(shards) != count:
+        raise ValueError(f"expected all {count} main shard records, got {len(shards)}")
+    return [shards[index] for index in sorted(shards)]
 
 
 def one(records, name):
@@ -28,7 +54,7 @@ def seconds(elapsed):
 try:
     with open(sys.argv[1]) as source:
         jobs = [job for page in json.load(source) for job in page["jobs"]]
-    shards = [one(jobs, f"Build (ubuntu-latest, 5.5.x, main, {i}/2)") for i in (1, 2)]
+    shards = main_shards(jobs)
     steps = [one(job["steps"], "Build the shard") for job in shards]
     # A cancelled or failed build can stop early, so its duration is not a load measurement.
     if any(step["conclusion"] in {"failure", "cancelled", "skipped", "timed_out"} for step in steps):
@@ -46,9 +72,9 @@ except (KeyError, TypeError, ValueError, OSError) as exc:
     print(f"ci-shard: cannot compare main shards: {exc}", file=sys.stderr)
     sys.exit(2)
 
-first, second = durations
-gap = abs(first - second)
-message = f"ubuntu main shard build durations: {seconds(first)}s vs {seconds(second)}s (gap {seconds(gap)}s)"
+gap = max(durations) - min(durations)
+times = " vs ".join(f"{seconds(duration)}s" for duration in durations)
+message = f"ubuntu main shard build durations: {times} (gap {seconds(gap)}s)"
 if gap > timedelta(minutes=3):
     print(f"::warning title=Ubuntu main shard imbalance::{message}")
 else:
