@@ -2575,7 +2575,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `opam install . --deps-only --with-dev-setup` — a plain `--deps-only` never installs a
   `with-dev-setup` dependency, which is why a fresh switch has no ocamlformat until asked, and
   `scripts/setup-ocaml-env.sh` reports both that and a version drifted from the pin at session
-  start. The wrapper also fails on ocamlformat's softer `Invalid documentation comment` warnings,
+  start. `odoc` carries `(or :with-doc :with-dev-setup)` (gh-ocannl-3063) so the same documented
+  `--with-dev-setup` install brings in `odoc` for `tools/fmt-check.sh`'s `arrayjit` doc check while
+  CI's `--with-doc` installs keep it; `scripts/setup-ocaml-env.sh` reports a missing `odoc` in
+  `dev_missing`, and `ci.yml`'s `promotion-floor` job accepts the exact `with-doc | with-dev-setup`
+  filter form. The wrapper also fails on ocamlformat's softer `Invalid documentation comment` warnings,
   which otherwise leave `@fmt` green and bury a real formatting diff in their output; a nonzero dune
   status still wins unchanged. That warning is printed only when ocamlformat's action RUNS, so the
   wrapper passes `--force`: after a `dune fmt`, every file that was already formatted has an

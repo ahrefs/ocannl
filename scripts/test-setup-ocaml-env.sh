@@ -53,6 +53,9 @@
 #      worktree-tool hooks; switches persist env without fetching shared refs.
 #   7. curl DLLs — inspect the known missing import and test repair/re-probe
 #      against an isolated Cygwin directory with stub executables.
+#   8. dev tools — a switch lacking odoc reports it through `dev_missing`; a
+#      switch with all three dev tools (ocamlformat, ocaml-lsp-server, odoc)
+#      does not; a mutant with odoc removed from the list fails the check.
 
 set -u
 
@@ -1625,6 +1628,90 @@ EOF
   fi
 }
 harness_leg_run '7: Windows curl DLL probe and repair' leg_7
+
+# ---------------------------------------------------------------------------
+# Leg 8: dev tools reporting (odoc)
+# ---------------------------------------------------------------------------
+leg_8() {
+  local repo="$TMP/dev-tools" dev_bin="$TMP/dev-bin" mutant
+  local out_missing="$TMP/out-dev-missing" out_all="$TMP/out-dev-all" out_mutant="$TMP/out-dev-mutant"
+  local rc=0
+  mkdir -p "$repo/scripts" "$dev_bin"
+  git_q -C "$repo" init -q
+  printf '(lang dune 3.20)\n' >"$repo/dune-project"
+  printf 'version = 0.29.0\n' >"$repo/.ocamlformat"
+  cp "$HOOK_SRC" "$repo/scripts/setup-ocaml-env.sh"
+  stage_sourced "$HOOK_SRC" "$repo" || { harness_abandon "cannot stage hook into $repo"; return; }
+  cat >"$dev_bin/opam" <<'FAKE_OPAM'
+#!/usr/bin/env sh
+set -u
+case "$*" in
+  "--version") printf '2.3.0\n' ;;
+  "var root") printf '%s\n' "$FAKE_OPAM_ROOT" ;;
+  "exec -- ocamlopt -version") printf '5.5.1\n' ;;
+  "pin list --short") printf 'printbox-text\npcre\ndataprep\n' ;;
+  "list --installed --short") printf '%s\n' $FAKE_OPAM_INSTALLED ;;
+  "exec -- ocamlformat --version") printf '0.29.0\n' ;;
+  "exec -- dune --version") printf '3.20.0\n' ;;
+  *) echo "unexpected fake opam call: $*" >&2; exit 64 ;;
+esac
+FAKE_OPAM
+  chmod +x "$dev_bin/opam"
+
+  dev_run() { # HOOK INSTALLED OUTFILE
+    local hook="$1" installed="$2" out="$3"
+    rc=0
+    ( cd "$repo" && env -i \
+        HOME="$FAKEHOME" PATH="$dev_bin:$BIN" \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+        FAKE_OPAM_ROOT="$TMP/dev-opam-root" \
+        FAKE_OPAM_INSTALLED="$installed" \
+        "$BASH_BIN" "$hook" ) >"$out" 2>&1 || rc=$?
+  }
+
+  local base_pkgs="base ppxlib ppx_minidebug dataprep ocamlformat ocaml-lsp-server"
+
+  # (a) Switch without odoc reports it as a missing dev tool.
+  dev_run "$repo/scripts/setup-ocaml-env.sh" "$base_pkgs" "$out_missing"
+  if [ "$rc" = 0 ] \
+     && has "$out_missing" '  todo  dev tools missing: odoc — re-run with --deps, or: opam install . --deps-only --with-dev-setup' \
+     && has "$out_missing" "=== incomplete (see 'todo' above) ==="; then
+    report 0 "dev tools (a): switch without odoc reports odoc in dev_missing"
+  else
+    report 1 "dev tools (a): switch without odoc reports odoc in dev_missing" \
+      "rc=$rc output=$(tr '\n' '|' <"$out_missing")"
+  fi
+
+  # (b) Switch with all three dev tools reports ready and no missing dev tools.
+  dev_run "$repo/scripts/setup-ocaml-env.sh" "$base_pkgs odoc" "$out_all"
+  if [ "$rc" = 0 ] \
+     && ! has "$out_all" 'dev tools missing:' \
+     && has "$out_all" '  ok    dependencies present' \
+     && has "$out_all" '=== ready ==='; then
+    report 0 "dev tools (b): switch with ocamlformat, ocaml-lsp-server and odoc reports ready"
+  else
+    report 1 "dev tools (b): switch with ocamlformat, ocaml-lsp-server and odoc reports ready" \
+      "rc=$rc output=$(tr '\n' '|' <"$out_all")"
+  fi
+
+  # (c) Negative control: removing odoc from the dev_missing loop misses the absence.
+  mutant="$repo/scripts/setup-ocaml-env-mutant.sh"
+  sed 's/^for pkg in ocamlformat ocaml-lsp-server odoc; do$/for pkg in ocamlformat ocaml-lsp-server; do/' \
+    "$repo/scripts/setup-ocaml-env.sh" >"$mutant"
+  if cmp -s "$repo/scripts/setup-ocaml-env.sh" "$mutant"; then
+    report 1 "dev tools (c): mutant without odoc in dev_missing fails (a)" \
+      "the mutation matched nothing in the hook, so the control tests nothing"
+  else
+    dev_run "$mutant" "$base_pkgs" "$out_mutant"
+    if [ "$rc" = 0 ] && ! has "$out_mutant" 'dev tools missing:' && has "$out_mutant" '=== ready ==='; then
+      report 0 "dev tools (c): mutant without odoc in dev_missing misses absent odoc"
+    else
+      report 1 "dev tools (c): mutant without odoc in dev_missing misses absent odoc" \
+        "rc=$rc output=$(tr '\n' '|' <"$out_mutant")"
+    fi
+  fi
+}
+harness_leg_run '8: dev tools reporting (odoc)' leg_8
 
 # ---------------------------------------------------------------------------
 finish

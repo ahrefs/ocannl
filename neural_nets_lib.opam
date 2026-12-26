@@ -47,7 +47,7 @@ depends: [
   "ppx_expect"
   "notty-community" {>= "0.2.4"}
   "ppx_minidebug" {>= "3.2.0"}
-  "odoc" {with-doc}
+  "odoc" {with-doc | with-dev-setup}
   "md2mld" {with-doc}
 ]
 build: [

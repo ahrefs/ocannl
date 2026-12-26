@@ -1447,6 +1447,8 @@ jobs:
     #   - a bare install flag: with-test, with-doc, build, post (active here),
     #     with-dev-setup (inactive: a developer's tooling, not an opam user's,
     #     so its atom is skipped);
+    #   - `with-doc | with-dev-setup` (active here, since this solve installs
+    #     with `--with-doc`; no general reading of `|`);
     #   - `os = "<value>"` with <value> one of the solved platforms.
     #
     # Fails: a dependency absent from opam-repository, or a depopt no release
@@ -1518,8 +1520,10 @@ jobs:
         # braces are read against a closed list of forms, terms joined by ` & `: a
         # version constraint (`>=`, `<=`, `>`, `<` or `=`, then a quoted version, or
         # `= version`); a bare install flag (with-test, with-doc, with-dev-setup,
-        # build, post); `os = "<value>"` naming a solved platform. Any other text
-        # refuses, naming the file and the atom: no grammar past that list is guessed.
+        # build, post); `with-doc | with-dev-setup` (active under `--with-doc`, no
+        # general reading of `|`); `os = "<value>"` naming a solved platform. Any
+        # other text refuses, naming the file and the atom: no grammar past that
+        # list is guessed.
         active() {
           local filter term inactive=0
           case $1 in
@@ -1532,6 +1536,8 @@ jobs:
               *) term=$filter; filter= ;;
             esac
             if printf '%s' "$term" | grep -qxE '(>=|<=|>|<|=) "[A-Za-z0-9.+~_-]+"|= version|with-test|with-doc|build|post'; then
+              continue
+            elif [ "$term" = "with-doc | with-dev-setup" ]; then
               continue
             elif [ "$term" = with-dev-setup ]; then
               inactive=1
