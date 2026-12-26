@@ -5,7 +5,8 @@
 #   tools/test-test-run-last.sh          # run every leg of this member
 #   tools/test-test-run-last.sh --keep   # keep the temp dir for inspection
 #   tools/test-test-run-last.sh --only '^99:'   # only the legs whose names match
-#   tools/test-test-run-last.sh --subject FILE   # test FILE, not tools/test-run.sh
+#   tools/test-test-run-last.sh --subject FILE   # test FILE alone (working-tree siblings)
+#   tools/test-test-run-last.sh --subject-rev REV   # test test-run.sh and its siblings from REV
 #
 # One member of the harness of tools/test-run.sh (gh-ocannl-2002), whose
 # others `tools/test-test-run.sh --members` lists; that script runs them all,
@@ -23,8 +24,11 @@
 # is the mutation seam. The nested run must fail at exactly the shared claim.
 # Shape-reading boundary (102b): the stock-source check reads the literal
 # stock path in one physical line. The mutant inserts that path immediately
-# before the member's normal footer. The revision fixture compares commit IDs
-# and the committed blob's checksum with the nested harness header.
+# before the member's normal footer. The revision fixture compares commit IDs,
+# the committed blob's checksum, revision-staged siblings (including a sibling
+# absent from the working tree and a commit predating a sibling), missing-
+# sibling refusal without working-tree fallback, and list_sourced_siblings'
+# closed column-0 source-line allowlist.
 # affected-reads: tools/test-test-run.sh --only '^102b:'
 # Shape-reading boundary (99b): only ps pid/ppid/exact command fields;
 # no shell text, fleet source, or environments. This pins guardian/child
@@ -1358,25 +1362,94 @@ harness_leg_run '102: --subject tests the named copy in place of the script #har
 # Each repository has a "selected" ref. Their blobs, and the target's two
 # versions of its own blob, differ from one another.
 subj_commit() { # CHECKOUT MESSAGE
-  harness_git -C "$1" add -- tools &&
+  local add_dirs=(tools)
+  [ ! -d "$1/scripts" ] || add_dirs+=(scripts)
+  harness_git -C "$1" add -A -- "${add_dirs[@]}" &&
     harness_git -C "$1" -c user.name=harness -c user.email=harness@example.com \
       -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm "$2" &&
     harness_git -C "$1" rev-parse HEAD
 }
 
 leg_102b() {
-  local target=$TMP/subj/checkout foreign=$TMP/subj/foreign member
-  local empty first next other digest stock mutant line
+  local target=$TMP/subj/checkout foreign=$TMP/subj/foreign member probe_member
+  local empty before_sib first missing_sib bad_source bad_group next other digest group_digest stock mutant line
+  local sib_check_file sib_out sib_rc bad_line first_file
   mkdir -p "$target/tools" "$target/scripts" "$foreign/tools"
   harness_git init -q "$target"
   harness_git init -q "$foreign"
 
+  # Closed-form controls on list_sourced_siblings: non-conforming column-0
+  # `. ` or `source ` lines fail naming the line; indented lines are ignored.
+  sib_check_file=$TMP/subj/sib-check.sh
+  for bad_line in \
+    'source tools/box-jobs.sh' \
+    '. "tools/box-jobs.sh"' \
+    '. tools/box-jobs.sh # trailing comment' \
+    '. ' \
+    '. ../escape.sh' \
+    '. /etc/passwd'; do
+    printf '#!/usr/bin/env bash\n. tools/box-jobs.sh\n%s\n' "$bad_line" >"$sib_check_file"
+    sib_rc=0
+    sib_out=$(list_sourced_siblings "$sib_check_file" 2>&1) || sib_rc=$?
+    [ "$sib_rc" = 1 ]
+    grep -Fq "$sib_check_file:3:" <<<"$sib_out"
+    grep -Fq -- "$bad_line" <<<"$sib_out"
+  done
+  printf '#!/usr/bin/env bash\n  . "$runner_root/tools/opam-env.sh"\n  source tools/ignored.sh\n. tools/box-jobs.sh\n' >"$sib_check_file"
+  sib_out=$(list_sourced_siblings "$sib_check_file")
+  [ "$sib_out" = 'tools/box-jobs.sh' ]
+  report 0 "list_sourced_siblings refuses non-conforming column-0 source lines and ignores indented ones"
+
   printf 'root\n' >"$target/tools/marker"
   empty=$(subj_commit "$target" no-runner)
+
+  # Commit predating tools/repeat-steps.sh (its test-run.sh does not list it,
+  # and the commit does not contain it, while the later working tree does).
+  grep -qxF '. tools/repeat-steps.sh' "$SRC" ||
+    { harness_abandon "$SRC does not source tools/repeat-steps.sh; leg 102b fixture cannot split it"; return; }
+  stage_sourced "$target"
+  awk '$0 != "[ -r tools/repeat-steps.sh ] || die \"cannot read tools/repeat-steps.sh\"" &&
+       $0 != ". tools/repeat-steps.sh"' "$SRC" >"$target/tools/test-run.sh"
+  rm -f "$target/tools/repeat-steps.sh"
+  before_sib=$(subj_commit "$target" before-repeat-steps)
+
+  # Commit missing a listed sibling (tools/repeat-steps.sh absent from the
+  # commit even though it is restored into the working tree below).
   cp "$SRC" "$target/tools/test-run.sh"
+  missing_sib=$(subj_commit "$target" missing-sibling)
+
+  # Commit whose test-run.sh contains a non-conforming column-0 source line.
+  stage_sourced "$target"
+  cp "$SRC" "$target/tools/test-run.sh"
+  printf '\nsource tools/box-jobs.sh\n' >>"$target/tools/test-run.sh"
+  bad_source=$(subj_commit "$target" bad-source-line)
+
+  # Commit whose scripts/process-group.sh drops group_alive() while the working
+  # tree keeps an intact copy (pins direct GROUP_SRC reads under --subject-rev).
+  stage_sourced "$target"
+  cp "$SRC" "$target/tools/test-run.sh"
+  printf '# broken group_alive fixture\n' >"$target/scripts/process-group.sh"
+  bad_group=$(subj_commit "$target" bad-group)
+
+  # Commit `first`: has its own tools/repeat-steps.sh and scripts/process-group.sh
+  # text and a legacy sibling that will be deleted from the working tree in `next`.
+  stage_sourced "$target"
+  cp "$SRC" "$target/tools/test-run.sh"
+  printf '\n[ "${REVPROBE:-}" != 1 ] || echo "sibling:from-first"\n' >>"$target/tools/repeat-steps.sh"
+  printf '\n# first group fixture\n' >>"$target/scripts/process-group.sh"
+  printf '[ "${REVPROBE:-}" != 1 ] || echo "legacy:from-first"\n' >"$target/tools/legacy-sibling.sh"
+  printf '\n[ -r tools/legacy-sibling.sh ] || die "cannot read tools/legacy-sibling.sh"\n. tools/legacy-sibling.sh\n' >>"$target/tools/test-run.sh"
   printf '\n# first subject fixture\n' >>"$target/tools/test-run.sh"
   digest=$(cksum <"$target/tools/test-run.sh")
+  group_digest=$(cksum <"$target/scripts/process-group.sh")
   first=$(subj_commit "$target" first)
+
+  # Commit `next` (and the working tree): deletes legacy-sibling.sh and changes
+  # repeat-steps.sh's marker to from-worktree.
+  rm -f "$target/tools/legacy-sibling.sh"
+  stage_sourced "$target"
+  cp "$SRC" "$target/tools/test-run.sh"
+  printf '\n[ "${REVPROBE:-}" != 1 ] || echo "sibling:from-worktree"\n' >>"$target/tools/repeat-steps.sh"
   printf '\n# second subject fixture\n' >>"$target/tools/test-run.sh"
   next=$(subj_commit "$target" next)
   harness_git -C "$target" update-ref refs/heads/selected "$first"
@@ -1384,16 +1457,40 @@ leg_102b() {
   printf '# foreign subject fixture\n' >"$foreign/tools/test-run.sh"
   other=$(subj_commit "$foreign" foreign)
   harness_git -C "$foreign" update-ref refs/heads/selected "$other"
-  stage_sourced "$target"
+
   cp "$SELF" "$HERE/test-test-run-common.sh" "$HERE/test-test-run.sh" "$JOBS_SRC" "$SWEEP_SRC" "$target/tools/"
   cp "$HERE/../scripts/harness-support.sh" "$GROUP_SRC" "$HOOK_SRC" "$target/scripts/"
   member=$target/tools/${SELF##*/}
+  probe_member=$target/tools/test-test-run-revprobe.sh
+  cat >"$probe_member" <<'REVPROBE_MEMBER'
+#!/usr/bin/env bash
+. "$(cd "$(dirname "$0")" && pwd)/test-test-run-common.sh"
+leg_revprobe() {
+  local fx=$TMP/revprobe-fx runs=$TMP/revprobe-runs direct_out fx_out
+  mkdir -p "$fx/tools" "$runs"
+  cp "$SRC" "$fx/tools/test-run.sh"
+  chmod +x "$fx/tools/test-run.sh"
+  stage_sourced "$fx" || { harness_abandon "$stage_error"; return; }
+  direct_out=$(OCANNL_TOOL_TEST_RUNS=$runs REVPROBE=1 "$SRC" paths runs 2>&1) ||
+    { report 1 "direct run" "$direct_out"; return; }
+  fx_out=$(OCANNL_TOOL_TEST_RUNS=$runs REVPROBE=1 "$fx/tools/test-run.sh" paths runs 2>&1) ||
+    { report 1 "fixture run" "$fx_out"; return; }
+  printf 'DIRECT:%s\n' "$(tr '\n' '|' <<<"$direct_out")"
+  printf 'FIXTURE:%s\n' "$(tr '\n' '|' <<<"$fx_out")"
+  [ ! -e "${SRC%/*}/repeat-steps.sh" ] || printf 'HAS_REPEAT:src\n'
+  [ ! -e "$fx/tools/repeat-steps.sh" ] || printf 'HAS_REPEAT:fx\n'
+  report 0 "revprobe"
+}
+harness_leg_run '1: revprobe #probe' leg_revprobe
+finish
+REVPROBE_MEMBER
 
   subj_run "$member" "GIT_DIR=$foreign/.git" "GIT_WORK_TREE=$foreign" -- \
     --subject-rev selected --list-legs
   [ "$subj_rc" = 0 ]
   grep -qxF "  subject revision: $first" <<<"$subj_out"
   grep -qxF "  digest $digest" <<<"$subj_out"
+  grep -qxF "  group digest $group_digest" <<<"$subj_out"
   grep -q 'listed .* leg(s); no leg ran' <<<"$subj_out"
   report 0 "the committed subject comes from the harness checkout despite a foreign Git environment"
 
@@ -1410,7 +1507,61 @@ leg_102b() {
     echo 'a missing subject reached a leg'
     exit 1
   fi
-  report 0 "conflicting selectors, an unknown revision and a revision without the runner refuse"
+  subj_run "$member" -- --subject-rev "$missing_sib" --list-legs
+  [ "$subj_rc" = 2 ]
+  grep -qxF "${SELF##*/}: revision $missing_sib contains no tools/repeat-steps.sh" <<<"$subj_out"
+  if grep -q '^LEG  ' <<<"$subj_out"; then
+    echo 'a missing sibling reached a leg'
+    exit 1
+  fi
+  subj_run "$member" -- --subject-rev "$bad_source" --list-legs
+  [ "$subj_rc" = 2 ]
+  grep -Fq 'source tools/box-jobs.sh' <<<"$subj_out"
+  if grep -q '^LEG  ' <<<"$subj_out"; then
+    echo 'a non-conforming source line reached a leg'
+    exit 1
+  fi
+  report 0 "conflicting selectors, an unknown revision, a missing runner or sibling and a bad source line refuse"
+
+  # Revision whose siblings differ from (or no longer exist in) the working tree
+  # runs with the revision's sibling text in both direct and staged fixture runs.
+  subj_run "$probe_member" -- --subject-rev "$first"
+  [ "$subj_rc" = 0 ]
+  grep -q '^DIRECT:.*sibling:from-first' <<<"$subj_out"
+  grep -q '^DIRECT:.*legacy:from-first' <<<"$subj_out"
+  grep -q '^FIXTURE:.*sibling:from-first' <<<"$subj_out"
+  grep -q '^FIXTURE:.*legacy:from-first' <<<"$subj_out"
+  if grep -q 'sibling:from-worktree' <<<"$subj_out"; then
+    echo "--subject-rev leaked working-tree sibling text: $subj_out"
+    exit 1
+  fi
+  report 0 "--subject-rev stages and runs the revision's own siblings, including ones differing from or absent in the working tree"
+
+  # Revision predating a sibling works and does not stage the later sibling.
+  subj_run "$probe_member" -- --subject-rev "$before_sib"
+  [ "$subj_rc" = 0 ]
+  if grep -q 'HAS_REPEAT:' <<<"$subj_out" || grep -q 'sibling:from-' <<<"$subj_out"; then
+    echo "--subject-rev staged a sibling absent from the revision: $subj_out"
+    exit 1
+  fi
+  report 0 "--subject-rev on a revision predating a sibling works without staging the working tree's sibling"
+
+  # Direct sibling reader control: a revision whose scripts/process-group.sh
+  # drops group_alive() fails the real member's group_alive extraction even
+  # though the working tree's scripts/process-group.sh is intact.
+  subj_run "$member" -- --subject-rev "$bad_group" --only '^100:'
+  [ "$subj_rc" = 1 ]
+  grep -q '^FAIL  group_alive: extracted' <<<"$subj_out"
+  report 0 "--subject-rev routes direct GROUP_SRC reads through the revision's staged sibling"
+
+  # --subject FILE stays a single-file subject paired with working-tree siblings.
+  first_file=$TMP/subj/standalone-subject.sh
+  cp "$target/tools/test-run.sh" "$first_file"
+  subj_run "$probe_member" -- --subject "$first_file"
+  [ "$subj_rc" = 0 ]
+  grep -q '^DIRECT:.*sibling:from-worktree' <<<"$subj_out"
+  grep -q '^FIXTURE:.*sibling:from-worktree' <<<"$subj_out"
+  report 0 "--subject FILE stays a single-file subject paired with working-tree siblings"
 
   # This is a fixture-owned manifest. Keep its basename split so the reach
   # census does not treat it as a read of the live manifest.

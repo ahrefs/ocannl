@@ -1549,30 +1549,38 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   renames one live Bash gate in a private copy, runs it alone and checks exit 1 with the
   Python diagnostic. With the dispatch refusal removed that same gate exits 0.
   Keep fixtures inside their leg and shared readers outside every leg.
-- Testing another copy of the script (gh-ocannl-1925): `tools/test-test-run.sh --subject FILE`
+- Testing another copy of the script (gh-ocannl-1925, gh-ocannl-3017):
+  `tools/test-test-run.sh --subject FILE`
   (or `OCANNL_TOOL_HARNESS_SUBJECT=FILE`; the option wins) runs the legs against FILE in place of
-  `tools/test-run.sh`, so "this leg fails against the previous script" is
-  `git show origin/master:tools/test-run.sh >F` and `--subject F --only '^N:'`, expecting exit 1 —
-  not a scratch copy of `tools/` and `scripts/` with the script swapped in, which the
-  gh-ocannl-1830 worker made about ten times. `--subject-rev REV` resolves a commit in the
-  checkout, with Git's repository-local environment cleared, and stages its `tools/test-run.sh`
-  blob. The dispatcher resolves a moving ref once and gives every member the commit ID.
-  Either explicit selector overrides the
-  environment. The aggregate clears the ambient selector so its verdict belongs to the checkout.
+  `tools/test-run.sh` as a single-file subject paired with the working tree's sourced siblings,
+  so a single-file control is `git show origin/master:tools/test-run.sh >F` and
+  `--subject F --only '^N:'`, expecting exit 1 — not a scratch copy of `tools/` and `scripts/`
+  with the script swapped in, which the gh-ocannl-1830 worker made about ten times.
+  `--subject-rev REV` resolves a commit in the checkout, with Git's repository-local environment
+  cleared, and stages both `tools/test-run.sh` and every sourced sibling that revision's
+  `tools/test-run.sh` lists (`list_sourced_siblings`) from `REV` (a listed sibling absent from
+  `REV` refuses with exit 2 before any leg rather than falling back to the working tree). The
+  dispatcher resolves a moving ref once and gives every member the commit ID. Either explicit
+  selector overrides the environment. The aggregate clears the ambient selector so its verdict
+  belongs to the checkout.
   `tools/test-mutation-run.sh --subject FILE` similarly substitutes the mutation runner in all
   its fixtures. Both harnesses register their own options with `harness_own_option`.
-  FILE is staged once as `tools/test-run.sh` of a root
-  under the scratch directory beside the files it sources, and every fixture root, mutant and
-  direct call reads that copy. Only the script is swapped: what it sources, the shared
+  The staged root holds `tools/test-run.sh` beside its sourced siblings (from the working tree
+  for `--subject`, from `REV` for `--subject-rev`), and every fixture root, mutant and direct
+  call reads that staged copy and its siblings. For `--subject FILE`, what it sources, the shared
   `scripts/`, and the harness itself stay the working tree's, so a control for a change that also
-  edits a sourced `tools/*.sh` still needs that file put back by hand, and a leg that reads the
-  script's TEXT (a mutant's seam, an extraction) abandons itself where the older FILE lacks the
-  line — a FAIL that says so, not the leg's verdict on FILE. Leg 102 pins the option with a
-  subject missing one `proc_table_perl` rule: leg 99 fails in the one check that rule answers.
+  edits a sourced `tools/*.sh` uses `--subject-rev REV` (or puts the sibling back by hand); a leg
+  that reads the script's TEXT (a mutant's seam, an extraction) abandons itself where an older
+  subject lacks the line — a FAIL that says so, not the leg's verdict on the subject. Leg 102
+  pins `--subject` with a subject missing one `proc_table_perl` rule: leg 99 fails in the one
+  check that rule answers.
   Leg 99c holds the slot stand-in wrapper unreaped until its guardian exits. Removing the
   zombie branch of `q_exited` fails that check while the wrapper is still in state Z.
-  Leg 102b stages two Git repositories to check revision selection, refusal diagnostics, and
-  the dispatcher's commit pin across a ref move. It also plants a literal stock runner read
+  Leg 102b stages two Git repositories to check revision selection, revision-staged siblings
+  (including a sibling differing from or absent in the working tree, a revision predating a
+  sibling, and refusal without working-tree fallback on a missing sibling), `list_sourced_siblings`'
+  closed column-0 source-line allowlist, `--subject` keeping working-tree siblings, and the
+  dispatcher's commit pin across a ref move. It also plants a literal stock runner read
   outside the common harness's one default assignment and checks that the member fails.
   Mutation harness leg 25 substitutes a runner with a distinct exit and checks the failure.
   The six members' historical serial duration was about 760 s on MacBook Pro, recorded
@@ -2313,7 +2321,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   program `perl -c` accepts too, the shell having joined the pieces back. So leg 1b of
   `tools/test-test-run.sh` requires each program's text to be quote-free (write `\x27` or `q{}`
   in the Perl), then compiles the value the shell assigns with `perl -c`, and requires every
-  `$NAME_perl` the script expands to be one of the programs it checked. Run
+  `$NAME_perl` the script and its sourced siblings expand to be one of the programs it checked. Run
   `tools/test-test-run.sh --only '^1b:'` after editing one. The inline `perl -e '...'` programs
   inside functions are not covered.
 - **A cancelled run settles inside the fleet wrappers' 10 s grace** (gh-ocannl-1808).
