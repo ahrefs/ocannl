@@ -6,6 +6,7 @@ test/ppx/test_raw_accum_expected.ml
 arrayjit/vendor_stubs/cudajit/cuda.mli
 arrayjit/vendor_stubs/cudajit/nvrtc.mli
 arrayjit/vendor_stubs/hipjit/hip.mli
+arrayjit/vendor_stubs/hipjit/hipjit_loader.mli
 arrayjit/vendor_stubs/hipjit/hiprtc.mli
 arrayjit/vendor_stubs/metal/metal.mli
 arrayjit/lib/vendor_idents_cuda.ml

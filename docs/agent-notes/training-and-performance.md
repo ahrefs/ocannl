@@ -1527,8 +1527,12 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   forces both streams onto one HQD and restores 15/15 and 11/11 flips). Destroying and recreating a
   HIP stream does NOT reset the HQD phase: ROCclr recycles the persistent hardware queue with its
   dirty phase intact. Since gh-ocannl-2509, `Autotune.time_routine` aligns the queue before its
-  warmup on the measured discrete gfx1102 topology. The workgroup-phase controls above still
-  apply to custom measurement loops which submit directly to HIP.
+  warmup on the measured discrete gfx1102 topology when the probe is available and recognizes the
+  rotation. From the 2 December hipjit loader change until gh-ocannl-3095, ordinary processes could
+  miss the mapped-memory symbols and time unaligned. Treat the discrete HIP wgrad penalties of
+  +4.85% and +3.74% in [staging#3024](https://github.com/lukstafi/ocannl-staging/pull/3024) as
+  provisional. A phase difference could outweigh either margin. The workgroup-phase controls
+  above still apply to custom measurement loops which submit directly to HIP.
 - **Interleaved timing visits arms in `Bench_design`'s spread mirrored rotation** (`bin/bench_design.ml`,
   gh-ocannl-743). Mirroring each batch cancels LINEAR drift (every pair exchanged, equal mean
   positions); it does not equalize each arm's position histogram, which is what a nonlinear effect

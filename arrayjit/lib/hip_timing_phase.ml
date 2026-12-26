@@ -32,4 +32,5 @@ let ids_hex ids =
   |> List.map ~f:(fun id -> Printf.sprintf "0x%08lx" (Unsigned.UInt32.to_int32 id))
   |> String.concat ~sep:","
 
-type probe_event = { ids : Unsigned.uint32 array; padding : int option }
+type reading = { ids : Unsigned.uint32 array; padding : int option }
+type probe_event = (reading, string) Result.t

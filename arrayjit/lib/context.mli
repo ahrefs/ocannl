@@ -1140,8 +1140,8 @@ val await_within : t -> seconds:float -> bool
 
 val align_timing_queue : t -> await:(unit -> unit) -> Ir.Hip_timing_phase.probe_event option
 (** Backend preparation on the selected runner, for [Autotune.time_routine]. [await] must drain the
-    runner or raise. Returns [Some probe] when preparation submitted work and decoded a phase probe,
-    or [None] when no phase probe is active on this runner. *)
+    runner or raise. Returns [None] if no probe is needed, [Some (Error reason)] if unavailable, or
+    [Some (Ok reading)] after the probe ran. *)
 
 val failure_classifier :
   t -> Ir.Schedule_outcome.phase -> exn -> Ir.Schedule_outcome.classified_cause option

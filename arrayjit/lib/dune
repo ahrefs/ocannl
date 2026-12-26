@@ -245,6 +245,8 @@
   base
   hipjit.hip
   hipjit.hiprtc
+  hipjit.hip_ffi
+  hipjit.loader
   ctypes
   ctypes.foreign
   sexplib

@@ -4945,6 +4945,14 @@ module Make (D : Driver) = struct
             timing_phase = !timing_phase;
           }
         in
+        if log_enabled () then
+          logf "%s: timing queue phase %s"
+            (Option.value label ~default:(D.routine_name routine))
+            (match call.timing_phase with
+            | None -> "not needed"
+            | Some (Error reason) -> "unavailable: " ^ reason
+            | Some (Ok { padding = None; _ }) -> "unrecognized, no padding"
+            | Some (Ok { padding = Some n; _ }) -> Printf.sprintf "read, padding=%d" n);
         publish_timing_call ~on_call call;
         (* The test scopes' verdict on the returned reading (above [apply_measurement_seam]); the
            [on_call] record published above stays physical. *)

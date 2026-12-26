@@ -3,8 +3,8 @@
 (library
  (name hipjit_stub)
  (wrapped false)
- (modules hip hiprtc hip_ffi)
- (modules_without_implementation hip hiprtc hip_ffi)
+ (modules hip hiprtc hip_ffi hipjit_loader)
+ (modules_without_implementation hip hiprtc hip_ffi hipjit_loader)
  (libraries ctypes integers sexplib0))
 
 ; One rule per copied interface, each on the alias named after it, and both aggregated onto
@@ -73,7 +73,7 @@
  (name hipjit_hip_ffi_stub_agreement)
  (optional)
  (modules hip_ffi_agreement)
- (libraries hipjit.hip_ffi))
+ (libraries hipjit.hip_ffi hipjit.loader))
 
 (rule
  (alias runtest-hip_ffi)
@@ -89,9 +89,29 @@
   (echo
    "hipjit stub agreement (hip_ffi.mli): SKIPPED -- hipjit is not installed here; it runs on a HIP box.\n")))
 
+(rule
+ (enabled_if %{lib-available:hipjit.loader})
+ (action
+  (copy %{lib:hipjit.loader:hipjit_loader.mli} hipjit_loader.mli.installed)))
+
+(rule
+ (alias runtest-hipjit_loader)
+ (enabled_if %{lib-available:hipjit.loader})
+ (action
+  (diff hipjit_loader.mli hipjit_loader.mli.installed)))
+
+(rule
+ (alias runtest-hipjit_loader)
+ (enabled_if
+  (not %{lib-available:hipjit.loader}))
+ (action
+  (echo
+   "hipjit stub agreement (hipjit_loader.mli): SKIPPED -- hipjit is not installed here; it runs on a HIP box.\n")))
+
 (alias
  (name runtest)
  (deps
   (alias runtest-hip)
   (alias runtest-hip_ffi)
+  (alias runtest-hipjit_loader)
   (alias runtest-hiprtc)))

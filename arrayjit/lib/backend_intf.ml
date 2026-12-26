@@ -601,8 +601,8 @@ module type Backend_device_common = sig
 
   val align_timing_queue : device -> await:(unit -> unit) -> Hip_timing_phase.probe_event option
   (** Prepare the selected runner for a timing call. [await] supplies the caller's bounded wait for
-      the probe and any padding. Returns [Some probe] when preparation submitted work and decoded a
-      phase probe, or [None] when no phase probe is active on this runner. *)
+      the probe and any padding. Returns [None] if no probe is needed, [Some (Error reason)] if
+      unavailable, or [Some (Ok reading)] after the probe ran. *)
 
   val hardware_limits : unit -> hardware_limits
   (** Conservative per-workgroup device limits: on multi-device backends the minimum across the

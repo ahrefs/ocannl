@@ -6,7 +6,7 @@ no checked-in .ml source collides with a select arm's target path: true
 Vendor packages with a stand-in: cudajit, hipjit, metal
 Package stand-in modules, each with the library its agreement alias is gated on:
   cudajit_stub: Cuda -> cudajit.cuda, Nvrtc -> cudajit.nvrtc
-  hipjit_stub: Hip -> hipjit.hip, Hip_ffi -> hipjit.hip_ffi, Hiprtc -> hipjit.hiprtc
+  hipjit_stub: Hip -> hipjit.hip, Hip_ffi -> hipjit.hip_ffi, Hipjit_loader -> hipjit.loader, Hiprtc -> hipjit.hiprtc
   metal_stub: Metal -> metal, Runtime -> metal.runtime
 Vendor-gated arrayjit libraries: arrayjit.cuda_backend, arrayjit.hip_backend, arrayjit.metal_backend, arrayjit.metal_math_api_runtime, cuda_backend, hip_backend, metal_backend, metal_math_api_runtime
 

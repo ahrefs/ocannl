@@ -1340,7 +1340,10 @@ files.
   tiles narrower than 64 columns. At fixed workgroup size this is the relative occupancy gain.
   On `outproj` the narrow losers gain at most 33⅓% (3 to 4), the CUDA deep-K winners 50%
   (2 to 3). The discrete HIP 64-wide winner gains only 14.3% (7 to 8), tied with narrow losers,
-  so wide tiles retain the original rule. Use the same device's keyed `mp_integrated` and
+  so wide tiles retain the original rule. Treat the December discrete HIP winner comparisons and
+  search savings in [staging#3016](https://github.com/lukstafi/ocannl-staging/pull/3016) as
+  provisional. The queue probe failed during tuning (gh-ocannl-3095). The residency counts and
+  candidate lists are independent of timing. Use the same device's keyed `mp_integrated` and
   residency tuple throughout: integrated devices keep every saturated drop. An exact fit that
   needs padding disabled to fit the workgroup limit still bypasses sibling selection.
 ## Renderer failures and fault injection
@@ -2209,7 +2212,9 @@ files.
   HIP. At 512×512 the isolated median rose from 207.91 to 217.67 µs on CUDA and from 255.20 to
   263.66 µs on discrete HIP, both outside the control intervals. Queued timing also suffered
   at 512×512. The IQR widened from 0.3668 to 0.4632 µs on CUDA and from 0.3456 to 0.6420 µs on
-  discrete HIP, where the median also shifted from 244.14 to 240.63 µs. An exclusive acceptance
+  discrete HIP, where the median also shifted from 244.14 to 240.63 µs. The discrete HIP matrix
+  timings may include queue-phase bias (gh-ocannl-3095). The controlled waits used a known finish
+  time and CUDA independently failed the adoption rule. An exclusive acceptance
   run on minix-amd-linux (Radeon 8060S gfx1151, unified HIP; `265e98bb0528d5a40881e39e4d5aebb39c3f5c5a`,
   gh-ocannl-2543) confirmed retention there too: 1 µs sleep overshot by a median 51.59 µs (50 µs
   timer slack); at 10 ms median waiter CPU fell from 10.00 to 0.170 ms while return lag rose from
@@ -3588,8 +3593,15 @@ files.
   alternates SEs and changes `r_first - r_second` by at most 1, the single-rotation decoder
   already accepts every phase state (`r_first = r_second` or `r_first = r_second + 1`) that one
   padding launch can restore to `(0, 0)`, so cross-SE skew stays a documented decline.
-  A probe compilation, mapping or allocation failure before submission leaves ordinary timing
-  available. Launch and bounded-wait failures follow the existing launch and sync paths.
+  HIP resolves mapped allocation, device pointer and release through hipjit's local runtime
+  handle (gh-ocannl-3095). A pre-submission setup failure leaves ordinary timing available.
+  The timing record distinguishes no probe needed (None), unavailable (Some Error with reason),
+  and a reading (Some Ok, including a decoder decline). The full autotune log reports the outcome
+  per timed candidate. Launch and bounded-wait failures follow the existing launch and sync paths.
+  Identity completion forces the same lazy probe outside the device-init deadline, since a cold
+  alignment can already hold the probe lock while waiting for that deadline. Only devices with a
+  phase period key on the additional ready/unavailable field. Both retire the old period-only
+  timings. Readiness does not predict whether a particular queue state will decode.
   The lazy probe takes its HIP compilation target and period from `device_attributes`, the
   deadline-bounded per-ordinal discovery shared by timing identity and the post-link scratch
   budget. Stream creation can precede discovery, and the cache records only successful reads.

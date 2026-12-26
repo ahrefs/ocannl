@@ -25,8 +25,13 @@ val parity_string : Unsigned.uint32 array -> string
 val ids_hex : Unsigned.uint32 array -> string
 (** Comma-separated [0x%08lx] formatting of raw [HW_ID1] readings for diagnostics. *)
 
-type probe_event = { ids : Unsigned.uint32 array; padding : int option }
+type reading = { ids : Unsigned.uint32 array; padding : int option }
 (** One decoded hardware phase probe: the raw [HW_ID1] cycle read from mapped host memory and the
     decoder's padding decision ([Some 0] = already aligned, [Some pad] with [pad > 0] = pad by [pad]
-    workgroups, [None] = unrecognized decline). Returned by [Backend_intf.Device.align_timing_queue]
-    and published with {!Autotune.timing_call} / {!Autotune.timing_call_raised} at call exit. *)
+    workgroups, [None] = unrecognized decline). *)
+
+type probe_event = (reading, string) result
+(** [Ok reading] after submission, including a decoder decline, or [Error reason] when preparation
+    failed and timing continued without a probe. Devices that need no probe return [None] outside
+    this result. Returned by [Backend_intf.Device.align_timing_queue] and published with
+    {!Autotune.timing_call} / {!Autotune.timing_call_raised} at call exit. *)

@@ -277,8 +277,7 @@ let () =
         let padded = ref 0 in
         let declined = ref 0 in
         let pad_hist : (int, int) Hashtbl.t = Hashtbl.create (module Int) in
-        let on_probe ?label ({ Ir.Hip_timing_phase.ids; padding } : Ir.Hip_timing_phase.probe_event)
-            =
+        let on_probe ?label ({ Ir.Hip_timing_phase.ids; padding } : Ir.Hip_timing_phase.reading) =
           Int.incr probes;
           let label_field =
             Option.value_map label ~default:"" ~f:(fun l -> Printf.sprintf " raised_label=%S" l)
@@ -302,11 +301,13 @@ let () =
         in
         let res =
           Autotune.with_timing_call_observer
-            (fun (c : Autotune.timing_call) -> Option.iter c.timing_phase ~f:(on_probe ?label:None))
+            (fun (c : Autotune.timing_call) ->
+              Option.iter c.timing_phase ~f:(Result.iter ~f:(on_probe ?label:None)))
             (fun () ->
               Autotune.with_timing_call_raised_observer
                 (fun (r : Autotune.timing_call_raised) ->
-                  Option.iter r.raised_timing_phase ~f:(on_probe ~label:r.raised_label))
+                  Option.iter r.raised_timing_phase
+                    ~f:(Result.iter ~f:(on_probe ~label:r.raised_label)))
                 run_tune)
         in
         let pad_hist_str =

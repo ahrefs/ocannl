@@ -60,7 +60,7 @@ let child_concurrent_metadata () =
             done;
             align_starting := true;
             Stdlib.Condition.broadcast sync_cond);
-        Option.is_some (Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx)))
+        Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx))
   in
   (* Wait for Domain B to be running and parked before entering the watchdog region, so domain
      startup latency does not consume the stall window. *)
@@ -88,7 +88,7 @@ let child_concurrent_metadata () =
             deadline_held := true;
             Stdlib.Condition.broadcast sync_cond))
   in
-  let aligned = Stdlib.Domain.join align_domain in
+  let phase = Stdlib.Domain.join align_domain in
   Utils.device_init_test_stall := None;
   let reads_after_concurrent = Atomic.get prop_reads in
   ignore (Context.thread_scratch_limit ctx : int option);
@@ -100,6 +100,32 @@ let child_concurrent_metadata () =
         Stdio.eprintf "device_signature: %s\n%!" id.device_signature;
         String.is_substring id.device_signature ~substring:"timing_queue_phase")
   in
+  let ready =
+    Option.exists identity ~f:(fun id ->
+        match id.toolchain_signature with
+        | Some (Sexp.List fields) ->
+            List.mem fields
+              (Sexp.List [ Atom "timing_phase_probe"; Atom "ready" ])
+              ~equal:Sexp.equal
+        | _ -> false)
+  in
+  let aligned =
+    match phase with
+    | Some (Ok { padding = Some pad; _ }) -> (
+        Stdio.eprintf "phase padding=%d\n%!" pad;
+        ready
+        &&
+        match Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx) with
+        | Some (Ok { padding = Some 0; _ }) -> true
+        | _ -> false)
+    | _ -> false
+  in
+  Stdio.printf "phase_probe_state=%s\n%!"
+    (match phase with
+    | None when not ready -> "not-needed"
+    | Some (Error _) -> "unavailable"
+    | Some (Ok _) -> "read"
+    | None -> "inconsistent");
   Stdio.printf "reads_after_open=%d\n%!" reads_after_open;
   Stdio.printf "reads_after_concurrent=%d\n%!" reads_after_concurrent;
   Stdio.printf "reads_after_scratch=%d\n%!" reads_after_scratch;
@@ -152,16 +178,6 @@ let child_inline_test_init_interrupt () =
 let child_mapped_memory_release_interrupt () =
   let module FI = Ir.Resource_fault_injection in
   Hip_backend.Impl.init_for_inline_tests ();
-  (* [hipjit] opens [libamdhip64] with [RTLD_LOCAL]; promote the already-mapped copy so
-     [Mapped_phase_memory.allocate]'s [Foreign.foreign] lookups resolve [hipHostMalloc] and
-     [hipHostFree]. *)
-  (match
-     List.find (Hip.Provenance.loaded_libraries ()) ~f:(fun lib ->
-         String.equal lib.Hip.Provenance.component "amdhip64")
-   with
-  | Some lib ->
-      ignore (Dl.dlopen ~filename:lib.path ~flags:[ Dl.RTLD_NOW; Dl.RTLD_GLOBAL ] : Dl.library)
-  | None -> ());
   let uninjected_ok =
     let release = Hip_backend.Impl.allocate_mapped_phase_memory_for_test 4 in
     release ();
@@ -262,14 +278,16 @@ let concurrent_metadata_single_read () =
       && says "reads_after_scratch=1" && says "rendezvous=ok" && says "identity=present"
       && says "completed" && no_deadline_diagnostic
     in
-    if healthy_single_read && says "stall_calls=3" then true
+    if healthy_single_read && says "stall_calls=3" then
+      if says "phase_probe_expected=no" then (says "phase_probe_state=not-needed", None)
+      else (says "phase_probe_expected=yes", Some (says "phase_probe_aligned=yes"))
     else if healthy_single_read && says "stall_calls=2" && n < 3 then (
       Stdio.eprintf
         "concurrent-metadata attempt %d missed cold-cache overlap; retrying (not part of the golden)\n\
          %!"
         n;
       attempt (n + 1))
-    else false
+    else (false, None)
   in
   attempt 1
 
