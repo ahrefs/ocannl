@@ -31,10 +31,13 @@
 # single-line if conditions with explicit job status and baseline outcome.
 # The census check excludes workflow scheduling and cache actions.
 # The shard-balance job's closed guard is the first uncancelled scheduled attempt.
-# The dispatch-schema and per_pr_only checks read only `on.workflow_dispatch.inputs`
-# (6-space input keys with 8-space `type:`/`default:`/`options:` fields), single-line
-# job `if:` guards, and `notify-triage-routine`'s folded `if: >-` guard; other YAML
-# shapes fail closed.
+# The dispatch-schema, per_pr_only and windows_smoke_only checks read only
+# `on.workflow_dispatch.inputs` (6-space input keys with 8-space
+# `type:`/`default:`/`options:` fields), single-line job `if:` guards,
+# `notify-triage-routine`'s folded `if: >-` guard, and every step of `run`
+# (via `workflow_steps` + `step_keys` and single-line `if:` guards evaluated
+# against the closed warm/cold/failure allowlists); other YAML shapes fail
+# closed.
 # The shape-cross-check leg reads the shape-cross-check job's guard, its named
 # test step's shell and OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK env binding, and
 # executes the extracted script against hermetic opam/dune/test stubs in scratch
@@ -96,26 +99,41 @@ def gh_format(template, *args):
 
 
 def expression(value, event, windows=False, compiler='', *, expected_sha='', sha='',
-               per_pr_only=False, ref='', job_status='success', runner_os='', suite='',
-               census_baseline='', run_legs_outcome='', upload_artifact_url=''):
+               per_pr_only=False, windows_smoke_only=False, ref='', job_status='success',
+               runner_os='', matrix_os='', matrix_compiler='', suite='', shard='',
+               windows_opam_cache_hit='', windows_opam_cache_outcome='', opam_cache_hit='',
+               depexts_packages='', census_baseline='', census_save='',
+               run_legs_outcome='', upload_artifact_url=''):
     # This is the workflow's small expression vocabulary, not a second matrix.
     # Parse and whitelist the translated AST so a new operator fails loudly.
     value = value.removeprefix('${{').removesuffix('}}').strip()
     tokens = re.findall(
         r"'(?:[^']*)'|github\.(?:event_name|sha|ref)|inputs\.[a-z_]+"
-        r"|runner\.os|matrix\.suite|steps\.census-baseline\.outcome"
+        r"|runner\.os|matrix\.(?:os|ocaml-compiler|suite|shard)"
+        r"|steps\.windows-opam-cache\.(?:outputs\.cache-hit|outcome)"
+        r"|steps\.opam-cache\.outputs\.cache-hit|steps\.depexts\.outputs\.packages"
+        r"|steps\.census-baseline\.outcome|steps\.census-save\.outputs\.save"
         r"|steps\.run-legs\.outcome|steps\.upload-logs\.outputs\.artifact-url"
-        r"|cancelled\(\)|failure\(\)|fromJSON|format|&&|\|\||!=|==|!|[(),]|\s+", value)
+        r"|always\(\)|cancelled\(\)|failure\(\)|fromJSON|format|startsWith"
+        r"|&&|\|\||!=|==|!|[(),]|\s+", value)
     assert ''.join(tokens) == value, value
     mapping = {'github.event_name': 'event', 'inputs.windows_only': 'windows',
+               'inputs.windows_smoke_only': 'windows_smoke_only',
                'inputs.per_pr_only': 'per_pr_only',
                'inputs.ocaml_compiler': 'compiler', 'inputs.expected_sha': 'expected_sha',
                'github.sha': 'sha', 'github.ref': 'ref',
-               'runner.os': 'runner_os', 'matrix.suite': 'suite',
+               'runner.os': 'runner_os', 'matrix.os': 'matrix_os',
+               'matrix.ocaml-compiler': 'matrix_compiler', 'matrix.suite': 'suite',
+               'matrix.shard': 'shard',
+               'steps.windows-opam-cache.outputs.cache-hit': 'windows_opam_cache_hit',
+               'steps.windows-opam-cache.outcome': 'windows_opam_cache_outcome',
+               'steps.opam-cache.outputs.cache-hit': 'opam_cache_hit',
+               'steps.depexts.outputs.packages': 'depexts_packages',
                'steps.census-baseline.outcome': 'census_baseline',
+               'steps.census-save.outputs.save': 'census_save',
                'steps.run-legs.outcome': 'run_legs_outcome',
                'steps.upload-logs.outputs.artifact-url': 'upload_artifact_url',
-               'cancelled()': 'cancelled', 'failure()': 'failure',
+               'always()': 'always', 'cancelled()': 'cancelled', 'failure()': 'failure',
                '&&': ' and ', '||': ' or ', '!': ' not '}
     translated = ''.join(mapping.get(token, token) for token in tokens).strip()
     tree = ast.parse(translated, mode='eval')
@@ -124,17 +142,24 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
     assert all(isinstance(node, permitted) for node in ast.walk(tree)), translated
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            assert isinstance(node.func, ast.Name) and node.func.id in ('fromJSON', 'format')
+            assert isinstance(node.func, ast.Name) and node.func.id in ('fromJSON', 'format', 'startsWith')
     # Actions supplies a success() check when no explicit status check is present.
-    if job_status != 'success' and not any(fn in tokens for fn in ('cancelled()', 'failure()')):
+    if job_status != 'success' and not any(fn in tokens for fn in ('always()', 'cancelled()', 'failure()')):
         return False
     return eval(compile(tree, '<workflow expression>', 'eval'), {'__builtins__': {}},
-                dict(event=event, windows=windows, per_pr_only=per_pr_only, compiler=compiler,
+                dict(event=event, windows=windows, windows_smoke_only=windows_smoke_only,
+                     per_pr_only=per_pr_only, compiler=compiler,
                      expected_sha=expected_sha, sha=sha, ref=ref,
-                     runner_os=runner_os, suite=suite, census_baseline=census_baseline,
+                     runner_os=runner_os, matrix_os=matrix_os, matrix_compiler=matrix_compiler,
+                     suite=suite, shard=shard,
+                     windows_opam_cache_hit=windows_opam_cache_hit,
+                     windows_opam_cache_outcome=windows_opam_cache_outcome,
+                     opam_cache_hit=opam_cache_hit, depexts_packages=depexts_packages,
+                     census_baseline=census_baseline, census_save=census_save,
                      run_legs_outcome=run_legs_outcome, upload_artifact_url=upload_artifact_url,
-                     cancelled=job_status == 'cancelled', failure=job_status == 'failure',
-                     fromJSON=json.loads, format=gh_format))
+                     always=True, cancelled=job_status == 'cancelled', failure=job_status == 'failure',
+                     fromJSON=json.loads, format=gh_format,
+                     startsWith=lambda s, p: str(s).startswith(str(p))))
 
 
 def unfiltered_triggers(text, events, absent=()):
@@ -186,10 +211,13 @@ def job_keys(text):
     return jobs
 
 
-def raw_jobs(text, event, windows=False, compiler=''):
-    systems = expression(field(text, 'os'), event, windows, compiler)
-    compilers = expression(field(text, 'ocaml-compiler'), event, windows, compiler)
-    includes = expression(field(text, 'include'), event, windows, compiler)
+def raw_jobs(text, event, windows=False, compiler='', windows_smoke_only=False):
+    systems = expression(field(text, 'os'), event, windows, compiler,
+                         windows_smoke_only=windows_smoke_only)
+    compilers = expression(field(text, 'ocaml-compiler'), event, windows, compiler,
+                           windows_smoke_only=windows_smoke_only)
+    includes = expression(field(text, 'include'), event, windows, compiler,
+                          windows_smoke_only=windows_smoke_only)
     match = re.search(r'^        suite:\n((?:          - .+\n)+)', text, re.M)
     assert match, 'suite'
     suites = [line.strip().removeprefix('- ') for line in match[1].splitlines()]
@@ -205,15 +233,16 @@ def shard_balance_guard(guard):
     assert guard == expected, 'shard balance needs both jobs of the first scheduled attempt'
 
 
-def matrix(text, event, windows=False, compiler='', per_pr_only=False):
-    jobs = raw_jobs(text, event, windows, compiler)
+def matrix(text, event, windows=False, compiler='', per_pr_only=False, windows_smoke_only=False):
+    jobs = raw_jobs(text, event, windows, compiler, windows_smoke_only=windows_smoke_only)
     # The build matrix carries a guard of its own: off the per-PR path, where
     # ship-pr's local merge build is the gate, and off a plain per_pr_only
     # dispatch. Where the guard does not select it, no job of the matrix runs,
     # whatever its expressions name.
     build = re.search(r'^  run:\n    if: (.*)$', text, re.M)
     assert build, 'the build matrix has no guard, so it runs per PR'
-    if not expression(build[1], event, windows, compiler, per_pr_only=per_pr_only):
+    if not expression(build[1], event, windows, compiler, per_pr_only=per_pr_only,
+                      windows_smoke_only=windows_smoke_only):
         jobs = []
     # Every job but the matrix itself and the triage notifier (which runs
     # after all of them) is a side job the Windows fallback must skip: read
@@ -232,9 +261,13 @@ def matrix(text, event, windows=False, compiler='', per_pr_only=False):
         # ordinary side jobs do AND the event is the schedule or a non-per-PR
         # dispatch.
         if guard[1].startswith(SCHEDULED_GUARD):
-            scheduled[job] = bool(expression(guard[1], event, windows, compiler, per_pr_only=per_pr_only))
+            scheduled[job] = bool(expression(guard[1], event, windows, compiler,
+                                             per_pr_only=per_pr_only,
+                                             windows_smoke_only=windows_smoke_only))
         else:
-            selected[job] = bool(expression(guard[1], event, windows, compiler, per_pr_only=per_pr_only))
+            selected[job] = bool(expression(guard[1], event, windows, compiler,
+                                            per_pr_only=per_pr_only,
+                                            windows_smoke_only=windows_smoke_only))
     assert selected, 'no ordinary side jobs found'
     assert len(set(selected.values())) == 1, 'side jobs select differently: %s' % selected
     ordinary = next(iter(selected.values()))
@@ -286,6 +319,143 @@ normal = sorted([('ubuntu-latest', '5.5.x', 'main'), ('ubuntu-latest', '5.5.x', 
 full = sorted(normal + [('macos-latest', '5.5.x', 'train'), ('windows-latest', '5.5.x', 'main'),
                         ('windows-latest', '5.5.x', 'train'), ('ubuntu-latest', '5.3.x', 'main')])
 windows = [('windows-latest', '5.5.x', 'main'), ('windows-latest', '5.5.x', 'train')]
+windows_smoke = [('windows-latest', '5.5.x', 'main')]
+
+WINDOWS_SMOKE_WARM_STEPS = [
+    'Set git to use LF',
+    'Exclude build directories from Defender (Windows)',
+    'uses:actions/checkout@v7',
+    'Verify dispatch commit',
+    'uses:ocaml/setup-ocaml@v3',
+    'Route archive fetches through the opam.ocaml.org cache',
+    'run:opam pin -n printbox-text https://github.com/c-cube/printbox.git',
+    'run:opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git',
+    'run:opam pin -n .',
+    'Resolve opam dependency source revisions',
+    'Restore opam dependency archives (Windows)',
+    'Unpack opam dependencies (Windows)',
+    'Check mingw64 curl DLL compatibility (Windows)',
+    'Check Windows opam cache round trip (Git Bash)',
+    'Smoke tools/test-run.sh (Git Bash)',
+]
+
+WINDOWS_SMOKE_COLD_STEPS = [
+    'Set git to use LF',
+    'Exclude build directories from Defender (Windows)',
+    'uses:actions/checkout@v7',
+    'Verify dispatch commit',
+    'uses:ocaml/setup-ocaml@v3',
+    'Route archive fetches through the opam.ocaml.org cache',
+    'run:opam pin -n printbox-text https://github.com/c-cube/printbox.git',
+    'run:opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git',
+    'run:opam pin -n .',
+    'Resolve opam dependency source revisions',
+    'Restore opam dependency archives (Windows)',
+    'Install system dependencies (Windows)',
+    'Check cygwin pkgconf loads the mingw personality (Windows)',
+    'Check mingw64 curl DLL compatibility (Windows)',
+    'Install opam dependencies (Windows)',
+    'Prune sources from the switch before caching',
+    'Pack opam dependency archives (Windows)',
+    'Check Windows opam cache round trip (Git Bash)',
+    'Smoke tools/test-run.sh (Git Bash)',
+]
+
+
+def run_step_label(step):
+    first = step.splitlines()[0]
+    if first.startswith('    - name: '):
+        return first.removeprefix('    - name: ')
+    if first.startswith('    - uses: '):
+        return 'uses:' + first.removeprefix('    - uses: ')
+    if first.startswith('    - run: '):
+        return 'run:' + first.removeprefix('    - run: ')
+    if "@($env:SUITE_TARGETS -split ' ')" in step:
+        return 'unsharded Windows build'
+    if 'dune build $SUITE_TARGETS' in step:
+        return 'unsharded non-Windows build'
+    raise AssertionError('unlabelled run step: ' + first)
+
+
+def run_step_if(step, label):
+    keys = step_keys(step, label)
+    if 'if' not in keys:
+        return None
+    matches = re.findall(r'^(?:    - |      )if: (.+)$', step, re.M)
+    assert len(matches) == 1 and not matches[0].startswith(('>', '|')), \
+        '%s needs a single-line if' % label
+    return matches[0]
+
+
+def enabled_run_steps(text, event, **ctx):
+    enabled = []
+    for step in workflow_steps(text, 'run'):
+        label = run_step_label(step)
+        cond = run_step_if(step, label)
+        if cond is None:
+            runs = ctx.get('job_status', 'success') == 'success'
+        else:
+            runs = bool(expression(cond, event, **ctx))
+        if runs:
+            enabled.append((label, step))
+    return enabled
+
+
+def windows_smoke_steps(text):
+    base = dict(
+        windows=False, compiler='5.5.x', windows_smoke_only=True,
+        expected_sha='a' * 40, sha='a' * 40, runner_os='Windows',
+        matrix_os='windows-latest', matrix_compiler='5.5.x', suite='main', shard='',
+        windows_opam_cache_outcome='success', opam_cache_hit='',
+        depexts_packages='', census_baseline='skipped', census_save='',
+    )
+    warm = enabled_run_steps(text, 'workflow_dispatch', windows_opam_cache_hit='true', **base)
+    assert [label for label, _ in warm] == WINDOWS_SMOKE_WARM_STEPS, \
+        'windows_smoke_only warm steps drifted: %s' % [label for label, _ in warm]
+    cold = enabled_run_steps(text, 'workflow_dispatch', windows_opam_cache_hit='false', **base)
+    assert [label for label, _ in cold] == WINDOWS_SMOKE_COLD_STEPS, \
+        'windows_smoke_only cold steps drifted: %s' % [label for label, _ in cold]
+    for label, step in warm + cold:
+        assert not dune_commands(step), 'windows_smoke_only runs a direct dune command: ' + label
+        if 'run:' in step:
+            script = workflow_script(step)
+            for forbidden in ('@check', '@runtest', '@train'):
+                assert forbidden not in script, 'windows_smoke_only references %s in %s' % (forbidden, label)
+    # Failure in Verify dispatch commit (before windows-opam-cache) runs nothing further.
+    pre_setup_fail = enabled_run_steps(
+        text, 'workflow_dispatch',
+        **{**base, 'job_status': 'failure', 'windows_opam_cache_outcome': 'skipped', 'windows_opam_cache_hit': ''})
+    assert [label for label, _ in pre_setup_fail] == [], \
+        'windows_smoke_only pre-setup failure ran extra steps: %s' % [label for label, _ in pre_setup_fail]
+    # Failure after setup (e.g. cache round trip) still runs the Git Bash smoke alone.
+    post_setup_fail = enabled_run_steps(
+        text, 'workflow_dispatch',
+        **{**base, 'job_status': 'failure', 'windows_opam_cache_hit': 'true'})
+    assert [label for label, _ in post_setup_fail] == ['Smoke tools/test-run.sh (Git Bash)'], \
+        'windows_smoke_only post-setup failure steps drifted: %s' % [label for label, _ in post_setup_fail]
+    cancelled = enabled_run_steps(
+        text, 'workflow_dispatch',
+        **{**base, 'job_status': 'cancelled', 'windows_opam_cache_hit': 'true'})
+    assert [label for label, _ in cancelled] == [], \
+        'windows_smoke_only cancelled ran extra steps: %s' % [label for label, _ in cancelled]
+    # Non-smoke Windows (scheduled and windows_only) keeps host probe, build, and failure steps.
+    for ev, win_opt, smoke_opt in (('schedule', False, True), ('schedule', False, False),
+                                   ('workflow_dispatch', True, False)):
+        non_smoke = {label for label, _ in enabled_run_steps(
+            text, ev, **{**base, 'windows': win_opt, 'windows_smoke_only': smoke_opt,
+                         'windows_opam_cache_hit': 'true'})}
+        for required in ("Print the host's capabilities",
+                         'Verify the host probe saved a host line (Windows)',
+                         'unsharded Windows build',
+                         'Smoke tools/test-run.sh (Git Bash)'):
+            assert required in non_smoke, '%s (win=%s, smoke=%s) dropped %s' % (ev, win_opt, smoke_opt, required)
+        non_smoke_fail = {label for label, _ in enabled_run_steps(
+            text, ev, **{**base, 'windows': win_opt, 'windows_smoke_only': smoke_opt,
+                         'job_status': 'failure', 'windows_opam_cache_hit': 'true'})}
+        for required in ('Keep the cc census table',
+                         'Smoke tools/test-run.sh (Git Bash)',
+                         'List the failed dune rules (Windows)'):
+            assert required in non_smoke_fail, '%s failure dropped %s' % (ev, required)
 
 
 def build_steps(text):
@@ -370,11 +540,13 @@ def notify_guard(text):
 
 
 def selected_job_ids(text, event, windows=False, compiler='', *, per_pr_only=False,
-                     expected_sha='', sha='', ref='refs/heads/master', job_status='success'):
+                     windows_smoke_only=False, expected_sha='', sha='',
+                     ref='refs/heads/master', job_status='success'):
     selected = []
     for job in job_keys(text):
         if job == 'notify-triage-routine':
             if expression(notify_guard(text), event, windows, compiler, per_pr_only=per_pr_only,
+                          windows_smoke_only=windows_smoke_only,
                           expected_sha=expected_sha, sha=sha, ref=ref, job_status=job_status):
                 selected.append(job)
             continue
@@ -386,6 +558,7 @@ def selected_job_ids(text, event, windows=False, compiler='', *, per_pr_only=Fal
                 selected.append(job)
             continue
         if expression(guard[1], event, windows, compiler, per_pr_only=per_pr_only,
+                      windows_smoke_only=windows_smoke_only,
                       expected_sha=expected_sha, sha=sha, ref=ref, job_status=job_status):
             selected.append(job)
     return sorted(selected)
@@ -408,18 +581,24 @@ def controls(text, extra=()):
     assert pr_jobs == sorted(PER_PR + list(extra)), 'a pull request runs %s' % pr_jobs
     # Opt-in stays false in the actual dispatch schema, not just this evaluator.
     boolean_input(text, 'windows_only')
+    boolean_input(text, 'windows_smoke_only')
     boolean_input(text, 'per_pr_only')
     compilers, ordinary = compiler_input(text)
     # Inputs are empty on every other event; no value of any input may narrow them.
     for windows_opt in (False, True):
-        for per_pr_opt in (False, True):
-            for compiler in [''] + compilers:
-                assert matrix(text, 'pull_request', windows_opt, compiler, per_pr_opt) == ([], True), \
-                    'pull_request: no build matrix, and the ordinary side jobs'
-                assert matrix(text, 'schedule', windows_opt, compiler, per_pr_opt) == (full, True), \
-                    'scheduled full coverage'
-    assert matrix(text, 'workflow_dispatch', False, ordinary, False) == (normal, True), 'ordinary manual run'
-    assert matrix(text, 'workflow_dispatch', False, ordinary, True) == ([], True), 'per_pr_only dispatch'
+        for windows_smoke_opt in (False, True):
+            for per_pr_opt in (False, True):
+                for compiler in [''] + compilers:
+                    assert matrix(text, 'pull_request', windows_opt, compiler, per_pr_opt,
+                                  windows_smoke_opt) == ([], True), \
+                        'pull_request: no build matrix, and the ordinary side jobs'
+                    assert matrix(text, 'schedule', windows_opt, compiler, per_pr_opt,
+                                  windows_smoke_opt) == (full, True), \
+                        'scheduled full coverage'
+    assert matrix(text, 'workflow_dispatch', False, ordinary, False, False) == (normal, True), 'ordinary manual run'
+    assert matrix(text, 'workflow_dispatch', False, ordinary, True, False) == ([], True), 'per_pr_only dispatch'
+    assert matrix(text, 'workflow_dispatch', False, ordinary, False, True) == (windows_smoke, False), \
+        'windows_smoke_only dispatch'
     # Derive the expected per_pr_only job set from the pull_request guards above.
     for expected_sha in ('', 'a' * 40, 'b' * 40):
         assert selected_job_ids(text, 'workflow_dispatch', False, ordinary,
@@ -429,6 +608,13 @@ def controls(text, extra=()):
                                 per_pr_only=True, expected_sha=expected_sha, sha='a' * 40,
                                 ref='refs/heads/master', job_status='failure') == [], \
             'per_pr_only dispatch must keep triage notification off on failure'
+        assert selected_job_ids(text, 'workflow_dispatch', False, ordinary,
+                                windows_smoke_only=True, expected_sha=expected_sha, sha='a' * 40) == ['run'], \
+            'windows_smoke_only dispatch must run only the build job'
+        assert selected_job_ids(text, 'workflow_dispatch', False, ordinary,
+                                windows_smoke_only=True, expected_sha=expected_sha, sha='a' * 40,
+                                ref='refs/heads/master', job_status='failure') == [], \
+            'windows_smoke_only dispatch must keep triage notification off on failure'
     triage = notify_guard(text)
     assert expression(triage, 'schedule', ref='refs/heads/master', job_status='failure'), \
         'triage must fire on scheduled master failure'
@@ -443,6 +629,9 @@ def controls(text, extra=()):
     assert not expression(triage, 'workflow_dispatch', compiler=ordinary, per_pr_only=True,
                           ref='refs/heads/master', job_status='failure'), \
         'triage must not fire on per_pr_only dispatch'
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary, windows_smoke_only=True,
+                          ref='refs/heads/master', job_status='failure'), \
+        'triage must not fire on windows_smoke_only dispatch'
     assert not expression(triage, 'workflow_dispatch', compiler=ordinary,
                           ref='refs/heads/topic', job_status='failure'), \
         'triage must not fire off master'
@@ -454,10 +643,16 @@ def controls(text, extra=()):
     assert {job[1] for job in normal} == {ordinary}, 'default compiler is not the ordinary matrix'
     for per_pr_opt in (False, True):
         for compiler in compilers:
-            assert matrix(text, 'workflow_dispatch', True, compiler, per_pr_opt) == (windows, False), \
+            assert matrix(text, 'workflow_dispatch', True, compiler, per_pr_opt, False) == (windows, False), \
                 'explicit Windows fallback'
+            for windows_opt in (False, True):
+                assert matrix(text, 'workflow_dispatch', windows_opt, compiler, per_pr_opt, True) == \
+                    (windows_smoke, False), 'windows_smoke_only dispatch matrix'
+                assert selected_job_ids(text, 'workflow_dispatch', windows_opt, compiler,
+                                        per_pr_only=per_pr_opt, windows_smoke_only=True) == ['run'], \
+                    'windows_smoke_only combinations must reach run (never skip every job)'
             if compiler != ordinary:
-                assert matrix(text, 'workflow_dispatch', False, compiler, per_pr_opt) == \
+                assert matrix(text, 'workflow_dispatch', False, compiler, per_pr_opt, False) == \
                     ([('ubuntu-latest', compiler, 'main')], False), 'compiler dispatch ' + compiler
     # Every compiler the schedule alone builds can be dispatched, and its
     # dispatch runs exactly the scheduled job (gh-ocannl-1267).
@@ -468,6 +663,7 @@ def controls(text, extra=()):
         assert matrix(text, 'workflow_dispatch', False, compiler)[0] == \
             [job for job in full if job[1] == compiler], 'compiler dispatch is not the scheduled job'
     suite_step(text)
+    windows_smoke_steps(text)
 
 
 def extra_job(name, guard=''):
@@ -756,13 +952,14 @@ if leg == 'matrix':
 
     print('PASS per PR ci.yml runs the Dune-floor promotion harnesses and the CPU-torch tests, and nothing else')
     print('PASS per_pr_only dispatch runs the same job set as pull_request, turning off run, scheduled jobs, shard-balance and triage')
+    print('PASS windows_smoke_only dispatch runs one windows-latest main job with only the closed smoke step list, no side jobs, and no triage')
     print('PASS ci.yml runs per PR, unfiltered, and has no push trigger')
-    print('PASS normal, scheduled and explicit Windows fallback matrix selections')
+    print('PASS normal, scheduled, explicit Windows fallback and windows_smoke_only matrix selections')
     print('PASS every ocaml_compiler option: the default is the ordinary matrix, another is one ubuntu job')
     print('PASS every scheduled-only compiler dispatches as exactly its scheduled job')
     print('PASS side jobs are read from ci.yml: a new guarded job joins the selection')
-    print('PASS a scheduled side job runs on the schedule and an ordinary dispatch, never per PR, in per_pr_only, or in the fallback')
-    print('PASS the affected reader audit runs when dispatch pins its own head and skips an ancestor checkout or per_pr_only')
+    print('PASS a scheduled side job runs on the schedule and an ordinary dispatch, never per PR, in per_pr_only, or in the Windows fallbacks')
+    print('PASS the affected reader audit runs when dispatch pins its own head and skips an ancestor checkout, per_pr_only or windows_smoke_only')
     print('PASS ubuntu main and train shards are exactly 1/N..N/N, over the aliases ci-shard.sh shards')
     print('PASS an ordinary dispatch runs one macOS job, main; the schedule adds its train job')
     print('PASS every build step piping into tee has pipefail; the PowerShell one exits with dune\'s status')
@@ -771,31 +968,37 @@ if leg == 'matrix':
     train_last = train_second.rstrip(',') + "]'"
     assert source.count(train_second) == 1 and source.count(',\n               ' + train_last) == 1, \
         'train 2/2 entries moved; update the mutants below'
-    side_guard = "github.event_name != 'workflow_dispatch' || !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'"
+    side_guard = "github.event_name != 'workflow_dispatch' || !inputs.windows_only && !inputs.windows_smoke_only && inputs.ocaml_compiler == '5.5.x'"
     assert source.count(side_guard) == 2, 'side-job guard text moved; update the mutants below'
     # Other scheduled jobs may share this guard. Each named replacement below
     # must change the source before it can count as a rejected mutant.
     scheduled_text = scheduled_guard.strip().removeprefix('if: ')
     build_guard = ("  run:\n    if: github.event_name != 'pull_request'"
                    " && !(github.event_name == 'workflow_dispatch' && inputs.per_pr_only"
-                   " && !inputs.windows_only && inputs.ocaml_compiler == '5.5.x')\n")
+                   " && !inputs.windows_only && !inputs.windows_smoke_only && inputs.ocaml_compiler == '5.5.x')\n")
     assert source.count(build_guard) == 1, 'build matrix guard moved; update the mutants below'
     windows_block = boolean_input(source, 'windows_only')
+    windows_smoke_block = boolean_input(source, 'windows_smoke_only')
     per_pr_block = boolean_input(source, 'per_pr_only')
     compiler_axis = "&& format('[\"{0}\"]', inputs.ocaml_compiler)"
     assert compiler_axis in source, 'compiler axis text moved; update the mutants below'
     scheduled_mutants = []
+    smoke_side_mutants = []
     for job in job_keys(source):
         if job in ('run', 'shard-balance', 'notify-triage-routine'):
             continue
         guard_match = re.search(r'^  ' + re.escape(job) + r':\n    if: (.*)$', source, re.M)
         assert guard_match, job
+        old_line = guard_match[0]
+        no_smoke = old_line.replace(' && !inputs.windows_smoke_only', '', 1)
+        assert no_smoke != old_line, job + ' lacks !inputs.windows_smoke_only'
+        smoke_side_mutants.append((job + ' left on in windows_smoke_only dispatch', source.replace(old_line, no_smoke, 1)))
         if guard_match[1].startswith(SCHEDULED_GUARD):
-            old_line = guard_match[0]
             new_line = old_line.replace(' && !inputs.per_pr_only', '', 1)
             assert new_line != old_line, job + ' lacks !inputs.per_pr_only'
             scheduled_mutants.append((job + ' left on in per_pr_only dispatch', source.replace(old_line, new_line, 1)))
     assert scheduled_mutants, 'no scheduled side jobs found for per_pr_only mutants'
+    assert smoke_side_mutants, 'no side jobs found for windows_smoke_only mutants'
     per_pr_drop_mutants = []
     for job in per_pr_jobs(source):
         guard_match = re.search(r'^  ' + re.escape(job) + r':\n    if: (.*)$', source, re.M)
@@ -803,9 +1006,21 @@ if leg == 'matrix':
         old_line = guard_match[0]
         new_line = old_line + ' && !inputs.per_pr_only'
         per_pr_drop_mutants.append((job + ' skipped in per_pr_only dispatch', source.replace(old_line, new_line, 1)))
+    win_build_if = "    - if: ${{ !matrix.shard && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
+    host_probe_if = "      if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
+    host_verify_win_if = "      if: ${{ runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
+    census_upload_if = "      if: ${{ failure() && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
+    failed_rules_win_if = "      if: ${{ failure() && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
+    smoke_step_if = "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' && steps.windows-opam-cache.outcome == 'success' }}\n"
+    for needle in (win_build_if, host_probe_if, host_verify_win_if, census_upload_if, failed_rules_win_if, smoke_step_if):
+        assert source.count(needle) == 1, 'windows_smoke_only step guard moved: ' + needle.strip()
     for label, mutant in (
         ('fallback enabled by default',
          source.replace(windows_block, windows_block.replace('default: false', 'default: true', 1), 1)),
+        ('windows_smoke_only enabled by default',
+         source.replace(windows_smoke_block, windows_smoke_block.replace('default: false', 'default: true', 1), 1)),
+        ('windows_smoke_only input as free text',
+         source.replace(windows_smoke_block, windows_smoke_block.replace('type: boolean', 'type: string', 1), 1)),
         ('per_pr_only enabled by default',
          source.replace(per_pr_block, per_pr_block.replace('default: false', 'default: true', 1), 1)),
         ('per_pr_only input as free text',
@@ -816,7 +1031,8 @@ if leg == 'matrix':
         ('repeated PR trigger hides documentation filter', source.replace('  pull_request:\n', '  pull_request:\n  pull_request:\n    paths-ignore: ["docs/**"]\n', 1)),
         ('automatic Windows jobs', source.replace("github.event_name == 'schedule'", "github.event_name != 'workflow_dispatch'")),
         ('schedule loses coverage', source.replace("github.event_name == 'schedule'", "github.event_name == 'never'")),
-        ('schedule narrowed by dispatch input', source.replace("github.event_name == 'workflow_dispatch' && inputs.windows_only", 'inputs.windows_only')),
+        ('schedule narrowed by dispatch input', source.replace("github.event_name == 'workflow_dispatch' && (inputs.windows_only || inputs.windows_smoke_only)", '(inputs.windows_only || inputs.windows_smoke_only)')),
+        ('schedule narrowed by windows_smoke_only input', source.replace("github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only", 'inputs.windows_smoke_only')),
         ('schedule narrowed by per_pr_only input', source.replace("github.event_name == 'workflow_dispatch' && inputs.per_pr_only", 'inputs.per_pr_only')),
         ('schedule narrowed by compiler input', source.replace("github.event_name == 'workflow_dispatch' && inputs.ocaml_compiler", 'inputs.ocaml_compiler')),
         ('the build matrix back on pull requests', source.replace(build_guard, '  run:\n', 1)),
@@ -828,35 +1044,65 @@ if leg == 'matrix':
          source.replace(build_guard, "  run:\n    if: github.event_name != 'pull_request'\n", 1)),
         ('per_pr_only combined with windows_only skips the refusing build matrix',
          source.replace(build_guard, build_guard.replace(' && !inputs.windows_only', '', 1), 1)),
+        ('per_pr_only combined with windows_smoke_only skips the refusing build matrix',
+         source.replace(build_guard, build_guard.replace(' && !inputs.windows_smoke_only', '', 1), 1)),
         ('per_pr_only combined with compiler dispatch skips the refusing build matrix',
          source.replace(build_guard, build_guard.replace(" && inputs.ocaml_compiler == '5.5.x'", '', 1), 1)),
         ('triage notification left on in per_pr_only dispatch',
-         source.replace('(inputs.expected_sha || inputs.per_pr_only)', 'inputs.expected_sha', 1)),
+         source.replace('(inputs.expected_sha || inputs.per_pr_only || inputs.windows_smoke_only)',
+                        '(inputs.expected_sha || inputs.windows_smoke_only)', 1)),
+        ('triage notification left on in windows_smoke_only dispatch',
+         source.replace('(inputs.expected_sha || inputs.per_pr_only || inputs.windows_smoke_only)',
+                        '(inputs.expected_sha || inputs.per_pr_only)', 1)),
         ('triage notification left on in pinned expected_sha dispatch',
-         source.replace('(inputs.expected_sha || inputs.per_pr_only)', 'inputs.per_pr_only', 1)),
+         source.replace('(inputs.expected_sha || inputs.per_pr_only || inputs.windows_smoke_only)',
+                        '(inputs.per_pr_only || inputs.windows_smoke_only)', 1)),
+        ('windows_smoke_only leaves train job in the matrix',
+         source.replace("inputs.windows_smoke_only\n          && '[]'",
+                        "inputs.windows_smoke_only\n          && '[{\"os\": \"windows-latest\", \"ocaml-compiler\": \"5.5.x\", \"suite\": \"train\"}]'", 1)),
+        ('PowerShell build step left on in windows_smoke_only',
+         source.replace(win_build_if, "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n", 1)),
+        ('host probe left on in windows_smoke_only',
+         source.replace(host_probe_if, '', 1)),
+        ('Windows host verification left on in windows_smoke_only',
+         source.replace(host_verify_win_if, "      if: ${{ runner.os == 'Windows' }}\n", 1)),
+        ('cc census upload left on in windows_smoke_only failure',
+         source.replace(census_upload_if, '      if: ${{ failure() }}\n', 1)),
+        ('Windows failed dune rules listing left on in windows_smoke_only failure',
+         source.replace(failed_rules_win_if, "      if: ${{ failure() && runner.os == 'Windows' }}\n", 1)),
+        ('Git Bash smoke runs after failed Verify dispatch commit',
+         source.replace(smoke_step_if, "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' }}\n", 1)),
+        ('Git Bash smoke skipped in windows_smoke_only',
+         source.replace(smoke_step_if, "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' && !inputs.windows_smoke_only }}\n", 1)),
         ('formatting in the Windows fallback', source.replace("  fmt:\n    if: " + scheduled_text, "  fmt:\n    if: github.event_name != 'never'")),
         ('harnesses in the Windows fallback', source.replace("  harnesses:\n    if: " + scheduled_text, "  harnesses:\n    if: github.event_name != 'never'")),
         ('real-dune shell harnesses in the Windows fallback', source.replace("  harness-real-dune:\n    if: " + scheduled_text, "  harness-real-dune:\n    if: github.event_name != 'never'")),
         ('Dune-floor promotion harnesses in the Windows fallback', source.replace("  promotion-floor:\n    if: " + side_guard, "  promotion-floor:\n    if: github.event_name != 'never'")),
         ('CPU-torch benchmark tests in the Windows fallback', source.replace("  torch-runner:\n    if: " + side_guard, "  torch-runner:\n    if: github.event_name != 'never'")),
-        ('a per-PR side job in the compiler dispatch', source.replace(side_guard, "github.event_name != 'workflow_dispatch' || !inputs.windows_only", 1)),
+        ('a per-PR side job in the compiler dispatch', source.replace(side_guard, "github.event_name != 'workflow_dispatch' || !inputs.windows_only && !inputs.windows_smoke_only", 1)),
         ('compiler dispatch builds the ordinary compiler', source.replace(compiler_axis, "&& '[\"5.5.x\"]'")),
         ('compiler dispatch keeps macOS', source.replace("&& '[\"ubuntu-latest\"]'", "&& '[\"ubuntu-latest\", \"macos-latest\"]'")),
         ('compiler dispatch keeps the 5.5 shards and train', source.replace("inputs.ocaml_compiler != '5.5.x'\n          && '[]'", "inputs.ocaml_compiler == 'never'\n          && '[]'")),
-        ('compiler dispatch combined with the Windows fallback', source.replace("&& !inputs.windows_only\n", "\n", 1)),
+        ('compiler dispatch combined with the Windows fallback', source.replace("&& !inputs.windows_only && !inputs.windows_smoke_only\n", "&& !inputs.windows_smoke_only\n", 1)),
+        ('compiler dispatch combined with windows_smoke_only', source.replace("&& !inputs.windows_only && !inputs.windows_smoke_only\n", "&& !inputs.windows_only\n", 1)),
         ('scheduled floor not dispatchable', source.replace('          - 5.5.x\n          - 5.3.x\n', '          - 5.5.x\n', 1)),
         ('compiler input defaults to the floor', source.replace('          - 5.3.x\n        default: 5.5.x\n', '          - 5.3.x\n        default: 5.3.x\n', 1)),
         ('compiler input as free text', source.replace('        type: choice\n', '        type: string\n', 1)),
         ('a new side job without the Windows-fallback guard', extra_job('new-side-job')),
+        ('a new side job without the windows_smoke_only guard',
+         extra_job('new-side-job', "    if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'\n")),
         ('a scheduled side job in the Windows fallback',
          extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n")),
         ('a scheduled side job in per_pr_only dispatch',
-         extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'\n")),
+         extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && inputs.ocaml_compiler == '5.5.x'\n")),
+        ('a scheduled side job in windows_smoke_only dispatch',
+         extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'\n")),
         ('a scheduled side job per PR',
          extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name != 'never'\n")),
         ('a scheduled side job off the schedule',
          extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'never'\n")),
         *scheduled_mutants,
+        *smoke_side_mutants,
         *per_pr_drop_mutants,
         ('ordinary-dispatch shard dropped', source[:source.rindex(second)] + source[source.rindex(second) + len(second):]),
         ('scheduled shard dropped', source.replace(second, '', 1)),
@@ -1235,7 +1481,8 @@ elif leg == 'host-evidence':
         assert "      if: ${{ runner.os != 'Windows' }}\n" + clean_verify.rstrip() == verify.rstrip(), \
             'host verification steps drifted between ci.yml and ci-env.yml'
         win_shell = "      shell: 'C:\\Progra~1\\Git\\bin\\bash.exe --noprofile --norc -eo pipefail {0}'\n"
-        assert verify.replace("runner.os != 'Windows'", "runner.os == 'Windows'").replace(
+        win_smoke_guard = " && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only)"
+        assert verify.replace("runner.os != 'Windows'", "runner.os == 'Windows'" + win_smoke_guard).replace(
             '      shell: bash\n', win_shell).rstrip() == verify_win.rstrip(), \
             'Windows host verification drifted'
         assert "        HOST_PROBE_OUTCOME: ${{ steps.host-caps.outcome || 'skipped' }}\n" in clean_listing, \
@@ -1244,7 +1491,7 @@ elif leg == 'host-evidence':
             'host failure listing must forward --host-probe'
         assert clean_listing.replace('failure() }}', "failure() && runner.os != 'Windows' }}").rstrip() == listing.rstrip(), \
             'host failure listings drifted'
-        assert listing.replace("runner.os != 'Windows'", "runner.os == 'Windows'").replace(
+        assert listing.replace("runner.os != 'Windows'", "runner.os == 'Windows'" + win_smoke_guard).replace(
             '      shell: bash\n', win_shell).rstrip() == listing_win.rstrip(), \
             'Windows host failure listing drifted'
         for step in workflow_steps(clean, 'clean-room'):
@@ -1966,6 +2213,7 @@ elif leg == 'dispatch-guard':
     for binding in (
         '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n',
         '        WINDOWS_ONLY: ${{ inputs.windows_only }}\n',
+        '        WINDOWS_SMOKE_ONLY: ${{ inputs.windows_smoke_only }}\n',
         '        PER_PR_ONLY: ${{ inputs.per_pr_only }}\n',
         '        OCAML_COMPILER: ${{ inputs.ocaml_compiler }}\n',
     ):
@@ -2013,10 +2261,12 @@ elif leg == 'dispatch-guard':
     assert '[ "$OCAML_COMPILER" != %s ]' % ordinary in script, 'guard names another ordinary compiler'
 
     def guard(code, expected, run, checkout, only=True, ref=master, relation='ahead',
-              compiler=ordinary, per_pr_only=False, output=False):
+              compiler=ordinary, per_pr_only=False, windows_smoke_only=False, output=False):
         env = dict(os.environ, PATH=scratch + os.pathsep + os.environ['PATH'],
                    EXPECTED_SHA=expected, GITHUB_SHA=run, CHECKOUT_SHA=checkout,
-                   WINDOWS_ONLY=str(only).lower(), PER_PR_ONLY=str(per_pr_only).lower(),
+                   WINDOWS_ONLY=str(only).lower(),
+                   WINDOWS_SMOKE_ONLY=str(windows_smoke_only).lower(),
+                   PER_PR_ONLY=str(per_pr_only).lower(),
                    GITHUB_REF=ref, GITHUB_WORKFLOW_SHA=other, WORKFLOW_FIXTURE=str(workflow_fixture),
                    GITHUB_REPOSITORY='owner/repo', RELATION=relation, OCAML_COMPILER=compiler)
         result = subprocess.run(['bash', '-eo', 'pipefail', '-c', code], env=env,
@@ -2029,7 +2279,9 @@ elif leg == 'dispatch-guard':
     assert guard(script, sha, other, sha, False) == 0  # bisection probe: an ancestor of master's head
     assert guard(script, sha, sha, sha, False, ref=branch, compiler=floor) == 0  # floor at a PR head
     assert guard(script, sha, other, sha, False, compiler=floor) == 0  # floor probe inside a master span
-    print('PASS accepts the head, an ordinary dispatch, an ancestor of master, and a floor dispatch')
+    assert guard(script, sha, sha, sha, False, ref=branch, windows_smoke_only=True) == 0  # smoke at a PR head
+    assert guard(script, sha, other, sha, False, windows_smoke_only=True) == 0  # smoke probe inside a master span
+    print('PASS accepts the head, an ordinary dispatch, an ancestor of master, a floor dispatch, and a windows_smoke_only dispatch')
     for label, only, expected in (
         ('floor dispatch without an intended SHA', False, ''),
         ('floor dispatch combined with the Windows fallback', True, sha),
@@ -2040,6 +2292,26 @@ elif leg == 'dispatch-guard':
     assert guard(script.replace(check, 'false'), '', sha, sha, False, ref=branch, compiler=floor) == 0
     assert guard(script.replace(check, 'false'), sha, sha, sha, True, ref=branch, compiler=floor) == 0
     print('PASS negative control exposes removed floor-dispatch refusals')
+    for label, expected, only, per_pr, comp in (
+        ('windows_smoke_only without an intended SHA', '', False, False, ordinary),
+        ('windows_smoke_only combined with windows_only', sha, True, False, ordinary),
+        ('windows_smoke_only combined with per_pr_only', sha, False, True, ordinary),
+        ('windows_smoke_only combined with a non-default compiler', sha, False, False, floor),
+        ('windows_smoke_only combined with windows_only, per_pr_only and a non-default compiler', sha, True, True, floor),
+    ):
+        result = guard(script, expected, sha, sha, only, ref=branch, compiler=comp,
+                       per_pr_only=per_pr, windows_smoke_only=True, output=True)
+        assert result.returncode == 1 and '::error::' in result.stdout, (label, result.returncode, result.stdout)
+        print('PASS rejects', label)
+    smoke_mode_line = 'if [ "$WINDOWS_SMOKE_ONLY" = true ]; then modes+=("windows_smoke_only"); fi'
+    assert smoke_mode_line in script, 'windows_smoke_only exclusivity check missing'
+    no_smoke_mode = script.replace(smoke_mode_line, '')
+    assert guard(no_smoke_mode, sha, sha, sha, True, ref=branch, windows_smoke_only=True) == 0
+    assert guard(no_smoke_mode, sha, sha, sha, False, ref=branch, compiler=floor, windows_smoke_only=True) == 0
+    smoke_sha_check = 'if [ "$WINDOWS_SMOKE_ONLY" = true ] && [ -z "$EXPECTED_SHA" ]; then'
+    assert smoke_sha_check in script, 'windows_smoke_only expected_sha check missing'
+    assert guard(script.replace(smoke_sha_check, 'if false; then'), '', sha, sha, False, ref=branch, windows_smoke_only=True) == 0
+    print('PASS negative controls expose removed windows_smoke_only exclusivity and expected_sha refusals')
     for label, only, comp in (
         ('per_pr_only combined with the Windows fallback', True, ordinary),
         ('per_pr_only combined with a non-default compiler', False, floor),
@@ -2053,6 +2325,7 @@ elif leg == 'dispatch-guard':
     assert per_pr_check in script, 'per_pr_only guard missing'
     assert guard(script.replace(per_pr_check, 'false'), sha, sha, sha, True, ref=branch, compiler=ordinary, per_pr_only=True) == 0
     assert guard(script.replace(per_pr_check, 'false'), sha, sha, sha, False, ref=branch, compiler=floor, per_pr_only=True) == 0
+    assert guard(script.replace(per_pr_check, 'false'), sha, sha, sha, False, ref=branch, compiler=ordinary, per_pr_only=True, windows_smoke_only=True) == 0
     print('PASS negative control exposes removed per_pr_only combination refusals')
     for label, expected, run, checkout, ref, relation in (
         ('missing intended SHA', '', sha, sha, master, 'ahead'),
@@ -2207,7 +2480,10 @@ elif leg == 'dispatch-guard':
     assert not expression(triage, 'workflow_dispatch', compiler=ordinary, per_pr_only=True,
                           ref=master, job_status='failure'), \
         'a per_pr_only dispatch fires the triage routine'
-    print('PASS every job builds the dispatched commit, and a pinned or per_pr_only dispatch fires no triage')
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary, windows_smoke_only=True,
+                          ref=master, job_status='failure'), \
+        'a windows_smoke_only dispatch fires the triage routine'
+    print('PASS every job builds the dispatched commit, and a pinned, per_pr_only or windows_smoke_only dispatch fires no triage')
     # A job missing from the triage job's `needs` can go red on master without
     # firing it: `failure()` there reads only the jobs it waits for. Derive the
     # job list from the workflow rather than keep a second copy of it here.
@@ -2581,6 +2857,8 @@ elif leg == 'shape-cross-check':
             'shape-cross-check must not run on pull_request'
         assert not expression(guard, 'workflow_dispatch', windows=True, compiler=ordinary), \
             'shape-cross-check must not run in windows_only fallback'
+        assert not expression(guard, 'workflow_dispatch', windows_smoke_only=True, compiler=ordinary), \
+            'shape-cross-check must not run in windows_smoke_only dispatch'
         assert not expression(guard, 'workflow_dispatch', per_pr_only=True, compiler=ordinary), \
             'shape-cross-check must not run in per_pr_only dispatch'
         step = workflow_step(job, 'Run shape-touching tests under shape_substitution_cross_check')
@@ -2605,6 +2883,10 @@ elif leg == 'shape-cross-check':
              ' && !inputs.per_pr_only',
              '',
              'must not run in per_pr_only dispatch'),
+            ('runs on windows_smoke_only dispatch',
+             ' && !inputs.windows_smoke_only',
+             '',
+             'must not run in windows_smoke_only dispatch'),
     ):
         on_job = label.startswith('runs on ')
         assert old in (job_text if on_job else step_text), label

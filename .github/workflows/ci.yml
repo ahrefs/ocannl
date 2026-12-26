@@ -38,23 +38,36 @@ on:
         description: "Fallback: Windows main/training only, when no box booted into Windows is available"
         type: boolean
         default: false
+      # Lightweight Windows shell verification (gh-ocannl-3018): runs one
+      # `windows-latest` job (suite `main`, default 5.5.x compiler) executing
+      # only setup/opam-cache, the curl DLL check, the Windows opam cache round
+      # trip and `Smoke tools/test-run.sh (Git Bash)`, skipping the host probe
+      # and every OCaml build (`@check`, `@runtest`, `@train`), every other OS,
+      # every side job and failure triage. Mutually exclusive with
+      # `windows_only`, `per_pr_only` and any non-default `ocaml_compiler`, and
+      # requires `expected_sha`.
+      windows_smoke_only:
+        description: "Windows shell smoke only (Git Bash tools/test-run.sh and opam cache round trip), without building the OCaml suite; requires expected_sha"
+        type: boolean
+        default: false
       # Proving a per-PR job's verdict on a throwaway branch or PR head
       # (gh-ocannl-2708) otherwise costs the full dispatch matrix and attaches
       # master's unrelated reds to the head. `per_pr_only` runs only the jobs a
       # `pull_request` runs (promotion-floor, torch-runner) and turns every
       # other job off, including `run`, formatting, harnesses,
       # `shape-cross-check`, `shard-balance` and `notify-triage-routine`.
-      # Combining it with `windows_only` or a non-default `ocaml_compiler`
-      # leaves `run` enabled so `Verify dispatch commit` refuses the
-      # combination before dependency setup. `expected_sha` stays optional on a
-      # `per_pr_only` dispatch; when supplied, each per-PR job validates it
-      # before setup with the same head/master-ancestor rules as `run`.
+      # Combining it with `windows_only`, `windows_smoke_only` or a non-default
+      # `ocaml_compiler` leaves `run` enabled so `Verify dispatch commit`
+      # refuses the combination before dependency setup. `expected_sha` stays
+      # optional on a `per_pr_only` dispatch; when supplied, each per-PR job
+      # validates it before setup with the same head/master-ancestor rules as
+      # `run`.
       per_pr_only:
         description: "Per-PR jobs only (promotion-floor and torch-runner), without the build matrix, formatting, harnesses or triage"
         type: boolean
         default: false
       expected_sha:
-        description: "Full commit SHA to build: the dispatched ref's head, or on master an ancestor of it (required for Windows-only and OCaml-floor dispatch)"
+        description: "Full commit SHA to build: the dispatched ref's head, or on master an ancestor of it (required for Windows-only, Windows-smoke-only and OCaml-floor dispatch)"
         type: string
         default: ""
       # The OCaml floor (5.3.x) otherwise runs only on the schedule, so a fix
@@ -95,13 +108,14 @@ concurrency:
 jobs:
   # Off the per-PR path (the header says what gates a PR instead), and skipped
   # on a plain `per_pr_only` dispatch (gh-ocannl-2708). When `per_pr_only` is
-  # combined with `windows_only` or a non-default `ocaml_compiler`, `run` stays
-  # enabled so `Verify dispatch commit` refuses the invalid combination rather
-  # than skipping every job into a silent green. The matrix expressions below
-  # still name a default for an event that is neither the schedule nor a
-  # special dispatch: it is the ordinary dispatch's matrix.
+  # combined with `windows_only`, `windows_smoke_only` or a non-default
+  # `ocaml_compiler`, `run` stays enabled so `Verify dispatch commit` refuses
+  # the invalid combination rather than skipping every job into a silent green.
+  # The matrix expressions below still name a default for an event that is
+  # neither the schedule nor a special dispatch: it is the ordinary dispatch's
+  # matrix.
   run:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.per_pr_only && !inputs.windows_only && inputs.ocaml_compiler == '5.5.x')
+    if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && inputs.per_pr_only && !inputs.windows_only && !inputs.windows_smoke_only && inputs.ocaml_compiler == '5.5.x')
     name: Build
     strategy:
       # These jobs are independent diagnostics, not stages, so one failing tells
@@ -142,7 +156,7 @@ jobs:
         # it is not available. (A comment cannot live inside the folded scalar
         # below -- YAML reads anything indented under it as content.)
         os: >-
-          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.windows_only
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.windows_only || inputs.windows_smoke_only)
           && '["windows-latest"]'
           || github.event_name == 'workflow_dispatch' && inputs.ocaml_compiler != '5.5.x'
           && '["ubuntu-latest"]'
@@ -150,7 +164,7 @@ jobs:
           && '["macos-latest", "windows-latest"]'
           || '["macos-latest"]') }}
         ocaml-compiler: >-
-          ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.windows_only
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only
           && inputs.ocaml_compiler != '5.5.x'
           && format('["{0}"]', inputs.ocaml_compiler)
           || '["5.5.x"]') }}
@@ -203,7 +217,9 @@ jobs:
         # that omits a matrix key would otherwise match and EXTEND an existing
         # combination instead of adding a job.
         include: >-
-          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.windows_only
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only
+          && '[]'
+          || github.event_name == 'workflow_dispatch' && inputs.windows_only
           && '[{"os": "windows-latest", "ocaml-compiler": "5.5.x", "suite": "train"}]'
           || github.event_name == 'workflow_dispatch' && inputs.ocaml_compiler != '5.5.x'
           && '[]'
@@ -465,17 +481,18 @@ jobs:
     # a branch of its own. That run's checks
     # still attach to master's head, which is why it is named for the commit it
     # built (`run-name`) and fires no triage (`notify-triage-routine`).
-    # The narrow dispatches (windows_only, an ocaml_compiler other than the
-    # ordinary 5.5.x) exist to put evidence on one commit, so each requires
-    # expected_sha, and combining any of windows_only, non-default
-    # ocaml_compiler, or per_pr_only is refused: one would silently narrow the
-    # other away.
+    # The narrow dispatches (windows_only, windows_smoke_only, an
+    # ocaml_compiler other than the ordinary 5.5.x) exist to put evidence on
+    # one commit, so each requires expected_sha, and combining any of
+    # windows_only, windows_smoke_only, non-default ocaml_compiler, or
+    # per_pr_only is refused: one would silently narrow the other away.
     - name: Verify dispatch commit
       if: github.event_name == 'workflow_dispatch'
       shell: bash
       env:
         EXPECTED_SHA: ${{ inputs.expected_sha }}
         WINDOWS_ONLY: ${{ inputs.windows_only }}
+        WINDOWS_SMOKE_ONLY: ${{ inputs.windows_smoke_only }}
         PER_PR_ONLY: ${{ inputs.per_pr_only }}
         OCAML_COMPILER: ${{ inputs.ocaml_compiler }}
         GH_TOKEN: ${{ github.token }}
@@ -497,31 +514,32 @@ jobs:
             exit 1
           fi
         done <<< "$local_actions"
+        modes=()
+        if [ "$PER_PR_ONLY" = true ]; then modes+=("per_pr_only"); fi
+        if [ "$WINDOWS_ONLY" = true ]; then modes+=("windows_only"); fi
+        if [ "$WINDOWS_SMOKE_ONLY" = true ]; then modes+=("windows_smoke_only"); fi
+        if [ "$OCAML_COMPILER" != 5.5.x ]; then modes+=("ocaml_compiler=$OCAML_COMPILER"); fi
+        if [ "${#modes[@]}" -gt 1 ]; then
+          joined="${modes[0]}"
+          for m in "${modes[@]:1}"; do joined="$joined, $m"; done
+          echo "::error::$joined are separate dispatches; run them one at a time"
+          exit 1
+        fi
         if [ "$PER_PR_ONLY" = true ]; then
-          if [ "$WINDOWS_ONLY" = true ] && [ "$OCAML_COMPILER" != 5.5.x ]; then
-            echo "::error::per_pr_only, windows_only and ocaml_compiler=$OCAML_COMPILER are separate dispatches; run them one at a time"
-          elif [ "$WINDOWS_ONLY" = true ]; then
-            echo "::error::per_pr_only and windows_only are separate dispatches; run them one at a time"
-          elif [ "$OCAML_COMPILER" != 5.5.x ]; then
-            echo "::error::per_pr_only and ocaml_compiler=$OCAML_COMPILER are separate dispatches; run them one at a time"
-          else
-            echo "::error::per_pr_only dispatch should not reach the build matrix"
-          fi
+          echo "::error::per_pr_only dispatch should not reach the build matrix"
           exit 1
         fi
         if [ "$WINDOWS_ONLY" = true ] && [ -z "$EXPECTED_SHA" ]; then
           echo "::error::Windows-only dispatch requires expected_sha"
           exit 1
         fi
-        if [ "$OCAML_COMPILER" != 5.5.x ]; then
-          if [ "$WINDOWS_ONLY" = true ]; then
-            echo "::error::windows_only and ocaml_compiler=$OCAML_COMPILER are separate dispatches; run them one at a time"
-            exit 1
-          fi
-          if [ -z "$EXPECTED_SHA" ]; then
-            echo "::error::OCaml-floor dispatch (ocaml_compiler=$OCAML_COMPILER) requires expected_sha"
-            exit 1
-          fi
+        if [ "$WINDOWS_SMOKE_ONLY" = true ] && [ -z "$EXPECTED_SHA" ]; then
+          echo "::error::Windows-smoke-only dispatch requires expected_sha"
+          exit 1
+        fi
+        if [ "$OCAML_COMPILER" != 5.5.x ] && [ -z "$EXPECTED_SHA" ]; then
+          echo "::error::OCaml-floor dispatch (ocaml_compiler=$OCAML_COMPILER) requires expected_sha"
+          exit 1
         fi
         if [ -n "$EXPECTED_SHA" ]; then
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
@@ -785,6 +803,7 @@ jobs:
     # command is one line that bash and PowerShell read alike.
     - name: Print the host's capabilities
       id: host-caps
+      if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}
       continue-on-error: true
       working-directory: test/config
       run: opam exec -- dune exec --root ../.. ./tools/host_caps.exe -- "--save=${{ runner.temp }}/host-caps.txt"
@@ -797,7 +816,7 @@ jobs:
         HOST_PROBE_OUTCOME: ${{ steps.host-caps.outcome }}
       run: tools/ci-failed-rules.sh --github --check-host --host "$RUNNER_TEMP/host-caps.txt" --host-probe "$HOST_PROBE_OUTCOME"
     - name: Verify the host probe saved a host line (Windows)
-      if: ${{ runner.os == 'Windows' }}
+      if: ${{ runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}
       shell: 'C:\Progra~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
       env:
         HOST_PROBE_OUTCOME: ${{ steps.host-caps.outcome }}
@@ -925,7 +944,7 @@ jobs:
     # an error record, and `$ErrorActionPreference = 'stop'` (GitHub's
     # template) could stop the step on the first of them; `"$_"` writes each
     # record as its plain text, as the log shows it.
-    - if: ${{ !matrix.shard && runner.os == 'Windows' }}
+    - if: ${{ !matrix.shard && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}
       run: |
         $ErrorActionPreference = 'Continue'
         opam exec -- dune build @($env:SUITE_TARGETS -split ' ') 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath "$env:RUNNER_TEMP\dune-build.log" -Append
@@ -1045,7 +1064,7 @@ jobs:
     # directory; the files live in `_build` and die with the runner, so a
     # failing leg keeps them as an artifact.
     - name: Keep the cc census table
-      if: ${{ failure() }}
+      if: ${{ failure() && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}
       uses: actions/upload-artifact@v4
       with:
         # `strategy.job-index`, not the shard: `K/N` holds a `/`, which an
@@ -1145,8 +1164,11 @@ jobs:
     # need the prefix set by hand.
     # Main suite only: the scheduled Windows `train` shard shares the runner
     # image, so a second smoke there would test the same plumbing twice.
+    # Require `windows-opam-cache` to have succeeded so a refused dispatch that
+    # failed in `Verify dispatch commit` before `setup-ocaml` does not also run
+    # the smoke against a missing toolchain.
     - name: Smoke tools/test-run.sh (Git Bash)
-      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' }}
+      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' && steps.windows-opam-cache.outcome == 'success' }}
       shell: 'C:\Progra~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
       run: |
         # The shell pin above is the whole reason the branches below are the MSYS
@@ -1242,7 +1264,7 @@ jobs:
         tools/ci-failed-rules.sh --github --host "$RUNNER_TEMP/host-caps.txt" --host-probe "$HOST_PROBE_OUTCOME" "$RUNNER_TEMP/dune-build.log"
         exit 1
     - name: List the failed dune rules (Windows)
-      if: ${{ failure() && runner.os == 'Windows' }}
+      if: ${{ failure() && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}
       shell: 'C:\Progra~1\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
       env:
         HOST_PROBE_OUTCOME: ${{ steps.host-caps.outcome || 'skipped' }}
@@ -1288,7 +1310,7 @@ jobs:
   # its harness tier runs the two harness groups below when the change
   # reaches them.
   fmt:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Formatting
     runs-on: ubuntu-latest
     # Serial promotion took 8m34s of 13m38s in run 51498014656. Even with
@@ -1366,7 +1388,7 @@ jobs:
   # OCaml floor is also where the opam files' released-version solve runs, the
   # job's last step (gh-ocannl-2667).
   promotion-floor:
-    if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'
+    if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && !inputs.windows_smoke_only && inputs.ocaml_compiler == '5.5.x'
     name: Promotion harnesses (Dune floor)
     runs-on: ubuntu-latest
     # Leave room for the complete affected-test harness on slower hosted runners.
@@ -1739,7 +1761,7 @@ jobs:
   # dune, on the box that merges; this job is the whole set on a runner that
   # has none.
   harnesses:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Shell harnesses
     runs-on: ubuntu-latest
     # The job's ~10 minutes plus the zsh pre-install's own cap (its fill: three
@@ -1858,7 +1880,7 @@ jobs:
   # its own, and setup-ocaml's cost lands only here. The scheduled legs-alone
   # job below also runs them, alone, beside every other gated leg.
   harness-real-dune:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Shell harnesses (real dune)
     runs-on: ubuntu-latest
     # Allow for setup, the Dune install and the apt pre-install's three
@@ -1885,7 +1907,7 @@ jobs:
   # Run against the workflow ref's revision. An older expected_sha may
   # check out a harness that predates --self-check.
   harness-affected-self-check:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     name: Affected reader no-op audit
     runs-on: ubuntu-latest
     # Allow for toolchain setup and the full sweep on slower hosted runners.
@@ -1922,7 +1944,7 @@ jobs:
   # test/operations/ci_matrix.sh holds to the ordinary side jobs' selection
   # narrowed to the schedule and dispatches.
   harness-legs-alone:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Shell harness legs, each alone (${{ matrix.shard }})
     strategy:
       fail-fast: false
@@ -1995,7 +2017,7 @@ jobs:
   # file (whose header says why CPU wheels) and the exact Python, since a venv
   # is bound to the interpreter that made it.
   torch-runner:
-    if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'
+    if: github.event_name != 'workflow_dispatch' || !inputs.windows_only && !inputs.windows_smoke_only && inputs.ocaml_compiler == '5.5.x'
     name: Benchmark tests (CPU torch)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -2076,7 +2098,7 @@ jobs:
   # `shape_program_sweep` canaries, or if the setting fails to reach the test
   # processes.
   shape-cross-check:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     name: Shape substitution cross-check
     runs-on: ubuntu-latest
     # Deep-model cross-check tests (`scheme_payoff`, `bench_model_schemes`) run
@@ -2315,7 +2337,8 @@ jobs:
   # same routine. The sweep's reds (Windows, OCaml floor, the full matrix) are
   # master reds that no merge event announces. PR runs are excluded:
   # the PR's own session watches those. So is a dispatch that names its commit
-  # (`expected_sha`) or sets `per_pr_only`: its dispatcher reads the verdict --
+  # (`expected_sha`) or sets `per_pr_only` or `windows_smoke_only`: its
+  # dispatcher reads the verdict --
   # the routine's own re-run of a red commit among them, which would otherwise
   # fire it again -- and a pinned dispatch's sha below would be master's head,
   # not the commit built. Until the ROUTINE_FIRE_URL and
@@ -2328,7 +2351,7 @@ jobs:
     needs: [run, shard-balance, fmt, promotion-floor, harnesses, harness-real-dune, harness-affected-self-check, harness-legs-alone, torch-runner, shape-cross-check]
     if: >-
       failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-      && !(github.event_name == 'workflow_dispatch' && (inputs.expected_sha || inputs.per_pr_only))
+      && !(github.event_name == 'workflow_dispatch' && (inputs.expected_sha || inputs.per_pr_only || inputs.windows_smoke_only))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
