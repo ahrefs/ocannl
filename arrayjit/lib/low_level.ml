@@ -12254,19 +12254,25 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
       (* The guard's cost model: a guard over the loops [syms] is evaluated on every one of their
          iterations for every cell, [cells * trips] evaluations, while what it saves is one pass
          over the cells (the zero's store and the first read). So a guard is placed only where
-         [trips <= cells]. The attention gradients' short reductions (32 to 256 steps over large
-         nodes) pass. A parameter gradient reduced over the whole batch does not: its node is a few
-         hundred cells and its reduction tens of thousands of steps, and on CUDA (gpt2_mini_train
-         b256, staging#1113) guarding those reductions cost 27 ms of kernel time to save a
-         negligible zero. *)
+         [trips <= cells]; both products are overflow-checked and decline when indeterminate so a
+         wrapped count cannot make an expensive guard look cheap. The attention gradients' short
+         reductions (32 to 256 steps over large nodes) pass. A parameter gradient reduced over the
+         whole batch does not: its node is a few hundred cells and its reduction tens of thousands
+         of steps, and on CUDA (gpt2_mini_train b256, staging#1113) guarding those reductions cost
+         27 ms of kernel time to save a negligible zero. *)
       let pays syms =
         let trips =
-          List.fold syms ~init:1 ~f:(fun acc s ->
-              match Affine.Loop_chain.find write.Affine.a_loops s with
-              | Some (lo, hi) -> acc * (hi - lo + 1)
-              | None -> acc)
+          Option.bind
+            (Option.all
+               (List.map syms ~f:(fun s ->
+                    Option.bind (Affine.Loop_chain.find write.Affine.a_loops s) ~f:(fun (lo, hi) ->
+                        checked_loop_width lo hi))))
+            ~f:(Indexing.Checked.Int.product ~lo:0)
         in
-        trips <= Indexing.Dims.fold (Lazy.force tn.Tn.dims) ~init:1 ~f:( * )
+        let cells =
+          Indexing.Checked.Int.product ~lo:0 (Indexing.Dims.to_list (Lazy.force tn.Tn.dims))
+        in
+        match (trips, cells) with Some trips, Some cells -> trips <= cells | _ -> false
       in
       let guarded_rewrite syms = if pays syms then rewrite ~seed:(guarded syms) else None in
       let writes_tn llc =

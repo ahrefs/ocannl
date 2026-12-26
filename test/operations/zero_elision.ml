@@ -447,6 +447,15 @@ let () =
 let () =
   printf "--- a guard is placed only where it pays ---\n";
   let node = Ll_test.node_factory ~first_id:12590 ~dims:[| 1 |] () in
+  let zeros llc = Ll_test.count_stmt ~f:(function LL.Zero_out _ -> true | _ -> false) llc in
+  let check_nest ~out nest =
+    match LL.elide_covered_zeros [ LL.Zero_out out; nest ] with
+    | [ zero_seg; Some nest' ] ->
+        ( Option.value_map zero_seg ~default:0 ~f:zeros,
+          first_iteration_guards [ nest' ],
+          Option.is_some (LL.seed_first_write ~tn:out nest) )
+    | _ -> (-1, -1, false)
+  in
   let case ~trips ~cells =
     let src = node ~dims:[| trips; cells |] "ze_cost_src"
     and out = node ~dims:[| cells |] "ze_cost_out" in
@@ -459,13 +468,7 @@ let () =
               (Ll_test.add (Ll_test.get out cell)
                  (Ll_test.get src [| Ll_test.iter r; Ll_test.iter i |]))))
     in
-    let zeros llc = Ll_test.count_stmt ~f:(function LL.Zero_out _ -> true | _ -> false) llc in
-    match LL.elide_covered_zeros [ LL.Zero_out out; nest ] with
-    | [ zero_seg; Some nest' ] ->
-        ( Option.value_map zero_seg ~default:0 ~f:zeros,
-          first_iteration_guards [ nest' ],
-          Option.is_some (LL.seed_first_write ~tn:out nest) )
-    | _ -> (-1, -1, false)
+    check_nest ~out nest
   in
   let short_zeros, short_guards, short_seeded = case ~trips:4 ~cells:16 in
   let long_zeros, long_guards, long_seeded = case ~trips:16 ~cells:4 in
@@ -474,4 +477,54 @@ let () =
     (short_zeros = 0 && short_guards = 1);
   p "16 trips into 4 cells: the guard does not pay" (not long_seeded);
   p "16 trips into 4 cells: the zero stays and nothing is guarded"
-    (long_zeros = 1 && long_guards = 0)
+    (long_zeros = 1 && long_guards = 0);
+  (* Overflow in [pays]: either product overflowing must decline the guard, never wrap onto a value
+     that satisfies [trips <= cells]. *)
+  let ov_node = Ll_test.node_factory ~first_id:12620 ~dims:[| 1 |] () in
+  (* 3 * factor wraps to 1 in OCaml int while both 3 and factor fit in [int]. *)
+  let factor = (Int.max_value / 3 * 2) + 1 in
+  let check_declined ~what ~out nest =
+    let z, g, seeded = check_nest ~out nest in
+    p (what ^ ": the guard is declined") (not seeded);
+    p (what ^ ": the zero stays and nothing is guarded") (z = 1 && g = 0)
+  in
+  let one_d_body ~cells tag =
+    let src = ov_node ~dims:[| cells |] (tag ^ "_src")
+    and out = ov_node ~dims:[| cells |] (tag ^ "_out") in
+    let i = Ll_test.sym () in
+    let cell = [| Ll_test.iter i |] in
+    ( out,
+      Ll_test.loop_n i cells
+        (Ll_test.set out cell (Ll_test.add (Ll_test.get out cell) (Ll_test.get src cell))) )
+  in
+  (* Trip product overflow: two fitting loop widths (3 and factor) whose unchecked product wraps to
+     1 <= 4 cells. *)
+  let out, body = one_d_body ~cells:4 "ze_ov_prod" in
+  let r1 = Ll_test.sym () and r2 = Ll_test.sym () in
+  check_declined ~what:"wrapped trip product into 4 cells" ~out
+    (Ll_test.loop_n r1 3 (Ll_test.loop_n r2 factor body));
+  (* Single loop width overflow in [+ 1]: [0 .. Int.max_value] wraps [hi - lo + 1] to
+     [Int.min_value] <= 4 cells. *)
+  let out, body = one_d_body ~cells:4 "ze_ov_width_add" in
+  let r = Ll_test.sym () in
+  check_declined ~what:"overflowing loop width (0..max_value) into 4 cells" ~out
+    (Ll_test.loop ~from_:0 ~upto:Int.max_value r body);
+  (* Single loop width overflow in [hi - lo]: [Int.min_value .. Int.max_value] wraps [hi - lo + 1]
+     to 0 <= 4 cells. *)
+  let out, body = one_d_body ~cells:4 "ze_ov_width_sub" in
+  let r = Ll_test.sym () in
+  check_declined ~what:"overflowing loop width (min_value..max_value) into 4 cells" ~out
+    (Ll_test.loop ~from_:Int.min_value ~upto:Int.max_value r body);
+  (* Localized-scope path ([scope_at]): narrow-format inner serial reduction with overflowing outer
+     repeating loops ([3 * factor] wraps to 1 <= 4 cells). *)
+  let bf_node = Ll_test.node_factory ~prec:Ir.Ops.bfloat16 ~first_id:12640 ~dims:[| 4 |] () in
+  let src = bf_node "ze_ov_scope_src" and out = bf_node "ze_ov_scope_out" in
+  let r1 = Ll_test.sym () and r2 = Ll_test.sym () and i = Ll_test.sym () and s = Ll_test.sym () in
+  let cell = [| Ll_test.iter i |] in
+  check_declined ~what:"localized narrow reduction with wrapped outer trip product" ~out
+    (Ll_test.loop_n r1 3
+       (Ll_test.loop_n r2 factor
+          (Ll_test.loop_n i 4
+             (Ll_test.loop_n s 4
+                (Ll_test.set out cell
+                   (Ll_test.add_own (Ll_test.get out cell) (Ll_test.get src cell)))))))
