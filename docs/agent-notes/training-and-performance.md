@@ -327,10 +327,18 @@ files.
   `preset-digest`, failing closed on `preset_unmatched` / `seeded_plan_unmatched` (exit 2;
   gh-ocannl-2476). Older mixed TSVs require the snapshot to be supplied explicitly for direct
   replay and `gh1600_txn_fit.py`. Turning transactions off can change which plan the
-  `notxn` listing scores. `seeded_plan_mismatch` (gh-ocannl-3039, exit 2, no stdout) means
-  that its `rank-site: seed` identity is missing or differs from the timing census (or
-  the unique seeded row without a census). The listing says `none` for the configured
-  `F_preset[...]` fallback. Regenerate old listings and pair the transaction-off listing
+  `notxn` listing scores. `seeded_plan_mismatch` (gh-ocannl-3039, exit 2, no stdout in
+  `gh1600_txn_fit.py`) means that its `rank-site: seed` identity is missing or differs from
+  the timing census (or the unique seeded row without a census). The listing says `none` for
+  the configured `F_preset[...]` fallback. `gh1442_agreement.py` and `gh1821_geometry_fit.py`
+  share the same check via `gh1442_agreement.listing_seed` and `check_listing_seed`
+  (gh-ocannl-3075): `gh1442_agreement.py` omits a mismatching arm's `seeded` row from that
+  arm's figures and from `--fit-mma`, reports `seeded_plan_mismatch` with both labels, and
+  leaves other arms untouched; `gh1821_geometry_fit.py` refuses a recorded mismatch with exit
+  2 and no stdout; both omit `seeded` with `seeded_plan_unverified` when a pre-staging#3085
+  listing carries no `rank-site: seed` record or the stock side has no census and no unique
+  `F_seeded[...]` row, and refuse duplicate or malformed seed records
+  (exit 2, no stdout). Regenerate old listings and pair the transaction-off listing
   with stock timings for the same plan. The driver counts a failed fit and keeps the
   site's other reports.
 - The ranking score divides by its own rates, never the bound's ceilings (gh-ocannl-1442):
