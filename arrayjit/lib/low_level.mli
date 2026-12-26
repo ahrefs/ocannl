@@ -7,6 +7,16 @@ include module type of struct
   end
   with module For_low_level := Ll_ir.For_low_level
 
+include module type of struct
+    include Ll_precision
+  end
+  with module For_low_level := Ll_precision.For_low_level
+
+include module type of struct
+    include Ll_interval
+  end
+  with module For_low_level := Ll_interval.For_low_level
+
 (** gh-ocannl-2196: where one evaluation reads a contributor -- a [Get]'s index expression, or a
     gather's static indices with its dynamic axis and spliced value. Equal keys name one cell. *)
 module Read_site : sig
@@ -142,19 +152,6 @@ val replay_facts : ?placements:Tnode.Placements.open_ -> self:Tnode.t -> t -> re
 
 module Canonical_render = Canonical_render
 
-val is_pure_index_conjunction : scalar_t -> bool
-(** Recognizes [And] or eager [Mul] of two signed-index comparisons (or folded 0/1 constants). This
-    identifies the Boolean product used by range guards for narrowing and partitioning; arbitrary
-    numeric multiplication is opaque. It does not prove that index arithmetic is total: the
-    simplifier separately checks the active domains before replacing [And] with [Mul]. *)
-
-val operand_eval_precisions : eval:Ops.prec -> Ops.op -> Ops.prec array -> Ops.prec array
-(** Evaluation precisions of the direct operands, in operand order. [eval] is the enclosing slot's
-    precision, not the operator's annotation. Homogeneous operands inherit it; heterogeneous
-    operands keep their annotations, except [Where]'s value arms, which inherit [eval]. Backend
-    compute widening belongs to the renderer. Raises [Invalid_argument] if the array has the wrong
-    arity. *)
-
 val has_accumulation : t -> bool
 (** Whether the tree carries a read-modify-write accumulation: some [Set] (resp. [Set_local]) reads
     its own target — a loop-carried dependency through memory when the written cell does not vary
@@ -254,26 +251,9 @@ val speculable_select : cond:scalar_t -> arms:scalar_arg list -> bool
     an admitted select's arms by their union (gh-ocannl-1775). A load-free blend adds no loads to
     that charge. *)
 
-val float_valued : scalar_t -> bool
-(** gh-ocannl-1785: whether the expression, evaluated at an INTEGER compute precision, is
-    float-valued -- the one reading of {!Ops.unop_integer_valuation} and its siblings over an
-    expression tree. A real-valued operator is; an operator that follows its operands is when one of
-    its value operands is; a projection is its selected operand; everything else (a leaf, a
-    [Local_scope] read, a truth value, [Mod], the heterogeneous and refused operators) is not.
-    [C_syntax] renders by it -- computing a float-valued subexpression in float and converting it
-    once, at the store or scope holding it or at a [Mod] operand -- and the simplifier keeps the
-    scope boundaries and folds that conversion depends on. Meaningless at a float precision, where
-    every value is a float. *)
-
 val rounded_read_prec : t -> Tnode.t -> Ops.prec option
 (** The precision the code rounds some read of the node to ([Round_read]), if it does:
     (gh-ocannl-1975). What a schedule has to know about an operand a recognizer sees through. *)
-
-val mentions_rng_conversion : scalar_t -> bool
-(** Whether an RNG conversion occurs in the expression, stopping at scopes and dynamic indices. Such
-    a conversion picks its result type and the random bits it consumes from the precision it renders
-    at, so the expression renders at its target's storage precision and an accumulation carrying it
-    keeps a storage-width accumulator. *)
 
 val rendered_store_prec :
   comp_prec:(Ops.prec -> Ops.prec) -> store_prec:Ops.prec -> scalar_t -> Ops.prec
@@ -281,21 +261,6 @@ val rendered_store_prec :
     storage precision. A leaf, an explicit round, or a transparent wrapper around either also uses
     storage precision so a copy stays a copy. Other expressions use the backend's [comp_prec] to
     keep arithmetic intermediates wide. *)
-
-val typed_at : prec:Ops.prec -> scalar_t -> bool
-(** Whether the expression, rendered at the float precision [prec], has that precision's C type --
-    the one owner of the question (gh-ocannl-1958). Rendered at a precision is not typed at it, and
-    a local's declaration is a conversion the expression alone does not make, so a scope over a
-    value rendered wider is not collapsed, by {!simplify_llc} (whatever the numerics) or by the
-    renderer. [Recip], [Recip_sqrt], [Not] and the gates use their arithmetic precision's numeric
-    type on every dialect. Narrow arithmetic is typed either way: at storage width its text rounds
-    the result; under wide compute the local and expression agree on single. On cc, [Tanh_approx]
-    uses [tanhf], which is a float at double, and the Threefry operators return packed integers
-    rather than a float. A truth is C [int] (Metal [bool]) at every precision: the renderer, which
-    sees no slot, leaves it, and {!simplify_llc} keeps it only under a [Div], where two would divide
-    integers, since its conversion to float is exact. The operators are a list, not a default.
-    [op_table_compile] checks the claim against every backend's compiler, through
-    [C_syntax.Result_type_probes] (gh-ocannl-2117). *)
 
 val narrowing_read : scope_prec:Ops.prec -> scalar_t -> bool
 (** Whether a scope of precision [scope_prec] holding this value is a cast that rounds: a narrow
@@ -2019,66 +1984,6 @@ exception
     outside the precision's range: C's conversion is undefined there, and the backends drop the
     store or produce garbage (gh-ocannl-2085). Raised by {!simplify_llc}, hence at lowering, before
     any code is generated; a printer is registered. *)
-
-val without_node_bounds : (unit -> 'a) -> 'a
-(** Runs the thunk with interval folding ({!simplify_llc} and the transforms' trailing
-    simplification) blind to tensor nodes' bounds candidates, on the calling domain: a fold then
-    rests on precisions, loop ranges and static indices alone, so the result is a function of the
-    code (gh-ocannl-1480). A bounds candidate is process state that grows as routines link, and the
-    autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
-    folding is always sound: a guard left in place is only checked at run time. *)
-
-val interval_of_loop_range : from_:int -> to_:int -> Interval.t
-(** The integer interval of a loop with bounds [[from_, to_]]. A dead loop ([from_ > to_]) yields
-    the singleton [Interval.of_int from_] -- the body never executes, so any interval is sound. *)
-
-val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
-(** The values each static symbol can take, as bind-time validation admits them
-    (docs/design/signed-index-precision.md): a symbol [used_as_extent] with [range >= 0] is a size,
-    ranging over [[0, range]] (including singleton [[0, 0]] at [range = 0]); any other static with
-    [range > 0] is an index, ranging over [[0, range - 1]]; an unbounded one (or an empty declared
-    range: [range < 0], or [range <= 0] when not [used_as_extent]) is [Interval.top]. Single owner
-    of the static-symbol range rule: interval folding, the inclusive integer-pair bounds used by
-    [Affine] overlap/coverage queries, and [Schedule.Privatize]'s transfer-bounds totality all read
-    it. *)
-
-val interval_safe_at : Ops.prec -> Interval.t -> bool
-(** Whether [iv] is an exact interval whose values survive {!Interval.at_prec} at [prec] unchanged
-    (and, for non-exact integer upper bounds such as int64/uint64, strictly below the rounded-out
-    endpoint). *)
-
-val axis_index_total :
-  prec:Ops.prec -> sym_interval:(Indexing.symbol -> Interval.t) -> Indexing.axis_index -> bool
-(** Whether evaluating [idx] in {!Indexing.Doc_helpers.pp_axis_index} order is overflow-free at
-    [prec]: checks each symbol interval, each [coeff * sym] product, every left-associated partial
-    sum and the final offset (including [-offset] for negative offsets, matching [pp_axis_index]'s
-    unary negation rendering). [Sub_axis] and [Concat] return [false]. Single owner shared by
-    [index_comparisons_total] and [Schedule.Privatize]. *)
-
-val eval_axis_index :
-  prec:Ops.prec -> env:(Indexing.symbol * int64) list -> Indexing.axis_index -> int64 option
-(** The concrete-value twin of {!axis_index_total}: the value of [idx] with each symbol at its value
-    in [env], computed in {!Indexing.Doc_helpers.pp_axis_index} order with every symbol value,
-    coefficient, product, left-associated partial sum and offset (and [-offset] for a negative one)
-    checked to fit the signed [prec]. [None] when one does not, when a symbol is unbound, when
-    [prec] is not [Int32]/[Int64], or for [Sub_axis] and [Concat].
-
-    Parity, the one statement of it: on singleton symbol intervals, at an [Int32]/[Int64] [prec],
-    and while every checked operand and intermediate -- each symbol value, coefficient, product and
-    partial sum, the offset and its negation, and the result -- stays below
-    {!Interval.exact_int_cutoff} in magnitude, it is [Some] exactly when {!axis_index_total} holds.
-    Past that cutoff the interval analysis declines what this checked integer arithmetic still
-    evaluates, even where the result itself is small (an offset of [2^53] cancelled by a negative
-    symbol value). *)
-
-val eval_index_condition :
-  prec:Ops.prec -> env:(Indexing.symbol * int64) list -> scalar_t -> bool option
-(** The value of an index condition at the signed integer [prec] (comparisons of index expressions
-    and integral constants under [And]/[Or], with [Neg], [Add], [Sub] and [Mul] arithmetic), each
-    embedded index evaluated by {!eval_axis_index} at [Ops.index_prec ()] and then checked to fit
-    [prec]. [None] when any step overflows, a constant is not an exact integer, [prec] is not
-    [Int32]/[Int64], or the expression has another form; an [And] with a false conjunct, or an [Or]
-    with a true disjunct, is decided regardless of the other. *)
 
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrites a float subtractive self-accumulation [tn[idcs] := tn[idcs] - b] inside
