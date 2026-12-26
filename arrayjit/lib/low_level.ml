@@ -7324,8 +7324,10 @@ let fold_llc static_indices llc =
        store's value at its target's storage precision, a scope local's at its scope's. A
        statement's slot is also evaluated there, and a heterogeneous slot (a guard, a dynamic index,
        a vector argument) at its own annotation (gh-ocannl-1788). *)
-    let loop_scalar ((_, prec) as arg) =
-      loop_scalar ~ienv ~render:(Some prec) ~eval:prec ~divided:false ~preserve_c_type:false arg
+    let loop_scalar ?fp16_guarded ((_, prec) as arg) =
+      let fp16_guarded = Option.value fp16_guarded ~default:(Ops.is_up_to_fp16 prec) in
+      loop_scalar ~ienv ~render:(Some prec) ~fp16_guarded ~eval:prec ~divided:false
+        ~preserve_c_type:false arg
     in
     match llc with
     | Noop -> Noop
@@ -7367,17 +7369,19 @@ let fold_llc static_indices llc =
     | Set_dynamic { tn; idcs; dyn_axis; dyn_value; llsc; debug } ->
         (* gh-466: reached via [Schedule.apply]'s simplify of post-rewrite code. The scatter itself
            is never folded; its index value and RHS are. *)
+        let fp16_guarded = Ops.is_up_to_fp16 (Lazy.force tn.Tn.storage_prec) in
         Set_dynamic
           {
             tn;
             idcs;
             dyn_axis;
-            dyn_value = loop_scalar dyn_value;
+            dyn_value = loop_scalar ~fp16_guarded dyn_value;
             llsc = fst (loop_scalar (llsc, Lazy.force tn.Tn.storage_prec));
             debug;
           }
     | Set_from_vec { tn; idcs; length; vec_unop; arg; debug } ->
-        Set_from_vec { tn; idcs; length; vec_unop; arg = loop_scalar arg; debug }
+        let fp16_guarded = Ops.is_up_to_fp16 (Lazy.force tn.Tn.storage_prec) in
+        Set_from_vec { tn; idcs; length; vec_unop; arg = loop_scalar ~fp16_guarded arg; debug }
     | Set_local (id, llsc) ->
         Set_local (id, fst (loop_scalar (llsc, Lazy.force id.tn.Tn.storage_prec)))
     | Declare_local _ -> llc
@@ -7391,7 +7395,7 @@ let fold_llc static_indices llc =
         (* Construct-then-fold (axis-types proposal §2): a guard whose condition the interval
            environment decides is erased -- provably true folds to the body, provably false to
            [Noop]. The comparison folds happen inside [loop_scalar]. *)
-        let c', _ = loop_scalar (c, cprec) in
+        let c', _ = loop_scalar ~fp16_guarded:false (c, cprec) in
         let truth =
           match c' with Constant f -> literal_truth ~prec:cprec Ops.Cmpne f 0. | _ -> None
         in
@@ -7406,27 +7410,28 @@ let fold_llc static_indices llc =
                 cond = (c', cprec);
                 body = loop_proc ~ienv:(ienv_narrow_from_cond ienv ~cprec c') body;
               })
-  and loop_scalar ~ienv ~render ~eval ~divided ~preserve_c_type ((llsc, prec) : scalar_t * Ops.prec)
-      : scalar_t * Ops.prec =
+  and loop_scalar ~ienv ~render ~fp16_guarded ~eval ~divided ~preserve_c_type
+      ((llsc, prec) : scalar_t * Ops.prec) : scalar_t * Ops.prec =
     (* [prec] is the operand's annotation, [eval] the precision its slot evaluates it at: the
        enclosing homogeneous operator's evaluation precision, or a heterogeneous slot's own
        annotation (gh-ocannl-1788). A homogeneous child keeps [eval]; a heterogeneous one is
        evaluated at its own annotation. [render] is the enclosing store's precision
        (gh-ocannl-1769), or [None] inside a condition that may widen independently (gh-ocannl-3078).
-       [divided]: the slot is under a [Div] with no conversion between (gh-ocannl-1958).
-       [preserve_c_type]: an enclosing operator or sibling can observe the difference between a
-       narrower C type ({!c_int_typed} / non-[renders_no_wider_at_slot]) and a slot-typed [Constant]
-       at [eval] (gh-ocannl-2946). *)
+       [fp16_guarded]: the enclosing statement's destination or scope node is [Ops.is_up_to_fp16],
+       matching [close_constants]'s [check_fp16] target. [divided]: the slot is under a [Div] with
+       no conversion between (gh-ocannl-1958). [preserve_c_type]: an enclosing operator or sibling
+       can observe the difference between a narrower C type ({!c_int_typed} /
+       non-[renders_no_wider_at_slot]) and a slot-typed [Constant] at [eval] (gh-ocannl-2946). *)
     let own ?(render = render) ?(preserve_c_type = false) ((_, p) as arg) =
-      loop_scalar ~ienv ~render ~eval:p ~divided:false ~preserve_c_type arg
+      loop_scalar ~ienv ~render ~fp16_guarded ~eval:p ~divided:false ~preserve_c_type arg
     in
     let divided = divided || match llsc with Binop (Div, _, _) -> true | _ -> false in
     let at_precision ~preserve_c_type p arg =
-      loop_scalar ~ienv ~render ~eval:p
+      loop_scalar ~ienv ~render ~fp16_guarded ~eval:p
         ~divided:(divided && Ops.equal_prec p eval)
         ~preserve_c_type arg
     in
-    let loop_scalar = loop_scalar ~ienv ~render ~eval ~divided ~preserve_c_type in
+    let loop_scalar = loop_scalar ~ienv ~render ~fp16_guarded ~eval ~divided ~preserve_c_type in
     let loop_proc = loop_proc ~ienv in
     let fold_constant = function
       | Some v
@@ -7781,20 +7786,41 @@ let fold_llc static_indices llc =
         if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 && equal_scalar_arg llv3 v3 then
           match op with
           | Ops.Where -> (
-              (* Interval-decided condition: fold to the taken branch, settling any tensor-node
-                 bounds the decision consumed (binding constraint 2), provided dropping the dead arm
-                 and the condition preserves integer-slot typing, C-type promotion, and store-width
-                 RNG pinning. Keep the replaced [Where]'s annotation [prec] for heterogeneous
+              (* Decide a bare literal condition with {!literal_truth} (shared with [If],
+                 gh-ocannl-3086) so non-integral float literals and narrow literals that round to
+                 zero fold in one pass; every other condition uses interval analysis
+                 ({!unanimous_truth}), settling any tensor-node bounds the decision consumed
+                 (binding constraint 2). Fold to the taken branch provided dropping the dead arm and
+                 the condition preserves integer-slot typing, C-type promotion, and store-width RNG
+                 pinning, then revisit the kept branch under the enclosing slot's [preserve_c_type]
+                 while keeping the replaced [Where]'s annotation [prec] for heterogeneous
                  consumers. *)
-              match unanimous_truth ~ienv ~prec:(snd v1) (fst v1) with
+              let constant_refused_by_close ~prec f =
+                (Ops.is_integer prec && not (Ops.integer_constant_converts prec f))
+                || fp16_guarded && Ops.is_up_to_fp16 prec
+                   && (Ops.exceeds_fp16_cutoff f
+                      || Ops.is_narrow_float prec
+                         && Ops.exceeds_fp16_cutoff (Ops.round_to_prec prec f))
+              in
+              let decision =
+                match v1 with
+                | Constant f, cprec
+                  when (Ops.is_float cprec || Ops.is_integer cprec)
+                       && not (constant_refused_by_close ~prec:cprec f) ->
+                    Option.map (literal_truth ~prec:cprec Ops.Cmpne f 0.) ~f:(fun taken ->
+                        (taken, None))
+                | Constant _, _ -> None
+                | cnd, cprec ->
+                    Option.map (unanimous_truth ~ienv ~prec:cprec cnd) ~f:(fun c ->
+                        (Interval.definitely_true c.ival, Some c))
+              in
+              match decision with
               | None -> result
-              | Some c ->
-                  let kept, dropped =
-                    if Interval.definitely_true c.ival then (v2, v3) else (v3, v2)
-                  in
+              | Some (taken, settled) ->
+                  let kept, dropped = if taken then (v2, v3) else (v3, v2) in
                   if preserves_where_fold ~cond:v1 ~kept ~dropped then (
-                    settle_srcs c;
-                    (fst kept, prec))
+                    Option.iter settled ~f:settle_srcs;
+                    (fst (loop_scalar kept), prec))
                   else result)
           | _ -> result
         else loop_scalar result

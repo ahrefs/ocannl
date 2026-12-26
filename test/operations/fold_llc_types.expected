@@ -283,3 +283,52 @@ flt_int_if_uint64: simplified matches as written: true
 flt_int_if_uint64: stable on second pass: true
 flt_int_if_uint64: one-pass fold matches integer-guard rule: true
 fractional float If literals still fold in one pass: true
+flt_where_half_tiny: as written matches worked values: true
+flt_where_half_tiny: simplified matches as written: true
+flt_where_half_tiny: folds Where in one pass: true
+flt_where_half_tiny: stable on second pass: true
+flt_where_half_05: as written matches worked values: true
+flt_where_half_05: simplified matches as written: true
+flt_where_half_05: folds Where in one pass: true
+flt_where_half_05: stable on second pass: true
+flt_where_single_05: as written matches worked values: true
+flt_where_single_05: simplified matches as written: true
+flt_where_single_05: folds Where in one pass: true
+flt_where_single_05: stable on second pass: true
+flt_where_double_05: as written matches worked values: true
+flt_where_double_05: simplified matches as written: true
+flt_where_double_05: folds Where in one pass: true
+flt_where_double_05: stable on second pass: true
+flt_where_int32_05: as written matches worked values: true
+flt_where_int32_05: simplified matches as written: true
+flt_where_int32_05: keeps Where unfolded: true
+flt_where_int32_05: stable on second pass: true
+flt_where_int32_0: as written matches worked values: true
+flt_where_int32_0: simplified matches as written: true
+flt_where_int32_0: folds Where in one pass: true
+flt_where_int32_0: stable on second pass: true
+flt_where_int32_1: as written matches worked values: true
+flt_where_int32_1: simplified matches as written: true
+flt_where_int32_1: folds Where in one pass: true
+flt_where_int32_1: stable on second pass: true
+flt_where_int32_m1: as written matches worked values: true
+flt_where_int32_m1: simplified matches as written: true
+flt_where_int32_m1: folds Where in one pass: true
+flt_where_int32_m1: stable on second pass: true
+single subnormal Where condition stays unfolded: true
+preserves_where_fold refuses bare 0.5 when dropped arm carries RNG pin: true
+preserves_where_fold refuses bare 0.5 when kept arm is C-int typed and dropped arm is not: true
+preserves_where_fold refuses bare 0.5 when dropped arm is float_valued in int32 store: true
+preserves_where_fold refuses bare 0.5 when kept arm widens past double slot: true
+folded bare-constant Where keeps its own annotation for heterogeneous consumers: true
+ordinary integer and float 0/1 Where literals fold in one pass: true
+interval-decided comparison Where folds in one pass and settles bounds: true
+interval-decided Get Where folds in one pass and settles bounds: true
+flt_where_cmp_sel: as written matches worked values: true
+flt_where_cmp_sel: simplified matches as written: true
+flt_where_cmp_sel: folds Where and selected comparison in one pass: true
+flt_where_cmp_sel: stable on second pass: true
+Where selecting a comparison under Div folds Where but keeps C-int comparison in one pass: true
+out-of-range bare byte Where condition still raises Unrepresentable_integer_constant: true
+fp16-cutoff bare half Where condition in half store is still refused: true
+bare half 70000 Where condition in single store folds in one pass: true
