@@ -167,9 +167,8 @@ let () =
   let%op nll = neg ((target_batch *. log_probs) ++ "... | ... => |->0") in
   let%op batch_loss = (nll ++ "... => 0") /. !..batch_size in
 
-  (* FIXME(#344): When uncommented, this exceeds the number of buffer arguments
-     supported by the Metal backend. Carried forward from bigram_mlp.ml. *)
-  (* Train.every_non_literal_materialized batch_loss; *)
+  (* FIXME(#344): Materializing all non-literals exceeds the number of buffer arguments supported by
+     the Metal backend. Carried forward from bigram_mlp.ml. *)
   let update = Train.grad_update batch_loss in
   let steps = epochs * n_batches in
   let%op learning_rate = 0.1 *. ((1.5 *. !..steps) - !@step_n) /. !..steps in
@@ -182,7 +181,6 @@ let () =
   let open Operation.At in
   let step_ref = IDX.find_exn sgd_step.Context.bindings step_n in
   step_ref := 0;
-  Train.set_materialized batch_loss.value;
 
   let ctx_buf = Array.create ~len:(batch_size * block_size) 0. in
   let tgt_buf = Array.create ~len:(batch_size * vocab_size) 0. in
@@ -260,9 +258,6 @@ let () =
   let%cd eval_log_probs = eval_shifted - eval_lse in
   let%cd eval_nll = neg ((eval_target *. eval_log_probs) ++ "... | ... => |->0") in
   let%cd eval_loss = (eval_nll ++ "... => 0") /. !..batch_size in
-  Train.set_materialized eval_loss.value;
-  Train.set_materialized eval_input.value;
-  Train.set_materialized eval_target.value;
   let%cd eval_comp =
     ~~("mlp_names eval";
        eval_loss.forward)
@@ -321,8 +316,6 @@ let () =
        infer_logits.forward;
        { dice } =: uniform_at !@counter_n)
   in
-  Train.set_materialized infer_logits.value;
-  Train.set_materialized infer_input.value;
   let ctx, infer_step = Train.to_routine eval_step.Context.context infer_bindings infer_comp in
   let counter_ref = IDX.find_exn infer_step.Context.bindings counter_n in
   counter_ref := 0;

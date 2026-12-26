@@ -9,6 +9,10 @@
 open Base
 open Stdio
 
+(** Propose routine-local scratch or forbid virtualization for this computation only. The proposals
+    stay revisable until sealing, including during fission. *)
+let with_scratch_proposals = Ll_builders.with_scratch_proposals
+
 module Generated = Generated
 (** Freshness-checked reads of the generated kernels under [build_files/], for tests that assert on
     emitted code. Artifacts outlive the run that wrote them, so a read that does not establish

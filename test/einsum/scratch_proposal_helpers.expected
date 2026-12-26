@@ -1,0 +1,13 @@
+frontend scratch forbids inlining without deciding storage: true
+lowering a frontend comp preserves root requests and intermediate scratch: true
+the rewrite runs on the lowered frontend result: true
+scratch_seeded computes the consumer: true
+scratch_plain computes the consumer: true
+only the seeded frontend compile uses local scratch: true
+scratch_ll_local computes the consumer: true
+scratch_ll_constrained computes the consumer: true
+scratch_ll_virtual computes the consumer: true
+scratch_ll_stored computes the consumer: true
+the stored intermediate retains the producer values: true
+both scratch proposals seal local and retain distinct provenance: true
+independent arms can require inlining or a stored observable intermediate: true

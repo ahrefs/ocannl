@@ -4,8 +4,8 @@ open Operation.DSL_modules
 open Verdict.Claims
 let mk_val v = NTDSL.ndarray [|v|] ~output_dims:[1] ()
 let mk_diff_val v = Tensor.term_init [|v|] ~grad_spec:Tensor.Require_grad ()
-let run_comp ctx comp =
-  let (ctx, routine) = Train.to_routine ctx Ir.Indexing.Empty comp in
+let run_comp ?requests ctx comp =
+  let (ctx, routine) = Train.to_routine ?requests ctx Ir.Indexing.Empty comp in
   Train.run ctx routine; ctx
 let run_if_value_raw cond =
   Tensor.unsafe_reinitialize ();
@@ -56,10 +56,9 @@ let run_if_value_raw cond =
            (Ir.Assignments.Block_comment
               ("cd_if_value_raw", (uncommented_comp.Ir.Assignments.asgns)))
        } in
-   Train.set_materialized r1.Tensor.value;
-   (let ctx = run_comp (Context.cpu ()) cd_if_value_raw in
-    ((Context.get_value ctx r1.Tensor.value [|0|]), (Tensor.is_fwd_root a),
-      (Tensor.is_fwd_root b))))
+   let ctx = run_comp (Context.cpu ()) cd_if_value_raw in
+   ((Context.get_value ctx r1.Tensor.value [|0|]), (Tensor.is_fwd_root a),
+     (Tensor.is_fwd_root b)))
 let run_if_value_proj cond =
   Tensor.unsafe_reinitialize ();
   (let a = mk_val 3.0 in
@@ -165,9 +164,8 @@ let run_match_value choice =
            (Ir.Assignments.Block_comment
               ("cd_match_value", (uncommented_comp.Ir.Assignments.asgns)))
        } in
-   Train.set_materialized r_m.Tensor.value;
-   (let ctx = run_comp (Context.cpu ()) cd_match_value in
-    Context.get_value ctx r_m.Tensor.value [|0|]))
+   let ctx = run_comp (Context.cpu ()) cd_match_value in
+   Context.get_value ctx r_m.Tensor.value [|0|])
 module Only_in_module = struct let mk_only () = mk_val 13.0 end
 let run_open_value () =
   Tensor.unsafe_reinitialize ();
@@ -267,13 +265,11 @@ let run_open_value () =
              (Ir.Assignments.Block_comment
                 ("cd_open_only", (uncommented_comp.Ir.Assignments.asgns)))
          } in
-     Train.set_materialized r_o1.Tensor.value;
-     Train.set_materialized r_o2.Tensor.value;
-     (let ctx = run_comp (Context.cpu ()) cd_open_shadow in
-      let ctx2 = run_comp (Context.cpu ()) cd_open_only in
-      let _ = local_t in
-      ((Context.get_value ctx r_o1.Tensor.value [|0|]),
-        (Context.get_value ctx2 r_o2.Tensor.value [|0|]))))
+     let ctx = run_comp (Context.cpu ()) cd_open_shadow in
+     let ctx2 = run_comp (Context.cpu ()) cd_open_only in
+     let _ = local_t in
+     ((Context.get_value ctx r_o1.Tensor.value [|0|]),
+       (Context.get_value ctx2 r_o2.Tensor.value [|0|])))
 let run_letmodule_value () =
   Tensor.unsafe_reinitialize ();
   (let calls = ref 0 in
@@ -325,9 +321,8 @@ let run_letmodule_value () =
            (Ir.Assignments.Block_comment
               ("cd_letmodule_value", (uncommented_comp.Ir.Assignments.asgns)))
        } in
-   Train.set_materialized r_lm.Tensor.value;
-   (let ctx = run_comp (Context.cpu ()) cd_letmodule_value in
-    ((Context.get_value ctx r_lm.Tensor.value [|0|]), (!calls))))
+   let ctx = run_comp (Context.cpu ()) cd_letmodule_value in
+   ((Context.get_value ctx r_lm.Tensor.value [|0|]), (!calls)))
 let run_nested_wrapper cond =
   Tensor.unsafe_reinitialize ();
   (let module M = struct let t = mk_val 29.0 end in
@@ -381,9 +376,8 @@ let run_nested_wrapper cond =
                 ("cd_nested_wrapper",
                   (uncommented_comp.Ir.Assignments.asgns)))
          } in
-     Train.set_materialized r_n.Tensor.value;
-     (let ctx = run_comp (Context.cpu ()) cd_nested_wrapper in
-      Context.get_value ctx r_n.Tensor.value [|0|]))
+     let ctx = run_comp (Context.cpu ()) cd_nested_wrapper in
+     Context.get_value ctx r_n.Tensor.value [|0|])
 let run_if_grad_raw cond =
   Tensor.unsafe_reinitialize ();
   (let a = mk_diff_val 1.0 in
@@ -428,146 +422,148 @@ let run_if_grad_raw cond =
            (Ir.Assignments.Block_comment
               ("cd_if_grad_raw", (uncommented_comp.Ir.Assignments.asgns)))
        } in
-   Train.set_materialized r_g.Tensor.value;
-   (let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
-    let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
-    let ctx = Context.cpu () in
-    let ctx = Context.set_values ctx a_grad [|41.0|] in
-    let ctx = Context.set_values ctx b_grad [|43.0|] in
-    let ctx = run_comp ctx cd_if_grad_raw in
-    Context.get_value ctx r_g.Tensor.value [|0|]))
+   let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
+   let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
+   let ctx = Context.cpu () in
+   let ctx = Context.set_values ctx a_grad [|41.0|] in
+   let ctx = Context.set_values ctx b_grad [|43.0|] in
+   let ctx = run_comp ctx cd_if_grad_raw in
+   Context.get_value ctx r_g.Tensor.value [|0|])
 let run_lhs_if_value cond =
   Tensor.unsafe_reinitialize ();
   (let a = NTDSL.term ~label:["lhs_a"] ~output_dims:[1] () in
    let b = NTDSL.term ~label:["lhs_b"] ~output_dims:[1] () in
    let src = mk_val 53.0 in
-   Train.set_materialized a.Tensor.value;
-   Train.set_materialized b.Tensor.value;
-   (let cd_lhs_if_value =
-      let open! NTDSL.O in
-        let uncommented_comp =
-          let __cd_lhs = if cond then a else b in
-          Ir.Assignments.sequence
-            (let __cd_fwd1 =
-               if Tensor.is_fwd_root __cd_lhs
-               then Tensor.embed_forward_code __cd_lhs
-               else Ir.Assignments.empty_comp in
-             let __cd_fwd2 =
-               if Tensor.is_fwd_root src
-               then Tensor.embed_forward_code src
-               else Ir.Assignments.empty_comp in
-             [__cd_fwd1;
-             __cd_fwd2;
-             Ir.Assignments.to_comp
-               (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
-                  ~t:__cd_lhs ~lhs_is_grad:false
-                  ~shape_logic:(Shape.Transpose
-                                  (Shape.Pointwise_un, (src.Tensor.shape)))
-                  ~rhs:(Ir.Assignments.Unop
-                          {
-                            op = Ir.Ops.Identity;
-                            rhs =
-                              (Tensor.buffer_of ~is_grad:false
-                                 ~is_merge:false src)
-                          }))]) in
-        {
-          uncommented_comp with
-          Ir.Assignments.asgns =
-            (Ir.Assignments.Block_comment
-               ("cd_lhs_if_value", (uncommented_comp.Ir.Assignments.asgns)))
-        } in
-    let ctx = Context.cpu () in
-    let ctx = Context.set_values ctx a.Tensor.value [|101.0|] in
-    let ctx = Context.set_values ctx b.Tensor.value [|103.0|] in
-    let ctx = run_comp ctx cd_lhs_if_value in
-    ((Context.get_value ctx a.Tensor.value [|0|]),
-      (Context.get_value ctx b.Tensor.value [|0|]))))
+   let cd_lhs_if_value =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __cd_lhs = if cond then a else b in
+         Ir.Assignments.sequence
+           (let __cd_fwd1 =
+              if Tensor.is_fwd_root __cd_lhs
+              then Tensor.embed_forward_code __cd_lhs
+              else Ir.Assignments.empty_comp in
+            let __cd_fwd2 =
+              if Tensor.is_fwd_root src
+              then Tensor.embed_forward_code src
+              else Ir.Assignments.empty_comp in
+            [__cd_fwd1;
+            __cd_fwd2;
+            Ir.Assignments.to_comp
+              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                 ~t:__cd_lhs ~lhs_is_grad:false
+                 ~shape_logic:(Shape.Transpose
+                                 (Shape.Pointwise_un, (src.Tensor.shape)))
+                 ~rhs:(Ir.Assignments.Unop
+                         {
+                           op = Ir.Ops.Identity;
+                           rhs =
+                             (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                                src)
+                         }))]) in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("cd_lhs_if_value", (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   let ctx = Context.cpu () in
+   let ctx = Context.set_values ctx a.Tensor.value [|101.0|] in
+   let ctx = Context.set_values ctx b.Tensor.value [|103.0|] in
+   let ctx =
+     run_comp
+       ~requests:[((a.Tensor.value), Materialize);
+                 ((b.Tensor.value), Materialize)] ctx cd_lhs_if_value in
+   ((Context.get_value ctx a.Tensor.value [|0|]),
+     (Context.get_value ctx b.Tensor.value [|0|])))
 let run_capture_old_name () =
   Tensor.unsafe_reinitialize ();
   (let nondiff__for_rhs1 = NTDSL.term ~label:["user_old"] ~output_dims:[1] () in
-   Train.set_materialized nondiff__for_rhs1.Tensor.value;
-   (let make () = mk_val 59.0 in
-    let cd_capture_old =
-      let open! NTDSL.O in
-        let uncommented_comp =
-          let __cd_rhs1 = make () in
-          Ir.Assignments.sequence
-            (let __cd_fwd1 =
-               if Tensor.is_fwd_root nondiff__for_rhs1
-               then Tensor.embed_forward_code nondiff__for_rhs1
-               else Ir.Assignments.empty_comp in
-             let __cd_fwd2 =
-               if Tensor.is_fwd_root __cd_rhs1
-               then Tensor.embed_forward_code __cd_rhs1
-               else Ir.Assignments.empty_comp in
-             [__cd_fwd1;
-             __cd_fwd2;
-             Ir.Assignments.to_comp
-               (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
-                  ~t:nondiff__for_rhs1 ~lhs_is_grad:false
-                  ~shape_logic:(Shape.Transpose
-                                  (Shape.Pointwise_un,
-                                    (__cd_rhs1.Tensor.shape)))
-                  ~rhs:(Ir.Assignments.Unop
-                          {
-                            op = Ir.Ops.Identity;
-                            rhs =
-                              (Tensor.buffer_of ~is_grad:false
-                                 ~is_merge:false __cd_rhs1)
-                          }))]) in
-        {
-          uncommented_comp with
-          Ir.Assignments.asgns =
-            (Ir.Assignments.Block_comment
-               ("cd_capture_old", (uncommented_comp.Ir.Assignments.asgns)))
-        } in
-    let ctx = Context.cpu () in
-    let ctx = Context.set_values ctx nondiff__for_rhs1.Tensor.value [|5.0|] in
-    let ctx = run_comp ctx cd_capture_old in
-    Context.get_value ctx nondiff__for_rhs1.Tensor.value [|0|]))
+   let make () = mk_val 59.0 in
+   let cd_capture_old =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __cd_rhs1 = make () in
+         Ir.Assignments.sequence
+           (let __cd_fwd1 =
+              if Tensor.is_fwd_root nondiff__for_rhs1
+              then Tensor.embed_forward_code nondiff__for_rhs1
+              else Ir.Assignments.empty_comp in
+            let __cd_fwd2 =
+              if Tensor.is_fwd_root __cd_rhs1
+              then Tensor.embed_forward_code __cd_rhs1
+              else Ir.Assignments.empty_comp in
+            [__cd_fwd1;
+            __cd_fwd2;
+            Ir.Assignments.to_comp
+              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                 ~t:nondiff__for_rhs1 ~lhs_is_grad:false
+                 ~shape_logic:(Shape.Transpose
+                                 (Shape.Pointwise_un,
+                                   (__cd_rhs1.Tensor.shape)))
+                 ~rhs:(Ir.Assignments.Unop
+                         {
+                           op = Ir.Ops.Identity;
+                           rhs =
+                             (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                                __cd_rhs1)
+                         }))]) in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("cd_capture_old", (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   let ctx = Context.cpu () in
+   let ctx = Context.set_values ctx nondiff__for_rhs1.Tensor.value [|5.0|] in
+   let ctx =
+     run_comp ~requests:[((nondiff__for_rhs1.Tensor.value), Materialize)] ctx
+       cd_capture_old in
+   Context.get_value ctx nondiff__for_rhs1.Tensor.value [|0|])
 let run_capture_new_name () =
   Tensor.unsafe_reinitialize ();
   (let __cd_rhs1 = NTDSL.term ~label:["user_new"] ~output_dims:[1] () in
-   Train.set_materialized __cd_rhs1.Tensor.value;
-   (let make () = mk_val 61.0 in
-    let cd_capture_new =
-      let open! NTDSL.O in
-        let uncommented_comp =
-          let __cd_rhs1_ = make () in
-          Ir.Assignments.sequence
-            (let __cd_fwd1 =
-               if Tensor.is_fwd_root __cd_rhs1
-               then Tensor.embed_forward_code __cd_rhs1
-               else Ir.Assignments.empty_comp in
-             let __cd_fwd2 =
-               if Tensor.is_fwd_root __cd_rhs1_
-               then Tensor.embed_forward_code __cd_rhs1_
-               else Ir.Assignments.empty_comp in
-             [__cd_fwd1;
-             __cd_fwd2;
-             Ir.Assignments.to_comp
-               (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
-                  ~t:__cd_rhs1 ~lhs_is_grad:false
-                  ~shape_logic:(Shape.Transpose
-                                  (Shape.Pointwise_un,
-                                    (__cd_rhs1_.Tensor.shape)))
-                  ~rhs:(Ir.Assignments.Unop
-                          {
-                            op = Ir.Ops.Identity;
-                            rhs =
-                              (Tensor.buffer_of ~is_grad:false
-                                 ~is_merge:false __cd_rhs1_)
-                          }))]) in
-        {
-          uncommented_comp with
-          Ir.Assignments.asgns =
-            (Ir.Assignments.Block_comment
-               ("cd_capture_new", (uncommented_comp.Ir.Assignments.asgns)))
-        } in
-    let ctx = Context.cpu () in
-    let ctx = Context.set_values ctx __cd_rhs1.Tensor.value [|5.0|] in
-    let ctx = run_comp ctx cd_capture_new in
-    Context.get_value ctx __cd_rhs1.Tensor.value [|0|]))
+   let make () = mk_val 61.0 in
+   let cd_capture_new =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __cd_rhs1_ = make () in
+         Ir.Assignments.sequence
+           (let __cd_fwd1 =
+              if Tensor.is_fwd_root __cd_rhs1
+              then Tensor.embed_forward_code __cd_rhs1
+              else Ir.Assignments.empty_comp in
+            let __cd_fwd2 =
+              if Tensor.is_fwd_root __cd_rhs1_
+              then Tensor.embed_forward_code __cd_rhs1_
+              else Ir.Assignments.empty_comp in
+            [__cd_fwd1;
+            __cd_fwd2;
+            Ir.Assignments.to_comp
+              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                 ~t:__cd_rhs1 ~lhs_is_grad:false
+                 ~shape_logic:(Shape.Transpose
+                                 (Shape.Pointwise_un,
+                                   (__cd_rhs1_.Tensor.shape)))
+                 ~rhs:(Ir.Assignments.Unop
+                         {
+                           op = Ir.Ops.Identity;
+                           rhs =
+                             (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                                __cd_rhs1_)
+                         }))]) in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("cd_capture_new", (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   let ctx = Context.cpu () in
+   let ctx = Context.set_values ctx __cd_rhs1.Tensor.value [|5.0|] in
+   let ctx =
+     run_comp ~requests:[((__cd_rhs1.Tensor.value), Materialize)] ctx
+       cd_capture_new in
+   Context.get_value ctx __cd_rhs1.Tensor.value [|0|])
 let run_if_code_oc cond =
   Tensor.unsafe_reinitialize ();
   (let t = mk_val 67.0 in
@@ -731,9 +727,8 @@ let run_non_ident_value_raw cond =
            (Ir.Assignments.Block_comment
               ("cd_non_ident_val", (uncommented_comp.Ir.Assignments.asgns)))
        } in
-   Train.set_materialized r_nv.Tensor.value;
-   (let ctx = run_comp (Context.cpu ()) cd_non_ident_val in
-    ((Context.get_value ctx r_nv.Tensor.value [|0|]), (!cond_calls))))
+   let ctx = run_comp (Context.cpu ()) cd_non_ident_val in
+   ((Context.get_value ctx r_nv.Tensor.value [|0|]), (!cond_calls)))
 let run_non_ident_lhs_grad_raw cond =
   Tensor.unsafe_reinitialize ();
   (let a = mk_diff_val 1.0 in
@@ -741,43 +736,43 @@ let run_non_ident_lhs_grad_raw cond =
    let src = mk_val 107.0 in
    let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
    let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
-   Train.set_materialized a_grad;
-   Train.set_materialized b_grad;
-   (let cd_non_ident_lhs_grad =
-      let open! NTDSL.O in
-        let uncommented_comp =
-          let __cd_lhs = if cond then a else b in
-          Ir.Assignments.sequence
-            (let __cd_fwd1 =
-               if Tensor.is_fwd_root src
-               then Tensor.embed_forward_code src
-               else Ir.Assignments.empty_comp in
-             [__cd_fwd1;
-             Ir.Assignments.to_comp
-               (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
-                  ~t:__cd_lhs ~lhs_is_grad:true
-                  ~shape_logic:(Shape.Transpose
-                                  (Shape.Pointwise_un, (src.Tensor.shape)))
-                  ~rhs:(Ir.Assignments.Unop
-                          {
-                            op = Ir.Ops.Identity;
-                            rhs =
-                              (Tensor.buffer_of ~is_grad:false
-                                 ~is_merge:false src)
-                          }))]) in
-        {
-          uncommented_comp with
-          Ir.Assignments.asgns =
-            (Ir.Assignments.Block_comment
-               ("cd_non_ident_lhs_grad",
-                 (uncommented_comp.Ir.Assignments.asgns)))
-        } in
-    let ctx = Context.cpu () in
-    let ctx = Context.set_values ctx a_grad [|109.0|] in
-    let ctx = Context.set_values ctx b_grad [|113.0|] in
-    let ctx = run_comp ctx cd_non_ident_lhs_grad in
-    ((Context.get_value ctx a_grad [|0|]),
-      (Context.get_value ctx b_grad [|0|]))))
+   let cd_non_ident_lhs_grad =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __cd_lhs = if cond then a else b in
+         Ir.Assignments.sequence
+           (let __cd_fwd1 =
+              if Tensor.is_fwd_root src
+              then Tensor.embed_forward_code src
+              else Ir.Assignments.empty_comp in
+            [__cd_fwd1;
+            Ir.Assignments.to_comp
+              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                 ~t:__cd_lhs ~lhs_is_grad:true
+                 ~shape_logic:(Shape.Transpose
+                                 (Shape.Pointwise_un, (src.Tensor.shape)))
+                 ~rhs:(Ir.Assignments.Unop
+                         {
+                           op = Ir.Ops.Identity;
+                           rhs =
+                             (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                                src)
+                         }))]) in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("cd_non_ident_lhs_grad",
+                (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   let ctx = Context.cpu () in
+   let ctx = Context.set_values ctx a_grad [|109.0|] in
+   let ctx = Context.set_values ctx b_grad [|113.0|] in
+   let ctx =
+     run_comp ~requests:[(a_grad, Materialize); (b_grad, Materialize)] ctx
+       cd_non_ident_lhs_grad in
+   ((Context.get_value ctx a_grad [|0|]),
+     (Context.get_value ctx b_grad [|0|])))
 let run_proj_callback_einsum_lhs cond =
   Tensor.unsafe_reinitialize ();
   (let x = NTDSL.ndarray [|10.0;20.0;30.0;40.0|] ~output_dims:[4] () in
@@ -958,9 +953,8 @@ let run_string_token_freshness cond =
            (Ir.Assignments.Block_comment
               ("cd_str_tok", (uncommented_comp.Ir.Assignments.asgns)))
        } in
-   Train.set_materialized r_st.Tensor.value;
-   (let ctx = run_comp (Context.cpu ()) cd_str_tok in
-    Context.get_value ctx r_st.Tensor.value [|0|]))
+   let ctx = run_comp (Context.cpu ()) cd_str_tok in
+   Context.get_value ctx r_st.Tensor.value [|0|])
 let run_proj_callback_nested_lhs lhs =
   Tensor.unsafe_reinitialize ();
   (let x = NTDSL.ndarray [|10.0;20.0;30.0;40.0|] ~output_dims:[4] () in

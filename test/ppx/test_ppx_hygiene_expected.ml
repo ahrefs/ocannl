@@ -461,107 +461,105 @@ let run_cd_comment_block_no_capture () =
   (let __comment_block =
      NTDSL.ndarray ~label:["user_cb"] [|31.0|] ~output_dims:[1] () in
    let dst = NTDSL.term ~label:["dst_cb"] ~output_dims:[1] () in
-   Train.set_materialized dst.Tensor.value;
-   (let c =
-      let open! NTDSL.O in
-        let uncommented_comp =
-          let __comment_block_ =
-            Ir.Assignments.sequence
-              (let __cd_fwd1 =
-                 if Tensor.is_fwd_root dst
-                 then Tensor.embed_forward_code dst
-                 else Ir.Assignments.empty_comp in
-               let __cd_fwd2 =
-                 if Tensor.is_fwd_root __comment_block
-                 then Tensor.embed_forward_code __comment_block
-                 else Ir.Assignments.empty_comp in
-               [__cd_fwd1;
-               __cd_fwd2;
-               Ir.Assignments.to_comp
-                 (Tensor.raw_accum ~initialize_neutral:false
-                    ~accum:Ir.Ops.Arg2 ~t:dst ~lhs_is_grad:false
-                    ~shape_logic:(Shape.Transpose
-                                    (Shape.Pointwise_un,
-                                      (__comment_block.Tensor.shape)))
-                    ~rhs:(Ir.Assignments.Unop
-                            {
-                              op = Ir.Ops.Identity;
-                              rhs =
-                                (Tensor.buffer_of ~is_grad:false
-                                   ~is_merge:false __comment_block)
-                            }))]) in
-          {
-            __comment_block_ with
-            Ir.Assignments.asgns =
-              (Ir.Assignments.Block_comment
-                 ((String.concat_array ~sep:" "
-                     [|"step";(Stdlib.Format.asprintf "%a"
-                                 Ir.Tnode.pp_label_name __comment_block.value)|]),
-                   (__comment_block_.Ir.Assignments.asgns)))
-          } in
-        {
-          uncommented_comp with
-          Ir.Assignments.asgns =
-            (Ir.Assignments.Block_comment
-               ("c", (uncommented_comp.Ir.Assignments.asgns)))
-        } in
-    let has_label =
-      match c.Ir.Assignments.asgns with
-      | Ir.Assignments.Block_comment
-          (_, Ir.Assignments.Block_comment (msg, _)) ->
-          String.is_substring msg ~substring:"user_cb"
-      | _ -> false in
-    let ctx = run_comp (Context.cpu ()) c in
-    (has_label, (Context.get_value ctx dst.Tensor.value [|0|]))))
+   let c =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __comment_block_ =
+           Ir.Assignments.sequence
+             (let __cd_fwd1 =
+                if Tensor.is_fwd_root dst
+                then Tensor.embed_forward_code dst
+                else Ir.Assignments.empty_comp in
+              let __cd_fwd2 =
+                if Tensor.is_fwd_root __comment_block
+                then Tensor.embed_forward_code __comment_block
+                else Ir.Assignments.empty_comp in
+              [__cd_fwd1;
+              __cd_fwd2;
+              Ir.Assignments.to_comp
+                (Tensor.raw_accum ~initialize_neutral:false
+                   ~accum:Ir.Ops.Arg2 ~t:dst ~lhs_is_grad:false
+                   ~shape_logic:(Shape.Transpose
+                                   (Shape.Pointwise_un,
+                                     (__comment_block.Tensor.shape)))
+                   ~rhs:(Ir.Assignments.Unop
+                           {
+                             op = Ir.Ops.Identity;
+                             rhs =
+                               (Tensor.buffer_of ~is_grad:false
+                                  ~is_merge:false __comment_block)
+                           }))]) in
+         {
+           __comment_block_ with
+           Ir.Assignments.asgns =
+             (Ir.Assignments.Block_comment
+                ((String.concat_array ~sep:" "
+                    [|"step";(Stdlib.Format.asprintf "%a"
+                                Ir.Tnode.pp_label_name __comment_block.value)|]),
+                  (__comment_block_.Ir.Assignments.asgns)))
+         } in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("c", (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   let has_label =
+     match c.Ir.Assignments.asgns with
+     | Ir.Assignments.Block_comment
+         (_, Ir.Assignments.Block_comment (msg, _)) ->
+         String.is_substring msg ~substring:"user_cb"
+     | _ -> false in
+   let ctx = run_comp (Context.cpu ()) c in
+   (has_label, (Context.get_value ctx dst.Tensor.value [|0|])))
 let run_cd_comment_block_non_colliding () =
   Tensor.unsafe_reinitialize ();
   (let a = NTDSL.ndarray ~label:["plain_cb"] [|37.0|] ~output_dims:[1] () in
    let dst = NTDSL.term ~label:["dst_plain_cb"] ~output_dims:[1] () in
-   Train.set_materialized dst.Tensor.value;
-   (let c =
-      let open! NTDSL.O in
-        let uncommented_comp =
-          let __comment_block =
-            Ir.Assignments.sequence
-              (let __cd_fwd1 =
-                 if Tensor.is_fwd_root dst
-                 then Tensor.embed_forward_code dst
-                 else Ir.Assignments.empty_comp in
-               let __cd_fwd2 =
-                 if Tensor.is_fwd_root a
-                 then Tensor.embed_forward_code a
-                 else Ir.Assignments.empty_comp in
-               [__cd_fwd1;
-               __cd_fwd2;
-               Ir.Assignments.to_comp
-                 (Tensor.raw_accum ~initialize_neutral:false
-                    ~accum:Ir.Ops.Arg2 ~t:dst ~lhs_is_grad:false
-                    ~shape_logic:(Shape.Transpose
-                                    (Shape.Pointwise_un, (a.Tensor.shape)))
-                    ~rhs:(Ir.Assignments.Unop
-                            {
-                              op = Ir.Ops.Identity;
-                              rhs =
-                                (Tensor.buffer_of ~is_grad:false
-                                   ~is_merge:false a)
-                            }))]) in
-          {
-            __comment_block with
-            Ir.Assignments.asgns =
-              (Ir.Assignments.Block_comment
-                 ((String.concat_array ~sep:" "
-                     [|"step";(Stdlib.Format.asprintf "%a"
-                                 Ir.Tnode.pp_label_name a.value)|]),
-                   (__comment_block.Ir.Assignments.asgns)))
-          } in
-        {
-          uncommented_comp with
-          Ir.Assignments.asgns =
-            (Ir.Assignments.Block_comment
-               ("c", (uncommented_comp.Ir.Assignments.asgns)))
-        } in
-    let ctx = run_comp (Context.cpu ()) c in
-    Context.get_value ctx dst.Tensor.value [|0|]))
+   let c =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __comment_block =
+           Ir.Assignments.sequence
+             (let __cd_fwd1 =
+                if Tensor.is_fwd_root dst
+                then Tensor.embed_forward_code dst
+                else Ir.Assignments.empty_comp in
+              let __cd_fwd2 =
+                if Tensor.is_fwd_root a
+                then Tensor.embed_forward_code a
+                else Ir.Assignments.empty_comp in
+              [__cd_fwd1;
+              __cd_fwd2;
+              Ir.Assignments.to_comp
+                (Tensor.raw_accum ~initialize_neutral:false
+                   ~accum:Ir.Ops.Arg2 ~t:dst ~lhs_is_grad:false
+                   ~shape_logic:(Shape.Transpose
+                                   (Shape.Pointwise_un, (a.Tensor.shape)))
+                   ~rhs:(Ir.Assignments.Unop
+                           {
+                             op = Ir.Ops.Identity;
+                             rhs =
+                               (Tensor.buffer_of ~is_grad:false
+                                  ~is_merge:false a)
+                           }))]) in
+         {
+           __comment_block with
+           Ir.Assignments.asgns =
+             (Ir.Assignments.Block_comment
+                ((String.concat_array ~sep:" "
+                    [|"step";(Stdlib.Format.asprintf "%a"
+                                Ir.Tnode.pp_label_name a.value)|]),
+                  (__comment_block.Ir.Assignments.asgns)))
+         } in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("c", (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   let ctx = run_comp (Context.cpu ()) c in
+   Context.get_value ctx dst.Tensor.value [|0|])
 let run_op_pipe_no_capture_value () =
   Tensor.unsafe_reinitialize ();
   (let __x = TDSL.ndarray [|10.0|] ~output_dims:[1] () in

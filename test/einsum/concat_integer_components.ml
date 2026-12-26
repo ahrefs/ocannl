@@ -25,10 +25,7 @@ let leaf ?(b = []) ~o ~base () =
 
 let open_operand () = NTDSL.term ~label:[ "x" ] ~fetch_op:Range_over_offsets ()
 let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
-
-let values t =
-  Train.set_materialized t.Tensor.value;
-  Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
+let values t = Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
 
 (* Every value is a small integer, so equality is exact. *)
 let computes label make ~want =
@@ -96,8 +93,11 @@ let reductions () =
       in
       let%op t = x ++ "2^3 => " in
       let%op loss = t *. t in
-      Train.set_materialized (grad_of x);
-      let ctx = Train.update_once ~output_cd_file:false (Context.cpu ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:[ (grad_of x, Materialize); (grad_of x, Observe) ]
+          ~output_cd_file:false (Context.cpu ()) loss
+      in
       pf_close "the gradient of the squared sum"
         (Context.get_values ctx (grad_of x))
         (Array.create ~len:5 20.)

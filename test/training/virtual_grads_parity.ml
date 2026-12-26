@@ -87,12 +87,15 @@ let run_case ~label make_loss =
   in
   let logits = TDSL.O.(b_p + (w * x)) in
   let loss = make_loss ~normalize_by ~logits ~targets in
-  Train.set_materialized (Option.value_exn ~here:[%here] w.Tensor.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b_p.Tensor.diff).grad;
+  let requests =
+    List.concat_map [ w; b_p ] ~f:(fun t ->
+        let g = (Option.value_exn ~here:[%here] t.Tensor.diff).grad in
+        [ (g, Ir.Tnode.Materialize); (g, Ir.Tnode.Observe) ])
+  in
   let update = Train.grad_update loss in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx IDX.empty loss in
-  let ctx, routine = Context.compile ctx update IDX.empty in
+  let ctx, routine = Context.compile ~requests ctx update IDX.empty in
   let ctx = Context.run ctx routine in
   check_grads ~label ctx w b_p
 

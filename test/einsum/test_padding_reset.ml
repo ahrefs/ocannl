@@ -52,13 +52,10 @@ let test_shared_operand () =
   Shape.set_dim wh 3;
   Shape.set_dim ww 3;
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized pooled.value;
-  Train.set_materialized conv_out.value;
   (* [conv_out] embeds [input]'s computation and compiles first, committing the conv's margins on
      the shared buffer; the pool then compiles against the committed (0-neutral, padded) layout,
      reading it with clamped windows. *)
-  let ctx = Train.forward_once ctx conv_out in
+  let ctx = Train.forward_once ~requests:[ (input.value, Materialize) ] ctx conv_out in
   let ctx = Train.forward_once ctx pooled in
   printf "shared operand's committed neutral (the conv's): %s\n%!"
     (padding_elem_to_string input.shape);
@@ -77,16 +74,16 @@ let test_separate_copies () =
   Shape.set_dim kh 3;
   Shape.set_dim kw 3;
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized input_c.value;
-  Train.set_materialized pooled.value;
-  Train.set_materialized conv_out.value;
   let ctx = Train.init_params ctx Train.IDX.empty conv_out in
   let ctx = Train.init_params ctx Train.IDX.empty pooled in
   let fwd_pooled = Train.forward pooled in
   let fwd_conv = Train.forward conv_out in
   let combined = Ir.Assignments.sequence [ fwd_pooled; fwd_conv ] in
-  let ctx, routine = Context.compile ctx combined Train.IDX.empty in
+  let ctx, routine =
+    Context.compile
+      ~requests:[ (input.value, Materialize); (input_c.value, Materialize) ]
+      ctx combined Train.IDX.empty
+  in
   (* The clamped pool leaves its operand unpadded; the copy commits the conv's neutral. *)
   Verdict.p "pool operand stays unpadded"
     (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
@@ -116,12 +113,12 @@ let test_single_operation_padding () =
   Shape.set_dim ww 3;
 
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized pooled.value;
 
   let ctx = Train.init_params ctx Train.IDX.empty pooled in
   let fwd_pooled = Train.forward pooled in
-  let ctx, routine = Context.compile ctx fwd_pooled Train.IDX.empty in
+  let ctx, routine =
+    Context.compile ~requests:[ (input.value, Materialize) ] ctx fwd_pooled Train.IDX.empty
+  in
   Verdict.p "sole-consumer pool leaves the operand unpadded"
     (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
 

@@ -9,17 +9,18 @@ module Ops = Ir.Ops
 
 exception Probe_abort
 
-let optimize ~name llc =
-  LL.optimize (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None ~name [] llc
+let optimize ~requests ~name llc =
+  LL.optimize
+    (B.admit ~requests (LL.empty_optimize_ctx ()))
+    ~unoptim_ll_source:None ~ll_source:None ~name [] llc
 
 let build_add_one ~first_id ~name =
   let node = B.node_factory ~prec:Ops.single ~first_id ~dims:[| 4 |] () in
   let x = node (name ^ "_x") and out = node (name ^ "_out") in
-  List.iter [ x; out ] ~f:B.materialize;
   let i = B.sym () in
   let ix = [| B.iter i |] in
   let llc = B.loop_n i 4 (B.set out ix (B.add (B.get x ix) (B.c 1.))) in
-  let opt = optimize ~name llc in
+  let opt = optimize ~requests:(B.stored x @ B.stored out) ~name llc in
   (x, out, opt)
 
 let record_delta tag (d : Context_test.census_delta) =

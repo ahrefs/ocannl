@@ -52,17 +52,20 @@ let () =
   let%op batch_loss = (sample_loss ++ "...|... => |->0") /. !..batch_size in
   let epochs = 1000 in
   let total_steps = epochs * n_batches in
-  Train.every_non_literal_materialized batch_loss;
   let update = Train.grad_update batch_loss in
   let%op learning_rate = 0.01 *. ((1.2 *. !..total_steps) - !@step_n) /. !..total_steps in
-  Train.set_materialized learning_rate.value;
   let sgd = Train.sgd_update ~learning_rate batch_loss in
-  Train.set_materialized batch_loss.value;
   let ctx = Context.auto () in
   let backend = Context.backend_name ctx in
   let limits = Context.hardware_limits ctx in
   let ctx = Train.init_params ctx bindings batch_loss in
   let step_comp = Asgns.sequence [ update; sgd ] in
+  let step_comp =
+    Asgns.with_requests
+      ((learning_rate.value, Ir.Tnode.Materialize)
+      :: Train.materialize_non_literals ~comp:step_comp batch_loss)
+      step_comp
+  in
 
   (* --- Segment census: capture the lowered step, apply the default schedule pipeline. --- *)
   let stash = ref None in
@@ -147,15 +150,13 @@ let () =
       Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims:[| n; n |] ~modulus:13 ~offset:0. ~stride:1.)
     in
     let x0 = TDSL.ndarray xv ~label:[ "x0" ] ~output_dims:[ n; n ] () in
-    let rec chain t i =
-      if i = 0 then t
+    let rec chain requests t i =
+      if i = 0 then Asgns.with_requests requests (Train.forward t)
       else
         let t' = TDSL.einsum1 "ij=>ji" t () in
-        Train.set_materialized t'.Tensor.value;
-        chain t' (i - 1)
+        chain ((t'.Tensor.value, Ir.Tnode.Materialize) :: requests) t' (i - 1)
     in
-    let last = chain x0 k in
-    let comp = Train.forward last in
+    let comp = chain [] x0 k in
     let ctx = Context.auto () in
     let ctx, routine = Context.compile ctx comp Ir.Indexing.Empty in
     for _ = 1 to 20 do

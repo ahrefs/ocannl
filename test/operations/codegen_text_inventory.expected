@@ -118,7 +118,7 @@ arrayjit/test/test_local_scope_init.ml [renders generated text in memory; run by
 arrayjit/test/test_render_context.ml [renders generated text in memory; run by @arrayjit/test/runtest-test_render_context; also pins text this scan cannot name: untraced callback, opaque aggregate component]
     "] = (float)(0.0)"
     "reentrant_scratch["
-arrayjit/test/test_stage_b_where_debug.ml [renders generated text in memory; run by @arrayjit/test/runtest-test_stage_b_where_debug; also pins text this scan cannot name: opaque aggregate component, mutation or unseen buffer write]
+arrayjit/test/test_stage_b_where_debug.ml [renders generated text in memory; run by @arrayjit/test/runtest-test_stage_b_where_debug; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
     "(!("
     "? athen2["
     "? belse2["
@@ -949,6 +949,7 @@ Ucd_pass_used_test_support.Harness.run_routine [through Ll_test.run_routine]
 roots scanned: arrayjit/test, test
 arrayjit/test/test_cc_emulated_half.ml [as-written lowering; run by @arrayjit/test/runtest-test_cc_emulated_half]
 arrayjit/test/test_context_test_census.ml [as-written lowering; run by @arrayjit/test/runtest-test_context_test_census]
+test/einsum/scratch_proposal_helpers.ml [through Ll_test.execute; through Ll_test.execute_then; run by @test/einsum/runtest-scratch_proposal_helpers]
 test/operations/accum_max_one_extent.ml [through Ll_test.execute; run by @test/operations/runtest-accum_max_one_extent]
 test/operations/accum_width.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-accum_width]
 test/operations/analysis_cache.ml [through Ll_test.execute; run by @test/operations/runtest-analysis_cache]
@@ -1124,6 +1125,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 # Hand-run manual-* aliases (deliberate GPU-stall tests, gh-ocannl-2895) are omitted.
 @arrayjit/test/runtest-test_cc_emulated_half
 @arrayjit/test/runtest-test_context_test_census
+@test/einsum/runtest-scratch_proposal_helpers
 @test/operations/runtest-accum_max_one_extent
 @test/operations/runtest-accum_width
 @test/operations/runtest-analysis_cache

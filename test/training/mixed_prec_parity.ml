@@ -74,7 +74,6 @@ let build_leg ~input_l ~build ~prepare =
   let y = f x in
   let%op loss = y ++ "i=>0" in
   prepare loss;
-  Train.set_materialized y.Tensor.value;
   (loss, y)
 
 let learning_rate () = TDSL.number ~label:[ "lr" ] lr
@@ -90,7 +89,7 @@ let copy_weights ctx loss = function
 (* Unscaled leg: forward+backprop+sgd as a single routine, [steps] iterations. *)
 let run_plain base_ctx ~input_l ~build ~prepare ~w_vals =
   let loss, y = build_leg ~input_l ~build ~prepare in
-  let update = Train.grad_update loss in
+  let update = Asgns.with_requests [ (y.Tensor.value, Materialize) ] (Train.grad_update loss) in
   let sgd = Train.sgd_update ~learning_rate:(learning_rate ()) loss in
   let ctx = Train.init_params base_ctx IDX.empty loss in
   let ctx, routine = Train.to_routine ctx IDX.empty (Asgns.sequence [ update; sgd ]) in
@@ -111,6 +110,7 @@ let run_plain base_ctx ~input_l ~build ~prepare ~w_vals =
 let run_scaled base_ctx ~input_l ~build ~prepare ~w_vals ~scaler =
   let loss, y = build_leg ~input_l ~build ~prepare in
   let checksum, grad_comp = MP.scaled_grad_update scaler loss in
+  let grad_comp = Asgns.with_requests [ (y.Tensor.value, Materialize) ] grad_comp in
   let sgd_comp = MP.scaled_sgd_update scaler ~learning_rate:(learning_rate ()) loss in
   let init_ctx = Train.init_params base_ctx IDX.empty loss in
   (* Raw Context.compile (no Train.to_routine output guessing) verifies scaled_grad_update itself
@@ -241,10 +241,12 @@ let () =
      sample at step 2 catches the sticky non-finite window and backs the scale off to the
      representable 32768, after which steps apply and parameters move. *)
   let run_gated ~input_l ~scaler ~check_interval =
-    let loss, _y = build_leg ~input_l ~build:build_f16 ~prepare:prepare_f16 in
+    let loss, y = build_leg ~input_l ~build:build_f16 ~prepare:prepare_f16 in
     let wflag, comp = MP.gated_scaled_update scaler ~learning_rate:(learning_rate ()) loss in
     let ctx = Train.init_params base_ctx IDX.empty loss in
-    let ctx, routine = Train.to_routine ctx IDX.empty comp in
+    let ctx, routine =
+      Train.to_routine ~requests:[ (y.Tensor.value, Materialize) ] ctx IDX.empty comp
+    in
     let gated_grads_stored =
       List.map
         (Set.to_list (Train.trainable_params loss))
@@ -297,7 +299,7 @@ let () =
   (* Leg F: the static-scale combination (bench_mlp's BENCH_STATIC_SCALE experiment leg) — scaled
      backprop and unscaled optimizer as one routine with a fixed benign scale, no checksum, no gate,
      no host read. Pins that the pieces compose in a single routine and track the oracle. *)
-  let loss_f, _y_f = build_leg ~input_l:"xg" ~build:build_f16 ~prepare:prepare_f16 in
+  let loss_f, y_f = build_leg ~input_l:"xg" ~build:build_f16 ~prepare:prepare_f16 in
   let scaler_f = MP.Loss_scaler.create ~init_scale:8. () in
   let static_comp =
     Asgns.sequence
@@ -308,7 +310,9 @@ let () =
       ]
   in
   let ctx_f = Train.init_params base_ctx IDX.empty loss_f in
-  let ctx_f, routine_f = Train.to_routine ctx_f IDX.empty static_comp in
+  let ctx_f, routine_f =
+    Train.to_routine ~requests:[ (y_f.Tensor.value, Materialize) ] ctx_f IDX.empty static_comp
+  in
   let ctx_f = copy_weights ctx_f loss_f w_vals in
   let losses_f = ref [] in
   let _ctx_f =

@@ -55,14 +55,14 @@ let chain_with_output ?(rows = 16) ?(third = false) () =
       ~label:[ "qc16" ] ~input_dims:[ q ] ~output_dims:[ rows ] ()
   in
   let%op qd = qa + qb in
-  Train.set_materialized qd.Tensor.value;
   let%op qe = qd * qc in
-  Train.set_materialized qe.Tensor.value;
   let%op qg = qc16 * qe in
-  if not third then (qg, Train.forward qg)
-  else (
+  let cuts : (Ir.Tnode.t * Ir.Tnode.request) list =
+    [ (qd.Tensor.value, Materialize); (qe.Tensor.value, Materialize) ]
+  in
+  if not third then (qg, Ir.Assignments.with_requests cuts (Train.forward qg))
+  else
     (* A third keyed product, for a sweep that needs a key after two. *)
-    Train.set_materialized qg.Tensor.value;
     let qk =
       TDSL.ndarray
         (Array.init (8 * rows)
@@ -70,7 +70,7 @@ let chain_with_output ?(rows = 16) ?(third = false) () =
         ~label:[ "qk" ] ~input_dims:[ rows ] ~output_dims:[ 8 ] ()
     in
     let%op qi = qk * qg in
-    (qi, Train.forward qi))
+    (qi, Ir.Assignments.with_requests ((qg.Tensor.value, Materialize) :: cuts) (Train.forward qi))
 
 (* The chain's computation alone. [chain_with_output] also returns the output tensor, for a test
    that reads what a crowned routine computes, and takes the second product's row count: at its

@@ -393,15 +393,16 @@ let () =
   let module B = Ll_builders in
   let mk_node id label prec =
     let make = B.node_factory ~prec ~first_id:(id - 1) ~dims:[| 1 |] () in
-    let tn = make label in
-    B.materialize tn;
-    tn
+    make label
   in
   let compile_cuda ~logged llc =
     let optimized : LL.optimized =
       {
         traced_store = Map.empty (module Tn);
-        optimize_ctx = LL.empty_optimize_ctx ();
+        optimize_ctx =
+          B.admit
+            ~requests:(List.concat_map (LL.touched_tns_in_order llc) ~f:B.stored)
+            (LL.empty_optimize_ctx ());
         llc;
         merge_node = None;
         workgroup_shared = Set.empty (module Tn);

@@ -44,9 +44,10 @@ let () =
   let logits = model ids in
   printf "Compiling...\n%!";
   let comp = Train.forward logits in
-  Train.set_materialized ids.Tensor.value;
   let ctx = Context.auto () in
-  let _ctx, routine = Context.compile ctx comp Train.IDX.empty in
+  let _ctx, routine =
+    Context.compile ~requests:[ (ids.Tensor.value, Materialize) ] ctx comp Train.IDX.empty
+  in
   let ctx = routine.Context.context in
   let current = Array.append prompt_ids (Array.create ~len:num_tokens eos) in
   printf "%s%!" prompt;

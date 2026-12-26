@@ -387,9 +387,12 @@ let run_forms () =
       let a = operand () in
       let w = kernel () in
       let%cd asn = { sm } =:+ a * w ~logic:"s, i; k => s, 2*i<+k" in
-      Train.set_materialized sm.Tensor.value;
       let ctx = Context.auto () in
-      let ctx, routine = Context.compile ~name:"cd_window" ctx asn Ir.Indexing.Empty in
+      let ctx, routine =
+        Context.compile
+          ~requests:[ (sm.Tensor.value, Materialize); (sm.Tensor.value, Observe) ]
+          ~name:"cd_window" ctx asn Ir.Indexing.Empty
+      in
       let ctx = Context.run ctx routine in
       let got = Exact_sums.get_stored_values ctx sm.Tensor.value in
       matches label ~dims
@@ -418,8 +421,6 @@ let run_gradients () =
       let c = ndarray [ 1; m ] c_vals in
       let%op r = a +* "s, i; k => s, 2*i<+3*k" w in
       let%op loss = (r *. c) ++ "s, o => 0" in
-      Train.set_materialized (grad_of a);
-      Train.set_materialized (grad_of w);
       (* The bitwise premise, from the operands' own data: [da]'s cells sum [c.(2i + 3k) * w.(k)]
          over the kernel, [dw]'s [c.(2i + 3k) * a.(i)] over the operand; every product is a small
          positive integer, so every partial sum of every cell is exact in f32, in any order. *)
@@ -438,7 +439,17 @@ let run_gradients () =
       p_all "d/dw of the strided dilated window: every partial sum of every cell is exact in f32"
         dw_products
         ~f:(Ll_test.exact_partials ~sig_bits);
-      let ctx = Train.update_once (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:
+            [
+              (grad_of a, Materialize);
+              (grad_of a, Observe);
+              (grad_of w, Materialize);
+              (grad_of w, Observe);
+            ]
+          (Context.auto ()) loss
+      in
       check_sums
         (premise_label "d/da of the strided dilated window")
         da_products
@@ -465,8 +476,11 @@ let run_gradients () =
       let c = ndarray [ 1; 2 * n ] c_vals in
       let%op r = a ++ "s, i => s, 2*i+1" in
       let%op loss = (r *. c) ++ "s, o => 0" in
-      Train.set_materialized (grad_of a);
-      let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:[ (grad_of a, Materialize); (grad_of a, Observe) ]
+          ~output_cd_file:false (Context.auto ()) loss
+      in
       pf_all2 "d/da of the stride-and-offset scatter"
         (Context.get_values ctx (grad_of a))
         (Array.init n ~f:(fun i -> c_vals.((2 * i) + 1)))

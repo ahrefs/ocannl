@@ -117,6 +117,7 @@
   stdio
   unix
   config_reads
+  arrayjit.ll_builders
   arrayjit.utils
   arrayjit.ir
   arrayjit.verdict))

@@ -249,9 +249,12 @@ let run_forms () =
       let x = computed [ 1; 8 ] (ramp 8) in
       let w = ndarray [ 3 ] k3 in
       let%cd asn = { sm } =:+ x * w ~logic:"s, 2*o=+1+2*k; k => s, o" in
-      Train.set_materialized sm.Tensor.value;
       let ctx = Context.auto () in
-      let ctx, routine = Context.compile ~name:"cd_padded" ctx asn Ir.Indexing.Empty in
+      let ctx, routine =
+        Context.compile
+          ~requests:[ (sm.Tensor.value, Materialize); (sm.Tensor.value, Observe) ]
+          ~name:"cd_padded" ctx asn Ir.Indexing.Empty
+      in
       let ctx = Context.run ctx routine in
       let got = Exact_sums.get_stored_values ctx sm.Tensor.value in
       matches label ~dims:[| 1; 4 |]
@@ -305,8 +308,6 @@ let gradient ?(reduce = `Sum) ?want label win ~n ~w spec =
         | `Max -> Operation.tropical spec x wt ()
       in
       let%op loss = (r *. c) ++ "s, o => 0" in
-      Train.set_materialized (grad_of x);
-      Train.set_materialized (grad_of wt);
       (* The bitwise premise, from the operands' own data. A sum window's [dx] cell [p] sums [c.(o)
          * w.(k)] over the taps [(o, k)] reading [p], and its [dw] cell [k] sums [c.(o) * x.(the tap
          (o, k))] over [o], a padding tap reading zero; a max window's cells sum [c.(o)] over the
@@ -350,7 +351,17 @@ let gradient ?(reduce = `Sum) ?want label win ~n ~w spec =
         (label ^ ": every partial sum of every d/dw cell is exact in f32")
         dw_products
         ~f:(Ll_test.exact_partials ~sig_bits);
-      let ctx = Train.update_once (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:
+            [
+              (grad_of x, Materialize);
+              (grad_of x, Observe);
+              (grad_of wt, Materialize);
+              (grad_of wt, Observe);
+            ]
+          (Context.auto ()) loss
+      in
       let dx, dw =
         match want with Some want -> want | None -> oracle_grads ~reduce win (ramp n) w
       in
@@ -533,7 +544,6 @@ let unary_gradient ?(reduce = `Sum) label win ~n ~kk build =
       let%op x = src ++ "s, c => s, c" in
       let r = build x in
       let%op loss = (r *. c) ++ "s, o => 0" in
-      Train.set_materialized (grad_of x);
       let w = match reduce with `Sum -> ones kk | `Max -> zeros kk in
       (* The bitwise premise, as [gradient] derives it: the [dx] cell [p] sums [c.(o)] over the taps
          [(o, k)] reading [p] (a sum window), or over the windows whose argmax tap reads it (a max
@@ -558,7 +568,11 @@ let unary_gradient ?(reduce = `Sum) label win ~n ~kk build =
         (label ^ ": every partial sum of every d/dx cell is exact in f32")
         dx_products
         ~f:(Ll_test.exact_partials ~sig_bits);
-      let ctx = Train.update_once (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:[ (grad_of x, Materialize); (grad_of x, Observe) ]
+          (Context.auto ()) loss
+      in
       let dx, _ = oracle_grads ~reduce win (ramp n) w in
       check_sums (premise_label (label ^ ": d/dx")) dx_products (Context.get_values ctx (grad_of x));
       pf_all2 "%s: d/dx" label (Context.get_values ctx (grad_of x)) dx ~f:Float.equal)

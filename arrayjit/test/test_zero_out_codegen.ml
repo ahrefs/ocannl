@@ -22,14 +22,10 @@ let () =
   (* Two local (non-virtual, non-materialized) tensor nodes. Local nodes are the ones whose
      declaration gets [= {0}] when [zero_initialized_by_code] is set. *)
   let make_local id label =
-    let tn =
-      Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
-        ~unpadded_dims:(lazy [| 2 |])
-        ~padding:(lazy None)
-        ()
-    in
-    Tn.update_memory_mode tn Tn.Local (Site "999:test-setup");
-    tn
+    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+      ~unpadded_dims:(lazy [| 2 |])
+      ~padding:(lazy None)
+      ()
   in
   let tn_a = make_local 1 "acc_a" in
   let tn_b = make_local 2 "acc_b" in
@@ -60,7 +56,7 @@ let () =
   let optimized : LL.optimized =
     {
       traced_store;
-      optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
+      optimize_ctx = B.admit ~locals:[ tn_a; tn_b ] (LL.empty_optimize_ctx ());
       llc;
       merge_node = None;
       workgroup_shared = Base.Set.empty (module Tn);

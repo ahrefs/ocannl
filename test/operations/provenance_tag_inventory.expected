@@ -143,14 +143,10 @@ Test tags, spelled `N:test-<reason>` and outside the library's number space:
   49:test-setup
   99:test-setup
   589:test-ll-materialize
-  769:test-setup
   991:test-setup
   992:test-setup
   993:test-setup
   994:test-setup
-  996:test-setup
-  997:test-setup
-  998:test-setup
   999:test-setup
   1000:test-setup
   1000:test-spelling

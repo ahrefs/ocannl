@@ -21,7 +21,11 @@ module Idx = Ir.Indexing
 module LL = Ir.Low_level
 module B = Ll_builders
 
-let make_optimized ?(placements = Tn.Placements.empty) llc tns =
+let make_optimized ?(placements = Tn.Placements.empty) ?(locals = []) llc tns =
+  let requests =
+    List.filter_map tns ~f:(fun tn ->
+        if List.mem locals tn ~equal:Tn.equal then None else Some (tn, Tn.Materialize))
+  in
   let traced_store =
     List.fold tns
       ~init:(Base.Map.empty (module Tn))
@@ -30,7 +34,7 @@ let make_optimized ?(placements = Tn.Placements.empty) llc tns =
   B.sealed
     {
       LL.traced_store;
-      optimize_ctx = { (Ir.Low_level.empty_optimize_ctx ()) with placements };
+      optimize_ctx = B.admit ~requests ~locals { (LL.empty_optimize_ctx ()) with placements };
       llc;
       merge_node = None;
       workgroup_shared = Base.Set.empty (module Tn);
@@ -46,14 +50,10 @@ let make_optimized ?(placements = Tn.Placements.empty) llc tns =
     }
 
 let make_on_device id label =
-  let tn =
-    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
-      ~unpadded_dims:(lazy [| 8 |])
-      ~padding:(lazy None)
-      ()
-  in
-  Tn.update_memory_mode tn Tn.On_device (Site "998:test-setup");
-  tn
+  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+    ~unpadded_dims:(lazy [| 8 |])
+    ~padding:(lazy None)
+    ()
 
 let vec_loop ~axis tn =
   let i = Idx.get_symbol () in
@@ -97,14 +97,10 @@ let () =
 
   (* --- A local (stack-array) node picks up the SIMD alignment attribute. --- *)
   let local =
-    let tn =
-      Tn.create (Tn.Default Ops.single) ~id:3 ~label:(Tn.Label.of_string "scratch")
-        ~unpadded_dims:(lazy [| 8 |])
-        ~padding:(lazy None)
-        ()
-    in
-    Tn.update_memory_mode tn Tn.Local (Site "997:test-setup");
-    tn
+    Tn.create (Tn.Default Ops.single) ~id:3 ~label:(Tn.Label.of_string "scratch")
+      ~unpadded_dims:(lazy [| 8 |])
+      ~padding:(lazy None)
+      ()
   in
   let out3 = make_on_device 4 "out3" in
   let i = Idx.get_symbol () in
@@ -115,7 +111,8 @@ let () =
            B.set out3 [| Idx.Iterator i |] (B.get local [| Idx.Iterator i |]) ))
   in
   let doc3 =
-    compile_with_pure_config ~name:"aligned_local_kernel" (make_optimized llc3 [ local; out3 ])
+    compile_with_pure_config ~name:"aligned_local_kernel"
+      (make_optimized ~locals:[ local ] llc3 [ local; out3 ])
   in
   PPrint.ToChannel.pretty 0.9 100 Stdio.stdout doc3;
   Stdio.printf "\n";
@@ -196,14 +193,10 @@ let () =
      blocks, a fused main loop advancing by 32, a register + lane fold into the accumulator, and a
      serial tail. --- *)
   let make_sized id label dims =
-    let tn =
-      Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
-        ~unpadded_dims:(lazy dims)
-        ~padding:(lazy None)
-        ()
-    in
-    Tn.update_memory_mode tn Tn.On_device (Site "996:test-setup");
-    tn
+    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+      ~unpadded_dims:(lazy dims)
+      ~padding:(lazy None)
+      ()
   in
   let da = make_sized 14 "da" [| 72 |] in
   let db = make_sized 15 "db" [| 72 |] in

@@ -490,7 +490,7 @@ let%expect_test "einsum1 broadcast or sum out prefix axes" =
   let ctx = Context.auto () in
   let hey = TDSL.range_of_shape ~batch_dims:[ 2 ] ~input_dims:[ 3 ] ~output_dims:[ 4 ] () in
   let%op ho = hey ++ "...|i->o => ...|o->i" in
-  let ctx = Train.forward_once ctx ho in
+  let ctx = Train.forward_once ~requests:[ (hey.value, Observe) ] ctx ho in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx ho;
   [%expect
     {|
@@ -777,12 +777,15 @@ let%expect_test "outer_sum simulating axis concatenation" =
   let rk = TDSL.range 6 in
   let%op tk = rk ++ "k=>k2" in
   let positions = TDSL.outer_sum "ijl;kl=>ijkl" (TDSL.outer_sum "il;jl=>ijl" ti tj ()) tk () in
-  Train.set_materialized tk.value;
-  let ctx = Train.forward_once ctx positions in
+  let ctx =
+    Train.forward_once
+      ~requests:[ (ti.value, Observe); (tk.value, Materialize); (tk.value, Observe) ]
+      ctx positions
+  in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx positions;
   [%expect
     {|
-    HERE: test/einsum/einsum_trivia.ml:782:21
+    HERE: test/einsum/einsum_trivia.ml:785:21
     ┌─────────────────────────────┐
     │[9]: + shape 0:4,1:5,2:6,3:3 │
     │┌──────┬──────────────────┐  │
@@ -925,7 +928,7 @@ let%expect_test "outer_sum simulating axis concatenation" =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx ti;
   [%expect
     {|
-    HERE: test/einsum/einsum_trivia.ml:925:21
+    HERE: test/einsum/einsum_trivia.ml:928:21
     ┌───────────────────────────┐
     │[1]: =>_ti shape 0:4,1:3   │
     │┌──────┬──────────────────┐│
@@ -941,7 +944,7 @@ let%expect_test "outer_sum simulating axis concatenation" =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx tk;
   [%expect
     {|
-    HERE: test/einsum/einsum_trivia.ml:941:21
+    HERE: test/einsum/einsum_trivia.ml:944:21
     ┌───────────────────────────┐
     │[7]: =>_tk shape 0:6,1:3   │
     │┌──────┬──────────────────┐│
@@ -971,7 +974,7 @@ let%expect_test "einsum with a leftmost input axis preserved as output axis" =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx c;
   [%expect
     {|
-    HERE: test/einsum/einsum_trivia.ml:971:21
+    HERE: test/einsum/einsum_trivia.ml:974:21
     ┌─────────────────────────────────────────────────────────────────┐
     │[2]: *._c shape 0:3|1:4,2:2                                      │
     │┌──────┬──────────────────┬──────────────────┬──────────────────┐│
@@ -997,7 +1000,7 @@ let%expect_test "einsum permuting two leftmost input axes as output axes" =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx c;
   [%expect
     {|
-    HERE: test/einsum/einsum_trivia.ml:997:21
+    HERE: test/einsum/einsum_trivia.ml:1000:21
     ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
     │[2]: *._c shape 2:4->0:3,1:2                                                                                           │
     │┌──────┬────────────────────────────────────┬────────────────────────────────────┬────────────────────────────────────┐│

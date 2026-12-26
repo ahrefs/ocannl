@@ -15,9 +15,9 @@ let () =
   let%op c = a * b in
   (* d uses c twice => two inline copies => CSE should deduplicate *)
   let%op cse_d = c *. c in
-  Train.set_materialized a.value;
-  Train.set_materialized b.value;
-  let ctx = Train.forward_once ctx cse_d in
+  let ctx =
+    Train.forward_once ~requests:[ (a.value, Materialize); (b.value, Materialize) ] ctx cse_d
+  in
   (* Print numerical result to verify correctness *)
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx cse_d;
   Stdio.printf "\n%!"

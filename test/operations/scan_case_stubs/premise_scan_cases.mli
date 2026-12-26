@@ -1,5 +1,6 @@
 (* Type context for the migration protocol snippet; models only the runtime API it calls. *)
 type node
+type request = Materialize
 
 module Ll_test : sig
   val operand : b:int list -> o:int list -> i:int list -> (int array -> float) -> int array -> float
@@ -56,7 +57,7 @@ module Context : sig
   type code
   type observability = Stored | Recomputable
 
-  val compile : t -> unit -> unit -> t * routine
+  val compile : ?requests:(node * request) list -> t -> unit -> unit -> t * routine
   val lower : t -> unit -> unit -> lowering
   val lowered : lowering -> hand_built
   val rebase_lowering : base:hand_built -> lowering -> lowering

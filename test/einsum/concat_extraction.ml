@@ -102,9 +102,17 @@ let run_case ~label ~layout ~rows ~src ~dst ~offset ~mode make =
           ~output_dims ()
       in
       let%op loss = (t *. w) ++ "...|... => |->0" in
-      Train.set_materialized t.Tensor.value;
-      Train.set_materialized (grad_of x);
-      let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:
+            [
+              (t.Tensor.value, Materialize);
+              (t.Tensor.value, Observe);
+              (grad_of x, Materialize);
+              (grad_of x, Observe);
+            ]
+          ~output_cd_file:false (Context.auto ()) loss
+      in
       let want_dims =
         match (layout, rows) with
         | Trailing, 1 -> [ dst ]
@@ -243,10 +251,19 @@ let () =
           ~output_dims:[ 4 ] ()
       in
       let%op loss = (t *. w) ++ "...|... => |->0" in
-      Train.set_materialized t.Tensor.value;
-      Train.set_materialized (grad_of x1);
-      Train.set_materialized (grad_of x2');
-      let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:
+            [
+              (t.Tensor.value, Materialize);
+              (t.Tensor.value, Observe);
+              (grad_of x1, Materialize);
+              (grad_of x1, Observe);
+              (grad_of x2', Materialize);
+              (grad_of x2', Observe);
+            ]
+          ~output_cd_file:false (Context.auto ()) loss
+      in
       pf_all2 "%s: the forward is the first operand's tail, then the second operand" label
         (Context.get_values ctx t.value)
         [| v1.(1); v1.(2); v2.(0); v2.(1) |]
@@ -274,10 +291,13 @@ let cd_replace ~label ~name ~dst ~offset ~src make =
       let srct =
         NTDSL.init ~l:"cd_src" ~prec:Ir.Ops.single ~o:[ src ] ~f:(fun i -> value i.(0)) ()
       in
-      Train.set_materialized tgt.Tensor.value;
       let comp = make ~tgt ~srct in
       let ctx = Context.auto () in
-      let ctx, routine = Context.compile ~name ctx comp Ir.Indexing.Empty in
+      let ctx, routine =
+        Context.compile
+          ~requests:[ (tgt.Tensor.value, Materialize); (tgt.Tensor.value, Observe) ]
+          ~name ctx comp Ir.Indexing.Empty
+      in
       let ctx = Context.run ctx routine in
       let want =
         Array.init dst ~f:(fun i ->

@@ -98,7 +98,6 @@ let () =
      expensive fissioned GPU steps. *)
   let epochs = 750 in
   let total_steps = epochs * n_batches in
-  Train.every_non_literal_materialized batch_loss;
   (* Accumulate the loss on device so the training loop syncs on the host only once per epoch: a
      per-step [Context.get_values] awaits the whole device, serializing the stream. *)
   let loss_accum = Train.loss_accumulator () in
@@ -107,11 +106,7 @@ let () =
      fewer updates than the original batch-8 recipe. This lenet destabilizes at 0.02+ (loss
      collapses to the uniform-prediction plateau). *)
   let%op learning_rate = 0.018 *. ((1.2 *. !..total_steps) - !@step_n) /. !..total_steps in
-  Train.set_materialized learning_rate.value;
   let sgd = Train.sgd_update ~learning_rate batch_loss in
-
-  (* Ensure we can read loss on host *)
-  Train.set_materialized batch_loss.value;
 
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings batch_loss in
@@ -125,11 +120,16 @@ let () =
      (a step timed on all-zero data inputs poisons parameters with inf/NaN through log 0). *)
   (* The crown and the finals outcome reach stderr through the [train-circles_conv] rule's
      [--ocannl_autotune_log=crown] (gh-ocannl-1718). *)
+  let step_comp = Asgns.sequence [ update; sgd ] in
+  let step_comp =
+    Asgns.with_requests
+      ((learning_rate.value, Ir.Tnode.Materialize)
+      :: Train.materialize_non_literals ~comp:step_comp batch_loss)
+      step_comp
+  in
   let scratch = Train.init_params (Context.auto ()) bindings batch_loss in
   let ctx, sgd_routine =
-    Autotune.tune ~rounds:0 ~seed_block_sizes:[] ~timing_ctx:scratch ctx
-      (Asgns.sequence [ update; sgd ])
-      bindings
+    Autotune.tune ~rounds:0 ~seed_block_sizes:[] ~timing_ctx:scratch ctx step_comp bindings
   in
   let step_ref = IDX.find_exn sgd_routine.Context.bindings step_n in
   step_ref := 0;

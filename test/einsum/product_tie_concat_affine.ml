@@ -29,11 +29,7 @@ let closed_operand dims =
     ~input_dims:[] ~output_dims:dims ()
 
 let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
-
-let values t =
-  Train.set_materialized t.Tensor.value;
-  Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
-
+let values t = Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
 let dims_string ds = "[" ^ String.concat ~sep:"; " (List.map ds ~f:Int.to_string) ^ "]"
 let iota n = Array.init n ~f:Float.of_int
 

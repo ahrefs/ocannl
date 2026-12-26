@@ -152,7 +152,6 @@ let run_cd_comment_block_no_capture () =
   Tensor.unsafe_reinitialize ();
   let __comment_block = NTDSL.ndarray ~label:[ "user_cb" ] [| 31.0 |] ~output_dims:[ 1 ] () in
   let dst = NTDSL.term ~label:[ "dst_cb" ] ~output_dims:[ 1 ] () in
-  Train.set_materialized dst.Tensor.value;
   let%cd c =
     ~~("step" __comment_block;
        dst =: __comment_block)
@@ -170,7 +169,6 @@ let run_cd_comment_block_non_colliding () =
   Tensor.unsafe_reinitialize ();
   let a = NTDSL.ndarray ~label:[ "plain_cb" ] [| 37.0 |] ~output_dims:[ 1 ] () in
   let dst = NTDSL.term ~label:[ "dst_plain_cb" ] ~output_dims:[ 1 ] () in
-  Train.set_materialized dst.Tensor.value;
   let%cd c =
     ~~("step" a;
        dst =: a)

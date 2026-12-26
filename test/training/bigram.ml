@@ -62,7 +62,6 @@ let () =
      autotuner then makes this ~9x faster than the whole-routine default on Metal. (The historical
      FIXME(#344) Metal buffer-argument limit no longer applies: buffers bind through the pooled slot
      table.) *)
-  Train.every_non_literal_materialized batch_loss;
   let update = Train.grad_update batch_loss in
   let%op learning_rate = 1 in
   let sgd = Train.sgd_update ~learning_rate batch_loss in
@@ -76,10 +75,12 @@ let () =
      timing runs cannot perturb the real training state. *)
   (* The crown and the finals outcome reach stderr through the [train-bigram] rule's
      [--ocannl_autotune_log=crown] (gh-ocannl-1718). *)
-  let scratch = Train.init_params (Context.auto ()) bindings batch_loss in
-  let ctx, sgd_step =
-    Autotune.tune ~rounds:0 ~timing_ctx:scratch ctx (Asgns.sequence [ update; sgd ]) bindings
+  let step_comp = Asgns.sequence [ update; sgd ] in
+  let step_comp =
+    Asgns.with_requests (Train.materialize_non_literals ~comp:step_comp batch_loss) step_comp
   in
+  let scratch = Train.init_params (Context.auto ()) bindings batch_loss in
+  let ctx, sgd_step = Autotune.tune ~rounds:0 ~timing_ctx:scratch ctx step_comp bindings in
   (* Train.printf w ~with_grad:false; *)
 
   let open Operation.At in
@@ -129,7 +130,6 @@ let () =
     infer_probs.forward;
     { dice } =: uniform_at !@counter_n
   in
-  Train.set_materialized infer_probs.value;
   let ctx, infer_step = Train.to_routine sgd_step.Context.context bindings infer_step in
   let counter_ref = IDX.find_exn infer_step.Context.bindings counter_n in
   counter_ref := 0;

@@ -115,13 +115,16 @@ let () =
   let total_steps = epochs * n_batches in
   let update = Train.grad_update batch_loss in
   let%op learning_rate = 0.015 *. ((1.2 *. !..total_steps) - !@step_n) /. !..total_steps in
-  Train.set_materialized learning_rate.value;
   let sgd = Train.sgd_update ~learning_rate batch_loss in
-  Train.set_materialized batch_loss.value;
 
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings batch_loss in
-  let ctx, sgd_routine = Train.to_routine ctx bindings (Asgns.sequence [ update; sgd ]) in
+  let ctx, sgd_routine =
+    Train.to_routine
+      ~requests:[ (learning_rate.value, Materialize) ]
+      ctx bindings
+      (Asgns.sequence [ update; sgd ])
+  in
   let step_ref = IDX.find_exn sgd_routine.Context.bindings step_n in
   step_ref := 0;
 
@@ -184,12 +187,11 @@ let () =
     /. !..batch_size
   in
 
-  Train.set_materialized eval_batch_loss.value;
-  Train.set_materialized eval_logits.value;
-
   (* Forward-only routine via %cd .forward -- no grad_update, no sgd_update *)
   let ctx, eval_routine =
-    Train.to_routine sgd_routine.Context.context eval_bindings
+    Train.to_routine
+      ~requests:[ (eval_logits.value, Materialize); (eval_logits.value, Observe) ]
+      sgd_routine.Context.context eval_bindings
       [%cd
         ~~("eval forward";
            eval_batch_loss.forward)]

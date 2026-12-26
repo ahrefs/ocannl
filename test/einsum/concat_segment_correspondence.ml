@@ -32,10 +32,7 @@ let leaf ?(grad_spec = Tensor.Prohibit_grad) ~o ~base () =
 
 let vec ?(base = 1) n = leaf ~o:[ n ] ~base ()
 let open_leaf () = NTDSL.term ~fetch_op:(Constant 2.) ()
-
-let values t =
-  Train.set_materialized t.Tensor.value;
-  Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
+let values t = Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
 
 let capture name n =
   let r = Shape.get_variable_ref name in
@@ -58,9 +55,12 @@ let cd_partial label make =
           ~f:(fun i -> Float.of_int (-100 + i.(0)))
           ()
       in
-      Train.set_materialized tgt.Tensor.value;
       let comp = make tgt (vec 5) in
-      let ctx, routine = Context.compile (Context.cpu ()) comp Ir.Indexing.Empty in
+      let ctx, routine =
+        Context.compile
+          ~requests:[ (tgt.Tensor.value, Materialize); (tgt.Tensor.value, Observe) ]
+          (Context.cpu ()) comp Ir.Indexing.Empty
+      in
       Context.get_values (Context.run ctx routine) tgt.Tensor.value)
     ~want:[| 1.; 2.; -98.; 3.; 4.; 5. |]
 
@@ -164,9 +164,17 @@ let gradient label ~src ~make ~want_forward ~want_grad =
           ~batch_dims:[] ~input_dims:[] ~output_dims:[ dst ] ()
       in
       let%op loss = (t *. w) ++ "...|... => |->0" in
-      Train.set_materialized t.Tensor.value;
-      Train.set_materialized (grad_of x);
-      let ctx = Train.update_once ~output_cd_file:false (Context.cpu ()) loss in
+      let ctx =
+        Train.update_once
+          ~requests:
+            [
+              (t.Tensor.value, Materialize);
+              (t.Tensor.value, Observe);
+              (grad_of x, Materialize);
+              (grad_of x, Observe);
+            ]
+          ~output_cd_file:false (Context.cpu ()) loss
+      in
       pf_close "%s: the forward" label (Context.get_values ctx t.value) want_forward ~tol:(fun _ ->
           0.);
       pf_close "%s: the operand's gradient" label
