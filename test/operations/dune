@@ -8941,6 +8941,7 @@
   mtime.clock.os
   arrayjit.utils
   arrayjit.verdict
+  gc_witness
   ll_test
   arrayjit.context)
  (preprocess

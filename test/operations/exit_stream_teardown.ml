@@ -229,6 +229,50 @@ let device_graph_arm ~rocr_reports_leaks =
       claim
   else p claim (Option.exists cached ~f:(fun n -> n >= 1) && leaks = 0)
 
+(* gh-ocannl-3073: a graph-captured routine dropped before syncing can have its [graph_cache]
+   collected (dropping it from [graph_caches]'s weak registry) while [H.Graph.launch]'s
+   [stream.args_lifetimes] keeps the instantiated [hipGraphExec] alive and promotes it to the major
+   heap. After [Context.sync], the exec sits uncollected until process exit; tracking each
+   instantiated exec directly in the device's weak registry ensures exit teardown still destroys it
+   before the stream. *)
+let device_graph_orphaned_arm ~rocr_reports_leaks =
+  let code, _, out, err =
+    run_child
+      [
+        "device_graph_orphaned";
+        "--ocannl_gpu_graph_capture=true";
+        Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g"
+          Utils.default_exit_stream_teardown_timeout;
+      ]
+  in
+  let backend = backend_of out in
+  let field prefix =
+    String.split_lines out
+    |> List.find_map ~f:(String.chop_prefix ~prefix)
+    |> Option.bind ~f:Int.of_string_opt
+  in
+  let created = field "created graphs: " and cached = field "cached graphs at exit: " in
+  let leaks = leaked_signals err in
+  eprintf
+    "device_graph_orphaned child ran on %s with %s created, %s cached graph(s) at exit; %d signals \
+     reported leaked (not part of the golden)\n\
+     %!"
+    backend
+    (Option.value_map created ~default:"no" ~f:Int.to_string)
+    (Option.value_map cached ~default:"no" ~f:Int.to_string)
+    leaks;
+  p "the orphaned-graph device child exits normally" (code = 0);
+  let claim = "graphs whose cache was collected before exit leave no leaked-signal report" in
+  if not (String.equal backend "hip") then skipped ~backend claim
+  else if not rocr_reports_leaks then
+    skipped ~aggregation:`Environment ~backend:"a ROCr build that does not report leaked signals"
+      claim
+  else
+    p claim
+      (Option.exists created ~f:(fun n -> n >= 1)
+      && Option.equal Int.equal cached (Some 0)
+      && leaks = 0)
+
 let bound_flag = Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g" bound
 
 (* The hung case on the device itself, as far as it can be staged: seconds of work queued and never
@@ -344,5 +388,6 @@ let stand_in_arms () =
 let () =
   let rocr_reports_leaks = device_arms () in
   device_graph_arm ~rocr_reports_leaks;
+  device_graph_orphaned_arm ~rocr_reports_leaks;
   busy_device_arm ();
   stand_in_arms ()

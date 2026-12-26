@@ -923,7 +923,18 @@ configuration.
   (stderr says `still busy`). An instantiated graph that outlives the process brings it back too
   (`seeded_default` on minix printed it with `gpu_graph_capture` on and not off, gh-ocannl-1370),
   so the same teardown first destroys the `hipGraphExec`s graph-captured routines still cache
-  (gh-ocannl-1445, backend-memory.md). CUDA has the same teardown since gh-ocannl-1048 (cudajit
+  (gh-ocannl-1445, backend-memory.md) **and** any instantiated `hipGraphExec` whose `graph_cache`
+  was already garbage-collected while the exec itself survived on the heap (gh-ocannl-3073). That
+  gap made 77-signal warnings reappear whenever a routine was dropped before `Context.sync` (e.g.
+  `Train.forward_once`): `H.Graph.launch` retains the exec in `stream.args_lifetimes`, so a GC can
+  collect `graph_cache` and clear its weak entry from `graph_caches` while promoting the exec to
+  the major heap, where it sits unfinalized through process exit because OCaml does not run GC
+  finalizers at exit. Each HIP `dev` therefore also tracks instantiated `H.Graph.exec` values
+  directly in `dev.graph_execs` (`Backend_impl.Weak_registry.t`): because `hipjit` attaches
+  `Gc.finalise exec_destroy` to each exec, OCaml keeps it reachable in the finalizer queue until
+  its finalizer runs, so the weak entry cannot clear before `hipGraphExecDestroy` has run, and exit
+  teardown destroys every remaining live exec before `H.Stream.destroy` (`H.Graph.exec_destroy` is
+  idempotent for execs already destroyed by `destroy_graphs` or eviction). CUDA has the same teardown since gh-ocannl-1048 (cudajit
   0.9.0's idempotent `Stream.destroy`): graphs, then the stream, per device under the one bound,
   and only once every stream is torn down are registered host arrays unregistered. Its driver
   reports nothing when a stream outlives the process, so `test/operations/exit_stream_teardown`
