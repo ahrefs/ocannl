@@ -102,3 +102,27 @@ all-open mixed pointwise batches sharing a counter still broadcast one block: tr
 all-open first-fixed mixed pointwise batches sharing a counter still broadcast one block: true
 equal cell counts with different ordered axes still broadcast: true
 all-open draw with a conflicting third consumer still broadcasts: true
+batch only, peer last: 1 block cannot serve nine cells: true
+batch only, peer last: names the shared 1 block, demand and remedies: true
+batch only, peer last: 5 blocks cannot serve nine cells: true
+batch only, peer last: names the shared 5 blocks, demand and remedies: true
+batch only, peer last: stated count keeps the range diagnostic: true
+batch only, peer last: separate bits fill nine distinct cells: true
+batch only, peer last: three shared blocks fill nine distinct cells: true
+batch only, peer first: 1 block cannot serve nine cells: true
+batch only, peer first: names the shared 1 block, demand and remedies: true
+batch only, peer first: 5 blocks cannot serve nine cells: true
+batch only, peer first: names the shared 5 blocks, demand and remedies: true
+batch only, peer first: stated count keeps the range diagnostic: true
+batch only, peer first: separate bits fill nine distinct cells: true
+batch only, peer first: three shared blocks fill nine distinct cells: true
+all open, peer last: 1 block cannot serve nine cells: true
+all open, peer last: names the shared 1 block, demand and remedies: true
+all open, peer last: stated count keeps the range diagnostic: true
+all open, peer last: separate bits fill nine distinct cells: true
+all open, peer last: three shared blocks fill nine distinct cells: true
+all open, peer first: 1 block cannot serve nine cells: true
+all open, peer first: names the shared 1 block, demand and remedies: true
+all open, peer first: stated count keeps the range diagnostic: true
+all open, peer first: separate bits fill nine distinct cells: true
+all open, peer first: three shared blocks fill nine distinct cells: true

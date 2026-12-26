@@ -26,14 +26,12 @@ let context () =
   Stdio.eprintf "(not part of the golden) backend: %s\n%!" (Context.backend_name ctx);
   ctx
 
+let observe t = [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ]
+
 let draw_shape_and_values (build : unit -> Tensor.t * Tensor.t) =
   Tensor.unsafe_reinitialize ();
   let u, y = build () in
-  let ctx =
-    Train.forward_once
-      ~requests:[ (u.Tensor.value, Materialize); (u.Tensor.value, Observe) ]
-      (context ()) y
-  in
+  let ctx = Train.forward_once ~requests:(observe u) (context ()) y in
   (u.Tensor.shape, Context.get_values ctx u.Tensor.value)
 
 let draw_of (build : unit -> Tensor.t * Tensor.t) =
@@ -513,3 +511,74 @@ let () =
   in
   p "all-open draw with a conflicting third consumer still broadcasts"
     (shape_matches shape ~b:[] ~i:[ 4 ] ~o:[])
+
+(* The peer fixes the count while the opposite batch markers still wait for closing. *)
+let settled_counter ~all_rows_open ~peer_first source =
+  Tensor.unsafe_reinitialize ();
+  let bits ?output_dims () =
+    let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
+    TDSL.threefry4x32 ~spec:Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
+  in
+  let shared = match source with `Stated -> bits ~output_dims:[ 1 ] () | _ -> bits () in
+  let peer () =
+    let n = match source with `Fits -> 12 | `Double -> 9 | `Shared | `Stated | `Separate -> 4 in
+    let u =
+      TDSL.uint4x32_to_prec_uniform shared ~batch_dims:[ n ] ~input_dims:[] ~output_dims:[] ()
+    in
+    Ir.Tnode.update_prec u.Tensor.value
+      (match source with `Double -> Ir.Ops.double | _ -> Ir.Ops.single);
+    u
+  in
+  let waiter () =
+    let b = match source with `Separate -> bits () | _ -> shared in
+    if all_rows_open then TDSL.uint4x32_to_prec_uniform b ()
+    else TDSL.uint4x32_to_prec_uniform b ~input_dims:[] ~output_dims:[] ()
+  in
+  let u, v =
+    if peer_first then
+      let u = peer () in
+      (u, waiter ())
+    else
+      let v = waiter () in
+      (peer (), v)
+  in
+  Ir.Tnode.update_prec v.Tensor.value Ir.Ops.single;
+  let pair = pointwise_pair v [ 9 ] `Prefix `Suffix in
+  let%op y = u ++ "..b..| => |" + (pair ++ "..b..| => |") in
+  let ctx = Train.forward_once ~requests:(observe v) (context ()) y in
+  let values = Context.get_values ctx v.Tensor.value in
+  shape_matches v.Tensor.shape ~b:[ 9 ] ~o:[] ~i:[] && Array.length values = 9 && unique values = 9
+
+let () =
+  List.iter [ false; true ] ~f:(fun all_rows_open ->
+      List.iter [ false; true ] ~f:(fun peer_first ->
+          let name =
+            Printf.sprintf "%s, peer %s"
+              (if all_rows_open then "all open" else "batch only")
+              (if peer_first then "first" else "last")
+          in
+          let run = settled_counter ~all_rows_open ~peer_first in
+          Verdict.case name @@ fun () ->
+          let refused source =
+            match run source with exception Row.Shape_error (msg, _) -> Some msg | _ -> None
+          in
+          let check source blocks =
+            let msg = refused source in
+            pf "%s: %s cannot serve nine cells" name blocks (Option.is_some msg);
+            let has substring = Option.exists msg ~f:(String.is_substring ~substring) in
+            pf "%s: names the shared %s, demand and remedies" name blocks
+              (has "same blocks" && has "shared counter" && has blocks && has "9 cells"
+             && has "separate bits" && has "match the block counts" && has "same size and precision"
+              )
+          in
+          check `Shared "1 block";
+          (* Equal sizes alone do not suffice: nine doubles take five blocks. With all rows open an
+             extra axis can fit them. *)
+          if not all_rows_open then check `Double "5 blocks";
+          pf "%s: stated count keeps the range diagnostic" name
+            (Option.exists (refused `Stated) ~f:(fun msg ->
+                 String.is_prefix msg
+                   ~prefix:"Total_elems range constraint: no total in 1..4 is a multiple of 9"
+                 && not (String.is_substring msg ~substring:"same blocks")));
+          pf "%s: separate bits fill nine distinct cells" name (run `Separate);
+          pf "%s: three shared blocks fill nine distinct cells" name (run `Fits)))

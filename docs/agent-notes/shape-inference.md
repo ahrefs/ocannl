@@ -1138,7 +1138,11 @@ files.
   `empty_guess`). `TDSL.uniform () ()` then gives exact batch, input
   and output rows matching both equal-marker twins cellwise across `Sum`,
   `Reduce`, early-fixed ranks and simultaneous output demands, while conflicting
-  consumers and shared counters still broadcast.
+  consumers still broadcast.
+  When two incompatible draws reach closing with their shared block counter
+  still open, both broadcast from one block (gh-ocannl-3103). Once a peer
+  settles the counter, the waiting draw's agreed demand stands and a mismatch
+  is refused with a message naming the shared blocks.
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and
@@ -1189,6 +1193,8 @@ files.
   An extra reader outside the operand chain also keeps the old default,
   even without a bound of its own. With `s = stretch u`, reading both
   `s ++ "5 => 0"` and `(s *. 2) ++ "i => 0"` can still refuse three blocks.
+  With two independent three-block draws, `5 => 0` on
+  `stretch u *. stretch w` can still be refused although 12 fits both.
   For `stretch u` at index 0 or 5 and for `stretch u *. 2` or
   `(u *. 2) *. 2` at index 5, two blocks give 8 cells and three give 12.
   With one block, `stretch u` takes 4 cells at indices 0 through 3,
