@@ -192,85 +192,105 @@ let device_arms () =
       p label (off_leaks > 0));
   off_leaks > 0
 
+(* Shared harness for the graph-teardown child modes: runs [mode] with graph capture and exit
+   teardown enabled, parses its reported fields and stderr leak count, and checks both its exit
+   status and its HIP-only leak claim under the same skip gates. *)
+let run_graph_arm ~rocr_reports_leaks ~mode ~exit_claim ~leak_claim ~report ~check =
+  let code, _, out, err =
+    run_child
+      [
+        mode;
+        "--ocannl_gpu_graph_capture=true";
+        Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g"
+          Utils.default_exit_stream_teardown_timeout;
+      ]
+  in
+  let backend = backend_of out in
+  let field prefix = String.split_lines out |> List.find_map ~f:(String.chop_prefix ~prefix) in
+  let int_field prefix = Option.bind (field prefix) ~f:Int.of_string_opt in
+  let leaks = leaked_signals err in
+  report ~backend ~field ~int_field ~leaks;
+  p exit_claim (code = 0);
+  if not (String.equal backend "hip") then skipped ~backend leak_claim
+  else if not rocr_reports_leaks then
+    skipped ~aggregation:`Environment ~backend:"a ROCr build that does not report leaked signals"
+      leak_claim
+  else p leak_claim (check ~field ~int_field ~leaks)
+
+let fmt_opt_int = Option.value_map ~default:"no" ~f:Int.to_string
+
 (* gh-ocannl-1445: a routine whose segments were graph-captured, still cached and unreleased at
    exit. Its instantiated graph used to outlive the process, and on hip that alone brought the
    leaked-signal report back with the stream teardown on (measured for gh-ocannl-1370). The child
    forces capture on, whatever the ambient configuration, and reports how many graphs the backend
    caches, so a clean exit cannot pass for a run that captured nothing. *)
 let device_graph_arm ~rocr_reports_leaks =
-  let code, _, out, err =
-    run_child
-      [
-        "device_graph";
-        "--ocannl_gpu_graph_capture=true";
-        Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g"
-          Utils.default_exit_stream_teardown_timeout;
-      ]
-  in
-  let backend = backend_of out in
-  let cached =
-    String.split_lines out
-    |> List.find_map ~f:(String.chop_prefix ~prefix:"cached graphs at exit: ")
-    |> Option.bind ~f:Int.of_string_opt
-  in
-  let leaks = leaked_signals err in
-  eprintf
-    "device_graph child ran on %s with %s cached graph(s) at exit; %d signals reported leaked (not \
-     part of the golden)\n\
-     %!"
-    backend
-    (Option.value_map cached ~default:"no" ~f:Int.to_string)
-    leaks;
-  p "the graph-capturing device child exits normally" (code = 0);
-  let claim = "graphs still cached at exit leave no leaked-signal report" in
-  if not (String.equal backend "hip") then skipped ~backend claim
-  else if not rocr_reports_leaks then
-    skipped ~aggregation:`Environment ~backend:"a ROCr build that does not report leaked signals"
-      claim
-  else p claim (Option.exists cached ~f:(fun n -> n >= 1) && leaks = 0)
+  run_graph_arm ~rocr_reports_leaks ~mode:"device_graph"
+    ~exit_claim:"the graph-capturing device child exits normally"
+    ~leak_claim:"graphs still cached at exit leave no leaked-signal report"
+    ~report:(fun ~backend ~field:_ ~int_field ~leaks ->
+      let cached = int_field "cached graphs at exit: " in
+      eprintf
+        "device_graph child ran on %s with %s cached graph(s) at exit; %d signals reported leaked \
+         (not part of the golden)\n\
+         %!"
+        backend (fmt_opt_int cached) leaks)
+    ~check:(fun ~field:_ ~int_field ~leaks ->
+      Option.exists (int_field "cached graphs at exit: ") ~f:(fun n -> n >= 1) && leaks = 0)
 
 (* gh-ocannl-3073: a graph-captured routine dropped before syncing can have its [graph_cache]
    collected (dropping it from [graph_caches]'s weak registry) while [H.Graph.launch]'s
    [stream.args_lifetimes] keeps the instantiated [hipGraphExec] alive and promotes it to the major
    heap. After [Context.sync], the exec sits uncollected until process exit; tracking each
    instantiated exec directly in the device's weak registry ensures exit teardown still destroys it
-   before the stream. *)
+   before the stream. Requiring a populated cache before GC and zero explicit destructions rules out
+   a first-launch OOM fallback that already dropped and destroyed the exec. *)
 let device_graph_orphaned_arm ~rocr_reports_leaks =
-  let code, _, out, err =
-    run_child
-      [
-        "device_graph_orphaned";
-        "--ocannl_gpu_graph_capture=true";
-        Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g"
-          Utils.default_exit_stream_teardown_timeout;
-      ]
-  in
-  let backend = backend_of out in
-  let field prefix =
-    String.split_lines out
-    |> List.find_map ~f:(String.chop_prefix ~prefix)
-    |> Option.bind ~f:Int.of_string_opt
-  in
-  let created = field "created graphs: " and cached = field "cached graphs at exit: " in
-  let leaks = leaked_signals err in
-  eprintf
-    "device_graph_orphaned child ran on %s with %s created, %s cached graph(s) at exit; %d signals \
-     reported leaked (not part of the golden)\n\
-     %!"
-    backend
-    (Option.value_map created ~default:"no" ~f:Int.to_string)
-    (Option.value_map cached ~default:"no" ~f:Int.to_string)
-    leaks;
-  p "the orphaned-graph device child exits normally" (code = 0);
-  let claim = "graphs whose cache was collected before exit leave no leaked-signal report" in
-  if not (String.equal backend "hip") then skipped ~backend claim
-  else if not rocr_reports_leaks then
-    skipped ~aggregation:`Environment ~backend:"a ROCr build that does not report leaked signals"
-      claim
-  else
-    p claim
-      (Option.exists created ~f:(fun n -> n >= 1)
-      && Option.equal Int.equal cached (Some 0)
+  run_graph_arm ~rocr_reports_leaks ~mode:"device_graph_orphaned"
+    ~exit_claim:"the orphaned-graph device child exits normally"
+    ~leak_claim:"graphs whose cache was collected before exit leave no leaked-signal report"
+    ~report:(fun ~backend ~field:_ ~int_field ~leaks ->
+      eprintf
+        "device_graph_orphaned child ran on %s with %s created, %s destroyed, %s cached before gc, \
+         %s cached at exit; %d signals reported leaked (not part of the golden)\n\
+         %!"
+        backend
+        (fmt_opt_int (int_field "created graphs: "))
+        (fmt_opt_int (int_field "destroyed graphs before exit: "))
+        (fmt_opt_int (int_field "cached graphs before gc: "))
+        (fmt_opt_int (int_field "cached graphs at exit: "))
+        leaks)
+    ~check:(fun ~field:_ ~int_field ~leaks ->
+      Option.exists (int_field "created graphs: ") ~f:(fun n -> n >= 1)
+      && Option.exists (int_field "cached graphs before gc: ") ~f:(fun n -> n >= 1)
+      && Option.equal Int.equal (int_field "destroyed graphs before exit: ") (Some 0)
+      && Option.equal Int.equal (int_field "cached graphs at exit: ") (Some 0)
+      && leaks = 0)
+
+(* gh-ocannl-3073: if [H.Graph.destroy graph] raises [Sys.Break] right after [H.Graph.instantiate]
+   succeeds, the break must escape [Context.run] and the instantiated exec — already registered in
+   [device.dev.graph_execs] before template cleanup — must still be destroyed at process exit. *)
+let device_graph_template_interrupt_arm ~rocr_reports_leaks =
+  run_graph_arm ~rocr_reports_leaks ~mode:"device_graph_template_interrupt"
+    ~exit_claim:"the template-interrupt graph device child exits normally"
+    ~leak_claim:
+      "a Break during template destruction still tears down the instantiated graph at exit"
+    ~report:(fun ~backend ~field ~int_field ~leaks ->
+      eprintf
+        "device_graph_template_interrupt child ran on %s (interrupt=%s) with %s created, %s \
+         destroyed, %s cached at exit; %d signals reported leaked (not part of the golden)\n\
+         %!"
+        backend
+        (Option.value (field "interrupt outcome: ") ~default:"none")
+        (fmt_opt_int (int_field "created graphs: "))
+        (fmt_opt_int (int_field "destroyed graphs before exit: "))
+        (fmt_opt_int (int_field "cached graphs at exit: "))
+        leaks)
+    ~check:(fun ~field ~int_field ~leaks ->
+      Option.equal String.equal (field "interrupt outcome: ") (Some "break_escaped")
+      && Option.exists (int_field "created graphs: ") ~f:(fun n -> n >= 1)
+      && Option.equal Int.equal (int_field "destroyed graphs before exit: ") (Some 0)
+      && Option.equal Int.equal (int_field "cached graphs at exit: ") (Some 0)
       && leaks = 0)
 
 let bound_flag = Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g" bound
@@ -389,5 +409,6 @@ let () =
   let rocr_reports_leaks = device_arms () in
   device_graph_arm ~rocr_reports_leaks;
   device_graph_orphaned_arm ~rocr_reports_leaks;
+  device_graph_template_interrupt_arm ~rocr_reports_leaks;
   busy_device_arm ();
   stand_in_arms ()

@@ -8942,6 +8942,7 @@
   arrayjit.utils
   arrayjit.verdict
   gc_witness
+  interrupt_sweep
   ll_test
   arrayjit.context)
  (preprocess

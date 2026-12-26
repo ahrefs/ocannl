@@ -2378,19 +2378,21 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         in
         (* Instantiation gets the launches' back-off too: on CUDA it is where a graph's kernels
            first reserve their local memory (gh-ocannl-1872), and HIP is held to the same shape. *)
-        let exec =
-          Exn.protect
-            ~f:(fun () ->
-              Resource_fault_injection.hit ~artifact Graph_capture_instantiate;
-              launch_with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
-                ~scratch:(lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks)))
-                (fun () -> H.Graph.instantiate graph))
-            ~finally:(fun () -> H.Graph.destroy graph)
-        in
-        (* gh-ocannl-3073: track the instantiated exec itself, not only its [graph_cache], so
-           process-exit teardown still destroys an exec whose cache was collected before exit. *)
-        Backend_impl.Weak_registry.register device.dev.graph_execs exec;
-        exec
+        Exn.protect
+          ~f:(fun () ->
+            Resource_fault_injection.hit ~artifact Graph_capture_instantiate;
+            launch_with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
+              ~scratch:(lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks)))
+              (fun () ->
+                let exec = H.Graph.instantiate graph in
+                (* gh-ocannl-3073: count and register the instantiated exec immediately, before
+                   [H.Graph.destroy graph] in [finally] can raise (e.g. [Sys.Break]), so an
+                   interrupted template destroy cannot orphan the exec outside
+                   [device.dev.graph_execs]. *)
+                Atomic.incr graph_execs_created;
+                Backend_impl.Weak_registry.register device.dev.graph_execs exec;
+                exec))
+          ~finally:(fun () -> H.Graph.destroy graph)
       in
       Some
         ( Task.Task
@@ -2411,7 +2413,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                         | None -> (
                             match capture ~key () with
                             | exec ->
-                                Atomic.incr graph_execs_created;
                                 if Queue.length order >= max_cached_graphs then (
                                   let victim = Queue.dequeue_exn order in
                                   (* The evicted exec may still have a pending launch on the

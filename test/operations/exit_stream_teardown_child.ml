@@ -22,6 +22,11 @@
    itself survives on the heap past [Context.sync] until exit. The HIP exit teardown must still
    destroy that orphaned exec before destroying the stream.
 
+   [device_graph_template_interrupt] (gh-ocannl-3073) injects [Sys.Break] during the
+   post-instantiate [H.Graph.destroy] template cleanup via [Interrupt_sweep.run_point]. The break
+   must escape [Context.run], leaving the exec uncached, and HIP's exit teardown must still destroy
+   it from the device's direct exec registry before destroying the stream.
+
    [never_idle] and [never_idle_raise] open no device. They run [Utils.bounded_exit_teardown] from
    an [at_exit] handler over a stand-in stream that never becomes idle and whose teardown would hang
    for an hour; the second then ends on an uncaught exception, which OCaml runs [at_exit] for too.
@@ -175,18 +180,49 @@ let () =
       let ctx0 = Context.auto () in
       let run_and_drop () =
         let ctx, routine = Context.compile ctx0 (fissioned_chain ()) Ir.Indexing.Empty in
-        (* Capture, instantiate and launch once, then drop both [ctx] (which holds the routine's
-           release hook referencing [graph_cache]) and [routine] before syncing, so the stream's
-           [args_lifetimes] keeps the exec reachable across GC while [graph_cache] is collected. *)
-        ignore (Context.run ctx routine : Context.t)
+        (* Capture, instantiate and launch once; verify the cache is populated while [ctx] and
+           [routine] are still rooted (ruling out a first-launch OOM fallback that already destroyed
+           the exec), then drop both before syncing so the stream's [args_lifetimes] keeps the exec
+           reachable across GC while [graph_cache] is collected. *)
+        let ctx = Context.run ctx routine in
+        let cached_before = debug_field ctx "live_graph_execs" in
+        ignore (Stdlib.Sys.opaque_identity (ctx, routine) : Context.t * Context.routine);
+        cached_before
       in
-      run_and_drop ();
+      let cached_before = run_and_drop () in
       Gc_witness.settle ();
       Context.sync ctx0;
       let created = debug_field ctx0 "graph_execs_created" in
+      let destroyed = debug_field ctx0 "graph_execs_destroyed" in
       let cached = debug_field ctx0 "live_graph_execs" in
       Stdio.printf "backend: %s\n%!" (Context.backend_name ctx0);
       Stdio.printf "created graphs: %s\n%!" (Option.value created ~default:"none");
+      Stdio.printf "destroyed graphs before exit: %s\n%!" (Option.value destroyed ~default:"none");
+      Stdio.printf "cached graphs before gc: %s\n%!" (Option.value cached_before ~default:"none");
+      Stdio.printf "cached graphs at exit: %s\n%!" (Option.value cached ~default:"none")
+  | Some "device_graph_template_interrupt" ->
+      Tensor.unsafe_reinitialize ();
+      let ctx0 = Context.auto () in
+      let ctx, routine = Context.compile ctx0 (fissioned_chain ()) Ir.Indexing.Empty in
+      let within frames = List.exists frames ~f:(String.is_substring ~substring:"Graph.destroy") in
+      let r =
+        Interrupt_sweep.run_point ~within ~k:1 (fun () ->
+            ignore (Context.run ctx routine : Context.t))
+      in
+      Context.sync ctx0;
+      let created = debug_field ctx0 "graph_execs_created" in
+      let destroyed = debug_field ctx0 "graph_execs_destroyed" in
+      let cached = debug_field ctx0 "live_graph_execs" in
+      let interrupt_outcome =
+        match (r.fired, r.escaped) with
+        | true, true -> "break_escaped"
+        | true, false -> "break_swallowed"
+        | false, _ -> "not_fired"
+      in
+      Stdio.printf "backend: %s\n%!" (Context.backend_name ctx0);
+      Stdio.printf "interrupt outcome: %s\n%!" interrupt_outcome;
+      Stdio.printf "created graphs: %s\n%!" (Option.value created ~default:"none");
+      Stdio.printf "destroyed graphs before exit: %s\n%!" (Option.value destroyed ~default:"none");
       Stdio.printf "cached graphs at exit: %s\n%!" (Option.value cached ~default:"none")
   | Some "never_idle" -> stand_in ~idle:false ()
   | Some "two_never_idle" -> stand_in ~count:2 ~idle:false ()
@@ -197,4 +233,4 @@ let () =
   | _ ->
       failwith
         "exit_stream_teardown_child: expected \
-         device|device_busy|device_graph|device_graph_orphaned|never_idle|two_never_idle|never_idle_raise|idle"
+         device|device_busy|device_graph|device_graph_orphaned|device_graph_template_interrupt|never_idle|two_never_idle|never_idle_raise|idle"
