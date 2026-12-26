@@ -2972,7 +2972,12 @@ files.
   The outer transfers split scratch columns across workgroup lanes, including the last partial
   group (gh-ocannl-1786). A fused tail follows the store inside its guards. The coverage and
   dependence proofs use the exact logical width. A hand-blocked multi-chunk partial tile keeps
-  its lane-zero store where independent hardware ranges could overlap the next block.
+  its lane-zero store where independent hardware ranges could overlap the next block. On Metal
+  (`mac-studio`, M4 Max), exclusive ABBA/BAAB replays at `1963426409bda758bf8d8923851844d91a40f844`
+  (`43c9d470c` vs `d4378d5a6`) kept the split faster on both masked depth-2 fused cells (`lenet`
+  `u7` conv: +0.124% sync / +0.185% queued, 5/6 and 6/6 blocks; `cifar_resnet` `u62` matmul, since
+  every `cifar_resnet` convolution's output dimensions are multiples of 8, leaving no masked
+  accumulator: +1.884% sync / +1.803% queued, 6/6 blocks).
   Padded matmul depth twins need a second inner K block to prefetch, even under a repeating outer
   reduction. A padded conv depth twin, reduction-only pads included, needs a repeating kernel-window
   loop.

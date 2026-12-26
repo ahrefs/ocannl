@@ -6,6 +6,12 @@
 
 empty_reach
 
+seed_members() {
+  local m
+  for m do printf '#!/bin/sh\n:\n' >"$R/$m"; done
+  commit_on base && git -C "$R" branch -f side HEAD
+}
+
 # Scoped owed Linux shell leg (gh-ocannl-2414): on non-Linux hosts, a head-side change to a
 # `*.sh` reached by the harness census or a sweep-driver rule owes a Linux shell-leg record;
 # Linux satisfies it by itself; non-shell edits and unreached/non-sweep scripts owe nothing new.
@@ -16,6 +22,8 @@ linux_shell_leg() {
   cp "$HERE/linux-shell-leg.sh" "$R/tools/" || { harness_abandon 'could not copy linux-shell-leg.sh'; return; }
   hook=$(sed -n 's/^owed-record //p' "$HERE/../.github/fleet-leg")
   cp "$HERE/../$hook" "$R/tools/" || { harness_abandon 'could not copy owed-run-report.sh'; return; }
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-one.sh"
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-two.sh"
   printf '%s\n' tools/test-one.sh tools/test-two.sh >"$TMP/ls-manifest"
   commit_on base && git -C "$R" branch -f side HEAD || { harness_abandon 'could not seed linux-shell base'; return; }
   first x.ml && commit_on base
@@ -287,6 +295,23 @@ owed-run: v2 linux-shell head=$head_sha writer=record exit=0 clean=yes os=Linux 
     report 0 'a base-added harness member absent from the PR head collapses to linux:harnesses and --all-harnesses'
   else report 1 'a base-added harness member absent from the PR head collapses to linux:harnesses and --all-harnesses' "exit $rc; $(cat "$TMP/out")"; fi
 
+  # 11b. Failed merged-tree HEAD:$m lookup while $head:$m is readable collapses to linux:harnesses (gh-ocannl-3015).
+  fixture linux-shell-missing-head-obj
+  seed_members tools/test-one.sh tools/test-two.sh
+  git -C "$R" checkout -q base && git -C "$R" rm -q tools/test-one.sh && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
+  if git -C "$R" cat-file -e 'HEAD:tools/test-one.sh' 2>/dev/null ||
+     ! git -C "$R" cat-file -e 'HEAD^2:tools/test-one.sh' 2>/dev/null; then
+    harness_abandon 'linux-shell-missing-head-obj fixture did not produce unreadable HEAD:tools/test-one.sh with readable HEAD^2:tools/test-one.sh'
+    return
+  fi
+  printf '%s\ttools/test-one.sh\n' tools/sub/a.sh >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out" &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses'; then
+    report 0 'a failed merged-tree HEAD member lookup with readable PR head member collapses to linux:harnesses and --all-harnesses'
+  else report 1 'a failed merged-tree HEAD member lookup with readable PR head member collapses to linux:harnesses and --all-harnesses' "exit $rc; $(cat "$TMP/out")"; fi
+
   # 12. Base-side rename to *.sh queries sweep-driver reach for the renamed path and preserves
   #     literal-dependency evidence emitted solely by that rename query to cover the script.
   fixture linux-shell-rename
@@ -324,6 +349,7 @@ build --root . -j 4 @test/operations/runtest-sweep_harness" ] &&
   else report 1 'a base-side quoted non-shell path owes no Linux leg for a non-shell PR on Darwin' "exit $rc; $(cat "$TMP/out")"; fi
 
   fixture linux-shell-quoted-clean-sh
+  seed_members tools/test-one.sh tools/test-two.sh
   git -C "$R" checkout -q base && printf 'q\n' >"$R/\"quoted\".txt" && commit_on base
   git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
   q_head=$(git -C "$R" rev-parse 'HEAD^2')
@@ -371,7 +397,7 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
     fixture "linux-shell-tools-$ext"
     mkdir -p "$R/tools/sub"
     printf '1\n2\n3\n4\n5\n6\n' >"$R/$ext_path"
-    commit_on base && git -C "$R" branch -f side HEAD
+    seed_members tools/test-one.sh tools/test-two.sh
     first x.ml && commit_on base
     git -C "$R" checkout -q side && last "$ext_path" && commit_on side && merge_side
     printf '%s\ttools/test-one.sh\n' "$ext_path" >"$TMP/reach"
@@ -434,6 +460,7 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
 
     # Base-side rename to tools/*.pl / tools/*.py queries both census and sweep-driver reach.
     fixture "linux-shell-rename-$ext"
+    seed_members tools/test-one.sh tools/test-two.sh
     git -C "$R" checkout -q base && git -C "$R" mv r.txt "tools/sub/renamed.$ext" && commit_on base
     git -C "$R" checkout -q side && last r.txt && commit_on side && merge_side
     printf '%s\ttools/test-one.sh\n' "tools/sub/renamed.$ext" >"$TMP/reach"
@@ -465,7 +492,7 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
   fixture linux-shell-quoted-clean-pl
   mkdir -p "$R/tools/sub"
   printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/sub/helper.pl"
-  commit_on base && git -C "$R" branch -f side HEAD
+  seed_members tools/test-one.sh tools/test-two.sh
   git -C "$R" checkout -q base && printf 'q\n' >"$R/\"quoted\".txt" && commit_on base
   git -C "$R" checkout -q side && last tools/sub/helper.pl && commit_on side && merge_side
   printf '%s\ttools/test-one.sh\n' tools/sub/helper.pl >"$TMP/reach"
@@ -870,6 +897,8 @@ cross_sweep_leg() {
   mkdir -p "$R/ops"
   printf '1\n2\n3\n4\n5\n6\n' >"$R/$SWEEP_P"
   printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/unmapped.sh"
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-one.sh"
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-two.sh"
   git -C "$R" add -A && git -C "$R" commit -q -m 'seed fixture scripts' && git -C "$R" branch -f side
   first x.ml && commit_on base
   git -C "$R" checkout -q side && last "$SWEEP_P" && last tools/sub/a.sh && commit_on side && merge_side

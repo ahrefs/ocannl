@@ -341,6 +341,9 @@ EOF
 fi
 if harness_leg 'test-reach cache reuses matching candidate reach and checks owed records afresh #reach-cache'; then
   fixture reach-cache
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-one.sh"
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-two.sh"
+  commit_on base && git -C "$R" branch -f side HEAD
   printf 'fixture-ignored.cfg\n' >"$R/.gitignore"
   commit_on base
   rc_base=$(git -C "$R" rev-parse HEAD)

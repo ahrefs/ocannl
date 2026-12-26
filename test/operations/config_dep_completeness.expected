@@ -29,7 +29,7 @@ test/einsum/dune: tests, inline-test libraries, exe-running rules
 test/gpt2/dune: tests, exe-running rules
 test/metal_probe/dune: nothing that runs a test executable
 test/operations/atomic_file_rename_scan_fixture/dune: tests, exe-running rules
-test/operations/dune: tests, inline-test libraries, exe-running rules, exempt rules (gen_codec_header.exe, python3, handed %{dep:../../benchmarks/config_records.py}, python3, handed %{dep:bench_line_readers.py}, ../.., python3, handed %{dep:bin_cells.py}, %{dep:../../benchmarks/bin_cells.py}, %{dep:bin_cells_probe.exe}, %{dep:bench_design.expected}, python3, handed %{dep:gh1002_kernels.py}, %{dep:../../benchmarks/gh1002_cells.py}, python3, handed %{dep:gh1133_summary.py}, %{dep:../../benchmarks/gh1133_summary.py}, python3, handed %{dep:gpu_cotenants.py}, %{dep:../../benchmarks/gpu_cotenants.py}, python3, handed %{dep:kernel_attribution.py}, %{dep:../../benchmarks/kernel_attribution.py}, python3, handed %{dep:tune_ship_substituted.py}, ../..)
+test/operations/dune: tests, inline-test libraries, exe-running rules, exempt rules (gen_codec_header.exe, python3, handed %{dep:../../benchmarks/config_records.py}, python3, handed %{dep:bench_line_readers.py}, ../.., python3, handed %{dep:bin_cells.py}, %{dep:../../benchmarks/bin_cells.py}, %{dep:bin_cells_probe.exe}, %{dep:bench_design.expected}, python3, handed %{dep:gh1002_kernels.py}, %{dep:../../benchmarks/gh1002_cells.py}, python3, handed %{dep:gh1133_summary.py}, %{dep:../../benchmarks/gh1133_summary.py}, python3, handed %{dep:gpu_cotenants.py}, %{dep:../../benchmarks/gpu_cotenants.py}, python3, handed %{dep:kernel_attribution.py}, %{dep:../../benchmarks/kernel_attribution.py}, python3, handed %{dep:tune_ship_substituted.py}, ../..), exempt tests (shape_private_compile_control, terminal_slice_compile_control)
 test/operations/profiles/dune: tests, exe-running rules
 test/operations/startup_streams/dune: tests, exe-running rules
 test/operations/unused_compiler_deps_fixtures/dune: nothing that runs a test executable
@@ -43,9 +43,9 @@ Stanza kinds that cannot: executable, executables, copy_files, copy_files#, inst
 Actions that execute a program: run, dynamic-run, system, bash.
 Actions that do not: progn, concurrent, chdir, setenv, with-stdout-to, with-stderr-to, with-outputs-to, with-stdin-from, with-accepted-exit-codes, ignore-stdout, ignore-stderr, ignore-outputs, no-infer, echo, write-file, cat, copy, copy#, copy-and-add-line-directive, diff, diff?, cmp, pipe-stdout, pipe-stderr, pipe-outputs, format-dune-file, or, and, not. Anything else fails above.
 
-The ambient environment (gh-ocannl-1149) reaches a run through a copy of test/config/ambient/ocannl_config, which every rule depending on it in these directories reads: bin, test/einsum, test/gpt2, test/operations, test/operations/atomic_file_rename_scan_fixture, test/ppx, test/training; or through `ocannl_ambient` itself, depended on beside a configuration checked in, copied from test/config into: arrayjit/test, test/operations/profiles, test/operations/startup_streams.
+The ambient environment (gh-ocannl-1149) reaches a run through a copy of test/config/ambient/ocannl_config, which every stanza depending on it in these directories reads: bin, test/einsum, test/gpt2, test/operations, test/operations/atomic_file_rename_scan_fixture, test/ppx, test/training; or through `ocannl_ambient` itself, depended on beside a configuration checked in, copied from test/config into: arrayjit/test, test/operations/profiles, test/operations/startup_streams.
 
-Exempt from the dependency, running an executable that reads no configuration:
+Exempt rules, running an executable that reads no configuration:
   test/operations:python3, handed %{dep:gh1133_summary.py}, %{dep:../../benchmarks/gh1133_summary.py} -- the training-table report controls import only the stdlib Python summary module and launch no OCANNL executable, so no configuration reader is in reach
   test/operations:python3, handed %{dep:gh1002_kernels.py}, %{dep:../../benchmarks/gh1002_cells.py} -- the kernel-table controls import only Python modules and parse synthetic stderr; they launch no OCANNL executable and read no OCANNL configuration
   test/operations:python3, handed %{dep:kernel_attribution.py}, %{dep:../../benchmarks/kernel_attribution.py} -- the kprof attribution controls (gh-ocannl-1347) import only Python modules and join synthetic traces; they launch no OCANNL executable and read no OCANNL configuration
@@ -61,6 +61,10 @@ Exempt from the dependency, running an executable that reads no configuration:
   benchmarks/runners/ocannl:metal_queue_probe.exe -- the standalone Metal queue probe, run on `@bin-smoke` as the bindings' runtime canary (gh-ocannl-905): it links `metal`, `ctypes` and `unix` and no arrayjit at all -- no configuration reader, so no `ocannl_config` can reach what it does
   benchmarks:python3, handed %{dep:test_orchestrate.py} -- the benchmark orchestrator's unit tests import Python modules and run drivers with stub benchmarks. No OCANNL executable or configuration reader is in reach
   benchmarks:python3, handed %{dep:test_orchestrate.py}, %{shell_drivers} -- the benchmark orchestrator's unit tests import Python modules and run drivers with stub benchmarks. No OCANNL executable or configuration reader is in reach
+
+Exempt `(test)`/`(tests)` stanzas whose executable reads no configuration:
+  test/operations:shape_private_compile_control -- invokes ocamlc on interface and in-file-seal snippets (gh-ocannl-3030); links only base, stdio, compiler-libs.common and compile_control (fresh_process, arrayjit.verdict, unix) -- no arrayjit.utils or configuration reader
+  test/operations:terminal_slice_compile_control -- invokes ocamlc on Tensor, Shape and Ir interface snippets (gh-ocannl-3030); links only base and compile_control (stdio, unix, fresh_process, arrayjit.verdict) -- no arrayjit.utils or configuration reader
 
 the scan places every test stanza, inline-test library and run executable the dune sources show: true
 that floor applies to more than one dune file: true
