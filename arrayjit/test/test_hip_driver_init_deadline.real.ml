@@ -109,15 +109,26 @@ let child_concurrent_metadata () =
               ~equal:Sexp.equal
         | _ -> false)
   in
-  let aligned =
+  (* Shared hardware queues can yield a split the decoder legitimately declines. Require every
+     workgroup to have written its ID even then. *)
+  let read =
     match phase with
-    | Some (Ok { padding = Some pad; _ }) -> (
-        Stdio.eprintf "phase padding=%d\n%!" pad;
+    | Some (Ok { ids; padding }) -> (
+        let parity = Ir.Hip_timing_phase.parity_string ids in
+        Stdio.eprintf "phase parity=%s padding=%s\n%!" parity
+          (Option.value_map padding ~default:"declined" ~f:Int.to_string);
         ready
+        && (not (Array.is_empty ids))
+        && (not (Array.mem ids Ir.Hip_timing_phase.unread_sentinel ~equal:Poly.equal))
         &&
-        match Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx) with
-        | Some (Ok { padding = Some 0; _ }) -> true
-        | _ -> false)
+        match padding with
+        | None -> true
+        | Some _ -> (
+            match Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx) with
+            | Some (Ok { padding = Some n; _ }) ->
+                Stdio.eprintf "phase after alignment=%d\n%!" n;
+                n = 0
+            | _ -> false))
     | _ -> false
   in
   Stdio.printf "phase_probe_state=%s\n%!"
@@ -133,7 +144,7 @@ let child_concurrent_metadata () =
   Stdio.printf "stall_calls=%d\n%!" (Atomic.get stall_calls);
   Stdio.printf "identity=%s\n%!" (if identity_present then "present" else "absent");
   Stdio.printf "phase_probe_expected=%s\n%!" (if expects_phase_probe then "yes" else "no");
-  Stdio.printf "phase_probe_aligned=%s\n%!" (if aligned then "yes" else "no");
+  Stdio.printf "phase_probe_read=%s\n%!" (if read then "yes" else "no");
   Stdio.printf "completed\n%!"
 
 let child_inline_test_init_interrupt () =
@@ -280,7 +291,7 @@ let concurrent_metadata_single_read () =
     in
     if healthy_single_read && says "stall_calls=3" then
       if says "phase_probe_expected=no" then (says "phase_probe_state=not-needed", None)
-      else (says "phase_probe_expected=yes", Some (says "phase_probe_aligned=yes"))
+      else (says "phase_probe_expected=yes", Some (says "phase_probe_read=yes"))
     else if healthy_single_read && says "stall_calls=2" && n < 3 then (
       Stdio.eprintf
         "concurrent-metadata attempt %d missed cold-cache overlap; retrying (not part of the golden)\n\

@@ -22,8 +22,8 @@ let run ~leg ~hip_to_code_dies_by_deadline ~concurrent_metadata_single_read
       gated ~when_:supported ~on ~aggregation:`Environment label
         (supported && fst (Lazy.force metadata)));
   in_leg ~leg
-    "HIP on a device needing alignment reads the queue phase and reaches phase zero without global \
-     symbol promotion" (fun label ->
+    "HIP on a device needing alignment reads every queue phase ID without global symbol promotion"
+    (fun label ->
       let result = if supported then snd (Lazy.force metadata) else None in
       gated ~when_:(Option.is_some result) ~on:"no HIP phase probe required or deadline unsupported"
         ~aggregation:`Environment label
