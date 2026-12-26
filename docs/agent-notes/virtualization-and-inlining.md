@@ -216,8 +216,9 @@ files.
   the schedule's recognizers then see; the renderer can still drop it, next entry.
 - **Agreeing precisions are not a typed value** (gh-ocannl-1958, gh-ocannl-2045). A scope of the
   slot's own precision still converts where its value renders as another C type.
-  `Low_level.typed_at` owns that list, and both collapses ask it: cc's `Tanh_approx` uses `tanhf`, a
-  float at double, and the Threefry operators return packed integers rather than a float.
+  `Low_level.typed_at` owns that list, and both collapses ask it: nonfinite C literals have type
+  `float` even at double, and the Threefry operators return packed integers. On cc, `Tanh_approx`
+  uses `tanh` at double and `tanhf` at single compute precision (gh-ocannl-3120).
   `Recip`, `Recip_sqrt`, `Not` and the gates render in their arithmetic precision's numeric
   type on every dialect; cc's literal spelling and gate blend share `Ops.c_float_literal`.
   Floating `Not` is numeric too: Metal converts its boolean result, CUDA/HIP f32 uses float
@@ -955,8 +956,9 @@ files.
   consumer shut-gate cases; `where_elision_types.ml`, integer/half parity and one-pass nested
   gates); `preserves_elision_types` checks `float_valued` only on integer slots,
   `mentions_rng_conversion` unconditionally, and C-type promotion (`typed_at_slot` / `c_int_typed` /
-  `renders_no_wider`) so erasing a dead arm or shut gate operand never promotes a C-`int` or
-  `tanhf`-typed expression to its slot's C type; `fold_llc`'s `Where` folds apply the same rule,
+  `renders_no_wider`) so erasing a dead arm or shut gate operand preserves the width of an
+  expression over C-`int` truths or `float`-typed nonfinite literals. `fold_llc`'s `Where` folds
+  apply the same rule,
   preserve typing and RNG properties across child simplification (`preserve_where_arm`), and keep
   the replaced `Where`'s annotation for heterogeneous consumers. A runtime-dependent gate or an
   erasure that would change integer float-promotion, C-type promotion, or RNG store-width pinning

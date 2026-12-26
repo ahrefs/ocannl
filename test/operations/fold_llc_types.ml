@@ -22,11 +22,11 @@
    ([preserve_c_type = false] only at store roots, [If]/[Where] conditions, [And]/[Or] operands,
    [Not] at float slots, and transparent [Arg1]/[Arg2]/[Identity] wrappers): at [single]
    (cc/CUDA/HIP), [(1 < 2) / denom], [(i < dim) / denom], [((0 <= i) && (i < dim)) / denom], and
-   [((x < y) * 1.) / (denom * 1.)] keep their C arithmetic promotion; at [double] (cc), [Tanh_approx
-   x + (1 < 2)] and [Tanh_approx x + (i < dim)] stay [float]-promoted; at [uint32], [-(1 < 2) /
-   denom] and unsigned widening under [Tanh_approx] / [Sin] / [Mul3] preserve signedness; while
-   truth-only contexts ([If], [Where] conditions, direct comparison stores, and typed-operand
-   identities) continue to fold.
+   [((x < y) * 1.) / (denom * 1.)] keep their C arithmetic promotion; at [double], [Tanh_approx x +
+   (1 < 2)] and [Tanh_approx x + (i < dim)] retain the tiny addend; at [uint32], [-(1 < 2) / denom]
+   and unsigned widening under [Tanh_approx] / [Sin] / [Mul3] preserve signedness; while truth-only
+   contexts ([If], [Where] conditions, direct comparison stores, and typed-operand identities)
+   continue to fold.
 
    4. [try_interval_fold] keeps [mentions_rng_conversion] on [And (0, draw)] and [Or (1, draw)]
    (including at truth-only positions), and declined interval folds leave proposed node bounds in
@@ -60,12 +60,6 @@ let signed_zero_leg =
 
 let metal_leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
 let cc_leg = Verdict.leg ~when_:(String.equal backend_name "cc") ~on:backend_name ()
-
-let gpu_f64_leg =
-  Verdict.leg
-    ~when_:(String.equal backend_name "cuda" || String.equal backend_name "hip")
-    ~on:backend_name ()
-
 let dim = 4
 let next_first_id = ref 29460
 
@@ -123,14 +117,14 @@ let raw_carrier ~out ins =
 let check_differential ~label ~name ~prec ?in_precs ~make_rhs ~seed_vals ~expected
     ?(check_worked = true) ?(transform_opt = Fn.id) ?(check_opt = fun ~target:_ _ -> ())
     ?(c_int_worked = false) ?(cc_only_worked = false) ?(signed_zero_worked = false) ?expected_metal
-    ?expected_gpu_f64 () =
+    () =
   let px, py, pz = Option.value in_precs ~default:(prec, prec, prec) in
   let x = fresh_node ~prec:px (name ^ "_x")
   and y = fresh_node ~prec:py (name ^ "_y")
   and z = fresh_node ~prec:pz (name ^ "_z")
   and out_opt = fresh_node ~prec (name ^ "_out_opt")
   and out_raw = fresh_node ~prec (name ^ "_out_raw") in
-  List.iter [ x; y; z; out_opt; out_raw ] ~f:materialize;
+  let requests out = List.concat_map [ x; y; z; out ] ~f:stored in
   let build out =
     let s = sym () in
     let at = [| iter s |] in
@@ -138,10 +132,12 @@ let check_differential ~label ~name ~prec ?in_precs ~make_rhs ~seed_vals ~expect
   in
   let code_opt = transform_opt (build out_opt) in
   let code_raw = build out_raw in
-  let o_opt = optimize ~name:(name ^ "_opt") code_opt in
+  let o_opt = optimize ~requests:(requests out_opt) ~name:(name ^ "_opt") code_opt in
   check_opt ~target:out_opt o_opt;
   let o_raw =
-    optimize_scoped ~name:(name ^ "_raw") ~raw:(raw_carrier ~out:out_raw [ x; y; z ]) code_raw
+    optimize_scoped ~requests:(requests out_raw) ~name:(name ^ "_raw")
+      ~raw:(raw_carrier ~out:out_raw [ x; y; z ])
+      code_raw
   in
   let sx, sy, sz = seed_vals in
   let is_f64 = Ops.equal_prec prec Ops.double in
@@ -160,15 +156,8 @@ let check_differential ~label ~name ~prec ?in_precs ~make_rhs ~seed_vals ~expect
     in
     in_leg ~leg:f64_leg (label ^ ": optimized matches unelided") (fun claim ->
         p_all2 claim got_opt got_raw ~f:Float.equal);
-    match expected_gpu_f64 with
-    | Some exp_gpu ->
-        in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal);
-        in_leg ~leg:gpu_f64_leg (label ^ ": GPU matches worked values") (fun claim ->
-            p_all2 claim got_opt exp_gpu ~f:Float.equal)
-    | None ->
-        in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal))
+    in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
+        p_all2 claim got_opt expected ~f:Float.equal))
   else
     let prefill =
       if Ops.equal_prec prec Ops.uint32 || Ops.equal_prec prec Ops.uint64 then
@@ -398,24 +387,20 @@ let case_binop_const_and_interval_c_type () =
       let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
       add_own x (binop_own Ops.Div num denom))
     ();
-  (* Double Tanh_approx + constant comparison: [tanhf(x) + (1 < 2)] stays float on cc ([1.0]). *)
+  (* Adding a constant or interval-proven truth retains the tiny double [tanh] result. *)
   let sx_tiny = Array.init dim ~f:(fun i -> Float.ldexp 1. (-30 + i)) in
   let sy_gt = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let sz_two = Array.init dim ~f:(fun i -> 2. +. Float.of_int i) in
-  let exp_f64_cc = Array.init dim ~f:(fun i -> 1. +. Float.of_int (2 * i)) in
-  let exp_f64_gpu = Array.mapi sx_tiny ~f:(fun i x -> 1. +. Float.of_int (2 * i) +. x) in
+  let exp_f64 = Array.mapi sx_tiny ~f:(fun i x -> 1. +. Float.of_int (2 * i) +. x) in
   check_differential ~label:"double Tanh_approx x + (1 < 2)" ~name:"flt_f64_tanh_const_cmp"
-    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64_cc
-    ~expected_gpu_f64:exp_f64_gpu
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64
     ~make_rhs:(fun s x _ _ ->
       let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
       let cmp = binop_own Ops.Cmplt (c 1.) (c 2.) in
       add_own (mul_own (embed s) (c 2.)) (add_own tanh_x cmp))
     ();
-  (* Double Tanh_approx + interval comparison: [tanhf(x) + (i < dim)] stays float on cc ([1.0]). *)
   check_differential ~label:"double Tanh_approx x + (i < dim)" ~name:"flt_f64_tanh_ival_cmp"
-    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64_cc
-    ~expected_gpu_f64:exp_f64_gpu
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64
     ~make_rhs:(fun s x _ _ ->
       let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
       let cmp = binop_own Ops.Cmplt (embed s) (c (Float.of_int dim)) in
@@ -456,7 +441,7 @@ let case_binop_const_and_interval_c_type () =
       add_own x (binop_own Ops.Div num denom))
     ();
   check_differential ~label:"double (Tanh_approx x * 1.0) + (x < y)" ~name:"flt_f64_tanh_mul1_cmp"
-    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64_gpu
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64
     ~make_rhs:(fun s x y _ ->
       let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
       let promoted = mul_own tanh_x (c 1.) in
@@ -502,8 +487,8 @@ let case_binop_const_and_interval_c_type () =
     ();
   (* Review checkpoint Blocking 1c: unsigned subtraction before widening to floating point
      ([C_syntax.integer_op]) must preserve signedness: [2 + Tanh_approx ((2 < 1) - (x < y))] yields
-     [1] ([2 + tanhf(-1) = 1.238]), whereas folding [2 < 1] to [0u] wraps to [0xFFFFFFFFu] and
-     yields [3]. Same when widened by a [float_valued] sibling ([Sin z]). *)
+     [1] ([2 + tanh(-1) = 1.238]), whereas folding [2 < 1] to [0u] wraps to [0xFFFFFFFFu] and yields
+     [3]. Same when widened by a [float_valued] sibling ([Sin z]). *)
   let exp_u32_tanh = Array.init dim ~f:(fun i -> Float.of_int ((10 * i) + 1)) in
   check_differential ~label:"uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y))"
     ~name:"flt_u32_tanh_sub_cmp" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:exp_u32_tanh
@@ -806,16 +791,14 @@ let case_constant_unop () =
     ();
   let tiny = 0x1p-30 in
   let tanh v = LL.Unop (Ops.Tanh_approx, (c v, Ops.double)) in
-  (* On cc the sum with a C truth rounds in float before adding x. *)
   check_differential ~label:"double Tanh_approx constant plus truth" ~name:"flt_f64_tanh_const"
     ~prec:Ops.double ~seed_vals
-    ~expected:(Array.map sx ~f:(fun x -> x +. 1.))
-    ~expected_gpu_f64:(Array.map sx ~f:(fun x -> x +. 1. +. tiny))
+    ~expected:(Array.map sx ~f:(fun x -> x +. 1. +. tiny))
     ~make_rhs:(fun _ x y z -> add_own x (add_own (tanh tiny) (binop_own Ops.Cmplt y z)))
     ();
-  (* Even a truth-only consumer observes the conversion to tanhf's argument type. *)
-  check_differential ~label:"double Tanh_approx constant underflows at tanhf input"
-    ~name:"flt_f64_tanh_truth" ~prec:Ops.double ~seed_vals ~expected:sy ~expected_gpu_f64:sx
+  (* The condition stays nonzero in double even for an input smaller than the float range. *)
+  check_differential ~label:"double Tanh_approx of a tiny constant remains true"
+    ~name:"flt_f64_tanh_truth" ~prec:Ops.double ~seed_vals ~expected:sx
     ~make_rhs:(fun _ x y _ -> where_own (tanh 0x1p-170) x y)
     ();
   let i = sym () in
@@ -1062,7 +1045,6 @@ let case_where_literal_condition () =
   and i_x = fresh_node ~prec:Ops.int32 "flt_wc_ix"
   and i_y = fresh_node ~prec:Ops.int32 "flt_wc_iy"
   and i_out = fresh_node ~prec:Ops.int32 "flt_wc_iout"
-  and d_x = fresh_node ~prec:Ops.double "flt_wc_dx"
   and d_y = fresh_node ~prec:Ops.double "flt_wc_dy"
   and d_out = fresh_node ~prec:Ops.double "flt_wc_dout" in
   let stays_unfolded code =
@@ -1102,14 +1084,14 @@ let case_where_literal_condition () =
                   (c 0.5, Ops.single),
                   (get i_x at, Ops.int32),
                   (LL.Unop (Ops.Sin, (get i_y at, Ops.int32)), Ops.int32) )))));
-  p "preserves_where_fold refuses bare 0.5 when kept arm widens past double slot"
+  p "preserves_where_fold refuses bare 0.5 when kept INFINITY is float-typed"
     (stays_unfolded
        (loop_n i dim
           (set d_out at
              (LL.Ternop
                 ( Ops.Where,
                   (c 0.5, Ops.double),
-                  (LL.Unop (Ops.Tanh_approx, (get d_x at, Ops.double)), Ops.double),
+                  (c Float.infinity, Ops.double),
                   (get d_y at, Ops.double) )))));
   let nested_ann =
     LL.simplify_llc []
@@ -1581,7 +1563,53 @@ let case_arg1_arg2_projections () =
        (set h_out at (LL.Binop (Ops.Arg1, (rng_draw, Ops.uint4x32), (rng_draw, Ops.uint4x32)))))
     (fun llc -> has_rng_conversion llc && count_scalar ~f:is_projection llc = 0)
 
+let case_cc_tanh () =
+  let module Generated = Test_utils.Generated in
+  let open Ocannl.Operation.DSL_modules in
+  let inputs = [| -100.; -0.5; -1e-5; 1e-5; 0.5; 100. |] in
+  let run ~name ~prec =
+    let x =
+      NTDSL.init ~mutable_:true ~l:"input" ~prec ~o:[ Array.length inputs ] ~f:(fun _ -> 0.) ()
+    in
+    let y = NTDSL.O.tanh x in
+    let ctx, routine =
+      Context.compile ~name (Context.cpu ()) (Ocannl.Train.forward y) Ocannl.Train.IDX.empty
+    in
+    let ctx = Context.run (Context.set_values ctx x.value inputs) routine in
+    let values = Context.get_values ctx y.value in
+    Context.release ctx;
+    (values, Generated.main_logic (Generated.read name))
+  in
+  let output_debug_files = Utils.settings.output_debug_files_in_build_directory in
+  if String.equal backend_name "cc" then (
+    Utils.settings.output_debug_files_in_build_directory <- true;
+    Generated.init ~backend_name);
+  let double = lazy (run ~name:"flt_cc_tanh_double" ~prec:Ops.double) in
+  in_leg ~leg:cc_leg "cc double tensor tanh agrees with host within two double ulps" (fun claim ->
+      let got, _ = Lazy.force double in
+      let step = Stdlib.Float.next_after in
+      let twice_toward x dir = step (step x dir) dir in
+      p_all2 claim got inputs ~f:(fun actual input ->
+          let want = Stdlib.tanh input in
+          let lower = twice_toward want Float.neg_infinity in
+          let upper = twice_toward want Float.infinity in
+          Stdio.eprintf "(not part of the golden) cc tanh(%h) = %h, host = %h\n" input actual want;
+          Float.(lower <= actual && actual <= upper)));
+  in_leg ~leg:cc_leg "cc double tensor emits tanh" (fun claim ->
+      let _, source = Lazy.force double in
+      p claim (String.is_substring source ~substring:"tanh("));
+  List.iter
+    [ ("single", Ops.single); ("half", Ops.half); ("bfloat16", Ops.bfloat16) ]
+    ~f:(fun (label, prec) ->
+      in_leg ~leg:cc_leg
+        ("cc " ^ label ^ " tensor emits tanhf")
+        (fun claim ->
+          let _, source = run ~name:("flt_cc_tanh_" ^ label) ~prec in
+          p claim (String.is_substring source ~substring:"tanhf(")));
+  Utils.settings.output_debug_files_in_build_directory <- output_debug_files
+
 let () =
+  case_cc_tanh ();
   case_fp_algebra_int32_float_valued ();
   case_fp_algebra_half_rng_and_eval ();
   case_binop_const_and_interval_c_type ();

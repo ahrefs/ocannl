@@ -6584,7 +6584,7 @@ let fold_llc static_indices llc =
            that is not representable there is rounded once after folding, where a kernel would round
            each operand first -- the documented choice. Decline when folding would change an
            observable C type (e.g. a C-[int] comparison becoming a float literal under [Div] or
-           beside [Tanh_approx], gh-ocannl-2946). *)
+           beside a nonfinite literal at double, gh-ocannl-2946). *)
         let value =
           match op with
           | Cmplt | Cmple | Cmpeq | Cmpne | And | Or -> truth_value op c1 c2
@@ -6736,10 +6736,6 @@ let fold_llc static_indices llc =
            && (Ops.equal_integer_valuation (Ops.unop_integer_valuation op) Ops.Real_valued
               || (not (Float.is_integer c))
               || not (Ops.integer_leaf_holds eval (Ops.interpret_unop op c))) ->
-        (llsc, prec)
-    (* cc computes double Tanh_approx through tanhf. Even a truth-only consumer observes underflow
-       of its argument to float, so this width matters outside arithmetic too. *)
-    | Unop (Tanh_approx, (Constant _, _)) when not (renders_no_wider_at_slot ~prec:eval llsc) ->
         (llsc, prec)
     | Unop (op, (Constant c, _)) ->
         let value =

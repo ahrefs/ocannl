@@ -153,10 +153,9 @@ let rec renders_no_wider ~prec (value : scalar_t) =
   | Unop ((Identity | Neg), a) -> fits a
   | Unop
       ( ( Relu | Satur01 | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Trunc | Recip | Recip_sqrt
-        | Not | Uint4x32_to_prec_uniform1 ),
+        | Tanh_approx | Not | Uint4x32_to_prec_uniform1 ),
         _ ) ->
       true
-  | Unop (Tanh_approx, _) -> not double
   | Binop (Arg1, a, _) | Binop (Arg2, _, a) -> fits a
   | Binop ((Add | Sub | Mul | Div), a, b) -> fits a && fits b
   | Binop
@@ -209,9 +208,8 @@ let rec c_int_typed ~strict ~prec = function
       c_int_typed ~strict ~prec a && c_int_typed ~strict ~prec b && c_int_typed ~strict ~prec c
   | _ -> false
 
-(* [C_syntax.integer_op] renders real-valued integer arithmetic at [int_math_prec] ([double] on f64
-   backends), where [Tanh_approx] still renders as [tanhf] ([float]) on cc. Check [renders_no_wider]
-   at [double] there so a [Where] promoting [Tanh_approx] to [double] is not collapsed. *)
+(* [C_syntax.integer_op] renders real-valued integer arithmetic at [int_math_prec]. Check at
+   [double] to account for C's [float]-typed nonfinite literals on f64 backends. *)
 let renders_no_wider_at_slot ~prec value =
   let eff_prec = if Ops.is_integer prec && float_valued value then Ops.double else prec in
   renders_no_wider ~prec:eff_prec value
@@ -222,8 +220,8 @@ let typed_at_slot ~prec value =
 (* An erased operand -- a shut gate's second operand or a decided [Where]'s dead arm -- can still
    type enclosing integer arithmetic (when [prec] is an integer slot and the operand is
    [float_valued]), keep an expression's C type narrower than [prec] (since [elided_operand] is
-   [Constant 0.], which renders typed at [prec] and would promote a C-[int] or [tanhf]-typed [Where]
-   or integer [Relu_gate]/[Satur01_gate] to [prec]), or pin an enclosing store to its storage width
+   [Constant 0.], which can promote a [Where] over C-[int] truths or nonfinite literals, or an
+   integer [Relu_gate]/[Satur01_gate] over C-[int] truths), or pin a store to its storage width
    ([mentions_rng_conversion], which descends into heterogeneous sub-expressions such as a [Where]
    condition and so is checked regardless of [prec]). Visit the operand normally when erasing it
    would lose any of these properties. *)

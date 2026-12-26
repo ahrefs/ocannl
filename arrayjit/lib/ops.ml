@@ -797,7 +797,7 @@ let unop_c_syntax prec op =
       ( Byte_prec _ | Uint16_prec _ | Int32_prec _ | Uint32_prec _ | Int64_prec _ | Uint64_prec _
       | Fp8_prec _ ) ) ->
       invalid_arg "Ops.unop_c_syntax: Tanh_approx not supported for integer precisions"
-  | Tanh_approx, _ -> ("tanhf(", ")")
+  | Tanh_approx, _ -> (libm_name prec "tanh" ^ "(", ")")
   (* An integer truth, as a comparison's is: [? 1.0 : 0.0] typed it [double], so [Not(a) / b] was a
      float division (gh-ocannl-1883). *)
   | Not, (Byte_prec _ | Uint16_prec _ | Int32_prec _ | Uint32_prec _ | Int64_prec _ | Uint64_prec _)

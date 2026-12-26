@@ -1,3 +1,8 @@
+cc double tensor tanh agrees with host within two double ulps: true
+cc double tensor emits tanh: true
+cc single tensor emits tanhf: true
+cc half tensor emits tanhf: true
+cc bfloat16 tensor emits tanhf: true
 int32 sin(z) * 0 preserves float_valued: sin survives: true
 int32 sin(z) * 0 preserves float_valued: optimized matches unelided: true
 int32 sin(z) * 0 preserves float_valued: optimized matches worked values: true
@@ -43,11 +48,9 @@ single (i < dim) / ((x < z) + (y < z)): optimized matches worked values: true
 single ((0 <= i) && (i < dim)) / ((x < z) + (y < z)): optimized matches unelided: true
 single ((0 <= i) && (i < dim)) / ((x < z) + (y < z)): optimized matches worked values: true
 double Tanh_approx x + (1 < 2): optimized matches unelided: true
-double Tanh_approx x + (1 < 2): cc matches worked values: true
-double Tanh_approx x + (1 < 2): GPU matches worked values: true
+double Tanh_approx x + (1 < 2): optimized matches worked values: true
 double Tanh_approx x + (i < dim): optimized matches unelided: true
-double Tanh_approx x + (i < dim): cc matches worked values: true
-double Tanh_approx x + (i < dim): GPU matches worked values: true
+double Tanh_approx x + (i < dim): optimized matches worked values: true
 uint32 -(1 < 2) / ((x < z) + (y < z)): optimized matches unelided: true
 uint32 -(1 < 2) / ((x < z) + (y < z)): optimized matches worked values: true
 single ((1 < 2) * 1.0f) / ((x < z) + (y < z)): optimized matches unelided: true
@@ -185,11 +188,9 @@ flt_double_rounded: only a pin separates writes to one cell: true
 uint32 -(Not 0) / two truths: optimized matches unelided: true
 uint32 -(Not 0) / two truths: optimized matches worked values: true
 double Tanh_approx constant plus truth: optimized matches unelided: true
-double Tanh_approx constant plus truth: cc matches worked values: true
-double Tanh_approx constant plus truth: GPU matches worked values: true
-double Tanh_approx constant underflows at tanhf input: optimized matches unelided: true
-double Tanh_approx constant underflows at tanhf input: cc matches worked values: true
-double Tanh_approx constant underflows at tanhf input: GPU matches worked values: true
+double Tanh_approx constant plus truth: optimized matches worked values: true
+double Tanh_approx of a tiny constant remains true: optimized matches unelided: true
+double Tanh_approx of a tiny constant remains true: optimized matches worked values: true
 truth-only If (Not 0) folds to its body: true
 simplification keeps the constant RNG conversion: true
 flt_half_tiny_if: as written matches worked values: true
@@ -319,7 +320,7 @@ single subnormal Where condition stays unfolded: true
 preserves_where_fold refuses bare 0.5 when dropped arm carries RNG pin: true
 preserves_where_fold refuses bare 0.5 when kept arm is C-int typed and dropped arm is not: true
 preserves_where_fold refuses bare 0.5 when dropped arm is float_valued in int32 store: true
-preserves_where_fold refuses bare 0.5 when kept arm widens past double slot: true
+preserves_where_fold refuses bare 0.5 when kept INFINITY is float-typed: true
 folded bare-constant Where keeps its own annotation for heterogeneous consumers: true
 ordinary integer and float 0/1 Where literals fold in one pass: true
 interval-decided comparison Where folds in one pass and settles bounds: true
