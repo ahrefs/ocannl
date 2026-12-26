@@ -323,6 +323,12 @@ preserves_where_fold refuses bare 0.5 when kept arm widens past double slot: tru
 folded bare-constant Where keeps its own annotation for heterogeneous consumers: true
 ordinary integer and float 0/1 Where literals fold in one pass: true
 interval-decided comparison Where folds in one pass and settles bounds: true
+interval-decided Get Where folds in one pass and settles bounds: true
+flt_where_cmp_sel: as written matches worked values: true
+flt_where_cmp_sel: simplified matches as written: true
+flt_where_cmp_sel: folds Where and selected comparison in one pass: true
+flt_where_cmp_sel: stable on second pass: true
+Where selecting a comparison under Div folds Where but keeps C-int comparison in one pass: true
 out-of-range bare byte Where condition still raises Unrepresentable_integer_constant: true
 fp16-cutoff bare half Where condition in half store is still refused: true
 bare half 70000 Where condition in single store folds in one pass: true

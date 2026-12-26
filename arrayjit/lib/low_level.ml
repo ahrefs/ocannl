@@ -7792,7 +7792,8 @@ let fold_llc static_indices llc =
                  ({!unanimous_truth}), settling any tensor-node bounds the decision consumed
                  (binding constraint 2). Fold to the taken branch provided dropping the dead arm and
                  the condition preserves integer-slot typing, C-type promotion, and store-width RNG
-                 pinning. Keep the replaced [Where]'s annotation [prec] for heterogeneous
+                 pinning, then revisit the kept branch under the enclosing slot's [preserve_c_type]
+                 while keeping the replaced [Where]'s annotation [prec] for heterogeneous
                  consumers. *)
               let constant_refused_by_close ~prec f =
                 (Ops.is_integer prec && not (Ops.integer_constant_converts prec f))
@@ -7819,7 +7820,7 @@ let fold_llc static_indices llc =
                   let kept, dropped = if taken then (v2, v3) else (v3, v2) in
                   if preserves_where_fold ~cond:v1 ~kept ~dropped then (
                     Option.iter settled ~f:settle_srcs;
-                    (fst kept, prec))
+                    (fst (loop_scalar kept), prec))
                   else result)
           | _ -> result
         else loop_scalar result
