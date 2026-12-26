@@ -265,8 +265,28 @@ let () =
 
 (* gh-ocannl-3050: the einsums fix the rows of the pointwise consumers. Count the materialized draw
    itself, since the tables make a pointwise result vary even with a scalar. *)
-let batch_table batch_alignment b =
-  NTDSL.reshape ~batch_alignment ~l:"c" ~b ~o:[] (values (total b)) ()
+let row_dims (r : Row.t) =
+  match r.bcast with
+  | Row.Row_var _ -> None
+  | Row.Broadcastable ->
+      Option.all
+        (List.map (r.beg_dims @ r.dims) ~f:(function Row.Dim { d; _ } -> Some d | _ -> None))
+
+let shape_matches (sh : Shape.t) ~b ~i ~o =
+  match (row_dims sh.batch, row_dims sh.input, row_dims sh.output) with
+  | Some rb, Some ri, Some ro ->
+      List.equal Int.equal rb b && List.equal Int.equal ri i && List.equal Int.equal ro o
+  | _ -> false
+
+let draw_shape_and_values (build : unit -> Tensor.t * Tensor.t) =
+  Tensor.unsafe_reinitialize ();
+  let u, y = build () in
+  Train.set_materialized u.Tensor.value;
+  let ctx = Train.forward_once (context ()) y in
+  (u.Tensor.shape, Context.get_values ctx u.Tensor.value)
+
+let batch_table ?(o = []) batch_alignment b =
+  NTDSL.reshape ~batch_alignment ~l:"c" ~b ~o (values (total (b @ o))) ()
 
 let batch_draw ?(batch = [ 6 ]) ?(path = `Direct) make first second =
   let u = make () in
@@ -326,12 +346,13 @@ let mixed_draw ?(batch = [ 6 ]) name make =
         && unique equal = 6))
 
 let explicit_batch () = TDSL.uniform () ~input_dims:[] ~output_dims:[] ()
+let all_open () = TDSL.uniform () ()
 
 (* Each addition creates a remainder at the table's marker. A fixed slot can close one before its
    peer. Separate reductions leave no final batch link. *)
-let pointwise_pair ?(path = `Sum) u batch first second =
+let pointwise_pair ?(path = `Sum) ?(o = []) u batch first second =
   let consume ~first_site alignment =
-    let c = batch_table alignment batch in
+    let c = batch_table ~o alignment batch in
     let%op y = u + c in
     match (path, first_site) with
     | `Sum, _ -> y
@@ -347,26 +368,29 @@ let pointwise_pair ?(path = `Sum) u batch first second =
   let%op y = a + b in
   y
 
-let pointwise_twins ?path name batch =
+let pointwise_twins ?(make = explicit_batch) ?path ?(o = []) name batch =
   Verdict.case name @@ fun () ->
+  let expected_cells = total (batch @ o) in
   let run first second =
-    draw_of (fun () ->
-        let u = explicit_batch () in
-        (u, pointwise_pair ?path u batch first second))
+    draw_shape_and_values (fun () ->
+        let u = make () in
+        (u, pointwise_pair ?path ~o u batch first second))
   in
   let prefix = run `Prefix `Prefix and suffix = run `Suffix `Suffix in
   List.iter
     [ (`Prefix, `Suffix); (`Suffix, `Prefix) ]
     ~f:(fun (first, second) ->
       let shape, mixed = run first second in
-      let matches (dims, values) =
-        List.equal Int.equal dims batch && Array.equal Float.equal mixed values
+      let matches (sh, values) =
+        shape_matches sh ~b:batch ~i:[] ~o && Array.equal Float.equal mixed values
       in
-      pf "%s (%s first) has six distinct draws matching both equal-marker twins" name
+      let count = if expected_cells = 6 then "six" else Int.to_string expected_cells in
+      pf "%s (%s first) has %s distinct draws matching both equal-marker twins" name
         (match first with `Prefix -> "prefix" | `Suffix -> "suffix")
-        (List.equal Int.equal shape batch
-        && Array.length mixed = 6
-        && unique mixed = 6
+        count
+        (shape_matches shape ~b:batch ~i:[] ~o
+        && Array.length mixed = expected_cells
+        && unique mixed = expected_cells
         && matches prefix && matches suffix))
 
 let () =
@@ -375,7 +399,15 @@ let () =
   pointwise_twins ~path:`Reduce "independent reductions" [ 6 ];
   pointwise_twins ~path:`Reduce "rank two reductions" [ 2; 3 ];
   pointwise_twins ~path:`First "first fixed" [ 6 ];
-  pointwise_twins ~path:`Second "second fixed" [ 6 ]
+  pointwise_twins ~path:`Second "second fixed" [ 6 ];
+  pointwise_twins ~make:all_open "all-open pointwise rank one" [ 6 ];
+  pointwise_twins ~make:all_open "all-open pointwise rank two" [ 2; 3 ];
+  pointwise_twins ~make:all_open ~path:`Reduce "all-open independent reductions" [ 6 ];
+  pointwise_twins ~make:all_open ~path:`Reduce "all-open rank two reductions" [ 2; 3 ];
+  pointwise_twins ~make:all_open ~path:`First "all-open first fixed" [ 6 ];
+  pointwise_twins ~make:all_open ~path:`Second "all-open second fixed" [ 6 ];
+  pointwise_twins ~make:all_open ~o:[ 3 ] "all-open pointwise rank one with output" [ 6 ];
+  pointwise_twins ~make:all_open ~o:[ 3 ] "all-open pointwise rank two with output" [ 2; 3 ]
 
 let () =
   mixed_draw "uniform with only batch open" (batch_draw explicit_batch);
@@ -418,21 +450,27 @@ let () =
       p "a third consumer with an incompatible batch still permits scalar broadcast"
         (List.equal Int.equal shape []))
 
-let shared_counter pair claim =
+let shared_counter ?(all_rows_open = false) pair claim =
   Verdict.case claim @@ fun () ->
   Tensor.unsafe_reinitialize ();
   let offsets = NTDSL.term ~fetch_op:Range_over_offsets () in
   let bits =
     TDSL.threefry4x32 ~spec:"..p..|..q..->..r..; ..b.. => ..b.." (TDSL.embed_self_id ()) offsets ()
   in
-  let one () = TDSL.uint4x32_to_prec_uniform bits ~input_dims:[] ~output_dims:[] () in
+  let one () =
+    if all_rows_open then TDSL.uint4x32_to_prec_uniform bits ()
+    else TDSL.uint4x32_to_prec_uniform bits ~input_dims:[] ~output_dims:[] ()
+  in
   let u = one () and v = one () in
   let a = pair u [ 6 ] in
   let b = pair v [ 9 ] in
   let%op y = a + b in
   let (_ : Context.t) = Train.forward_once (context ()) y in
+  let expected_i = if all_rows_open then [ 4 ] else [] in
   p claim
-    (List.equal Int.equal (dims u) [] && List.equal Int.equal (dims v) [] && total (dims bits) = 1)
+    (shape_matches u.Tensor.shape ~b:[] ~i:expected_i ~o:[]
+    && shape_matches v.Tensor.shape ~b:[] ~i:expected_i ~o:[]
+    && total (dims bits) = 1)
 
 let () =
   shared_counter reduce_pair "two and three block demands still share a one-block broadcast";
@@ -442,6 +480,18 @@ let () =
       let%op y = pair ++ "..b..| => |" in
       y)
     "mixed pointwise batches sharing a counter still broadcast one block";
+  shared_counter
+    (fun u batch -> pointwise_pair ~path:`First u batch `Prefix `Suffix)
+    "first-fixed mixed pointwise batches sharing a counter still broadcast one block";
+  shared_counter ~all_rows_open:true
+    (fun u batch ->
+      let pair = pointwise_pair u batch `Prefix `Suffix in
+      let%op y = pair ++ "..b..| => |" in
+      y)
+    "all-open mixed pointwise batches sharing a counter still broadcast one block";
+  shared_counter ~all_rows_open:true
+    (fun u batch -> pointwise_pair ~path:`First u batch `Prefix `Suffix)
+    "all-open first-fixed mixed pointwise batches sharing a counter still broadcast one block";
   Verdict.case "conflicting pointwise batches" @@ fun () ->
   let shape, _ =
     draw_of (fun () ->
@@ -451,4 +501,15 @@ let () =
         let%op y = a ++ "..b..| => |" + (u + b ++ "..b..| => |") in
         (u, y))
   in
-  p "equal cell counts with different ordered axes still broadcast" (List.equal Int.equal shape [])
+  p "equal cell counts with different ordered axes still broadcast" (List.equal Int.equal shape []);
+  Verdict.case "all-open conflicting pointwise batches" @@ fun () ->
+  let shape, _ =
+    draw_shape_and_values (fun () ->
+        let u = all_open () in
+        let a = pointwise_pair u [ 2; 3 ] `Prefix `Suffix in
+        let b = batch_table `Prefix [ 3; 2 ] in
+        let%op y = a ++ "..b..| => |" + (u + b ++ "..b..| => |") in
+        (u, y))
+  in
+  p "all-open draw with a conflicting third consumer still broadcasts"
+    (shape_matches shape ~b:[] ~i:[ 4 ] ~o:[])

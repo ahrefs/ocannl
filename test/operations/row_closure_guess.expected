@@ -60,6 +60,22 @@ first fixed (prefix first) has six distinct draws matching both equal-marker twi
 first fixed (suffix first) has six distinct draws matching both equal-marker twins: true
 second fixed (prefix first) has six distinct draws matching both equal-marker twins: true
 second fixed (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open pointwise rank one (prefix first) has six distinct draws matching both equal-marker twins: true
+all-open pointwise rank one (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open pointwise rank two (prefix first) has six distinct draws matching both equal-marker twins: true
+all-open pointwise rank two (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open independent reductions (prefix first) has six distinct draws matching both equal-marker twins: true
+all-open independent reductions (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open rank two reductions (prefix first) has six distinct draws matching both equal-marker twins: true
+all-open rank two reductions (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open first fixed (prefix first) has six distinct draws matching both equal-marker twins: true
+all-open first fixed (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open second fixed (prefix first) has six distinct draws matching both equal-marker twins: true
+all-open second fixed (suffix first) has six distinct draws matching both equal-marker twins: true
+all-open pointwise rank one with output (prefix first) has 18 distinct draws matching both equal-marker twins: true
+all-open pointwise rank one with output (suffix first) has 18 distinct draws matching both equal-marker twins: true
+all-open pointwise rank two with output (prefix first) has 18 distinct draws matching both equal-marker twins: true
+all-open pointwise rank two with output (suffix first) has 18 distinct draws matching both equal-marker twins: true
 uniform with only batch open mixed markers (prefix first) preserve six distinct draws: true
 uniform with only batch open mixed markers (suffix first) preserve six distinct draws: true
 uniform mixed markers (prefix first) preserve six distinct draws: true
@@ -81,4 +97,8 @@ packed parameter mixed markers (suffix first) preserve six distinct draws: true
 a third consumer with an incompatible batch still permits scalar broadcast: true
 two and three block demands still share a one-block broadcast: true
 mixed pointwise batches sharing a counter still broadcast one block: true
+first-fixed mixed pointwise batches sharing a counter still broadcast one block: true
+all-open mixed pointwise batches sharing a counter still broadcast one block: true
+all-open first-fixed mixed pointwise batches sharing a counter still broadcast one block: true
 equal cell counts with different ordered axes still broadcast: true
+all-open draw with a conflicting third consumer still broadcasts: true
