@@ -53,13 +53,10 @@ let next_id = ref 3400
 
 let node prec label n =
   Int.incr next_id;
-  let tn =
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
-      ~unpadded_dims:(lazy [| n |])
-      ~padding:(lazy None)
-      ()
-  in
-  tn
+  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
+    ~unpadded_dims:(lazy [| n |])
+    ~padding:(lazy None)
+    ()
 
 let run ~name llc tn n =
   let o = optimize ~requests:(Ll_test.stored tn) ~name llc in

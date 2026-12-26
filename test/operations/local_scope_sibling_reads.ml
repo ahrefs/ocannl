@@ -98,10 +98,12 @@ let every_read_bound name (llc : LL.t) =
     (count_scalar llc ~f:(function LL.Get_local _ -> true | _ -> false) >= 1
     && Option.is_none (LL.unbound_local_violation llc))
 
+let io_requests ~w ~outs = (w, Ir.Tnode.Materialize) :: List.concat_map outs ~f:stored
+
 (* Runs [llc] with [virtuals] virtual, then again with them materialized, seeding [w] and reading
    [outs]. Materialized, a virtual's prefill is the harness's: off the zero init and per cell. *)
 let both_arms ~name ~virtuals ~w ~outs llc =
-  let requests = (w, Ir.Tnode.Materialize) :: List.concat_map outs ~f:stored in
+  let requests = io_requests ~w ~outs in
   let seed = (w, weights) :: List.map outs ~f:(fun o -> (o, blank n)) in
   let o = optimize ~requests ~name llc in
   List.iter virtuals ~f:(fun v ->
@@ -247,7 +249,7 @@ let row_hoisted () =
 let row_unrolled () =
   let name = "lsr_unrolled" in
   let llc, w, _, outs = hoisted_program name in
-  let o = optimize ~materialized:(w :: outs) ~name llc in
+  let o = optimize ~requests:(io_requests ~w ~outs) ~name llc in
   let axis = List.hd_exn (List.hd_exn (nest_paths o.LL.llc)) in
   let unrolled = Sched.apply [ Sched.Unroll { axis; materialize = true } ] o in
   p (name ^ ": the loop is gone") (not (binds_loop axis unrolled.LL.llc));

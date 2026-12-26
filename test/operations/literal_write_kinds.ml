@@ -78,11 +78,11 @@ let () =
         (Array.map (count n ~from:(n + 1)) ~f:(fun v -> 2. *. v)))
 
 let () =
-  let check ~persistent t =
+  let check ~name ~persistent t =
     let tn = t.Tensor.value in
     let before = Ir.Tnode.known_host_constant tn in
     let ctx, _ =
-      Context.compile
+      Context.compile ~name
         ~requests:[ (tn, Materialize) ]
         (Context.auto ())
         (Train.forward (double t))
@@ -97,9 +97,9 @@ let () =
     | _ -> false
   in
   p "requesting storage preserves the kind and constancy of both literal forms"
-    (check ~persistent:false (TDSL.number 3.)
-    && check ~persistent:false (TDSL.bits 3L)
-    && check ~persistent:true (TDSL.ndarray [| 3. |] ~output_dims:[ 1 ] ()))
+    (check ~name:"lwk_number" ~persistent:false (TDSL.number 3.)
+    && check ~name:"lwk_bits" ~persistent:false (TDSL.bits 3L)
+    && check ~name:"lwk_ndarray" ~persistent:true (TDSL.ndarray [| 3. |] ~output_dims:[ 1 ] ()))
 
 let () =
   let num = TDSL.number ~label:[ "num_seed" ] 3. in
