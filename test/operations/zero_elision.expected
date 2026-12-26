@@ -56,3 +56,11 @@ the rewritten scan no longer reads the cell: true
 4 trips into 16 cells: the zero is dropped and the read guarded: true
 16 trips into 4 cells: the guard does not pay: true
 16 trips into 4 cells: the zero stays and nothing is guarded: true
+wrapped trip product into 4 cells: the guard is declined: true
+wrapped trip product into 4 cells: the zero stays and nothing is guarded: true
+overflowing loop width (0..max_value) into 4 cells: the guard is declined: true
+overflowing loop width (0..max_value) into 4 cells: the zero stays and nothing is guarded: true
+overflowing loop width (min_value..max_value) into 4 cells: the guard is declined: true
+overflowing loop width (min_value..max_value) into 4 cells: the zero stays and nothing is guarded: true
+localized narrow reduction with wrapped outer trip product: the guard is declined: true
+localized narrow reduction with wrapped outer trip product: the zero stays and nothing is guarded: true
