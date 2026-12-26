@@ -108,7 +108,6 @@ let () =
   let%op learning_rate = 0.018 *. ((1.2 *. !..total_steps) - !@step_n) /. !..total_steps in
   let sgd = Train.sgd_update ~learning_rate batch_loss in
 
-  (* Ensure we can read loss on host *)
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings batch_loss in
   (* Tune the step schedule empirically. [rounds:0] keeps only the preset seed candidates, which all

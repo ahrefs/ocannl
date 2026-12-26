@@ -949,7 +949,7 @@ Ucd_pass_used_test_support.Harness.run_routine [through Ll_test.run_routine]
 roots scanned: arrayjit/test, test
 arrayjit/test/test_cc_emulated_half.ml [as-written lowering; run by @arrayjit/test/runtest-test_cc_emulated_half]
 arrayjit/test/test_context_test_census.ml [as-written lowering; run by @arrayjit/test/runtest-test_context_test_census]
-test/einsum/scratch_proposal_helpers.ml [through Ll_test.execute_then; run by @test/einsum/runtest-scratch_proposal_helpers]
+test/einsum/scratch_proposal_helpers.ml [through Ll_test.execute; through Ll_test.execute_then; run by @test/einsum/runtest-scratch_proposal_helpers]
 test/operations/accum_max_one_extent.ml [through Ll_test.execute; run by @test/operations/runtest-accum_max_one_extent]
 test/operations/accum_width.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-accum_width]
 test/operations/analysis_cache.ml [through Ll_test.execute; run by @test/operations/runtest-analysis_cache]

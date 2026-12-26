@@ -19,7 +19,13 @@ let () =
   in
   p "frontend scratch forbids inlining without deciding storage"
     (P.known_non_virtual plc mid.value && Option.is_none (P.peek plc mid.value));
-  let opt = L.optimize_comp ~name:"scratch_frontend_lowered" scratch in
+  let name = "scratch_frontend_lowered" in
+  let transform lowered =
+    let i = L.sym () in
+    let idx = [| L.iter i |] in
+    L.seq lowered (L.loop ~upto:3 i (L.set out.value idx (L.add (L.get out.value idx) (L.c 2.))))
+  in
+  let opt = L.optimize_comp ~name ~transform scratch in
   let placements = opt.optimize_ctx.placements in
   p "lowering a frontend comp preserves root requests and intermediate scratch"
     (P.is_materialize_requested placements out.value
@@ -28,6 +34,9 @@ let () =
     match P.seed_proposal_of placements mid.value with
     | Some (`Never_virtual, _) -> true
     | _ -> false);
+  p_all2 "the rewrite runs on the lowered frontend result"
+    (List.hd_exn (L.execute ~name opt ~seed:[] ~read:[ out.value ]))
+    [| 3.; 4.; 5.; 6. |] ~f:Float.equal;
   let run name comp =
     let ctx, routine = Context.compile ~name (Context.auto ()) comp Ir.Indexing.Empty in
     let ctx = Context.run ctx routine in
@@ -54,17 +63,21 @@ let () =
       (L.loop ~upto:3 i (L.set mid [| L.iter i |] (L.tick i)))
       (L.loop ~upto:3 j (L.set out [| L.iter j |] (L.add (L.get mid [| L.iter j |]) (L.c 2.))))
   in
-  let run ?locals ?never_virtual name requests =
+  let run ?locals ?never_virtual ?(read_mid = false) name requests =
     let o = L.optimize ?locals ?never_virtual ~requests:(L.stored out @ requests) ~name llc in
-    L.execute_then ~name o ~seed:[] ~read:[ out ] (fun ctx _ values ->
+    let read = if read_mid then [ out; mid ] else [ out ] in
+    L.execute_then ~name o ~seed:[] ~read (fun ctx _ values ->
         p_all2 (name ^ " computes the consumer") (List.hd_exn values) [| 3.; 4.; 5.; 6. |]
           ~f:Float.equal;
+        if read_mid then
+          p_all2 "the stored intermediate retains the producer values" (List.nth_exn values 1)
+            [| 1.; 2.; 3.; 4. |] ~f:Float.equal;
         (o, L.linked_local ctx mid))
   in
   let local, is_local = run ~locals:[ mid ] "scratch_ll_local" [] in
   let constrained, also_local = run ~never_virtual:[ mid ] "scratch_ll_constrained" [] in
   let virtual_arm, _ = run "scratch_ll_virtual" (L.inlined mid) in
-  let stored, _ = run "scratch_ll_stored" (L.stored mid) in
+  let stored, stored_local = run ~read_mid:true "scratch_ll_stored" (L.stored mid) in
   let seed (o : Ir.Low_level.optimized) =
     Option.map (P.seed_proposal_of o.optimize_ctx.placements mid) ~f:fst
   in
@@ -77,5 +90,6 @@ let () =
   p "independent arms can require inlining or a stored observable intermediate"
     (L.known_virtual virtual_arm mid
     && P.is_require_virtual virtual_arm.optimize_ctx.placements mid
+    && (not stored_local)
     && P.is_materialize_requested stored.optimize_ctx.placements mid
     && P.is_observed_requested stored.optimize_ctx.placements mid)

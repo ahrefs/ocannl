@@ -13,7 +13,6 @@ let test_diagonal_tensor () =
   let input = TDSL.range 5 in
   let%op diagonal = input ++ "i=>ii" in
 
-  (* Ensure the diagonal tensor is hosted *)
   let ctx = Train.forward_once ctx diagonal in
 
   (* Print the diagonal tensor *)

@@ -170,12 +170,6 @@ let () =
   (* Compile the inference routine using the context from training compilation, which already
      contains the mask constant and all model weight buffers. This is forward-only: no backprop, no
      SGD update. *)
-  let infer_comp =
-    Asgns.with_requests
-      (Set.fold (Asgns.guess_materialized infer_comp.Asgns.asgns) ~init:[] ~f:(fun acc tn ->
-           (tn, Ir.Tnode.Materialize) :: (tn, Ir.Tnode.Observe) :: acc))
-      infer_comp
-  in
   (* The mask constant is embedded in the training compilation but not in the inference compilation
      (because consume_forward_code builds embedded_nodes independently for each tensor). Add mask to
      the inference comp's embedded_nodes so Context.compile treats it as an embedded constant rather
@@ -183,7 +177,7 @@ let () =
   let infer_comp =
     { infer_comp with Asgns.embedded_nodes = Set.add infer_comp.Asgns.embedded_nodes mask.value }
   in
-  let ctx, infer_routine = Context.compile ctx infer_comp IDX.empty in
+  let ctx, infer_routine = Train.to_routine ctx IDX.empty infer_comp in
 
   let open Operation.At in
   let step_ref = IDX.find_exn sgd_step.Context.bindings step_n in

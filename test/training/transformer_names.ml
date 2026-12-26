@@ -184,15 +184,9 @@ let () =
 
   (* Compile inference routine *)
   let infer_comp =
-    Asgns.with_requests
-      (Set.fold (Asgns.guess_materialized infer_comp.Asgns.asgns) ~init:[] ~f:(fun acc tn ->
-           (tn, Ir.Tnode.Materialize) :: (tn, Ir.Tnode.Observe) :: acc))
-      infer_comp
-  in
-  let infer_comp =
     { infer_comp with Asgns.embedded_nodes = Set.add infer_comp.Asgns.embedded_nodes mask.value }
   in
-  let ctx, infer_routine = Context.compile ctx infer_comp infer_bindings in
+  let ctx, infer_routine = Train.to_routine ctx infer_bindings infer_comp in
 
   let open Operation.At in
   let step_ref = IDX.find_exn sgd_step.Context.bindings step_n in

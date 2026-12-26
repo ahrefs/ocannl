@@ -13,14 +13,13 @@ let%expect_test "diagonal_tensor_initialization" =
   let input = TDSL.range 5 in
   let%op diagonal = input ++ "i=>ii" in
 
-  (* Ensure the diagonal tensor is hosted *)
   let ctx = Train.forward_once ctx diagonal in
 
   (* Print the diagonal tensor *)
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx diagonal;
   [%expect
     {|
-    HERE: test/einsum/surjectivity.ml:20:21
+    HERE: test/einsum/surjectivity.ml:19:21
     ┌───────────────────────────────────────┐
     │[1]: =>_diagonal shape 0:5,1:5         │
     │┌──────┬──────────────────────────────┐│
@@ -48,7 +47,7 @@ let%expect_test "sparse_assignment_with_fixed_indices" =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx sparse;
   [%expect
     {|
-    HERE: test/einsum/surjectivity.ml:48:21
+    HERE: test/einsum/surjectivity.ml:47:21
     ┌─────────────────────────────────┐
     │[1]: =>_sparse shape 0:4,1:1,2:1 │
     │┌──────┬──────┐                  │
@@ -82,7 +81,7 @@ let%expect_test "multiple_sparse_axes" =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx sparse_multi;
   [%expect
     {|
-    HERE: test/einsum/surjectivity.ml:82:21
+    HERE: test/einsum/surjectivity.ml:81:21
     ┌───────────────────────────────────────────┐
     │[1]: =>_sparse_multi shape 0:3,1:2,2:4,3:3 │
     │┌──────┬──────────────────┐                │
