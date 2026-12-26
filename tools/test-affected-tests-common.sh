@@ -65,6 +65,9 @@ export OCANNL_TOOL_FLEET_WORKER=none OCANNL_TOOL_TEST_RUNS=$TMP/runs
 export OCANNL_TOOL_AFFECTED_PROBE=0
 
 repo=$TMP/proj
+unset hrepo
+hrepo=''
+hfixture_registered=0
 mkdir -p "$repo/tools" "$repo/lib" "$repo/mid" "$repo/t1" "$repo/t2" "$repo/t3" "$repo/t4/sub" "$repo/t5" "$repo/t6" "$repo/t7" \
   "$repo/opt" "$repo/cfg" "$repo/docs" || exit 2
 cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
@@ -266,6 +269,7 @@ _fixture_record_repo() { # DIR PREFIX KEEP_BUILD
 
 _fixture_reset_repo() { # DIR BRANCH COMMIT CFG_COPY KEEP_BUILD
   local dir=$1 branch=$2 commit=$3 cfg_copy=$4 keep_build=$5 refs ref br
+  case $dir in "$TMP/"*) ;; *) return 1 ;; esac
   [ -d "$dir/.git" ] || return 1
   if [ -f "$cfg_copy" ] && ! cmp -s "$cfg_copy" "$dir/.git/config" 2>/dev/null; then
     cp "$cfg_copy" "$dir/.git/config" || return 1
@@ -287,7 +291,7 @@ _fixture_reset_repo() { # DIR BRANCH COMMIT CFG_COPY KEEP_BUILD
 fixture_reset_for_leg() {
   if [ "$fixture_baseline_recorded" = 0 ]; then
     _fixture_record_repo "$repo" fixture 1 || return 1
-    if [ -n "${hrepo:-}" ] && [ -d "$hrepo/.git" ]; then
+    if [ "$hfixture_registered" = 1 ]; then
       _fixture_record_repo "$hrepo" hfixture 0 || return 1
     fi
     fixture_baseline_recorded=1
@@ -579,6 +583,7 @@ H
     git -C "$hrepo" add -A && git -C "$hrepo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm fixture ||
     exit 2
   cp "$hrepo/tools/test-c.sh" "$TMP/test-c.sh.orig" || exit 2
+  hfixture_registered=1
 }
 haffected() { # ARGS... -> $out, $err, $rc, run in the fixture with the recording dune first on PATH
   rc=0
