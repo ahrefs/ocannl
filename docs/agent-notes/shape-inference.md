@@ -239,7 +239,10 @@ files.
     diagnostic rather than staying pending forever) and never weakens an open `Affine` into a
     quotient or applies a plain-stride fallback to an unpadded window with an open kernel. Retained
     `At_least_dim` constraints supply no basis and are excluded from `concat_bounded_waiting`'s
-    competing-equation check. Never distribute a whole-sum minimum onto individual components.
+    competing-equation check. Never distribute a whole-sum minimum across multiple open components
+    (when flattening leaves a single open component beside solved `Dim` sizes, `window_minimum`
+    subtracts the solved sizes and passes the residual on while keeping the whole-sum check,
+    gh-ocannl-3087).
   - In `unify_dim`'s equal-arity variable-pairing arm for `Concat = Concat`, once `cancel_common_dims`
     has cancelled all structurally identical claim-free components (including neutral `0`s), pairing
     the sole residual pair discharges directly without re-running on `(dim1, dim2)` (and longer
@@ -1687,9 +1690,11 @@ files.
   variable non-zero if closure could guess it empty. An explicit `At_least_dim 1` would
   override use-site sizing. A larger minimum carries the original sites and origin to the
   variable only if the bound increases or gains sites. An unknown valid kernel or a sum
-  waits for substitution. Never distribute the minimum over a sum. When all but one
-  flattened component are solved zeros, pass the minimum unchanged through the sum to
-  that component, even if it is another window (gh-ocannl-3053).
+  with two or more open components waits for substitution. Never distribute the minimum over
+  multiple open components. When flattening leaves solved `Dim` components beside a single open
+  component, subtract the solved sizes from the minimum (keeping the sign until reaching a
+  variable) and pass the residual on to that component, even if it is another window, while keeping
+  the whole-sum check (gh-ocannl-3053, gh-ocannl-3087).
   A stride-1 valid window of span 1 over an unsolved extent is the identity and collapses in
   `unify_dim`'s stride-1 arm and in `s_dim_one` (`is_identity_window`); kept, a residual add
   equating its `over` with it reads as an occurs-check cycle. Collapsed, nothing constrains the
