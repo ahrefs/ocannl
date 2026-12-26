@@ -6557,6 +6557,23 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   cadence left, and the Windows opam cache stays well inside actions/cache's 7-day eviction.
   Windows and the OCaml floor ride the same cadence because they fail slowly through the
   dependency cone or toolchain.
+- **Windows shell-smoke-only dispatch** (gh-ocannl-3018): for changes confined to the Windows
+  shell plumbing exercised on hosted Git Bash (`tools/test-run.sh`, `tools/opam-env.sh`,
+  `tools/dune-quiet.sh`, `tools/windows-opam-cache.sh`, `tools/test-windows-opam-cache.sh`,
+  `scripts/windows-curl-dlls.sh`) that need one look on GitHub's Windows runner without paying
+  the ~1 h 43 min `windows_only` full suite, dispatch
+  `gh workflow run ci.yml --repo lukstafi/ocannl-staging --ref <branch> -f windows_smoke_only=true -f expected_sha=<full head SHA>`.
+  It runs a single `windows-latest` job (`main`, default 5.5.x compiler) executing only checkout,
+  `Verify dispatch commit`, opam/cache setup, `Check mingw64 curl DLL compatibility (Windows)`,
+  `Check Windows opam cache round trip (Git Bash)`, and `Smoke tools/test-run.sh (Git Bash)`,
+  skipping the host-capability probe, every OCaml build (`@check`, `@runtest`, `@train`), `train`,
+  every other OS, every side job, and failure triage. It requires `expected_sha` and is mutually
+  exclusive with `windows_only`, `per_pr_only`, and any non-default `ocaml_compiler` (refused
+  combinations still enter `run` and go red in `Verify dispatch commit`).
+  `windows_only` is still owed whenever a change builds or runs OCaml on Windows (library code,
+  tests, PPX, build rules, or goldens) and no native Windows box is available; and
+  `windows_smoke_only` is never a substitute for a `WINDOWS_WITNESS_REQUEST` in a wave when
+  native Windows evidence is required.
 - The Windows job ends with a smoke of `tools/test-run.sh` itself, from Git Bash: `run`, `status
   last`, a deliberately failing target, an unknown alias, `start`/`wait last`, `list`, each
   asserted against its documented exit code. That script's MSYS branches (unconditional and fatal `opam-env.sh` sourcing,
