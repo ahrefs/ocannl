@@ -151,9 +151,9 @@ open Base
 
     Implementation note: the {e structured} half of the candidate space — matmul/conv site
     detection, the composed schedule pipelines those sites parameterize, and the refinement trees
-    whose leaves are the seed lists — lives in [sketch_families.ml] and its interface
-    ([Sketch_families]) is included directly below (gh-ocannl-580): {!sketch_params},
-    {!detect_conv}, {!matmul_sketch_tree}, {!sketch_schedule}, {!sketch_path_traffic_floor}, and
+    whose leaves are the seed lists — is exposed behind the [Sketch_families] facade, whose
+    interface is included directly below (gh-ocannl-580): {!sketch_params}, {!detect_conv},
+    {!matmul_sketch_tree}, {!sketch_schedule}, {!sketch_path_traffic_floor}, and
     {!sketch_seed_params} all originate there. *)
 
 include module type of struct

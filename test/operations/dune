@@ -123,8 +123,9 @@
 ; A scan whose per-test alias this list omits is one `@scans` skips silently. `env_var_deps` checks
 ; that: it derives the family from rules that either glob the repository recursively or declare its
 ; source tree -- which is what makes a scan repo-wide -- rather than from a second copy of this list.
-; The following members are listed by hand. `schedule_refusal_scan` reads four named
-; library sources (schedule_transforms.ml, schedule_presets.ml, schedule_fission.ml, sketch_families.ml),
+; The following members are listed by hand. `schedule_refusal_scan` reads six named
+; library sources (schedule_transforms.ml, schedule_presets.ml, schedule_fission.ml,
+; sketch_sites.ml, sketch_geometry.ml, sketch_builders.ml),
 ; and it is a `(test)`. It is listed by hand because an edit to those sources trips it exactly as a
 ; config key trips `test_config_consistency`, and a push whose last step ran `@scans` without it went
 ; red in CI on an unmarked raise (lukstafi/ocannl-staging#1766).
@@ -17805,9 +17806,9 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-3025: scan through apply_classified and sketch_schedule, all of schedule_presets.ml
-; and schedule_fission.ml. Each matched raise needs its own invariant marker
-; (gh-ocannl-1463 §§6.2–6.3).
+; gh-ocannl-3025: scan through apply_classified in schedule_transforms.ml, and all of
+; schedule_presets.ml, schedule_fission.ml, sketch_sites.ml, sketch_geometry.ml and
+; sketch_builders.ml. Each matched raise needs its own invariant marker (gh-ocannl-1463 §§6.2–6.3).
 
 (test
  ; ocannl-backend: none -- parses the transform, preset, fission and sketch sources and opens no backend.
@@ -17818,14 +17819,18 @@
   ../../arrayjit/lib/schedule_transforms.ml
   ../../arrayjit/lib/schedule_presets.ml
   ../../arrayjit/lib/schedule_fission.ml
-  ../../arrayjit/lib/sketch_families.ml)
+  ../../arrayjit/lib/sketch_sites.ml
+  ../../arrayjit/lib/sketch_geometry.ml
+  ../../arrayjit/lib/sketch_builders.ml)
  (action
   (run
    %{test}
    ../../arrayjit/lib/schedule_transforms.ml
    ../../arrayjit/lib/schedule_presets.ml
    ../../arrayjit/lib/schedule_fission.ml
-   ../../arrayjit/lib/sketch_families.ml))
+   ../../arrayjit/lib/sketch_sites.ml
+   ../../arrayjit/lib/sketch_geometry.ml
+   ../../arrayjit/lib/sketch_builders.ml))
  (modules schedule_refusal_scan)
  (libraries base stdio ppxlib test_scan arrayjit.verdict))
 

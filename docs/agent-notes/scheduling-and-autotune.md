@@ -2378,7 +2378,8 @@ files.
   `(Schedule.schedule, Schedule.refusal) Result.t`: a builder precondition (no site of the family's
   kind, Grid companions that do not align, no coalescible pair, output-rank/companion-coverage
   `Unsupported`) returns `Sketch_families.refuse` or `Error (Unsupported ...)` at its own site, and
-  `schedule_refusal_scan` holds `sketch_families.ml` to the marker rule up to `sketch_schedule`.
+  `schedule_refusal_scan` holds `sketch_sites.ml`, `sketch_geometry.ml` and `sketch_builders.ml`
+  whole to the marker rule.
   Speculative probes (`apply_seeded_candidate`, `model_seeded_anchors`, `explain_leaves`,
   `model_prefilter_params`, `heaviest_first`) and fission/replay callers (`tuner_fission_replay`,
   `seeded_replay_fission`, `saved_fission_replay`, `model_default`'s `select`/`apply_fiss`/`apply_action`)
@@ -4336,7 +4337,8 @@ files.
 - **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
   `autotune.ml`, `autotune_calibration.ml`, `autotune_menu.ml`, `autotune_ranking.ml`,
   `autotune_settings.ml`, `autotune_spec.ml`, `autotune_timing.ml`, `autotune_types.ml`,
-  `seeded_memo.ml` and `sketch_families.ml`) does not list
+  `seeded_memo.ml`, `sketch_sites.ml`, `sketch_geometry.ml`, `sketch_builders.ml` and
+  `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
   helpers fails `dune build @check` with `Unbound module Context`. Only `arrayjit.autotune`
   (`arrayjit/autotune/`, holding `Context_driver` and `include Make (Context_driver)`) depends on

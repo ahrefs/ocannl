@@ -442,9 +442,13 @@
   autotune_timing
   autotune_types
   seeded_memo
+  sketch_sites
+  sketch_geometry
+  sketch_builders
   sketch_families)
- ; Private: outside the library [Autotune.seeded_memo] stays abstract under every path.
- (private_modules seeded_memo)
+ ; Private: outside the library [Autotune.seeded_memo] stays abstract under every path, and
+ ; the modules included behind [Sketch_families] keep their inter-file helpers internal.
+ (private_modules seeded_memo sketch_sites sketch_geometry sketch_builders)
  (preprocess
   (pps ppx_sexp_conv))
  (modes best))

@@ -10,12 +10,14 @@
    only on a GPU sweep. The scan stays active for both schedule ops and sketch builders.
 
    Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
-   [apply_classified] in schedule_transforms.ml or [sketch_schedule] in sketch_families.ml, plus
-   that binding itself. Scan all of schedule_presets.ml and schedule_fission.ml, requiring
-   [plan_nest] and [fission_segmented] respectively. We use [Read.pattern_name] after the reader's
-   top-level functor inlining. Other later bindings (including [or_raise_transform]) are outside the
-   scan. We do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert],
-   backtrace rethrows) stay fatal during ordinary search.
+   [apply_classified] in schedule_transforms.ml (requiring [refuse] before it), plus that binding
+   itself. Scan all of schedule_presets.ml, schedule_fission.ml, sketch_sites.ml, sketch_geometry.ml
+   and sketch_builders.ml, requiring [plan_nest], [fission_segmented], [detect_matmul],
+   [zero_geometry] and [sketch_schedule] respectively. An empty list of scanned files is refused. We
+   use [Read.pattern_name] after the reader's top-level functor inlining. Other later bindings in
+   schedule_transforms.ml (including [or_raise_transform]) and the family trees in
+   sketch_families.ml are outside the scan. We do not follow callees or resolve aliases. Internal
+   failures ([_exn], bounds, [assert], backtrace rethrows) stay fatal during ordinary search.
 
    Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
    [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
@@ -56,7 +58,9 @@ type region = Through of string | Whole of string
 let transforms = Through "apply_classified"
 let presets = Whole "plan_nest"
 let fission = Whole "fission_segmented"
-let sketches = Through "sketch_schedule"
+let sketch_sites = Whole "detect_matmul"
+let sketch_geometry = Whole "zero_geometry"
+let sketch_builders = Whole "sketch_schedule"
 let anchor = function Through bound | Whole bound -> bound
 
 let bindings (item : Ppxlib.structure_item) =
@@ -136,20 +140,20 @@ let scan ?file label region content =
   let source = Option.value file ~default:label in
   match classify ?file region content with
   | Error e -> fail (source ^ ": " ^ e)
-  | Ok (over, unmarked) -> (
+  | Ok (over, unmarked) ->
       let diagnostic site =
         Printf.sprintf
           "%s:%d: a bare %s: return a typed refusal with [refuse], or mark it (* invariant: why \
            reaching it is a bug *)"
           source site.line site.what
       in
-      match region with
-      | Whole _ ->
-          (* [select] requires the anchor binding even when the file has no raises. *)
-          List.iter unmarked ~f:(fun site -> fail (diagnostic site))
-      | Through bound ->
-          List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
-          p_empty (Printf.sprintf "%s: no unmarked raises through %s" label bound) ~over unmarked)
+      let claim_label =
+        match region with
+        | Whole _ -> Printf.sprintf "%s: no unmarked raises" label
+        | Through bound -> Printf.sprintf "%s: no unmarked raises through %s" label bound
+      in
+      List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
+      p_empty claim_label ~over unmarked
 
 (* One expression per source, so a miss cannot be hidden by a second match. *)
 let spellings =
@@ -204,34 +208,51 @@ let marker_cases =
     ("a comment naming invalid_arg", "(* invalid_arg \"x\" *)\nlet f () = ()", 0);
   ]
 
+let scan_files targets =
+  match targets with
+  | [] -> Error "no source files to scan"
+  | _ ->
+      Ok
+        (List.iter targets ~f:(fun (file, region) ->
+             scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)))
+
 let () =
   controls transforms;
   controls presets;
   controls fission;
-  controls sketches;
+  controls sketch_sites;
+  controls sketch_geometry;
+  controls sketch_builders;
   p "control: refuse must precede the entry point"
-    (Result.is_error (classify sketches "let sketch_schedule x = x\nlet refuse x = Error x"));
+    (Result.is_error (classify transforms "let apply_classified x = x\nlet refuse x = Error x"));
   p "control: empty source is refused" (Result.is_error (classify transforms ""));
+  p "control: empty file list is refused" (Result.is_error (scan_files []));
   List.iter marker_cases ~f:(fun (label, prefix, expected) ->
       let content = prefix ^ "\nlet refuse x = Error x\nlet sketch_schedule x = x\n" in
       pf "control: %s leaves %d unmarked site(s)" label expected
-        (match classify sketches content with
+        (match classify sketch_builders content with
         | Ok (_, sites) -> List.length sites = expected
         | Error _ -> false));
   scan "control: raising wrappers outside the region" transforms
     {|let refuse x = Error x
       let apply_classified x = x
       let or_raise_transform cause = Schedule_outcome.raise_cause cause|};
-  let scan_file file region =
-    scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
-  in
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; ops; preset_file; fission_file; builders ] ->
-      scan_file ops transforms;
-      scan_file preset_file presets;
-      scan_file fission_file fission;
-      scan_file builders sketches
+  | [ _; ops; preset_file; fission_file; sites; geometry; builders ] -> (
+      match
+        scan_files
+          [
+            (ops, transforms);
+            (preset_file, presets);
+            (fission_file, fission);
+            (sites, sketch_sites);
+            (geometry, sketch_geometry);
+            (builders, sketch_builders);
+          ]
+      with
+      | Ok () -> ()
+      | Error msg -> fail msg)
   | _ ->
       fail
         "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml \
-         schedule_fission.ml sketch_families.ml"
+         schedule_fission.ml sketch_sites.ml sketch_geometry.ml sketch_builders.ml"

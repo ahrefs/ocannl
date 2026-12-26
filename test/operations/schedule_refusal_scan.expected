@@ -2,22 +2,37 @@ control: raise-free apply_classified: no unmarked raises through apply_classifie
 control: apply_classified detects every spelling in op: true
 control: apply_classified detects every spelling in apply_classified: true
 control: missing apply_classified is refused: true
+control: raise-free plan_nest: no unmarked raises: true
 control: plan_nest detects every spelling in plan_nest: true
 control: plan_nest detects every spelling in later: true
 control: missing plan_nest is refused: true
+control: raise-free fission_segmented: no unmarked raises: true
 control: fission_segmented detects every spelling in fission_segmented: true
 control: fission_segmented detects every spelling in later: true
 control: missing fission_segmented is refused: true
-control: raise-free sketch_schedule: no unmarked raises through sketch_schedule: true
-control: sketch_schedule detects every spelling in op: true
+control: raise-free detect_matmul: no unmarked raises: true
+control: detect_matmul detects every spelling in detect_matmul: true
+control: detect_matmul detects every spelling in later: true
+control: missing detect_matmul is refused: true
+control: raise-free zero_geometry: no unmarked raises: true
+control: zero_geometry detects every spelling in zero_geometry: true
+control: zero_geometry detects every spelling in later: true
+control: missing zero_geometry is refused: true
+control: raise-free sketch_schedule: no unmarked raises: true
 control: sketch_schedule detects every spelling in sketch_schedule: true
+control: sketch_schedule detects every spelling in later: true
 control: missing sketch_schedule is refused: true
 control: refuse must precede the entry point: true
 control: empty source is refused: true
+control: empty file list is refused: true
 control: a marked site leaves 0 unmarked site(s): true
 control: two sites under one marker leaves 1 unmarked site(s): true
 control: a marker beyond the window leaves 1 unmarked site(s): true
 control: a comment naming invalid_arg leaves 0 unmarked site(s): true
 control: raising wrappers outside the region: no unmarked raises through apply_classified: true
 schedule_transforms.ml: no unmarked raises through apply_classified: true
-sketch_families.ml: no unmarked raises through sketch_schedule: true
+schedule_presets.ml: no unmarked raises: true
+schedule_fission.ml: no unmarked raises: true
+sketch_sites.ml: no unmarked raises: true
+sketch_geometry.ml: no unmarked raises: true
+sketch_builders.ml: no unmarked raises: true
