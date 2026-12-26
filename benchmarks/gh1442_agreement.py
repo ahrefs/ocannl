@@ -43,6 +43,21 @@ from the stock rows is reported as `seeded_plan_unmatched` (both exit 1). A seri
 `baseline`. With no census, `seeded` uses a single `F_seeded[...]` label if available. Repeated
 readings keep the fastest.
 
+Seed-identity boundary for explain joins and `--fit-mma` (gh-ocannl-3075): reads only
+`rank-site: seed` records (`seeded_label`) via `bench_output.rank_site_lines` and `listing_seed`
+(never filenames or `rank-site: pick` lines; `report_pick` keeps its own `pick` `seeded_label`
+handling, and `--compare` ignores seed records). More than one `rank-site: seed` record or one
+lacking a non-empty `seeded_label` is an error (exit 2, no stdout). Compares full labels (plan
+digest included), expecting `none` when the stock plan is a configured `F_preset[...]` fallback
+and otherwise the stock `F_seeded[...]` label (or unique `F_seeded[...]` row without a census). On
+a mismatch, that arm's `seeded` row is omitted from the arm's figures and from `--fit-mma`, the
+report prints `seeded_plan_mismatch` with both labels and states that the figures cover the
+remaining rows, and other arms are unaffected. When the record is absent (pre-staging#3085 archives) or the stock side has no census and no
+unique `F_seeded[...]` row, a listing's `seeded` row is omitted (never joined silently) and
+`seeded_plan_unverified` says so. If omitting an arm's `seeded` row leaves fewer than two
+remaining candidates for that arm, that arm reports its seed status and lack of comparable pairs
+without failing the other arms.
+
 Per score: the joined candidates; the DECIDED pairs (measured apart by more than the band); how
 many of them the score orders as measured (a score tie orders none); and the score's argmin, with
 its measured time against the fastest joined candidate. The argmin breaks score ties by listing
@@ -119,6 +134,11 @@ def uses_seeded_plan(plan, label):
     return label == "seeded" and plan is not None and plan.startswith("F_seeded[")
 
 
+def unique_seeded_plan(times):
+    seeded = [t for t in times if t.startswith("F_seeded[")]
+    return seeded[0] if len(seeded) == 1 else None
+
+
 class StockTiming(NamedTuple):
     plan: str | None
     digest: str | None
@@ -132,11 +152,80 @@ class StockTiming(NamedTuple):
         return uses_seeded_plan(self.plan, label)
 
 
+class SeedCheck(NamedTuple):
+    status: str  # "ok", "absent", "unknown_timed", "mismatch"
+    listed: str | None
+    timed: str | None
+
+
+def listing_seed(lines, path):
+    """The listing's single `rank-site: seed` identity, or None when absent.
+
+    Raises ValueError when more than one seed record is present or a record lacks a
+    non-empty `seeded_label`.
+    """
+    seed = None
+    for kind, fields, _ in lines:
+        if kind == "seed":
+            if seed is not None or not fields.get("seeded_label"):
+                raise ValueError(f"{path}: expected one seed record with seeded_label")
+            seed = fields["seeded_label"]
+    return seed
+
+
+def check_listing_seed(seed, stock, has_seeded_row):
+    """Compare a listing's `rank-site: seed` identity against the timed stock plan.
+
+    Checks only `seed` (from `listing_seed`), `stock.plan`, `stock.uses_preset("seeded")`,
+    and `unique_seeded_plan(stock.times)`. Returns SeedCheck(status, listed, timed) where status is:
+    - "ok": no check needed (no census plan and no seeded row), or `seed` matches the timed plan
+      (`"none"` for a configured `F_preset[...]` fallback, full `F_seeded[...]` label otherwise).
+    - "absent": a check applies and the listing has no `rank-site: seed` record (`seed is None`).
+    - "unknown_timed": a check applies and the listing states a seed, but the stock side has no
+      census plan and no unique `F_seeded[...]` row (`timed is None`).
+    - "mismatch": both sides name a seed identity and they differ.
+    """
+    if stock.plan is None and not has_seeded_row:
+        return SeedCheck("ok", seed, None)
+    # A plan that changed nothing is None to seeded_plan, but the timing census
+    # names the configured preset. Its readings still come from preset-digest.
+    timed = stock.plan or unique_seeded_plan(stock.times)
+    if seed is None:
+        return SeedCheck("absent", None, timed)
+    if timed is None:
+        return SeedCheck("unknown_timed", seed, None)
+    expected = "none" if stock.uses_preset("seeded") else timed
+    if seed != expected:
+        return SeedCheck("mismatch", seed, timed)
+    return SeedCheck("ok", seed, timed)
+
+
+def format_seed_omission(prefix, seed_check, has_seeded):
+    """Report line when a listing's seeded row is omitted, or None when no notice applies."""
+    if seed_check.status == "mismatch":
+        return (f"{prefix}: seeded_plan_mismatch listed={seed_check.listed!r}"
+                f" timed={seed_check.timed!r}"
+                " (seeded row omitted; figures cover remaining rows)")
+    if seed_check.status == "absent" and has_seeded:
+        return (f"{prefix}: seeded_plan_unverified timed={seed_check.timed!r}"
+                " (no `rank-site: seed` record; seeded row omitted;"
+                " figures cover remaining rows)")
+    if seed_check.status == "unknown_timed" and has_seeded:
+        return (f"{prefix}: seeded_plan_unverified listed={seed_check.listed!r} timed=None"
+                " (no unique timed stock seed; seeded row omitted;"
+                " figures cover remaining rows)")
+    return None
+
+
 # The rank-site lines are read by bench_output's one reader of them (gh-ocannl-1767): fields by
 # name, labels decoded as the OCaml literals they are.
-def _rank_site(path, kind):
+def _rank_site_lines(path):
     with open(path) as f:
-        return [fields for _, fields, _ in bench_output.rank_site_lines(f.read(), kind)]
+        return bench_output.rank_site_lines(f.read())
+
+
+def _rank_site(path, kind):
+    return [fields for line_kind, fields, _ in _rank_site_lines(path) if line_kind == kind]
 
 
 def _picks(path):
@@ -307,13 +396,18 @@ def measured(path, attribution, *, allow_mixed=False):
     return times, preset
 
 
-def scores(path):
+def scores_from_lines(lines):
     """Label -> (rank, listing position, admitted), in listing order."""
     out = {}
-    for f in _rank_site(path, "explain"):
-        if f.get("rank_ms", "n/a") != "n/a":
+    for kind, f, _ in lines:
+        if kind == "explain" and f.get("rank_ms", "n/a") != "n/a":
             out[f["label"]] = (float(f["rank_ms"]), len(out), f.get("admitted") != "false")
     return out
+
+
+def scores(path):
+    """Label -> (rank, listing position, admitted), in listing order."""
+    return scores_from_lines(_rank_site_lines(path))
 
 
 def _listing(path):
@@ -369,17 +463,31 @@ def compare_listings():
     return 0 if ok else 1
 
 
-def fit_mma(path, times, stock):
+def fit_mma(path, times, stock, *, lines=None):
     """gh-ocannl-1495: prints the fitted tile-MMA and device-gather rates; False when nothing fits."""
-    leaves = []
-    for f in _rank_site(path, "explain"):
+    if lines is None:
+        lines = _rank_site_lines(path)
+    seed = listing_seed(lines, path)
+    candidates = []
+    for kind, f, _ in lines:
+        if kind != "explain":
+            continue
         work, gathers = f.get("mma_work", "n/a"), f.get("gathers", "n/a")
         if "n/a" in (work, gathers):
             continue
-        label = f["label"]
-        row = measured_row(label, times, stock)
         work, gathers = float(work), float(gathers)
-        if row is not None and work > 0:
+        if work > 0:
+            candidates.append((f["label"], work, gathers))
+    has_seeded = any(label == "seeded" for label, _, _ in candidates)
+    seed_check = check_listing_seed(seed, stock, has_seeded)
+    allow_seeded = seed_check.status == "ok"
+    note = format_seed_omission("mma-fit", seed_check, has_seeded)
+    if note is not None:
+        print(note)
+    leaves = []
+    for label, work, gathers in candidates:
+        row = measured_row(label, times, stock, allow_seeded=allow_seeded)
+        if row is not None:
             leaves.append((label, row.ms / 1e3, work, gathers))
     staged = [(l, t, w) for l, t, w, g in leaves if g == 0]
     if not staged:
@@ -403,7 +511,9 @@ def fit_mma(path, times, stock):
     return True
 
 
-def measured_row(label, times, stock):
+def measured_row(label, times, stock, *, allow_seeded=True):
+    if label == "seeded" and not allow_seeded:
+        return None
     if stock is not None and stock.uses_preset(label):
         return stock.preset
     if label == "default":
@@ -412,10 +522,9 @@ def measured_row(label, times, stock):
         if stock is not None and stock.plan is not None:
             label, times = stock.plan, stock.times
         else:
-            seeded = [t for t in times if t.startswith("F_seeded[")]
-            if len(seeded) != 1:
+            label = unique_seeded_plan(times)
+            if label is None:
                 return None
-            label = seeded[0]
     return Timing(label, times[label]) if label in times else None
 
 
@@ -450,52 +559,80 @@ def main():
             times, preset = measured(args.tsv, digest)
             stock_times = times
         stock = StockTiming(plan, digest, stock_times, preset)
+        if not times:
+            raise ValueError(f"no calibration rows in {args.tsv}")
+        if not stock_times:
+            raise ValueError(f"no calibration rows in {args.stock_tsv}")
+        pick_specs = []
+        for spec in args.pick:
+            if "=" not in spec:
+                raise ValueError(f"expected NAME=OUT after --pick, got {spec}")
+            pick_specs.append(spec.split("=", 1))
+        fit_mma_lines = None
+        if args.fit_mma is not None:
+            fit_mma_lines = _rank_site_lines(args.fit_mma)
+            listing_seed(fit_mma_lines, args.fit_mma)
+        explain_arms = []
+        for spec in args.explain:
+            if "=" not in spec:
+                raise ValueError(f"expected NAME=EXPLAIN, got {spec}")
+            name, path = spec.split("=", 1)
+            lines = _rank_site_lines(path)
+            seed = listing_seed(lines, path)
+            arm_scores = scores_from_lines(lines)
+            has_seeded = "seeded" in arm_scores
+            seed_check = check_listing_seed(seed, stock, has_seeded)
+            allow_seeded = seed_check.status == "ok"
+            joined = {}
+            order = {}
+            admitted = set()
+            unmatched = []
+            for label, (rank, pos, adm) in arm_scores.items():
+                if label == "seeded" and not allow_seeded:
+                    continue
+                row = measured_row(label, stock.times, stock, allow_seeded=allow_seeded)
+                if row is not None:
+                    joined[label] = (row.ms, rank)
+                    order[label] = pos
+                    if adm:
+                        admitted.add(label)
+                elif stock.uses_preset(label):
+                    unmatched.append(
+                        f"{name}: preset_unmatched label={label!r}"
+                        f" digest={stock.digest or 'unavailable'}")
+                elif stock.uses_seeded_plan(label):
+                    unmatched.append(
+                        f"{name}: seeded_plan_unmatched label={label!r} plan={stock.plan!r}")
+            omitted_seeded = has_seeded and not allow_seeded
+            if len(joined) < 2 and not omitted_seeded:
+                raise ValueError(f"{name}: fewer than two candidates join the rows")
+            explain_arms.append(
+                (name, path, seed_check, has_seeded, joined, order, admitted, unmatched))
     except (OSError, ValueError) as e:
         print(f"gh1442_agreement: {e}", file=sys.stderr)
-        return 2
-    if not times:
-        print(f"gh1442_agreement: no calibration rows in {args.tsv}", file=sys.stderr)
-        return 2
-    if not stock_times:
-        print(f"gh1442_agreement: no calibration rows in {args.stock_tsv}", file=sys.stderr)
         return 2
     if args.fit_mma is not None:
         # A site with no timed tensorized leaf (a backend with no fp8 arm) has nothing to fit: the
         # `mma-fit: none` line says so, and the agreement analysis goes on.
-        fit_mma(args.fit_mma, stock.times, stock)
+        fit_mma(args.fit_mma, stock.times, stock, lines=fit_mma_lines)
     results = []
     report_ok = True
-    for spec in args.pick:
-        if "=" not in spec:
-            print(f"gh1442_agreement: expected NAME=OUT after --pick, got {spec}", file=sys.stderr)
-            return 2
-        name, path = spec.split("=", 1)
+    for name, path in pick_specs:
         report_ok = report_pick(name, path, times, stock, required=True) and report_ok
-    for spec in args.explain:
-        if "=" not in spec:
-            print(f"gh1442_agreement: expected NAME=EXPLAIN, got {spec}", file=sys.stderr)
-            return 2
-        name, path = spec.split("=", 1)
-        joined = {}
-        order = {}
-        admitted = set()
-        for label, (rank, pos, adm) in scores(path).items():
-            row = measured_row(label, stock.times, stock)
-            if row is not None:
-                joined[label] = (row.ms, rank)
-                order[label] = pos
-                if adm:
-                    admitted.add(label)
-            elif stock.uses_preset(label):
-                print(f"{name}: preset_unmatched label={label!r} digest={stock.digest or 'unavailable'}")
-                report_ok = False
-            elif stock.uses_seeded_plan(label):
-                print(f"{name}: seeded_plan_unmatched label={label!r} plan={stock.plan!r}")
-                report_ok = False
+    for name, path, seed_check, has_seeded, joined, order, admitted, unmatched in explain_arms:
+        note = format_seed_omission(name, seed_check, has_seeded)
+        if note is not None:
+            print(note)
+        for line in unmatched:
+            print(line)
+            report_ok = False
         if len(joined) < 2:
-            print(f"gh1442_agreement: {name}: fewer than two candidates join the rows",
-                  file=sys.stderr)
-            return 2
+            print(f"{name}: joined={len(joined)} (fewer than two remaining candidates;"
+                  " no pairs to compare)")
+            report_ok = report_pick(name, path, stock.times, stock, required=False) and report_ok
+            # Keep this arm in results so the first requested arm remains the comparison baseline.
+            results.append((name, set(), set()))
+            continue
         pairs = list(decided_pairs(joined, args.band))
         right = {p for p in pairs if joined[p[0]][1] < joined[p[1]][1]}
         best = min(joined, key=lambda l: joined[l][0])

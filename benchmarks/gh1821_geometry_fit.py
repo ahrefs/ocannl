@@ -23,6 +23,17 @@ Usage: gh1821_geometry_fit.py OUT [--arm ARM] [--multiprocessors P] [--warp W] [
         exit 2, no stdout) as well as any cell where fewer than two candidates join or no admitted
         candidates join (empty `admitted+coalesced` pick set; exit 2, no stdout). Archives without
         census logs keep the legacy `baseline` / unique `F_seeded[...]` lookup.
+        Seed-identity boundary (gh-ocannl-3075): reads only `rank-site: seed` records
+        (`seeded_label`) via `bench_output.rank_site_lines` and `gh1442_agreement.listing_seed` /
+        `check_listing_seed` (never filenames or `rank-site: pick` lines). More than one seed
+        record or one lacking a non-empty `seeded_label` refuses the fit (exit 2, no stdout). A
+        recorded mismatch against the timed stock plan (full `F_seeded[...]` label, or `none` for
+        a configured `F_preset[...]` fallback) refuses the fit with `seeded_plan_mismatch` (exit 2,
+        no stdout). When the record is absent (pre-staging#3085 archives) or the stock side has no
+        census and no unique `F_seeded[...]` row, a cell's `seeded` row is left out (never joined
+        silently) and `seeded_plan_unverified` says so on stdout once all cells load cleanly (or on
+        stderr beside the refusal if the omission leaves fewer than two candidates or no admitted
+        candidates).
   --arm the listing to re-score (default `shipped`): the fill-only reference F, i.e. scored with no
         staged-copy term and a continuous fill (`shipped` before gh-ocannl-1821 on CUDA; `noocc`
         on HIP, whose shipped listing carries an occupancy factor).
@@ -64,6 +75,7 @@ import statistics
 import sys
 
 import bench_output
+from gh1442_agreement import check_listing_seed, format_seed_omission, listing_seed
 from gh1600_txn_fit import row_replicates, stock_replicates
 
 GEO = re.compile(r"gpu (\d+)x(\d+)x(\d+)/(\d+)x(\d+)( bgrid)?( coal-[kn])?")
@@ -105,7 +117,7 @@ def dims(cell):
     raise ValueError(cell)
 
 
-def load(out, arm):
+def load(out, arm, *, notes=None):
     cells = []
     for tsv in sorted(glob.glob(os.path.join(out, "rank_*.tsv"))):
         cell = os.path.basename(tsv)[:-4]
@@ -121,6 +133,7 @@ def load(out, arm):
         with open(listing) as f:
             # bench_output's one reader of the rank-site lines (gh-ocannl-1767).
             lines = bench_output.rank_site_lines(f.read())
+        seed = listing_seed(lines, listing)
         for kind, fields, _ in lines:
             if kind == "explain" and fields.get("rank_ms", "n/a") != "n/a":
                 fills = [float(x) for x in fields.get("fills", "").split(",") if x not in ("", "n/a")]
@@ -129,8 +142,19 @@ def load(out, arm):
             elif kind == "kernels" and "label" in fields:
                 kernels[fields["label"]] = [dict(kv.split("=", 1) for kv in spec.split(","))
                                             for spec in fields.get("kernels", "").split(";") if spec]
+        seed_check = check_listing_seed(seed, stock, "seeded" in explain)
+        if seed_check.status == "mismatch":
+            raise ValueError(
+                f"{cell}: seeded_plan_mismatch listed={seed_check.listed!r}"
+                f" timed={seed_check.timed!r} in {listing}")
+        allow_seeded = seed_check.status == "ok"
+        omitted_note = format_seed_omission(cell, seed_check, "seeded" in explain)
+        if omitted_note is not None and notes is not None:
+            notes.append(omitted_note)
         rows = []
         for pos, label in enumerate(explain):
+            if label == "seeded" and not allow_seeded:
+                continue
             resolved = row_replicates(label, stock, cell)
             if resolved is None or label not in kernels:
                 continue
@@ -145,11 +169,12 @@ def load(out, arm):
                          "adm": explain[label][1], "kernels": ks,
                          "geo": tuple(map(int, g.groups()[:5])) if g else None,
                          "bgrid": bool(g and g.group(6)), "coal": bool(g and g.group(7))})
+        omitted_suffix = f" ({omitted_note})" if omitted_note is not None else ""
         if len(rows) < 2:
-            raise ValueError(f"{cell}: fewer than two candidates join")
+            raise ValueError(f"{cell}: fewer than two candidates join{omitted_suffix}")
         if not any(r["adm"] for r in rows):
             # An empty admitted+coalesced pick set has no pick to judge and no spread source.
-            raise ValueError(f"{cell}: no admitted candidates join")
+            raise ValueError(f"{cell}: no admitted candidates join{omitted_suffix}")
         # The seeded plan borrows the geometry of a leaf whose main kernel matches its own.
         for r in rows:
             if r["geo"] is None and r["kernels"]:
@@ -301,8 +326,9 @@ def main():
     ap.add_argument("--copy-rate", dest="copy_rate")
     ap.add_argument("--regress", action="store_true")
     args = ap.parse_args()
+    notes = []
     try:
-        cells = load(args.out, args.arm)
+        cells = load(args.out, args.arm, notes=notes)
     except (OSError, ValueError) as e:
         print(f"gh1821_geometry_fit: {e}", file=sys.stderr)
         return 2
@@ -310,6 +336,8 @@ def main():
         print(f"gh1821_geometry_fit: no cell with a {args.arm} listing in {args.out}",
               file=sys.stderr)
         return 2
+    for note in notes:
+        print(note)
     if args.regress:
         regress(cells, args.warp)
     base = evaluate(cells, None, 0, args.band)

@@ -833,7 +833,57 @@ PY
   check 'a different notxn seed fails the driver' test "$got" = 1
   check 'only the transaction fit fails' grep -qxF 'gh1253_cells: 1 failed cell(s)' "$changed/stdout"
   check 'the site keeps its agreement report' test -s "$changed/out/${site}_agreement.txt"
+  check 'agreement omits only the mismatching notxn seeded row and names both plans' \
+    grep -qxF "notxn: seeded_plan_mismatch listed='F_seeded[profile]' timed='F_seeded[stock]' (seeded row omitted; figures cover remaining rows)" \
+      "$changed/out/${site}_agreement.txt"
+  check 'agreement drops the seeded row from the mismatching notxn arm' \
+    grep -qF 'notxn: joined=2 ' "$changed/out/${site}_agreement.txt"
+  check 'agreement keeps the seeded row on matching arms' \
+    grep -qF 'shipped: joined=3 ' "$changed/out/${site}_agreement.txt"
   check 'the driver publishes no mismatched fit' test ! -s "$changed/out/${site}_txn.txt"
+
+  # gh1821_geometry_fit refuses a recorded mismatch, omits seeded with a named line when the seed
+  # record is absent, and refuses duplicate seed records (exit 2, no stdout).
+  got=0
+  python3 "$geo_fit" --arm notxn "$changed/out" \
+    >"$changed/geo-mismatch.out" 2>"$changed/geo-mismatch.err" || got=$?
+  check 'gh1821_geometry_fit refuses a recorded seed mismatch with exit 2' test "$got" = 2
+  check 'gh1821_geometry_fit mismatch names both plans' \
+    grep -qF "${site}: seeded_plan_mismatch listed='F_seeded[profile]' timed='F_seeded[stock]'" \
+      "$changed/geo-mismatch.err"
+  check 'gh1821_geometry_fit mismatch emits no stdout' test ! -s "$changed/geo-mismatch.out"
+
+  geo_old="$changed/geo-old"
+  mkdir -p "$geo_old"
+  cp "$changed/out/$site.tsv" "$changed/out/${site}_time.err" "$changed/out/${site}_time_r2.err" "$geo_old/"
+  grep -v '^rank-site: seed ' "$changed/out/${site}_shipped.out" >"$geo_old/${site}_shipped.out"
+  got=0
+  python3 "$geo_fit" "$geo_old" \
+    >"$changed/geo-old.out" 2>"$changed/geo-old.err" || got=$?
+  check 'gh1821_geometry_fit accepts a pre-seed archive by omitting seeded' test "$got" = 0
+  check 'gh1821_geometry_fit prints seeded_plan_unverified when seed record is absent' \
+    grep -qxF "${site}: seeded_plan_unverified timed='F_seeded[stock]' (no \`rank-site: seed\` record; seeded row omitted; figures cover remaining rows)" \
+      "$changed/geo-old.out"
+  check 'gh1821_geometry_fit omits seeded from loaded rows when seed record is absent' \
+    python3 - "$tree/benchmarks" "$geo_old" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import gh1821_geometry_fit
+cells = gh1821_geometry_fit.load(sys.argv[2], "shipped")
+labels = [r["label"] for r in cells[0][2]]
+assert labels == ["default", "W_sketch[control]"], labels
+PY
+
+  geo_dup="$changed/geo-dup"
+  mkdir -p "$geo_dup"
+  cp "$changed/out/$site.tsv" "$changed/out/${site}_time.err" "$changed/out/${site}_time_r2.err" "$geo_dup/"
+  { printf 'rank-site: seed seeded_label="F_seeded[stock]"\n'; cat "$changed/out/${site}_shipped.out"; } \
+    >"$geo_dup/${site}_shipped.out"
+  got=0
+  python3 "$geo_fit" "$geo_dup" \
+    >"$changed/geo-dup.out" 2>"$changed/geo-dup.err" || got=$?
+  check 'gh1821_geometry_fit refuses duplicate seed records with exit 2' test "$got" = 2
+  check 'gh1821_geometry_fit duplicate seed refusal emits no stdout' test ! -s "$changed/geo-dup.out"
 
   refuse_seed() { # DESCRIPTION TSV,LISTING[,REFERENCE] LISTED TIMED [OPTIONS...]
     local desc=$1 cell=$2 expected=$3 plan=$4

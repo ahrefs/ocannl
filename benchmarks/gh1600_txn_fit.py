@@ -117,7 +117,8 @@ import sys
 from typing import NamedTuple
 
 import bench_output
-from gh1442_agreement import (calibration_rows, stock_attribution, uses_preset,
+from gh1442_agreement import (calibration_rows, check_listing_seed, listing_seed,
+                              stock_attribution, unique_seeded_plan, uses_preset,
                               uses_seeded_plan)
 
 
@@ -138,8 +139,7 @@ class StockReplicates(NamedTuple):
     def seeded_plan(self):
         if uses_seeded_plan(self.plan, "seeded"):
             return self.plan
-        seeded = [t for t in self.times if t.startswith("F_seeded[")]
-        return seeded[0] if len(seeded) == 1 else None
+        return unique_seeded_plan(self.times)
 
 
 def stock_replicates(path, census=()):
@@ -248,17 +248,13 @@ def occupancy(wg, thr, cap, tpm):
 
 def listing(path):
     """The listing's seed identity and label -> (rank_ms, position, admitted, kernels)."""
-    seed = None
-    ranks, kernels = {}, {}
     with open(path) as f:
         # bench_output's one reader of the rank-site lines (gh-ocannl-1767).
         lines = bench_output.rank_site_lines(f.read())
+    seed = listing_seed(lines, path)
+    ranks, kernels = {}, {}
     for kind, fields, _ in lines:
-        if kind == "seed":
-            if seed is not None or not fields.get("seeded_label"):
-                raise ValueError(f"{path}: expected one seed record with seeded_label")
-            seed = fields["seeded_label"]
-        elif kind == "explain" and fields.get("rank_ms", "n/a") != "n/a":
+        if kind == "explain" and fields.get("rank_ms", "n/a") != "n/a":
             ranks[fields["label"]] = (float(fields["rank_ms"]), len(ranks),
                                       fields.get("admitted") != "false")
         elif kind == "kernels" and "label" in fields:
@@ -316,14 +312,11 @@ def load_cell(spec, census=()):
     cands = {}
     bad = []
     seed, rows = listing(explain)
-    if stock.plan is not None or "seeded" in rows:
-        # A plan that changed nothing is None to seeded_plan, but the timing census
-        # names the configured preset. Its replicates still come from preset-digest.
-        timed = stock.plan or stock.seeded_plan()
-        expected = "none" if stock.uses_preset("seeded") else timed
-        if seed is None or seed != expected:
-            raise ValueError(
-                f"{name}: seeded_plan_mismatch listed={seed!r} timed={timed!r} in {explain}")
+    seed_check = check_listing_seed(seed, stock, "seeded" in rows)
+    if seed_check.status != "ok":
+        raise ValueError(
+            f"{name}: seeded_plan_mismatch listed={seed_check.listed!r}"
+            f" timed={seed_check.timed!r} in {explain}")
     for label, (rank, pos, adm, kernels) in rows.items():
         resolved = row_replicates(label, stock, name)
         if resolved is None or kernels is None:
