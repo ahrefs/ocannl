@@ -6866,7 +6866,13 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   that `prune` removes after merge); post-merge coverage is carried by the retained merge-build
   log naming the admitting statement together with the fleet registry's integration records and
   git ancestry.
-- **After the merge,** `tools/owed-run.sh prune [--dry-run] [HEAD...]` deletes the existing remote
+- **After the merge,** `.github/ship-pr-merge-build` (opening with `requires-grammar 5`,
+  gh-ocannl-3068) runs both prune forms automatically via `post-merge` once ship-pr confirms the PR
+  merged (`rc=0; tools/owed-run.sh prune "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; tools/owed-run.sh prune --superseded-by "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; exit $rc`):
+  it runs in a scratch checkout of the merge commit (bounded at 300 s, after the merge lease is
+  released), runs both forms even when the first fails, exits with the last failure, bears duplicate
+  runs, and prints a warning without changing `merge`'s exit status if anything stops it. For manual
+  pruning or fallback, `tools/owed-run.sh prune [--dry-run] [HEAD...]` deletes the existing remote
   record refs of heads already on master (all of them when no `HEAD` is named; positional `HEAD`s
   are deduplicated and intersected with `refs/owed-runs/*`); an open head's record stays.
   For force-pushed-over PR heads that never reach master (gh-ocannl-2884), `tools/owed-run.sh prune

@@ -97,14 +97,27 @@
 # merges drained, mac-studio, macbook-pro, rog-nv-linux, minix-amd-linux and tuf-amd-linux all
 # accepted the line at `7cea8c06` and resolved the same state on mac-studio (gh-ocannl-2398).
 #
+# Grammar floor and post-merge upkeep. `requires-grammar 5` is the first non-blank, non-comment
+# line so any reader below grammar 5 refuses on the floor rather than on `post-merge`
+# (lukstafi/ludics#936, lukstafi/ludics#1997, gh-ocannl-3068). On 2026-12-26 all six fleet boxes
+# reported `VERSION = 6` in `~/ludics/lib/ludics/grammar.py` (mac-studio, macbook-pro,
+# rog-nv-linux, minix-amd-linux, elite-nv-wsl at `66687647`, and tuf-amd-linux at `a866b9a7`).
+# `post-merge` runs once `merge` confirms the PR merged (after the merge lease is released, in a
+# scratch checkout of the merge commit, bounded at 300 s, without changing merge's exit status on
+# warning). It invokes both `tools/owed-run.sh prune` forms for `SHIP_PR_MERGE_HEAD_SHA` (the
+# merged head's own record, then superseded earlier heads on the merged PR's timeline), running the
+# second even if the first fails, exiting with the last failure, and bearing duplicate runs.
+#
 # Trust. The command is this repository's own code, trusted as a developer's build is: the
 # scratch repository is a place to build, not a sandbox. It runs from whatever environment
 # `merge` has; tools/merge-build-check.sh states its tiers, what selects them, their measured
 # cost and how it finds dune when that environment lacks the opam switch.
+requires-grammar 5
 command tools/merge-build-check.sh
 plan tools/merge-build-check.sh --plan-merge
 plan-timeout 600
 recheck tools/merge-build-check.sh --compile-only
+post-merge rc=0; tools/owed-run.sh prune "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; tools/owed-run.sh prune --superseded-by "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; exit $rc
 input *
 trigger always
 lease fleet

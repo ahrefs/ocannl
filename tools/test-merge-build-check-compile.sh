@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Toolchain resolution, compile-only, usage, and the merge-build config.
-# The config leg matches only literal command, plan, recheck, trigger and input rows
-# against Git's tracked paths, with input globs matching whole paths.
+# The config legs match only literal requires-grammar, command, plan, recheck, post-merge,
+# trigger and input rows against Git's tracked paths (with input globs matching whole paths),
+# and execute the extracted post-merge line offline against a local bare repository and scripted
+# PR lookup (without running GitHub or ship-pr itself).
 # The real output leg compares fixture logs and rejects the exact unittest timing
 # line while requiring the traceback, FAILED summary and failing status.
 # affected-reads: benchmarks/dune benchmarks/*.py benchmarks/test/*.py benchmarks/runners/*.py benchmarks/runners/*/*.py benchmarks/ocannl_config --only '#compile-output'
@@ -340,8 +342,37 @@ fi
 if harness_leg 'the merge-build config runs this script, and every tracked path is an input #config'; then
   config=$HERE/../.github/ship-pr-merge-build
   globs=() n=0 unmatched=
-  while IFS= read -r line; do
-    case $line in 'input '*) globs+=("${line#input }") ;; esac
+  first_directive= req_grammar_count=0 post_merge_count=0 post_merge_cmd=
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    line=${raw%$'\r'}
+    while :; do
+      case $line in
+        ' '* | $'\t'*) line=${line#?} ;;
+        *) break ;;
+      esac
+    done
+    while :; do
+      case $line in
+        *' ' | *$'\t') line=${line%?} ;;
+        *) break ;;
+      esac
+    done
+    case $line in '' | '#'*) continue ;; esac
+    [ -n "$first_directive" ] || first_directive=$line
+    case $line in
+      'input '*) globs+=("${line#input }") ;;
+      requires-grammar | 'requires-grammar '* | $'requires-grammar\t'*)
+        req_grammar_count=$((req_grammar_count + 1)) ;;
+      post-merge | 'post-merge '* | $'post-merge\t'*)
+        post_merge_count=$((post_merge_count + 1))
+        post_merge_cmd=${line#post-merge}
+        while :; do
+          case $post_merge_cmd in
+            ' '* | $'\t'*) post_merge_cmd=${post_merge_cmd#?} ;;
+            *) break ;;
+          esac
+        done ;;
+    esac
   done <"$config"
   if [ ${#globs[@]} -gt 0 ]; then
     while IFS= read -r -d '' p; do
@@ -353,8 +384,12 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
       [ "$hit" = 1 ] || { unmatched=$p; break; }
     done < <(git -C "$HERE/.." ls-files -z)
   fi
-  label="the config's command, plan and recheck run this script, it builds every merge, and its inputs match every tracked path"
-  if ! grep -qxF "command tools/merge-build-check.sh" "$config"; then
+  label="the config opens with requires-grammar 5, names command/plan/recheck/post-merge, builds every merge, and its inputs match every tracked path"
+  if [ "$first_directive" != 'requires-grammar 5' ] || [ "$req_grammar_count" != 1 ]; then
+    report 1 "$label" "expected \`requires-grammar 5\` once as the first non-blank, non-comment line (got first='$first_directive', count=$req_grammar_count)"
+  elif [ "$post_merge_count" != 1 ] || [ -z "$post_merge_cmd" ]; then
+    report 1 "$label" "expected exactly one non-empty \`post-merge\` line (got count=$post_merge_count)"
+  elif ! grep -qxF "command tools/merge-build-check.sh" "$config"; then
     report 1 "$label" "no \`command tools/merge-build-check.sh\` line: $(cat "$config" 2>&1)"
   elif ! grep -qxF "plan tools/merge-build-check.sh --plan-merge" "$config"; then
     report 1 "$label" "no \`plan tools/merge-build-check.sh --plan-merge\` line: $(cat "$config" 2>&1)"
@@ -369,6 +404,191 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
   elif [ -n "$unmatched" ]; then
     report 1 "$label" "$unmatched is tracked, but no input glob (${globs[*]}) matches it: a clash in it would skip the build"
   else report 0 "$label ($n paths)"; fi
+fi
+
+if harness_leg "the config's post-merge line prunes merged and superseded records offline #config"; then
+  config=$HERE/../.github/ship-pr-merge-build
+  post_merge_cmd= post_merge_count=0
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    line=${raw%$'\r'}
+    while :; do
+      case $line in
+        ' '* | $'\t'*) line=${line#?} ;;
+        *) break ;;
+      esac
+    done
+    while :; do
+      case $line in
+        *' ' | *$'\t') line=${line%?} ;;
+        *) break ;;
+      esac
+    done
+    case $line in '' | '#'*) continue ;; esac
+    case $line in
+      post-merge | 'post-merge '* | $'post-merge\t'*)
+        post_merge_count=$((post_merge_count + 1))
+        post_merge_cmd=${line#post-merge}
+        while :; do
+          case $post_merge_cmd in
+            ' '* | $'\t'*) post_merge_cmd=${post_merge_cmd#?} ;;
+            *) break ;;
+          esac
+        done ;;
+    esac
+  done <"$config"
+  if [ "$post_merge_count" != 1 ] || [ -z "$post_merge_cmd" ]; then
+    report 1 'post-merge offline prune' "expected one non-empty post-merge line in $config (got count=$post_merge_count)"
+  else
+    pm_dir=$TMP/post-merge
+    pm_remote=$pm_dir/remote.git
+    pm_work=$pm_dir/work
+    pm_lookup=$pm_dir/lookup.sh
+    rm -rf "$pm_dir" && mkdir -p "$pm_work/tools"
+    cp "$HERE/owed-run.sh" "$pm_work/tools/owed-run.sh"
+    chmod +x "$pm_work/tools/owed-run.sh"
+    git init -q --bare "$pm_remote"
+    git -C "$pm_work" init -q && git -C "$pm_work" checkout -q -b master
+    echo base >"$pm_work/base.txt"
+    git -C "$pm_work" add -A && git -C "$pm_work" commit -q -m 'base commit'
+    pm_base=$(git -C "$pm_work" rev-parse HEAD)
+
+    # Superseded earlier head on PR #101's timeline (never merged into master).
+    git -C "$pm_work" checkout -q -b pr101-old "$pm_base"
+    echo sup >"$pm_work/sup.txt"
+    git -C "$pm_work" add sup.txt && git -C "$pm_work" commit -q -m 'PR #101 superseded head'
+    pm_sup=$(git -C "$pm_work" rev-parse HEAD)
+
+    # Final head of PR #101, merged into master.
+    git -C "$pm_work" checkout -q -b pr101-head "$pm_base"
+    echo head >"$pm_work/head.txt"
+    git -C "$pm_work" add head.txt && git -C "$pm_work" commit -q -m 'PR #101 merged head'
+    pm_head=$(git -C "$pm_work" rev-parse HEAD)
+    git -C "$pm_work" checkout -q master
+    git -C "$pm_work" merge -q --no-ff pr101-head -m 'Merge PR #101'
+    pm_merge=$(git -C "$pm_work" rev-parse HEAD)
+
+    # Open PR #200 head (also placed on PR #101's force-push timeline so open-PR protection is
+    # actively exercised; must stay).
+    git -C "$pm_work" checkout -q -b pr200-open "$pm_base"
+    echo open >"$pm_work/open.txt"
+    git -C "$pm_work" add open.txt && git -C "$pm_work" commit -q -m 'Open PR #200 head'
+    pm_open=$(git -C "$pm_work" rev-parse HEAD)
+
+    # Unattached commit not on master and not in any PR timeline (must stay).
+    git -C "$pm_work" checkout -q -b unattached "$pm_base"
+    echo unattached >"$pm_work/unattached.txt"
+    git -C "$pm_work" add unattached.txt && git -C "$pm_work" commit -q -m 'Unattached head'
+    pm_unattached=$(git -C "$pm_work" rev-parse HEAD)
+
+    # Push master by URL (no git remote configured, matching ship-pr's scratch checkout)
+    # and seed refs/owed-runs/* for all four heads.
+    git -C "$pm_work" checkout -q --detach "$pm_merge"
+    git -C "$pm_work" push -q "$pm_remote" "$pm_merge:refs/heads/master"
+    pm_seed_bad=
+    for h in "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached"; do
+      (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$pm_remote \
+        "$BASH" tools/owed-run.sh waive --head "$h" --reason 'post-merge fixture') >"$pm_dir/seed.out" 2>&1 ||
+        pm_seed_bad+=" $h($(cat "$pm_dir/seed.out"))"
+    done
+
+    cat >"$pm_lookup" <<LOOKUP
+#!/bin/sh
+set -eu
+case "\$1" in
+  resolve-head)
+    case "\$2" in
+      $pm_head|$pm_merge)
+        echo "pr 101 merged=true head=$pm_head merge=$pm_merge base=master" ;;
+    esac ;;
+  pr-info)
+    case "\$2" in
+      101)
+        echo "pr 101 merged=true head=$pm_head merge=$pm_merge base=master"
+        echo "force-push-before $pm_open"
+        echo "force-push-before $pm_sup"
+        echo "force-push-after $pm_head"
+        echo "pr-commit $pm_head" ;;
+      *) echo "not-found" ;;
+    esac ;;
+  open-pr-heads)
+    echo "open-head $pm_open" ;;
+  *) exit 2 ;;
+esac
+LOOKUP
+    chmod +x "$pm_lookup"
+
+    pm_refs() {
+      git ls-remote "$pm_remote" 'refs/owed-runs/*' | awk '{ sub("^refs/owed-runs/", "", $2); print $2 }' | LC_ALL=C sort
+    }
+    pm_expected_before=$(printf '%s\n' "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached" | LC_ALL=C sort)
+    pm_expected_after=$(printf '%s\n' "$pm_open" "$pm_unattached" | LC_ALL=C sort)
+    pm_before=$(pm_refs)
+
+    pm_rc1=0
+    (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH \
+      SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
+      OCANNL_TOOL_OWED_RUN_URL=$pm_remote OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$pm_lookup \
+      sh -c "$post_merge_cmd") >"$pm_dir/run1.out" 2>&1 || pm_rc1=$?
+    pm_after1=$(pm_refs)
+
+    pm_rc2=0
+    (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH \
+      SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
+      OCANNL_TOOL_OWED_RUN_URL=$pm_remote OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$pm_lookup \
+      sh -c "$post_merge_cmd") >"$pm_dir/run2.out" 2>&1 || pm_rc2=$?
+    pm_after2=$(pm_refs)
+
+    if [ -n "$pm_seed_bad" ]; then
+      report 1 'post-merge prunes merged and superseded records while keeping open and unattached' "seed failed:$pm_seed_bad"
+    elif [ "$pm_before" != "$pm_expected_before" ]; then
+      report 1 'post-merge prunes merged and superseded records while keeping open and unattached' "unexpected initial refs: $pm_before"
+    elif [ "$pm_rc1" = 0 ] && [ "$pm_after1" = "$pm_expected_after" ]; then
+      report 0 'post-merge prunes merged and superseded records while keeping open and unattached'
+    else
+      report 1 'post-merge prunes merged and superseded records while keeping open and unattached' \
+        "exit=$pm_rc1; after=$pm_after1; want=$pm_expected_after; out=$(cat "$pm_dir/run1.out")"
+    fi
+
+    if [ "$pm_rc2" = 0 ] && [ "$pm_after2" = "$pm_expected_after" ]; then
+      report 0 'a second post-merge run is idempotent and exits 0'
+    else
+      report 1 'a second post-merge run is idempotent and exits 0' \
+        "exit=$pm_rc2; after=$pm_after2; want=$pm_expected_after; out=$(cat "$pm_dir/run2.out")"
+    fi
+
+    # Verify the extracted post-merge line runs both commands even when the first fails,
+    # and exits with the last failure's status.
+    pm_rc_dir=$pm_dir/rc-check
+    mkdir -p "$pm_rc_dir/tools"
+    cat >"$pm_rc_dir/tools/owed-run.sh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$PM_CALLS"
+n=$(wc -l <"$PM_CALLS" | tr -d ' ')
+if [ "$n" = 1 ]; then exit "$PM_RC1"; fi
+exit "$PM_RC2"
+STUB
+    chmod +x "$pm_rc_dir/tools/owed-run.sh"
+    pm_rc_bad=
+    for triple in '2:0:2' '0:3:3' '2:3:3'; do
+      c1=${triple%%:*} rest=${triple#*:} c2=${rest%%:*} want=${rest#*:}
+      calls=$pm_dir/calls-$c1-$c2
+      : >"$calls"
+      got_rc=0
+      (cd "$pm_rc_dir" && PM_CALLS=$calls PM_RC1=$c1 PM_RC2=$c2 \
+        SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
+        sh -c "$post_merge_cmd") >"$pm_dir/rc-$c1-$c2.out" 2>&1 || got_rc=$?
+      want_calls=$(printf 'prune %s\nprune --superseded-by %s\n' "$pm_head" "$pm_head")
+      got_calls=$(cat "$calls")
+      if [ "$got_rc" != "$want" ] || [ "$got_calls" != "$want_calls" ]; then
+        pm_rc_bad+=" [$triple: got rc=$got_rc calls=$got_calls]"
+      fi
+    done
+    if [ -z "$pm_rc_bad" ]; then
+      report 0 'post-merge runs both prune forms when the first fails and exits with the last failure'
+    else
+      report 1 'post-merge runs both prune forms when the first fails and exits with the last failure' "$pm_rc_bad"
+    fi
+  fi
 fi
 
 # real_toolchain: harness_real_dune, plus the compiler every dune context needs. A dune found
