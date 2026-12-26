@@ -1264,17 +1264,15 @@ let () =
               && dim_is (subst_axis env lhs) total folded_basis
               && dim_is (subst_axis env rhs) total folded_basis
           | _ -> false);
-      p_all ~min:8 "alias-inherited zero propagates across positive padding in both orders"
-        (List.cartesian_product [ Row.default_basis; "rgb" ]
-           (List.cartesian_product [ false; true ] [ false; true ]))
-        ~f:(fun (basis, (size_first, batched)) ->
+      p_all ~min:24 "alias-inherited zero propagates across positive padding in all orders"
+        (List.concat_map [ Row.default_basis; "rgb" ] ~f:(fun basis ->
+             List.concat_map [ false; true ] ~f:(fun batched ->
+                 List.map (permutations [ 0; 1; 2 ]) ~f:(fun perm -> (basis, batched, perm)))))
+        ~f:(fun (basis, batched, perm) ->
           let w = Row.get_var () and x = Row.get_var () and y = Row.get_var () in
           let init = env_with ~emptiable:[ w ] () in
-          let alias = eq (Var x) (Var w) in
-          let size = eq (Var w) (tagged 0 basis) in
-          let pair_eq = positive x y in
-          let tail = if size_first then [ size; pair_eq ] else [ pair_eq; size ] in
-          let cs = alias :: tail in
+          let items = [ eq (Var x) (Var w); eq (Var w) (tagged 0 basis); positive x y ] in
+          let cs = List.map perm ~f:(List.nth_exn items) in
           let batches =
             if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
           in

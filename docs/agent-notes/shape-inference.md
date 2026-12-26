@@ -277,8 +277,9 @@ files.
     `Dim_eq (Concat xs, Concat ys)` arrives during `defers_concat_tags ~stage` and cancelling
     claim-free literal solved components (including at least one positive size, via
     `positive_padded_concat_pair`) leaves a sole variable on each side where one is already a
-    permitted zero (`may_be_empty` and substituted to `Dim 0`, with `solve_var_dim` preserving
-    `emptiable_vars` across `Var` aliases when binding `Dim 0`) and the other is still an open
+    permitted zero (`may_be_empty` and substituted to `Dim 0`, with `solve_var_dim` and `unify_dim`
+    preserving `emptiable_vars` across `Var = Var` aliases in either arrival order relative to
+    `Dim 0`) and the other is still an open
     `Var`, `process_constraint` rewrites the equation to singleton sums `Concat [Var x] =
     Concat [Var y]` before `unify_dim` folds the concrete side. The next pass runs
     `share_concat_emptiability` (still respecting `non_zero`) and exposes a zero-total sum to

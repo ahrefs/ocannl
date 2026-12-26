@@ -5339,6 +5339,22 @@ let%track6_sexp unify_concat_dim ~unify_dim ~settle_open ?settling ~stage origin
 
 let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : constraint_ list * _ =
   let dim1 : dim = subst_dim env @@ fst eq and dim2 : dim = subst_dim env @@ snd eq in
+  (* When an alias [Var x = Var w] arrives after [w] was already bound to [Dim 0], preserve [w]'s
+     structural empty permission onto [x] (unless [x] is required non-zero) before [solve_var_dim]
+     binds [x := Dim 0], matching the alias-before-zero order (gh-ocannl-3070). *)
+  let env =
+    if Set.is_empty env.emptiable_vars then env
+    else
+      let inherit_zero src dst =
+        if may_be_empty env src && (not (is_non_zero env dst)) && not (may_be_empty env dst) then
+          add_zero_permissions ~emptiable_vars:(Set.singleton (module Dim_var) dst) env
+        else env
+      in
+      match (eq, dim1, dim2) with
+      | (Var src, Var dst), Dim { d = 0; _ }, Var _ -> inherit_zero src dst
+      | (Var dst, Var src), Var _, Dim { d = 0; _ } -> inherit_zero src dst
+      | _ -> env
+  in
   let held = Dim_eq { d1 = dim1; d2 = dim2; origin } in
   let mismatch msg = Shape_error (msg, [ Dim_mismatch [ dim1; dim2 ] ]) in
   let input_extent_of = function Dim { d; _ } -> Some d | _ -> None in

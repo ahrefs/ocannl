@@ -83,7 +83,7 @@ unsized pair links at settlement after cancelling 2: true
 cancelling 2 shares empty permission and preserves a forced zero claim given the equation first: true
 cancelling 2 shares empty permission and preserves a forced zero claim given zero first: true
 positive-padded zero propagation agrees across swapped roles, side positions, extra sizes, and broadcast zero: true
-alias-inherited zero propagates across positive padding in both orders: true
+alias-inherited zero propagates across positive padding in all orders: true
 a non-zero target blocks positive-padded zero permission at Stage 1 and refuses: true
 a required middle component blocks positive-padded zero permission across a chain: true
 impossible zero beside positive padding is refused in both orders: true
