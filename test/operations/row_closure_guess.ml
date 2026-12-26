@@ -26,12 +26,16 @@ let context () =
   Stdio.eprintf "(not part of the golden) backend: %s\n%!" (Context.backend_name ctx);
   ctx
 
-let draw_of (build : unit -> Tensor.t * Tensor.t) =
+let draw_shape_and_values (build : unit -> Tensor.t * Tensor.t) =
   Tensor.unsafe_reinitialize ();
   let u, y = build () in
   Train.set_materialized u.Tensor.value;
   let ctx = Train.forward_once (context ()) y in
-  (dims u, Context.get_values ctx u.Tensor.value)
+  (u.Tensor.shape, Context.get_values ctx u.Tensor.value)
+
+let draw_of (build : unit -> Tensor.t * Tensor.t) =
+  let sh, values = draw_shape_and_values build in
+  (Array.to_list (Shape.to_dims sh), values)
 
 let same_draw name ~inferred ~explicit =
   Verdict.case name @@ fun () ->
@@ -277,13 +281,6 @@ let shape_matches (sh : Shape.t) ~b ~i ~o =
   | Some rb, Some ri, Some ro ->
       List.equal Int.equal rb b && List.equal Int.equal ri i && List.equal Int.equal ro o
   | _ -> false
-
-let draw_shape_and_values (build : unit -> Tensor.t * Tensor.t) =
-  Tensor.unsafe_reinitialize ();
-  let u, y = build () in
-  Train.set_materialized u.Tensor.value;
-  let ctx = Train.forward_once (context ()) y in
-  (u.Tensor.shape, Context.get_values ctx u.Tensor.value)
 
 let batch_table ?(o = []) batch_alignment b =
   NTDSL.reshape ~batch_alignment ~l:"c" ~b ~o (values (total (b @ o))) ()

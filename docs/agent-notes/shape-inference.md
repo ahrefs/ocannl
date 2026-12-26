@@ -1128,11 +1128,14 @@ files.
   pass-level multi-row packed-group index runs `packed_can_fill_group`
   (checking `counter_sharers`, self-excluding pending-sharer totals and
   `counter_accepts_blocks`) through `sizing_entry_with_cut` and
-  `eliminate_rows_constraint`, and waits at Stage 6a only when a held
-  opposite-marker comparison still bounds the draw (so non-opposite draws keep
-  their Stage 6a closing before intermediate results close at Stage 6b, while
-  never closing a round-up sibling with non-empty GLB axes empty at Stage 7
-  and leaving `empty_guess` off when `rank res < rank opnd`). `TDSL.uniform () ()` then gives exact batch, input
+  `eliminate_rows_constraint` (normalizing a worklist `Strided_var` whose
+  counter solved earlier in the same pass to `Range_elems`), and waits at Stage
+  6a only when a held opposite-marker comparison still bounds the draw (so
+  non-opposite draws keep their Stage 6a closing before intermediate results
+  close at Stage 6b, while never closing a round-up sibling with non-empty GLB
+  axes empty at Stage 7, and letting downstream results of a packed draw row
+  that solves to concrete axes at Stage 6b+ expand instead of hitting
+  `empty_guess`). `TDSL.uniform () ()` then gives exact batch, input
   and output rows matching both equal-marker twins cellwise across `Sum`,
   `Reduce`, early-fixed ranks and simultaneous output demands, while conflicting
   consumers and shared counters still broadcast.

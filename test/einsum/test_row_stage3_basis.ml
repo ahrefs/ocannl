@@ -1236,4 +1236,112 @@ let () =
     "staged multi-row opposite-marker Range_elems 1..4 leaves no pending constraint" pending;
   p "staged multi-row opposite-marker Range_elems 1..4 closes both batch and output to [2]"
     (String.equal (row_dims_str env vb2) "[2(default)]"
-    && String.equal (row_dims_str env vo2) "[2(default)]")
+    && String.equal (row_dims_str env vo2) "[2(default)]");
+  (* Late counter solution in the same Stage 5 pass (gh-ocannl-3084): the draw starts as a two-row
+     round-up [Strided_var] over [counter], and [Dim_eq (counter, 1)] solves in the ordinary
+     partition before the draw partition runs. [packed_can_fill_group] must normalize the pending
+     [Strided_var] to [Range_elems 1..4] so opposite-marker batch [2] is kept for fitting output [2]
+     (4 cells) and over-capacity output [3] (6 cells) is refused rather than silently dropping batch
+     to []. *)
+  let check_late_counter_two_row ~out_d =
+    let counter = Row.get_var () in
+    let vb = Row.get_row_var () and vo = Row.get_row_var () in
+    Row.add_resolve_at_use vb;
+    Row.add_resolve_at_use vo;
+    let rb =
+      {
+        Row.beg_dims = [];
+        dims = [];
+        bcast = Row_var vb;
+        prov = Row.provenance ~sh_id:3084 ~kind:`Batch;
+      }
+    and ro =
+      {
+        Row.beg_dims = [];
+        dims = [];
+        bcast = Row_var vo;
+        prov = Row.provenance ~sh_id:3084 ~kind:`Output;
+      }
+    in
+    let total =
+      Row.Rows_constr
+        {
+          r = Two_rows (rb, ro);
+          constr =
+            Total_elems
+              {
+                numerator =
+                  Strided_var
+                    {
+                      coeff = Utils.safe_lazy "test block" (fun () -> 4);
+                      var = counter;
+                      denom = 1;
+                      round_up = true;
+                    };
+                divided_by = [];
+                keep_axis = false;
+              };
+          origin;
+        }
+    in
+    let pending, env =
+      Row.solve_inequalities ~stage:Stage1
+        [
+          Row.Row_ineq { res = two_lead; opnd = rb; origin };
+          Row.Row_ineq { res = two_trail; opnd = rb; origin };
+          Row.Row_ineq { res = closed_row ~dims:[ dim_default out_d ] (); opnd = ro; origin };
+          total;
+        ]
+        Row.empty_env
+    in
+    let late_eq = Row.Dim_eq { d1 = Var counter; d2 = dim_default 1; origin } in
+    match
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage5
+          (late_eq :: Row.Shape_row (rb, origin) :: Row.Shape_row (ro, origin) :: pending)
+          env
+      in
+      let batch_open_at_stage5 =
+        match Row.get_row_from_env env vb with
+        | None | Some { bcast = Row_var _; _ } -> true
+        | Some { bcast = Broadcastable; _ } -> false
+      in
+      let pending, env =
+        Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env
+      in
+      `Solved (batch_open_at_stage5, List.is_empty pending, row_dims_str env vb, row_dims_str env vo)
+    with
+    | res -> res
+    | exception Row.Shape_error _ -> `Refused
+  in
+  p
+    "staged multi-row Strided_var with Stage5 counter=1 keeps opposite-marker batch [2] and output \
+     [2]"
+    (match check_late_counter_two_row ~out_d:2 with
+    | `Solved (true, true, "[2(default)]", "[2(default)]") -> true
+    | _ -> false);
+  p
+    "staged multi-row Strided_var with Stage5 counter=1 refuses opposite-marker batch [2] with \
+     output [3]"
+    (match check_late_counter_two_row ~out_d:3 with `Refused -> true | _ -> false);
+  (* Non-packed Stage 6b control (gh-ocannl-3084): solving an ordinary operand to [6] at Stage 6b
+     still lets [empty_guess] close its bare result empty and refuse on rank; only downstream
+     results of a packed draw row bypass [empty_guess]. *)
+  let vr = Row.get_row_var () and vu = Row.get_row_var () in
+  let rr = open_row vr and ru = open_row vu in
+  let pending_ord, env_ord =
+    Row.solve_inequalities ~stage:Stage1
+      [ Row.Row_ineq { res = rr; opnd = ru; origin } ]
+      Row.empty_env
+  in
+  let ord_refused =
+    match
+      Row.solve_inequalities ~stage:Stage6b
+        (Row.Row_eq { r1 = ru; r2 = closed_row ~dims:[ dim_default 6 ] (); origin } :: pending_ord)
+        env_ord
+    with
+    | _ -> false
+    | exception Row.Shape_error _ -> true
+  in
+  p "ordinary Stage6b operand solution [6] still closes bare result empty and refuses on rank"
+    ord_refused

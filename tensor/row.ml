@@ -516,6 +516,7 @@ module Bounds_env : sig
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
     packed_draw_rows : row_var_set; [@sexp_drop_if Set.is_empty]
+    packed_draw_results : row_var_set; [@sexp_drop_if Set.is_empty]
   }
   [@@deriving sexp_of]
 
@@ -540,6 +541,7 @@ module Bounds_env : sig
   val set_param_dims : environment -> param_provenance Map.M(Dim_var).t -> environment
   val set_param_rows : environment -> param_provenance Map.M(Row_var).t -> environment
   val add_packed_draw_rows : environment -> row_var_set -> environment
+  val add_packed_draw_results : environment -> row_var list -> environment
 
   val add_zero_permission_sets :
     environment ->
@@ -771,6 +773,7 @@ end = struct
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
     packed_draw_rows : row_var_set; [@sexp_drop_if Set.is_empty]
+    packed_draw_results : row_var_set; [@sexp_drop_if Set.is_empty]
   }
   [@@deriving sexp_of]
 
@@ -818,8 +821,21 @@ end = struct
         match value.bcast with Row_var v2 -> Set.add rest v2 | Broadcastable -> rest
       else env.packed_draw_rows
     in
+    let packed_draw_results =
+      if Set.mem env.packed_draw_results key then
+        let rest = Set.remove env.packed_draw_results key in
+        match value with
+        | { beg_dims = []; dims = []; bcast = Row_var v2; _ } -> Set.add rest v2
+        | _ -> rest
+      else env.packed_draw_results
+    in
     let env =
-      { env with rows_mentioning_row = Map.remove env.rows_mentioning_row key; packed_draw_rows }
+      {
+        env with
+        rows_mentioning_row = Map.remove env.rows_mentioning_row key;
+        packed_draw_rows;
+        packed_draw_results;
+      }
     in
     set_row env ~key ~data:(Solved_row value)
 
@@ -838,6 +854,7 @@ end = struct
       param_dims = Map.empty (module Dim_var);
       param_rows = Map.empty (module Row_var);
       packed_draw_rows = row_var_set_empty;
+      packed_draw_results = row_var_set_empty;
     }
 
   let index_misses env =
@@ -903,6 +920,10 @@ end = struct
   let add_packed_draw_rows env vars =
     if Set.is_empty vars then env
     else { env with packed_draw_rows = Set.union env.packed_draw_rows vars }
+
+  let add_packed_draw_results env vars =
+    if List.is_empty vars then env
+    else { env with packed_draw_results = List.fold vars ~init:env.packed_draw_results ~f:Set.add }
 
   let add_zero_permission_sets env ~discardable_vars ~emptiable_vars ~non_zero_vars =
     {
@@ -5904,6 +5925,15 @@ let%debug5_sexp record_row_solution ~(stage : stage) origin ~(rows : row list) (
         assert false
     | Some (Bounds_row { res; opnd; glb; closing_flanks; constr; origin = origin1; _ }) ->
         let origin = merge_origins origin origin1 in
+        let env =
+          if
+            is_stage6b_up stage
+            && (not (List.is_empty (value.beg_dims @ value.dims)))
+            && (is_packed_draw_row env v constr || Set.mem env.packed_draw_rows v
+              || Set.mem env.packed_draw_results v)
+          then add_packed_draw_results env res
+          else env
+        in
         List.iter res ~f:(fun res ->
             ineqs := Row_ineq { res = row_of_var res value.prov; opnd = value; origin } :: !ineqs);
         List.iter opnd ~f:(fun opnd ->
@@ -6589,9 +6619,11 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
     if not (is_stage6b_up stage) then None
     else
       match (res.bcast, opnd.bcast) with
-      | Row_var v, _ when res_dims_l + res_beg_dims_l >= opnd_dims_l + opnd_beg_dims_l ->
-          Some (v, res.prov)
-      | Row_var _, _ -> None
+      | Row_var v, _
+        when Set.mem env.packed_draw_results v
+             && res_dims_l + res_beg_dims_l < opnd_dims_l + opnd_beg_dims_l ->
+          None
+      | Row_var v, _ -> Some (v, res.prov)
       | Broadcastable, Broadcastable -> None
       | Broadcastable, Row_var v -> (
           let default = Some (v, opnd.prov) in
@@ -7451,10 +7483,8 @@ let pending_one_row_totals ?(init = row_var_set_empty) ineqs =
         Set.add acc v
     | _ -> acc)
 
-let subst_row_group env = function
-  | One_row r -> One_row (subst_row env r)
-  | Two_rows (r1, r2) -> Two_rows (subst_row env r1, subst_row env r2)
-  | Three_rows (r1, r2, r3) -> Three_rows (subst_row env r1, subst_row env r2, subst_row env r3)
+let subst_row_group env group =
+  Substituted_row.group_to_row_group (Substituted_row.subst_group env group)
 
 (* Pending [Total_elems] constraints on the worklist, for live multi-row packed-draw membership and
    self-excluding counter-sharer checks (gh-ocannl-3077, gh-ocannl-3084). *)
@@ -7597,12 +7627,32 @@ let packed_counter_accept_operand env counter x =
       equal_dim_var counter parent
   | _ -> false
 
+(* Normalize a packed [Total_elems] constraint against the current dimension environment (e.g., when
+   its [Strided_var] counter solved to a concrete dimension earlier in the same pass, turning it
+   into [Range_elems]), skipping normalization when a symbolic dimension would raise during
+   speculative sizing (gh-ocannl-3077, gh-ocannl-3084). *)
+let normalize_packed_constr env constr =
+  let has_sym_divisor divided_by =
+    List.exists divided_by ~f:(fun d ->
+        match subst_dim env (Var d) with Sym _ -> true | _ -> false)
+  in
+  match constr with
+  | Total_elems { numerator = Strided_var { var; round_up = true; _ }; divided_by; _ } -> (
+      match subst_dim env (Var var) with
+      | Sym _ -> constr
+      | _ when has_sym_divisor divided_by -> constr
+      | _ -> subst_row_constraint Stage2 env constr)
+  | Total_elems { numerator = Range_elems _; divided_by = _ :: _ as divided_by; _ } ->
+      if has_sym_divisor divided_by then constr else subst_row_constraint Stage2 env constr
+  | _ -> constr
+
 (* A pointwise key and the offsets under [uniform_at] follow the block count. Only unbounded
    operands whose sole result is the counter can do so freely. When the block count has already
    solved into a [Range_elems] slack window, keep any agreed concrete word and let
    [apply_row_constraint] validate its product against the window, rather than falling back to a cut
    empty candidate that could broadcast (gh-ocannl-3077). *)
 let packed_can_fill ~held_totals env v constr (glb : row) =
+  let constr = normalize_packed_constr env constr in
   match constr with
   | Total_elems { numerator = Range_elems _; divided_by = []; _ }
     when is_packed_draw_row env v constr -> (
@@ -7628,6 +7678,7 @@ let packed_can_fill ~held_totals env v constr (glb : row) =
    agreed concrete word; for open-counter round-up [Strided_var] it runs the same counter-sharer
    (excluding this group's own pending [Rows_constr]) and counter-bound checks. *)
 let packed_can_fill_group ~packed_groups env v (glb : row) { group; constr } =
+  let constr = normalize_packed_constr env constr in
   match constr with
   | Total_elems { numerator = Range_elems _; divided_by = []; _ } -> (
       match collect_factors (glb.beg_dims @ glb.dims) with Some (_, []) -> true | _ -> false)
@@ -8945,6 +8996,7 @@ let%track5_sexp process_shape_row ~held_caps ~held_bounds ~packed_groups ~deferr
           let wait_for_open_glb =
             (not (is_broadcastable glb_subst.bcast))
             && List.exists multi_groups ~f:(fun { constr = g_constr; _ } ->
+                let g_constr = normalize_packed_constr env g_constr in
                 if is_range_total g_constr then true
                 else
                   (* Multi-row round-up [Strided_var]: wait on an open GLB at Stage 6a only when a
