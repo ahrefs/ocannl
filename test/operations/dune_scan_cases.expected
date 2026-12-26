@@ -352,7 +352,8 @@ ok: resolution -- a shell action needs an exemption and an isolating sandbox
 ok: resolution -- what the scan cannot read is accepted only with the dep
 ok: resolution -- inline tests and tests are held to the same dep
 ok: resolution -- a test exemption spent, one gone stale by declaring the dep, one naming nothing, and one unlisted test still refused
-ok: resolution -- a plural tests stanza is exempted only as its whole site, never by one member
+ok: resolution -- in a plural tests stanza, one member can be exempted while its sibling stays refused
+ok: resolution -- in a plural tests stanza, all members exempted individually pass, while a joined display key is stale and declaring the dep makes member exemptions stale
 ok: resolution -- a test exemption does not exempt a rule running %{bin:<name>} or a chdir'd test from another directory, while a chdir'd exempt test stays exempt and its helper rule stays refused
 ok: resolution -- an inline-test library cannot spend a test exemption
 ok: resolution -- a tree with no ambient producer is reported

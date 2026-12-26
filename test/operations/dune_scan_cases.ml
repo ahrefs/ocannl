@@ -2042,24 +2042,33 @@ let test_exemption_resolution_cases =
         "stale test exemption: test/e:y";
         "stale test exemption: test/gone:z";
       ] );
-    (* A plural `(tests (names a b))` shares one `(deps ...)` field and is one site keyed by its
-       joined names (`test/e:a, b`). Naming one member does not exempt the stanza or its sibling,
-       and adding a member to an exempted `(tests)` turns the old key stale and refuses the
-       stanza. *)
-    ( "a plural tests stanza is exempted only as its whole site, never by one member",
+    (* A plural `(tests (names a b))` shares one `(deps ...)` field, and each member executable is
+       checked independently against [test_exemption_keys] via `Dune_stanza_scan.names_of`, never
+       the joined display name: one member can be exempted while its sibling stays refused, all
+       members can be exempted individually, a joined display-name key is never spent, and declaring
+       `ocannl_config` makes a member's exemption stale (gh-ocannl-3030). *)
+    ( "in a plural tests stanza, one member can be exempted while its sibling stays refused",
+      [ configured "test/e" "(tests (names a b))" ],
+      [ "test/e:a" ],
+      [ "test/e:a (reads test/e): exempt"; "test/e:b (reads test/e): undeclared" ] );
+    ( "in a plural tests stanza, all members exempted individually pass, while a joined display \
+       key is stale and declaring the dep makes member exemptions stale",
       [
         configured "test/e"
-          {dune|(tests (names a b))
-(tests (names c d))
-(tests (names p q r))|dune};
+          {dune|(tests (names c d))
+(tests (names p q))
+(tests (names s t) (deps ocannl_config))|dune};
       ],
-      [ "test/e:a"; "test/e:c, d"; "test/e:p, q" ],
+      [ "test/e:c"; "test/e:d"; "test/e:p, q"; "test/e:s" ],
       [
-        "test/e:a, b (reads test/e): undeclared";
-        "test/e:c, d (reads test/e): exempt";
-        "test/e:p, q, r (reads test/e): undeclared";
-        "stale test exemption: test/e:a";
+        "test/e:c (reads test/e): exempt";
+        "test/e:d (reads test/e): exempt";
+        "test/e:p (reads test/e): undeclared";
+        "test/e:q (reads test/e): undeclared";
+        "test/e:s (reads test/e): counted";
+        "test/e:t (reads test/e): counted";
         "stale test exemption: test/e:p, q";
+        "stale test exemption: test/e:s";
       ] );
     ( "a test exemption does not exempt a rule running %{bin:<name>} or a chdir'd test from \
        another directory, while a chdir'd exempt test stays exempt and its helper rule stays \

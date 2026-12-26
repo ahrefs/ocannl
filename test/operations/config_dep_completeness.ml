@@ -143,8 +143,8 @@ let exempt_sites =
     (orchestrator_site ^ ", %{shell_drivers}", orchestrator_reason);
   ]
 
-(* `(test)`/`(tests)` stanzas whose executable reads no configuration (gh-ocannl-3030). Keyed by
-   "<declaring dir>:<stanza name>" and kept separate from [exempt_sites] so neither a rule running
+(* `(test)`/`(tests)` members whose executable reads no configuration (gh-ocannl-3030). Keyed by
+   "<declaring dir>:<member name>" and kept separate from [exempt_sites] so neither a rule running
    `%{bin:<name>}` nor a same-named test `chdir`'d from another directory can inherit an entry. *)
 let exempt_tests =
   [
@@ -243,7 +243,8 @@ let () =
                 override"
                dune_file head));
       List.iter file.Resolution.sites ~f:(fun r ->
-          let { Scan.kind; name; _ } = r.Resolution.site in
+          let kind = r.Resolution.site.Scan.kind in
+          let name = r.Resolution.member_name in
           (* gh-ocannl-1359: what such a site runs, and so what it reads, is past this scan's reach
              -- a PATH interpreter handed a workspace script, a shell line -- and so is whether its
              hand-listed dependencies are all of them. Unsandboxed, an unlisted file is present
@@ -365,7 +366,7 @@ let () =
             && Poly.equal r.Resolution.site.Scan.kind Scan.Test)
       in
       let names_of sites =
-        List.map sites ~f:(fun r -> r.Resolution.site.Scan.name)
+        List.map sites ~f:(fun r -> r.Resolution.member_name)
         |> List.dedup_and_sort ~compare:String.compare
         |> String.concat ~sep:", "
       in

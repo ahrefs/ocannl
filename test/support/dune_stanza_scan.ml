@@ -998,6 +998,10 @@ type site = {
           ", ". A caller matching sites against executables must read them from here: recovering
           them by splitting [name] loses a path that itself contains a comma (Codex P2, round 2).
           Empty for every other kind. *)
+  test_names : string list;
+      (** for a {!Test} site, the structured member names from {!names_of} (one for [(test)], each
+          member for [(tests)]) — kept apart from the display [name] that joins them with ", ",
+          mirroring {!executables} (gh-ocannl-3030). Empty for every other kind. *)
   subdir : string;
   cwd : string;
 }
@@ -1459,8 +1463,8 @@ let raw_stanzas content =
     this per stanza, rather than re-deriving what counts as a site. *)
 let sites_of_stanza subdir stanza =
   let deps () = field stanza "deps" in
-  let site ?(cwd = "") ?deps:(deps_field = deps ()) ?(executables = []) ?(path_rewritten = false)
-      kind name =
+  let site ?(cwd = "") ?deps:(deps_field = deps ()) ?(executables = []) ?(test_names = [])
+      ?(path_rewritten = false) kind name =
     [
       {
         kind;
@@ -1473,6 +1477,7 @@ let sites_of_stanza subdir stanza =
         declares_backend = declares_env_var deps_field backend_env_var;
         path_rewritten;
         executables;
+        test_names;
         subdir;
         cwd;
       };
@@ -1523,7 +1528,8 @@ let sites_of_stanza subdir stanza =
         |> List.dedup_and_sort ~compare:String.compare
       in
       let test_cwds = if List.is_empty test_cwds then [ "" ] else test_cwds in
-      List.concat_map test_cwds ~f:(fun cwd -> site ~cwd Test (stanza_name ()))
+      let test_names = names_of stanza in
+      List.concat_map test_cwds ~f:(fun cwd -> site ~cwd ~test_names Test (stanza_name ()))
       @ sites_for ~is_test:true
   | Some "library" -> (
       match field stanza "inline_tests" with

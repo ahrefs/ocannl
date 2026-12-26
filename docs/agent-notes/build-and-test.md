@@ -2757,11 +2757,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   the three -- the carrying copy as the nearest configuration, `ocannl_ambient`, or `(universe)` --
   of every site it requires a configuration of, and checks both producers in `test/config/dune`;
   its named exemption lists admit unreadable-directory actions and exe-running rules
-  (`exempt_sites`, keyed by execution directory) and, separately, `(test)`/`(tests)` stanzas whose
-  executable reads no configuration (`exempt_tests`, keyed by declaring directory so a rule running
-  `%{bin:<name>}` or a same-named test `chdir`'d from another directory cannot inherit an entry),
-  spent only while `ocannl_config` is absent — `(inline_tests)` libraries stay refused
-  (gh-ocannl-3030);
+  (`exempt_sites`, keyed by execution directory) and, separately, `(test)`/`(tests)` members whose
+  executable reads no configuration (`exempt_tests`, keyed by declaring directory and member name
+  from `Dune_stanza_scan.names_of`, so a rule running `%{bin:<name>}` or a same-named test
+  `chdir`'d from another directory cannot inherit an entry), spent only while `ocannl_config` is
+  absent — `(inline_tests)` libraries stay refused (gh-ocannl-3030);
   `slot_kind_live` accepts a reader of the carrying copy as reading test/config's backend only
   while its producer has exactly the two-`cat` shape. The per-key declarations that predate the record -- and the derivations in
   `env_var_deps` that asked for them: named schedule values, the cc width, ambient guards' keys,
