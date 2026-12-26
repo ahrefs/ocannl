@@ -1279,6 +1279,13 @@ case "\$mode:\$cmd" in
   fail-open:open-pr-heads) echo 'simulated open-pr-heads failure' >&2; exit 1 ;;
   bad-open:open-pr-heads) echo 'garbage line'; exit 0 ;;
   bad-info:pr-info) echo 'not-a-valid-line'; exit 0 ;;
+  lagging-info:pr-info)
+    if [ ! -e "$TMP/pr-info-retried" ]; then
+      : >"$TMP/pr-info-retried"
+      echo "pr 101 merged=false head=$sp_pr101_head merge=none base=master"
+      echo "pr-commit $sp_pr201_head"
+      exit 0
+    fi ;;
   mismatch-pages:pr-info)
     echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master"
     echo "pr 101 merged=false head=$sp_pr101_head merge=$sp_pr101_merge base=master"
@@ -1433,6 +1440,16 @@ LOOKUP
   else
     report 1 'prune --dry-run (--superseded-by, --pr, and default) lists targets and deletes nothing' \
       "sb=$dr_sb_rc($dr_sb_out) pr=$dr_pr_rc($dr_pr_out) def=$dr_def_rc($dr_def_out)"
+  fi
+
+  # Only the timeline from the confirmed merged response can supply candidates.
+  FAKE_LOOKUP_MODE=lagging-info OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --dry-run --pr 101
+  if [ "$orc" = 0 ] && grep -qF 'would prune 2 superseded record(s) of PR #101' "$TMP/owed-out" &&
+     ! grep -qF "$sp_pr201_head" "$TMP/owed-out" && [ "$(sp_refs)" = "$sp_before" ]; then
+    report 0 'prune --pr retries a stale unmerged response and uses only the merged timeline'
+  else
+    report 1 'prune --pr retries a stale unmerged response and uses only the merged timeline' \
+      "exit=$orc; $(cat "$TMP/owed-out")"
   fi
 
   # 2. Unmerged PRs and invalid/ambiguous --superseded-by targets are refused (exit 2), deleting nothing.

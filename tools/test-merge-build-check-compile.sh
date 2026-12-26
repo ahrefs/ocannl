@@ -4,6 +4,8 @@
 # trigger and input rows against Git's tracked paths (with input globs matching whole paths),
 # and execute the extracted post-merge line offline against a local bare repository and scripted
 # PR lookup (without running GitHub or ship-pr itself).
+# The post-merge fixture creates directories and regular files at absent paths in private scratch
+# and deletes only fixture owed-run refs in its bare repository.
 # The real output leg compares fixture logs and rejects the exact unittest timing
 # line while requiring the traceback, FAILED summary and failing status.
 # affected-reads: benchmarks/dune benchmarks/*.py benchmarks/test/*.py benchmarks/runners/*.py benchmarks/runners/*/*.py benchmarks/ocannl_config --only '#compile-output'
@@ -460,26 +462,15 @@ if harness_leg "the config's post-merge line prunes merged and superseded record
     git -C "$pm_work" add unattached.txt && git -C "$pm_work" commit -q -m 'Unattached head'
     pm_unattached=$(git -C "$pm_work" rev-parse HEAD)
 
-    # Push master by URL (no git remote configured, matching ship-pr's scratch checkout)
-    # and seed refs/owed-runs/* for all four heads.
+    # Push master by URL (no git remote configured, matching ship-pr's scratch checkout).
     git -C "$pm_work" checkout -q --detach "$pm_merge"
     git -C "$pm_work" push -q "$pm_remote" "$pm_merge:refs/heads/master"
-    pm_seed_bad=
-    for h in "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached"; do
-      (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$pm_remote \
-        "$BASH" tools/owed-run.sh waive --head "$h" --reason 'post-merge fixture') >"$pm_dir/seed.out" 2>&1 ||
-        pm_seed_bad+=" $h($(cat "$pm_dir/seed.out"))"
-    done
 
     cat >"$pm_lookup" <<LOOKUP
 #!/bin/sh
 set -eu
 case "\$1" in
-  resolve-head)
-    case "\$2" in
-      $pm_head|$pm_merge)
-        echo "pr 101 merged=true head=$pm_head merge=$pm_merge base=master" ;;
-    esac ;;
+  resolve-head) : ;;  # The commit-to-PR index can lag behind the merge.
   pr-info)
     case "\$2" in
       101)
@@ -500,22 +491,39 @@ LOOKUP
     pm_refs() {
       git ls-remote "$pm_remote" 'refs/owed-runs/*' | awk '{ sub("^refs/owed-runs/", "", $2); print $2 }' | LC_ALL=C sort
     }
+    pm_run() (
+      cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH \
+        SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
+        OCANNL_TOOL_OWED_RUN_URL=$pm_remote OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$pm_lookup \
+        sh -c "$post_merge_cmd"
+    )
+
+    pm_empty_rc=0
+    pm_run >"$pm_dir/empty.out" 2>&1 || pm_empty_rc=$?
+    pm_empty_refs=$(pm_refs)
+    if [ "$pm_empty_rc" = 0 ] && [ -z "$pm_empty_refs" ]; then
+      report 0 'post-merge exits 0 when the repository has no owed-run records'
+    else
+      report 1 'post-merge exits 0 when the repository has no owed-run records' \
+        "exit=$pm_empty_rc; refs=$pm_empty_refs; out=$(cat "$pm_dir/empty.out")"
+    fi
+
+    pm_seed_bad=
+    for h in "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached"; do
+      (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$pm_remote \
+        "$BASH" tools/owed-run.sh waive --head "$h" --reason 'post-merge fixture') >"$pm_dir/seed.out" 2>&1 ||
+        pm_seed_bad+=" $h($(cat "$pm_dir/seed.out"))"
+    done
     pm_expected_before=$(printf '%s\n' "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached" | LC_ALL=C sort)
     pm_expected_after=$(printf '%s\n' "$pm_open" "$pm_unattached" | LC_ALL=C sort)
     pm_before=$(pm_refs)
 
     pm_rc1=0
-    (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH \
-      SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
-      OCANNL_TOOL_OWED_RUN_URL=$pm_remote OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$pm_lookup \
-      sh -c "$post_merge_cmd") >"$pm_dir/run1.out" 2>&1 || pm_rc1=$?
+    pm_run >"$pm_dir/run1.out" 2>&1 || pm_rc1=$?
     pm_after1=$(pm_refs)
 
     pm_rc2=0
-    (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH \
-      SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
-      OCANNL_TOOL_OWED_RUN_URL=$pm_remote OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$pm_lookup \
-      sh -c "$post_merge_cmd") >"$pm_dir/run2.out" 2>&1 || pm_rc2=$?
+    pm_run >"$pm_dir/run2.out" 2>&1 || pm_rc2=$?
     pm_after2=$(pm_refs)
 
     if [ -n "$pm_seed_bad" ]; then
@@ -557,7 +565,7 @@ STUB
       (cd "$pm_rc_dir" && PM_CALLS=$calls PM_RC1=$c1 PM_RC2=$c2 \
         SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
         sh -c "$post_merge_cmd") >"$pm_dir/rc-$c1-$c2.out" 2>&1 || got_rc=$?
-      want_calls=$(printf 'prune %s\nprune --superseded-by %s\n' "$pm_head" "$pm_head")
+      want_calls=$(printf 'prune %s\nprune --pr 101\n' "$pm_head")
       got_calls=$(cat "$calls")
       if [ "$got_rc" != "$want" ] || [ "$got_calls" != "$want_calls" ]; then
         pm_rc_bad+=" [$triple: got rc=$got_rc calls=$got_calls]"

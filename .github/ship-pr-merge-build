@@ -104,9 +104,9 @@
 # rog-nv-linux, minix-amd-linux, elite-nv-wsl at `66687647`, and tuf-amd-linux at `a866b9a7`).
 # `post-merge` runs once `merge` confirms the PR merged (after the merge lease is released, in a
 # scratch checkout of the merge commit, bounded at 300 s, without changing merge's exit status on
-# warning). It invokes both `tools/owed-run.sh prune` forms for `SHIP_PR_MERGE_HEAD_SHA` (the
-# merged head's own record, then superseded earlier heads on the merged PR's timeline), running the
-# second even if the first fails, exiting with the last failure, and bearing duplicate runs.
+# warning). It prunes the merged head's record by SHA and the superseded records by PR number
+# because GitHub's commit-to-PR lookup can lag the merge. It runs both commands even if the first
+# fails, exits with the last failure, and bears duplicate runs.
 #
 # Trust. The command is this repository's own code, trusted as a developer's build is: the
 # scratch repository is a place to build, not a sandbox. It runs from whatever environment
@@ -117,7 +117,7 @@ command tools/merge-build-check.sh
 plan tools/merge-build-check.sh --plan-merge
 plan-timeout 600
 recheck tools/merge-build-check.sh --compile-only
-post-merge rc=0; tools/owed-run.sh prune "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; tools/owed-run.sh prune --superseded-by "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; exit $rc
+post-merge rc=0; tools/owed-run.sh prune "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; tools/owed-run.sh prune --pr "$SHIP_PR_MERGE_PR" || rc=$?; exit $rc
 input *
 trigger always
 lease fleet
