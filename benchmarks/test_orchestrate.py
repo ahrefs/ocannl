@@ -5187,34 +5187,13 @@ class CellTimeoutTest(unittest.TestCase):
                 f"{resolved} (scratch: {scratch})"
             )
 
-    def alive(self, pid):
-        """Whether `pid` is still a running process — a zombie is not one.
+    alive = staticmethod(CellGroupTest.alive)
 
-        The distinction is load-bearing, not pedantry: the grandchild these tests kill is an
-        ORPHAN by then (its parent, the cell, was killed too), so whether it disappears or lingers
-        as an unreaped zombie is decided by whoever inherits it. Under a normal init it is reaped
-        at once; in a container whose PID 1 does not reap, it stays a zombie indefinitely — and
-        `kill(pid, 0)` succeeds for a zombie, so a bare signal-0 probe would report the process
-        the kill did remove as alive and fail the test in exactly the environments CI runs in.
+    def wait_gone(self, pid, deadline_s=None):
+        from test.test_cell_group import load_tolerant_timeout
 
-        The liveness question itself goes through `cell_group.process_is_alive`, which is where the
-        answer stops being `os.kill(pid, 0)`: on Windows that call terminates its subject and
-        raises `WinError 87` for a pid that already exited. Only the zombie refinement is left
-        here, because only POSIX has zombies.
-        """
-        if not cell_group.process_is_alive(pid):
-            return False
-        stat = Path(f"/proc/{pid}/stat")
-        if not stat.exists():
-            return True  # not Linux, or no procfs: the signal-0 answer is all there is
-        try:
-            # `comm` can contain spaces and parentheses; the state letter is the field after the
-            # LAST ')'.
-            return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-        except (OSError, IndexError):
-            return False  # it went away between the probe and the read
-
-    def wait_gone(self, pid, deadline_s=15.0):
+        if deadline_s is None:
+            deadline_s = load_tolerant_timeout(15.0)
         end = time.monotonic() + deadline_s
         while time.monotonic() < end and self.alive(pid):
             time.sleep(0.05)

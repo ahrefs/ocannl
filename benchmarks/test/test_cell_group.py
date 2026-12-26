@@ -476,10 +476,12 @@ class CellGroupTest(unittest.TestCase):
                 self.fail(f"child did not publish {path} within {limit:.1f}s")
             time.sleep(0.02)
 
-    def alive(self, pid):
+    @staticmethod
+    def alive(pid):
         # Through `cell_group`, not `os.kill(pid, 0)`: on Windows that call TERMINATES the process
-        # it is asked about and raises `WinError 87` once it has exited.  The zombie refinement
-        # below stays here, since only POSIX has zombies.
+        # it is asked about and raises `WinError 87` once it has exited. On Linux, a killed orphan
+        # can remain a zombie indefinitely if PID 1 does not reap it, and signal zero still
+        # succeeds for that PID.
         if not cell_group.process_is_alive(pid):
             return False
         try:
@@ -753,6 +755,19 @@ class CellGroupTest(unittest.TestCase):
         self.assertIs(child.observe(), cell_group.UNKNOWN)
         self.assertIs(child.observe(allow_zombie_gone=True), cell_group.GONE)
 
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "zombie census needs procfs")
+    def test_terminate_reaps_a_leader_after_cancellation_strands_the_wait_lock(self):
+        child = cell_group.spawn(self.python("raise SystemExit(23)"))
+        self.addCleanup(reap_or_kill, child)
+        wait_zombie(child)
+        # A raising cancellation handler can interrupt Popen right after it acquires this lock.
+        with child.proc._waitpid_lock:
+            result = cell_group.terminate(child, grace=0, final_reap=0)
+            self.assertEqual((result.observation, result.reaped), (cell_group.GONE, True))
+            self.assertEqual(child.returncode, 23)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(child.pid, os.WNOHANG)
+
     @unittest.skipUnless(sys.platform == "linux", "the census reads Linux procfs")
     def test_unreadable_stat_only_matters_for_a_possible_group_member(self):
         zombie, hidden = Path("/proc/100"), Path("/proc/200")
@@ -814,9 +829,9 @@ class CellGroupTest(unittest.TestCase):
     def test_dead_guard_keeps_the_completed_cell_status(self):
         group = cell_group.spawn(self.python("raise SystemExit(4)"), watch_driver=True)
         try:
-            self.assertEqual(group.wait(timeout=10), 4)
+            self.assertEqual(group.wait(timeout=load_tolerant_timeout(10.0)), 4)
             group.guard.proc.kill()
-            group.guard.proc.wait(timeout=10)
+            group.guard.proc.wait(timeout=load_tolerant_timeout(10.0))
         finally:
             result = cell_group.terminate(group, grace=0.2)
         self.assertIs(result.observation, cell_group.GONE)
@@ -908,7 +923,7 @@ class CellGroupTest(unittest.TestCase):
                 "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
                 "cells.install_cancellation('masked signal fixture')\n"
             ),
-            cwd=HERE, check=True, timeout=10,
+            cwd=HERE, check=True, timeout=load_tolerant_timeout(10.0),
         )
 
     @unittest.skipUnless(os.name == "posix", "driver signal fixtures require POSIX")
@@ -1386,8 +1401,8 @@ class CellGroupTest(unittest.TestCase):
                             launcher.terminate()
                         else:
                             os.kill(driver_pid, signal.SIGKILL)
-                        launcher.wait(timeout=10)
-                        deadline = time.monotonic() + 5
+                        launcher.wait(timeout=load_tolerant_timeout(10.0))
+                        deadline = time.monotonic() + load_tolerant_timeout(5.0)
                         while True:
                             try:
                                 fcntl.flock(contender, flags)

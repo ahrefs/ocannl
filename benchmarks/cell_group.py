@@ -1038,8 +1038,16 @@ def terminate(group, grace, poll_interval=0.05, final_reap=1.0, observe=None):
             if pipe is not None:
                 with contextlib.suppress(OSError):
                     pipe.close()
-        with contextlib.suppress(OSError):
-            group.poll()
+        if os.name == "posix" and group.returncode is None:
+            # A raising cancellation handler can strand Popen's waitpid lock. Cleanup
+            # owns the wait here, so reap the leader directly and keep its actual status.
+            with contextlib.suppress(OSError):
+                pid, status = os.waitpid(group.pid, os.WNOHANG)
+                if pid == group.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
+                    group.proc.returncode = os.waitstatus_to_exitcode(status)
+        else:
+            with contextlib.suppress(OSError):
+                group.poll()
         reaped = group.returncode is not None
     if observation is GONE:
         group.close()
