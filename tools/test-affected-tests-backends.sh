@@ -11,7 +11,6 @@
 unset OCANNL_TOOL_AFFECTED_PROBE
 
 if harness_leg 'GPU-gated reach'; then
-  saved_repo=$repo
   repo=$TMP/gpu-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/tests"
   cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/"
@@ -165,11 +164,9 @@ ML
       report_mutant 1 "$gpu_contra_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
     fi
   fi
-  repo=$saved_repo
 fi
 
 if harness_leg 'backend-default markers'; then
-  saved_repo=$repo
   repo=$TMP/backend-default-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/other_lib" "$repo/tests" || exit 2
   cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
@@ -333,12 +330,9 @@ DUNE
   if [ "$rc" = 2 ] && [ ! -s "$out" ] && grep -q 'names `unknown-plan`, which no `(library)` stanza defines' "$err"; then
     report 0 'an undefined backend-default reader name fails closed (exit 2)'
   else report 1 'an undefined backend-default reader name fails closed (exit 2)' "exit $rc; $(cat "$err")"; fi
-  git_q checkout -q -- tests/dune && rm -f "$repo/tests/bad.ml" || exit 2
-  repo=$saved_repo
 fi
 
 if harness_leg 'sweep-driver rules emit reached-by-sweep-driver lines for literal .sh deps alone #sweep-driver'; then
-  saved_repo=$repo
   repo=$TMP/sweep-driver-repo
   mkdir -p "$repo/tools" "$repo/test/operations" || exit 2
   cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
@@ -393,11 +387,9 @@ DUNE
       report_mutant 1 "$sweep_label" "exit $rc; $(cat "$err")"
     fi
   fi
-  repo=$saved_repo
 fi
 
 if harness_leg 'CROSS-CUTTING advice names ppx-output-diff for a changed ppx driver source'; then
-  saved_repo=$repo
   repo=$TMP/ppx-advice-repo
   # Split the script filename so harness-census does not treat this leg as executing it.
   ppx_diff_cmd="tools/ppx-output-diff"".sh"
@@ -479,8 +471,6 @@ DUNE
     report 1 'CROSS-CUTTING change beside a comment-only ppx_deriver edit still emits ppx advice' \
       "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
   fi
-
-  repo=$saved_repo
 fi
 
 if harness_leg 'CROSS-CUTTING advice names reached slow- and train- aliases including link-only'; then
@@ -646,7 +636,6 @@ if harness_leg 'own_tokens flag audit'; then
   # share the fail-closed compiler-flag audit (expanding checked-in (:include ...)
   # flag files on stanza and enclosing env stanzas, and refusing enclosing dune
   # includes).
-  saved_repo=$repo
   repo=$TMP/own-tokens-flags-repo
   mkdir -p "$repo/tools" "$repo/flaglib" "$repo/tenv_open" "$repo/tenv_safe" \
     "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" "$repo/tgen_flag" "$repo/tnonlit/cases" || exit 2
@@ -755,7 +744,6 @@ DUNE
       --referenced-only HEAD; then
     expect_mutant "$own_flags_label" 0
   fi
-  repo=$saved_repo
 fi
 
 affected_close

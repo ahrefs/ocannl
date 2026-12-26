@@ -63,7 +63,6 @@ if harness_leg 'harness declarations'; then
   printf 'x\n' >>"$hrepo/data/one.tbl"
   haffected --harnesses HEAD
   hexpect 'the git forms read the same changed paths' 0 "tools/test-c.sh --only '^(1|3):'"
-  git -C "$hrepo" checkout -q -- data/one.tbl
 fi
 
 if harness_leg 'harness refusals'; then
@@ -107,12 +106,9 @@ if harness_leg 'harness refusals'; then
   haffected --harnesses --files data/x.txt
   hexpect '--harnesses with no manifest stops the run' 2
   mv "$TMP/test-harnesses.sh.aside" "$hrepo/tools/test-harnesses.sh" || exit 2
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" tools/test-a.sh tools/test-gone.sh\n' >"$hrepo/tools/test-harnesses.sh.new" &&
-    cp "$hrepo/tools/test-harnesses.sh" "$TMP/test-harnesses.sh.orig" && mv "$hrepo/tools/test-harnesses.sh.new" "$hrepo/tools/test-harnesses.sh" ||
-    exit 2
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" tools/test-a.sh tools/test-gone.sh\n' >"$hrepo/tools/test-harnesses.sh" || exit 2
   haffected --harnesses --files data/x.txt
   hexpect 'a manifest naming a missing harness stops the run' 2
-  cp "$TMP/test-harnesses.sh.orig" "$hrepo/tools/test-harnesses.sh" || exit 2
 fi
 
 hcontrol() { # LABEL FROM TO ARGS... -- WANT...: the mutant runs to completion and changes the list
@@ -206,8 +202,6 @@ if harness_leg 'harness shared basenames'; then
   twin_text 'cat "fixture data/twin.py"'
   twin_reach 'a run a quoted blank splits keeps the owner it splits' data/twin.py 'fixture data/twin.py'
   unset 'twins[3]'
-  unlink "$hrepo/fixture data/twin.py" && rmdir "$hrepo/fixture data" || exit 2
-  twin_teardown
 fi
 
 if harness_leg 'harness fixture and heredoc literals'; then
@@ -585,22 +579,15 @@ if harness_leg 'harness fixture and heredoc literals'; then
   fx_reach 'fail-closed: spaced > esac redirection operand inside multiline $(case ...) does not pop case early' tools/test-a.sh tools/test-c.sh
   twin_text 'code=$(case y in x) : >esac;; y) printf '\''bash tools/sub.sh\n'\'';; esac)' 'bash -c "$code"'
   fx_reach 'fail-closed: >esac redirection operand inside single-line $(case ...) does not close substitution early' tools/test-a.sh tools/test-c.sh
-  hc_restore
 fi
 
 py_harness_setup() {
   twin_setup
-  cp "$hrepo/tools/test-harnesses.sh" "$TMP/test-harnesses.sh.pyorig" || exit 2
   cat >"$hrepo/tools/test-harnesses.sh" <<'STUB'
 #!/usr/bin/env bash
 [ "$*" = --list ] || exit 2
 printf '%s\n' tools/test-a.sh tools/test-b.sh tools/test-c.sh tools/test_p.py
 STUB
-}
-py_harness_teardown() {
-  cp "$TMP/test-harnesses.sh.pyorig" "$hrepo/tools/test-harnesses.sh" || exit 2
-  rm -f "$hrepo/tools/test_p.py" "$hrepo/data/py_helper.py"
-  twin_teardown
 }
 py_text() { printf '%s\n' "$@" >"$hrepo/tools/test_p.py"; }
 py_twin_reach() { # LABEL TWIN...: of the twins, exactly these reach tools/test_p.py
@@ -723,8 +710,6 @@ if harness_leg 'harness python __file__ placement'; then
   py_twin_reach 'symlinked .py: os.path.dirname(os.path.realpath(__file__)) places at symlink target directory' data/twin.py
   printf '%s\n' 'import os' 'p = os.path.join(os.path.dirname(__file__), "twin.py")' >"$hrepo/data/py_helper.py"
   py_twin_reach 'symlinked .py: os.path.dirname(__file__) stays at symlink directory' tools/twin.py
-  rm -f "$hrepo/tools/test_p.py" "$hrepo/data/py_helper.py"
-  py_harness_teardown
 fi
 
 if harness_leg 'harness census'; then
@@ -854,7 +839,6 @@ if harness_leg 'harness negative controls'; then
   hcontrol 'Python backslash-newline string continuation exposes trailing reassignment' \
     'if (!$triple && !$was_esc) { $q = ""; $is_fstr = 0 }' 'if (!$triple) { $q = ""; $is_fstr = 0 }' \
     --harnesses --files data/twin.py -- tools/test_p.py
-  py_harness_teardown
 fi
 
 if harness_leg 'isolated test addition'; then
@@ -890,8 +874,6 @@ if harness_leg 'isolated test addition'; then
   printf '%s\n' '#!/usr/bin/env bash' "printf '$operations/dune'" >"$hrepo/tools/test-c.sh"
   haffected --harnesses --files "$operations/dune" "$operations/$addition.ml"
   hexpect 'printf printing the stanza path as fixture text does not reach its harness' 0
-  hc_restore
-  unlink "$hrepo/$operations/dune" && rmdir "$hrepo/$operations" "$hrepo/test" || exit 2
 fi
 
 affected_close

@@ -127,7 +127,6 @@ if harness_leg 'dune-project'; then
         report_mutant 0 "$local_slow_label"
       else report_mutant 1 "$local_slow_label" "exit $rc; $(tr '\n' '|' <"$err")"; fi
     fi
-    git_q checkout -q -- lib/helper.ml || exit 2
   else report 1 "$cross_label" "dune-project: exit $rc; $(tr '\n' '|' <"$err")"; fi
 fi
 
@@ -290,7 +289,6 @@ if harness_leg 'OS-gated Metal probe module'; then
   if alias_reader_completed && [ "$verdict" = incomplete ] && grep -qF "UNMAPPED: $probe" "$err"; then
     report 0 'a parent include can make an apparently disabled directory mixed'
   else report 1 'a parent include can make an apparently disabled directory mixed' "exit $rc; $(cat "$out" "$err")"; fi
-  git_q reset -q --hard HEAD~3 || exit 2
 fi
 
 if harness_leg 'off-build reach'; then
@@ -320,7 +318,6 @@ DUNE
      [ "$(grep '^affected: off-build: ' "$err")" = 'affected: off-build: @t9/runtest-t_sel_named' ]; then
     report 0 'an off-build module names what a build compiling it reaches, on stderr only, still exit 3'
   else report 1 'an off-build module names what a build compiling it reaches, on stderr only, still exit 3' "exit $rc; $(cat "$out" "$err")"; fi
-  git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/t9" || exit 2
 fi
 
 if harness_leg 'off-build library edge'; then
@@ -752,7 +749,6 @@ if harness_leg 'cross-cutting names the ranked source path'; then
     report 0 'the definition named by the first tier outranks a comment-only change to its library'
   else report 1 'the definition named by the first tier outranks a comment-only change to its library' \
     "exit $rc, verdict $verdict; $(head -n 2 "$err")"; fi
-  git_q reset -q --hard HEAD~1 || exit 2
 fi
 
 if harness_leg 'link-only'; then
@@ -876,7 +872,6 @@ if harness_leg 'link-only'; then
   if [ "$rc" = 0 ] && grep -qx @t2/runtest-gen-v1 "$out"; then
     report 0 'a file new on one side changes its module as a whole'
   else report 1 'a file new on one side changes its module as a whole' "exit $rc; $(cat "$out")"; fi
-  git_q reset -q --hard HEAD~1 || exit 2
 fi
 
 if harness_leg 'option order'; then
@@ -918,7 +913,7 @@ if harness_leg 'option order'; then
 fi
 
 # A private helper library and four tests linking it or core, committed as t8 (the
-# 'helper definitions' and 'explain' legs; each removes it with `git_q reset -q --hard HEAD~1`).
+# 'helper definitions' and 'explain' legs).
 helper_fixture() {
   mkdir -p "$repo/t8" || exit 2
   cat >"$repo/t8/dune" <<'DUNE'
@@ -1031,7 +1026,6 @@ ML
     report 0 'a comment-only edit to a private helper keeps indirect references first-tier and plain callers link-only'
   else report 1 'a comment-only edit to a private helper keeps indirect references first-tier and plain callers link-only' \
     "exit $rc; out: $(grep -F 't8/' "$out" | tr '\n' ' '); err: $(grep -F 't_hplain' "$err")"; fi
-  git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/t8" || exit 2
 fi
 
 if harness_leg 'explain'; then
@@ -1113,7 +1107,6 @@ if harness_leg 'explain'; then
   affected HEAD --why
   if [ "$rc" = 2 ] && grep -q -- '--why needs an alias, or all' "$err"; then report 0 '--why with no alias is refused'
   else report 1 '--why with no alias is refused' "exit $rc; $(cat "$err")"; fi
-  git_q checkout -q -- lib/helper.ml && git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/t8" || exit 2
 fi
 
 if harness_leg 'dune fragment'; then
@@ -1298,9 +1291,7 @@ fi
 if harness_leg 'named let extension'; then
   # t_core calls the edited function. The executable behind gen-v1 and its
   # variants also links Helper, but calls only the unchanged neighbour. Both
-  # name Helper through Core's re-export, which the git-forms leg's trunk
-  # commit replaces (gh-ocannl-2356), so this leg writes it itself.
-  printf 'module H = Helper\n' >"$repo/lib/core.ml"
+  # name Helper through Core's re-export from the fixture baseline.
   printf 'let%%track6_sexp rec used n =\n  if n = 0 then 1 else used (n - 1)\nlet unused = 2\n' >"$repo/lib/helper.ml"
   printf 'let () = ignore (Core.H.used 0)\n' >"$repo/t1/t_core.ml"
   printf 'let () = ignore Core.H.unused\n' >"$repo/t2/gen.ml"
@@ -1326,7 +1317,6 @@ if harness_leg 'named let extension'; then
   reach_control 'a commented let extension pattern counts the whole module' \
     'code_of($l) =~ $named_let' '$l =~ $named_let' --referenced-only HEAD -- \
     "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen -- "${local_readers[@]}"
-  git_q reset -q --hard HEAD~2 || exit 2
 fi
 
 if harness_leg 'negative controls'; then
@@ -1377,10 +1367,7 @@ if harness_leg 'negative controls'; then
   control 'the guess tier'"'"'s rank is what lists an alias needing one listed blind' \
     'my %rank = (main => 4, guess => 3, link => 2, comment_link => 1);' 'my %rank = (main => 4, link => 2, comment_link => 1);' \
     --files docs/other.md -- $opaque_all
-  # Both rankings read the fixture's re-export of Helper from Core, which the
-  # git-forms leg's trunk commit replaces: without it, gen-v1 is link-only for
-  # either reader and the re-export control proves nothing (gh-ocannl-2356).
-  printf 'module H = Helper\n' >"$repo/lib/core.ml"
+  # Both rankings read the fixture baseline's re-export of Helper from Core.
   # shellcheck disable=SC2086
   control 'the ranking is what leaves a link-only alias off --referenced-only' \
     'return 0 unless $rank_links;' 'return 0;' \
@@ -1388,7 +1375,6 @@ if harness_leg 'negative controls'; then
   control 'a re-export is what ranks a test naming only the re-exported name' \
     '$as{$_}{$as_name}{$x} = 1 for grep { $_ ne $as_name } @names;' '1;' \
     --referenced-only --files lib/helper.ml -- @t1/runtest-t_core @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t2/runtest-scenario_x @t2/slow-gen @t5/slow-usesh
-  git_q checkout -q -- lib/core.ml || exit 2
   # shellcheck disable=SC2086
   control 'a rule-made target beside a golden is what makes a golden pair' \
     'grep { !/\.expected$/ && !-e in_dir($d, $_) } @mine, @near' '1' \
