@@ -4298,8 +4298,9 @@ files.
   rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
   without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
 - **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
-  `autotune.ml`, `autotune_menu.ml`, `autotune_settings.ml`, `autotune_spec.ml`, `autotune_timing.ml`,
-  `autotune_types.ml`, `seeded_memo.ml` and `sketch_families.ml`) does not list
+  `autotune.ml`, `autotune_calibration.ml`, `autotune_menu.ml`, `autotune_ranking.ml`,
+  `autotune_settings.ml`, `autotune_spec.ml`, `autotune_timing.ml`, `autotune_types.ml`,
+  `seeded_memo.ml` and `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
   helpers fails `dune build @check` with `Unbound module Context`. Only `arrayjit.autotune`
   (`arrayjit/autotune/`, holding `Context_driver` and `include Make (Context_driver)`) depends on
