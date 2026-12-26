@@ -1265,11 +1265,11 @@ files.
   divides multiple remaining copy loops on an affine-injective tile, the fallback partition picks
   the smallest flat source stride innermost-first, greedily slot by slot (gh-ocannl-2578: 1.470x
   on the forced `outproj b256` 16x16x8 nopad tie). Lookahead that keeps each later slot's width
-  dividing a remaining loop was timed on a forced 4-then-8 geometry on `rog-nv-linux` CUDA
-  (gh-ocannl-3088, 6 ABBA blocks, control spread 0.80%) and gained 3.64% small / 4.50% at
-  `outproj b256` size — below the pre-registered 5% bar on a shape no shipped sketch or preset
-  reaches — so the greedy smallest-stride rule stays (`stage_copy_partition` pins the 4-then-8
-  assignment, guard and executed parity).
+  dividing a remaining loop was timed on a forced 4-then-8 geometry on `rog-nv-linux` CUDA at
+  `3d0834a68f188a9843e9d4dbcbdaa08b53e5a678` (gh-ocannl-3088, 6 ABBA blocks, control spread
+  0.80%) and gained 3.64% small / 4.50% at `outproj b256` size — below the pre-registered 5% bar
+  on a shape no shipped sketch or preset reaches — so the greedy smallest-stride rule stays
+  (`stage_copy_partition` pins the 4-then-8 assignment, guard and executed parity).
 - Mapping hardware workgroup slot 0 (`.x`) along the source minor axis in `Schedule.apply_stage`
   ONLY wins when paired with bank-deconflicting shared layouts and 16-byte alignment
   (gh-ocannl-1842; `stage_copy_partition` pins all four pieces). Remapping copy lanes alone on

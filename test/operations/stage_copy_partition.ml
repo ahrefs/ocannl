@@ -1345,16 +1345,7 @@ let () =
       (b * m * k)
       ~f:(Ll_test.cycle_flat ~dims:[| b; m; k |] ~modulus:17 ~offset:(-8.) ~stride:0.125)
   in
-  let want =
-    Array.init
-      (b * m * n)
-      ~f:(fun flat ->
-        let row = flat / n and j = flat % n in
-        List.sum
-          (module Float)
-          (List.range 0 k)
-          ~f:(fun kk -> xv.((row * k) + kk) *. wv.((j * k) + kk)))
-  in
+  let want = transposed_matmul_ref ~m:(b * m) ~n ~k xv wv in
   p_exists "gh3088: host serial reference has a nonzero cell" (Array.to_list want) ~f:(fun v ->
       Float.(v <> 0.));
   let w = NTDSL.ndarray wv ~label:[ "scp_3088_w" ] ~output_dims:[ n ] ~input_dims:[ k ] () in
