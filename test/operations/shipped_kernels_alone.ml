@@ -83,3 +83,34 @@ let () =
   let got = Ll_test.execute ~name:"sk_staged" o ~seed:[ (tn, [| -1.0 |]) ] ~read:[ tn ] in
   p "a kernel whose only access to a node is staged code still declares it, and the write lands"
     (Ll_test.close (List.hd_exn got) [| 2.0 |])
+
+(* Isolate the store update from the decision to elide. Prefixing the read cases with a zero makes a
+   missed read observable: a node absent on both sides must otherwise stay in the store. *)
+let () =
+  let open Ll_test in
+  let node = node_factory ~first_id:23100 ~dims:[| 1 |] () in
+  let x = node "ze_x" and out = node "ze_out" and table = node "ze_table" in
+  let cell = [| fixed 0 |] in
+  let read = get x cell in
+  let put = set out cell in
+  let check what before after =
+    let store = Set.of_list (module Tn) (x :: LL.touched_tns_in_order before) in
+    let expected =
+      if LL.has_staged_compilation after then store
+      else
+        Set.filter store ~f:(fun key ->
+            LL.code_mentions_tn ~merge_buffer:false key after
+            || not (LL.code_mentions_tn ~merge_buffer:false key before))
+    in
+    let kept = Context.Backends.store_after_zero_elision ~before ~after store in
+    claim ("zero_elision store agrees with per-key predicate: " ^ what) (Set.equal kept expected)
+  in
+  let drop what body = check what (seq (zero x) body) body in
+  let write = put (LL.Constant 1.) in
+  drop "only the dropped zero" write;
+  drop "also read" (put read);
+  check "neither form touches x" (seq (zero table) write) write;
+  drop "local scope" (put (scope ~orig_indices:cell (node "ze_local") read));
+  drop "dynamic index" (put (gather ~tn:table ~idcs:cell ~dyn_axis:0 ~dyn_value:(read, single)));
+  drop "merge buffer" (put (LL.Get_merge_buffer (x, Idx.Index_vec.of_array cell)));
+  drop "staged compilation" (LL.Staged_compilation (fun () -> PPrint.empty))
