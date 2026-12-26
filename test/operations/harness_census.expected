@@ -378,6 +378,7 @@ tools/test-merge-build-check-compile.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-compile.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-compile.sh	tools/test-merge-build-check-compile.sh
 tools/test-merge-build-check-compile.sh	tools/test-run.sh
+tools/test-merge-build-check-compile.sh	tools/traced-check.sh
 tools/test-merge-build-check-linux.sh	.github/fleet-leg
 tools/test-merge-build-check-linux.sh	.github/fleet-leg	declares	--only '#linux-shell'
 tools/test-merge-build-check-linux.sh	scripts/harness-support.sh
@@ -406,6 +407,7 @@ tools/test-merge-build-check-linux.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-linux.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-linux.sh	tools/test-merge-build-check-linux.sh
 tools/test-merge-build-check-linux.sh	tools/test-run.sh
+tools/test-merge-build-check-linux.sh	tools/traced-check.sh
 tools/test-merge-build-check-loop.sh	scripts/harness-support.sh
 tools/test-merge-build-check-loop.sh	scripts/process-group.sh
 tools/test-merge-build-check-loop.sh	tools/batch-backends.sh
@@ -429,6 +431,7 @@ tools/test-merge-build-check-loop.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-loop.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-loop.sh	tools/test-merge-build-check-loop.sh
 tools/test-merge-build-check-loop.sh	tools/test-run.sh
+tools/test-merge-build-check-loop.sh	tools/traced-check.sh
 tools/test-merge-build-check-owed.sh	.github/fleet-leg
 tools/test-merge-build-check-owed.sh	.github/fleet-leg	declares	--only '#owed-record'
 tools/test-merge-build-check-owed.sh	scripts/harness-support.sh
@@ -455,6 +458,7 @@ tools/test-merge-build-check-owed.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-owed.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-owed.sh	tools/test-merge-build-check-owed.sh
 tools/test-merge-build-check-owed.sh	tools/test-run.sh
+tools/test-merge-build-check-owed.sh	tools/traced-check.sh
 tools/test-merge-build-check-plan.sh	scripts/harness-support.sh
 tools/test-merge-build-check-plan.sh	scripts/process-group.sh
 tools/test-merge-build-check-plan.sh	tools/batch-backends.sh
@@ -478,6 +482,7 @@ tools/test-merge-build-check-plan.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-plan.sh
 tools/test-merge-build-check-plan.sh	tools/test-run.sh
+tools/test-merge-build-check-plan.sh	tools/traced-check.sh
 tools/test-merge-build-check-scope.sh	scripts/harness-support.sh
 tools/test-merge-build-check-scope.sh	scripts/process-group.sh
 tools/test-merge-build-check-scope.sh	tools/affected-tests.sh
@@ -502,6 +507,7 @@ tools/test-merge-build-check-scope.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-scope.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-scope.sh	tools/test-merge-build-check-scope.sh
 tools/test-merge-build-check-scope.sh	tools/test-run.sh
+tools/test-merge-build-check-scope.sh	tools/traced-check.sh
 tools/test-merge-build-replay.sh	.github/ship-pr-merge-build
 tools/test-merge-build-replay.sh	scripts/harness-support.sh
 tools/test-merge-build-replay.sh	tools/fleet-worker-candidates.sh

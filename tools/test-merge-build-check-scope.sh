@@ -65,6 +65,105 @@ if harness_leg 'what cannot be read runs the whole harness tier #select'; then
   else report 1 '--all runs the whole harness tier on a merge that would skip it' "exit $rc; $(cat "$TMP/out")"; fi
 fi
 
+if harness_leg 'tensor and arrayjit interface changes select the traced-compile tier, and other paths do not #select'; then
+  traced_fixture() { # NAME: repo with sample paths under tensor/, arrayjit/, lib/, test/, docs/
+    fixture "$1"
+    mkdir -p "$R/tensor/sub" "$R/arrayjit/lib" "$R/lib" "$R/test/operations" "$R/docs"
+    for f in tensor/fixture_iface.mli tensor/sub/fixture_nested.mli tensor/fixture_impl.ml \
+             arrayjit/lib/fixture_iface.mli arrayjit/lib/fixture_impl.ml \
+             lib/fixture_iface.mli test/operations/fixture_helper.mli docs/fixture_notes.md; do
+      printf '1\n2\n3\n4\n5\n6\n' >"$R/$f"
+    done
+    git -C "$R" add -A && git -C "$R" commit -q -m 'seed interfaces' && git -C "$R" branch -f side
+  }
+  for path_case in \
+      'tensor/fixture_iface.mli|SELECTED|tensor/fixture_iface.mli matches tensor/*.mli' \
+      'tensor/sub/fixture_nested.mli|SELECTED|tensor/sub/fixture_nested.mli matches tensor/*.mli' \
+      'arrayjit/lib/fixture_iface.mli|SELECTED|arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli' \
+      'tensor/fixture_impl.ml|skipped|none of the 1 path(s)' \
+      'arrayjit/lib/fixture_impl.ml|skipped|none of the 1 path(s)' \
+      'lib/fixture_iface.mli|skipped|none of the 1 path(s)' \
+      'test/operations/fixture_helper.mli|skipped|none of the 1 path(s)' \
+      'docs/fixture_notes.md|skipped|none of the 1 path(s)'; do
+    p=${path_case%%|*} rest=${path_case#*|}
+    want_state=${rest%%|*} want_why=${rest#*|}
+    traced_fixture "traced-edit-$(printf '%s' "$p" | tr '/.' '--')"
+    first x.ml && commit_on base
+    git -C "$R" checkout -q side && last "$p" && commit_on side && merge_side
+    plan
+    if [ "$rc" = 0 ] && has "traced-compile tier: $want_state -- $want_why"; then
+      report 0 "editing $p leaves traced-compile tier $want_state"
+    else report 1 "editing $p leaves traced-compile tier $want_state" "exit $rc; $(cat "$TMP/out")"; fi
+  done
+  # Added and deleted interface files under tensor/ and arrayjit/ select the tier.
+  traced_fixture traced-add-arrayjit
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && printf 'val x : int\n' >"$R/arrayjit/lib/fixture_added.mli" && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- arrayjit/lib/fixture_added.mli matches arrayjit/*.mli'; then
+    report 0 'adding arrayjit/lib/fixture_added.mli selects traced-compile tier'
+  else report 1 'adding arrayjit/lib/fixture_added.mli selects traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  traced_fixture traced-del-tensor
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && git -C "$R" rm -q tensor/fixture_iface.mli && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- tensor/fixture_iface.mli matches tensor/*.mli'; then
+    report 0 'deleting tensor/fixture_iface.mli selects traced-compile tier'
+  else report 1 'deleting tensor/fixture_iface.mli selects traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  # A rename counts by either name (head-side rename out of tensor/, into arrayjit/, and base-side rename).
+  traced_fixture traced-rename-out
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && git -C "$R" mv tensor/fixture_iface.mli lib/fixture_moved.mli && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- tensor/fixture_iface.mli matches tensor/*.mli'; then
+    report 0 'renaming tensor/fixture_iface.mli out to lib/ selects traced-compile tier by its old name'
+  else report 1 'renaming tensor/fixture_iface.mli out to lib/ selects traced-compile tier by its old name' "exit $rc; $(cat "$TMP/out")"; fi
+  traced_fixture traced-rename-in
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && git -C "$R" mv lib/fixture_iface.mli arrayjit/lib/fixture_moved.mli && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- arrayjit/lib/fixture_moved.mli matches arrayjit/*.mli'; then
+    report 0 'renaming lib/fixture_iface.mli into arrayjit/ selects traced-compile tier by its new name'
+  else report 1 'renaming lib/fixture_iface.mli into arrayjit/ selects traced-compile tier by its new name' "exit $rc; $(cat "$TMP/out")"; fi
+  traced_fixture traced-rename-base
+  git -C "$R" mv lib/fixture_iface.mli tensor/fixture_moved.mli && commit_on base
+  git -C "$R" checkout -q side && last lib/fixture_iface.mli && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- lib/fixture_iface.mli was renamed from or to tensor/fixture_moved.mli, which matches tensor/*.mli'; then
+    report 0 'editing a path the base side renamed into tensor/*.mli selects traced-compile tier'
+  else report 1 'editing a path the base side renamed into tensor/*.mli selects traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  # Base-side-only interface change does not trigger traced-compile for the PR side.
+  traced_fixture traced-base-only
+  first tensor/fixture_iface.mli && first arrayjit/lib/fixture_iface.mli && commit_on base
+  git -C "$R" checkout -q side && last x.ml && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: skipped -- none of the 1 path(s)'; then
+    report 0 'a base-side-only interface change does not select traced-compile tier'
+  else report 1 'a base-side-only interface change does not select traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  # Quoted-path fallback: base-side quoted non-interface path keeps exact traced-compile selection.
+  traced_fixture traced-quoted-nonmatch
+  printf 'q\n' >"$R/q\"uote.txt" && commit_on base
+  git -C "$R" checkout -q side && last x.ml && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: skipped -- no path the head side changed matches tensor/*.mli arrayjit/*.mli'; then
+    report 0 'a base-side quoted path beside a non-interface head edit skips traced-compile tier'
+  else report 1 'a base-side quoted path beside a non-interface head edit skips traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  traced_fixture traced-quoted-match
+  printf 'q\n' >"$R/q\"uote.txt" && commit_on base
+  git -C "$R" checkout -q side && last arrayjit/lib/fixture_iface.mli && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli'; then
+    report 0 'a base-side quoted path beside an arrayjit/*.mli head edit selects traced-compile tier'
+  else report 1 'a base-side quoted path beside an arrayjit/*.mli head edit selects traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  traced_fixture traced-quoted-head-match
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && printf 'val q : int\n' >"$R/tensor/q\"uote.mli" && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- quoted path tensor/q\"uote.mli matches tensor/*.mli'; then
+    report 0 'a quoted matching PR path (tensor/q"uote.mli) preserves its escaped path in the plan'
+  else report 1 'a quoted matching PR path (tensor/q"uote.mli) preserves its escaped path in the plan' "exit $rc; $(cat "$TMP/out")"; fi
+fi
+
 if harness_leg 'a run builds the selected tiers in order and stops at the first failure #run'; then
   R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "build --root . @check @test/operations/scans

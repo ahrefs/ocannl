@@ -972,6 +972,7 @@ tools/test-windows-leg.sh uses the shared harness contract: true
 tools/test-windows-leg.sh parses: true
 tools/test-windows-opam-cache.sh uses the shared harness contract: true
 tools/test-windows-opam-cache.sh parses: true
+tools/traced-check.sh parses: true
 tools/tuner-trace-parity.sh parses: true
 tools/typecheck-scan-cases.sh parses: true
 tools/vendor-idents-check.sh parses: true

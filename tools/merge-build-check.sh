@@ -5,7 +5,7 @@
 # Usage: tools/merge-build-check.sh [--plan [--base REV] | --plan-merge] [--all] | --compile-only
 #
 # HEAD is read as the merge to judge: first parent the base, second parent the PR head (the
-# order `git merge` and ship-pr's `commit-tree -p <base tip> -p <head>` give). Four tiers, run in
+# order `git merge` and ship-pr's `commit-tree -p <base tip> -p <head>` give). Five tiers, run in
 # this order, the first failure ending the run:
 #   format   always: `tools/fmt-check.sh` with its scans off (the compile tier runs them): the
 #            formatter and the invalid-odoc check CI's `Formatting` job makes.
@@ -13,6 +13,18 @@
 #            on mac-studio: the compile and the repository scans, which read the repository
 #            itself -- dune stanzas, sources, scripts, Markdown notes and docs, goldens -- so
 #            the config makes every shared path an input).
+#   traced-compile  conditional (gh-ocannl-3083): `tools/traced-check.sh --build-dir
+#            "$tests_dir/traced-build" @check` (every `(env_var OCANNL_LOG_LEVEL_*)` gate set to
+#            9 in a scratch build directory removed on every exit, without CI's two runtime tests).
+#            Selected by a closed path-only trigger: the PR's side of the merge (`MERGE_BASE..HEAD_SIDE`,
+#            counting both names of a rename and a path the base side renamed by its other name too)
+#            adds, edits, deletes or renames a path matching `TRACED_COMPILE_GLOBS` (`tensor/*.mli`
+#            or `arrayjit/*.mli`, `*` crossing `/`, i.e., `tensor/**/*.mli` or `arrayjit/**/*.mli`).
+#            Fails closed (runs) if the two-parent diff cannot be read. Deliberately NOT covered:
+#            changes to `.ml` files alone (the nightly CI run still judges them), `.mli` files
+#            outside `tensor/` and `arrayjit/`, parsing of OCaml types, and `--compile-only`
+#            rechecks after the base has moved. Failure refuses the merge under tier name
+#            `traced-compile` and prints `reproduce with: tools/traced-check.sh @check`.
 #   tests    always: the per-test aliases the PR's change reaches, as the pre-push run lists them
 #            (`tools/test-run.sh prepush --since MERGE_BASE..HEAD_SIDE --list`: affected's default
 #            list without its `slow-` and `train-` members), built by `dune build -j 4`. The
@@ -245,10 +257,10 @@
 # prepush, including its comment-only selection. The compile tier always includes scans.
 # --compile-only runs the existing Dune setup and the compile tier alone (`dune build --root .
 # @check @test/operations/scans` at the root of the merged tree), with the same command contract,
-# timing summary policy and exit statuses as the full run, skipping format, tests, owed-run record
-# reads and harnesses. Configured as `.github/ship-pr-merge-build`'s `recheck` for a moved-base
-# refresh (ship-pr re-runs `plan` before `recheck`, advisory on no-verdict fallback). Cannot be
-# combined with `--plan`, `--plan-merge`, `--base` or `--all` (exit 2).
+# timing summary policy and exit statuses as the full run, skipping format, traced-compile, tests,
+# owed-run record reads and harnesses. Configured as `.github/ship-pr-merge-build`'s `recheck` for
+# a moved-base refresh (ship-pr re-runs `plan` before `recheck`, advisory on no-verdict fallback).
+# Cannot be combined with `--plan`, `--plan-merge`, `--base` or `--all` (exit 2).
 #
 # Test-reach cache (gh-ocannl-2488): successful `read_tests` answers (the test alias list, verdict,
 # owed flags/reasons, training/Linux reach needs, display reason lines, and literal-
@@ -337,18 +349,24 @@ fi
 # and `tools/merge-build-check-linux-scripts.pl` receives it on argv.
 SHELL_GLOBS=('*.sh' 'tools/*.pl' 'tools/*.py')
 
-# matches_shell_glob PATH sets `matched_glob` to the first pattern in SHELL_GLOBS matching PATH.
-matches_shell_glob() {
+# matches_any_glob PATH GLOB... sets `matched_glob` to the first pattern matching PATH.
+matches_any_glob() {
   local p=$1 g
+  shift
   matched_glob=
-  for g in "${SHELL_GLOBS[@]}"; do
-    # shellcheck disable=SC2254 # g is an intentional glob pattern from SHELL_GLOBS
+  for g do
+    # shellcheck disable=SC2254 # g is an intentional glob pattern from the caller's allowlist
     case $p in
       $g) matched_glob=$g; return 0 ;;
     esac
   done
   return 1
 }
+# Closed allowlist of interface globs selecting the traced-compile tier (gh-ocannl-3083):
+# case-sensitive, `*` crossing `/`, matching `tensor/**/*.mli` and `arrayjit/**/*.mli`.
+# Reads paths only (no parsing of types); `.ml` files alone and `.mli` files outside these
+# roots are deliberately excluded.
+TRACED_COMPILE_GLOBS=('tensor/*.mli' 'arrayjit/*.mli')
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
 # The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): the width
@@ -410,6 +428,43 @@ $reach
 EOF
     fi
   done
+}
+
+# read_traced_paths_nul MB BASE HEAD: NUL-delimited fallback used when read_side hits a quoted
+# path (rc=3), reusing merge-build-check-linux-scripts.pl with TRACED_COMPILE_GLOBS so a quoted
+# non-interface path does not falsely trigger traced-compile while a matching path (quoted or
+# clean, including renames) selects it.
+read_traced_paths_nul() {
+  local out tag p matched_glob=
+  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${TRACED_COMPILE_GLOBS[@]}") || return 1
+  traced_compile=0
+  traced_why="no path the head side changed matches ${TRACED_COMPILE_GLOBS[*]}, by either name of a rename"
+  while IFS=$'\t' read -r tag p; do
+    [ -n "$tag" ] || continue
+    case $tag in
+      HEAD)
+        matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}" || matched_glob="${TRACED_COMPILE_GLOBS[*]}"
+        traced_compile=1
+        traced_why="$p matches $matched_glob"
+        return 0 ;;
+      RENAME)
+        matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}" || matched_glob="${TRACED_COMPILE_GLOBS[*]}"
+        traced_compile=1
+        traced_why="renamed path $p matches $matched_glob"
+        return 0 ;;
+      UNASKABLE)
+        matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}" || matched_glob="${TRACED_COMPILE_GLOBS[*]}"
+        traced_compile=1
+        if [ -n "$p" ]; then
+          traced_why="quoted path $p matches $matched_glob"
+        else
+          traced_why="a quoted path matched ${TRACED_COMPILE_GLOBS[*]}"
+        fi
+        return 0 ;;
+    esac
+  done <<EOF
+$out
+EOF
 }
 
 # ask_reach PATH... sets `reach`, the commands of the harness members PATH reaches, one per line.
@@ -553,9 +608,11 @@ cover_tier() {
 # replays) and, for a tier it could narrow, `scoped`, `reach` and `asked` (or `scope_why`).
 select_tiers() {
   harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
+  traced_compile=0 traced_why=
   linux_harness_members=() linux_harness_all=0 linux_scope_err=
-  local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob=
+  local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit=
   if [ -z "$base" ]; then
+    traced_why='HEAD is not a two-parent merge'
     [ "$all" = 0 ] || { why='--all'; return; }
     why='HEAD is not a two-parent merge, so the whole harness tier runs'
     return
@@ -570,14 +627,21 @@ select_tiers() {
     0) ;;
     3)
       # Preserve the whole local harness tier on quoted paths, while decoding NUL-delimited Git
-      # diffs for Linux shell scope so a quoted non-shell path (especially on the base side) owes
-      # nothing new and a quoted shell path remains satisfiable (gh-ocannl-2414).
+      # diffs for Linux shell scope and traced-compile trigger so a quoted non-matching path
+      # (especially on the base side) does not falsely trigger either tier (gh-ocannl-2414,
+      # gh-ocannl-3083).
       read_linux_scripts_nul "$mb" "$base" "$head" ||
         linux_scope_err='the paths each side changed could not be read, so non-Linux cannot verify whether a shell source changed'
+      read_traced_paths_nul "$mb" "$base" "$head" || {
+        traced_compile=1
+        traced_why='the paths each side changed could not be read, so the traced-compile tier runs'
+      }
       if [ "$all" = 1 ]; then why='--all'; else why='git quoted a path one side changed, so the whole harness tier runs'; fi
       return ;;
     *)
       linux_scope_err='the paths each side changed could not be read, so non-Linux cannot verify whether a shell source changed'
+      traced_compile=1
+      traced_why='the paths each side changed could not be read, so the traced-compile tier runs'
       if [ "$all" = 1 ]; then why='--all'; else why='the paths each side changed could not be read, so the whole harness tier runs'; fi
       return ;;
   esac
@@ -586,9 +650,12 @@ select_tiers() {
     [ -n "$p" ] || continue
     n=$((n + 1))
     asked+=("$p")
-    if matches_shell_glob "$p"; then
+    if matches_any_glob "$p" "${SHELL_GLOBS[@]}"; then
       scripts+=("$p")
       [ -n "$hit" ] || hit="$p matches $matched_glob"
+    fi
+    if matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}"; then
+      [ -n "$traced_hit" ] || traced_hit="$p matches $matched_glob"
     fi
     # A path counts by its other name when a rename on the base side touched it (the head side's
     # own renames are among its names already).
@@ -596,10 +663,13 @@ select_tiers() {
       [ -n "$old" ] || continue
       if [ "$old" = "$p" ]; then other=$new; elif [ "$new" = "$p" ]; then other=$old; else continue; fi
       asked+=("$other")
-      if matches_shell_glob "$other"; then
+      if matches_any_glob "$other" "${SHELL_GLOBS[@]}"; then
         scripts+=("$other")
         renamed_scripts+=("$other")
         [ -n "$hit" ] || hit="$p was renamed from or to $other, which matches $matched_glob"
+      fi
+      if matches_any_glob "$other" "${TRACED_COMPILE_GLOBS[@]}"; then
+        [ -n "$traced_hit" ] || traced_hit="$p was renamed from or to $other, which matches $matched_glob"
       fi
     done <<EOF
 $base_pairs
@@ -607,6 +677,16 @@ EOF
   done <<EOF
 $head_names
 EOF
+  if [ -n "$traced_hit" ]; then
+    traced_compile=1
+    traced_why=$traced_hit
+  elif [ "$n" = 0 ]; then
+    traced_compile=0
+    traced_why='the head side changed no path'
+  else
+    traced_compile=0
+    traced_why="none of the $n path(s) the head side changed matches ${TRACED_COMPILE_GLOBS[*]}, by either name of a rename"
+  fi
   if [ -n "$hit" ]; then
     script_line="a script changed on the head side -- $hit"
   else
@@ -1052,9 +1132,18 @@ show_linux_leg() {
     "$me" "$head" "$linux_leg_args"
 }
 
+show_traced_compile() {
+  if [ "$traced_compile" = 1 ]; then
+    echo "$me: traced-compile tier: SELECTED -- $traced_why"
+  else
+    echo "$me: traced-compile tier: skipped -- $traced_why"
+  fi
+}
+
 show_tiers() {
   echo "$me: format tier: tools/fmt-check.sh, its scans off (always)"
   echo "$me: compile tier: dune build @check @test/operations/scans (always)"
+  show_traced_compile
   if [ -n "$mb" ]; then
     echo "$me: tests tier: the per-test aliases the head's change reaches, by tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list (always)"
   else
@@ -1143,6 +1232,21 @@ run_compile_tier() {
   local started=$SECONDS
   dune build --root . @check @test/operations/scans || finish_tier compile "$started" "dune exit $?"
   finish_tier compile "$started"
+}
+
+run_traced_compile_tier() {
+  local started=$SECONDS rc=0
+  if [ "$traced_compile" != 1 ]; then
+    timing_rows+=("$me: traced-compile tier: skipped ($traced_why)")
+    return 0
+  fi
+  "${BASH:-bash}" "$root/tools/traced-check.sh" --build-dir "$tests_dir/traced-build" @check </dev/null || rc=$?
+  if [ "$rc" != 0 ]; then
+    finish_tier traced-compile "$started" \
+      "tools/traced-check.sh exit $rc; $traced_why; reproduce with: tools/traced-check.sh @check"
+  fi
+  timing_rows+=("$me: traced-compile tier passed in $((SECONDS - started))s ($traced_why)")
+  echo "$me: traced-compile tier passed"
 }
 
 # resolve_reach_cache_dir sets `reach_cache_dir` (empty when disabled) and `reach_cache_implicit`
@@ -1986,6 +2090,9 @@ if [ "$plan_merge" = 1 ]; then
   exit $?
 fi
 tests_dir= timing_rows=() build_passed=0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap finish_run EXIT
 if [ "$compile_only" = 1 ]; then
   read_parents
@@ -2016,6 +2123,7 @@ OCANNL_TOOL_FMT_CHECK_SCANS=0 tools/fmt-check.sh </dev/null ||
   finish_tier format "$started" "tools/fmt-check.sh exit $?"
 finish_tier format "$started"
 run_compile_tier
+run_traced_compile_tier
 started=$SECONDS
 read_tests || finish_tier tests "$started" "$tests_why"
 was_pending=$pending

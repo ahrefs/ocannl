@@ -8,7 +8,7 @@
 # absent paths under fresh scratch. Fixture edits replace the regular files
 # created there. The harness takes no caller-supplied output path. Keep
 # single-member fixtures and their inputs with the member that uses them.
-# affected-reads: tools/owed-run.sh
+# affected-reads: tools/owed-run.sh tools/traced-check.sh
 # affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -26,6 +26,9 @@ unset FAKE_REACH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_A
   OCANNL_TOOL_OWED_RUN_FETCH_CAP OCANNL_TOOL_OWED_RUN_PUSH_RETRIES OCANNL_TOOL_OWED_RUN_PUSH_BACKOFF \
   OCANNL_TOOL_OWED_RUN_PR_LOOKUP \
   OCANNL_TOOL_LOOP_REPO OCANNL_TOOL_LOOP_BRANCH OCANNL_TOOL_LOOP_BRANCH_WHY OCANNL_TOOL_LOOP_PLAN_PREVIEW
+# Sweep ambient OCANNL_* (including OCANNL_LOG_LEVEL_*) so developer tracing settings cannot
+# leak into fixture assertions or mask missing gate assignments, while preserving harness controls.
+harness_scrub_ocannl_env
 # Keep fake-env fixture legs isolated from each other, from the user's real reach cache, and from
 # the host's real fleet-worker.sh / live loop statement; dedicated legs override explicitly.
 export OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=off
@@ -102,12 +105,32 @@ if [ "$1 $2" = 'show aliases' ]; then
   esac
 fi
 printf '%s\n' "$*" >>"$FAKE_RECORD"
+case " $* " in
+  *' --build-dir '*)
+    if [ -n "${FAKE_TRACED_ENV:-}" ]; then
+      env | grep '^OCANNL_LOG_LEVEL_' | LC_ALL=C sort >"$FAKE_TRACED_ENV"
+    fi
+    if [ -n "${FAKE_TRACED_BUILD_DIR_OUT:-}" ]; then
+      prev=
+      for a do
+        if [ "$prev" = --build-dir ]; then
+          printf '%s\n' "$a" >"$FAKE_TRACED_BUILD_DIR_OUT"
+          mkdir -p "$a"
+          break
+        fi
+        prev=$a
+      done
+    fi ;;
+esac
 if [ "${FAKE_TERM_DURING_DUNE:-0}" = 1 ]; then
   kill -TERM "$PPID"
   exit 0
 fi
 sleep "${FAKE_TIER_DELAY:-0}"
-case " $* " in *' -j '*) exit "${FAKE_TESTS_RC:-${FAKE_DUNE_RC:-0}}" ;; esac
+case " $* " in
+  *' --build-dir '*) exit "${FAKE_TRACED_RC:-${FAKE_DUNE_RC:-0}}" ;;
+  *' -j '*) exit "${FAKE_TESTS_RC:-${FAKE_DUNE_RC:-0}}" ;;
+esac
 exit "${FAKE_DUNE_RC:-0}"
 FAKE
 # `opam env --shell=sh` puts the fake dune on PATH, as a switch's does.
@@ -132,7 +155,8 @@ fixture() {
   mkdir -p "$R/tools/sub"
   cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
     "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
-    "$HERE/opam-env.sh" "$HERE/owed-run.sh" "$HERE/fleet-worker-candidates.sh" "$R/tools/"
+    "$HERE/opam-env.sh" "$HERE/owed-run.sh" "$HERE/fleet-worker-candidates.sh" \
+    "$HERE/traced-check.sh" "$R/tools/"
   # The ask (--list) answers each path after --files from FAKE_REACH's `PATH<TAB>COMMAND` lines,
   # no such file reaching nothing, or fails: always with FAKE_ASK_RC, or naming FAKE_ASK_FAILS_ON.
   cat >"$R/tools/test-harnesses.sh" <<'FAKE'
