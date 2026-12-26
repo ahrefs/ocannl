@@ -38,18 +38,28 @@ sub read_z {
 }
 my (undef, $bpairs) = read_z($mb, $base);
 my ($hpaths, undef) = read_z($mb, $head);
-my (%seen_h, %seen_r, $unaskable);
+my (%seen_h, %seen_r, %seen_u);
 my $clean = sub { my ($x) = @_; $x =~ m{\A[A-Za-z0-9_./-]+\z} && $x !~ m{\A[-/]} && $x !~ m{(?:\A|/)\.\.(?:/|\z)} };
+my $escape = sub {
+  my ($x) = @_;
+  $x =~ s/\\/\\\\/g;
+  $x =~ s/"/\\"/g;
+  $x =~ s/\t/\\t/g;
+  $x =~ s/\r/\\r/g;
+  $x =~ s/\n/\\n/g;
+  $x =~ s/([^\x20-\x7e])/sprintf("\\x%02x", ord($1))/ge;
+  return $x;
+};
 for my $p (@$hpaths) {
   if ($matches->($p)) {
-    if ($clean->($p)) { $seen_h{$p} = 1; } else { $unaskable = 1; }
+    if ($clean->($p)) { $seen_h{$p} = 1; } else { $seen_u{$escape->($p)} = 1; }
   }
   for my $pr (@$bpairs) {
     my $other = $pr->[0] eq $p ? $pr->[1] : $pr->[1] eq $p ? $pr->[0] : undef;
     next unless defined $other && $matches->($other);
-    if ($clean->($other)) { $seen_r{$other} = 1; } else { $unaskable = 1; }
+    if ($clean->($other)) { $seen_r{$other} = 1; } else { $seen_u{$escape->($other)} = 1; }
   }
 }
-print "UNASKABLE\n" if $unaskable;
+print "UNASKABLE\t$_\n" for sort keys %seen_u;
 print "HEAD\t$_\n" for sort keys %seen_h;
 print "RENAME\t$_\n" for sort keys %seen_r;

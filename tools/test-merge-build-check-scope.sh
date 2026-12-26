@@ -155,6 +155,13 @@ if harness_leg 'tensor and arrayjit interface changes select the traced-compile 
   if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli'; then
     report 0 'a base-side quoted path beside an arrayjit/*.mli head edit selects traced-compile tier'
   else report 1 'a base-side quoted path beside an arrayjit/*.mli head edit selects traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
+  traced_fixture traced-quoted-head-match
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && printf 'val q : int\n' >"$R/tensor/q\"uote.mli" && commit_on side && merge_side
+  plan
+  if [ "$rc" = 0 ] && has 'traced-compile tier: SELECTED -- quoted path tensor/q\"uote.mli matches tensor/*.mli'; then
+    report 0 'a quoted matching PR path (tensor/q"uote.mli) preserves its escaped path in the plan'
+  else report 1 'a quoted matching PR path (tensor/q"uote.mli) preserves its escaped path in the plan' "exit $rc; $(cat "$TMP/out")"; fi
 fi
 
 if harness_leg 'a run builds the selected tiers in order and stops at the first failure #run'; then

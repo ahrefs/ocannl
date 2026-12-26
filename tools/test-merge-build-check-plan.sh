@@ -976,8 +976,10 @@ OCANNL_LOG_LEVEL_UTILS=9'
     report 1 'arrayjit/*.mli runs traced-compile @check with all derived gates=9 and removes scratch' \
       "exit $rc; bdir=$traced_bdir; record=$(cat "$TMP/record"); env=$(cat "$TMP/traced-env" 2>/dev/null); out=$(cat "$TMP/out")"
   fi
-  # 3. Red traced-compile refuses the merge under its own tier name, prints reproduction command,
-  #    skips tests and harness tiers, and removes the scratch build directory.
+  # 3. Red traced-compile refuses the merge under its own tier name, names the triggering path
+  #    in both live failure and standalone summary, prints reproduction command, skips tests and
+  #    harness tiers, and removes the scratch build directory; ship-pr failures still suppress
+  #    timings and produce identical whole logs across durations.
   rm -f "$TMP/traced-bdir"
   FAKE_LIST=$TMP/traced-list FAKE_TRACED_RC=4 FAKE_TRACED_BUILD_DIR_OUT=$TMP/traced-bdir \
     run "$TMP/dunebin"
@@ -988,14 +990,44 @@ OCANNL_LOG_LEVEL_UTILS=9'
      [ "$(wc -l <"$TMP/record" | tr -d ' ')" = 2 ] &&
      [ -n "$traced_bdir" ] && [ ! -e "$traced_bdir" ] &&
      has 'merge-build-check: compile tier passed' &&
-     has 'traced-compile tier FAILED (tools/traced-check.sh exit 4; reproduce with: tools/traced-check.sh @check)' &&
+     has 'traced-compile tier FAILED (tools/traced-check.sh exit 4; arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli; reproduce with: tools/traced-check.sh @check)' &&
+     grep -qE '^merge-build-check: traced-compile tier FAILED in [0-9]+s \(tools/traced-check\.sh exit 4; arrayjit/lib/fixture_iface\.mli matches arrayjit/\*\.mli; reproduce with: tools/traced-check\.sh @check\)$' "$TMP/out" &&
      ! has 'tests tier passed' && ! has 'merge-build-check: passed'; then
-    report 0 'a red traced-compile refuses the merge with its own tier name, reproduction command, and cleans scratch'
+    report 0 'a red traced-compile refuses the merge with its own tier name, triggering path, reproduction command, and cleans scratch'
   else
-    report 1 'a red traced-compile refuses the merge with its own tier name, reproduction command, and cleans scratch' \
+    report 1 'a red traced-compile refuses the merge with its own tier name, triggering path, reproduction command, and cleans scratch' \
       "exit $rc; bdir=$traced_bdir; record=$(cat "$TMP/record"); out=$(cat "$TMP/out")"
   fi
+  for delay in 0 1; do
+    SHIP_PR_MERGE_BASE_SHA=base SHIP_PR_MERGE_HEAD_SHA=head \
+      FAKE_TRACED_RC=4 FAKE_TIER_DELAY=$delay run "$TMP/dunebin"
+    case $delay in 0) first_rc=$rc; cp "$TMP/out" "$TMP/traced-ship-pr-first" ;; esac
+  done
+  if [ "$first_rc" = 1 ] && [ "$rc" = 1 ] && cmp -s "$TMP/traced-ship-pr-first" "$TMP/out" &&
+     ! grep -qE ' tier (passed|FAILED) in [0-9]+s' "$TMP/out" &&
+     has 'traced-compile tier FAILED (tools/traced-check.sh exit 4; arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli; reproduce with: tools/traced-check.sh @check)'; then
+    report 0 'failed ship-pr traced-compile builds suppress timings and emit identical whole logs across durations'
+  else
+    report 1 'failed ship-pr traced-compile builds suppress timings and emit identical whole logs across durations' \
+      "exits $first_rc, $rc; $(diff "$TMP/traced-ship-pr-first" "$TMP/out")"
+  fi
+  # Quoted matching PR path (tensor/q"uote.mli) preserves its escaped path in both plan and run summary.
+  seed_traced_repo traced-run-quoted
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && printf 'val q : int\n' >"$R/tensor/q\"uote.mli" && commit_on side && merge_side
+  run "$TMP/dunebin"
+  if [ "$rc" = 0 ] &&
+     has 'traced-compile tier: SELECTED -- quoted path tensor/q\"uote.mli matches tensor/*.mli' &&
+     grep -qE '^merge-build-check: traced-compile tier passed in [0-9]+s \(quoted path tensor/q\\"uote\.mli matches tensor/\*\.mli\)$' "$TMP/out"; then
+    report 0 'a quoted matching PR path preserves its escaped path in the run summary'
+  else
+    report 1 'a quoted matching PR path preserves its escaped path in the run summary' \
+      "exit $rc; $(cat "$TMP/out")"
+  fi
   # 4. --compile-only skips traced-compile even on an arrayjit/*.mli merge.
+  seed_traced_repo traced-run-compile-only
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last arrayjit/lib/fixture_iface.mli && commit_on side && merge_side
   FAKE_TRACED_RC=4 run "$TMP/dunebin" --compile-only
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
      ! has 'traced-compile' && has 'merge-build-check: passed'; then
@@ -1083,6 +1115,53 @@ OCANNL_LOG_LEVEL_UTILS=9'
   if [ "$rc" = 1 ] && has 'missing or unreadable library dune file'; then
     report 0 'traced-check.sh fails closed when a library dune file is missing'
   else report 1 'traced-check.sh fails closed when a library dune file is missing' "exit $rc; $(cat "$TMP/out")"; fi
+  # Fails closed when the gate-extraction pipeline or sed emits valid UTILS output then exits nonzero.
+  seed_traced_repo traced-pipefail
+  mkdir -p "$TMP/failpipe-sort" "$TMP/failpipe-sed"
+  cat >"$TMP/failpipe-sort/sort" <<'SHIM'
+#!/bin/sh
+printf 'OCANNL_LOG_LEVEL_UTILS\n'
+exit 2
+SHIM
+  cat >"$TMP/failpipe-sed/sed" <<'SHIM'
+#!/bin/sh
+printf '(env_var OCANNL_LOG_LEVEL_UTILS)\n'
+exit 2
+SHIM
+  chmod +x "$TMP/failpipe-sort/sort" "$TMP/failpipe-sed/sed"
+  : >"$TMP/record"
+  rc=0
+  (cd "$R" && PATH=$TMP/failpipe-sort:$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+    "$BASH" tools/traced-check.sh @check) >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && [ ! -s "$TMP/record" ] && has 'gate derivation pipeline failed (exit 2)'; then
+    report 0 'traced-check.sh refuses partial valid output when the gate pipeline exits nonzero'
+  else
+    report 1 'traced-check.sh refuses partial valid output when the gate pipeline exits nonzero' \
+      "exit $rc; record=$(cat "$TMP/record"); out=$(cat "$TMP/out")"
+  fi
+  : >"$TMP/record"
+  rc=0
+  (cd "$R" && PATH=$TMP/failpipe-sed:$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+    "$BASH" tools/traced-check.sh @check) >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && [ ! -s "$TMP/record" ] && has 'failed to read library dune files'; then
+    report 0 'traced-check.sh refuses partial valid output when sed exits nonzero'
+  else
+    report 1 'traced-check.sh refuses partial valid output when sed exits nonzero' \
+      "exit $rc; record=$(cat "$TMP/record"); out=$(cat "$TMP/out")"
+  fi
+  # Ambient OCANNL_LOG_LEVEL_* variables inherited by the harness do not leak into fake Dune.
+  if [ "${FAKE_TRACED_AMBIENT_CHILD:-0}" != 1 ]; then
+    rc=0
+    env FAKE_TRACED_AMBIENT_CHILD=1 OCANNL_LOG_LEVEL_ROW=9 OCANNL_LOG_LEVEL_UTILS=9 \
+      "$BASH" "$HERE/test-merge-build-check-plan.sh" --only 'traced-compile tier runs after compile' \
+      >"$TMP/ambient-out" 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then
+      report 0 'ambient OCANNL_LOG_LEVEL_* variables are scrubbed and do not turn the traced harness red'
+    else
+      report 1 'ambient OCANNL_LOG_LEVEL_* variables are scrubbed and do not turn the traced harness red' \
+        "exit $rc; $(tail -n 20 "$TMP/ambient-out")"
+    fi
+  fi
 fi
 
 finish

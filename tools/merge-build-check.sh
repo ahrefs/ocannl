@@ -349,12 +349,13 @@ fi
 # and `tools/merge-build-check-linux-scripts.pl` receives it on argv.
 SHELL_GLOBS=('*.sh' 'tools/*.pl' 'tools/*.py')
 
-# matches_shell_glob PATH sets `matched_glob` to the first pattern in SHELL_GLOBS matching PATH.
-matches_shell_glob() {
+# matches_any_glob PATH GLOB... sets `matched_glob` to the first pattern matching PATH.
+matches_any_glob() {
   local p=$1 g
+  shift
   matched_glob=
-  for g in "${SHELL_GLOBS[@]}"; do
-    # shellcheck disable=SC2254 # g is an intentional glob pattern from SHELL_GLOBS
+  for g do
+    # shellcheck disable=SC2254 # g is an intentional glob pattern from the caller's allowlist
     case $p in
       $g) matched_glob=$g; return 0 ;;
     esac
@@ -366,20 +367,6 @@ matches_shell_glob() {
 # Reads paths only (no parsing of types); `.ml` files alone and `.mli` files outside these
 # roots are deliberately excluded.
 TRACED_COMPILE_GLOBS=('tensor/*.mli' 'arrayjit/*.mli')
-
-# matches_traced_glob PATH sets `matched_traced_glob` to the first pattern in
-# TRACED_COMPILE_GLOBS matching PATH.
-matches_traced_glob() {
-  local p=$1 g
-  matched_traced_glob=
-  for g in "${TRACED_COMPILE_GLOBS[@]}"; do
-    # shellcheck disable=SC2254 # g is an intentional glob pattern from TRACED_COMPILE_GLOBS
-    case $p in
-      $g) matched_traced_glob=$g; return 0 ;;
-    esac
-  done
-  return 1
-}
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
 # The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): the width
@@ -448,7 +435,7 @@ EOF
 # non-interface path does not falsely trigger traced-compile while a matching path (quoted or
 # clean, including renames) selects it.
 read_traced_paths_nul() {
-  local out tag p matched_traced_glob=
+  local out tag p matched_glob=
   out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${TRACED_COMPILE_GLOBS[@]}") || return 1
   traced_compile=0
   traced_why="no path the head side changed matches ${TRACED_COMPILE_GLOBS[*]}, by either name of a rename"
@@ -456,18 +443,23 @@ read_traced_paths_nul() {
     [ -n "$tag" ] || continue
     case $tag in
       HEAD)
-        matches_traced_glob "$p" || matched_traced_glob="${TRACED_COMPILE_GLOBS[*]}"
+        matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}" || matched_glob="${TRACED_COMPILE_GLOBS[*]}"
         traced_compile=1
-        traced_why="$p matches $matched_traced_glob"
+        traced_why="$p matches $matched_glob"
         return 0 ;;
       RENAME)
-        matches_traced_glob "$p" || matched_traced_glob="${TRACED_COMPILE_GLOBS[*]}"
+        matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}" || matched_glob="${TRACED_COMPILE_GLOBS[*]}"
         traced_compile=1
-        traced_why="renamed path $p matches $matched_traced_glob"
+        traced_why="renamed path $p matches $matched_glob"
         return 0 ;;
       UNASKABLE)
+        matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}" || matched_glob="${TRACED_COMPILE_GLOBS[*]}"
         traced_compile=1
-        traced_why="a quoted path matched ${TRACED_COMPILE_GLOBS[*]}"
+        if [ -n "$p" ]; then
+          traced_why="quoted path $p matches $matched_glob"
+        else
+          traced_why="a quoted path matched ${TRACED_COMPILE_GLOBS[*]}"
+        fi
         return 0 ;;
     esac
   done <<EOF
@@ -618,7 +610,7 @@ select_tiers() {
   harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   traced_compile=0 traced_why=
   linux_harness_members=() linux_harness_all=0 linux_scope_err=
-  local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit= matched_traced_glob=
+  local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit=
   if [ -z "$base" ]; then
     traced_why='HEAD is not a two-parent merge'
     [ "$all" = 0 ] || { why='--all'; return; }
@@ -658,12 +650,12 @@ select_tiers() {
     [ -n "$p" ] || continue
     n=$((n + 1))
     asked+=("$p")
-    if matches_shell_glob "$p"; then
+    if matches_any_glob "$p" "${SHELL_GLOBS[@]}"; then
       scripts+=("$p")
       [ -n "$hit" ] || hit="$p matches $matched_glob"
     fi
-    if matches_traced_glob "$p"; then
-      [ -n "$traced_hit" ] || traced_hit="$p matches $matched_traced_glob"
+    if matches_any_glob "$p" "${TRACED_COMPILE_GLOBS[@]}"; then
+      [ -n "$traced_hit" ] || traced_hit="$p matches $matched_glob"
     fi
     # A path counts by its other name when a rename on the base side touched it (the head side's
     # own renames are among its names already).
@@ -671,13 +663,13 @@ select_tiers() {
       [ -n "$old" ] || continue
       if [ "$old" = "$p" ]; then other=$new; elif [ "$new" = "$p" ]; then other=$old; else continue; fi
       asked+=("$other")
-      if matches_shell_glob "$other"; then
+      if matches_any_glob "$other" "${SHELL_GLOBS[@]}"; then
         scripts+=("$other")
         renamed_scripts+=("$other")
         [ -n "$hit" ] || hit="$p was renamed from or to $other, which matches $matched_glob"
       fi
-      if matches_traced_glob "$other"; then
-        [ -n "$traced_hit" ] || traced_hit="$p was renamed from or to $other, which matches $matched_traced_glob"
+      if matches_any_glob "$other" "${TRACED_COMPILE_GLOBS[@]}"; then
+        [ -n "$traced_hit" ] || traced_hit="$p was renamed from or to $other, which matches $matched_glob"
       fi
     done <<EOF
 $base_pairs
@@ -1251,7 +1243,7 @@ run_traced_compile_tier() {
   "${BASH:-bash}" "$root/tools/traced-check.sh" --build-dir "$tests_dir/traced-build" @check </dev/null || rc=$?
   if [ "$rc" != 0 ]; then
     finish_tier traced-compile "$started" \
-      "tools/traced-check.sh exit $rc; reproduce with: tools/traced-check.sh @check"
+      "tools/traced-check.sh exit $rc; $traced_why; reproduce with: tools/traced-check.sh @check"
   fi
   timing_rows+=("$me: traced-compile tier passed in $((SECONDS - started))s ($traced_why)")
   echo "$me: traced-compile tier passed"
