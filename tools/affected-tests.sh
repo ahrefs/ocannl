@@ -110,10 +110,10 @@
 #         valid pin.
 #     Where a recognised rule and its executable stanza both carry valid
 #     markers, the rule decides (suppressing executable GPU markers when the
-#     rule pins off-GPU); executables pulled in via separate generated-file or
-#     alias dependencies outside that rule's exclusive direct execution stay
-#     governed by their own stanza. Without the probe, no rule-level exclusion
-#     runs.
+#     rule pins off-GPU); owners also executed via separate generated-file or
+#     alias dependencies (or any undescribed alias dependency) fail closed
+#     without rule-level or owner-stanza exclusion. Without the probe, no
+#     rule-level exclusion runs.
 #     `alias_rule_backends` and backend-default routing are unchanged.
 # Comments are ignored for source tokens; this reads whole files, not scopes or
 # gate expressions.
@@ -7348,41 +7348,35 @@ sub alias_direct_rules {   # alias -> list of rule stanzas in its directory nami
   } @{$backend_by_dir{$a->{dir}} // []};
 }
 my %al_by_name = map { $_->{name} => $_ } @al;
-sub gpu_rule_pin_governed {   # alias, has_gpu, \@pinned_targets -> { has_gpu, governed }
-  my ($a, $has_gpu, $pinned_targets) = @_;
-  my %pinned = map { $_ => 1 } @$pinned_targets;
-  my %gov = map { %{$direct_runs{$_} // {}} } @$pinned_targets;
-  if (!$has_gpu) {
-    my %outside;
-    my @aq;
-    my %seen_a = ($a->{name} => 1);
-    for my $t (@$pinned_targets) {
-      for my $u (@{$via{$t} // []}) {
-        next if $pinned{$u};
-        $outside{$_} = 1 for keys %{$runs{$u} // {}};
-      }
+sub alias_outside_owners {   # alias, \%pinned_targets -> (\%outside_owners, $all_outside)
+  my ($a, $pinned) = @_;
+  return ({}, 0) unless $probe_ok;
+  my %outside;
+  my @aq;
+  my %seen_a = ($a->{name} => 1);
+  for my $t (@{$a->{own} // []}) {
+    for my $u (@{$via{$t} // []}) {
+      next if $pinned->{$u};
+      $outside{$_} = 1 for keys %{$runs{$u} // {}};
     }
-    for my $t (@$pinned_targets, @{$a->{rule_own} // []}) {
-      for my $an (sort keys %{$adeps{$t} // {}}) {
-        push @aq, $an unless $seen_a{$an}++;
-      }
+    for my $an (sort keys %{$adeps{$t} // {}}) {
+      push @aq, $an unless $seen_a{$an}++;
     }
-    while (@aq) {
-      my $an = shift @aq;
-      my $dep = $al_by_name{$an};
-      return { has_gpu => 0, governed => {} } unless $dep && $dep->{described};
-      $outside{$_} = 1 for keys %{$dep->{all_owners} // {}};
-      for my $dt (@{$dep->{own} // []}) {
-        for my $next_a (sort keys %{$adeps{$dt} // {}}) {
-          push @aq, $next_a unless $seen_a{$next_a}++;
-        }
-      }
-    }
-    delete $gov{$_} for keys %outside;
   }
-  return { has_gpu => $has_gpu, governed => \%gov };
+  while (@aq) {
+    my $an = shift @aq;
+    my $dep = $al_by_name{$an};
+    return ({}, 1) unless $dep && $dep->{described};
+    $outside{$_} = 1 for keys %{$dep->{all_owners} // {}};
+    for my $dt (@{$dep->{own} // []}) {
+      for my $next_a (sort keys %{$adeps{$dt} // {}}) {
+        push @aq, $next_a unless $seen_a{$next_a}++;
+      }
+    }
+  }
+  return (\%outside, 0);
 }
-sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool, governed => \%owners } under closed allowlist, else undef
+sub gpu_rule_pin_for_alias {   # alias -> { has_gpu, pinned, direct } under closed allowlist, else undef
   my ($a) = @_;
   return undef unless $probe_ok && $a->{described};
   my $dir_stanzas = $backend_by_dir{$a->{dir}} // [];
@@ -7424,11 +7418,12 @@ sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool, governed => \%owner
     return undef if defined dfield($er->{x}, "enabled_if");
     my $decl = stanza_backend_decl($er);
     return undef unless ref $decl && !(@$decl == 1 && $decl->[0] eq "any");
-    my $pin = {
-      has_gpu => (grep { /^(?:cuda|hip|metal)$/ } @$decl) ? 1 : 0,
-    };
     my @pinned_targets = @non_twins ? @non_twins : @twins;
-    return gpu_rule_pin_governed($a, $pin->{has_gpu}, \@pinned_targets);
+    return {
+      has_gpu => (grep { /^(?:cuda|hip|metal)$/ } @$decl) ? 1 : 0,
+      pinned  => { map { $_ => 1 } @pinned_targets },
+      direct  => { map { %{$direct_runs{$_} // {}} } @pinned_targets },
+    };
   }
   my $tw = $twins[0];
   my @inputs = @{$via{$tw} // []};
@@ -7450,10 +7445,11 @@ sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool, governed => \%owner
     $bks{$_} = 1 for @$pd;
   }
   return undef unless %bks;
-  my $pin = {
+  return {
     has_gpu => (grep { /^(?:cuda|hip|metal)$/ } keys %bks) ? 1 : 0,
+    pinned  => { map { $_ => 1 } @inputs },
+    direct  => { map { %{$direct_runs{$_} // {}} } @inputs },
   };
-  return gpu_rule_pin_governed($a, $pin->{has_gpu}, \@inputs);
 }
 sub owner_backend_decl {   # @st index -> stanza_backend_decl of its unique dune stanza, or undef
   my ($i) = @_;
@@ -7474,15 +7470,17 @@ if ($gpu_gated) {
       $gpu_reason{$n} //= "backend-default marker `$dt->{name}` (" . join(",", @{$dt->{backends}}) . ") matches $dt->{why}";
     }
     my $rule_pin = gpu_rule_pin_for_alias($a);
+    my ($outside, $all_outside) = alias_outside_owners($a, $rule_pin ? $rule_pin->{pinned} : {});
     my $rule_bad_or_any = grep {
       my $d = stanza_backend_decl($_);
       defined $d && (!ref $d || (@$d == 1 && $d->[0] eq "any"))
     } alias_direct_rules($a);
     for my $o (sort keys %{$a->{all_owners}}) {
-      my $rule_governs_o = $rule_pin && $rule_pin->{governed}{$o};
+      my $is_outside = $all_outside || $outside->{$o};
+      my $rule_governs_o = $rule_pin && $rule_pin->{direct}{$o} && ($rule_pin->{has_gpu} || !$is_outside);
       my $rule_pins_off_gpu = $rule_governs_o && !$rule_pin->{has_gpu};
       my $owner_pins_off_gpu = 0;
-      if (!$rule_governs_o && !$rule_bad_or_any) {
+      if (!$rule_governs_o && !$rule_bad_or_any && !$is_outside) {
         my $odecl = owner_backend_decl($o);
         if (ref $odecl && !(@$odecl == 1 && $odecl->[0] eq "any")) {
           my $owner_pin = {
