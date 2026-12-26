@@ -184,18 +184,15 @@ let pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
           in
           update ~projections
       | Some _, Some _ ->
-          (* The forward value may be a sum, and some reductions have no product-space proxy. Sum
-             the weighted quotients at each denominator index before dividing again. *)
+          (* A spec may reduce the quotient. Form x * (1/y²) before multiplying by g so a large
+             upstream gradient cannot overflow an intermediate g * (x/y). In FP32, 1/y² overflows
+             below |y| ≈ 2^-64, whereas the old y² rounded to zero below about 2^-75. *)
           let inverse_rhs2 = temporary "inverse_rhs2" t2.shape in
-          let weighted_rhs2 = temporary "weighted_rhs2" t2.shape in
-          let divided_rhs2 = temporary "divided_rhs2" t2.shape in
+          let inverse_square_rhs2 = temporary "inverse_square_rhs2" t2.shape in
           let%cd update ~projections =
             inverse_rhs2 =: recip t2 ~logic:".";
-            weighted_rhs2 =:+ mul3 v1 inverse_rhs2 g;
-            divided_rhs2 =: weighted_rhs2 / t2 ~logic:".";
-            (* A diagonal or fixed index can leave cells untouched. Keep their zero contribution
-               even if the unused denominator is also zero. *)
-            t2.grad =- where weighted_rhs2 divided_rhs2 weighted_rhs2 ~logic:"."
+            inverse_square_rhs2 =: inverse_rhs2 * inverse_rhs2 ~logic:".";
+            g2 =- mul3 v1 inverse_square_rhs2 g
           in
           update ~projections
     in

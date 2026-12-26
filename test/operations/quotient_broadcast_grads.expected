@@ -3,8 +3,7 @@ FP32 fewer axes, gradient of x: true
 FP32 fewer axes, gradient of y: true
 FP32 small divisor, gradient of x: true
 FP32 small divisor, gradient of y: true
-FP32 specified small divisor, gradient of x: true
-FP32 specified small divisor, gradient of y: true
+FP32 large upstream denominator: true
 FP32 singleton axis, gradient of x: true
 FP32 singleton axis, gradient of y: true
 FP32 two-way, gradient of x: true

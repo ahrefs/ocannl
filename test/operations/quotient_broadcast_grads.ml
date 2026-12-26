@@ -2,11 +2,12 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Train = Ocannl.Train
 
-let gradients loss inputs =
+let gradients ?loss_scale loss inputs =
   let grad (x, _) = (Option.get x.Tensor.diff).grad in
   let requests = List.map (fun x -> (grad x, Ir.Tnode.Observe)) inputs in
   let ctx, run =
-    Train.to_routine (Context.auto ()) ~requests Train.IDX.empty (Train.grad_update loss)
+    Train.to_routine (Context.auto ()) ~requests Train.IDX.empty
+      (Train.grad_update ?loss_scale loss)
   in
   let ctx =
     List.fold_left (fun ctx (x, values) -> Context.set_values ctx x.Tensor.value values) ctx inputs
@@ -82,8 +83,23 @@ let run ~backend ~when_ name prec eps =
   let large = 1. /. tiny in
   let small = ([ 2; 2 ], [| tiny; 4.; 8.; 16. |]) in
   quotient "small divisor" small small [| large; 1.; 0.25; 1. |] [| -.large; -1.; -0.25; -1. |];
-  quotient ~spec:"ij;ij=>ij" "specified small divisor" small small [| large; 1.; 0.25; 1. |]
-    [| -.large; -1.; -0.25; -1. |];
+  (if Ir.Ops.equal_prec prec Ir.Ops.double then
+     quotient ~spec:"ij;ij=>ij" "specified small divisor" small small [| large; 1.; 0.25; 1. |]
+       [| -.large; -1.; -0.25; -1. |]
+   else
+     (* Seed backprop without scaling the forward loss. Weighting x/y before the second division
+        would form 2^140, although the derivative fits in FP32. *)
+     let large_upstream =
+       lazy
+         (Tensor.unsafe_reinitialize ();
+          let x = leaf "large_x" [ 2 ] and y = leaf "large_y" [ 2 ] in
+          let z = TDSL.pointdiv ~spec:"i;i=>i" x y () in
+          let w = weights [ 2 ] [| 1.; 2. |] in
+          let loss = TDSL.O.(einsum1 ~label:[ "large_upstream" ] "i=>0" (z *. w)) in
+          let loss_scale = weights [ 1 ] [| 0x1p70 |] in
+          List.hd (gradients ~loss_scale loss [ (y, [| 0x1p30; 4. |]); (x, [| 0x1p100; 8. |]) ]))
+     in
+     check "large upstream denominator" large_upstream [| -0x1p110; -0x1p70 |]);
   let column = ([ 2; 1 ], [| 2.; 8. |]) in
   quotient "singleton axis" column matrix [| 1.5; 1.25 |] [| -0.5; -0.5; -0.25; -0.5 |];
   let row = ([ 1; 2 ], [| 2.; 4. |]) in

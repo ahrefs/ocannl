@@ -199,9 +199,9 @@ files.
   gradient of `pointdiv`, combining both primals in that expression read the broadcast quotient
   factor at the numerator's indices (gh-ocannl-3119). Divide the forward quotient by the
   denominator using their separate projections. Under `~spec` the result may already be a sum.
-  Accumulate the weighted quotients at each denominator index before dividing again. This
-  works even when several row variables are contracted. Link temporary precision explicitly
-  and avoid an inverse square, which can overflow even for equal operands
+  Accumulate `x * (1/y²) * g` directly at the denominator projection, with the upstream
+  gradient last. This also handles several contracted row variables and skips unused cells
+  on a diagonal. Link temporary precision explicitly to the quotient
   (`test/operations/quotient_broadcast_grads.ml`).
 - Per-(result, reduced-position) facts in `%cd` grad code belong in a product-space intermediate
   (`*_pspace` suffix): its shape unifies with `Shape.product_space_shape` (result rows +
