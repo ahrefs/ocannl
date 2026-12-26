@@ -339,10 +339,10 @@ fi
 # (gh-ocannl-1382). Each tracked path must match one `input` glob as the merge build reads it: the
 # whole path, `*` crossing `/` (a [[ == ]] pattern does the same). That covers the harness tier's
 # trigger too, since every script the tier could select is a tracked path.
-if harness_leg 'the merge-build config runs this script, and every tracked path is an input #config'; then
-  config=$HERE/../.github/ship-pr-merge-build
-  globs=() n=0 unmatched=
-  first_directive= req_grammar_count=0 post_merge_count=0 post_merge_cmd=
+read_merge_build_config() { # FILE: sets cfg_first, cfg_req_count, cfg_pm_count, cfg_pm_cmd, cfg_globs
+  local raw line
+  cfg_first= cfg_req_count=0 cfg_pm_count=0 cfg_pm_cmd=
+  cfg_globs=()
   while IFS= read -r raw || [ -n "$raw" ]; do
     line=${raw%$'\r'}
     while :; do
@@ -358,26 +358,32 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
       esac
     done
     case $line in '' | '#'*) continue ;; esac
-    [ -n "$first_directive" ] || first_directive=$line
+    [ -n "$cfg_first" ] || cfg_first=$line
     case $line in
-      'input '*) globs+=("${line#input }") ;;
+      'input '*) cfg_globs+=("${line#input }") ;;
       requires-grammar | 'requires-grammar '* | $'requires-grammar\t'*)
-        req_grammar_count=$((req_grammar_count + 1)) ;;
+        cfg_req_count=$((cfg_req_count + 1)) ;;
       post-merge | 'post-merge '* | $'post-merge\t'*)
-        post_merge_count=$((post_merge_count + 1))
-        post_merge_cmd=${line#post-merge}
+        cfg_pm_count=$((cfg_pm_count + 1))
+        cfg_pm_cmd=${line#post-merge}
         while :; do
-          case $post_merge_cmd in
-            ' '* | $'\t'*) post_merge_cmd=${post_merge_cmd#?} ;;
+          case $cfg_pm_cmd in
+            ' '* | $'\t'*) cfg_pm_cmd=${cfg_pm_cmd#?} ;;
             *) break ;;
           esac
         done ;;
     esac
-  done <"$config"
-  if [ ${#globs[@]} -gt 0 ]; then
+  done <"$1"
+}
+
+if harness_leg 'the merge-build config runs this script, and every tracked path is an input #config'; then
+  config=$HERE/../.github/ship-pr-merge-build
+  read_merge_build_config "$config"
+  n=0 unmatched=
+  if [ ${#cfg_globs[@]} -gt 0 ]; then
     while IFS= read -r -d '' p; do
       n=$((n + 1)) hit=0
-      for g in "${globs[@]}"; do
+      for g in "${cfg_globs[@]}"; do
         # shellcheck disable=SC2053 # the glob is a pattern, as fnmatch reads it
         if [[ $p == $g ]]; then hit=1; break; fi
       done
@@ -385,10 +391,10 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
     done < <(git -C "$HERE/.." ls-files -z)
   fi
   label="the config opens with requires-grammar 5, names command/plan/recheck/post-merge, builds every merge, and its inputs match every tracked path"
-  if [ "$first_directive" != 'requires-grammar 5' ] || [ "$req_grammar_count" != 1 ]; then
-    report 1 "$label" "expected \`requires-grammar 5\` once as the first non-blank, non-comment line (got first='$first_directive', count=$req_grammar_count)"
-  elif [ "$post_merge_count" != 1 ] || [ -z "$post_merge_cmd" ]; then
-    report 1 "$label" "expected exactly one non-empty \`post-merge\` line (got count=$post_merge_count)"
+  if [ "$cfg_first" != 'requires-grammar 5' ] || [ "$cfg_req_count" != 1 ]; then
+    report 1 "$label" "expected \`requires-grammar 5\` once as the first non-blank, non-comment line (got first='$cfg_first', count=$cfg_req_count)"
+  elif [ "$cfg_pm_count" != 1 ] || [ -z "$cfg_pm_cmd" ]; then
+    report 1 "$label" "expected exactly one non-empty \`post-merge\` line (got count=$cfg_pm_count)"
   elif ! grep -qxF "command tools/merge-build-check.sh" "$config"; then
     report 1 "$label" "no \`command tools/merge-build-check.sh\` line: $(cat "$config" 2>&1)"
   elif ! grep -qxF "plan tools/merge-build-check.sh --plan-merge" "$config"; then
@@ -399,45 +405,19 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
     # The build is the merge gate only while it runs on every merge: under the default trigger a
     # merge whose base did not move, or whose sides share no path, lands unbuilt.
     report 1 "$label" "no \`trigger always\` line, so a merge whose two sides share no path would land unbuilt"
-  elif [ ${#globs[@]} = 0 ] || [ "$n" = 0 ]; then
-    report 1 "$label" "read ${#globs[@]} input glob(s) and $n tracked path(s): nothing was checked"
+  elif [ ${#cfg_globs[@]} = 0 ] || [ "$n" = 0 ]; then
+    report 1 "$label" "read ${#cfg_globs[@]} input glob(s) and $n tracked path(s): nothing was checked"
   elif [ -n "$unmatched" ]; then
-    report 1 "$label" "$unmatched is tracked, but no input glob (${globs[*]}) matches it: a clash in it would skip the build"
+    report 1 "$label" "$unmatched is tracked, but no input glob (${cfg_globs[*]}) matches it: a clash in it would skip the build"
   else report 0 "$label ($n paths)"; fi
 fi
 
 if harness_leg "the config's post-merge line prunes merged and superseded records offline #config"; then
   config=$HERE/../.github/ship-pr-merge-build
-  post_merge_cmd= post_merge_count=0
-  while IFS= read -r raw || [ -n "$raw" ]; do
-    line=${raw%$'\r'}
-    while :; do
-      case $line in
-        ' '* | $'\t'*) line=${line#?} ;;
-        *) break ;;
-      esac
-    done
-    while :; do
-      case $line in
-        *' ' | *$'\t') line=${line%?} ;;
-        *) break ;;
-      esac
-    done
-    case $line in '' | '#'*) continue ;; esac
-    case $line in
-      post-merge | 'post-merge '* | $'post-merge\t'*)
-        post_merge_count=$((post_merge_count + 1))
-        post_merge_cmd=${line#post-merge}
-        while :; do
-          case $post_merge_cmd in
-            ' '* | $'\t'*) post_merge_cmd=${post_merge_cmd#?} ;;
-            *) break ;;
-          esac
-        done ;;
-    esac
-  done <"$config"
-  if [ "$post_merge_count" != 1 ] || [ -z "$post_merge_cmd" ]; then
-    report 1 'post-merge offline prune' "expected one non-empty post-merge line in $config (got count=$post_merge_count)"
+  read_merge_build_config "$config"
+  post_merge_cmd=$cfg_pm_cmd
+  if [ "$cfg_pm_count" != 1 ] || [ -z "$post_merge_cmd" ]; then
+    report 1 'post-merge offline prune' "expected one non-empty post-merge line in $config (got count=$cfg_pm_count)"
   else
     pm_dir=$TMP/post-merge
     pm_remote=$pm_dir/remote.git

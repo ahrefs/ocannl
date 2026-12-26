@@ -6874,7 +6874,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   runs, and prints a warning without changing `merge`'s exit status if anything stops it. For manual
   pruning or fallback, `tools/owed-run.sh prune [--dry-run] [HEAD...]` deletes the existing remote
   record refs of heads already on master (all of them when no `HEAD` is named; positional `HEAD`s
-  are deduplicated and intersected with `refs/owed-runs/*`); an open head's record stays.
+  are deduplicated and intersected with `refs/owed-runs/*`); an unmerged head's record stays (the
+  positional/master-reachable form checks master reachability alone and pushes unleased deletes,
+  without querying open PR heads — only `--superseded-by`/`--pr` queries `open-pr-heads` and uses
+  `--force-with-lease`).
   For force-pushed-over PR heads that never reach master (gh-ocannl-2884), `tools/owed-run.sh prune
   [--dry-run] --superseded-by <merged head>` (accepting either the merged PR's head SHA or its
   merge commit SHA) or `tools/owed-run.sh prune [--dry-run] --pr <N>` deletes the
