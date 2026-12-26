@@ -138,7 +138,13 @@ if harness_leg 'GPU-gated reach'; then
 (rule (alias runtest-split_inferred) (action (run %{exe:split_cc.exe}))
  ; ocannl-backend: cc -- pins only the direct rule; inferred producer runs split_open
 )
+(rule (target ocannl_config)
+ (action (with-stdout-to %{target} (echo "")))
+ ; ocannl-backend: none -- generated config file is exempt from indirect-dep disqualification
+)
 (rule (target split_gen_dep.out)
+ (action (with-stdout-to %{target} (run %{exe:split_open.exe}))))
+(rule (target split_gen_dep.js)
  (action (with-stdout-to %{target} (run %{exe:split_open.exe}))))
 (rule (alias runtest-split_gen_dep) (deps split_gen_dep.out)
  (action (run %{exe:split_cc.exe}))
@@ -157,6 +163,12 @@ if harness_leg 'GPU-gated reach'; then
 )
 (rule (alias runtest-nested)
  (action (diff nested.expected payload.actual)))
+(rule (target js_payload.actual) (deps split_gen_dep.js)
+ (action (with-stdout-to %{target} (run %{exe:split_open.exe})))
+ ; ocannl-backend: cc -- pins producer only; artifact-named generated dep also runs split_open
+)
+(rule (alias runtest-js_nested)
+ (action (diff js_nested.expected js_payload.actual)))
 (rule (alias runtest-attached_adep_cc)
  (action (run %{exe:exec_cc.exe}))
  ; ocannl-backend: cc -- pins consumer rule only; attached alias runs helper_cuda
@@ -172,6 +184,18 @@ if harness_leg 'GPU-gated reach'; then
 (test (name test_gen_dep) (modules test_gen_dep) (libraries gpu_core)
  (deps split_gen_dep.out)
  ; ocannl-backend: cc -- generated dependency disqualifies owner exclusion
+)
+(test (name action_gen_dep) (modules action_gen_dep) (libraries gpu_core)
+ (action (run %{test} %{dep:split_gen_dep.out}))
+ ; ocannl-backend: cc -- custom action with generated dep must stay selected even probe-off
+)
+(test (name cfg_only_cc) (modules cfg_only_cc) (libraries gpu_core)
+ (deps ocannl_config)
+ ; ocannl-backend: cc -- generated ocannl_config alone is exempt and stays excluded
+)
+(test (name cfg_plus_gen_cc) (modules cfg_plus_gen_cc) (libraries gpu_core)
+ (deps ocannl_config split_gen_dep.out)
+ ; ocannl-backend: cc -- ocannl_config beside another generated dep stays selected
 )
 (rule (alias runtest-two_rules_pin) (target two_rules_pin.actual)
  (action (with-stdout-to %{target} (run %{exe:split_open.exe})))
@@ -242,13 +266,16 @@ ML
   printf '(* on_gpu; binds_hardware_grid; leg in_leg skipped "cuda" *)\nlet text = "on_gpu binds_hardware_grid leg in_leg skipped cuda"\nlet () = ignore Gpu_core.used\n' >"$repo/tests/plain.ml"
   printf 'let on_gpu = false\nlet () = if on_gpu then ignore Gpu_core.other\n' >"$repo/tests/unrelated.ml"
   for f in env_var_gpu pin_none pin_cc cond_pin_cc pin_multidev pin_mixed pin_bad pin_dup pin_contra \
-           test_gen_dep gpu_runner two_cc two_open exec_cc exec_cuda env_sibling dot_sibling split_open; do
+           test_gen_dep action_gen_dep cfg_only_cc cfg_plus_gen_cc gpu_runner two_cc two_open exec_cc exec_cuda env_sibling dot_sibling split_open; do
     cp "$repo/tests/gpu.ml" "$repo/tests/$f.ml"
   done
   : >"$repo/tests/env_sibling_cc.expected"
   : >"$repo/tests/dot_sibling.cc.expected"
   : >"$repo/tests/split_inferred.expected"
   : >"$repo/tests/nested.expected"
+  : >"$repo/tests/js_nested.expected"
+  : >"$repo/tests/cfg_only_cc.expected"
+  : >"$repo/tests/cfg_plus_gen_cc.expected"
   : >"$repo/tests/two_rules_pin.expected"
   git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
   printf 'let used = 3\nlet other = 2\n' >"$repo/lib/gpu_core.ml"
@@ -262,7 +289,7 @@ ML
   affected --gpu-gated --referenced-only HEAD
   gpu_evidence
   expect 'a changed function lists its GPU-gated callers, not CPU, off-GPU pinned, ungated predicate, or unrelated callers' 0 \
-    @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-gpu @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
+    @tests/runtest-action_gen_dep @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cfg_plus_gen_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-gpu @tests/runtest-js_nested @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
   if grep -qxF 'affected: gpu-gated: @tests/runtest-two_owners: tests/two_open.ml names on_gpu' "$err"; then
     report 0 'a two-owner alias excludes only the cc-pinned owner and selects from the unpinned owner source'
   else
@@ -275,15 +302,18 @@ ML
      grep -qxF 'affected: gpu-gated: @tests/runtest-split_gen_dep: tests/split_open.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-split_adep: tests/split_open.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-nested: tests/split_open.ml names on_gpu' "$err" &&
+     grep -qxF 'affected: gpu-gated: @tests/runtest-js_nested: tests/split_open.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-two_rules_pin: tests/split_open.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-cond_pin_cc: tests/cond_pin_cc.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-test_gen_dep: tests/test_gen_dep.ml names on_gpu' "$err" &&
+     grep -qxF 'affected: gpu-gated: @tests/runtest-action_gen_dep: tests/action_gen_dep.ml names on_gpu' "$err" &&
+     grep -qxF 'affected: gpu-gated: @tests/runtest-cfg_plus_gen_cc: tests/cfg_plus_gen_cc.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-attached_adep_cc: tests/exec_cc.ml names on_gpu' "$err" &&
      grep -qxF 'affected: gpu-gated: @tests/runtest-attached_env_cc: tests/exec_cc.ml names on_gpu' "$err"; then
-    report 0 'indirect deps, multiple rules, conditional owners, and attached/subdir rules keep GPU evidence selected'
+    report 0 'indirect deps, artifact-named deps, custom actions, multiple rules, conditional owners, and attached/subdir rules keep GPU evidence selected'
   else
-    report 1 'indirect deps, multiple rules, conditional owners, and attached/subdir rules keep GPU evidence selected' \
-      "$(grep -E '^affected: gpu-gated: @tests/runtest-(split_(subdir|helper|inferred|gen_dep|adep)|nested|two_rules_pin|cond_pin_cc|test_gen_dep|attached_(adep|env)_cc):' "$err" | tr '\n' '|')"
+    report 1 'indirect deps, artifact-named deps, custom actions, multiple rules, conditional owners, and attached/subdir rules keep GPU evidence selected' \
+      "$(grep -E '^affected: gpu-gated: @tests/runtest-(split_(subdir|helper|inferred|gen_dep|adep)|nested|js_nested|two_rules_pin|cond_pin_cc|test_gen_dep|action_gen_dep|cfg_plus_gen_cc|attached_(adep|env)_cc):' "$err" | tr '\n' '|')"
   fi
   if grep -qxF 'affected: gpu-gated: @tests/runtest-test_cuda_extra_cc: a GPU ocannl-backend marker on its owner' "$err"; then
     report 0 'an extra cc rule sharing runtest-<test> does not suppress the test stanza CUDA marker'
@@ -293,20 +323,23 @@ ML
   fi
   affected HEAD --gpu-gated
   expect 'default GPU reach retains the link-only GPU consumer' 0 \
-    @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-gpu @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin @tests/runtest-unrelated
+    @tests/runtest-action_gen_dep @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cfg_plus_gen_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-gpu @tests/runtest-js_nested @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin @tests/runtest-unrelated
   # Remove the call, keeping the gate: reach must come from the changed function.
   printf 'let on_gpu = false\nlet () = if on_gpu then ignore Gpu_core.other\n' >"$repo/tests/gpu.ml"
   affected --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml
   expect 'removing the changed function call removes that gated test from the first tier' 0 \
-    @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
+    @tests/runtest-action_gen_dep @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cfg_plus_gen_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-js_nested @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
   # Without the probe, owner-stanza off-GPU pins still apply (only for eligible aliases) while rule-level exclusion fails closed.
   OCANNL_TOOL_AFFECTED_PROBE=0 affected --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml
   if [ "$rc" = 0 ] &&
      ! grep -qxF '@tests/runtest-pin_none' "$out" &&
      ! grep -qxF '@tests/runtest-pin_cc' "$out" &&
      ! grep -qxF '@tests/runtest-pin_multidev' "$out" &&
+     ! grep -qxF '@tests/runtest-cfg_only_cc' "$out" &&
      grep -qxF '@tests/runtest-cond_pin_cc' "$out" &&
      grep -qxF '@tests/runtest-test_gen_dep' "$out" &&
+     grep -qxF '@tests/runtest-action_gen_dep' "$out" &&
+     grep -qxF '@tests/runtest-cfg_plus_gen_cc' "$out" &&
      grep -qxF '@tests/runtest-env_sibling_cc' "$out" &&
      grep -qxF '@tests/runtest-dot_sibling-cc' "$out"; then
     report 0 'without the probe, owner-stanza off-GPU pins exclude while rule-level off-GPU exclusion fails closed'
@@ -323,6 +356,7 @@ ML
        grep -qxF '@tests/runtest-pin_none' "$out" &&
        grep -qxF '@tests/runtest-pin_cc' "$out" &&
        grep -qxF '@tests/runtest-pin_multidev' "$out" &&
+       grep -qxF '@tests/runtest-cfg_only_cc' "$out" &&
        grep -qxF '@tests/runtest-rule_pin_none' "$out" &&
        grep -qxF '@tests/runtest-exec_cuda_rule_cc' "$out" &&
        grep -qxF '@tests/runtest-env_sibling_cc' "$out" &&
@@ -350,7 +384,7 @@ ML
       '|| 0)' \
       --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
     expect_mutant "$gpu_pred_label" 0 \
-      @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
+      @tests/runtest-action_gen_dep @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cfg_plus_gen_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-js_nested @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
   fi
   gpu_gated_comb_label='negative control: matching Verdict.gated* combinators with ~when_ is what lists gated-only GPU owners'
   if run_affected_mutant "$gpu_gated_comb_label" \
@@ -358,7 +392,7 @@ ML
       'my $gpu_when_combinator_re = qr/\b(?:leg)\b/;' \
       --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
     expect_mutant "$gpu_gated_comb_label" 0 \
-      @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
+      @tests/runtest-action_gen_dep @tests/runtest-alias_dep_gpu @tests/runtest-attached_adep_cc @tests/runtest-attached_env_cc @tests/runtest-cfg_plus_gen_cc @tests/runtest-cond_pin_cc @tests/runtest-cuda_leg @tests/runtest-dot_sibling @tests/runtest-env_sibling @tests/runtest-env_var_gpu @tests/runtest-exec_cc_rule_any @tests/runtest-exec_cc_rule_cuda @tests/runtest-js_nested @tests/runtest-leg @tests/runtest-marked @tests/runtest-nested @tests/runtest-pin_bad @tests/runtest-pin_contra @tests/runtest-pin_dup @tests/runtest-pin_mixed @tests/runtest-rule @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-split_adep @tests/runtest-split_gen_dep @tests/runtest-split_helper @tests/runtest-split_inferred @tests/runtest-split_rules @tests/runtest-split_subdir @tests/runtest-test_cuda_extra_cc @tests/runtest-test_gen_dep @tests/runtest-two_owners @tests/runtest-two_rules_pin
   fi
   gpu_label='negative control: disabling gate discovery loses the expected GPU aliases'
   # Keep the later reporting branch intact so the cut isolates discovery.
