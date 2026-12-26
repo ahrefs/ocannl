@@ -7,6 +7,11 @@ include module type of struct
   end
   with module For_low_level := Ll_ir.For_low_level
 
+include module type of struct
+    include Ll_precision
+  end
+  with module For_low_level := Ll_precision.For_low_level
+
 (** gh-ocannl-2196: where one evaluation reads a contributor -- a [Get]'s index expression, or a
     gather's static indices with its dynamic axis and spliced value. Equal keys name one cell. *)
 module Read_site : sig
@@ -148,13 +153,6 @@ val is_pure_index_conjunction : scalar_t -> bool
     numeric multiplication is opaque. It does not prove that index arithmetic is total: the
     simplifier separately checks the active domains before replacing [And] with [Mul]. *)
 
-val operand_eval_precisions : eval:Ops.prec -> Ops.op -> Ops.prec array -> Ops.prec array
-(** Evaluation precisions of the direct operands, in operand order. [eval] is the enclosing slot's
-    precision, not the operator's annotation. Homogeneous operands inherit it; heterogeneous
-    operands keep their annotations, except [Where]'s value arms, which inherit [eval]. Backend
-    compute widening belongs to the renderer. Raises [Invalid_argument] if the array has the wrong
-    arity. *)
-
 val has_accumulation : t -> bool
 (** Whether the tree carries a read-modify-write accumulation: some [Set] (resp. [Set_local]) reads
     its own target — a loop-carried dependency through memory when the written cell does not vary
@@ -254,26 +252,9 @@ val speculable_select : cond:scalar_t -> arms:scalar_arg list -> bool
     an admitted select's arms by their union (gh-ocannl-1775). A load-free blend adds no loads to
     that charge. *)
 
-val float_valued : scalar_t -> bool
-(** gh-ocannl-1785: whether the expression, evaluated at an INTEGER compute precision, is
-    float-valued -- the one reading of {!Ops.unop_integer_valuation} and its siblings over an
-    expression tree. A real-valued operator is; an operator that follows its operands is when one of
-    its value operands is; a projection is its selected operand; everything else (a leaf, a
-    [Local_scope] read, a truth value, [Mod], the heterogeneous and refused operators) is not.
-    [C_syntax] renders by it -- computing a float-valued subexpression in float and converting it
-    once, at the store or scope holding it or at a [Mod] operand -- and the simplifier keeps the
-    scope boundaries and folds that conversion depends on. Meaningless at a float precision, where
-    every value is a float. *)
-
 val rounded_read_prec : t -> Tnode.t -> Ops.prec option
 (** The precision the code rounds some read of the node to ([Round_read]), if it does:
     (gh-ocannl-1975). What a schedule has to know about an operand a recognizer sees through. *)
-
-val mentions_rng_conversion : scalar_t -> bool
-(** Whether an RNG conversion occurs in the expression, stopping at scopes and dynamic indices. Such
-    a conversion picks its result type and the random bits it consumes from the precision it renders
-    at, so the expression renders at its target's storage precision and an accumulation carrying it
-    keeps a storage-width accumulator. *)
 
 val rendered_store_prec :
   comp_prec:(Ops.prec -> Ops.prec) -> store_prec:Ops.prec -> scalar_t -> Ops.prec
@@ -281,21 +262,6 @@ val rendered_store_prec :
     storage precision. A leaf, an explicit round, or a transparent wrapper around either also uses
     storage precision so a copy stays a copy. Other expressions use the backend's [comp_prec] to
     keep arithmetic intermediates wide. *)
-
-val typed_at : prec:Ops.prec -> scalar_t -> bool
-(** Whether the expression, rendered at the float precision [prec], has that precision's C type --
-    the one owner of the question (gh-ocannl-1958). Rendered at a precision is not typed at it, and
-    a local's declaration is a conversion the expression alone does not make, so a scope over a
-    value rendered wider is not collapsed, by {!simplify_llc} (whatever the numerics) or by the
-    renderer. [Recip], [Recip_sqrt], [Not] and the gates use their arithmetic precision's numeric
-    type on every dialect. Narrow arithmetic is typed either way: at storage width its text rounds
-    the result; under wide compute the local and expression agree on single. On cc, [Tanh_approx]
-    uses [tanhf], which is a float at double, and the Threefry operators return packed integers
-    rather than a float. A truth is C [int] (Metal [bool]) at every precision: the renderer, which
-    sees no slot, leaves it, and {!simplify_llc} keeps it only under a [Div], where two would divide
-    integers, since its conversion to float is exact. The operators are a list, not a default.
-    [op_table_compile] checks the claim against every backend's compiler, through
-    [C_syntax.Result_type_probes] (gh-ocannl-2117). *)
 
 val narrowing_read : scope_prec:Ops.prec -> scalar_t -> bool
 (** Whether a scope of precision [scope_prec] holding this value is a cast that rounds: a narrow
