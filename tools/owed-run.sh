@@ -113,7 +113,7 @@
 # --force-with-lease. Authentication and authorization errors (credential prompts, permission or
 # authorization denials, HTTP 401/403, host-key failures — owned by `is_auth_failure`'s closed
 # case-insensitive line-substring denylist on C-locale git stderr) fail immediately with no retry.
-# Other stderr shapes retry up to the bound; `check` and `prune` do not retry.
+# Other stderr shapes retry up to the bound. `check` and `prune` fail immediately on these errors.
 #
 # The waiver is the way through for a head no record can certify (a run on a box the record
 # cannot reach, a release hotfix): `waive --head SHA --reason '<the run it cites, or the decision
@@ -139,6 +139,8 @@
 #   - With `--superseded-by HEAD`, HEAD must be a full 40-hex SHA matching the `head` or `merge`
 #     commit of exactly one merged PR on the repository (resolved via GitHub GraphQL
 #     `Commit.associatedPullRequests` pinned to `--hostname github.com`).
+#   - With `--pr N`, a valid `merged=false` reply for PR N gets one retry after two seconds.
+#     Cleanup still requires a merged reply. Lookup errors fail immediately.
 #   - The PR must be merged into `master` (`baseRefName == "master"`) with its `mergeCommit`
 #     reachable from refs/heads/master on OWED_RUN_URL. Any PR merged into a non-master branch
 #     or whose merge commit is not on master is refused (exit 2, nothing deleted).
@@ -1027,43 +1029,53 @@ prune_superseded() {
     pr_num=$match_merged
   fi
 
-  rc=0
-  pr_lookup pr-info "$pr_num" || rc=$?
-  if [ "$rc" != 0 ]; then
-    cat "$_owed_scratch/lookup.err" >&2 2>/dev/null || true
-    die "prune: could not read PR #$pr_num (exit $rc)"
-  fi
-  while IFS= read -r line || [ -n "$line" ]; do
-    [ -n "$line" ] || continue
-    case $line in
-      'pr '*)
-        parse_pr_header "$line" || die "prune: malformed pr-info line: $line"
-        [ "$ph_num" = "$pr_num" ] || die "prune: pr-info returned PR #$ph_num for requested PR #$pr_num"
-        if [ -z "$pr_header" ]; then
-          pr_header=$line
-          pr_merged=$ph_merged
-          pr_head=$ph_head
-          pr_merge=$ph_merge
-          pr_base_ref=$ph_base
-        elif [ "$line" != "$pr_header" ]; then
-          die "prune: inconsistent pr-info header across pages for PR #$pr_num"
-        fi ;;
-      'force-push-before '* | 'force-push-after '*)
-        kind_tok=${line%% *}
-        sha=${line#"$kind_tok "}
-        is_sha "$sha" || die "prune: malformed pr-info line: $line"
-        fp_tips+=("$sha") ;;
-      'pr-commit '*)
-        sha=${line#'pr-commit '}
-        is_sha "$sha" || die "prune: malformed pr-info line: $line"
-        pr_commits+=("$sha") ;;
-      not-found)
-        die "prune: PR #$pr_num not found" ;;
-      *) die "prune: malformed pr-info line: $line" ;;
-    esac
-  done <"$_owed_scratch/lookup.out"
+  # Ship-pr confirms the merge through REST. GraphQL may still report merged=false
+  # for that PR, so give a valid unmerged answer one retry when called by number.
+  local attempt
+  for attempt in 1 2; do
+    pr_header=
+    fp_tips=()
+    pr_commits=()
+    rc=0
+    pr_lookup pr-info "$pr_num" || rc=$?
+    if [ "$rc" != 0 ]; then
+      cat "$_owed_scratch/lookup.err" >&2 2>/dev/null || true
+      die "prune: could not read PR #$pr_num (exit $rc)"
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -n "$line" ] || continue
+      case $line in
+        'pr '*)
+          parse_pr_header "$line" || die "prune: malformed pr-info line: $line"
+          [ "$ph_num" = "$pr_num" ] || die "prune: pr-info returned PR #$ph_num for requested PR #$pr_num"
+          if [ -z "$pr_header" ]; then
+            pr_header=$line
+            pr_merged=$ph_merged
+            pr_head=$ph_head
+            pr_merge=$ph_merge
+            pr_base_ref=$ph_base
+          elif [ "$line" != "$pr_header" ]; then
+            die "prune: inconsistent pr-info header across pages for PR #$pr_num"
+          fi ;;
+        'force-push-before '* | 'force-push-after '*)
+          kind_tok=${line%% *}
+          sha=${line#"$kind_tok "}
+          is_sha "$sha" || die "prune: malformed pr-info line: $line"
+          fp_tips+=("$sha") ;;
+        'pr-commit '*)
+          sha=${line#'pr-commit '}
+          is_sha "$sha" || die "prune: malformed pr-info line: $line"
+          pr_commits+=("$sha") ;;
+        not-found)
+          die "prune: PR #$pr_num not found" ;;
+        *) die "prune: malformed pr-info line: $line" ;;
+      esac
+    done <"$_owed_scratch/lookup.out"
 
-  [ -n "$pr_header" ] || die "prune: PR #$pr_num not found"
+    [ -n "$pr_header" ] || die "prune: PR #$pr_num not found"
+    [ "$pr_merged" = false ] && [ -z "$superseded_by" ] && [ "$attempt" = 1 ] || break
+    sleep 2
+  done
   [ "$pr_merged" = true ] || die "prune: PR #$pr_num is not merged"
   is_sha "$pr_head" || die "prune: PR #$pr_num has no valid head SHA"
   if [ -n "$superseded_by" ] && [ "$superseded_by" != "$pr_head" ] && [ "$superseded_by" != "$pr_merge" ]; then

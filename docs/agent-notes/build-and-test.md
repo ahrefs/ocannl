@@ -6879,8 +6879,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   git ancestry.
 - **After the merge,** `.github/ship-pr-merge-build` (opening with `requires-grammar 5`,
   gh-ocannl-3068) runs both prune forms automatically via `post-merge` once ship-pr confirms the PR
-  merged (`rc=0; tools/owed-run.sh prune "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; tools/owed-run.sh prune --superseded-by "$SHIP_PR_MERGE_HEAD_SHA" || rc=$?; exit $rc`):
-  it runs in a scratch checkout of the merge commit (bounded at 300 s, after the merge lease is
+  merged. It prunes the merged head by `SHIP_PR_MERGE_HEAD_SHA` and superseded records by
+  `--pr "$SHIP_PR_MERGE_PR"` because GitHub's commit-to-PR lookup can lag the merge (gh-ocannl-3094).
+  For `--pr`, a valid GraphQL reply reporting the requested PR as unmerged gets one retry after
+  two seconds. The retry must confirm the merge, and other lookup failures stop the superseded
+  prune immediately.
+  The hook runs in a scratch checkout of the merge commit (bounded at 300 s, after the merge lease is
   released), runs both forms even when the first fails, exits with the last failure, bears duplicate
   runs, and prints a warning without changing `merge`'s exit status if anything stops it. For manual
   pruning or fallback, `tools/owed-run.sh prune [--dry-run] [HEAD...]` deletes the existing remote
