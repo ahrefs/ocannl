@@ -1007,10 +1007,12 @@ $sorted_h
 EOF
     fi
     if [ "$linux_harness_all" = 0 ] && [ ${#uniq_h[@]} -gt 0 ]; then
-      # If the base added a harness member that does not exist at $head, --harness MEMBER
-      # would be unrunnable at $head; collapse to --all-harnesses (which covers every member).
+      # Name single members only when Git confirms each exists in both HEAD and $head; if
+      # either lookup fails (e.g. a base-added member absent at $head, or an unreadable object),
+      # collapse to --all-harnesses (which covers every member) (gh-ocannl-3015).
       for m in "${uniq_h[@]}"; do
-        if git -C "$root" cat-file -e "HEAD:$m" 2>/dev/null &&
+        if [ -z "$head" ] ||
+           ! git -C "$root" cat-file -e "HEAD:$m" 2>/dev/null ||
            ! git -C "$root" cat-file -e "$head:$m" 2>/dev/null; then
           linux_harness_all=1
           uniq_h=()
