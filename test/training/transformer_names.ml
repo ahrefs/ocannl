@@ -130,7 +130,6 @@ let () =
   let%op nll = neg ((target_batch *. log_probs) ++ "...|... => ...|0") in
   let%op batch_loss = (nll ++ "...|... => |->0") /. !..total_tokens in
 
-  Train.every_non_literal_materialized batch_loss;
   (* Accumulate the loss on device: the training loop then syncs on the host once per epoch. *)
   let loss_accum = Train.loss_accumulator () in
   let update = Train.grad_update ~accum_loss:loss_accum batch_loss in
@@ -160,14 +159,16 @@ let () =
   (* === Compile === *)
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings batch_loss in
-  Train.set_materialized input_batch.value;
-  Train.set_materialized target_batch.value;
-  Train.set_materialized infer_logits.value;
-  Train.set_materialized infer_input.value;
 
   (* Compile training routine *)
   let train_comp = Asgns.sequence [ update; sgd ] in
-  Set.iter (Asgns.guess_materialized train_comp.Asgns.asgns) ~f:Train.set_materialized;
+  let train_comp =
+    let requests = Train.materialize_non_literals ~comp:train_comp batch_loss in
+    Asgns.with_requests
+      (Set.fold (Asgns.guess_materialized train_comp.Asgns.asgns) ~init:requests ~f:(fun acc tn ->
+           (tn, Ir.Tnode.Materialize) :: acc))
+      train_comp
+  in
   (* Tune the step schedule empirically. [rounds:0] keeps only the preset seed candidates, which all
      preserve reduction order and, since gh-ocannl-1682 on gcc too, per-step rounding (the packed
      seeds' explicit FMA against the serial loop's contracted one; [schedule_pad] pins it) — the
@@ -182,7 +183,12 @@ let () =
   let ctx, sgd_step = Autotune.tune ~rounds:0 ~timing_ctx:scratch ctx train_comp bindings in
 
   (* Compile inference routine *)
-  Set.iter (Asgns.guess_materialized infer_comp.Asgns.asgns) ~f:Train.set_materialized;
+  let infer_comp =
+    Asgns.with_requests
+      (Set.fold (Asgns.guess_materialized infer_comp.Asgns.asgns) ~init:[] ~f:(fun acc tn ->
+           (tn, Ir.Tnode.Materialize) :: (tn, Ir.Tnode.Observe) :: acc))
+      infer_comp
+  in
   let infer_comp =
     { infer_comp with Asgns.embedded_nodes = Set.add infer_comp.Asgns.embedded_nodes mask.value }
   in
@@ -194,7 +200,6 @@ let () =
   let batch_ref = IDX.find_exn sgd_step.Context.bindings batch_n in
   let counter_ref = IDX.find_exn infer_routine.Context.bindings counter_n in
   counter_ref := 0;
-  Train.set_materialized batch_loss.value;
 
   (* === Training loop === Random baseline: ln(28) ≈ 3.33 per token, epoch sum ≈ 3.33 * n_batches.
      We keep first/middle trajectory checks and judge convergence on the last-ten window. *)

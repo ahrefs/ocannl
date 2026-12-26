@@ -50,10 +50,17 @@ let test_tropical_kernel_forward () =
   let%op output = tropical_conv2d () input kernel in
 
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized kernel.value;
-  Train.set_materialized output.value;
-  let ctx = Train.forward_once ctx output in
+  let ctx =
+    Train.forward_once
+      ~requests:
+        [
+          (input.value, Materialize);
+          (input.value, Observe);
+          (kernel.value, Materialize);
+          (kernel.value, Observe);
+        ]
+      ctx output
+  in
 
   printf "Input shape: 4x4x1 (values 0-15)\n%!";
   printf "Kernel shape: 2x2 (values [[0,1],[2,3]])\n%!";
@@ -112,10 +119,18 @@ let test_tropical_kernel_backprop_zero_kernel () =
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  Train.set_materialized loss.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] input.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] kernel.diff).grad;
-  ignore (Train.update_once ~output_cd_file:false ctx loss);
+  let input_grad = (Option.value_exn ~here:[%here] input.diff).grad in
+  let kernel_grad = (Option.value_exn ~here:[%here] kernel.diff).grad in
+  ignore
+    (Train.update_once
+       ~requests:
+         [
+           (input_grad, Materialize);
+           (input_grad, Observe);
+           (kernel_grad, Materialize);
+           (kernel_grad, Observe);
+         ]
+       ~output_cd_file:false ctx loss);
 
   printf "Input shape: 4x4x1\n%!";
   printf "Kernel shape: 2x2 (all zeros)\n%!";
@@ -169,10 +184,18 @@ let test_tropical_kernel_backprop_nonzero_kernel () =
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  Train.set_materialized loss.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] input.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] kernel.diff).grad;
-  ignore (Train.update_once ~output_cd_file:false ctx loss);
+  let input_grad = (Option.value_exn ~here:[%here] input.diff).grad in
+  let kernel_grad = (Option.value_exn ~here:[%here] kernel.diff).grad in
+  ignore
+    (Train.update_once
+       ~requests:
+         [
+           (input_grad, Materialize);
+           (input_grad, Observe);
+           (kernel_grad, Materialize);
+           (kernel_grad, Observe);
+         ]
+       ~output_cd_file:false ctx loss);
 
   printf "Input shape: 4x4x1 (all 1s)\n%!";
   printf "Kernel shape: 2x2 ([[0,0],[0,10]])\n%!";

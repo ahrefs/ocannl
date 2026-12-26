@@ -118,6 +118,25 @@ let () =
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},
       true );
+    ( "a literal Materialize request reaches the matching Context.run",
+      {ocaml|
+let () =
+  let t = build () in
+  let ctx, routine = Context.compile ~requests:[ (t.Tensor.value, Materialize) ] (Context.auto ()) program () in
+  let ctx = Context.run ctx routine in
+  check_reference (Context.get_values ctx t.Tensor.value)
+|ocaml},
+      true );
+    ( "another compile's requests confer nothing",
+      {ocaml|
+let () =
+  let t = build () in
+  let _ = Context.compile ~requests:[ (t.Tensor.value, Materialize) ] (Context.auto ()) program () in
+  let ctx, routine = Context.compile (Context.auto ()) program () in
+  let ctx = Context.run ctx routine in
+  check_reference (Context.get_values ctx t.Tensor.value)
+|ocaml},
+      false );
     ( "a Virtual Context.run read confers nothing",
       {ocaml|
 let () =
@@ -487,15 +506,23 @@ let () =
     = 1);
   p "a rebound Train module confers nothing"
     (Scan.uncovered (read ("module Train = Other_train\n" ^ once_protocol)) = 1);
-  let gradient ~before ~after =
+  let gradient_call ~requests ~before ~after =
     once_variant
       ~pattern:
         "  let ctx = Train.forward_once (Context.auto ()) t in\n\
         \  p_all2 \"reference\" (Context.get_values ctx t.Tensor.value)"
       ~with_:
-        (before ^ "  let ctx = Train.update_once (Context.auto ()) t in\n" ^ after
+        (before ^ "  let ctx = Train.update_once " ^ requests ^ " (Context.auto ()) t in\n" ^ after
        ^ "  p_all2 \"reference\" (Context.get_values ctx (grad_of t))")
   in
+  let gradient = gradient_call ~requests:"" in
+  let requested requests =
+    Scan.uncovered (gradient_call ~requests:("~requests:" ^ requests) ~before:"" ~after:"")
+  in
+  p "a literal Materialize request on update_once establishes stored gradient data"
+    (requested "[ (grad_of t, Observe); (grad_of t, Materialize) ]" = 0);
+  p "Observe alone cannot establish stored gradient data" (requested "[ (grad_of t, Observe) ]" = 1);
+  p "a computed request tail confers nothing" (requested "((grad_of t, Materialize) :: rest)" = 1);
   p "a gradient materialized before update_once is an executed reference"
     (Scan.uncovered (gradient ~before:"  Train.set_materialized (grad_of t);\n" ~after:"") = 0);
   p "a gradient not materialized first confers nothing"

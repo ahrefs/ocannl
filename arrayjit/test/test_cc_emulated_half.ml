@@ -29,13 +29,17 @@ let with_policy f body =
       Ir.Numerics.set_policy (f saved);
       body ())
 
-let optimize ~name llc =
-  LL.optimize (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None ~name [] llc
+let optimize ~requests ~name llc =
+  LL.optimize
+    (B.admit ~requests (LL.empty_optimize_ctx ()))
+    ~unoptim_ll_source:None ~ll_source:None ~name [] llc
 
 let run_optimized ~name ~seed ~read opt =
   Context_test.run_lowered ~seed ~read (Context.lowering_as_written ~name opt)
 
-let run_kernel ~name ~seed ~read llc = run_optimized ~name ~seed ~read (optimize ~name llc)
+let run_kernel ~name ~seed ~read llc =
+  let requests = List.concat_map seed ~f:(fun (tn, _) -> B.stored tn) in
+  run_optimized ~name ~seed ~read (optimize ~requests ~name llc)
 
 let check_values ~label ~got ~want =
   Array.iteri want ~f:(fun i w ->
@@ -51,7 +55,6 @@ let run_where_case ~first_id ~name ~cond_prec ~arm_prec ~cond_vals ~then_vals ~e
   let then_tn = arm_node (name ^ "_then") in
   let else_tn = arm_node (name ^ "_else") in
   let out_tn = arm_node (name ^ "_out") in
-  List.iter [ cond_node; then_tn; else_tn; out_tn ] ~f:B.materialize;
   let s = B.sym () in
   let i = [| B.iter s |] in
   let expr =
@@ -82,7 +85,6 @@ let run_if_case ~first_id ~name ~cond_vals ~src_vals ~init_vals ~label =
   let cond_tn = node (name ^ "_cond") in
   let src_tn = node (name ^ "_src") in
   let out_tn = node (name ^ "_out") in
-  List.iter [ cond_tn; src_tn; out_tn ] ~f:B.materialize;
   let s = B.sym () in
   let i = [| B.iter s |] in
   let llc = B.loop_n s n (B.if_at Ops.half (B.get cond_tn i) (B.set out_tn i (B.get src_tn i))) in
@@ -112,9 +114,6 @@ let run_where_arm_scope_case ~first_id ~name ~cond_vals ~then_vals ~else_vals ~l
   let out_tn = node (name ^ "_out") in
   let then_loc_tn = node ~dims:[| 1 |] (name ^ "_then_loc") in
   let else_loc_tn = node ~dims:[| 1 |] (name ^ "_else_loc") in
-  List.iter [ cond_tn; then_tn; else_tn; out_tn ] ~f:B.materialize;
-  B.virtualize then_loc_tn;
-  B.virtualize else_loc_tn;
   let s = B.sym () in
   let i = [| B.iter s |] in
   let then_id = LL.get_scope then_loc_tn in
@@ -151,7 +150,11 @@ let run_where_arm_scope_case ~first_id ~name ~cond_vals ~then_vals ~else_vals ~l
               (B.get then_tn i, Ops.half),
               (B.get else_tn i, Ops.half) )))
   in
-  let opt = { (optimize ~name raw) with LL.llc = scoped } in
+  let requests =
+    List.concat_map [ cond_tn; then_tn; else_tn; out_tn ] ~f:B.stored
+    @ B.inlined then_loc_tn @ B.inlined else_loc_tn
+  in
+  let opt = { (optimize ~requests ~name raw) with LL.llc = scoped } in
   let prefill = Array.create ~len:n 99. in
   let got =
     List.hd_exn
@@ -180,7 +183,6 @@ let run_half_arithmetic_case ~first_id ~name ~fused_expected ~unfused_expected ~
   let c_tn = node (name ^ "_c") in
   let out_fma = node (name ^ "_fma") in
   let out_mul_add = node (name ^ "_mul_add") in
-  List.iter [ a_tn; b_tn; c_tn; out_fma; out_mul_add ] ~f:B.materialize;
   let s = B.sym () in
   let i = [| B.iter s |] in
   let at v = (v, Ops.half) in

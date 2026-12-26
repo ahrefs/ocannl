@@ -100,7 +100,6 @@ let () =
       p "the terminal closes with two axes of 9"
         (Array.equal Int.equal (Shape.to_dims t.shape) [| 9; 9 |]);
       let reduced = NTDSL.einsum1 "i -> j => i" t () in
-      Train.set_materialized reduced.Tensor.value;
       let ctx = Train.forward_once (Context.cpu ()) reduced in
       pf_close "each output sums its own nine input offsets"
         (Context.get_values ctx reduced.value)

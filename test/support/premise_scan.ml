@@ -41,16 +41,18 @@
    rerunning that routine on the returned context. The read must name the [.value] or
    [.Tensor.value] of the same tensor binding passed to the _once call or to Train.forward directly
    in the compile's assignments slot. Those calls materialize that tensor. Otherwise an explicit
-   [Train.set_materialized node] statement must precede the _once call or compile in its scope. The
-   statement and read must name the same node expression (printed AST: identifiers, field
-   projections and one-argument applications of identifiers), with each name resolving to the same
-   binding. All Train paths also accept Ocannl. For opaque routine construction (the staged compile
-   of an as-written lowering, or of a copy of one), a read can check storage at runtime: match
-   Context.observability ctx node with Context.Stored -> Context.get_values ctx node, with the same
-   two identifiers and a nonreturning wildcard fallback. A Virtual node can be recomputed on read
-   (gh-ocannl-777), so an unchecked read confers nothing. Local wrappers, tuples/fst/snd, lazy/force
-   preserve that provenance. Compile, get_values without run, and host sums alone never establish an
-   executed reference.
+   [Train.set_materialized node] statement must precede the _once call or compile in its scope, or
+   that call itself must have a labelled [~requests] literal list (a :: spine ending in [])
+   containing [(node, Materialize)]. Only that bare constructor counts. Variables, computed tails,
+   helpers, optional forwarding and Observe confer nothing. The declaration and read must name the
+   same node expression (printed AST: identifiers, field projections and one-argument applications
+   of identifiers), with each name resolving to the same binding. All Train paths also accept
+   Ocannl. For opaque routine construction (the staged compile of an as-written lowering, or of a
+   copy of one), a read can check storage at runtime: match Context.observability ctx node with
+   Context.Stored -> Context.get_values ctx node, with the same two identifiers and a nonreturning
+   wildcard fallback. A Virtual node can be recomputed on read (gh-ocannl-777), so an unchecked read
+   confers nothing. Local wrappers, tuples/fst/snd, lazy/force preserve that provenance. Compile,
+   get_values without run, and host sums alone never establish an executed reference.
 
    Inline List.iter over a literal collection joins the elements' tuple fields before walking its
    callback. ALL dispatched products must be checked and compared; an unknown arm grants nothing.
@@ -215,14 +217,36 @@ let node_frames env e =
 (* The space keeps a marker's key apart from every identifier. *)
 let marker_key e = "set_materialized " ^ Stdlib.Format.asprintf "%a" Pprintast.expression e
 
+let mark env node =
+  match node_frames env node with
+  | Some frames -> Lexical_scope.bind_values env [ marker_key node ] (Materialized frames)
+  | None -> env
+
+(* Discard the whole prefix on an unknown tail. Bind only in this call's captured scope. *)
+let requested env args =
+  let rec literal acc e =
+    match e.pexp_desc with
+    | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> acc
+    | Pexp_construct ({ txt = Lident "::"; _ }, Some { pexp_desc = Pexp_tuple [ h; t ]; _ }) ->
+        let next =
+          match h.pexp_desc with
+          | Pexp_tuple
+              [ node; { pexp_desc = Pexp_construct ({ txt = Lident "Materialize"; _ }, None); _ } ]
+            ->
+              mark acc node
+          | _ -> acc
+        in
+        literal next t
+    | _ -> env
+  in
+  Option.value_map (label args "requests") ~default:env ~f:(literal env)
+
 (* The scope after a statement [Train.set_materialized node], with that node's marker in it. *)
 let materialize env statement =
   match statement.pexp_desc with
   | Pexp_apply (f, [ (Nolabel, node) ])
-    when named env f [ "Train.set_materialized"; "Ocannl.Train.set_materialized" ] -> (
-      match node_frames env node with
-      | Some frames -> Lexical_scope.bind_values env [ marker_key node ] (Materialized frames)
-      | None -> env)
+    when named env f [ "Train.set_materialized"; "Ocannl.Train.set_materialized" ] ->
+      mark env node
   | _ -> env
 
 (* Placement is decided at compilation. A materialization statement after compile cannot establish
@@ -371,7 +395,7 @@ let rec value fuel env e =
           | [ _; comp; _ ] ->
               (* These facts share this call's result even when another compile in the same lexical
                  scope takes the same arguments. *)
-              let placement = Some (forward_tensor env comp, env) in
+              let placement = Some (forward_tensor env comp, requested env args) in
               let compile = { identity = ref (); placement } in
               Tuple [ Compiled_context compile; Compiled compile ]
           | _ -> Unknown)
@@ -381,7 +405,7 @@ let rec value fuel env e =
       | _, [ _; _ ] when named env f [ "Context.run" ] -> Ran None
       | _, [ _; _ ] when named env f once_runs ->
           let tensor = match pos with [ _; t ] -> identifier t | _ -> None in
-          Ran (Some { identity = ref (); placement = Some (tensor, env) })
+          Ran (Some { identity = ref (); placement = Some (tensor, requested env args) })
       | _, [ Ran (Some { placement = Some (tensor, at_compile); _ }); _ ]
         when named env f [ "Context.get_values" ] -> (
           match pos with

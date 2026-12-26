@@ -23,7 +23,6 @@ let test_conv2d_padding_preserves_dims () =
   in
 
   let ctx = Context.auto () in
-  Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
 
   printf "Input shape: 5x5x1\n%!";
@@ -53,7 +52,6 @@ let test_conv2d_no_padding_reduces_dims () =
   in
 
   let ctx = Context.auto () in
-  Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
 
   printf "Input shape: 5x5x1\n%!";
@@ -83,7 +81,6 @@ let test_conv2d_stride_with_padding () =
   in
 
   let ctx = Context.auto () in
-  Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
 
   printf "Input shape: 6x6x1\n%!";
@@ -115,8 +112,8 @@ let test_conv2d_stride_with_padding_backprop () =
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  Train.set_materialized loss.value;
-  let ctx = Train.update_once ctx loss in
+  let loss_grad = (Option.value_exn ~here:[%here] loss.Tensor.diff).Tensor.grad in
+  let ctx = Train.update_once ~requests:[ (loss_grad, Observe) ] ctx loss in
 
   printf "Input shape: 6x6x1\n%!";
   printf "Kernel size: 3x3\n%!";
@@ -146,7 +143,6 @@ let test_conv2d_stride_without_padding () =
   in
 
   let ctx = Context.auto () in
-  Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
 
   printf "Input shape: 9x9x1\n%!";
@@ -183,7 +179,6 @@ let test_conv2d_stride_without_padding_backprop () =
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  Train.set_materialized loss.value;
   ignore (Train.update_once ~output_cd_file:false ctx loss);
 
   printf "Input shape: 9x9x1\n%!";

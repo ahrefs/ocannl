@@ -54,7 +54,7 @@ n55 => as n55: unknown; single prec 1; mem in bytes: 4
 n56 grad_=> as n55.grad: unknown; single prec 1; mem in bytes: 4
 n57 /._scalar_loss as scalar_loss: unknown; single prec 1; mem in bytes: 4
 n58 grad_/._scalar_loss as scalar_loss.grad: unknown; single prec 1; mem in bytes: 4
-n68 /._learning_rate as learning_rate: On-dev/28:set-materialized; single prec 1; mem in bytes: 4
+n68 /._learning_rate as learning_rate: unknown; single prec 1; mem in bytes: 4
 Tnode: Finished printing headers.
                                                                                                                                                                                         #57 /._scalar_loss unknown
                                                                                                                                                                                         <not-computed>

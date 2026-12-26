@@ -41,6 +41,29 @@ let sealed (o : LL.optimized) : LL.sealed_routine =
     (Tn.Placements.seal o.optimize_ctx.placements ~nodes ~writers:(LL.routine_written_nodes o)
        ~provenance:(Site "99:test-setup"))
 
+(** Request the producing run's stored result, including permission to read it. *)
+let stored tn = [ (tn, Tn.Materialize); (tn, Tn.Observe) ]
+
+(** Require virtualization without asking for a host read. *)
+let inlined tn = [ (tn, Tn.Require_virtual) ]
+
+let with_scratch_proposals ?(locals = []) ?(never_virtual = []) comp =
+  let seeds mode nodes = List.map nodes ~f:(fun tn -> (tn, mode, Tn.Site "99:test-setup")) in
+  Ir.Assignments.For_tests.with_seed_proposals
+    (seeds `Local locals @ seeds `Never_virtual never_virtual)
+    comp
+
+(** Hand-built IR has no assignments to lower. Route its placement inputs through the same admission
+    as a frontend computation, retaining the incoming lineage and computations. *)
+let admit ?(requests = []) ?(locals = []) ?(never_virtual = []) (ctx : LL.optimize_ctx) =
+  if List.is_empty requests && List.is_empty locals && List.is_empty never_virtual then ctx
+  else
+    let open Ir.Assignments in
+    let comp =
+      empty_comp |> with_requests requests |> with_scratch_proposals ~locals ~never_virtual
+    in
+    { ctx with placements = resolved_placements (resolve_comp ctx comp) }
+
 (** Declares [tn] materialized and observable: the executed legs seed and read back exactly these
     nodes, and observability is also what forbids the buffer-aliasing planner from handing their
     bytes to another node. Both are declared intent, settled before optimization, so neither

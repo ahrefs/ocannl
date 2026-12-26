@@ -12,6 +12,8 @@ a shadowed module is outside the Ll_test census: true
 fully applied sites are counted once: true
 a different products binding cannot cover the premise: true
 a materialized Context.run read is an executed reference: true
+a literal Materialize request reaches the matching Context.run: true
+another compile's requests confer nothing: true
 a Virtual Context.run read confers nothing: true
 materializing after Context.compile confers nothing: true
 a Context.run read at a rebound node confers nothing: true
@@ -50,6 +52,9 @@ a forward_once context read at another tensor confers nothing: true
 a forward_once context read at a rebound name confers nothing: true
 a compile without forward_once's run confers nothing: true
 a rebound Train module confers nothing: true
+a literal Materialize request on update_once establishes stored gradient data: true
+Observe alone cannot establish stored gradient data: true
+a computed request tail confers nothing: true
 a gradient materialized before update_once is an executed reference: true
 a gradient not materialized first confers nothing: true
 a gradient materialized only after the run confers nothing: true

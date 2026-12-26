@@ -11,12 +11,6 @@ let node = B.node_factory ~first_id:76900 ~dims:[| 2 |] ()
 let scratch = node "reentrant_scratch"
 let output = node "reentrant_output"
 let source = node "reentrant_source"
-
-let () =
-  Tn.update_memory_mode scratch Tn.Local (Site "769:test-setup");
-  B.materialize output;
-  B.materialize source
-
 let index = B.sym ()
 
 let outer =
@@ -31,6 +25,7 @@ let outer =
        (B.zero scratch))
 
 let optimized llc nodes =
+  let locals, buffers = List.partition_tf nodes ~f:(Tn.equal scratch) in
   let traced_store =
     List.fold nodes
       ~init:(Map.empty (module Tn))
@@ -43,7 +38,8 @@ let optimized llc nodes =
     {
       LL.traced_store;
       llc;
-      optimize_ctx = LL.empty_optimize_ctx ();
+      optimize_ctx =
+        B.admit ~locals ~requests:(List.concat_map buffers ~f:B.stored) (LL.empty_optimize_ctx ());
       merge_node = None;
       workgroup_shared = Set.empty (module Tn);
       simdgroup_fragments = Set.empty (module Tn);
@@ -210,7 +206,6 @@ let () =
   let r_out = rnode "rc_out"
   and r_src = rnode "rc_src"
   and r_idx = B.node_factory ~first_id:724_100_100 ~dims:[| 4 |] () "rc_idx" in
-  List.iter [ r_out; r_src; r_idx ] ~f:B.materialize;
   let ri = B.sym () in
   (* 1. Set_dynamic, Set_from_vec, and try_vectorize packed stores all record store entries. *)
   let dyn_summary =
@@ -262,7 +257,6 @@ let () =
     | _ -> false);
   (* 3. Unconsumed zero seed preserves emission order: zero store appears before SIMD epilogue. *)
   let z_out = B.node_factory ~first_id:724_100_200 ~dims:[| 1 |] () "rc_zout" in
-  B.materialize z_out;
   let z_i = B.sym () in
   let z_summary =
     render_pure ~vec_bytes:16 ~name:"rc_unconsumed_zero" ~nodes:[ z_out; r_src ]
@@ -311,7 +305,6 @@ let () =
   (* 5. Peel provenance is scoped to the closing store occurrence: a later unpeeled Local_scope
      reusing the same scope_id reports peeled = false. *)
   let p_out = B.node_factory ~first_id:724_100_300 ~dims:[| 2 |] () "rc_pout" in
-  B.materialize p_out;
   let p_k = B.sym () in
   let shared_sid = { LL.tn = p_out; scope_id = 72402 } in
   let hoisted_scope =
@@ -445,7 +438,6 @@ let () =
   (* 10. Declined SIMD reduction inside a Local_scope rolls back speculative uniform_scalar reads so
      the serial fallback does not double-count them. *)
   let u_uni = B.node_factory ~first_id:724_100_500 ~dims:[| 1 |] () "rc_uni" in
-  B.materialize u_uni;
   let dec_sid = { LL.tn = r_idx; scope_id = 72415 } and dec_i = B.sym () in
   let dec_contrib =
     LL.Ternop
@@ -589,7 +581,6 @@ let () =
 let () =
   let gnode = B.node_factory ~first_id:2906_000 ~dims:[| 4 |] () in
   let g_out = gnode "cc_grid_out" and g_src = gnode "cc_grid_src" in
-  List.iter [ g_out; g_src ] ~f:B.materialize;
   let gi = B.sym () in
   let grid_llc =
     B.loop ~upto:3 ~axis:LL.Grid gi (B.set g_out [| B.iter gi |] (B.get g_src [| B.iter gi |]))

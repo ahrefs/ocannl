@@ -32,22 +32,19 @@ let doc_to_string doc =
   Buffer.contents b
 
 let mk ~id ~label ~dims =
-  let tn =
-    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
-      ~unpadded_dims:(lazy dims)
-      ~padding:(lazy None)
-      ()
-  in
-  Tn.update_memory_mode tn Tn.On_device (Site "999:test-setup");
-  tn
+  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+    ~unpadded_dims:(lazy dims)
+    ~padding:(lazy None)
+    ()
 
 (* Run a hand-built [Low_level.t] through the real backend codegen and return the generated C. Pure
    [C_syntax] -- no [Context]/backend selection -- so the output is identical on every backend. *)
 let compile_to_c ~name llc =
+  let requests = List.map (LL.touched_tns_in_order llc) ~f:(fun tn -> (tn, Tn.Materialize)) in
   let optimized : LL.optimized =
     {
       traced_store = Map.empty (module Tn);
-      optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
+      optimize_ctx = B.admit ~requests (LL.empty_optimize_ctx ());
       llc;
       merge_node = None;
       workgroup_shared = Base.Set.empty (module Tn);

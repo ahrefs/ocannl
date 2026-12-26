@@ -28,9 +28,10 @@
     - A run must not start from zero. A fresh device buffer is already zero, so a dropped zero
       computes the same values from it; {!run_linked} prefills every node the routine writes before
       reading unless the test seeds it or opts it out (gh-ocannl-1774).
-    - A node to be read back must be declared {!materialize}d: [known_non_virtual] does NOT mean
-      "has a context buffer" — a node written and read within one routine and never observed is
-      placed [Local], routine-scoped scratch, and host access to it raises (gh-ocannl-599).
+    - A node to be read back needs {!stored} requests (or legacy {!materialize}):
+      [known_non_virtual] does NOT mean "has a context buffer" — a node written and read within one
+      routine and never observed is placed [Local], routine-scoped scratch, and host access to it
+      raises (gh-ocannl-599).
 
     A test-support helper added here joins [ll_test_ratchet.expected]'s outside-the-IR-surface list
     and adopts nothing, so keep internal helpers local to each test.
@@ -546,6 +547,10 @@ let with_virtualize_settings settings f =
     a case its differential arm: the inlined and materialized readings of one program must agree
     cell for cell, which is what pins a guard.
 
+    [~requests] carries per-compile requests such as {!stored} and {!inlined}. [~locals] proposes
+    local scratch and [~never_virtual] leaves the storage choice open while forbidding inlining.
+    Only one routine can seed an unlinked chain. Link before seeding a successor.
+
     [~static_indices] are the launch parameters the code may mention outside every loop: the bound
     symbols of the [Indexing.bindings] the routine will be compiled with. Hand-built IR carrying a
     gh-490 runtime-extent guard ([If (i < s)], as [Assignments.extent_guard] emits) needs them — the
@@ -565,8 +570,10 @@ let with_virtualize_settings settings f =
     passed. Pass [~dump:false] for auxiliary hand-built fixtures inside a test that sets
     [output_debug_files_in_build_directory <- true] (e.g. for [Generated.read]) or lives in
     [codegen_text_inventory], so those fixtures emit no extra [.ll] files into [build_files/]. *)
-let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_selects ?accum_prec
-    ?(dump = true) (ctx : LL.optimize_ctx) ~name llc : LL.optimized =
+let optimize_in ?requests ?locals ?never_virtual ?(materialized = []) ?(static_indices = [])
+    ?blends_value_selects ?accum_prec ?(dump = true) (ctx : LL.optimize_ctx) ~name llc :
+    LL.optimized =
+  let ctx = admit ?requests ?locals ?never_virtual ctx in
   let ctx =
     LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx materialized
   in
@@ -579,15 +586,28 @@ let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_select
   LL.optimize ?blends_value_selects ?accum_prec ctx ~unoptim_ll_source ~ll_source ~name
     static_indices llc
 
+(** Lower a frontend computation before a test-specific rewrite. Resolving once keeps view
+    redirections, requests and scratch proposals in agreement between lowering and optimization.
+    [transform] can relocate or rewrite the lowered code without rebuilding the placement state. *)
+let optimize_comp ?(ctx = LL.empty_optimize_ctx ()) ?(transform = Fn.id) ?materialized
+    ?(static_indices = []) ?blends_value_selects ?accum_prec ?dump ~name computation =
+  let open Ir.Assignments in
+  let resolved = resolve_comp ctx computation in
+  let placements = resolved_placements resolved in
+  let llc = to_low_level ~placements ~static_indices (resolved_code resolved) in
+  optimize_in ?materialized ~static_indices ?blends_value_selects ?accum_prec ?dump
+    { ctx with placements } ~name (transform llc)
+
 (** [optimize_chain ctx ~name llc] is {!optimize_in} for a routine another one follows: the code,
     and the lineage state the next routine starts from. A caller that drops the successor does not
     type. The state is as a compile leaves it, before any link: placements are revisable proposals,
     and a retained computation can still be undecided. After a link, the next routine starts from
     {!linked_state}. *)
-let optimize_chain ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ctx ~name
-    llc : LL.optimized * LL.optimize_ctx =
+let optimize_chain ?requests ?locals ?never_virtual ?materialized ?static_indices
+    ?blends_value_selects ?accum_prec ?dump ctx ~name llc : LL.optimized * LL.optimize_ctx =
   let o =
-    optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ctx ~name llc
+    optimize_in ?requests ?locals ?never_virtual ?materialized ?static_indices ?blends_value_selects
+      ?accum_prec ?dump ctx ~name llc
   in
   (o, o.LL.optimize_ctx)
 
@@ -602,9 +622,10 @@ let place_all ?(provenance = Tn.Site "49:test-setup") ctx nodes mode =
   List.fold nodes ~init:ctx ~f:(fun ctx tn -> LL.place ctx tn mode provenance)
 
 (** [optimize ~name llc] is {!optimize_in} in a fresh lineage. *)
-let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ~name llc =
-  optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump
-    (LL.empty_optimize_ctx ()) ~name llc
+let optimize ?requests ?locals ?never_virtual ?materialized ?static_indices ?blends_value_selects
+    ?accum_prec ?dump ~name llc =
+  optimize_in ?requests ?locals ?never_virtual ?materialized ?static_indices ?blends_value_selects
+    ?accum_prec ?dump (LL.empty_optimize_ctx ()) ~name llc
 
 (** [optimize_scoped ~name ~raw scoped] is the supported route for hand-built IR in the
     POST-optimize [Local_scope] form — a scope over a MATERIALIZED node, which
@@ -645,9 +666,9 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?du
     — green for the wrong reason, which is how two [accum_width.ml] legs passed while executing
     [acc[0] = acc[0]]. This seam is what gh-ocannl-693's codegen accumulator peel will replace as
     the one localization route. *)
-let optimize_scoped ?materialized ?static_indices ?dump ?(validate_scans = true) ~name ~raw scoped :
-    LL.optimized =
-  let o = optimize ?materialized ?static_indices ?dump ~name raw in
+let optimize_scoped ?requests ?locals ?never_virtual ?materialized ?static_indices ?dump
+    ?(validate_scans = true) ~name ~raw scoped : LL.optimized =
+  let o = optimize ?requests ?locals ?never_virtual ?materialized ?static_indices ?dump ~name raw in
   if validate_scans then
     LL.validate_scan_loops
       ~is_virtual:(Tn.Placements.known_virtual o.LL.optimize_ctx.placements)
@@ -927,8 +948,8 @@ let state_dropped_zeros dropped_zeros ctx routine =
     [seed], runs, and returns the context the values can be read from. It is the half of {!run} that
     survives keeping the routine — a test asserting on the [inputs]/[outputs] the link actually
     computed (gh-ocannl-590) holds the pair {!link} returned, so it needs the execution without
-    compiling a second time. Every node in [seed] must have been {!materialize}d: host access to a
-    node the pipeline placed [Local] raises (gh-ocannl-599).
+    compiling a second time. Every node in [seed] needs {!stored} requests (or legacy
+    {!materialize}): host access to a node the pipeline placed [Local] raises (gh-ocannl-599).
 
     Before running, it PREFILLS every node the routine writes before reading
     ({!written_before_read}) that [seed] does not name and that [ctx] holds no value for — no run,
@@ -1112,8 +1133,9 @@ let refused_as_local f =
     the optimized record (for structural probes) and the values read back. A case whose [~bindings]
     also have to be declared to the optimization as [~static_indices] calls {!optimize} and
     {!execute} separately: this helper's optimize half takes no [~static_indices]. *)
-let optimize_and_execute ?ctx ?bindings ?launch ?fresh_zero ?materialized ~name llc ~seed ~read =
-  let o = optimize ?materialized ~name llc in
+let optimize_and_execute ?ctx ?bindings ?launch ?fresh_zero ?requests ?locals ?never_virtual
+    ?materialized ~name llc ~seed ~read =
+  let o = optimize ?requests ?locals ?never_virtual ?materialized ~name llc in
   (o, execute ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed ~read)
 
 (** [execute_fp8 ~name ~raw ~out ~initial ?sched code] optimizes [code] against [raw]'s traced

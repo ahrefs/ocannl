@@ -42,7 +42,6 @@ let leaf ?(grad_spec = Tensor.Prohibit_grad) ?(b = []) ~o ~base () =
     ~batch_dims:b ~input_dims:[] ~output_dims:o ()
 
 let values ?bindings ?launch_values t =
-  Train.set_materialized t.Tensor.value;
   Context.get_values (Train.forward_once ?bindings ?launch_values (Context.cpu ()) t) t.Tensor.value
 
 (* Every value is a small integer copied or left at the zero initialization, so equality is

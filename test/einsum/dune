@@ -767,6 +767,17 @@
   (pps ppx_ocannl ppx_here)))
 
 (test
+ (name scratch_proposal_helpers)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules scratch_proposal_helpers)
+ (libraries base ocannl arrayjit.verdict arrayjit.context ll_test test_utils)
+ (preprocess
+  (pps ppx_ocannl)))
+
+(test
  (name test_row_marker_chain)
  (package neural_nets_lib)
  ; ocannl-backend: cc -- surface chains execute on Context.cpu ()

@@ -107,7 +107,6 @@ let build_graph () =
   let xs, ys = dataset () in
   let batch_n, bindings = IDX.get_static_symbol ~static_range:n_batches IDX.empty in
   let loss = batch_loss ~mlp:(make_mlp ()) ~xs ~ys batch_n in
-  if gpu ctx then Train.every_non_literal_materialized loss;
   let learning_rate, set_lr = cosine_learning_rate ~total_steps in
   let update = Train.grad_update loss in
   let sgd = Train.sgd_update ~learning_rate ~momentum:0.9 ~weight_decay:1e-3 loss in
@@ -127,8 +126,9 @@ let build_graph () =
         in
         result.scheduled
       in
-      Context.compile ~name:"resume_training_step" ~kernels_transform:lowered_transform ctx step
-        bindings
+      Context.compile
+        ~requests:(Train.materialize_non_literals ~comp:step loss)
+        ~name:"resume_training_step" ~kernels_transform:lowered_transform ctx step bindings
     else Train.to_routine ctx bindings step
   in
   let params =

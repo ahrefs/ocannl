@@ -9,8 +9,8 @@ open Verdict.Claims
 let mk_val v = NTDSL.ndarray [| v |] ~output_dims:[ 1 ] ()
 let mk_diff_val v = Tensor.term_init [| v |] ~grad_spec:Tensor.Require_grad ()
 
-let run_comp ctx comp =
-  let ctx, routine = Train.to_routine ctx Ir.Indexing.Empty comp in
+let run_comp ?requests ctx comp =
+  let ctx, routine = Train.to_routine ?requests ctx Ir.Indexing.Empty comp in
   Train.run ctx routine;
   ctx
 
@@ -20,7 +20,6 @@ let run_if_value_raw cond =
   let a = mk_val 3.0 in
   let b = mk_val 7.0 in
   let%cd cd_if_value_raw = { r1 } =: (if cond then a.value else b.value) + 0 in
-  Train.set_materialized r1.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_if_value_raw in
   (Context.get_value ctx r1.Tensor.value [| 0 |], Tensor.is_fwd_root a, Tensor.is_fwd_root b)
 
@@ -47,7 +46,6 @@ let run_match_value choice =
   let b = mk_val 11.0 in
   let opt = match choice with `A -> Some a | `B -> None in
   let%cd cd_match_value = { r_m } =: (match opt with Some x -> x.value | None -> b.value) + 0 in
-  Train.set_materialized r_m.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_match_value in
   Context.get_value ctx r_m.Tensor.value [| 0 |]
 
@@ -76,8 +74,6 @@ let run_open_value () =
         only_here.value)
        + 0
   in
-  Train.set_materialized r_o1.Tensor.value;
-  Train.set_materialized r_o2.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_open_shadow in
   let ctx2 = run_comp (Context.cpu ()) cd_open_only in
   let _ = local_t in
@@ -96,7 +92,6 @@ let run_letmodule_value () =
         M.t.value)
        + 0
   in
-  Train.set_materialized r_lm.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_letmodule_value in
   (Context.get_value ctx r_lm.Tensor.value [| 0 |], !calls)
 
@@ -115,7 +110,6 @@ let run_nested_wrapper cond =
         else match Some fallback with Some x -> x.value | None -> fallback.value)
        + 0
   in
-  Train.set_materialized r_n.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_nested_wrapper in
   Context.get_value ctx r_n.Tensor.value [| 0 |]
 
@@ -125,7 +119,6 @@ let run_if_grad_raw cond =
   let a = mk_diff_val 1.0 in
   let b = mk_diff_val 2.0 in
   let%cd cd_if_grad_raw = { r_g } =: (if cond then a.grad else b.grad) + 0 in
-  Train.set_materialized r_g.Tensor.value;
   let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
   let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
   let ctx = Context.cpu () in
@@ -140,37 +133,39 @@ let run_lhs_if_value cond =
   let a = NTDSL.term ~label:[ "lhs_a" ] ~output_dims:[ 1 ] () in
   let b = NTDSL.term ~label:[ "lhs_b" ] ~output_dims:[ 1 ] () in
   let src = mk_val 53.0 in
-  Train.set_materialized a.Tensor.value;
-  Train.set_materialized b.Tensor.value;
   let%cd cd_lhs_if_value = (if cond then a.value else b.value) =: src in
   let ctx = Context.cpu () in
   let ctx = Context.set_values ctx a.Tensor.value [| 101.0 |] in
   let ctx = Context.set_values ctx b.Tensor.value [| 103.0 |] in
-  let ctx = run_comp ctx cd_lhs_if_value in
+  let ctx =
+    run_comp
+      ~requests:[ (a.Tensor.value, Materialize); (b.Tensor.value, Materialize) ]
+      ctx cd_lhs_if_value
+  in
   (Context.get_value ctx a.Tensor.value [| 0 |], Context.get_value ctx b.Tensor.value [| 0 |])
 
 (* 9. Capture avoidance: user variable named like the old temporary [nondiff__for_rhs1]. *)
 let run_capture_old_name () =
   Tensor.unsafe_reinitialize ();
   let nondiff__for_rhs1 = NTDSL.term ~label:[ "user_old" ] ~output_dims:[ 1 ] () in
-  Train.set_materialized nondiff__for_rhs1.Tensor.value;
   let make () = mk_val 59.0 in
   let%cd cd_capture_old = nondiff__for_rhs1 =: id [%oc make ()] ~logic:"." in
   let ctx = Context.cpu () in
   let ctx = Context.set_values ctx nondiff__for_rhs1.Tensor.value [| 5.0 |] in
-  let ctx = run_comp ctx cd_capture_old in
+  let ctx =
+    run_comp ~requests:[ (nondiff__for_rhs1.Tensor.value, Materialize) ] ctx cd_capture_old
+  in
   Context.get_value ctx nondiff__for_rhs1.Tensor.value [| 0 |]
 
 (* 10. Capture avoidance: user variable colliding with the new base temporary name [__cd_rhs1]. *)
 let run_capture_new_name () =
   Tensor.unsafe_reinitialize ();
   let __cd_rhs1 = NTDSL.term ~label:[ "user_new" ] ~output_dims:[ 1 ] () in
-  Train.set_materialized __cd_rhs1.Tensor.value;
   let make () = mk_val 61.0 in
   let%cd cd_capture_new = __cd_rhs1 =: id [%oc make ()] ~logic:"." in
   let ctx = Context.cpu () in
   let ctx = Context.set_values ctx __cd_rhs1.Tensor.value [| 5.0 |] in
-  let ctx = run_comp ctx cd_capture_new in
+  let ctx = run_comp ~requests:[ (__cd_rhs1.Tensor.value, Materialize) ] ctx cd_capture_new in
   Context.get_value ctx __cd_rhs1.Tensor.value [| 0 |]
 
 (* 11. %oc escape in a code conditional keeps Unknown tag and combines with Code. *)
@@ -220,7 +215,6 @@ let run_non_ident_value_raw cond =
     cond
   in
   let%cd cd_non_ident_val = { r_nv } =: (if check () then a else b).value + 0 in
-  Train.set_materialized r_nv.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_non_ident_val in
   (Context.get_value ctx r_nv.Tensor.value [| 0 |], !cond_calls)
 
@@ -231,13 +225,13 @@ let run_non_ident_lhs_grad_raw cond =
   let src = mk_val 107.0 in
   let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
   let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
-  Train.set_materialized a_grad;
-  Train.set_materialized b_grad;
   let%cd cd_non_ident_lhs_grad = (if cond then a else b).grad =: src in
   let ctx = Context.cpu () in
   let ctx = Context.set_values ctx a_grad [| 109.0 |] in
   let ctx = Context.set_values ctx b_grad [| 113.0 |] in
-  let ctx = run_comp ctx cd_non_ident_lhs_grad in
+  let ctx =
+    run_comp ~requests:[ (a_grad, Materialize); (b_grad, Materialize) ] ctx cd_non_ident_lhs_grad
+  in
   (Context.get_value ctx a_grad [| 0 |], Context.get_value ctx b_grad [| 0 |])
 
 (* 15. Projection callback binder [lhs] avoids identifiers synthesized from einsum spec strings
@@ -284,7 +278,6 @@ let run_string_token_freshness cond =
         else b.value)
        + 0
   in
-  Train.set_materialized r_st.Tensor.value;
   let ctx = run_comp (Context.cpu ()) cd_str_tok in
   Context.get_value ctx r_st.Tensor.value [| 0 |]
 

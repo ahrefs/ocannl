@@ -119,17 +119,20 @@ let build_model ~freeze_w ~batch ~x_row =
     TDSL.reshape_param ~l:"w" ~i:[ din ] ~o:[ classes ] nd ()
   in
   let b_p = TDSL.param ~values:(Array.init classes ~f:b_val) "b" () in
-  Train.set_materialized x.Tensor.value;
-  Train.set_materialized targets.Tensor.value;
   let logits = TDSL.O.(b_p + ((if freeze_w then TDSL.O.stop_gradient w else w) * x)) in
   let loss =
     let diff = TDSL.O.(logits - targets) in
     let%op sq_err = (diff *. diff) ++ "...|... => |->0" in
     TDSL.O.(sq_err /. !.(Float.of_int batch))
   in
-  Train.set_materialized (Option.value_exn ~here:[%here] w.Tensor.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b_p.Tensor.diff).grad;
   (x, targets, w, b_p, loss)
+
+(* Parameter backprop already requests observation. Keep these gradients in storage across the step,
+   including when clipping and SGD share the gradient routine. *)
+let stored_gradients loss =
+  Set.to_list (Train.trainable_params loss)
+  |> List.map ~f:(fun p ->
+      ((Option.value_exn ~here:[%here] p.Tensor.diff).grad, Ir.Tnode.Materialize))
 
 let read_params_and_grads ctx w b_p =
   let open Operation.At in
@@ -181,7 +184,7 @@ let clipping () =
   let step_comp = Ir.Assignments.sequence [ update; clip.Train.clip_comp; sgd ] in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx IDX.empty loss in
-  let ctx, routine = Context.compile ctx step_comp IDX.empty in
+  let ctx, routine = Context.compile ~requests:(stored_gradients loss) ctx step_comp IDX.empty in
   (* One clipped step: params move by lr * (scale * grad + wd * param). *)
   let open Operation.At in
   let one_step ctx ~step =
@@ -238,7 +241,7 @@ let accumulation () =
   let sgd = Train.sgd_update ~learning_rate loss in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx IDX.empty loss in
-  let ctx, grad_routine = Context.compile ctx update IDX.empty in
+  let ctx, grad_routine = Context.compile ~requests:(stored_gradients loss) ctx update IDX.empty in
   let ctx, sgd_routine = Context.compile ctx sgd IDX.empty in
   let ctx = Context.run ctx grad_routine in
   let _, _, wg_a, bg_a = read_params_and_grads ctx w b_p in
@@ -305,7 +308,7 @@ let frozen_backbone_accumulation () =
   let update = Train.grad_update loss in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx IDX.empty loss in
-  let ctx, grad_routine = Context.compile ctx update IDX.empty in
+  let ctx, grad_routine = Context.compile ~requests:(stored_gradients loss) ctx update IDX.empty in
   let ctx = Context.run ctx grad_routine in
   let bg_a = bias_grads ctx b_p in
   (* Frozen means frozen: with a decoupled-decay term in the delta, an [sgd_update] over all of

@@ -51,13 +51,14 @@ let () =
       ()
   in
   let loss = Nn_blocks.cross_entropy_loss ~spec:"... | v" () ~logits ~targets in
-  Train.set_materialized (Option.value_exn ~here:[%here] logits.Tensor.diff).grad;
+  let grad = (Option.value_exn ~here:[%here] logits.Tensor.diff).grad in
   let update = Train.grad_update loss in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx IDX.empty loss in
   let stash = ref None in
   let ctx, routine =
     Context.compile
+      ~requests:[ (grad, Materialize); (grad, Observe) ]
       ~kernels_transform:(fun opt ->
         stash := Some opt;
         Sched.default_schedule ~facts:(Context.backend_facts ctx)

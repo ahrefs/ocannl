@@ -176,8 +176,11 @@ let () =
   let rk = TDSL.range 6 in
   let%op tk = rk ++ "k=>k2" in
   let positions = TDSL.outer_sum "ijl;kl=>ijkl" (TDSL.outer_sum "il;jl=>ijl" ti tj ()) tk () in
-  Train.set_materialized tk.value;
-  let ctx = Train.forward_once ctx positions in
+  let ctx =
+    Train.forward_once
+      ~requests:[ (ti.value, Observe); (tk.value, Materialize); (tk.value, Observe) ]
+      ctx positions
+  in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx positions;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx ti;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx tk

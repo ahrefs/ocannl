@@ -23,11 +23,7 @@ let leaf ~o ~base () =
     ~batch_dims:[] ~input_dims:[] ~output_dims:o ()
 
 let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
-
-let values t =
-  Train.set_materialized t.Tensor.value;
-  Context.get_values (Train.forward_once (Context.auto ()) t) t.Tensor.value
-
+let values t = Context.get_values (Train.forward_once (Context.auto ()) t) t.Tensor.value
 let show_dims ds = String.concat ~sep:"x" (List.map ds ~f:Int.to_string)
 
 (* [make] builds the operation; the case claims its dimensions and its values. *)
@@ -104,8 +100,11 @@ let () =
       in
       let y = TDSL.einmax1 "__ => 0" x () in
       let grad = (Option.value_exn ~here:[%here] x.Tensor.diff).Tensor.grad in
-      Train.set_materialized grad;
-      let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) y in
+      let ctx =
+        Train.update_once
+          ~requests:[ (grad, Materialize); (grad, Observe) ]
+          ~output_cd_file:false (Context.auto ()) y
+      in
       pf_close "einmax1 \"__ => 0\" backward: only the maximum of x(2x3) receives the gradient"
         (Context.get_values ctx grad)
         (Array.map cells ~f:(fun c -> if Float.equal c 5. then 1. else 0.))

@@ -18,10 +18,7 @@ open Operation.DSL_modules
 open Verdict.Claims
 
 let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
-
-let values t =
-  Train.set_materialized t.Tensor.value;
-  Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
+let values t = Context.get_values (Train.forward_once (Context.cpu ()) t) t.Tensor.value
 
 let make_2d ~transposed ~n ~m f =
   let dims = if transposed then [ m; n ] else [ n; m ] in

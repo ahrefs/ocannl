@@ -140,7 +140,7 @@ HERE: test/einsum/test_max_pool2d.ml:84:21
 Testing max_pool2d preserves channel dimension...
 Input shape: 4x4x3
 Expected output shape: 2x2x3 (channels preserved)
-HERE: test/einsum/test_max_pool2d.ml:106:21
+HERE: test/einsum/test_max_pool2d.ml:104:21
 ┌────────────────────────────────────────┐
 │[5]: @^=>+_max_pool2d shape 0:2,1:2,2:3 │
 │┌──────┬───────────────────────────┐    │
@@ -163,11 +163,11 @@ Expected max pool output: [[9, 8], [7, 6]]
 Expected loss (sum): 9 + 8 + 7 + 6 = 30
 Backprop completed successfully!
 HERE: test/einsum/test_max_pool2d.ml:173:21
-[9]: =>_loss shape 0:1  <not-in-context: needs loss>
+[9]: =>_loss shape 0:1  <not-computed>
 grad_=>_loss <not-computed>
 HERE: test/einsum/test_max_pool2d.ml:174:21
 [0]: x shape 0:4,1:4,2:1  <not-in-context: needs x>
-grad_x <not-in-context: needs x.grad>
+grad_x <not-computed>
 Testing max_pool2d with use_padding=true (stride=2, window=3)...
 pool reads its operand directly (no copy): true
 operand padding unforced before compilation: true

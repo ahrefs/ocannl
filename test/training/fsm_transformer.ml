@@ -121,7 +121,6 @@ let () =
   let%op loss = neg (log output_probs) in
   let%op batch_loss = (loss ++ "...|... => |->0") /. !..total_tokens in
 
-  Train.every_non_literal_materialized batch_loss;
   let update = Train.grad_update batch_loss in
   let steps = epochs * n_batches in
   let%op learning_rate = 0.2 *. ((1.5 *. !..steps) - !@step_n) /. !..steps in
@@ -148,14 +147,16 @@ let () =
   (* === Compile === *)
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings batch_loss in
-  Train.set_materialized input_batch.value;
-  Train.set_materialized target_batch.value;
-  Train.set_materialized infer_logits.value;
-  Train.set_materialized infer_input.value;
   (* Compile the training routine. This adds all training nodes (including the shared mask constant)
      to the context via Context.compile. *)
   let train_comp = Asgns.sequence [ update; sgd ] in
-  Set.iter (Asgns.guess_materialized train_comp.Asgns.asgns) ~f:Train.set_materialized;
+  let train_comp =
+    let requests = Train.materialize_non_literals ~comp:train_comp batch_loss in
+    Asgns.with_requests
+      (Set.fold (Asgns.guess_materialized train_comp.Asgns.asgns) ~init:requests ~f:(fun acc tn ->
+           (tn, Ir.Tnode.Materialize) :: acc))
+      train_comp
+  in
   (* Tune the step schedule empirically. [rounds:0] keeps only the preset seed candidates, which all
      preserve reduction order — the trained values are schedule-invariant, so this file's expected
      output stays deterministic no matter which seed wins. [timing_ctx] gives the tuner a scratch
@@ -169,7 +170,12 @@ let () =
   (* Compile the inference routine using the context from training compilation, which already
      contains the mask constant and all model weight buffers. This is forward-only: no backprop, no
      SGD update. *)
-  Set.iter (Asgns.guess_materialized infer_comp.Asgns.asgns) ~f:Train.set_materialized;
+  let infer_comp =
+    Asgns.with_requests
+      (Set.fold (Asgns.guess_materialized infer_comp.Asgns.asgns) ~init:[] ~f:(fun acc tn ->
+           (tn, Ir.Tnode.Materialize) :: (tn, Ir.Tnode.Observe) :: acc))
+      infer_comp
+  in
   (* The mask constant is embedded in the training compilation but not in the inference compilation
      (because consume_forward_code builds embedded_nodes independently for each tensor). Add mask to
      the inference comp's embedded_nodes so Context.compile treats it as an embedded constant rather
@@ -182,7 +188,6 @@ let () =
   let open Operation.At in
   let step_ref = IDX.find_exn sgd_step.Context.bindings step_n in
   step_ref := 0;
-  Train.set_materialized batch_loss.value;
 
   (* === Training loop === Per-token random baseline: ln(8) ≈ 2.08, epoch sum ≈ 2.08 * n_batches ≈
      16.6. Optimal loss for binary FSM: ln(2) ≈ 0.693 per token, epoch sum ≈ 5.5. *)

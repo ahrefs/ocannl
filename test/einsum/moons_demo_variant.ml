@@ -40,10 +40,34 @@ let () =
   let%op scalar_loss = (margin_loss ++ "...|... => |->0") /. !..batch_size in
   let update = Train.grad_update scalar_loss in
   let%op learning_rate = 0.1 *. ((2 *. !..len) - !@step_n) /. !..len in
-  Train.set_materialized learning_rate.value;
   let sgd = Train.sgd_update ~learning_rate ~weight_decay scalar_loss in
-  let ctx = Train.init_params ctx bindings scalar_loss in
-  let _, sgd_routine = Train.to_routine ctx bindings (Asgns.sequence [ update; sgd ]) in
+  (* The printed tree includes the inputs to both Threefry rounds in each parameter initializer.
+     Request those inputs without forcing the round outputs out of scratch. *)
+  let init = Tensor.init_params scalar_loss in
+  let requests =
+    Asgns.fold_leaves init.asgns ~init:[] ~f:(fun acc -> function
+      | Asgns.Accum_op
+          {
+            rhs =
+              Binop
+                {
+                  op = Threefry4x32_light | Threefry4x32_crypto;
+                  rhs1 = Node key;
+                  rhs2 = Node counter;
+                };
+            _;
+          } ->
+          (key, Tn.Observe) :: (counter, Tn.Observe) :: acc
+      | _ -> acc)
+  in
+  let ctx, initialize = Train.to_routine ~requests ctx IDX.empty init in
+  let ctx = Context.run ctx initialize in
+  let _, sgd_routine =
+    Train.to_routine
+      ~requests:[ (learning_rate.value, Materialize) ]
+      ctx bindings
+      (Asgns.sequence [ update; sgd ])
+  in
   (* Skipping over the training loop, not needed for the test: one step, at the first batch and step
      0. *)
   IDX.find_exn sgd_routine.Context.bindings batch_n := 0;

@@ -19,9 +19,9 @@ let test_max_pool2d_basic () =
   let%op output = max_pool2d () input in
 
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized output.value;
-  let ctx = Train.forward_once ctx output in
+  let ctx =
+    Train.forward_once ~requests:[ (input.value, Materialize); (input.value, Observe) ] ctx output
+  in
 
   printf "Input shape: 4x4x1\n%!";
   printf "Window size: 2x2\n%!";
@@ -46,9 +46,9 @@ let test_max_pool2d_window3 () =
   let%op output = max_pool2d ~stride:2 ~window_size:3 () input in
 
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized output.value;
-  let ctx = Train.forward_once ctx output in
+  let ctx =
+    Train.forward_once ~requests:[ (input.value, Materialize); (input.value, Observe) ] ctx output
+  in
 
   printf "Input shape: 7x7x2\n%!";
   printf "Window size: 3x3\n%!";
@@ -72,9 +72,9 @@ let test_max_pool2d_output_dim_1 () =
   let%op output = max_pool2d ~stride:2 ~window_size:3 () input in
 
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized output.value;
-  let ctx = Train.forward_once ctx output in
+  let ctx =
+    Train.forward_once ~requests:[ (input.value, Materialize); (input.value, Observe) ] ctx output
+  in
 
   printf "Input shape: 3x3x1\n%!";
   printf "Window size: 3x3\n%!";
@@ -97,9 +97,7 @@ let test_max_pool2d_channels () =
   let%op output = max_pool2d () input in
 
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized output.value;
-  let ctx = Train.forward_once ctx output in
+  let ctx = Train.forward_once ~requests:[ (input.value, Materialize) ] ctx output in
 
   printf "Input shape: 4x4x3\n%!";
   printf "Expected output shape: 2x2x3 (channels preserved)\n%!";
@@ -160,9 +158,11 @@ let test_max_pool2d_backprop () =
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  Train.set_materialized loss.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] input.diff).grad;
-  ignore (Train.update_once ~output_cd_file:false ctx loss);
+  let input_grad = (Option.value_exn ~here:[%here] input.diff).grad in
+  ignore
+    (Train.update_once
+       ~requests:[ (input_grad, Materialize); (input_grad, Observe) ]
+       ~output_cd_file:false ctx loss);
 
   printf "Input shape: 4x4x1\n%!";
   printf "Window size: 2x2\n%!";
@@ -227,9 +227,7 @@ let test_max_pool2d_padded () =
   Verdict.p "operand padding unforced before compilation"
     (not (Lazy.is_val pre.value.Ir.Tnode.padding));
   let ctx = Context.auto () in
-  Train.set_materialized pre.value;
-  Train.set_materialized output.value;
-  let ctx = Train.forward_once ctx output in
+  let ctx = Train.forward_once ~requests:[ (pre.value, Materialize) ] ctx output in
   (* The clamp replaces the margin demand: the operand commits no padding. *)
   printf "operand committed padding = %s\n%!" (padding_to_string pre.value);
   check_padded_values ctx output
@@ -246,8 +244,6 @@ let test_max_pool2d_padded_locked_data () =
   Verdict.p "data node layout committed at creation" (Lazy.is_val input.value.Ir.Tnode.padding);
   let%op output = max_pool2d ~stride:2 ~window_size:3 ~use_padding:true () input in
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
   Verdict.p "clamped pool on a locked-layout data node accepted, stays unpadded"
     (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
@@ -259,8 +255,6 @@ let test_max_pool2d_padded_locked_data_copy () =
   let input = make_wrapped_negative_input () in
   let%op output = Nn_blocks.max_pool2d_copy ~stride:2 ~window_size:3 ~use_padding:true () input in
   let ctx = Context.auto () in
-  Train.set_materialized input.value;
-  Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
   Verdict.p "max_pool2d_copy: data node stays unpadded"
     (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
@@ -291,11 +285,8 @@ let test_max_pool2d_conflicting_consumers () =
   let expected_pool = [| 10.; 11.; 14.; 15.; 26.; 27.; 30.; 31. |] in
   let run_shared tag shared conv_branch pool_branch =
     let ctx = Context.auto () in
-    Train.set_materialized shared.Tensor.value;
-    Train.set_materialized conv_branch.Tensor.value;
-    Train.set_materialized pool_branch.Tensor.value;
     (* [conv_branch] embeds [shared]'s computation, so it compiles (and runs) first. *)
-    let ctx = Train.forward_once ctx conv_branch in
+    let ctx = Train.forward_once ~requests:[ (shared.Tensor.value, Materialize) ] ctx conv_branch in
     let ctx = Train.forward_once ctx pool_branch in
     printf "%s: shared tensor carries the conv's committed margins: %s\n%!" tag
       (padding_to_string shared.Tensor.value);
@@ -334,8 +325,7 @@ let test_max_pool2d_signed_zero () =
         NTDSL.init ~l:"negative_zero" ~prec:Ir.Ops.single ~o:[ 2; 2; 1 ] ~f:(fun _ -> -0.0) ()
       in
       let output = max_pool2d () input in
-      Train.set_materialized input.value;
-      let ctx = Train.forward_once ctx output in
+      let ctx = Train.forward_once ~requests:[ (input.value, Materialize) ] ctx output in
       let pooled = Context.get_value ctx output.value [| 0; 0; 0 |] in
       eprintf "cc max_pool2d signed-zero result = %s (not part of the golden)\n%!"
         (Test_utils.hex_float pooled);

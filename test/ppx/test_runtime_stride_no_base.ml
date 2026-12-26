@@ -72,7 +72,6 @@ let check_cd_assign label ~stride ~expected build =
   Tensor.unsafe_reinitialize ();
   let a = mk_input () in
   let out = NTDSL.term ~label:[ "out" ] () in
-  Ocannl.Train.set_materialized out.Tensor.value;
   let comp = build out a stride in
   let ctx, routine = Ocannl.Train.to_routine (Context.cpu ()) Ir.Indexing.Empty comp in
   Ocannl.Train.run ctx routine;
