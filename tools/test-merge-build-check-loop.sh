@@ -143,6 +143,9 @@ FAKEFW
 
   # 4. Mixed needs: live loop admits runtest + train-, while linux:* needs still require a linux-shell receipt.
   fixture ls-mixed
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-one.sh"
+  printf '#!/bin/sh\n:\n' >"$R/tools/test-two.sh"
+  commit_on base && git -C "$R" branch -f side HEAD
   first x.ml && commit_on base
   git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side
   ls_mixed_head=$(git -C "$R" rev-parse HEAD)
