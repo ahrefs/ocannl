@@ -151,11 +151,6 @@ class StockTiming(NamedTuple):
     def uses_seeded_plan(self, label):
         return uses_seeded_plan(self.plan, label)
 
-    def seeded_plan(self):
-        if uses_seeded_plan(self.plan, "seeded"):
-            return self.plan
-        return unique_seeded_plan(self.times)
-
 
 class SeedCheck(NamedTuple):
     status: str  # "ok", "absent", "unknown_timed", "mismatch"
@@ -182,7 +177,7 @@ def check_listing_seed(seed, stock, has_seeded_row):
     """Compare a listing's `rank-site: seed` identity against the timed stock plan.
 
     Checks only `seed` (from `listing_seed`), `stock.plan`, `stock.uses_preset("seeded")`,
-    and `stock.seeded_plan()`. Returns SeedCheck(status, listed, timed) where status is:
+    and `unique_seeded_plan(stock.times)`. Returns SeedCheck(status, listed, timed) where status is:
     - "ok": no check needed (no census plan and no seeded row), or `seed` matches the timed plan
       (`"none"` for a configured `F_preset[...]` fallback, full `F_seeded[...]` label otherwise).
     - "absent": a check applies and the listing has no `rank-site: seed` record (`seed is None`).
@@ -194,7 +189,7 @@ def check_listing_seed(seed, stock, has_seeded_row):
         return SeedCheck("ok", seed, None)
     # A plan that changed nothing is None to seeded_plan, but the timing census
     # names the configured preset. Its readings still come from preset-digest.
-    timed = stock.plan or stock.seeded_plan()
+    timed = stock.plan or unique_seeded_plan(stock.times)
     if seed is None:
         return SeedCheck("absent", None, timed)
     if timed is None:
@@ -635,6 +630,8 @@ def main():
             print(f"{name}: joined={len(joined)} (fewer than two remaining candidates;"
                   " no pairs to compare)")
             report_ok = report_pick(name, path, stock.times, stock, required=False) and report_ok
+            # Keep this arm in results so the first requested arm remains the comparison baseline.
+            results.append((name, set(), set()))
             continue
         pairs = list(decided_pairs(joined, args.band))
         right = {p for p in pairs if joined[p[0]][1] < joined[p[1]][1]}

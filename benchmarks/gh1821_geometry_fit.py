@@ -31,7 +31,9 @@ Usage: gh1821_geometry_fit.py OUT [--arm ARM] [--multiprocessors P] [--warp W] [
         a configured `F_preset[...]` fallback) refuses the fit with `seeded_plan_mismatch` (exit 2,
         no stdout). When the record is absent (pre-staging#3085 archives) or the stock side has no
         census and no unique `F_seeded[...]` row, a cell's `seeded` row is left out (never joined
-        silently) and `seeded_plan_unverified` says so on stdout once all cells load cleanly.
+        silently) and `seeded_plan_unverified` says so on stdout once all cells load cleanly (or on
+        stderr beside the refusal if the omission leaves fewer than two candidates or no admitted
+        candidates).
   --arm the listing to re-score (default `shipped`): the fill-only reference F, i.e. scored with no
         staged-copy term and a continuous fill (`shipped` before gh-ocannl-1821 on CUDA; `noocc`
         on HIP, whose shipped listing carries an occupancy factor).
@@ -146,9 +148,9 @@ def load(out, arm, *, notes=None):
                 f"{cell}: seeded_plan_mismatch listed={seed_check.listed!r}"
                 f" timed={seed_check.timed!r} in {listing}")
         allow_seeded = seed_check.status == "ok"
-        note = format_seed_omission(cell, seed_check, "seeded" in explain)
-        if note is not None and notes is not None:
-            notes.append(note)
+        omitted_note = format_seed_omission(cell, seed_check, "seeded" in explain)
+        if omitted_note is not None and notes is not None:
+            notes.append(omitted_note)
         rows = []
         for pos, label in enumerate(explain):
             if label == "seeded" and not allow_seeded:
@@ -167,11 +169,12 @@ def load(out, arm, *, notes=None):
                          "adm": explain[label][1], "kernels": ks,
                          "geo": tuple(map(int, g.groups()[:5])) if g else None,
                          "bgrid": bool(g and g.group(6)), "coal": bool(g and g.group(7))})
+        omitted_suffix = f" ({omitted_note})" if omitted_note is not None else ""
         if len(rows) < 2:
-            raise ValueError(f"{cell}: fewer than two candidates join")
+            raise ValueError(f"{cell}: fewer than two candidates join{omitted_suffix}")
         if not any(r["adm"] for r in rows):
             # An empty admitted+coalesced pick set has no pick to judge and no spread source.
-            raise ValueError(f"{cell}: no admitted candidates join")
+            raise ValueError(f"{cell}: no admitted candidates join{omitted_suffix}")
         # The seeded plan borrows the geometry of a leaf whose main kernel matches its own.
         for r in rows:
             if r["geo"] is None and r["kernels"]:

@@ -341,19 +341,32 @@ class SeedIdentityTest(unittest.TestCase):
                 + explain_with_kernels("seeded", "0.750000")
                 + explain_with_kernels("W_sketch[a]", "1.250000")
             )
-            # Dropping seeded from a 2-row arm reports the mismatch and lack of pairs without
-            # suppressing the valid matching arm.
+            two_match_inv = Path(d) / "two_match_inv.out"
+            two_match_inv.write_text(
+                f'rank-site: seed site=wgrad seeded_label="{SCALAR_SEED}"\n'
+                + explain_with_kernels("seeded", "1.500000")
+                + explain_with_kernels("W_sketch[a]", "0.500000")
+            )
+            # Dropping seeded from a 2-row FIRST arm keeps that arm as the comparison baseline
+            # (later arms compare against it with 0 common pairs, never silently against each other).
             res = self.run_cmd(
-                SCRIPT, tsv, f"notxn={two_mismatch}", f"shipped={two_match}",
+                SCRIPT, tsv,
+                f"ceilings={two_mismatch}", f"nofill={two_match}", f"shipped={two_match_inv}",
                 "--census", census, status=0)
             self.assertEqual(res.stderr, "")
             self.assertIn(
-                f"notxn: seeded_plan_mismatch listed={MATRIX_SEED!r} timed={SCALAR_SEED!r}"
+                f"ceilings: seeded_plan_mismatch listed={MATRIX_SEED!r} timed={SCALAR_SEED!r}"
                 " (seeded row omitted; figures cover remaining rows)", res.stdout)
             self.assertIn(
-                "notxn: joined=1 (fewer than two remaining candidates; no pairs to compare)",
+                "ceilings: joined=1 (fewer than two remaining candidates; no pairs to compare)",
                 res.stdout)
-            self.assertIn("shipped: joined=2 decided_pairs=1 ordered_right=1 (100.0%)", res.stdout)
+            self.assertIn("nofill: joined=2 decided_pairs=1 ordered_right=1 (100.0%)", res.stdout)
+            self.assertIn("shipped: joined=2 decided_pairs=1 ordered_right=0 (0.0%)", res.stdout)
+            self.assertIn("nofill against ceilings: common_decided=0 regressions=0 improvements=0",
+                          res.stdout)
+            self.assertIn("shipped against ceilings: common_decided=0 regressions=0 improvements=0",
+                          res.stdout)
+            self.assertNotIn("against nofill", res.stdout)
 
             # Without a census and with zero or multiple F_seeded rows in the stock TSV, the stock
             # seed is unknown (unverified, not a mismatch) in both gh1442 and gh1821.
@@ -471,7 +484,8 @@ class SeedIdentityTest(unittest.TestCase):
             self.assertEqual(res.stdout, "")
             self.assertIn(f"{cell2}: seeded_plan_mismatch", res.stderr)
 
-        # Absent seed record leaving < 2 candidates refuses with exit 2 and no stdout.
+        # Absent seed record leaving < 2 candidates refuses with exit 2, empty stdout, and
+        # preserves the seeded_plan_unverified diagnosis on stderr.
         with tempfile.TemporaryDirectory() as d:
             cell, _, _ = self.write_stock_fixture(d, preset=False, with_census=True)
             (Path(d) / f"{cell}_shipped.out").write_text(
@@ -481,6 +495,21 @@ class SeedIdentityTest(unittest.TestCase):
             res = self.run_cmd(GEO_SCRIPT, d, status=2)
             self.assertEqual(res.stdout, "")
             self.assertIn(f"{cell}: fewer than two candidates join", res.stderr)
+            self.assertIn(f"{cell}: seeded_plan_unverified timed={SCALAR_SEED!r}", res.stderr)
+
+        # Absent seed record removing the only admitted candidate refuses with exit 2, empty
+        # stdout, and preserves the seeded_plan_unverified diagnosis on stderr.
+        with tempfile.TemporaryDirectory() as d:
+            cell, _, _ = self.write_stock_fixture(d, preset=False, with_census=True)
+            (Path(d) / f"{cell}_shipped.out").write_text(
+                explain_with_kernels("seeded", "0.750000", admitted="true")
+                + explain_with_kernels("W_sketch[a]", "1.250000", admitted="false")
+                + explain_with_kernels("W_sketch[b]", "2.500000", admitted="false")
+            )
+            res = self.run_cmd(GEO_SCRIPT, d, status=2)
+            self.assertEqual(res.stdout, "")
+            self.assertIn(f"{cell}: no admitted candidates join", res.stderr)
+            self.assertIn(f"{cell}: seeded_plan_unverified timed={SCALAR_SEED!r}", res.stderr)
 
         # Duplicate and malformed seed records refuse with exit 2 and no stdout.
         for tag, seeds in (("dup", [SCALAR_SEED, SCALAR_SEED]), ("empty", [""]), ("missing", [None])):
