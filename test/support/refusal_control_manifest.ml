@@ -592,7 +592,7 @@ let raw_entries =
         "[scanner-refusal:a83ec7419ab530468bb3d4143c8c8576] raw text shows";
         "[scanner-refusal:28c35655d1568c3c11bdc1893d8847fa] raw text runs";
         "[scanner-refusal:929a18d24ebaad373970a360298e3b88] raw text runs";
-        "[scanner-refusal:328553bf93b184a97ab7d44d97c369a4] exempted sites that";
+        "[scanner-refusal:46eae3ebf89569abd62e2241a4136f12] exempted sites that";
         "[scanner-refusal:c4c555263d62473311fe0cfc7f769958] stanza inline-test library";
         "[scanner-refusal:bdc9f2c15b8f17359eec6d359dfefbdd] that floor applies";
       ] );
@@ -1336,7 +1336,7 @@ let raw_direct_evidence =
       "config_dep_completeness refuses a tree built to trip its refusals, exiting 1: true" );
     ( "config_dep_completeness.ml:332abda7feebdaa6c1c10670865ea5c6",
       "config_dep_completeness refuses a tree built to trip its refusals, exiting 1: true" );
-    ( "config_dep_completeness.ml:328553bf93b184a97ab7d44d97c369a4",
+    ( "config_dep_completeness.ml:46eae3ebf89569abd62e2241a4136f12",
       "config_dep_completeness refuses a tree built to trip its refusals, exiting 1: true" );
     ( "config_dep_completeness.ml:3e9cd231a7db9663f3ceba5ab3891105",
       "config_dep_completeness refuses a tree built to trip its refusals, exiting 1: true" );

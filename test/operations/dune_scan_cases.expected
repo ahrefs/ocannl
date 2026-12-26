@@ -345,11 +345,16 @@ ok: resolution -- the repository root's config is never in reach
 ok: resolution -- a checked-in config needs the ambient record beside it
 ok: resolution -- the shared configuration's own producer is checked
 ok: resolution -- an exemption spent, one gone stale by declaring the dep, one naming nothing
+ok: resolution -- a rule exemption does not exempt a same-named test stanza
 ok: resolution -- a reader on an exempt canary's alias is not exempt
 ok: resolution -- a canary that moves directory leaves its exemption stale
 ok: resolution -- a shell action needs an exemption and an isolating sandbox
 ok: resolution -- what the scan cannot read is accepted only with the dep
 ok: resolution -- inline tests and tests are held to the same dep
+ok: resolution -- a test exemption spent, one gone stale by declaring the dep, one naming nothing, and one unlisted test still refused
+ok: resolution -- a plural tests stanza is exempted only as its whole site, never by one member
+ok: resolution -- a test exemption does not exempt a rule running %{bin:<name>} or a chdir'd test from another directory, while a chdir'd exempt test stays exempt and its helper rule stays refused
+ok: resolution -- an inline-test library cannot spend a test exemption
 ok: resolution -- a tree with no ambient producer is reported
 ok: resolution -- a producer that records the environment but not the host is reported
 config_dep_completeness refuses a tree built to trip its refusals, exiting 1: true
@@ -372,7 +377,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:e11f1dd0ebe8035f6b6bb919c904e611] this check cannot
   [scanner-refusal:e20c1b4ad3881b8147939aef02357ab2] classification for and
   [scanner-refusal:332abda7feebdaa6c1c10670865ea5c6] does not declare
-  [scanner-refusal:328553bf93b184a97ab7d44d97c369a4] exempted sites that
+  [scanner-refusal:46eae3ebf89569abd62e2241a4136f12] exempted sites that
 Catalogue-only: direct failures no control executes (reasons in `raw_catalogue_only`):
   [scanner-refusal:c35e7bf895b2bfc334caa198f2db4c83] raw text shows
   [scanner-refusal:a83ec7419ab530468bb3d4143c8c8576] raw text shows

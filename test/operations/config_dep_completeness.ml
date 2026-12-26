@@ -48,8 +48,8 @@
    An `(executable)` no rule runs is structurally not a site and needs no exemption: that is how the
    diagnostic and tutorial executables (`bench_circles_step`, `gpt2_generate`, the `@slow` runners'
    companions) stay off this list without anyone maintaining one. What does need an exemption is a
-   rule that runs something this scan cannot vouch for, and those are named below with their
-   reasons.
+   rule or test stanza that runs something this scan cannot vouch for or that reads no
+   configuration, and those are named below with their reasons.
 
    This file reads the repository and words the verdicts; deciding them is
    [Test_scan.Config_dep_resolution.analyze], which takes the tree as data so that `dune_scan_cases`
@@ -143,6 +143,21 @@ let exempt_sites =
     (orchestrator_site ^ ", %{shell_drivers}", orchestrator_reason);
   ]
 
+(* `(test)`/`(tests)` stanzas whose executable reads no configuration (gh-ocannl-3030). Keyed by
+   "<declaring dir>:<stanza name>" and kept separate from [exempt_sites] so neither a rule running
+   `%{bin:<name>}` nor a same-named test `chdir`'d from another directory can inherit an entry. *)
+let exempt_tests =
+  [
+    ( "test/operations:shape_private_compile_control",
+      "invokes ocamlc on interface and in-file-seal snippets (gh-ocannl-3030); links only base, \
+       stdio, compiler-libs.common and compile_control (fresh_process, arrayjit.verdict, unix) -- \
+       no arrayjit.utils or configuration reader" );
+    ( "test/operations:terminal_slice_compile_control",
+      "invokes ocamlc on Tensor, Shape and Ir interface snippets (gh-ocannl-3030); links only base \
+       and compile_control (stdio, unix, fresh_process, arrayjit.verdict) -- no arrayjit.utils or \
+       configuration reader" );
+  ]
+
 module Resolution = Test_scan.Config_dep_resolution
 
 let () =
@@ -171,7 +186,8 @@ let () =
      from the filesystem, so `config_dep_resolution_cases` pins it on synthetic trees
      (gh-ocannl-603). What stays here is turning its verdicts into refusals and tallies. *)
   let report =
-    Resolution.analyze ~exemption_keys:(List.map exempt_sites ~f:fst)
+    Resolution.analyze ~test_exemption_keys:(List.map exempt_tests ~f:fst)
+      ~exemption_keys:(List.map exempt_sites ~f:fst)
       ~config_files:(List.map (of_basename Scan.config_file) ~f:fst)
       dune_files
   in
@@ -338,15 +354,22 @@ let () =
             Poly.equal r.Resolution.site.Scan.kind kind
             && not (Poly.equal r.Resolution.verdict Resolution.Exempt))
       in
-      let exempted =
+      let exempted_rules =
         List.filter file.Resolution.sites ~f:(fun r ->
-            Poly.equal r.Resolution.verdict Resolution.Exempt)
+            Poly.equal r.Resolution.verdict Resolution.Exempt
+            && not (Poly.equal r.Resolution.site.Scan.kind Scan.Test))
       in
-      let exempt_names =
-        List.map exempted ~f:(fun r -> r.Resolution.site.Scan.name)
+      let exempted_tests =
+        List.filter file.Resolution.sites ~f:(fun r ->
+            Poly.equal r.Resolution.verdict Resolution.Exempt
+            && Poly.equal r.Resolution.site.Scan.kind Scan.Test)
+      in
+      let names_of sites =
+        List.map sites ~f:(fun r -> r.Resolution.site.Scan.name)
         |> List.dedup_and_sort ~compare:String.compare
         |> String.concat ~sep:", "
       in
+      let exempted = exempted_rules @ exempted_tests in
       (* The golden holds which KINDS a dune file has, not how many of each: a tally there made
          every test added anywhere in the repository churn this file, and put a single hot line in
          the way of every parallel branch (gh-ocannl-665). What blindness costs is still visible --
@@ -358,7 +381,8 @@ let () =
           (tally Scan.Test, "tests");
           (tally Scan.Inline_tests, "inline-test libraries");
           (tally Scan.Runs_executable, "exe-running rules");
-          (List.length exempted, "exempt rules (" ^ exempt_names ^ ")");
+          (List.length exempted_rules, "exempt rules (" ^ names_of exempted_rules ^ ")");
+          (List.length exempted_tests, "exempt tests (" ^ names_of exempted_tests ^ ")");
         ]
         |> List.filter_map ~f:(fun (n, what) -> if n = 0 then None else Some what)
       in
@@ -373,11 +397,15 @@ let () =
           file.Resolution.inline_floor (tally Scan.Runs_executable) file.Resolution.run_floor
           (List.length exempted)
         :: !inventory);
-  let stale = report.Resolution.stale_exemptions in
+  let stale =
+    report.Resolution.stale_exemptions
+    @ List.map report.Resolution.stale_test_exemptions ~f:(fun key -> "test " ^ key)
+  in
   if not (List.is_empty stale) then
     fail
       (Printf.sprintf
-         "exempted sites that no rule runs any more -- drop them from the exemption list: %s"
+         "exempted sites that no rule or test runs any more -- drop them from the exemption list: \
+          %s"
          (String.concat ~sep:", " stale));
   (* The reviewable part: an exemption is a claim about what an executable links, which no scan can
      check, so it is printed rather than merely held. *)
@@ -393,17 +421,19 @@ let () =
     (String.concat ~sep:", " Scan.inert_actions);
   printf
     "\n\
-     The ambient environment (gh-ocannl-1149) reaches a run through a copy of %s, which every rule \
-     depending on it in these directories reads: %s; or through `%s` itself, depended on beside a \
-     configuration checked in, copied from %s into: %s.\n"
+     The ambient environment (gh-ocannl-1149) reaches a run through a copy of %s, which every \
+     stanza depending on it in these directories reads: %s; or through `%s` itself, depended on \
+     beside a configuration checked in, copied from %s into: %s.\n"
     Resolution.ambient_config_source
     (String.concat ~sep:", " report.Resolution.ambient_config_dirs)
     Scan.ambient_file Resolution.ambient_home
     (String.concat ~sep:", "
        (List.filter report.Resolution.ambient_record_dirs
           ~f:(Fn.non (String.equal Resolution.ambient_home))));
-  printf "\nExempt from the dependency, running an executable that reads no configuration:\n";
+  printf "\nExempt rules, running an executable that reads no configuration:\n";
   List.iter exempt_sites ~f:(fun (key, why) -> printf "  %s -- %s\n" key why);
+  printf "\nExempt `(test)`/`(tests)` stanzas whose executable reads no configuration:\n";
+  List.iter exempt_tests ~f:(fun (key, why) -> printf "  %s -- %s\n" key why);
   let count kind = Option.value (Hashtbl.find counts kind) ~default:0 in
   (* Not a golden line: stderr is where a number that moves with every added test can be read
      without being diffed (gh-ocannl-665). A `(test)` stanza diffs stdout only. *)

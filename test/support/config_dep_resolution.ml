@@ -110,7 +110,9 @@ type verdict =
 
 type site_report = {
   site : Scan.site;
-  key : string;  (** ["<directory the process runs in>:<name>"], what an exemption is keyed by *)
+  key : string;
+      (** ["<directory>:<name>"], what an exemption is keyed by: the execution directory for rules
+          and the declaring stanza directory for [(test)]/[(tests)] stanzas *)
   directory : string;  (** the directory the process runs in, repository-relative *)
   nearest : string option;  (** {!nearest_config} of [directory] *)
   needs_isolating_sandbox : bool;
@@ -147,7 +149,8 @@ type report = {
   ambient_record_dirs : string list;
       (** where {!ambient_record_source} is in reach, [ambient_home] included *)
   files : file_report list;
-  stale_exemptions : string list;  (** exemption keys no site spent *)
+  stale_exemptions : string list;  (** rule exemption keys no rule site spent *)
+  stale_test_exemptions : string list;  (** test exemption keys no [(test)]/[(tests)] site spent *)
 }
 
 let string_set = Set.of_list (module String)
@@ -209,10 +212,13 @@ let tally_of keys =
     ~init:(Map.empty (module String))
     ~f:(fun counts key -> Map.update counts key ~f:(fun n -> 1 + Option.value n ~default:0))
 
-(** [analyze ~exemption_keys ~config_files dune_files]: [dune_files] are [(path, content)] pairs and
-    [config_files] paths, all repository-relative; [exemption_keys] are the {!site_report.key}s a
-    site may spend instead of declaring the config. *)
-let analyze ~exemption_keys ~config_files dune_files =
+(** [analyze ?test_exemption_keys ~exemption_keys ~config_files dune_files]: [dune_files] are
+    [(path, content)] pairs and [config_files] paths, all repository-relative; [exemption_keys] are
+    the rule {!site_report.key}s a rule site may spend instead of declaring the config, and
+    [test_exemption_keys] are the declaring-directory {!site_report.key}s a [(test)]/[(tests)] site
+    may spend. Keeping the two sets disjoint prevents a rule running [%{bin:<name>}] or a same-named
+    test [chdir]'d from another directory from inheriting a test exemption. *)
+let analyze ?(test_exemption_keys = []) ~exemption_keys ~config_files dune_files =
   let dune_files =
     List.dedup_and_sort dune_files ~compare:(fun (a, _) (b, _) -> String.compare a b)
   in
@@ -256,7 +262,9 @@ let analyze ~exemption_keys ~config_files dune_files =
     Set.add (copied_from Scan.ambient_file ambient_record_source) ambient_home
   in
   let exemptions = string_set exemption_keys in
+  let test_exemptions = string_set test_exemption_keys in
   let spent = ref (Set.empty (module String)) in
+  let spent_tests = ref (Set.empty (module String)) in
   let files =
     List.map dune_files ~f:(fun (dune_file, content) ->
         let dir = Stdlib.Filename.dirname dune_file in
@@ -268,7 +276,17 @@ let analyze ~exemption_keys ~config_files dune_files =
         let sites =
           List.map (Scan.sites content) ~f:(fun site ->
               let directory = under dir (effective site) in
-              let key = directory ^ ":" ^ site.Scan.name in
+              let kind = site.Scan.kind in
+              (* Rules are keyed by execution directory; `(test)`/`(tests)` stanzas are keyed by
+                 declaring directory so a same-named test `chdir`'d from another directory cannot
+                 inherit an exemption (gh-ocannl-3030). *)
+              let key =
+                match kind with
+                | Scan.Test -> stanza_dir site ^ ":" ^ site.Scan.name
+                | Scan.Unreadable_directory | Scan.Runs_executable | Scan.Inline_tests
+                | Scan.Unreadable_command | Scan.Unclassified_action ->
+                    directory ^ ":" ^ site.Scan.name
+              in
               let nearest = nearest_config ~has_config directory in
               let declares_config =
                 Option.exists nearest ~f:(fun nearest ->
@@ -286,20 +304,29 @@ let analyze ~exemption_keys ~config_files dune_files =
                     Set.mem ambient_record_dirs
                       (Stdlib.Filename.dirname (under (stanza_dir site) declared)))
               in
-              let kind = site.Scan.kind in
               (* An exemption is spent only where the dep is actually absent, so declaring it anyway
                  makes the entry stale and the list gets pruned rather than growing quietly. A shell
                  action needs one even where the dep is declared, since the dep cannot be shown to
-                 be the right one. *)
+                 be the right one. The closed list of exemptible kinds is [Unreadable_directory] and
+                 [Runs_executable] (from [exemption_keys]), and [Test] (from [test_exemption_keys]);
+                 [Inline_tests], [Unreadable_command], and [Unclassified_action] stay refused
+                 (gh-ocannl-3030). *)
               let exempt =
-                Set.mem exemptions key
-                &&
                 match kind with
-                | Scan.Unreadable_directory -> true
-                | Scan.Runs_executable -> not declares_config
-                | _ -> false
+                | Scan.Unreadable_directory ->
+                    let hit = Set.mem exemptions key in
+                    if hit then spent := Set.add !spent key;
+                    hit
+                | Scan.Runs_executable ->
+                    let hit = (not declares_config) && Set.mem exemptions key in
+                    if hit then spent := Set.add !spent key;
+                    hit
+                | Scan.Test ->
+                    let hit = (not declares_config) && Set.mem test_exemptions key in
+                    if hit then spent_tests := Set.add !spent_tests key;
+                    hit
+                | Scan.Inline_tests | Scan.Unreadable_command | Scan.Unclassified_action -> false
               in
-              if exempt then spent := Set.add !spent key;
               (* What the check requires is the dependency; an extra one harms nothing. So a stanza
                  the scan cannot read through matters only where the dependency is ABSENT. Except
                  when what is unknown is WHERE it runs: no dependency can be shown to build the
@@ -407,4 +434,5 @@ let analyze ~exemption_keys ~config_files dune_files =
     ambient_record_dirs = Set.to_list ambient_record_dirs;
     files;
     stale_exemptions = Set.to_list (Set.diff exemptions !spent);
+    stale_test_exemptions = Set.to_list (Set.diff test_exemptions !spent_tests);
   }
