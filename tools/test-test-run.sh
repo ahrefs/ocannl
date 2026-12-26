@@ -6,8 +6,8 @@
 #   tools/test-test-run.sh                 # every member
 #   tools/test-test-run.sh --only '^81:'   # the members holding a leg whose name matches
 #   tools/test-test-run.sh --only '#lifecycle'   # one named group of legs, wherever its legs sit
-#   tools/test-test-run.sh --subject FILE --only '^99:'   # test FILE, not tools/test-run.sh
-#   tools/test-test-run.sh --subject-rev REV --only '^99:'   # test the runner from REV
+#   tools/test-test-run.sh --subject FILE --only '^99:'   # test FILE alone (working-tree siblings)
+#   tools/test-test-run.sh --subject-rev REV --only '^99:'   # test test-run.sh and its siblings from REV
 #   tools/test-test-run.sh --members       # list the members, and run nothing
 #   tools/test-test-run.sh --list-legs     # every member's legs
 #

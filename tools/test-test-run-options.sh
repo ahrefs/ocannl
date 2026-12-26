@@ -9,7 +9,8 @@
 #   tools/test-test-run-options.sh          # run every leg of this member
 #   tools/test-test-run-options.sh --keep   # keep the temp dir for inspection
 #   tools/test-test-run-options.sh --only '^94:'   # only the legs whose names match
-#   tools/test-test-run-options.sh --subject FILE   # test FILE, not tools/test-run.sh
+#   tools/test-test-run-options.sh --subject FILE   # test FILE alone (working-tree siblings)
+#   tools/test-test-run-options.sh --subject-rev REV   # test test-run.sh and its siblings from REV
 #
 # One member of the harness of tools/test-run.sh (gh-ocannl-2002), whose
 # others `tools/test-test-run.sh --members` lists; that script runs them all,
@@ -26,8 +27,10 @@
 #   1. extraction -- the functions came out of the shipping script.
 #  1b. each Perl program the script embeds (every NAME_perl='...' in it and in
 #      the files it sources) holds no single quote and compiles under
-#      `perl -c`; a lone quote, a quoted word and an open brace planted in a
-#      copy each fail it (gh-ocannl-1945).
+#      `perl -c`, and every `$NAME_perl` expanded in the script or any listed
+#      sibling is checked; a lone quote, a quoted word, an open brace and an
+#      undefined `$missing_perl` planted in a sibling each fail it
+#      (gh-ocannl-1945, gh-ocannl-3017).
 #   2. a genuinely live group reads ALIVE (the other side of leg 4: without
 #      this, a group_alive that answered "dead" always would pass leg 4).
 #   3. a group with no members at all reads DEAD, and so does the bare signal.
@@ -290,11 +293,33 @@ perl_program_control() { # <label> <bash -n must accept it: 0|1> <why pattern> F
     report 1 "$1" "failed: ${failed:-none} (want lock_census_perl and supervisor_perl, which opens with it); lock_census_perl: ${why:-passed} (want $3)"
   fi
 }
+perl_program_missing_refs() { # <rows> <file>...: prints "NAME in FILE" for each undefined NAME_perl ref; exit 2 if no refs found
+  local rows=$1 f refs name ref_count=0 missing=
+  shift
+  for f in "$@"; do
+    [ -r "$f" ] || { printf 'unreadable file %s\n' "$f"; return 1; }
+    refs=$(grep -v '^[[:space:]]*#' "$f" | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*_perl' | tr -d '${' | sort -u || true)
+    for name in $refs; do
+      ref_count=$((ref_count + 1))
+      grep -q "^$name"$'\t' <<<"$rows" || missing="${missing:+$missing, }$name in ${f##*/}"
+    done
+  done
+  [ "$ref_count" -gt 0 ] || return 2
+  [ -z "$missing" ] || { printf '%s\n' "$missing"; return 1; }
+}
 leg_1b() {
 local l_all="each embedded Perl program of the script and of the files it sources holds no single quote and compiles under perl -c"
-local l_refs="every NAME_perl the script expands is one of the programs checked"
-local files=("$SRC") rel rows bad refs missing=
-while IFS= read -r rel; do files+=("$HERE/../$rel"); done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$SRC")
+local l_refs="every NAME_perl the script and its sourced siblings expand is one of the programs checked"
+local l_sib_nc="negative control: an undefined \$missing_perl planted in a sourced sibling fails and names the variable and file"
+local files=("$SRC") siblings rel rows bad missing refs_rc=0
+if ! siblings=$(list_sourced_siblings "$SRC" 2>&1); then
+  harness_abandon "cannot list sourced siblings of $SRC: $siblings"
+  return
+fi
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  files+=("$subject_root/$rel")
+done <<<"$siblings"
 rows=$(perl_program_verdicts "${files[@]}")
 bad=$(awk -F '\t' '$2 != "pass" { printf "%s: %s; ", $1, $3 }' <<<"$rows")
 if [ -n "$rows" ] && [ -z "$bad" ]; then
@@ -302,14 +327,13 @@ if [ -n "$rows" ] && [ -z "$bad" ]; then
 else
   report 1 "$l_all" "${bad:-no program found in ${files[*]}}"
 fi
-refs=$(grep -v '^[[:space:]]*#' "$SRC" | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*_perl' | tr -d '${' | sort -u)
-for rel in $refs; do
-  grep -q "^$rel"$'\t' <<<"$rows" || missing="$missing $rel"
-done
-if [ -n "$refs" ] && [ -z "$missing" ]; then
+missing=$(perl_program_missing_refs "$rows" "${files[@]}") || refs_rc=$?
+if [ "$refs_rc" = 0 ]; then
   report 0 "$l_refs"
+elif [ "$refs_rc" = 2 ]; then
+  report 1 "$l_refs" "the script and its sourced siblings expand no NAME_perl; the scan is broken"
 else
-  report 1 "$l_refs" "$([ -n "$refs" ] && echo "no NAME_perl=' at a line's start assigns:$missing" || echo 'the script expands no NAME_perl; the scan is broken')"
+  report 1 "$l_refs" "no NAME_perl=' at a line's start assigns: $missing"
 fi
 perl_program_control "negative control: a lone quote in a program fails it, and the program that opens with it" 0 \
   'line * holds a single quote*' 'sub census_token {' "sub census_token { # it's" || return
@@ -317,6 +341,32 @@ perl_program_control "negative control: a quoted word in a program, which bash -
   'line * holds a single quote*' 'sub census_token {' "sub 'census_token' {" || return
 perl_program_control "negative control: a program that is not Perl, which bash -n accepts, fails perl -c" 1 \
   'perl -c: *' 'sub census_token {' 'sub census_token {{' || return
+if [ "${#files[@]}" -lt 2 ]; then
+  harness_abandon "no sourced sibling listed by $SRC; cannot run sibling missing_perl control"
+  return
+fi
+local sib_src=${files[1]} sib_name=${files[1]##*/} sib_dir=$TMP/perl-sib-mutant
+local sib_comment_rc=0 sib_comment_out sib_plant_rc=0 sib_plant_out sib_i
+local sib_files=("$SRC" "$sib_dir/$sib_name")
+for ((sib_i = 2; sib_i < ${#files[@]}; sib_i++)); do
+  sib_files+=("${files[sib_i]}")
+done
+mkdir -p "$sib_dir"
+cp "$sib_src" "$sib_dir/$sib_name"
+printf '\n# %s\n' '$missing_perl' >>"$sib_dir/$sib_name"
+sib_comment_out=$(perl_program_missing_refs "$rows" "${sib_files[@]}") || sib_comment_rc=$?
+cp "$sib_src" "$sib_dir/$sib_name"
+printf '\nprintf '\''%%s\\n'\'' "$missing_perl"\n' >>"$sib_dir/$sib_name"
+sib_plant_out=$(perl_program_missing_refs "$rows" "${sib_files[@]}") || sib_plant_rc=$?
+if ! bash -n "$sib_dir/$sib_name" 2>/dev/null; then
+  report 1 "$l_sib_nc" "bash -n refuses the planted sibling mutant"
+elif [ "$sib_comment_rc" != 0 ]; then
+  report 1 "$l_sib_nc" "a commented \$missing_perl in $sib_name was not ignored (rc=$sib_comment_rc: $sib_comment_out)"
+elif [ "$sib_plant_rc" = 1 ] && [[ $sib_plant_out == *"missing_perl"* ]] && [[ $sib_plant_out == *"$sib_name"* ]]; then
+  report 0 "$l_sib_nc"
+else
+  report 1 "$l_sib_nc" "expected rc=1 naming missing_perl and $sib_name; got rc=$sib_plant_rc: ${sib_plant_out:-<empty>}"
+fi
 }
 harness_leg_run '1b: each embedded Perl program compiles and holds no quote #group-alive' leg_1b
 
@@ -2700,6 +2750,24 @@ harness_leg_run '119: inventory GPU aliases are a targets file #options' leg_119
 # the backend check, the aliases dune got, the bisect's next check), not by the
 # absence of a refusal. Two mutants control them: with every `=` arm cut each
 # `=` probe must go red, and with every slot-kind arm cut each slot probe must.
+# Option-parser files for leg 95's mutants: tools/test-run.sh plus each
+# sourced sibling listed by list_sourced_siblings that calls the named helper
+# (`opt_value`, `refuse_slot_option`, or default `opt_value|refuse_slot_option`)
+# outside comment lines.
+eq_parser_files() { # <script> <root> [helper-ere]: prints repo-relative paths of parser files
+  local script=$1 root=$2 helpers=${3:-opt_value|refuse_slot_option} siblings rel
+  siblings=$(list_sourced_siblings "$script") || return 1
+  printf 'tools/test-run.sh\n'
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [ -r "$root/$rel" ] ||
+      { printf 'sourced sibling %s is not readable under %s\n' "$rel" "$root" >&2; return 1; }
+    if grep -v '^[[:space:]]*#' "$root/$rel" |
+       grep -Eq "(^|[[:space:];|&()])($helpers)([[:space:]]|\$)"; then
+      printf '%s\n' "$rel"
+    fi
+  done <<<"$siblings"
+}
 leg_95() {
 eq_label="value options: the = form is the spaced one in every parser; an empty value is refused"
 eq_nc_label="negative control: with the = arms cut, every = probe goes red"
@@ -2802,31 +2870,51 @@ if [ -z "$sk_all" ]; then
 fi
 if [ -z "$sk_all" ]; then report 0 "$sk_label"; else report 1 "$sk_label" "$sk_all"; fi
 
-# The mutants replace the fixture's copies (bisect's parser is bisect-steps.sh,
-# prepush's is prepush-rewrite.sh, repeat's is repeat-steps.sh, read from beside
-# SRC: the tree's, also where a subject is staged) and are put back after each
-# set.
-for eq_req in bisect-steps.sh prepush-rewrite.sh repeat-steps.sh; do
-  [ -r "${SRC%/*}/$eq_req" ] || {
-    harness_abandon "$eq_req is not staged beside $SRC; cannot cut leg 95 mutants"
-    return
+# The mutants replace the fixture's copies of tools/test-run.sh and every
+# derived parser sibling for that mutant (read from $subject_root) and are put
+# back after each set. Deriving per helper keeps a sibling that implements only
+# value options or only slot-option refusal from breaking the other mutant.
+eq_load_files() { # <script> <root> <helper-ere>: populates eq_files
+  local list rel
+  eq_files=()
+  list=$(eq_parser_files "$1" "$2" "$3" 2>&1) || {
+    eq_load_err=$list
+    return 1
   }
-done
-eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff every copy was rewritten
-  local f n=0 cmp_rc
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    eq_files+=("$rel")
+  done <<<"$list"
+}
+eq_src_root=$subject_root
+eq_dst_root=$repeat_root
+eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff at least one file exists and every copy was rewritten
+  local rel n=0 cmp_rc total=${#eq_files[@]}
   eq_made=0
-  for f in test-run.sh bisect-steps.sh prepush-rewrite.sh repeat-steps.sh; do
-    [ -r "${SRC%/*}/$f" ] && perl -0pe "$1" "${SRC%/*}/$f" >"$repeat_root/tools/$f" || return 0
+  [ "$total" -ge 1 ] || return 0
+  for rel in "${eq_files[@]}"; do
+    [ -r "$eq_src_root/$rel" ] && mkdir -p "$eq_dst_root/$(dirname "$rel")" &&
+      perl -0pe "$1" "$eq_src_root/$rel" >"$eq_dst_root/$rel" || return 0
     cmp_rc=0
-    cmp -s "${SRC%/*}/$f" "$repeat_root/tools/$f" || cmp_rc=$?
+    cmp -s "$eq_src_root/$rel" "$eq_dst_root/$rel" || cmp_rc=$?
     [ "$cmp_rc" = 1 ] && n=$((n + 1))
   done
-  [ "$n" = 4 ] && bash -n "$repeat_root/tools/test-run.sh" &&
-    bash -n "$repeat_root/tools/bisect-steps.sh" &&
-    bash -n "$repeat_root/tools/prepush-rewrite.sh" &&
-    bash -n "$repeat_root/tools/repeat-steps.sh" && eq_made=1
+  [ "$n" = "$total" ] || return 0
+  for rel in "${eq_files[@]}"; do
+    bash -n "$eq_dst_root/$rel" || return 0
+  done
+  eq_made=1
 }
-eq_restore() { cp "$SRC" "${SRC%/*}/bisect-steps.sh" "${SRC%/*}/prepush-rewrite.sh" "${SRC%/*}/repeat-steps.sh" "$repeat_root/tools/"; }
+eq_restore() {
+  local rel
+  for rel in "${eq_files[@]}"; do
+    cp "$eq_src_root/$rel" "$eq_dst_root/$rel"
+  done
+}
+eq_load_files "$SRC" "$subject_root" opt_value || {
+  harness_abandon "cannot derive leg 95 opt_value parser files: $eq_load_err"
+  return
+}
 eq_mutate 's/(--[a-z-]+) \| \1=\*\)(\s*opt_value)/$1)$2/g'
 if [ "$eq_made" != 1 ]; then
   report 1 "$eq_nc_label" "the mutant was not made"
@@ -2839,6 +2927,10 @@ else
   if [ -z "$eq_survivors" ]; then report 0 "$eq_nc_label"; else report 1 "$eq_nc_label" "held under the mutant:$eq_survivors"; fi
 fi
 eq_restore
+eq_load_files "$SRC" "$subject_root" refuse_slot_option || {
+  harness_abandon "cannot derive leg 95 refuse_slot_option parser files: $eq_load_err"
+  return
+}
 eq_mutate 's/--cpu \| --cpu=\* \| --gpu \| --gpu=\*\) refuse_slot_option/--no-slot-kind) refuse_slot_option/g'
 if [ "$eq_made" != 1 ]; then
   report 1 "$sk_nc_label" "the mutant was not made"
@@ -2851,6 +2943,93 @@ else
   if [ -z "$sk_survivors" ]; then report 0 "$sk_nc_label"; else report 1 "$sk_nc_label" "held under the mutant:$sk_survivors"; fi
 fi
 eq_restore
+# Control: planted siblings with only opt_value or only refuse_slot_option
+# enter their respective derived file lists and are rewritten by eq_mutate
+# without editing the harness, while a comment-only sibling stays out of both.
+eq_plant_label="control: a planted sibling with an option parser is derived and mutated without editing the harness"
+eq_plant_src=$TMP/eq-planted-src
+eq_plant_dst=$TMP/eq-planted-dst
+rm -rf "$eq_plant_src" "$eq_plant_dst"
+mkdir -p "$eq_plant_src/tools" "$eq_plant_dst/tools"
+cp "$SRC" "$eq_plant_src/tools/test-run.sh"
+if ! stage_sourced "$eq_plant_src"; then
+  harness_abandon "cannot stage planted parser control: $stage_error"
+  return
+fi
+cat >"$eq_plant_src/tools/planted-opt.sh" <<'PLANTED_OPT'
+planted_opt_parse() {
+  case ${1:-} in
+    --planted | --planted=*) opt_value "a value" "$@" ;;
+  esac
+}
+PLANTED_OPT
+cat >"$eq_plant_src/tools/planted-slot.sh" <<'PLANTED_SLOT'
+planted_slot_parse() {
+  case ${1:-} in
+    --cpu | --cpu=* | --gpu | --gpu=*) refuse_slot_option "$1" ;;
+  esac
+}
+PLANTED_SLOT
+cat >"$eq_plant_src/tools/planted-comment.sh" <<'PLANTED_COMMENT'
+# Mentions opt_value and refuse_slot_option in a comment only.
+planted_noop() { :; }
+PLANTED_COMMENT
+printf '\n. tools/planted-opt.sh\n. tools/planted-slot.sh\n. tools/planted-comment.sh\n' >>"$eq_plant_src/tools/test-run.sh"
+eq_plant_detail=
+eq_opt_list=$(eq_parser_files "$eq_plant_src/tools/test-run.sh" "$eq_plant_src" opt_value 2>&1) ||
+  eq_plant_detail="eq_parser_files opt_value failed: $eq_opt_list"
+[ -n "$eq_plant_detail" ] ||
+  eq_slot_list=$(eq_parser_files "$eq_plant_src/tools/test-run.sh" "$eq_plant_src" refuse_slot_option 2>&1) ||
+  eq_plant_detail="eq_parser_files refuse_slot_option failed: $eq_slot_list"
+if [ -z "$eq_plant_detail" ]; then
+  if ! grep -qxF 'tools/planted-opt.sh' <<<"$eq_opt_list" ||
+     grep -qxF 'tools/planted-slot.sh' <<<"$eq_opt_list" ||
+     grep -qxF 'tools/planted-comment.sh' <<<"$eq_opt_list"; then
+    eq_plant_detail="opt_value list mismatch: $eq_opt_list"
+  elif ! grep -qxF 'tools/planted-slot.sh' <<<"$eq_slot_list" ||
+       grep -qxF 'tools/planted-opt.sh' <<<"$eq_slot_list" ||
+       grep -qxF 'tools/planted-comment.sh' <<<"$eq_slot_list"; then
+    eq_plant_detail="refuse_slot_option list mismatch: $eq_slot_list"
+  else
+    eq_saved_files=("${eq_files[@]}")
+    eq_src_root=$eq_plant_src
+    eq_dst_root=$eq_plant_dst
+    eq_load_files "$eq_plant_src/tools/test-run.sh" "$eq_plant_src" opt_value ||
+      eq_plant_detail="eq_load_files opt_value failed: $eq_load_err"
+    if [ -z "$eq_plant_detail" ]; then
+      eq_mutate 's/(--[a-z-]+) \| \1=\*\)(\s*opt_value)/$1)$2/g'
+      if [ "$eq_made" != 1 ]; then
+        eq_plant_detail="eq_mutate failed on ${#eq_files[@]} derived files (opt_value mutant)"
+      elif cmp -s "$eq_plant_src/tools/planted-opt.sh" "$eq_plant_dst/tools/planted-opt.sh"; then
+        eq_plant_detail="eq_mutate did not rewrite tools/planted-opt.sh"
+      else
+        eq_restore
+        cmp -s "$eq_plant_src/tools/planted-opt.sh" "$eq_plant_dst/tools/planted-opt.sh" ||
+          eq_plant_detail="eq_restore did not restore tools/planted-opt.sh"
+      fi
+    fi
+    if [ -z "$eq_plant_detail" ]; then
+      eq_load_files "$eq_plant_src/tools/test-run.sh" "$eq_plant_src" refuse_slot_option ||
+        eq_plant_detail="eq_load_files refuse_slot_option failed: $eq_load_err"
+    fi
+    if [ -z "$eq_plant_detail" ]; then
+      eq_mutate 's/--cpu \| --cpu=\* \| --gpu \| --gpu=\*\) refuse_slot_option/--no-slot-kind) refuse_slot_option/g'
+      if [ "$eq_made" != 1 ]; then
+        eq_plant_detail="eq_mutate failed on ${#eq_files[@]} derived files (refuse_slot_option mutant)"
+      elif cmp -s "$eq_plant_src/tools/planted-slot.sh" "$eq_plant_dst/tools/planted-slot.sh"; then
+        eq_plant_detail="eq_mutate did not rewrite tools/planted-slot.sh"
+      else
+        eq_restore
+        cmp -s "$eq_plant_src/tools/planted-slot.sh" "$eq_plant_dst/tools/planted-slot.sh" ||
+          eq_plant_detail="eq_restore did not restore tools/planted-slot.sh"
+      fi
+    fi
+    eq_files=("${eq_saved_files[@]}")
+    eq_src_root=$subject_root
+    eq_dst_root=$repeat_root
+  fi
+fi
+if [ -z "$eq_plant_detail" ]; then report 0 "$eq_plant_label"; else report 1 "$eq_plant_label" "$eq_plant_detail"; fi
 }
 harness_leg_run '95: value options spaced or with =; the slot kinds refused by every launcher #options' leg_95
 

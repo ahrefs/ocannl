@@ -12,20 +12,27 @@
 # closes with. A fixture only one member's legs read sits in that member.
 #
 # --subject FILE (or OCANNL_TOOL_HARNESS_SUBJECT=FILE; an explicit selector wins) tests
-# FILE in place of tools/test-run.sh (gh-ocannl-1925): the control "this leg
-# fails against the previous script" is `git show REV:tools/test-run.sh >F`
-# and `--subject F`, with no copy of tools/ and scripts/. FILE is copied to
-# tools/test-run.sh of a root under the scratch directory, beside the files it
-# sources (stage_sourced; those come from THIS tree, so a FILE sourcing one the
-# tree lacks is refused, exit 2), and that copy is the subject of every leg:
-# the one each fixture root is given, the one the mutants are cut from and the
-# one run directly. Everything else under test (scripts/process-group.sh, the
-# sourced tools/*.sh, the member) stays the working tree's. The header of
-# such a run and the line above its footer name FILE: its verdict is FILE's.
+# FILE as a single-file subject in place of tools/test-run.sh (gh-ocannl-1925):
+# FILE is copied to tools/test-run.sh of a root under the scratch directory,
+# beside the files it sources (stage_sourced; those come from THIS working tree,
+# so a FILE sourcing one the tree lacks is refused, exit 2), and that copy is
+# the subject of every leg: the one each fixture root is given, the one the
+# mutants are cut from and the one run directly. Everything else under test
+# (scripts/process-group.sh, the sourced tools/*.sh, the member) stays the
+# working tree's. The header of such a run and the line above its footer name
+# FILE: its verdict is FILE's.
 #
-# --subject-rev REV instead reads only tools/test-run.sh from a commit of
-# this checkout. The harness and sourced helpers always come from the checkout.
-# A missing revision or subject refuses before any leg.
+# --subject-rev REV instead reads tools/test-run.sh AND the sourced siblings
+# that revision's tools/test-run.sh lists from commit REV of this checkout,
+# staging them together under $TMP/subject so every fixture root, leg 1b, leg
+# 95, and the common harness's direct GROUP_SRC / JOBS_SRC readers read REV's
+# siblings. (Cross-file working-tree contract legs in other members, such as
+# devices' batch-backends.sh vs test/config/* and bisect's credential-env.sh
+# vs dune-quiet.sh, stay pointed at the checkout.) A sibling REV's
+# tools/test-run.sh lists that REV does not contain is refused (exit 2) before
+# any leg, never falling back to the working tree. The harness itself always
+# comes from the working checkout. A missing revision, missing subject or
+# non-conforming source line refuses before any leg.
 #
 # Each leg's body is a function, run by `harness_leg_run 'N: what it pins
 # #group' leg_N` (scripts/harness-support.sh), its name led by its leg numbers
@@ -111,6 +118,9 @@ SELF=$HERE/${0##*/}
 # The subject as named, until the scratch directory exists to stage it in.
 stock_src=$HERE/test-run.sh
 SRC=${subject:-$stock_src}
+# Root from which sourced siblings of $SRC are read (the working checkout until
+# a --subject or --subject-rev root is staged under $TMP/subject).
+subject_root=$HERE/..
 if [ -n "$subject_rev" ]; then
   subject_commit=$(harness_resolve_subject_commit "$HERE" "$subject_rev") || exit 2
 else
@@ -120,19 +130,186 @@ GROUP_SRC="$HERE/../scripts/process-group.sh"
 HOOK_SRC="$HERE/../scripts/setup-ocaml-env.sh"
 JOBS_SRC="$HERE/box-jobs.sh"
 SWEEP_SRC="$HERE/sweep.sh"
-[ -f "$GROUP_SRC" ] || { echo "no $GROUP_SRC" >&2; exit 2; }
 [ -f "$HOOK_SRC" ] || { echo "no $HOOK_SRC" >&2; exit 2; }
-[ -f "$JOBS_SRC" ] || { echo "no $JOBS_SRC" >&2; exit 2; }
 [ -f "$SWEEP_SRC" ] || { echo "no $SWEEP_SRC" >&2; exit 2; }
 
 harness_scratch "test-test-run"
 harness_fake_dune_prelude || { echo "cannot write fake-dune prelude under $TMP" >&2; exit 2; }
 if [ -n "$subject_rev" ]; then
   SRC=$TMP/revision-subject.sh
-  harness_git -C "$HERE" show "${subject_commit}:tools/test-run.sh" >"$SRC" ||
+  harness_git -C "$HERE" cat-file blob "${subject_commit}:tools/test-run.sh" >"$SRC" 2>/dev/null ||
     { echo "${0##*/}: revision $subject_commit contains no tools/test-run.sh" >&2; exit 2; }
   printf '  subject revision: %s\n' "$subject_commit"
 fi
+
+# ---------------------------------------------------------------------------
+# Everything the shipping script SOURCES has to exist in a fixture root, and the
+# list is derived from the script rather than kept here: a `. tools/<new>.sh`
+# added to test-run.sh otherwise makes every leg die at startup, with the
+# real message buried under forty failures (the Ubuntu leg of gh-ocannl-983's
+# first CI round, where the mutation harness hit exactly this). The floor is the
+# other half: a regex that stops matching must fail loudly, not stage nothing.
+# A leg staging a root of its own abandons itself on a failure, as any leg's
+# structural failure does (gh-ocannl-1374): `stage_sourced ROOT ||
+# { harness_abandon "$stage_error"; return; }`. The two roots most of the legs
+# share (repeat_root, life_root) are the exception, staged by stage_shared: the
+# scan is the same for every root, so where it fails no later leg can stage its
+# subject either, and the harness stops there with the reason (exit 2).
+# Closed boundary for list_sourced_siblings (fail-closed allowlist):
+#   Reads: physical lines of the given script starting in column 0 with `. `
+#   or `source ` (space or tab after `.` or `source`).
+#   Accepts: `^\. [A-Za-z0-9_./-]+$` with a clean repo-relative path (no
+#   leading or trailing `/`, no `//`, no `.` or `..` path segment). Prints
+#   unique paths in file order.
+#   Refuses (stderr naming file, line number and line text; exit 1): any other
+#   column-0 `.` or `source` line (empty path, `source` keyword, quotes,
+#   variable expansion, trailing tokens/comments, absolute or parent-traversal
+#   path) or an unreadable script.
+#   Deliberately does NOT read: indented `. ` or `source ` lines (such as
+#   conditional runtime sourcing inside functions or Perl string
+#   concatenation), comments, shell quoting/heredocs, dynamic eval/sourcing,
+#   or transitive sourcing inside the siblings themselves.
+list_sourced_siblings() { # <script>: prints unique repo-relative sibling paths; stderr + exit 1 on error
+  local script=$1 out rc=0
+  if [ ! -f "$script" ] || [ ! -r "$script" ]; then
+    printf 'cannot read %s\n' "$script" >&2
+    return 1
+  fi
+  out=$(env LC_ALL=C awk -v f="$script" '
+    /^\.[ \t]/ || /^source[ \t]/ {
+      if ($0 ~ /^\. [A-Za-z0-9_.\/-]+$/) {
+        p = substr($0, 3)
+        if (p !~ /^\// && p !~ /\/$/ && p !~ /\/\// &&
+            p !~ /(^|\/)\.\.?(\/|$)/) {
+          if (!seen[p]++) paths[++n] = p
+          next
+        }
+      }
+      printf "%s:%d: unsupported column-0 source line: %s\n", f, NR, $0
+      err = 1
+      exit 1
+    }
+    END {
+      if (!err) for (i = 1; i <= n; i++) print paths[i]
+    }
+  ' "$script") || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "${out:-failed to scan sourced siblings in $script}" >&2
+    return 1
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+stage_error=
+stage_sourced() { # <fixture root>; 1 with $stage_error saying why
+  local dest=$1 siblings rel staged=0 checked=0
+  stage_error=
+  if ! siblings=$(list_sourced_siblings "$SRC" 2>&1); then
+    stage_error=$siblings
+    return 1
+  fi
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    mkdir -p "$dest/$(dirname "$rel")" && cp "$subject_root/$rel" "$dest/$rel" ||
+      { stage_error="cannot stage $rel into $dest"; return 1; }
+    staged=$((staged + 1))
+  done <<<"$siblings"
+  if [ -z "$subject_rev" ]; then
+    [ "$staged" -ge 3 ] ||
+      { stage_error="only $staged sourced file(s) found in $SRC; the scan is broken"; return 1; }
+  fi
+  while IFS= read -r rel; do
+    [ -r "$dest/$rel" ] ||
+      { stage_error="staged root $dest is missing required sourced file $rel"; return 1; }
+    checked=$((checked + 1))
+  done < <(sed -n 's/^\[ -r \([A-Za-z0-9_./-]*\) \] || die .*/\1/p' "$SRC")
+  if [ -z "$subject_rev" ]; then
+    [ "$checked" -ge 3 ] ||
+      { stage_error="only $checked required sourced file guard(s) found in $SRC; the check is broken"; return 1; }
+  fi
+}
+stage_sourced_from_rev() { # <fixture root> <commit>; 1 with $stage_error saying why
+  local dest=$1 rev=$2 siblings rel
+  stage_error=
+  if ! siblings=$(list_sourced_siblings "$SRC" 2>&1); then
+    stage_error=$siblings
+    return 1
+  fi
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    mkdir -p "$dest/$(dirname "$rel")" ||
+      { stage_error="cannot create directory for $rel under $dest"; return 1; }
+    if ! harness_git -C "$HERE" cat-file blob "${rev}:${rel}" >"$dest/$rel" 2>/dev/null; then
+      rm -f "$dest/$rel"
+      stage_error="${0##*/}: revision $rev contains no $rel"
+      return 1
+    fi
+  done <<<"$siblings"
+  while IFS= read -r rel; do
+    [ -r "$dest/$rel" ] ||
+      { stage_error="staged root $dest is missing required sourced file $rel"; return 1; }
+  done < <(sed -n 's/^\[ -r \([A-Za-z0-9_./-]*\) \] || die .*/\1/p' "$SRC")
+}
+stage_shared() { # <fixture root most later legs run against>
+  stage_sourced "$1" || { echo "$stage_error" >&2; exit 2; }
+}
+# Stage a sibling helper script (e.g. action-durations.sh, replay-rules.sh)
+# together with every .py/.pl file it invokes through its own directory and
+# every local Python module those .py files import (derived from the script
+# text rather than hand-listed).
+stage_tool_script() { # <fixture root> <script basename under tools/>
+  local dest=$1 script=$2 helper mod
+  stage_error=
+  mkdir -p "$dest/tools" && cp "$HERE/$script" "$dest/tools/$script" ||
+    { stage_error="cannot stage tools/$script into $dest"; return 1; }
+  while IFS= read -r helper; do
+    [ -n "$helper" ] || continue
+    cp "$HERE/$helper" "$dest/tools/$helper" ||
+      { stage_error="cannot stage tools/$helper into $dest"; return 1; }
+    case $helper in
+      *.py)
+        while IFS= read -r mod; do
+          [ -n "$mod" ] && [ -f "$HERE/$mod.py" ] || continue
+          cp "$HERE/$mod.py" "$dest/tools/$mod.py" ||
+            { stage_error="cannot stage tools/$mod.py into $dest"; return 1; }
+        done < <(sed -n -e 's/^[[:space:]]*import[[:space:]]\([A-Za-z0-9_][A-Za-z0-9_]*\).*/\1/p' \
+                        -e 's/^[[:space:]]*from[[:space:]]\([A-Za-z0-9_][A-Za-z0-9_]*\)[[:space:]]import.*/\1/p' \
+                        "$HERE/$helper")
+        ;;
+    esac
+  done < <(sed -n -e 's/.*dirname[^)]*)\/\([A-Za-z0-9_.-]*\.py\).*/\1/p' \
+                  -e 's/.*dirname[^)]*)\/\([A-Za-z0-9_.-]*\.pl\).*/\1/p' "$HERE/$script")
+}
+
+# A subject named with --subject or --subject-rev is staged once, here, before
+# the header digest and before any leg reads SRC or its siblings: a root of its
+# own holding it as tools/test-run.sh beside what it sources (from the working
+# tree for --subject, from $subject_commit for --subject-rev), because the
+# script works from the parent of the directory it sits in (the legs that run
+# "$SRC" directly) and every fixture root is given a copy of SRC and its
+# siblings from $subject_root. For --subject-rev, direct readers of
+# GROUP_SRC/JOBS_SRC also point at the revision's staged copies when listed.
+if [ -n "$subject" ]; then
+  mkdir -p "$TMP/subject/tools" && cp -- "$SRC" "$TMP/subject/tools/test-run.sh" &&
+    chmod +x "$TMP/subject/tools/test-run.sh" ||
+    { echo "cannot stage the subject $subject under $TMP" >&2; exit 2; }
+  SRC=$TMP/subject/tools/test-run.sh
+  if [ -n "$subject_rev" ]; then
+    stage_sourced_from_rev "$TMP/subject" "$subject_commit" ||
+      { echo "$stage_error" >&2; exit 2; }
+    [ ! -r "$TMP/subject/scripts/process-group.sh" ] ||
+      GROUP_SRC=$TMP/subject/scripts/process-group.sh
+    [ ! -r "$TMP/subject/tools/box-jobs.sh" ] ||
+      JOBS_SRC=$TMP/subject/tools/box-jobs.sh
+  else
+    stage_shared "$TMP/subject"
+  fi
+  subject_root=$TMP/subject
+fi
+# Checked after subject staging so --subject-rev succeeds even when the working
+# checkout no longer carries scripts/process-group.sh or tools/box-jobs.sh.
+[ -f "$GROUP_SRC" ] || { echo "no $GROUP_SRC" >&2; exit 2; }
+[ -f "$JOBS_SRC" ] || { echo "no $JOBS_SRC" >&2; exit 2; }
 
 # The harness needs the two facts about a process that `group_alive` needs, read
 # INDEPENDENTLY of it: its state and its process group. Neither is available the
@@ -204,82 +381,6 @@ inherit_holder="" # leg 67's holder of the inherited lock
 escape_pid="" # leg 24's session-escaped descendant
 escape_release=""
 
-# ---------------------------------------------------------------------------
-# Everything the shipping script SOURCES has to exist in a fixture root, and the
-# list is derived from the script rather than kept here: a `. tools/<new>.sh`
-# added to test-run.sh otherwise makes every leg die at startup, with the
-# real message buried under forty failures (the Ubuntu leg of gh-ocannl-983's
-# first CI round, where the mutation harness hit exactly this). The floor is the
-# other half: a regex that stops matching must fail loudly, not stage nothing.
-# A leg staging a root of its own abandons itself on a failure, as any leg's
-# structural failure does (gh-ocannl-1374): `stage_sourced ROOT ||
-# { harness_abandon "$stage_error"; return; }`. The two roots most of the legs
-# share (repeat_root, life_root) are the exception, staged by stage_shared: the
-# scan is the same for every root, so where it fails no later leg can stage its
-# subject either, and the harness stops there with the reason (exit 2).
-stage_error=
-stage_sourced() { # <fixture root>; 1 with $stage_error saying why
-  local dest=$1 rel staged=0 checked=0
-  stage_error=
-  while IFS= read -r rel; do
-    mkdir -p "$dest/$(dirname "$rel")" && cp "$HERE/../$rel" "$dest/$rel" ||
-      { stage_error="cannot stage $rel into $dest"; return 1; }
-    staged=$((staged + 1))
-  done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$SRC")
-  [ "$staged" -ge 3 ] ||
-    { stage_error="only $staged sourced file(s) found in $SRC; the scan is broken"; return 1; }
-  while IFS= read -r rel; do
-    [ -r "$dest/$rel" ] ||
-      { stage_error="staged root $dest is missing required sourced file $rel"; return 1; }
-    checked=$((checked + 1))
-  done < <(sed -n 's/^\[ -r \([A-Za-z0-9_./-]*\) \] || die .*/\1/p' "$SRC")
-  [ "$checked" -ge 3 ] ||
-    { stage_error="only $checked required sourced file guard(s) found in $SRC; the check is broken"; return 1; }
-}
-stage_shared() { # <fixture root most later legs run against>
-  stage_sourced "$1" || { echo "$stage_error" >&2; exit 2; }
-}
-# Stage a sibling helper script (e.g. action-durations.sh, replay-rules.sh)
-# together with every .py/.pl file it invokes through its own directory and
-# every local Python module those .py files import (derived from the script
-# text rather than hand-listed).
-stage_tool_script() { # <fixture root> <script basename under tools/>
-  local dest=$1 script=$2 helper mod
-  stage_error=
-  mkdir -p "$dest/tools" && cp "$HERE/$script" "$dest/tools/$script" ||
-    { stage_error="cannot stage tools/$script into $dest"; return 1; }
-  while IFS= read -r helper; do
-    [ -n "$helper" ] || continue
-    cp "$HERE/$helper" "$dest/tools/$helper" ||
-      { stage_error="cannot stage tools/$helper into $dest"; return 1; }
-    case $helper in
-      *.py)
-        while IFS= read -r mod; do
-          [ -n "$mod" ] && [ -f "$HERE/$mod.py" ] || continue
-          cp "$HERE/$mod.py" "$dest/tools/$mod.py" ||
-            { stage_error="cannot stage tools/$mod.py into $dest"; return 1; }
-        done < <(sed -n -e 's/^[[:space:]]*import[[:space:]]\([A-Za-z0-9_][A-Za-z0-9_]*\).*/\1/p' \
-                        -e 's/^[[:space:]]*from[[:space:]]\([A-Za-z0-9_][A-Za-z0-9_]*\)[[:space:]]import.*/\1/p' \
-                        "$HERE/$helper")
-        ;;
-    esac
-  done < <(sed -n -e 's/.*dirname[^)]*)\/\([A-Za-z0-9_.-]*\.py\).*/\1/p' \
-                  -e 's/.*dirname[^)]*)\/\([A-Za-z0-9_.-]*\.pl\).*/\1/p' "$HERE/$script")
-}
-
-# A subject named with --subject is staged once, here, before any leg reads
-# SRC: a root of its own holding it as tools/test-run.sh beside what it
-# sources, because the script works from the parent of the directory it sits
-# in (the legs that run "$SRC" directly) and every fixture root is given a
-# copy of SRC. From here on SRC is that copy, as it is the working tree's
-# script when no subject is named.
-if [ -n "$subject" ]; then
-  mkdir -p "$TMP/subject/tools" && cp -- "$SRC" "$TMP/subject/tools/test-run.sh" &&
-    chmod +x "$TMP/subject/tools/test-run.sh" ||
-    { echo "cannot stage the subject $subject under $TMP" >&2; exit 2; }
-  SRC=$TMP/subject/tools/test-run.sh
-  stage_shared "$TMP/subject"
-fi
 # Hermetic against the box's devices (gh-ocannl-1108), as
 # tools/test-mutation-run.sh is: the three probes the width cap reads (the dxg
 # bridge, the KFD topology, the NVIDIA control device) name paths that do not
