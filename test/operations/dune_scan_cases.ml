@@ -1789,11 +1789,11 @@ let render_resolution_verdict = function
   | Unclassified_undeclared -> "unclassified action, undeclared"
   | Undeclared -> "undeclared"
 
-let render_resolution ~exemptions tree =
+let render_resolution ?(test_exemptions = []) ~exemptions tree =
   let module R = Test_scan.Config_dep_resolution in
   let is name (path, _) = String.equal (Stdlib.Filename.basename path) name in
   let report =
-    R.analyze ~exemption_keys:exemptions
+    R.analyze ~test_exemption_keys:test_exemptions ~exemption_keys:exemptions
       ~config_files:(List.filter tree ~f:(is Scan.config_file) |> List.map ~f:fst)
       (List.filter tree ~f:(is "dune"))
   in
@@ -1810,6 +1810,7 @@ let render_resolution ~exemptions tree =
               (render_resolution_verdict r.R.verdict)
               (if r.R.needs_isolating_sandbox then " [needs an isolating sandbox]" else "")))
   @ List.map report.R.stale_exemptions ~f:(fun key -> "stale exemption: " ^ key)
+  @ List.map report.R.stale_test_exemptions ~f:(fun key -> "stale test exemption: " ^ key)
 
 let resolution_cases =
   [
@@ -1944,6 +1945,14 @@ let resolution_cases =
         "stale exemption: test/e:y.exe";
         "stale exemption: test/gone:z.exe";
       ] );
+    (* gh-ocannl-3030: a `(test)` or `(tests)` stanza whose executable reads no configuration may be
+       exempted by name through [test_exemption_keys], spent only when the dep is absent; rule
+       exemptions and test exemptions stay disjoint, and an unlisted `(test)` or an `(inline_tests)`
+       library stays refused. *)
+    ( "a rule exemption does not exempt a same-named test stanza",
+      [ configured "test/e" "(test (name x))" ],
+      [ "test/e:x" ],
+      [ "test/e:x (reads test/e): undeclared"; "stale exemption: test/e:x" ] );
     (* lukstafi/ocannl-staging#981's canary controls, as this check keys them: by the directory a
        process runs in and what it runs, never by alias -- so a configuration reader on the canary's
        alias inherits nothing, and a canary that moves leaves its entry stale. *)
@@ -2008,6 +2017,79 @@ let resolution_cases =
         "test/i:t (reads test/i): counted";
         "test/i:u (reads test/i): undeclared";
       ] );
+  ]
+
+(* gh-ocannl-3030: test-stanza exemption controls exercised against [test_exemption_keys], separate
+   from rule [exemption_keys] so a rule running `%{bin:<name>}` or a same-named test `chdir`'d from
+   another directory cannot inherit a test exemption. *)
+let test_exemption_resolution_cases =
+  [
+    ( "a test exemption spent, one gone stale by declaring the dep, one naming nothing, and one \
+       unlisted test still refused",
+      [
+        configured "test/e"
+          {dune|(test (name x))
+(test (name y) (deps ocannl_config))
+(test (name u))|dune};
+        ("test/bare/dune", "(test (name v))");
+      ],
+      [ "test/e:x"; "test/e:y"; "test/gone:z"; "test/bare:v" ],
+      [
+        "test/bare:v (reads nothing): exempt";
+        "test/e:x (reads test/e): exempt";
+        "test/e:y (reads test/e): counted";
+        "test/e:u (reads test/e): undeclared";
+        "stale test exemption: test/e:y";
+        "stale test exemption: test/gone:z";
+      ] );
+    (* A plural `(tests (names a b))` shares one `(deps ...)` field, and each member executable is
+       checked independently against [test_exemption_keys] via `Dune_stanza_scan.names_of`, never
+       the joined display name: one member can be exempted while its sibling stays refused, all
+       members can be exempted individually, a joined display-name key is never spent, and declaring
+       `ocannl_config` makes a member's exemption stale (gh-ocannl-3030). *)
+    ( "in a plural tests stanza, one member can be exempted while its sibling stays refused",
+      [ configured "test/e" "(tests (names a b))" ],
+      [ "test/e:a" ],
+      [ "test/e:a (reads test/e): exempt"; "test/e:b (reads test/e): undeclared" ] );
+    ( "in a plural tests stanza, all members exempted individually pass, while a joined display \
+       key is stale and declaring the dep makes member exemptions stale",
+      [
+        configured "test/e"
+          {dune|(tests (names c d))
+(tests (names p q))
+(tests (names s t) (deps ocannl_config))|dune};
+      ],
+      [ "test/e:c"; "test/e:d"; "test/e:p, q"; "test/e:s" ],
+      [
+        "test/e:c (reads test/e): exempt";
+        "test/e:d (reads test/e): exempt";
+        "test/e:p (reads test/e): undeclared";
+        "test/e:q (reads test/e): undeclared";
+        "test/e:s (reads test/e): counted";
+        "test/e:t (reads test/e): counted";
+        "stale test exemption: test/e:p, q";
+        "stale test exemption: test/e:s";
+      ] );
+    ( "a test exemption does not exempt a rule running %{bin:<name>} or a chdir'd test from \
+       another directory, while a chdir'd exempt test stays exempt and its helper rule stays \
+       refused",
+      [
+        configured "test/e"
+          {dune|(test (name x) (action (progn (chdir ../other (run %{test})) (run %{dep:helper.exe}))))
+(rule (alias runtest-r) (action (run %{bin:x})))|dune};
+        configured "test/other" "(test (name x) (action (chdir ../e (run %{test}))))";
+      ],
+      [ "test/e:x" ],
+      [
+        "test/e:x (reads test/other): exempt";
+        "test/e:helper.exe (reads test/e): undeclared";
+        "test/e:x (reads test/e): undeclared";
+        "test/other:x (reads test/e): undeclared";
+      ] );
+    ( "an inline-test library cannot spend a test exemption",
+      [ configured "test/i" "(library (name m) (inline_tests))" ],
+      [ "test/i:m" ],
+      [ "test/i:m (reads test/i): undeclared"; "stale test exemption: test/i:m" ] );
   ]
 
 (* gh-ocannl-1038: a producer recording the environment but not the host, run without
@@ -2510,6 +2592,9 @@ let run_cases () =
   List.iter resolution_cases ~f:(fun (name, tree, exemptions, expected) ->
       check ("resolution -- " ^ name) expected
         (render_resolution ~exemptions (ambient_producer @ tree)));
+  List.iter test_exemption_resolution_cases ~f:(fun (name, tree, test_exemptions, expected) ->
+      check ("resolution -- " ^ name) expected
+        (render_resolution ~exemptions:[] ~test_exemptions (ambient_producer @ tree)));
   List.iter [ no_producer_case; hostless_resolution_case ]
     ~f:(fun (name, tree, exemptions, expected) ->
       check ("resolution -- " ^ name) expected (render_resolution ~exemptions tree));

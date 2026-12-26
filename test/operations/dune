@@ -18592,7 +18592,6 @@
  (package neural_nets_lib)
  (deps
   (sandbox always preserve_file_kind)
-  ocannl_config
   (glob_files ../../tensor/.ocannl_tensor.objs/byte/*.cmi)
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}
@@ -20056,7 +20055,6 @@
  (name terminal_slice_compile_control)
  (package neural_nets_lib)
  (deps
-  ocannl_config
   %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
