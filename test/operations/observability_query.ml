@@ -59,11 +59,13 @@ let () =
   let%op u = h + 3 in
   let%op out = v *. u in
   let comp = Train.forward out in
-  let run requests =
-    let ctx, routine = Context.compile ~requests (Context.cpu ()) comp IDX.empty in
+  let run ~name requests =
+    let ctx, routine = Context.compile ~name ~requests (Context.cpu ()) comp IDX.empty in
     Context.run ctx routine
   in
-  let ctx = run [ (m.value, Materialize); (m.value, Observe); (v.value, Observe) ] in
+  let ctx =
+    run ~name:"oq_observed" [ (m.value, Materialize); (m.value, Observe); (v.value, Observe) ]
+  in
   p "h is placed Local by the pipeline" (is_mode Tn.Local ctx h);
   p "m is materialized" (is_mode Tn.On_device ctx m);
   p "v and u are virtual" (is_mode Tn.Virtual ctx v && is_mode Tn.Virtual ctx u);
@@ -152,7 +154,7 @@ let () =
   Utils.with_stated_config
     [ ("strict_observation_requests", "true") ]
     (fun () ->
-      let ctx = run [ (m.value, Materialize) ] in
+      let ctx = run ~name:"oq_unobserved" [ (m.value, Materialize) ] in
       (* Existing contexts: structural/availability verdicts MUST take precedence over
          Not_observed. *)
       p "strict: Unobservable_local (root) keeps precedence over Not_observed"

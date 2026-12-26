@@ -206,17 +206,17 @@ let () =
          L.execute_with_census ~ctx:(Context.auto ()) ~name:"les_host_census" o
            ~seed:[ (x, xv) ]
            ~read:[ host_only ]));
-  let virtual_context tn =
+  let virtual_context ~name tn =
     fst
-      (Context.compile ~name:"les_host_virtual" ~requests:(L.inlined tn) (Context.auto ())
-         Ir.Assignments.empty_comp Ir.Indexing.Empty)
+      (Context.compile ~name ~requests:(L.inlined tn) (Context.auto ()) Ir.Assignments.empty_comp
+         Ir.Indexing.Empty)
   in
-  let raw_ctx = virtual_context host_only in
+  let raw_ctx = virtual_context ~name:"les_host_virtual" host_only in
   p "an uncompiled Virtual node with only mutable host-init data is Not_computed"
     (match Context.observability raw_ctx host_only with Context.Not_computed -> true | _ -> false);
   let host_only = node ~kind:(Literal_constant { persistent = true }) "les_virtual_literal" in
   Ir.Host_inits.register host_only (lazy nd);
-  let raw_ctx = virtual_context host_only in
+  let raw_ctx = virtual_context ~name:"les_literal_virtual" host_only in
   p "an uncompiled Virtual literal is Host_init"
     (Tn.Placements.known_virtual (Context.placements raw_ctx) host_only
     && match Context.observability raw_ctx host_only with Context.Host_init -> true | _ -> false);
