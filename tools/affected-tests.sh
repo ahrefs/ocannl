@@ -7347,16 +7347,35 @@ sub alias_direct_rules {   # alias -> list of rule stanzas in its directory nami
       && grep { !ref && $_ eq $a->{alias} } map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases)
   } @{$backend_by_dir{$a->{dir}} // []};
 }
+my %al_by_name = map { $_->{name} => $_ } @al;
 sub gpu_rule_pin_governed {   # alias, has_gpu, \@pinned_targets -> { has_gpu, governed }
   my ($a, $has_gpu, $pinned_targets) = @_;
   my %pinned = map { $_ => 1 } @$pinned_targets;
   my %gov = map { %{$direct_runs{$_} // {}} } @$pinned_targets;
   if (!$has_gpu) {
-    my %outside = map { $_ => 1 } keys %{$a->{alias_owners} // {}};
+    my %outside;
+    my @aq;
+    my %seen_a = ($a->{name} => 1);
     for my $t (@$pinned_targets) {
       for my $u (@{$via{$t} // []}) {
         next if $pinned{$u};
         $outside{$_} = 1 for keys %{$runs{$u} // {}};
+      }
+    }
+    for my $t (@$pinned_targets, @{$a->{rule_own} // []}) {
+      for my $an (sort keys %{$adeps{$t} // {}}) {
+        push @aq, $an unless $seen_a{$an}++;
+      }
+    }
+    while (@aq) {
+      my $an = shift @aq;
+      my $dep = $al_by_name{$an};
+      return { has_gpu => 0, governed => {} } unless $dep && $dep->{described};
+      $outside{$_} = 1 for keys %{$dep->{all_owners} // {}};
+      for my $dt (@{$dep->{own} // []}) {
+        for my $next_a (sort keys %{$adeps{$dt} // {}}) {
+          push @aq, $next_a unless $seen_a{$next_a}++;
+        }
       }
     }
     delete $gov{$_} for keys %outside;
