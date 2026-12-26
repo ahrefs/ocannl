@@ -10,12 +10,14 @@
    only on a GPU sweep. The scan stays active for both schedule ops and sketch builders.
 
    Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
-   [apply_classified] in schedule_transforms.ml or [sketch_schedule] in sketch_families.ml, plus
-   that binding itself. Scan all of schedule_presets.ml and schedule_fission.ml, requiring
-   [plan_nest] and [fission_segmented] respectively. We use [Read.pattern_name] after the reader's
-   top-level functor inlining. Other later bindings (including [or_raise_transform]) are outside the
-   scan. We do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert],
-   backtrace rethrows) stay fatal during ordinary search.
+   [apply_classified] in schedule_transforms.ml (requiring [refuse] before it), plus that binding
+   itself. Scan all of schedule_presets.ml, schedule_fission.ml, sketch_sites.ml, sketch_geometry.ml
+   and sketch_builders.ml, requiring [plan_nest], [fission_segmented], [detect_matmul],
+   [zero_geometry] and [sketch_schedule] respectively. An empty list of scanned files is refused. We
+   use [Read.pattern_name] after the reader's top-level functor inlining. Other later bindings in
+   schedule_transforms.ml (including [or_raise_transform]) and the family trees in
+   sketch_families.ml are outside the scan. We do not follow callees or resolve aliases. Internal
+   failures ([_exn], bounds, [assert], backtrace rethrows) stay fatal during ordinary search.
 
    Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
    [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
@@ -51,15 +53,15 @@ let untyped_idents =
 let untyped_constructors = [ "Invalid_argument"; "Failure" ]
 
 type site = { line : int; what : string }
-type region = Through of { bound : string; require_refuse : bool } | Whole of string
+type region = Through of string | Whole of string
 
-let transforms = Through { bound = "apply_classified"; require_refuse = true }
+let transforms = Through "apply_classified"
 let presets = Whole "plan_nest"
 let fission = Whole "fission_segmented"
 let sketch_sites = Whole "detect_matmul"
 let sketch_geometry = Whole "zero_geometry"
-let sketches = Through { bound = "sketch_schedule"; require_refuse = false }
-let anchor = function Through { bound; _ } | Whole bound -> bound
+let sketch_builders = Whole "sketch_schedule"
+let anchor = function Through bound | Whole bound -> bound
 
 let bindings (item : Ppxlib.structure_item) =
   match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
@@ -74,7 +76,7 @@ let select region structure =
   let prefix, rest =
     match region with
     | Whole _ -> (structure, [])
-    | Through { bound; _ } ->
+    | Through bound ->
         List.split_while structure ~f:(fun item ->
             not (List.exists (bindings item) ~f:(binds bound)))
   in
@@ -84,7 +86,7 @@ let select region structure =
   if not (List.exists over ~f:(binds required)) then Error ("the source binds no " ^ required)
   else
     match region with
-    | Through { bound; require_refuse = true } when not (List.exists before ~f:(binds "refuse")) ->
+    | Through bound when not (List.exists before ~f:(binds "refuse")) ->
         Error ("the source must bind refuse before " ^ bound)
     | _ -> Ok (prefix, named, over)
 
@@ -150,7 +152,7 @@ let scan ?file label region content =
           (* [select] requires the anchor binding even when the file has no raises. *)
           List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
           p_empty (Printf.sprintf "%s: no unmarked raises" label) ~over unmarked
-      | Through { bound; _ } ->
+      | Through bound ->
           List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
           p_empty (Printf.sprintf "%s: no unmarked raises through %s" label bound) ~over unmarked)
 
@@ -221,7 +223,7 @@ let () =
   controls fission;
   controls sketch_sites;
   controls sketch_geometry;
-  controls sketches;
+  controls sketch_builders;
   p "control: refuse must precede the entry point"
     (Result.is_error (classify transforms "let apply_classified x = x\nlet refuse x = Error x"));
   p "control: empty source is refused" (Result.is_error (classify transforms ""));
@@ -229,7 +231,7 @@ let () =
   List.iter marker_cases ~f:(fun (label, prefix, expected) ->
       let content = prefix ^ "\nlet refuse x = Error x\nlet sketch_schedule x = x\n" in
       pf "control: %s leaves %d unmarked site(s)" label expected
-        (match classify sketches content with
+        (match classify sketch_builders content with
         | Ok (_, sites) -> List.length sites = expected
         | Error _ -> false));
   scan "control: raising wrappers outside the region" transforms
@@ -246,7 +248,7 @@ let () =
             (fission_file, fission);
             (sites, sketch_sites);
             (geometry, sketch_geometry);
-            (builders, sketches);
+            (builders, sketch_builders);
           ]
       with
       | Ok () -> ()
@@ -254,4 +256,4 @@ let () =
   | _ ->
       fail
         "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml \
-         schedule_fission.ml sketch_sites.ml sketch_geometry.ml sketch_families.ml"
+         schedule_fission.ml sketch_sites.ml sketch_geometry.ml sketch_builders.ml"
