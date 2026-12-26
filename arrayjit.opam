@@ -20,6 +20,7 @@ depends: [
   "ctypes-foreign" {>= "0.23"}
   "ocamlformat" {= "0.29.0" & with-dev-setup}
   "ocaml-lsp-server" {with-dev-setup}
+  "odoc" {with-doc | with-dev-setup}
   "printbox" {>= "0.12"}
   "printbox-text" {>= "0.12"}
   "pprint" {>= "20230830"}
@@ -40,7 +41,6 @@ depends: [
   "ppx_minidebug" {>= "3.2.0"}
   "mtime" {>= "2.0.0"}
   "metal" {>= "0.1.2" & os = "macos"}
-  "odoc" {with-doc}
 ]
 depopts: [
   "cudajit" {>= "0.9.0"}

@@ -57,14 +57,18 @@
    (>= 0.23))
   ; Development tooling, behind opam's `with-dev-setup` filter: `opam install . --deps-only
   ; --with-dev-setup` installs it, a plain `--deps-only` (and so every CI solve) does not, which is
-  ; why a fresh switch has no ocamlformat until asked. ocamlformat is pinned to the release that
+  ; why a fresh switch has none until asked. ocamlformat is pinned to the release that
   ; `.ocamlformat` names -- that file makes any other release refuse to run, this line makes opam
   ; install the one it accepts; move the two together (a mismatch fails loudly at the first `@fmt`).
+  ; `odoc` also carries `:with-doc` so CI's `--with-doc` installs keep it while `--with-dev-setup`
+  ; installs it for `tools/fmt-check.sh`'s arrayjit odoc gate (gh-ocannl-3063).
   (ocamlformat
    (and
     (= 0.29.0)
     :with-dev-setup))
   (ocaml-lsp-server :with-dev-setup)
+  (odoc
+   (or :with-doc :with-dev-setup))
   (printbox
    (>= 0.12))
   ; FIXME: Depend on printbox-text > 0.12.0 when it is released.
@@ -201,7 +205,8 @@
    (>= 0.2.4))
   (ppx_minidebug
    (>= 3.2.0))
-  (odoc :with-doc)
+  (odoc
+   (or :with-doc :with-dev-setup))
   ; No slipshow: the slide decks are compiled by the prebuilt binary that
   ; gh-pages-docs.yml downloads, not by an opam-installed one, so the
   ; dependency bought nothing while dragging js_of_ocaml-compiler -- and hence

@@ -491,9 +491,9 @@ for pkg in base ppxlib ppx_minidebug dataprep; do
 done
 # The `with-dev-setup` tooling (dune-project): part of a development switch,
 # but `opam install . --deps-only` alone never installs it, so a fresh switch
-# has neither until asked. The install below passes --with-dev-setup.
+# has none until asked. The install below passes --with-dev-setup.
 dev_missing=""
-for pkg in ocamlformat ocaml-lsp-server; do
+for pkg in ocamlformat ocaml-lsp-server odoc; do
   printf '%s\n' "$installed" | grep -qx "$pkg" || dev_missing="$dev_missing $pkg"
 done
 
