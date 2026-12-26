@@ -272,9 +272,19 @@ files.
     open component. Only in the latter case does a sole pair discharge directly. After cancelling
     only solved claim-free components, retain the sole pair as singleton sums (gh-ocannl-3052).
     Thus `[u; 2] = [w; 2]` admits `1_default` and `1_bcast_if_1` in every order.
-    With only `u` emptiable, registering the equation first lets `w` inherit permission and
-    a forced zero claim. Registering the zero first folds `[u; 2]` before cancellation.
-    At Stage 2 a plain zero still leaves a pending equation and a named zero conflicts.
+    With only `u` emptiable, both registration orders and both batch permutations let `w`
+    inherit empty permission and preserve a forced zero claim (gh-ocannl-3070). When a raw
+    `Dim_eq (Concat xs, Concat ys)` arrives during `defers_concat_tags ~stage` and cancelling
+    claim-free literal solved components (including at least one positive size, via
+    `positive_padded_concat_pair`) leaves a sole variable on each side where one is already a
+    permitted zero (`may_be_empty` and substituted to `Dim 0`, with `solve_var_dim` preserving
+    `emptiable_vars` across `Var` aliases when binding `Dim 0`) and the other is still an open
+    `Var`, `process_constraint` rewrites the equation to singleton sums `Concat [Var x] =
+    Concat [Var y]` before `unify_dim` folds the concrete side. The next pass runs
+    `share_concat_emptiability` (still respecting `non_zero`) and exposes a zero-total sum to
+    `unify_concat_dim`. Boundary: indirect paths where `[u; 2]` already folded into a bare
+    `Dim` (through a stored `Dim_var` or `subst_row`), literal-zero padding, and standalone
+    `[w; 2] = 2` remain unchanged.
     In `[k; u] = [k; w]`, `k` may later supply a name, so the residual sums alone cannot
     decide the claims. Mixed unit tags remain order-dependent while `k` is open.
     The bounded dump also includes

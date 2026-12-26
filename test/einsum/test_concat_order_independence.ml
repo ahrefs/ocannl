@@ -1191,27 +1191,221 @@ let () =
       let zero_case ~size_first (basis, batched) =
         let x = Row.get_var () and y = Row.get_var () in
         let init = env_with ~emptiable:[ x ] () in
+        let lhs = Row.Concat [ Var x; plain 2 ] and rhs = Row.Concat [ Var y; plain 2 ] in
         let size = eq (Var x) (tagged 0 basis) in
-        let cs = if size_first then [ size; positive x y ] else [ positive x y; size ] in
+        let cs = if size_first then [ size; eq lhs rhs ] else [ eq lhs rhs; size ] in
         let batches =
           if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
         in
-        (y, run ~init (batches @ [ (Row.Stage2, []) ]))
+        (x, y, lhs, rhs, run ~init (batches @ [ (Row.Stage2, []) ]))
+      in
+      let zero_case_ok basis (x, y, lhs, rhs, res) =
+        match res with
+        | Ok ([], env) ->
+            var_is env x 0 basis && var_is env y 0 basis
+            && Set.mem (Row.emptiable_vars env) y
+            && dim_is (subst_axis env lhs) 2 basis
+            && dim_is (subst_axis env rhs) 2 basis
+        | _ -> false
       in
       p_all ~min:4
         "cancelling 2 shares empty permission and preserves a forced zero claim given the equation \
          first"
         zero_orders ~f:(fun ((basis, _) as case) ->
-          match zero_case ~size_first:false case with
-          | y, Ok ([], env) -> var_is env y 0 basis
-          | _ -> false);
-      (* Size first folds [x; 2] before cancellation can expose the pair to permission sharing. *)
-      p_all ~min:4 "with zero first the plain residual waits and a missing named claim conflicts"
+          zero_case_ok basis (zero_case ~size_first:false case));
+      p_all ~min:4
+        "cancelling 2 shares empty permission and preserves a forced zero claim given zero first"
         zero_orders ~f:(fun ((basis, _) as case) ->
-          match zero_case ~size_first:true case with
-          | y, Ok ([ Row.Dim_eq _ ], env) ->
+          zero_case_ok basis (zero_case ~size_first:true case));
+      let positive_shapes =
+        [
+          (2, fun x y -> (Row.Concat [ Var x; plain 2 ], Row.Concat [ Var y; plain 2 ]));
+          (2, fun x y -> (Row.Concat [ plain 2; Var x ], Row.Concat [ plain 2; Var y ]));
+          (2, fun x y -> (Row.Concat [ Var x; plain 2 ], Row.Concat [ plain 2; Var y ]));
+          (2, fun x y -> (Row.Concat [ plain 2; Var x ], Row.Concat [ Var y; plain 2 ]));
+          (3, fun x y -> (Row.Concat [ Var x; plain 3 ], Row.Concat [ Var y; plain 3 ]));
+          ( 5,
+            fun x y ->
+              (Row.Concat [ Var x; plain 2; plain 3 ], Row.Concat [ Var y; plain 2; plain 3 ]) );
+          ( 5,
+            fun x y ->
+              (Row.Concat [ plain 2; Var x; plain 3 ], Row.Concat [ plain 3; Var y; plain 2 ]) );
+          (5, fun x y -> (Row.Concat [ Var x; plain 2; plain 3 ], Row.Concat [ Var y; plain 5 ]));
+        ]
+      in
+      let positive_matrix =
+        List.concat_map positive_shapes ~f:(fun shape ->
+            List.concat_map [ Row.default_basis; "rgb"; Row.bcast_if_1 ] ~f:(fun basis ->
+                List.concat_map [ false; true ] ~f:(fun swap_roles ->
+                    List.concat_map [ false; true ] ~f:(fun size_first ->
+                        List.map [ false; true ] ~f:(fun batched ->
+                            (shape, basis, swap_roles, size_first, batched))))))
+      in
+      p_all ~min:192
+        "positive-padded zero propagation agrees across swapped roles, side positions, extra \
+         sizes, and broadcast zero"
+        positive_matrix ~f:(fun ((total, mk_pair), basis, swap_roles, size_first, batched) ->
+          let x = Row.get_var () and y = Row.get_var () in
+          let src, dst = if swap_roles then (y, x) else (x, y) in
+          let lhs, rhs = mk_pair x y in
+          let init = env_with ~emptiable:[ src ] () in
+          let size = eq (Var src) (tagged 0 basis) in
+          let cs = if size_first then [ size; eq lhs rhs ] else [ eq lhs rhs; size ] in
+          let batches =
+            if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+          in
+          let folded_basis =
+            if String.equal basis Row.bcast_if_1 then Row.default_basis else basis
+          in
+          match run ~init (batches @ [ (Row.Stage2, []) ]) with
+          | Ok ([], env) ->
+              var_is env src 0 basis && var_is env dst 0 folded_basis
+              && Set.mem (Row.emptiable_vars env) dst
+              && dim_is (subst_axis env lhs) total folded_basis
+              && dim_is (subst_axis env rhs) total folded_basis
+          | _ -> false);
+      p_all ~min:8 "alias-inherited zero propagates across positive padding in both orders"
+        (List.cartesian_product [ Row.default_basis; "rgb" ]
+           (List.cartesian_product [ false; true ] [ false; true ]))
+        ~f:(fun (basis, (size_first, batched)) ->
+          let w = Row.get_var () and x = Row.get_var () and y = Row.get_var () in
+          let init = env_with ~emptiable:[ w ] () in
+          let alias = eq (Var x) (Var w) in
+          let size = eq (Var w) (tagged 0 basis) in
+          let pair_eq = positive x y in
+          let tail = if size_first then [ size; pair_eq ] else [ pair_eq; size ] in
+          let cs = alias :: tail in
+          let batches =
+            if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+          in
+          match run ~init (batches @ [ (Row.Stage2, []) ]) with
+          | Ok ([], env) ->
+              var_is env w 0 basis && var_is env x 0 basis && var_is env y 0 basis
+              && Set.mem (Row.emptiable_vars env) y
+          | _ -> false);
+      p_all ~min:8 "a non-zero target blocks positive-padded zero permission at Stage 1 and refuses"
+        (List.cartesian_product [ Row.default_basis; "rgb" ]
+           (List.cartesian_product [ false; true ] [ false; true ]))
+        ~f:(fun (basis, (size_first, batched)) ->
+          let x = Row.get_var () and y = Row.get_var () in
+          let init = env_with ~emptiable:[ x ] ~non_zero:[ y ] () in
+          let size = eq (Var x) (tagged 0 basis) in
+          let cs = if size_first then [ size; positive x y ] else [ positive x y; size ] in
+          let batches =
+            if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+          in
+          match run ~init batches with
+          | Ok (pending1, env1) when not (Set.mem (Row.emptiable_vars env1) y) -> (
+              match run ~init:env1 [ (Row.Stage2, pending1) ] with
+              | Ok (pending2, env2) ->
+                  String.equal basis Row.default_basis
+                  && (not (Set.mem (Row.emptiable_vars env2) y))
+                  && refused (through_closing ~init:env2 ~vars:[ x; y ] pending2)
+              | Error msg ->
+                  String.equal basis "rgb"
+                  && String.is_substring msg ~substring:"conflicting dimension bases")
+          | _ -> false);
+      p_all ~min:8
+        "a required middle component blocks positive-padded zero permission across a chain"
+        (List.cartesian_product [ Row.default_basis; "rgb" ]
+           (List.cartesian_product [ false; true ] [ false; true ]))
+        ~f:(fun (basis, (size_first, batched)) ->
+          let x = Row.get_var () and y = Row.get_var () and z = Row.get_var () in
+          let init = env_with ~emptiable:[ x ] ~non_zero:[ y ] () in
+          let size = eq (Var x) (tagged 0 basis) in
+          let p1 = positive x y in
+          let p2 = equation (plain 3) y z in
+          let cs = if size_first then [ size; p1; p2 ] else [ p1; p2; size ] in
+          let batches =
+            if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+          in
+          match run ~init batches with
+          | Ok (pending1, env1)
+            when (not (Set.mem (Row.emptiable_vars env1) y))
+                 && not (Set.mem (Row.emptiable_vars env1) z) ->
+              refused (through_closing ~init:env1 ~vars:[ x; y; z ] pending1)
+          | _ -> false);
+      p_all ~min:24 "impossible zero beside positive padding is refused in both orders"
+        (List.concat_map [ `Rigid; `Window; `At_least ] ~f:(fun kind ->
+             List.concat_map [ Row.default_basis; "rgb" ] ~f:(fun basis ->
+                 List.concat_map [ false; true ] ~f:(fun size_first ->
+                     List.map [ false; true ] ~f:(fun batched -> (kind, basis, size_first, batched))))))
+        ~f:(fun (kind, basis, size_first, batched) ->
+          let x = Row.get_var () in
+          let init = env_with ~emptiable:[ x ] () in
+          let size = eq (Var x) (tagged 0 basis) in
+          let pair_and_extra =
+            match kind with
+            | `Rigid ->
+                let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+                [ eq (Row.Concat [ Var x; plain 2 ]) (Row.Concat [ Row.get_sym_dim sym; plain 2 ]) ]
+            | `Window ->
+                let o = Row.get_var () in
+                [
+                  eq
+                    (Row.Concat [ Var x; plain 2 ])
+                    (Row.Concat [ window ~kernel:(plain 3) (Var o); plain 2 ]);
+                ]
+            | `At_least ->
+                let y = Row.get_var () in
+                [
+                  positive x y;
+                  Row.Dim_constr
+                    { d = Var y; constr = At_least_dim { d_min = 1; sites = [] }; origin };
+                ]
+          in
+          let cs = if size_first then size :: pair_and_extra else pair_and_extra @ [ size ] in
+          let batches =
+            if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+          in
+          refused (run ~init (batches @ [ (Row.Stage2, []) ])));
+      p_all ~min:20 "distinct claims conflict beside positive padding in every order"
+        (List.concat_map
+           [
+             (fun () ->
+               let x = Row.get_var () and y = Row.get_var () in
+               ( env_with ~emptiable:[ x; y ] (),
+                 [ positive x y; eq (Var x) rgb0; eq (Var y) (tagged 0 "hsv") ],
+                 refused ));
+             (fun () ->
+               let x = Row.get_var () and y = Row.get_var () in
+               ( env_with ~emptiable:[ x; y ] (),
+                 [ positive x y; eq (Var x) rgb0; eq (Var y) dim0 ],
+                 refused ));
+             (fun () ->
+               let x = Row.get_var () and y = Row.get_var () in
+               ( env_with ~emptiable:[ x ] (),
+                 [
+                   eq (Row.Concat [ Var x; tagged 2 "rgb" ]) (Row.Concat [ Var y; plain 2 ]);
+                   eq (Var x) dim0;
+                 ],
+                 refused ));
+             (fun () ->
+               let x = Row.get_var () and y = Row.get_var () in
+               ( env_with ~emptiable:[ x ] (),
+                 [
+                   eq (Row.Concat [ Var x; tagged 2 "rgb" ]) (Row.Concat [ Var y; tagged 2 "hsv" ]);
+                   eq (Var x) dim0;
+                 ],
+                 refused ));
+           ]
+           ~f:(fun mk -> all_orders_and_batched ~mk))
+        ~f:Fn.id;
+      p_all ~min:4
+        "standalone positive-total or literal-zero equations do not grant empty permission"
+        (List.cartesian_product [ Row.default_basis; "rgb" ] [ `Standalone; `Literal_zero ])
+        ~f:(fun (basis, kind) ->
+          let y = Row.get_var () in
+          let c =
+            match kind with
+            | `Standalone -> eq (Row.Concat [ Var y; plain 2 ]) (tagged 2 basis)
+            | `Literal_zero ->
+                eq (Row.Concat [ tagged 0 basis; plain 2 ]) (Row.Concat [ Var y; plain 2 ])
+          in
+          match run [ (Row.Stage1, [ c ]); (Row.Stage2, []) ] with
+          | Ok ([ Row.Dim_eq _ ], env) ->
               String.equal basis Row.default_basis && not (Set.mem (Row.emptiable_vars env) y)
-          | _, Error msg ->
+          | Error msg ->
               String.equal basis "rgb"
               && String.is_substring msg ~substring:"conflicting dimension bases"
           | _ -> false);

@@ -2056,6 +2056,32 @@ let partition_solved_dims (dims : dim list) : solved_dim list * dim list =
 let reduce_solved_basis (solved : solved_dim list) : string option =
   match concat_claims solved with [] -> Some default_basis | [ b ] -> Some b | _ -> None
 
+(* Recognizes a raw [Concat = Concat] pair whose literal solved components are claim-free and sum
+   equally on both sides with at least one positive literal size cancelled, leaving a sole variable
+   on each side and no cancelled open component (gh-ocannl-3070). *)
+let positive_padded_concat_pair (xs : dim list) (ys : dim list) : (dim_var * dim_var) option =
+  let xs_flat = flatten_concat xs and ys_flat = flatten_concat ys in
+  let has_positive dims = List.exists dims ~f:(function Dim { d; _ } -> d > 0 | _ -> false) in
+  if not (has_positive xs_flat && has_positive ys_flat) then None
+  else
+    let xs', ys', cancelled_open = cancel_common_dims xs_flat ys_flat in
+    if cancelled_open then None
+    else
+      let solved_x, rest_x = partition_solved_dims xs' in
+      let solved_y, rest_y = partition_solved_dims ys' in
+      match (rest_x, rest_y) with
+      | [ Var x ], [ Var y ] -> (
+          let sum_x = List.sum (module Int) solved_x ~f:(fun s -> s.d) in
+          let sum_y = List.sum (module Int) solved_y ~f:(fun s -> s.d) in
+          if sum_x <> sum_y then None
+          else
+            match (reduce_solved_basis solved_x, reduce_solved_basis solved_y) with
+            | Some bx, Some by when String.equal bx default_basis && String.equal by default_basis
+              ->
+                Some (x, y)
+            | _ -> None)
+      | _ -> None
+
 let rec solved_extent_of_dim ?(check_valid_window = false) = function
   | Dim { d; _ } -> Some d
   | Sym s -> Some (sym_dim_extent_exn s)
@@ -4935,6 +4961,25 @@ let%track6_sexp solve_var_dim ~unify_dim ~stage origin env (v : dim_var) (dim2 :
          ( "occurs check failed: dimension variable occurs in its own definition",
            [ Dim_mismatch [ Var v; dim2 ] ] );
   (match dim2 with Dim { d = 0; _ } when is_non_zero env v -> refuse_zero_dim v dim2 | _ -> ());
+  (* Preserve structural empty permission on [v] and its direct [Var] aliases before [visit_dims]
+     rewrites those links to [Dim 0], since [marked_with] reads direct membership once a variable is
+     concrete (gh-ocannl-3070). *)
+  let env =
+    match dim2 with
+    | Dim { d = 0; _ } when may_be_empty env v ->
+        let aliases =
+          match Map.find env.dims_mentioning v with
+          | None -> dim_var_set_empty
+          | Some candidates ->
+              Set.filter candidates ~f:(fun u ->
+                  match find_dim env.dim_env u with
+                  | Some (Solved_dim (Var r)) -> equal_dim_var r v
+                  | _ -> false)
+        in
+        let missing = Set.diff (Set.add aliases v) env.emptiable_vars in
+        if Set.is_empty missing then env else add_zero_permissions ~emptiable_vars:missing env
+    | _ -> env
+  in
   (* Unification merges the axes, so use-site resolvability is shared (gh-ocannl-544). A marked axis
      equated to a window passes the mark to the variables that determine its extent
      (gh-ocannl-2271). A padded kernel needs its own sizing use because the padded extent depends
@@ -9139,9 +9184,36 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~h
          ([stated_zero]). *)
       match stated_zero env d1 d2 with
       | Some v -> zero_waits ~stage ineq env v
-      | None ->
-          (* Substituted inside unify_dim. *)
-          unify_dim ~stage origin (d1, d2) env)
+      | None -> (
+          (* gh-ocannl-3070: a zero-solved emptiable endpoint beside claim-free positive padding
+             would fold to a positive [Dim] inside [unify_dim] before cancellation exposes the pair.
+             Rewrite to singleton sums so the next pass's [share_concat_emptiability] transfers
+             permission (respecting [non_zero]) and [unify_concat_dim] sees a zero total. *)
+          let recover_zero_pair () =
+            if (not (defers_concat_tags ~stage)) || Set.is_empty env.emptiable_vars then None
+            else
+              match (d1, d2) with
+              | Concat xs, Concat ys -> (
+                  match positive_padded_concat_pair xs ys with
+                  | Some (x, y) ->
+                      let is_permitted_zero v =
+                        may_be_empty env v
+                        && match subst_dim env (Var v) with Dim { d = 0; _ } -> true | _ -> false
+                      in
+                      let is_open v =
+                        match subst_dim env (Var v) with Var _ -> true | _ -> false
+                      in
+                      if (is_permitted_zero x && is_open y) || (is_permitted_zero y && is_open x)
+                      then Some (Dim_eq { d1 = Concat [ Var x ]; d2 = Concat [ Var y ]; origin })
+                      else None
+                  | None -> None)
+              | _ -> None
+          in
+          match recover_zero_pair () with
+          | Some recovered -> ([ recovered ], env)
+          | None ->
+              (* Substituted inside unify_dim. *)
+              unify_dim ~stage origin (d1, d2) env))
   | Dim_size { dim; size; fallback; origin } -> (
       let dim = subst_dim env dim in
       validate_valid_windows ~trace:[ Dim_mismatch [ dim ] ] ~input_extent:size dim;
