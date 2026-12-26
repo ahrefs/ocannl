@@ -6434,11 +6434,24 @@ let packed_draw_counter = function
   | _ -> None
 
 let is_packed_draw_constr constr = Option.is_some (packed_draw_counter constr)
+let is_range_total = function Total_elems { numerator = Range_elems _; _ } -> true | _ -> false
+
+(* A packed draw's row total: either an open round-up [Strided_var] or its substituted [Range_elems]
+   slack window on a draw row ([resolve_at_use] or parameter). Unmarked single-row [Range_elems]
+   stores stay outside this predicate (gh-ocannl-3077). *)
+let is_packed_draw_row env v constr =
+  is_packed_draw_constr constr
+  || is_range_total constr
+     && (is_resolve_at_use v
+        ||
+        match find_row env.row_env v with
+        | Some (Bounds_row { is_in_param = true; _ }) -> true
+        | _ -> false)
 
 (* Pointwise templates can still agree across opposite markers. Only ordinary result remainders are
    candidates for the empty guess below. A leaf or a separate total must keep its own closing
    choice. *)
-let opposite_draw_bounds env constr (stored : t) (incoming : t) =
+let opposite_draw_bounds env ~v constr (stored : t) (incoming : t) =
   let ordinary = function
     | Broadcastable -> true
     | Row_var v -> (
@@ -6448,7 +6461,7 @@ let opposite_draw_bounds env constr (stored : t) (incoming : t) =
         | None | Some (Bounds_row { is_in_param = false; constr = Unconstrained; _ }) -> true
         | _ -> false)
   in
-  is_packed_draw_constr constr && ordinary stored.bcast && ordinary incoming.bcast
+  is_packed_draw_row env v constr && ordinary stored.bcast && ordinary incoming.bcast
   &&
   match (stored.beg_dims, stored.dims, incoming.beg_dims, incoming.dims) with
   | (_ :: _ as left), [], [], (_ :: _ as right) | [], (_ :: _ as right), (_ :: _ as left), [] ->
@@ -6536,7 +6549,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           let default = Some (v, opnd.prov) in
           match find_row env.row_env v with
           | Some (Bounds_row { glb = Some g; constr; _ })
-            when opnd_dims_l = 0 && opnd_beg_dims_l = 0 && opposite_draw_bounds env constr g res
+            when opnd_dims_l = 0 && opnd_beg_dims_l = 0 && opposite_draw_bounds env ~v constr g res
             -> (
               match g.bcast with
               | Row_var tail -> Some (tail, g.prov)
@@ -6898,7 +6911,8 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                   hold_incoming := true;
                   glb2)
             else if
-              opnd_dims_l = 0 && opnd_beg_dims_l = 0 && opposite_draw_bounds env constr glb2 r_res
+              opnd_dims_l = 0 && opnd_beg_dims_l = 0
+              && opposite_draw_bounds env ~v:opnd_v constr glb2 r_res
             then
               (* Store an open comparison and retry the other. When both are open, only the leading
                  one waits for its remainder at Stage6a. *)
@@ -7389,6 +7403,18 @@ let pending_one_row_totals ?(init = row_var_set_empty) ineqs =
         Set.add acc v
     | _ -> acc)
 
+(* Open row variables participating in a multi-row [Range_elems] total (a packed draw whose block
+   count already solved, gh-ocannl-3077). Those rows must wait for an open result remainder in their
+   GLB to close empty before closing to the GLB, so [Range_elems] never transfers onto an ordinary
+   result remainder and widens it. *)
+let pending_multi_row_range_vars ?(init = row_var_set_empty) ineqs =
+  List.fold ineqs ~init ~f:(fun acc -> function
+    | Rows_constr { r = (Two_rows _ | Three_rows _) as r; constr; _ } when is_range_total constr ->
+        List.fold (row_group_to_list r) ~init:acc ~f:(fun acc -> function
+          | { bcast = Row_var v; _ } -> Set.add acc v
+          | { bcast = Broadcastable; _ } -> acc)
+    | _ -> acc)
+
 (* The dropped axes are the middle of the original closed word between the retained [beg_dims]
    prefix and [dims] suffix. Keeping the original also distinguishes a dropped unresolved last axis
    from a genuine rank-zero bound (gh-ocannl-3002). *)
@@ -7424,7 +7450,7 @@ let closing_target ~held_caps env v (glb : row) =
              pending remainder until the comparison runs. *)
           match find_row env.row_env v with
           | Some (Bounds_row { constr; _ })
-            when List.exists caps ~f:(opposite_draw_bounds env constr glb) ->
+            when List.exists caps ~f:(opposite_draw_bounds env ~v constr glb) ->
               { glb with beg_dims = []; dims = [] }
           | _ -> glb
         else
@@ -7444,33 +7470,42 @@ let closing_target ~held_caps env v (glb : row) =
   (target, closing_cut original target)
 
 (* A pointwise key and the offsets under [uniform_at] follow the block count. Only unbounded
-   operands whose sole result is the counter can do so freely. *)
+   operands whose sole result is the counter can do so freely. When the block count has already
+   solved into a [Range_elems] slack window, the agreed word fills the draw iff its product lies
+   within that window (gh-ocannl-3077). *)
 let packed_can_fill ~held_totals env v constr (glb : row) =
-  match packed_draw_counter constr with
-  | None -> false
-  | Some var -> (
-      match (subst_dim env (Var var), collect_factors (glb.beg_dims @ glb.dims)) with
-      | Var counter, Some (cells, []) ->
-          let accept_operand x =
-            match find_dim env.dim_env x with
-            | Some
-                (Bounds_dim
-                   {
-                     res = [ parent ];
-                     glb = None;
-                     constr = Unconstrained_dim;
-                     is_in_param = false;
-                     _;
-                   }) ->
-                equal_dim_var counter parent
-            | _ -> false
-          in
-          (not (Set.mem (held_totals env) counter))
-          && List.is_empty (counter_sharers env ~draw:v counter)
-          && Option.exists
-               (round_up_blocks env constr ~counter cells)
-               ~f:(counter_accepts_blocks ~accept_operand env counter)
+  match constr with
+  | Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; _ }
+    when is_packed_draw_row env v constr -> (
+      match collect_factors (glb.beg_dims @ glb.dims) with
+      | Some (cells, []) -> lo <= cells && cells <= hi
       | _ -> false)
+  | _ -> (
+      match packed_draw_counter constr with
+      | None -> false
+      | Some var -> (
+          match (subst_dim env (Var var), collect_factors (glb.beg_dims @ glb.dims)) with
+          | Var counter, Some (cells, []) ->
+              let accept_operand x =
+                match find_dim env.dim_env x with
+                | Some
+                    (Bounds_dim
+                       {
+                         res = [ parent ];
+                         glb = None;
+                         constr = Unconstrained_dim;
+                         is_in_param = false;
+                         _;
+                       }) ->
+                    equal_dim_var counter parent
+                | _ -> false
+              in
+              (not (Set.mem (held_totals env) counter))
+              && List.is_empty (counter_sharers env ~draw:v counter)
+              && Option.exists
+                   (round_up_blocks env constr ~counter cells)
+                   ~f:(counter_accepts_blocks ~accept_operand env counter)
+          | _ -> false))
 
 (* A marker affects how much of a bound survives the common-flank join, but not which cells a packed
    draw must supply. Compare the uncut words before that join loses axes. [packed_can_fill] also
@@ -7532,7 +7567,8 @@ let sizing_entry_with_cut ?held_totals ~held_caps env v =
       let direct = Option.map glb ~f:(subst_row env) in
       let hint = Option.map direct ~f:(local v) in
       let word =
-        if Option.is_some held_totals && is_packed_draw_constr constr then observe `First v direct
+        if Option.is_some held_totals && is_packed_draw_row env v constr then
+          observe `First v direct
         else `Skip
       in
       let glb, word =
@@ -7990,240 +8026,274 @@ let%track5_sexp rec eliminate_row_constraint ?(owner = `Rows_constr) ~held_caps 
             if gated && defer_default no_glb_default then (Env_result.make [] env, Waiting_for_glb v)
             else singleton_row_eq ~d ~site rigid
           in
-          match (numerator, divided_by, glb) with
-          | Num_elems 1, [], (None | Some { beg_dims = []; dims = []; _ })
-            when keep_axis && is_stage5_up stage ->
-              (* Identity-reshape preference (gh-460): a 1-element data terminal whose rows received
-                 no other shape information keeps a single dim-1 axis instead of collapsing to a
-                 scalar. *)
-              if fixed && Option.is_none glb then defer_or_default ~d:1 ~site:60 None
-              else singleton_row_eq ~d:1 ~site:60 None
-          | Num_elems 1, [], None when fixed && is_stage5_up stage && defer_default no_glb_default
-            ->
-              (* A queued [1] can select the unit shortcut instead of the scalar default. *)
-              (Env_result.make [] env, Waiting_for_glb v)
-          | Num_elems 1, vs, _ when is_stage5_up stage ->
-              deferred (no_further_axes ~guess:false () :: unit_quotients ~site:54 ~origin vs)
-          | Num_elems d, [], None when d <> 1 && is_stage3_up stage ->
-              (* gh-ocannl-2949: after ordinary worklist passes and held sizes settle, combine rigid
-                 trailing evidence from [pending_glb] (untruncated flat closed GLB when
-                 [closing_target] dropped its suffix) and settled [held_caps] (handling unequal-rank
-                 held caps from gh-ocannl-2984) so a matching named basis is preserved uniformly
-                 with [site:56], while conflicting caps demote to top and leave ordinary refusal
-                 intact. *)
-              let evidence =
-                Option.bind pending_glb ~f:(fun cand ->
-                    rigid_trailing_dim (Option.value (dropped_suffix cut cand) ~default:cand))
-              in
-              defer_or_default ~d (fold_held_caps evidence)
-          | Num_elems d, [], Some cand -> (
-              match total_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut cand with
-              | `Full r2 -> deferred [ Row_eq { r1; r2; origin } ]
-              | `Matching rigid -> singleton_row_eq ~d ~site:56 rigid
-              | `Default -> defer_or_default ~d (fold_held_caps None)
-              | `Keep_constraint when from_refuted && is_stage3_up stage ->
-                  (* The flank alone holds the total even though rank refutes the full bound. *)
-                  deferred [ Row_eq { r1; r2 = cand; origin } ]
-              | `Keep_constraint -> classified (keep_constr ()))
-          | Num_elems d, [ dv ], None when is_stage4_up stage ->
-              deferred
-                (no_further_axes ~guess:true () :: [ single_factor_quotient ~site:65 ~origin dv d ])
-          | Num_elems d, [ v ], Some ({ bcast = Broadcastable; _ } as r2)
-            when last_dim_is (trailing_glb_dims r2) (fun d2 -> d2 > 0 && d % d2 = 0)
-                 &&
-                 match collect_factors (r2.beg_dims @ r2.dims) with
-                 | Some (row_prod, []) -> row_prod > 0 && d % row_prod = 0
-                 | _ -> false ->
-              let row_prod =
-                match collect_factors (r2.beg_dims @ r2.dims) with
-                | Some (row_prod, []) -> row_prod
-                | _ -> assert false
-              in
-              let row_eq, quotient =
-                if d = row_prod && is_stage5_up stage then (no_further_axes ~guess:false (), d)
-                else (Row_eq { r1; r2; origin }, d / row_prod)
-              in
-              deferred (row_eq :: [ single_factor_quotient ~site:66 ~origin v quotient ])
-          | Strided_var { round_up = true; _ }, [], _ when glb_pending && not (is_stage7 stage) ->
-              (* gh-509 task 5: the row variable has registered bounds that have not resolved yet
-                 (e.g. a composite parameter initializer over an inferred shape, where the bounds
-                 settle only once the surrounding shapes do). Guessing the counter now would commit
-                 the result prematurely; defer through the stored-constraint path (which dedups, so
-                 the per-stage solver loop still terminates). *)
-              classified (keep_constr ())
-          | Strided_var { round_up = true; _ }, [], _ when glb_pending ->
-              (* gh-ocannl-1961: the final stage does not guess either, or a fixed-index axis
-                 closing in this same stage would repeat the draw along it. Close the bound by its
-                 own rules and come back: the arm consuming a known GLB derives the rest. The stored
-                 path re-fires on the constraint's own variables only, so this one is re-emitted,
-                 and its value is stable: with no progress the list reaches the solver's fixpoint
-                 and [Shape.refuse_unsolved] reports it. Nothing can size a symbolic extent. *)
+          (* gh-ocannl-3077: a packed draw whose counter has already solved to a [Range_elems]
+             window waits through Stage 5 (mirroring round-up [Strided_var]) so use-site bounds and
+             sibling rows settle first, and at Stage 6a+ closes to its full GLB rather than
+             truncating via [last_dim_is] or closing empty on [Range_elems 1..1]. Unmarked non-draw
+             ranges and [Terminal_row] keep their existing Stage 3 rules. *)
+          let is_packed_draw_range =
+            (not fixed) && (not from_refuted)
+            && (match owner with `Rows_constr | `Shape_row -> true | `Terminal_row -> false)
+            && (is_resolve_at_use v || row_var_is_in_param v env)
+          in
+          if is_packed_draw_range && not (is_stage6_up stage) then classified (keep_constr ())
+          else if is_packed_draw_range && glb_pending then (
+            if not (is_stage7 stage) then classified (keep_constr ())
+            else
               let pending = Option.value_exn pending_glb in
               fail_if_total_elems_over_sym (pending.beg_dims @ pending.dims);
               handed_off
-                [ Rows_constr { r = One_row r; constr; origin }; Shape_row (pending, origin) ]
-          | Strided_var { coeff; var; denom; round_up = true }, [], None
-            when is_stage5_up stage && denom > 1 && denom % Utils.safe_force coeff <> 0 ->
-              (* Round-up totality: the known-axes product [denom] is not a multiple of [coeff];
-                 instead of inventing an extra axis (the legacy arm below), close the leftover row
-                 variable empty and give the counter [ceil(denom / coeff)] blocks -- the last block
-                 is consumed partially. *)
-              let coeff = Utils.safe_force coeff in
-              let d2 = get_default_dim ~d:((denom + coeff - 1) / coeff) () in
-              deferred [ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:false () ]
-          | Strided_var { coeff; var; denom; _ }, [], None
-            when is_stage5_up stage
-                 && (Utils.safe_force coeff > denom || denom % Utils.safe_force coeff <> 0) ->
-              let coeff = Utils.safe_force coeff in
-              let gcd = Utils.gcd coeff denom in
-              let d = denom / gcd in
-              let d2 = get_default_dim ~d () in
-              let d3 = get_default_dim ~d:(coeff / gcd) () in
-              deferred
-                [
-                  Dim_eq { d1 = Var var; d2; origin };
-                  Row_eq
-                    {
-                      r1;
-                      r2 = { beg_dims = []; dims = [ d3 ]; bcast = Broadcastable; prov };
-                      origin;
-                    };
-                ]
-          | Strided_var { coeff; var; denom; round_up }, [], _
-            when is_stage6_up stage
-                 && denom % Utils.safe_force coeff = 0
-                 && not (round_up && glb_has_axes) -> (
-              (* gh-ocannl-1868: a round-up total (packed uniform) whose use sites give the row
-                 variable axes belongs to the GLB arm below, also when the already-closed axes'
-                 product [denom] happens to be a multiple of [coeff]: closing the variable empty
-                 here left a [28 -> 28] parameter's draw at 28 elements, broadcast along the other
-                 axis. *)
-              match subst_dim env (Var var) with
-              | (Affine _ | Window_pair_offset _ | Concat _) as dim
-                when denom = Utils.safe_force coeff && not (Set.is_empty (vars_of_dim dim)) ->
-                  (* gh-ocannl-2159: do not force a composite with open parts to 1. Larger totals
-                     keep the exact-solving path below: known row axes can size the parts. Close
-                     free affine parts here, before operation results close at stage 6b. Revisit the
-                     total explicitly: its stored form mentions only [var], so a part's solution
-                     alone need not visit it. *)
-                  let part_eqs =
-                    match dim with
-                    | Affine _ | Window_pair_offset _ ->
-                        Set.to_list (vars_of_dim dim)
-                        |> List.concat_map ~f:(fun v ->
-                            match find_dim env.dim_env v with
-                            | None when Set.mem deferred_dims v -> []
-                            | None ->
-                                refuse_concat_component_guess env v;
-                                let d = if closure_guesses_empty env v then 0 else 1 in
-                                [ Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d (); origin } ]
-                            | Some _ ->
-                                close_dim_terminal ~deferred_dims ~stage ~is_param:false origin env
-                                  (Var v))
-                        |> List.filter ~f:(function Dim_eq _ -> true | _ -> false)
-                    | _ -> []
-                  in
-                  if not (List.is_empty part_eqs) then
-                    (* Apply both moves before the next shape in this pass can close: merely
-                       emitting the equations lets a consumer see the still-open row. *)
-                    let apply_equations eqs env =
-                      List.fold eqs ~init:([], env) ~f:(fun (pending, env) eq ->
-                          let more, env =
-                            match eq with
-                            | Dim_eq { d1; d2; origin } -> unify_dim ~stage origin (d1, d2) env
-                            | Row_eq { r1; r2; origin } -> unify_row ~stage origin (r1, r2) env
-                            | _ -> ([ eq ], env)
-                          in
-                          (pending @ more, env))
+                [ Rows_constr { r = One_row r; constr; origin }; Shape_row (pending, origin) ])
+          else if is_packed_draw_range && glb_has_axes then
+            match glb with
+            | Some ({ bcast = Broadcastable; _ } as cand) ->
+                (* Retain [Rows_constr] alongside [Row_eq]: a single-row [Rows_constr] first
+                   reaching elimination at Stage 6a+ (e.g. after a multi-row total's last sibling
+                   closes) is not yet stored in [env], so emitting [Row_eq] alone would drop the
+                   slack-window check. Order [Rows_constr] first so [solve_inequalities]'s
+                   [List.rev] runs [Row_eq] first and validates the closed row against [constr]. *)
+                handed_off
+                  [
+                    Rows_constr { r = One_row r; constr; origin }; Row_eq { r1; r2 = cand; origin };
+                  ]
+            | _ -> classified (keep_constr ())
+          else
+            match (numerator, divided_by, glb) with
+            | Num_elems 1, [], (None | Some { beg_dims = []; dims = []; _ })
+              when keep_axis && is_stage5_up stage ->
+                (* Identity-reshape preference (gh-460): a 1-element data terminal whose rows
+                   received no other shape information keeps a single dim-1 axis instead of
+                   collapsing to a scalar. *)
+                if fixed && Option.is_none glb then defer_or_default ~d:1 ~site:60 None
+                else singleton_row_eq ~d:1 ~site:60 None
+            | Num_elems 1, [], None when fixed && is_stage5_up stage && defer_default no_glb_default
+              ->
+                (* A queued [1] can select the unit shortcut instead of the scalar default. *)
+                (Env_result.make [] env, Waiting_for_glb v)
+            | Num_elems 1, vs, _ when is_stage5_up stage ->
+                deferred (no_further_axes ~guess:false () :: unit_quotients ~site:54 ~origin vs)
+            | Num_elems d, [], None when d <> 1 && is_stage3_up stage ->
+                (* gh-ocannl-2949: after ordinary worklist passes and held sizes settle, combine
+                   rigid trailing evidence from [pending_glb] (untruncated flat closed GLB when
+                   [closing_target] dropped its suffix) and settled [held_caps] (handling
+                   unequal-rank held caps from gh-ocannl-2984) so a matching named basis is
+                   preserved uniformly with [site:56], while conflicting caps demote to top and
+                   leave ordinary refusal intact. *)
+                let evidence =
+                  Option.bind pending_glb ~f:(fun cand ->
+                      rigid_trailing_dim (Option.value (dropped_suffix cut cand) ~default:cand))
+                in
+                defer_or_default ~d (fold_held_caps evidence)
+            | Num_elems d, [], Some cand -> (
+                match total_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut cand with
+                | `Full r2 -> deferred [ Row_eq { r1; r2; origin } ]
+                | `Matching rigid -> singleton_row_eq ~d ~site:56 rigid
+                | `Default -> defer_or_default ~d (fold_held_caps None)
+                | `Keep_constraint when from_refuted && is_stage3_up stage ->
+                    (* The flank alone holds the total even though rank refutes the full bound. *)
+                    deferred [ Row_eq { r1; r2 = cand; origin } ]
+                | `Keep_constraint -> classified (keep_constr ()))
+            | Num_elems d, [ dv ], None when is_stage4_up stage ->
+                deferred
+                  (no_further_axes ~guess:true ()
+                  :: [ single_factor_quotient ~site:65 ~origin dv d ])
+            | Num_elems d, [ v ], Some ({ bcast = Broadcastable; _ } as r2)
+              when last_dim_is (trailing_glb_dims r2) (fun d2 -> d2 > 0 && d % d2 = 0)
+                   &&
+                   match collect_factors (r2.beg_dims @ r2.dims) with
+                   | Some (row_prod, []) -> row_prod > 0 && d % row_prod = 0
+                   | _ -> false ->
+                let row_prod =
+                  match collect_factors (r2.beg_dims @ r2.dims) with
+                  | Some (row_prod, []) -> row_prod
+                  | _ -> assert false
+                in
+                let row_eq, quotient =
+                  if d = row_prod && is_stage5_up stage then (no_further_axes ~guess:false (), d)
+                  else (Row_eq { r1; r2; origin }, d / row_prod)
+                in
+                deferred (row_eq :: [ single_factor_quotient ~site:66 ~origin v quotient ])
+            | Strided_var { round_up = true; _ }, [], _ when glb_pending && not (is_stage7 stage) ->
+                (* gh-509 task 5: the row variable has registered bounds that have not resolved yet
+                   (e.g. a composite parameter initializer over an inferred shape, where the bounds
+                   settle only once the surrounding shapes do). Guessing the counter now would
+                   commit the result prematurely; defer through the stored-constraint path (which
+                   dedups, so the per-stage solver loop still terminates). *)
+                classified (keep_constr ())
+            | Strided_var { round_up = true; _ }, [], _ when glb_pending ->
+                (* gh-ocannl-1961: the final stage does not guess either, or a fixed-index axis
+                   closing in this same stage would repeat the draw along it. Close the bound by its
+                   own rules and come back: the arm consuming a known GLB derives the rest. The
+                   stored path re-fires on the constraint's own variables only, so this one is
+                   re-emitted, and its value is stable: with no progress the list reaches the
+                   solver's fixpoint and [Shape.refuse_unsolved] reports it. Nothing can size a
+                   symbolic extent. *)
+                let pending = Option.value_exn pending_glb in
+                fail_if_total_elems_over_sym (pending.beg_dims @ pending.dims);
+                handed_off
+                  [ Rows_constr { r = One_row r; constr; origin }; Shape_row (pending, origin) ]
+            | Strided_var { coeff; var; denom; round_up = true }, [], None
+              when is_stage5_up stage && denom > 1 && denom % Utils.safe_force coeff <> 0 ->
+                (* Round-up totality: the known-axes product [denom] is not a multiple of [coeff];
+                   instead of inventing an extra axis (the legacy arm below), close the leftover row
+                   variable empty and give the counter [ceil(denom / coeff)] blocks -- the last
+                   block is consumed partially. *)
+                let coeff = Utils.safe_force coeff in
+                let d2 = get_default_dim ~d:((denom + coeff - 1) / coeff) () in
+                deferred [ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:false () ]
+            | Strided_var { coeff; var; denom; _ }, [], None
+              when is_stage5_up stage
+                   && (Utils.safe_force coeff > denom || denom % Utils.safe_force coeff <> 0) ->
+                let coeff = Utils.safe_force coeff in
+                let gcd = Utils.gcd coeff denom in
+                let d = denom / gcd in
+                let d2 = get_default_dim ~d () in
+                let d3 = get_default_dim ~d:(coeff / gcd) () in
+                deferred
+                  [
+                    Dim_eq { d1 = Var var; d2; origin };
+                    Row_eq
+                      {
+                        r1;
+                        r2 = { beg_dims = []; dims = [ d3 ]; bcast = Broadcastable; prov };
+                        origin;
+                      };
+                  ]
+            | Strided_var { coeff; var; denom; round_up }, [], _
+              when is_stage6_up stage
+                   && denom % Utils.safe_force coeff = 0
+                   && not (round_up && glb_has_axes) -> (
+                (* gh-ocannl-1868: a round-up total (packed uniform) whose use sites give the row
+                   variable axes belongs to the GLB arm below, also when the already-closed axes'
+                   product [denom] happens to be a multiple of [coeff]: closing the variable empty
+                   here left a [28 -> 28] parameter's draw at 28 elements, broadcast along the other
+                   axis. *)
+                match subst_dim env (Var var) with
+                | (Affine _ | Window_pair_offset _ | Concat _) as dim
+                  when denom = Utils.safe_force coeff && not (Set.is_empty (vars_of_dim dim)) ->
+                    (* gh-ocannl-2159: do not force a composite with open parts to 1. Larger totals
+                       keep the exact-solving path below: known row axes can size the parts. Close
+                       free affine parts here, before operation results close at stage 6b. Revisit
+                       the total explicitly: its stored form mentions only [var], so a part's
+                       solution alone need not visit it. *)
+                    let part_eqs =
+                      match dim with
+                      | Affine _ | Window_pair_offset _ ->
+                          Set.to_list (vars_of_dim dim)
+                          |> List.concat_map ~f:(fun v ->
+                              match find_dim env.dim_env v with
+                              | None when Set.mem deferred_dims v -> []
+                              | None ->
+                                  refuse_concat_component_guess env v;
+                                  let d = if closure_guesses_empty env v then 0 else 1 in
+                                  [ Dim_eq { d1 = Var v; d2 = get_bcast_dim ~d (); origin } ]
+                              | Some _ ->
+                                  close_dim_terminal ~deferred_dims ~stage ~is_param:false origin
+                                    env (Var v))
+                          |> List.filter ~f:(function Dim_eq _ -> true | _ -> false)
+                      | _ -> []
                     in
-                    let pending, env = apply_equations part_eqs env in
-                    (* The revisit's own outcome predates the equations it emits: the outcome is the
-                       residue's once they have run, except [Waiting_for_glb], which must propagate
-                       so the outer owner retains its worklist item. *)
-                    let res, outcome =
-                      eliminate_row_constraint ~owner ~held_caps ~deferred_dims ~no_glb_default
-                        stage origin ~glb:None (Substituted_row.subst env r) constr env
-                    in
-                    let res =
-                      Env_result.bind res ~f:(fun more env ->
-                          let more, env = apply_equations more env in
-                          Env_result.make (pending @ more) env)
-                    in
-                    match outcome with
-                    | Waiting_for_glb v' -> (res, Waiting_for_glb v')
-                    | Closed_in_place | Handed_off | Deferred _ -> classified res
-                  else if
-                    is_stage7 stage
-                    && not (Set.is_empty (Set.inter deferred_dims (vars_of_dim dim)))
-                  then
-                    (* Keep an explicit revisit until the window settles. Storing the constraint
-                       alone can lose that visit; appending a fresh [Shape_row] on every retry
-                       prevents cyclic windows from reaching the final fixpoint. *)
-                    handed_off [ Rows_constr { r = One_row r; constr; origin } ]
-                  else if is_stage7 stage then
-                    handed_off
-                      [
-                        Rows_constr { r = One_row r; constr; origin };
-                        Shape_row
-                          ({ beg_dims = []; dims = [ dim ]; bcast = Broadcastable; prov }, origin);
-                      ]
-                  else classified (keep_constr ())
-              | _ ->
-                  let d2 = get_default_dim ~d:(denom / Utils.safe_force coeff) () in
-                  if dim_var_is_in_param var env then
-                    raise @@ unresolved_param_dim_error env var [ Dim_mismatch [ Var var ] ]
-                  else if Set.mem deferred_dims var then classified (keep_constr ())
-                  else
-                    deferred [ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:true () ]
-              )
-          | ( Strided_var { coeff; var; denom; round_up },
-              [],
-              Some ({ beg_dims = glb_beg; dims = glb_dims; bcast = _; prov = glb_prov } as glb) )
-            when is_stage5_up stage && (Utils.safe_force coeff > denom || round_up) -> (
-              (* gh-509 task 5: under round-up this arm must also fire with [coeff <= denom]:
+                    if not (List.is_empty part_eqs) then
+                      (* Apply both moves before the next shape in this pass can close: merely
+                         emitting the equations lets a consumer see the still-open row. *)
+                      let apply_equations eqs env =
+                        List.fold eqs ~init:([], env) ~f:(fun (pending, env) eq ->
+                            let more, env =
+                              match eq with
+                              | Dim_eq { d1; d2; origin } -> unify_dim ~stage origin (d1, d2) env
+                              | Row_eq { r1; r2; origin } -> unify_row ~stage origin (r1, r2) env
+                              | _ -> ([ eq ], env)
+                            in
+                            (pending @ more, env))
+                      in
+                      let pending, env = apply_equations part_eqs env in
+                      (* The revisit's own outcome predates the equations it emits: the outcome is
+                         the residue's once they have run, except [Waiting_for_glb], which must
+                         propagate so the outer owner retains its worklist item. *)
+                      let res, outcome =
+                        eliminate_row_constraint ~owner ~held_caps ~deferred_dims ~no_glb_default
+                          stage origin ~glb:None (Substituted_row.subst env r) constr env
+                      in
+                      let res =
+                        Env_result.bind res ~f:(fun more env ->
+                            let more, env = apply_equations more env in
+                            Env_result.make (pending @ more) env)
+                      in
+                      match outcome with
+                      | Waiting_for_glb v' -> (res, Waiting_for_glb v')
+                      | Closed_in_place | Handed_off | Deferred _ -> classified res
+                    else if
+                      is_stage7 stage
+                      && not (Set.is_empty (Set.inter deferred_dims (vars_of_dim dim)))
+                    then
+                      (* Keep an explicit revisit until the window settles. Storing the constraint
+                         alone can lose that visit; appending a fresh [Shape_row] on every retry
+                         prevents cyclic windows from reaching the final fixpoint. *)
+                      handed_off [ Rows_constr { r = One_row r; constr; origin } ]
+                    else if is_stage7 stage then
+                      handed_off
+                        [
+                          Rows_constr { r = One_row r; constr; origin };
+                          Shape_row
+                            ({ beg_dims = []; dims = [ dim ]; bcast = Broadcastable; prov }, origin);
+                        ]
+                    else classified (keep_constr ())
+                | _ ->
+                    let d2 = get_default_dim ~d:(denom / Utils.safe_force coeff) () in
+                    if dim_var_is_in_param var env then
+                      raise @@ unresolved_param_dim_error env var [ Dim_mismatch [ Var var ] ]
+                    else if Set.mem deferred_dims var then classified (keep_constr ())
+                    else
+                      deferred
+                        [ Dim_eq { d1 = Var var; d2; origin }; no_further_axes ~guess:true () ])
+            | ( Strided_var { coeff; var; denom; round_up },
+                [],
+                Some ({ beg_dims = glb_beg; dims = glb_dims; bcast = _; prov = glb_prov } as glb) )
+              when is_stage5_up stage && (Utils.safe_force coeff > denom || round_up) -> (
+                (* gh-509 task 5: under round-up this arm must also fire with [coeff <= denom]:
                  already-closed axes fold into [denom] (e.g. denom 10 from a 10-row parameter with
                  coeff 4), and no other arm consumes a Strided_var against a resolved GLB, so the
                  constraint would sit stored forever, leaving the counter variable unsolved. *)
-              (* Check if coeff > denom * product of known dimensions of the GLB. The constraint is:
+                (* Check if coeff > denom * product of known dimensions of the GLB. The constraint is:
                  coeff * var / denom = total_elements(row). So: var = total_elements * denom / coeff
                  (rounded up for a round-up constraint). *)
-              match collect_factors (glb_beg @ glb_dims) with
-              | Some (known_product, []) ->
-                  let coeff_val = Utils.safe_force coeff in
-                  if (not round_up) && coeff_val > denom * known_product then
-                    deferred [ Row_eq { r1; r2 = glb; origin } ]
-                  else
-                    (* Equate the row variable to the dimensions of the GLB, and compute var from
-                       the total elements *)
-                    let var_value =
-                      match solve_strided_var ~coeff_val ~denom ~round_up known_product with
-                      | Some v -> v
-                      | None -> known_product * denom / coeff_val
-                    in
-                    deferred
-                      [
-                        Row_eq
-                          {
-                            r1;
-                            r2 =
-                              {
-                                beg_dims = glb_beg;
-                                dims = glb_dims;
-                                bcast = Broadcastable;
-                                prov = glb_prov;
-                              };
-                            origin;
-                          };
-                        Dim_eq { d1 = Var var; d2 = get_default_dim ~d:var_value (); origin };
-                      ]
-              | _ -> classified (keep_constr ()))
-          | Strided_var { coeff; _ }, _, _ when is_stage5_up stage ->
-              (* Not the catch-all's twin (pinned by [row_elimination_arms], gh-ocannl-2678):
-                 forcing the coefficient here lets [keep_constr]'s [apply_row_constraint] take its
-                 GLB shortcut, which reads only a forced coefficient ([Utils.is_safe_val]). *)
-              ignore (Utils.safe_force coeff : int);
-              classified (keep_constr ())
-          | _ -> classified (keep_constr ()))
+                match collect_factors (glb_beg @ glb_dims) with
+                | Some (known_product, []) ->
+                    let coeff_val = Utils.safe_force coeff in
+                    if (not round_up) && coeff_val > denom * known_product then
+                      deferred [ Row_eq { r1; r2 = glb; origin } ]
+                    else
+                      (* Equate the row variable to the dimensions of the GLB, and compute var from
+                         the total elements *)
+                      let var_value =
+                        match solve_strided_var ~coeff_val ~denom ~round_up known_product with
+                        | Some v -> v
+                        | None -> known_product * denom / coeff_val
+                      in
+                      deferred
+                        [
+                          Row_eq
+                            {
+                              r1;
+                              r2 =
+                                {
+                                  beg_dims = glb_beg;
+                                  dims = glb_dims;
+                                  bcast = Broadcastable;
+                                  prov = glb_prov;
+                                };
+                              origin;
+                            };
+                          Dim_eq { d1 = Var var; d2 = get_default_dim ~d:var_value (); origin };
+                        ]
+                | _ -> classified (keep_constr ()))
+            | Strided_var { coeff; _ }, _, _ when is_stage5_up stage ->
+                (* Not the catch-all's twin (pinned by [row_elimination_arms], gh-ocannl-2678):
+                   forcing the coefficient here lets [keep_constr]'s [apply_row_constraint] take its
+                   GLB shortcut, which reads only a forced coefficient ([Utils.is_safe_val]). *)
+                ignore (Utils.safe_force coeff : int);
+                classified (keep_constr ())
+            | _ -> classified (keep_constr ()))
       | Exact dims, flank_pairs ->
           deferred
             (Row_eq { r1; r2 = { beg_dims = []; dims; bcast = Broadcastable; prov }; origin }
@@ -8258,9 +8328,8 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
                with another row's [Total_elems] shows no bound at all until that stage sizes the
                row, and from then on [solve_inequalities] runs draws at quiescence. *)
           let round_up_numerator = is_packed_draw_constr constr in
-          let unconditional_close =
-            if round_up_numerator then is_stage7 stage else is_stage5_up stage
-          in
+          let range_numerator = is_range_total constr in
+          let packed_total = round_up_numerator || range_numerator in
           let other_vars : (row_var * provenance) list =
             List.filteri rev_row_vars ~f:(fun i _ -> i <> idx)
           in
@@ -8273,6 +8342,16 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
                 true
             | Some (Bounds_row { is_in_param = false; glb = None; _ }) -> true
             | _ -> false
+          in
+          let has_non_empty_glb (v, _prov) =
+            match sizing_entry ~held_caps env v with
+            | None
+            | Some (Bounds_row { glb = None; _ })
+            | Some
+                (Bounds_row { glb = Some { beg_dims = []; dims = []; bcast = Broadcastable; _ }; _ })
+              ->
+                false
+            | Some _ -> true
           in
           (* gh-ocannl-2025: a fixed total whose kept row is bounded by a closed use site holding
              fewer elements than the total cannot close its one sibling empty: the kept row's
@@ -8307,18 +8386,32 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
                 ]
                 env
           | None ->
-              let may_close_early = (not round_up_numerator) || is_stage5_up stage in
+              let may_close_early = (not packed_total) || is_stage5_up stage in
+              (* gh-ocannl-3077: for a solved packed draw ([Range_elems]), never close a sibling
+                 with a non-empty GLB empty, even at Stage 7: dropping a batch axis would turn a
+                 refusal into a repeated draw. *)
+              let close_sibling vp =
+                if range_numerator then
+                  (is_stage5_up stage && closeable vp)
+                  || (is_stage7 stage && not (has_non_empty_glb vp))
+                else if round_up_numerator then
+                  is_stage7 stage || (is_stage5_up stage && closeable vp)
+                else is_stage5_up stage || (may_close_early && closeable vp)
+              in
               let other_eqs : constraint_ list =
                 List.concat_map other_vars ~f:(fun ((v, prov) as vp) ->
-                    if unconditional_close || (may_close_early && closeable vp) then
-                      [ close_row_var_empty ~origin v prov ]
-                    else [])
+                    if close_sibling vp then [ close_row_var_empty ~origin v prov ] else [])
               in
               let kept_is_unique =
                 not (List.exists other_vars ~f:(fun (v', _) -> equal_row_var v' v))
               in
               let flatten_now =
-                if round_up_numerator then
+                if range_numerator then
+                  (is_stage5_up stage && List.for_all other_vars ~f:closeable)
+                  || is_stage7 stage
+                     && List.for_all other_vars ~f:(fun vp ->
+                         closeable vp || not (has_non_empty_glb vp))
+                else if round_up_numerator then
                   is_stage7 stage || (is_stage5_up stage && List.for_all other_vars ~f:closeable)
                 else is_stage5_up stage
               in
@@ -8553,7 +8646,8 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
   | _ -> None
 
 let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row
-    ~no_glb_default ~(stage : stage) origin env (r_subst : Substituted_row.t) : Env_result.t =
+    ~has_pending_range_row ~no_glb_default ~(stage : stage) origin env (r_subst : Substituted_row.t)
+    : Env_result.t =
   let ({ beg_dims; dims; bcast; prov } as r : row) = (r_subst :> row) in
   let final = is_stage7 stage in
   let rec finalize_dim_bounds = function
@@ -8641,11 +8735,17 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
              parameters, parameter-initialization cones, explicit [stretch]) close to the GLB of
              their use sites' rows. Operation results close to an empty remainder: a use site must
              broadcast the result in, not silently widen it (the gh-ocannl-540 cast-twin trap). *)
-          let closing =
-            if is_in_param || is_resolve_at_use v then close_to_glb_by_role env origin ~r1 ~glb
-            else [ close_row_var_empty ~origin v prov ]
-          in
-          Env_result.make (keep @ closing @ dim_eqs) env
+          if
+            (is_in_param || is_resolve_at_use v)
+            && has_pending_range_row env v
+            && not (is_broadcastable (subst_row env glb).bcast)
+          then Env_result.make (Shape_row (r, origin) :: dim_eqs) env
+          else
+            let closing =
+              if is_in_param || is_resolve_at_use v then close_to_glb_by_role env origin ~r1 ~glb
+              else [ close_row_var_empty ~origin v prov ]
+            in
+            Env_result.make (keep @ closing @ dim_eqs) env
       | Some (Bounds_row { constr = Unconstrained; _ }) when not final ->
           Env_result.make (Shape_row (r, origin) :: dim_eqs) env
       | Some (Bounds_row { constr = Unconstrained; _ }) when final ->
@@ -8678,39 +8778,45 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
              this implicitly. *)
           Env_result.make (keep @ (close_row_var_empty ~origin v prov :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param; _ })
-        when is_packed_draw_constr constr && is_stage6_up stage
+        when (is_packed_draw_constr constr || is_range_total constr)
+             && is_stage6_up stage
              && (is_in_param || is_resolve_at_use v)
              && (let glb = subst_row env glb in
-                 is_broadcastable glb.bcast || List.is_empty glb.beg_dims)
+                 is_broadcastable glb.bcast
+                 || (is_packed_draw_constr constr && List.is_empty glb.beg_dims))
              && glb_has_bounded_axis
                   ~minimum:
                     ((not is_in_param)
-                    && packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v
-                         constr)
+                    && (is_range_total constr
+                       || packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v
+                            constr))
                   env glb ->
           (* gh-ocannl-2180: a packed draw's row closes to its GLB only once the GLB's axes are
              known, and an axis still open then is closed by its own rules (gh-ocannl-1961) -- for a
              result's axis, minimal. Taking the axes by role first gives the draw axes of its own,
-             which take the use sites' bound at stage 6; the block count follows from them. Only an
-             axis a use site bounds is taken by role: one nothing bounds has nothing to take, and an
-             axis of its own would be sized by the block arithmetic (a whole block of 4 for [uniform
-             () + 1] alone) instead of closing minimal with the result; an axis already concrete is
-             bounded too, and is taken as it is ({!glb_has_bounded_axis}). A GLB with leading axes
-             over an open middle waits: aligning its flanks is a balanced-flank choice still to be
-             made ([solve_closing_stages]); taken here, it refused [contraction_pointwise_closing]'s
-             satisfiable program. Retry after stage 6a too (gh-ocannl-2224): the tail can first
-             close at stage 6b while a bounded axis is still a variable. Generic elimination then
-             waits for stage 7, where that result axis closes minimal; taking it by role first
-             preserves its bound instead. A draw (not a parameter) also takes by role an axis a
-             fixed index bounds below by more than 1, when its block counter is its own
-             (gh-ocannl-2318) or every draw sharing it needs as many blocks at its minima
-             (gh-ocannl-2370, {!packed_counter_minimum_sizes}): a resolve-at-use row between it and
-             that axis ([stretch u *. 2]) closes to it by role at this stage, and the held
-             inequality from it closed the waiting draw empty at stage 6b. The axis gets its size at
-             stage 7 (gh-ocannl-2229), and the draw's own axis follows it. *)
+             which take the use sites' bound at stage 6; the block count follows from them (or, when
+             the counter already solved to [Range_elems], the closed row validates against that
+             slack window, gh-ocannl-3077). Only an axis a use site bounds is taken by role: one
+             nothing bounds has nothing to take, and an axis of its own would be sized by the block
+             arithmetic (a whole block of 4 for [uniform () + 1] alone) instead of closing minimal
+             with the result; an axis already concrete is bounded too, and is taken as it is
+             ({!glb_has_bounded_axis}). A GLB with leading axes over an open middle waits: aligning
+             its flanks is a balanced-flank choice still to be made ([solve_closing_stages]); taken
+             here, it refused [contraction_pointwise_closing]'s satisfiable program. Retry after
+             stage 6a too (gh-ocannl-2224): the tail can first close at stage 6b while a bounded
+             axis is still a variable. Generic elimination then waits for stage 7, where that result
+             axis closes minimal; taking it by role first preserves its bound instead. A draw (not a
+             parameter) also takes by role an axis a fixed index bounds below by more than 1, when
+             its block counter is its own (gh-ocannl-2318), already solved ([Range_elems]), or every
+             draw sharing it needs as many blocks at its minima (gh-ocannl-2370,
+             {!packed_counter_minimum_sizes}): a resolve-at-use row between it and that axis
+             ([stretch u *. 2]) closes to it by role at this stage, and the held inequality from it
+             closed the waiting draw empty at stage 6b. The axis gets its size at stage 7
+             (gh-ocannl-2229), and the draw's own axis follows it. *)
           let minimum =
             (not is_in_param)
-            && packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v constr
+            && (is_range_total constr
+               || packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v constr)
           in
           let closing =
             close_to_glb_by_role ~own:(dim_has_use_bound ~minimum env) env origin ~r1 ~glb
@@ -8744,8 +8850,17 @@ let update_row_is_param ~origin r is_p env =
         add_param_row_sites env ~direct:true (param_sites_of_origin origin) [ v ]
     | _ -> env
 
-let is_draw_total = function
-  | Rows_constr { constr; _ } -> is_packed_draw_constr constr
+let is_draw_total env = function
+  | Rows_constr { r; constr; _ } -> (
+      is_packed_draw_constr constr
+      || is_range_total constr
+         &&
+         match Substituted_row.group_to_row_or_vars (Substituted_row.subst_group env r) with
+         | Either.Second _ -> true
+         | Either.First r -> (
+             match (r :> row).bcast with
+             | Row_var v -> is_resolve_at_use v || row_var_is_in_param v env
+             | Broadcastable -> false))
   | _ -> false
 
 (* gh-ocannl-2141: the leaf axes that wait for a packed draw to size its block counter. A round-up
@@ -9195,7 +9310,7 @@ let%debug4_sexp check_held_sizes ~(sizes : constraint_ list) (ineqs : constraint
    belong to the pass that runs it: the [Row_ineq] arm sets [replayed_sum], which the pass reads
    once its constraints are done. *)
 let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~held_totals
-    ~has_pending_total_row ~no_glb_default ~replayed_sum env ineq =
+    ~has_pending_total_row ~has_pending_range_row ~no_glb_default ~replayed_sum env ineq =
   match ineq with
   | Dim_eq { d1; d2; origin } -> (
       let _ineq : constraint_ = ineq in
@@ -9396,7 +9511,7 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~h
       validate_valid_windows_in_row ~trace:[ Row_mismatch [ (r_subst :> row) ] ] (r_subst :> row);
       Env_result.to_pair
         (process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row
-           ~no_glb_default ~stage origin env r_subst)
+           ~has_pending_range_row ~no_glb_default ~stage origin env r_subst)
 
 (* The closed rows bounding a bare row variable in [jobs], by variable: a pass's [held_caps]. *)
 let index_caps jobs ~init =
@@ -9423,6 +9538,15 @@ let%debug4_sexp close_packed_glb_remainders ~(stage : stage) (others : constrain
   let row_var r =
     match (subst_row env r).bcast with Row_var v -> Some v | Broadcastable -> None
   in
+  let pending_range_rows =
+    Set.fold
+      (pending_multi_row_range_vars (others @ draws))
+      ~init:row_var_set_empty
+      ~f:(fun acc u ->
+        match (subst_row env (row_of_var u [])).bcast with
+        | Row_var u' -> Set.add acc u'
+        | Broadcastable -> acc)
+  in
   let candidates =
     List.filter_map draws ~f:(function
       | Shape_row (r, origin) -> (
@@ -9435,7 +9559,18 @@ let%debug4_sexp close_packed_glb_remainders ~(stage : stage) (others : constrain
                   match subst_row env glb with
                   | { beg_dims = _ :: _ as beg_dims; dims = []; bcast = Row_var tail; prov } -> (
                       match collect_factors beg_dims with
-                      | Some (cells, []) -> Some ((tail, prov, origin), (v, cells, constr))
+                      | Some (cells, []) -> Some ((tail, prov, origin, false), (v, cells, constr))
+                      | _ -> None)
+                  | _ -> None)
+              | Some (Bounds_row { is_in_param = false; glb = Some glb; constr; _ })
+                when is_range_total constr
+                     || (equal_row_constraint constr Unconstrained && Set.mem pending_range_rows v)
+                -> (
+                  match subst_row env glb with
+                  | { beg_dims; dims; bcast = Row_var tail; prov }
+                    when not (List.is_empty (beg_dims @ dims)) -> (
+                      match collect_factors (beg_dims @ dims) with
+                      | Some (cells, []) -> Some ((tail, prov, origin, true), (v, cells, constr))
                       | _ -> None)
                   | _ -> None)
               | _ -> None)
@@ -9468,7 +9603,7 @@ let%debug4_sexp close_packed_glb_remainders ~(stage : stage) (others : constrain
     let candidate_draws =
       List.fold candidates
         ~init:(Map.empty (module Row_var))
-        ~f:(fun draws ((tail, _, _), (draw, cells, constr)) ->
+        ~f:(fun draws ((tail, _, _, _), (draw, cells, constr)) ->
           Map.set draws ~key:draw ~data:(tail, cells, constr))
     in
     let block_demand closings draw counter =
@@ -9504,29 +9639,40 @@ let%debug4_sexp close_packed_glb_remainders ~(stage : stage) (others : constrain
                 ~f:(counter_can_close closings draw)
           | _ -> true)
     in
-    let rec unsized_results seen = function
+    let rec unsized_results ~allow_none seen = function
       | [] -> true
-      | v :: rest when Set.mem seen v -> unsized_results seen rest
+      | v :: rest when Set.mem seen v -> unsized_results ~allow_none seen rest
       | v :: rest when not (Set.mem held_rows v || is_resolve_at_use v) -> (
           match find_row env.row_env v with
+          | None when allow_none -> unsized_results ~allow_none (Set.add seen v) rest
           | Some
               (Bounds_row { is_in_param = false; glb = None; constr = Unconstrained; res; opnd; _ })
             ->
-              unsized_results (Set.add seen v) (res @ opnd @ rest)
+              unsized_results ~allow_none (Set.add seen v) (res @ opnd @ rest)
           | _ -> false)
       | _ -> false
     in
     let closings =
       List.fold candidates
         ~init:(Map.empty (module Row_var))
-        ~f:(fun closings ((tail, prov, origin), _) ->
-          match find_row env.row_env tail with
-          | Some (Bounds_row { res = []; opnd = _ :: _; _ })
-            when (not (Map.mem closings tail)) && unsized_results row_var_set_empty [ tail ] ->
-              let r1 = row_of_var tail prov in
-              Map.set closings ~key:tail
-                ~data:(Row_eq { r1; r2 = { r1 with bcast = Broadcastable }; origin })
-          | _ -> closings)
+        ~f:(fun closings ((tail, prov, origin, is_range), _) ->
+          let eligible =
+            if is_range then
+              match find_row env.row_env tail with
+              | None | Some (Bounds_row { res = []; _ }) ->
+                  unsized_results ~allow_none:true row_var_set_empty [ tail ]
+              | _ -> false
+            else
+              match find_row env.row_env tail with
+              | Some (Bounds_row { res = []; opnd = _ :: _; _ }) ->
+                  unsized_results ~allow_none:false row_var_set_empty [ tail ]
+              | _ -> false
+          in
+          if (not (Map.mem closings tail)) && eligible then
+            let r1 = row_of_var tail prov in
+            Map.set closings ~key:tail
+              ~data:(Row_eq { r1; r2 = { r1 with bcast = Broadcastable }; origin })
+          else closings)
     in
     (* Dropping a remainder can leave a peer without a ready GLB. Submit the surviving remainders
        together, so all agreeing totals can take their GLBs in the same pass. *)
@@ -9686,6 +9832,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             held_total_rows_cache := Some (cached_row_env, resolve_row_vars env ~init:rows emitted)
         | _ -> held_total_rows_cache := None)
     in
+    let pass_range_rows = lazy (pending_multi_row_range_vars (other_jobs @ ineqs)) in
+    let has_pending_range_row env v =
+      let raw = Lazy.force pass_range_rows in
+      if Set.is_empty raw then false
+      else Set.mem (resolve_row_vars env ~init:row_var_set_empty raw) v
+    in
     let replayed_sum = ref false in
     (* Fold function that processes constraint, propagates origin, and handles errors *)
     let f (emitted, env) ineq =
@@ -9696,7 +9848,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       try
         let more_ineqs, env =
           process_constraint ~stage ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row
-            ~no_glb_default ~replayed_sum env ineq
+            ~has_pending_range_row ~no_glb_default ~replayed_sum env ineq
         in
         if is_stage2_up stage then remember_caps more_ineqs;
         (* A packed parameter can take the full mixed bound at Stage 3. *)
@@ -10027,19 +10179,28 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
      (the statistic of [row_closure_guess]'s refuted GLB took the whole spatial row). Every packed
      draw's row waits, not only one that arm will close: whichever arm closes it reads the
      environment, and waiting changes no closing, only its order. *)
-  let is_draw_row env = function
+  let is_draw_row env ~pending_range_rows = function
     | Shape_row (r, _) when is_stage6_up stage -> (
         match (subst_row env r).bcast with
         | Row_var v -> (
+            Set.mem pending_range_rows v
+            ||
             match find_row env.row_env v with
-            | Some (Bounds_row { constr; _ }) -> is_packed_draw_constr constr
+            | Some (Bounds_row { constr; _ }) -> is_packed_draw_row env v constr
             | _ -> false)
         | Broadcastable -> false)
     | _ -> false
   in
   let rec draws_at_quiescence ineqs env =
+    let pending_range_rows =
+      Set.fold (pending_multi_row_range_vars ineqs) ~init:row_var_set_empty ~f:(fun acc u ->
+          match (subst_row env (row_of_var u [])).bcast with
+          | Row_var u' -> Set.add acc u'
+          | Broadcastable -> acc)
+    in
     let draws, others =
-      List.partition_tf ineqs ~f:(fun c -> is_draw_total c || is_draw_row env c)
+      List.partition_tf ineqs ~f:(fun c ->
+          is_draw_total env c || is_draw_row env ~pending_range_rows c)
     in
     let others, env =
       solve

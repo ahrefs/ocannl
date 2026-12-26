@@ -1,0 +1,87 @@
+[12] (stated 3 blocks): exact bits/draw/result shapes and cell counts: true
+[12] (stated 3 blocks): draw has 12 finite distinct values: true
+[12] (stated 3 blocks): result has 12 finite distinct values: true
+[12] (shared [12] sibling first): exact bits/draw/result shapes and cell counts: true
+[12] (shared [12] sibling first): draw has 12 finite distinct values: true
+[12] (shared [12] sibling first): result has 12 finite distinct values: true
+[12] (shared [12] sibling first): shared sibling has exact shape [12] and cell count: true
+[12] (shared [12] sibling first): shared sibling has 12 finite distinct values: true
+[12] (shared [12] sibling last): exact bits/draw/result shapes and cell counts: true
+[12] (shared [12] sibling last): draw has 12 finite distinct values: true
+[12] (shared [12] sibling last): result has 12 finite distinct values: true
+[12] (shared [12] sibling last): shared sibling has exact shape [12] and cell count: true
+[12] (shared [12] sibling last): shared sibling has 12 finite distinct values: true
+[9] (stated 3 blocks): exact bits/draw/result shapes and cell counts: true
+[9] (stated 3 blocks): draw has 9 finite distinct values: true
+[9] (stated 3 blocks): result has 9 finite distinct values: true
+[9] (shared [12] sibling first): exact bits/draw/result shapes and cell counts: true
+[9] (shared [12] sibling first): draw has 9 finite distinct values: true
+[9] (shared [12] sibling first): result has 9 finite distinct values: true
+[9] (shared [12] sibling first): shared sibling has exact shape [12] and cell count: true
+[9] (shared [12] sibling first): shared sibling has 12 finite distinct values: true
+[9] (shared [12] sibling last): exact bits/draw/result shapes and cell counts: true
+[9] (shared [12] sibling last): draw has 9 finite distinct values: true
+[9] (shared [12] sibling last): result has 9 finite distinct values: true
+[9] (shared [12] sibling last): shared sibling has exact shape [12] and cell count: true
+[9] (shared [12] sibling last): shared sibling has 12 finite distinct values: true
+[10] (stated 3 blocks): exact bits/draw/result shapes and cell counts: true
+[10] (stated 3 blocks): draw has 10 finite distinct values: true
+[10] (stated 3 blocks): result has 10 finite distinct values: true
+[10] (shared [12] sibling first): exact bits/draw/result shapes and cell counts: true
+[10] (shared [12] sibling first): draw has 10 finite distinct values: true
+[10] (shared [12] sibling first): result has 10 finite distinct values: true
+[10] (shared [12] sibling first): shared sibling has exact shape [12] and cell count: true
+[10] (shared [12] sibling first): shared sibling has 12 finite distinct values: true
+[10] (shared [12] sibling last): exact bits/draw/result shapes and cell counts: true
+[10] (shared [12] sibling last): draw has 10 finite distinct values: true
+[10] (shared [12] sibling last): result has 10 finite distinct values: true
+[10] (shared [12] sibling last): shared sibling has exact shape [12] and cell count: true
+[10] (shared [12] sibling last): shared sibling has 12 finite distinct values: true
+[11] (stated 3 blocks): exact bits/draw/result shapes and cell counts: true
+[11] (stated 3 blocks): draw has 11 finite distinct values: true
+[11] (stated 3 blocks): result has 11 finite distinct values: true
+[11] (shared [12] sibling first): exact bits/draw/result shapes and cell counts: true
+[11] (shared [12] sibling first): draw has 11 finite distinct values: true
+[11] (shared [12] sibling first): result has 11 finite distinct values: true
+[11] (shared [12] sibling first): shared sibling has exact shape [12] and cell count: true
+[11] (shared [12] sibling first): shared sibling has 12 finite distinct values: true
+[11] (shared [12] sibling last): exact bits/draw/result shapes and cell counts: true
+[11] (shared [12] sibling last): draw has 11 finite distinct values: true
+[11] (shared [12] sibling last): result has 11 finite distinct values: true
+[11] (shared [12] sibling last): shared sibling has exact shape [12] and cell count: true
+[11] (shared [12] sibling last): shared sibling has 12 finite distinct values: true
+[3; 4] (stated 3 blocks): exact bits/draw/result shapes and cell counts: true
+[3; 4] (stated 3 blocks): draw has 12 finite distinct values: true
+[3; 4] (stated 3 blocks): result has 12 finite distinct values: true
+[3; 4] (shared [12] sibling first): exact bits/draw/result shapes and cell counts: true
+[3; 4] (shared [12] sibling first): draw has 12 finite distinct values: true
+[3; 4] (shared [12] sibling first): result has 12 finite distinct values: true
+[3; 4] (shared [12] sibling first): shared sibling has exact shape [12] and cell count: true
+[3; 4] (shared [12] sibling first): shared sibling has 12 finite distinct values: true
+[3; 4] (shared [12] sibling last): exact bits/draw/result shapes and cell counts: true
+[3; 4] (shared [12] sibling last): draw has 12 finite distinct values: true
+[3; 4] (shared [12] sibling last): result has 12 finite distinct values: true
+[3; 4] (shared [12] sibling last): shared sibling has exact shape [12] and cell count: true
+[3; 4] (shared [12] sibling last): shared sibling has 12 finite distinct values: true
+[13] (stated 3 blocks): refused before execution: true
+[13] (shared [12] sibling first): refused before execution: true
+[13] (shared [12] sibling last): refused before execution: true
+batch [2] output [2] (stated 1 block): exact bits/draw/result shapes and cell counts: true
+batch [2] output [2] (stated 1 block): draw has 4 finite distinct values: true
+batch [2] output [2] (stated 1 block): result has 4 finite distinct values: true
+batch [2] output [3] (stated 1 block): refused before execution: true
+[3; 4] (stated 1 block): refused before execution: true
+batch [2] output [2] (shared [4] sibling first): exact bits/draw/result shapes and cell counts: true
+batch [2] output [2] (shared [4] sibling first): draw has 4 finite distinct values: true
+batch [2] output [2] (shared [4] sibling first): result has 4 finite distinct values: true
+batch [2] output [2] (shared [4] sibling first): shared sibling has exact shape [4] and cell count: true
+batch [2] output [2] (shared [4] sibling first): shared sibling has 4 finite distinct values: true
+batch [2] output [3] (shared [4] sibling first): refused before execution: true
+[3; 4] (shared [4] sibling first): refused before execution: true
+batch [2] output [2] (shared [4] sibling last): exact bits/draw/result shapes and cell counts: true
+batch [2] output [2] (shared [4] sibling last): draw has 4 finite distinct values: true
+batch [2] output [2] (shared [4] sibling last): result has 4 finite distinct values: true
+batch [2] output [2] (shared [4] sibling last): shared sibling has exact shape [4] and cell count: true
+batch [2] output [2] (shared [4] sibling last): shared sibling has 4 finite distinct values: true
+batch [2] output [3] (shared [4] sibling last): refused before execution: true
+[3; 4] (shared [4] sibling last): refused before execution: true
