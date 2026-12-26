@@ -44,6 +44,7 @@ module Device_config = struct
     primary_context : H.Context.t;
     timing_phase_probe : (timing_phase_probe option Lazy.t[@sexp.opaque]);
     timing_phase_lock : (Stdlib.Mutex.t[@sexp.opaque]);
+    graph_execs : (H.Graph.exec Backend_impl.Weak_registry.t[@sexp.opaque]);
   }
   [@@deriving sexp_of]
 
@@ -1096,15 +1097,32 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                           H.Stream.is_ready device.runner);
                       teardown =
                         (fun () ->
-                          (* gh-ocannl-1445: the device's cached graphs first, then its stream. *)
-                          (* Every cache is attempted, and the stream is destroyed whatever
-                            they raise. *)
+                          (* gh-ocannl-1445, gh-ocannl-3073: destroy the device's cached graphs
+                             first, then any instantiated [hipGraphExec] whose [graph_cache] was
+                             already garbage-collected while the exec survived on the heap (e.g.
+                             promoted across a minor GC via [stream.args_lifetimes] and never
+                             finalized before exit), then the device's stream. Because [hipjit]
+                             registers [Gc.finalise exec_destroy] on each exec, OCaml keeps the exec
+                             reachable in the finalizer queue until its finalizer runs, so
+                             [device.dev.graph_execs] cannot clear its weak cell before
+                             [hipGraphExecDestroy] has been invoked; [H.Graph.exec_destroy] is
+                             idempotent for execs already destroyed by [destroy_graphs] or earlier
+                             eviction. Every cache and exec is attempted, and the stream is
+                             destroyed whatever they raise. *)
                           Exn.protect
                             ~f:(fun () ->
-                              Backend_impl.Weak_registry.live graph_caches
-                              |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
-                              |> List.map ~f:(fun g () -> destroy_graphs g)
-                              |> Backend_impl.attempt_each)
+                              let cache_teardowns =
+                                Backend_impl.Weak_registry.live graph_caches
+                                |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
+                                |> List.map ~f:(fun g () -> destroy_graphs g)
+                              in
+                              let exec_teardowns =
+                                Backend_impl.Weak_registry.live device.dev.graph_execs
+                                |> List.map ~f:(fun exec () ->
+                                    set_ctx device.dev.primary_context;
+                                    H.Graph.exec_destroy exec)
+                              in
+                              Backend_impl.attempt_each (cache_teardowns @ exec_teardowns))
                             ~finally:(fun () ->
                               H.Stream.destroy device.runner;
                               if Lazy.is_val device.dev.timing_phase_probe then
@@ -1155,7 +1173,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                        ~period:(timing_phase_period attrs) primary_context)
                 in
                 let timing_phase_lock = Stdlib.Mutex.create () in
-                let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
+                let graph_execs = Backend_impl.Weak_registry.create () in
+                let dev =
+                  { dev; primary_context; timing_phase_probe; timing_phase_lock; graph_execs }
+                in
                 set_ctx primary_context;
                 if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
                   Utils.registered_int_or_unset ~arg_name:"hip_printf_fifo_size"
@@ -2362,7 +2383,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             Resource_fault_injection.hit ~artifact Graph_capture_instantiate;
             launch_with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
               ~scratch:(lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks)))
-              (fun () -> H.Graph.instantiate graph))
+              (fun () ->
+                let exec = H.Graph.instantiate graph in
+                (* gh-ocannl-3073: count and register the instantiated exec immediately, before
+                   [H.Graph.destroy graph] in [finally] can raise (e.g. [Sys.Break]), so an
+                   interrupted template destroy cannot orphan the exec outside
+                   [device.dev.graph_execs]. *)
+                Atomic.incr graph_execs_created;
+                Backend_impl.Weak_registry.register device.dev.graph_execs exec;
+                exec))
           ~finally:(fun () -> H.Graph.destroy graph)
       in
       Some
@@ -2384,7 +2413,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                         | None -> (
                             match capture ~key () with
                             | exec ->
-                                Atomic.incr graph_execs_created;
                                 if Queue.length order >= max_cached_graphs then (
                                   let victim = Queue.dequeue_exn order in
                                   (* The evicted exec may still have a pending launch on the
