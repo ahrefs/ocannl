@@ -1117,9 +1117,28 @@ files.
   leave it unbounded. Agreeing closed words then reach the packed rule above.
   Both marker orders give six distinct values for `[6]` and `[2; 3]`, cellwise
   equal to either matching marker pair. The tests also fix one rank early
-  with `"i| => |"` in either order. This needs a packed total on the row at
-  the join. With all three rows open the multi-row total is still separate
-  and the same pointwise probe still repeats one value.
+  with `"i| => |"` in either order, and pin `closing_target`'s held-cap guard
+  via a first-fixed shared-counter `[6]`/`[9]` pair. When all three rows are
+  open (`TDSL.uniform () ()`), the multi-row total is not stored on any single
+  row during incremental Stage 1 `propagate_inline` solves; `Bounds_env`
+  records open members of multi-row packed totals in `packed_draw_rows`
+  (propagated across `solve_row` aliases and seeded per pass) so
+  `opposite_draw_bounds` preserves opposite open flanks across Stage 1,
+  Stage 6b's empty guess and `closing_target`. At closing Stages 3–7, a
+  pass-level multi-row packed-group index runs `packed_can_fill_group`
+  (checking `counter_sharers`, self-excluding pending-sharer totals and
+  `counter_accepts_blocks`) through `sizing_entry_with_cut` and
+  `eliminate_rows_constraint` (normalizing a worklist `Strided_var` whose
+  counter solved earlier in the same pass to `Range_elems`), and waits at Stage
+  6a only when a held opposite-marker comparison still bounds the draw (so
+  non-opposite draws keep their Stage 6a closing before intermediate results
+  close at Stage 6b, while never closing a round-up sibling with non-empty GLB
+  axes empty at Stage 7, and letting downstream results of a packed draw row
+  that solves to concrete axes at Stage 6b+ expand instead of hitting
+  `empty_guess`). `TDSL.uniform () ()` then gives exact batch, input
+  and output rows matching both equal-marker twins cellwise across `Sum`,
+  `Reduce`, early-fixed ranks and simultaneous output demands, while conflicting
+  consumers and shared counters still broadcast.
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and
