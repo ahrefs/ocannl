@@ -2,7 +2,7 @@
 # Detect persistent skip-coverage and bypass-rate streaks across consecutive
 # saved sweep reports (gh-ocannl-2424).
 #
-# A single-night skip or contention bypass can come from a box outage or a busy
+# A skip or contention bypass during one sweep can come from a box outage or a busy
 # host, while the same claim skipped on every box, the same claim UNVERIFIED, or
 # the same unit at 100% bypass across N consecutive sweeps (default N = 3) is
 # coverage that silently stopped. This script compares saved reports in
@@ -23,6 +23,8 @@
 #     unit (including 0%-bypass checked claims where `bypassed == 0` and
 #     `checked > 0`). Declared unit totals and unverified counts must exactly
 #     match the `claim` rows.
+#   - Either summary may end with one `commit<TAB><40 lowercase hex digits>` row
+#     written by `tools/sweep.sh`. Only this row supplies the grouping key.
 # - Legacy saved text reports (kept for older runs that have no `.tsv` summary):
 #   - `*-skip-coverage.txt` produced by `tools/aggregate-skips.sh` (optionally
 #     prefixed with `tools/sweep.sh`'s header lines; legacy pre-environment
@@ -54,12 +56,13 @@
 # (gh-ocannl-2554). I/O and CLI errors always exit 2.
 #
 # Streak rules (default min-streak N = 3; minimum permitted N = 2):
-# Note on cadence: N counts consecutive judged REPORTS in each family, not
-# calendar nights. Bypass-rate reports are written by every unscoped sweep
-# (daily, so N = 3 is ~3 nights); skip-coverage reports are written only by
-# forced unscoped sweeps (weekly on Sundays, so N = 3 is ~3 forced sweeps / ~3
-# weeks at the current cadence). Same-day reruns each write a report and count
-# as one sweep in that family's sequence (not collapsed by UTC date).
+# N = 3 normally spans three weekly forced sweeps. Within each report family,
+# consecutive valid summaries with the same commit are parts of one sweep.
+# Bypass counts add across parts. An observation that clears in any part
+# wins. A report without a commit
+# row (including legacy text) retains its own sweep and its legacy rules.
+# A change of commit or an intervening report without a usable commit ends
+# the group. Report counts below still count files.
 # 1. `skipped on every box`: `FAIL: skipped on every declared box: ...` and
 #    `FAIL: skipped on every required sweep box: ...` normalize to one box-skip
 #    dimension so streaks spanning `--unswept-box` adoption do not split.
@@ -96,14 +99,14 @@
 #      - `result: CLEAR -- every hatched claim reached was checked on some unit`,
 #        or `result: UNVERIFIED` not naming the claim: clears (0), since the
 #        text report omits `  bypassed` detail lines when `b == 0`.
-# Activation: a streak is flagged only when the LATEST report in that family is
+# Activation: a streak is flagged only when the LATEST sweep in that family is
 # itself a hit for the item and its trailing judged streak is >= N. Intervening
 # inconclusive reports neither advance nor reset a streak, and a run that did
 # not observe the item (e.g. `--only cc` or a partial sweep) does not alert.
 #
 # What it deliberately does not do: read raw `*.verdict-records`, sweep logs,
-# `history.tsv`, or `unit-state/`; open or update GitHub issues (the scheduled
-# sweep routine files/updates one standing issue per streak for the CI-red
+# `history.tsv`, or `unit-state/`; open or update GitHub issues (the weekly
+# sweep skill files/updates one standing issue per streak for the CI-red
 # triage routine to read); or fail `tools/sweep.sh` on a finding.
 #
 # Usage:

@@ -7042,25 +7042,26 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   bisect line carries it. A `--target` run, or a ref predating the alias, leaves the units out (an
   explicit `--only` naming one is refused, exit 2); the members and the rule that pins their legs are in
   backend-precision-and-simd.md#numerics-policies-and-cache-identity. They share one worktree,
-  `sweep-policy`, whatever their backend: each re-executes its small cone daily (the mode is the
+  `sweep-policy`, whatever their backend: each re-executes its small cone (the mode is the
   only thing differing between them), where a tree per mode would cost ten `_build`s for a cached
-  rerun on the days master stands still. No CUDA or HIP policy units yet.
+  rerun when master stands still. No CUDA or HIP policy units yet.
   `cc-oracle-widen` (gh-ocannl-1964) builds one alias on cc,
   `@test/operations/slow-virtual_inliner_oracle-widen`: the inliner oracle's full cross of every
   write with every read on every shape (about 9.3 million programs with the nested-source family), which
   the default run `dune runtest` and CI hold thins on the large shapes. That cross is the only run
   holding every pair there to the semantics, and the oracle's first run found a silent wrong value,
-  so it runs daily; the alias is a `slow-` member, so `tools/test-run.sh affected` names it to a
-  change reaching the inliner, and on Sunday the cc unit's `@slow` builds it first (the variant then
+  so it has its own unit for runs without `--slow`. The alias is a `slow-` member, so
+  `tools/test-run.sh affected` names it to a change reaching the inliner.
+  In the weekly sweep the cc unit's `@slow` builds it first (the variant then
   finds it built: same worktree, same environment). A variant takes no `@train` or `@slow` and is
   left out of the skip aggregation, which covers backends. The sweep harness pins each variant's
   one dune call (`sweep_harness.sh`, the `gh-ocannl-1778`, `gh-ocannl-2062`, `gh-ocannl-1964` and
   `gh-ocannl-1104` cases) and the run record's backend map.
   Each machine's units form a lane — sequential within the box, which shares its lock and device
   (and a worktree among units of one environment), concurrent with the other boxes' lanes (gh-ocannl-976) — so wall-clock is the longest lane
-  (the local one, metal's suite), and the remote units start while the routine's freshly woken WSL
+  (the local one, metal's suite), and the remote units start while the sweep's freshly woken WSL
   VMs are still up. The CPU pair is split across boxes on purpose: it takes a unit off that longest
-  lane, and runs a CPU backend's goldens under Linux as well as macOS every day. Rows reach the
+  lane, and runs a CPU backend's goldens under Linux as well as macOS every week. Rows reach the
   history in completion order, each appended under a lock. multidev_cc needs no hardware
   and is there anyway: it keeps its own `micrograd_demo_logging` debug-log golden, which
   `dune runtest` diffs only under `OCANNL_BACKEND=multidev_cc` — a spelling neither test/config's
@@ -7070,17 +7071,20 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   leg here is a silent regression channel, hardware or not** — add the leg when you add the
   goldens. That multidev_cc's leg lives here rather than in CI is a decision, recorded at the
   runtest step in `ci.yml` (gh-ocannl-756): a second per-PR runtest leg would roughly double the
-  ubuntu job's ~28min test time, while the daily sweep gates the backend at a ~30-commit bisect
-  window without taxing any merge. The sweep records a row per unit in
+  ubuntu job's ~28min test time, while the sweep checks the backend without taxing any merge.
+  The sweep records a row per unit in
   `~/.ocannl-sweep/history.tsv` and never
-  exits non-zero for test failures — its exit code is not a verdict, the history file is. A daily
-  scheduled task drives it.
+  exits non-zero for test failures — its exit code is not a verdict, the history file is. The
+  weekly `ocannl-sweep` skill drives it with `--slow --force` and can split it across runs at
+  one pinned commit. Each TSV summary carries that commit. Consecutive summaries of that
+  commit count once per report family for streaks, with a check in any part clearing a bypass
+  streak for the claim. Older summaries without the commit row retain one report per sweep.
 - **hip runs twice, once on each side of the unified/discrete line** (gh-ocannl-1035): minix's
   gfx1151 is an iGPU whose device memory IS host memory, so a missing or misplaced host↔device
   transfer can read the right bytes there, and only tuf-amd-linux's discrete RX 7700S (gfx1102)
-  exposes it (ludics-lite#320). `--only hip` selects both units; each is its own row, keyed by
-  machine, and `known_backends` lists hip once. tuf is a Wi-Fi laptop the caller cannot
-  wake (its own `WakeSystem=true` timer does, from self-improve's Linux bootstrap, or a person), so
+  exposes it (ludics-lite#320). `--only hip` selects both units and `--only tuf:hip` selects the
+  discrete one. Each is its own row, keyed by machine, and `known_backends` lists hip once.
+  tuf is a laptop the caller cannot wake, so
   its lane is **gated** (`lab_box_gated`): it asks `wake-lab.sh status tuf` (`OCANNL_TOOL_SWEEP_WAKE_LAB`
   moves the script) before reserving or dialling anything, and a box not at `linux=UP` — or one
   that answered status and then not the unit — records outcome `gate`, not `skip`: nothing tested,
@@ -7120,7 +7124,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   rows, their agreement check and the no-map fallback's stem rule cost three review rounds on one
   class of finding (staging#868) — do not reintroduce a copy. What stays checked at startup against
   the wake-lab.sh the run will meet (gh-ocannl-1025) is `wake-lab.sh lock-path <box>` answering the
-  file the lane opens; a disagreement refuses the run naming what moved. ludics-lite's
+  file the lane opens. A different path names the disagreement. A failed query reports its
+  exit status and stderr. Both refuse the run before any lane starts. ludics-lite's
   `scripts/test-wake-lab.sh` checks the same contract from its side, against a staging checkout it
   never fetches. Separately, before EACH unit the lane reads the registry
   (`fleet-worker.sh execution list --active --compact`, through the fleet-worker.sh
@@ -7310,7 +7315,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   shell text; both in `tools/sweep-supervisor.sh`): it forks, `setpgrp`s the child, and signals the GROUP on expiry, TERM then KILL, so
   the bound holds whatever `timeout` is on the far side's PATH. Exit 142 (128+SIGALRM) is that
   supervisor's expiry, on either side of the ssh (gh-ocannl-727).
-- A normal sweep is deliberately incremental and records `incremental-pass`, not `pass`: that unit
+- A run without `--force` is incremental and records `incremental-pass` for a successful unit. That unit
   is an unknown mixture of tests executed because their dependency cone changed and tests served
   from Dune's cache. Its history row says `execution=incremental`, so it is useful evidence about
   the changed cone but must not refresh the age of full backend coverage. `tools/sweep.sh --force`
@@ -7320,8 +7325,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   expectations. A unit that cannot rebuild and finish inside the cap records an honest `timeout`.
   The weekly full check is therefore
   `tools/sweep.sh --slow --force`: its default unit cap is four hours, versus 90 minutes without
-  `--slow`. `OCANNL_TOOL_SWEEP_CAP` overrides either; remove a scheduled Sunday override to
-  inherit the shared slow budget.
+  `--slow`. `OCANNL_TOOL_SWEEP_CAP` overrides either.
   When the execution column was introduced, existing `pass` rows became `legacy-pass` with
   `execution=unknown`; old incremental evidence is retained, but cannot masquerade as a forced run.
 

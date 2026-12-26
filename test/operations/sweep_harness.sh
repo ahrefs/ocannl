@@ -707,30 +707,41 @@ grep -q '^bypass rates: not aggregated (requires no --target)$' <<<"$(run_sweep_
 streak_state=$tmp/streak-state
 mkdir -p "$tmp/streaks"
 run_streak_sweep() {
-  local saved_state=$state
+  local saved_state=$state label=$1 ref rc
+  shift
+  ref=$(streak_ref "$label") || return
   state=$streak_state
-  run_sweep_args "$@"
-  local rc=$?
+  run_sweep_args --ref "$ref" "$@"
+  rc=$?
   state=$saved_state
   return "$rc"
 }
+streak_ref() {
+  local parent
+  parent=$(git -C "$main" rev-parse origin/master)
+  git -C "$main" commit-tree "${parent}^{tree}" -p "$parent" -m "sweep fixture $1"
+}
 streak_r1=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log$'\n'$hatch_bypass$'\n'$hatch_checked \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log$'\n'$hatch_bypass$'\n'$hatch_bypassed_too \
-  run_streak_sweep --force --only cc --only metal)
+  run_streak_sweep 1 --force --only cc --only metal)
 grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r1"
 absent '^  STREAK:' <<<"$streak_r1"
 streak_r1_skip=$(sed -n 's/^skip coverage: .* -- //p' <<<"$streak_r1" | tail -1)
 streak_r1_bypass=$(sed -n 's/^bypass rates: .* -- //p' <<<"$streak_r1" | tail -1)
 [ -f "${streak_r1_skip%.txt}.tsv" ]
 [ -f "${streak_r1_bypass%.txt}.tsv" ]
+streak_r1_sha=$(sed -n 's/^sweep [^ ]*  ref=\([^ ]*\) .*/\1/p' <<<"$streak_r1")
+for summary in "$streak_r1_skip" "$streak_r1_bypass"; do
+  grep -qxF "$(printf 'commit\t%s' "$streak_r1_sha")" "${summary%.txt}.tsv"
+done
 streak_r2=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log$'\n'$hatch_bypass$'\n'$hatch_checked \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log$'\n'$hatch_bypass$'\n'$hatch_bypassed_too \
-  run_streak_sweep --force --only cc --only metal)
+  run_streak_sweep 2 --force --only cc --only metal)
 grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r2"
 absent '^  STREAK:' <<<"$streak_r2"
 streak_r3=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log$'\n'$hatch_bypass$'\n'$hatch_checked \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log$'\n'$hatch_bypass$'\n'$hatch_bypassed_too \
-  run_streak_sweep --force --only cc --only metal 2>&1)
+  run_streak_sweep 3 --force --only cc --only metal 2>&1)
 streak_r3_report=$(sed -n 's/^coverage streaks: .* -- //p' <<<"$streak_r3" | tail -1)
 [ -f "$streak_r3_report" ]
 grep -qxF "coverage streaks: ALERT -- 2 streak(s) reached 3 consecutive sweeps -- $streak_r3_report" \
@@ -740,30 +751,30 @@ grep -qxF '  STREAK: unit at 100% bypass (3 consecutive sweeps): m4-max/metal (2
   <<<"$streak_r3"
 grep -qxF '  STREAK: UNVERIFIED bypassed claim (3 consecutive sweeps): fixture.exe: always-bypassed claim (m4-max/cc 1 of 1, m4-max/metal 1 of 1)' \
   <<<"$streak_r3"
-streak_r4=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep --only cc)
+streak_r4=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep 4 --only cc)
 grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r4"
 absent '^  STREAK:' <<<"$streak_r4"
 # Night 4 only ran sometimes-checked claim (always-bypassed claim was
 # cached-unreached), so hitting always-bypassed claim on Night 5 resumes its
 # streak at 4 instead of resetting.
-streak_r5=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc 2>&1)
+streak_r5=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 5 --only cc 2>&1)
 grep -qxF '  STREAK: UNVERIFIED bypassed claim (4 consecutive sweeps): fixture.exe: always-bypassed claim (m4-max/cc 1 of 1)' \
   <<<"$streak_r5"
 # Night 6 explicitly checks always-bypassed claim at 0% bypass (b=0, c=1):
 # its .tsv claim row clears the streak, so hitting it again on Night 7 stays
 # CLEAR even at --min-streak 2.
 hatch_always_checked=$'OCANNL_TOOL_VERDICT_CHECKED\tqueued window contended\tfixture.exe\talways-bypassed claim'
-streak_r6=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep --only cc)
+streak_r6=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep 6 --only cc)
 grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r6"
-streak_r7=$(SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc)
+streak_r7=$(SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 7 --only cc)
 grep -q '^coverage streaks: CLEAR -- no streak reached 2 consecutive sweeps -- ' <<<"$streak_r7"
 absent '^  STREAK:' <<<"$streak_r7"
 grep -q '^coverage streaks: not checked (requires no --target)$' \
-  <<<"$(run_streak_sweep --target streak-probe)"
+  <<<"$(run_streak_sweep 8 --target streak-probe)"
 grep -q '^coverage streaks: not checked (no skip or bypass report written)$' \
-  <<<"$(SWEEP_TEST_OPAM_NO_RECORDS=1 SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep --only cc)"
+  <<<"$(SWEEP_TEST_OPAM_NO_RECORDS=1 SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep 9 --only cc)"
 set +e
-bad_streak_min=$(SWEEP_TEST_STREAK_MIN=1 run_streak_sweep --only cc 2>&1)
+bad_streak_min=$(SWEEP_TEST_STREAK_MIN=1 run_streak_sweep 10 --only cc 2>&1)
 bad_streak_min_rc=$?
 set -e
 [ "$bad_streak_min_rc" -eq 2 ]
@@ -778,7 +789,7 @@ grep -q "OCANNL_TOOL_SWEEP_STREAK_MIN must be an integer >= 2" <<<"$bad_streak_m
 malformed_hist_tsv=$streak_state/logs/20200101T000000Z-bypass-rates.tsv
 printf 'schema\t1\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\nbad\377tag\n' \
   >"$malformed_hist_tsv"
-SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep --only cc \
+SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep 11 --only cc \
   >"$tmp/streaks/sweep-malformed.out" 2>"$tmp/streaks/sweep-malformed.err"
 streak_malformed_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/sweep-malformed.out" | tail -1)
 [ -f "$streak_malformed_report" ]
@@ -799,11 +810,11 @@ streak_malformed_record=$(sed -n 's/^run:  *//p' "$tmp/streaks/sweep-malformed.o
 # With the malformed older report STILL in $LOGS, two consecutive bypass sweeps
 # at min-streak=2 still fire ALERT + STREAK alongside WARNING: malformed history
 # on sweep stdout (captured separately from stderr).
-SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc \
+SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 12 --only cc \
   >"$tmp/streaks/sweep-malformed-hit1.out" 2>"$tmp/streaks/sweep-malformed-hit1.err"
 grep -q '^coverage streaks: CLEAR WITH WARNINGS -- no streak reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- ' \
   "$tmp/streaks/sweep-malformed-hit1.out"
-SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep --only cc \
+SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 13 --only cc \
   >"$tmp/streaks/sweep-malformed-hit2.out" 2>"$tmp/streaks/sweep-malformed-hit2.err"
 streak_malformed_alert_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/sweep-malformed-hit2.out" | tail -1)
 [ -f "$streak_malformed_alert_report" ]
@@ -843,7 +854,7 @@ ln -s "$streak_missing_tools/../benchmarks/fixture_digest.py" "$tmp/no-streaks/b
 saved_sweep_for_streaks=$sweep
 sweep=$tmp/no-streaks/tools/sweep.sh
 set +e
-streak_missing_out=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep --only cc 2>&1)
+streak_missing_out=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep 14 --only cc 2>&1)
 streak_missing_rc=$?
 set -e
 sweep=$saved_sweep_for_streaks
@@ -2112,6 +2123,36 @@ set -e
 dest_refused "$contract_lock_path_rc" "$contract_lock_path" contract-lock-path-probe
 grep -qF "sweep: the lab lock contract with $fake_bin/wake-lab.sh is broken: lock-path rog answers '$tmp/elsewhere-locks/rog.lock' where a lane locks $tmp/lab-locks/rog.lock; a lane would reserve a box no destroyer checks, so fix the side that moved" \
   <<<"$contract_lock_path"
+
+set +e
+contract_refused=$(SWEEP_TEST_LOCK_PATH_REFUSE=rog run_sweep_backend cuda --target contract-refusal-probe 2>&1)
+contract_refused_rc=$?
+set -e
+dest_refused "$contract_refused_rc" "$contract_refused" contract-refusal-probe
+grep -qxF "sweep: $fake_bin/wake-lab.sh lock-path rog refused (exit 17): wake-lab.sh: lock-path requires the lab host" \
+  <<<"$contract_refused"
+grep -qxF 'wake-lab.sh: check FLEET_LOCAL_BOX' <<<"$contract_refused"
+absent 'fix the side that moved' <<<"$contract_refused"
+
+# A qualified selector resolves only its own destination and schedules one HIP
+# unit. The unqualified selector still schedules both machines.
+split_hip=$(SWEEP_TEST_TUF_STATUS=up wake_lab_calls=$tmp/tuf-only.calls \
+  run_sweep_backend tuf:hip --target split-hip-probe)
+grep -qxF 'lanes:  tuf(hip)' <<<"$split_hip"
+[ "$(cat "$tmp/tuf-only.calls.contract")" = "$(printf '%s\n' endpoint-map 'lock-path tuf')" ]
+both_hip=$(run_sweep_backend hip --target split-hip-probe)
+grep -qxF 'lanes:  minix(hip)  tuf(hip)' <<<"$both_hip"
+: >"$ssh_calls"
+set +e
+unknown_unit=$(run_sweep_backend rog-nv:hip --target split-unknown-probe 2>&1)
+unknown_unit_rc=$?
+set -e
+dest_refused "$unknown_unit_rc" "$unknown_unit" split-unknown-probe
+grep -q "^sweep: unknown unit 'rog-nv:hip'; known: .*minix:hip .*tuf:hip " <<<"$unknown_unit"
+
+all_units=$(state=$tmp/unfiltered SWEEP_TEST_ALL_UNITS=1 run_sweep_args --slow --force)
+grep -qE '^lanes:  m4-max\(cc,metal,.*cc-oracle-widen\)  rog-nv\(cuda\)  minix\(hip,multidev_cc\)  tuf\(hip\)$' \
+  <<<"$all_units"
 
 # The lane's call site, which the ludics-lite side cannot see (it calls take_lab_lock as a
 # function): under EITHER boot, the lane reserves the file `wake-lab.sh lock-path` answers for the
@@ -3489,23 +3530,25 @@ git -C "$main" commit -qm 'single-box matrix for skip streak'
 git -C "$main" push -q origin master
 box_streak_state=$tmp/box-streak-state
 run_box_streak_sweep() {
-  local saved_state=$state
+  local saved_state=$state ref
+  ref=$(streak_ref "$1") || return
+  shift
   state=$box_streak_state
-  SWEEP_TEST_STREAK_MIN=2 run_sweep_args --force --only cc --only metal "$@"
+  SWEEP_TEST_STREAK_MIN=2 run_sweep_args --ref "$ref" --force --only cc --only metal "$@"
   local rc=$?
   state=$saved_state
   return "$rc"
 }
 box_s1=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log \
-  run_box_streak_sweep)
+  run_box_streak_sweep box-1)
 grep -q '^coverage streaks: CLEAR -- no streak reached 2 consecutive sweeps -- ' <<<"$box_s1"
 absent '^  STREAK:' <<<"$box_s1"
 box_s2=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log \
-  run_box_streak_sweep 2>&1)
+  run_box_streak_sweep box-2 2>&1)
 grep -q '^coverage streaks: ALERT -- 1 streak(s) reached 2 consecutive sweeps -- ' <<<"$box_s2"
 grep -qxF '  STREAK: skipped on every box (2 consecutive sweeps): fixture.exe: environment-gated claim' \
   <<<"$box_s2"
-# A weekday incremental run does not write a skip-coverage report, so it must
+# An incremental run does not write a skip-coverage report, so it must
 # not re-alert on the earlier forced skip-coverage streak.
 run_box_streak_inc() {
   local saved_state=$state

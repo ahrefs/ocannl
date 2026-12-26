@@ -412,6 +412,11 @@ case $1 in
     ;;
   lock-path)
     printf '%s\n' "$*" >>"$SWEEP_TEST_WAKE_LAB_CALLS.contract"
+    if [ "${SWEEP_TEST_LOCK_PATH_REFUSE:-}" = "$2" ]; then
+      printf '%s\n' 'wake-lab.sh: lock-path requires the lab host' \
+        'wake-lab.sh: check FLEET_LOCAL_BOX' >&2
+      exit 17
+    fi
     printf '%s/%s.lock\n' "${SWEEP_TEST_LOCK_PATH_DIR:-$WAKE_LAB_LOCK_DIR}" "$2"
     exit 0
     ;;
@@ -602,7 +607,9 @@ run_sweep_args() {
   for arg in "${args[@]}"; do
     [ "$arg" = --only ] && has_only=1
   done
-  [ "$has_only" -eq 1 ] || args=(--only cc "${args[@]}")
+  if [ "$has_only" -eq 0 ] && [ "${SWEEP_TEST_ALL_UNITS:-0}" = 0 ]; then
+    args=(--only cc "${args[@]}")
+  fi
   # The nested sweep's environment, constructed in full rather than added to.
   # `-u` is the load-bearing half: `tools/sweep.sh` runs a unit's tests as
   # `OCANNL_BACKEND=<backend> opam exec -- dune build ...`, so when the sweep
@@ -654,6 +661,7 @@ run_sweep_args() {
     "SWEEP_TEST_REGISTRY_FROM=${SWEEP_TEST_REGISTRY_FROM:-1}" \
     "SWEEP_TEST_ENDPOINT_MAP=${SWEEP_TEST_ENDPOINT_MAP:-}" \
     "SWEEP_TEST_LOCK_PATH_DIR=${SWEEP_TEST_LOCK_PATH_DIR:-}" \
+    "SWEEP_TEST_LOCK_PATH_REFUSE=${SWEEP_TEST_LOCK_PATH_REFUSE:-}" \
     "HOME=$tmp/home" \
     "WAKE_LAB_LOCK_DIR=$tmp/lab-locks" \
     "WAKE_LAB_HOSTS=${SWEEP_TEST_HOSTS:-$tmp/hosts-linux.sh}" \

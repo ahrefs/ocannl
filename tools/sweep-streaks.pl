@@ -153,8 +153,19 @@ sub detect_format {
   return "txt";
 }
 
+sub summary_commit {
+  my ($path, $lines, $family) = @_;
+  return undef unless @$lines && $lines->[-1] =~ /\Acommit(?:\t|\z)/;
+  my $lno = scalar @$lines;
+  my $line = pop @$lines;
+  $line =~ /\Acommit\t([0-9a-f]{40})\z/
+    or die_malformed("malformed $family report $path:$lno: expected a full commit SHA");
+  return $1;
+}
+
 sub parse_skip_tsv {
   my ($path, $lines) = @_;
+  my $commit = summary_commit($path, $lines, "skip");
   @$lines > 0 or die_malformed("malformed skip report $path: empty file");
   @$lines >= 5 or die_malformed("malformed skip report $path: truncated summary");
   $lines->[0] eq "schema\t1"
@@ -339,6 +350,7 @@ sub parse_skip_tsv {
     or die_malformed("malformed skip report $path: evaluated count mismatch (expected $eval_exp_distinct/$eval_exp_total, got $eval_distinct/$eval_total)");
 
   return {
+    commit   => $commit,
     b_status => $dim_status{backend},
     b_fail   => \%b_fail,
     b_pot    => \%b_pot,
@@ -566,8 +578,24 @@ sub parse_skip_txt {
   };
 }
 
+sub bypass_unit_state {
+  my ($bypassed, $checked) = @_;
+  return { kind => "cleared" } if $checked > 0;
+  return { kind => "inconclusive" } if $bypassed == 0;
+  return { kind => "hit", detail => "$bypassed of $bypassed bypassed, 0 checked" };
+}
+
+sub claim_reach_detail {
+  my ($reaches, @units) = @_;
+  return join(", ", map {
+    my ($bypassed, $reached) = @{$reaches->{$_}};
+    "$_ $bypassed of $reached"
+  } grep { exists $reaches->{$_} } @units);
+}
+
 sub parse_bypass_tsv {
   my ($path, $lines) = @_;
+  my $commit = summary_commit($path, $lines, "bypass");
   @$lines > 0 or die_malformed("malformed bypass report $path: empty file");
   @$lines >= 3 or die_malformed("malformed bypass report $path: truncated summary");
   $lines->[0] eq "schema\t1"
@@ -616,16 +644,9 @@ sub parse_bypass_tsv {
       ($b_s =~ /^[0-9]+$/ && $c_s =~ /^[0-9]+$/)
         or die_malformed("malformed bypass report $path:$lno: non-integer unit counts");
       my ($b, $c) = (int($b_s), int($c_s));
-      my $r = $b + $c;
       push @unit_order, $u;
       $unit_decl{$u} = [$b, $c];
-      if ($r == 0) {
-        $unit_state{$u} = { kind => "inconclusive" };
-      } elsif ($c == 0) {
-        $unit_state{$u} = { kind => "hit", detail => "$b of $r bypassed, 0 checked" };
-      } else {
-        $unit_state{$u} = { kind => "cleared" };
-      }
+      $unit_state{$u} = bypass_unit_state($b, $c);
       next;
     }
 
@@ -653,7 +674,7 @@ sub parse_bypass_tsv {
       $unit_sum_b{$u} += $b;
       $unit_sum_c{$u} += $c;
       $claim_checked{$key} += $c;
-      $claim_unit_reach{$key}{$u} = "$u $b of $r";
+      $claim_unit_reach{$key}{$u} = [$b, $r];
       next;
     }
 
@@ -681,8 +702,7 @@ sub parse_bypass_tsv {
   my (%unverified, %checked_claims);
   for my $key (keys %claim_checked) {
     if ($claim_checked{$key} == 0) {
-      my @reaches = map { $claim_unit_reach{$key}{$_} } grep { exists $claim_unit_reach{$key}{$_} } @unit_order;
-      $unverified{$key} = join(", ", @reaches);
+      $unverified{$key} = claim_reach_detail($claim_unit_reach{$key}, @unit_order);
     } else {
       $checked_claims{$key} = 1;
     }
@@ -692,10 +712,13 @@ sub parse_bypass_tsv {
     or die_malformed("malformed bypass report $path: UNVERIFIED count mismatch (expected $unver_exp, got " . scalar(keys %unverified) . ")");
 
   return {
+    commit             => $commit,
     res_kind           => $res_kind,
     units              => \%unit_state,
+    unit_totals        => \%unit_decl,
     unverified         => \%unverified,
     checked_claims     => \%checked_claims,
+    claim_unit_reach   => \%claim_unit_reach,
     has_claim_coverage => 1,
   };
 }
@@ -971,8 +994,83 @@ my ($valid_skips, $parsed_skips_ref) =
   parse_family(\@skip_items, \&parse_skip_item, \@warnings, \@stderr_warnings);
 my ($valid_bypass, $parsed_bypass_ref) =
   parse_family(\@bypass_items, \&parse_bypass_item, \@warnings, \@stderr_warnings);
-my @parsed_skips  = @$parsed_skips_ref;
-my @parsed_bypass = @$parsed_bypass_ref;
+sub group_sweeps {
+  my ($reports, $merge_parts) = @_;
+  my @groups;
+  for my $report (@$reports) {
+    my $commit = $report->{commit};
+    if (@groups && defined $commit && ($groups[-1][0]{commit} // "") eq $commit) {
+      push @{$groups[-1]}, $report;
+    } else {
+      push @groups, [$report];
+    }
+  }
+  return map { @$_ == 1 ? $_->[0] : $merge_parts->($_) } @groups;
+}
+
+# A clear in any judged part wins. The summary has no per-axis coverage
+# inventory, so only a part with a complete dimension can supply a FAIL.
+sub merge_skip_parts {
+  my ($parts) = @_;
+  my %merged;
+  for my $dim ("b", "e") {
+    my ($status, $fail, $pot) = map { "${dim}_$_" } ("status", "fail", "pot");
+    my $retained;
+    my $complete = 0;
+    for my $part (@$parts) {
+      my $part_status = $part->{$status} // "";
+      next unless $part_status eq "complete" || $part_status eq "partial";
+      my $findings = $part_status eq "complete" ? $part->{$fail} : $part->{$pot};
+      $complete = 1 if $part_status eq "complete";
+      $retained //= { %$findings };
+      for my $claim (keys %$retained) {
+        delete $retained->{$claim} unless exists $findings->{$claim};
+      }
+    }
+    $merged{$status} = "insufficient";
+    next unless defined $retained;
+    $merged{$status} = $complete ? "complete" : "partial";
+    $merged{$complete ? $fail : $pot} = $retained;
+  }
+  return \%merged;
+}
+
+sub merge_bypass_parts {
+  my ($parts) = @_;
+  my (%unit_totals, %checked_claims, %reaches);
+  for my $part (@$parts) {
+    for my $unit (keys %{$part->{unit_totals}}) {
+      my ($bypassed, $checked) = @{$part->{unit_totals}{$unit}};
+      $unit_totals{$unit}[0] += $bypassed;
+      $unit_totals{$unit}[1] += $checked;
+    }
+    $checked_claims{$_} = 1 for keys %{$part->{checked_claims}};
+    for my $claim (keys %{$part->{unverified}}) {
+      my $part_reaches = $part->{claim_unit_reach}{$claim};
+      for my $unit (keys %$part_reaches) {
+        my ($bypassed, $reached) = @{$part_reaches->{$unit}};
+        $reaches{$claim}{$unit}[0] += $bypassed;
+        $reaches{$claim}{$unit}[1] += $reached;
+      }
+    }
+  }
+  my %units = map { $_ => bypass_unit_state(@{$unit_totals{$_}}) } keys %unit_totals;
+  my %unverified;
+  for my $claim (keys %reaches) {
+    next if $checked_claims{$claim};
+    my $claim_reaches = $reaches{$claim};
+    $unverified{$claim} = claim_reach_detail($claim_reaches, sort keys %$claim_reaches);
+  }
+  return {
+    units              => \%units,
+    unverified         => \%unverified,
+    checked_claims     => \%checked_claims,
+    has_claim_coverage => 1,
+  };
+}
+
+my @parsed_skips  = group_sweeps($parsed_skips_ref, \&merge_skip_parts);
+my @parsed_bypass = group_sweeps($parsed_bypass_ref, \&merge_bypass_parts);
 
 # Compute trailing streaks for skip-coverage dimensions.
 my (%box_streak, %box_latest, %backend_streak, %backend_latest);

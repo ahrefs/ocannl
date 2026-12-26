@@ -2,6 +2,7 @@
 # Cross-machine test sweep: runs the suite once per (machine, backend) pair on
 # whichever machines are reachable, and records a compact result row plus a
 # failure fingerprint for each.
+# The weekly sweep calls this with --slow --force at one pinned commit.
 # Live view: $STATE/runs/<stamp>.json (schema 1), published before lanes start.
 # History and the run record remain authoritative. A dead local pid with no
 # exit_kind is inconclusive (cut off or stale); consult the run record.
@@ -21,8 +22,8 @@
 # so the `-wsl` host lags the box being up). The caller is expected to notice
 # when a backend has been skipped for too long.
 #
-# tuf, a Wi-Fi-only laptop, is the exception: nothing the caller runs can wake it
-# (its own RTC timer does, or a person), so its lane is GATED -- it runs only when
+# tuf is the exception: nothing the caller runs can wake it
+# (a person must do that), so its lane is GATED -- it runs only when
 # `wake-lab.sh status tuf` reaches its Linux, and records `gate` rather than `skip`
 # when it does not. The sweep never puts it to sleep.
 #
@@ -48,6 +49,7 @@
 #   tools/sweep.sh --slow             # also `dune build @slow`
 #   tools/sweep.sh --force             # cold rebuild and re-execute every test alias
 #   tools/sweep.sh --only metal        # one backend (repeatable)
+#   tools/sweep.sh --only tuf:hip      # one box's unit
 #   tools/sweep.sh --only cc-outlined  # the cc suite with outlining forced (unit_backend)
 #   tools/sweep.sh --only cc-gc-backprop  # the cc suite with backprop-root GC stress
 #   tools/sweep.sh --only cc-oracle-widen  # virtual_inliner_oracle --widen on cc (unit_suite)
@@ -219,9 +221,9 @@ SWEEP_STREAKS=$SWEEP_TOOLS/sweep-streaks.sh
 # held, so a lane holding only the lane lock is still fully protected. Do NOT extend this file to
 # take or honour the hold lock as well: a hold says "keep this VM alive", never "nobody else may
 # work here", and the day the two claims shared one file the sweep deadlocked against its own
-# caller. The cross-machine sweep routine holds both GPU boxes with `--hold` before launching this
-# script in the same session, and on 2026-09-18 every remote lane waited out LAB_LOCK_WAIT against
-# that routine's own holder and skipped: three of the five backends the routine gates got zero
+# caller. The weekly sweep takes `--hold` for the WSL boxes it will run before launching this
+# script. On 2026-09-18 every remote lane waited out LAB_LOCK_WAIT against
+# the caller's own holder and skipped: three of the five backends got zero
 # coverage (run 20260918T050903Z, ludics-lite#224). A holder line of `wake-lab --hold ...` in a
 # `skip (box ... reserved by ...)` means that regression is back.
 LAB_LOCK_DIR=${WAKE_LAB_LOCK_DIR:-$HOME/.local/state/wake-lab}
@@ -249,7 +251,7 @@ LAB_MAP= # wake-lab.sh endpoint-map's answer: a box name, then its ssh aliases, 
 # Ubuntu answers at the row's `-linux` alias, the WSL guest under Windows at its `-wsl` one, and only
 # the booted one answers. So the destination is not a constant of the unit table but a per-run
 # fact, and the owner of that fact is the site's wake-lab host table -- `kind_of <box>` prints
-# `linux` or `wsl` -- the same file, and the same function, the scheduled routine reads to decide
+# `linux` or `wsl` -- the same file and function the weekly sweep reads to decide
 # how to WAKE the box before it launches this script. Reading it here too is what keeps the two
 # from disagreeing: a sweep that hard-coded the `-wsl` spellings recorded `skip (unreachable)` for
 # every GPU unit from the first native boot on, and kept reporting as if nothing had changed.
@@ -269,9 +271,8 @@ LAB_MAP= # wake-lab.sh endpoint-map's answer: a box name, then its ssh aliases, 
 # indistinguishable, in the history, from a box that was simply asleep.
 LAB_HOSTS=${WAKE_LAB_HOSTS:-$HOME/.config/wake-lab/hosts.sh}
 
-# The box the sweep cannot wake (gh-ocannl-1035). tuf is a Wi-Fi-only laptop: WoL cannot reach it,
-# so it is up because its own RTC timer woke it for the sweep (self-improve's Linux bootstrap
-# installs that timer) or because a person did. So its lane is GATED: it runs only when
+# The box the sweep cannot wake (gh-ocannl-1035). WoL cannot reach tuf,
+# so it must already be up or be woken by a person. Its lane is GATED: it runs only when
 # `wake-lab.sh status <box>` reaches the box's Linux, and a box that is asleep or unreachable records
 # `gate` -- a condition outside this run, like a skip, but one the caller was never expected to fix,
 # so it must not read as a failed wake. The lane leaves the box up when it is done.
@@ -343,14 +344,20 @@ lab_lock_holder() { # box
 # command substitution: bash defers a trap while it waits on a substitution, so a TERM aimed at this
 # pid would otherwise wait out the question's whole cap, with its supervisor never published in
 # UNIT_PID for the relay to reap.
-ask_capped() { # var budget command...
-  local ask_var=$1 ask_out ask_rc
+ask_capped() { # var budget command...; sets ASK_STDERR
+  local ask_var=$1 ask_out ask_err ask_rc
   shift
+  ASK_STDERR=
   ask_out=$(mktemp "${TMPDIR:-/tmp}/ocannl-sweep-ask.XXXXXX") || return 1
-  run_capped "$@" >"$ask_out" 2>/dev/null </dev/null
+  ask_err=$(mktemp "${TMPDIR:-/tmp}/ocannl-sweep-ask.XXXXXX") || {
+    rm -f "$ask_out"
+    return 1
+  }
+  run_capped "$@" >"$ask_out" 2>"$ask_err" </dev/null
   ask_rc=$?
   printf -v "$ask_var" '%s' "$(cat "$ask_out")"
-  rm -f "$ask_out"
+  ASK_STDERR=$(cat "$ask_err")
+  rm -f "$ask_out" "$ask_err"
   return "$ask_rc"
 }
 
@@ -364,7 +371,7 @@ ONLY=()
 # Per-unit wall-clock cap, enforced by the perl supervisor below on both the
 # local and the remote side: macOS has no timeout(1) at all, and where timeout(1)
 # does exist it is not necessarily one whose -k reaches the process group.
-# Choose the default after parsing --slow; an explicit routine cap still wins.
+# Choose the default after parsing --slow; an explicit cap still wins.
 CAP=${OCANNL_TOOL_SWEEP_CAP:-}
 # Per-test cap for a GPU unit's dune legs (gh-ocannl-1211; test_cap_start_cmd says where it
 # applies), the default tools/test-run.sh gives a GPU batch; 0 lifts it.
@@ -486,8 +493,8 @@ esac
 # suite -- is that lane, so moving a CPU unit off it is the load balance that
 # shortens the run; minix's lane stays shorter even with both of its units. It
 # also exercises the CPU code generators and their goldens under both operating
-# systems every day. hip goes first on its box: it is the unit that needs the
-# freshly restarted WSL VM the scheduled routine hands over (`wake-lab.sh
+# systems in the weekly sweep. hip goes first on its box: it is the unit that needs the
+# freshly restarted WSL VM the weekly sweep can hand over (`wake-lab.sh
 # --restart-wsl`), and the one whose hardware nothing else covers.
 UNITS=(
   "$LOCAL_BOX:cc:"
@@ -534,7 +541,7 @@ UNITS=(
 # of every write with every read on every shape (about 9.3 million programs with nested sources),
 # where the default run, the one `dune runtest` and CI hold, thins the large shapes to fit a test's
 # budget. It is the only run crossing every pair on those shapes, and the oracle's first run found a
-# real silent wrong value, so it runs daily rather than on Sunday's --slow alone. Last in the table:
+# real silent wrong value. The dedicated unit also reaches it on runs without --slow. Last in the table:
 # the local lane is the sweep's wall-clock, and this unit is single-threaded.
 #
 # <backend>-policy-<fp16|bf16>-<mode> (gh-ocannl-1104): the `@policy-invariance` alias -- every test
@@ -581,7 +588,7 @@ unit_suite() { # unit-backend
       fi ;;
   esac
 }
-# A variant's suite is its own; @slow is the backends' (on Sunday the cc unit's @slow builds the
+# A variant's suite is its own; @slow is the backends' (the weekly cc unit's @slow builds the
 # oracle's widen alias too, which the cc-oracle-widen unit then finds built, in the same worktree
 # under the same environment).
 unit_takes_slow() { [ "$SLOW" = 1 ] && ! unit_is_variant "$1"; }
@@ -590,13 +597,13 @@ unit_takes_slow() { [ "$SLOW" = 1 ] && ! unit_is_variant "$1"; }
 unit_is_variant() { [ "$(unit_backend "$1")" != "$1" ]; }
 
 # The worktree a unit runs in, by name under the box's ~/ocannl-staging-worktrees: one per distinct
-# dune environment on the box (unit_dune_env), so a weekday incremental run is incremental. Every
+# dune environment on the box (unit_dune_env), so an incremental run can reuse its results. Every
 # test depends on the ambient configuration record and the resolved backend (test/config/dune), and
 # one `_build` keeps only the last environment's results: two units alternating in one tree
-# re-executed every test action of each other's suite every day, master moved or not (measured
+# re-executed every test action of each other's suite, master moved or not (measured
 # 2026-11-13: the same alias twice rewrote 0 of test/einsum's 40 outputs, alternated with
 # cc-outlined's environment it rewrote all 40 both ways). Units with the SAME environment share a
-# tree: cc-oracle-widen runs in cc's, where a Sunday cc unit's @slow has already built its alias.
+# tree: cc-oracle-widen runs in cc's, where the cc unit's @slow has already built its alias.
 # The box's first unit keeps the plain `sweep` (a single-unit box's tree is unchanged); every other
 # environment gets `sweep-<its first unit>`. The far-side lock, the verdict-records and test-cap
 # directories all key on the worktree path, so each tree carries its own; the run-wide local lock
@@ -632,8 +639,8 @@ unit_worktree_name() { # machine unit
 # memory, so a missing or misplaced host<->device transfer can read the right bytes there anyway,
 # and minix's green says nothing about it. tuf's RX 7700S (gfx1102) is the fleet's one discrete AMD
 # GPU, where the same mistake reads stale or foreign memory (lukstafi/ludics-lite#320). Its lane is
-# GATED (lab_box_gated): a laptop woken by its own timer or by hand, never by the caller. `--only
-# hip` selects both units; each is its own row, keyed by machine as every row is.
+# GATED (lab_box_gated): a laptop left up or woken by hand. `--only hip` selects both units;
+# `--only tuf:hip` selects the discrete one. Each is its own row, keyed by machine.
 #
 # The memory model each GPU unit exercises, for the run record's `unit` row: which hip row covers
 # discrete memory is a fact a consumer otherwise has to know about the fleet's hardware. Declared,
@@ -745,8 +752,8 @@ contains() {
 # the most recent `pass` per backend, so without them a narrow smoke run --
 # `--target test/einsum` while debugging this script, say -- refreshes that age
 # exactly as a full suite would, certifying coverage that never ran. `slow` is
-# separate for the same reason: a weekday sweep must not make Sunday's slow
-# coverage look current.
+# separate for the same reason: a run without --slow cannot refresh the weekly
+# sweep's slow coverage.
 header_line() {
   printf 'when\tmachine\tbackend\tref\toutcome\tseconds\ttarget\tslow\tlog\texecution\n'
 }
@@ -773,10 +780,14 @@ git -C "$MAIN" rev-parse --git-dir >/dev/null 2>&1 ||
 # reproduced -- tens of thousands of iterations on bash 3.2, and a writer this
 # short cannot outlive the reader's single read (see the PR) -- so this is the
 # removal of a question, not the fix of a diagnosed bug.
-known_backend() {
-  local unit
+unit_matches() { # selector machine backend
+  [ "$1" = "$3" ] || [ "$1" = "$2:$3" ]
+}
+known_unit() {
+  local unit machine backend host
   for unit in "${UNITS[@]}"; do
-    case $unit in *:"$1":*) return 0 ;; esac
+    IFS=: read -r machine backend host <<<"$unit"
+    unit_matches "$1" "$machine" "$backend" && return 0
   done
   return 1
 }
@@ -785,31 +796,34 @@ known_backend() {
 known_backends=$(for u in "${UNITS[@]}"; do b=${u#*:}; printf '%s\n' "${b%%:*}"; done | awk '!seen[$0]++')
 if [ ${#ONLY[@]} -gt 0 ]; then
   for b in "${ONLY[@]}"; do
-    known_backend "$b" ||
-      die "unknown backend '$b'; known: $(printf '%s' "$known_backends" | tr '\n' ' ')"
+    known_unit "$b" && continue
+    case $b in
+      *:*) die "unknown unit '$b'; known: $(for u in "${UNITS[@]}"; do printf '%s ' "${u%:*}"; done)" ;;
+      *) die "unknown backend '$b'; known: $(printf '%s' "$known_backends" | tr '\n' ' ')" ;;
+    esac
   done
 fi
 
-wanted() {
+wanted() { # machine backend
   # The policy units, where the run cannot hold them (policy_skip_reason, set once the ref is known).
   if [ -n "${policy_skip_reason:-}" ]; then
-    case $1 in *-policy-*) return 1 ;; esac
+    case $2 in *-policy-*) return 1 ;; esac
   fi
   [ ${#ONLY[@]} -eq 0 ] && return 0
   local b
-  for b in "${ONLY[@]}"; do [ "$b" = "$1" ] && return 0; done
+  for b in "${ONLY[@]}"; do unit_matches "$b" "$1" "$2" && return 0; done
   return 1
 }
 
 # One sweep at a time. Every local unit reuses a fixed worktree (unit_worktree_name), so an
-# overlapping invocation -- a manual run started while the scheduled one is
+# overlapping invocation -- a manual run started while the weekly one is
 # going, which is exactly how these collide -- would reset and clean that tree
 # under a running dune. The earlier run's row would then describe a mixture of
 # revisions: the precise failure this script exists to make impossible. A
 # colliding sweep therefore refuses to start rather than queueing, so the miss is
-# loud and the routine reports it, instead of two runs quietly corrupting each
+# loud and the caller reports it, instead of two runs quietly corrupting each
 # other. Per-invocation worktrees would also fix it, at the cost of the _build
-# reuse that makes a daily cadence affordable.
+# reuse that makes incremental runs affordable.
 #
 # The lock is an flock on an inherited descriptor rather than a directory plus a
 # pid file, so the KERNEL owns its lifetime. That removes the whole class of
@@ -829,7 +843,7 @@ wanted() {
 # supported override -- it is how this script gets tested against a throwaway
 # history -- and keying the lock there would split the lock namespace while
 # leaving the worktree shared, so a run with its own state directory would walk
-# straight past the lock and reset the tree under the scheduled sweep. A lock
+# straight past the lock and reset the tree under the running sweep. A lock
 # belongs in the same namespace as the resource it protects.
 LOCAL_WT=$HOME/ocannl-staging-worktrees/sweep
 LOCK=$LOCAL_WT.lock
@@ -891,7 +905,7 @@ printf '' >>"$HISTORY" || die "cannot append to $HISTORY"
 # 9 is held by every lane too, and a sweep that returned while a lane was still
 # tearing down would let the next one take a worktree that is still in use.
 # Space-separated strings rather than arrays: bash 3.2 (macOS's /bin/bash, the
-# scheduled host's) refuses an empty array expansion under `set -u`.
+# sweep host's) refuses an empty array expansion under `set -u`.
 #
 # A registered pid is signalled only while this shell's own job table still
 # lists it as running (`jobs -rp`, which also answers inside the command
@@ -1074,7 +1088,7 @@ fi
 if [ -n "$policy_skip_reason" ]; then
   if [ ${#ONLY[@]} -gt 0 ]; then
     for b in "${ONLY[@]}"; do
-      case $b in *-policy-*) die "--only $b: $policy_skip_reason" ;; esac
+      case ${b##*:} in *-policy-*) die "--only $b: $policy_skip_reason" ;; esac
     done
   fi
   echo "sweep: policy units left out: $policy_skip_reason"
@@ -1244,7 +1258,7 @@ switch_dune_cmd() {
 #
 # runtest and @slow are run UNCONDITIONALLY, their statuses combined, rather than
 # chained with &&. Metal's regular operations suite is known-red, so chaining
-# would mean the Sunday slow sweep never runs a single slow test on the one
+# would mean the weekly sweep never runs a single slow test on the one
 # backend whose slow tests are least covered elsewhere -- while its history row
 # reported only the already-known regular failure.
 #
@@ -1657,8 +1671,8 @@ finish_remote_window() { # machine backend host log outcome remote-start-epoch s
   # record's own design refuses (see write_run_record).
   #
   # What was missing is that nobody was TOLD. The sidecar knew, and on 2026-09-16 the operator did
-  # not: two units read `error (818s)` and the day went to the GPU. So say it where the scheduled
-  # routine quotes the sweep's output, for the reason the empty fingerprint is said there too
+  # not: two units read `error (818s)` and the day went to the GPU. Put it in the output
+  # quoted by the weekly sweep report, like the empty fingerprint
   # (gh-ocannl-792) -- a finding that lives only in a written file is one nobody reads.
   case $outcome in
     error | timeout)
@@ -1798,7 +1812,7 @@ CURRENT_UNIT=
 # suite would run against a tree that is not the commit the history row names.
 # `reset --hard` drops such edits and `clean -fd` drops untracked strays, while
 # leaving IGNORED files alone: `_build` is ignored, and reusing it is what makes
-# a daily cadence affordable. The porcelain check at the end is the proof.
+# incremental runs affordable. The porcelain check at the end is the proof.
 #
 # Emitted as shell text, and used by BOTH paths, so local and remote preparation
 # cannot drift apart.
@@ -1938,7 +1952,7 @@ manifest_update() { manifest "$@" || echo "sweep: WARNING -- cannot publish view
 # The per-run record (gh-ocannl-977): one machine-readable file beside the logs,
 # holding the three facts a consumer otherwise re-derives from this script's
 # stdout prose -- which kind of exit happened, which rows a stopped lane still
-# wrote, and which box runs a backend TODAY. The scheduled routine that gates
+# wrote, and which box runs a backend TODAY. The weekly sweep skill that gates
 # five backends reconstructed all three by parsing summary lines against
 # history.tsv, and every sweep feature (lanes, a moved backend) reopened the
 # derivation; five review rounds went into keeping that prose true.
@@ -2017,7 +2031,7 @@ write_run_record() { # exit-kind -- complete | lane-stopped | cancelled | post-r
       "$stamp" "$run_sha" "$REF" "${TARGET:-<all>}" "$SLOW" "$execution" "$kind"
     for unit in "${UNITS[@]}"; do
       IFS=: read -r machine backend host <<<"$unit"
-      wanted "$backend" || continue
+      wanted "$machine" "$backend" || continue
       # A lane publishes its completion marker as its last act, so its absence
       # covers every way a lane can fail to finish -- its own `die`, a signal
       # relayed to it -- and the top level removes the marker of any lane whose
@@ -2573,8 +2587,8 @@ else
   execution=incremental
 fi
 
-# A native unit that ran without its sleep guard says so on its summary line, where the scheduled
-# routine reads the run: the supervisor's warning is in the log, and a missing polkit grant that
+# A native unit that ran without its sleep guard says so on its summary line, where the weekly
+# sweep reads the run: the supervisor's warning is in the log, and a missing polkit grant that
 # only a log records is one nobody installs (see capped_perl in tools/sweep-supervisor.sh for why
 # the unit ran anyway).
 # Called after EVERY log-writing phase that ran guarded legs, since a later one may replace the log
@@ -3173,7 +3187,7 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
   for unit in "${UNITS[@]}"; do
     IFS=: read -r machine backend host <<<"$unit"
     [ "$machine" = "$lane" ] || continue
-    wanted "$backend" || continue
+    wanted "$machine" "$backend" || continue
     [ -n "$host" ] && { lane_host=$host; break; }
   done
   if [ -n "$lane_host" ]; then
@@ -3185,7 +3199,7 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
       for unit in "${UNITS[@]}"; do
         IFS=: read -r machine backend host <<<"$unit"
         [ "$machine" = "$lane" ] || continue
-        wanted "$backend" || continue
+        wanted "$machine" "$backend" || continue
         say "  $machine/$backend: gate ($LAB_GATE_REASON)"
         record "$machine" "$backend" gate 0
         sweep_state_update "$machine" "$backend" gate
@@ -3207,7 +3221,7 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
       for unit in "${UNITS[@]}"; do
         IFS=: read -r machine backend host <<<"$unit"
         [ "$machine" = "$lane" ] || continue
-        wanted "$backend" || continue
+        wanted "$machine" "$backend" || continue
         say "  $machine/$backend: skip (box $lab_box reserved by $(lab_lock_holder "$lab_box"))"
         record "$machine" "$backend" skip 0
         sweep_state_update "$machine" "$backend" skip
@@ -3226,7 +3240,7 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
   for unit in "${UNITS[@]}"; do
     IFS=: read -r machine backend host <<<"$unit"
     [ "$machine" = "$lane" ] || continue
-    wanted "$backend" || continue
+    wanted "$machine" "$backend" || continue
     # The registry's reservations on the box, which a GPU unit records beside its token readings;
     # only from THIS unit's read, never a previous unit's.
     BOX_RESERVATIONS=
@@ -3273,12 +3287,12 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
 LAB_DESTS=
 for unit in "${UNITS[@]}"; do
   IFS=: read -r machine backend host <<<"$unit"
-  case $host in @*) wanted "$backend" && { lab_map; break; } ;; esac
+  case $host in @*) wanted "$machine" "$backend" && { lab_map; break; } ;; esac
 done
 for ((i = 0; i < ${#UNITS[@]}; i++)); do
   IFS=: read -r machine backend host <<<"${UNITS[$i]}"
   case $host in @*) ;; *) continue ;; esac
-  wanted "$backend" || continue
+  wanted "$machine" "$backend" || continue
   dest=$(lab_dest "${host#@}") || die "no ssh destination for $machine/$backend; refusing to guess one"
   UNITS[$i]=$machine:$backend:$dest
   case " $LAB_DESTS " in *" $machine=$dest "*) ;; *) LAB_DESTS="$LAB_DESTS $machine=$dest" ;; esac
@@ -3301,7 +3315,7 @@ LANES=()
 manifest_plan=()
 for unit in "${UNITS[@]}"; do
   IFS=: read -r machine backend host <<<"$unit"
-  wanted "$backend" || continue
+  wanted "$machine" "$backend" || continue
   manifest_plan+=("$unit")
   contains "$machine" "${LANES[@]:-}" || LANES+=("$machine")
 done
@@ -3320,7 +3334,7 @@ for lane in "${LANES[@]}"; do
   lane_units=
   for unit in "${UNITS[@]}"; do
     IFS=: read -r machine backend host <<<"$unit"
-    [ "$machine" = "$lane" ] && wanted "$backend" && lane_units=$lane_units${lane_units:+,}$backend
+    [ "$machine" = "$lane" ] && wanted "$machine" "$backend" && lane_units=$lane_units${lane_units:+,}$backend
   done
   lanes_summary="$lanes_summary  $lane($lane_units)"
 done
@@ -3430,6 +3444,12 @@ for unit in "${UNITS[@]}"; do
 done
 
 echo
+# Append the pinned commit to the aggregator's private staging file before
+# publication. Only regular files at this stage are eligible for the append.
+stamp_summary() {
+  [ -f "$1" ] && [ ! -L "$1" ] && printf 'commit\t%s\n' "$full_sha" >>"$1"
+}
+
 skip_report_written=0
 if [ "$FORCE" = 1 ] && [ -z "$TARGET" ]; then
   [ -x "$AGGREGATE_SKIPS" ] || die_post_run "skip aggregator is not executable: $AGGREGATE_SKIPS"
@@ -3463,9 +3483,9 @@ if [ "$FORCE" = 1 ] && [ -z "$TARGET" ]; then
   aggregate_rc=$?
   case $aggregate_rc in
     0 | 1)
-      if [ ! -f "$report_tsv_stage" ]; then
+      if ! stamp_summary "$report_tsv_stage"; then
         rm -f "$report_stage" "$report_tsv_stage"
-        die_post_run "skip aggregator did not write $report_tsv_stage"
+        die_post_run "cannot record the commit in $report_tsv_stage"
       fi
       mv "$report_tsv_stage" "$report_tsv" || {
         rm -f "$report_stage" "$report_tsv_stage"
@@ -3490,7 +3510,7 @@ if [ "$FORCE" = 1 ] && [ -z "$TARGET" ]; then
     echo "skip coverage: ${aggregate_status:-report written} -- $report"
   fi
   # The verdict and the findings themselves, not only the report path: the
-  # scheduled routine's report and notification quote sweep output, and a
+  # weekly sweep report and notification quote sweep output, and a
   # zero-coverage claim that lives only behind a file path is one no human
   # reads (gh-ocannl-792). Indented, so the `skip coverage:` line above stays
   # the one line consumers extract the path from. Unbounded on purpose: the
@@ -3505,11 +3525,11 @@ fi
 # The bypass rate of every hatched claim, per unit (gh-ocannl-996): a claim
 # that executed and took its run-time hatch (a contended timing window, unclean
 # recording evidence) prints the passing row a check prints, so without this a
-# claim verified one night in eight reads as covered. Every unit whose records
+# claim verified in one sweep out of eight reads as covered. Every unit whose records
 # were staged counts, forced or incremental: the rate is over the reaches this
 # run made. The report's per-unit lines and UNVERIFIED findings (a claim
 # bypassed on every unit that reached it) are quoted here, indented, for the
-# routine that reads sweep output; a finding is a signal, never a failed sweep.
+# weekly report that reads sweep output; a finding is a signal, never a failed sweep.
 bypass_report_written=0
 if [ -n "$TARGET" ]; then
   echo "bypass rates: not aggregated (requires no --target)"
@@ -3535,9 +3555,9 @@ else
     rm -f "$bypass_stage" "$bypass_tsv_stage"
     die_post_run "bypass aggregation failed (exit $bypass_rc)"
   fi
-  if [ ! -f "$bypass_tsv_stage" ]; then
+  if ! stamp_summary "$bypass_tsv_stage"; then
     rm -f "$bypass_stage" "$bypass_tsv_stage"
-    die_post_run "bypass aggregator did not write $bypass_tsv_stage"
+    die_post_run "cannot record the commit in $bypass_tsv_stage"
   fi
   mv "$bypass_tsv_stage" "$bypass_tsv" || {
     rm -f "$bypass_stage" "$bypass_tsv_stage"
@@ -3556,9 +3576,9 @@ fi
 
 # Persistent coverage streaks across consecutive saved reports (gh-ocannl-2424,
 # gh-ocannl-2554): only the report family(ies) written by THIS sweep are
-# checked up to $stamp, so a weekday incremental run does not re-alert on
-# Sunday's skip report. A finding or malformed-history warning never fails the
-# sweep; the scheduled sweep routine reads both STREAK lines (one standing
+# checked up to $stamp, so an incremental run does not re-alert on the last
+# forced skip report. A finding or malformed-history warning never fails the
+# sweep; the weekly sweep skill reads both STREAK lines (one standing
 # issue per streak) and WARNING: malformed history lines (a standing issue for
 # the corrupted older file(s)) for the CI-red triage routine.
 if [ -n "$TARGET" ]; then
