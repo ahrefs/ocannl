@@ -479,8 +479,9 @@ class CellGroupTest(unittest.TestCase):
     @staticmethod
     def alive(pid):
         # Through `cell_group`, not `os.kill(pid, 0)`: on Windows that call TERMINATES the process
-        # it is asked about and raises `WinError 87` once it has exited.  The zombie refinement
-        # below stays here, since only POSIX has zombies.
+        # it is asked about and raises `WinError 87` once it has exited. On Linux, a killed orphan
+        # can remain a zombie indefinitely if PID 1 does not reap it, and signal zero still
+        # succeeds for that PID.
         if not cell_group.process_is_alive(pid):
             return False
         try:

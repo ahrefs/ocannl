@@ -1045,9 +1045,6 @@ def terminate(group, grace, poll_interval=0.05, final_reap=1.0, observe=None):
                 pid, status = os.waitpid(group.pid, os.WNOHANG)
                 if pid == group.pid and (os.WIFEXITED(status) or os.WIFSIGNALED(status)):
                     group.proc.returncode = os.waitstatus_to_exitcode(status)
-            if group.returncode is not None and observation is not GONE:
-                # Without a zombie census, reaping may have made the group observable as gone.
-                observation = observe(True)
         else:
             with contextlib.suppress(OSError):
                 group.poll()
