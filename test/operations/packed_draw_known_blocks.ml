@@ -64,9 +64,11 @@ let build_graph ~source ~blocks ?input_dims ?output_dims () =
   in
   (bits, draw, sibling)
 
-let run_graph ~source ~sibling ~result =
+let run_graph ~source ~sibling ~draw ~result =
+  let observe t = [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ] in
+  let requests = observe draw @ Option.value_map sibling ~default:[] ~f:(fun (s, _) -> observe s) in
   match (source, sibling) with
-  | _, None -> Train.forward_once (Context.cpu ()) result
+  | _, None -> Train.forward_once ~requests (Context.cpu ()) result
   | `Shared_first _, Some (s, _) ->
       let forward r =
         (* Evaluate [Train.forward] in construction order so the first consumer of [bits] owns and
@@ -75,14 +77,14 @@ let run_graph ~source ~sibling ~result =
         let r_code = Train.forward r in
         Ir.Assignments.sequence [ s_code; r_code ]
       in
-      Train.run_once ~f:forward (Context.cpu ()) result
+      Train.run_once ~requests ~f:forward (Context.cpu ()) result
   | `Shared_last _, Some (s, _) ->
       let forward r =
         let r_code = Train.forward r in
         let s_code = Train.forward s in
         Ir.Assignments.sequence [ r_code; s_code ]
       in
-      Train.run_once ~f:forward (Context.cpu ()) result
+      Train.run_once ~requests ~f:forward (Context.cpu ()) result
   | `Stated, Some _ -> assert false
 
 let check_executed ~source ~source_label ~label ~blocks ~b ~o =
@@ -91,9 +93,7 @@ let check_executed ~source ~source_label ~label ~blocks ~b ~o =
   let bits, draw, sibling = build_graph ~source ~blocks () in
   let use = NTDSL.init ~l:"use" ~prec:Ir.Ops.single ~b ~o ~f:(fun _ -> 1.) () in
   let result = TDSL.pointmul draw use () in
-  Train.set_materialized draw.Tensor.value;
-  Option.iter sibling ~f:(fun (s, _) -> Train.set_materialized s.Tensor.value);
-  let ctx = run_graph ~source ~sibling ~result in
+  let ctx = run_graph ~source ~sibling ~draw ~result in
   pf "%s (%s): exact bits/draw/result shapes and cell counts" label source_label
     (shape_matches bits.Tensor.shape ~b:[] ~i:[] ~o:[ blocks ]
     && shape_matches draw.Tensor.shape ~b ~i:[] ~o
@@ -120,9 +120,32 @@ let check_refused ~source ~source_label ~label ~blocks ~b ~o =
   let use = NTDSL.init ~l:"use" ~prec:Ir.Ops.single ~b ~o ~f:(fun _ -> 1.) () in
   let result = TDSL.pointmul draw use () in
   let refused =
-    match run_graph ~source ~sibling ~result with exception Row.Shape_error _ -> true | _ -> false
+    match run_graph ~source ~sibling ~draw ~result with
+    | exception Row.Shape_error _ -> true
+    | _ -> false
   in
   pf "%s (%s): refused before execution" label source_label refused
+
+let indexed draw = TDSL.einsum1 "5 => 0" (TDSL.stretch draw ()) ()
+
+let check_index ~blocks ~source ~source_label =
+  let n = 4 * blocks in
+  Verdict.case source_label @@ fun () ->
+  let bits, draw, sibling = build_graph ~source ~blocks () in
+  let result = indexed draw in
+  let ctx = run_graph ~source ~sibling ~draw ~result in
+  let cells = Context.get_values ctx draw.Tensor.value in
+  let output = Context.get_values ctx result.Tensor.value in
+  pf "index 5 (%s) reads cell 5 of [%d] and gives a singleton" source_label n
+    (shape_matches bits.Tensor.shape ~b:[] ~i:[] ~o:[ blocks ]
+    && shape_matches draw.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
+    && shape_matches result.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
+    && Array.length cells = n
+    && Array.length output = 1
+    && Float.equal output.(0) cells.(5));
+  check_finite_distinct
+    (Printf.sprintf "index 5 (%s) draws %d finite distinct values" source_label n)
+    ctx draw n
 
 let ones_table ~batch_alignment ~b ~o =
   let values =
@@ -145,8 +168,7 @@ let check_mixed_executed ~label ~blocks ?output_dims ~spec ~b ~o () =
   Verdict.case label @@ fun () ->
   let bits, draw, sibling = build_graph ~source:`Stated ~blocks ~input_dims:[] ?output_dims () in
   let result = mixed_batch_use draw ~spec ~b ~o in
-  Train.set_materialized draw.Tensor.value;
-  let ctx = run_graph ~source:`Stated ~sibling ~result in
+  let ctx = run_graph ~source:`Stated ~sibling ~draw ~result in
   pf "%s: exact bits/draw shapes and cell count" label
     (shape_matches bits.Tensor.shape ~b:[] ~i:[] ~o:[ blocks ]
     && shape_matches draw.Tensor.shape ~b ~i:[] ~o
@@ -159,7 +181,7 @@ let check_mixed_refused ~label ~blocks ?output_dims ~spec ~b ~o () =
   let _bits, draw, sibling = build_graph ~source:`Stated ~blocks ~input_dims:[] ?output_dims () in
   let result = mixed_batch_use draw ~spec ~b ~o in
   let refused =
-    match run_graph ~source:`Stated ~sibling ~result with
+    match run_graph ~source:`Stated ~sibling ~draw ~result with
     | exception Row.Shape_error _ -> true
     | _ -> false
   in
@@ -197,6 +219,24 @@ let () =
       check_executed ~source ~source_label ~label:"batch [2] output [2]" ~blocks:1 ~b:[ 2 ] ~o:[ 2 ];
       check_refused ~source ~source_label ~label:"batch [2] output [3]" ~blocks:1 ~b:[ 2 ] ~o:[ 3 ];
       check_refused ~source ~source_label ~label:"[3; 4]" ~blocks:1 ~b:[] ~o:[ 3; 4 ]);
+  List.iter three_sources ~f:(fun (source, source_label) ->
+      check_index ~blocks:3 ~source ~source_label);
+  List.iter
+    [
+      (`Stated, "stated 2 blocks");
+      (`Shared_first 8, "shared [8] sibling first");
+      (`Shared_last 8, "shared [8] sibling last");
+    ]
+    ~f:(fun (source, source_label) -> check_index ~blocks:2 ~source ~source_label);
+  List.iter one_sources ~f:(fun (source, source_label) ->
+      let _, draw, _ = build_graph ~source ~blocks:1 () in
+      pf "index 5 (%s) exceeds capacity" source_label
+        (match
+           indexed draw |> ignore;
+           Shape.finish_inference ()
+         with
+        | exception Row.Shape_error _ -> true
+        | _ -> false));
   (* Opposite-marker batch controls: fitting multi-row [6] on 2 blocks, fitting multi-row [2]x[2] on
      1 block, fitting single-row [6] on 2 blocks, and over-capacity single-row [6] on 1 block. *)
   check_mixed_executed ~label:"opposite-marker multi-row batch [6] (stated 2 blocks)" ~blocks:2

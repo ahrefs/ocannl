@@ -146,6 +146,24 @@ staged multi-row Range_elems 1..4 leaves no pending constraint: true
 staged multi-row Range_elems 1..4 closes both batch and output to [2]: true
 late unstored Stage6a Range_elems 9..12 refuses marked row with closed GLB [13]: true
 late unstored Stage6a Range_elems 9..12 accepts marked row with closed GLB [9]: true
+draw [x], index first, minimum 6 with total 5..8 -> 8(default): true
+draw [x], index first, minimum 6 with total 9..12 -> 12(default): true
+draw [x], index first, minimum 1 with total 9..12 -> 12(default): true
+draw [2; x], index first, minimum 5 with total 9..12 -> 6(default): true
+draw [2] by [x], index first, minimum 5 with total 9..12 -> 6(default): true
+draw [x], index first, minimum 13 with total 9..12 -> refused: true
+draw [x] bounded by 7, index first, minimum 6 with total 5..8 -> 7(default): true
+unmarked [x], index first, minimum 6 with total 5..8 -> 6(default): true
+draw [x], range first, minimum 6 with total 5..8 -> 8(default): true
+draw [x], range first, minimum 6 with total 9..12 -> 12(default): true
+draw [x], range first, minimum 1 with total 9..12 -> 12(default): true
+draw [2; x], range first, minimum 5 with total 9..12 -> 6(default): true
+draw [2] by [x], range first, minimum 5 with total 9..12 -> 6(default): true
+draw [x], range first, minimum 13 with total 9..12 -> refused: true
+draw [x] bounded by 7, range first, minimum 6 with total 5..8 -> 7(default): true
+unmarked [x], range first, minimum 6 with total 5..8 -> 6(default): true
+draw and separately indexed result leave no pending constraint: true
+draw and separately indexed result retain their common minimum 6 in 5..8: true
 marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses range 1..4: true
 marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] keeps [6] for range 5..8: true
 staged multi-row Range_elems 1..4 keeps opposite-marker batch [2] open through Stage5: true

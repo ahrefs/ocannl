@@ -1174,6 +1174,20 @@ files.
   `Terminal_row` Stage 3 defaults stay unchanged (zero lost solutions across the
   published comparison sets; pinned in `test/einsum/test_row_stage3_basis` and
   `test/operations/packed_draw_known_blocks`).
+  A fixed index alone gives a minimum. For a known block count, use the
+  largest fitting size so the index does not choose how much of the last
+  block to use (gh-ocannl-3102). At Stage 7, `early_stage7_closings` runs
+  before `eliminate_dim_entry`. Both read the pending range through
+  `indexed_extent`: a single plain marked variable in otherwise concrete,
+  closed rows takes `hi / product` (integer division). The variable can be
+  the indexed axis itself or the fresh operand that `role_template` put
+  immediately below it. Other bound links keep their defaults so a second
+  indexed axis does not close to an incompatible size in the same pass.
+  Thus index 5 gives 8 cells for two blocks and 12
+  for three. An excessive minimum still fails the range check. The rule
+  needs one such range with no remaining divisor and no use-site size.
+  It leaves open rows, repeated or composite variables and symbolic extents
+  alone. With an open counter the minimum still sizes the draw first.
   Earlier, taking a fitting closed bound at Stage 7 alone was rejected because
   Stage 5 had already closed the batch row empty, turning one block at batch `[2]`
   by output `[2]` into a two-cell draw repeated across four cells on `cc`.
