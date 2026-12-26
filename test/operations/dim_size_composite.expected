@@ -320,6 +320,62 @@ y = 3*[2*a; 0], y >= 7 (batched) gives a=2_default, y=12_default: true
 3*[a; 2] >= 7 (minimum first) retains the whole minimum and site: true
 3*[a; 2] >= 7 (batched) leaves component minima open: true
 3*[a; 2] >= 7 (batched) retains the whole minimum and site: true
+y = 3*[a; 2], y >= 10 (alias first) gives a=2_default, y=12_default: true
+y = 3*[a; 2], y >= 10 (minimum first) gives a=2_default, y=12_default: true
+y = 3*[a; 2], y >= 10 (batched) gives a=2_default, y=12_default: true
+y = 3*[2; a], y >= 10 (alias first) gives a=2_default, y=12_default: true
+y = 3*[2; a], y >= 10 (minimum first) gives a=2_default, y=12_default: true
+y = 3*[2; a], y >= 10 (batched) gives a=2_default, y=12_default: true
+y = 3*[a; 1; 1], y >= 10 (alias first) gives a=2_default, y=12_default: true
+y = 3*[a; 1; 1], y >= 10 (minimum first) gives a=2_default, y=12_default: true
+y = 3*[a; 1; 1], y >= 10 (batched) gives a=2_default, y=12_default: true
+y = 3*[[a; 1]; 1], y >= 10 (alias first) gives a=2_default, y=12_default: true
+y = 3*[[a; 1]; 1], y >= 10 (minimum first) gives a=2_default, y=12_default: true
+y = 3*[[a; 1]; 1], y >= 10 (batched) gives a=2_default, y=12_default: true
+y = 3*[a; z] then z=2, y >= 10 (alias first) gives a=2_default, y=12_default: true
+y = 3*[a; z] then z=2, y >= 10 (minimum first) gives a=2_default, y=12_default: true
+y = 3*[a; z] then z=2, y >= 10 (batched) gives a=2_default, y=12_default: true
+y = 3*[2*a; 2], y >= 13 (alias first) gives a=2_default, y=18_default: true
+y = 3*[2*a; 2], y >= 13 (minimum first) gives a=2_default, y=18_default: true
+y = 3*[2*a; 2], y >= 13 (batched) gives a=2_default, y=18_default: true
+y = 3*[a; 2_rgb], y >= 10 (alias first) gives a=2_default, y=12_rgb: true
+y = 3*[a; 2_rgb], y >= 10 (minimum first) gives a=2_default, y=12_rgb: true
+y = 3*[a; 2_rgb], y >= 10 (batched) gives a=2_default, y=12_rgb: true
+y = 3*discardable [a; 2], y >= 10 (alias first) gives a=2_default, y=12_default: true
+y = 3*discardable [a; 2], y >= 10 (minimum first) gives a=2_default, y=12_default: true
+y = 3*discardable [a; 2], y >= 10 (batched) gives a=2_default, y=12_default: true
+y = 3*discardable [a; 2], y >= 7 (alias first) gives a=1_bcast_if_1, y=9_default: true
+y = 3*discardable [a; 2], y >= 7 (minimum first) gives a=1_bcast_if_1, y=9_default: true
+y = 3*discardable [a; 2], y >= 7 (batched) gives a=1_bcast_if_1, y=9_default: true
+y = 3*discardable [a; 2], y >= 6 (alias first) gives a=0_default, y=6_default: true
+y = 3*discardable [a; 2], y >= 6 (minimum first) gives a=0_default, y=6_default: true
+y = 3*discardable [a; 2], y >= 6 (batched) gives a=0_default, y=6_default: true
+3*[a; 2] >= 10 (alias first) derives a >= 2 with site and origin: true
+3*[a; 2] >= 10 (alias first) retains the whole minimum and site: true
+3*[a; 2] >= 10 (alias first) refuses later a = 1: true
+3*[a; 2] >= 10 (minimum first) derives a >= 2 with site and origin: true
+3*[a; 2] >= 10 (minimum first) retains the whole minimum and site: true
+3*[a; 2] >= 10 (minimum first) refuses later a = 1: true
+3*[a; 2] >= 10 (batched) derives a >= 2 with site and origin: true
+3*[a; 2] >= 10 (batched) retains the whole minimum and site: true
+3*[a; 2] >= 10 (batched) refuses later a = 1: true
+3*[a; 2] >= 10 with prior a = 1 (alias first) refuses: true
+3*[a; 2] >= 10 with prior a = 1 (minimum first) refuses: true
+3*[a; 2] >= 10 with prior a = 1 (batched) refuses: true
+3*[a; 2] >= 7 protects discardable a without an explicit minimum: true
+3*[a; 2] >= 7 preserves use-site sizing 4 on discardable a: true
+[2*(a - 1) - 1; 2] >= 2 keeps zero residual into Window_pair_offset and closes a=2_default: true
+3*[a; z; 2] >= 10 (alias first) leaves component minima open: true
+3*[a; z; 2] >= 10 (alias first) retains the whole minimum and site: true
+3*[a; z; 2] >= 10 (minimum first) leaves component minima open: true
+3*[a; z; 2] >= 10 (minimum first) retains the whole minimum and site: true
+3*[a; z; 2] >= 10 (batched) leaves component minima open: true
+3*[a; z; 2] >= 10 (batched) retains the whole minimum and site: true
+tensor-level block a^b => b (b=2), w => 3*w, 9 => 0 (concat first) closes x=[4], y=[12]: true
+tensor-level block a^b => b (b=2), w => 3*w, 9 => 0 (minimum first) closes x=[4], y=[12]: true
+tensor-level a => a^2 on open_a, w => 3*w, 9 => 0 closes open_a=[2], cat=[4], y=[12]: true
+tensor-level block a^b => b (b=2) with direct 3 => 0 closes x=[4]: true
+tensor-level a=1, a => a^2, w => 3*w, 9 => 0 refuses naming 10: true
 a dependent fixed index adds its spec to an equal parameter bound: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true

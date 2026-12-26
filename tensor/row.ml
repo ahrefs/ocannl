@@ -2187,14 +2187,30 @@ let pair_window = function
   | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
   | _ -> None
 
-(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
-   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
-   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
-   windows on the worklist. *)
+(* Invert [stride * (output - 1) + span >= d_min] through every known span and subtract solved [Dim]
+   components of a single-open-component [Concat] before deciding whether zero fits (gh-ocannl-3003,
+   gh-ocannl-3053, gh-ocannl-3087). A signed span or solved subtraction can make the difference
+   exceed an int, and the sign is kept until reaching a variable. Division truncates towards zero,
+   already the ceiling for a negative difference. Never distribute a minimum over multiple open
+   [Concat] components, and never put intermediate windows on the worklist. *)
 let rec window_minimum dim ~d_min =
   match dim with
   | Var v -> Some (v, d_min)
-  | Concat dims -> Option.bind (zero_padded_single_of_concat dims) ~f:(window_minimum ~d_min)
+  | Concat dims -> (
+      match partition_solved_dims (flatten_concat dims) with
+      | solved, [ single ] ->
+          let open Int64 in
+          let residual =
+            List.fold_until solved ~init:(of_int d_min)
+              ~f:(fun acc s ->
+                let d = of_int s.d in
+                let next = acc - d in
+                if (d > 0L && next > acc) || (d < 0L && next < acc) then Stop None
+                else Continue next)
+              ~finish:to_int
+          in
+          Option.bind residual ~f:(fun d_min -> window_minimum single ~d_min)
+      | _ -> None)
   | _ -> (
       match pair_window dim with
       | Some (stride, span, over) when stride > 0 ->

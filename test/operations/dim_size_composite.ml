@@ -2089,6 +2089,208 @@ let () =
       check_sum "[a; z]" [ Row.Var a; Row.Var z ];
       check_sum ~env:emptiable_z "[a; emptiable z; 0]" [ Row.Var a; Row.Var z; plain 0 ];
       check_sum "[a; 2]" [ Row.Var a; plain 2 ];
+      (* Partly solved concatenations subtract solved Dim components when a single open component
+         remains, while keeping the whole-sum check and refusing to distribute across multiple open
+         components (gh-ocannl-3087). *)
+      let window_orders_min ~d_min sum ~f =
+        let alias = eq (Row.Var w) (Row.Concat sum) in
+        let sites : Row.fixed_index_site list = [ { spec = source.lhs_name; kind = `Output } ] in
+        let whole =
+          [
+            eq (Row.Var y) (stride_dim 3 (Row.Var w));
+            Row.Dim_constr
+              { d = Row.Var y; constr = At_least_dim { d_min; sites }; origin = [ source ] };
+          ]
+        in
+        f "alias first" [ [ alias ]; whole ];
+        f "minimum first" [ whole; [ alias ] ];
+        f "batched" [ alias :: whole ]
+      in
+      let check_partly_solved ?(env = Row.empty_env) ?(later = []) ~d_min label sum expected_a
+          expected_y =
+        window_orders_min ~d_min sum ~f:(fun order before ->
+            check_pair_solved ~env ~before:(before @ later)
+              (Printf.sprintf "y = 3*%s, y >= %d (%s) gives a=%s, y=%s" label d_min order expected_a
+                 expected_y)
+              [ shape_row_of_dims [ Row.Var a; Row.Var y ] ]
+              (fun env -> has_dim env a expected_a && has_dim env y expected_y))
+      in
+      check_partly_solved ~d_min:10 "[a; 2]" [ Row.Var a; plain 2 ] "2_default" "12_default";
+      check_partly_solved ~d_min:10 "[2; a]" [ plain 2; Row.Var a ] "2_default" "12_default";
+      check_partly_solved ~d_min:10 "[a; 1; 1]"
+        [ Row.Var a; plain 1; plain 1 ]
+        "2_default" "12_default";
+      check_partly_solved ~d_min:10 "[[a; 1]; 1]"
+        [ Row.Concat [ Row.Var a; plain 1 ]; plain 1 ]
+        "2_default" "12_default";
+      check_partly_solved ~d_min:10
+        ~later:[ [ eq (Row.Var z) (plain 2) ] ]
+        "[a; z] then z=2" [ Row.Var a; Row.Var z ] "2_default" "12_default";
+      check_partly_solved ~d_min:13 "[2*a; 2]"
+        [ stride_dim 2 (Row.Var a); plain 2 ]
+        "2_default" "18_default";
+      check_partly_solved ~d_min:10 "[a; 2_rgb]" [ Row.Var a; rgb 2 ] "2_default" "12_rgb";
+      check_partly_solved ~env:(discardable_env a) ~d_min:10 "discardable [a; 2]"
+        [ Row.Var a; plain 2 ]
+        "2_default" "12_default";
+      check_partly_solved ~env:(discardable_env a) ~d_min:7 "discardable [a; 2]"
+        [ Row.Var a; plain 2 ]
+        "1_bcast_if_1" "9_default";
+      check_partly_solved ~env:(discardable_env a) ~d_min:6 "discardable [a; 2]"
+        [ Row.Var a; plain 2 ]
+        "0_default" "6_default";
+      (* Stage 1 check: 3*[a; 2] >= 10 derives At_least_dim 2 (with site and origin) on a while
+         retaining the whole 3*[a; 2] >= 10 constraint in every order. *)
+      window_orders_min ~d_min:10
+        [ Row.Var a; plain 2 ]
+        ~f:(fun order batches ->
+          let pending, env =
+            List.fold batches ~init:([], Row.empty_env) ~f:(fun (pending, env) batch ->
+                run_stage1 ~env (pending @ batch))
+          in
+          let label = Printf.sprintf "3*[a; 2] >= 10 (%s)" order in
+          p
+            (label ^ " derives a >= 2 with site and origin")
+            (match Row.find_dim_entry env a with
+            | Some
+                (Row.Bounds_dim
+                   { origin = [ o ]; constr = At_least_dim { d_min = 2; sites = [ site ] }; _ }) ->
+                String.equal site.spec source.lhs_name && String.equal o.lhs_name source.lhs_name
+            | _ -> false);
+          p_exists (label ^ " retains the whole minimum and site") pending ~f:(function
+            | Row.Dim_constr
+                { d; constr = At_least_dim { d_min = 10; sites = [ site ] }; origin = [ o ] } ->
+                Row.equal_dim d (stride_dim 3 (Row.Concat [ Row.Var a; plain 2 ]))
+                && String.equal site.spec source.lhs_name
+                && String.equal o.lhs_name source.lhs_name
+            | _ -> false);
+          check_refused_msg (label ^ " refuses later a = 1")
+            ~needles:[ "At_least_dim constraint failed, expected 2" ] (fun () ->
+              ignore (run_stage1 ~env (pending @ [ eq (Row.Var a) (plain 1) ]) : _ * _)));
+      window_orders_min ~d_min:10
+        [ Row.Var a; plain 2 ]
+        ~f:(fun order batches ->
+          let expected =
+            if String.equal order "minimum first" then "At_least_dim constraint failed, expected 4"
+            else "At_least_dim constraint failed, expected 10"
+          in
+          check_refused_msg (Printf.sprintf "3*[a; 2] >= 10 with prior a = 1 (%s) refuses" order)
+            ~needles:[ expected ] (fun () ->
+              ignore (run_incremental ([ eq (Row.Var a) (plain 1) ] :: batches) : _ * _)));
+      (* Discardable a with 3*[a; 2] >= 7 marks non_zero without At_least_dim 1 so use-site sizing
+         is preserved, while 3*[a; 2] >= 6 leaves discardable a free to guess empty. *)
+      let _, env_d7 =
+        run_stage1 ~env:(discardable_env a)
+          [ minimum (stride_dim 3 (Row.Concat [ Row.Var a; plain 2 ])) 7 ]
+      in
+      p "3*[a; 2] >= 7 protects discardable a without an explicit minimum"
+        (Set.mem (Row.non_zero_vars env_d7) a && no_minimum env_d7 a);
+      check_pair_solved ~env:(discardable_env a)
+        ~before:
+          [
+            [
+              eq (Row.Var y) (stride_dim 3 (Row.Concat [ Row.Var a; plain 2 ]));
+              minimum (Row.Var y) 7;
+              bound (plain 4) a;
+              Row.Terminal_dim (false, Row.Var a, origin);
+            ];
+          ]
+        "3*[a; 2] >= 7 preserves use-site sizing 4 on discardable a"
+        [ shape_row_of_dims [ Row.Var a; Row.Var y ] ]
+        (fun env -> has_dim env a "4_default" && has_dim env y "18_default");
+      (* Signed residual kept through Window_pair_offset inside Concat: [2*(a - 1) - 1; 2] >= 2
+         leaves a zero residual for the offset window, which still requires a >= 2 (extent 1 +
+         2). *)
+      let a_off = Row.get_var ~name:"a_off" () in
+      let off_concat =
+        Row.Concat
+          [ Row.Window_pair_offset { stride = 2; span = -1; over = Row.Var a_off }; plain 2 ]
+      in
+      check_pair_solved
+        ~before:[ [ minimum off_concat 2 ] ]
+        "[2*(a - 1) - 1; 2] >= 2 keeps zero residual into Window_pair_offset and closes a=2_default"
+        [ shape_row_of_dims [ Row.Var a_off ] ]
+        (fun env -> has_dim env a_off "2_default");
+      (* Two open components beside a solved component never receive a distributed minimum. *)
+      window_orders_min ~d_min:10
+        [ Row.Var a; Row.Var z; plain 2 ]
+        ~f:(fun order batches ->
+          let pending, env =
+            List.fold batches ~init:([], Row.empty_env) ~f:(fun (pending, env) batch ->
+                run_stage1 ~env (pending @ batch))
+          in
+          let label = Printf.sprintf "3*[a; z; 2] >= 10 (%s)" order in
+          p_all (label ^ " leaves component minima open") [ Row.Var a; Row.Var z ] ~f:(function
+            | Row.Var v -> no_minimum env v && not (Set.mem (Row.non_zero_vars env) v)
+            | _ -> true);
+          p_exists (label ^ " retains the whole minimum and site") pending ~f:(function
+            | Row.Dim_constr
+                { d; constr = At_least_dim { d_min = 10; sites = [ site ] }; origin = [ o ] } ->
+                Row.equal_dim d (stride_dim 3 (Row.Concat [ Row.Var a; Row.Var z; plain 2 ]))
+                && String.equal site.spec source.lhs_name
+                && String.equal o.lhs_name source.lhs_name
+            | _ -> false));
+      (* Tensor-level end-to-end pins (gh-ocannl-3087): strided window and direct fixed index over a
+         partly solved concatenation close to the derived minimum in both registration orders, while
+         a too-small concrete component stays refused. *)
+      let fixed_vec n =
+        NTDSL.term
+          ~label:[ Printf.sprintf "v%d" n ]
+          ~batch_dims:[] ~input_dims:[] ~output_dims:[ n ] ~fetch_op:(Constant 1.) ()
+      in
+      List.iter
+        [ ("concat first", true); ("minimum first", false) ]
+        ~f:(fun (ord, concat_first) ->
+          Tensor.unsafe_reinitialize ();
+          let x = NTDSL.term ~label:[ "x" ] ~fetch_op:(Constant 1.) () in
+          let b_out, y, z =
+            if concat_first then
+              let b_out = NTDSL.concat "a^b => b" [| x |] () in
+              let _tie_b = NTDSL.O.(b_out + fixed_vec 2) in
+              let y = NTDSL.einsum1 "w => 3*w" x () in
+              let z = NTDSL.einsum1 "9 => 0" y () in
+              (b_out, y, z)
+            else
+              let y = NTDSL.einsum1 "w => 3*w" x () in
+              let z = NTDSL.einsum1 "9 => 0" y () in
+              let b_out = NTDSL.concat "a^b => b" [| x |] () in
+              let _tie_b = NTDSL.O.(b_out + fixed_vec 2) in
+              (b_out, y, z)
+          in
+          p
+            (Printf.sprintf
+               "tensor-level block a^b => b (b=2), w => 3*w, 9 => 0 (%s) closes x=[4], y=[12]" ord)
+            (Array.equal Int.equal (Shape.to_dims x.Tensor.shape) [| 4 |]
+            && Array.equal Int.equal (Shape.to_dims b_out.Tensor.shape) [| 2 |]
+            && Array.equal Int.equal (Shape.to_dims y.Tensor.shape) [| 12 |]
+            && Array.equal Int.equal (Shape.to_dims z.Tensor.shape) [| 1 |]));
+      (Tensor.unsafe_reinitialize ();
+       let open_a = NTDSL.term ~label:[ "open_a" ] ~fetch_op:(Constant 1.) () in
+       let cat = NTDSL.einsum1 "a => a^2" open_a () in
+       let y = NTDSL.einsum1 "w => 3*w" cat () in
+       let z = NTDSL.einsum1 "9 => 0" y () in
+       p "tensor-level a => a^2 on open_a, w => 3*w, 9 => 0 closes open_a=[2], cat=[4], y=[12]"
+         (Array.equal Int.equal (Shape.to_dims open_a.Tensor.shape) [| 2 |]
+         && Array.equal Int.equal (Shape.to_dims cat.Tensor.shape) [| 4 |]
+         && Array.equal Int.equal (Shape.to_dims y.Tensor.shape) [| 12 |]
+         && Array.equal Int.equal (Shape.to_dims z.Tensor.shape) [| 1 |]));
+      (Tensor.unsafe_reinitialize ();
+       let x = NTDSL.term ~label:[ "x" ] ~fetch_op:(Constant 1.) () in
+       let b_out = NTDSL.concat "a^b => b" [| x |] () in
+       let _tie_b = NTDSL.O.(b_out + fixed_vec 2) in
+       let z = NTDSL.einsum1 "3 => 0" x () in
+       p "tensor-level block a^b => b (b=2) with direct 3 => 0 closes x=[4]"
+         (Array.equal Int.equal (Shape.to_dims x.Tensor.shape) [| 4 |]
+         && Array.equal Int.equal (Shape.to_dims b_out.Tensor.shape) [| 2 |]
+         && Array.equal Int.equal (Shape.to_dims z.Tensor.shape) [| 1 |]));
+      check_refused_msg "tensor-level a=1, a => a^2, w => 3*w, 9 => 0 refuses naming 10"
+        ~needles:[ "At_least_dim constraint failed, expected 10" ] (fun () ->
+          Tensor.unsafe_reinitialize ();
+          let a1 = fixed_vec 1 in
+          let cat = NTDSL.einsum1 "a => a^2" a1 () in
+          let y = NTDSL.einsum1 "w => 3*w" cat () in
+          let z = NTDSL.einsum1 "9 => 0" y () in
+          ignore (Shape.to_dims z.Tensor.shape : int array));
       check_refused_msg "a dependent fixed index adds its spec to an equal parameter bound"
         ~needles:[ "einsum spec \"i => 2\""; "einsum spec \"j => 4\""; "at least 5" ] (fun () ->
           let x = Row.Var (Row.get_var ~name:"x" ()) and y = Row.Var (Row.get_var ~name:"y" ()) in

@@ -524,8 +524,9 @@ let test_concat_at_least_dim_retained () =
      ok_5 && ref_7);
   (* Tensor-level pin for Defect 1: open replacement [a => a^b] on length-2 input, consumer [4 => 0]
      (requires At_least_dim 5), then [Shape.set_dim b 2]. Must refuse in [finish_inference] BEFORE
-     closure publication (not merely when [derive_projections] re-solves after publishing size
-     4). *)
+     closure publication (not merely when [derive_projections] re-solves after publishing size 4).
+     With gh-ocannl-3087, [Concat [2; b] >= 5] derives the residual [b >= 3] on the sole open
+     component [b], so [set_dim b 2] refuses naming 3 before closure publication. *)
   p
     "tensor-level: a => a^b (a = 2, set_dim b = 2) with fixed index 4 => 0 refuses before closure \
      publication"
@@ -546,7 +547,7 @@ let test_concat_at_least_dim_retained () =
              `Ok ()
            with Row.Shape_error (msg, _) -> `Refused msg)
      in
-     (not !published) && refused_naming ~d_min:5 outcome);
+     (not !published) && refused_naming ~d_min:3 outcome);
   p "tensor-level companion: a => a^b (a = 2, set_dim b = 2) with fixed index 3 => 0 publishes [4]"
     (Tensor.unsafe_reinitialize ();
      let open Operation.DSL_modules in
