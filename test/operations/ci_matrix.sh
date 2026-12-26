@@ -18,15 +18,16 @@
 # inputs, and executes the extracted checker and summary scripts against
 # hermetic stubs. Expressions, extra axes, alternate YAML/command forms, and
 # actions/upload-artifact's runtime implementation are outside this dialect.
-# Step-key reading (`named_step` + `step_keys`, shared by the harness shard
-# check and the windows-helper leg) extracts the complete step entry from
-# `workflow_steps` through the next `    - ` boundary (preserving intervening
-# comments) and accepts only four line forms in a 4-space step list:
-# blank or comment lines, value lines indented 7+ spaces, 6-space unquoted
+# Step-key reading (`named_step` + `step_keys`) takes the complete step from
+# `workflow_steps` through the next step or job, including intervening
+# comments. In 4- or 6-space step lists it accepts only four line forms:
+# blank or comment lines, values deeper than key indentation, unquoted
 # `[A-Za-z_][A-Za-z0-9_-]*:` keys (colon at end of line or followed by a
-# space), and such a key after `    - ` on the step's first line; every other
-# line (quoted keys, spaces before `:`, `? key`, flow mappings, extra `    - `
-# lines) fails closed with the offending line.
+# space) two spaces deeper than the list, and such a key after the first
+# line's dash. Other lines (quoted keys, spaces before `:`, `? key`, flow
+# mappings, extra list entries) fail closed with the offending line.
+# Host-evidence comparisons ignore YAML comment lines outside literal run
+# blocks. The depext comparison reads only the extracted run scripts.
 # The census check reads the named steps in the build job and evaluates their
 # single-line if conditions with explicit job status and baseline outcome.
 # The census check excludes workflow scheduling and cache actions.
@@ -518,11 +519,12 @@ def suite_step(text):
             assert '\n      shell: bash\n' in step, 'a step pipes into tee without pipefail: ' + step.splitlines()[0]
     # The sharded step hands the script the job's suite: without it every
     # `train` shard would build a share of `main` instead, green either way.
-    shard = workflow_step(text, 'Build the shard')
+    shard = named_step(text, 'run', 'Build the shard')
     assert '      if: ${{ matrix.shard }}\n' in shard, 'sharded suite step does not select shards'
     assert '        SUITE: ${{ matrix.suite }}\n' in shard, 'sharded step does not read matrix.suite'
     assert re.search(r'^        targets=\$\(opam exec -- tools/ci-shard\.sh targets "\$SHARD" "\$SUITE"\)$',
                      shard, re.M), 'sharded step does not pass its suite to ci-shard.sh'
+    check_step_keys(shard, {'name', 'if', 'shell', 'env', 'run'})
 
 
 def dispatch_inputs_section(text):
@@ -712,33 +714,28 @@ leg = sys.argv[4]
 # Read named steps and literal run blocks from the workflows' current YAML
 # dialect. This is deliberately not a YAML parser: fail on a missing/repeated
 # name, unsupported scalar or indentation rather than execute a partial body.
-def workflow_step(text, name):
-    matches = list(re.finditer(r'^( +)- name: ' + re.escape(name) + r'\n', text, re.M))
-    assert len(matches) == 1, 'step missing or repeated: ' + name
-    match = matches[0]
-    indent = len(match[1])
-    lines = list(itertools.takewhile(
-        lambda line: not line.strip() or len(line) - len(line.lstrip()) > indent,
-        text[match.end():].splitlines()))
-    return '\n'.join(lines) + '\n'
-
-
 def step_keys(step, label='step'):
-    # Closed allowlist for one step in a 4-space step list: blank/comment lines,
-    # 7+-space value lines, 6-space unquoted keys (`name:` or `name: ...`), and
-    # `    - <key>:` on the step's first line. Every other line fails closed with
-    # the offending line.
+    start = re.match(r'^( {4}| {6})- ', step)
+    # Body-only inputs use the four-space list's key indentation.
+    dash = start[1] if start else '    '
+    key_indent = dash + '  '
+    key_pattern = r'([A-Za-z_][A-Za-z0-9_-]*):(?: |$)'
     keys = set()
     for i, line in enumerate(step.splitlines()):
-        if not line.strip(' ') or line.lstrip(' ').startswith('#') or line.startswith('       '):
+        if not line.strip(' ') or line.lstrip(' ').startswith('#') or line.startswith(key_indent + ' '):
             continue
-        if i == 0 and line.startswith('    - '):
-            key = re.match(r'^    - ([A-Za-z_][A-Za-z0-9_-]*):(?: |$)', line)
-        else:
-            key = re.match(r'^      ([A-Za-z_][A-Za-z0-9_-]*):(?: |$)', line)
+        prefix = dash + '- ' if i == 0 and start else key_indent
+        key = re.match(prefix + key_pattern, line)
         assert key, '%s has unsupported key syntax: %s' % (label, line)
         keys.add(key[1])
     return keys
+
+
+def check_step_keys(step, expected):
+    label = step.splitlines()[0].lstrip().removeprefix('- name: ')
+    keys = step_keys(step, label)
+    assert keys == expected, '%s has unexpected keys: %s (expected %s)' % (
+        label, sorted(keys), sorted(expected))
 
 
 def step_single_line(step, key, label):
@@ -748,8 +745,8 @@ def step_single_line(step, key, label):
 
 
 def workflow_script(step):
-    # A full list entry starts two columns before its keys; workflow_step
-    # returns only the key/body lines. Never normalize text inside the script.
+    # A full list entry starts two columns before its keys. The order checks
+    # also pass single body lines. Never normalize text inside the script.
     first = re.search(r'^( *)(\S.*)$', step, re.M)
     assert first, 'empty step'
     key_indent = len(first[1]) + (2 if first[2].startswith('- ') else 0)
@@ -775,8 +772,8 @@ def job_block(text, job):
     return block[1]
 
 
-# Step-order checks (gh-ocannl-1919). Read the same small YAML dialect as
-# workflow_step/script: four- or six-space step lists, inline commands or literal blocks.
+# Step-order checks (gh-ocannl-1919). Read four- or six-space step lists;
+# workflow_script reads inline commands or literal blocks.
 # Inspect direct dune commands, not commands hidden inside scripts/actions; the
 # main check conservatively covers every preceding step in the matrix run job.
 def workflow_steps(text, job):
@@ -790,11 +787,9 @@ def workflow_steps(text, job):
 
 
 def named_step(text, job, name):
-    # Select the complete step entry from workflow_steps so intervening
-    # comments before the next `    - ` boundary cannot hide trailing keys.
-    header = '    - name: ' + name
+    header = '- name: ' + name
     matches = [step for step in workflow_steps(text, job)
-               if step.splitlines()[0] == header]
+               if step.splitlines()[0].lstrip(' ') == header]
     assert len(matches) == 1, 'step missing or repeated: ' + name
     return matches[0]
 
@@ -898,6 +893,18 @@ def rejects_order(check, text, label, reason):
         raise AssertionError('accepted mutant: ' + label)
 
 
+def rejects_post_comment_key(check, text, job, name, key='continue-on-error: true', reason=None):
+    step = named_step(text, job, name)
+    block = job_block(text, job)
+    start = text.index(block, text.index('\n  ' + job + ':\n')) + block.index(step)
+    end = start + len(step)
+    indent = step.index('- ')
+    addition = '\n    # comment before the next step\n' + ' ' * (indent + 2) + key + '\n'
+    rejects_order(check, text[:end] + addition + text[end:],
+                  '%s / %s adds %s after a comment' % (job, name, key),
+                  reason or name + ' has unexpected keys:')
+
+
 def harness_shards(text):
     job = job_block(text, 'harness-legs-alone')
     axis = re.search(r'^    strategy:\n      fail-fast: false\n      matrix:\n'
@@ -926,6 +933,7 @@ def harness_shards(text):
 
 if leg == 'matrix':
     controls(source)
+    rejects_post_comment_key(suite_step, source, 'run', 'Build the shard')
     # The side-job list is read, not restated: a new job carrying the fallback
     # guard joins the selection unremarked (its unguarded twin is a mutant below).
     fallback_guard = re.search(r'^  promotion-floor:\n(    if: .*\n)', source, re.M)[1]
@@ -955,6 +963,8 @@ if leg == 'matrix':
     tolerated_failure = checker_step + '      continue-on-error: true\n'
     rejects_order(harness_shards, source.replace(checker_step, tolerated_failure, 1),
                   'a checker step with continue-on-error', 'must not set continue-on-error')
+    rejects_post_comment_key(harness_shards, source, 'harness-legs-alone',
+                             'Run every gated leg and group alone', reason='must not set continue-on-error')
     quoted_continue = checker_step + "      'continue-on-error': true\n"
     rejects_order(harness_shards, source.replace(checker_step, quoted_continue, 1),
                   'a checker step with quoted continue-on-error',
@@ -1293,7 +1303,17 @@ elif leg == 'workflow-readers':
         assert workflow_script(entries[1]) == 'true\n'
     print('PASS workflow_steps follows the steps list indentation, excluding other block lists')
 
-    # step_keys closed forms: blank/comment, 7+-space values, 6-space keys, and first-line `    - <key>:`.
+    # Exercise both list indents, including a step key below a four-space comment.
+    fixture = ('jobs:\n  fixture:\n    steps:\n'
+               '      - name: Sample step\n'
+               '        run: |\n'
+               '          # script comment\n'
+               '          echo hi\n'
+               '    # YAML comment\n'
+               '        if: false\n')
+    step = named_step(fixture, 'fixture', 'Sample step')
+    assert step_keys(step) == {'name', 'run', 'if'}
+    assert workflow_script(step) == '# script comment\necho hi\n'
     assert step_keys(
         '    - name: Sample step\n'
         '      # comment inside step\n'
@@ -1332,6 +1352,8 @@ elif leg == 'workflow-readers':
              '     id: bad'),
             ('tab-indented comment', '\t# tab comment\n      run: true\n',
              '\t# tab comment'),
+            ('quoted key in a six-space list', step.replace('if: false', '"if": false'),
+             '        "if": false'),
     ):
         rejects_order(step_keys, bad_step, 'step_keys rejects ' + label,
                       'unsupported key syntax: ' + bad_line)
@@ -1455,20 +1477,31 @@ elif leg == 'host-evidence':
     # builds from the root then runs from test/config: --release and --root
     # cannot be combined.
     # The shared readers cover direct commands in the current inline/literal dialect.
+    probe_name = "Print the host's capabilities"
+    verify_name = 'Verify the host probe saved a host line'
+    listing_name = 'List the failed dune rules'
+
+    def host_step_body(step):
+        # Exclude the name for comparisons between the Windows and Unix copies.
+        lines = []
+        in_run = False
+        for line in step.splitlines()[1:]:
+            if line.strip() and not line.startswith('        '):
+                in_run = line == '      run: |'
+            if in_run or not line.lstrip(' ').startswith('#'):
+                lines.append(line)
+        return '\n'.join(lines).rstrip()
+
+
     def host_evidence(main, clean):
-        name = "Print the host's capabilities"
-        verify_name = 'Verify the host probe saved a host line'
-        listing_name = 'List the failed dune rules'
-        main_job = job_block(main, 'run')
-        clean_job = job_block(clean, 'clean-room')
-        probe = workflow_step(main_job, name)
-        clean_probe = workflow_step(clean_job, name)
-        verify = workflow_step(main_job, verify_name)
-        verify_win = workflow_step(main_job, verify_name + ' (Windows)')
-        clean_verify = workflow_step(clean_job, verify_name)
-        listing = workflow_step(main_job, listing_name)
-        listing_win = workflow_step(main_job, listing_name + ' (Windows)')
-        clean_listing = workflow_step(clean_job, listing_name)
+        probe = named_step(main, 'run', probe_name)
+        clean_probe = named_step(clean, 'clean-room', probe_name)
+        verify = named_step(main, 'run', verify_name)
+        verify_win = named_step(main, 'run', verify_name + ' (Windows)')
+        clean_verify = named_step(clean, 'clean-room', verify_name)
+        listing = named_step(main, 'run', listing_name)
+        listing_win = named_step(main, 'run', listing_name + ' (Windows)')
+        clean_listing = named_step(clean, 'clean-room', listing_name)
         main_args = shlex.split(workflow_script(probe))
         target, = [arg for arg in main_args if arg.endswith('/host_caps.exe')]
         save, = [arg for arg in main_args if arg.startswith('--save=')]
@@ -1482,7 +1515,6 @@ elif leg == 'host-evidence':
         assert commands and all(command[:2] == ['dune', 'build'] and '--release' in command and
                                 '--root' not in command and target in command for command in commands), \
             'host probe needs a release build from the root'
-        assert 'working-directory:' not in clean_probe, 'host build must start from the root'
         launches = [shlex.split(line) for line in workflow_script(clean_probe).splitlines()
                     if line.lstrip().startswith('cd ')]
         launch, = launches
@@ -1493,12 +1525,12 @@ elif leg == 'host-evidence':
         # so it runs after the continue-on-error probe and skips on an earlier failure.
         clean_steps = workflow_steps(clean, 'clean-room')
         main_steps = workflow_steps(main, 'run')
-        clean_probe_idx = next(i for i, s in enumerate(clean_steps) if ('- name: ' + name + '\n') in s)
-        clean_verify_idx = next(i for i, s in enumerate(clean_steps) if ('- name: ' + verify_name + '\n') in s)
+        clean_probe_idx = clean_steps.index(clean_probe)
+        clean_verify_idx = clean_steps.index(clean_verify)
         assert clean_verify_idx == clean_probe_idx + 1, 'ci-env host verification must immediately follow probe'
-        main_probe_idx = next(i for i, s in enumerate(main_steps) if ('- name: ' + name + '\n') in s)
-        main_verify_idx = next(i for i, s in enumerate(main_steps) if ('- name: ' + verify_name + '\n') in s)
-        main_verify_win_idx = next(i for i, s in enumerate(main_steps) if ('- name: ' + verify_name + ' (Windows)\n') in s)
+        main_probe_idx = main_steps.index(probe)
+        main_verify_idx = main_steps.index(verify)
+        main_verify_win_idx = main_steps.index(verify_win)
         assert (main_verify_idx, main_verify_win_idx) == (main_probe_idx + 1, main_probe_idx + 2), \
             'matrix host verification must immediately follow probe'
         assert not re.search(r'^      if:', clean_verify, re.M), \
@@ -1521,21 +1553,31 @@ elif leg == 'host-evidence':
         assert '--github' in verify_cmd and '--check-host' in verify_cmd and \
                '--host' in verify_cmd and '--host-probe' in verify_cmd, \
             'host verification command flags drifted'
-        assert "      if: ${{ runner.os != 'Windows' }}\n" + clean_verify.rstrip() == verify.rstrip(), \
+        probe_keys = {'name', 'id', 'continue-on-error', 'run'}
+        check_step_keys(probe, probe_keys | {'if', 'working-directory'})
+        check_step_keys(clean_probe, probe_keys | {'shell'})
+        body_keys = {'name', 'shell', 'env', 'run'}
+        check_step_keys(clean_verify, body_keys)
+        for guarded_step in (verify, verify_win, listing, listing_win, clean_listing):
+            check_step_keys(guarded_step, body_keys | {'if'})
+
+        assert "      if: ${{ runner.os != 'Windows' }}\n" + host_step_body(clean_verify) == host_step_body(verify), \
             'host verification steps drifted between ci.yml and ci-env.yml'
         win_shell = "      shell: 'C:\\Progra~1\\Git\\bin\\bash.exe --noprofile --norc -eo pipefail {0}'\n"
         win_smoke_guard = " && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only)"
-        assert verify.replace("runner.os != 'Windows'", "runner.os == 'Windows'" + win_smoke_guard).replace(
-            '      shell: bash\n', win_shell).rstrip() == verify_win.rstrip(), \
+        assert host_step_body(verify).replace("runner.os != 'Windows'", "runner.os == 'Windows'" + win_smoke_guard).replace(
+            '      shell: bash\n', win_shell) == host_step_body(verify_win), \
             'Windows host verification drifted'
         assert "        HOST_PROBE_OUTCOME: ${{ steps.host-caps.outcome || 'skipped' }}\n" in clean_listing, \
             'host failure listing must pass host-caps outcome with skipped fallback'
         assert '--host-probe "$HOST_PROBE_OUTCOME"' in workflow_script(clean_listing), \
             'host failure listing must forward --host-probe'
-        assert clean_listing.replace('failure() }}', "failure() && runner.os != 'Windows' }}").rstrip() == listing.rstrip(), \
+        assert host_step_body(clean_listing).replace(
+            'failure() }}', "failure() && runner.os != 'Windows' }}") == host_step_body(listing), \
             'host failure listings drifted'
-        assert listing.replace("runner.os != 'Windows'", "runner.os == 'Windows'" + win_smoke_guard).replace(
-            '      shell: bash\n', win_shell).rstrip() == listing_win.rstrip(), \
+        assert host_step_body(listing).replace(
+            "runner.os != 'Windows'", "runner.os == 'Windows'" + win_smoke_guard).replace(
+            '      shell: bash\n', win_shell) == host_step_body(listing_win), \
             'Windows host failure listing drifted'
         for step in workflow_steps(clean, 'clean-room'):
             if dune_commands(step):
@@ -1547,8 +1589,20 @@ elif leg == 'host-evidence':
 
     host_evidence(source, env_source)
     print('PASS ci-env and ci.yml preserve the host probe contract, verification, release builds and failure listing')
-    clean_probe_step = workflow_step(job_block(env_source, 'clean-room'), "Print the host's capabilities")
-    clean_listing_step = workflow_step(job_block(env_source, 'clean-room'), 'List the failed dune rules')
+    clean_probe_step = named_step(env_source, 'clean-room', probe_name)
+    clean_verify_step = named_step(env_source, 'clean-room', verify_name)
+    clean_listing_step = named_step(env_source, 'clean-room', listing_name)
+    for text, job, check in (
+            (source, 'run', lambda text: host_evidence(text, env_source)),
+            (env_source, 'clean-room', lambda text: host_evidence(source, text)),
+    ):
+        rejects_post_comment_key(check, text, job, probe_name, 'timeout-minutes: 1')
+        for name in (verify_name, listing_name):
+            rejects_post_comment_key(check, text, job, name)
+            if job == 'run':
+                rejects_post_comment_key(check, text, job, name + ' (Windows)')
+    host_evidence(source, env_source.replace(
+        clean_listing_step, clean_listing_step + '    # YAML comment after the listing\n', 1))
     for label, mutant, reason in (
         ('host save path drift', env_source.replace(
             clean_probe_step, clean_probe_step.replace('/host-caps.txt', '/lost-host.txt'), 1), 'host launch or save path'),
@@ -1569,6 +1623,10 @@ elif leg == 'host-evidence':
         ('failure listing loses --host-probe', env_source.replace(
             clean_listing_step, clean_listing_step.replace(' --host-probe "$HOST_PROBE_OUTCOME"', '', 1), 1),
          'forward --host-probe'),
+        ('failure listing gains a script comment', env_source.replace(
+            clean_listing_step, clean_listing_step.replace('      run: |\n',
+                                                          '      run: |\n        # script comment\n', 1), 1),
+         'host failure listings drifted'),
         ('build log loses pipefail', env_source.replace('      shell: bash\n      run: opam exec -- dune build',
                                                        '      run: opam exec -- dune build', 1), 'bash pipefail'),
         ('a fourth build omits logging', env_source.replace('    - name: Smoke test',
@@ -1577,8 +1635,8 @@ elif leg == 'host-evidence':
     ):
         assert mutant != env_source, label
         rejects_order(lambda text: host_evidence(source, text), mutant, label, reason)
-    win_verify_step = workflow_step(job_block(source, 'run'), 'Verify the host probe saved a host line (Windows)')
-    win_listing_step = workflow_step(job_block(source, 'run'), 'List the failed dune rules (Windows)')
+    win_verify_step = named_step(source, 'run', verify_name + ' (Windows)')
+    win_listing_step = named_step(source, 'run', listing_name + ' (Windows)')
     for label, mutant, reason in (
         ('ci.yml verification runs on failure', source.replace(
             "      if: ${{ runner.os != 'Windows' }}\n",
@@ -1601,9 +1659,9 @@ elif leg == 'host-evidence':
     # 3. probe exited 0 without saving a valid host line -- nonblocking ::warning + failure record
     # 4. probe never ran (earlier build failure) -- no ::warning, distinct never-ran record
     # 5. miswired empty outcome -- fail closed (exit 2)
-    probe_script = workflow_script(workflow_step(env_source, "Print the host's capabilities"))
-    verify_script = workflow_script(workflow_step(env_source, 'Verify the host probe saved a host line'))
-    listing_script = workflow_script(workflow_step(env_source, 'List the failed dune rules'))
+    probe_script = workflow_script(clean_probe_step)
+    verify_script = workflow_script(clean_verify_step)
+    listing_script = workflow_script(clean_listing_step)
     host_line = 'OCANNL host: cpu=fixture\n'
     warn_line = '::warning title=Host probe::no host line (probe failed)'
 
@@ -1693,17 +1751,30 @@ elif leg == 'depexts':
         return [flag for flag in ('--with-test', '--with-doc') if flag in selected]
 
 
+    def depext_workflow_steps(text, job, listing, install, *, linux):
+        depext_step = named_step(text, job, listing)
+        install_step = named_step(text, job, install)
+        guard_keys = {'if'} if linux else set()
+        check_step_keys(depext_step, {'name', 'id', 'shell', 'run'} | guard_keys)
+        check_step_keys(install_step, {'name', 'run'} | guard_keys)
+        return depext_step, install_step
+
+
     workflows = root / '.github/workflows'
     depext_steps, depext_flags, install_steps = {}, {}, {}
-    for name, suffix, install in (
-        ('ci.yml', ' (Linux)', 'Install system dependencies'),
-        ('gh-pages-api.yml', '', 'Install system dependencies'),
-        ('ci-env.yml', '', 'Install dependencies from the opam files'),
+    for name, job, suffix, install in (
+        ('ci.yml', 'run', ' (Linux)', 'Install system dependencies'),
+        ('gh-pages-api.yml', 'build', '', 'Install system dependencies'),
+        ('ci-env.yml', 'clean-room', '', 'Install dependencies from the opam files'),
     ):
         text = (workflows / name).read_text()
-        depext_steps[name] = workflow_step(text, "List opam's missing system dependencies" + suffix)
-        install_steps[name] = workflow_step(text, install)
+        listing = "List opam's missing system dependencies" + suffix
+        def read_steps(text):
+            return depext_workflow_steps(text, job, listing, install, linux=bool(suffix))
+        depext_steps[name], install_steps[name] = read_steps(text)
         depext_flags[name] = install_mode_flags(install_steps[name])
+        for step_name in (listing, install):
+            rejects_post_comment_key(read_steps, text, job, step_name)
     depext_scripts = {name: workflow_script(step) for name, step in depext_steps.items()}
 
 
@@ -1742,6 +1813,9 @@ elif leg == 'depexts':
         print('PASS rejected mutant: one depext copy drifts')
     else:
         raise AssertionError('accepted depext copy drift')
+    commented = dict(depext_scripts)
+    commented['gh-pages-api.yml'] = '# script comment\n' + commented['gh-pages-api.yml']
+    rejects_order(identical_depexts, commented, 'one depext script gains a comment', 'drifted apart')
 
 
     depext_root = Path(sys.argv[2]) / 'depexts'
@@ -1863,6 +1937,9 @@ elif leg == 'windows-helper':
         return step, script, rewritten
 
     win_step, win_script, rewritten_script = check_windows_helper_step(source)
+    rejects_post_comment_key(check_windows_helper_step, source, 'run',
+                             'Check mingw64 curl DLL compatibility (Windows)',
+                             reason='Windows curl DLL step has unexpected keys:')
     win_header = '    - name: Check mingw64 curl DLL compatibility (Windows)\n'
     assert win_step.startswith(win_header), 'Windows curl DLL step header moved'
     for label, mutant, reason in (
@@ -2166,12 +2243,25 @@ elif leg == 'windows-helper':
 
 
 elif leg == 'census-save':
-    job = job_block(source, 'run')
-    decision = workflow_step(job, 'Decide whether to save the cc census listings')
-    baseline = workflow_step(job, 'List the restored cc census listings')
+    decision_name = 'Decide whether to save the cc census listings'
+    baseline_name = 'List the restored cc census listings'
+
+    def census_steps(text):
+        decision = named_step(text, 'run', decision_name)
+        baseline = named_step(text, 'run', baseline_name)
+        keys = {'name', 'id', 'if', 'shell', 'env', 'run'}
+        check_step_keys(decision, keys)
+        check_step_keys(baseline, keys)
+        return baseline, decision
+
+
+    baseline, decision = census_steps(source)
+    for name in (baseline_name, decision_name):
+        rejects_post_comment_key(census_steps, source, 'run', name)
     assert re.findall(r'^      id: (.+)$', baseline, re.M) == ['census-baseline'], \
         'census-baseline must identify the baseline listing step'
-    assert job.index(baseline) < job.index(decision), 'census save must follow the baseline listing'
+    steps = workflow_steps(source, 'run')
+    assert steps.index(baseline) < steps.index(decision), 'census save must follow the baseline listing'
 
     context = dict(runner_os='Linux', suite='main')
     baseline_if = step_single_line(baseline, 'if', 'census baseline')
@@ -2199,11 +2289,19 @@ elif leg == 'weigh':
     # The main shards' weigh step prints what `tools/ci-shard.sh merge-weights` reads back from a run's
     # log (gh-ocannl-1464): run the step's own script for each shard over a fixture trace, beside the
     # real tools, and merge the two jobs' output into the WEIGHTS block it stands for.
-    weigh_step = workflow_step(source, "Weigh the shard's units")
-    assert "      if: ${{ matrix.shard && matrix.suite == 'main' && !cancelled() }}\n" in weigh_step, \
-        'the weigh step does not run on every main shard that built'
-    assert '      shell: bash\n' in weigh_step and '        SHARD: ${{ matrix.shard }}\n' in weigh_step
-    weigh_script = workflow_script(weigh_step)
+    weigh_name = "Weigh the shard's units"
+
+    def weigh_body(text):
+        step = named_step(text, 'run', weigh_name)
+        assert "      if: ${{ matrix.shard && matrix.suite == 'main' && !cancelled() }}\n" in step, \
+            'the weigh step does not run on every main shard that built'
+        assert '      shell: bash\n' in step and '        SHARD: ${{ matrix.shard }}\n' in step
+        check_step_keys(step, {'name', 'if', 'shell', 'env', 'run'})
+        return workflow_script(step)
+
+
+    weigh_script = weigh_body(source)
+    rejects_post_comment_key(weigh_body, source, 'run', weigh_name)
 
 
     def csexp(x):
@@ -2251,17 +2349,26 @@ elif leg == 'dispatch-guard':
     # Run the exact bash guard from the workflow with git reporting a fixture HEAD
     # and gh answering the compare API for the one direction the guard must ask:
     # is the intended commit behind the dispatched head?
-    step = workflow_step(source, 'Verify dispatch commit')
-    assert step_single_line(step, 'if', 'Verify dispatch commit') == "github.event_name == 'workflow_dispatch'"
-    for binding in (
-        '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n',
-        '        WINDOWS_ONLY: ${{ inputs.windows_only }}\n',
-        '        WINDOWS_SMOKE_ONLY: ${{ inputs.windows_smoke_only }}\n',
-        '        PER_PR_ONLY: ${{ inputs.per_pr_only }}\n',
-        '        OCAML_COMPILER: ${{ inputs.ocaml_compiler }}\n',
-    ):
-        assert binding in step, 'Verify dispatch commit missing env binding: ' + binding.strip()
-    script = workflow_script(step)
+    dispatch_name = 'Verify dispatch commit'
+    guard_keys = {'name', 'if', 'shell', 'env', 'run'}
+
+    def dispatch_script(text):
+        step = named_step(text, 'run', dispatch_name)
+        check_step_keys(step, guard_keys)
+        assert step_single_line(step, 'if', dispatch_name) == "github.event_name == 'workflow_dispatch'"
+        for binding in (
+            '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n',
+            '        WINDOWS_ONLY: ${{ inputs.windows_only }}\n',
+            '        WINDOWS_SMOKE_ONLY: ${{ inputs.windows_smoke_only }}\n',
+            '        PER_PR_ONLY: ${{ inputs.per_pr_only }}\n',
+            '        OCAML_COMPILER: ${{ inputs.ocaml_compiler }}\n',
+        ):
+            assert binding in step, 'Verify dispatch commit missing env binding: ' + binding.strip()
+        return workflow_script(step)
+
+
+    script = dispatch_script(source)
+    rejects_post_comment_key(dispatch_script, source, 'run', dispatch_name)
     sha, other = 'a' * 40, 'b' * 40
     master, branch = 'refs/heads/master', 'refs/heads/topic'
     scratch = sys.argv[2]
@@ -2456,14 +2563,16 @@ elif leg == 'dispatch-guard':
     # Every per-PR job must validate expected_sha right after checkout so a
     # per_pr_only dispatch (which skips `run`) cannot certify a moved branch
     # head or unrelated commit as green. Derive the jobs from per_pr_jobs.
-    per_pr_scripts = {}
-    for job in per_pr_jobs(source):
-        steps = workflow_steps(source, job)
+    per_pr_name = 'Verify dispatch expected_sha'
+
+    def per_pr_guard(text, job):
+        steps = workflow_steps(text, job)
         assert len(steps) >= 2 and '- uses: actions/checkout@v7\n' in steps[0], \
             job + ' must check out first'
-        verify = workflow_step(job_block(source, job), 'Verify dispatch expected_sha')
-        assert steps[1].startswith('    - name: Verify dispatch expected_sha\n'), \
+        verify = named_step(text, job, per_pr_name)
+        assert steps[1] == verify, \
             job + ' must verify expected_sha immediately after checkout'
+        check_step_keys(verify, guard_keys)
         cond = step_single_line(verify, 'if', job + ' expected_sha guard')
         assert not expression(cond, 'pull_request', per_pr_only=True, expected_sha=sha), \
             job + ' runs expected_sha guard on PR'
@@ -2480,7 +2589,13 @@ elif leg == 'dispatch-guard':
             job + ' expected_sha guard missing EXPECTED_SHA binding'
         assert '        GH_TOKEN: ${{ github.token }}\n' in verify, \
             job + ' expected_sha guard missing GH_TOKEN binding'
-        per_pr_scripts[job] = workflow_script(verify)
+        return workflow_script(verify)
+
+
+    per_pr_scripts = {}
+    for job in per_pr_jobs(source):
+        per_pr_scripts[job] = per_pr_guard(source, job)
+        rejects_post_comment_key(lambda text: per_pr_guard(text, job), source, job, per_pr_name)
     assert len(set(per_pr_scripts.values())) == 1, 'per-PR expected_sha guards drifted apart'
     per_pr_script = next(iter(per_pr_scripts.values()))
     assert guard(per_pr_script, sha, sha, sha, False) == 0
@@ -2564,14 +2679,19 @@ elif leg == 'dispatch-guard':
 elif leg == 'disk-watchdog':
     # The disk watchdog (gh-ocannl-1771): run the start step's and the report step's own scripts with
     # stub df/sudo/pkill and the polls shortened, the free space moved under the watchdog's feet.
-    def step_script(name):
-        step = workflow_step(source, name)
+    def step_script(text, name):
+        step = named_step(text, 'run', name)
+        check_step_keys(step, {'name', 'if', 'run'})
         assert "runner.os == 'Linux'" in step.split('      run: |\n', 1)[0], name + ' is not Linux-only'
         return workflow_script(step)
 
 
-    watch_start = step_script('Free disk space and start the disk watchdog (Linux)')
-    watch_report = step_script('Report the disk headroom (Linux)')
+    start_name = 'Free disk space and start the disk watchdog (Linux)'
+    report_name = 'Report the disk headroom (Linux)'
+    watch_start = step_script(source, start_name)
+    watch_report = step_script(source, report_name)
+    for name in (start_name, report_name):
+        rejects_post_comment_key(lambda text: step_script(text, name), source, 'run', name)
     assert 'always()' in source.split('    - name: Report the disk headroom (Linux)\n', 1)[1].split('\n', 1)[0], \
         'the headroom report does not run on a cancelled or red job'
     state_dir = '/dev/shm/ocannl-disk-watch'
@@ -2687,14 +2807,20 @@ elif leg == 'disk-watchdog':
         assert not ok, 'accepted mutant: ' + label
         print('PASS rejected mutant: disk watchdog with', label)
 elif leg == 'harness-logs':
+    job_name = 'harness-legs-alone'
+    upload_name = 'Upload failed shell harness logs'
+    summary_name = 'Link shell harness logs in job summary'
+
     def check_harness_logs(text):
         _, shards = harness_shards(text)
-        job = job_block(text, 'harness-legs-alone')
-        run_step = workflow_step(job, 'Run every gated leg and group alone')
-        upload_step = workflow_step(job, 'Upload failed shell harness logs')
-        summary_step = workflow_step(job, 'Link shell harness logs in job summary')
-        assert job.index(run_step) < job.index(upload_step) < job.index(summary_step), \
+        run_step = named_step(text, job_name, 'Run every gated leg and group alone')
+        upload_step = named_step(text, job_name, upload_name)
+        summary_step = named_step(text, job_name, summary_name)
+        steps = workflow_steps(text, job_name)
+        assert steps.index(run_step) < steps.index(upload_step) < steps.index(summary_step), \
             'harness log steps must run in order: checker, upload, summary'
+        check_step_keys(upload_step, {'name', 'id', 'if', 'uses', 'with'})
+        check_step_keys(summary_step, {'name', 'if', 'env', 'run'})
         logs_dirs = re.findall(r'^        HARNESS_LOGS_DIR: (.+)$', run_step, re.M)
         assert len(logs_dirs) == 1 and logs_dirs[0].startswith('${{ runner.temp }}/'), \
             'HARNESS_LOGS_DIR must live under runner.temp'
@@ -2744,6 +2870,8 @@ elif leg == 'harness-logs':
 
     (shards, run_script, summary_script,
      upload_step, summary_step, upload_if, summary_if, logs_dir_expr) = check_harness_logs(source)
+    for name in (upload_name, summary_name):
+        rejects_post_comment_key(check_harness_logs, source, job_name, name)
     for label, step, old, new, reason in (
             ('upload without failure()', upload_step,
              '      if: ' + upload_if + '\n',
@@ -2880,6 +3008,8 @@ elif leg == 'unknown-contract':
         result.returncode, result.stdout, result.stderr)
     print(f'PASS rejected guard removal for {name}: exit {result.returncode}, diagnostic absent')
 elif leg == 'shape-cross-check':
+    step_name = 'Run shape-touching tests under shape_substitution_cross_check'
+
     def check_shape_cross_check(text):
         job = job_block(text, 'shape-cross-check')
         guard_line = job.splitlines()[0]
@@ -2904,14 +3034,16 @@ elif leg == 'shape-cross-check':
             'shape-cross-check must not run in windows_smoke_only dispatch'
         assert not expression(guard, 'workflow_dispatch', per_pr_only=True, compiler=ordinary), \
             'shape-cross-check must not run in per_pr_only dispatch'
-        step = workflow_step(job, 'Run shape-touching tests under shape_substitution_cross_check')
+        step = named_step(text, 'shape-cross-check', step_name)
         assert '      shell: bash\n' in step, \
             'shape-cross-check step needs shell: bash for pipefail'
         assert '        OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"\n' in step, \
             'shape-cross-check step must set OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"'
+        check_step_keys(step, {'name', 'shell', 'env', 'run'})
         return workflow_script(step), job, step
 
     script, job_text, step_text = check_shape_cross_check(source)
+    rejects_post_comment_key(check_shape_cross_check, source, 'shape-cross-check', step_name)
     for label, old, new, reason in (
             ('missing pipefail shell', '      shell: bash\n', '', 'shell: bash for pipefail'),
             ('cross-check disabled in env',
