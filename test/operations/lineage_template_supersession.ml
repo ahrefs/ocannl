@@ -72,11 +72,11 @@ let block ({ x; a; _ } as n) () =
 let run_case ~label ~tag ~(routines : (nodes -> unit -> LL.t) list) ~counts ~outs
     ?(same_size = false) () =
   let n = { x = mk (tag ^ "x"); a = mk (tag ^ "a"); out = mk (tag ^ "out") } in
-  List.iter [ n.a; n.out ] ~f:materialize;
+  let requests = (n.a, Ir.Tnode.Materialize) :: stored n.out in
   let seed = [ (n.a, a_vals); (n.out, blank (Array.length a_vals)) ] in
   let _ctx, deferred =
     List.fold_mapi routines ~init:(LL.empty_optimize_ctx ()) ~f:(fun k ctx r ->
-        let o = optimize_in ctx ~name:(Printf.sprintf "lts_%s_%d" tag k) (r n ()) in
+        let o = optimize_in ~requests ctx ~name:(Printf.sprintf "lts_%s_%d" tag k) (r n ()) in
         (o.LL.optimize_ctx, (o, components o.LL.optimize_ctx n.x)))
   in
   p (label ^ ": x is virtual") (known_virtual (fst (List.hd_exn deferred)) n.x);
@@ -98,13 +98,14 @@ let run_case ~label ~tag ~(routines : (nodes -> unit -> LL.t) list) ~counts ~out
     (label ^ ": out executes to its expected values")
     (Array.of_list got) (Array.of_list outs) ~f:(Array.equal Float.equal);
   (* The materialized reading: the same routines in sequence on one context, [x] materialized. *)
-  materialize n.x;
   let _, expected =
     List.fold_mapi routines
       ~init:(LL.empty_optimize_ctx (), None)
       ~f:(fun k (mctx, cctx) r ->
         let name = Printf.sprintf "lts_%s_m%d" tag k in
-        let o = optimize_in mctx ~name (r n ()) in
+        let o =
+          optimize_in ~requests:((n.x, Ir.Tnode.Materialize) :: requests) mctx ~name (r n ())
+        in
         let cctx = run ?ctx:cctx ~name o ~seed in
         ((o.LL.optimize_ctx, Some cctx), Context.get_values cctx n.out))
   in

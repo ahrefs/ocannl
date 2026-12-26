@@ -95,8 +95,6 @@ let run ~num ~den ~widths =
       in
       let model = Demo_models.mobile_cnn ~label:[ "m" ] ~num_classes ~width_mult () in
       let y = model ~train_step:None x in
-      Train.set_materialized y.Tensor.value;
-      Ir.Tnode.set_observable y.Tensor.value;
       let ctx = Context.auto () in
       let ctx = Train.init_params ctx Ir.Indexing.Empty y in
       let c0, c1, c2, c3, c4 =

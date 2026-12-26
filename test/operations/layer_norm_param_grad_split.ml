@@ -73,11 +73,12 @@ let () =
       activation_prec = Some Ir.Ops.bfloat16;
       grad_prec = Some Ir.Ops.bfloat16;
     }
-    loss;
-  Train.set_materialized gamma_grad;
-  Train.set_materialized beta_grad
+    loss
 
-let comp = Train.grad_update loss
+let comp =
+  Train.grad_update loss
+  |> Ir.Assignments.with_requests [ (gamma_grad, Materialize); (beta_grad, Materialize) ]
+
 let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 let seg_writes tn (seg : LL.optimized) = Set.mem (Sched.written_nodes seg.LL.llc) tn
 

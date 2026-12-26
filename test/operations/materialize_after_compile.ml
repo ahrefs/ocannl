@@ -8,10 +8,9 @@
    1. A default-placement compile decides the intermediate Virtual only in its own lineage — the
    tnode's declared intent stays unspecified. 2. A compile from a [decide_materialized] sibling
    materializes the intermediate for real, still without touching intent. 3. The default-placement
-   routine remains valid alongside it and computes the same values. 4.
-   [Train.every_non_literal_materialized] (the intent-level strengthening used by the benchmark's
-   "materialized" variant) stays legal after all of the above: it only strengthens unspecified
-   intent. *)
+   routine remains valid alongside it and computes the same values. 4. A third compile can still
+   request materialization of all non-literals without changing the default sibling or declaring any
+   new node intent. *)
 
 open Base
 open Ocannl
@@ -90,9 +89,15 @@ let () =
   in
   let d2 = SC.digest (SC.canonicalize { opt with LL.optimize_ctx = flipped_ctx }) in
   p "canonical digest distinguishes placement classes" (not (String.equal d1 d2));
-  (* Intent-level strengthening (the "materialized" benchmark variant) stays legal afterwards: it
-     only touches unspecified intent, never requesting virtual-to-materialized. *)
-  let strengthened =
-    match Train.every_non_literal_materialized t2 with () -> true | exception _ -> false
+  let ctx_c, routine_c =
+    Context.compile ~requests:(Train.materialize_non_literals ~comp t2) ctx comp Ir.Indexing.Empty
   in
-  p "every_non_literal_materialized after both compiles does not raise" strengthened
+  let mode ctx = Tn.Placements.seal_node (Context.placements ctx) mc.value in
+  p "requesting non-literal storage affects only the third sibling"
+    (Tn.equal_decision (mode ctx_c) Tn.On_device
+    && Tn.equal_decision (mode ctx_a) Tn.Virtual
+    && Tn.mode_is_unspecified mc.value);
+  let ctx_c = Context.run ctx_c routine_c in
+  p_close "the third routine computes the same values" got_a
+    (Context.get_values ctx_c t2.value)
+    ~tol:approx_tol

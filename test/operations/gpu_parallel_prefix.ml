@@ -53,10 +53,13 @@ let schedule ?(block_size = 256) ?(fill = 1) ?(limits = BI.no_hardware_limits) o
    chains align position by position, so both nests take the same plan. *)
 let dependent ?block_size ?fill ?limits ~name ~dims ~grid ~block () =
   let a = node ~dims (name ^ "_a") and b = node ~dims (name ^ "_b") in
-  List.iter [ a; b ] ~f:L.materialize;
   let producer = nest dims (fun idcs -> L.set a idcs (value idcs dims)) in
   let consumer = nest dims (fun idcs -> L.set b idcs (L.add (L.get a idcs) (L.c 3.))) in
-  let opt = L.optimize ~materialized:[ a; b ] ~name (L.seq producer consumer) in
+  let opt =
+    L.optimize
+      ~requests:(L.stored a @ L.stored b)
+      ~materialized:[ a; b ] ~name (L.seq producer consumer)
+  in
   let scheduled = schedule ?block_size ?fill ?limits opt in
   geometry_is name (LL.launch_dims scheduled.llc) ~grid ~block;
   let got = L.execute ~name scheduled ~seed:[] ~read:[ a; b ] in
@@ -66,10 +69,11 @@ let dependent ?block_size ?fill ?limits ~name ~dims ~grid ~block () =
 (* Two independent producers of different ranks in one kernel. *)
 let mixed_rank ?fill ~name ~dims_a ~dims_b ~grid ~block () =
   let a = node ~dims:dims_a (name ^ "_a") and b = node ~dims:dims_b (name ^ "_b") in
-  List.iter [ a; b ] ~f:L.materialize;
   let na = nest dims_a (fun idcs -> L.set a idcs (value idcs dims_a)) in
   let nb = nest dims_b (fun idcs -> L.set b idcs (L.add (value idcs dims_b) (L.c 0.5))) in
-  let opt = L.optimize ~materialized:[ a; b ] ~name (L.seq na nb) in
+  let opt =
+    L.optimize ~requests:(L.stored a @ L.stored b) ~materialized:[ a; b ] ~name (L.seq na nb)
+  in
   let scheduled = schedule ?fill opt in
   geometry_is name (LL.launch_dims scheduled.llc) ~grid ~block;
   let got = L.execute ~name scheduled ~seed:[] ~read:[ a; b ] in
@@ -89,7 +93,6 @@ let transposed ~name ~dims ~grid ~block =
   tdims.(r - 1) <- dims.(r - 2);
   tdims.(r - 2) <- dims.(r - 1);
   let b = node ~dims:tdims (name ^ "_b") in
-  List.iter [ a; b ] ~f:L.materialize;
   let producer = nest dims (fun idcs -> L.set a idcs (value idcs dims)) in
   let consumer =
     nest tdims (fun idcs ->
@@ -98,7 +101,9 @@ let transposed ~name ~dims ~grid ~block =
         src.(r - 2) <- idcs.(r - 1);
         L.set b idcs (L.add (L.get a src) (L.c 3.)))
   in
-  let opt = L.optimize ~materialized:[ a; b ] ~name (L.seq producer consumer) in
+  let opt =
+    L.optimize ~requests:(Ll_test.stored b) ~materialized:[ a; b ] ~name (L.seq producer consumer)
+  in
   let scheduled = schedule opt in
   geometry_is name (LL.launch_dims scheduled.llc) ~grid ~block;
   let got = List.nth_exn (L.execute ~name scheduled ~seed:[] ~read:[ b ]) 0 in
@@ -114,9 +119,8 @@ let transposed ~name ~dims ~grid ~block =
 
 let zeros ~name ~dims_list ~grid ~block =
   let tns = List.mapi dims_list ~f:(fun i dims -> node ~dims (Printf.sprintf "%s_%d" name i)) in
-  List.iter tns ~f:L.materialize;
   let opt =
-    L.optimize ~materialized:tns ~name
+    L.optimize ~requests:(List.concat_map tns ~f:L.stored) ~materialized:tns ~name
       (List.fold (List.tl_exn tns)
          ~init:(L.zero (List.hd_exn tns))
          ~f:(fun acc tn -> L.seq acc (L.zero tn)))

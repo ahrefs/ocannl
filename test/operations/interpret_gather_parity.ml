@@ -17,7 +17,6 @@ let node = node_factory ~first_id:2721100 ~dims:[| 1 |] ()
 let () =
   let table = node ~dims:[| 2; 3 |] "igp_table" and idx = node "igp_idx" in
   let out = node ~dims:[| 2 |] "igp_out" in
-  List.iter [ table; idx; out ] ~f:materialize;
   let i = sym () in
   let llc =
     loop_n i 2
@@ -28,7 +27,9 @@ let () =
             ~dyn_axis:1
             ~dyn_value:(get idx [| fixed 0 |], Ops.single)))
   in
-  let o = optimize ~materialized:[ table; idx; out ] ~name:"igp_gather" llc in
+  let o =
+    optimize ~requests:(Ll_test.stored out) ~materialized:[ table; idx; out ] ~name:"igp_gather" llc
+  in
   let seed = [ (table, [| 1.; 2.; 3.; 4.; 5.; 6. |]); (idx, [| 1.75 |]) ] in
   let want = [| 2.; 5. |] in
   let memory = interp_memory seed in

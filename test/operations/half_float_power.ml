@@ -56,7 +56,6 @@ let run ~prec ~name ~first_id cases =
   let len = List.length cases in
   let node = Ll_test.node_factory ~prec ~first_id ~dims:[| len |] () in
   let base = node (name ^ "_base") and exp = node (name ^ "_exp") and out = node (name ^ "_out") in
-  List.iter [ base; exp; out ] ~f:Ll_test.materialize;
   let body =
     List.foldi cases ~init:LL.Noop ~f:(fun i acc (_, e, kind) ->
         let at = [| Ll_test.fixed i |] in
@@ -66,7 +65,7 @@ let run ~prec ~name ~first_id cases =
         Ll_test.seq acc
           (Ll_test.set out at (LL.Binop (ToPowOf, (Ll_test.get base at, prec), (exponent, prec)))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~materialized:[ base; exp ] ~requests:(Ll_test.stored out) ~name body in
   let seed_of f = Array.of_list_map cases ~f in
   List.hd_exn
     (Ll_test.execute ~name o
@@ -119,14 +118,13 @@ let run_vec ~prec ~op ~name ~first_id =
   let len = List.length cases in
   let node = Ll_test.node_factory ~prec ~first_id ~dims:[| len |] () in
   let base = node (name ^ "_base") and exp = node (name ^ "_exp") and out = node (name ^ "_out") in
-  List.iter [ base; exp; out ] ~f:Ll_test.materialize;
   let s = Ll_test.sym () in
   let at = [| Ll_test.iter s |] in
   let body =
     Ll_test.loop_n ~axis:LL.Vectorized s len
       (Ll_test.set out at (LL.Binop (op, (Ll_test.get base at, prec), (Ll_test.get exp at, prec))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~materialized:[ base; exp ] ~requests:(Ll_test.stored out) ~name body in
   let seed_of f = Array.of_list_map cases ~f in
   List.hd_exn
     (Ll_test.execute ~name o

@@ -89,10 +89,12 @@ let () =
   let ln = Ocannl.Nn_blocks.layer_norm ~label:[ "ln" ] ~epsilon () in
   let y = ln x in
   let%op loss = (y *. w) ++ " ... | ... => | ->0 " in
-  Ocannl.Train.set_materialized (Option.value_exn ~here:[%here] x.Tensor.diff).grad;
+  let grad = (Option.value_exn ~here:[%here] x.Tensor.diff).grad in
   let update = Ocannl.Train.grad_update loss in
   let ctx = Ocannl.Train.init_params ctx IDX.empty loss in
-  let ctx, routine = Context.compile ctx update IDX.empty in
+  let ctx, routine =
+    Context.compile ~requests:[ (grad, Materialize); (grad, Observe) ] ctx update IDX.empty
+  in
   let ctx = Context.run ctx routine in
   let actual =
     Array.init (batch * d) ~f:(fun j ->

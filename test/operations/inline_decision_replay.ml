@@ -22,7 +22,6 @@ module Tn = Ir.Tnode
    [count_set] / [count_get] derived from it, which is the artifact that has to be edited for every
    new IR constructor and miscounts silently when it is not. *)
 let mk = Ll_test.node_factory ~first_id:2000 ~dims:[| 3 |] ()
-let materialize = Ll_test.materialize
 let sym = Ll_test.sym
 let iter = Ll_test.iter
 let set s tn llsc = Ll_test.set_at tn (iter s) llsc
@@ -42,9 +41,11 @@ let get_rev s tn : LL.scalar_t = Ll_test.get tn [| Ll_test.aff [ (-1, s) ] 2 |]
 
 let phase1 () =
   let x = mk "x" and prod = mk "prod" and oa = mk "oa" and ob = mk "ob" in
-  materialize x;
-  materialize oa;
-  materialize ob;
+  let base =
+    Ll_test.admit
+      ~requests:(List.map [ x; oa; ob ] ~f:(fun tn -> (tn, Tn.Materialize)))
+      (LL.empty_optimize_ctx ())
+  in
   let i = sym () and j = sym () and k = sym () in
   (* [prod] is complex (reads the materialized [x]) and read by two overlapping consumer sites: the
      default policy trips the visit cap (multiplicity 2 > virtualize_max_visits = 1) and
@@ -55,11 +56,10 @@ let phase1 () =
   let llc = seq producer (seq use_a use_b) in
   assert ((LL.virtualize_settings ()).max_visits = 1);
   let an = LL.analyze_proc [] llc in
-  let o_default = LL.specialize_proc (LL.empty_optimize_ctx ()) an in
-  let ctx_inline = LL.empty_optimize_ctx () in
-  let ctx_inline = LL.decide_search ctx_inline [ (prod, Tn.Search_request.Inline) ] in
+  let o_default = LL.specialize_proc base an in
+  let ctx_inline = LL.decide_search base [ (prod, Tn.Search_request.Inline) ] in
   let o_inline = LL.specialize_proc ctx_inline an in
-  let o_replay = LL.specialize_proc (LL.empty_optimize_ctx ()) an in
+  let o_replay = LL.specialize_proc base an in
   let plc o = o.LL.optimize_ctx.LL.placements in
   p "default: producer materialized by the visit cap"
     (Tn.Placements.known_non_virtual (plc o_default) prod);
@@ -104,8 +104,6 @@ let phase2 () =
     in
     let%op t = x *. x in
     let%op y = t ++ "i=>0" + (t ++ "i=>0") in
-    Train.set_materialized y.Tensor.value;
-    Tn.set_observable y.Tensor.value;
     (t, y)
   in
   let run ~inline =

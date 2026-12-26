@@ -106,7 +106,6 @@ let run_one_hot_reduction ?(tbl_prec = Ops.single) ?(lookup_prec = Ops.single)
   and ids = node ~prec:Ops.int32 (prefix ^ "_ids")
   and lookup = node ~prec:lookup_prec (prefix ^ "_lookup")
   and out = node ~prec:out_prec (prefix ^ "_out") in
-  if virtual_lookup then Ll_test.virtualize lookup;
   let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
   let idx_expr =
     if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
@@ -134,7 +133,9 @@ let run_one_hot_reduction ?(tbl_prec = Ops.single) ?(lookup_prec = Ops.single)
   in
   let opt, got =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
+        Ll_test.optimize_and_execute
+          ~requests:(Ll_test.stored out @ if virtual_lookup then Ll_test.inlined lookup else [])
+          ~materialized ~name:label llc ~seed ~read:[ out ])
   in
   (List.hd_exn got, opt, lookup)
 
@@ -205,7 +206,6 @@ let () =
         and sib_ids = sib_node ~prec:Ops.int32 "ohs_sids"
         and sib_acc = sib_node "ohs_sacc"
         and sib_out = sib_node "ohs_sout" in
-        Ll_test.virtualize sib_acc;
         let sib_id = LL.get_scope sib_acc in
         let si = Ll_test.sym () and sk = Ll_test.sym () in
         let sib_idx =
@@ -249,8 +249,10 @@ let () =
           try
             let _, got =
               with_pinned_virtualize_settings (fun () ->
-                  Ll_test.optimize_and_execute ~materialized:sib_materialized
-                    ~name:("ohls_sib_exec_" ^ safe_tag) sib_llc ~seed:sib_seed ~read:[ sib_out ])
+                  Ll_test.optimize_and_execute
+                    ~requests:(Ll_test.stored sib_out @ Ll_test.inlined sib_acc)
+                    ~materialized:sib_materialized ~name:("ohls_sib_exec_" ^ safe_tag) sib_llc
+                    ~seed:sib_seed ~read:[ sib_out ])
             in
             Ok (List.hd_exn got)
           with Invalid_argument msg ->

@@ -89,7 +89,6 @@ let run ~prec ~shape ~axis ~name ~first_id =
   let node = Ll_test.node_factory ~prec ~first_id ~dims:[| len |] () in
   let a = node (name ^ "_a") and b = node (name ^ "_b") and c = node (name ^ "_c") in
   let out = node (name ^ "_out") in
-  List.iter [ a; b; c; out ] ~f:Ll_test.materialize;
   let s = Ll_test.sym () in
   let at = [| Ll_test.iter s |] in
   let get tn = (Ll_test.get tn at, prec) in
@@ -106,7 +105,7 @@ let run ~prec ~shape ~axis ~name ~first_id =
     | Relu_gate -> LL.Binop (Ops.Relu_gate, (LL.Binop (Ops.Sub, get a, const 1.4), prec), get b)
   in
   let body = Ll_test.loop_n ~axis s len (Ll_test.set out at value) in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~materialized:[ a; b; c ] ~requests:(Ll_test.stored out) ~name body in
   let seed f = Array.init len ~f in
   List.hd_exn
     (Ll_test.execute ~name o
@@ -242,12 +241,11 @@ let run_fp8 ~axis ~name ~first_id =
   let out =
     Ll_test.node_factory ~prec:Ops.fp8 ~first_id:(first_id + 1) ~dims:[| len |] () (name ^ "_out")
   in
-  List.iter [ inp; out ] ~f:Ll_test.materialize;
   let s = Ll_test.sym () in
   let at = [| Ll_test.iter s |] in
   let value = LL.Binop (Ops.Mul, (Ll_test.get inp at, Ops.single), (Ll_test.c 0.5, Ops.single)) in
   let body = Ll_test.loop_n ~axis s len (Ll_test.set out at value) in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~materialized:[ inp ] ~requests:(Ll_test.stored out) ~name body in
   List.hd_exn
     (Ll_test.execute ~name o
        ~seed:

@@ -30,7 +30,6 @@ let weight_grad = node ~dims:[| n_out; n_ch |] "iki_weight_grad"
 let pool_grad = node ~dims:[| n_out |] "iki_pool_grad"
 let dup_a = node ~dims:[| n_out |] "iki_dup"
 let dup_b = node ~dims:[| n_out |] "iki_dup"
-let () = List.iter [ src; bias_grad; weight_grad; pool_grad; dup_a; dup_b ] ~f:Ll_test.materialize
 let it = Ll_test.iter
 let fixed = Ll_test.fixed
 
@@ -42,13 +41,17 @@ let src_values =
 let expected_bias = Array.init n_out ~f:(fun o -> src_values.(o * n_ch) +. 1.)
 let expected_pool = Array.init n_out ~f:(fun o -> src_values.(o * n_ch) *. 2.)
 let expected_weight = Array.init (n_out * n_ch) ~f:(fun idx -> src_values.(idx) +. 3.)
-let build_seg ~name llc = Ll_test.optimize ~name llc
+
+let build_seg ~outputs ~name llc =
+  Ll_test.optimize ~materialized:[ src ]
+    ~requests:(List.concat_map outputs ~f:Ll_test.stored)
+    ~name llc
 
 let arm_a_segments ~is_gpu =
   let wg = if is_gpu then LL.Workgroup else LL.Serial in
   let o0 = Ll_test.sym () in
   let seg0 =
-    build_seg ~name:"iki_a_bias_pool"
+    build_seg ~outputs:[ bias_grad; pool_grad ] ~name:"iki_a_bias_pool"
       (Ll_test.loop_n ~axis:LL.Grid o0 n_out
          (Ll_test.seq
             (Ll_test.set bias_grad
@@ -60,7 +63,7 @@ let arm_a_segments ~is_gpu =
   in
   let o1 = Ll_test.sym () and c1 = Ll_test.sym () in
   let seg1 ctx =
-    Ll_test.optimize_in ctx ~name:"iki_a_weight"
+    Ll_test.optimize_in ~requests:(Ll_test.stored weight_grad) ctx ~name:"iki_a_weight"
       (Ll_test.loop_n ~axis:LL.Grid o1 n_out
          (Ll_test.loop_n ~axis:wg c1 n_ch
             (Ll_test.set weight_grad
@@ -72,7 +75,7 @@ let arm_a_segments ~is_gpu =
 let arm_b_segments () =
   let o0 = Ll_test.sym () and c0 = Ll_test.sym () in
   let seg0 =
-    build_seg ~name:"iki_b_weight_pool"
+    build_seg ~outputs:[ weight_grad; pool_grad ] ~name:"iki_b_weight_pool"
       (Ll_test.loop_n ~axis:LL.Grid o0 n_out
          (Ll_test.seq
             (Ll_test.loop_n ~axis:LL.Serial c0 n_ch
@@ -85,7 +88,7 @@ let arm_b_segments () =
   in
   let o1 = Ll_test.sym () in
   let seg1 ctx =
-    Ll_test.optimize_in ctx ~name:"iki_b_bias_serial"
+    Ll_test.optimize_in ~requests:(Ll_test.stored bias_grad) ctx ~name:"iki_b_bias_serial"
       (Ll_test.loop_n ~axis:LL.Serial o1 n_out
          (Ll_test.set bias_grad
             [| it o1 |]
@@ -99,7 +102,7 @@ let ambiguous_segments () =
      alone. Both writers must survive in seg 0's census with distinct [written_tensor_ids], while
      ["iki_dup"] is flagged in [ambiguous_tensors]. *)
   let seg0 =
-    build_seg ~name:"iki_dup_both"
+    Ll_test.optimize ~materialized:[ src; dup_a; dup_b ] ~name:"iki_dup_both"
       (Ll_test.loop_n ~axis:LL.Grid o0 n_out
          (Ll_test.seq
             (Ll_test.set dup_a
@@ -110,7 +113,7 @@ let ambiguous_segments () =
                (Ll_test.add (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 6.)))))
   in
   let seg1 ctx =
-    Ll_test.optimize_in ctx ~name:"iki_dup_1"
+    Ll_test.optimize_in ~materialized:[ dup_b ] ctx ~name:"iki_dup_1"
       (Ll_test.loop_n ~axis:LL.Serial o1 n_out
          (Ll_test.set dup_b
             [| it o1 |]

@@ -51,7 +51,7 @@ let group_reduce ~(v : Tn.t) ~(s : Tn.t) (opt : LL.optimized) : LL.optimized =
       ~padding:(lazy None)
       ()
   in
-  Tn.update_memory_mode partial Tn.Local (Site "991:test-setup");
+  let optimize_ctx = LL.place opt.optimize_ctx partial Tn.Local (Site "991:test-setup") in
   (* Register the tile in the traced store so [compile_proc]'s local-declaration pass sees it. *)
   let traced_store =
     Map.add_exn opt.traced_store ~key:partial ~data:(LL.default_traced_array partial)
@@ -82,6 +82,7 @@ let group_reduce ~(v : Tn.t) ~(s : Tn.t) (opt : LL.optimized) : LL.optimized =
   {
     opt with
     llc = LL.unflat_lines stmts;
+    optimize_ctx;
     traced_store;
     workgroup_shared = Set.add opt.workgroup_shared partial;
   }

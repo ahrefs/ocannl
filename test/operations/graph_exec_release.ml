@@ -33,11 +33,10 @@ let fissioned_chain () =
   let qa = matrix "fc_a" ~modulus:11 and qb = matrix "fc_b" ~modulus:7 in
   let qc = matrix "fc_c" ~modulus:5 in
   let%op qd = qa + qb in
-  Train.set_materialized qd.Tensor.value;
   let%op qe = qd * qc in
-  Train.set_materialized qe.Tensor.value;
   let%op qg = qc * qe in
   Train.forward qg
+  |> Ir.Assignments.with_requests [ (qd.Tensor.value, Materialize); (qe.Tensor.value, Materialize) ]
 
 (* [live_graph_execs] in the backend's global debug info, if it reports one. *)
 let live_graph_execs ctx = Ll_test.debug_counter ctx "live_graph_execs"

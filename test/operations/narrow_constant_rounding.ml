@@ -52,7 +52,7 @@ let same_value got expected =
   || Int64.equal (Int64.bits_of_float got) (Int64.bits_of_float expected)
 
 let run ~name ~materialized ~seed ~read llc =
-  let o = Ll_test.optimize ~materialized ~name llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored read) ~materialized ~name llc in
   (o, (List.hd_exn (Ll_test.execute ~name o ~seed ~read:[ read ])).(0))
 
 let report label got expected =
@@ -64,7 +64,6 @@ let report label got expected =
 let virtual_literal ~prec ~label c ~expected =
   let v = fresh ~prec (ident ~prec "v" label)
   and dst = fresh ~prec:Ops.single (ident ~prec "d" label) in
-  Ll_test.materialize dst;
   let llc =
     Ll_test.seq (Ll_test.set v at0 (LL.Constant c)) (Ll_test.set dst at0 (Ll_test.get v at0))
   in
@@ -76,8 +75,6 @@ let virtual_literal ~prec ~label c ~expected =
 (* [dst = src * llsc] at [prec], with [src] seeded to [3]. *)
 let times_three ~prec ~label llsc ~expected =
   let src = fresh ~prec (ident ~prec "s" label) and dst = fresh ~prec (ident ~prec "d" label) in
-  Ll_test.materialize src;
-  Ll_test.materialize dst;
   let llc = Ll_test.set dst at0 (LL.Binop (Ops.Mul, (Ll_test.get src at0, prec), (llsc, prec))) in
   let _, got =
     run ~name:(ident ~prec "r" label) ~materialized:[ src; dst ]
@@ -100,8 +97,6 @@ let folded_operand prec =
 let integer_exponent () =
   let prec = Ops.fp8 in
   let src = fresh ~prec (ident ~prec "s" "pow") and dst = fresh ~prec (ident ~prec "d" "pow") in
-  Ll_test.materialize src;
-  Ll_test.materialize dst;
   let llc =
     Ll_test.set dst at0
       (LL.Binop (Ops.ToPowOf, (Ll_test.get src at0, prec), (LL.Constant 9., prec)))

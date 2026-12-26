@@ -54,9 +54,8 @@ let minted ops =
 
 (* Optimizes [stmt] over [producers], prints what the walk left, and runs it against [closed]. *)
 let row ?(guards = false) name ~producers ~out ~w ~closed stmt =
-  List.iter [ w; out ] ~f:materialize;
   let llc = LL.unflat_lines (List.map producers ~f:(fun (d, k) -> producer d ~w ~k) @ [ stmt ]) in
-  let o = optimize ~name llc in
+  let o = optimize ~materialized:[ w ] ~requests:(stored out) ~name llc in
   p_all ~min:1 (name ^ ": every producer virtualizes") producers ~f:(fun (d, _) ->
       known_virtual o d);
   let ops = operands ~guards o out in

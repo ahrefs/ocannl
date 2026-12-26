@@ -462,7 +462,6 @@ let straight_line () =
   let n = 8 in
   let node = Ll_test.node_factory ~first_id:16150 ~dims:[| n |] () in
   let a = node "lf_a" and b = node "lf_b" and later = node "lf_later" and out = node "lf_out" in
-  Ll_test.materialize out;
   let cell = [| Ll_test.fixed 0 |] in
   let write tn = Ll_test.set tn cell and read tn = Ll_test.get tn cell in
   let code =
@@ -475,7 +474,10 @@ let straight_line () =
         Ll_test.set out [| Ll_test.fixed 1 |] (read later);
       ]
   in
-  let opt = Ll_test.optimize ~name:"lf_clique" ~materialized:[ a; b; later ] code in
+  let opt =
+    Ll_test.optimize ~requests:(Ll_test.stored out) ~name:"lf_clique" ~materialized:[ a; b; later ]
+      code
+  in
   let ctx = Context.auto () in
   let floor = Context.link_floor ~as_written:true ctx opt in
   let linked, r = Ll_test.link ~ctx ~name:"lf_clique_link" opt in

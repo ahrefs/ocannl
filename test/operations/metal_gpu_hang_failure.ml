@@ -71,13 +71,12 @@ let arm_watchdog = Gpu_recovery.arm_watchdog
 let plain ~first_id ~name ctx =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk (name ^ "_src") and x = mk name in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i n (Ll_test.set_at x at (Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.)))
   in
-  let o = Ll_test.optimize ~materialized:[ a; x ] ~name llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:[ a; x ] ~name llc in
   let av = Array.init n ~f:Float.of_int in
   let ctx, _routine = Ll_test.run_routine ~ctx ~name o ~seed:[ (a, av); (x, Ll_test.blank n) ] in
   Context.sync ctx;
@@ -86,14 +85,13 @@ let plain ~first_id ~name ctx =
 (* Far past any watchdog: 10^15 read-modify-writes the compiler cannot fold away. *)
 let stalling ~first_id ~name =
   let x = Ll_test.node_factory ~first_id ~dims:[| n |] () name in
-  Ll_test.materialize x;
   let cell = [| Ll_test.fixed 0 |] in
   let i = Ll_test.sym () and j = Ll_test.sym () and k = Ll_test.sym () in
   let nest s body = Ll_test.loop_n s 100_000 body in
   let llc =
     nest i (nest j (nest k (Ll_test.set x cell (Ll_test.add (Ll_test.get x cell) (Ll_test.c 1.)))))
   in
-  (x, Ll_test.optimize ~materialized:[ x ] ~name llc)
+  (x, Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:[ x ] ~name llc)
 
 type outcome = {
   before : bool;

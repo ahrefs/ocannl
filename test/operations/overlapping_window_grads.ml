@@ -47,10 +47,17 @@ let () =
   Shape.set_dim k 2;
   let%op loss = y ++ "o => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized y.Tensor.value;
-  Train.set_materialized loss.Tensor.value;
-  Train.set_materialized (grad_of x);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (y.Tensor.value, Materialize);
+          (y.Tensor.value, Observe);
+          (grad_of x, Materialize);
+          (grad_of x, Observe);
+        ]
+      ~output_cd_file:false ctx loss
+  in
   let yv = Context.get_values ctx y.Tensor.value in
   let lv = Context.get_values ctx loss.Tensor.value in
   let gx = Context.get_values ctx (grad_of x) in
@@ -68,7 +75,6 @@ let () =
   let%op y1b = x1b ++ "o<+k => o" [ "k" ] in
   Shape.set_dim k 2;
   let ctx = Context.auto () in
-  Train.set_materialized y1b.Tensor.value;
   let ctx = Train.forward_once ctx y1b in
   let yv1b = Context.get_values ctx y1b.Tensor.value in
   printf "unary conv sum: y = [%s]\n%!" (fa yv1b);
@@ -84,9 +90,17 @@ let () =
   Shape.set_dim k 2;
   let%op loss1c = y1c ++ "o => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized y1c.Tensor.value;
-  Train.set_materialized (grad_of x1c);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss1c in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (y1c.Tensor.value, Materialize);
+          (y1c.Tensor.value, Observe);
+          (grad_of x1c, Materialize);
+          (grad_of x1c, Observe);
+        ]
+      ~output_cd_file:false ctx loss1c
+  in
   let yv1c = Context.get_values ctx y1c.Tensor.value in
   let gx1c = Context.get_values ctx (grad_of x1c) in
   printf "unary einmax1 overlap: y = [%s], gx = [%s]\n%!" (fa yv1c) (fa gx1c);
@@ -104,9 +118,11 @@ let () =
   in
   let%op loss2 = x2 @^^ "i => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized loss2.Tensor.value;
-  Train.set_materialized (grad_of x2);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss2 in
+  let ctx =
+    Train.update_once
+      ~requests:[ (grad_of x2, Materialize); (grad_of x2, Observe) ]
+      ~output_cd_file:false ctx loss2
+  in
   let lv2 = Context.get_values ctx loss2.Tensor.value in
   let gx2 = Context.get_values ctx (grad_of x2) in
   printf "einmax1 ties: loss = %s, gx = [%s]\n%!" (fa lv2) (fa gx2);
@@ -133,11 +149,19 @@ let () =
   let%op t = a @^+ "ik; kj => ij" b in
   let%op loss3 = t ++ "ij => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized t.Tensor.value;
-  Train.set_materialized loss3.Tensor.value;
-  Train.set_materialized (grad_of a);
-  Train.set_materialized (grad_of b);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss3 in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (t.Tensor.value, Materialize);
+          (t.Tensor.value, Observe);
+          (grad_of a, Materialize);
+          (grad_of a, Observe);
+          (grad_of b, Materialize);
+          (grad_of b, Observe);
+        ]
+      ~output_cd_file:false ctx loss3
+  in
   let tv = Context.get_values ctx t.Tensor.value in
   let lv3 = Context.get_values ctx loss3.Tensor.value in
   let ga = Context.get_values ctx (grad_of a) in
@@ -164,8 +188,11 @@ let () =
   Shape.set_dim k 2;
   let%op loss4 = y4 ++ "o => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized (grad_of x4);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss4 in
+  let ctx =
+    Train.update_once
+      ~requests:[ (grad_of x4, Materialize); (grad_of x4, Observe) ]
+      ~output_cd_file:false ctx loss4
+  in
   let gx4 = Context.get_values ctx (grad_of x4) in
   printf "ties with overlap: gx = [%s]\n%!" (fa gx4);
   p_close "ties gate every achieving pair" gx4 [| 1.; 2.; 1. |] ~tol;
@@ -184,9 +211,17 @@ let () =
   Shape.set_dim w 3;
   let%op loss5 = y5 ++ "o => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized y5.Tensor.value;
-  Train.set_materialized (grad_of x5);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss5 in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (y5.Tensor.value, Materialize);
+          (y5.Tensor.value, Observe);
+          (grad_of x5, Materialize);
+          (grad_of x5, Observe);
+        ]
+      ~output_cd_file:false ctx loss5
+  in
   let yv5 = Context.get_values ctx y5.Tensor.value in
   let gx5 = Context.get_values ctx (grad_of x5) in
   printf "clamped overlap: y = [%s], gx = [%s]\n%!" (fa yv5) (fa gx5);
@@ -206,9 +241,17 @@ let () =
   let%op y6 = pool x6 in
   let%op loss6 = y6 ++ "...|... => |->0" in
   let ctx = Context.auto () in
-  Train.set_materialized y6.Tensor.value;
-  Train.set_materialized (grad_of x6);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss6 in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (y6.Tensor.value, Materialize);
+          (y6.Tensor.value, Observe);
+          (grad_of x6, Materialize);
+          (grad_of x6, Observe);
+        ]
+      ~output_cd_file:false ctx loss6
+  in
   let yv6 = Context.get_values ctx y6.Tensor.value in
   let gx6 = Context.get_values ctx (grad_of x6) in
   printf "overlapping max_pool2d: y = [%s]\n%!" (fa yv6);
@@ -239,9 +282,17 @@ let () =
   Shape.set_dim w 3;
   let%op loss7 = y7 ++ "o => 0" in
   let ctx = Context.auto () in
-  Train.set_materialized (grad_of x7);
-  Train.set_materialized (grad_of k7);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss7 in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (grad_of x7, Materialize);
+          (grad_of x7, Observe);
+          (grad_of k7, Materialize);
+          (grad_of k7, Observe);
+        ]
+      ~output_cd_file:false ctx loss7
+  in
   let gx7 = Context.get_values ctx (grad_of x7) in
   let gk7 = Context.get_values ctx (grad_of k7) in
   printf "all -inf clamped: gx = [%s], gk = [%s]\n%!" (fa gx7) (fa gk7);
@@ -264,9 +315,11 @@ let () =
   let%op y8 = x8 @^^ "...|... => ...|0" in
   let%op loss8 = y8 ++ "...|...->... => |->0" in
   let ctx = Context.auto () in
-  Train.set_materialized loss8.Tensor.value;
-  Train.set_materialized (grad_of p8);
-  let ctx = Train.update_once ~output_cd_file:false ctx loss8 in
+  let ctx =
+    Train.update_once
+      ~requests:[ (grad_of p8, Materialize); (grad_of p8, Observe) ]
+      ~output_cd_file:false ctx loss8
+  in
   let lv8 = Context.get_values ctx loss8.Tensor.value in
   let gp8 = Context.get_values ctx (grad_of p8) in
   printf "row-var reduce with kept input axes: loss = %s, gp = [%s]\n%!" (fa lv8) (fa gp8);

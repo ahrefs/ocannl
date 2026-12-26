@@ -181,14 +181,10 @@ let next_id = ref 17_310_000
 
 let node ~prec ?(dims = [| 1 |]) label =
   Int.incr next_id;
-  let tn =
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
-      ~unpadded_dims:(lazy dims)
-      ~padding:(lazy None)
-      ()
-  in
-  Ll_test.materialize tn;
-  tn
+  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
+    ~unpadded_dims:(lazy dims)
+    ~padding:(lazy None)
+    ()
 
 (* The operands and result cells of one storage precision's routine. Every operand is its own node,
    so no operator sees the same value twice and no read folds into another. *)

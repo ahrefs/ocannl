@@ -76,8 +76,6 @@ let make_program ~suffix =
   let x = node ("les_x_" ^ suffix) in
   let v = node ("les_v_" ^ suffix) in
   let out = node ("les_out_" ^ suffix) in
-  L.materialize x;
-  L.materialize out;
   let i1 = L.sym () in
   let i2 = L.sym () in
   let llc =
@@ -97,7 +95,6 @@ let make_local_program () =
   let loc = node "les_loc" in
   let v_loc = node "les_v_loc" in
   let out = node "les_loc_out" in
-  L.materialize out;
   let i1 = L.sym () in
   let r = L.sym () in
   let i2 = L.sym () in
@@ -119,8 +116,12 @@ let make_local_program () =
 
 let () =
   (* --- Virtual (Recomputable) refusal control --- *)
+  let requests x out = (x, Tn.Materialize) :: L.stored out in
   let x, v, out, llc = make_program ~suffix:"virt" in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"les_virt" llc) in
+  let o =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~requests:((v, Tn.Observe) :: requests x out) ~name:"les_virt" llc)
+  in
   p "the optimizer leaves v virtual" (L.known_virtual o v);
   let raw_ctx = L.run ~ctx:(Context.auto ()) ~name:"les_virt_raw" o ~seed:[ (x, xv) ] in
   p "raw Context.observability classifies the unseeded virtual node as Recomputable"
@@ -139,8 +140,10 @@ let () =
   p "optimize_and_execute refuses reading a Virtual (Recomputable) node"
     (refused_with ~substrings:[ "Ll_test.execute_with_census"; "Virtual" ] (fun () ->
          with_pinned_virtualize_settings (fun () ->
-             let x2, v2, _out2, llc2 = make_program ~suffix:"opt_exec" in
-             L.optimize_and_execute ~ctx:(Context.auto ()) ~name:"les_virt_opt_exec" llc2
+             let x2, v2, out2, llc2 = make_program ~suffix:"opt_exec" in
+             L.optimize_and_execute
+               ~requests:((v2, Tn.Observe) :: requests x2 out2)
+               ~ctx:(Context.auto ()) ~name:"les_virt_opt_exec" llc2
                ~seed:[ (x2, xv) ]
                ~read:[ v2 ])));
   p "execute_with_census refuses when any node in ~read is Virtual alongside a stored node"
@@ -150,8 +153,12 @@ let () =
            ~read:[ out; v ]));
 
   (* --- Seeded Virtual refusal control --- *)
+  let unobserved =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~requests:(requests x out) ~name:"les_seeded" llc)
+  in
   let seeded_ctx =
-    L.run ~ctx:(Context.auto ()) ~name:"les_seeded_raw" o ~seed:[ (x, xv); (v, L.blank n) ]
+    L.run ~ctx:(Context.auto ()) ~name:"les_seeded_raw" unobserved ~seed:[ (x, xv); (v, L.blank n) ]
   in
   p "the seeded virtual node has a device buffer" (Context.mem seeded_ctx v);
   p "Context.observability still classifies the seeded virtual node as Recomputable"
@@ -199,12 +206,17 @@ let () =
          L.execute_with_census ~ctx:(Context.auto ()) ~name:"les_host_census" o
            ~seed:[ (x, xv) ]
            ~read:[ host_only ]));
-  L.virtualize host_only;
+  let virtual_context ~name tn =
+    fst
+      (Context.compile ~name ~requests:(L.inlined tn) (Context.auto ()) Ir.Assignments.empty_comp
+         Ir.Indexing.Empty)
+  in
+  let raw_ctx = virtual_context ~name:"les_host_virtual" host_only in
   p "an uncompiled Virtual node with only mutable host-init data is Not_computed"
     (match Context.observability raw_ctx host_only with Context.Not_computed -> true | _ -> false);
   let host_only = node ~kind:(Literal_constant { persistent = true }) "les_virtual_literal" in
   Ir.Host_inits.register host_only (lazy nd);
-  L.virtualize host_only;
+  let raw_ctx = virtual_context ~name:"les_literal_virtual" host_only in
   p "an uncompiled Virtual literal is Host_init"
     (Tn.Placements.known_virtual (Context.placements raw_ctx) host_only
     && match Context.observability raw_ctx host_only with Context.Host_init -> true | _ -> false);
@@ -214,8 +226,11 @@ let () =
     | exception Utils.User_error _ -> false);
 
   (* --- Local and unreadable-Virtual refusal controls: keep Context.get_values's User_error --- *)
-  let loc, v_loc, _loc_out, loc_llc = make_local_program () in
-  let o_loc = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"les_local" loc_llc) in
+  let loc, v_loc, loc_out, loc_llc = make_local_program () in
+  let o_loc =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~materialized:[ loc_out ] ~name:"les_local" loc_llc)
+  in
   let loc_ctx = L.run ~ctx:(Context.auto ()) ~name:"les_local_raw" o_loc ~seed:[] in
   p "the reduction intermediate is finalized Local" (L.linked_local loc_ctx loc);
   p "the virtual reader of the Local intermediate stays Virtual" (L.known_virtual o_loc v_loc);
@@ -238,13 +253,12 @@ let () =
      derived optimized record with the synthetic stored computation and run it to hold the replay
      shape fixed for the query. *)
   let v_reader = node "les_v_reader" in
-  L.virtualize v_reader;
   let i = L.sym () in
   let component =
     L.loop ~upto:(n - 1) i (L.set_at v_reader (L.iter i) (L.get v_loc [| L.iter i |]))
   in
   let o_loc_reader =
-    let octx = o_loc.Ir.Low_level.optimize_ctx in
+    let octx = L.admit ~requests:(L.inlined v_reader) o_loc.Ir.Low_level.optimize_ctx in
     {
       o_loc with
       Ir.Low_level.optimize_ctx =
@@ -281,7 +295,9 @@ let () =
   let xm, vm, outm, llcm = make_program ~suffix:"mat" in
   let o_mat =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ vm ] ~name:"les_ok_mat" llcm)
+        L.optimize
+          ~requests:((vm, Tn.Observe) :: requests xm outm)
+          ~materialized:[ vm ] ~name:"les_ok_mat" llcm)
   in
   p "re-optimizing with ~materialized:[ v ] leaves v non-virtual" (not (L.known_virtual o_mat vm));
   let got_mat, _census =
@@ -317,13 +333,13 @@ let () =
         ((match obs_cc with Context.Stored -> true | _ -> false)
         && Array.equal Float.equal vals_cc (L.blank n)));
   (* Unauthorized detached Virtual buffer: populate via permissive switch-off copy from an
-     unauthorized Materialize-only source into [raw_ctx] (where [v] is sealed Virtual), so the
-     source has a detached device buffer without host_authorized or is_observed_lineage. Under
+     unauthorized Materialize-only source into [unauth_virt_ctx] (where [vu] is sealed Virtual), so
+     the source has a detached device buffer without host_authorized or is_observed_lineage. Under
      strict mode, copying it must be refused BEFORE touching or allocating on dst! *)
-  let xu, vu, _outu, llcu = make_program ~suffix:"unauth_det" in
+  let xu, vu, outu, llcu = make_program ~suffix:"unauth_det" in
   let o_u_mat =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ vu ] ~name:"les_unauth_src" llcu)
+        L.optimize ~requests:(requests xu outu) ~materialized:[ vu ] ~name:"les_unauth_src" llcu)
   in
   (* Link and run directly so [vu] is NOT prefilled via [Context.set_values] (which would
      legitimately authorize [vu] as a host upload). *)
@@ -333,14 +349,19 @@ let () =
     Context.run ctx r
   in
   let o_u_virt =
-    with_pinned_virtualize_settings (fun () -> L.optimize ~name:"les_unauth_virt" llcu)
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~requests:(requests xu outu) ~name:"les_unauth_virt" llcu)
   in
   let unauth_virt_ctx =
     let ctx, r = L.link ~ctx:(Context.auto ()) ~name:"les_unauth_virt" o_u_virt in
     let ctx = Context.set_values ctx xu xv in
     Context.run ctx r
   in
-  let unauth_detached = Context.copy ~src:unauth_src ~dst:unauth_virt_ctx vu in
+  let unauth_detached =
+    Utils.with_stated_config
+      [ ("strict_observation_requests", "false") ]
+      (fun () -> Context.copy ~src:unauth_src ~dst:unauth_virt_ctx vu)
+  in
   p "premise: unauthorized detached Virtual buffer exists in context"
     (Tn.Placements.known_virtual (Context.placements unauth_detached) vu
     && Context.mem unauth_detached vu);

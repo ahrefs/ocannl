@@ -41,7 +41,6 @@ let child ~lanes =
   let mk_idx = Ll_test.node_factory ~prec:iprec ~first_id:1867100 ~dims:[| n |] () in
   let out = mk "lane_out" in
   let lane_idx = mk_idx "lane_idx" in
-  List.iter [ out; lane_idx ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let bits =
     LL.Binop
@@ -53,7 +52,10 @@ let child ~lanes =
       (Ll_test.set_at out (Ll_test.iter i)
          (LL.Binop (Ops.Uint4x32_to_prec_uniform_lane, (bits, u4), (lane, iprec))))
   in
-  let optimized = Ll_test.optimize ~materialized:[ out; lane_idx ] ~name:routine llc in
+  let optimized =
+    Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:[ out; lane_idx ] ~name:routine
+      llc
+  in
   let idx_values = Array.init n ~f:(fun j -> Float.of_int (j % lanes)) in
   Test_utils.Generated.arm routine;
   let values =

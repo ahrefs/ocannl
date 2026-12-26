@@ -259,10 +259,10 @@ let structural_claims tag lowering (seeds : seed list) =
 
 (* Compile [t] under [transform], run twice, read [t] back with the routine's mma census. *)
 let run_comp ?(prefill = false) ~name ~transform (t : Tensor.t) comp =
-  Train.set_materialized t.Tensor.value;
   let ctx, routine =
-    Context.compile ~lowered_transform:transform (Context.auto ()) (named name comp)
-      Ir.Indexing.Empty
+    Context.compile
+      ~requests:[ (t.Tensor.value, Materialize); (t.Tensor.value, Observe) ]
+      ~lowered_transform:transform (Context.auto ()) (named name comp) Ir.Indexing.Empty
   in
   let ctx =
     if prefill then
@@ -565,10 +565,8 @@ let refuses_missing_step probe s =
 let fused_claim ~tag ~limits ~make ~geometry ~scope_leg =
   let make name =
     let product = make name in
-    Train.set_materialized product.Tensor.value;
     let%op out = product + 17.0 in
-    Train.set_materialized out.Tensor.value;
-    out
+    Tensor.with_forward_requests [ (product.Tensor.value, Materialize) ] out
   in
   let probe = Ll_test.captured_lowering ~name:(tag ^ "_probe") (Train.forward (make (tag ^ "p"))) in
   let seeds = seeds_of ~limits probe in

@@ -34,13 +34,12 @@ let fixture ~name ~height ~width ~channels =
   let x_t = input "_x" x and dy_t = input "_dy" dy in
   let%op loss = (relu (x_t + b) *. dy_t) ++ "... => 0" in
   let grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
-  Train.set_materialized grad;
   let want = Array.create ~len:channels 0. in
   Array.iteri dy ~f:(fun i v ->
       if Float.is_positive x.(i) then
         let c = i % channels in
         want.(c) <- want.(c) +. f32 v);
-  (grad, Train.grad_update loss, want)
+  (grad, Train.grad_update loss |> Ir.Assignments.with_requests [ (grad, Materialize) ], want)
 
 let writes tn (seg : LL.optimized) = Set.mem (Sched.written_nodes seg.llc) tn
 

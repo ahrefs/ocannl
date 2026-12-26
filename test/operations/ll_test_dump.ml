@@ -27,7 +27,6 @@ let holds ?suffix ~ext name text =
   String.is_substring (Generated.read ?suffix ~ext name) ~substring:text
 
 let () =
-  Ll.materialize out;
   Generated.init ~backend_name:"cc";
   (* [2 + 3] folds, so the two files of one run differ in whether the sum is still spelled. *)
   let sum = store (Ll.add (Ll.c 2.) (Ll.c 3.)) in

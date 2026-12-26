@@ -152,8 +152,9 @@ let node_names ~hostile =
   in
   let hostile_nodes = List.map hostile_labels ~f:mk in
   let inputs = victims @ hostile_nodes in
-  List.iter (x :: inputs) ~f:Ll_test.materialize;
-  let o = Ll_test.optimize ~materialized:(x :: inputs) ~name (body inputs) in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:(x :: inputs) ~name (body inputs)
+  in
   {
     name;
     o;
@@ -172,10 +173,9 @@ let loop_index ~hostile =
   let i = Ll_test.sym () in
   let label = if hostile then Idx.symbol_ident i else "mnl_loop_in" in
   let a = mk label and x = mk "mnl_loop_x" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let at = Ll_test.iter i in
   let o =
-    Ll_test.optimize ~materialized:[ a; x ] ~name
+    Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:[ a; x ] ~name
       (Ll_test.loop_n i n (Ll_test.set_at x at (weighted_sum [ a ] ~at)))
   in
   {
@@ -201,10 +201,9 @@ let grid_chunks ~hostile =
         else "mnl_grid_in" ^ Int.to_string k)
   in
   let inputs = List.map labels ~f:mk and x = mk "mnl_grid_x" in
-  List.iter (x :: inputs) ~f:Ll_test.materialize;
   let at = Ll_test.iter i in
   let o =
-    Ll_test.optimize ~materialized:(x :: inputs) ~name
+    Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:(x :: inputs) ~name
       (Ll_test.loop_n ~axis:LL.Grid i n (Ll_test.set_at x at (weighted_sum inputs ~at)))
   in
   {
@@ -226,11 +225,10 @@ let logged_set ~hostile =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let label = if hostile then Ir.C_syntax.log_set_temporary else "mnl_set_in" in
   let a = mk label and b = mk "mnl_set_b" and x = mk "mnl_set_x" in
-  List.iter [ a; b; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let o =
-    Ll_test.optimize ~materialized:[ a; b; x ] ~name
+    Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:[ a; b; x ] ~name
       (Ll_test.loop_n i n (Ll_test.set_at x at (weighted_sum [ a; b ] ~at)))
   in
   {
@@ -252,8 +250,6 @@ let logged_local ~hostile =
   let label = if hostile then Ir.C_syntax.log_set_local_temporary else "mnl_local_in" in
   let a = mk label and b = mk "mnl_local_b" and x = mk "mnl_local_x" in
   let loc = mk "mnl_local_v" in
-  List.iter [ a; b; x ] ~f:Ll_test.materialize;
-  Ll_test.virtualize loc;
   let id = LL.get_scope loc in
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
@@ -263,7 +259,11 @@ let logged_local ~hostile =
     Ll_test.loop_n i n
       (LL.unflat_lines (Ll_test.define_local id v @ [ Ll_test.set_at x at (LL.Get_local id) ]))
   in
-  let o = Ll_test.optimize_scoped ~materialized:[ a; b; x ] ~name ~raw scoped in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:(Ll_test.inlined loc @ Ll_test.stored x)
+      ~materialized:[ a; b; x ] ~name ~raw scoped
+  in
   {
     name;
     o;
@@ -286,7 +286,6 @@ let packed_draw ~hostile =
   let label = if hostile then Ir.C_syntax.vec_result_temporary else "mnl_packed_x" in
   let mk = Ll_test.node_factory ~first_id ~dims:[| 4 |] () in
   let x = mk label and y = mk "mnl_packed_y" in
-  List.iter [ x; y ] ~f:Ll_test.materialize;
   let threefry a b = LL.Binop (Ops.Threefry4x32_light, a, b) in
   (* A draw per destination, each from its own key. *)
   let draw tn key =
@@ -296,7 +295,12 @@ let packed_draw ~hostile =
           (LL.Embed_index (Idx.Fixed_idx 0), iprec),
         u4 )
   in
-  let o = Ll_test.optimize ~materialized:[ x; y ] ~name (Ll_test.seq (draw x 42L) (draw y 43L)) in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored x @ Ll_test.stored y)
+      ~materialized:[ x; y ] ~name
+      (Ll_test.seq (draw x 42L) (draw y 43L))
+  in
   {
     name;
     o;

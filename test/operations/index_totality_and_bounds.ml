@@ -23,15 +23,16 @@ let count_ands (llc : LL.t) =
   stmt () llc;
   !count
 
-let optimize_pure ?(static_indices = []) ~name llc : LL.optimized =
+let optimize_pure ?(static_indices = []) ~target ~name llc : LL.optimized =
   let o =
-    LL.optimize (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None ~name
-      static_indices llc
+    LL.optimize
+      (admit ~requests:[ (target, Ir.Tnode.Materialize) ] (LL.empty_optimize_ctx ()))
+      ~unoptim_ll_source:None ~ll_source:None ~name static_indices llc
   in
   { o with LL.llc }
 
 let privatize_refusal ?(static_indices = []) ~name ~target ~over llc =
-  let opt = optimize_pure ~static_indices ~name llc in
+  let opt = optimize_pure ~target ~static_indices ~name llc in
   match
     Sched.apply_classified ~static_indices
       [ Sched.Privatize { target; over; acc_prec = single } ]
@@ -46,8 +47,6 @@ let simplify_and_count ~static_indices cond =
   let ip = Ops.index_prec () in
   let out = node_factory ~prec:single ~first_id:257300 ~dims:[| 1 |] () "itb_out" in
   let inp = node_factory ~prec:single ~first_id:257310 ~dims:[| 1 |] () "itb_in" in
-  materialize out;
-  materialize inp;
   let code =
     set out
       [| fixed 0 |]
@@ -130,7 +129,6 @@ let () =
   (* 1a. Outer loop exceeding int32 max (2147483648) under [--ocannl_large_models=false]. *)
   let i_big = sym () and d_big = sym () in
   let out_big = node_factory ~prec:single ~first_id:257320 ~dims:[| 4 |] () "itb_iter_big" in
-  materialize out_big;
   let big_entry =
     loop ~from_:0 ~upto:2147483648 i_big
       (loop_n d_big 2
@@ -148,7 +146,6 @@ let () =
   let s_unb = Idx.make_static_symbol (sym ()) in
   let d_unb = sym () in
   let out_unb = node_factory ~prec:single ~first_id:257321 ~dims:[| 4 |] () "itb_iter_unb" in
-  materialize out_unb;
   let unb_entry =
     loop_n d_unb 2
       (if_
@@ -165,7 +162,6 @@ let () =
   let s_ok = Idx.make_static_symbol ~static_range:4 (sym ()) in
   let d_ok = sym () in
   let out_ok = node_factory ~prec:single ~first_id:257322 ~dims:[| 4 |] () "itb_iter_ok" in
-  materialize out_ok;
   let ok_entry =
     loop_n d_ok 2
       (if_
@@ -179,7 +175,9 @@ let () =
           ok_entry));
   (* gh-ocannl-2662: [schedule_legality] forwards [~static_indices] to [start_application] so
      [Privatize] bounds match [apply_classified]. *)
-  let ok_opt = optimize_pure ~static_indices:[ s_ok ] ~name:"itb_iter_ok_legality" ok_entry in
+  let ok_opt =
+    optimize_pure ~target:out_ok ~static_indices:[ s_ok ] ~name:"itb_iter_ok_legality" ok_entry
+  in
   let ok_priv = [ Sched.Privatize { target = out_ok; over = d_ok; acc_prec = single } ] in
   p "Point 1c (gh-ocannl-2662): schedule_legality with static_indices matches apply_classified"
     (match Sched.schedule_legality ~static_indices:[ s_ok ] ok_opt ok_priv with
@@ -214,7 +212,6 @@ let () =
     (simplify_and_count ~static_indices:[ s_edge ] (cond_of s_edge.static_symbol) = 1);
   let i_ok3 = sym () and d_ok3 = sym () in
   let out_ok3 = node_factory ~prec:single ~first_id:257325 ~dims:[| 8 |] () "itb_c1_ok" in
-  materialize out_ok3;
   let ok3_cell = aff [ (1, i_ok3) ] 1 in
   let ok3_entry =
     loop_n i_ok3 4
@@ -227,7 +224,6 @@ let () =
     (Option.is_none (privatize_refusal ~name:"itb_c1_ok" ~target:out_ok3 ~over:d_ok3 ok3_entry));
   let i_ovf3 = sym () and d_ovf3 = sym () in
   let out_ovf3 = node_factory ~prec:single ~first_id:257326 ~dims:[| 8 |] () "itb_c1_ovf" in
-  materialize out_ovf3;
   let ovf3_cell = aff [ (1, i_ovf3) ] 1 in
   let ovf3_entry =
     loop ~from_:0 ~upto:2147483647 i_ovf3
@@ -247,7 +243,6 @@ let () =
 let () =
   let i = sym () and d = sym () in
   let out_flat = node_factory ~prec:single ~first_id:257330 ~dims:[| 2; 2 |] () "itb_sub_ok" in
-  materialize out_flat;
   let flat_idcs = [| Idx.Sub_axis; iter i |] in
   let flat_entry =
     loop_n i 4
@@ -280,7 +275,6 @@ let () =
     (simplify_and_count ~static_indices:[ s ] cond_ok = 0);
   let i_min = sym () and d_min = sym () in
   let out_min = node_factory ~prec:single ~first_id:257340 ~dims:[| 4 |] () "itb_neg_off_min" in
-  materialize out_min;
   let min_cell = aff [ (1, i_min) ] min_i32 in
   let min_entry =
     loop_n i_min 2
@@ -300,8 +294,6 @@ let () =
     let i = sym () in
     let tn = node_factory ~prec:single ~first_id:257350 ~dims:[| 4 |] () "itb_sb_tn" in
     let out = node_factory ~prec:single ~first_id:257360 ~dims:[| 1 |] () "itb_sb_out" in
-    materialize tn;
-    materialize out;
     let code =
       seq
         (loop ~from_:0 ~upto:write_upto i (set_at tn (iter i) (c 1.0)))

@@ -70,8 +70,6 @@ let run shape ~form =
         (node prec (Printf.sprintf "%s_in%d" name k), prec, values))
   in
   let mid = node shape.scope_prec (name ^ "_mid") and out = node shape.slot (name ^ "_out") in
-  List.iter inputs ~f:(fun (tn, _, _) -> Ll_test.materialize tn);
-  Ll_test.materialize out;
   let env s =
     let at = [| Ll_test.iter s |] in
     {
@@ -96,8 +94,8 @@ let run shape ~form =
   let scoped () =
     let s = Ll_test.sym () in
     let at = [| Ll_test.iter s |] in
-    Ll_test.materialize mid;
-    Ll_test.optimize_scoped ~materialized:(mid :: materialized) ~name ~raw:(two_loops ())
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored out) ~materialized:(mid :: materialized) ~name
+      ~raw:(two_loops ())
       (store s
          (shape.reader (env s)
             (Ll_test.scope mid ~orig_indices:at (shape.value (env s)), shape.scope_prec)))
@@ -105,11 +103,12 @@ let run shape ~form =
   let o =
     match form with
     | `Materialized ->
-        Ll_test.materialize mid;
-        Ll_test.optimize ~materialized:(mid :: materialized) ~name (two_loops ())
+        Ll_test.optimize ~requests:(Ll_test.stored out) ~materialized:(mid :: materialized) ~name
+          (two_loops ())
     | `Inlined ->
-        Ll_test.virtualize mid;
-        Ll_test.optimize ~materialized ~name (two_loops ())
+        Ll_test.optimize
+          ~requests:(Ll_test.inlined mid @ Ll_test.stored out)
+          ~materialized ~name (two_loops ())
     | `Oracle -> scoped ()
     | `Scheduled -> (
         let o = scoped () in
@@ -422,7 +421,6 @@ let () =
   let name = "isc_two_assignments" in
   let a = node byte (name ^ "_a") and b = node byte (name ^ "_b") in
   let mid = node byte (name ^ "_mid") and out = node byte (name ^ "_out") in
-  List.iter [ a; b; out ] ~f:Ll_test.materialize;
   let s = Ll_test.sym () in
   let at = [| Ll_test.iter s |] in
   let sum = LL.Binop (Ops.Add, (Ll_test.get a at, byte), (Ll_test.get b at, byte)) in
@@ -435,7 +433,7 @@ let () =
            LL.Set_local (id, LL.Binop (Ops.Mod, (LL.Get_local id, byte), const 7.)) ))
   in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ a; b; out ] ~name
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored out) ~materialized:[ a; b; out ] ~name
       ~raw:(store (LL.Binop (Ops.Mod, (sum, byte), const 7.)))
       (store scoped)
   in
@@ -532,8 +530,9 @@ let () =
       [ (embedded.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
   let lowered =
-    Ir.Assignments.lower optim_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-      ~name:"isc_gather_probe" [] embedded.Tensor.forward.Ir.Assignments.asgns
+    Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+      ~name:"isc_gather_probe" []
+      (Ir.Assignments.resolve_comp optim_ctx embedded.Tensor.forward)
   in
   let gathers = ref 0 in
   Ll_test.walk lowered.LL.llc ~on_scalar:(function LL.Get_dynamic _ -> Int.incr gathers | _ -> ());

@@ -74,9 +74,32 @@ let model ?mask_fill ?(dead = 0) ~seq ~layers ~d_k ~prefix () =
       let%op y = x + block ~train_step:None ~mask x in
       y)
 
-let inspect ?(name = "probe") (asgns : Ir.Assignments.t) : LL.optimized =
-  Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
-    ~cd_source:None ~name [] asgns
+module Asgns = Ir.Assignments
+
+let training_step params loss =
+  let requests =
+    List.map params ~f:(fun p -> ((Option.value_exn p.Tensor.diff).Tensor.grad, Tn.Materialize))
+  in
+  Asgns.with_requests requests (Train.grad_update loss)
+
+let forward_comp (t : Tensor.t) = Asgns.with_requests (Ll_test.stored t.value) t.forward
+
+let inspect ?(name = "probe") comp : LL.optimized =
+  Asgns.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name []
+    (Asgns.resolve_comp (LL.empty_optimize_ctx ()) comp)
+
+(* A hand-edited lowering must protect the same roots in the rewrite and the optimizer. *)
+let raw_in comp =
+  let ctx = LL.empty_optimize_ctx () in
+  let resolved = Asgns.resolve_comp ctx comp in
+  let placements = Asgns.resolved_placements resolved in
+  ({ ctx with placements }, Asgns.to_low_level ~placements (Asgns.resolved_code resolved))
+
+let intent_root (ctx : LL.optimize_ctx) =
+  Ir.Online_softmax_core.intent_root_of_placements ctx.placements
+
+let rewrite_in ctx = Online_softmax.rewrite ~intent_root:(intent_root ctx)
+let observe ctx tn = Ll_test.admit ~requests:[ (tn, Observe) ] ctx
 
 let rec scan_list (llc : LL.t) =
   match llc with
@@ -121,7 +144,6 @@ let forward ?mask_fill ?dead ?(layers = 1) ?(d_k = 8) ?(prefix = 0) ~on ~block ~
   Tensor.unsafe_reinitialize ();
   with_gates ~on ~block (fun () ->
       let t = model ?mask_fill ?dead ~seq ~layers ~d_k ~prefix () in
-      Train.set_materialized t.Tensor.value;
       let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty t in
       let captured = ref None in
       let ctx, routine =
@@ -130,7 +152,7 @@ let forward ?mask_fill ?dead ?(layers = 1) ?(d_k = 8) ?(prefix = 0) ~on ~block ~
             captured := Some o;
             Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
-          ctx t.Tensor.forward Ir.Indexing.Empty
+          ctx (Train.forward t) Ir.Indexing.Empty
       in
       let ctx = Context.run ctx routine in
       let values = Context.get_values ctx t.Tensor.value in
@@ -277,10 +299,9 @@ let rect ~on ~block ~sq ~sk =
       let%op masked = where mask scores !.Float.neg_infinity in
       let weights = Nn_blocks.softmax ~spec:" ... | t -> ..." () masked in
       let%op o = weights +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
-      Train.set_materialized o.Tensor.value;
       let ctx = Train.forward_once (Context.auto ()) o in
       let values = Context.get_values ctx o.Tensor.value in
-      (values, inspect o.Tensor.forward.Ir.Assignments.asgns))
+      (values, inspect (forward_comp o)))
 
 let () =
   printf "--- leg 5: rectangular attention, queries and keys of different lengths ---\n";
@@ -352,14 +373,15 @@ let rec replace_node ~from ~into (llc : LL.t) : LL.t =
 (* A value operand aliasing a node of the score chain, on a model whose sequence length equals its
    head width, so that the masked scores have the values' shape. *)
 module Value_alias = struct
-  let check ~rewrite =
+  let check () =
     let module B = Ll_test in
     Tensor.unsafe_reinitialize ();
-    let raw =
+    let base, raw =
       with_gates ~on:true ~block:4 (fun () ->
           let t = model ~seq:8 ~layers:1 ~d_k:8 ~prefix:0 () in
-          Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns)
+          raw_in t.Tensor.forward)
     in
+    let rewrite ~block llc = with_gates ~on:true ~block (fun () -> rewrite_in base llc) in
     let where =
       Option.value_exn (Set.find (written raw) ~f:(label_is "where")) ~message:"masked scores"
     in
@@ -404,8 +426,9 @@ module Value_alias = struct
       (Set.is_empty (tiles (rewrite ~block:4 (with_later_reader scoped scoped_value))));
     (* Observing the masked scores keeps their score chain in place before the fold, so the value
        operand read keeps its definition and the fold applies. *)
-    Tn.set_observable where;
-    let aliased_observed = rewrite ~block:4 aliased in
+    let aliased_observed =
+      with_gates ~on:true ~block:4 (fun () -> rewrite_in (observe base where) aliased)
+    in
     p "a value operand aliasing observed masked scores: keeps the writer and folds"
       (Set.length (tiles aliased_observed) = 2 && Set.mem (written aliased_observed) where)
 end
@@ -415,15 +438,15 @@ let () =
   let module B = Ll_test in
   let seq = 20 in
   Tensor.unsafe_reinitialize ();
-  let t, raw =
+  let comp, (base, raw) =
     with_gates ~on:true ~block:8 (fun () ->
         let t = model ~seq ~layers:1 ~d_k:8 ~prefix:0 () in
-        Train.set_materialized t.Tensor.value;
         let _ctx = Train.forward_once (Context.auto ()) t in
-        (t, Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns))
+        let comp = forward_comp t in
+        (comp, raw_in comp))
   in
-  let rewrite ?(block = 8) llc =
-    with_gates ~on:true ~block (fun () -> Online_softmax.rewrite llc)
+  let rewrite ?(ctx = base) ?(block = 8) llc =
+    with_gates ~on:true ~block (fun () -> rewrite_in ctx llc)
   in
   let once = rewrite raw in
   p "the pass changes the raw lowering" (not (LL.equal once raw));
@@ -432,9 +455,9 @@ let () =
     (let two = rewrite ~block:0 raw in
      scans_of two = 1 && Set.is_empty (tiles two));
   with_gates ~on:true ~block:8 (fun () ->
-      ignore (inspect t.Tensor.forward.Ir.Assignments.asgns : LL.optimized);
+      ignore (inspect comp : LL.optimized);
       let h1, m1 = LL.analysis_cache_stats () in
-      ignore (inspect t.Tensor.forward.Ir.Assignments.asgns : LL.optimized);
+      ignore (inspect comp : LL.optimized);
       let h2, m2 = LL.analysis_cache_stats () in
       p "re-lowering the folded forward is an analysis-cache hit, not a miss"
         (h2 = h1 + 1 && m2 = m1));
@@ -448,8 +471,7 @@ let () =
      the scan -- is refused as a write the enclosing row loops repeat ([147]), and every setter in
      the scan body would be by the scan's rule ([148]). *)
   let under_defaults =
-    with_gates ~on:true ~block:8 (fun () ->
-        inspect ~name:"osb_sound_default" t.Tensor.forward.Ir.Assignments.asgns)
+    with_gates ~on:true ~block:8 (fun () -> inspect ~name:"osb_sound_default" comp)
   in
   p_all "under the default caps, each tile is non-virtual"
     (Set.to_list (tiles under_defaults.LL.llc))
@@ -461,9 +483,7 @@ let () =
   vs.LL.max_inline_fanin <- 1_000_000;
   let o =
     Exn.protect
-      ~f:(fun () ->
-        with_gates ~on:true ~block:8 (fun () ->
-            inspect ~name:"osb_sound" t.Tensor.forward.Ir.Assignments.asgns))
+      ~f:(fun () -> with_gates ~on:true ~block:8 (fun () -> inspect ~name:"osb_sound" comp))
       ~finally:(fun () ->
         let r, v, f = caps in
         vs.LL.max_inline_reduction <- r;
@@ -554,7 +574,6 @@ let () =
   let nn = mk ~dims:[| n |] () "n" and e = mk ~dims:[| n |] () "e" in
   let l = mk ~dims:[| 1 |] () "l" and pr = mk ~dims:[| n |] () "p" in
   let vals = mk ~dims:[| n; w |] () "vals" and out = mk ~dims:[| w |] () "out" in
-  List.iter [ x; vals; out ] ~f:B.materialize;
   let op o args = LL.apply_op o args in
   let cell tn = B.get tn [| B.fixed 0 |] in
   let over f =
@@ -601,7 +620,6 @@ let () =
   let wide =
     B.node_factory ~first_id:100600 ~dims:(Array.append (Tn.dims_array o) [| 2 |]) () "o_wide"
   in
-  B.materialize wide;
   let slot idcs = B.Idx.Index_vec.concat [ idcs; B.Idx.Index_vec.singleton (B.fixed 0) ] in
   let rec widen (llc : LL.t) : LL.t =
     match llc with
@@ -642,7 +660,7 @@ let () =
   (* A value operand aliasing a node of the score chain -- at seq 8 = head width 8 the masked scores
      sign like the values: the fold would remove that node's definition and still read it, so it
      declines. *)
-  Value_alias.check ~rewrite:(fun ~block llc -> rewrite ~block llc);
+  Value_alias.check ();
   (* Tiles past the stack threshold would be [On_device] buffers shared by every parallel row: the
      fold declines, and the output is the composed one (executed). *)
   let threshold_key = "stack_threshold_in_bytes" in
@@ -665,8 +683,7 @@ let () =
   p "probabilities stored narrower than the scores: no fold"
     (Set.is_empty (tiles (rewrite (replace_node ~from:probs ~into:narrow raw))));
   let max_vals = Option.value_exn (Set.find (written raw) ~f:(label_is "max_vals")) in
-  B.materialize max_vals;
-  let r = rewrite raw in
+  let r = rewrite ~ctx:(Ll_test.admit ~requests:[ (max_vals, Materialize) ] base) raw in
   p "a requested row max keeps the composed forward"
     (LL.equal (LL.unflat_lines (LL.flat_lines [ raw ])) r)
 
@@ -688,9 +705,7 @@ let training ?mask_fill ?(prefix = 2) ~seq ~d_k ~on ~block ~bwd () =
         Set.to_list y.Tensor.params
         |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
       in
-      List.iter params ~f:(fun p ->
-          Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
-      let update = Train.grad_update loss in
+      let update = training_step params loss in
       let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
       let captured = ref None in
       let ctx, routine =
@@ -709,7 +724,8 @@ let training ?mask_fill ?(prefix = 2) ~seq ~d_k ~on ~block ~bwd () =
       in
       let loss = Array.fold (Context.get_values ctx loss.Tensor.value) ~init:0. ~f:( +. ) in
       let rewritten =
-        Online_softmax.rewrite (Ir.Assignments.to_low_level update.Ir.Assignments.asgns)
+        let base, raw = raw_in update in
+        rewrite_in base raw
       in
       (loss, grads, Option.value_exn !captured, rewritten))
 
@@ -788,13 +804,12 @@ let () =
       p "auto keeps the two-pass rewrite on an unmeasured device" (Online_softmax.block () = 0);
       Tensor.unsafe_reinitialize ();
       let t = model ~seq:32 ~layers:1 ~d_k:8 ~prefix:0 () in
-      Train.set_materialized t.Tensor.value;
       let comp = Train.forward t in
       let lower auto_block =
-        Ir.Assignments.lower
+        Asgns.lower_resolved
           ~rewrite_target:{ online_softmax_auto_block = auto_block }
-          (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-          ~name:"osb_auto_probe" [] comp.Ir.Assignments.asgns
+          ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"osb_auto_probe" []
+          (Asgns.resolve_comp (LL.empty_optimize_ctx ()) comp)
       in
       let off = lower 0 and on = lower 16 in
       p "auto on a declining device lowers to the two-pass form"
@@ -858,7 +873,7 @@ let () =
       p "auto compilation has the same code structure as the explicit resolved size"
         (String.equal (Option.value_exn !captured_digest) (Option.value_exn !forced_digest)))
 
-(* --- Leg 9: declared observation across refusal sites and retained cleanup producers. --- *)
+(* --- Leg 9: observation requests across refusal sites and retained cleanup producers. --- *)
 
 let unique_writer raw ~label ~f =
   let nodes = ref [] in
@@ -909,15 +924,10 @@ let observation_model ~backward =
     else []
   in
   let comp, primary =
-    if backward then (
+    if backward then
       let%op loss = (y *. y) ++ "... | ... => 0" in
-      List.iter params ~f:(fun param ->
-          Train.set_materialized (Option.value_exn param.Tensor.diff).Tensor.grad);
-      Train.set_materialized loss.Tensor.value;
-      (Train.grad_update loss, loss.Tensor.value))
-    else (
-      Train.set_materialized y.Tensor.value;
-      (y.Tensor.forward, y.Tensor.value))
+      (training_step params loss, loss.Tensor.value)
+    else (Train.forward y, y.Tensor.value)
   in
   (y, params, comp, primary)
 
@@ -934,7 +944,7 @@ let observed_values ?(check_placement = false) ?(materialize = false)
     ?(check_rewritten = fun ~raw:_ ~rewritten:_ -> ()) ~name ~backward ~block ~expect target =
   let y, params, comp, primary = observation_model ~backward in
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty y in
-  let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+  let base, raw = raw_in comp in
   let tn = target raw in
   let with_rewrite ~on f =
     with_gates ~on ~block (fun () ->
@@ -945,7 +955,7 @@ let observed_values ?(check_placement = false) ?(materialize = false)
     ((not backward) || rowdot_writes llc = 1)
     && if block > 0 then Set.length (tiles llc) = 2 else Set.is_empty (tiles llc)
   in
-  let unobserved = with_rewrite ~on:true (fun () -> Online_softmax.rewrite raw) in
+  let unobserved = with_rewrite ~on:true (fun () -> rewrite_in base raw) in
   p
     (name ^ ": without observation the rewrite removes the writer")
     (rewrites unobserved && not (Set.mem (written unobserved) tn));
@@ -960,20 +970,21 @@ let observed_values ?(check_placement = false) ?(materialize = false)
       (Ll_test.known_non_virtual composed tn
       && Set.mem (written composed.LL.llc) tn
       && Option.equal Tn.equal_provenance (Ll_test.rejection_code composed tn) (Some Tn.Visit_cap)
-      && Option.is_none tn.Tn.memory_mode_intent
-      && not (Tn.is_observable tn));
+      && (not (Tn.Placements.is_materialize_requested composed.optimize_ctx.placements tn))
+      && not (Tn.Placements.is_observed_requested composed.optimize_ctx.placements tn));
     let folded =
       with_rewrite ~on:true (fun () ->
-          Ir.Assignments.lower composed.LL.optimize_ctx ~unoptim_ll_source:None ~ll_source:None
-            ~cd_source:None ~name:"osb_with_placement" [] comp.Ir.Assignments.asgns)
+          Asgns.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+            ~name:"osb_with_placement" []
+            (Asgns.resolve_comp composed.LL.optimize_ctx comp))
     in
     p "the fold fires with the visit-cap placement in the incoming lineage"
       (rewrites folded.LL.llc && not (Set.mem (written folded.LL.llc) tn)));
-  let run ~on ~suffix ctx =
+  let run ~on ~suffix requests =
     with_rewrite ~on (fun () ->
         let captured = ref None in
         let ctx, routine =
-          Context.compile
+          Context.compile ~requests
             ~name:("osb_" ^ name ^ suffix)
             ~kernels_transform:(fun o ->
               captured := Some o;
@@ -983,7 +994,7 @@ let observed_values ?(check_placement = false) ?(materialize = false)
         in
         (Context.run ctx routine, Option.value_exn !captured))
   in
-  let reference, _ = run ~on:false ~suffix:"_reference" (Context.decide_materialized ctx [ tn ]) in
+  let reference, _ = run ~on:false ~suffix:"_reference" (Ll_test.stored tn) in
   let want = Context.to_host reference tn in
   let want_values = Ir.Ndarray.retrieve_flat_values want in
   let want_primary = Context.get_values reference primary in
@@ -1006,18 +1017,22 @@ let observed_values ?(check_placement = false) ?(materialize = false)
           let next = Array.copy idx in
           next.(axis) <- (next.(axis) + 1) % extent;
           Float.(abs (v - Ir.Ndarray.get_as_float want next) > 1e-6)));
-  if materialize then (
-    Train.set_materialized tn;
-    p
-      (name ^ ": the node declares explicit materialization")
-      (Tn.known_non_virtual tn && Option.is_some tn.Tn.memory_mode_intent))
-  else (
-    Tn.set_observable tn;
-    p
-      (name ^ ": the node declares observation alone")
-      (Tn.is_observable tn && Option.is_none tn.Tn.memory_mode_intent));
-  let observed = with_rewrite ~on:true (fun () -> Online_softmax.rewrite raw) in
-  let ctx, executed = run ~on:true ~suffix:"_observed" ctx in
+  let request = if materialize then Tn.Materialize else Tn.Observe in
+  let requested = Ll_test.admit ~requests:[ (tn, request) ] base in
+  let placements = requested.placements in
+  p
+    (name
+    ^
+    if materialize then ": the rewrite sees storage alone"
+    else ": the rewrite sees observation alone")
+    (Bool.equal (Tn.Placements.is_materialize_requested placements tn) materialize
+    && Bool.equal (Tn.Placements.is_observed_requested placements tn) (not materialize));
+  let observed = with_rewrite ~on:true (fun () -> rewrite_in requested raw) in
+  let requests = if materialize then Ll_test.stored tn else [ (tn, Tn.Observe) ] in
+  let ctx, executed = run ~on:true ~suffix:"_observed" requests in
+  p
+    (name ^ ": the producing routine grants observation")
+    (Tn.Placements.is_observed_lineage (Context.placements ctx) tn);
   (match expect with
   | `Decline ->
       p
@@ -1106,7 +1121,7 @@ let () =
    let%op loss = (y *. y) ++ "... | ... => 0" in
    let comp = Train.grad_update loss in
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
-   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let base, raw = raw_in comp in
    let l = sum_node raw in
    let l_sq = denominator_square raw in
    let raw_stmts = LL.flat_lines [ raw ] in
@@ -1133,18 +1148,9 @@ let () =
      let run_ctx = Context.run run_ctx routine in
      Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq)
    in
-   let opt_with_comp_requests ?(materialized = []) ~name code =
-     let placements =
-       match
-         Tn.Placements.apply_requests Tn.Placements.empty
-           ~requests:comp.Ir.Assignments.placement_requests ()
-       with
-       | Ok p -> p
-       | Error r -> failwith (Sexp.to_string (Tn.Placements.sexp_of_refusal r))
-     in
-     Ll_test.optimize_in ~materialized { (LL.empty_optimize_ctx ()) with placements } ~name code
+   let ref_opt =
+     Ll_test.optimize_in ~requests:(Ll_test.stored l_sq) base ~name:"osb_reloc_ref" relocated
    in
-   let ref_opt = opt_with_comp_requests ~materialized:[ l_sq ] ~name:"osb_reloc_ref" relocated in
    let want_reloc =
      run_prelowered ~ctx:(Context.decide_materialized ctx [ l_sq ]) ~name:"osb_reloc_ref" ref_opt
    in
@@ -1152,14 +1158,14 @@ let () =
      ~f:Float.is_finite;
    p "relocated_denominator_square: the reference distinguishes a missing write"
      (Array.exists want_reloc ~f:(fun v -> Float.(abs v > 1e-5)));
-   Tn.set_observable l_sq;
+   let requested = observe base l_sq in
    let run_reloc ~block ~name =
      let rewritten =
        with_gates ~on:true ~block (fun () ->
            Online_softmax.set_backward_enabled (Some true);
-           Online_softmax.rewrite relocated)
+           rewrite_in requested relocated)
      in
-     let opt = opt_with_comp_requests ~name rewritten in
+     let opt = Ll_test.optimize_in requested ~name rewritten in
      let got = run_prelowered ~ctx ~name opt in
      (rewritten, opt, got)
    in
@@ -1187,10 +1193,9 @@ let () =
      Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100750 ~dims:(Tn.dims_array scaled) ()
        "scaled_f16"
    in
-   Tn.set_observable narrow_scaled;
    let narrowed_fwd =
      with_gates ~on:true ~block:4 (fun () ->
-         Online_softmax.rewrite (replace_node ~from:scaled ~into:narrow_scaled raw))
+         rewrite_in (observe base narrow_scaled) (replace_node ~from:scaled ~into:narrow_scaled raw))
    in
    p "narrow observed score-chain intermediate (f16 under f32): no fold"
      (Set.is_empty (tiles narrowed_fwd));
@@ -1198,11 +1203,10 @@ let () =
      Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100760 ~dims:(Tn.dims_array l_sq) ()
        "l_sq_f16"
    in
-   Tn.set_observable narrow_l_sq;
    let narrowed_bwd =
      with_gates ~on:true ~block:0 (fun () ->
          Online_softmax.set_backward_enabled (Some true);
-         Online_softmax.rewrite (replace_node ~from:l_sq ~into:narrow_l_sq raw))
+         rewrite_in (observe base narrow_l_sq) (replace_node ~from:l_sq ~into:narrow_l_sq raw))
    in
    p "narrow observed denominator square (f16 under f32): no backward fusion"
      (rowdot_writes narrowed_bwd = 0));
@@ -1210,10 +1214,9 @@ let () =
      zeroed score buffer; the fold must decline rather than recomputing [Q * K] into the tile. *)
   (Tensor.unsafe_reinitialize ();
    let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
-   Train.set_materialized y.Tensor.value;
-   let comp = y.Tensor.forward in
+   let comp = Train.forward y in
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty y in
-   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let base, raw = raw_in comp in
    let scaled = scaled_scores raw and sr = score_contraction raw in
    let raw_stmts = LL.flat_lines [ raw ] in
    let is_sr_acc stmt =
@@ -1235,19 +1238,24 @@ let () =
      ( Context.get_values run_ctx y.Tensor.value,
        Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx scaled) )
    in
-   let normal_opt = Ll_test.optimize ~materialized:[ scaled ] ~name:"osb_late_sr_normal" raw in
+   let normal_opt =
+     Ll_test.optimize_comp ~name:"osb_late_sr_normal"
+       (Asgns.with_requests (Ll_test.stored scaled) comp)
+   in
    let normal_y, _ =
      run_fwd ~ctx:(Context.decide_materialized ctx [ scaled ]) ~name:"osb_late_sr_normal" normal_opt
    in
-   let ref_opt = Ll_test.optimize ~materialized:[ scaled ] ~name:"osb_late_sr_ref" late_sr in
+   let ref_opt =
+     Ll_test.optimize_in ~requests:(Ll_test.stored scaled) base ~name:"osb_late_sr_ref" late_sr
+   in
    let want_y, want_scaled =
      run_fwd ~ctx:(Context.decide_materialized ctx [ scaled ]) ~name:"osb_late_sr_ref" ref_opt
    in
    p "late_score_accumulation: reordered output differs from the normal composed output"
      (Array.exists2_exn want_y normal_y ~f:(fun a b -> Float.(abs (a - b) > 1e-3)));
-   Tn.set_observable scaled;
-   let rewritten = with_gates ~on:true ~block:4 (fun () -> Online_softmax.rewrite late_sr) in
-   let opt = Ll_test.optimize ~name:"osb_late_sr_rewritten" rewritten in
+   let requested = observe base scaled in
+   let rewritten = with_gates ~on:true ~block:4 (fun () -> rewrite_in requested late_sr) in
+   let opt = Ll_test.optimize_in requested ~name:"osb_late_sr_rewritten" rewritten in
    let got_y, got_scaled = run_fwd ~ctx ~name:"osb_late_sr_rewritten" opt in
    p "late_score_accumulation: block fold declines on both rewritten and optimized IR"
      (Set.is_empty (tiles rewritten) && Set.is_empty (tiles opt.LL.llc));
@@ -1264,14 +1272,11 @@ let () =
      |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
    in
    let%op loss = (y *. y) ++ "... | ... => 0" in
-   List.iter params ~f:(fun param ->
-       Train.set_materialized (Option.value_exn param.Tensor.diff).Tensor.grad);
-   Train.set_materialized loss.Tensor.value;
-   let comp = Train.grad_update loss in
+   let comp = training_step params loss in
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
-   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let base, raw = raw_in comp in
    let l = sum_node raw and l_sq = denominator_square raw in
-   Train.set_materialized l;
+   let base = Ll_test.admit ~requests:(Ll_test.stored l) base in
    let ctx = Context.set_values ctx l (Array.create ~len:(Tn.num_elems l) 1.) in
    let raw_stmts = LL.flat_lines [ raw ] in
    let l_sq_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) l_sq) in
@@ -1301,7 +1306,9 @@ let () =
        Context.get_values run_ctx l,
        grads )
    in
-   let ref_opt = Ll_test.optimize ~materialized:[ l_sq ] ~name:"osb_pre_init_ref" pre_init in
+   let ref_opt =
+     Ll_test.optimize_in ~requests:(Ll_test.stored l_sq) base ~name:"osb_pre_init_ref" pre_init
+   in
    let want_l_sq, want_l, want_grads =
      run_bwd ~ctx:(Context.decide_materialized ctx [ l_sq ]) ~name:"osb_pre_init_ref" ref_opt
    in
@@ -1311,13 +1318,13 @@ let () =
      want_l_sq
      (Array.create ~len:(Array.length want_l_sq) 1.)
      ~tol:(fun _ -> 1e-5);
-   Tn.set_observable l_sq;
+   let requested = observe base l_sq in
    let rewritten =
      with_gates ~on:true ~block:0 (fun () ->
          Online_softmax.set_backward_enabled (Some true);
-         Online_softmax.rewrite pre_init)
+         rewrite_in requested pre_init)
    in
-   let opt = Ll_test.optimize ~name:"osb_pre_init_rewritten" rewritten in
+   let opt = Ll_test.optimize_in requested ~name:"osb_pre_init_rewritten" rewritten in
    let got_l_sq, _, got_grads = run_bwd ~ctx ~name:"osb_pre_init_rewritten" opt in
    p "pre_init_denominator_square: backward fusion declines and keeps the writer"
      (rowdot_writes rewritten = 0
@@ -1342,12 +1349,9 @@ let () =
      |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
    in
    let%op loss = (y *. y) ++ "... | ... => 0" in
-   List.iter params ~f:(fun param ->
-       Train.set_materialized (Option.value_exn param.Tensor.diff).Tensor.grad);
-   Train.set_materialized loss.Tensor.value;
-   let comp = Train.grad_update loss in
+   let comp = training_step params loss in
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
-   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
+   let base, raw = raw_in comp in
    let scaled = scaled_scores raw in
    let scaled_grad_label = Test_utils.Node_lookup.stable_name scaled ^ ".grad" in
    let zero_tn =
@@ -1385,20 +1389,22 @@ let () =
      in
      (Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx fill_f16), grads)
    in
-   let ref_opt = Ll_test.optimize ~materialized:[ fill_f16 ] ~name:"osb_sub_f16_ref" raw_f16 in
+   let ref_opt =
+     Ll_test.optimize_in ~requests:(Ll_test.stored fill_f16) base ~name:"osb_sub_f16_ref" raw_f16
+   in
    let want_fill, want_grads =
      run_sub ~ctx:(Context.decide_materialized ctx [ fill_f16 ]) ~name:"osb_sub_f16_ref" ref_opt
    in
    p_close "substituted_f16_fill: materialized f16 fill rounds 2049. to 2048." want_fill
      (Array.create ~len:(Array.length want_fill) 2048.)
      ~tol:(fun _ -> 1e-5);
-   Tn.set_observable fill_f16;
+   let requested = observe base fill_f16 in
    let rewritten =
      with_gates ~on:true ~block:0 (fun () ->
          Online_softmax.set_backward_enabled (Some true);
-         Online_softmax.rewrite raw_f16)
+         rewrite_in requested raw_f16)
    in
-   let opt = Ll_test.optimize ~name:"osb_sub_f16_rewritten" rewritten in
+   let opt = Ll_test.optimize_in requested ~name:"osb_sub_f16_rewritten" rewritten in
    let got_fill, got_grads = run_sub ~ctx ~name:"osb_sub_f16_rewritten" opt in
    p "substituted_f16_fill: backward fusion applies and keeps the observed fill"
      (rowdot_writes rewritten = 1
@@ -1454,7 +1460,9 @@ let () =
        in
        let tag = "substituted_byte_" ^ variant in
        let ref_opt =
-         Ll_test.optimize ~materialized:[ byte_zero ] ~name:("osb_" ^ tag ^ "_ref") raw_byte
+         Ll_test.optimize_in ~requests:(Ll_test.stored byte_zero) base
+           ~name:("osb_" ^ tag ^ "_ref")
+           raw_byte
        in
        let want_zero, want_grads =
          run_byte
@@ -1464,13 +1472,13 @@ let () =
        in
        p_close (tag ^ ": composed byte fill overwrites prefill 7. to 0.") want_zero [| 0. |]
          ~tol:(fun _ -> 1e-5);
-       Tn.set_observable byte_zero;
+       let requested = observe base byte_zero in
        let rewritten =
          with_gates ~on:true ~block:0 (fun () ->
              Online_softmax.set_backward_enabled (Some true);
-             Online_softmax.rewrite raw_byte)
+             rewrite_in requested raw_byte)
        in
-       let opt = Ll_test.optimize ~name:("osb_" ^ tag ^ "_rewritten") rewritten in
+       let opt = Ll_test.optimize_in requested ~name:("osb_" ^ tag ^ "_rewritten") rewritten in
        let got_zero, got_grads = run_byte ~ctx ~name:("osb_" ^ tag ^ "_rewritten") opt in
        p
          (tag ^ ": backward fusion applies and keeps the observed byte zero writer")
@@ -1488,13 +1496,16 @@ let () =
              (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.))))));
   Tensor.unsafe_reinitialize ();
   let t = model ~seq:12 ~layers:2 ~d_k:8 ~prefix:0 () in
-  let raw = Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns in
+  let base, raw = raw_in t.Tensor.forward in
   let first_max =
     List.find_map_exn (LL.flat_lines [ raw ]) ~f:(fun stmt ->
         Set.find (written stmt) ~f:(label_is "max_vals"))
   in
-  Tn.set_observable first_max;
-  let rewritten = with_gates ~on:true ~block:4 (fun () -> Ir.Rewrites.apply raw) in
+  let requested = observe base first_max in
+  let rewritten =
+    with_gates ~on:true ~block:4 (fun () ->
+        Ir.Rewrites.apply ~intent_root:(intent_root requested) raw)
+  in
   p "one observed attention leaves a sibling fold eligible through the tier fixpoint"
     (Set.length (tiles rewritten) = 2
     && scans_of rewritten = 1
@@ -1515,10 +1526,10 @@ let () =
       ((not (Set.mem (written folded) tn)) && Set.mem (written protected) tn)
   in
   let _, _, comp, _ = observation_model ~backward:false in
-  let raw = Ir.Assignments.to_low_level comp.asgns in
+  let _, raw = raw_in comp in
   let tn = labelled "softmax" raw in
   let composed =
-    with_gates ~on:false ~block:4 (fun () -> with_visit_cap (fun () -> inspect comp.asgns))
+    with_gates ~on:false ~block:4 (fun () -> with_visit_cap (fun () -> inspect comp))
   in
   with_gates ~on:true ~block:4 (fun () ->
       check raw ~name:"row_max" (labelled "max_vals" raw);
@@ -1527,8 +1538,9 @@ let () =
       check raw ~name:"masked_scores" (labelled "where" raw);
       check raw ~name:"scaled_scores" (scaled_scores raw);
       let lower indices asgns =
-        Ir.Assignments.lower composed.LL.optimize_ctx ~unoptim_ll_source:None ~ll_source:None
-          ~cd_source:None ~name:"osb_unread_slice" indices asgns
+        Asgns.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+          ~name:"osb_unread_slice" indices
+          (Asgns.resolve_comp composed.LL.optimize_ctx { comp with asgns })
       in
       let folded = lower [] comp.asgns in
       (* Once the fetch disappears, only the resolved placement protects the probabilities. *)
@@ -1548,7 +1560,7 @@ let () =
         && (not (Set.mem (written protected.source) array))
         && Set.mem (written protected.source) tn));
   let _, _, comp, _ = observation_model ~backward:true in
-  let raw = Ir.Assignments.to_low_level comp.asgns in
+  let _, raw = raw_in comp in
   with_gates ~on:true ~block:0 (fun () ->
       Online_softmax.set_backward_enabled (Some true);
       check raw ~name:"probability_gradient" (labelled "softmax.grad" raw);

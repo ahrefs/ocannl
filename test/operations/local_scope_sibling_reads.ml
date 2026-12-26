@@ -98,12 +98,14 @@ let every_read_bound name (llc : LL.t) =
     (count_scalar llc ~f:(function LL.Get_local _ -> true | _ -> false) >= 1
     && Option.is_none (LL.unbound_local_violation llc))
 
+let io_requests ~w ~outs = (w, Ir.Tnode.Materialize) :: List.concat_map outs ~f:stored
+
 (* Runs [llc] with [virtuals] virtual, then again with them materialized, seeding [w] and reading
    [outs]. Materialized, a virtual's prefill is the harness's: off the zero init and per cell. *)
 let both_arms ~name ~virtuals ~w ~outs llc =
-  List.iter (w :: outs) ~f:materialize;
+  let requests = io_requests ~w ~outs in
   let seed = (w, weights) :: List.map outs ~f:(fun o -> (o, blank n)) in
-  let o = optimize ~name llc in
+  let o = optimize ~requests ~name llc in
   List.iter virtuals ~f:(fun v ->
       p
         (Stdlib.Format.asprintf "%s: %a virtualizes" name Ir.Tnode.Debug_name.pp
@@ -111,7 +113,7 @@ let both_arms ~name ~virtuals ~w ~outs llc =
         (known_virtual o v));
   let got = execute ~name o ~seed ~read:outs in
   let mat_name = name ^ "_mat" in
-  let mat = optimize ~materialized:virtuals ~name:mat_name llc in
+  let mat = optimize ~requests ~materialized:virtuals ~name:mat_name llc in
   List.iter virtuals ~f:(fun v ->
       p
         (Stdlib.Format.asprintf "%s: %a stays a buffer" mat_name Ir.Tnode.Debug_name.pp
@@ -247,8 +249,7 @@ let row_hoisted () =
 let row_unrolled () =
   let name = "lsr_unrolled" in
   let llc, w, _, outs = hoisted_program name in
-  List.iter (w :: outs) ~f:materialize;
-  let o = optimize ~name llc in
+  let o = optimize ~requests:(io_requests ~w ~outs) ~name llc in
   let axis = List.hd_exn (List.hd_exn (nest_paths o.LL.llc)) in
   let unrolled = Sched.apply [ Sched.Unroll { axis; materialize = true } ] o in
   p (name ^ ": the loop is gone") (not (binds_loop axis unrolled.LL.llc));
@@ -273,8 +274,6 @@ let row_discarded () =
   let name = "lsr_discarded" in
   let a = mk ~dims:[| 1 |] (name ^ "_a") and b = mk ~dims:[| 1 |] (name ^ "_b") in
   let out = mk ~dims:[| 1 |] (name ^ "_out") in
-  List.iter [ a; b ] ~f:virtualize;
-  materialize out;
   let cell = [| fixed 0 |] in
   let raw =
     LL.unflat_lines
@@ -292,7 +291,7 @@ let row_discarded () =
             (LL.Binop (Ops.Arg1, (c 5., single), (LL.Get_local ib, single))))
          (scope ~orig_indices:cell ~id:ib b (add (LL.Get_local ia) (c 1.))))
   in
-  let o = optimize_scoped ~name ~raw scoped in
+  let o = optimize_scoped ~requests:(inlined a @ inlined b @ stored out) ~name ~raw scoped in
   let got = execute ~name o ~seed:[ (out, blank 1) ] ~read:[ out ] in
   p (name ^ ": the discarded read leaves the order alone") (same got [ [| 11. |] ])
 

@@ -10,12 +10,14 @@ let check name build =
       let x = Tensor.term_init [| 2.; 8.; 4.; -2. |] ~grad_spec:Prohibit_grad () in
       let y = Tensor.term_init [| 4.; 2.; 4.; 8. |] ~grad_spec:Prohibit_grad () in
       let curried, uncurried, infix, explicit = build x y in
-      List.iter [ curried; uncurried; infix; explicit ] ~f:(fun t ->
-          Train.set_materialized t.Tensor.value);
+      let requests =
+        List.concat_map [ curried; uncurried; infix; explicit ] ~f:(fun t ->
+            [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ])
+      in
       let combined =
         TDSL.O.(( + ) ~label:[ "op_binary_" ^ name ] (curried + uncurried + infix) explicit)
       in
-      let ctx = Train.forward_once (Context.cpu ()) combined in
+      let ctx = Train.forward_once ~requests (Context.cpu ()) combined in
       let values t = Context.get_values ctx t.Tensor.value in
       let want = values infix in
       List.iter

@@ -58,8 +58,14 @@ let () =
   let%op v = m + 1 in
   let%op u = h + 3 in
   let%op out = v *. u in
-  Train.set_materialized m.Tensor.value;
-  let ctx = Train.forward_once (Context.cpu ()) out in
+  let comp = Train.forward out in
+  let run ~name requests =
+    let ctx, routine = Context.compile ~name ~requests (Context.cpu ()) comp IDX.empty in
+    Context.run ctx routine
+  in
+  let ctx =
+    run ~name:"oq_observed" [ (m.value, Materialize); (m.value, Observe); (v.value, Observe) ]
+  in
   p "h is placed Local by the pipeline" (is_mode Tn.Local ctx h);
   p "m is materialized" (is_mode Tn.On_device ctx m);
   p "v and u are virtual" (is_mode Tn.Virtual ctx v && is_mode Tn.Virtual ctx u);
@@ -101,12 +107,11 @@ let () =
   let w2 = TDSL.param ~value:2. "oq_w2" ~output_dims:[ 2 ] () in
   let%op d = (w1 *. w2) + w1 in
   let%op dy = d *. 3 in
-  let dctx = Train.forward_once (Context.cpu ()) dy in
+  let dctx = Train.forward_once ~requests:[ (d.value, Observe) ] (Context.cpu ()) dy in
   p "the diamond's d is virtual" (is_mode Tn.Virtual dctx d);
   p "d over its two present leaves is recomputable"
     (match obs dctx d with Recomputable -> true | _ -> false);
   let w3 = TDSL.param ~value:3. "oq_w3" ~output_dims:[ 2 ] () in
-  Train.set_materialized w3.Tensor.value;
   p "a materialized node absent from the context needs a context"
     (match obs dctx w3 with Needs_context [ l ] -> Tn.equal l w3.value | _ -> false);
   show dctx "w3" w3;
@@ -149,6 +154,7 @@ let () =
   Utils.with_stated_config
     [ ("strict_observation_requests", "true") ]
     (fun () ->
+      let ctx = run ~name:"oq_unobserved" [ (m.value, Materialize) ] in
       (* Existing contexts: structural/availability verdicts MUST take precedence over
          Not_observed. *)
       p "strict: Unobservable_local (root) keeps precedence over Not_observed"
@@ -168,7 +174,7 @@ let () =
       (* Unrequested Stored and Recomputable nodes become Not_observed. *)
       p "strict: unrequested Recomputable v becomes Not_observed"
         (match obs ctx v with Not_observed -> true | _ -> false);
-      p "strict: unrequested Stored m (legacy Train.set_materialized only) becomes Not_observed"
+      p "strict: unrequested Stored m (Materialize alone) becomes Not_observed"
         (match obs ctx m with Not_observed -> true | _ -> false);
       p "strict: observability_tag for Not_observed is <not-observed>"
         (Option.equal String.equal (Context.observability_tag (obs ctx m)) (Some "<not-observed>"));
@@ -497,7 +503,6 @@ let () =
     let%op mt = [ 1.; 2. ] + [ 10.; 20. ] in
     let%op mv = [ 0.; 0. ] + [ 0.; 0. ] in
     let%op mo = [ 0.; 0. ] + [ 0.; 0. ] in
-    Train.set_materialized mo.Tensor.value;
     let src = Train.forward_once (make_ctx ()) mt in
     let dst = Train.forward_once (make_ctx ()) mt in
     let dst = Context.copy ~into_merge_buffer:Copy ~src ~dst mt.Tensor.value in
@@ -509,7 +514,11 @@ let () =
     let consumer =
       { consumer with asgns = Ir.Assignments.Block_comment ("oq_merge_" ^ tag, consumer.asgns) }
     in
-    let ctx, routine = Context.compile dst consumer IDX.empty in
+    let ctx, routine =
+      Context.compile
+        ~requests:[ (mo.value, Materialize); (mo.value, Observe) ]
+        dst consumer IDX.empty
+    in
     let ctx = Context.run ctx routine in
     p (tag ^ ": the merge reader mv is virtual") (is_mode Tn.Virtual ctx mv);
     p

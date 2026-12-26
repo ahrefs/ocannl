@@ -605,10 +605,12 @@ let () =
         let g = TDSL.param "g" ~output_dims:[ 4 ] () in
         let b = TDSL.param "b" ~output_dims:[ 4 ] () in
         let%op loss = lay2 ~gamma:g ~beta:b (lay1 x) ++ "...|... => 0" in
-        Set.iter loss.Tensor.params ~f:(fun t ->
-            Option.iter t.Tensor.diff ~f:(fun d -> Ocannl.Train.set_materialized d.Tensor.grad));
-        let ctx = Ocannl.Train.update_once (Context.auto ()) loss in
         let params = Set.to_list loss.Tensor.params in
+        let requests =
+          List.filter_map params ~f:(fun t ->
+              Option.map t.Tensor.diff ~f:(fun d -> (d.Tensor.grad, Ir.Tnode.Materialize)))
+        in
+        let ctx = Ocannl.Train.update_once ~requests (Context.auto ()) loss in
         let values t = Array.to_list (Context.get_values ctx t.Tensor.value) in
         let grads t =
           Option.value_map t.Tensor.diff ~default:[] ~f:(fun d ->

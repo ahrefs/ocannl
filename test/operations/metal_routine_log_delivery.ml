@@ -41,13 +41,12 @@ let count ~label = List.length (store_lines ~label)
 let logged_stores ~first_id ~label =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk (label ^ "_src") and x = mk label in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i n (Ll_test.set_at x at (Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.)))
   in
-  let o = Ll_test.optimize ~materialized:[ a; x ] ~name:label llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:[ a; x ] ~name:label llc in
   (o, a, x)
 
 (* The context after the run and its [sync], with the values the routine stored and the ones it

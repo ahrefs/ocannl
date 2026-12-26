@@ -170,14 +170,16 @@ row_max: without observation the rewrite removes the writer: true
 row_max: the reference has finite values: true
 row_max: the reference distinguishes a missing write: true
 row_max: the reference varies along every non-singleton axis: true
-row_max: the node declares observation alone: true
+row_max: the rewrite sees observation alone: true
+row_max: the producing routine grants observation: true
 row_max: the rewrite declines and keeps the writer: true
 row_max: host read matches the materialized composed computation: true
 row_sum: without observation the rewrite removes the writer: true
 row_sum: the reference has finite values: true
 row_sum: the reference distinguishes a missing write: true
 row_sum: the reference varies along every non-singleton axis: true
-row_sum: the node declares observation alone: true
+row_sum: the rewrite sees observation alone: true
+row_sum: the producing routine grants observation: true
 row_sum: the rewrite declines and keeps the writer: true
 row_sum: host read matches the materialized composed computation: true
 probabilities: without observation the rewrite removes the writer: true
@@ -186,14 +188,16 @@ the fold fires with the visit-cap placement in the incoming lineage: true
 probabilities: the reference has finite values: true
 probabilities: the reference distinguishes a missing write: true
 probabilities: the reference varies along every non-singleton axis: true
-probabilities: the node declares observation alone: true
+probabilities: the rewrite sees observation alone: true
+probabilities: the producing routine grants observation: true
 probabilities: the rewrite declines and keeps the writer: true
 probabilities: host read matches the materialized composed computation: true
 masked_scores: without observation the rewrite removes the writer: true
 masked_scores: the reference has finite values: true
 masked_scores: the reference distinguishes a missing write: true
 masked_scores: the reference varies along every non-singleton axis: true
-masked_scores: the node declares observation alone: true
+masked_scores: the rewrite sees observation alone: true
+masked_scores: the producing routine grants observation: true
 masked_scores: the rewrite applies on the executed routine and keeps the writer: true
 masked_scores: the full score-chain writer chain stays in place: true
 masked_scores: host read matches the materialized composed computation: true
@@ -202,7 +206,8 @@ scaled_scores: without observation the rewrite removes the writer: true
 scaled_scores: the reference has finite values: true
 scaled_scores: the reference distinguishes a missing write: true
 scaled_scores: the reference varies along every non-singleton axis: true
-scaled_scores: the node declares explicit materialization: true
+scaled_scores: the rewrite sees storage alone: true
+scaled_scores: the producing routine grants observation: true
 scaled_scores: the rewrite applies on the executed routine and keeps the writer: true
 scaled_scores: upstream writers stay while unobserved masked scores are removed: true
 scaled_scores: host read matches the materialized composed computation: true
@@ -211,14 +216,16 @@ probability_gradient: without observation the rewrite removes the writer: true
 probability_gradient: the reference has finite values: true
 probability_gradient: the reference distinguishes a missing write: true
 probability_gradient: the reference varies along every non-singleton axis: true
-probability_gradient: the node declares observation alone: true
+probability_gradient: the rewrite sees observation alone: true
+probability_gradient: the producing routine grants observation: true
 probability_gradient: the rewrite declines and keeps the writer: true
 probability_gradient: host read matches the materialized composed computation: true
 denominator_square: without observation the rewrite removes the writer: true
 denominator_square: the reference has finite values: true
 denominator_square: the reference distinguishes a missing write: true
 denominator_square: the reference varies along every non-singleton axis: true
-denominator_square: the node declares observation alone: true
+denominator_square: the rewrite sees observation alone: true
+denominator_square: the producing routine grants observation: true
 denominator_square: the rewrite applies on the executed routine and keeps the writer: true
 denominator_square: denominator square stays while unobserved negated exponentials are removed: true
 denominator_square: host read matches the materialized composed computation: true
@@ -235,7 +242,8 @@ denominator_square_folded: without observation the rewrite removes the writer: t
 denominator_square_folded: the reference has finite values: true
 denominator_square_folded: the reference distinguishes a missing write: true
 denominator_square_folded: the reference varies along every non-singleton axis: true
-denominator_square_folded: the node declares observation alone: true
+denominator_square_folded: the rewrite sees observation alone: true
+denominator_square_folded: the producing routine grants observation: true
 denominator_square_folded: the rewrite applies on the executed routine and keeps the writer: true
 denominator_square_folded: denominator square stays while unobserved negated exponentials are removed: true
 denominator_square_folded: host read matches the materialized composed computation: true

@@ -8,7 +8,6 @@ let run ~n ~hoisted =
   let source = Array.init n ~f:(fun i -> Float.of_int (i + 1)) in
   let changed = Array.map source ~f:(fun x -> x +. 100.) in
   let x = TDSL.ndarray source ~label:[ "literal" ] ~output_dims:[ n ] () in
-  Train.set_materialized x.Tensor.value;
   let early = Context.auto () in
   let early_refused =
     match Context.set_values early x.Tensor.value changed with
@@ -44,6 +43,7 @@ let run ~n ~hoisted =
   in
   let ctx, routine =
     Context.compile
+      ~requests:[ (x.Tensor.value, Materialize) ]
       ~name:(Printf.sprintf "literal_%d_%s" n (if hoisted then "hoisted" else "materialized"))
       ~lowered_transform:(fun o -> [ transform o ])
       (Context.auto ()) (Train.forward y) Ir.Indexing.Empty

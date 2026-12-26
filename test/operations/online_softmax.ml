@@ -93,15 +93,19 @@ let model ?mask_fill ~layers ~d_k ~prefix () =
       let%op y = x + block ~train_step:None ~mask x in
       y)
 
-(* The optimized lowering of [t]'s forward code, re-lowered in a fresh lineage after the run (the
-   gh-343 recipe: [forward_once] first assembles the forward and settles memory modes). *)
+module Asgns = Ir.Assignments
+
+let gradient_storage params =
+  List.map params ~f:(fun p -> ((Option.value_exn p.Tensor.diff).Tensor.grad, Tn.Materialize))
+
+(* The optimized lowering of [t] in a fresh lineage after [forward_once]. *)
 let inspect (t : Tensor.t) : LL.optimized =
   let optim_ctx =
     LL.decide_search (LL.empty_optimize_ctx ())
       [ (t.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
-  Ir.Assignments.lower optim_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-    ~name:"probe" [] t.Tensor.forward.Ir.Assignments.asgns
+  Asgns.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"probe" []
+    (Asgns.resolve_comp optim_ctx t.Tensor.forward)
 
 let is_scan = function LL.Scan_loop _ -> true | _ -> false
 let scans_of (llc : LL.t) = Ll_test.count_stmt ~f:is_scan llc
@@ -118,7 +122,11 @@ let square_buffers ?(extent = seq) (o : LL.optimized) =
 type run = { values : float array; optimized : LL.optimized; raw : LL.t }
 
 (* The raw lowering of [t]'s forward code, ahead of the rewrite tier. *)
-let raw (t : Tensor.t) : LL.t = Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns
+let raw_comp comp =
+  let resolved = Asgns.resolve_comp (LL.empty_optimize_ctx ()) comp in
+  Asgns.to_low_level ~placements:(Asgns.resolved_placements resolved) (Asgns.resolved_code resolved)
+
+let raw (t : Tensor.t) = raw_comp t.forward
 
 (* Build and run the forward of [model ()] with the rewrite [on] or off. *)
 let forward ?mask_fill ~on ~layers ~d_k ~prefix () =
@@ -217,8 +225,7 @@ let train ~on =
     Set.to_list y.Tensor.params
     |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
   in
-  List.iter params ~f:(fun p -> Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
-  let ctx = Train.update_once (Context.auto ()) loss in
+  let ctx = Train.update_once ~requests:(gradient_storage params) (Context.auto ()) loss in
   let grads =
     List.map params ~f:(fun p ->
         ( Test_utils.Node_lookup.stable_name p.Tensor.value,
@@ -271,11 +278,8 @@ let () =
     let x = mkx "x" and nn = mkn "n" and e = mke "e" in
     (* An auxiliary chain off the same max that never reaches a sum. *)
     let n2 = mk "n2" and e2 = mk "e2" in
-    List.iter [ n2; e2 ] ~f:B.materialize;
     let m = mkm "m" and y = mk1 "y" and l = mkl "l" in
-    List.iter [ x; nn; e; m; y; l ] ~f:B.materialize;
     let v = mk1 "v" in
-    B.virtualize v;
     (* A value reduction fed through a long elementwise chain from the probabilities. *)
     let width = 3 in
     let pp = mk "p" and ws = List.init 10 ~f:(fun k -> mk ("w" ^ Int.to_string k)) in
@@ -283,7 +287,6 @@ let () =
     let out = B.node_factory ~first_id:48700 ~dims:[| width |] () "out" in
     (* A target whose cell is [t + j]: distinct (t, j) pairs collide. *)
     let out2 = B.node_factory ~first_id:48701 ~dims:[| n + width - 1 |] () "out2" in
-    List.iter ((pp :: ws) @ [ vals; out; out2 ]) ~f:B.materialize;
     let op o args = LL.apply_op o args in
     let cell tn = B.get tn [| B.fixed 0 |] in
     let stmt = function
@@ -486,7 +489,7 @@ let () =
      drops the NaN against [-inf] and then meets a genuinely all-masked step, whose branch must not
      overwrite the poison the NaN left in the normalizer. *)
   let normalizer label scores (llc, x, l) =
-    let o = B.optimize ~name:label llc in
+    let o = B.optimize ~requests:((x, Materialize) :: B.stored l) ~name:label llc in
     (List.hd_exn (B.execute ~name:label o ~seed:[ (x, scores); (l, [| B.sentinel |]) ] ~read:[ l ])).(
     0)
   in
@@ -686,8 +689,7 @@ let training ?mask_fill ?(layers = 1) ?(prefix = 2) ~d_k ~on ~bwd () =
     Set.to_list y.Tensor.params
     |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
   in
-  List.iter params ~f:(fun p -> Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
-  let update = Train.grad_update loss in
+  let update = Train.grad_update loss |> Asgns.with_requests (gradient_storage params) in
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
   let captured = ref None in
   let raw_ctx, raw_routine =
@@ -716,15 +718,16 @@ let training ?mask_fill ?(layers = 1) ?(prefix = 2) ~d_k ~on ~bwd () =
   let again = read (Context.run ctx routine) in
   let lower () =
     ignore
-      (Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
-         ~cd_source:None ~name:"probe_step" [] update.Ir.Assignments.asgns
+      (Asgns.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+         ~name:"probe_step" []
+         (Asgns.resolve_comp (LL.empty_optimize_ctx ()) update)
         : LL.optimized)
   in
   lower ();
   let h1, m1 = LL.analysis_cache_stats () in
   lower ();
   let h2, m2 = LL.analysis_cache_stats () in
-  let raw_step = Ir.Assignments.to_low_level update.Ir.Assignments.asgns in
+  let raw_step = raw_comp update in
   reset_gates ();
   if on_gpu then Context.release raw_ctx;
   Context.release ctx;
@@ -1006,9 +1009,7 @@ let leaf ?(prec = Ir.Ops.single) ?(fill = Float.neg_infinity) ?(tied = false)
   let leaves = if tied then [ q; v ] else [ q; k; v ] in
   (* Materialized, so that a leaf is uploaded rather than inlined into the code as a small constant:
      the finite differences change its values between builds. *)
-  List.iter leaves ~f:(fun t ->
-      Train.set_materialized t.Tensor.value;
-      Train.set_materialized (Option.value_exn t.Tensor.diff).Tensor.grad);
+  let requests = List.map leaves ~f:(fun t -> (t.Tensor.value, Tn.Materialize)) in
   let captured = ref None in
   let ctx =
     if grads then
@@ -1016,6 +1017,7 @@ let leaf ?(prec = Ir.Ops.single) ?(fill = Float.neg_infinity) ?(tied = false)
       let ctx = Context.auto () in
       let ctx, routine =
         Context.compile
+          ~requests:(requests @ gradient_storage leaves)
           ~kernels_transform:(fun o ->
             captured := Some o;
             Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
@@ -1023,7 +1025,7 @@ let leaf ?(prec = Ir.Ops.single) ?(fill = Float.neg_infinity) ?(tied = false)
           ctx update Ir.Indexing.Empty
       in
       Context.run ctx routine
-    else Train.forward_once (Context.auto ()) loss
+    else Train.forward_once ~requests (Context.auto ()) loss
   in
   let lgrads =
     if grads then
@@ -1170,7 +1172,6 @@ let () =
   let a = position "softmax.grad" in
   let dp = Option.value_exn (target (List.nth_exn stmts a)) in
   let probe = Ll_test.node_factory ~first_id:100200 ~dims:[| 1 |] () "probe" in
-  Ll_test.materialize probe;
   let extra_read =
     LL.Set
       {

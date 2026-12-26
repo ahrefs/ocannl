@@ -1,4 +1,4 @@
-(* Gradients carry observation intent ([Tnode.set_observable]) instead of a [Never_virtual] request
+(* [Train.grad_update] requests [Observe] for gradients, leaving their placement open
    (docs/design/context-scoped-memory-modes.md, Never_virtual audit). This pins the per-lineage
    placement a parameter gradient gets in the archetypal flows:
 
@@ -12,8 +12,8 @@
    does for a cross-routine gradient without any materialization hint.
 
    3. Split flow via [Train.to_routine]: written-not-read nodes are guessed as outputs and get
-   [set_materialized], so the gradient is [On_device] by declared intent and readable across
-   routines and from the host.
+   [Materialize] requests, so the gradient is [On_device] and readable across routines and from the
+   host.
 
    4. Saliency (gh-ocannl-1743): a differentiable input that is NOT a parameter ([Require_grad]
    leaf) gets the same observation intent, so its gradient -- which no backprop code reads -- is
@@ -57,7 +57,6 @@ let fused () =
   let%op l = { p = [ 2.; 3. ] } *. { xin = [ 4.; 5. ] } in
   let update = Train.grad_update l in
   let%op learning_rate = 0.1 in
-  Train.every_non_literal_materialized learning_rate;
   let sgd = Train.sgd_update ~learning_rate l in
   let ctx = Train.init_params ctx IDX.empty l in
   let ctx, routine = Train.to_routine ctx IDX.empty (Asgns.sequence [ update; sgd ]) in
@@ -73,7 +72,6 @@ let split_raw () =
   let%op l = { q = [ 2.; 3. ] } *. { yin = [ 4.; 5. ] } in
   let update = Train.grad_update l in
   let%op learning_rate = 0.1 in
-  Train.every_non_literal_materialized learning_rate;
   let sgd = Train.sgd_update ~learning_rate l in
   let q = param_by_label l "q" in
   try
@@ -94,7 +92,6 @@ let split_to_routine () =
   let%op l = { r = [ 2.; 3. ] } *. { zin = [ 4.; 5. ] } in
   let update = Train.grad_update l in
   let%op learning_rate = 0.1 in
-  Train.every_non_literal_materialized learning_rate;
   let sgd = Train.sgd_update ~learning_rate l in
   let ctx = Train.init_params ctx IDX.empty l in
   let gu_ctx, gu_routine = Train.to_routine ctx IDX.empty update in

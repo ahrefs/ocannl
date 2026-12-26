@@ -560,12 +560,13 @@ let%expect_test "Very big tensor" =
     TDSL.range_of_shape ~batch_dims:[ 6 ] ~input_dims:[ 7; 8; 9 ] ~output_dims:[ 10; 11 ] ()
   in
   let%op hoo = (hey * (1 + 1)) - 10 in
-  Train.set_materialized hey.value;
-  let ctx = Train.forward_once ctx hoo in
+  let ctx =
+    Train.forward_once ~requests:[ (hey.value, Materialize); (hey.value, Observe) ] ctx hoo
+  in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx hey;
   [%expect
     {|
-    HERE: test/operations/hello_world_op.ml:565:21
+    HERE: test/operations/hello_world_op.ml:566:21
     ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
     │[0]: r6x10x11x7x8x9 shape 0:6|3:7,4:8,5:9->1:10,2:11                                                                                                                                   │
     │┌──────┬─────────────────────────────────────────┬─────────────────────────────────────────┬──────┬─────────────────────────────────────────┬─────────────────────────────────────────┐│
@@ -703,7 +704,7 @@ let%expect_test "Very big tensor" =
   (* Disable line wrapping for viewing the output. In VSCode: `View: Toggle Word Wrap`. *)
   [%expect
     {|
-    HERE: test/operations/hello_world_op.ml:702:21
+    HERE: test/operations/hello_world_op.ml:703:21
     ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
     │[6]: -_hoo shape 0:6|1:10,2:11                                                                                                                                                         │
     │┌──────┬─────────────────────────────────────────┬─────────────────────────────────────────┬──────┬─────────────────────────────────────────┬─────────────────────────────────────────┐│
@@ -725,16 +726,28 @@ let%expect_test "Embed self id" =
   let%op hey = embed_self_id () in
   let%op hoo = embed_self_id () in
   let%op bar = hoo + hey + embed_self_id () in
-  Train.set_materialized hey.value;
-  Train.set_materialized hoo.value;
-  Train.set_materialized bar.value;
-  let ctx = Train.forward_once ctx bar in
+  (* The tree also prints the two anonymous children of [bar]. *)
+  let children =
+    List.map bar.children ~f:(fun child -> (child.Tensor.subtensor.value, Ir.Tnode.Observe))
+  in
+  let ctx =
+    Train.forward_once
+      ~requests:
+        (children
+        @ [
+            (hey.value, Materialize);
+            (hey.value, Observe);
+            (hoo.value, Materialize);
+            (hoo.value, Observe);
+          ])
+      ctx bar
+  in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx hey;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx hoo;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx bar;
   [%expect
     {|
-    HERE: test/operations/hello_world_op.ml:732:21
+    HERE: test/operations/hello_world_op.ml:745:21
     ┌─────────────────────────┐
     │[0]: !@self_id shape 0:1 │
     │┌┬──────┐                │
@@ -743,7 +756,7 @@ let%expect_test "Embed self id" =
     │││ 0.00 │                │
     │└┴──────┘                │
     └─────────────────────────┘
-    HERE: test/operations/hello_world_op.ml:733:21
+    HERE: test/operations/hello_world_op.ml:746:21
     ┌─────────────────────────┐
     │[1]: !@self_id shape 0:1 │
     │┌┬──────┐                │
@@ -752,7 +765,7 @@ let%expect_test "Embed self id" =
     │││ 1.00 │                │
     │└┴──────┘                │
     └─────────────────────────┘
-    HERE: test/operations/hello_world_op.ml:734:21
+    HERE: test/operations/hello_world_op.ml:747:21
     ┌─────────────────────┐
     │[4]: +_bar shape 0:1 │
     │┌┬──────┐            │
@@ -765,7 +778,7 @@ let%expect_test "Embed self id" =
   Train.printf_tree ~here:[%here] ctx bar;
   [%expect
     {|
-    HERE: test/operations/hello_world_op.ml:765:26
+    HERE: test/operations/hello_world_op.ml:778:26
                    #4 +_bar
                     3.00
              #3 +            │#2 !@self_id

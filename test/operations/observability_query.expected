@@ -31,7 +31,7 @@ strict: Needs_context keeps precedence over Not_observed: true
 strict: Not_computed keeps precedence over Not_observed: true
 strict: Host_init remains readable under strict mode: true
 strict: unrequested Recomputable v becomes Not_observed: true
-strict: unrequested Stored m (legacy Train.set_materialized only) becomes Not_observed: true
+strict: unrequested Stored m (Materialize alone) becomes Not_observed: true
 strict: observability_tag for Not_observed is <not-observed>: true
 strict: explain_observability names the node and producing-compile Observe remedy: true
 strict: to_host refuses Not_observed stored node: true

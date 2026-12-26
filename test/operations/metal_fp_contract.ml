@@ -90,14 +90,15 @@ let results =
        let inp = mk (name ^ "_in") in
        let omk = node_factory ~first_id:(first_id + 1) ~dims:[| 1 |] () in
        let out = omk (name ^ "_out") in
-       materialize inp;
-       materialize out;
        let a = get inp [| fixed 0 |] and b = get inp [| fixed 1 |] and c = get inp [| fixed 2 |] in
        let rhs =
          if explicit_fma then LL.Ternop (Ops.FMA, (a, Ops.single), (b, Ops.single), (c, Ops.single))
          else add (mul a b) c
        in
-       let o = optimize ~materialized:[ inp; out ] ~name (set out [| fixed 0 |] rhs) in
+       let o =
+         optimize ~requests:(Ll_test.stored out) ~materialized:[ inp; out ] ~name
+           (set out [| fixed 0 |] rhs)
+       in
        let got, cost =
          Ir.Compile_cost.with_census (fun () ->
              List.hd_exn
@@ -111,9 +112,6 @@ let results =
        let mb = mk_in (name ^ "_b") in
        let mk_out = node_factory ~first_id:(first_id + 2) ~dims:[| chain_rows |] () in
        let out = mk_out (name ^ "_out") in
-       materialize ma;
-       materialize mb;
-       materialize out;
        let i = sym () and k = sym () in
        let body =
          seq (zero out)
@@ -125,7 +123,7 @@ let results =
                        (get out [| iter i |])
                        (mul (get ma [| iter i; iter k |]) (get mb [| iter i; iter k |]))))))
        in
-       let o = optimize ~materialized:[ ma; mb; out ] ~name body in
+       let o = optimize ~requests:(Ll_test.stored out) ~materialized:[ ma; mb; out ] ~name body in
        List.hd_exn
          (execute ~name o
             ~seed:[ (ma, chain_a); (mb, chain_b); (out, blank chain_rows) ]

@@ -122,7 +122,9 @@ let device prec id =
          (Ll_test.loop_n l 2 (Ll_test.set output output_at (Ll_test.get v read_at))))
   in
   let name = "relayout_" ^ Ops.prec_string prec in
-  let o = Ll_test.optimize ~materialized:[ source; output ] ~name llc in
+  let o =
+    Ll_test.optimize ~requests:[ (v, Tn.Observe) ] ~materialized:[ source; output ] ~name llc
+  in
   let ctx, routine = Ll_test.link ~name o in
   let ctx = Context.from_host ctx source (raw prec ~padded:false) in
   let ctx = Context.run ctx routine in

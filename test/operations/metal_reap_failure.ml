@@ -14,13 +14,12 @@ let driver_error = "Caused GPU Hang Error (00000003:kIOGPUCommandBufferCallbackE
 let submit ~first_id ~name ctx =
   let mk = Ll_test.node_factory ~first_id ~dims:[| 8 |] () in
   let a = mk (name ^ "_src") and x = mk name in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i 8 (Ll_test.set_at x at (Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.)))
   in
-  let o = Ll_test.optimize ~materialized:[ a; x ] ~name llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored x) ~materialized:[ a; x ] ~name llc in
   let av = Array.init 8 ~f:Float.of_int in
   let ctx, _ = Ll_test.run_routine ~ctx ~name o ~seed:[ (a, av); (x, Ll_test.blank 8) ] in
   (ctx, x, Array.map av ~f:(fun v -> v +. 1.))

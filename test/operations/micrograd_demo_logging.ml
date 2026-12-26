@@ -41,13 +41,15 @@ let () =
   let%op f = e **. 2 in
   let%op g = f /. 2 in
   let%op g = g + (10. /. f) in
-  List.iter
-    ~f:(Option.iter ~f:(fun diff -> Train.set_materialized diff.Tensor.grad))
-    [ a.diff; b.diff ];
+  let requests =
+    List.concat_map [ a.diff; b.diff ] ~f:(fun d ->
+        let g = (Option.value_exn d).Tensor.grad in
+        [ (g, Ir.Tnode.Materialize); (g, Ir.Tnode.Observe) ])
+  in
   (* FIXME(#351): this is a good test for common subexpression elimination. *)
   let ctx =
     Utils.capture_stdout_logs @@ fun () ->
-    let ctx = Train.update_once ctx g in
+    let ctx = Train.update_once ~requests ctx g in
     (* CUDA and HIP routine logs use device-side [printf], which shares process stdout with the
        host. Keep host tensor rendering outside the capture window and wait for the device printf
        FIFO to drain before restoring stdout, otherwise a long log line can be interleaved with a

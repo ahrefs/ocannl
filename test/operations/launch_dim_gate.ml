@@ -43,7 +43,6 @@ let grid_loop ~upto s body : LL.t =
    collapse -- a collapsed nest would lose the very loops whose annotation is under test. *)
 let block_nest () =
   let o = mk "ldg_out" in
-  materialize o;
   let sz = sym () and sy = sym () and sx = sym () in
   let llc =
     wg_loop ~upto:127 sz
@@ -163,7 +162,6 @@ let () =
      two Grid loops to land on [.y]. *)
   let grid_opt =
     let o = mk "ldg_grid" ~dims:[| 300; 4 |] in
-    materialize o;
     let gy = sym () and gx = sym () in
     optimize ~materialized:[ o ] ~name:"ldg_grid"
       (grid_loop ~upto:299 gy (grid_loop ~upto:3 gx (set o [| iter gy; iter gx |] (tick gy))))
@@ -182,7 +180,6 @@ let () =
      an artifact of check ordering. *)
   let fold_opt =
     let o = mk "ldg_fold" ~dims:[| 4; 2; 8 |] in
-    materialize o;
     let gz = sym () and gy = sym () and gx = sym () in
     optimize ~materialized:[ o ] ~name:"ldg_fold"
       (grid_loop ~upto:3 gz
@@ -205,7 +202,6 @@ let () =
      bind. *)
   let flat_opt =
     let o = mk "ldg_flat" ~dims:[| 4096 |] in
-    materialize o;
     let s = sym () in
     optimize ~materialized:[ o ] ~name:"ldg_flat" (loop ~upto:4095 s (set o [| iter s |] (tick s)))
   in

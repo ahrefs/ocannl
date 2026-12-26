@@ -417,7 +417,6 @@ let () =
             let%op loss = (emb *. coeff) ++ "...|... => |->0" in
             let wte_g = grad_of wte in
             Tn.update_prec wte_g prec;
-            Train.set_materialized wte_g;
             let update = Train.grad_update ~accum_steps:1 loss in
             let ctx = Context.auto () in
             let ctx, routine =
@@ -1111,7 +1110,6 @@ let () =
             in
             let%op loss = (emb *. coeff) ++ "...|... => |->0" in
             let grad = grad_of wte in
-            Train.set_materialized grad;
             let update = Train.grad_update ~accum_steps:1 loss in
             let ctx, routine = compile_routine ~name ?lowered_transform (Context.auto ()) update in
             let ctx = Context.set_values ctx grad incoming in

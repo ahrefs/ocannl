@@ -99,8 +99,6 @@ let hoisted ~name ~lane_body ~reference ?(with_plain = false) ?row_statistic () 
   and q_tn = node ~dims:o_dims (name ^ "_q")
   and r_tn = node ~dims:r_dims (name ^ "_r")
   and p_local = node ~dims:[| 1 |] (name ^ "_prob") in
-  L.virtualize p_local;
-  List.iter [ p_tn; v_tn; o_tn; q_tn; r_tn ] ~f:L.materialize;
   let p = LL.get_scope p_local in
   let b = L.sym () and s = L.sym () and h = L.sym () and t = L.sym () and e = L.sym () in
   let value_pass =
@@ -137,7 +135,12 @@ let hoisted ~name ~lane_body ~reference ?(with_plain = false) ?row_statistic () 
   let materialized =
     [ p_tn; v_tn; o_tn ] @ (if with_plain then [ q_tn ] else []) @ if with_row then [ r_tn ] else []
   in
-  let opt = L.optimize ~materialized ~name llc in
+  let read = (o_tn :: (if with_plain then [ q_tn ] else [])) @ if with_row then [ r_tn ] else [] in
+  let opt =
+    L.optimize
+      ~requests:(L.inlined p_local @ List.concat_map read ~f:L.stored)
+      ~materialized ~name llc
+  in
   let seed =
     [
       (p_tn, fill ~dims:p_dims (fun i -> p_value i.(0) i.(1) i.(2) i.(3)));
@@ -162,7 +165,7 @@ let hoisted ~name ~lane_body ~reference ?(with_plain = false) ?row_statistic () 
     name;
     opt;
     seed;
-    read = ((o_tn :: (if with_plain then [ q_tn ] else [])) @ if with_row then [ r_tn ] else []);
+    read;
     expected =
       ((expected_o :: (if with_plain then [ expected_q ] else []))
       @ if with_row then [ expected_r ] else []);
@@ -285,8 +288,10 @@ let forward ~heads ~on =
   let ctx = Train.forward_once (Context.auto ()) t in
   let values = Context.get_values ctx t.Tensor.value in
   let optimized =
-    Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
-      ~cd_source:None ~name:"lanes_probe" [] t.Tensor.forward.Ir.Assignments.asgns
+    Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+      ~name:"lanes_probe" []
+      (Ir.Assignments.resolve_comp (LL.empty_optimize_ctx ())
+         (Ir.Assignments.with_requests (L.stored t.Tensor.value) t.Tensor.forward))
   in
   Ir.Online_softmax.set_enabled None;
   (values, optimized)
@@ -342,8 +347,9 @@ let () =
     hoisted ~name:"lanes_scoped" ~lane_body:accumulate ~reference:accumulate_reference ()
   in
   let k_tn = node ~dims:v_dims "lanes_scoped_k" and acc = node ~dims:[| 1 |] "lanes_scoped_acc" in
-  L.materialize k_tn;
-  L.virtualize acc;
+  let optimize_ctx =
+    L.admit ~requests:((k_tn, Ir.Tnode.Materialize) :: L.inlined acc) case.opt.optimize_ctx
+  in
   let acc = LL.get_scope acc in
   let rec splice (llc : LL.t) : LL.t =
     match llc with
@@ -376,7 +382,7 @@ let () =
         LL.Set_local (p, reduce)
     | other -> other
   in
-  let scoped = { case.opt with llc = splice case.opt.llc } in
+  let scoped = { case.opt with optimize_ctx; llc = splice case.opt.llc } in
   p "lanes_scoped: the preamble holds the inlined loop" (not (LL.equal scoped.llc case.opt.llc));
   let scheduled =
     S.apply (S.default_gpu ~block_size:256 ~min_parallel:64 ~workgroup_fill:1 scoped) scoped
@@ -456,8 +462,11 @@ let train_step ~bwd =
     |> List.sort ~compare:(fun a b ->
         Int.compare a.Tensor.value.Ir.Tnode.id b.Tensor.value.Ir.Tnode.id)
   in
-  List.iter params ~f:(fun p -> Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
-  let update = Train.grad_update loss in
+  let requests =
+    List.map params ~f:(fun p ->
+        ((Option.value_exn p.Tensor.diff).Tensor.grad, Ir.Tnode.Materialize))
+  in
+  let update = Train.grad_update loss |> Ir.Assignments.with_requests requests in
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
   (* The routine runs the run's own default pipeline at the run's own device limits, so a Metal or
      CUDA run executes [cut]'s geometry and a HIP run [admitted]'s (gh-ocannl-1167); its segments

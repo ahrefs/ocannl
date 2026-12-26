@@ -182,7 +182,6 @@ let () =
   let w = NTDSL.init ~l:"mca_wout" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
   let x = NTDSL.init ~l:"mca_xout" ~prec:Ir.Ops.single ~b:[ 8; 128 ] ~o:[ 8; 32 ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let base =
     Context.lowered_for_decisions ~name:"mca_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
@@ -249,7 +248,6 @@ let () =
   let dy = NTDSL.init ~l:"mca_wg_dy" ~prec:Ir.Ops.single ~o:[ k_wg; 256 ] ~f:cell () in
   let xw = NTDSL.init ~l:"mca_wg_x" ~prec:Ir.Ops.single ~o:[ k_wg; 1024 ] ~f:cell () in
   let%op dw = dy +* "ko; ki => oi" xw in
-  Train.set_materialized dw.Tensor.value;
   let wg_base =
     Context.lowered_for_decisions ~name:"mca_wgrad" ctx (Train.forward dw) Ir.Indexing.Empty
   in
@@ -281,7 +279,6 @@ let () =
   let w = NTDSL.init ~l:"mca_wout256" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
   let x = NTDSL.init ~l:"mca_xout256" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let base =
     Context.lowered_for_decisions ~name:"mca_outproj256" ctx (Train.forward d) Ir.Indexing.Empty
   in

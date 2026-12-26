@@ -175,14 +175,17 @@ let step ?(run = true) ~name ~build ~transform () =
     |> List.sort ~compare:(fun a b ->
         Int.compare a.Tensor.value.Ir.Tnode.id b.Tensor.value.Ir.Tnode.id)
   in
-  List.iter params ~f:(fun p -> Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
+  let requests =
+    List.map params ~f:(fun p ->
+        ((Option.value_exn p.Tensor.diff).Tensor.grad, Ir.Tnode.Materialize))
+  in
   let update = Train.grad_update loss in
   let%op learning_rate = 0.5 in
   let sgd = Train.sgd_update ~learning_rate loss in
   let init = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
   let captured = ref None in
   let ctx, routine =
-    Context.compile ~name
+    Context.compile ~requests ~name
       ~kernels_transform:(fun o ->
         captured := Some o;
         transform o)

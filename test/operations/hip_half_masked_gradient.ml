@@ -30,12 +30,10 @@ let () =
   let maxima = make ~dims:row_dims "hmg_maxima" in
   let denominator = make ~dims:row_dims "hmg_denominator" in
   let squared = make ~dims:row_dims "hmg_squared" and output = make ~dims:row_dims "hmg_output" in
-  Ir.Tnode.update_memory_mode squared Ir.Tnode.Local (Site "1182:test-half-gradient-replay");
   let mask =
     L.node_factory ~prec:Ops.single ~first_id:1182300 ~dims:[| queries; keys |] () "hmg_mask"
   in
   let nodes = [ scores; incoming; maxima; denominator; mask; output ] in
-  List.iter nodes ~f:L.materialize;
   let b = L.sym () and q = L.sym () and h = L.sym () and k = L.sym () in
   let row = [| L.iter b; L.iter q; L.iter h |] in
   let cell = [| L.iter b; L.iter q; L.iter h; L.iter k |] in
@@ -63,7 +61,10 @@ let () =
       (L.loop_n ~axis:LL.Grid q queries
          (L.loop_n ~axis:LL.Workgroup h 256 (L.if_idx (L.lt (L.embed h) (L.ic 8)) body)))
   in
-  let optimized = L.optimize ~materialized:nodes ~name:"hip_half_masked_gradient" llc in
+  let optimized =
+    L.optimize ~locals:[ squared ] ~requests:(L.stored output) ~materialized:nodes
+      ~name:"hip_half_masked_gradient" llc
+  in
   let ctx, routine = L.link ~ctx ~name:"hip_half_masked_gradient" optimized in
   let row_count = batches * queries * heads and count = batches * queries * heads * keys in
   let row_indices r = (r / (queries * heads), r / heads % queries, r % heads) in

@@ -217,10 +217,9 @@ let grad_nests ~name ~prec ~input_grad =
     Option.value_exn (Option.map t.Tensor.diff ~f:(fun d -> d.Tensor.grad))
   in
   let grads = if input_grad then [ grad w; grad x ] else [ grad w ] in
-  List.iter grads ~f:(fun g ->
-      Ir.Tnode.update_prec g prec;
-      Train.set_materialized g);
-  let opt = lowered ~name (Train.grad_update loss) in
+  List.iter grads ~f:(fun g -> Ir.Tnode.update_prec g prec);
+  let requests = List.map grads ~f:(fun g -> (g, Ir.Tnode.Materialize)) in
+  let opt = lowered ~name (Train.grad_update loss |> Ir.Assignments.with_requests requests) in
   let nests_of llc =
     List.filter_map (accumulating_nests_with_node llc) ~f:(fun (tn, nest) ->
         Option.some_if (List.mem grads tn ~equal:Ir.Tnode.equal && has_both nest) (tn, nest))
@@ -269,9 +268,10 @@ let () =
     let%op loss = y ++ "... => 0" in
     let g = Option.value_exn (Option.map x.Tensor.diff ~f:(fun d -> d.Tensor.grad)) in
     Ir.Tnode.update_prec g prec;
-    Train.set_materialized g;
     let name = (if two_dims then "lno_conv2d_" else "lno_conv1d_") ^ prec_tag in
-    let opt = lowered ~name (Train.grad_update loss) in
+    let opt =
+      lowered ~name (Train.grad_update loss |> Ir.Assignments.with_requests [ (g, Materialize) ])
+    in
     let nests_of llc =
       List.filter_map (accumulating_nests_with_node llc) ~f:(fun (tn, nest) ->
           Option.some_if (Ir.Tnode.equal tn g) nest)

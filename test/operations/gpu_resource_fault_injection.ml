@@ -50,10 +50,10 @@ let make_graph_teardown_case () =
   let seg_vals = Array.init 16 ~f:(fun i -> Float.of_int (i - 6)) in
   let seg_x = TDSL.ndarray seg_vals ~label:[ "grfi_gc_irq_x" ] ~output_dims:[ 16 ] () in
   let%op seg_mid = relu seg_x in
-  Train.set_materialized seg_mid.Tensor.value;
   let%op seg_out = seg_mid + 3. in
-  Train.set_materialized seg_out.Tensor.value;
-  let seg_comp = Train.forward seg_out in
+  let seg_comp =
+    Train.forward seg_out |> Ir.Assignments.with_requests [ (seg_mid.Tensor.value, Materialize) ]
+  in
   let ctx, routine =
     Context.compile ~name:"grfi_gc_interrupt" ~kernels_transform:(two_segments ~static_indices:[])
       (Context.auto ()) seg_comp Idx.Empty
@@ -280,10 +280,10 @@ let () =
   let seg_vals = Array.init 16 ~f:(fun i -> Float.of_int (i - 6)) in
   let seg_x = TDSL.ndarray seg_vals ~label:[ "grfi_seg_x" ] ~output_dims:[ 16 ] () in
   let%op seg_mid = relu seg_x in
-  Train.set_materialized seg_mid.Tensor.value;
   let%op seg_out = seg_mid + 3. in
-  Train.set_materialized seg_out.Tensor.value;
-  let seg_comp = Train.forward seg_out in
+  let seg_comp =
+    Train.forward seg_out |> Ir.Assignments.with_requests [ (seg_mid.Tensor.value, Materialize) ]
+  in
   let seg_expected = Array.map seg_vals ~f:(fun v -> Float.max 0. v +. 3.) in
   let before = AC.snapshot () in
   let seg_indices = ref [] in
@@ -346,7 +346,6 @@ let () =
             let huge_tn =
               (Ll_test.node_factory ~first_id:778900 ~dims:[| huge_elems |] ()) "grfi_metal_huge"
             in
-            Ll_test.materialize huge_tn;
             let i = Ll_test.sym () in
             let llc =
               Ll_test.loop_n i 1 (Ll_test.set huge_tn [| Ll_test.iter i |] (Ll_test.c 1.))
@@ -709,8 +708,6 @@ let () =
           ~f:(fun _ -> 0.)
           ~grad_spec:Tensor.Prohibit_grad ()
       in
-      Train.set_materialized mg_mid.Tensor.value;
-      Train.set_materialized mg_out.Tensor.value;
       let mg_consumer =
         [%cd
           ~~("grfi_mg_consumer";
@@ -727,8 +724,15 @@ let () =
       let created0 = count ctx0 "graph_execs_created" in
       let destroyed0 = count ctx0 "graph_execs_destroyed" in
       let dst_ctx, mg_routine =
-        Context.compile ~name:"grfi_mg_graph" ~kernels_transform:(two_segments ~static_indices:[])
-          dst_ctx mg_consumer Idx.Empty
+        Context.compile
+          ~requests:
+            [
+              (mg_mid.Tensor.value, Materialize);
+              (mg_out.Tensor.value, Materialize);
+              (mg_out.Tensor.value, Observe);
+            ]
+          ~name:"grfi_mg_graph" ~kernels_transform:(two_segments ~static_indices:[]) dst_ctx
+          mg_consumer Idx.Empty
       in
       let dst_ctx = Context.run dst_ctx mg_routine in
       Context.sync dst_ctx;
@@ -785,8 +789,6 @@ let () =
       let idx_sym, bindings = Idx.get_static_symbol ~static_range:4 Idx.Empty in
       let b_mid = (Ll_test.node_factory ~first_id:778500 ~dims:[| 8 |] ()) "grfi_td_mid"
       and b_out = (Ll_test.node_factory ~first_id:778510 ~dims:[| 8 |] ()) "grfi_td_out" in
-      Ll_test.materialize b_mid;
-      Ll_test.materialize b_out;
       let i = Ll_test.sym () and j = Ll_test.sym () in
       let llc =
         Ll_test.seq

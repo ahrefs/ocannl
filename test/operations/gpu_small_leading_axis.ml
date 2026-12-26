@@ -32,7 +32,6 @@ let dims_equal d grid block =
 
 let run ~name ~dims ~transpose ~grid ~block =
   let a = node ~dims (name ^ "_a") and b = node ~dims (name ^ "_b") in
-  List.iter [ a; b ] ~f:L.materialize;
   let producer = nest dims (fun idcs -> L.set a idcs (value idcs dims)) in
   let consumer_dims = Array.copy dims in
   if transpose then (
@@ -46,7 +45,9 @@ let run ~name ~dims ~transpose ~grid ~block =
           idcs.(2) <- t);
         L.set b idcs (L.add (L.get a idcs) (L.c 3.)))
   in
-  let opt = L.optimize ~materialized:[ a; b ] ~name (L.seq producer consumer) in
+  let opt =
+    L.optimize ~requests:(Ll_test.stored b) ~materialized:[ a; b ] ~name (L.seq producer consumer)
+  in
   let scheduled =
     S.apply (S.default_gpu ~block_size:256 ~min_parallel:64 ~workgroup_fill:1 opt) opt
   in
@@ -60,14 +61,15 @@ let run ~name ~dims ~transpose ~grid ~block =
    alignment can either trim that pair or decline it entirely. *)
 let mismatched_suffix ~name ~producer_dims ~consumer_dims ~grid ~block =
   let a = node ~dims:producer_dims (name ^ "_a") and b = node ~dims:consumer_dims (name ^ "_b") in
-  List.iter [ a; b ] ~f:L.materialize;
   let producer = nest producer_dims (fun idcs -> L.set a idcs (value idcs producer_dims)) in
   let consumer =
     nest consumer_dims (fun idcs ->
         let source = Array.mapi idcs ~f:(fun i idx -> if i < 2 then idx else L.fixed 0) in
         L.set b idcs (L.add (L.get a source) (value idcs consumer_dims)))
   in
-  let opt = L.optimize ~materialized:[ a; b ] ~name (L.seq producer consumer) in
+  let opt =
+    L.optimize ~requests:(Ll_test.stored b) ~materialized:[ a; b ] ~name (L.seq producer consumer)
+  in
   let scheduled =
     S.apply (S.default_gpu ~block_size:256 ~min_parallel:64 ~workgroup_fill:1 opt) opt
   in
@@ -103,8 +105,9 @@ let () =
     ~consumer_dims:[| 8; 8; 16; 16 |] ~grid:[| 8; 1; 1 |] ~block:[| 8; 1; 1 |];
   let dims = [| 2; 128; 32 |] in
   let a = node ~dims "gsa_zero" in
-  L.materialize a;
-  let opt = L.optimize ~materialized:[ a ] ~name:"gsa_zero" (L.zero a) in
+  let opt =
+    L.optimize ~requests:(Ll_test.stored a) ~materialized:[ a ] ~name:"gsa_zero" (L.zero a)
+  in
   let scheduled =
     S.apply
       (S.zero_expansion ~block_size:256 ~min_parallel:64 ~workgroup_fill:1

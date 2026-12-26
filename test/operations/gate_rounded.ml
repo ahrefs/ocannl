@@ -74,15 +74,16 @@ let run arm name =
   Verdict.case name @@ fun () ->
   Tensor.unsafe_reinitialize ();
   let r = Tropical_routes.build route ~name ~rows ~cols ~repeats ~taps ~x ~z ~dy in
-  (match arm with
-  | Stored _ ->
-      N.set_observable r.gate;
-      Train.set_materialized r.gate
-  | Recompute -> Train.set_virtual r.gate);
-  List.iter [ r.dx; r.dz; r.output ] ~f:(fun n ->
-      N.set_observable n;
-      Train.set_materialized n);
-  let ctx = Train.run_once ~f:(fun _ -> r.update) (Context.auto ()) r.loss in
+  let gate =
+    match arm with
+    | Stored _ -> [ (r.gate, N.Materialize); (r.gate, N.Observe) ]
+    | Recompute -> [ (r.gate, N.Require_virtual) ]
+  in
+  let requests =
+    gate
+    @ List.concat_map [ r.dx; r.dz; r.output ] ~f:(fun n -> [ (n, N.Materialize); (n, N.Observe) ])
+  in
+  let ctx = Train.run_once ~requests ~f:(fun _ -> r.update) (Context.auto ()) r.loss in
   let get = Context.get_values ctx in
   let output, bits, dx, dz = oracle () in
   exact (name ^ " rounded maxima") (get r.output) output;

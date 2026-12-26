@@ -48,8 +48,12 @@ let build ~materialize_h =
   let a = TDSL.ndarray a_values ~label:[ "lha_a" ] ~input_dims:[ inner ] ~output_dims:[ rows ] () in
   let%op h = a * x in
   let%op y = h *. h in
-  if materialize_h then Train.set_materialized h.Tensor.value;
-  let ctx = Train.forward_once (Context.cpu ()) y in
+  let requests =
+    if materialize_h then
+      [ (h.Tensor.value, Ir.Tnode.Materialize); (h.Tensor.value, Ir.Tnode.Observe) ]
+    else []
+  in
+  let ctx = Train.forward_once ~requests (Context.cpu ()) y in
   (ctx, h)
 
 (* The cap leg's program (gh-ocannl-609 review round 1): the SAME contraction, read once, so the

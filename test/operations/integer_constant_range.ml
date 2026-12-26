@@ -248,7 +248,6 @@ let () =
   let byte = Ops.byte and single = Ops.single in
   let x_single = node single "icr_x_single" and x_byte = node byte "icr_x_byte" in
   let out_byte = node byte "icr_out_byte" and out_single = node single "icr_out_single" in
-  List.iter [ x_single; x_byte; out_byte; out_single ] ~f:Ll_test.materialize;
   let cmp prec x c =
     (LL.Binop (Ops.Cmplt, (Ll_test.get x at, prec), (LL.Constant c, prec)), prec)
   in
@@ -288,7 +287,6 @@ let () =
                 (fst (cmp byte x_byte 300.))
                 (Ll_test.set out_byte at (LL.Constant 7.))))));
   let scoped = node byte "icr_scoped" in
-  Ll_test.virtualize scoped;
   refused "a byte scope's 300 read into a float slot" ~scope:scoped ~tn:(Some out_single) ~prec:byte
     ~value:300.
     (outcome
@@ -298,7 +296,6 @@ let () =
                 (Ll_test.scope scoped
                    (LL.Binop (Ops.Add, (Ll_test.get x_byte at, byte), (LL.Constant 300., byte))))))));
   let state = node byte "icr_state" in
-  Ll_test.virtualize state;
   let cr = Ll_test.carry ~init:(LL.Constant 300.) state in
   refused "a byte scan's initial 300" ~tn:(Some state) ~prec:byte ~value:300.
     (outcome
@@ -310,7 +307,6 @@ let () =
                 (Ll_test.set out_byte at (Ll_test.next cr))))));
   (* The fp16 headroom check, which shares the walk, still refuses at its cutoff. *)
   let out_half = node Ops.half "icr_out_half" in
-  Ll_test.materialize out_half;
   p "a half store of 20000 is still refused by the fp16 cutoff"
     (match simplified (Ll_test.loop_n s n (Ll_test.set out_half at (LL.Constant 20000.))) () with
     | _ -> false

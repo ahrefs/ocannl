@@ -113,12 +113,12 @@ let forward ?(model = model) ?lowered_transform ?(execute = true) ~name ~on ~blo
       Online_softmax.set_block None)
     ~f:(fun () ->
       let t = model ~seq ~d_k () in
-      Train.set_materialized t.Tensor.value;
       let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty t in
       Generated.arm (name ^ "__seg");
       let ctx, routine =
-        Context.compile ?kernels_transform:lowered_transform ~name ctx t.Tensor.forward
-          Ir.Indexing.Empty
+        Context.compile
+          ~requests:[ (t.Tensor.value, Materialize); (t.Tensor.value, Observe) ]
+          ?kernels_transform:lowered_transform ~name ctx t.Tensor.forward Ir.Indexing.Empty
       in
       (* Run twice (the forward is idempotent): fresh buffers are already zero, so a zero that never
          runs shows only over the first run's sums (gh-ocannl-1625). *)
@@ -344,11 +344,13 @@ let training ~on ~block ~bwd ~seq ~d_k =
         |> List.sort ~compare:(fun a b ->
             Int.compare a.Tensor.value.Ir.Tnode.id b.Tensor.value.Ir.Tnode.id)
       in
-      List.iter params ~f:(fun p ->
-          Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
+      let requests =
+        List.map params ~f:(fun p ->
+            ((Option.value_exn p.Tensor.diff).Tensor.grad, Ir.Tnode.Materialize))
+      in
       let update = Train.grad_update loss in
       let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
-      let ctx, routine = Context.compile ~name:"osbm_step" ctx update Ir.Indexing.Empty in
+      let ctx, routine = Context.compile ~requests ~name:"osbm_step" ctx update Ir.Indexing.Empty in
       (* Every gradient is prefilled clear of its result, differently in the composed and the fused
          step: fresh buffers are already zero, so a gradient zero that never runs would be
          invisible, and one both steps drop would leave the same prefill in both

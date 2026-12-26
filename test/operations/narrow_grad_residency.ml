@@ -85,9 +85,7 @@ let layer ~tag prec =
   let%op y = (w * x) + bias in
   let%op loss = (y *. c) ++ "... => 0" in
   let grads = [ ("weight", grad_of w); ("input", grad_of x); ("bias", grad_of bias) ] in
-  List.iter grads ~f:(fun (_, g) ->
-      Tn.update_prec g prec;
-      Train.set_materialized g);
+  List.iter grads ~f:(fun (_, g) -> Tn.update_prec g prec);
   (* [accum_steps:1] keeps [loss.grad = 1] and strips the gradients' zeroing, so each accumulates
      onto the value it holds. *)
   { comp = Train.grad_update ~accum_steps:1 loss; grads }
