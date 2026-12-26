@@ -311,7 +311,7 @@ jobs:
     # admin today, but a policy-managed image would refuse, and that is not a
     # reason to fail the build.
     - name: Exclude build directories from Defender (Windows)
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only)
       continue-on-error: true
       run: |
         foreach ($path in 'D:\a', 'C:\.opam', $env:TEMP) {

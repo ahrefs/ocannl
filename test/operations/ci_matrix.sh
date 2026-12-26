@@ -323,7 +323,6 @@ windows_smoke = [('windows-latest', '5.5.x', 'main')]
 
 WINDOWS_SMOKE_WARM_STEPS = [
     'Set git to use LF',
-    'Exclude build directories from Defender (Windows)',
     'uses:actions/checkout@v7',
     'Verify dispatch commit',
     'uses:ocaml/setup-ocaml@v3',
@@ -341,7 +340,6 @@ WINDOWS_SMOKE_WARM_STEPS = [
 
 WINDOWS_SMOKE_COLD_STEPS = [
     'Set git to use LF',
-    'Exclude build directories from Defender (Windows)',
     'uses:actions/checkout@v7',
     'Verify dispatch commit',
     'uses:ocaml/setup-ocaml@v3',
@@ -402,6 +400,33 @@ def enabled_run_steps(text, event, **ctx):
 
 
 def windows_smoke_steps(text):
+    # Bind the simulated windows-opam-cache outcome to its actual producer step and ordering.
+    run_steps = workflow_steps(text, 'run')
+    restore_step = named_step(text, 'run', 'Restore opam dependency archives (Windows)')
+    smoke_step = named_step(text, 'run', 'Smoke tools/test-run.sh (Git Bash)')
+    assert step_single_line(restore_step, 'id', 'Windows opam cache restore step') == 'windows-opam-cache', \
+        'Restore opam dependency archives (Windows) must carry id: windows-opam-cache'
+    assert run_steps.index(restore_step) < run_steps.index(smoke_step), \
+        'Restore opam dependency archives (Windows) must precede Smoke tools/test-run.sh (Git Bash)'
+    # Verify dispatch commit must remain selected for every workflow_dispatch combination
+    # (including refused pairs) and stay off pull_request and schedule.
+    verify_step = named_step(text, 'run', 'Verify dispatch commit')
+    verify_if = run_step_if(verify_step, 'Verify dispatch commit')
+    assert verify_if == "github.event_name == 'workflow_dispatch'", \
+        'Verify dispatch commit guard drifted: ' + repr(verify_if)
+    compilers, _ = compiler_input(text)
+    for ev in ('pull_request', 'schedule'):
+        assert not expression(verify_if, ev), 'Verify dispatch commit must not run on ' + ev
+    for win_opt in (False, True):
+        for smoke_opt in (False, True):
+            for per_pr_opt in (False, True):
+                for comp in compilers:
+                    for exp_sha in ('', 'a' * 40):
+                        assert expression(verify_if, 'workflow_dispatch', win_opt, comp,
+                                          per_pr_only=per_pr_opt, windows_smoke_only=smoke_opt,
+                                          expected_sha=exp_sha, sha='a' * 40), \
+                            'Verify dispatch commit bypassed for (%s, %s, %s, %s, %s)' % (
+                                win_opt, smoke_opt, per_pr_opt, comp, exp_sha)
     base = dict(
         windows=False, compiler='5.5.x', windows_smoke_only=True,
         expected_sha='a' * 40, sha='a' * 40, runner_os='Windows',
@@ -438,13 +463,14 @@ def windows_smoke_steps(text):
         **{**base, 'job_status': 'cancelled', 'windows_opam_cache_hit': 'true'})
     assert [label for label, _ in cancelled] == [], \
         'windows_smoke_only cancelled ran extra steps: %s' % [label for label, _ in cancelled]
-    # Non-smoke Windows (scheduled and windows_only) keeps host probe, build, and failure steps.
+    # Non-smoke Windows (scheduled and windows_only) keeps Defender exclusion, host probe, build, and failure steps.
     for ev, win_opt, smoke_opt in (('schedule', False, True), ('schedule', False, False),
                                    ('workflow_dispatch', True, False)):
         non_smoke = {label for label, _ in enabled_run_steps(
             text, ev, **{**base, 'windows': win_opt, 'windows_smoke_only': smoke_opt,
                          'windows_opam_cache_hit': 'true'})}
-        for required in ("Print the host's capabilities",
+        for required in ('Exclude build directories from Defender (Windows)',
+                         "Print the host's capabilities",
                          'Verify the host probe saved a host line (Windows)',
                          'unsharded Windows build',
                          'Smoke tools/test-run.sh (Git Bash)'):
@@ -1006,13 +1032,18 @@ if leg == 'matrix':
         old_line = guard_match[0]
         new_line = old_line + ' && !inputs.per_pr_only'
         per_pr_drop_mutants.append((job + ' skipped in per_pr_only dispatch', source.replace(old_line, new_line, 1)))
+    defender_if = "      if: runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only)\n"
+    verify_dispatch_if = "    - name: Verify dispatch commit\n      if: github.event_name == 'workflow_dispatch'\n"
+    cache_restore_id = "    - name: Restore opam dependency archives (Windows)\n      id: windows-opam-cache\n"
     win_build_if = "    - if: ${{ !matrix.shard && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     host_probe_if = "      if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     host_verify_win_if = "      if: ${{ runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     census_upload_if = "      if: ${{ failure() && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     failed_rules_win_if = "      if: ${{ failure() && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     smoke_step_if = "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' && steps.windows-opam-cache.outcome == 'success' }}\n"
-    for needle in (win_build_if, host_probe_if, host_verify_win_if, census_upload_if, failed_rules_win_if, smoke_step_if):
+    for needle in (defender_if, verify_dispatch_if, cache_restore_id, win_build_if,
+                   host_probe_if, host_verify_win_if, census_upload_if,
+                   failed_rules_win_if, smoke_step_if):
         assert source.count(needle) == 1, 'windows_smoke_only step guard moved: ' + needle.strip()
     for label, mutant in (
         ('fallback enabled by default',
@@ -1060,6 +1091,13 @@ if leg == 'matrix':
         ('windows_smoke_only leaves train job in the matrix',
          source.replace("inputs.windows_smoke_only\n          && '[]'",
                         "inputs.windows_smoke_only\n          && '[{\"os\": \"windows-latest\", \"ocaml-compiler\": \"5.5.x\", \"suite\": \"train\"}]'", 1)),
+        ('Defender exclusion left on in windows_smoke_only',
+         source.replace(defender_if, "      if: runner.os == 'Windows'\n", 1)),
+        ('Verify dispatch commit bypassed on per_pr_only combination',
+         source.replace(verify_dispatch_if,
+                        "    - name: Verify dispatch commit\n      if: github.event_name == 'workflow_dispatch' && !inputs.per_pr_only\n", 1)),
+        ('Windows opam cache restore loses id',
+         source.replace(cache_restore_id, "    - name: Restore opam dependency archives (Windows)\n", 1)),
         ('PowerShell build step left on in windows_smoke_only',
          source.replace(win_build_if, "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n", 1)),
         ('host probe left on in windows_smoke_only',
@@ -2209,7 +2247,7 @@ elif leg == 'dispatch-guard':
     # and gh answering the compare API for the one direction the guard must ask:
     # is the intended commit behind the dispatched head?
     step = workflow_step(source, 'Verify dispatch commit')
-    assert "if: github.event_name == 'workflow_dispatch'" in step
+    assert step_single_line(step, 'if', 'Verify dispatch commit') == "github.event_name == 'workflow_dispatch'"
     for binding in (
         '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n',
         '        WINDOWS_ONLY: ${{ inputs.windows_only }}\n',
