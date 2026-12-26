@@ -137,6 +137,7 @@
   canonical_render
   ll_print
   ll_precision
+  ll_interval
   low_level
   lowered_nests
   rewrite_kit

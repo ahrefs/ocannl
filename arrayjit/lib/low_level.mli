@@ -12,6 +12,11 @@ include module type of struct
   end
   with module For_low_level := Ll_precision.For_low_level
 
+include module type of struct
+    include Ll_interval
+  end
+  with module For_low_level := Ll_interval.For_low_level
+
 (** gh-ocannl-2196: where one evaluation reads a contributor -- a [Get]'s index expression, or a
     gather's static indices with its dynamic axis and spliced value. Equal keys name one cell. *)
 module Read_site : sig
@@ -146,12 +151,6 @@ val replay_facts : ?placements:Tnode.Placements.open_ -> self:Tnode.t -> t -> re
     information, a scope cleanup retracts contributes its buffer target and original indices. *)
 
 module Canonical_render = Canonical_render
-
-val is_pure_index_conjunction : scalar_t -> bool
-(** Recognizes [And] or eager [Mul] of two signed-index comparisons (or folded 0/1 constants). This
-    identifies the Boolean product used by range guards for narrowing and partitioning; arbitrary
-    numeric multiplication is opaque. It does not prove that index arithmetic is total: the
-    simplifier separately checks the active domains before replacing [And] with [Mul]. *)
 
 val has_accumulation : t -> bool
 (** Whether the tree carries a read-modify-write accumulation: some [Set] (resp. [Set_local]) reads
@@ -1985,66 +1984,6 @@ exception
     outside the precision's range: C's conversion is undefined there, and the backends drop the
     store or produce garbage (gh-ocannl-2085). Raised by {!simplify_llc}, hence at lowering, before
     any code is generated; a printer is registered. *)
-
-val without_node_bounds : (unit -> 'a) -> 'a
-(** Runs the thunk with interval folding ({!simplify_llc} and the transforms' trailing
-    simplification) blind to tensor nodes' bounds candidates, on the calling domain: a fold then
-    rests on precisions, loop ranges and static indices alone, so the result is a function of the
-    code (gh-ocannl-1480). A bounds candidate is process state that grows as routines link, and the
-    autotuner's replay of a saved schedule must rebuild the very code it was saved against. Less
-    folding is always sound: a guard left in place is only checked at run time. *)
-
-val interval_of_loop_range : from_:int -> to_:int -> Interval.t
-(** The integer interval of a loop with bounds [[from_, to_]]. A dead loop ([from_ > to_]) yields
-    the singleton [Interval.of_int from_] -- the body never executes, so any interval is sound. *)
-
-val static_intervals : Indexing.static_symbol list -> Interval.t Map.M(Indexing.Symbol).t
-(** The values each static symbol can take, as bind-time validation admits them
-    (docs/design/signed-index-precision.md): a symbol [used_as_extent] with [range >= 0] is a size,
-    ranging over [[0, range]] (including singleton [[0, 0]] at [range = 0]); any other static with
-    [range > 0] is an index, ranging over [[0, range - 1]]; an unbounded one (or an empty declared
-    range: [range < 0], or [range <= 0] when not [used_as_extent]) is [Interval.top]. Single owner
-    of the static-symbol range rule: interval folding, the inclusive integer-pair bounds used by
-    [Affine] overlap/coverage queries, and [Schedule.Privatize]'s transfer-bounds totality all read
-    it. *)
-
-val interval_safe_at : Ops.prec -> Interval.t -> bool
-(** Whether [iv] is an exact interval whose values survive {!Interval.at_prec} at [prec] unchanged
-    (and, for non-exact integer upper bounds such as int64/uint64, strictly below the rounded-out
-    endpoint). *)
-
-val axis_index_total :
-  prec:Ops.prec -> sym_interval:(Indexing.symbol -> Interval.t) -> Indexing.axis_index -> bool
-(** Whether evaluating [idx] in {!Indexing.Doc_helpers.pp_axis_index} order is overflow-free at
-    [prec]: checks each symbol interval, each [coeff * sym] product, every left-associated partial
-    sum and the final offset (including [-offset] for negative offsets, matching [pp_axis_index]'s
-    unary negation rendering). [Sub_axis] and [Concat] return [false]. Single owner shared by
-    [index_comparisons_total] and [Schedule.Privatize]. *)
-
-val eval_axis_index :
-  prec:Ops.prec -> env:(Indexing.symbol * int64) list -> Indexing.axis_index -> int64 option
-(** The concrete-value twin of {!axis_index_total}: the value of [idx] with each symbol at its value
-    in [env], computed in {!Indexing.Doc_helpers.pp_axis_index} order with every symbol value,
-    coefficient, product, left-associated partial sum and offset (and [-offset] for a negative one)
-    checked to fit the signed [prec]. [None] when one does not, when a symbol is unbound, when
-    [prec] is not [Int32]/[Int64], or for [Sub_axis] and [Concat].
-
-    Parity, the one statement of it: on singleton symbol intervals, at an [Int32]/[Int64] [prec],
-    and while every checked operand and intermediate -- each symbol value, coefficient, product and
-    partial sum, the offset and its negation, and the result -- stays below
-    {!Interval.exact_int_cutoff} in magnitude, it is [Some] exactly when {!axis_index_total} holds.
-    Past that cutoff the interval analysis declines what this checked integer arithmetic still
-    evaluates, even where the result itself is small (an offset of [2^53] cancelled by a negative
-    symbol value). *)
-
-val eval_index_condition :
-  prec:Ops.prec -> env:(Indexing.symbol * int64) list -> scalar_t -> bool option
-(** The value of an index condition at the signed integer [prec] (comparisons of index expressions
-    and integral constants under [And]/[Or], with [Neg], [Add], [Sub] and [Mul] arithmetic), each
-    embedded index evaluated by {!eval_axis_index} at [Ops.index_prec ()] and then checked to fit
-    [prec]. [None] when any step overflows, a constant is not an exact integer, [prec] is not
-    [Int32]/[Int64], or the expression has another form; an [And] with a false conjunct, or an [Or]
-    with a true disjunct, is decided regardless of the other. *)
 
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrites a float subtractive self-accumulation [tn[idcs] := tn[idcs] - b] inside
