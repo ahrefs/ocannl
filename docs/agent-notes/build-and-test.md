@@ -351,11 +351,17 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   predates lukstafi/ludics#1118 must not merge here: `git -C ~/ludics merge-base --is-ancestor
   4cb442be HEAD` says whether it does. That script always runs the formatter gate, then
   `dune build @check @test/operations/scans`, about 140 s from a fresh tree on mac-studio, then
-  the per-test aliases the PR's change reaches (the item after next), and then the shell
-  harnesses that change reaches (the next item). When master moves while that build runs, ship-pr's
-  refresh re-runs `plan` (`--plan-merge`) and `recheck tools/merge-build-check.sh --compile-only`
-  (the Dune setup and compile tier alone, gh-ocannl-2398), catching compile and scan conflicts on
-  the new union without repeating format, tests or harnesses. Every path is an input
+  conditionally the `traced-compile` tier (`tools/traced-check.sh @check`, all derived
+  `OCANNL_LOG_LEVEL_*` gates at 9 in a scratch build directory removed on every exit,
+  gh-ocannl-3083) whenever the PR's side of the merge adds, edits, deletes or renames a path
+  matching `tensor/**/*.mli` or `arrayjit/**/*.mli` (by either name of a rename; paths only, no
+  parsing of types — `.ml`-only changes and `--compile-only` rechecks stay outside this tier and
+  remain judged by nightly CI), then the per-test aliases the PR's change reaches (the item after
+  next), and then the shell harnesses that change reaches (the next item). When master moves while
+  that build runs, ship-pr's refresh re-runs `plan` (`--plan-merge`) and `recheck
+  tools/merge-build-check.sh --compile-only` (the Dune setup and ordinary compile tier alone,
+  gh-ocannl-2398), catching compile and scan conflicts on the new union without repeating format,
+  traced-compile, tests or harnesses. Every path is an input
   because the scans read the repository itself: two notes edits that merge cleanly can still break
   `agent_notes_structure`, push `AGENTS.md` past `agents_md_size`'s cap, or desynchronize a scan
   golden (gh-ocannl-1382). In the month to 2026-10-19, 245 of 474 merges shared a path (166 an OCaml
@@ -5629,11 +5635,12 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   different in-scope binding would otherwise remain green (gh-ocannl-859). The test reports an
   explicit skip in ordinary level-0 suite runs, keeping the extra execution confined to this gate.
   Immediately after it, a companion step (`Check all-modules traced build and traced runtime tests`)
-  derives every `(env_var OCANNL_LOG_LEVEL_*)` gate declared in `arrayjit/lib/dune`, `tensor/dune`
-  and `lib/dune` at run time, sets all of them to `9` (above the highest `let%track<N>`/`let%debug<N>`
-  level in the tree, 7 — intermediate levels `0 < level < K` currently trip an upstream
-  `ppx_minidebug` warning 27 on annotated `let` bindings inside `let%trackK`), and builds `@check`,
-  `@test/operations/runtest-routine_artifact_paths` and
+  calls `tools/traced-check.sh` (shared with `tools/merge-build-check.sh`'s conditional
+  `traced-compile` tier, gh-ocannl-3083), which derives every `(env_var OCANNL_LOG_LEVEL_*)` gate
+  declared in `arrayjit/lib/dune`, `tensor/dune` and `lib/dune` at run time, sets all of them to `9`
+  (above the highest `let%track<N>`/`let%debug<N>` level in the tree, 7 — intermediate levels
+  `0 < level < K` currently trip an upstream `ppx_minidebug` warning 27 on annotated `let` bindings
+  inside `let%trackK`), and builds `@check`, `@test/operations/runtest-routine_artifact_paths` and
   `@test/operations/runtest-flushing_location_format` in a separate `--build-dir`
   (`$RUNNER_TEMP/traced-build`) so it does not evict `_build` for the post-check harnesses or
   failure-artifact uploads (gh-ocannl-2862, gh-ocannl-2711). It is skipped on historical

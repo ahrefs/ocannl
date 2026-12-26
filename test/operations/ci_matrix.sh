@@ -581,12 +581,13 @@ def dune_commands(step):
     if not re.search(r'^ +(?:- )?run:', step, re.M):
         return []
     commands = []
-    # Direct one-line shell commands only: recognize dune at a command start,
+    # Direct one-line shell commands only: recognize dune (and the shared traced-build
+    # wrapper `tools/traced-check.sh`, which runs dune build directly) at a command start,
     # after assignments/env, shell separators, or a wrapper's -- (opam exec).
     # This is not shell evaluation: continuations, dynamic commands, heredocs
     # and PowerShell assignment syntax need deliberate support if used here.
     for line in workflow_script(step).splitlines():
-        if not re.search(r'\bdune\b', line) or line.lstrip().startswith('#'):
+        if not re.search(r'\bdune\b|(?:\./)?tools/traced-check\.sh\b', line) or line.lstrip().startswith('#'):
             continue
         lexer = shlex.shlex(line, posix=True, punctuation_chars=';&|()')
         lexer.whitespace_split = True
@@ -595,7 +596,7 @@ def dune_commands(step):
         for i, token in enumerate(tokens):
             if token in (';', '&&', '||', '|', '(', ')'):
                 start = i + 1
-            elif token == 'dune':
+            elif token in ('dune', 'tools/traced-check.sh', './tools/traced-check.sh'):
                 prefix = tokens[start:i]
                 if (not prefix or prefix[-1] == '--' or
                     all(word == 'env' or re.match(r'[A-Za-z_][A-Za-z0-9_]*=', word)
@@ -1067,6 +1068,10 @@ elif leg == 'step-order':
     configured_steps = [step for step in steps[shard_build(steps) + 1:]
                         if dune_commands(step) and configured(step)]
     assert configured_steps, 'no configured dune step to exercise the order check'
+    assert any(
+        step.splitlines()[0] == '    - name: Check all-modules traced build and traced runtime tests'
+        for step in configured_steps
+    ), 'all-modules traced build step missing from configured dune steps'
     for step in configured_steps:
         mutant = source.replace(step, '', 1).replace(shard, step + shard, 1)
         rejects_order(main_config_order, mutant, 'configured step moved before shard build',

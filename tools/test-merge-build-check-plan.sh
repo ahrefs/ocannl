@@ -895,4 +895,190 @@ build --root . -j 4 @a/runtest-first" ] && has 'tests tier: OWED -- the change i
   export OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY
 fi
 
+if harness_leg 'traced-compile tier runs after compile with derived gates, cleans scratch, and refuses on red #tiers'; then
+  # Assemble fixture dune filenames from a variable so affected's harness reader does not attach
+  # unrelated repository dune edits to this fixture harness.
+  dune_f=dune
+  seed_traced_repo() { # NAME: fixture with library dune files declaring OCANNL_LOG_LEVEL_* gates
+    fixture "$1"
+    mkdir -p "$R/arrayjit/lib" "$R/tensor" "$R/lib" "$R/test/operations" "$R/docs"
+    cat >"$R/arrayjit/lib/$dune_f" <<'DUNE'
+(library
+ (name arrayjit_utils)
+ (preprocess (pps ppx_minidebug))
+ (preprocessor_deps
+  ; (env_var OCANNL_LOG_LEVEL_COMMENTED)
+  (env_var OCANNL_LOG_LEVEL_UTILS)
+  (env_var OCANNL_LOG_LEVEL_LOW_LEVEL)))
+DUNE
+    cat >"$R/tensor/$dune_f" <<'DUNE'
+(library
+ (name tensor)
+ (preprocessor_deps
+  (env_var OCANNL_LOG_LEVEL_SHAPE)))
+DUNE
+    cat >"$R/lib/$dune_f" <<'DUNE'
+(library
+ (name ocannl)
+ (preprocessor_deps
+  (env_var OCANNL_LOG_LEVEL_TRAIN)))
+DUNE
+    for f in tensor/fixture_iface.mli tensor/fixture_impl.ml arrayjit/lib/fixture_iface.mli lib/fixture_iface.mli docs/fixture_notes.md; do
+      printf '1\n2\n3\n4\n5\n6\n' >"$R/$f"
+    done
+    git -C "$R" add -A && git -C "$R" commit -q -m 'seed library dune files' && git -C "$R" branch -f side
+  }
+  want_env='OCANNL_LOG_LEVEL_LOW_LEVEL=9
+OCANNL_LOG_LEVEL_SHAPE=9
+OCANNL_LOG_LEVEL_TRAIN=9
+OCANNL_LOG_LEVEL_UTILS=9'
+  # 1. Selected by tensor/fixture_iface.mli: runs after compile and before tests/harness, passes all
+  #    derived gates at 9, builds @check only, prints path in plan and summary, removes scratch dir.
+  seed_traced_repo traced-run-tensor
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tensor/fixture_iface.mli && commit_on side && merge_side
+  printf '%s\n' '@a/runtest-x' >"$TMP/traced-list"
+  rm -f "$TMP/traced-env" "$TMP/traced-bdir"
+  FAKE_LIST=$TMP/traced-list FAKE_TRACED_ENV=$TMP/traced-env FAKE_TRACED_BUILD_DIR_OUT=$TMP/traced-bdir \
+    run "$TMP/dunebin"
+  traced_bdir=$(cat "$TMP/traced-bdir" 2>/dev/null || :)
+  if [ "$rc" = 0 ] &&
+     [ "$(sed -n 1p "$TMP/record")" = "$COMPILE" ] &&
+     [ "$(sed -n 2p "$TMP/record")" = "build --root . --build-dir $traced_bdir @check" ] &&
+     [ "$(sed -n 3p "$TMP/record")" = 'build --root . -j 4 @a/runtest-x' ] &&
+     [ "$(cat "$TMP/traced-env")" = "$want_env" ] &&
+     [ -n "$traced_bdir" ] && [ ! -e "$traced_bdir" ] &&
+     has 'traced-compile tier: SELECTED -- tensor/fixture_iface.mli matches tensor/*.mli' &&
+     has 'merge-build-check: traced-compile tier passed' &&
+     grep -qE '^merge-build-check: traced-compile tier passed in [0-9]+s \(tensor/fixture_iface\.mli matches tensor/\*\.mli\)$' "$TMP/out" &&
+     ! has 'runtest-routine_artifact_paths' && ! has 'runtest-flushing_location_format'; then
+    report 0 'tensor/*.mli runs traced-compile @check after compile with all derived gates=9 and removes scratch'
+  else
+    report 1 'tensor/*.mli runs traced-compile @check after compile with all derived gates=9 and removes scratch' \
+      "exit $rc; bdir=$traced_bdir; record=$(cat "$TMP/record"); env=$(cat "$TMP/traced-env" 2>/dev/null); out=$(cat "$TMP/out")"
+  fi
+  # 2. Selected by arrayjit/lib/fixture_iface.mli too (kills a mutant ignoring arrayjit/).
+  seed_traced_repo traced-run-arrayjit
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last arrayjit/lib/fixture_iface.mli && commit_on side && merge_side
+  rm -f "$TMP/traced-env" "$TMP/traced-bdir"
+  FAKE_TRACED_ENV=$TMP/traced-env FAKE_TRACED_BUILD_DIR_OUT=$TMP/traced-bdir run "$TMP/dunebin"
+  traced_bdir=$(cat "$TMP/traced-bdir" 2>/dev/null || :)
+  if [ "$rc" = 0 ] &&
+     [ "$(sed -n 1p "$TMP/record")" = "$COMPILE" ] &&
+     [ "$(sed -n 2p "$TMP/record")" = "build --root . --build-dir $traced_bdir @check" ] &&
+     [ "$(cat "$TMP/traced-env")" = "$want_env" ] &&
+     [ -n "$traced_bdir" ] && [ ! -e "$traced_bdir" ] &&
+     has 'traced-compile tier: SELECTED -- arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli' &&
+     grep -qE '^merge-build-check: traced-compile tier passed in [0-9]+s \(arrayjit/lib/fixture_iface\.mli matches arrayjit/\*\.mli\)$' "$TMP/out"; then
+    report 0 'arrayjit/*.mli runs traced-compile @check with all derived gates=9 and removes scratch'
+  else
+    report 1 'arrayjit/*.mli runs traced-compile @check with all derived gates=9 and removes scratch' \
+      "exit $rc; bdir=$traced_bdir; record=$(cat "$TMP/record"); env=$(cat "$TMP/traced-env" 2>/dev/null); out=$(cat "$TMP/out")"
+  fi
+  # 3. Red traced-compile refuses the merge under its own tier name, prints reproduction command,
+  #    skips tests and harness tiers, and removes the scratch build directory.
+  rm -f "$TMP/traced-bdir"
+  FAKE_LIST=$TMP/traced-list FAKE_TRACED_RC=4 FAKE_TRACED_BUILD_DIR_OUT=$TMP/traced-bdir \
+    run "$TMP/dunebin"
+  traced_bdir=$(cat "$TMP/traced-bdir" 2>/dev/null || :)
+  if [ "$rc" = 1 ] &&
+     [ "$(sed -n 1p "$TMP/record")" = "$COMPILE" ] &&
+     [ "$(sed -n 2p "$TMP/record")" = "build --root . --build-dir $traced_bdir @check" ] &&
+     [ "$(wc -l <"$TMP/record" | tr -d ' ')" = 2 ] &&
+     [ -n "$traced_bdir" ] && [ ! -e "$traced_bdir" ] &&
+     has 'merge-build-check: compile tier passed' &&
+     has 'traced-compile tier FAILED (tools/traced-check.sh exit 4; reproduce with: tools/traced-check.sh @check)' &&
+     ! has 'tests tier passed' && ! has 'merge-build-check: passed'; then
+    report 0 'a red traced-compile refuses the merge with its own tier name, reproduction command, and cleans scratch'
+  else
+    report 1 'a red traced-compile refuses the merge with its own tier name, reproduction command, and cleans scratch' \
+      "exit $rc; bdir=$traced_bdir; record=$(cat "$TMP/record"); out=$(cat "$TMP/out")"
+  fi
+  # 4. --compile-only skips traced-compile even on an arrayjit/*.mli merge.
+  FAKE_TRACED_RC=4 run "$TMP/dunebin" --compile-only
+  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
+     ! has 'traced-compile' && has 'merge-build-check: passed'; then
+    report 0 '--compile-only skips traced-compile even when the merge touches arrayjit/*.mli'
+  else
+    report 1 '--compile-only skips traced-compile even when the merge touches arrayjit/*.mli' \
+      "exit $rc; record=$(cat "$TMP/record"); out=$(cat "$TMP/out")"
+  fi
+  # 5. Non-matching path skips traced-compile and says so in plan and summary.
+  seed_traced_repo traced-run-skip
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tensor/fixture_impl.ml && commit_on side && merge_side
+  run "$TMP/dunebin"
+  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
+     has 'traced-compile tier: skipped -- none of the 1 path(s)' &&
+     has 'merge-build-check: traced-compile tier: skipped (none of the 1 path(s)'; then
+    report 0 'a .ml-only change skips traced-compile and reports it in plan and summary'
+  else
+    report 1 'a .ml-only change skips traced-compile and reports it in plan and summary' \
+      "exit $rc; record=$(cat "$TMP/record"); out=$(cat "$TMP/out")"
+  fi
+  # 6. tools/traced-check.sh fail-closed gate derivation and destination checks.
+  seed_traced_repo traced-unit
+  # Standalone invocation without --build-dir creates and removes its own temp build dir.
+  rm -f "$TMP/traced-env" "$TMP/traced-bdir"
+  : >"$TMP/record"
+  rc=0
+  (cd "$R" && PATH=$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+    FAKE_TRACED_ENV=$TMP/traced-env FAKE_TRACED_BUILD_DIR_OUT=$TMP/traced-bdir \
+    "$BASH" tools/traced-check.sh @check) >"$TMP/out" 2>&1 || rc=$?
+  own_bdir=$(cat "$TMP/traced-bdir" 2>/dev/null || :)
+  if [ "$rc" = 0 ] && [ -n "$own_bdir" ] && [ ! -e "$own_bdir" ] &&
+     [ "$(cat "$TMP/traced-env")" = "$want_env" ]; then
+    report 0 'traced-check.sh without --build-dir creates a temp dir, sets all gates=9, and removes it on exit'
+  else
+    report 1 'traced-check.sh without --build-dir creates a temp dir, sets all gates=9, and removes it on exit' \
+      "exit $rc; bdir=$own_bdir; env=$(cat "$TMP/traced-env" 2>/dev/null); out=$(cat "$TMP/out")"
+  fi
+  # Refuses _build, symlink, regular file, and missing targets.
+  mkdir -p "$R/_build" "$TMP/traced-sym-target"
+  ln -s "$TMP/traced-sym-target" "$TMP/traced-sym"
+  printf 'not a dir\n' >"$TMP/traced-file"
+  bad_dest=
+  for dest_case in \
+      "$R/_build|separate from _build" \
+      "_build|separate from _build" \
+      "$TMP/traced-sym|refuses symlink" \
+      "$TMP/traced-file|refuses non-directory"; do
+    d=${dest_case%%|*} want=${dest_case#*|}
+    rc=0
+    (cd "$R" && PATH=$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+      "$BASH" tools/traced-check.sh --build-dir "$d" @check) >"$TMP/out" 2>&1 || rc=$?
+    { [ "$rc" = 2 ] && has "$want"; } || bad_dest+=" [$d: exit $rc $(cat "$TMP/out")]"
+  done
+  if [ -z "$bad_dest" ]; then
+    report 0 'traced-check.sh refuses _build, symlink, and non-directory --build-dir with exit 2'
+  else report 1 'traced-check.sh refuses _build, symlink, and non-directory --build-dir with exit 2' "$bad_dest"; fi
+  # Fails closed when OCANNL_LOG_LEVEL_UTILS is missing.
+  printf '(library (name arrayjit_utils) (preprocessor_deps (env_var OCANNL_LOG_LEVEL_LOW_LEVEL)))\n' >"$R/arrayjit/lib/$dune_f"
+  rc=0
+  (cd "$R" && PATH=$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+    "$BASH" tools/traced-check.sh @check) >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && has 'OCANNL_LOG_LEVEL_UTILS missing from derived gates'; then
+    report 0 'traced-check.sh fails closed when OCANNL_LOG_LEVEL_UTILS is absent'
+  else report 1 'traced-check.sh fails closed when OCANNL_LOG_LEVEL_UTILS is absent' "exit $rc; $(cat "$TMP/out")"; fi
+  # Fails closed when no gate is declared at all.
+  for df in "arrayjit/lib/$dune_f" "tensor/$dune_f" "lib/$dune_f"; do
+    printf '; (env_var OCANNL_LOG_LEVEL_UTILS)\n(library (name empty))\n' >"$R/$df"
+  done
+  rc=0
+  (cd "$R" && PATH=$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+    "$BASH" tools/traced-check.sh @check) >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && has 'No OCANNL_LOG_LEVEL_* declarations found'; then
+    report 0 'traced-check.sh fails closed when no OCANNL_LOG_LEVEL_* gate is found'
+  else report 1 'traced-check.sh fails closed when no OCANNL_LOG_LEVEL_* gate is found' "exit $rc; $(cat "$TMP/out")"; fi
+  # Fails closed when a library dune file is missing.
+  rm -f "$R/lib/$dune_f"
+  rc=0
+  (cd "$R" && PATH=$TMP/dunebin:$TMP/gitbin:$SYS_PATH FAKE_RECORD=$TMP/record \
+    "$BASH" tools/traced-check.sh @check) >"$TMP/out" 2>&1 || rc=$?
+  if [ "$rc" = 1 ] && has 'missing or unreadable library dune file'; then
+    report 0 'traced-check.sh fails closed when a library dune file is missing'
+  else report 1 'traced-check.sh fails closed when a library dune file is missing' "exit $rc; $(cat "$TMP/out")"; fi
+fi
+
 finish
