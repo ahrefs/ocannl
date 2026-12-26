@@ -130,9 +130,7 @@ GROUP_SRC="$HERE/../scripts/process-group.sh"
 HOOK_SRC="$HERE/../scripts/setup-ocaml-env.sh"
 JOBS_SRC="$HERE/box-jobs.sh"
 SWEEP_SRC="$HERE/sweep.sh"
-[ -f "$GROUP_SRC" ] || { echo "no $GROUP_SRC" >&2; exit 2; }
 [ -f "$HOOK_SRC" ] || { echo "no $HOOK_SRC" >&2; exit 2; }
-[ -f "$JOBS_SRC" ] || { echo "no $JOBS_SRC" >&2; exit 2; }
 [ -f "$SWEEP_SRC" ] || { echo "no $SWEEP_SRC" >&2; exit 2; }
 
 harness_scratch "test-test-run"
@@ -308,6 +306,10 @@ if [ -n "$subject" ]; then
   fi
   subject_root=$TMP/subject
 fi
+# Checked after subject staging so --subject-rev succeeds even when the working
+# checkout no longer carries scripts/process-group.sh or tools/box-jobs.sh.
+[ -f "$GROUP_SRC" ] || { echo "no $GROUP_SRC" >&2; exit 2; }
+[ -f "$JOBS_SRC" ] || { echo "no $JOBS_SRC" >&2; exit 2; }
 
 # The harness needs the two facts about a process that `group_alive` needs, read
 # INDEPENDENTLY of it: its state and its process group. Neither is available the

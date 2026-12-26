@@ -1403,19 +1403,16 @@ leg_102b() {
   printf 'root\n' >"$target/tools/marker"
   empty=$(subj_commit "$target" no-runner)
 
-  # Commit predating tools/repeat-steps.sh (its test-run.sh does not list it,
+  # Commit predating fixture-sibling.sh (its test-run.sh does not list it,
   # and the commit does not contain it, while the later working tree does).
-  grep -qxF '. tools/repeat-steps.sh' "$SRC" ||
-    { harness_abandon "$SRC does not source tools/repeat-steps.sh; leg 102b fixture cannot split it"; return; }
   stage_sourced "$target"
-  awk '$0 != "[ -r tools/repeat-steps.sh ] || die \"cannot read tools/repeat-steps.sh\"" &&
-       $0 != ". tools/repeat-steps.sh"' "$SRC" >"$target/tools/test-run.sh"
-  rm -f "$target/tools/repeat-steps.sh"
-  before_sib=$(subj_commit "$target" before-repeat-steps)
-
-  # Commit missing a listed sibling (tools/repeat-steps.sh absent from the
-  # commit even though it is restored into the working tree below).
   cp "$SRC" "$target/tools/test-run.sh"
+  before_sib=$(subj_commit "$target" before-fixture-sibling)
+
+  # Commit missing a listed sibling (tools/fixture-sibling.sh absent from the
+  # commit even though it is added to the working tree below).
+  cp "$SRC" "$target/tools/test-run.sh"
+  printf '\n[ -r tools/fixture-sibling.sh ] || die "cannot read tools/fixture-sibling.sh"\n. tools/fixture-sibling.sh\n' >>"$target/tools/test-run.sh"
   missing_sib=$(subj_commit "$target" missing-sibling)
 
   # Commit whose test-run.sh contains a non-conforming column-0 source line.
@@ -1431,25 +1428,28 @@ leg_102b() {
   printf '# broken group_alive fixture\n' >"$target/scripts/process-group.sh"
   bad_group=$(subj_commit "$target" bad-group)
 
-  # Commit `first`: has its own tools/repeat-steps.sh and scripts/process-group.sh
-  # text and a legacy sibling that will be deleted from the working tree in `next`.
+  # Commit `first`: has its own tools/fixture-sibling.sh, scripts/process-group.sh
+  # and tools/box-jobs.sh text, plus a legacy sibling deleted in `next`.
   stage_sourced "$target"
   cp "$SRC" "$target/tools/test-run.sh"
-  printf '\n[ "${REVPROBE:-}" != 1 ] || echo "sibling:from-first"\n' >>"$target/tools/repeat-steps.sh"
-  printf '\n# first group fixture\n' >>"$target/scripts/process-group.sh"
+  printf '[ "${REVPROBE:-}" != 1 ] || echo "sibling:from-first"\n' >"$target/tools/fixture-sibling.sh"
   printf '[ "${REVPROBE:-}" != 1 ] || echo "legacy:from-first"\n' >"$target/tools/legacy-sibling.sh"
-  printf '\n[ -r tools/legacy-sibling.sh ] || die "cannot read tools/legacy-sibling.sh"\n. tools/legacy-sibling.sh\n' >>"$target/tools/test-run.sh"
+  printf '\n# first group fixture\n' >>"$target/scripts/process-group.sh"
+  printf '\n# first box-jobs fixture\n' >>"$target/tools/box-jobs.sh"
+  printf '\n[ -r tools/fixture-sibling.sh ] || die "cannot read tools/fixture-sibling.sh"\n. tools/fixture-sibling.sh\n' >>"$target/tools/test-run.sh"
+  printf '[ -r tools/legacy-sibling.sh ] || die "cannot read tools/legacy-sibling.sh"\n. tools/legacy-sibling.sh\n' >>"$target/tools/test-run.sh"
   printf '\n# first subject fixture\n' >>"$target/tools/test-run.sh"
   digest=$(cksum <"$target/tools/test-run.sh")
   group_digest=$(cksum <"$target/scripts/process-group.sh")
   first=$(subj_commit "$target" first)
 
   # Commit `next` (and the working tree): deletes legacy-sibling.sh and changes
-  # repeat-steps.sh's marker to from-worktree.
+  # fixture-sibling.sh's marker to from-worktree.
   rm -f "$target/tools/legacy-sibling.sh"
   stage_sourced "$target"
   cp "$SRC" "$target/tools/test-run.sh"
-  printf '\n[ "${REVPROBE:-}" != 1 ] || echo "sibling:from-worktree"\n' >>"$target/tools/repeat-steps.sh"
+  printf '[ "${REVPROBE:-}" != 1 ] || echo "sibling:from-worktree"\n' >"$target/tools/fixture-sibling.sh"
+  printf '\n[ -r tools/fixture-sibling.sh ] || die "cannot read tools/fixture-sibling.sh"\n. tools/fixture-sibling.sh\n' >>"$target/tools/test-run.sh"
   printf '\n# second subject fixture\n' >>"$target/tools/test-run.sh"
   next=$(subj_commit "$target" next)
   harness_git -C "$target" update-ref refs/heads/selected "$first"
@@ -1477,8 +1477,9 @@ leg_revprobe() {
     { report 1 "fixture run" "$fx_out"; return; }
   printf 'DIRECT:%s\n' "$(tr '\n' '|' <<<"$direct_out")"
   printf 'FIXTURE:%s\n' "$(tr '\n' '|' <<<"$fx_out")"
-  [ ! -e "${SRC%/*}/repeat-steps.sh" ] || printf 'HAS_REPEAT:src\n'
-  [ ! -e "$fx/tools/repeat-steps.sh" ] || printf 'HAS_REPEAT:fx\n'
+  ! grep -qxF '# first box-jobs fixture' "$JOBS_SRC" || printf 'JOBS_SRC:from-first\n'
+  [ ! -e "${SRC%/*}/fixture-sibling.sh" ] || printf 'HAS_FIXTURE_SIB:src\n'
+  [ ! -e "$fx/tools/fixture-sibling.sh" ] || printf 'HAS_FIXTURE_SIB:fx\n'
   report 0 "revprobe"
 }
 harness_leg_run '1: revprobe #probe' leg_revprobe
@@ -1509,7 +1510,7 @@ REVPROBE_MEMBER
   fi
   subj_run "$member" -- --subject-rev "$missing_sib" --list-legs
   [ "$subj_rc" = 2 ]
-  grep -qxF "${SELF##*/}: revision $missing_sib contains no tools/repeat-steps.sh" <<<"$subj_out"
+  grep -qxF "${SELF##*/}: revision $missing_sib contains no tools/fixture-sibling.sh" <<<"$subj_out"
   if grep -q '^LEG  ' <<<"$subj_out"; then
     echo 'a missing sibling reached a leg'
     exit 1
@@ -1524,23 +1525,32 @@ REVPROBE_MEMBER
   report 0 "conflicting selectors, an unknown revision, a missing runner or sibling and a bad source line refuse"
 
   # Revision whose siblings differ from (or no longer exist in) the working tree
-  # runs with the revision's sibling text in both direct and staged fixture runs.
+  # runs with the revision's sibling text in both direct and staged fixture runs,
+  # even when scripts/process-group.sh and tools/box-jobs.sh have been removed
+  # from the working tree.
+  rm -f "$target/scripts/process-group.sh" "$target/tools/box-jobs.sh"
+  subj_run "$member" -- --subject-rev "$first" --list-legs
+  [ "$subj_rc" = 0 ]
+  grep -qxF "  group digest $group_digest" <<<"$subj_out"
   subj_run "$probe_member" -- --subject-rev "$first"
   [ "$subj_rc" = 0 ]
   grep -q '^DIRECT:.*sibling:from-first' <<<"$subj_out"
   grep -q '^DIRECT:.*legacy:from-first' <<<"$subj_out"
   grep -q '^FIXTURE:.*sibling:from-first' <<<"$subj_out"
   grep -q '^FIXTURE:.*legacy:from-first' <<<"$subj_out"
+  grep -qxF 'JOBS_SRC:from-first' <<<"$subj_out"
   if grep -q 'sibling:from-worktree' <<<"$subj_out"; then
     echo "--subject-rev leaked working-tree sibling text: $subj_out"
     exit 1
   fi
+  cp "$GROUP_SRC" "$target/scripts/process-group.sh"
+  cp "$JOBS_SRC" "$target/tools/box-jobs.sh"
   report 0 "--subject-rev stages and runs the revision's own siblings, including ones differing from or absent in the working tree"
 
   # Revision predating a sibling works and does not stage the later sibling.
   subj_run "$probe_member" -- --subject-rev "$before_sib"
   [ "$subj_rc" = 0 ]
-  if grep -q 'HAS_REPEAT:' <<<"$subj_out" || grep -q 'sibling:from-' <<<"$subj_out"; then
+  if grep -q 'HAS_FIXTURE_SIB:' <<<"$subj_out" || grep -q 'sibling:from-' <<<"$subj_out"; then
     echo "--subject-rev staged a sibling absent from the revision: $subj_out"
     exit 1
   fi
