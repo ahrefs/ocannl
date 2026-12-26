@@ -110,7 +110,10 @@
 #         valid pin.
 #     Where a recognised rule and its executable stanza both carry valid
 #     markers, the rule decides (suppressing executable GPU markers when the
-#     rule pins off-GPU). Without the probe, no rule-level exclusion runs.
+#     rule pins off-GPU); executables pulled in via separate generated-file or
+#     alias dependencies outside that rule's exclusive direct execution stay
+#     governed by their own stanza. Without the probe, no rule-level exclusion
+#     runs.
 #     `alias_rule_backends` and backend-default routing are unchanged.
 # Comments are ignored for source tokens; this reads whole files, not scopes or
 # gate expressions.
@@ -4765,7 +4768,7 @@ sub compiled_owners {
   return grep { $st[$_]{dir} eq $d && ($e ? $st[$_]{kind} ne "library" : $st[$_]{kind} eq "library")
                 && $st[$_]{units}{$x} } 0 .. $#st;
 }
-my (%runs, %reads, %globs, %via, %adeps, %copies_one);
+my (%runs, %direct_runs, %reads, %globs, %via, %adeps, %copies_one);
 my %eager_inputs;   # direct source arguments only, before folding transitive reads
 my %queried;
 # An alias some stanza makes depend on files (a rule with targets, an
@@ -4882,7 +4885,7 @@ while (@queue) {
       && ($act->[0] =~ /^copy#?$/ || ($act->[0] eq "ext" && @$act == 2 && !ref $act->[1] && $act->[1] =~ /^"?\((?:copy-line-directive|copy#?)\s/));
     for my $f (@files) {
       my $t = strip_ctx($f) // next;
-      $runs{$t} = \%r; $reads{$t} = \%p; $globs{$t} = \@g; $via{$t} = [sort keys %v]; $adeps{$t} = \%ad;
+      $runs{$t} = \%r; $direct_runs{$t} = { %r }; $reads{$t} = \%p; $globs{$t} = \@g; $via{$t} = [sort keys %v]; $adeps{$t} = \%ad;
       $copies_one{$t} = 1 if $is_copy;
       if ($t eq "arrayjit/lib/eager_config_keys.ml" && ref $act && @$act == 3
           && $act->[0] eq "with-stdout-to" && $act->[1] eq "eager_config_keys.ml") {
@@ -7344,7 +7347,23 @@ sub alias_direct_rules {   # alias -> list of rule stanzas in its directory nami
       && grep { !ref && $_ eq $a->{alias} } map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases)
   } @{$backend_by_dir{$a->{dir}} // []};
 }
-sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool } under closed single-execution allowlist, else undef
+sub gpu_rule_pin_governed {   # alias, has_gpu, \@pinned_targets -> { has_gpu, governed }
+  my ($a, $has_gpu, $pinned_targets) = @_;
+  my %pinned = map { $_ => 1 } @$pinned_targets;
+  my %gov = map { %{$direct_runs{$_} // {}} } @$pinned_targets;
+  if (!$has_gpu) {
+    my %outside = map { $_ => 1 } keys %{$a->{alias_owners} // {}};
+    for my $t (@$pinned_targets) {
+      for my $u (@{$via{$t} // []}) {
+        next if $pinned{$u};
+        $outside{$_} = 1 for keys %{$runs{$u} // {}};
+      }
+    }
+    delete $gov{$_} for keys %outside;
+  }
+  return { has_gpu => $has_gpu, governed => \%gov };
+}
+sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool, governed => \%owners } under closed allowlist, else undef
   my ($a) = @_;
   return undef unless $probe_ok && $a->{described};
   my $dir_stanzas = $backend_by_dir{$a->{dir}} // [];
@@ -7386,9 +7405,11 @@ sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool } under closed singl
     return undef if defined dfield($er->{x}, "enabled_if");
     my $decl = stanza_backend_decl($er);
     return undef unless ref $decl && !(@$decl == 1 && $decl->[0] eq "any");
-    return {
+    my $pin = {
       has_gpu => (grep { /^(?:cuda|hip|metal)$/ } @$decl) ? 1 : 0,
     };
+    my @pinned_targets = @non_twins ? @non_twins : @twins;
+    return gpu_rule_pin_governed($a, $pin->{has_gpu}, \@pinned_targets);
   }
   my $tw = $twins[0];
   my @inputs = @{$via{$tw} // []};
@@ -7410,9 +7431,10 @@ sub gpu_rule_pin_for_alias {   # alias -> { has_gpu => bool } under closed singl
     $bks{$_} = 1 for @$pd;
   }
   return undef unless %bks;
-  return {
+  my $pin = {
     has_gpu => (grep { /^(?:cuda|hip|metal)$/ } keys %bks) ? 1 : 0,
   };
+  return gpu_rule_pin_governed($a, $pin->{has_gpu}, \@inputs);
 }
 sub owner_backend_decl {   # @st index -> stanza_backend_decl of its unique dune stanza, or undef
   my ($i) = @_;
@@ -7437,10 +7459,11 @@ if ($gpu_gated) {
       my $d = stanza_backend_decl($_);
       defined $d && (!ref $d || (@$d == 1 && $d->[0] eq "any"))
     } alias_direct_rules($a);
-    my $rule_pins_off_gpu = $rule_pin && !$rule_pin->{has_gpu};
     for my $o (sort keys %{$a->{all_owners}}) {
+      my $rule_governs_o = $rule_pin && $rule_pin->{governed}{$o};
+      my $rule_pins_off_gpu = $rule_governs_o && !$rule_pin->{has_gpu};
       my $owner_pins_off_gpu = 0;
-      if (!$rule_pin && !$rule_bad_or_any) {
+      if (!$rule_governs_o && !$rule_bad_or_any) {
         my $odecl = owner_backend_decl($o);
         if (ref $odecl && !(@$odecl == 1 && $odecl->[0] eq "any")) {
           my $owner_pin = {
