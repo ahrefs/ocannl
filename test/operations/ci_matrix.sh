@@ -1916,9 +1916,7 @@ elif leg == 'windows-helper':
 
     def check_windows_helper_step(text):
         step = named_step(text, 'run', 'Check mingw64 curl DLL compatibility (Windows)')
-        keys = step_keys(step, 'Windows curl DLL step')
-        assert keys == {'name', 'if', 'shell', 'run'}, \
-            'Windows curl DLL step has unexpected keys: %s' % sorted(keys)
+        check_step_keys(step, {'name', 'if', 'shell', 'run'})
         cond = step_single_line(step, 'if', 'Windows curl DLL step')
         assert cond == "runner.os == 'Windows'", \
             'Windows curl DLL step guard drifted: ' + cond
@@ -1938,8 +1936,7 @@ elif leg == 'windows-helper':
 
     win_step, win_script, rewritten_script = check_windows_helper_step(source)
     rejects_post_comment_key(check_windows_helper_step, source, 'run',
-                             'Check mingw64 curl DLL compatibility (Windows)',
-                             reason='Windows curl DLL step has unexpected keys:')
+                             'Check mingw64 curl DLL compatibility (Windows)')
     win_header = '    - name: Check mingw64 curl DLL compatibility (Windows)\n'
     assert win_step.startswith(win_header), 'Windows curl DLL step header moved'
     for label, mutant, reason in (
