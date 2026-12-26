@@ -6778,17 +6778,25 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   needs, `slow-` aliases and backend legs are untouched (mixed `runtest` + `linux:*` needs admit
   the loop-covered part while still requiring an independent `linux-shell` receipt via
   `owed-run.sh check`);
-  (3) caller identity and refresh state satisfy the `ship-pr` contract (lukstafi/ludics#1854): an
-  authoritative base branch (`OCANNL_TOOL_LOOP_BRANCH`, else `SHIP_PR_MERGE_BASE_REF`, else in
-  `--plan --base REV` the verified symbolic branch of `REV`) AND `SHIP_PR_MERGE_REFRESH` set to
-  exact `0` (first build) or `1` (moved-base refresh). When either variable is absent or unreadable
-  (including any older `ship-pr` checkout), loop admission fails closed to `tools/owed-run.sh check`
-  (today's rule) without querying the reader or guessing `master` from commit ancestry (which cannot
-  distinguish a release branch at its fork point or a stacked PR targeting a merged predecessor
-  branch). In `--plan-merge`, only `SHIP_PR_MERGE_REFRESH=0` prints `admitted`: `SHIP_PR_MERGE_REFRESH=1`
-  withholds the plan verdict (exit 1, no `ship-pr-merge-plan:` line) so `ship-pr` falls back from
-  `recheck --compile-only` to the full build and executes the refreshed first tier (the full build
-  accepts both `0` and `1`);
+  (3) caller identity and refresh state satisfy the `ship-pr` contract (lukstafi/ludics#1854,
+  lukstafi/ludics#1972): an authoritative base branch (`OCANNL_TOOL_LOOP_BRANCH`, else
+  `SHIP_PR_MERGE_BASE_REF` validated with `valid_branch_name` and used whole without stripping a
+  remote prefix or reading Git refs/`alternates`, else in `--plan --base REV` the verified
+  symbolic branch of `REV` in `$root`'s own Git directory — local `refs/heads/<branch>` or
+  `refs/remotes/<remote>/<branch>` matching exactly one configured remote for the loop repository,
+  refusing and naming all matching remotes when two remotes fit the same ref, gh-ocannl-3069) AND
+  `SHIP_PR_MERGE_REFRESH` set to exact `0` (first build) or `1` (moved-base refresh). When either
+  variable is absent or invalid (including a pre-lukstafi/ludics#1854 `ship-pr` checkout that sets
+  neither), loop admission fails closed to `tools/owed-run.sh check` (today's rule) without
+  querying the reader or guessing `master` from commit ancestry (which cannot distinguish a release
+  branch at its fork point or a stacked PR targeting a merged predecessor branch). A
+  pre-lukstafi/ludics#1972 `ship-pr` dry run that passes `origin/master` passes `valid_branch_name`,
+  queries the reader for literal branch `origin/master` (which has no loop), and fails closed to
+  `unadmitted` / `tools/owed-run.sh check`. In `--plan-merge`, only
+  `SHIP_PR_MERGE_REFRESH=0` prints `admitted`: `SHIP_PR_MERGE_REFRESH=1` withholds the plan
+  verdict (exit 1, no `ship-pr-merge-plan:` line) so `ship-pr` falls back from `recheck
+  --compile-only` to the full build and executes the refreshed first tier (the full build accepts
+  both `0` and `1`);
   (4) `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (discovered via
   `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
   empty stderr and a valid closed-grammar fact set matching the repository (derived from
