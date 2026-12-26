@@ -192,7 +192,7 @@
   <a href="../../Ocannl_tensor/Tensor/index.html#type-t">DSL_modules.Tensor.t</a></span></code></div></div><h3 id="convolutional-neural-network-building-blocks"><a href="#convolutional-neural-network-building-blocks" class="anchor"></a>Convolutional Neural Network Building Blocks</h3><div class="odoc-spec"><div class="spec value anchored" id="val-conv2d"><a href="#val-conv2d" class="anchor"></a><code><span><span class="keyword">val</span> conv2d : 
   <span><span class="label">label</span>:<span><span class="xref-unresolved">Base</span>.string <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?kernel_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
-  <span><span class="optlabel">?stride</span>:<span class="xref-unresolved">Base</span>.Int.t <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?stride</span>:int <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?use_padding</span>:bool <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?out_channels</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
   <span>unit <span class="arrow">&#45;&gt;</span></span>
@@ -200,7 +200,7 @@
   <a href="../../Ocannl_tensor/Tensor/index.html#type-t">Ocannl_tensor.Tensor.t</a></span></code></div><div class="spec-doc"><p>2D convolution layer with flexible padding and stride options.</p><p>When <code>use_padding=false</code> and <code>stride &gt; 1</code>, the input spatial dimensions must satisfy: <code>(input_size - kernel_size) mod stride = 0</code>, otherwise shape inference will fail with &quot;incompatible stride&quot; error. The output size is <code>(input_size - kernel_size) / stride + 1</code>.</p><p>When <code>use_padding=true</code>, there is no such restriction and output size is <code>input_size / stride</code>.</p><ul class="at-tags"><li class="parameter"><span class="at-tag">parameter</span> <span class="value">out_channels</span> <p>Optional number of output channels. If not provided, must be inferred from context (e.g., from a downstream operation that constrains the output shape).</p></li></ul></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-depthwise_separable_conv2d"><a href="#val-depthwise_separable_conv2d" class="anchor"></a><code><span><span class="keyword">val</span> depthwise_separable_conv2d : 
   <span><span class="label">label</span>:<span><span class="xref-unresolved">Base</span>.string <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?kernel_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
-  <span><span class="optlabel">?stride</span>:<span class="xref-unresolved">Base</span>.Int.t <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?stride</span>:int <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?use_padding</span>:bool <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?out_channels</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
   <span>unit <span class="arrow">&#45;&gt;</span></span>
@@ -218,7 +218,7 @@
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../../Ocannl_tensor/Tensor/index.html#type-t">Ocannl_tensor.Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <a href="../../Ocannl_tensor/Tensor/index.html#type-t">Ocannl_tensor.Tensor.t</a></span></code></div><div class="spec-doc"><p>Like <a href="#val-max_pool2d"><code>max_pool2d</code></a>, but with <code>use_padding=true</code> the pool reads a private materialized copy of the operand instead of the operand itself. Since the clamped-window lowering (gh-504) removed the pool's <code>-inf</code> margin demand, <a href="#val-max_pool2d"><code>max_pool2d</code></a> composes with any operand and the copy is no longer needed as a conflict remedy — this variant is kept as the materialized-copy remedy pattern for the remaining conflict class (margin-touching consumers with different FINITE neutral elements, e.g. margins committed by <code>wrap_padded</code> to a value a padded conv's 0 neutral conflicts with), and for explicitly decoupling the pool's read from a shared buffer.</p><p>Prefer <a href="#val-max_pool2d"><code>max_pool2d</code></a>: it reads the operand directly, without the extra buffer and copy.</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-avg_pool2d"><a href="#val-avg_pool2d" class="anchor"></a><code><span><span class="keyword">val</span> avg_pool2d : 
-  <span><span class="optlabel">?stride</span>:<span class="xref-unresolved">Base</span>.Int.t <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?stride</span>:int <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?window_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../../Ocannl_tensor/Tensor/index.html#type-t">Ocannl_tensor.Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
@@ -249,7 +249,7 @@
   <a href="../../Ocannl_tensor/Tensor/index.html#type-t">Ocannl_tensor.Tensor.t</a></span></code></div><div class="spec-doc"><p>Batch normalization for MLP layers, reducing the batch axes and preserving channel axes. Training/inference behavior, initialization and the <code>momentum</code> recurrence are as in <a href="#val-batch_norm2d"><code>batch_norm2d</code></a>.</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-conv_bn_relu"><a href="#val-conv_bn_relu" class="anchor"></a><code><span><span class="keyword">val</span> conv_bn_relu : 
   <span><span class="label">label</span>:<span><span class="xref-unresolved">Base</span>.string <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?kernel_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
-  <span><span class="optlabel">?stride</span>:<span class="xref-unresolved">Base</span>.Int.t <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?stride</span>:int <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?out_channels</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><span class="label">train_step</span>:<span><a href="../../Ocannl_tensor/Tensor/index.html#type-t">DSL_modules.Tensor.t</a> <span class="xref-unresolved">Base</span>.option</span> <span class="arrow">&#45;&gt;</span></span>
