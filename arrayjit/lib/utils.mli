@@ -133,9 +133,10 @@ val poll_within : seconds:float -> (unit -> bool) -> bool
     wall time have elapsed, it asks once more before returning [false].
 
     CUDA and HIP include this wait in autotuning measurements. We spin for the first 100 ms because
-    sleeping after 64 spins shifted the isolated 512×512 matmul median outside the controls'
-    interquartile range on CUDA and discrete HIP (gh-ocannl-2960). Thereafter we request 1 ms sleeps
-    between polls. The OS can delay wake-up further, so the final poll can fall past the bound. *)
+    sleeping after 64 spins degraded autotuning timing resolution on CUDA, discrete HIP
+    (gh-ocannl-2960), and unified HIP (gh-ocannl-2543), shifting 512×512 matmul timing outside the
+    control bounds. Thereafter we request 1 ms sleeps between polls. The OS can delay wake-up
+    further, so the final poll can fall past the bound. *)
 
 val with_device_init_deadline : backend_name:string -> (unit -> 'a) -> 'a
 (** Runs a device init or query under [device_init_deadline] seconds, dying by SIGALRM past it. *)
