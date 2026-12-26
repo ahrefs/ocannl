@@ -32,7 +32,6 @@ let check ~ordinal ~op ~indexed ~lane =
   let block =
     Ll_test.node_factory ~prec:Ops.uint4x32 ~first_id:(first_id + 2) ~dims:[| n |] () "oep_block"
   in
-  List.iter [ nested; stored; block ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let idcs = [| Ll_test.iter i |] in
   let key =
@@ -57,7 +56,18 @@ let check ~ordinal ~op ~indexed ~lane =
          ])
   in
   let name = "oep_" ^ label in
-  let optimized = Ll_test.optimize ~materialized:[ nested; stored; block ] ~name llc in
+  let optimized =
+    Ll_test.optimize
+      ~requests:
+        [
+          (nested, Materialize);
+          (nested, Observe);
+          (stored, Materialize);
+          (stored, Observe);
+          (block, Materialize);
+        ]
+      ~name llc
+  in
   p
     (label ^ ": a uniform conversion still directly contains the nested RNG")
     (Ll_test.count_scalar optimized.LL.llc ~f:(function

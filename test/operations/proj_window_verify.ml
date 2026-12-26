@@ -134,7 +134,6 @@ let executes label windows =
       in
       let src = List.hd_exn levels and reference = List.last_exn levels in
       let out = node (name ^ "_out") in
-      List.iter (out :: levels) ~f:B.materialize;
       let one_at_a_time =
         List.mapi windows ~f:(fun level (stride, offset) ->
             let i = B.sym () in
@@ -155,7 +154,9 @@ let executes label windows =
       in
       let llc = List.fold one_at_a_time ~init:chained ~f:B.seq in
       match
-        B.optimize_and_execute ~ctx:(Context.cpu ()) ~name llc
+        B.optimize_and_execute
+          ~requests:(List.concat_map (out :: levels) ~f:Ll_test.stored)
+          ~ctx:(Context.cpu ()) ~name llc
           ~seed:[ (src, src_values) ]
           ~read:[ out; reference ]
       with

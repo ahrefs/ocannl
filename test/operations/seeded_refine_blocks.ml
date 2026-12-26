@@ -148,11 +148,11 @@ let scores_reversed =
 let%op scores = q +* "bshd;bthd=>bsht" k
 let%op row_max = scores @^^ "bsht=>bsh"
 
-let () =
-  Train.set_materialized scores.Tensor.value;
-  Train.set_materialized row_max.Tensor.value
+let comp =
+  Train.forward row_max
+  |> Ir.Assignments.with_requests
+       [ (scores.Tensor.value, Materialize); (scores.Tensor.value, Observe) ]
 
-let comp = Train.forward row_max
 let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
 let run compile =

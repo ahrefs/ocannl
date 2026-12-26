@@ -994,15 +994,23 @@ let execute (progs : program list) : int option array list =
     List.map progs ~f:(fun prog ->
         let ts = build prog in
         ignore (Shape.to_dims ts.(Array.length ts - 1).Tensor.shape : int array);
-        Array.iteri prog ~f:(fun k node ->
-            if is_draw node then Train.set_materialized ts.(k).Tensor.value);
+
         ts)
+  in
+  let requests =
+    List.concat_map (List.zip_exn progs built) ~f:(fun (prog, ts) ->
+        Array.to_list prog
+        |> List.concat_mapi ~f:(fun k node ->
+            if is_draw node then
+              let tn = ts.(k).Tensor.value in
+              [ (tn, Ir.Tnode.Materialize); (tn, Observe) ]
+            else []))
   in
   let sums =
     List.map built ~f:(fun ts -> NTDSL.einsum1 "...|...->... => |->0" ts.(Array.length ts - 1) ())
   in
   let total = List.reduce_exn sums ~f:(fun x y -> NTDSL.O.(x + y)) in
-  let ctx = Train.forward_once (Context.cpu ()) total in
+  let ctx = Train.forward_once ~requests (Context.cpu ()) total in
   let unique v = List.length (List.dedup_and_sort ~compare:Float.compare (Array.to_list v)) in
   let result =
     List.map2_exn progs built ~f:(fun prog ts ->

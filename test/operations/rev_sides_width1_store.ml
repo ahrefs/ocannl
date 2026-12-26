@@ -139,11 +139,12 @@ let case ~label ~rows ~symbolic =
           (w.inits > 0)
       else p (Printf.sprintf "%s: %s gets no init pass" label name) (w.inits = 0));
   (* {1 Executed: both initializing runs equal the materialized, unscheduled reference.} *)
-  List.iter [ gu; gv; gcat ] ~f:Ll_test.materialize;
   let materialized = [ gu; gv; gcat ] in
+  let requests = Ll_test.stored gu @ Ll_test.stored gv @ [ (gcat, Tn.Materialize) ] in
   let link ~name asgns =
-    let llc = Asgns.to_low_level ~static_indices asgns in
-    Ll_test.link ~bindings ~name (Ll_test.optimize ~materialized ~static_indices ~name llc)
+    Ll_test.link ~bindings ~name
+      (Ll_test.optimize_comp ~static_indices ~name
+         (Asgns.with_requests requests (Asgns.to_comp asgns)))
   in
   let zero tn =
     Asgns.Leaf
@@ -160,7 +161,7 @@ let case ~label ~rows ~symbolic =
       List.fold materialized ~init:(Context.auto ()) ~f:(fun ctx tn ->
           Context.set_values ctx tn (Array.create ~len:(Tn.num_elems tn) 0.))
     in
-    Context.compile ~name:(label ^ "_scheduled") ctx (Asgns.to_comp initializing) bindings
+    Context.compile ~requests ~name:(label ^ "_scheduled") ctx (Asgns.to_comp initializing) bindings
   in
   let gcat_cells e =
     Array.init (rows * cat_width) ~f:(fun i ->
@@ -250,10 +251,13 @@ let shared_case () =
     (label ^ ": the initializing scatter accumulates into the shared node, with no plain store")
     (wr.read_add_writes > 0 && wr.plain_stores = 0);
   p (label ^ ": the shared node keeps an init pass") (wr.inits > 0);
-  List.iter [ ga; gcat ] ~f:Ll_test.materialize;
-  let materialized = [ ga; gcat ] in
   let link ~name asgns =
-    Ll_test.link ~name (Ll_test.optimize ~materialized ~name (Asgns.to_low_level asgns))
+    let comp =
+      Asgns.with_requests
+        [ (ga, Materialize); (ga, Observe); (gcat, Materialize) ]
+        (Asgns.to_comp asgns)
+    in
+    Ll_test.link ~name (Ll_test.optimize_comp ~name comp)
   in
   let zero =
     Asgns.Leaf
@@ -302,13 +306,13 @@ let alias_case () =
     (wr.read_add_writes > 0 && wr.plain_stores = 0);
   p_none (label ^ ": no statement of the scatter touches an alias view itself")
     (Array.to_list views) ~f:(fun view -> LL.code_mentions_tn ~merge_buffer:false view llc);
-  List.iter [ parent; gcat ] ~f:Ll_test.materialize;
   let name = "alias_unscheduled" in
   let ctx, routine =
     Ll_test.link ~bindings ~name
       (Ll_test.optimize_in
+         ~requests:[ (parent, Materialize); (parent, Observe); (gcat, Materialize) ]
          { (LL.empty_optimize_ctx ()) with placements }
-         ~materialized:[ parent; gcat ] ~static_indices ~name llc)
+         ~static_indices ~name llc)
   in
   Idx.find_exn routine.Context.bindings batch_idx := 1;
   let ctx =
@@ -340,10 +344,19 @@ let padded_case () =
     (label ^ ": the padded width-1 target gets a plain store and no init")
     (wr.plain_stores > 0 && wr.read_add_writes = 0 && wr.inits = 0);
   p (label ^ ": its margin is still reset to the padding value") (wr.margins > 0);
-  List.iter [ ga; padded; gcat ] ~f:Ll_test.materialize;
   let name = "padded_unscheduled" in
   let ctx, routine =
-    Ll_test.link ~name (Ll_test.optimize ~materialized:[ ga; padded; gcat ] ~name llc)
+    Ll_test.link ~name
+      (Ll_test.optimize
+         ~requests:
+           [
+             (ga, Materialize);
+             (ga, Observe);
+             (padded, Materialize);
+             (padded, Observe);
+             (gcat, Materialize);
+           ]
+         ~name llc)
   in
   let physical_dims = [| rows + 1; 1 |] in
   let sentinels =

@@ -137,38 +137,36 @@ let run ?(extent = n) shape ~form ~policy =
   let other = if Ops.is_narrow_float shape.slot then f32 else bf in
   let x_tn = node shape.slot "_x" and y_tn = node other "_y" in
   let mid = node shape.scope_prec "_mid" and out = node shape.slot "_out" in
-  List.iter [ x_tn; y_tn; out ] ~f:Ll_test.materialize;
+  let requests = [ (x_tn, Ir.Tnode.Materialize); (y_tn, Materialize) ] @ Ll_test.stored out in
   let x = (Ll_test.get x_tn i, shape.slot) and y = (Ll_test.get y_tn i, other) in
   let v = shape.value ~x ~y in
   let sum operand = Ll_test.loop_n s extent (Ll_test.set out i (LL.Binop (Ops.Add, x, operand))) in
   let raw = sum (v, shape.slot) in
   let o =
     match form with
-    | `Unscoped -> Ll_test.optimize_scoped ~name ~raw raw
+    | `Unscoped -> Ll_test.optimize_scoped ~requests ~name ~raw raw
     | (`Inlined | `Materialized) as placed ->
-        let materialized =
+        let requests =
+          requests
+          @
           match placed with
-          | `Inlined ->
-              Ll_test.virtualize mid;
-              [ x_tn; y_tn; out ]
-          | `Materialized ->
-              Ll_test.materialize mid;
-              [ x_tn; y_tn; out; mid ]
+          | `Inlined -> Ll_test.inlined mid
+          | `Materialized -> [ (mid, Ir.Tnode.Materialize) ]
         in
         let s1 = Ll_test.sym () in
         let i1 = [| Ll_test.iter s1 |] in
         let v1 = shape.value ~x:(Ll_test.get x_tn i1, shape.slot) ~y:(Ll_test.get y_tn i1, other) in
-        Ll_test.optimize ~materialized ~name
+        Ll_test.optimize ~requests ~name
           (LL.unflat_lines
              [
                Ll_test.loop_n s1 extent (Ll_test.set mid i1 v1);
                sum (Ll_test.get mid i, shape.scope_prec);
              ])
     | `Oracle ->
-        Ll_test.optimize_scoped ~name ~raw
+        Ll_test.optimize_scoped ~requests ~name ~raw
           (sum (kept_scope mid ~orig_indices:i v, shape.scope_prec))
     | `Scheduled | `Simd ->
-        Ll_test.optimize_scoped ~name ~raw
+        Ll_test.optimize_scoped ~requests ~name ~raw
           (sum (Ll_test.scope mid ~orig_indices:i v, shape.scope_prec))
   in
   let o =
@@ -251,7 +249,6 @@ let accumulator_keeps_residency ~policy =
   let i = [| Ll_test.iter s |] and at0 = [| Ll_test.fixed 0 |] in
   let x_tn = fnode (name ^ "_x") and y_tn = fnode (name ^ "_y") in
   let mid = bnode (name ^ "_mid") and out = bnode (name ^ "_out") in
-  List.iter [ x_tn; y_tn; out ] ~f:Ll_test.materialize;
   let id = LL.get_scope mid in
   let body =
     LL.Seq
@@ -275,7 +272,11 @@ let accumulator_keeps_residency ~policy =
       (Ll_test.set out at0
          (LL.Binop (Ops.Add, (Ll_test.get y_tn at0, f32), (Ll_test.get x_tn i, f32))))
   in
-  let o = Ll_test.optimize_scoped ~name ~raw scoped in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:[ (x_tn, Materialize); (y_tn, Materialize); (out, Materialize); (out, Observe) ]
+      ~name ~raw scoped
+  in
   let seed = [ (x_tn, Array.create ~len:n 0.001953125); (y_tn, Array.create ~len:n 1.) ] in
   let values = Ll_test.execute ~name o ~seed ~read:[ out ] in
   let accum = (Context.codegen_capabilities (Context.auto ())).Ir.Backend_intf.accum_prec bf in
@@ -359,7 +360,7 @@ let same_precision_scope ?(materialized_agrees = true) ?(keeps_scopes = true) la
     let in_tns = List.mapi inputs ~f:(fun k _ -> node prec (Printf.sprintf "%s_in%d" name k)) in
     let out = node prec (name ^ "_out") in
     let observed = out :: in_tns in
-    List.iter observed ~f:Ll_test.materialize;
+    let requests = List.concat_map observed ~f:Ll_test.stored in
     let operands i = List.map in_tns ~f:(fun tn -> (Ll_test.get tn i, prec)) in
     let vs = values (operands i) in
     let mids = List.mapi vs ~f:(fun k _ -> node prec (Printf.sprintf "%s_mid%d" name k)) in
@@ -373,28 +374,27 @@ let same_precision_scope ?(materialized_agrees = true) ?(keeps_scopes = true) la
     in
     let o =
       match form with
-      | `Unscoped -> Ll_test.optimize_scoped ~name ~raw raw
-      | `Oracle -> Ll_test.optimize_scoped ~name ~raw (scoped kept_scope)
+      | `Unscoped -> Ll_test.optimize_scoped ~requests ~name ~raw raw
+      | `Oracle -> Ll_test.optimize_scoped ~requests ~name ~raw (scoped kept_scope)
       | `Scheduled ->
           Ir.Schedule.apply
             [ Ir.Schedule.Retype { axis = s; ty = LL.Serial } ]
-            (Ll_test.optimize_scoped ~name ~raw (scoped plain_scope))
+            (Ll_test.optimize_scoped ~requests ~name ~raw (scoped plain_scope))
       | (`Inlined | `Materialized) as placed ->
-          let materialized =
-            match placed with
-            | `Inlined ->
-                List.iter mids ~f:Ll_test.virtualize;
-                observed
-            | `Materialized ->
-                List.iter mids ~f:Ll_test.materialize;
-                mids @ observed
+          let requests =
+            requests
+            @ List.concat_map mids
+                ~f:
+                  (match placed with
+                  | `Inlined -> Ll_test.inlined
+                  | `Materialized -> fun mid -> [ (mid, Ir.Tnode.Materialize) ])
           in
           let fill k mid =
             let s1 = Ll_test.sym () in
             let i1 = [| Ll_test.iter s1 |] in
             Ll_test.loop_n s1 n (Ll_test.set mid i1 (List.nth_exn (values (operands i1)) k))
           in
-          Ll_test.optimize ~materialized ~name
+          Ll_test.optimize ~requests ~name
             (LL.unflat_lines
                (List.mapi mids ~f:fill @ [ write (List.map mids ~f:(fun mid -> Ll_test.get mid i)) ]))
     in
@@ -535,7 +535,6 @@ let statement_nodes ~name ?(extent = n) precs =
   let tns =
     List.mapi precs ~f:(fun k prec ->
         let tn = node ~extent prec (Printf.sprintf "%s_n%d" name k) in
-        Ll_test.materialize tn;
         tn)
   in
   (s, [| Ll_test.iter s |], tns)
@@ -553,7 +552,12 @@ let shared_read ~name ~scope =
     Ll_test.loop_n s n (Ll_test.set out i (LL.Binop (Ops.Add, fst operands, snd operands)))
   in
   let raw = write ((x *: x, f32), (x *: x, f32)) in
-  let o = Ll_test.optimize_scoped ~name ~raw (write ((shared, f32), (LL.Get_local id, f32))) in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name ~raw
+      (write ((shared, f32), (LL.Get_local id, f32)))
+  in
   (o, [ (x_tn, f32_inputs n) ], out)
 
 (* A truth alone is C [int]: the division of two collapsed scopes would divide integers. The kept
@@ -571,7 +575,9 @@ let truth_quotient ~name ~scope =
       (scope ~orig_indices:i (bnode (name ^ "_mid")) less, f32)
       (scope ~orig_indices:i (bnode (name ^ "_mid2")) more, f32)
   in
-  (Ll_test.optimize_scoped ~name ~raw scoped, [ (x_tn, f32_inputs n) ], out)
+  ( Ll_test.optimize_scoped ~requests:(List.concat_map tns ~f:Ll_test.stored) ~name ~raw scoped,
+    [ (x_tn, f32_inputs n) ],
+    out )
 
 (* A bfloat16 scope over a reciprocal: it can collapse when the backend computes it in single, since
    [Recip] now renders [1.0f / x] there. Narrow arithmetic still needs the bfloat16 local. *)
@@ -583,7 +589,9 @@ let reciprocal ~name ~scope =
     Ll_test.loop_n s n (Ll_test.set out i (LL.Binop (Ops.Add, (v, f32), (Ll_test.get y_tn i, f32))))
   in
   let o =
-    Ll_test.optimize_scoped ~name
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name
       ~raw:(write (inverse f32))
       (write (scope ~orig_indices:i (bnode (name ^ "_mid")) (inverse bf)))
   in
@@ -601,7 +609,9 @@ let wide_draw ~name ~scope =
   let x = (Ll_test.get x_tn i, half) in
   let write v = Ll_test.loop_n s n (Ll_test.set out i (LL.Binop (Ops.Add, x, (v, half)))) in
   let o =
-    Ll_test.optimize_scoped ~name ~raw:(write draw)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name ~raw:(write draw)
       (write (scope ~orig_indices:i (fnode (name ^ "_mid")) draw))
   in
   (* The zero addend exposes half truncation versus rounding of a single draw under the host
@@ -658,7 +668,11 @@ let packed_draw_at_store ~policy =
           ]
       in
       let optimized =
-        Ll_test.optimize_scoped ~name ~raw:(program (write scoped ref_draw)) (program simplified)
+        Ll_test.optimize_scoped
+          ~requests:(List.concat_map tns ~f:Ll_test.stored)
+          ~name
+          ~raw:(program (write scoped ref_draw))
+          (program simplified)
       in
       match
         Ll_test.execute ~name optimized ~seed:[] ~read:[ packed; scoped; materialized; unscoped ]
@@ -693,7 +707,9 @@ let where_condition ~name ~scope =
       (Ll_test.set out i (LL.Ternop (Ops.Where, (cond, f32), x, (Ll_test.c 0.5, f32))))
   in
   let o =
-    Ll_test.optimize_scoped ~name
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name
       ~raw:(write (x *: x))
       (write (scope ~orig_indices:i (bnode (name ^ "_mid")) (x *: x)))
   in
@@ -714,7 +730,9 @@ let cast_in_update ~name ~scope =
       (Ll_test.set out at0 (LL.Binop (Ops.Add, (Ll_test.get out at0, bf), (v, bf))))
   in
   let o =
-    Ll_test.optimize_scoped ~name ~raw:(write x)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name ~raw:(write x)
       (write (scope ~orig_indices:i (bnode (name ^ "_mid")) x))
   in
   let cancelling = Array.init n ~f:(fun k -> if k % 2 = 0 then 1.0029296875 else -1.) in
@@ -731,7 +749,9 @@ let exposed_update ~name ~scope =
   let sum = LL.Binop (Ops.Add, (Ll_test.get out at0, bf), (Ll_test.get x_tn i, bf)) in
   let write v = Ll_test.loop_n s n (Ll_test.set out at0 v) in
   let o =
-    Ll_test.optimize_scoped ~name ~raw:(write sum)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name ~raw:(write sum)
       (write (scope ~orig_indices:i (bnode (name ^ "_mid")) sum))
   in
   (o, [ (x_tn, Array.create ~len:n 0.001953125); (out, Array.create ~len:n 1.) ], out)
@@ -746,7 +766,9 @@ let double_at_store_root ~name ~scope =
   let x = Ll_test.get x_tn i in
   let write v = Ll_test.loop_n s n (Ll_test.set out i v) in
   let o =
-    Ll_test.optimize_scoped ~name ~raw:(write x)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name ~raw:(write x)
       (write (scope ~orig_indices:i (fnode (name ^ "_mid")) x))
   in
   (o, [ (x_tn, Array.create ~len:n (1.125 +. Float.ldexp 1. (-40))) ], out)
@@ -759,7 +781,9 @@ let cast_at_store_root ~name ~scope =
   let x = Ll_test.get x_tn i in
   let write v = Ll_test.loop_n s n (Ll_test.set out i v) in
   let o =
-    Ll_test.optimize_scoped ~name ~raw:(write x)
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name ~raw:(write x)
       (write (scope ~orig_indices:i (node fp8 (name ^ "_mid")) x))
   in
   (o, [ (x_tn, Array.create ~len:n (1.125 +. Float.ldexp 1. (-40))) ], out)
@@ -771,7 +795,9 @@ let product_at_store_root ~name ~scope =
   let x = (Ll_test.get x_tn i, bf) in
   let write v = Ll_test.loop_n s n (Ll_test.set out i v) in
   let o =
-    Ll_test.optimize_scoped ~name
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name
       ~raw:(write (x *: x))
       (write (scope ~orig_indices:i (fnode (name ^ "_mid")) (x *: x)))
   in
@@ -785,7 +811,9 @@ let nested ~name ~scope =
   let write v = Ll_test.loop_n s n (Ll_test.set out i (LL.Binop (Ops.Add, x, (v, f32)))) in
   let inner = scope ~orig_indices:i (bnode (name ^ "_inner")) (y *: y) in
   let o =
-    Ll_test.optimize_scoped ~name
+    Ll_test.optimize_scoped
+      ~requests:(List.concat_map tns ~f:Ll_test.stored)
+      ~name
       ~raw:(write ((y *: y, bf) *: y))
       (write (scope ~orig_indices:i (bnode (name ^ "_mid")) ((inner, bf) *: y)))
   in
@@ -806,7 +834,9 @@ let reduction ~policy =
     in
     let mid = node ~extent:long bf (name ^ "_mid") in
     let o =
-      Ll_test.optimize_scoped ~name
+      Ll_test.optimize_scoped
+        ~requests:(List.concat_map tns ~f:Ll_test.stored)
+        ~name
         ~raw:(write (y *: y))
         (write (scope ~orig_indices:i mid (y *: y)))
     in

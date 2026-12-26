@@ -83,7 +83,6 @@ let mma_site prec =
   let a = init "sd_mma_a" ~i:mma_k ~o:n mma_a and b = init "sd_mma_b" ~i:n ~o:mma_k mma_b in
   let%op out = a * b in
   Ir.Tnode.update_prec out.Tensor.value Ir.Ops.single;
-  Train.set_materialized out.Tensor.value;
   (Train.forward out, out.Tensor.value)
 
 let mma_formats = [ ("f16", Ir.Ops.half); ("bf16", Ir.Ops.bfloat16); ("fp8", Ir.Ops.fp8) ]
@@ -196,11 +195,11 @@ let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 let wgrad = grad_of w
 let bgrad = grad_of b
 
-let () =
-  Train.set_materialized wgrad;
-  Train.set_materialized bgrad
+let comp =
+  Train.grad_update loss
+  |> Ir.Assignments.with_requests
+       [ (wgrad, Materialize); (wgrad, Observe); (bgrad, Materialize); (bgrad, Observe) ]
 
-let comp = Train.grad_update loss
 let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
 (* One compile and run from a fresh context: the two gradients' values, and the seeding report. *)
@@ -558,7 +557,6 @@ let () =
   let w = NTDSL.init ~l:"sd_2516_w" ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
   let x = NTDSL.init ~l:"sd_2516_x" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let base =
     Context.lowered_for_decisions ~name:"sd_2516_outproj256" (Context.cpu ()) (Train.forward d)
       Ir.Indexing.Empty
@@ -688,7 +686,6 @@ let () =
   let sw = NTDSL.init ~l:"sd_2516_sw" ~prec:Ir.Ops.single ~o:[ 32 ] ~i:[ 128 ] ~f:cell () in
   let sx = NTDSL.init ~l:"sd_2516_sx" ~prec:Ir.Ops.single ~o:[ 128 ] ~i:[ 32 ] ~f:cell () in
   let%op sd = sw * sx in
-  Train.set_materialized sd.Tensor.value;
   let small_base =
     Context.lowered_for_decisions ~name:"sd_2516_small_fallthrough" (Context.cpu ())
       (Train.forward sd) Ir.Indexing.Empty
@@ -825,7 +822,6 @@ let () =
   let wg_dy = NTDSL.init ~l:"sd_2516_wg_dy" ~prec:Ir.Ops.single ~o:[ 128; 512 ] ~f:cell () in
   let wg_x = NTDSL.init ~l:"sd_2516_wg_x" ~prec:Ir.Ops.single ~o:[ 128; 1024 ] ~f:cell () in
   let%op wg_dw = wg_dy +* "ko; ki => oi" wg_x in
-  Train.set_materialized wg_dw.Tensor.value;
   let wg_base =
     Context.lowered_for_decisions ~name:"sd_2516_wgrad_idle" (Context.cpu ()) (Train.forward wg_dw)
       Ir.Indexing.Empty
@@ -896,7 +892,6 @@ let () =
     NTDSL.init ~l:"sd_2516_xqkv" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell ()
   in
   let%op qkv_d = qkv_w * qkv_x in
-  Train.set_materialized qkv_d.Tensor.value;
   let qkv_base =
     Context.lowered_for_decisions ~name:"sd_2516_qkv_b256" (Context.cpu ()) (Train.forward qkv_d)
       Ir.Indexing.Empty

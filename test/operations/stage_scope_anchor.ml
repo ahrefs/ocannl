@@ -42,8 +42,6 @@ let cells n = Array.init n ~f:(fun i -> Float.of_int (i + 1) /. 8.)
 (* [r { s { u { t { acc[0] += x[...] } } } }]; [index ~r ~s ~u ~t] is the read of [x]. *)
 let build name ~s_extent ~x_dims ~index =
   let acc = node (name ^ "_acc") and x = node ~dims:x_dims (name ^ "_x") in
-  Ll_test.materialize acc;
-  Ll_test.materialize x;
   let r = Ll_test.sym () and s = Ll_test.sym () and u = Ll_test.sym () and t = Ll_test.sym () in
   let c0 = [| Ll_test.fixed 0 |] in
   let raw =
@@ -53,7 +51,10 @@ let build name ~s_extent ~x_dims ~index =
             (Ll_test.loop_n t 2
                (Ll_test.set acc c0 (add (Ll_test.get acc c0) (Ll_test.get x (index ~r ~s ~u ~t)))))))
   in
-  (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, acc, x, (r, s, u, t))
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (x, Materialize) ] ~name raw,
+    acc,
+    x,
+    (r, s, u, t) )
 
 (* The issue's fixture: [x[r, s, u, t]] with [s] of extent 1, so the materializing [Unroll] of [s]
    leaves [u] and [t] inside the minted scope while [r] stays outside it. *)

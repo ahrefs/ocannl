@@ -126,7 +126,6 @@ let run_main () =
     Ir.Ops.[| { left = 0; right = 0 }; { left = 1; right = 2 }; { left = 2; right = 1 } |]
   in
   let tn = Ll_test.node_factory ~first_id:91384 ~dims () "margin_probe" in
-  Ll_test.materialize tn;
   let llc =
     LL.loop_over_padding_region ~dims ~padding ~body:(fun idcs ->
         let idcs = Ir.Indexing.Index_vec.to_array idcs in
@@ -135,7 +134,7 @@ let run_main () =
   distinct_binders "every margin loop binds its own symbol" llc;
   let n = Array.fold dims ~init:1 ~f:( * ) in
   let _o, got =
-    Ll_test.optimize_and_execute ~name:"pcc_margin_walk" llc
+    Ll_test.optimize_and_execute ~requests:(Ll_test.stored tn) ~name:"pcc_margin_walk" llc
       ~seed:[ (tn, Array.create ~len:n 0.) ]
       ~read:[ tn ]
   in

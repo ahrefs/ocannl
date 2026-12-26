@@ -100,7 +100,6 @@ let run ~kdim =
   let a = mk ~dims:[| n; kdim |] "a" in
   let prod = mk ~dims:[| n |] "prod" in
   let out = mk ~dims:[| n |] "out" in
-  Tn.update_memory_mode out Tn.On_device (Site "99:test-setup");
   let reduce = reduce_asgn ~dst:prod ~src:a (reduce_proj i k ~n ~kdim) in
   let copy = copy_asgn ~dst:out ~src:prod (copy_proj t ~n) in
   let asgns = Asgns.Block_comment ("reduction_inline_guard", Asgns.Seq (reduce, copy)) in
@@ -111,7 +110,9 @@ let run ~kdim =
     Array.init (n * kdim) ~f:(fun p -> Float.of_int (((p / kdim) + 1) * ((p % kdim) + 1)))
   in
   let ctx = Context.set_values ctx a values in
-  let ctx, routine = Context.compile ctx comp Idx.Empty in
+  let ctx, routine =
+    Context.compile ~requests:[ (out, Materialize); (out, Observe) ] ctx comp Idx.Empty
+  in
   let ctx = Context.run ctx routine in
   let plc = Context.placements ctx in
   ( Context.get_values ctx out,

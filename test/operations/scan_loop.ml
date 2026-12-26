@@ -50,8 +50,9 @@ let mk = node_factory ~first_id:10700 ~dims:[| n |] ()
 (* The state node of a carried scalar: a virtual node the pair of scope ids is minted over -- its
    only roles are the state's name and precision. *)
 let state label =
-  let st = mk ~dims:[| 1 |] label in
-  virtualize st;
+  let st =
+    mk ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" }) ~dims:[| 1 |] label
+  in
   st
 
 let sub a b = binop Ops.Sub a b
@@ -100,8 +101,6 @@ let declines f =
    sum. Returns the nodes and the scan index alongside the optimized record. *)
 let build_cumsum ~direction ~label =
   let x = mk (label ^ "_x") and out = mk (label ^ "_out") and st = state (label ^ "_s") in
-  materialize x;
-  materialize out;
   let i = sym () in
   let s = carry ~init:(c 0.) st in
   let llc =
@@ -112,7 +111,9 @@ let build_cumsum ~direction ~label =
 
 let cumsum_leg ~direction ~label ~want =
   let x, out, st, i, llc = build_cumsum ~direction ~label in
-  let o = optimize ~name:label llc in
+  let o =
+    optimize ~requests:[ (x, Materialize); (out, Materialize); (out, Observe) ] ~name:label llc
+  in
   let ctx, routine = link ~name:label o in
   let ctx = run_linked (ctx, routine) ~seed:[ (x, xs); (out, Array.create ~len:n sentinel) ] in
   let got = Context.get_values ctx out in
@@ -152,8 +153,6 @@ let () =
   let scores = [| 0.5; 2.0; -1.0; 3.0; 1.5; -2.0; 0.0 |] in
   let x = mk "sl_sm_x" and out = mk "sl_sm_out" in
   let m_st = state "sl_sm_m" and l_st = state "sl_sm_l" in
-  materialize x;
-  materialize out;
   let i = sym () in
   let m = carry ~init:(c (-1e30)) m_st and l = carry ~init:(c 0.) l_st in
   let xi = get x [| iter i |] in
@@ -166,7 +165,11 @@ let () =
                (add (mul (prev l) (exp_ (sub (prev m) (next m)))) (exp_ (sub xi (next m)))))
             (set_at out (iter i) (next l))))
   in
-  let o = optimize ~name:"sl_softmax" llc in
+  let o =
+    optimize
+      ~requests:[ (x, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:"sl_softmax" llc
+  in
   let got =
     List.hd_exn
       (execute ~name:"sl_softmax" o
@@ -213,7 +216,6 @@ let () =
   printf "--- leg 4: per-row scan under an outer loop, Serial vs Grid ---\n";
   let rows = 3 and cols = 5 in
   let x = mk ~dims:[| rows; cols |] "sl_rows_x" and st = state "sl_rows_s" in
-  materialize x;
   let seed_x =
     Array.init (rows * cols) ~f:(fun k -> Float.of_int (1 + (10 * (k / cols)) + (k % cols)))
   in
@@ -228,7 +230,6 @@ let () =
   in
   let build ~axis ~label =
     let out = mk ~dims:[| rows; cols |] (label ^ "_out") in
-    materialize out;
     let r = sym () and i = sym () in
     let s = carry ~init:(c 0.) st in
     let llc =
@@ -245,7 +246,9 @@ let () =
                  (set out [| iter r; iter i |] (next s)));
         }
     in
-    let o = optimize ~name:label llc in
+    let o =
+      optimize ~requests:[ (x, Materialize); (out, Materialize); (out, Observe) ] ~name:label llc
+    in
     ( o,
       out,
       List.hd_exn
@@ -272,8 +275,6 @@ let () =
 let () =
   printf "--- leg 5: an undeclared scan output materializes (Non_virtual 148) ---\n";
   let x = mk "sl_pl_x" and mid = mk "sl_pl_mid" and y = mk "sl_pl_y" and st = state "sl_pl_s" in
-  materialize x;
-  materialize y;
   let i = sym () and j = sym () in
   let s = carry ~init:(c 0.) st in
   let llc =
@@ -283,7 +284,9 @@ let () =
       (loop_n j n (set_at y (iter j) (mul (get mid [| iter j |]) (c 2.))))
   in
   let o, got =
-    optimize_and_execute ~name:"sl_placement" llc
+    optimize_and_execute
+      ~requests:[ (x, Materialize); (y, Materialize); (y, Observe) ]
+      ~name:"sl_placement" llc
       ~seed:[ (x, xs); (y, Array.create ~len:n sentinel) ]
       ~read:[ y ]
   in
@@ -312,8 +315,6 @@ let () =
   let rows = 3 and cols = 4 in
   let w = mk ~dims:[| rows; cols |] "sl_vs_w" and x = mk ~dims:[| rows |] "sl_vs_x" in
   let y = mk ~dims:[| rows |] "sl_vs_y" and v = state "sl_vs_v" and st = state "sl_vs_s" in
-  materialize w;
-  materialize y;
   let i = sym () and k = sym () and j = sym () in
   let id = LL.get_scope v in
   let s = carry ~init:(c 0.) st in
@@ -341,7 +342,9 @@ let () =
     Array.init (rows * cols) ~f:(fun q -> Float.of_int (1 + (10 * (q / cols)) + (q % cols)))
   in
   let o, got =
-    optimize_and_execute ~name:"sl_value_scan" llc
+    optimize_and_execute
+      ~requests:[ (w, Materialize); (y, Materialize); (y, Observe) ]
+      ~name:"sl_value_scan" llc
       ~seed:[ (w, seed_w); (y, Array.create ~len:rows sentinel) ]
       ~read:[ y ]
   in
@@ -364,11 +367,13 @@ let () =
   printf "--- leg 6: malformed scans are refused by name, at both pipeline gates ---\n";
   let fresh label =
     let x = mk (label ^ "_x") and out = mk (label ^ "_out") in
-    materialize x;
-    materialize out;
     (x, out, sym ())
   in
-  let entry label mk_llc = rejected (fun () -> optimize ~name:label (mk_llc (fresh label))) in
+  let entry label mk_llc =
+    let ((x, out, _) as nodes) = fresh label in
+    rejected (fun () ->
+        optimize ~requests:[ (x, Materialize); (out, Materialize) ] ~name:label (mk_llc nodes))
+  in
   p "a next written only under a guard is refused"
     (entry "sl_bad_guarded" (fun (x, out, i) ->
          let s = carry ~init:(c 0.) (state "sl_bad_guarded_s") in
@@ -397,8 +402,11 @@ let () =
               (seq (LL.Set_local (s.LL.prev, c 0.)) (set_at out (iter i) (next s))))));
   p "a materialized state node is refused"
     (entry "sl_bad_mat" (fun (x, out, i) ->
-         let st = mk ~dims:[| 1 |] "sl_bad_mat_s" in
-         materialize st;
+         let st =
+           mk
+             ~kind:(Minted { role = Minted_device; by = Site "99:test-setup" })
+             ~dims:[| 1 |] "sl_bad_mat_s"
+         in
          let s = carry ~init:(c 0.) st in
          scan ~upto:(n - 1) i ~carried:[ s ]
            (seq (set_next s (add (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))));
@@ -478,8 +486,11 @@ let () =
   p "a next read early through a Tile_mma fallback is refused"
     (entry "sl_bad_mma" (fun (x, out, i) ->
          let s = carry ~init:(c 0.) (state "sl_bad_mma_s") in
-         let d = mk ~dims:[| 2; 2 |] "sl_bad_mma_d" in
-         materialize d;
+         let d =
+           mk
+             ~kind:(Minted { role = Minted_device; by = Site "99:test-setup" })
+             ~dims:[| 2; 2 |] "sl_bad_mma_d"
+         in
          let origin = [| fixed 0; fixed 0 |] in
          let tile = tile_mma ~d:(d, origin) ~a:(d, origin) ~b:(d, origin) (set d origin (next s)) in
          scan ~upto:(n - 1) i ~carried:[ s ]
@@ -489,8 +500,11 @@ let () =
     (entry "sl_bad_mma_st" (fun (x, out, i) ->
          let st = state "sl_bad_mma_st_s" in
          let s = carry ~init:(c 0.) st in
-         let d = mk ~dims:[| 2; 2 |] "sl_bad_mma_st_d" in
-         materialize d;
+         let d =
+           mk
+             ~kind:(Minted { role = Minted_device; by = Site "99:test-setup" })
+             ~dims:[| 2; 2 |] "sl_bad_mma_st_d"
+         in
          let origin = [| fixed 0; fixed 0 |] in
          let tile =
            tile_mma ~d:(d, origin) ~a:(d, origin) ~b:(d, origin)
@@ -542,14 +556,21 @@ let () =
     let s = carry ~init:(c 0.) st in
     scan ~upto:(n - 1) i ~carried:[ s ] (set_at out (iter i) (add (prev s) (get x [| iter i |])))
   in
-  let o = optimize ~name:"sl_exit" good in
+  let o = optimize ~requests:[ (x, Materialize); (out, Materialize) ] ~name:"sl_exit" good in
   p "the backend refuses a malformed scan handed through the prelowered seam"
     (rejected (fun () -> link ~name:"sl_exit" { o with LL.llc = bad }));
   let raw_ok = loop_n i n (set_at out (iter i) (get x [| iter i |])) in
-  let opt_good = optimize_scoped ~dump:false ~name:"sl_scoped_good" ~raw:raw_ok good in
+  let opt_good =
+    optimize_scoped
+      ~requests:[ (x, Materialize); (out, Materialize) ]
+      ~dump:false ~name:"sl_scoped_good" ~raw:raw_ok good
+  in
   p "optimize_scoped accepts a well-formed scan" (count_stmt ~f:is_scan opt_good.LL.llc = 1);
   p "optimize_scoped refuses a malformed scan by default"
-    (rejected (fun () -> optimize_scoped ~dump:false ~name:"sl_scoped_bad" ~raw:raw_ok bad));
+    (rejected (fun () ->
+         optimize_scoped
+           ~requests:[ (x, Materialize); (out, Materialize) ]
+           ~dump:false ~name:"sl_scoped_bad" ~raw:raw_ok bad));
   (* Positive/negative pair over [o.optimize_ctx.placements]: [st_inf] has no declared intent, so
      optimizing [raw_inf] places it [Virtual] in [o.optimize_ctx.placements] and [optimize_scoped]
      accepts it as a scan state node; passing [~materialized:[ st_inf ]] flips that placement to
@@ -565,15 +586,22 @@ let () =
     scan ~upto:(n - 1) i ~carried:[ s ]
       (seq (set_next s (add (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))
   in
-  let opt_inf = optimize_scoped ~dump:false ~name:"sl_scoped_inf_ok" ~raw:raw_inf scan_inf in
+  let opt_inf =
+    optimize_scoped
+      ~requests:[ (x, Materialize); (out, Materialize) ]
+      ~dump:false ~name:"sl_scoped_inf_ok" ~raw:raw_inf scan_inf
+  in
   p "optimize_scoped accepts a scan whose state node was inferred virtual from raw"
     (count_stmt ~f:is_scan opt_inf.LL.llc = 1);
   p "optimize_scoped refuses the same scan when ~materialized overrides that placement"
     (rejected (fun () ->
-         optimize_scoped ~materialized:[ st_inf ] ~dump:false ~name:"sl_scoped_inf_mat" ~raw:raw_inf
-           scan_inf));
+         optimize_scoped
+           ~requests:[ (x, Materialize); (out, Materialize) ]
+           ~materialized:[ st_inf ] ~dump:false ~name:"sl_scoped_inf_mat" ~raw:raw_inf scan_inf));
   let opt_bad =
-    optimize_scoped ~validate_scans:false ~dump:false ~name:"sl_scoped_optout" ~raw:raw_ok bad
+    optimize_scoped
+      ~requests:[ (x, Materialize); (out, Materialize) ]
+      ~validate_scans:false ~dump:false ~name:"sl_scoped_optout" ~raw:raw_ok bad
   in
   p "optimize_scoped ~validate_scans:false lets a negative test reach the backend exit gate"
     (count_stmt ~f:is_scan opt_bad.LL.llc = 1
@@ -584,8 +612,6 @@ let () =
 let () =
   printf "--- leg 6a: an empty range is refused, at both gates ---\n";
   let x = mk "sl_dead_x" and out = mk "sl_dead_out" in
-  materialize x;
-  materialize out;
   let dead () =
     let i = sym () in
     let s = carry ~init:(c 0.) (state "sl_dead_s") in
@@ -593,7 +619,8 @@ let () =
       (seq (set_next s (add (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))
   in
   p "a scan over an empty range is refused by optimize"
-    (rejected (fun () -> optimize ~name:"sl_dead" (dead ())));
+    (rejected (fun () ->
+         optimize ~requests:[ (x, Materialize); (out, Materialize) ] ~name:"sl_dead" (dead ())));
   (* The exit gate, through a well-formed twin's record. *)
   let live =
     let i = sym () in
@@ -601,13 +628,18 @@ let () =
     scan ~upto:(n - 1) i ~carried:[ s ]
       (seq (set_next s (add (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))
   in
-  let o = optimize ~name:"sl_dead_live" live in
+  let o = optimize ~requests:[ (x, Materialize); (out, Materialize) ] ~name:"sl_dead_live" live in
   p "a scan over an empty range is refused by the backend through the prelowered seam"
     (rejected (fun () -> link ~name:"sl_dead_live" { o with LL.llc = dead () }));
   p "optimize_scoped refuses a dead-range scan by default"
-    (rejected (fun () -> optimize_scoped ~dump:false ~name:"sl_dead_scoped" ~raw:live (dead ())));
+    (rejected (fun () ->
+         optimize_scoped
+           ~requests:[ (x, Materialize); (out, Materialize) ]
+           ~dump:false ~name:"sl_dead_scoped" ~raw:live (dead ())));
   let opt_dead =
-    optimize_scoped ~validate_scans:false ~dump:false ~name:"sl_dead_optout" ~raw:live (dead ())
+    optimize_scoped
+      ~requests:[ (x, Materialize); (out, Materialize) ]
+      ~validate_scans:false ~dump:false ~name:"sl_dead_optout" ~raw:live (dead ())
   in
   p "optimize_scoped ~validate_scans:false admits a dead-range scan for the exit gate"
     (rejected (fun () -> link ~name:"sl_dead_optout" opt_dead))
@@ -623,17 +655,20 @@ let () =
   let steps = [| 2048.; 1.; 1.; 1.; 1.; 1.; 1. |] in
   let run ~prec ~first_id ~label =
     let x = mk (label ^ "_x") and out = mk (label ^ "_out") in
-    let st = node_factory ~prec ~first_id ~dims:[| 1 |] () (label ^ "_s") in
-    virtualize st;
-    materialize x;
-    materialize out;
+    let st =
+      node_factory ~prec ~first_id ~dims:[| 1 |] ()
+        ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" })
+        (label ^ "_s")
+    in
     let i = sym () in
     let s = carry ~init:(c 0.) st in
     let llc =
       scan ~upto:(n - 1) i ~carried:[ s ]
         (seq (set_next s (add_own (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))
     in
-    let o = optimize ~name:label llc in
+    let o =
+      optimize ~requests:[ (x, Materialize); (out, Materialize); (out, Observe) ] ~name:label llc
+    in
     (List.hd_exn
        (execute ~name:label o
           ~seed:[ (x, steps); (out, Array.create ~len:n sentinel) ]
@@ -650,7 +685,7 @@ let () =
 let () =
   printf "--- leg 7: schedule ops decline the scan's index and the loops inside it ---\n";
   let x, out, _st, i, llc = build_cumsum ~direction:LL.Forward ~label:"sl_sched" in
-  let o = optimize ~name:"sl_sched" llc in
+  let o = optimize ~requests:[ (x, Materialize); (out, Materialize) ] ~name:"sl_sched" llc in
   p "Retype of the scan's own index declines for want of a For_loop"
     (declines (fun () -> Schedule.apply [ Schedule.Retype { axis = i; ty = LL.Grid } ] o));
   p "Split of the scan's own index declines for want of a For_loop"
@@ -671,7 +706,6 @@ let () =
   (* A loop nested inside the scan body is out of the ops' reach too: the scan is opaque in both
      directions, locate and rewrite alike (gh-ocannl-668's law). *)
   let z = mk ~dims:[| n; 3 |] "sl_sched_z" in
-  materialize z;
   let k = sym () and i2 = sym () in
   let s = carry ~init:(c 0.) (state "sl_sched_s2") in
   let nested =
@@ -680,7 +714,9 @@ let () =
          (set_next s (add (prev s) (get x [| iter i2 |])))
          (loop_n k 3 (set z [| iter i2; iter k |] (mul (next s) (tick k)))))
   in
-  let o2 = optimize ~name:"sl_sched_nested" nested in
+  let o2 =
+    optimize ~requests:[ (x, Materialize); (z, Materialize) ] ~name:"sl_sched_nested" nested
+  in
   p
     "Unroll of a loop nested inside the scan body declines: the scan is opaque to locate and \
      rewrite"
@@ -752,7 +788,11 @@ let () =
 let () =
   printf "--- leg 9: Ll_test.interpret on Scan_loop ---\n";
   let run_and_pin ~label ~seed ~out llc =
-    let o = optimize ~dump:false ~name:label llc in
+    let o =
+      optimize
+        ~requests:(stored out @ List.map seed ~f:(fun (tn, _) -> (tn, Ir.Tnode.Materialize)))
+        ~dump:false ~name:label llc
+    in
     let exec = List.hd_exn (execute ~name:label o ~seed ~read:[ out ]) in
     let interp = interp_out ~seed ~out o.LL.llc in
     (o, exec, interp)
@@ -762,7 +802,6 @@ let () =
      in-place overwrite of [prev]. *)
   let m = 5 in
   let out_swap = mk ~dims:[| m |] "sl_interp_swap_out" in
-  materialize out_swap;
   let a = carry ~init:(c 1.) (state "sl_interp_swap_a") in
   let b = carry ~init:(c 2.) (state "sl_interp_swap_b") in
   let i = sym () in
@@ -785,8 +824,6 @@ let () =
   (* 9b. Non-zero [from_] ([2 .. 5]) in both directions: cells outside [2 .. 5] keep [sentinel]. *)
   let check_slice ~direction ~label =
     let x = mk (label ^ "_x") and out = mk (label ^ "_out") in
-    materialize x;
-    materialize out;
     let s = carry ~init:(c 0.) (state (label ^ "_s")) and idx = sym () in
     let llc =
       scan ~from_:2 ~upto:5 ~direction idx ~carried:[ s ]
@@ -807,8 +844,6 @@ let () =
 
   (* 9c. Empty [carried:[]] scan. *)
   let x_empty = mk "sl_interp_empty_x" and out_empty = mk "sl_interp_empty_out" in
-  materialize x_empty;
-  materialize out_empty;
   let i_e = sym () in
   let empty_llc =
     scan ~upto:(n - 1) i_e ~carried:[]
@@ -825,7 +860,6 @@ let () =
   (* 9d. [c.init] reading a tensor node. *)
   let base_tn = mk ~dims:[| 1 |] "sl_interp_init_base" in
   let x_init = mk "sl_interp_init_x" and out_init = mk "sl_interp_init_out" in
-  List.iter [ base_tn; x_init; out_init ] ~f:materialize;
   let s_init = carry ~init:(get base_tn [| fixed 0 |]) (state "sl_interp_init_s") in
   let i_init = sym () in
   let init_llc =
@@ -846,8 +880,6 @@ let () =
   let rows = 3 and cols = 3 in
   let x_nest = mk ~dims:[| rows; cols |] "sl_interp_nest_x" in
   let out_nest = mk ~dims:[| rows; cols |] "sl_interp_nest_out" in
-  materialize x_nest;
-  materialize out_nest;
   let seed_nest =
     Array.init (rows * cols) ~f:(fun k -> Float.of_int (1 + (10 * (k / cols)) + (k % cols)))
   in
@@ -875,7 +907,6 @@ let () =
      condition and distinct arms so [fold_llc] keeps the [Where] alive past [optimize]. *)
   let x_str = mk "sl_interp_strict_x" and cond_str = mk "sl_interp_strict_cond" in
   let out_str = mk "sl_interp_strict_out" in
-  List.iter [ x_str; cond_str; out_str ] ~f:materialize;
   let cond_vals = [| 1.; 0.; 1.; 0.; 1.; 0.; 1. |] in
   let where_scan ~oob =
     let s = carry ~init:(c 0.) (state (if oob then "sl_interp_str_oob" else "sl_interp_str_ok")) in

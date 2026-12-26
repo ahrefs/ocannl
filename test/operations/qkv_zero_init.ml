@@ -27,7 +27,6 @@ let projection ?(prec = Ir.Ops.single) ?(offset = 0) ~b ~s ~h ~j ~k () =
   let w = NTDSL.init ~l:"zi_w" ~prec ~o:[ h; j; k ] ~f:(w_value ~offset) () in
   let%op out = x +* "bsk;hjk=>bshj" w in
   Ir.Tnode.update_prec out.Tensor.value Ir.Ops.single;
-  Train.set_materialized out.Tensor.value;
   out
 
 let capture ~name out =
@@ -299,7 +298,11 @@ let () =
   let%op q = x +* "bsk;hjk=>bshj" wq in
   let%op kp = x +* "bsk;hjk=>bshj" wk in
   let%op scores = q +* "bshj;bthj=>bhst" kp in
-  List.iter [ q; kp; scores ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
+  let scores =
+    Tensor.with_forward_requests
+      [ (q.Tensor.value, Materialize); (kp.Tensor.value, Materialize) ]
+      scores
+  in
   let opt = capture ~name:"zs_capture" scores in
   let writes (pre : LL.optimized) =
     LL.affine_accesses pre.LL.llc
@@ -376,11 +379,10 @@ let () =
   let open Ll_test in
   let node = node_factory ~first_id:117500 ~dims:[| 4 |] () in
   let out = node "zi_repeated" in
-  materialize out;
   let outer = sym () and i = sym () and k = sym () in
   let update = set_at out (iter i) (add (get out [| iter i |]) (add (tag outer i) (tick k))) in
   let code = seq (zero out) (loop_n outer 3 (loop_n i 4 (loop_n k 5 update))) in
-  let opt = optimize ~name:"zi_repeat_capture" code in
+  let opt = optimize ~requests:[ (out, Materialize) ] ~name:"zi_repeat_capture" code in
   let priv = Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
   p "an enclosing repeated-cell loop retains initialization and opening reads"
     (count_set priv out = 2 && count_get priv out = 1);
@@ -412,13 +414,14 @@ let () =
   let open Ll_test in
   let node = node_factory ~first_id:117700 ~dims:[| 4 |] () in
   let out = node "zi_reused_zero" in
-  materialize out;
   let i = sym () and k = sym () in
   let cell = [| iter i |] in
   let shared_zero = zero out in
   let update = set out cell (add (get out cell) (add (tick i) (tick k))) in
   let program = seq shared_zero (seq (loop_n i 4 (loop_n k 5 update)) shared_zero) in
-  let opt = optimize_scoped ~materialized:[ out ] ~name:"zi_reused_capture" ~raw:program program in
+  let opt =
+    optimize_scoped ~requests:[ (out, Materialize) ] ~name:"zi_reused_capture" ~raw:program program
+  in
   let priv = Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
   p "private zero forwarding removes only the proven initializer occurrence"
     (List.count (LL.flat_lines [ priv.LL.llc ]) ~f:(function
@@ -448,9 +451,8 @@ let () =
   in
   let bias = init ~l:"ze_bias" ~o:[ n ] ~f:(fun ix -> Float.of_int (ix.(0) - 7) /. 8.) in
   let%op prod = ma +* "ik;kj=>ij" mb in
-  Train.set_materialized prod.Tensor.value;
+  let prod = Tensor.with_forward_requests [ (prod.Tensor.value, Materialize) ] prod in
   let%op out = relu (prod + bias) in
-  Train.set_materialized out.Tensor.value;
   let opt = capture ~name:"ze_capture" out in
   let limits = mma_limits in
   let target = Ll_test.synthetic_gpu ~limits () in
@@ -512,7 +514,6 @@ let () =
   let bias = init ~l:"zl_bias" ~o:[ n ] ~f:(fun ix -> Float.of_int (5 * (7 - ix.(0)))) in
   let%op prod = ma +* "ik;kj=>ij" mb in
   let%op out = relu (prod + bias) in
-  Train.set_materialized out.Tensor.value;
   let opt = capture ~name:"zl_capture" out in
   let seed = [ (out.Tensor.value, Array.create ~len:(n * n) (-999.)) ] in
   let want =

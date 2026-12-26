@@ -64,9 +64,12 @@ let build ~materialize =
   let%op r = v2 ++ "ij => j" in
   let%op w = x1 *. 3 in
   let%op out = (r *. 2) + (w ++ "ij => j") in
-  if materialize then
-    List.iter [ v; v2; r; w ] ~f:(fun (t : Tensor.t) -> Train.set_materialized t.value);
-  let ctx = Train.forward_once (Context.auto ()) out in
+  let requests =
+    List.concat_map [ v; v2; r; w ] ~f:(fun (t : Tensor.t) ->
+        if materialize then [ (t.value, Tn.Materialize); (t.value, Observe) ]
+        else [ (t.value, Observe) ])
+  in
+  let ctx = Train.forward_once ~requests (Context.auto ()) out in
   (ctx, x, v, v2, r, w)
 
 let () =

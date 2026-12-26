@@ -20,7 +20,6 @@ module Outcome = Ir.Schedule_outcome
 let node = node_factory ~first_id:2666300 ~dims:[| 64 |] ()
 let v = node "pv_v"
 let s = node ~dims:[| 1 |] "pv_s"
-let () = List.iter [ v; s ] ~f:materialize
 let acc = LL.get_scope s
 
 let kernel ~from_ =
@@ -38,7 +37,10 @@ let mis_i, misannotated = kernel ~from_:1
 
 let placements =
   let dom = Set.of_list (module Tn) [ s; v ] in
-  Tn.Placements.(seal empty ~nodes:dom ~writers:dom ~provenance:(Tn.Site "99:test-setup"))
+  Tn.Placements.(
+    seal
+      (admit ~requests:[ (v, Materialize); (s, Materialize) ] (LL.empty_optimize_ctx ())).placements
+      ~nodes:dom ~writers:dom ~provenance:(Tn.Site "99:test-setup"))
 
 let honest_calls = ref 0
 
@@ -107,10 +109,10 @@ let () =
   (* gh-ocannl-1463: outer-local writes in active hardware loops under [not fork_join]. *)
   let tick s = add (embed s) (c 1.) in
   let sub a b = binop Ir.Ops.Sub a b in
-  let y = node "pv_y" in
-  let local_tn = node ~dims:[| 1 |] "pv_loc" in
-  materialize y;
-  virtualize local_tn;
+  let y = node ~kind:(Minted { role = Minted_device; by = Site "99:test-setup" }) "pv_y" in
+  let local_tn =
+    node ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" }) ~dims:[| 1 |] "pv_loc"
+  in
   let outer_loc = LL.get_scope local_tn in
   let gpu_violation ?(reassociable = fun _ -> false) llc =
     LL.parallel_violation ~warp_size:32 ~reassociable ~fork_join:false placements llc

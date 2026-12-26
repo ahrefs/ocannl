@@ -55,7 +55,6 @@ let () =
       let build_entry ~first_id ~label =
         let i = sym () and d = sym () in
         let out = node_factory ~prec:fp8 ~first_id ~dims:[| 4 |] () ("pgf8_" ^ label) in
-        materialize out;
         let cell = iter i in
         let guard =
           cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, d) ] 5)) (embed_idx (aff [ (3, i) ] 0))
@@ -145,7 +144,6 @@ let () =
          copies. *)
       let si = sym () and sd = sym () in
       let out_ss = node_factory ~prec:fp8 ~first_id:25475 ~dims:[| 1 |] () "pgf8_scalar_storage" in
-      materialize out_ss;
       let ss_cell = iter si in
       let ss_guard = cmp Ir.Ops.Cmplt (embed_idx (fixed 0)) (embed sd) in
       let ss_entry =
@@ -172,7 +170,6 @@ let () =
       let out_su =
         node_factory ~prec:fp8 ~first_id:25477 ~dims:[| 2 |] () "pgf8_scalar_untouched"
       in
-      materialize out_su;
       let su_guard = cmp Ir.Ops.Cmplt (embed_idx (fixed 3)) (embed su_d) in
       let su_entry =
         loop_n su_i 2
@@ -194,7 +191,6 @@ let () =
          still mint [acc_touched] so untouched [0x7d] is preserved. *)
       let fi = sym () and fk = sym () in
       let out_f32g = node_factory ~prec:fp8 ~first_id:25476 ~dims:[| 2 |] () "pgf8_f32_guard" in
-      materialize out_f32g;
       let f32_guard =
         cmp_at single Ir.Ops.Cmplt (embed_idx (aff [ (1, fk) ] 16777216)) (c 16777217.)
       in
@@ -223,7 +219,6 @@ let () =
       let build_shifted ~first_id ~label =
         let si = sym () and sd = sym () in
         let out_sh = node_factory ~prec:fp8 ~first_id ~dims:[| 4 |] () ("pgf8_shifted_" ^ label) in
-        materialize out_sh;
         let sh_cell = aff [ (1, si) ] (-1) in
         let sh_guard = cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, sd) ] 1)) (embed si) in
         let sh_entry =
@@ -272,7 +267,6 @@ let () =
          before subtracting [1]. Both must retain [acc_touched]. *)
       let oi = sym () and ok = sym () in
       let out_ovf1 = node_factory ~prec:fp8 ~first_id:25481 ~dims:[| 2 |] () "pgf8_ovf_i64" in
-      materialize out_ovf1;
       let ovf1_guard =
         cmp_at Ir.Ops.int64 Ir.Ops.Cmplt
           (embed_idx (fixed 0))
@@ -285,14 +279,15 @@ let () =
                 (set_at out_ovf1 (iter oi) (add_own (get out_ovf1 [| iter oi |]) (c 1.0)))))
       in
       let opt_ovf1 =
-        optimize_scoped ~name:"pgf8_ovf_i64" ~raw:ovf1_entry ovf1_entry
+        optimize_scoped
+          ~requests:[ (out_ovf1, Materialize) ]
+          ~name:"pgf8_ovf_i64" ~raw:ovf1_entry ovf1_entry
         |> Sched.apply [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_ovf1 ~over:ok ]
       in
       assert_wide_and_touched ~label:"32-bit product overflow under Int64 guard Privatize"
         ~target:out_ovf1 opt_ovf1.LL.llc;
       let oi2 = sym () and ok1 = sym () and ok2 = sym () in
       let out_ovf2 = node_factory ~prec:fp8 ~first_id:25482 ~dims:[| 2 |] () "pgf8_ovf_psum" in
-      materialize out_ovf2;
       let ovf2_guard =
         cmp Ir.Ops.Cmplt
           (embed_idx (fixed 0))
@@ -306,7 +301,9 @@ let () =
                    (set_at out_ovf2 (iter oi2) (add_own (get out_ovf2 [| iter oi2 |]) (c 1.0))))))
       in
       let opt_ovf2 =
-        optimize_scoped ~name:"pgf8_ovf_psum" ~raw:ovf2_entry ovf2_entry
+        optimize_scoped
+          ~requests:[ (out_ovf2, Materialize) ]
+          ~name:"pgf8_ovf_psum" ~raw:ovf2_entry ovf2_entry
         |> Sched.apply [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_ovf2 ~over:ok1 ]
       in
       assert_wide_and_touched ~label:"left-associated partial-sum overflow guard Privatize"
@@ -318,7 +315,6 @@ let () =
          overflow signed int32 at [i = 2]. [Privatize] must refuse typed before minting any tile. *)
       let ti = sym () and td = sym () in
       let out_tovf = node_factory ~prec:fp8 ~first_id:25483 ~dims:[| 4 |] () "pgf8_transfer_ovf" in
-      materialize out_tovf;
       let tovf_guard =
         cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, ti); (1, td) ] 0)) (embed_idx (fixed 1))
       in
@@ -331,7 +327,9 @@ let () =
       in
       let tovf_refused =
         match
-          optimize_scoped ~name:"pgf8_transfer_ovf" ~raw:tovf_entry tovf_entry
+          optimize_scoped
+            ~requests:[ (out_tovf, Materialize) ]
+            ~name:"pgf8_transfer_ovf" ~raw:tovf_entry tovf_entry
           |> Sched.apply_classified
                [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_tovf ~over:td ]
         with
@@ -354,7 +352,6 @@ let () =
     (fun () ->
       let i = sym () and d = sym () in
       let out = node_factory ~prec:fp8 ~first_id:25466 ~dims:[| 5 |] () "pgf8_split_reset" in
-      materialize out;
       let cell = iter i in
       let guard = cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, d); (1, i) ] 0)) (embed_idx (fixed 3)) in
       let update = set_at out cell (add_own (get out [| cell |]) (c 0.5)) in
@@ -392,7 +389,6 @@ let () =
     (fun () ->
       let i = sym () and d = sym () in
       let out = node_factory ~prec:fp8 ~first_id:25467 ~dims:[| 4 |] () "pgf8_subbound" in
-      materialize out;
       let cell = iter i in
       let update = set_at out cell (add_own (get out [| cell |]) (c 0.5)) in
       let entry = loop_n i 2 (loop_n d 2 update) in
@@ -424,7 +420,6 @@ let () =
     (fun () ->
       let i = sym () and d = sym () in
       let out = node_factory ~prec:fp8 ~first_id:25468 ~dims:[| 3 |] () "pgf8_compose" in
-      materialize out;
       let cell = iter i in
       let guard = cmp Ir.Ops.Cmplt (embed d) (embed_idx (aff [ (4, i) ] (-4))) in
       let update = set_at out cell (add_own (get out [| cell |]) (c 0.5)) in
@@ -460,7 +455,6 @@ let () =
          a guarded scope inside [d_o]) is refused typed by [Privatize]. *)
       let gi = sym () and d_o = sym () and d_i = sym () in
       let out_sc = node_factory ~prec:fp8 ~first_id:25474 ~dims:[| 4 |] () "pgf8_scope_priv" in
-      materialize out_sc;
       let sc_guard = cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, d_i) ] 1)) (embed gi) in
       let sc_entry =
         loop_n gi 4
@@ -469,7 +463,11 @@ let () =
                 (if_ sc_guard
                    (set_at out_sc (iter gi) (add_own (get out_sc [| iter gi |]) (c 0.5))))))
       in
-      let opt_sc0 = optimize_scoped ~name:"pgf8_scope_before_priv" ~raw:sc_entry sc_entry in
+      let opt_sc0 =
+        optimize_scoped
+          ~requests:[ (out_sc, Materialize) ]
+          ~name:"pgf8_scope_before_priv" ~raw:sc_entry sc_entry
+      in
       let opt_sc_unrolled =
         Sched.apply [ Sched.Unroll { axis = d_i; materialize = true } ] opt_sc0
       in
@@ -512,7 +510,6 @@ let () =
     (fun () ->
       let i = sym () and d = sym () in
       let out = node_factory ~prec:fp8 ~first_id:25469 ~dims:[| 4 |] () "pgf8_unguarded" in
-      materialize out;
       let cell = iter i in
       let entry =
         loop_n i 4 (loop_n d 2 (set_at out cell (add_own (get out [| cell |]) (c 0.5))))
@@ -537,8 +534,6 @@ let () =
       let ti = sym () and tj = sym () in
       let d_mm = node_factory ~prec:fp8 ~first_id:25470 ~dims:[| 5; 5 |] () "pgf8_pad_mm" in
       let ep_out = node_factory ~prec:fp8 ~first_id:25471 ~dims:[| 5; 5 |] () "pgf8_pad_ep" in
-      materialize d_mm;
-      materialize ep_out;
       let mm_body =
         set d_mm [| iter mi; iter mj |] (add_own (get d_mm [| iter mi; iter mj |]) (c 0.25))
       in
@@ -549,7 +544,11 @@ let () =
              (set ep_out [| iter ti; iter tj |] (add_own (get d_mm [| iter ti; iter tj |]) (c 1.0))))
       in
       let prog = LL.Seq (mm_nest, ep_nest) in
-      let opt_mm = optimize_scoped ~name:"pgf8_pad_mm" ~raw:prog prog in
+      let opt_mm =
+        optimize_scoped
+          ~requests:[ (d_mm, Materialize); (ep_out, Materialize) ]
+          ~name:"pgf8_pad_mm" ~raw:prog prog
+      in
       let sp_i, _io, ii = Sched.split ~axis:mi ~factor:4 ~outer:LL.Serial ~inner:LL.Serial in
       let sp_j, _jo, ji = Sched.split ~axis:mj ~factor:4 ~outer:LL.Serial ~inner:LL.Serial in
       let sp_k, ko, ki = Sched.split ~axis:mk ~factor:2 ~outer:LL.Serial ~inner:LL.Serial in
@@ -579,8 +578,6 @@ let () =
       let gi = sym () and gd = sym () and gti = sym () in
       let gd_out = node_factory ~prec:fp8 ~first_id:25472 ~dims:[| 4 |] () "pgf8_fuse_refuse" in
       let gep_out = node_factory ~prec:fp8 ~first_id:25473 ~dims:[| 4 |] () "pgf8_fuse_ep" in
-      materialize gd_out;
-      materialize gep_out;
       let gguard = cmp Ir.Ops.Cmplt (embed_idx (aff [ (1, gd) ] 1)) (embed gi) in
       let gprog =
         LL.Seq
@@ -591,7 +588,9 @@ let () =
           )
       in
       let opt_g =
-        optimize_scoped ~name:"pgf8_fuse_refuse" ~raw:gprog gprog
+        optimize_scoped
+          ~requests:[ (gd_out, Materialize); (gep_out, Materialize) ]
+          ~name:"pgf8_fuse_refuse" ~raw:gprog gprog
         |> Sched.apply [ Sched.privatize ~accum_prec:backend_accum_prec ~target:gd_out ~over:gd ]
       in
       p "conditionally-stored-back Privatize refuses Fuse_epilogue"

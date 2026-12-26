@@ -74,9 +74,12 @@ let enablement_fixture =
      legal scalar-reduction flips do not compete for that deliberately tiny budget. *)
   let%op dsum = d2 ++ "ij => 0" in
   let%op tsum = t2 ++ "ij => 0" in
-  List.iter [ dsum; tsum ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
   let%op total = tsum + dsum in
-  let comp = named "ps" (Train.forward total) in
+  let comp =
+    named "ps" (Train.forward total)
+    |> Ir.Assignments.with_requests
+         [ (dsum.Tensor.value, Materialize); (tsum.Tensor.value, Materialize) ]
+  in
   let ctx = Context.auto () in
   (* gh-ocannl-1430: on cc the surface uses the seeders' cc mapping policy, so it reads neither GPU
      lane key -- stated unparsable here, either would refuse the call naming itself. It comes first

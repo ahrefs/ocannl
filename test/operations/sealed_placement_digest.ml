@@ -24,32 +24,41 @@ let fresh_nodes =
     next := !next + 10;
     node_factory ~first_id:!next ~dims:[| n |] ()
 
-type spelling = Constraint | Explicit of Tn.memory_mode
+type spelling = Constraint | Local | On_device | Virtual
 
-let declare tn = function
-  | Constraint -> Tn.update_memory_mode tn Tn.Never_virtual (Site "1000:test-spelling")
-  | Explicit mode -> Tn.update_memory_mode tn mode (Site "1000:test-spelling")
+let admit_spellings ctx nodes =
+  let requests, locals, never_virtual =
+    List.fold nodes ~init:([], [], []) ~f:(fun (rs, ls, ns) (tn, spelling) ->
+        match spelling with
+        | Constraint -> (rs, ls, tn :: ns)
+        | Local -> (rs, tn :: ls, ns)
+        | On_device -> ((tn, Tn.Materialize) :: rs, ls, ns)
+        | Virtual -> ((tn, Tn.Require_virtual) :: rs, ls, ns))
+  in
+  admit ~requests ~locals ~never_virtual ctx
 
 type chain = { x : Tn.t; mid : Tn.t; out : Tn.t; opt : LL.optimized }
 
 (* [mid] is written and then read by another statement; [x] is only read, [out] only written. *)
-let chain ?x_kind ?(x_as = Explicit Tn.On_device) ?(mid_as = Explicit Tn.On_device)
-    ?(out_as = Explicit Tn.On_device) ?(observable = fun _ -> []) () =
+let chain ?x_kind ?(x_as = On_device) ?(mid_as = On_device) ?(out_as = On_device)
+    ?(observable = fun _ -> []) () =
   let node = fresh_nodes () in
   let x = node ?kind:x_kind "spd_x" and mid = node "spd_mid" and out = node "spd_out" in
-  declare x x_as;
-  declare mid mid_as;
-  declare out out_as;
+  let ctx =
+    admit_spellings (LL.empty_optimize_ctx ()) [ (x, x_as); (mid, mid_as); (out, out_as) ]
+  in
   let i = sym () and j = sym () in
   let code =
     seq
       (loop_n i n (set mid [| iter i |] (add (get x [| iter i |]) (c 1.))))
       (loop_n j n (set out [| iter j |] (add (get mid [| iter j |]) (c 2.))))
   in
-  let opt = optimize ~name:"spd_chain" ~dump:false code in
+  let opt = optimize_in ctx ~name:"spd_chain" ~dump:false code in
   let t = { x; mid; out; opt } in
-  List.iter (observable t) ~f:Tn.set_observable;
-  t
+  let ctx =
+    admit ~requests:(List.map (observable t) ~f:(fun tn -> (tn, Tn.Observe))) opt.optimize_ctx
+  in
+  { t with opt = { opt with optimize_ctx = ctx } }
 
 let digest ?with_placements opt = SC.digest (SC.canonicalize ?with_placements opt)
 
@@ -98,16 +107,16 @@ let () =
    && (store small.mid).LL.read_by_other && (store small.out).LL.has_assignment
     && not (store small.out).LL.read_by_other);
   p "the three-way decision separates two layouts of one code"
-    (not (same (key ~mid_as:(Explicit Tn.Local) ()) (key ())));
+    (not (same (key ~mid_as:Local ()) (key ())));
   p "(control) the structural digest does not"
     (same
-       (digest ~with_placements:false (chain ~mid_as:(Explicit Tn.Local) ()).opt)
+       (digest ~with_placements:false (chain ~mid_as:Local ()).opt)
        (digest ~with_placements:false (chain ()).opt));
   let at_default = digest small.opt in
   let at_low = over_threshold (fun () -> digest small.opt) in
   p "a stack threshold that moves a node moves the key" (not (same at_default at_low));
   p "a constraint sealed Local and a declared Local share a key"
-    (same at_default (key ~mid_as:(Explicit Tn.Local) ()));
+    (same at_default (key ~mid_as:Local ()));
   p "a constraint sealed On_device and a declared On_device share a key on a node only read"
     (over_threshold (fun () -> same (key ~x_as:Constraint ()) (key ())));
   p "a constraint sealed On_device and a declared On_device share a key on a node only written"
@@ -127,9 +136,10 @@ let contraction acc_as =
   let node = fresh_nodes () in
   let acc = node ~dims:[| n; n |] "spd_acc" and out = node ~dims:[| n; n |] "spd_tail" in
   let frag = node ~dims:[| 2; 2 |] "spd_frag" in
-  declare acc acc_as;
-  declare out (Explicit Tn.On_device);
-  declare frag (Explicit Tn.On_device);
+  let ctx =
+    admit_spellings (LL.empty_optimize_ctx ())
+      [ (acc, acc_as); (out, On_device); (frag, On_device) ]
+  in
   let bi = sym () and bj = sym () and fi = sym () and fj = sym () in
   let ti = sym () and tj = sym () and lane = sym () and i = sym () and j = sym () in
   let fill =
@@ -148,7 +158,7 @@ let contraction acc_as =
       (loop_n j n (set out [| iter i; iter j |] (add (get acc [| iter i; iter j |]) (c 1.))))
   in
   let code = seq (loop_n bi 2 (loop_n bj 2 (seq fill store))) tail in
-  let opt = optimize ~name:"spd_contraction" ~dump:false code in
+  let opt = optimize_in ctx ~name:"spd_contraction" ~dump:false code in
   (acc, { opt with LL.simdgroup_fragments = Set.singleton (module Tn) frag })
 
 (* An on-device node that only the default placed can still be moved by a shared epilogue fusion;
@@ -158,7 +168,7 @@ let () =
       let sealed_as (acc, (opt : LL.optimized)) =
         Tn.Placements.seal_node opt.LL.optimize_ctx.LL.placements acc
       in
-      let defaulted = contraction Constraint and declared = contraction (Explicit Tn.On_device) in
+      let defaulted = contraction Constraint and declared = contraction On_device in
       let observed =
         let acc, opt = contraction Constraint in
         let placements =
@@ -257,21 +267,21 @@ let () =
       List.map ~f:(fun (spelling, name) ->
           let dims = if String.is_suffix name ~suffix:"0" then [| n |] else [| 2; n |] in
           let tn = node ~dims name in
-          declare tn spelling;
-          tn)
+          (tn, spelling))
     in
     let specs = List.zip_exn spellings names in
     let nodes = mint (if ascending then specs else List.rev specs) in
-    List.fold nodes ~init:t.opt ~f:(fun opt tn ->
+    let optimize_ctx = admit_spellings t.opt.optimize_ctx nodes in
+    List.fold nodes ~init:{ t.opt with optimize_ctx } ~f:(fun opt (tn, _) ->
         let data = f (LL.default_traced_array tn) in
         { opt with LL.traced_store = Map.add_exn opt.LL.traced_store ~key:tn ~data })
   in
-  let local = Explicit Tn.Local and on_device = Explicit Tn.On_device in
+  let local = Local and on_device = On_device in
   let bare = digest (chain ()).opt in
   let keys = List.map [ [ local ]; [ on_device ]; [ local; local ] ] ~f:(Fn.compose digest held) in
   p "a stored node the code never names enters the key: where it lives, and how much there is"
     (not (List.contains_dup (bare :: keys) ~compare:String.compare));
-  p "one the seal stores nowhere does not" (same (digest (held [ Explicit Tn.Virtual ])) bare);
+  p "one the seal stores nowhere does not" (same (digest (held [ Virtual ])) bare);
   p "nor does the spelling of its placement"
     (same (digest (held [ Constraint ])) (digest (held [ local ])));
   p "nor the order such nodes were created in"

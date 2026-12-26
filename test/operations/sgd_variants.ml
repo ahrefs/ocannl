@@ -77,8 +77,9 @@ let device ~entry_point ~momentum ~nesterov ~weight_decay ~grad_scale ~gate_of_s
   in
   let%op loss = (p *. c) ++ "...|... => |->0" in
   let%op learning_rate = 0.1 in
-  Train.set_materialized p.Tensor.value;
-  Train.set_materialized learning_rate.Tensor.value;
+  let learning_rate =
+    Tensor.with_forward_requests [ (learning_rate.Tensor.value, Materialize) ] learning_rate
+  in
   let gate = Option.map gate_of_step ~f:(fun _ -> Train.host_scalar ~l:"gate" 1.0) in
   let scale = Option.map grad_scale ~f:(Train.host_scalar ~l:"grad_scale") in
   let comp =

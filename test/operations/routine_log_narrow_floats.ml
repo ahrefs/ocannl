@@ -88,13 +88,16 @@ let check_set ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   let tag = Printf.sprintf "rlnf_%s_%s_set" mode_tag prec_tag in
   let mk = Ll_test.node_factory ~prec ~first_id ~dims:[| n |] () in
   let a = mk (tag ^ "_a") and b = mk (tag ^ "_b") and out = mk (tag ^ "_out") in
-  List.iter [ a; b; out ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i n (Ll_test.set_at out at (Ll_test.add_own (get a [| at |]) (get b [| at |])))
   in
-  let o = Ll_test.optimize ~materialized:[ a; b; out ] ~name:tag llc in
+  let o =
+    Ll_test.optimize
+      ~requests:[ (a, Materialize); (b, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:tag llc
+  in
   let av = [| 1.5; -2.0; 0.5; 3.0 |] in
   let bv = [| 0.5; 1.0; -0.25; 1.0 |] in
   let want = [| 2.0; -1.0; 0.25; 4.0 |] in
@@ -125,7 +128,6 @@ let check_where ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   (* [a] is shorter than the loop extent, so the debug log's [Where] guard must short-circuit its
      read while pairing the widened expression with [0]. *)
   let a = mk ~dims:[| 2 |] (tag ^ "_a") and b = mk (tag ^ "_b") and out = mk (tag ^ "_out") in
-  List.iter [ a; b; out ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let cond = Ll_test.lt (Ll_test.embed i) (Ll_test.ic 2) in
@@ -133,7 +135,11 @@ let check_where ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
     Ll_test.loop_n i n
       (Ll_test.set_at out at (Ll_test.where_own cond (get a [| at |]) (get b [| at |])))
   in
-  let o = Ll_test.optimize ~materialized:[ a; b; out ] ~name:tag llc in
+  let o =
+    Ll_test.optimize
+      ~requests:[ (a, Materialize); (b, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:tag llc
+  in
   let av = [| 1.5; -2.0 |] in
   let bv = [| 0.5; 1.0; -0.25; 3.0 |] in
   let want = [| 1.5; -2.0; -0.25; 3.0 |] in
@@ -165,8 +171,6 @@ let check_set_local ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   let tag = Printf.sprintf "rlnf_%s_%s_local" mode_tag prec_tag in
   let mk = Ll_test.node_factory ~prec ~first_id ~dims:[| n |] () in
   let a = mk (tag ^ "_a") and out = mk (tag ^ "_out") and tmp = mk (tag ^ "_tmp") in
-  List.iter [ a; out ] ~f:Ll_test.materialize;
-  Ll_test.virtualize tmp;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let id = LL.get_scope tmp in
@@ -180,7 +184,11 @@ let check_set_local ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   let raw =
     Ll_test.loop_n i n (Ll_test.set_at out at (Ll_test.add_own (get a [| at |]) (Ll_test.c 1.0)))
   in
-  let o = Ll_test.optimize_scoped ~materialized:[ a; out ] ~name:tag ~raw scoped in
+  let o =
+    Ll_test.optimize_scoped
+      ~requests:[ (a, Materialize); (out, Materialize); (out, Observe); (tmp, Require_virtual) ]
+      ~name:tag ~raw scoped
+  in
   let av = [| 1.0; -2.0; 0.5; 3.0 |] in
   let want = [| 2.0; -1.0; 1.5; 4.0 |] in
   let got =
@@ -203,7 +211,6 @@ let check_set_from_vec ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   let length = Ops.vec_unop_lanes prec in
   let mk = Ll_test.node_factory ~prec ~first_id ~dims:[| length |] () in
   let out = mk (tag ^ "_out") in
-  Ll_test.materialize out;
   let iprec = Ops.index_prec () in
   let threefry a b = LL.Binop (Ops.Threefry4x32_light, a, b) in
   let block =
@@ -215,7 +222,7 @@ let check_set_from_vec ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
     Ll_test.set_from_vec ~length ~vec_unop:Ops.Uint4x32_to_prec_uniform out [| Idx.Fixed_idx 0 |]
       (block, u4)
   in
-  let o = Ll_test.optimize ~materialized:[ out ] ~name:tag llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored out) ~name:tag llc in
   let seed_out = Array.create ~len:length (-4.0) in
   let got =
     match run_in_mode ~uniform ctx ~name:tag o ~seed:[ (out, seed_out) ] ~read:[ out ] with

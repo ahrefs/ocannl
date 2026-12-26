@@ -635,7 +635,6 @@ let () =
   let a = node ~dims:[| batches; rows; n |] "guard_a" in
   let b = node ~dims:[| batches; n; cols |] "guard_b" in
   let d = node "guard_d" in
-  List.iter [ a; b; d ] ~f:materialize;
   let batch = sym () and i = sym () and j = sym () and k = sym () in
   let at x y = [| iter batch; iter x; iter y |] in
   let update = set d (at i j) (add (get d (at i j)) (mul (get a (at i k)) (get b (at k j)))) in
@@ -652,7 +651,11 @@ let () =
   in
   let stages = [ stage a [ i; k ]; stage b [ k; j ] ] in
   let tz, _ = Sched.tensorize ~i ~j ~k ~simd_width:width () in
-  let base = optimize ~name:"pad_between" (nest update) in
+  let base =
+    optimize
+      ~requests:[ (a, Materialize); (b, Materialize); (d, Materialize) ]
+      ~name:"pad_between" (nest update)
+  in
   (* Every input varies along both axes and every valid update increases its destination. *)
   let values tn start = Array.init (Tn.num_elems tn) ~f:(fun l -> Float.of_int (start + l)) in
   let prefill = values d 100 in
@@ -671,7 +674,11 @@ let () =
     ~f:(fun x y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y));
   (* A pure k pad can be discharged against zero-fringe tiles. A mixed guard cannot. *)
   let mixed = if_idx (lt (embed_idx (aff [ (1, i); (1, k) ] 0)) (ic n)) update in
-  let bad = optimize ~name:"pad_between_mixed" (nest mixed) in
+  let bad =
+    optimize
+      ~requests:[ (a, Materialize); (b, Materialize); (d, Materialize) ]
+      ~name:"pad_between_mixed" (nest mixed)
+  in
   p "a guard mixing the row and reduction indices is still refused"
     (match Sched.apply_classified (stages @ [ tz ]) bad with
     | Error (Ir.Schedule_outcome.Illegal_schedule { detail; _ }) ->

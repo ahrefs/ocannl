@@ -714,10 +714,10 @@ let () =
     out
   in
   let reference = projection () in
-  Train.set_materialized reference.Tensor.value;
   (* Serial, as [run_serial]: the identity transform keeps the default scheduler out of it. *)
   let ctx, routine =
     Context.compile
+      ~requests:[ (reference.Tensor.value, Materialize); (reference.Tensor.value, Observe) ]
       ~lowered_transform:(fun opt -> [ opt ])
       (Context.auto ())
       (named "out_proj_premise" (Train.forward reference))
@@ -833,7 +833,9 @@ let () =
     ~build:(fun () ->
       let xv = x () and wv = w3 () and bv = bias () in
       let%op z = xv +* "bsghe;jghe=>bsj" wv in
-      Train.set_materialized z.Tensor.value;
+      let z =
+        Tensor.with_forward_requests [ (z.Tensor.value, Materialize); (z.Tensor.value, Observe) ] z
+      in
       let%op y = relu (z + bv) in
       (y, z))
     ();

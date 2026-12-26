@@ -18,12 +18,14 @@ let () =
   let%op y = (2. *. x) ++ "s=>s" [ "s" ] in
   Shape.set_sym_dim s seq;
   let%op total = y ++ "... => 0" in
-  Train.set_materialized y.value;
-  Train.set_materialized total.value;
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx bindings total in
   let fwd_comp = Train.forward total in
-  let ctx, routine = Train.to_routine ctx bindings fwd_comp in
+  let ctx, routine =
+    Train.to_routine
+      ~requests:[ (y.Tensor.value, Materialize); (y.Tensor.value, Observe) ]
+      ctx bindings fwd_comp
+  in
   let seq_ref = IDX.find_exn routine.Context.bindings seq in
   printf "y dims (buffer sized at the declared maximum): %s\n" (Ir.Tnode.dims_to_string y.value);
   let ctx =

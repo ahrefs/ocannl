@@ -64,7 +64,6 @@ let () =
   let mb =
     NTDSL.init ~mutable_:true ~l:"mb" ~prec:Ir.Ops.single ~i:[ n ] ~o:[ n ] ~f:(cell mbv) ()
   in
-  Train.set_materialized mb.value;
 
   (* --- Naive twin --- *)
   let%op mc0 = ma * mb in

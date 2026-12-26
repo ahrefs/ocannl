@@ -269,9 +269,9 @@ let () =
   in
   let merged tag =
     let pr = make_conv tag in
-    Ir.Tnode.update_memory_mode pr.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
+    let pr = Tensor.with_forward_requests [ (pr.Tensor.value, Materialize) ] pr in
     let%op y2 = relu pr in
-    Ir.Tnode.update_memory_mode y2.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
+    let y2 = Tensor.with_forward_requests [ (y2.Tensor.value, Materialize) ] y2 in
     let%op y3 = y2 *. 0.5 in
     y3
   in
@@ -284,7 +284,7 @@ let () =
       mentions (refusal tree `Gpu) ~sub:"companion coverage");
   let channel_sum tag =
     let pr = make_conv tag in
-    Ir.Tnode.update_memory_mode pr.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
+    let pr = Tensor.with_forward_requests [ (pr.Tensor.value, Materialize) ] pr in
     let%op s = pr ++ "...|oh, ow, oc => ...|oh, ow" in
     s
   in

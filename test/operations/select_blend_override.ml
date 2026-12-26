@@ -100,8 +100,6 @@ let run_program ~name ~compile =
   in
   let y = TDSL.O.where (TDSL.O.( = ) m1 m2) (sum then_ks) (sum else_ks) in
   let%op loss = y ++ "i=>0" in
-  Train.set_materialized loss.Tensor.value;
-  Tn.set_observable loss.Tensor.value;
   let ctx, routine =
     compile (fun ctx -> Context.compile ~name ctx (Train.forward loss) Ir.Indexing.Empty)
   in
@@ -185,12 +183,13 @@ let pool ~blend =
   in
   let%op y = Nn_blocks.max_pool2d () (relu x) in
   let%op loss = (y *. w) ++ "... | ... => 0" in
-  Train.set_materialized (grad_of x);
   (* The pool's gradient a buffer argument, so the max-pool gate's arm is a load. *)
-  Train.set_materialized (grad_of y);
   let name = "sbo_pool_" ^ arm_name blend in
   let ctx, routine =
-    under ~blend (fun ctx -> Context.compile ~name ctx (Train.grad_update loss) Ir.Indexing.Empty)
+    under ~blend (fun ctx ->
+        Context.compile
+          ~requests:[ (grad_of x, Materialize); (grad_of x, Observe); (grad_of y, Materialize) ]
+          ~name ctx (Train.grad_update loss) Ir.Indexing.Empty)
   in
   let ctx = Context.run ctx routine in
   emission_claim ("pool backward stated " ^ arm_name blend) ~name ~blended:blend;

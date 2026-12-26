@@ -179,7 +179,11 @@ let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~
   p (case ^ ": pre-lowering host get_values on slice is refused as a slice view") host_get_refused;
   p (case ^ ": pre-lowering host set_values on slice is refused as a slice view") host_set_refused;
   let copy = NTDSL.cast ~label:[ case ^ "_copy" ] slice () in
-  let ctx, routine = Ocannl.Train.to_routine ctx bindings (Ocannl.Train.forward copy) in
+  let ctx, routine =
+    Ocannl.Train.to_routine
+      ~requests:[ (source.Tensor.value, Observe) ]
+      ctx bindings (Ocannl.Train.forward copy)
+  in
   p
     (case ^ ": eligible slice is aliased after lowering")
     (Option.is_some (Context.slice_alias ctx slice.Tensor.value));
@@ -238,16 +242,16 @@ let () =
       ~output_dims:[ 3 ] ~input_dims:[] ()
   in
   let vparent = NTDSL.O.( + ) ~label:[ "virt_slice_parent" ] vbase vbase in
-  Ocannl.Train.set_virtual vparent.Tensor.value;
   let vslice = NTDSL.slice idx_virt ~label:[ "virt_slice" ] vparent () in
   p "ineligible virtual-parent slice: is_slice before lowering"
     (Ir.Tnode.is_slice vslice.Tensor.value);
-  let fwd_virt = Ocannl.Train.forward vslice in
+  let fwd_virt =
+    Ocannl.Train.forward vslice
+    |> Ir.Assignments.with_requests [ (vparent.Tensor.value, Require_virtual) ]
+  in
   let plc =
     Ir.Assignments.resolved_placements
-      (Ir.Assignments.resolve_slices
-         (Ir.Low_level.empty_optimize_ctx ())
-         fwd_virt.Ir.Assignments.asgns)
+      (Ir.Assignments.resolve_comp (Ir.Low_level.empty_optimize_ctx ()) fwd_virt)
   in
   p "ineligible virtual-parent slice: is_slice holds while is_alias stays false"
     (Ir.Tnode.is_slice vslice.Tensor.value

@@ -53,11 +53,10 @@ let rejected f =
 (* A hand-written [Y[i] = X[i] * 2 + 1] over 4 cells: seeded, executed and read back. *)
 let phase1 () =
   let x = mk "pls_x" and y = mk "pls_y" in
-  materialize y;
   let i = sym () in
   let llc = loop ~upto:3 i (set y [| iter i |] (add (mul (get x [| iter i |]) (c 2.)) (c 1.))) in
   let xv = [| 1.5; 2.5; 3.5; 4.5 |] in
-  let opt = optimize ~name:"pls_pointwise" llc in
+  let opt = optimize ~requests:(Ll_test.stored y) ~name:"pls_pointwise" llc in
   (* The I/O claims read [inputs]/[outputs] off the compiled routine itself, so they pin the
      classification the link actually consumed, not a re-derivation of it (gh-ocannl-590). *)
   let ((_, routine) as linked) = link ~name:"pls_pointwise" opt in
@@ -83,10 +82,7 @@ let phase1 () =
 let phase2 () =
   let x = mk "pls2_x" and y = mk "pls2_y" in
   let la = mk ~dims:[| 1 |] "pls2_la" and lb = mk ~dims:[| 1 |] "pls2_lb" in
-  materialize y;
   (* The scope-local scalars stand for inlined nodes, exactly as the virtualizer's own scopes do. *)
-  virtualize la;
-  virtualize lb;
   let i = sym () and k = sym () and j = sym () in
   let id_a = LL.get_scope la in
   let id_b = LL.get_scope lb in
@@ -117,7 +113,11 @@ let phase2 () =
       (loop ~upto:3 j (set x [| iter j |] (c 5.)))
   in
   let xv = [| 1.5; 2.5; 3.5; 4.5 |] in
-  let opt = optimize ~name:"pls_sibling_scopes" llc in
+  let opt =
+    optimize
+      ~requests:[ (y, Materialize); (y, Observe); (la, Require_virtual); (lb, Require_virtual) ]
+      ~name:"pls_sibling_scopes" llc
+  in
   (match Map.find opt.LL.traced_store x with
   | None -> p "phase2: X traced" false
   | Some traced -> p "phase2: X is classified read-before-write" traced.LL.read_before_write);
@@ -144,9 +144,6 @@ let phase2 () =
 let phase3 () =
   let x = mk "pls3_x" and y = mk "pls3_y" in
   let la = mk ~dims:[| 1 |] "pls3_la" and lb = mk ~dims:[| 1 |] "pls3_lb" in
-  materialize y;
-  virtualize la;
-  virtualize lb;
   let i = sym () and k = sym () in
   let id_a = LL.get_scope la in
   let id_b = LL.get_scope lb in
@@ -178,7 +175,11 @@ let phase3 () =
      [Declare_local] + body, which would carry an impure body's write out of every [Local_scope] --
      past a codegen-only check, and executing once instead of once per user statement. *)
   p "phase3: the pipeline rejects a tensor-node write in a scope body"
-    (rejected (fun () -> ignore (optimize ~name:"pls_impure_scope" llc)));
+    (rejected (fun () ->
+         ignore
+           (optimize
+              ~requests:[ (y, Materialize); (la, Require_virtual); (lb, Require_virtual) ]
+              ~name:"pls_impure_scope" llc)));
   (* The exit gate, reached via the analysis entry points -- which deliberately do NOT validate, so
      that probes like affine_extraction.ml can ask what the coverage query does with IR it must
      never trust. Everything past them does. *)
@@ -187,7 +188,12 @@ let phase3 () =
     (not
        (rejected (fun () ->
             admitted :=
-              Some (LL.specialize_proc (LL.empty_optimize_ctx ()) (LL.analyze_proc [] llc)))));
+              Some
+                (LL.specialize_proc
+                   (Ll_test.admit
+                      ~requests:[ (y, Materialize); (la, Require_virtual); (lb, Require_virtual) ]
+                      (LL.empty_optimize_ctx ()))
+                   (LL.analyze_proc [] llc)))));
   let opt = Option.value_exn !admitted in
   p "phase3: compiling the out-of-contract routine is rejected"
     (rejected (fun () ->
@@ -269,9 +275,6 @@ let phase4 () =
 let phase5 () =
   let y = mk ~dims:[| 2 |] "pls5_y" in
   let ls = mk ~dims:[| 1 |] "pls5_ls" and ext_tn = mk ~dims:[| 1 |] "pls5_ext" in
-  materialize y;
-  virtualize ls;
-  virtualize ext_tn;
   let ext = LL.get_scope ext_tn in
   (* An accumulation, so [simplify_llc] cannot collapse the scope before the hoist pass sees it. *)
   let scope () : LL.scalar_t =
@@ -304,7 +307,9 @@ let phase5 () =
     (count_scopes (LL.hoist_cross_statement_cse (program ~mutated:true)) = 2);
   (* Executed: the later user must see the mutation, which is what the hoist would have erased. *)
   let _opt, results =
-    optimize_and_execute ~name:"pls_local_hazard" (program ~mutated:true) ~seed:[] ~read:[ y ]
+    optimize_and_execute
+      ~requests:[ (y, Materialize); (y, Observe); (ls, Require_virtual); (ext_tn, Require_virtual) ]
+      ~name:"pls_local_hazard" (program ~mutated:true) ~seed:[] ~read:[ y ]
   in
   match results with
   | [ yv ] ->
@@ -327,8 +332,6 @@ let phase5 () =
 let phase6 () =
   let x = mk "pls6_x" and y = mk "pls6_y" in
   let lb = mk ~dims:[| 1 |] "pls6_lb" in
-  materialize y;
-  virtualize lb;
   let i = sym () in
   (* Two alpha-equivalent impure scopes — same free index, same body shape, distinct ids — in
      sibling statements, the shape [hoist_shared_locals] groups. *)
@@ -353,7 +356,12 @@ let phase6 () =
     (not
        (rejected (fun () ->
             admitted :=
-              Some (LL.specialize_proc (LL.empty_optimize_ctx ()) (LL.analyze_proc [] llc)))));
+              Some
+                (LL.specialize_proc
+                   (Ll_test.admit
+                      ~requests:[ (y, Materialize); (lb, Require_virtual) ]
+                      (LL.empty_optimize_ctx ()))
+                   (LL.analyze_proc [] llc)))));
   let opt = Option.value_exn !admitted in
   (* The laundering the guard prevents: had the hoist fired, the write would sit at statement level
      and no [Local_scope] would carry it. *)
@@ -373,12 +381,11 @@ let phase6 () =
 let frontend_refusal_order () =
   let a = mk "pls_stale_a" in
   let b = mk "pls_stale_b" in
-  List.iter [ a; b ] ~f:materialize;
   let program first second =
     seq (set first [| fixed 0 |] (c 1.)) (set second [| fixed 0 |] (c 1.))
   in
   let name = "pls_stale_order" in
-  let opt = optimize ~name (program a b) in
+  let opt = optimize ~requests:[ (a, Materialize); (b, Materialize) ] ~name (program a b) in
   let ctx = Context.auto () in
   let previous = Ir.Tnode.get_validity_check () in
   let exception Refused of Ir.Tnode.t in

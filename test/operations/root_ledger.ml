@@ -62,7 +62,6 @@ let loop ?(restore_history = false) root comp =
 let () =
   let root = Context.cpu () in
   let%op output = [ 1.; 2.; 3. ] + [ 4.; 5.; 6. ] in
-  Train.set_materialized output.value;
   let comp = Train.forward output in
   case "forward compile/release" (fun () -> loop root comp);
   let w = TDSL.param ~values:[| 1.; 2.; 3. |] "ledger_w" ~output_dims:[ 3 ] () in
@@ -109,7 +108,6 @@ let () =
       ~f:(fun _ -> 0.)
       ~grad_spec:Tensor.Prohibit_grad ()
   in
-  Train.set_materialized y.value;
   let chain = Context.set_values child y.value [| 1.; 2.; 3. |] in
   let fork = Context.set_values child y.value [| 4.; 5.; 6. |] in
   Context.release chain;

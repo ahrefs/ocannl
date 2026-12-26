@@ -148,8 +148,6 @@ let scatter_legs () =
   let writes tn llc =
     Ll_test.count_stmt llc ~f:(function LL.Set { tn = t; _ } -> Tn.equal t tn | _ -> false)
   in
-  List.iter [ gx; gv; gcat ] ~f:Ll_test.materialize;
-  let materialized = [ gx; gv; gcat ] in
   let run ~name record =
     let llc = Asgns.to_low_level record in
     (* Structural: the margins of the padded target are stored, the read side is never written. *)
@@ -157,7 +155,19 @@ let scatter_legs () =
       (name ^ ": the scatter stores constants into x's gradient (its margin resets)")
       (constant_stores gx llc > 0);
     p (name ^ ": the scatter writes no cell of the node it reads") (writes gcat llc = 0);
-    let ctx, routine = Ll_test.link ~name (Ll_test.optimize ~materialized ~name llc) in
+    let ctx, routine =
+      Ll_test.link ~name
+        (Ll_test.optimize
+           ~requests:
+             [
+               (gx, Materialize);
+               (gx, Observe);
+               (gv, Materialize);
+               (gv, Observe);
+               (gcat, Materialize);
+             ]
+           ~name llc)
+    in
     let gx_seeded = Array.init (num_physical gx) ~f:(sentinel ~base:100.) in
     (* The read side: [gcat_semantic] in its semantic cells, a sentinel in each margin cell. *)
     let gcat_seeded =
@@ -210,8 +220,21 @@ let training_leg () =
   Tensor.unsafe_reinitialize ();
   let src, x, v, cat, loss = build () in
   let gsrc = grad_of src and gx = grad_of x and gv = grad_of v and gcat = grad_of cat in
-  List.iter [ gsrc; gx; gv; gcat ] ~f:Train.set_materialized;
-  let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) loss in
+  let ctx =
+    Train.update_once
+      ~requests:
+        [
+          (gsrc, Materialize);
+          (gsrc, Observe);
+          (gx, Materialize);
+          (gx, Observe);
+          (gv, Materialize);
+          (gv, Observe);
+          (gcat, Materialize);
+          (gcat, Observe);
+        ]
+      ~output_cd_file:false (Context.auto ()) loss
+  in
   let conv_input_grad ~left ~weights ~out_width s c =
     let acc = ref 0. in
     for o = 0 to out_width - 1 do

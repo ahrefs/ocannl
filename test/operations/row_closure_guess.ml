@@ -29,8 +29,11 @@ let context () =
 let draw_shape_and_values (build : unit -> Tensor.t * Tensor.t) =
   Tensor.unsafe_reinitialize ();
   let u, y = build () in
-  Train.set_materialized u.Tensor.value;
-  let ctx = Train.forward_once (context ()) y in
+  let ctx =
+    Train.forward_once
+      ~requests:[ (u.Tensor.value, Materialize); (u.Tensor.value, Observe) ]
+      (context ()) y
+  in
   (u.Tensor.shape, Context.get_values ctx u.Tensor.value)
 
 let draw_of (build : unit -> Tensor.t * Tensor.t) =

@@ -43,6 +43,11 @@ let is_mode m ctx (t : Tensor.t) =
     (Option.map ~f:fst (Tn.Placements.get (Context.placements ctx) t.value))
     (Some m)
 
+(* Printing follows the unnamed operands too. Keep the refusal arm's Local-dependent subtree
+   unrequested: Observe would make the compiler store its readers. *)
+let observe_tree (t : Tensor.t) =
+  List.map (Set.to_list t.forward.embedded_nodes) ~f:(fun tn -> (tn, Tn.Observe))
+
 (* The program; [~materialize] is the one difference between the two arms. *)
 let build ~materialize =
   (* Data-backed: the host writes it after the forward is compiled, which a literal this small, a
@@ -60,8 +65,12 @@ let build ~materialize =
   let%op v5 = (v4 *. 2) - v2 in
   let%op out = v5 + 1 in
   let chain = [ v1; v2; v3; v4; v5 ] in
-  if materialize then List.iter chain ~f:(fun (t : Tensor.t) -> Train.set_materialized t.value);
-  let ctx = Train.forward_once (Context.auto ()) out in
+  let requests =
+    observe_tree out
+    @
+    if materialize then List.map chain ~f:(fun (t : Tensor.t) -> (t.value, Tn.Materialize)) else []
+  in
+  let ctx = Train.forward_once ~requests (Context.auto ()) out in
   (ctx, x, chain, out)
 
 let compiles_of f =
@@ -156,7 +165,7 @@ let () =
   let y = TDSL.ndarray [| 1.; 2. |] ~label:[ "ptl_y" ] ~output_dims:[ 2 ] () in
   let%op w = (y *. 2) + y in
   let%op out = (u *. h) + w in
-  let ctx = Train.forward_once (Context.auto ()) out in
+  let ctx = Train.forward_once ~requests:(observe_tree w) (Context.auto ()) out in
   p "the pipeline placed h Local and u, w virtual"
     (is_mode Tn.Local ctx h && is_mode Tn.Virtual ctx u && is_mode Tn.Virtual ctx w);
   let refusal f = match f () with _ -> None | exception Utils.User_error msg -> Some msg in

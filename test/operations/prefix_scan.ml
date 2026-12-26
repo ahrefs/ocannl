@@ -167,9 +167,16 @@ let upper_triangle () =
   let%op tri = not (ri ++ "i=>i0" < co ++ "j=>0j") in
   tri
 
+let resolve comp = Ir.Assignments.resolve_comp (LL.empty_optimize_ctx ()) comp
+
+let raw resolved =
+  let open Ir.Assignments in
+  to_low_level ~placements:(resolved_placements resolved) (resolved_code resolved)
+
 let inspect (t : Tensor.t) : LL.optimized =
-  Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
-    ~cd_source:None ~name:"probe" [] t.Tensor.forward.Ir.Assignments.asgns
+  let comp = Ir.Assignments.with_requests (Ll_test.stored t.value) t.forward in
+  Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+    ~name:"probe" [] (resolve comp)
 
 type fwd = { values : float array; optimized : LL.optimized }
 
@@ -178,7 +185,6 @@ let forward ~on build =
   Tensor.unsafe_reinitialize ();
   Prefix_scan.set_enabled (Some on);
   let t = build () in
-  Train.set_materialized t.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) t in
   let values = Context.get_values ctx t.Tensor.value in
   let optimized = inspect t in
@@ -210,9 +216,11 @@ let training ?(fwd = puzzle7) ?(w = weights) ~on xs =
   (* A second contribution into [x.grad]: a scan that overwrote the gradient would lose it. *)
   let%op loss = (y *. w) ++ "... | ... => 0" + ((x *. w2) ++ "... | ... => 0") in
   let x_grad = (Option.value_exn x.Tensor.diff).Tensor.grad in
-  Train.set_materialized y.Tensor.value;
-  Train.set_materialized x_grad;
-  let update = Train.grad_update loss in
+  let update =
+    Ir.Assignments.with_requests
+      (Ll_test.stored y.Tensor.value @ Ll_test.stored x_grad)
+      (Train.grad_update loss)
+  in
   let ctx = Train.init_params (Context.auto ()) Idx.Empty loss in
   let captured = ref None in
   let ctx, routine =
@@ -226,15 +234,15 @@ let training ?(fwd = puzzle7) ?(w = weights) ~on xs =
   let y = Context.get_values ctx y.Tensor.value and x_grad = Context.get_values ctx x_grad in
   let lower () =
     ignore
-      (Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
-         ~cd_source:None ~name:"probe_step" [] update.Ir.Assignments.asgns
+      (Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+         ~name:"probe_step" [] (resolve update)
         : LL.optimized)
   in
   lower ();
   let h1, m1 = LL.analysis_cache_stats () in
   lower ();
   let h2, m2 = LL.analysis_cache_stats () in
-  let raw = Ir.Assignments.to_low_level update.Ir.Assignments.asgns in
+  let raw = raw (resolve update) in
   Prefix_scan.set_enabled None;
   { y; x_grad; optimized = Option.value_exn !captured; raw; cache = (h2 - h1, m2 - m1) }
 
@@ -417,7 +425,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
       () "v"
   in
   let y = B.node_factory ~prec:y_prec ~first_id:(base + 15) ~dims:[| rws; nq |] () "y" in
-  List.iter [ v; y ] ~f:B.materialize;
+  let requests = ref ((v, Tn.Materialize) :: B.stored y) in
   let k = B.sym () and k' = B.sym () in
   let a = B.sym () and b = B.sym () and w = B.sym () in
   let mask_idcs =
@@ -457,7 +465,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
         let factory = B.node_factory ~prec ~first_id:(base + 16) ~dims:[| rws; nr; nq |] () in
         let mkp name =
           let tn = factory name in
-          if materialize_stored then B.materialize tn;
+          if materialize_stored then requests := (tn, Tn.Materialize) :: !requests;
           tn
         in
         let nest3 tn f =
@@ -478,8 +486,8 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
                   "u_doubled"
               in
               (match mode with
-              | `Virtual -> B.virtualize u
-              | `Materialized -> B.materialize u
+              | `Virtual -> requests := (u, Tn.Require_virtual) :: !requests
+              | `Materialized -> requests := (u, Tn.Materialize) :: !requests
               | `Undecided -> ());
               let sw = B.sym () and sk = B.sym () in
               let at = [| B.iter sw; B.iter sk |] in
@@ -517,7 +525,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
        ]
       @ extra @ prelude @ stored @ [ fill_y; nest ])
   in
-  (llc, v, y)
+  (llc, v, y, !requests)
 
 let le ~row:_ a b = B.binop_own Ir.Ops.Cmple a b
 let gt ~row:_ a b = B.binop_own Ir.Ops.Cmplt b a
@@ -547,12 +555,16 @@ let guarded_steps llc =
 let hand_built ~name ~op_fn ~fill ?(inclusive = true) ?(direction = `Prefix) ?nr ?rws ?order
     ?(payload_shift = 0) ~mask ~op ~operand () =
   let rws = Option.value rws ~default:2 and len = Option.value nr ~default:n in
-  let llc, v, y = build ?nr ?nq:nr ~rws ?order ~payload_shift ~mask ~op ~fill ~operand () in
+  let llc, v, y, requests =
+    build ?nr ?nq:nr ~rws ?order ~payload_shift ~mask ~op ~fill ~operand ()
+  in
   let rewritten = Prefix_scan.rewrite llc in
   let width = len + payload_shift in
   let seed = [ (v, payload ~rws ~len:width); (y, B.blank (rws * len)) ] in
-  let _, composed = B.optimize_and_execute ~name:(name ^ "_comp") llc ~seed ~read:[ y ] in
-  let o, scanned = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
+  let _, composed = B.optimize_and_execute ~requests ~name:(name ^ "_comp") llc ~seed ~read:[ y ] in
+  let o, scanned =
+    B.optimize_and_execute ~requests ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ]
+  in
   let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
   let pay = payload ~rws ~len:width in
   let want =
@@ -580,11 +592,11 @@ let hand_built ~name ~op_fn ~fill ?(inclusive = true) ?(direction = `Prefix) ?nr
 
 let () =
   printf "--- leg 3: hand-built raw lowerings, executed ---\n";
-  let broadcast, _, _ =
+  let broadcast, _, _, _ =
     build ~mask_reads_row:true ~mask:le ~op:Ir.Ops.Add ~fill:0. ~operand:product ()
   in
   p "a stored mask broadcast over rows still scans" (scans (Prefix_scan.rewrite broadcast) = 1);
-  let sliced, _, _ = sliced_mask B.iter in
+  let sliced, _, _, _ = sliced_mask B.iter in
   p "a static slice of a broadcast mask still scans" (scans (Prefix_scan.rewrite sliced) = 1);
   (* gh-ocannl-3058: shifting the smaller side of [<=] makes the triangle strict. Distinct small
      positive integers make every boundary change observable and all sums exact. *)
@@ -592,14 +604,16 @@ let () =
     let make read_mask =
       build ~mask_dims ~read_mask ~mask ~op:Ir.Ops.Add ~fill:0. ~operand:product ()
     in
-    let llc, v, y = make read_mask in
-    let direct, _, _ = make (fun _ r q -> inline r q) in
+    let llc, v, y, requests = make read_mask in
+    let direct, _, _, _ = make (fun _ r q -> inline r q) in
     let rewritten = Prefix_scan.rewrite llc in
     pf "%s: stored and inline masks agree on recognition" name
       (scans rewritten = scans (Prefix_scan.rewrite direct));
     let pay = Array.init (2 * n) ~f:(fun i -> Float.of_int (i + 1)) in
     let seed = [ (v, pay); (y, B.blank (2 * n)) ] in
-    let run suffix llc = B.optimize_and_execute ~name:(name ^ suffix) llc ~seed ~read:[ y ] in
+    let run suffix llc =
+      B.optimize_and_execute ~requests ~name:(name ^ suffix) llc ~seed ~read:[ y ]
+    in
     let comp, composed = run "_comp" llc in
     let opt, scanned = run "_scan" rewritten in
     pf "%s: only the rewritten execution scans in the expected direction" name
@@ -646,7 +660,7 @@ let () =
      recognizer must decline it as a mask factor, not raise, and scan with it as payload. *)
   (let big = B.node_factory ~first_id:179100 ~dims:[| n |] () "big" in
    let k = B.sym () in
-   let llc, v, y =
+   let llc, v, y, _ =
      build
        ~prelude:[ B.loop_n k n (B.set_at big (B.iter k) (B.mul_own (B.embed k) (B.c 1e20))) ]
        ~mask:le ~op:Ir.Ops.Add ~fill:0.
@@ -706,7 +720,7 @@ let () =
       if Option.is_some doubled_source then Array.map pay ~f:(fun x -> x /. 2.) else pay
     in
     let mask = if inclusive then le else fun ~row:_ a b -> B.binop_own Ir.Ops.Cmplt a b in
-    let llc, v, y =
+    let llc, v, y, requests =
       build ~rws ~y_prec:prec ~payload_shift ~stored_at:prec ?copies ?doubled_source
         ~materialize_stored ~prelude ~mask ~op:Ir.Ops.Add ~fill:0. ~operand ()
     in
@@ -726,9 +740,12 @@ let () =
                 a.a_tn)
     in
     let _, composed =
-      B.optimize_and_execute ~materialized:stored ~name:(name ^ "_comp") llc ~seed ~read:[ y ]
+      B.optimize_and_execute ~requests ~materialized:stored ~name:(name ^ "_comp") llc ~seed
+        ~read:[ y ]
     in
-    let o, scanned = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
+    let o, scanned =
+      B.optimize_and_execute ~requests ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ]
+    in
     let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
     let by_rows xs =
       Array.concat
@@ -800,7 +817,7 @@ let () =
      computes narrow arithmetic at f32, so [c + 2^-9] survives), in the composed program as in the
      scan. The rewrite owes the composed program, and every partial sum is exact in f16 and f32. *)
   let rws = 1 in
-  let llc, v, y =
+  let llc, v, y, requests =
     build ~rws ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~doubled_source:`Virtual
       ~source_prec:Ir.Ops.bfloat16 ~materialize_stored:false ~mask:le ~op:Ir.Ops.Add ~fill:0.
       ~operand:(fun mask v -> B.where_own mask v (B.c 0.))
@@ -816,9 +833,12 @@ let () =
   let stored = stored_at_prec ~prec:Ir.Ops.half ~exclude:y llc in
   let rewritten = Prefix_scan.rewrite llc in
   let _, composed =
-    B.optimize_and_execute ~materialized:stored ~name:"ps_bf16_src_comp" llc ~seed ~read:[ y ]
+    B.optimize_and_execute ~requests ~materialized:stored ~name:"ps_bf16_src_comp" llc ~seed
+      ~read:[ y ]
   in
-  let _, scanned = B.optimize_and_execute ~name:"ps_bf16_src_scan" rewritten ~seed ~read:[ y ] in
+  let _, scanned =
+    B.optimize_and_execute ~requests ~name:"ps_bf16_src_scan" rewritten ~seed ~read:[ y ]
+  in
   let label = "ps_narrow_f16_bf16_virtual (a computed, virtual bf16 source)" in
   report (label ^ ", rewritten") (List.hd_exn scanned);
   pf "%s: the rewrite emits one scan" label (scans rewritten = 1);
@@ -872,7 +892,6 @@ let () =
    let v = mk ~dims:[| p_rows; n |] "sv" in
    let p_tn = mk_h ~dims:[| p_rows; n; n |] "sp" in
    let y = mk_h ~dims:[| rws; n |] "sy" in
-   List.iter [ v; y ] ~f:B.materialize;
    let k = B.sym () and k' = B.sym () and a = B.sym () and b = B.sym () in
    let sw = B.sym () and sr = B.sym () and sq = B.sym () in
    let fy = B.sym () and fq = B.sym () in
@@ -913,11 +932,14 @@ let () =
    let seed = [ (v, pay); (y, B.blank (rws * n)) ] in
    let rewritten = Prefix_scan.rewrite llc in
    let _, composed =
-     B.optimize_and_execute ~materialized:[ p_tn ] ~name:"ps_affine_read_p_comp" llc ~seed
-       ~read:[ y ]
+     B.optimize_and_execute
+       ~requests:[ (v, Materialize); (y, Materialize); (y, Observe) ]
+       ~materialized:[ p_tn ] ~name:"ps_affine_read_p_comp" llc ~seed ~read:[ y ]
    in
    let o, scanned =
-     B.optimize_and_execute ~name:"ps_affine_read_p_scan" rewritten ~seed ~read:[ y ]
+     B.optimize_and_execute
+       ~requests:[ (v, Materialize); (y, Materialize); (y, Observe) ]
+       ~name:"ps_affine_read_p_scan" rewritten ~seed ~read:[ y ]
    in
    let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
    let want =
@@ -936,7 +958,7 @@ let () =
   (let len = 4 and rws = 1 in
    let x = 1. +. Float.ldexp 1. (-11) in
    let seed_v = Array.create ~len x in
-   let llc, v, y =
+   let llc, v, y, requests =
      build ~nr:len ~nq:len ~rws ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:Ir.Ops.Add
        ~fill:0.
        ~operand:(fun mask v -> B.where_own mask (B.mul_own v (B.c 3.)) (B.c 0.))
@@ -944,18 +966,21 @@ let () =
    in
    let rewritten = Prefix_scan.rewrite llc in
    let seed = [ (v, seed_v); (y, B.blank len) ] in
-   let _, composed = B.optimize_and_execute ~name:"ps_f16_native_comp" llc ~seed ~read:[ y ] in
-   let _, scanned = B.optimize_and_execute ~name:"ps_f16_native_scan" rewritten ~seed ~read:[ y ] in
+   let _, composed =
+     B.optimize_and_execute ~requests ~name:"ps_f16_native_comp" llc ~seed ~read:[ y ]
+   in
+   let _, scanned =
+     B.optimize_and_execute ~requests ~name:"ps_f16_native_scan" rewritten ~seed ~read:[ y ]
+   in
    let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
    (* Deliberately f32-first-then-f16 twin: materialize [u_f32 = v * 3.] in f32, then store into f16
       [P2] and reduce. *)
    let u32 =
      B.node_factory ~prec:Ir.Ops.single ~first_id:179400 ~dims:[| rws; len |] () "u32_mul"
    in
-   B.materialize u32;
    let k_w = B.sym () and k_i = B.sym () in
-   let llc_f32_first, v2, y2 =
-     let llc2, v2, y2 =
+   let llc_f32_first, v2, y2, requests =
+     let llc2, v2, y2, requests =
        build ~nr:len ~nq:len ~rws ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:Ir.Ops.Add
          ~fill:0.
          ~operand:(fun mask _ ->
@@ -973,10 +998,10 @@ let () =
                [| B.iter k_w; B.iter k_i |]
                (B.mul_own (B.get v2 [| B.iter k_w; B.iter k_i |]) (B.c 3.))))
      in
-     (LL.unflat_lines (mul_def :: stmts), v2, y2)
+     (LL.unflat_lines (mul_def :: stmts), v2, y2, (u32, Tn.Materialize) :: requests)
    in
    let _, f32_first =
-     B.optimize_and_execute ~name:"ps_f16_f32first" llc_f32_first
+     B.optimize_and_execute ~requests ~name:"ps_f16_f32first" llc_f32_first
        ~seed:[ (v2, seed_v); (y2, B.blank len) ]
        ~read:[ y2 ]
    in
@@ -1006,8 +1031,6 @@ let () =
     let len = 2 and rws = 1 in
     let mk = B.node_factory ~prec:Ir.Ops.single ~first_id ~dims:[| 1 |] () in
     let ca = mk "ca_f32" and cb = mk "cb_f32" in
-    B.materialize ca;
-    B.materialize cb;
     let at = [| B.fixed 0 |] in
     let prelude = [ B.set ca at (B.c 2049.); B.set cb at (B.c 2048.) ] in
     let neutral_expr =
@@ -1018,17 +1041,21 @@ let () =
       let pay = B.mul_own v (B.c 3.) in
       if flipped then B.where_own mask neutral_expr pay else B.where_own mask pay neutral_expr
     in
-    let llc, v, y =
+    let llc, v, y, requests =
       build ~nr:len ~nq:len ~rws ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~prelude ~mask
         ~op:Ir.Ops.Add ~fill:0. ~operand ()
     in
     let rewritten = Prefix_scan.rewrite llc in
+    let requests = (ca, Tn.Materialize) :: (cb, Tn.Materialize) :: requests in
     let seed = [ (v, Array.create ~len 1.); (y, B.blank len) ] in
     let stored = stored_at_prec ~prec:Ir.Ops.half ~exclude:y llc in
     let _, composed =
-      B.optimize_and_execute ~materialized:stored ~name:(name ^ "_comp") llc ~seed ~read:[ y ]
+      B.optimize_and_execute ~requests ~materialized:stored ~name:(name ^ "_comp") llc ~seed
+        ~read:[ y ]
     in
-    let _, scanned = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
+    let _, scanned =
+      B.optimize_and_execute ~requests ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ]
+    in
     let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
     report (name ^ ", composed") composed;
     report (name ^ ", rewritten") scanned;
@@ -1073,7 +1100,8 @@ let () =
 
 (* {1 Leg 4: what the recognizer leaves alone} *)
 
-let declined label (llc, _, _) = pf "%s: left alone" label (LL.equal (Prefix_scan.rewrite llc) llc)
+let declined label (llc, _, _, _) =
+  pf "%s: left alone" label (LL.equal (Prefix_scan.rewrite llc) llc)
 
 let () =
   printf "--- leg 4: near misses are left alone ---\n";
@@ -1176,7 +1204,7 @@ let () =
    in
    (* [build] makes [m] and [v] itself: take them back out of its operand's reads. *)
    let m_and_v = ref None in
-   let llc, _, _ =
+   let llc, _, _, _ =
      build ~rws:1 ~mask:le ~op:add ~fill
        ~operand:(fun mask v ->
          (match (mask, v) with
@@ -1189,7 +1217,7 @@ let () =
    let stmts = LL.flat_lines [ llc ] in
    (* The prelude goes right after the mask's definition (the third statement). *)
    let llc = LL.unflat_lines (List.take stmts 3 @ prelude_of ~m ~v @ List.drop stmts 3) in
-   declined "a copy unfolded through a definition written after the copy" (llc, (), ()));
+   declined "a copy unfolded through a definition written after the copy" (llc, (), (), []));
   (* gh-ocannl-2730, gh-ocannl-2810: narrow stored operands outside the admitted boundary. *)
   declined "an f16 stored operand over an f64 payload (an f32 value arm rounds it twice)"
     (build ~v_prec:Ir.Ops.double ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:add ~fill
@@ -1414,13 +1442,13 @@ let build_gate ?(rws = 2) ?(op = Ir.Ops.Max) ?(fwd_mask = le) ?(t_mask = le)
   let v = B.node_factory ~prec:v_prec ~first_id:(base + 18) ~dims:[| rws; n |] () "gv" in
   let g = B.node_factory ~prec:g_prec ~first_id:(base + 10) ~dims:[| rws; n |] () "gg" in
   let t = mkc ~dims:[| rws; n |] "gt" in
-  List.iter [ v; g; t ] ~f:B.materialize;
+  let requests = (v, Tn.Materialize) :: (g, Tn.Materialize) :: B.stored t in
   let pn = mkc ~dims:[| rws; n; n |] "gp" and y = mkc ~dims:[| rws; n |] "gy" in
   let y_copy = mkc ~dims:[| rws; n |] "gy_copy" in
   let cn = B.node_factory ~prec:c_prec ~first_id:(base + 17) ~dims:[| rws; n; n |] () "gc" in
   let an = B.node_factory ~prec:a_prec ~first_id:(base + 15) ~dims:[| rws; n; n |] () "ga" in
-  if materialize_product then B.materialize an;
-  if materialize_forward then B.materialize pn;
+  let requests = if materialize_product then (an, Tn.Materialize) :: requests else requests in
+  let requests = if materialize_forward then (pn, Tn.Materialize) :: requests else requests in
   let s () = B.sym () in
   let nest3 f =
     let w = s () and a = s () and b = s () in
@@ -1498,7 +1526,7 @@ let build_gate ?(rws = 2) ?(op = Ir.Ops.Max) ?(fwd_mask = le) ?(t_mask = le)
                    (B.where_own (B.get mt [| i; o |]) (B.get an [| w; i; o |]) (B.c 0.))));
         ])
   in
-  (llc, v, g, t)
+  (llc, v, g, t, requests)
 
 let gate_seed ?(gradient_offset = 1.) ~rws () =
   let v = payload ~rws ~len:n in
@@ -1511,15 +1539,17 @@ let gate_seed ?(gradient_offset = 1.) ~rws () =
   let t = Array.init (rws * n) ~f:(Ll_test.cycle_flat ~dims ~modulus:9 ~offset:(-4.) ~stride:1.) in
   (v, g, t)
 
-let run_gate ~name ?ctx ?(rws = 2) ?gradient_offset ?(prepare_rewritten = Fn.id) ?(v_adjust = Fn.id)
-    llc (v, g, t) =
+let run_gate ~requests ~name ?ctx ?(rws = 2) ?gradient_offset ?(prepare_rewritten = Fn.id)
+    ?(v_adjust = Fn.id) llc (v, g, t) =
   let vs, gs, ts = gate_seed ?gradient_offset ~rws () in
   let vs = v_adjust vs in
   let rewritten = Prefix_scan.rewrite llc in
   let seed = [ (v, vs); (g, gs); (t, ts) ] in
-  let _, composed = B.optimize_and_execute ?ctx ~name:(name ^ "_comp") llc ~seed ~read:[ t ] in
+  let _, composed =
+    B.optimize_and_execute ~requests ?ctx ~name:(name ^ "_comp") llc ~seed ~read:[ t ]
+  in
   let o, scanned =
-    B.optimize_and_execute ?ctx ~name:(name ^ "_scan") (prepare_rewritten rewritten) ~seed
+    B.optimize_and_execute ~requests ?ctx ~name:(name ^ "_scan") (prepare_rewritten rewritten) ~seed
       ~read:[ t ]
   in
   (rewritten, o, List.hd_exn composed, List.hd_exn scanned)
@@ -1528,8 +1558,8 @@ let () =
   printf "--- leg 7: hand-built gradient gates, executed ---\n";
   let rws = 2 in
   let recognized name ~op_fn ~fill ~sel ?op ?fwd_mask ?t_mask () =
-    let llc, v, g, t = build_gate ~rws ?op ?fwd_mask ?t_mask () in
-    let rewritten, o, composed, scanned = run_gate ~name llc (v, g, t) in
+    let llc, v, g, t, requests = build_gate ~rws ?op ?fwd_mask ?t_mask () in
+    let rewritten, o, composed, scanned = run_gate ~requests ~name llc (v, g, t) in
     let vs, gs, ts = gate_seed ~rws () in
     let want =
       Array.concat
@@ -1565,9 +1595,10 @@ let () =
     ~sel:(fun i o -> i >= o)
     ();
   let left_composed ?ctx ?(rws = rws) ?gradient_offset ?prepare_rewritten ?v_adjust label
-      (llc, v, g, t) =
+      (llc, v, g, t, requests) =
     let rewritten, _, composed, scanned =
-      run_gate ~name:label ?ctx ~rws ?gradient_offset ?prepare_rewritten ?v_adjust llc (v, g, t)
+      run_gate ~requests ~name:label ?ctx ~rws ?gradient_offset ?prepare_rewritten ?v_adjust llc
+        (v, g, t)
     in
     report (label ^ ", composed") composed;
     report (label ^ ", rewritten") scanned;
@@ -1635,8 +1666,8 @@ let () =
      (List.zip_exn (Array.to_list wrong_unrounded) (Array.to_list want_f16))
      ~f:(fun (a, b) -> not (Float.equal a b));
    let check_narrow_gate ~name ~kind ~want built =
-     let llc, v, g, t = built in
-     let rewritten, o, composed, scanned = run_gate ~name ~rws ~v_adjust llc (v, g, t) in
+     let llc, v, g, t, requests = built in
+     let rewritten, o, composed, scanned = run_gate ~requests ~name ~rws ~v_adjust llc (v, g, t) in
      report (name ^ ", composed") composed;
      report (name ^ ", rewritten") scanned;
      pf "%s: the rewrite emits the forward scan and its gate scan" name
@@ -1680,13 +1711,13 @@ let () =
         ~p_operand:(fun v -> B.mul_own v (B.c 3.))
         ());
    (* The dead gate chain must not charge the shared mask once per row. *)
-   let llc_unforced, v_u, g_u, t_u =
+   let llc_unforced, v_u, g_u, t_u, requests =
      build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:false
        ~p_operand:(fun v -> B.mul_own v (B.c 3.))
        ()
    in
    let _, o_u, composed, scanned =
-     run_gate ~name:"gg_computed_unforced" ~rws ~v_adjust llc_unforced (v_u, g_u, t_u)
+     run_gate ~requests ~name:"gg_computed_unforced" ~rws ~v_adjust llc_unforced (v_u, g_u, t_u)
    in
    p "gg_computed_payload (unforced P): rewritten writes no n x n node"
      (Set.is_empty (square_writes o_u.LL.llc));
@@ -1775,11 +1806,12 @@ let () =
   let x = input "x" ints in
   let tri = init_triangle ~mutable_:true () in
   let%op y = x +* "i; i o => o" tri in
-  Train.set_materialized y.Tensor.value;
   let captured = ref None in
   let ctx = Train.init_params (Context.auto ()) Idx.Empty y in
   let ctx, routine =
-    Context.compile ~name:"init_mask"
+    Context.compile
+      ~requests:[ (y.Tensor.value, Materialize); (y.Tensor.value, Observe) ]
+      ~name:"init_mask"
       ~lowered_transform:(fun o ->
         captured := Some o;
         [ o ])
@@ -1816,13 +1848,11 @@ let () =
     let x = input ~grad_spec:Tensor.Require_grad "x" xs in
     let w = input "w" weights and w2 = input "w2" weights2 in
     let y = cummax_of lower_triangle x in
-    Train.set_materialized y.Tensor.value;
     let fwd_opt = inspect y in
     let ctx = Train.forward_once (Context.auto ()) y in
     let%op loss = (y *. w) ++ "... | ... => 0" + ((x *. w2) ++ "... | ... => 0") in
     let x_grad = (Option.value_exn x.Tensor.diff).Tensor.grad in
-    Train.set_materialized x_grad;
-    let ctx = Train.update_once ctx loss in
+    let ctx = Train.update_once ~requests:[ (x_grad, Materialize); (x_grad, Observe) ] ctx loss in
     let y_vals = Context.get_values ctx y.Tensor.value
     and x_grad_vals = Context.get_values ctx x_grad in
     Prefix_scan.set_enabled None;
@@ -1905,8 +1935,12 @@ let () =
    let v_in = mk ~dims:[| 1; len |] "svin_od" in
    let y = mk ~dims:[| 1; len |] "sy_od" in
    let out = mk ~dims:[| 1; len; len |] "sout_od" in
-   List.iter [ v_in; y; out ] ~f:B.materialize;
-   let ctx = LL.empty_optimize_ctx () in
+   let ctx =
+     B.admit
+       ~requests:
+         [ (v_in, Materialize); (y, Materialize); (y, Observe); (out, Materialize); (out, Observe) ]
+       (LL.empty_optimize_ctx ())
+   in
    let llc_a =
      let sw = B.sym () and sa = B.sym () and sb = B.sym () in
      B.loop_n sw 1
@@ -1951,9 +1985,22 @@ let () =
   let v_in = mk ~dims:[| 1; len |] "svin_loc" in
   let y = mk ~dims:[| 1; len |] "sy_loc" in
   let out_c = mk ~dims:[| 1; len; len |] "soutc_loc" in
-  List.iter [ seed_a; out_a; out_b; v_in; y; out_c ] ~f:B.materialize;
-  B.virtualize v_def;
-  let ctx = LL.empty_optimize_ctx () in
+  let ctx =
+    B.admit
+      ~requests:
+        [
+          (seed_a, Materialize);
+          (out_a, Materialize);
+          (out_b, Materialize);
+          (v_in, Materialize);
+          (y, Materialize);
+          (y, Observe);
+          (out_c, Materialize);
+          (out_c, Observe);
+          (v_def, Require_virtual);
+        ]
+      (LL.empty_optimize_ctx ())
+  in
   let iprec = Ir.Ops.index_prec () in
   let llc_a =
     let sw = B.sym () and sa = B.sym () and sb = B.sym () in
@@ -2048,7 +2095,6 @@ let () =
   let x = mk "x" and u = mk "u" and y = mk ~dims:[| n; 1 |] "y" in
   let matrix = [| n; width |] in
   let stored = mk ~dims:matrix "stored" and reader = mk ~dims:matrix "reader" in
-  List.iter [ x; y ] ~f:B.materialize;
   let row f =
     let i = B.sym () in
     B.loop_n i n (f (B.iter i))
@@ -2071,7 +2117,11 @@ let () =
   in
   let raw = LL.unflat_lines [ def; store ~accumulate:false; use ] in
   let analysis = LL.analyze_proc [] raw in
-  let ctx = LL.empty_optimize_ctx () in
+  let ctx =
+    B.admit
+      ~requests:[ (x, Materialize); (y, Materialize); (y, Observe) ]
+      (LL.empty_optimize_ctx ())
+  in
   let cost = flip_cost u in
   let single = LL.specialize_proc ctx (LL.analyze_proc [] (B.seq def use)) in
   let dead = LL.specialize_proc ctx analysis in
@@ -2127,7 +2177,7 @@ let () =
   (* gh-ocannl-3037: as with a query gradient feeding a weight gradient, [u] has a second reader
      whose result is observable but has no placement yet. Reuse the bypassed analysis so the only
      new fact at specialization is observability. *)
-  Tn.set_observable stored;
+  let ctx = B.admit ~requests:[ (stored, Observe) ] ctx in
   let observable = LL.specialize_proc ctx analysis in
   full "observable gradient" observable;
   let gradient name o = List.hd_exn (B.execute ~name o ~seed ~read:[ stored ]) in
@@ -2155,10 +2205,16 @@ let () =
   let%cd consumer = out =: r in
   Shape.finish_inference ();
   let x, w, u, r, out = (x.value, w.value, u.value, r.value, out.value) in
-  List.iter [ x; w; out ] ~f:B.materialize;
-  let raw = Ir.Assignments.to_low_level producer.asgns in
-  let copy = Ir.Assignments.to_low_level consumer.asgns in
-  let ctx = LL.empty_optimize_ctx () in
+  let producer =
+    resolve (Ir.Assignments.with_requests [ (x, Materialize); (w, Materialize) ] producer)
+  in
+  let ctx =
+    { (LL.empty_optimize_ctx ()) with placements = Ir.Assignments.resolved_placements producer }
+  in
+  let copy =
+    raw (Ir.Assignments.resolve_comp ctx (Ir.Assignments.with_requests (B.stored out) consumer))
+  in
+  let raw = raw producer in
   let cost = flip_cost u in
   let capped o tn = Option.equal Tn.equal_provenance (B.rejection_code o tn) (Some Tn.Visit_cap) in
   let settings = { (B.virtualize_settings_snapshot ()) with max_visits = 1 } in
@@ -2218,7 +2274,7 @@ let () =
               | Some (On_device, _) -> true
               | _ -> false);
             let name = name ^ "_read" in
-            let next = B.optimize_in first.optimize_ctx ~name copy in
+            let next = B.optimize_in ~requests:(B.stored out) first.optimize_ctx ~name copy in
             List.hd_exn (B.execute ~ctx ~name next ~seed:[] ~read:[ out ]))
       in
       (* Keep the cap's buffer across routines without declaring R observable or forcing a placement

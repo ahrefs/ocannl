@@ -44,11 +44,12 @@ and no = 16
 let node = Ll_test.node_factory ~first_id:134800 ~dims:[| 1 |] ()
 let node_bf16 = Ll_test.node_factory ~prec:Ir.Ops.bfloat16 ~first_id:134900 ~dims:[| 1 |] ()
 let it = Ll_test.iter
+let requests llc = List.map (LL.touched_tns_in_order llc) ~f:(fun n -> (n, Ir.Tnode.Materialize))
 
 (* The chain, with the optimized code's top-level statements: the population an empty chain was
    derived from, which must exist. *)
 let chain ?(accum_prec = Fn.id) ~name llc =
-  let opt = Ll_test.optimize ~name llc in
+  let opt = Ll_test.optimize ~requests:(requests llc) ~name llc in
   (Autotune.reduction_sink ~accum_prec opt, LL.flat_lines [ opt.LL.llc ])
 
 let as_swap = function Sched.Swap s -> Some (s.outer, s.inner) | _ -> None
@@ -64,7 +65,6 @@ let swaps_are expected ops =
 let reduce3 ~tag ?(narrow = false) ?(acc = fun d a -> Ll_test.add_own d a) ~idx ~d_dims () =
   let a = node ~dims:[| nr; nq; no |] ("rs_" ^ tag ^ "_a") in
   let d = (if narrow then node_bf16 else node) ~dims:d_dims ("rs_" ^ tag ^ "_d") in
-  List.iter [ a; d ] ~f:Ll_test.materialize;
   let r = Ll_test.sym () and q = Ll_test.sym () and o = Ll_test.sym () in
   let di = idx r q o in
   ( (r, q, o),
@@ -81,7 +81,6 @@ let () =
     (swaps_are [ (q, o); (r, o) ] (fst (chain ~name:"rs_bias" bias)));
   (* A single batch axis, [for b, o: db[o] += dy[b,o]]: the shortest nest the sink takes. *)
   let a2 = node ~dims:[| nr; no |] "rs_two_a" and d2 = node ~dims:[| no |] "rs_two_d" in
-  List.iter [ a2; d2 ] ~f:Ll_test.materialize;
   let r2 = Ll_test.sym () and o2 = Ll_test.sym () in
   let two =
     Ll_test.seq (Ll_test.zero d2)
@@ -94,7 +93,6 @@ let () =
   p "a two-loop bias reduction sinks its one reduction loop below o"
     (swaps_are [ (r2, o2) ] (fst (chain ~name:"rs_two" two)));
   let a = node ~dims:[| no; nr |] "rs_fwd_a" and d = node ~dims:[| no |] "rs_fwd_d" in
-  List.iter [ a; d ] ~f:Ll_test.materialize;
   let o' = Ll_test.sym () and r' = Ll_test.sym () in
   let fwd =
     Ll_test.seq (Ll_test.zero d)
@@ -129,11 +127,13 @@ let () =
      the accumulator; the sink's narrow rule is pinned on the nest as built
      ([Ll_test.optimize_scoped]), the order a nest the optimizer's narrower allowlist declines
      keeps. *)
-  let sunk = Ll_test.optimize ~name:"rs_bf16_sunk" narrow in
+  let sunk = Ll_test.optimize ~requests:(requests narrow) ~name:"rs_bf16_sunk" narrow in
   p_empty "the optimizer has already sunk the bf16 accumulator: no chain, even at storage precision"
     ~over:(LL.flat_lines [ sunk.LL.llc ])
     (Autotune.reduction_sink ~accum_prec:Fn.id sunk);
-  let opt = Ll_test.optimize_scoped ~name:"rs_bf16" ~raw:narrow narrow in
+  let opt =
+    Ll_test.optimize_scoped ~requests:(requests narrow) ~name:"rs_bf16" ~raw:narrow narrow
+  in
   p_empty "a bf16 accumulator its backend widens to f32 is left alone"
     ~over:(LL.flat_lines [ opt.LL.llc ])
     (Autotune.reduction_sink ~accum_prec:(fun _ -> Ir.Ops.single) opt);
@@ -202,11 +202,11 @@ let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 let wgrad = grad_of w
 let bgrad = grad_of b
 
-let () =
-  Train.set_materialized wgrad;
-  Train.set_materialized bgrad
+let comp =
+  Train.grad_update loss
+  |> Ir.Assignments.with_requests
+       [ (wgrad, Materialize); (wgrad, Observe); (bgrad, Materialize); (bgrad, Observe) ]
 
-let comp = Train.grad_update loss
 let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
 (* One compile and run from a fresh context: the gradients and the routine's peel census. *)
@@ -299,7 +299,6 @@ let () =
     +* "...| 1*oh<+kh, 1*ow<+kw, ..ic..; |kh, kw, ..ic.. -> ..oc.. => ...| oh, ow, ..oc.."
          conv_kernel
   in
-  Train.set_materialized conv.Tensor.value;
   let model_comp = Ir.Assignments.sequence [ comp; Train.forward conv ] in
   let explain ?(facts = metal_facts) sink =
     Utils.with_stated_config

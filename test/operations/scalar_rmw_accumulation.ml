@@ -69,14 +69,17 @@ let () =
       ~output_dims:[ width ] ()
   in
   let%op produced = (source *. !.1.25) - !.0.5 in
-  Train.set_materialized produced.value;
   let indices =
     TDSL.range_of_shape ~label:[ "localized_indices" ] ~batch_dims:[ 1; seq_len ] ~input_dims:[]
       ~output_dims:[ width ] ()
   in
   let%op total = indices + produced ++ "...|... => |->0" in
   let ctx = Context.auto () in
-  let ctx, routine = Context.compile ctx (Train.forward total) Ir.Indexing.Empty in
+  let ctx, routine =
+    Context.compile
+      ~requests:[ (produced.value, Materialize) ]
+      ctx (Train.forward total) Ir.Indexing.Empty
+  in
   (* Prefill the accumulator off the oracle: a fresh device buffer is already zero, so a one-shot
      run could not tell a dropped zero-init from a kept one (gh-ocannl-1625). *)
   let ctx = Context.set_values ctx total.value [| -100. |] in

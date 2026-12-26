@@ -67,7 +67,6 @@ let () =
    would emit a reference to an undeclared pointer. *)
 let () =
   let tn = (Ll_test.node_factory ~first_id:9950 ~dims:[| 1 |] ()) "sk_staged" in
-  Ll_test.materialize tn;
   let cell = [| Ll_test.fixed 0 |] in
   let o =
     Ll_test.optimize_scoped ~materialized:[ tn ] ~name:"sk_staged"

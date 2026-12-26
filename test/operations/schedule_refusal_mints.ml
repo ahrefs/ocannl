@@ -171,8 +171,6 @@ let () =
 let () =
   let a = node ~dims:[| 2 |] "g9_splice_a" and out = node ~dims:[| 2 |] "g9_splice_out" in
   let flag = node ~dims:[| 1 |] "g9_splice_flag" and tmp = node ~dims:[| 1 |] "g9_splice_scope" in
-  List.iter [ a; out ] ~f:materialize;
-  List.iter [ tmp; flag ] ~f:virtualize;
   let r = sym () and t = sym () in
   let id = LL.get_scope tmp in
   let sum =
@@ -189,7 +187,10 @@ let () =
       (loop_n r 2 (set out [| iter r |] (get a [| iter r |])))
   in
   let opt =
-    optimize_scoped ~name:"g9_splice"
+    optimize_scoped
+      ~requests:
+        [ (a, Materialize); (out, Materialize); (tmp, Require_virtual); (flag, Require_virtual) ]
+      ~name:"g9_splice"
       ~raw:(program (add (get a [| fixed 0 |]) (get a [| fixed 1 |])))
       (program sum)
   in
@@ -264,11 +265,11 @@ let fold_attention ~query_indexed_v ~name =
           let%op o = weights +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
           (o, v.Tensor.value)
       in
-      Ocannl.Train.set_materialized o.Tensor.value;
       let comp = Ocannl.Train.forward o in
       let opt =
-        Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
-          ~cd_source:None ~name [] comp.Ir.Assignments.asgns
+        Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name
+          []
+          (Ir.Assignments.resolve_comp (LL.empty_optimize_ctx ()) comp)
       in
       let query = Option.value_exn ~here:[%here] (find_loop_with_extent ~n:seq opt.LL.llc) in
       let op, _, _ = Sched.fold_mma ~query ~width:4 in

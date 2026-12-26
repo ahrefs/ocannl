@@ -61,10 +61,11 @@ let dy = NTDSL.ndarray dy_values ~label:[ "sbh_dy" ] ~batch_dims:[ nb; ns ] ~out
 let%op y = x + b
 let%op loss = (y *. dy) ++ "... => 0"
 let g = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad
-let () = Train.set_materialized g
 
 let comp =
-  let c = Train.grad_update loss in
+  let c =
+    Train.grad_update loss |> Ir.Assignments.with_requests [ (g, Materialize); (g, Observe) ]
+  in
   { c with asgns = Ir.Assignments.Block_comment ("sbh", c.asgns) }
 
 (* The bias gradient in f64 on the host: every cell sums the f32-rounded [dy] over the rows. *)

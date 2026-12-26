@@ -225,10 +225,12 @@ let () =
      gradient cell is in extent, and every one must stay untouched. *)
   let gu = grad_of u and gcat = grad_of cat in
   let gv = grad_of v in
-  List.iter [ gu; gv; gcat ] ~f:Ll_test.materialize;
   let legacy = Asgns.to_low_level (Leaf rev_sides) in
   let optimized =
-    Ll_test.optimize ~materialized:[ gu; gv; gcat ] ~name:"sym_backward_rev_preboundary" legacy
+    Ll_test.optimize
+      ~requests:
+        [ (gu, Materialize); (gu, Observe); (gv, Materialize); (gv, Observe); (gcat, Materialize) ]
+      ~name:"sym_backward_rev_preboundary" legacy
   in
   let got =
     List.hd_exn

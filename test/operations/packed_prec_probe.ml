@@ -25,11 +25,12 @@ let () = Utils.settings.debug_log_from_routines <- false
 let lowered =
   let node = Ll_test.node_factory ~first_id:27_350 ~dims:[| len |] () in
   let a = node "ppp_a" and b = node "ppp_b" and out = node "ppp_out" in
-  List.iter [ a; b; out ] ~f:Ll_test.materialize;
   let s = Ll_test.sym () in
   let at = [| Ll_test.iter s |] in
   let get tn = (Ll_test.get tn at, Ops.single) in
-  Ll_test.optimize ~name:"ppp_mul"
+  Ll_test.optimize
+    ~requests:[ (a, Materialize); (b, Materialize); (out, Materialize); (out, Observe) ]
+    ~name:"ppp_mul"
     (Ll_test.loop_n ~axis:LL.Vectorized s len
        (Ll_test.set out at (LL.Binop (Ops.Mul, get a, get b))))
 

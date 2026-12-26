@@ -19,7 +19,6 @@ let setup () =
       ~f:(function [| i |] -> Float.of_int (i + 1) | _ -> assert false)
       ()
   in
-  Ocannl.Train.set_materialized x.Tensor.value;
   let comp = [%cd { acc } =: (!.0.5 *. acc) + x] in
   let acc =
     Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn -> Test_utils.Node_lookup.has_head tn "acc")
@@ -39,15 +38,18 @@ let () =
     (Array.init dims ~f:(fun i -> (seed.(i) /. 4.) +. (1.5 *. Float.of_int (i + 1))))
     ~f:Float.equal;
   let comp, acc = setup () in
-  Ocannl.Train.set_virtual acc;
   let refusal =
-    match Context.compile ~name:"pst_virtual" (Context.cpu ()) comp Ir.Indexing.Empty with
+    match
+      Context.compile
+        ~requests:[ (acc, Require_virtual) ]
+        ~name:"pst_virtual" (Context.cpu ()) comp Ir.Indexing.Empty
+    with
     | _ -> None
     | exception Utils.User_error msg -> Some msg
   in
   let says sub = Option.exists refusal ~f:(fun msg -> String.is_substring msg ~substring:sub) in
   p "forced virtual: compilation is refused, naming the node and its placement"
-    (says (Test_utils.Node_lookup.stable_name acc) && says "29:set-virtual");
+    (says (Test_utils.Node_lookup.stable_name acc) && says "1006:request-virtual");
   p "forced virtual: the refusal names the cause and the remedy"
     (says "carries state from one run of the routine to the next" && says "Train.set_materialized");
   Stdio.printf "refusal: %s\n" (Option.value refusal ~default:"<none>")

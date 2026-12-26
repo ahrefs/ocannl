@@ -46,9 +46,7 @@ let build () =
 
 let run ~materialize_h =
   let h, y = build () in
-  if materialize_h then Train.set_materialized h.Tensor.value;
-  Train.set_materialized y.Tensor.value;
-  Tn.set_observable y.Tensor.value;
+  let requests = if materialize_h then [ (h.Tensor.value, Tn.Materialize) ] else [] in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx Ir.Indexing.Empty y in
   let captured = ref None in
@@ -57,7 +55,7 @@ let run ~materialize_h =
     opt
   in
   let ctx, routine =
-    Context.compile
+    Context.compile ~requests
       ~lowered_transform:(fun o -> [ transform o ])
       ctx (Train.forward y) Ir.Indexing.Empty
   in

@@ -15,8 +15,6 @@ let fmas llc =
 let scalar_case ~prec ~first_id label =
   let mk = Ll_test.node_factory ~prec ~first_id ~dims:[| 1 |] () in
   let input = mk (label ^ "_input") and output = mk (label ^ "_output") in
-  Ll_test.materialize input;
-  Ll_test.materialize output;
   let get = (Ll_test.get input [| Idx.Fixed_idx 0 |], prec) in
   let one = (LL.Constant 1., prec) in
   let mul_add = (LL.Binop (Ops.Add, (LL.Binop (Ops.Mul, get, one), prec), one), prec) in
@@ -35,7 +33,9 @@ let () =
      integer evaluation [(x * 1 + 1) - x] therefore returns 1; an intervening double [fma] rounds
      the sum back to [2^53] and returns 0. *)
   let optimized =
-    Ll_test.optimize ~materialized:[ input; output ] ~name:"fma_int64" int_simplified
+    Ll_test.optimize
+      ~requests:[ (input, Materialize); (output, Materialize); (output, Observe) ]
+      ~name:"fma_int64" int_simplified
   in
   let got =
     Ll_test.execute ~name:"fma_int64" optimized

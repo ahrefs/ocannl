@@ -175,14 +175,17 @@ let () =
       ~output_dims:[ rows; cols ] ()
   in
   let acc = NTDSL.term ~label:[ "srl_cd_acc" ] ~output_dims:[ rows ] () in
-  Train.set_materialized acc.Tensor.value;
   let comp_zeroed =
     [%cd
       acc =: 0;
       acc =- id x ~logic:"ij => i"]
   in
   let ctx = Context.auto () in
-  let ctx, r_zeroed = Context.compile ~name:"srl_cd_sub_f32_zeroed" ctx comp_zeroed Idx.Empty in
+  let ctx, r_zeroed =
+    Context.compile
+      ~requests:[ (acc.Tensor.value, Materialize); (acc.Tensor.value, Observe) ]
+      ~name:"srl_cd_sub_f32_zeroed" ctx comp_zeroed Idx.Empty
+  in
   let ctx = Context.run (prefill ctx acc.Tensor.value 777.0) r_zeroed in
   Context.sync ctx;
   let got_zeroed = Context.get_values ctx acc.Tensor.value in
@@ -198,10 +201,11 @@ let () =
   (* Pre-seeded accumulation (no leading zero-out, so [elide_covered_zeros] does not rewrite it
      upstream and [C_syntax.try_localize_serial_reduce] peels it on every backend). *)
   let acc2 = NTDSL.term ~label:[ "srl_cd_acc2" ] ~output_dims:[ rows ] () in
-  Train.set_materialized acc2.Tensor.value;
   let comp_seeded = [%cd acc2 =- id x ~logic:"ij => i"] in
   let ctx2, r_seeded =
-    Context.compile ~name:"srl_cd_sub_f32_seeded" (Context.auto ()) comp_seeded Idx.Empty
+    Context.compile
+      ~requests:[ (acc2.Tensor.value, Materialize); (acc2.Tensor.value, Observe) ]
+      ~name:"srl_cd_sub_f32_seeded" (Context.auto ()) comp_seeded Idx.Empty
   in
   let init2 = Array.init rows ~f:(fun i -> 10.0 +. Float.of_int i) in
   let ctx2 = Context.set_values ctx2 acc2.Tensor.value init2 in
@@ -272,9 +276,6 @@ let () =
     let src = node ~dims:[| steps |] (name ^ "_src") in
     let acc = node ~dims:[| 1 |] (name ^ "_acc") in
     let out = node ~dims:[| 1 |] (name ^ "_out") in
-    Ll_test.materialize src;
-    Ll_test.materialize out;
-    if not virtualize_acc then Ll_test.materialize acc;
     let r = Ll_test.sym () and fx = Ll_test.fixed and it = Ll_test.iter in
     let llc =
       if virtualize_acc then
@@ -302,7 +303,9 @@ let () =
     in
     let opt =
       Ll_test.optimize
-        ~materialized:(if virtualize_acc then [ src; out ] else [ src; acc; out ])
+        ~requests:
+          (((src, Ir.Tnode.Materialize) :: Ll_test.stored out)
+          @ if virtualize_acc then [] else [ (acc, Materialize) ])
         ~name llc
     in
     let ctx, routine =
@@ -398,9 +401,6 @@ let () =
     let src = node_f32 (name ^ "_src") in
     let acc = node_bf16 (name ^ "_acc") in
     let out = node_bf16 (name ^ "_out") in
-    Ll_test.materialize src;
-    Ll_test.materialize out;
-    if not virtualize_acc then Ll_test.materialize acc;
     let r = Ll_test.sym () and fx = Ll_test.fixed and it = Ll_test.iter in
     let body =
       Ll_test.loop_n r 2
@@ -418,7 +418,9 @@ let () =
     in
     let opt =
       Ll_test.optimize
-        ~materialized:(if virtualize_acc then [ src; out ] else [ src; acc; out ])
+        ~requests:
+          (((src, Ir.Tnode.Materialize) :: Ll_test.stored out)
+          @ if virtualize_acc then [] else [ (acc, Materialize) ])
         ~name llc
     in
     let ctx, routine =
@@ -512,8 +514,10 @@ let () =
         let%op y = x - b in
         let%op loss = (y *. dy) ++ "... => 0" in
         let b_grad = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad in
-        Train.set_materialized b_grad;
-        let comp = Train.grad_update loss in
+        let comp =
+          Train.grad_update loss
+          |> Ir.Assignments.with_requests [ (b_grad, Materialize); (b_grad, Observe) ]
+        in
         let ctx, routine = Context.compile ~name:tag (Context.auto ()) comp Idx.Empty in
         let ctx = Context.run (prefill ctx b_grad 100.0) routine in
         Context.sync ctx;
@@ -608,8 +612,10 @@ let () =
       }
       loss;
     let x_grad = (Option.value_exn ~here:[%here] x.Tensor.diff).Tensor.grad in
-    Train.set_materialized x_grad;
-    let comp = Train.grad_update loss in
+    let comp =
+      Train.grad_update loss
+      |> Ir.Assignments.with_requests [ (x_grad, Materialize); (x_grad, Observe) ]
+    in
     let ctx = Train.init_params (Context.auto ()) Idx.Empty loss in
     let ctx, routine = Autotune.seeded_default ~name ctx comp Idx.Empty in
     let ctx = Context.run ctx routine in
@@ -698,8 +704,10 @@ let () =
       () ~logits ~targets
   in
   let logits_grad = (Option.value_exn ~here:[%here] logits.Tensor.diff).Tensor.grad in
-  Train.set_materialized logits_grad;
-  let ce_comp = Train.grad_update ce in
+  let ce_comp =
+    Train.grad_update ce
+    |> Ir.Assignments.with_requests [ (logits_grad, Materialize); (logits_grad, Observe) ]
+  in
   let ce_ctx, ce_routine =
     Autotune.seeded_default ~name:"srl_ce_bwd" (Context.auto ()) ce_comp Idx.Empty
   in
@@ -745,7 +753,6 @@ let () =
   let sib_acc = f_node ~dims:[| 1 |] "srl_sib_acc" in
   let sib_x = f_node ~dims:[| n_obs |] "srl_sib_x" in
   let sib_obs = f_node ~dims:[| n_obs |] "srl_sib_obs" in
-  List.iter [ sib_acc; sib_x; sib_obs ] ~f:Ll_test.materialize;
   let r1 = Ll_test.sym () in
   let sib_llc =
     Ll_test.loop_n r1 n_obs
@@ -756,7 +763,9 @@ let () =
             (sub_own (Ll_test.get sib_acc [| fx 0 |]) (Ll_test.get sib_x [| it r1 |]))))
   in
   let sib_opt =
-    Ll_test.optimize ~materialized:[ sib_acc; sib_x; sib_obs ] ~name:"srl_sib_hazard" sib_llc
+    Ll_test.optimize
+      ~requests:[ (sib_acc, Materialize); (sib_x, Materialize); (sib_obs, Materialize) ]
+      ~name:"srl_sib_hazard" sib_llc
   in
   let sib_ctx, sib_routine =
     Context.link
@@ -787,7 +796,6 @@ let () =
   (* Control 2: executed right-hand self-subtraction [acc[0] := x[r] - acc[0]]. *)
   let alt_acc = f_node ~dims:[| 1 |] "srl_alt_acc" in
   let alt_x = f_node ~dims:[| n_obs |] "srl_alt_x" in
-  List.iter [ alt_acc; alt_x ] ~f:Ll_test.materialize;
   let r2 = Ll_test.sym () in
   let alt_llc =
     Ll_test.loop_n r2 n_obs
@@ -795,7 +803,11 @@ let () =
          [| fx 0 |]
          (sub_own (Ll_test.get alt_x [| it r2 |]) (Ll_test.get alt_acc [| fx 0 |])))
   in
-  let alt_opt = Ll_test.optimize ~materialized:[ alt_acc; alt_x ] ~name:"srl_alt_sub" alt_llc in
+  let alt_opt =
+    Ll_test.optimize
+      ~requests:[ (alt_acc, Materialize); (alt_x, Materialize) ]
+      ~name:"srl_alt_sub" alt_llc
+  in
   let alt_ctx, alt_routine =
     Context.link
       (Context.compile_lowered
@@ -819,7 +831,6 @@ let () =
      Sub, whereas -Int32.min_value would be signed overflow UB). *)
   let i_acc = i_node ~dims:[| 1 |] "srl_i32_acc" in
   let i_x = i_node ~dims:[| 2 |] "srl_i32_x" in
-  List.iter [ i_acc; i_x ] ~f:Ll_test.materialize;
   let r3 = Ll_test.sym () in
   let i_llc =
     Ll_test.loop_n r3 2
@@ -827,7 +838,11 @@ let () =
          [| fx 0 |]
          (sub_own (Ll_test.get i_acc [| fx 0 |]) (Ll_test.get i_x [| it r3 |])))
   in
-  let i_opt = Ll_test.optimize ~materialized:[ i_acc; i_x ] ~name:"srl_i32_sub" i_llc in
+  let i_opt =
+    Ll_test.optimize
+      ~requests:[ (i_acc, Materialize); (i_x, Materialize) ]
+      ~name:"srl_i32_sub" i_llc
+  in
   let i_ctx, i_routine =
     Context.link
       (Context.compile_lowered
@@ -876,8 +891,10 @@ let () =
   let%op emb_y = w_emb * oh in
   let%op emb_loss = (emb_y *. dy_emb) ++ "... => 0" in
   let w_emb_grad = (Option.value_exn ~here:[%here] w_emb.Tensor.diff).Tensor.grad in
-  Train.set_materialized w_emb_grad;
-  let emb_comp = Train.grad_update emb_loss in
+  let emb_comp =
+    Train.grad_update emb_loss
+    |> Ir.Assignments.with_requests [ (w_emb_grad, Materialize); (w_emb_grad, Observe) ]
+  in
   let emb_ctx, emb_routine =
     Context.compile ~name:"srl_dyn_scatter" (Context.auto ()) emb_comp Idx.Empty
   in

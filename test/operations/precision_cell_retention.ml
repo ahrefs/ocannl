@@ -5,20 +5,16 @@ open Base
 open Ocannl.Nn_blocks.DSL_modules
 open Verdict.Claims
 
-let virtual_node (t : Tensor.t) =
-  Ir.Tnode.update_memory_mode t.value Virtual (Site "99:test-setup");
-  t.value
-
 let[@inline never] settled_chain () =
   let leaf = NTDSL.number 1. in
   let a = NTDSL.O.relu leaf in
   let b = NTDSL.O.relu a in
   let result = NTDSL.O.relu b in
-  let ancestors = List.map [ leaf; a; b ] ~f:(fun t -> Gc_witness.witness (virtual_node t)) in
+  let ancestors = List.map [ leaf; a; b ] ~f:(fun t -> Gc_witness.witness t.Tensor.value) in
   let cells =
     List.map [ leaf; a; b ] ~f:(fun t -> Gc_witness.witness t.value.delayed_prec_unsafe)
   in
-  let node = virtual_node result in
+  let node = result.Tensor.value in
   (* Closing shapes releases the open inference session independently of precision cells. *)
   ignore (Lazy.force node.dims);
   ignore (Lazy.force node.storage_prec : Ir.Ops.prec);
@@ -27,9 +23,8 @@ let[@inline never] settled_chain () =
 let () =
   let node, live, ancestors, cells = settled_chain () in
   p "settled result node survives collections" (Gc_witness.kept live);
-  p_all "settled result releases every virtual ancestor node" ancestors ~f:Gc_witness.reclaimed;
-  p_all "settled result releases every virtual ancestor precision cell" cells
-    ~f:Gc_witness.reclaimed;
+  p_all "settled result releases every ancestor node" ancestors ~f:Gc_witness.reclaimed;
+  p_all "settled result releases every ancestor precision cell" cells ~f:Gc_witness.reclaimed;
   ignore (Sys.opaque_identity node : Ir.Tnode.t)
 
 (* Close the open-node registry without settling storage precision. *)

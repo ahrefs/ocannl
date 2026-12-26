@@ -19,7 +19,6 @@ let node = node_factory ~first_id:2313000 ~dims:[| 2; 2 |] ()
 let program ?(scope_axis = LL.Serial) ?(hidden_write = false) ~duplicate_anchor name =
   let source = node "source" and out = node "out" in
   let local = node ~dims:[| 1 |] "local" and sink = node ~dims:[| 1 |] "sink" in
-  virtualize local;
   let r = sym () and i = sym () in
   let scope_loop = if duplicate_anchor then r else sym () in
   let idcs = [| iter r; iter i |] and cell = [| fixed 0 |] in
@@ -29,7 +28,7 @@ let program ?(scope_axis = LL.Serial) ?(hidden_write = false) ~duplicate_anchor 
   let body = if hidden_write then seq (set sink cell (c 2.)) local_write else local_write in
   let scoped_value = scope_of id (loop_n ~axis:scope_axis scope_loop 2 body) in
   let opt =
-    optimize_scoped ~materialized:[ source; out; sink ] ~name
+    optimize_scoped ~requests:(Ll_test.inlined local) ~materialized:[ source; out; sink ] ~name
       ~raw:(seq copy (set sink cell (c 1.)))
       (seq copy (set sink cell scoped_value))
   in

@@ -155,7 +155,6 @@ let run_attn_fwd ~name ~mask_not_pairs ~extra_score_ops ~on ~block () =
       let attn = Nn_blocks.softmax ~spec:" ... | t -> ..." () masked in
       let%op out = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
       Shape.set_dim e leaf_e;
-      Train.set_materialized out.Tensor.value;
       let captured = ref None in
       let ctx = Context.auto () in
       let ctx, routine =
@@ -173,8 +172,23 @@ type attn_bwd = {
   grads : (string * float array) list;
   optimized : LL.optimized;
   raw_step : LL.t;
+  raw_ctx : LL.optimize_ctx;
   grad_tns : (string * Tn.t) list;
 }
+
+let intent_root (ctx : LL.optimize_ctx) =
+  Ir.Online_softmax_core.intent_root_of_placements ctx.placements
+
+let training_step leaves loss =
+  let open Ir.Assignments in
+  let requests =
+    List.concat_map leaves ~f:(fun t -> B.stored (Option.value_exn t.Tensor.diff).Tensor.grad)
+  in
+  let update = with_requests requests (Train.grad_update loss) in
+  let ctx = LL.empty_optimize_ctx () in
+  let resolved = resolve_comp ctx update in
+  let placements = resolved_placements resolved in
+  (update, { ctx with placements }, to_low_level ~placements (resolved_code resolved))
 
 let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
   Tensor.unsafe_reinitialize ();
@@ -208,11 +222,7 @@ let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
       Shape.set_dim e leaf_e;
       let%op loss = (o *. up) ++ "... | ... => 0" in
       let leaves = [ q; k; v ] in
-      List.iter leaves ~f:(fun t ->
-          Train.set_materialized t.Tensor.value;
-          Train.set_materialized (Option.value_exn t.Tensor.diff).Tensor.grad);
-      let update = Train.grad_update loss in
-      let raw_step = Ir.Assignments.to_low_level update.Ir.Assignments.asgns in
+      let update, raw_ctx, raw_step = training_step leaves loss in
       let captured = ref None in
       let ctx = Context.auto () in
       let ctx, routine =
@@ -234,7 +244,7 @@ let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
             ( Test_utils.Node_lookup.stable_name t.Tensor.value,
               (Option.value_exn t.Tensor.diff).Tensor.grad ))
       in
-      { grads; optimized = Option.value_exn !captured; raw_step; grad_tns })
+      { grads; optimized = Option.value_exn !captured; raw_step; raw_ctx; grad_tns })
 
 let grads_agree ~what got want =
   (* Use the same spelling for the check and its label. Windows %e pads the exponent to three
@@ -310,7 +320,8 @@ let () =
   let comp9 = run_attn_bwd ~name:"rud_bwd9_comp" ~extra_score_ops:8 ~on:false ~bwd:false () in
   let fused9 = run_attn_bwd ~name:"rud_bwd9_fused" ~extra_score_ops:8 ~on:true ~bwd:true () in
   let rewritten9 =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite comp9.raw_step)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root comp9.raw_ctx) comp9.raw_step)
   in
   let score_reduction_tn (llc : LL.t) =
     List.find_map_exn (LL.flat_lines [ llc ]) ~f:(fun stmt ->
@@ -413,19 +424,26 @@ let () =
       (List.concat_mapi stmts ~f:(fun i s -> if i = d_idx then copies @ [ d_rewritten ] else [ s ]))
   in
   let aux_rewritten =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite aux_llc)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) aux_llc)
   in
   p "9-step denominator-gradient auxiliary chain: fused backward fires"
     (rowdot_writes aux_rewritten = 1 && scans_of aux_rewritten = 1);
   p "9-step denominator-gradient auxiliary chain: rewrite is idempotent"
     (with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
-         LL.equal (Online_softmax.rewrite aux_rewritten) aux_rewritten));
+         LL.equal
+           (Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) aux_rewritten)
+           aux_rewritten));
   let grad_read = List.map base.grad_tns ~f:snd in
   let _, comp_aux_vals =
-    B.optimize_and_execute ~name:"rud_aux_comp" aux_llc ~seed:[] ~read:grad_read
+    B.optimize_and_execute
+      ~requests:(List.concat_map grad_read ~f:B.stored)
+      ~name:"rud_aux_comp" aux_llc ~seed:[] ~read:grad_read
   in
   let _, fused_aux_vals =
-    B.optimize_and_execute ~name:"rud_aux_fused" aux_rewritten ~seed:[] ~read:grad_read
+    B.optimize_and_execute
+      ~requests:(List.concat_map grad_read ~f:B.stored)
+      ~name:"rud_aux_fused" aux_rewritten ~seed:[] ~read:grad_read
   in
   let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
   grads_agree ~what:"9-step denom-grad aux" (named fused_aux_vals) (named comp_aux_vals);
@@ -474,7 +492,8 @@ let () =
   (* Keep everything through [e_idx] (the forward + A..E) and replace the rest with the cycle. *)
   let cyc_llc = LL.unflat_lines (List.take stmts (e_idx + 1) @ cyc_stmts) in
   let cyc_rewritten =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite cyc_llc)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) cyc_llc)
   in
   p "cycle in gradient chain: terminates and declines backward fusion (forward still scans)"
     (rowdot_writes cyc_rewritten = 0 && scans_of cyc_rewritten = 1)
@@ -502,7 +521,6 @@ let run_prefix_fwd ~name ~on build =
   Tensor.unsafe_reinitialize ();
   with_prefix_gate ~on (fun () ->
       let y = build () in
-      Train.set_materialized y.Tensor.value;
       let captured = ref None in
       let ctx = Context.auto () in
       let ctx, routine =
@@ -530,7 +548,6 @@ let build_hand_prefix ~first_id ~rws ~op ~fill ~make_prelude ~make_operand () =
   let m = mk ~dims:[| n; n |] "m" in
   let v = mk ~dims:[| rws; n |] "v" in
   let y = mk ~dims:[| rws; n |] "y" in
-  List.iter [ v; y ] ~f:B.materialize;
   let k = B.sym () and k' = B.sym () and a = B.sym () and b = B.sym () in
   let ri_def = B.loop_n k n (B.set_at ri (B.iter k) (B.embed k)) in
   let rq_def = B.loop_n k' n (B.set_at rq (B.iter k') (B.embed k')) in
@@ -558,12 +575,19 @@ let build_hand_prefix ~first_id ~rws ~op ~fill ~make_prelude ~make_operand () =
   in
   (LL.unflat_lines ([ ri_def; rq_def; m_def ] @ extra_stmts @ [ fill_y; nest ]), v, y)
 
-let run_hand_prefix ~name ~op_fn ~fill ~rws (llc, v, y) =
+let run_hand_prefix ?(cuts = []) ~name ~op_fn ~fill ~rws (llc, v, y) =
   let rewritten = Prefix_scan.rewrite llc in
   let pay = payload ~rws ~len:n in
+  let requests =
+    ((v, Tn.Materialize) :: B.stored y) @ List.map cuts ~f:(fun tn -> (tn, Tn.Materialize))
+  in
   let seed = [ (v, pay); (y, B.blank (rws * n)) ] in
-  let _, comp_vals = B.optimize_and_execute ~name:(name ^ "_comp") llc ~seed ~read:[ y ] in
-  let o, scan_vals = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
+  let _, comp_vals =
+    B.optimize_and_execute ~requests ~name:(name ^ "_comp") llc ~seed ~read:[ y ]
+  in
+  let o, scan_vals =
+    B.optimize_and_execute ~requests ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ]
+  in
   let comp = List.hd_exn comp_vals and scan = List.hd_exn scan_vals in
   let want =
     Array.concat
@@ -632,15 +656,16 @@ let () =
   (* 3c: 25-deep diamond DAG mask: [d_0 = m], [d_k = d_{k-1} * d_{k-1}] for [k = 1..25]. Unmemoized
      recursion or un-tabulated [D] would take 2^25 steps. Materialize the diamond nodes so the
      composed baseline executes them as 25 nests rather than virtualizing a 2^25 tree. *)
+  let cuts = ref [] in
   let llc_diamond =
     build_hand_prefix ~first_id:264500 ~rws:2 ~op:Ir.Ops.Add ~fill:0.
       ~make_prelude:(fun ~m ~v:_ ->
-        B.materialize m;
+        cuts := [ m ];
         let mk = B.node_factory ~first_id:264520 ~dims:[| n; n |] () in
         let stmts, d_last =
           List.fold (List.init 25 ~f:Fn.id) ~init:([], m) ~f:(fun (acc, prev) k ->
               let next = mk ("d_" ^ Int.to_string (k + 1)) in
-              B.materialize next;
+              cuts := next :: !cuts;
               let a = B.sym () and b = B.sym () in
               let cell = [| B.iter a; B.iter b |] in
               let s =
@@ -654,7 +679,7 @@ let () =
         B.mul_own v_read (B.get d_last [| B.iter r; B.iter q |]))
       ()
   in
-  run_hand_prefix ~name:"rud_diamond25" ~op_fn:( +. ) ~fill:0. ~rws:2 llc_diamond
+  run_hand_prefix ~cuts:!cuts ~name:"rud_diamond25" ~op_fn:( +. ) ~fill:0. ~rws:2 llc_diamond
 
 let () =
   printf "--- leg 4: prefix_scan operand copy chain past depth 4 ---\n";
@@ -726,7 +751,6 @@ let () =
         let attn = Nn_blocks.softmax ~spec:" ... | t -> ..." () masked in
         let%op out = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
         Shape.set_dim e leaf_e;
-        Train.set_materialized out.Tensor.value;
         let captured = ref None in
         let ctx = Context.auto () in
         let ctx, routine =
@@ -796,11 +820,7 @@ let () =
         Shape.set_dim e leaf_e;
         let%op loss = (o *. up) ++ "... | ... => 0" in
         let leaves = [ q; k; v ] in
-        List.iter leaves ~f:(fun t ->
-            Train.set_materialized t.Tensor.value;
-            Train.set_materialized (Option.value_exn t.Tensor.diff).Tensor.grad);
-        let update = Train.grad_update loss in
-        let raw_step = Ir.Assignments.to_low_level update.Ir.Assignments.asgns in
+        let update, raw_ctx, raw_step = training_step leaves loss in
         let captured = ref None in
         let ctx = Context.auto () in
         let ctx, routine =
@@ -817,16 +837,17 @@ let () =
               ( Test_utils.Node_lookup.stable_name t.Tensor.value,
                 Context.get_values ctx (Option.value_exn t.Tensor.diff).Tensor.grad ))
         in
-        (grads, Option.value_exn !captured, raw_step, b1.Tensor.value))
+        (grads, Option.value_exn !captured, raw_step, raw_ctx, b1.Tensor.value))
   in
-  let comp_sdb, _, raw_sdb, b1_tn =
+  let comp_sdb, _, raw_sdb, raw_ctx, b1_tn =
     run_shallow_diamond_bwd ~name:"rud_sd_bwd_comp" ~on:false ~bwd:false ()
   in
-  let fused_sdb, opt_sdb, _, _ =
+  let fused_sdb, opt_sdb, _, _, _ =
     run_shallow_diamond_bwd ~name:"rud_sd_bwd_fused" ~on:true ~bwd:true ()
   in
   let rewritten_sdb =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite raw_sdb)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root raw_ctx) raw_sdb)
   in
   let dv_sdb =
     List.find_exn (LL.flat_lines [ rewritten_sdb ]) ~f:(fun stmt ->
@@ -888,7 +909,7 @@ let () =
             Some (i, tn)
         | _ -> None)
   in
-  B.materialize o_tn;
+  let dia_ctx = B.admit ~requests:(B.stored o_tn) base.raw_ctx in
   let dia_fwd_stmts = List.take base_stmts (o_idx + 1) in
   let dia_llc =
     LL.unflat_lines
@@ -898,11 +919,12 @@ let () =
   in
   let dia_rewritten =
     with_softmax_gates ~on:true ~block:leaf_block ~bwd:false (fun () ->
-        Online_softmax.rewrite ~auto_block:leaf_block dia_llc)
+        Online_softmax.rewrite ~intent_root:(intent_root dia_ctx) ~auto_block:leaf_block dia_llc)
   in
   let dia_scalars = B.count_scalar dia_rewritten ~f:(fun _ -> true) in
   let dia_opt, dia_vals =
-    B.optimize_and_execute ~name:"rud_dia25_fold" dia_rewritten ~seed:[] ~read:[ o_tn ]
+    B.optimize_and_execute ~requests:(B.stored o_tn) ~name:"rud_dia25_fold" dia_rewritten ~seed:[]
+      ~read:[ o_tn ]
   in
   let dia_out = List.hd_exn dia_vals in
   report "leg 5b 25-stage score diamond, fold" dia_out;
@@ -966,14 +988,17 @@ let () =
            else [ stmt ]))
   in
   let dbl_rewritten =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite dbl_llc)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) dbl_llc)
   in
   let scalar_nodes = B.count_scalar dbl_rewritten ~f:(fun _ -> true) in
   p "20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes)"
     (rowdot_writes dbl_rewritten = 1 && scalar_nodes < 5000);
   let grad_read = List.map base.grad_tns ~f:snd in
   let _, dbl_fused_vals =
-    B.optimize_and_execute ~name:"rud_dbl_fused" dbl_rewritten ~seed:[] ~read:grad_read
+    B.optimize_and_execute
+      ~requests:(List.concat_map grad_read ~f:B.stored)
+      ~name:"rud_dbl_fused" dbl_rewritten ~seed:[] ~read:grad_read
   in
   let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
   grads_agree ~what:"20-link doubling grad" (named dbl_fused_vals) base.grads;
@@ -995,7 +1020,8 @@ let () =
            if i = w9_idx then [ h_stmt; B.substitute ~from:s9_tn ~to_:h_copy stmt ] else [ stmt ]))
   in
   let narrow_rewritten =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite narrow_llc)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root comp9.raw_ctx) narrow_llc)
   in
   p "narrowing f16 store in deep score chain: backward fusion declines (forward still scans)"
     (rowdot_writes narrow_rewritten = 0 && scans_of narrow_rewritten = 1);
@@ -1008,7 +1034,8 @@ let () =
            if i = w9_idx then [ stmt; mask_overwrite ] else [ stmt ]))
   in
   let clobber_rewritten =
-    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () -> Online_softmax.rewrite clobber_llc)
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root comp9.raw_ctx) clobber_llc)
   in
   p "mask overwritten between score-chain read and backward emit: backward fusion declines"
     (rowdot_writes clobber_rewritten = 0 && scans_of clobber_rewritten = 1)

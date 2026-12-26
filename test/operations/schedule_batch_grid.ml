@@ -303,7 +303,7 @@ let () =
     ~build:(fun () ->
       let xv = x () and wv = w () and bv = bias () in
       let%op z = xv +* "bsk;hkj=>bhsj" wv in
-      Train.set_materialized z.Tensor.value;
+      let z = Tensor.with_forward_requests [ (z.Tensor.value, Materialize) ] z in
       let%op y = relu (z + bv) in
       y)
     ();
@@ -369,7 +369,7 @@ let () =
     ~build:(fun () ->
       let a = att () and vv = v () and bv = bias2 () in
       let%op z2 = a +* "bihk;bkhj=>bihj" vv in
-      Train.set_materialized z2.Tensor.value;
+      let z2 = Tensor.with_forward_requests [ (z2.Tensor.value, Materialize) ] z2 in
       let%op y2 = relu (z2 + bv) in
       y2)
     ();

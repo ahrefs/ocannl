@@ -86,7 +86,7 @@ let () =
      requires explicit materialization; before the gh-494 read-before-write decider flip this worked
      accidentally (the tracer's truncation spuriously flagged the padded operand recurrent, forcing
      it on-device). *)
-  Train.set_materialized x2.Tensor.value;
+  let x2 = Tensor.with_forward_requests [ (x2.Tensor.value, Materialize) ] x2 in
   p "fresh: intermediate starts unforced" (not (Lazy.is_val x2.Tensor.value.Ir.Tnode.padding));
   let ctx, site = compile_conv "fresh" x2 in
   pr "fresh: committed padding = %s\n" (padding_to_string x2.Tensor.value);

@@ -145,8 +145,6 @@ let () =
   (* Note: [g]/[m] are reserved shorthands in %cd, so use descriptive names. *)
   let owner_g = make_vec "owner_g" [| 0.; 0. |] in
   let tmp = make_vec "tmp" [| 0.; 0. |] in
-  Train.set_materialized owner_g.Tensor.value;
-  Train.set_materialized tmp.Tensor.value;
   (* After gh-ocannl-333 host data is supplied explicitly to the backend transfers. *)
   let host_vec vals =
     let nd =

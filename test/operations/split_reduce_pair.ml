@@ -156,7 +156,6 @@ let bias_grad ~label ~table =
       l
   in
   let g = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad in
-  Train.set_materialized g;
   let term o r =
     let wv = if table then w_values.((r % ns * no) + o) else 1. in
     dy_values.((r * no) + o) *. wv
@@ -174,7 +173,10 @@ let bias_grad ~label ~table =
         done;
         !acc)
   in
-  (named label (Train.grad_update loss), g, exact)
+  ( named label
+      (Train.grad_update loss |> Ir.Assignments.with_requests [ (g, Materialize); (g, Observe) ]),
+    g,
+    exact )
 
 let parity ?prefix ~what ~comp ~tn ~exact ~site () =
   let default = run_default comp tn in
@@ -244,7 +246,6 @@ let () =
   in
   let a = NTDSL.ndarray a_values ~label:[ "srp_attn" ] ~output_dims:[ cb; cs; ch; ce ] () in
   let%op d = w +* "jhe;bshe=>bsj" a in
-  Train.set_materialized d.Tensor.value;
   let comp = named "srp_he" (Train.forward d) in
   let cells =
     Ll_test.reduction_cells
@@ -339,7 +340,6 @@ let () =
       ~label:[ "srq_attn" ] ~output_dims:[ pb; ps; ph; pe ] ()
   in
   let%op d = w +* "jhe;bshe=>bsj" a in
-  Train.set_materialized d.Tensor.value;
   let opt = capture (named "srq_he" (Train.forward d)) in
   let sites = Autotune.split_reduce_sites opt in
   p "the production out projection is no split-reduce site (output above sr_out_max)"
@@ -375,8 +375,10 @@ let () =
   in
   let%op loss = x + b ++ "... => 0" in
   let g = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad in
-  Train.set_materialized g;
-  let opt = capture (named "srl" (Train.grad_update loss)) in
+  let opt =
+    capture
+      (named "srl" (Train.grad_update loss |> Ir.Assignments.with_requests [ (g, Materialize) ]))
+  in
   match site_of (Autotune.split_reduce_sites opt) g with
   | None -> p "a 128-row batch reduction is a split-reduce site" false
   | Some site ->

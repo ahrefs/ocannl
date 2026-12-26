@@ -19,12 +19,15 @@ let plot_unop ?(x_min = -5.) ?(x_max = 5.) ~f () =
   let step_sym, bindings = IDX.get_static_symbol ~static_range:size IDX.empty in
   let%op x = x_flat @| step_sym in
   let%op fx = f x in
-  Train.set_materialized x.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x.Tensor.diff).grad;
+  let grad = (Option.value_exn ~here:[%here] x.Tensor.diff).grad in
   (* There actually are no params! Stress test the empty comp case. *)
   let ctx = Train.init_params ctx IDX.empty fx in
   let update = Train.grad_update fx in
-  let ctx, fx_routine = Train.to_routine ctx bindings update in
+  let ctx, fx_routine =
+    Train.to_routine
+      ~requests:[ (x.value, Materialize); (grad, Materialize); (grad, Observe) ]
+      ctx bindings update
+  in
   let step_ref = IDX.find_exn fx_routine.Context.bindings step_sym in
   step_ref := 0;
   let ctx = Context.run ctx fx_routine in

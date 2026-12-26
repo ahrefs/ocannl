@@ -87,6 +87,7 @@ static-axis-varying Set_dynamic RMW stays unqualified and unrecorded: true
 outer-guarded Set_dynamic RMW matches host reference: true
 outer guard above repeating serial loop stays unqualified: true
 inner Set_dynamic RMW still qualifies and records iff requested: true
+res_loc_tmp is routine-local before linking: true
 routine-local Set_dynamic RMW matches host reference: true
 routine-local Set_dynamic RMW stays unqualified and unrecorded: true
 provably pointwise Set_dynamic matches host reference: true
