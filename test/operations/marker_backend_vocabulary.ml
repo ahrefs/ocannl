@@ -461,7 +461,7 @@ module Shell_vocab = struct
     let s = String.lstrip s in
     String.is_empty s || String.is_prefix s ~prefix:"#"
 
-  let block_body ~where ~header content =
+  let find_unique_header ~where ~header content =
     let lines = lines_with_numbers content in
     let rec find_headers acc = function
       | [] -> List.rev acc
@@ -473,7 +473,10 @@ module Shell_vocab = struct
           in
           find_headers acc rest
     in
-    match extract_single ~what:where (find_headers [] lines) with
+    extract_single ~what:where (find_headers [] lines)
+
+  let block_body ~where ~header content =
+    match find_unique_header ~where ~header content with
     | Error _ as err -> err
     | Ok (_, after_header) ->
         let rec collect acc = function
@@ -833,19 +836,7 @@ module Shell_vocab = struct
     let where = "affected-tests.sh $gpu_capability_pred_re" in
     let open_prefix = "my $gpu_capability_pred_re = qr/\\b(?:" in
     let close_line = ")\\b/x;" in
-    let lines = lines_with_numbers content in
-    let rec find_headers acc = function
-      | [] -> List.rev acc
-      | ((_, line) as cur) :: rest ->
-          let l = String.lstrip line in
-          let acc =
-            if (not (is_comment_line line)) && String.is_prefix l ~prefix:open_prefix then
-              (cur, rest) :: acc
-            else acc
-          in
-          find_headers acc rest
-    in
-    match extract_single ~what:where (find_headers [] lines) with
+    match find_unique_header ~where ~header:open_prefix content with
     | Error _ as err -> err
     | Ok ((_, header_line), after_header) -> (
         let header_tail = String.chop_prefix_exn (String.lstrip header_line) ~prefix:open_prefix in
@@ -865,10 +856,7 @@ module Shell_vocab = struct
           match collect [] after_header with
           | Error _ as err -> err
           | Ok body -> (
-              let tokens =
-                String.split body ~on:'|'
-                |> List.map ~f:(String.strip ~drop:(function ' ' | '\t' -> true | _ -> false))
-              in
+              let tokens = split_pipe body in
               if List.is_empty tokens then Error (where ^ ": empty capability list")
               else
                 match List.find tokens ~f:(Fn.non is_cap_ident) with
