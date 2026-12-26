@@ -938,45 +938,302 @@ let () =
   in
   p "Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5" refused
 
-(* gh-ocannl-3051: fixing the block count before the use site leaves a range. An open counter can
-   take the very same block count after the draw takes its shape. The batched refusal guards against
-   accepting a two-cell draw broadcast across four cells by closing just the output row. *)
+(* gh-ocannl-3051, gh-ocannl-3077: a packed draw whose block count is already fixed (stated on
+   [Range_over_offsets] or fixed by a shared-bits sibling conversion in either order) keeps its
+   packed-draw lifecycle through Stage 5 and closes its rows to their full use-site GLBs at Stage
+   6a+. Every shape whose full product lies in the block slack window fills its exact batch, input,
+   and output rows; out-of-window shapes are refused and never silently repeated. *)
 let () =
-  let probe label blocks ~b ~o =
-    let dims t = Array.to_list (Shape.to_dims t.Tensor.shape) in
-    let solve output_dims =
-      Tensor.unsafe_reinitialize ();
-      let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
-      let bits =
-        TDSL.threefry4x32 ~spec:Ocannl.Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
-      in
-      let draw = TDSL.uint4x32_to_prec_uniform bits () in
-      Ir.Tnode.update_prec draw.Tensor.value Ir.Ops.single;
-      let use = NTDSL.init ~l:"use" ~prec:Ir.Ops.single ~b ~o ~f:(fun _ -> 1.) () in
-      let result = TDSL.pointmul draw use () in
-      match dims draw with
-      | exception Row.Shape_error (msg, _)
-        when String.is_substring msg ~substring:"unresolved row variable" ->
-          `Open
-      | shape ->
-          if
-            List.equal Int.equal (dims bits) [ blocks ]
-            && List.equal Int.equal shape (b @ o)
-            && List.equal Int.equal (dims result) shape
-          then `Full
-          else `Partial
+  let row_dims (r : Row.t) =
+    match r.bcast with
+    | Row.Row_var _ -> None
+    | Row.Broadcastable ->
+        Option.all
+          (List.map (r.beg_dims @ r.dims) ~f:(function Row.Dim { d; _ } -> Some d | _ -> None))
+  in
+  let shape_matches (sh : Shape.t) ~b ~i ~o =
+    match (row_dims sh.batch, row_dims sh.input, row_dims sh.output) with
+    | Some rb, Some ri, Some ro ->
+        List.equal Int.equal rb b && List.equal Int.equal ri i && List.equal Int.equal ro o
+    | _ -> false
+  in
+  let solve ~source ~blocks ~b ~o =
+    Tensor.unsafe_reinitialize ();
+    let output_dims = match source with `Stated -> Some [ blocks ] | _ -> None in
+    let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
+    let bits =
+      TDSL.threefry4x32 ~spec:Ocannl.Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
     in
-    pf "%s with inferred blocks fills the use site" label
-      (match solve None with `Full -> true | _ -> false);
-    solve (Some [ blocks ])
+    let mk_draw () =
+      let d = TDSL.uint4x32_to_prec_uniform bits () in
+      Ir.Tnode.update_prec d.Tensor.value Ir.Ops.single;
+      d
+    in
+    let mk_sibling n =
+      let s =
+        TDSL.uint4x32_to_prec_uniform bits ~batch_dims:[] ~input_dims:[] ~output_dims:[ n ] ()
+      in
+      Ir.Tnode.update_prec s.Tensor.value Ir.Ops.single;
+      s
+    in
+    let draw, sibling =
+      match source with
+      | `Inferred | `Stated -> (mk_draw (), None)
+      | `Shared_first n ->
+          let s = mk_sibling n in
+          (mk_draw (), Some (s, n))
+      | `Shared_last n ->
+          let d = mk_draw () in
+          (d, Some (mk_sibling n, n))
+    in
+    let use = NTDSL.init ~l:"use" ~prec:Ir.Ops.single ~b ~o ~f:(fun _ -> 1.) () in
+    let result = TDSL.pointmul draw use () in
+    match Shape.finish_inference () with
+    | exception Row.Shape_error _ -> `Refused
+    | () ->
+        let sibling_ok =
+          Option.for_all sibling ~f:(fun (s, n) ->
+              shape_matches s.Tensor.shape ~b:[] ~i:[] ~o:[ n ])
+        in
+        if
+          shape_matches bits.Tensor.shape ~b:[] ~i:[] ~o:[ blocks ]
+          && shape_matches draw.Tensor.shape ~b ~i:[] ~o
+          && shape_matches result.Tensor.shape ~b ~i:[] ~o
+          && sibling_ok
+        then `Full
+        else `Partial
   in
-  let endpoint = probe "[12]" 3 ~b:[] ~o:[ 12 ] in
-  p "three stated blocks fill [12]" (match endpoint with `Full -> true | _ -> false);
-  let unresolved label blocks ~b ~o =
-    let outcome = probe label blocks ~b ~o in
-    pf "%s with a stated block count (%d) leaves a row unresolved" label blocks
-      (match outcome with `Open -> true | `Full | `Partial -> false)
+  let check_full ~source ~source_label ~label ~blocks ~b ~o =
+    let outcome = solve ~source ~blocks ~b ~o in
+    pf "%s with %s fills exact batch/input/output rows" label source_label
+      (match outcome with `Full -> true | `Partial | `Refused -> false)
   in
-  unresolved "[9]" 3 ~b:[] ~o:[ 9 ];
-  unresolved "[3; 4]" 3 ~b:[] ~o:[ 3; 4 ];
-  unresolved "batch [2] output [2]" 1 ~b:[ 2 ] ~o:[ 2 ]
+  let check_refused ~source ~source_label ~label ~blocks ~b ~o =
+    let outcome = solve ~source ~blocks ~b ~o in
+    pf "%s with %s is refused (never partial)" label source_label
+      (match outcome with `Refused -> true | `Full | `Partial -> false)
+  in
+  let three_block_sources =
+    [
+      (`Inferred, "inferred blocks");
+      (`Stated, "stated blocks (3)");
+      (`Shared_first 12, "shared [12] sibling first");
+      (`Shared_last 12, "shared [12] sibling last");
+    ]
+  in
+  List.iter
+    [
+      ("[12]", [], [ 12 ]);
+      ("[9]", [], [ 9 ]);
+      ("[10]", [], [ 10 ]);
+      ("[11]", [], [ 11 ]);
+      ("[3; 4]", [], [ 3; 4 ]);
+    ]
+    ~f:(fun (label, b, o) ->
+      List.iter three_block_sources ~f:(fun (source, source_label) ->
+          check_full ~source ~source_label ~label ~blocks:3 ~b ~o));
+  check_full ~source:`Inferred ~source_label:"inferred blocks (4)" ~label:"[13]" ~blocks:4 ~b:[]
+    ~o:[ 13 ];
+  List.iter
+    [
+      (`Stated, "stated blocks (3)");
+      (`Shared_first 12, "shared [12] sibling first");
+      (`Shared_last 12, "shared [12] sibling last");
+    ]
+    ~f:(fun (source, source_label) ->
+      check_refused ~source ~source_label ~label:"[13]" ~blocks:3 ~b:[] ~o:[ 13 ]);
+  let one_block_sources =
+    [
+      (`Inferred, "inferred blocks");
+      (`Stated, "stated blocks (1)");
+      (`Shared_first 4, "shared [4] sibling first");
+      (`Shared_last 4, "shared [4] sibling last");
+    ]
+  in
+  List.iter one_block_sources ~f:(fun (source, source_label) ->
+      check_full ~source ~source_label ~label:"batch [2] output [2]" ~blocks:1 ~b:[ 2 ] ~o:[ 2 ]);
+  List.iter
+    [
+      (`Stated, "stated blocks (1)");
+      (`Shared_first 4, "shared [4] sibling first");
+      (`Shared_last 4, "shared [4] sibling last");
+    ]
+    ~f:(fun (source, source_label) ->
+      check_refused ~source ~source_label ~label:"batch [2] output [3]" ~blocks:1 ~b:[ 2 ] ~o:[ 3 ];
+      check_refused ~source ~source_label ~label:"[3; 4]" ~blocks:1 ~b:[] ~o:[ 3; 4 ]);
+  (* Staged Row control: a multi-row [Range_elems] with a bounded batch sibling does not spend the
+     batch empty at Stage 5 and closes both rows to [2] at Stage 6a+. *)
+  let vb = Row.get_row_var () and vo = Row.get_row_var () in
+  Row.add_resolve_at_use vb;
+  Row.add_resolve_at_use vo;
+  let rb =
+    {
+      Row.beg_dims = [];
+      dims = [];
+      bcast = Row_var vb;
+      prov = Row.provenance ~sh_id:3077 ~kind:`Batch;
+    }
+  and ro =
+    {
+      Row.beg_dims = [];
+      dims = [];
+      bcast = Row_var vo;
+      prov = Row.provenance ~sh_id:3077 ~kind:`Output;
+    }
+  in
+  let two = closed_row ~dims:[ dim_default 2 ] () in
+  let total =
+    Row.Rows_constr
+      {
+        r = Two_rows (rb, ro);
+        constr =
+          Total_elems
+            { numerator = Range_elems { lo = 1; hi = 4 }; divided_by = []; keep_axis = false };
+        origin;
+      }
+  in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [
+        Row.Row_ineq { res = two; opnd = rb; origin };
+        Row.Row_ineq { res = two; opnd = ro; origin };
+        total;
+      ]
+      Row.empty_env
+  in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage5
+      (Row.Shape_row (rb, origin) :: Row.Shape_row (ro, origin) :: pending)
+      env
+  in
+  let batch_still_open_at_stage5 =
+    match Row.get_row_from_env env vb with
+    | None -> true
+    | Some { bcast = Row_var _; _ } -> true
+    | Some { bcast = Broadcastable; _ } -> false
+  in
+  p "staged multi-row Range_elems 1..4 keeps bounded batch [2] open through Stage5"
+    batch_still_open_at_stage5;
+  let pending, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env in
+  p_empty ~over:[ vb; vo ] "staged multi-row Range_elems 1..4 leaves no pending constraint" pending;
+  p "staged multi-row Range_elems 1..4 closes both batch and output to [2]"
+    (String.equal (row_dims_str env vb) "[2(default)]"
+    && String.equal (row_dims_str env vo) "[2(default)]");
+  (* Late-arriving unstored single-row [Range_elems] at Stage 6a+: emitting [Row_eq] to the closed
+     GLB must retain the range total so an out-of-window GLB is refused rather than silently
+     accepted. *)
+  let check_late_single_row ~d ~lo ~hi =
+    let v = Row.get_row_var () in
+    Row.add_resolve_at_use v;
+    let r = open_row v in
+    let cap = closed_row ~dims:[ dim_default d ] () in
+    let _, env =
+      Row.solve_inequalities ~stage:Stage1
+        [ Row.Row_ineq { res = cap; opnd = r; origin } ]
+        Row.empty_env
+    in
+    let late_total =
+      Row.Rows_constr
+        {
+          r = One_row r;
+          constr =
+            Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false };
+          origin;
+        }
+    in
+    match Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] [ late_total ] env with
+    | [], env -> `Solved (row_dims_str env v)
+    | _ -> `Pending
+    | exception Row.Shape_error _ -> `Refused
+  in
+  p "late unstored Stage6a Range_elems 9..12 refuses marked row with closed GLB [13]"
+    (match check_late_single_row ~d:13 ~lo:9 ~hi:12 with `Refused -> true | _ -> false);
+  p "late unstored Stage6a Range_elems 9..12 accepts marked row with closed GLB [9]"
+    (match check_late_single_row ~d:9 ~lo:9 ~hi:12 with
+    | `Solved s -> String.equal s "[9(default)]"
+    | _ -> false);
+  (* Marked mixed-marker single-row controls alongside the unmarked range 1..4 mixed [6] pin: an
+     over-capacity marked draw must refuse [6] under 1..4 rather than cutting to [] and
+     broadcasting, while a fitting 5..8 range keeps [6]. *)
+  let range_constr lo hi =
+    Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
+  in
+  let six_mixed =
+    [ closed_row ~beg_dims:[ dim_default 6 ] (); closed_row ~dims:[ dim_default 6 ] () ]
+  in
+  let check_marked_mixed ~lo ~hi =
+    let v = Row.get_row_var () in
+    Row.add_resolve_at_use v;
+    let r = open_row v in
+    let pending, env =
+      Row.solve_inequalities ~stage:Stage1
+        (Row.Rows_constr { r = One_row r; constr = range_constr lo hi; origin }
+        :: List.map six_mixed ~f:(fun res -> Row.Row_ineq { res; opnd = r; origin }))
+        Row.empty_env
+    in
+    match
+      Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ]
+        (Row.Shape_row (r, origin) :: pending)
+        env
+    with
+    | [], env -> `Solved (row_dims_str env v)
+    | _ -> `Pending
+    | exception Row.Shape_error _ -> `Refused
+  in
+  p "marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses range 1..4"
+    (match check_marked_mixed ~lo:1 ~hi:4 with `Refused -> true | _ -> false);
+  p "marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] keeps [6] for range 5..8"
+    (match check_marked_mixed ~lo:5 ~hi:8 with
+    | `Solved s -> String.equal s "[6(default)]"
+    | _ -> false);
+  (* Staged multi-row control with opposite markers on batch [2] and output [2] under range 1..4:
+     closing_flanks = (0, 0) must not make Stage 5 treat batch as empty and accept only 2 cells. *)
+  let vb2 = Row.get_row_var () and vo2 = Row.get_row_var () in
+  Row.add_resolve_at_use vb2;
+  Row.add_resolve_at_use vo2;
+  let rb2 =
+    {
+      Row.beg_dims = [];
+      dims = [];
+      bcast = Row_var vb2;
+      prov = Row.provenance ~sh_id:3078 ~kind:`Batch;
+    }
+  and ro2 =
+    {
+      Row.beg_dims = [];
+      dims = [];
+      bcast = Row_var vo2;
+      prov = Row.provenance ~sh_id:3078 ~kind:`Output;
+    }
+  in
+  let two_lead = closed_row ~beg_dims:[ dim_default 2 ] ()
+  and two_trail = closed_row ~dims:[ dim_default 2 ] () in
+  let total2 = Row.Rows_constr { r = Two_rows (rb2, ro2); constr = range_constr 1 4; origin } in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [
+        Row.Row_ineq { res = two_lead; opnd = rb2; origin };
+        Row.Row_ineq { res = two_trail; opnd = rb2; origin };
+        Row.Row_ineq { res = two_trail; opnd = ro2; origin };
+        total2;
+      ]
+      Row.empty_env
+  in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage5
+      (Row.Shape_row (rb2, origin) :: Row.Shape_row (ro2, origin) :: pending)
+      env
+  in
+  let batch2_open_at_stage5 =
+    match Row.get_row_from_env env vb2 with
+    | None | Some { bcast = Row_var _; _ } -> true
+    | Some { bcast = Broadcastable; _ } -> false
+  in
+  p "staged multi-row Range_elems 1..4 keeps opposite-marker batch [2] open through Stage5"
+    batch2_open_at_stage5;
+  let pending, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env in
+  p_empty ~over:[ vb2; vo2 ]
+    "staged multi-row opposite-marker Range_elems 1..4 leaves no pending constraint" pending;
+  p "staged multi-row opposite-marker Range_elems 1..4 closes both batch and output to [2]"
+    (String.equal (row_dims_str env vb2) "[2(default)]"
+    && String.equal (row_dims_str env vo2) "[2(default)]")

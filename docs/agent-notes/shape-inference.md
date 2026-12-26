@@ -1128,17 +1128,33 @@ files.
   to force a broadcast unit. Both arrival orders and both `unify_row` retry
   placements are pinned in `test/einsum/test_row_stage3_basis`.
   A packed draw reaches a range when its block count solves before its shape
-  (gh-ocannl-3051). Three stated blocks at single precision give 9..12. A
-  pointwise use at `[12]` succeeds, but `[9]` and `[3; 4]` leave a row unresolved.
-  Sharing the bits with a second conversion sized to `[12]` gives the same
-  outcomes in either construction order. Inferring the three blocks from
-  the pointwise use alone fills all three shapes. This
-  difference concerns when the count is known. Reversing construction order
-  alone did not reproduce the hand-built order differences in the tensor probes.
-  Taking a fitting closed bound at Stage 7 can be too late to recover a batch
-  axis. With one stated block, batch `[2]` and output `[2]`, that rule admitted a
-  two-cell draw repeated across the batch on cc. Check the whole draw even when
-  the remaining row fits the range and no previously solved store is lost.
+  (gh-ocannl-3051, gh-ocannl-3077). Three stated blocks at single precision give
+  9..12, and sharing the bits with a second conversion sized to `[12]` gives the
+  same range in either construction order. To keep those draws from dropping a
+  bounded sibling row at Stage 5 or truncating a multi-axis GLB via
+  `last_dim_is`, multi-row `Range_elems` totals wait through Stage 4, close only
+  `closeable` siblings at Stage 5 (and never close a sibling with a non-empty
+  GLB empty even at Stage 7), and run in `draws_at_quiescence` together with
+  their `Shape_row`s. Single-row `Range_elems` totals on draw rows
+  (`is_resolve_at_use` or `is_in_param`) wait through Stage 5 and at Stage 6a+
+  close to their full `Broadcastable` GLB by role in `process_shape_row` (after
+  `close_packed_glb_remainders` settles ordinary unsized result remainders so
+  `Range_elems` never transfers onto a result tail and widens it); `apply_row_constraint`
+  then validates the closed product against `lo..hi`. For both single-row and
+  multi-row `Range_elems` draws, agreeing opposite-marker closed words survive
+  `closing_flanks` through `sizing_entry_with_cut` so Stage 5 does not treat a
+  demanded batch as empty and an over-capacity word is refused rather than cut
+  to a broadcasting scalar. Thus `[12]`, `[9]`, `[10]`,
+  `[11]`, `[3; 4]` (3 blocks) and batch `[2]` by output `[2]` (1 block) all fill
+  their full shapes with distinct executed values on `cc`, while out-of-window
+  shapes (`[13]` on 3 blocks; `[2]` by `[3]` and `[3; 4]` on 1 block) are
+  refused and never repeated. Unmarked single-row `Range_elems` and
+  `Terminal_row` Stage 3 defaults stay unchanged (zero lost solutions across the
+  published comparison sets; pinned in `test/einsum/test_row_stage3_basis` and
+  `test/operations/packed_draw_known_blocks`).
+  Earlier, taking a fitting closed bound at Stage 7 alone was rejected because
+  Stage 5 had already closed the batch row empty, turning one block at batch `[2]`
+  by output `[2]` into a two-cell draw repeated across four cells on `cc`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes

@@ -14479,6 +14479,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-3077: executed cc distinct-value witness for packed draws with a known block count
+; (stated or fixed by a shared-bits sibling in either conversion order).
+
+(test
+ ; ocannl-backend: cc -- Context.cpu (); exercises solver-only packed-draw shape inference and counts distinct executed cells.
+ (name packed_draw_known_blocks)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules packed_draw_known_blocks)
+ (libraries base ocannl arrayjit.context arrayjit.ir arrayjit.verdict))
+
 ; gh-ocannl-2735: the Packed_struct gate's vec_typ_of_prec probe declines on a dialect refusal
 ; (Invalid_argument, Utils.User_error) and lets any other exception propagate out of the render.
 
