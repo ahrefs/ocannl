@@ -1225,6 +1225,37 @@ let () =
       p_empty ~over:[ x; y ] "draw and separately indexed result leave no pending constraint" cs;
       p "draw and separately indexed result retain their common minimum 6 in 5..8"
         (String.equal (dim_str env x) "6(default)" && String.equal (dim_str env y) "6(default)"));
+  (* The second total cannot supply an upper bound for y alone, but it rules out widening both
+     operands of v to 8 when z takes its own minimum of 2. *)
+  Verdict.case "two totals on indexed operands" (fun () ->
+      let x = Row.get_var () and y = Row.get_var () and z = Row.get_var () and v = Row.get_var () in
+      List.iter [ x; y; z ] ~f:Row.add_resolve_at_use_dim;
+      let total dims lo hi =
+        Row.Rows_constr { r = One_row (closed_row ~dims ()); constr = range_constr lo hi; origin }
+      in
+      let bound w d_min =
+        Row.Dim_constr { d = Var w; constr = At_least_dim { d_min; sites = [] }; origin }
+      in
+      let link w = Row.Dim_ineq { res = Var v; opnd = Var w; from_ = Sexp.List []; origin } in
+      let cs, env =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            total [ Var x ] 5 8;
+            total [ Var z; Var y ] 9 12;
+            link x;
+            link y;
+            bound v 6;
+            bound z 2;
+            Row.Shape_row (closed_row ~dims:[ Var x; Var y; Var z ] (), origin);
+          ]
+          Row.empty_env
+      in
+      let cs, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env in
+      p_empty ~over:[ x; y; z; v ] "two totals on indexed operands leave no pending constraint" cs;
+      p "two totals on indexed operands keep [6] and [2; 6]"
+        (List.equal String.equal
+           (List.map [ x; z; y; v ] ~f:(dim_str env))
+           [ "6(default)"; "2(default)"; "6(default)"; "6(default)" ]));
   (* Marked mixed-marker single-row controls alongside the unmarked range 1..4 mixed [6] pin: an
      over-capacity marked draw must refuse [6] under 1..4 rather than cutting to [] and
      broadcasting, while a fitting 5..8 range keeps [6]. *)

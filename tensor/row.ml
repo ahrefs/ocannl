@@ -8865,36 +8865,55 @@ let%track5_sexp close_row_terminal ~held_caps ~packed_groups ~held_totals ~defer
    a pointwise chain or at index zero the range can still be on the draw row, with its prospective
    axes in the closed GLB. Read either form without closing the row or changing the broadcast
    inequalities. *)
-let indexed_ranges env totals =
-  let candidate ~marked group = function
-    | Total_elems { numerator = Range_elems { hi; _ }; divided_by = []; _ } -> (
-        match Substituted_row.group_to_row_or_vars (Substituted_row.subst_group env group) with
-        | Either.First r when is_broadcastable (r :> row).bcast -> (
-            let { beg_dims; dims; _ } = (r :> row) in
-            let dims = beg_dims @ dims in
-            match collect_factors dims with
-            | Some (product, [ x ])
-              when product > 0
-                   && List.for_all dims ~f:(function Dim _ | Var _ -> true | _ -> false)
-                   && (marked || is_resolve_at_use_dim_in env x) ->
-                Some (x, hi / product)
-            | _ -> None)
-        | _ -> None)
-    | _ -> None
+let indexed_totals env totals =
+  (* A total that cannot supply a size still competes for it. In particular a second draw can
+     constrain the product of two indexed axes. Retain its variables even when its remaining rows
+     only expose them through their bounds. *)
+  let add_row vars (r : row) =
+    let vars = Set.union vars (dim_vars_of_row r) in
+    match r.bcast with
+    | Broadcastable -> vars
+    | Row_var u -> (
+        match find_row env.row_env u with
+        | Some (Bounds_row { glb = Some glb; _ }) ->
+            Set.union vars (dim_vars_of_row (subst_row env glb))
+        | _ -> vars)
   in
-  List.filter_map totals ~f:(fun (group, constr) -> candidate ~marked:false group constr)
+  let inspect ~marked rows constr =
+    let vars = List.fold rows ~init:(total_vars env constr) ~f:add_row in
+    let upper =
+      match constr with
+      | Total_elems { numerator = Range_elems { hi; _ }; divided_by = []; _ }
+        when List.for_all rows ~f:(fun r -> is_broadcastable r.bcast) -> (
+          let dims = List.concat_map rows ~f:(fun r -> r.beg_dims @ r.dims) in
+          match collect_factors dims with
+          | Some (product, [ x ])
+            when product > 0 && marked x
+                 && List.for_all dims ~f:(function Dim _ | Var _ -> true | _ -> false) ->
+              Some (hi / product)
+          | _ -> None)
+      | _ -> None
+    in
+    (vars, upper)
+  in
+  List.map totals ~f:(fun (group, constr) ->
+      inspect ~marked:(is_resolve_at_use_dim_in env)
+        (row_group_to_list (subst_row_group env group))
+        constr)
   @ List.filter_map (row_bindings env.row_env) ~f:(function
-    | u, Bounds_row { glb = Some glb; constr; is_in_param = false; _ }
-      when is_range_total constr && is_resolve_at_use u
-           && not (rank_refutes_glb u (subst_row env glb)) ->
-        candidate ~marked:true (One_row glb) constr
+    | u, Bounds_row { glb; constr = Total_elems _ as constr; is_in_param; _ } ->
+        let rows = List.map (Option.to_list glb) ~f:(subst_row env) in
+        let marked _ =
+          (not is_in_param) && is_resolve_at_use u && not (List.exists rows ~f:(rank_refutes_glb u))
+        in
+        Some (inspect ~marked rows constr)
     | _ -> None)
 
 (* Follow the operand links through intermediate results. A second index or a use-site bound may
    choose another size in this pass. Leave the defaults alone unless the indexed axis is the sole
    demand on the whole operand component. *)
-let indexed_extent env ranges v d_min =
-  if List.is_empty ranges then d_min
+let indexed_extent env totals v d_min =
+  if List.is_empty totals then d_min
   else
     let operands = opnd_closure dim_param_ops env v in
     let free w =
@@ -8904,8 +8923,8 @@ let indexed_extent env ranges v d_min =
           && List.for_all res ~f:(Set.mem operands)
       | _ -> false
     in
-    match List.filter ranges ~f:(fun (x, _) -> Set.mem operands x) with
-    | [ (_, hi) ] when Set.for_all operands ~f:free -> Int.max d_min hi
+    match List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem operands)) with
+    | [ (_, Some hi) ] when Set.for_all operands ~f:free -> Int.max d_min hi
     | _ -> d_min
 
 let%debug5_sexp eliminate_dim_entry ~get_totals stage origin env v ~defer_guess ~glb constr =
@@ -8942,7 +8961,7 @@ let%debug5_sexp eliminate_dim_entry ~get_totals stage origin env v ~defer_guess 
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
   | Some _, Unconstrained_dim when is_stage6_up stage -> None
   | None, At_least_dim { d_min = d; _ } when is_stage7 stage && not defer_guess ->
-      let d = indexed_extent env (indexed_ranges env (get_totals ())) v d in
+      let d = indexed_extent env (indexed_totals env (get_totals ())) v d in
       Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d ~site:58 (); origin })
   | None, _ when is_stage7 stage && not defer_guess ->
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
@@ -9447,14 +9466,14 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
         | _ -> [])
       |> parameter_bounds dim_var_set_empty
     in
-    let ranges = lazy (indexed_ranges env (pending_total_constrs ineqs)) in
+    let totals = lazy (indexed_totals env (pending_total_constrs ineqs)) in
     let fixed =
       entries
       |> List.filter_map ~f:(fun (v, entry) ->
           match (entry, pending_minimum_size ~include_unit:true env v) with
           | Bounds_dim { origin; _ }, Some d_min
             when (not (Set.mem parameter_axes v)) && not (Set.mem waiting v) ->
-              let d = indexed_extent env (Lazy.force ranges) v d_min in
+              let d = indexed_extent env (Lazy.force totals) v d_min in
               if d <= 1 then None
               else Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d (); origin })
           | _ -> None)

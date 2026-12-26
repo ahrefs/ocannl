@@ -33,15 +33,14 @@ let check_finite_distinct label ctx (t : Tensor.t) expected_cells =
 
 type counter_source = [ `Stated | `Shared_first of int | `Shared_last of int ]
 
-let build_graph ~source ~blocks ?input_dims ?output_dims () =
-  Tensor.unsafe_reinitialize ();
+let make_graph ~source ~blocks ?batch_dims ?input_dims ?output_dims () =
   let offset_dims = match source with `Stated -> Some [ blocks ] | _ -> None in
   let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims:offset_dims () in
   let bits =
     TDSL.threefry4x32 ~spec:Ocannl.Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
   in
   let mk_draw () =
-    let d = TDSL.uint4x32_to_prec_uniform bits ?input_dims ?output_dims () in
+    let d = TDSL.uint4x32_to_prec_uniform bits ?batch_dims ?input_dims ?output_dims () in
     Ir.Tnode.update_prec d.Tensor.value Ir.Ops.single;
     d
   in
@@ -64,8 +63,13 @@ let build_graph ~source ~blocks ?input_dims ?output_dims () =
   in
   (bits, draw, sibling)
 
+let build_graph ~source ~blocks ?input_dims ?output_dims () =
+  Tensor.unsafe_reinitialize ();
+  make_graph ~source ~blocks ?input_dims ?output_dims ()
+
+let observe t = [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ]
+
 let run_graph ~source ~sibling ~draw ~result =
-  let observe t = [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ] in
   let requests = observe draw @ Option.value_map sibling ~default:[] ~f:(fun (s, _) -> observe s) in
   match (source, sibling) with
   | _, None -> Train.forward_once ~requests (Context.cpu ()) result
@@ -149,6 +153,26 @@ let check_index ~blocks ~source ~source_label ~index ~scale f =
     (Printf.sprintf "index %d (%s) draws %d finite distinct values" index source_label n)
     ctx draw n
 
+let check_coupled_draws () =
+  Verdict.case "coupled draws at 1|5" @@ fun () ->
+  Tensor.unsafe_reinitialize ();
+  let _, u, _ = make_graph ~source:`Stated ~batch_dims:[] ~input_dims:[] ~blocks:2 () in
+  let _, w, _ = make_graph ~source:`Stated ~input_dims:[] ~blocks:3 () in
+  let result = TDSL.einsum1 "1|5 => 0" (TDSL.pointmul (stretch u) (stretch w) ()) () in
+  let ctx = Train.forward_once ~requests:(observe u @ observe w) (Context.cpu ()) result in
+  let cells t = Context.get_values ctx t.Tensor.value in
+  let us, ws, out = (cells u, cells w, cells result) in
+  p "coupled draws keep [6] and [2; 6] and read the last cell of each"
+    (shape_matches u.Tensor.shape ~b:[] ~i:[] ~o:[ 6 ]
+    && shape_matches w.Tensor.shape ~b:[ 2 ] ~i:[] ~o:[ 6 ]
+    && shape_matches result.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
+    && Array.length us = 6
+    && Array.length ws = 12
+    && Array.length out = 1
+    && Float.equal out.(0) Stdlib.Int32.(float_of_bits (bits_of_float (us.(5) *. ws.(11)))));
+  check_finite_distinct "first draw has 6 finite distinct values" ctx u 6;
+  check_finite_distinct "second draw has 12 finite distinct values" ctx w 12
+
 let ones_table ~batch_alignment ~b ~o =
   let values =
     Ir.Ndarray.init_array ~debug:"c" Ir.Ops.single
@@ -231,6 +255,8 @@ let () =
     ]
     ~f:(fun (source, source_label) ->
       check_index ~blocks:2 ~source ~source_label ~index:5 ~scale:1. stretch);
+  check_coupled_draws ();
+  check_index ~source:`Stated ~blocks:1 ~source_label:"stated 1 block" ~index:0 ~scale:1. stretch;
   List.iter [ 2; 3 ] ~f:(fun blocks ->
       let check label =
         check_index ~source:`Stated ~blocks

@@ -97,6 +97,11 @@ index 5 (shared [8] sibling first) reads cell 5 of [8] and gives a singleton: tr
 index 5 (shared [8] sibling first) draws 8 finite distinct values: true
 index 5 (shared [8] sibling last) reads cell 5 of [8] and gives a singleton: true
 index 5 (shared [8] sibling last) draws 8 finite distinct values: true
+coupled draws keep [6] and [2; 6] and read the last cell of each: true
+first draw has 6 finite distinct values: true
+second draw has 12 finite distinct values: true
+index 0 (stated 1 block) reads cell 0 of [4] and gives a singleton: true
+index 0 (stated 1 block) draws 4 finite distinct values: true
 index 0 (stretch u, 2 blocks) reads cell 0 of [8] and gives a singleton: true
 index 0 (stretch u, 2 blocks) draws 8 finite distinct values: true
 index 5 (stretch u *. 2, 2 blocks) reads cell 5 of [8] and gives a singleton: true
