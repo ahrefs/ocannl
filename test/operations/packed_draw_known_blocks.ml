@@ -126,25 +126,27 @@ let check_refused ~source ~source_label ~label ~blocks ~b ~o =
   in
   pf "%s (%s): refused before execution" label source_label refused
 
-let indexed draw = TDSL.einsum1 "5 => 0" (TDSL.stretch draw ()) ()
+let stretch draw = TDSL.stretch draw ()
+let times2 t = TDSL.pointmul t (TDSL.number 2.) ()
+let indexed i t = TDSL.einsum1 (Printf.sprintf "%d => 0" i) t ()
 
-let check_index ~blocks ~source ~source_label =
+let check_index ~blocks ~source ~source_label ~index ~scale f =
   let n = 4 * blocks in
   Verdict.case source_label @@ fun () ->
   let bits, draw, sibling = build_graph ~source ~blocks () in
-  let result = indexed draw in
+  let result = indexed index (f draw) in
   let ctx = run_graph ~source ~sibling ~draw ~result in
   let cells = Context.get_values ctx draw.Tensor.value in
   let output = Context.get_values ctx result.Tensor.value in
-  pf "index 5 (%s) reads cell 5 of [%d] and gives a singleton" source_label n
+  pf "index %d (%s) reads cell %d of [%d] and gives a singleton" index source_label index n
     (shape_matches bits.Tensor.shape ~b:[] ~i:[] ~o:[ blocks ]
     && shape_matches draw.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
     && shape_matches result.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
     && Array.length cells = n
     && Array.length output = 1
-    && Float.equal output.(0) cells.(5));
+    && Float.equal output.(0) (scale *. cells.(index)));
   check_finite_distinct
-    (Printf.sprintf "index 5 (%s) draws %d finite distinct values" source_label n)
+    (Printf.sprintf "index %d (%s) draws %d finite distinct values" index source_label n)
     ctx draw n
 
 let ones_table ~batch_alignment ~b ~o =
@@ -220,22 +222,32 @@ let () =
       check_refused ~source ~source_label ~label:"batch [2] output [3]" ~blocks:1 ~b:[ 2 ] ~o:[ 3 ];
       check_refused ~source ~source_label ~label:"[3; 4]" ~blocks:1 ~b:[] ~o:[ 3; 4 ]);
   List.iter three_sources ~f:(fun (source, source_label) ->
-      check_index ~blocks:3 ~source ~source_label);
+      check_index ~blocks:3 ~source ~source_label ~index:5 ~scale:1. stretch);
   List.iter
     [
       (`Stated, "stated 2 blocks");
       (`Shared_first 8, "shared [8] sibling first");
       (`Shared_last 8, "shared [8] sibling last");
     ]
-    ~f:(fun (source, source_label) -> check_index ~blocks:2 ~source ~source_label);
+    ~f:(fun (source, source_label) ->
+      check_index ~blocks:2 ~source ~source_label ~index:5 ~scale:1. stretch);
+  List.iter [ 2; 3 ] ~f:(fun blocks ->
+      let check label =
+        check_index ~source:`Stated ~blocks
+          ~source_label:(Printf.sprintf "%s, %d blocks" label blocks)
+      in
+      check "stretch u" ~index:0 ~scale:1. stretch;
+      check "stretch u *. 2" ~index:5 ~scale:2. (fun u -> times2 (stretch u));
+      check "(u *. 2) *. 2" ~index:5 ~scale:4. (fun u -> times2 (times2 u)));
   List.iter one_sources ~f:(fun (source, source_label) ->
       let _, draw, _ = build_graph ~source ~blocks:1 () in
       pf "index 5 (%s) exceeds capacity" source_label
         (match
-           indexed draw |> ignore;
+           indexed 5 (stretch draw) |> ignore;
            Shape.finish_inference ()
          with
-        | exception Row.Shape_error _ -> true
+        | exception Row.Shape_error (msg, _) ->
+            String.is_substring msg ~substring:"no total in 1..4 is a multiple of 6"
         | _ -> false));
   (* Opposite-marker batch controls: fitting multi-row [6] on 2 blocks, fitting multi-row [2]x[2] on
      1 block, fitting single-row [6] on 2 blocks, and over-capacity single-row [6] on 1 block. *)

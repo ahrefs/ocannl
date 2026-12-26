@@ -1177,17 +1177,20 @@ files.
   A fixed index alone gives a minimum. For a known block count, use the
   largest fitting size so the index does not choose how much of the last
   block to use (gh-ocannl-3102). At Stage 7, `early_stage7_closings` runs
-  before `eliminate_dim_entry`. Both read the pending range through
-  `indexed_extent`: a single plain marked variable in otherwise concrete,
-  closed rows takes `hi / product` (integer division). The variable can be
-  the indexed axis itself or the fresh operand that `role_template` put
-  immediately below it. Other bound links keep their defaults so a second
-  indexed axis does not close to an incompatible size in the same pass.
-  Thus index 5 gives 8 cells for two blocks and 12
-  for three. An excessive minimum still fails the range check. The rule
-  needs one such range with no remaining divisor and no use-site size.
-  It leaves open rows, repeated or composite variables and symbolic extents
-  alone. With an open counter the minimum still sizes the draw first.
+  before `eliminate_dim_entry`. Both read the range from the worklist
+  after role closing, or from a marked draw row with a closed GLB while
+  it still waits. A single plain variable in otherwise concrete axes takes
+  `hi / product` (integer division), with no remaining divisor. The index
+  must be the only sizing demand among its operands. A second index or a
+  use-site bound can pick a conflicting size in the same pass.
+  For `stretch u` at index 0 or 5 and for `stretch u *. 2` or
+  `(u *. 2) *. 2` at index 5, two blocks give 8 cells and three give 12.
+  An excessive minimum still fails the range check. An open counter still
+  follows the minimum. Repeated or composite variables, symbolic extents
+  and open row remainders keep their defaults. In particular, a direct
+  `u ++ "5 => 0"` with batch and input rows left open has two more row
+  variables in the total. It can still give 6 cells for two blocks and
+  refuse three. The rule does not decide which rows can close empty.
   Earlier, taking a fitting closed bound at Stage 7 alone was rejected because
   Stage 5 had already closed the batch row empty, turning one block at batch `[2]`
   by output `[2]` into a two-cell draw repeated across four cells on `cc`.
