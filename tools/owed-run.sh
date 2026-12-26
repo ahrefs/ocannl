@@ -113,7 +113,7 @@
 # --force-with-lease. Authentication and authorization errors (credential prompts, permission or
 # authorization denials, HTTP 401/403, host-key failures — owned by `is_auth_failure`'s closed
 # case-insensitive line-substring denylist on C-locale git stderr) fail immediately with no retry.
-# Other stderr shapes retry up to the bound; `check` and `prune` do not retry.
+# Other stderr shapes retry up to the bound. `check` and `prune` fail immediately on these errors.
 #
 # The waiver is the way through for a head no record can certify (a run on a box the record
 # cannot reach, a release hotfix): `waive --head SHA --reason '<the run it cites, or the decision
@@ -139,6 +139,8 @@
 #   - With `--superseded-by HEAD`, HEAD must be a full 40-hex SHA matching the `head` or `merge`
 #     commit of exactly one merged PR on the repository (resolved via GitHub GraphQL
 #     `Commit.associatedPullRequests` pinned to `--hostname github.com`).
+#   - With `--pr N`, a valid `merged=false` reply for PR N gets one retry after two seconds.
+#     Cleanup still requires a merged reply. Lookup errors fail immediately.
 #   - The PR must be merged into `master` (`baseRefName == "master"`) with its `mergeCommit`
 #     reachable from refs/heads/master on OWED_RUN_URL. Any PR merged into a non-master branch
 #     or whose merge commit is not on master is refused (exit 2, nothing deleted).
