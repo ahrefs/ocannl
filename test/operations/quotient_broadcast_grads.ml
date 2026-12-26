@@ -104,8 +104,7 @@ let run ~backend ~when_ name prec eps =
       in
       check "batch-only denominator" batch_only [| -8.5; -8.25 |]);
   Tensor.unsafe_reinitialize ();
-  let unary ?eps label op derivative =
-    let xs = [| 0.25; 1.; 4. |] in
+  let unary ?eps ?(xs = [| 0.25; 1.; 4. |]) label op derivative =
     let got =
       lazy
         (let x = leaf "x" [ 3 ] in
@@ -124,8 +123,12 @@ let run ~backend ~when_ name prec eps =
   unary "sqrt" (fun x -> TDSL.O.sqrt x) (fun x -> 0.5 /. sqrt x);
   unary "recip" (fun x -> TDSL.O.recip x) (fun x -> -1. /. (x *. x));
   unary "recip_sqrt" (fun x -> TDSL.O.recip_sqrt x) (fun x -> -0.5 /. (x *. sqrt x));
-  (* Tanh_approx uses tanhf even for FP64 on cc. *)
-  unary ~eps:1e-5 "tanh" (fun x -> TDSL.O.tanh x) (fun x -> 1. -. (tanh x ** 2.))
+  (* Stay out of saturation. For x <= 1 the relative error of 1 - tanh² x is at most (2δ + δ²) sinh²
+     1 for relative tanh error δ (CUDA __tanhf allows 2^-10.987). On cc even FP64 uses tanhf. *)
+  let tanh_eps = if Ir.Ops.equal_prec prec Ir.Ops.single then 2e-3 else 1e-5 in
+  unary ~eps:tanh_eps ~xs:[| 0.25; 0.5; 1. |] "tanh"
+    (fun x -> TDSL.O.tanh x)
+    (fun x -> 1. -. (tanh x ** 2.))
 
 let () =
   let ctx = Context.auto () in
