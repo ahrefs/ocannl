@@ -1140,7 +1140,11 @@ files.
   close to their full `Broadcastable` GLB by role in `process_shape_row` (after
   `close_packed_glb_remainders` settles ordinary unsized result remainders so
   `Range_elems` never transfers onto a result tail and widens it); `apply_row_constraint`
-  then validates the closed product against `lo..hi`. Thus `[12]`, `[9]`, `[10]`,
+  then validates the closed product against `lo..hi`. For both single-row and
+  multi-row `Range_elems` draws, agreeing opposite-marker closed words survive
+  `closing_flanks` through `sizing_entry_with_cut` so Stage 5 does not treat a
+  demanded batch as empty and an over-capacity word is refused rather than cut
+  to a broadcasting scalar. Thus `[12]`, `[9]`, `[10]`,
   `[11]`, `[3; 4]` (3 blocks) and batch `[2]` by output `[2]` (1 block) all fill
   their full shapes with distinct executed values on `cc`, while out-of-window
   shapes (`[13]` on 3 blocks; `[2]` by `[3]` and `[3; 4]` on 1 block) are

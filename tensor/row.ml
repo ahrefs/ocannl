@@ -7471,15 +7471,14 @@ let closing_target ~held_caps env v (glb : row) =
 
 (* A pointwise key and the offsets under [uniform_at] follow the block count. Only unbounded
    operands whose sole result is the counter can do so freely. When the block count has already
-   solved into a [Range_elems] slack window, the agreed word fills the draw iff its product lies
-   within that window (gh-ocannl-3077). *)
+   solved into a [Range_elems] slack window, keep any agreed concrete word and let
+   [apply_row_constraint] validate its product against the window, rather than falling back to a cut
+   empty candidate that could broadcast (gh-ocannl-3077). *)
 let packed_can_fill ~held_totals env v constr (glb : row) =
   match constr with
-  | Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; _ }
+  | Total_elems { numerator = Range_elems _; divided_by = []; _ }
     when is_packed_draw_row env v constr -> (
-      match collect_factors (glb.beg_dims @ glb.dims) with
-      | Some (cells, []) -> lo <= cells && cells <= hi
-      | _ -> false)
+      match collect_factors (glb.beg_dims @ glb.dims) with Some (_, []) -> true | _ -> false)
   | _ -> (
       match packed_draw_counter constr with
       | None -> false
@@ -7518,9 +7517,9 @@ let same_flat_axes a b =
    candidate, including held comparisons and the common flanks of flat joins. A direct bound does
    not hide a shorter upstream bound. Follow [res] links once per node, also through diamonds and
    cycles. No speculative comparison enters the store. *)
-let sizing_entry_with_cut ?held_totals ~held_caps env v =
+let sizing_entry_with_cut ?(preserve_agreed_word = false) ?held_totals ~held_caps env v =
   match find_row env.row_env v with
-  | Some (Bounds_row { may_inherit; res; glb; constr; _ } as entry) -> (
+  | Some (Bounds_row { may_inherit; res; glb; constr; is_in_param; _ } as entry) -> (
       let combine a b =
         let l = min (List.length a.beg_dims) (List.length b.beg_dims)
         and r = min (List.length a.dims) (List.length b.dims) in
@@ -7566,9 +7565,10 @@ let sizing_entry_with_cut ?held_totals ~held_caps env v =
       in
       let direct = Option.map glb ~f:(subst_row env) in
       let hint = Option.map direct ~f:(local v) in
+      let range_group_member = preserve_agreed_word && (is_in_param || is_resolve_at_use v) in
       let word =
-        if Option.is_some held_totals && is_packed_draw_row env v constr then
-          observe `First v direct
+        if range_group_member || (Option.is_some held_totals && is_packed_draw_row env v constr)
+        then observe `First v direct
         else `Skip
       in
       let glb, word =
@@ -7576,9 +7576,16 @@ let sizing_entry_with_cut ?held_totals ~held_caps env v =
           visit (Set.singleton (module Row_var) v) hint word res
         else (hint, word)
       in
-      match (held_totals, word, glb) with
-      | Some held_totals, `Word full, Some cand
-        when (not (same_glb_axes full cand)) && packed_can_fill ~held_totals env v constr full ->
+      let agreed_can_fill full =
+        if range_group_member then
+          match collect_factors (full.beg_dims @ full.dims) with Some (_, []) -> true | _ -> false
+        else
+          match held_totals with
+          | Some held_totals -> packed_can_fill ~held_totals env v constr full
+          | None -> false
+      in
+      match (word, glb) with
+      | `Word full, Some cand when (not (same_glb_axes full cand)) && agreed_can_fill full ->
           (Some (update_row_entry entry ~glb:(Some full) ()), Uncut)
       | _ ->
           (* Measure a cut against [v]. Discarded inherited axes say nothing about its last axis. *)
@@ -7590,9 +7597,10 @@ let sizing_entry_with_cut ?held_totals ~held_caps env v =
           (Some (update_row_entry entry ~glb ()), cut))
   | entry -> (entry, Uncut)
 
-(* Sizing hints, including sibling closeability, use just the common flanks. *)
-let sizing_entry ~held_caps env v =
-  let entry, (_ : closing_cut) = sizing_entry_with_cut ~held_caps env v in
+(* Sizing hints, including sibling closeability, use just the common flanks (or the agreed flat word
+   when [preserve_agreed_word] is set for a multi-row [Range_elems] draw, gh-ocannl-3077). *)
+let sizing_entry ?(preserve_agreed_word = false) ~held_caps env v =
+  let entry, (_ : closing_cut) = sizing_entry_with_cut ~preserve_agreed_word ~held_caps env v in
   entry
 
 let trailing_glb_dims = function
@@ -8334,7 +8342,7 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
             List.filteri rev_row_vars ~f:(fun i _ -> i <> idx)
           in
           let closeable (v, _prov) =
-            match sizing_entry ~held_caps env v with
+            match sizing_entry ~preserve_agreed_word:range_numerator ~held_caps env v with
             | None
             | Some
                 (Bounds_row { glb = Some { beg_dims = []; dims = []; bcast = Broadcastable; _ }; _ })
@@ -8344,7 +8352,7 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
             | _ -> false
           in
           let has_non_empty_glb (v, _prov) =
-            match sizing_entry ~held_caps env v with
+            match sizing_entry ~preserve_agreed_word:range_numerator ~held_caps env v with
             | None
             | Some (Bounds_row { glb = None; _ })
             | Some
@@ -8467,14 +8475,15 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
    reach is no target to close it to (gh-ocannl-1955). Its flank still bounds the variable's last
    axes, which [eliminate_row_constraint] reads from the environment where it must give the row axes
    (gh-ocannl-2035). *)
-let entry_for_closing ?(terminal = false) ?held_totals ~held_caps ~stage env v =
+let entry_for_closing ?(terminal = false) ?(preserve_agreed_word = false) ?held_totals ~held_caps
+    ~stage env v =
   let entry, cut =
     match find_row env.row_env v with
     | Some (Bounds_row { is_in_param = false; constr = Unconstrained; _ }) as e
       when not (terminal || is_resolve_at_use v) ->
         (e, Uncut)
     | e when not (is_stage3_up stage) -> (e, Uncut)
-    | _ -> sizing_entry_with_cut ?held_totals ~held_caps env v
+    | _ -> sizing_entry_with_cut ~preserve_agreed_word ?held_totals ~held_caps env v
   in
   match entry with
   | Some (Bounds_row { glb = Some glb; _ } as entry) when rank_refutes_glb v (subst_row env glb) ->
@@ -8713,7 +8722,10 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
          7), re-emit the [Shape_row] so those vars get revisited: consuming the constraint here
          would leave them unresolved forever. *)
       let keep = if final && not pending_window then [] else [ Shape_row (r, origin) ] in
-      let entry, cut = entry_for_closing ~held_totals ~held_caps ~stage env v in
+      let entry, cut =
+        entry_for_closing ~preserve_agreed_word:(has_pending_range_row env v) ~held_totals
+          ~held_caps ~stage env v
+      in
       match entry with
       | (Some (Bounds_row { constr = Unconstrained; _ }) | None) when has_pending_total_row env v ->
           (* Do not close [v] as unconstrained while a single-row [Total_elems] on [v] sits pending

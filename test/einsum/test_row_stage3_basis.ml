@@ -1151,4 +1151,89 @@ let () =
   p "late unstored Stage6a Range_elems 9..12 accepts marked row with closed GLB [9]"
     (match check_late_single_row ~d:9 ~lo:9 ~hi:12 with
     | `Solved s -> String.equal s "[9(default)]"
-    | _ -> false)
+    | _ -> false);
+  (* Marked mixed-marker single-row controls alongside the unmarked range 1..4 mixed [6] pin: an
+     over-capacity marked draw must refuse [6] under 1..4 rather than cutting to [] and
+     broadcasting, while a fitting 5..8 range keeps [6]. *)
+  let range_constr lo hi =
+    Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
+  in
+  let six_mixed =
+    [ closed_row ~beg_dims:[ dim_default 6 ] (); closed_row ~dims:[ dim_default 6 ] () ]
+  in
+  let check_marked_mixed ~lo ~hi =
+    let v = Row.get_row_var () in
+    Row.add_resolve_at_use v;
+    let r = open_row v in
+    let pending, env =
+      Row.solve_inequalities ~stage:Stage1
+        (Row.Rows_constr { r = One_row r; constr = range_constr lo hi; origin }
+        :: List.map six_mixed ~f:(fun res -> Row.Row_ineq { res; opnd = r; origin }))
+        Row.empty_env
+    in
+    match
+      Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ]
+        (Row.Shape_row (r, origin) :: pending)
+        env
+    with
+    | [], env -> `Solved (row_dims_str env v)
+    | _ -> `Pending
+    | exception Row.Shape_error _ -> `Refused
+  in
+  p "marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses range 1..4"
+    (match check_marked_mixed ~lo:1 ~hi:4 with `Refused -> true | _ -> false);
+  p "marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] keeps [6] for range 5..8"
+    (match check_marked_mixed ~lo:5 ~hi:8 with
+    | `Solved s -> String.equal s "[6(default)]"
+    | _ -> false);
+  (* Staged multi-row control with opposite markers on batch [2] and output [2] under range 1..4:
+     closing_flanks = (0, 0) must not make Stage 5 treat batch as empty and accept only 2 cells. *)
+  let vb2 = Row.get_row_var () and vo2 = Row.get_row_var () in
+  Row.add_resolve_at_use vb2;
+  Row.add_resolve_at_use vo2;
+  let rb2 =
+    {
+      Row.beg_dims = [];
+      dims = [];
+      bcast = Row_var vb2;
+      prov = Row.provenance ~sh_id:3078 ~kind:`Batch;
+    }
+  and ro2 =
+    {
+      Row.beg_dims = [];
+      dims = [];
+      bcast = Row_var vo2;
+      prov = Row.provenance ~sh_id:3078 ~kind:`Output;
+    }
+  in
+  let two_lead = closed_row ~beg_dims:[ dim_default 2 ] ()
+  and two_trail = closed_row ~dims:[ dim_default 2 ] () in
+  let total2 = Row.Rows_constr { r = Two_rows (rb2, ro2); constr = range_constr 1 4; origin } in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [
+        Row.Row_ineq { res = two_lead; opnd = rb2; origin };
+        Row.Row_ineq { res = two_trail; opnd = rb2; origin };
+        Row.Row_ineq { res = two_trail; opnd = ro2; origin };
+        total2;
+      ]
+      Row.empty_env
+  in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage5
+      (Row.Shape_row (rb2, origin) :: Row.Shape_row (ro2, origin) :: pending)
+      env
+  in
+  let batch2_open_at_stage5 =
+    match Row.get_row_from_env env vb2 with
+    | None | Some { bcast = Row_var _; _ } -> true
+    | Some { bcast = Broadcastable; _ } -> false
+  in
+  p "staged multi-row Range_elems 1..4 keeps opposite-marker batch [2] open through Stage5"
+    batch2_open_at_stage5;
+  let pending, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env in
+  p_empty ~over:[ vb2; vo2 ]
+    "staged multi-row opposite-marker Range_elems 1..4 leaves no pending constraint" pending;
+  p "staged multi-row opposite-marker Range_elems 1..4 closes both batch and output to [2]"
+    (String.equal (row_dims_str env vb2) "[2(default)]"
+    && String.equal (row_dims_str env vo2) "[2(default)]")

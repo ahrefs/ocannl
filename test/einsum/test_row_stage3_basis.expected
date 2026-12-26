@@ -146,3 +146,8 @@ staged multi-row Range_elems 1..4 leaves no pending constraint: true
 staged multi-row Range_elems 1..4 closes both batch and output to [2]: true
 late unstored Stage6a Range_elems 9..12 refuses marked row with closed GLB [13]: true
 late unstored Stage6a Range_elems 9..12 accepts marked row with closed GLB [9]: true
+marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses range 1..4: true
+marked Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] keeps [6] for range 5..8: true
+staged multi-row Range_elems 1..4 keeps opposite-marker batch [2] open through Stage5: true
+staged multi-row opposite-marker Range_elems 1..4 leaves no pending constraint: true
+staged multi-row opposite-marker Range_elems 1..4 closes both batch and output to [2]: true

@@ -85,3 +85,10 @@ batch [2] output [2] (shared [4] sibling last): shared sibling has exact shape [
 batch [2] output [2] (shared [4] sibling last): shared sibling has 4 finite distinct values: true
 batch [2] output [3] (shared [4] sibling last): refused before execution: true
 [3; 4] (shared [4] sibling last): refused before execution: true
+opposite-marker multi-row batch [6] (stated 2 blocks): exact bits/draw shapes and cell count: true
+opposite-marker multi-row batch [6] (stated 2 blocks): draw has 6 finite distinct values: true
+opposite-marker multi-row batch [2] output [2] (stated 1 block): exact bits/draw shapes and cell count: true
+opposite-marker multi-row batch [2] output [2] (stated 1 block): draw has 4 finite distinct values: true
+opposite-marker single-row batch [6] (stated 2 blocks): exact bits/draw shapes and cell count: true
+opposite-marker single-row batch [6] (stated 2 blocks): draw has 6 finite distinct values: true
+opposite-marker single-row batch [6] (stated 1 block): refused before execution: true
