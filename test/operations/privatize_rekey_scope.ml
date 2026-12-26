@@ -203,7 +203,8 @@ let control_widened_scope_leg () =
             (Ll_test.set acc [| it i |] (add_bf16 (Ll_test.get acc [| it i |]) dyn_read))))
   in
   let opt =
-    Ll_test.optimize_scoped ~materialized:[ acc; table; idx ] ~name:"prs_ctrl" ~raw scoped
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ table; idx ]
+      ~name:"prs_ctrl" ~raw scoped
   in
   let seed =
     [
@@ -266,7 +267,10 @@ let repro_if_cond_in_scope_leg () =
          [| fx 0 |]
          (add_bf16 (Ll_test.get acc [| fx 0 |]) (Ll_test.get x [| it k |])))
   in
-  let opt = Ll_test.optimize_scoped ~materialized:[ acc; x ] ~name:"prs_if" ~raw scoped in
+  let opt =
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ x ] ~name:"prs_if" ~raw
+      scoped
+  in
   let seed = [ (acc, [| 1.0 |]); (x, [| 2.0; 4.0 |]) ] in
   let serial =
     Ll_test.execute ~name:"prs_if_ser" opt ~seed ~read:[ acc ] |> List.hd_exn |> Array.to_list
@@ -318,7 +322,10 @@ let repro_get_dynamic_in_scope_leg () =
             [| fx 0 |]
             (add_bf16 (Ll_test.get acc [| fx 0 |]) (Ll_test.get table [| it k |]))))
   in
-  let opt = Ll_test.optimize_scoped ~materialized:[ acc; table ] ~name:"prs_gd" ~raw scoped in
+  let opt =
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ table ] ~name:"prs_gd"
+      ~raw scoped
+  in
   (* 4 steps: acc=0 -> +table[0]=1 -> +table[1]=2 -> +table[3]=2 -> +table[5]=2 => 7. *)
   let seed = [ (acc, [| 0.0 |]); (table, [| 1.0; 2.0; 0.0; 2.0; 0.0; 2.0; 0.0; 0.0 |]) ] in
   let serial =

@@ -1609,7 +1609,7 @@ let case_new_dependency () =
   in
   match
     consume_local
-      ~requests:[ (x, Materialize); (outb, Materialize); (w, Require_virtual) ]
+      ~requests:[ (x, Materialize); (outb, Materialize); (outb, Observe); (w, Require_virtual) ]
       ctx
       ~name:("sts_" ^ tag ^ "_b")
       llc_b

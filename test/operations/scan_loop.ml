@@ -715,7 +715,9 @@ let () =
          (loop_n k 3 (set z [| iter i2; iter k |] (mul (next s) (tick k)))))
   in
   let o2 =
-    optimize ~requests:[ (x, Materialize); (z, Materialize) ] ~name:"sl_sched_nested" nested
+    optimize
+      ~requests:[ (x, Materialize); (z, Materialize); (z, Observe) ]
+      ~name:"sl_sched_nested" nested
   in
   p
     "Unroll of a loop nested inside the scan body declines: the scan is opaque to locate and \

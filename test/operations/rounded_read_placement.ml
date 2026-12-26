@@ -581,8 +581,8 @@ let () =
     let _, got =
       with_pinned_virtualize_settings (fun () ->
           Ll_test.optimize_and_execute
-            ~requests:(extra @ Ll_test.inlined u)
-            ~materialized:(out :: List.map inputs ~f:fst) ~name:label llc
+            ~requests:(extra @ Ll_test.inlined u @ Ll_test.stored out)
+            ~materialized:(List.map inputs ~f:fst) ~name:label llc
             ~seed:(inputs @ [ (out, Ll_test.blank n) ])
             ~read:[ out ])
     in
@@ -707,7 +707,8 @@ let () =
   in
   let opt_nested, got_nested =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute ~materialized:[ v1; out1 ] ~name:"rrp_nested_round" llc_nested
+        Ll_test.optimize_and_execute ~requests:(Ll_test.stored out1) ~materialized:[ v1 ]
+          ~name:"rrp_nested_round" llc_nested
           ~seed:[ (v1, v_seed); (out1, Ll_test.blank n) ]
           ~read:[ out1 ])
   in
@@ -731,8 +732,8 @@ let () =
   in
   let _, got_twin =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute ~materialized:[ v2; mid_f16; mid_bf16; out2 ]
-          ~name:"rrp_nested_round_twin" llc_twin
+        Ll_test.optimize_and_execute ~requests:(Ll_test.stored out2)
+          ~materialized:[ v2; mid_f16; mid_bf16 ] ~name:"rrp_nested_round_twin" llc_twin
           ~seed:[ (v2, v_seed); (out2, Ll_test.blank n) ]
           ~read:[ out2 ])
   in
@@ -812,8 +813,8 @@ let () =
   let mat_u, mat_lookup, mat_inputs, mat_out, mat_llc = build ~node:(node_maker ~first_id:10640) in
   let _, got_mat_lookup =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute
-          ~materialized:(mat_u :: mat_lookup :: mat_out :: List.map mat_inputs ~f:fst)
+        Ll_test.optimize_and_execute ~requests:(Ll_test.stored mat_out)
+          ~materialized:(mat_u :: mat_lookup :: List.map mat_inputs ~f:fst)
           ~name:"rrp_one_hot_selected_mat_lookup" mat_llc
           ~seed:(mat_inputs @ [ (mat_out, Ll_test.blank n) ])
           ~read:[ mat_out ])
@@ -894,15 +895,16 @@ let () =
                (round_to Ops.bfloat16 lookup [| Ll_test.iter i2 |]));
         ]
     in
-    let materialized = if bounded then [ tbl; out ] else [ tbl; ids; out ] in
+    let materialized = if bounded then [ tbl ] else [ tbl; ids ] in
     let seed =
       if bounded then [ (tbl, tbl_seed); (out, Ll_test.blank n) ]
       else [ (tbl, tbl_seed); (ids, ids_seed); (out, Ll_test.blank n) ]
     in
     let opt, got =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize_and_execute ~requests:(Ll_test.inlined lookup) ~materialized ~name:label
-            llc ~seed ~read:[ out ])
+          Ll_test.optimize_and_execute
+            ~requests:(Ll_test.inlined lookup @ Ll_test.stored out)
+            ~materialized ~name:label llc ~seed ~read:[ out ])
     in
     let vocab_loops = ref 0 and gathers = ref 0 and wheres = ref 0 in
     Ll_test.walk opt.LL.llc
@@ -972,8 +974,7 @@ let () =
         ]
     in
     let materialized =
-      (if virtual_lookup then [] else [ lookup ])
-      @ if bounded then [ tbl; out ] else [ tbl; ids; out ]
+      (if virtual_lookup then [] else [ lookup ]) @ if bounded then [ tbl ] else [ tbl; ids ]
     in
     let seed =
       if bounded then [ (tbl, neg_zero_tbl); (out, Ll_test.blank n) ]
@@ -982,7 +983,7 @@ let () =
     let _, got =
       with_pinned_virtualize_settings (fun () ->
           Ll_test.optimize_and_execute
-            ~requests:(if virtual_lookup then Ll_test.inlined lookup else [])
+            ~requests:(Ll_test.stored out @ if virtual_lookup then Ll_test.inlined lookup else [])
             ~materialized ~name:label llc ~seed ~read:[ out ])
     in
     List.hd_exn got

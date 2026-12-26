@@ -52,7 +52,7 @@ let make_program ~top_j ~first_id name =
          (add_own (get y [| iter i; iter j |]) (get x [| iter i; iter j; iter k |])))
   in
   let llc = if top_j then loop_n j 2 (loop_n i 2 body) else loop_n i 2 (loop_n j 2 body) in
-  let opt = optimize ~materialized:[ y; x ] ~name llc in
+  let opt = optimize ~requests:(stored y) ~materialized:[ x ] ~name llc in
   (opt, y, x, j, k)
 
 let run_once ~name opt ~x ~y =

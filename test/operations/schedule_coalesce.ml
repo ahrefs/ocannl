@@ -251,7 +251,9 @@ let () =
           ~f:(L.cycle_flat ~dims:[| kk; hh; ee |] ~modulus:13 ~offset:(-6.) ~stride:0.5) );
     ]
   in
-  let o = L.optimize ~requests:[ (x, Materialize); (d, Materialize) ] ~name:"cs_plain" llc in
+  let o =
+    L.optimize ~requests:[ (x, Materialize); (d, Materialize); (d, Observe) ] ~name:"cs_plain" llc
+  in
   let co, _ = Sched.coalesce ~outer:h ~inner:e in
   let sr, _, _, _ = Sched.split_reduce ~axis:k ~target:d ~num_blocks:4 in
   let os = Sched.apply [ co; sr ] o in
@@ -626,7 +628,7 @@ let () =
   in
   let o =
     L.optimize
-      ~requests:[ (w, Materialize); (x, Materialize); (d, Materialize) ]
+      ~requests:[ (w, Materialize); (x, Materialize); (d, Materialize); (d, Observe) ]
       ~name:"cks_plain" llc
   in
   let co, f = Sched.coalesce ~outer:h ~inner:e in

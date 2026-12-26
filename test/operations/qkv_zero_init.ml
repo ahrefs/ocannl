@@ -300,7 +300,7 @@ let () =
   let%op scores = q +* "bshj;bthj=>bhst" kp in
   let scores =
     Tensor.with_forward_requests
-      [ (q.Tensor.value, Materialize); (kp.Tensor.value, Materialize) ]
+      (Ll_test.stored q.Tensor.value @ Ll_test.stored kp.Tensor.value)
       scores
   in
   let opt = capture ~name:"zs_capture" scores in
@@ -382,7 +382,7 @@ let () =
   let outer = sym () and i = sym () and k = sym () in
   let update = set_at out (iter i) (add (get out [| iter i |]) (add (tag outer i) (tick k))) in
   let code = seq (zero out) (loop_n outer 3 (loop_n i 4 (loop_n k 5 update))) in
-  let opt = optimize ~requests:[ (out, Materialize) ] ~name:"zi_repeat_capture" code in
+  let opt = optimize ~requests:(stored out) ~name:"zi_repeat_capture" code in
   let priv = Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
   p "an enclosing repeated-cell loop retains initialization and opening reads"
     (count_set priv out = 2 && count_get priv out = 1);
@@ -419,9 +419,7 @@ let () =
   let shared_zero = zero out in
   let update = set out cell (add (get out cell) (add (tick i) (tick k))) in
   let program = seq shared_zero (seq (loop_n i 4 (loop_n k 5 update)) shared_zero) in
-  let opt =
-    optimize_scoped ~requests:[ (out, Materialize) ] ~name:"zi_reused_capture" ~raw:program program
-  in
+  let opt = optimize_scoped ~requests:(stored out) ~name:"zi_reused_capture" ~raw:program program in
   let priv = Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
   p "private zero forwarding removes only the proven initializer occurrence"
     (List.count (LL.flat_lines [ priv.LL.llc ]) ~f:(function

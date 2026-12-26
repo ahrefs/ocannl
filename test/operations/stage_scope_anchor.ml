@@ -51,7 +51,7 @@ let build name ~s_extent ~x_dims ~index =
             (Ll_test.loop_n t 2
                (Ll_test.set acc c0 (add (Ll_test.get acc c0) (Ll_test.get x (index ~r ~s ~u ~t)))))))
   in
-  ( Ll_test.optimize ~requests:[ (acc, Materialize); (x, Materialize) ] ~name raw,
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (acc, Observe); (x, Materialize) ] ~name raw,
     acc,
     x,
     (r, s, u, t) )

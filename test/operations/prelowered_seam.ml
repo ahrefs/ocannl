@@ -113,9 +113,14 @@ let phase2 () =
       (loop ~upto:3 j (set x [| iter j |] (c 5.)))
   in
   let xv = [| 1.5; 2.5; 3.5; 4.5 |] in
+  (* Observe the overwrite without deciding X's placement ahead of the read-before-write
+     analysis. *)
   let opt =
     optimize
-      ~requests:[ (y, Materialize); (y, Observe); (la, Require_virtual); (lb, Require_virtual) ]
+      ~requests:
+        [
+          (x, Observe); (y, Materialize); (y, Observe); (la, Require_virtual); (lb, Require_virtual);
+        ]
       ~name:"pls_sibling_scopes" llc
   in
   (match Map.find opt.LL.traced_store x with

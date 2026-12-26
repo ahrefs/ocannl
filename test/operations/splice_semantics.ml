@@ -428,7 +428,7 @@ let phase2 () =
   in
   let o_b3 =
     optimize_in
-      ~requests:[ (ell4, Materialize); (out3, Materialize); (out3, Observe) ]
+      ~requests:[ (ell4, Materialize); (ell4, Observe); (out3, Materialize); (out3, Observe) ]
       o_a3_next ~name:"ssem_snap_b" llc_b3
   in
   let ell4_old = Array.init dim ~f:(fun i -> 61. +. Float.of_int i) in

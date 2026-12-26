@@ -278,7 +278,7 @@ let () =
   let outcome =
     match
       Ll_test.optimize_scoped
-        ~requests:[ (dacc, Materialize); (dsrc, Materialize) ]
+        ~requests:[ (dacc, Materialize); (dacc, Observe); (dsrc, Materialize) ]
         ~name:"pdl_dead_unrolled" ~raw dead_unrolled
     with
     | o ->

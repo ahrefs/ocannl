@@ -265,7 +265,9 @@ let () =
      first's debug artifacts, so a failing leg would otherwise be debugged against another leg's
      IR. *)
   let reference =
-    Ll_test.optimize ~materialized:[ out; flag; v ] ~name:"smr_reference"
+    Ll_test.optimize
+      ~requests:(Ll_test.stored out @ Ll_test.stored v)
+      ~materialized:[ flag ] ~name:"smr_reference"
       (Ll_test.seq producer (Ll_test.seq consumer overwrite))
   in
   let run_at o name f reads =
@@ -352,20 +354,14 @@ let () =
     let j = Ll_test.sym () in
     Ll_test.loop_n j 1 (Ll_test.set ob [| Ll_test.fixed 0 |] (Ll_test.get w [| Ll_test.iter j |]))
   in
+  let requests = (src, Tn.Materialize) :: (Ll_test.stored oa @ Ll_test.stored ob) in
   let control =
-    Ll_test.optimize
-      ~requests:
-        [ (src, Materialize); (oa, Materialize); (oa, Observe); (ob, Materialize); (ob, Observe) ]
-      ~name:"smr2_control"
-      (Ll_test.seq producer matching_read)
+    Ll_test.optimize ~requests ~name:"smr2_control" (Ll_test.seq producer matching_read)
   in
   p "the matching read alone inlines the fixed-cell producer"
     (Ll_test.known_virtual control w && Ll_test.count_get control w = 0);
   let retracted =
-    Ll_test.optimize
-      ~requests:
-        [ (src, Materialize); (oa, Materialize); (oa, Observe); (ob, Materialize); (ob, Observe) ]
-      ~name:"smr2_retract"
+    Ll_test.optimize ~requests ~name:"smr2_retract"
       (Ll_test.seq producer (Ll_test.seq matching_read iterator_read))
   in
   p "a later unservable read commits the already-inlined node Never_virtual"
@@ -375,10 +371,7 @@ let () =
   p "consumption-time refusal retracts the minted scope too, rather than refusing the program"
     (Ll_test.count_scopes retracted.LL.llc = 0 && Ll_test.count_get retracted w > 0);
   let reference =
-    Ll_test.optimize
-      ~requests:
-        [ (src, Materialize); (oa, Materialize); (oa, Observe); (ob, Materialize); (ob, Observe) ]
-      ~materialized:[ src; oa; ob; w ] ~name:"smr2_reference"
+    Ll_test.optimize ~requests:((w, Materialize) :: requests) ~name:"smr2_reference"
       (Ll_test.seq producer (Ll_test.seq matching_read iterator_read))
   in
   let read_both o name =

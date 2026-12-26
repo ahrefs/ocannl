@@ -653,7 +653,7 @@ let () =
   let tz, _ = Sched.tensorize ~i ~j ~k ~simd_width:width () in
   let base =
     optimize
-      ~requests:[ (a, Materialize); (b, Materialize); (d, Materialize) ]
+      ~requests:[ (a, Materialize); (b, Materialize); (d, Materialize); (d, Observe) ]
       ~name:"pad_between" (nest update)
   in
   (* Every input varies along both axes and every valid update increases its destination. *)

@@ -764,7 +764,14 @@ let () =
   in
   let sib_opt =
     Ll_test.optimize
-      ~requests:[ (sib_acc, Materialize); (sib_x, Materialize); (sib_obs, Materialize) ]
+      ~requests:
+        [
+          (sib_acc, Materialize);
+          (sib_acc, Observe);
+          (sib_x, Materialize);
+          (sib_obs, Materialize);
+          (sib_obs, Observe);
+        ]
       ~name:"srl_sib_hazard" sib_llc
   in
   let sib_ctx, sib_routine =
@@ -805,7 +812,7 @@ let () =
   in
   let alt_opt =
     Ll_test.optimize
-      ~requests:[ (alt_acc, Materialize); (alt_x, Materialize) ]
+      ~requests:[ (alt_acc, Materialize); (alt_acc, Observe); (alt_x, Materialize) ]
       ~name:"srl_alt_sub" alt_llc
   in
   let alt_ctx, alt_routine =
@@ -840,7 +847,7 @@ let () =
   in
   let i_opt =
     Ll_test.optimize
-      ~requests:[ (i_acc, Materialize); (i_x, Materialize) ]
+      ~requests:[ (i_acc, Materialize); (i_acc, Observe); (i_x, Materialize) ]
       ~name:"srl_i32_sub" i_llc
   in
   let i_ctx, i_routine =
