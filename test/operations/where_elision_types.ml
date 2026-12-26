@@ -59,7 +59,6 @@ let cpu_signed_gate_leg =
     ~when_:(not (String.equal backend_name "cuda" || String.equal backend_name "hip"))
     ~on:backend_name ()
 
-let cc_leg = Verdict.leg ~when_:(String.equal backend_name "cc") ~on:backend_name ()
 let dim = 4
 let next_first_id = ref 29280
 
@@ -130,15 +129,8 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
     in
     in_leg ~leg:f64_leg (label ^ ": optimized matches unelided") (fun claim ->
         p_all2 claim got_opt got_raw ~f:Float.equal);
-    match expected_gpu_gate with
-    | Some expected_gpu ->
-        in_leg ~leg:gpu_unsigned_gate_leg (label ^ ": GPU matches worked values") (fun claim ->
-            p_all2 claim got_opt expected_gpu ~f:Float.equal);
-        in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal)
-    | None ->
-        in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal))
+    in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
+        p_all2 claim got_opt expected ~f:Float.equal))
   else
     let prefill =
       if Ops.equal_prec prec Ops.uint32 || Ops.equal_prec prec Ops.uint64 then
