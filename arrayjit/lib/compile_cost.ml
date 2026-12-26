@@ -2,6 +2,7 @@ open Base
 
 type t = {
   lower_s : float;
+  floor_s : float;
   transform_s : float;
   backend_compile_s : float;
   device_s : float option;
@@ -19,6 +20,7 @@ type t = {
 let empty =
   {
     lower_s = 0.;
+    floor_s = 0.;
     transform_s = 0.;
     backend_compile_s = 0.;
     device_s = None;
@@ -33,11 +35,12 @@ let empty =
   }
 
 let codegen_s c = c.backend_compile_s -. Option.value c.device_s ~default:0.
-let total_s c = c.lower_s +. c.transform_s +. c.backend_compile_s +. c.link_s
+let total_s c = c.lower_s +. c.floor_s +. c.transform_s +. c.backend_compile_s +. c.link_s
 
 let add a b =
   {
     lower_s = a.lower_s +. b.lower_s;
+    floor_s = a.floor_s +. b.floor_s;
     transform_s = a.transform_s +. b.transform_s;
     backend_compile_s = a.backend_compile_s +. b.backend_compile_s;
     device_s =
@@ -94,6 +97,7 @@ let timed g f =
       Exn.protect ~f ~finally:record
 
 let time_lower f = timed (fun r s -> { r with lower_s = r.lower_s +. s }) f
+let time_floor f = timed (fun r s -> { r with floor_s = r.floor_s +. s }) f
 let time_transform f = timed (fun r s -> { r with transform_s = r.transform_s +. s }) f
 
 let time_backend_compile f =

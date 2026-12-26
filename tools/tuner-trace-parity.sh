@@ -108,9 +108,9 @@
 #           `^autotune-host-load: `
 #       * durations:
 #           `autotune-progress:` key=value fields `wall_s`, `elapsed_s`, `compile_s`, `timing_s`,
-#           `took_s`, `lower_s`, `transform_s`, `codegen_s`, `device_s` (numeric only; `none` is
+#           `took_s`, `lower_s`, `floor_s`, `transform_s`, `codegen_s`, `device_s` (numeric only; `none` is
 #           kept), `link_s` -> `=<S>`
-#           `autotune:` compile breakdown `in <f> s (lower <f>, transform <f>, codegen <f>, device
+#           `autotune:` compile breakdown `in <f> s (lower <f>, [floor <f>, ]transform <f>, codegen <f>, device
 #           <f|none>, link <f>;` -> `<S>` (`device none` kept)
 #           `autotune:` plan-derivation wall times: `seeded untuned plan derived in <f> s:`,
 #           `seeded_default: plan derived in <f> s`, `seeded split: ...: re-derived in <f> s as `
@@ -1003,8 +1003,8 @@ my ($next_pair, $next_long) = (1, 1);
 while (my $s = <$ifh>) {
   next if $s =~ /^autotune: (?:admitted a dispersed window \(spread |a dispersed window \(spread |queued timing retry: contention refused the first window )/;
   next if $s =~ /^autotune-host-load: /;
-  $s =~ s/\b(wall_s|elapsed_s|compile_s|timing_s|took_s|lower_s|transform_s|codegen_s|device_s|link_s)=[0-9]+(?:\.[0-9]+)?\b/$1=<S>/g;
-  $s =~ s/\bin [0-9]+\.[0-9]+ s \(lower [0-9]+\.[0-9]+, transform [0-9]+\.[0-9]+, codegen [0-9]+\.[0-9]+, device ([0-9]+\.[0-9]+|none), link [0-9]+\.[0-9]+;/"in <S> s (lower <S>, transform <S>, codegen <S>, device " . ($1 eq "none" ? "none" : "<S>") . ", link <S>;"/ge;
+  $s =~ s/\b(wall_s|elapsed_s|compile_s|timing_s|took_s|lower_s|floor_s|transform_s|codegen_s|device_s|link_s)=[0-9]+(?:\.[0-9]+)?\b/$1=<S>/g;
+  $s =~ s/\bin [0-9]+\.[0-9]+ s \(lower [0-9]+\.[0-9]+, (floor [0-9]+\.[0-9]+, )?transform [0-9]+\.[0-9]+, codegen [0-9]+\.[0-9]+, device ([0-9]+\.[0-9]+|none), link [0-9]+\.[0-9]+;/"in <S> s (lower <S>, " . (defined $1 ? "floor <S>, " : "") . "transform <S>, codegen <S>, device " . ($2 eq "none" ? "none" : "<S>") . ", link <S>;"/ge;
   $s =~ s/^(autotune: seeded untuned plan derived in )[0-9]+\.[0-9]+ s:/$1<S> s:/;
   $s =~ s/^(autotune: seeded_default: plan derived in )[0-9]+\.[0-9]+ s(\r?\n?)$/$1<S> s$2/;
   $s =~ s/^(autotune: seeded split: .*: re-derived in )[0-9]+\.[0-9]+ s as /$1<S> s as /;

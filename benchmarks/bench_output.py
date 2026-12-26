@@ -475,21 +475,23 @@ def last_checkpoint(text):
 
 _COMPILE_TRACE = re.compile(
     r'timing-trace: compile \d+ at \S+: (\S+) "(.*)" (\S+), (\S+) s \(lower (\S+), '
-    r'transform (\S+), codegen (\S+), device (\S+), link (\S+)\), (\d+) of (\d+) kernels')
+    r'(?:floor (\S+), )?transform (\S+), codegen (\S+), device (\S+), link (\S+)\), (\d+) of (\d+) kernels')
 
 
 def compile_traces(text):
     """The `timing-trace: compile` records of a cell's stderr, in order: dicts of `stage`, `label`,
-    `verdict` (`compiled`, ...), the seconds `wall`, `lower`, `transform`, `codegen`, `device`
+    `verdict` (`compiled`, ...), the seconds `wall`, `lower`, `floor` (None in older captures),
+    `transform`, `codegen`, `device`
     (None where the backend reports `none`) and `link`, and `kernels_compiled` of `kernels`."""
     rows = []
     for line in text.splitlines():
         m = _COMPILE_TRACE.search(line)
         if not m:
             continue
-        stage, label, verdict, wall, lower, transform, codegen, device, link, kc, kr = m.groups()
+        stage, label, verdict, wall, lower, floor, transform, codegen, device, link, kc, kr = m.groups()
         rows.append({"stage": stage, "label": label, "verdict": verdict, "wall": float(wall),
-                     "lower": float(lower), "transform": float(transform),
+                     "lower": float(lower), "floor": None if floor is None else float(floor),
+                     "transform": float(transform),
                      "codegen": float(codegen), "device": None if device == "none" else float(device),
                      "link": float(link), "kernels_compiled": int(kc), "kernels": int(kr)})
     return rows

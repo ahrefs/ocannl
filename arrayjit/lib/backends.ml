@@ -1305,7 +1305,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let capabilities = Device.codegen_capabilities () in
     let floor =
       Option.map floor_domain ~f:(fun domain ->
-          floor_nodes ~facts:(device_facts ()) ~limits ~domain ~as_written lowered)
+          Compile_cost.time_floor (fun () ->
+              floor_nodes ~facts:(device_facts ()) ~limits ~domain ~as_written lowered))
     in
     let+ lowereds =
       Compile_cost.time_transform @@ fun () ->
@@ -1381,7 +1382,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           Either.Second { batch; count = List.length segments }
     in
     let lowered = routine_for_link ~lowered ~union lowereds in
-    Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
+    Option.iter floor ~f:(fun f ->
+        Compile_cost.time_floor (fun () -> check_floor_nodes ~name f lowered));
     (* The raw assignments over-approximate what the RESIDUAL schedule needs — a deferral-only
        routine reads nothing at run time, so linking it on a fresh context must not demand its
        deferred computations' leaves (gh-ocannl-611, review round 3). The reconciled traced store is
