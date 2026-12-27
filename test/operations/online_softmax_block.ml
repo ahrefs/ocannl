@@ -616,7 +616,12 @@ let () =
   (* The value pass writing a slice of its output -- [O] with an extra axis of 2, the pass at its
      index 0: the fold would replace the whole-node zeroing and write the slice only, so it
      declines, and the two-pass form keeps the zeroing. *)
-  let o = Option.value_exn (Set.find (written raw) ~f:(label_is "n76")) ~message:"O" in
+  let value_pass = List.find_exn (LL.flat_lines [ raw ]) ~f:(reads_node "softmax") in
+  let o =
+    match Set.to_list (written value_pass) with
+    | [ o ] -> o
+    | _ -> failwith "expected one output from the value pass"
+  in
   let wide =
     B.node_factory ~first_id:100600 ~dims:(Array.append (Tn.dims_array o) [| 2 |]) () "o_wide"
   in
@@ -643,7 +648,7 @@ let () =
   let reordered =
     let stmts = LL.flat_lines [ raw ] in
     let is_pv s = reads_node "softmax" s in
-    let is_zero_o = function LL.Zero_out tn -> label_is "n76" tn | _ -> false in
+    let is_zero_o = function LL.Zero_out tn -> Tn.equal tn o | _ -> false in
     let is_p_def s =
       List.exists (LL.affine_accesses s) ~f:(fun (a : Tn.t Ir.Affine.access) ->
           a.a_write && label_is "softmax" a.a_tn)
@@ -898,17 +903,18 @@ let score_contraction raw =
     | LL.Binop (Ir.Ops.Div, (LL.Get (sr, _), _), _) when Tn.equal tn scaled -> Some sr
     | _ -> None)
 
-let denominator_square raw =
+let negated_sum raw =
   let l = sum_node raw in
-  unique_writer raw ~label:"the denominator square" ~f:(fun tn -> function
-    | LL.Binop (Ir.Ops.ToPowOf, (LL.Get (base, _), _), _) when Tn.equal l base -> Some tn
+  unique_writer raw ~label:"the negated row sum" ~f:(fun tn -> function
+    | LL.Binop (Ir.Ops.Mul, _, (LL.Get (sum, _), _)) when Tn.equal l sum -> Some tn
     | _ -> None)
 
-let minus_exp raw =
-  let l_sq = denominator_square raw in
-  unique_writer raw ~label:"the negated exponentials" ~f:(fun _ -> function
-    | LL.Binop (Ir.Ops.Div, (LL.Get (num, _), _), (LL.Get (den, _), _)) when Tn.equal l_sq den ->
-        Some num
+let quotient_slope raw =
+  let neg_l = negated_sum raw in
+  unique_writer raw ~label:"the quotient slope" ~f:(fun tn -> function
+    | LL.Binop (Ir.Ops.Div, (LL.Get (p, _), _), (LL.Get (den, _), _))
+      when label_is "softmax" p && Tn.equal neg_l den ->
+        Some tn
     | _ -> None)
 
 let has_zero_out llc tn =
@@ -1100,18 +1106,18 @@ let () =
   observed_values ~name:"probability_gradient" ~backward:true ~block:0 ~expect:`Decline
     (labelled "softmax.grad");
   let check_denom_selective ~name ~raw ~rewritten =
-    let l_sq = denominator_square raw and neg_e = minus_exp raw in
+    let neg_l = negated_sum raw and slope = quotient_slope raw in
     let ws = written rewritten in
     p
-      (name ^ ": denominator square stays while unobserved negated exponentials are removed")
-      (Set.mem ws l_sq && not (Set.mem ws neg_e))
+      (name ^ ": negated row sum stays while the unobserved quotient slope is removed")
+      (Set.mem ws neg_l && not (Set.mem ws slope))
   in
-  observed_values ~name:"denominator_square" ~backward:true ~block:0 ~expect:`Apply
-    ~check_rewritten:(check_denom_selective ~name:"denominator_square")
-    denominator_square;
-  observed_values ~name:"denominator_square_folded" ~backward:true ~block:4 ~expect:`Apply
-    ~check_rewritten:(check_denom_selective ~name:"denominator_square_folded")
-    denominator_square;
+  observed_values ~name:"negated_sum" ~backward:true ~block:0 ~expect:`Apply
+    ~check_rewritten:(check_denom_selective ~name:"negated_sum")
+    negated_sum;
+  observed_values ~name:"negated_sum_folded" ~backward:true ~block:4 ~expect:`Apply
+    ~check_rewritten:(check_denom_selective ~name:"negated_sum_folded")
+    negated_sum;
   (* A backward auxiliary relocated between the row sum and the value pass cannot stay in place
      under the block fold because the fold only writes [l] at the value pass: the fold declines and
      keeps the composed routine, whereas the two-pass form writes [l] at the max and still fuses the
@@ -1123,42 +1129,42 @@ let () =
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
    let base, raw = raw_in comp in
    let l = sum_node raw in
-   let l_sq = denominator_square raw in
+   let neg_l = negated_sum raw in
    let raw_stmts = LL.flat_lines [ raw ] in
-   let l_sq_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) l_sq) in
-   let l_sq_deps =
-     List.concat_map l_sq_stmts ~f:(fun stmt ->
+   let neg_l_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) neg_l) in
+   let neg_l_deps =
+     List.concat_map neg_l_stmts ~f:(fun stmt ->
          List.filter_map (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
              Option.some_if ((not a.a_write) && not (Tn.equal a.a_tn l)) a.a_tn))
    in
    let to_move, without_moved =
      List.partition_tf raw_stmts ~f:(fun stmt ->
          let ws = written stmt in
-         Set.mem ws l_sq || List.exists l_sq_deps ~f:(Set.mem ws))
+         Set.mem ws neg_l || List.exists neg_l_deps ~f:(Set.mem ws))
    in
    let relocated =
      insert_before (LL.unflat_lines without_moved) ~before:(reads_node "softmax") to_move
    in
-   p "relocated_denominator_square: moves a single writer ahead of the value pass"
-     (List.length l_sq_stmts = 1);
+   p "relocated_negated_sum: moves a single writer ahead of the value pass"
+     (List.length neg_l_stmts = 1);
    let run_prelowered ~ctx ~name opt =
      let run_ctx, routine =
        Ll_test.link ~ctx ~program:(Ll_test.unowned_copy comp) ~default_schedule:true ~name opt
      in
      let run_ctx = Context.run run_ctx routine in
-     Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq)
+     Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx neg_l)
    in
    let ref_opt =
-     Ll_test.optimize_in ~requests:(Ll_test.stored l_sq) base ~name:"osb_reloc_ref" relocated
+     Ll_test.optimize_in ~requests:(Ll_test.stored neg_l) base ~name:"osb_reloc_ref" relocated
    in
    let want_reloc =
-     run_prelowered ~ctx:(Context.decide_materialized ctx [ l_sq ]) ~name:"osb_reloc_ref" ref_opt
+     run_prelowered ~ctx:(Context.decide_materialized ctx [ neg_l ]) ~name:"osb_reloc_ref" ref_opt
    in
-   p_all "relocated_denominator_square: the reference has finite values" (Array.to_list want_reloc)
+   p_all "relocated_negated_sum: the reference has finite values" (Array.to_list want_reloc)
      ~f:Float.is_finite;
-   p "relocated_denominator_square: the reference distinguishes a missing write"
+   p "relocated_negated_sum: the reference distinguishes a missing write"
      (Array.exists want_reloc ~f:(fun v -> Float.(abs v > 1e-5)));
-   let requested = observe base l_sq in
+   let requested = observe base neg_l in
    let run_reloc ~block ~name =
      let rewritten =
        with_gates ~on:true ~block (fun () ->
@@ -1170,22 +1176,22 @@ let () =
      (rewritten, opt, got)
    in
    let folded_rewritten, folded_opt, folded_got = run_reloc ~block:4 ~name:"osb_reloc_block_fold" in
-   p "relocated_denominator_square: block fold declines when producer sits before value pass"
+   p "relocated_negated_sum: block fold declines when producer sits before value pass"
      (LL.equal (LL.unflat_lines (LL.flat_lines [ relocated ])) folded_rewritten
      && Set.is_empty (tiles folded_opt.LL.llc)
      && rowdot_writes folded_opt.LL.llc = 0
-     && Set.mem (written folded_rewritten) l_sq);
-   p_close "relocated_denominator_square: declined block fold host read matches composed" folded_got
+     && Set.mem (written folded_rewritten) neg_l);
+   p_close "relocated_negated_sum: declined block fold host read matches composed" folded_got
      want_reloc ~tol:(close_tol ~tol:1e-5);
    let two_pass_rewritten, two_pass_opt, two_pass_got =
      run_reloc ~block:0 ~name:"osb_reloc_two_pass"
    in
-   p "relocated_denominator_square: two-pass still fuses backward and keeps the writer"
+   p "relocated_negated_sum: two-pass still fuses backward and keeps the writer"
      (rowdot_writes two_pass_rewritten = 1
      && rowdot_writes two_pass_opt.LL.llc = 1
-     && Set.mem (written two_pass_rewritten) l_sq);
-   p_close "relocated_denominator_square: two-pass fused backward host read matches composed"
-     two_pass_got want_reloc ~tol:(close_tol ~tol:1e-5);
+     && Set.mem (written two_pass_rewritten) neg_l);
+   p_close "relocated_negated_sum: two-pass fused backward host read matches composed" two_pass_got
+     want_reloc ~tol:(close_tol ~tol:1e-5);
    (* Narrowed score-chain intermediate and narrowed backward auxiliary still decline: the rewrites
       bypass their storage rounding. *)
    let scaled = scaled_scores raw in
@@ -1199,16 +1205,16 @@ let () =
    in
    p "narrow observed score-chain intermediate (f16 under f32): no fold"
      (Set.is_empty (tiles narrowed_fwd));
-   let narrow_l_sq =
-     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100760 ~dims:(Tn.dims_array l_sq) ()
-       "l_sq_f16"
+   let narrow_neg_l =
+     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100760 ~dims:(Tn.dims_array neg_l) ()
+       "neg_l_f16"
    in
    let narrowed_bwd =
      with_gates ~on:true ~block:0 (fun () ->
          Online_softmax.set_backward_enabled (Some true);
-         rewrite_in (observe base narrow_l_sq) (replace_node ~from:l_sq ~into:narrow_l_sq raw))
+         rewrite_in (observe base narrow_neg_l) (replace_node ~from:neg_l ~into:narrow_neg_l raw))
    in
-   p "narrow observed denominator square (f16 under f32): no backward fusion"
+   p "narrow observed negated row sum (f16 under f32): no backward fusion"
      (rowdot_writes narrowed_bwd = 0));
   (* Executed control: score accumulation moved after an observed scaled-scores reader reads the
      zeroed score buffer; the fold must decline rather than recomputing [Q * K] into the tile. *)
@@ -1275,20 +1281,20 @@ let () =
    let comp = training_step params loss in
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
    let base, raw = raw_in comp in
-   let l = sum_node raw and l_sq = denominator_square raw in
+   let l = sum_node raw and neg_l = negated_sum raw in
    let base = Ll_test.admit ~requests:(Ll_test.stored l) base in
    let ctx = Context.set_values ctx l (Array.create ~len:(Tn.num_elems l) 1.) in
    let raw_stmts = LL.flat_lines [ raw ] in
-   let l_sq_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) l_sq) in
-   let l_sq_deps =
-     List.concat_map l_sq_stmts ~f:(fun stmt ->
+   let neg_l_stmts = List.filter raw_stmts ~f:(fun stmt -> Set.mem (written stmt) neg_l) in
+   let neg_l_deps =
+     List.concat_map neg_l_stmts ~f:(fun stmt ->
          List.filter_map (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
              Option.some_if ((not a.a_write) && not (Tn.equal a.a_tn l)) a.a_tn))
    in
    let to_move, without_moved =
      List.partition_tf raw_stmts ~f:(fun stmt ->
          let ws = written stmt in
-         Set.mem ws l_sq || List.exists l_sq_deps ~f:(Set.mem ws))
+         Set.mem ws neg_l || List.exists neg_l_deps ~f:(Set.mem ws))
    in
    let pre_init = LL.unflat_lines (to_move @ without_moved) in
    let run_bwd ~ctx ~name opt =
@@ -1302,42 +1308,41 @@ let () =
            ( Test_utils.Node_lookup.stable_name param.Tensor.value,
              Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
      in
-     ( Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq),
+     ( Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx neg_l),
        Context.get_values run_ctx l,
        grads )
    in
    let ref_opt =
-     Ll_test.optimize_in ~requests:(Ll_test.stored l_sq) base ~name:"osb_pre_init_ref" pre_init
+     Ll_test.optimize_in ~requests:(Ll_test.stored neg_l) base ~name:"osb_pre_init_ref" pre_init
    in
-   let want_l_sq, want_l, want_grads =
-     run_bwd ~ctx:(Context.decide_materialized ctx [ l_sq ]) ~name:"osb_pre_init_ref" ref_opt
+   let want_neg_l, want_l, want_grads =
+     run_bwd ~ctx:(Context.decide_materialized ctx [ neg_l ]) ~name:"osb_pre_init_ref" ref_opt
    in
-   p "pre_init_denominator_square: current forward row sum exceeds the prefilled entry value 1."
+   p "pre_init_negated_sum: current forward row sum exceeds the prefilled entry value 1."
      (Array.exists want_l ~f:(fun v -> Float.(v > 1.5)));
-   p_close "pre_init_denominator_square: composed auxiliary reads the prefilled entry value 1."
-     want_l_sq
-     (Array.create ~len:(Array.length want_l_sq) 1.)
+   p_close "pre_init_negated_sum: composed auxiliary reads the prefilled entry value 1." want_neg_l
+     (Array.create ~len:(Array.length want_neg_l) (-1.))
      ~tol:(fun _ -> 1e-5);
-   let requested = observe base l_sq in
+   let requested = observe base neg_l in
    let rewritten =
      with_gates ~on:true ~block:0 (fun () ->
          Online_softmax.set_backward_enabled (Some true);
          rewrite_in requested pre_init)
    in
    let opt = Ll_test.optimize_in requested ~name:"osb_pre_init_rewritten" rewritten in
-   let got_l_sq, _, got_grads = run_bwd ~ctx ~name:"osb_pre_init_rewritten" opt in
-   p "pre_init_denominator_square: backward fusion declines and keeps the writer"
+   let got_neg_l, _, got_grads = run_bwd ~ctx ~name:"osb_pre_init_rewritten" opt in
+   p "pre_init_negated_sum: backward fusion declines and keeps the writer"
      (rowdot_writes rewritten = 0
      && rowdot_writes opt.LL.llc = 0
-     && Set.mem (written rewritten) l_sq);
-   p_close "pre_init_denominator_square: host read matches prefilled composed value" got_l_sq
-     want_l_sq ~tol:(close_tol ~tol:1e-5);
+     && Set.mem (written rewritten) neg_l);
+   p_close "pre_init_negated_sum: host read matches prefilled composed value" got_neg_l want_neg_l
+     ~tol:(close_tol ~tol:1e-5);
    List.iter2_exn got_grads want_grads ~f:(fun (pname, got_grad) (_, want_grad) ->
        p_close
-         (Printf.sprintf "pre_init_denominator_square: %s.grad matches composed" pname)
+         (Printf.sprintf "pre_init_negated_sum: %s.grad matches composed" pname)
          got_grad want_grad ~tol:(close_tol ~tol:1e-4);
        p
-         (Printf.sprintf "pre_init_denominator_square: %s.grad is not identically zero" pname)
+         (Printf.sprintf "pre_init_negated_sum: %s.grad is not identically zero" pname)
          (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.)))));
   (* Executed control: observed f16 substituted constant fill [2049.] between [emit] and a masked
      gradient link rounds to [2048.] in storage; substitution must round to storage precision so
@@ -1564,7 +1569,7 @@ let () =
   with_gates ~on:true ~block:0 (fun () ->
       Online_softmax.set_backward_enabled (Some true);
       check raw ~name:"probability_gradient" (labelled "softmax.grad" raw);
-      check raw ~name:"denominator_square" (denominator_square raw));
+      check raw ~name:"negated_sum" (negated_sum raw));
   with_gates ~on:true ~block:4 (fun () ->
       Online_softmax.set_backward_enabled (Some true);
-      check raw ~name:"denominator_square_folded" (denominator_square raw))
+      check raw ~name:"negated_sum_folded" (negated_sum raw))

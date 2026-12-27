@@ -158,8 +158,8 @@ open struct
   end
 end
 
-let pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
-  let module NTDSL = Initial_NTDSL in
+let rec pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
+  let module NTDSL = NTDSL_before_div in
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:+ v1 / v2 in
   let grad_asn ~t ~g ~t1 ~t2 ~projections =
     let temporary label shape =
@@ -175,13 +175,14 @@ let pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
       match (t2.Tensor.diff, spec) with
       | None, _ -> Asgns.empty_comp
       | Some _, None ->
-          (* Divide the forward quotient again. Forming 1/y² can overflow even when x/y² is
-             finite. *)
-          let slope_lhs = temporary "slope_lhs" t.shape in
-          let%cd update ~projections =
-            slope_lhs =: t / v2;
-            g2 =- g * slope_lhs
+          (* Reuse the quotient to avoid overflowing 1/y². A derived tensor keeps the result's batch
+             row open during inference. The rank-zero sign adds no output axis. *)
+          let minus_one =
+            NTDSL.term ~fetch_op:(Constant (-1.)) ~batch_dims:[] ~input_dims:[] ~output_dims:[] ()
           in
+          let negated = NTDSL.O.(minus_one *. t2) in
+          let slope_lhs = pointdiv ~grad_spec:Tensor.Prohibit_grad t negated () in
+          let%cd update ~projections = g2 =+ g * slope_lhs in
           update ~projections
       | Some _, Some _ ->
           (* A spec may reduce the quotient. Form x * (1/y²) before multiplying by g so a large
@@ -191,7 +192,7 @@ let pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
           let inverse_square_rhs2 = temporary "inverse_square_rhs2" t2.shape in
           let%cd update ~projections =
             inverse_rhs2 =: recip t2 ~logic:".";
-            inverse_square_rhs2 =: inverse_rhs2 * inverse_rhs2 ~logic:".";
+            inverse_square_rhs2 =: inverse_rhs2 / t2 ~logic:".";
             g2 =- mul3 v1 inverse_square_rhs2 g
           in
           update ~projections

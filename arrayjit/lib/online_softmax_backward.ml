@@ -11,10 +11,10 @@ open Online_softmax_core
 
    The composed backward of [O = P v] with [P = e / l], in the training step that also holds the
    forward: A, [dP += dO * v] over the value width; B, [v.grad += P * dO]; C1, D and C2, the
-   gradient of [e / l] into [e.grad] (with the per-row [l.grad] a reduction of [dP * (-1 * e / l **
-   2)]); E, [n.grad = e.grad * e]; an elementwise chain from [n.grad] (the subtraction's
-   pass-through, the mask, the score scale) to [dS]; K and L, [q.grad += dS * k] and [k.grad += q *
-   dS]. [dP], [dS] and the chain between them are [seq, seq] buffers written and read once each.
+   gradient of [e / l] into [e.grad] (with the per-row [l.grad] a reduction of [dP * (P / (-l))]);
+   E, [n.grad = e.grad * e]; an elementwise chain from [n.grad] (the subtraction's pass-through, the
+   mask, the score scale) to [dS]; K and L, [q.grad += dS * k] and [k.grad += q * dS]. [dP], [dS]
+   and the chain between them are [seq, seq] buffers written and read once each.
 
    With [D = sum over the value width of dO * O] per row, [n.grad = P * (dP - D)] (the
    FlashAttention backward), so every pair's gradient is a function of [x], [m], [l], [dO], [v] and
@@ -153,8 +153,8 @@ let find_backward ~intent_root r (nz : normalizer) : backward_match option =
         | _ -> None)
   in
   let* c1_pos, eg_tn, sig_eg = one c1 in
-  (* D: [l.grad += dP * u] reducing the key axis, with [u] unfolding to [-1 * e / l ** 2] -- the
-     division's gradient with respect to its denominator. *)
+  (* D: [l.grad += dP * (P / (-l))] reducing the key axis. [find_value_pass] already proved [P = e /
+     l] at the normalizer's indices. Require that very probability here. *)
   let dn =
     List.filter_map (outside_readers r dp_tn) ~f:(fun pos ->
         let* n = r.nests.(pos) in
@@ -165,28 +165,18 @@ let find_backward ~intent_root r (nz : normalizer) : backward_match option =
             let* env = reads_in voc n [ (sig_dp, di) ] in
             let* sg = sign env n.idcs in
             let* () = Option.some_if (same_roles sg nz.sig_m) () in
-            (* Matched, never emitted, so no [bind_shared]: [-1 * e / l ** 2] reads each of its
-               definitions once, and an expression with a shared one is not it. *)
-            let* u_unfolded = unfold r ~stop:[ nz.e; nz.l; dp_tn ] ~before:pos u in
+            let* u_unfolded = unfold r ~stop:[ p_tn; nz.l; dp_tn ] ~before:pos u in
             let* () = Option.some_if (List.is_empty u_unfolded.bindings) () in
             let u = u_unfolded.expr and aux = u_unfolded.defs in
-            let e_read = function
-              | LL.Get (e', ei) -> Tn.equal e' nz.e && Option.is_some (bind env nz.sig_e ei)
-              | _ -> false
-            in
-            let minus_e = function
-              | LL.Binop (Ops.Mul, (LL.Constant c, _), (e, _))
-              | LL.Binop (Ops.Mul, (e, _), (LL.Constant c, _)) ->
-                  Float.equal c (-1.) && e_read e
-              | _ -> false
-            in
             let matches =
               match u with
               | LL.Binop
                   ( Ops.Div,
-                    (num, _),
-                    (LL.Binop (Ops.ToPowOf, (LL.Get (l', li), _), (LL.Constant 2., _)), _) ) ->
-                  minus_e num && Tn.equal l' nz.l && Option.is_some (bind env nz.sig_l li)
+                    (LL.Get (p, pi), _),
+                    (LL.Binop (Ops.Mul, (LL.Constant sign, _), (LL.Get (l, li), _)), _) ) ->
+                  Float.equal sign (-1.) && Tn.equal p p_tn && Tn.equal l nz.l
+                  && Option.is_some (bind env sig_p pi)
+                  && Option.is_some (bind env nz.sig_l li)
               | _ -> false
             in
             Option.some_if matches (pos, n.tn, sg, aux)
@@ -446,11 +436,10 @@ let find_backward ~intent_root r (nz : normalizer) : backward_match option =
   let contract =
     List.for_all intermediates ~f:complete_before_read
     && filled_before_read
-    (* Every matched denominator-gradient read of [l] or [e] must sit after the forward definition
-       assumed by the fusion (not ahead of [l]'s init reading an entry value). *)
+    (* The slope must read this step's probabilities and row sum. *)
     && List.for_all (d_pos :: aux) ~f:(fun pos ->
         let reads = reads_at r pos in
-        ((not (Set.mem reads nz.l)) || pos > nz.c) && ((not (Set.mem reads nz.e)) || pos > nz.e_pos))
+        ((not (Set.mem reads nz.l)) || pos > nz.c) && ((not (Set.mem reads p_tn)) || pos > vp.p_pos))
     (* One precision per side: the probabilities and bypassed denominator-gradient auxiliaries at
        the scores' (the forward's chain), the gradient chain from dP to dS at one of its own -- a
        node narrower or wider than its neighbours rounds where the fused locals would not. *)
@@ -476,8 +465,8 @@ let find_backward ~intent_root r (nz : normalizer) : backward_match option =
   let* () = Option.some_if contract () in
   (* The fusion has no writer for the gradients it represents as locals. *)
   let* () = allow_unobserved ~intent_root ~rewrite:"backward fusion" intermediates in
-  (* The definitions only the replaced nests read -- [l ** 2], [-1 * e] and their constants, the
-     masked branch's zero -- go with them unless observed, in which case they and any auxiliary
+  (* The definitions only the replaced nests read -- [P / (-l)], [-l], the sign and the masked
+     branch's zero -- go with them unless observed, in which case they and any auxiliary
      dependencies they read stay in place. *)
   let aux_candidates =
     List.dedup_and_sort ~compare:Int.compare

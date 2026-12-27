@@ -2,7 +2,7 @@ Chained layer norms output shape:
 2,8|16
 HERE: test/operations/layer_norm_divided_mean.ml:49:28
 ┌─────────────────────────────────────────┐
-│[121]: +_layer_norm_ln3 shape 0:2|1:4    │
+│[117]: +_layer_norm_ln3 shape 0:2|1:4    │
 │┌──────┬────────────────────────────────┐│
 ││      │axis 1                          ││
 │├──────┼────────────────────────────────┤│

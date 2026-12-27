@@ -43,7 +43,7 @@
       gradient node, an observed gradient intermediate the fusion would replace, code the census
       cannot see in the span, a dead or partial loop, mixed precisions along either chain, or an
       elementwise step between [e / l] and the value pass (active dropout). Observed backward
-      auxiliary producers (such as [l ** 2] or [-1 * e]) stay in place with their dependencies while
+      auxiliary producers (such as [-l] or [p / (-l)]) stay in place with their dependencies while
       the fusion still applies.
 
     - With a positive block size [B] in [online_softmax_block] (gh-ocannl-1003), the first two

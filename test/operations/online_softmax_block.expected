@@ -220,68 +220,68 @@ probability_gradient: the rewrite sees observation alone: true
 probability_gradient: the producing routine grants observation: true
 probability_gradient: the rewrite declines and keeps the writer: true
 probability_gradient: host read matches the materialized composed computation: true
-denominator_square: without observation the rewrite removes the writer: true
-denominator_square: the reference has finite values: true
-denominator_square: the reference distinguishes a missing write: true
-denominator_square: the reference varies along every non-singleton axis: true
-denominator_square: the rewrite sees observation alone: true
-denominator_square: the producing routine grants observation: true
-denominator_square: the rewrite applies on the executed routine and keeps the writer: true
-denominator_square: denominator square stays while unobserved negated exponentials are removed: true
-denominator_square: host read matches the materialized composed computation: true
-denominator_square: primary output matches the composed computation: true
-denominator_square: w_q_attn0.grad matches the composed computation: true
-denominator_square: w_q_attn0.grad is not identically zero: true
-denominator_square: w_k_attn0.grad matches the composed computation: true
-denominator_square: w_k_attn0.grad is not identically zero: true
-denominator_square: w_v_attn0.grad matches the composed computation: true
-denominator_square: w_v_attn0.grad is not identically zero: true
-denominator_square: w_o_attn0.grad matches the composed computation: true
-denominator_square: w_o_attn0.grad is not identically zero: true
-denominator_square_folded: without observation the rewrite removes the writer: true
-denominator_square_folded: the reference has finite values: true
-denominator_square_folded: the reference distinguishes a missing write: true
-denominator_square_folded: the reference varies along every non-singleton axis: true
-denominator_square_folded: the rewrite sees observation alone: true
-denominator_square_folded: the producing routine grants observation: true
-denominator_square_folded: the rewrite applies on the executed routine and keeps the writer: true
-denominator_square_folded: denominator square stays while unobserved negated exponentials are removed: true
-denominator_square_folded: host read matches the materialized composed computation: true
-denominator_square_folded: primary output matches the composed computation: true
-denominator_square_folded: w_q_attn0.grad matches the composed computation: true
-denominator_square_folded: w_q_attn0.grad is not identically zero: true
-denominator_square_folded: w_k_attn0.grad matches the composed computation: true
-denominator_square_folded: w_k_attn0.grad is not identically zero: true
-denominator_square_folded: w_v_attn0.grad matches the composed computation: true
-denominator_square_folded: w_v_attn0.grad is not identically zero: true
-denominator_square_folded: w_o_attn0.grad matches the composed computation: true
-denominator_square_folded: w_o_attn0.grad is not identically zero: true
-relocated_denominator_square: moves a single writer ahead of the value pass: true
-relocated_denominator_square: the reference has finite values: true
-relocated_denominator_square: the reference distinguishes a missing write: true
-relocated_denominator_square: block fold declines when producer sits before value pass: true
-relocated_denominator_square: declined block fold host read matches composed: true
-relocated_denominator_square: two-pass still fuses backward and keeps the writer: true
-relocated_denominator_square: two-pass fused backward host read matches composed: true
+negated_sum: without observation the rewrite removes the writer: true
+negated_sum: the reference has finite values: true
+negated_sum: the reference distinguishes a missing write: true
+negated_sum: the reference varies along every non-singleton axis: true
+negated_sum: the rewrite sees observation alone: true
+negated_sum: the producing routine grants observation: true
+negated_sum: the rewrite applies on the executed routine and keeps the writer: true
+negated_sum: negated row sum stays while the unobserved quotient slope is removed: true
+negated_sum: host read matches the materialized composed computation: true
+negated_sum: primary output matches the composed computation: true
+negated_sum: w_q_attn0.grad matches the composed computation: true
+negated_sum: w_q_attn0.grad is not identically zero: true
+negated_sum: w_k_attn0.grad matches the composed computation: true
+negated_sum: w_k_attn0.grad is not identically zero: true
+negated_sum: w_v_attn0.grad matches the composed computation: true
+negated_sum: w_v_attn0.grad is not identically zero: true
+negated_sum: w_o_attn0.grad matches the composed computation: true
+negated_sum: w_o_attn0.grad is not identically zero: true
+negated_sum_folded: without observation the rewrite removes the writer: true
+negated_sum_folded: the reference has finite values: true
+negated_sum_folded: the reference distinguishes a missing write: true
+negated_sum_folded: the reference varies along every non-singleton axis: true
+negated_sum_folded: the rewrite sees observation alone: true
+negated_sum_folded: the producing routine grants observation: true
+negated_sum_folded: the rewrite applies on the executed routine and keeps the writer: true
+negated_sum_folded: negated row sum stays while the unobserved quotient slope is removed: true
+negated_sum_folded: host read matches the materialized composed computation: true
+negated_sum_folded: primary output matches the composed computation: true
+negated_sum_folded: w_q_attn0.grad matches the composed computation: true
+negated_sum_folded: w_q_attn0.grad is not identically zero: true
+negated_sum_folded: w_k_attn0.grad matches the composed computation: true
+negated_sum_folded: w_k_attn0.grad is not identically zero: true
+negated_sum_folded: w_v_attn0.grad matches the composed computation: true
+negated_sum_folded: w_v_attn0.grad is not identically zero: true
+negated_sum_folded: w_o_attn0.grad matches the composed computation: true
+negated_sum_folded: w_o_attn0.grad is not identically zero: true
+relocated_negated_sum: moves a single writer ahead of the value pass: true
+relocated_negated_sum: the reference has finite values: true
+relocated_negated_sum: the reference distinguishes a missing write: true
+relocated_negated_sum: block fold declines when producer sits before value pass: true
+relocated_negated_sum: declined block fold host read matches composed: true
+relocated_negated_sum: two-pass still fuses backward and keeps the writer: true
+relocated_negated_sum: two-pass fused backward host read matches composed: true
 narrow observed score-chain intermediate (f16 under f32): no fold: true
-narrow observed denominator square (f16 under f32): no backward fusion: true
+narrow observed negated row sum (f16 under f32): no backward fusion: true
 late_score_accumulation: moves a single accumulation past observed scaled scores: true
 late_score_accumulation: reordered output differs from the normal composed output: true
 late_score_accumulation: block fold declines on both rewritten and optimized IR: true
 late_score_accumulation: scaled host read matches composed: true
 late_score_accumulation: attention output matches reordered composed output: true
-pre_init_denominator_square: current forward row sum exceeds the prefilled entry value 1.: true
-pre_init_denominator_square: composed auxiliary reads the prefilled entry value 1.: true
-pre_init_denominator_square: backward fusion declines and keeps the writer: true
-pre_init_denominator_square: host read matches prefilled composed value: true
-pre_init_denominator_square: w_q_attn0.grad matches composed: true
-pre_init_denominator_square: w_q_attn0.grad is not identically zero: true
-pre_init_denominator_square: w_k_attn0.grad matches composed: true
-pre_init_denominator_square: w_k_attn0.grad is not identically zero: true
-pre_init_denominator_square: w_v_attn0.grad matches composed: true
-pre_init_denominator_square: w_v_attn0.grad is not identically zero: true
-pre_init_denominator_square: w_o_attn0.grad matches composed: true
-pre_init_denominator_square: w_o_attn0.grad is not identically zero: true
+pre_init_negated_sum: current forward row sum exceeds the prefilled entry value 1.: true
+pre_init_negated_sum: composed auxiliary reads the prefilled entry value 1.: true
+pre_init_negated_sum: backward fusion declines and keeps the writer: true
+pre_init_negated_sum: host read matches prefilled composed value: true
+pre_init_negated_sum: w_q_attn0.grad matches composed: true
+pre_init_negated_sum: w_q_attn0.grad is not identically zero: true
+pre_init_negated_sum: w_k_attn0.grad matches composed: true
+pre_init_negated_sum: w_k_attn0.grad is not identically zero: true
+pre_init_negated_sum: w_v_attn0.grad matches composed: true
+pre_init_negated_sum: w_v_attn0.grad is not identically zero: true
+pre_init_negated_sum: w_o_attn0.grad matches composed: true
+pre_init_negated_sum: w_o_attn0.grad is not identically zero: true
 substituted_f16_fill: materialized f16 fill rounds 2049. to 2048.: true
 substituted_f16_fill: backward fusion applies and keeps the observed fill: true
 substituted_f16_fill: host read matches rounded f16 value 2048.: true
@@ -323,5 +323,5 @@ masked_scores: a slice parent keeps its definition: true
 scaled_scores: a slice parent keeps its definition: true
 lowering an unread slice preserves the probabilities writer: true
 probability_gradient: a slice parent keeps its definition: true
-denominator_square: a slice parent keeps its definition: true
-denominator_square_folded: a slice parent keeps its definition: true
+negated_sum: a slice parent keeps its definition: true
+negated_sum_folded: a slice parent keeps its definition: true

@@ -434,6 +434,29 @@ let () =
          LL.equal
            (Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) aux_rewritten)
            aux_rewritten));
+  (* Flip just the multiplier of the row sum, keeping D's indices and the copy chain. *)
+  let neg_l =
+    List.find_map_exn stmts ~f:(fun stmt ->
+        match split_nest stmt with
+        | Some (_, tn, _, LL.Binop (Ir.Ops.Div, _, (LL.Get (den, _), _))) when Tn.equal tn u_tn ->
+            Some den
+        | _ -> None)
+  in
+  let wrong_sign =
+    LL.unflat_lines
+      (List.map (LL.flat_lines [ aux_llc ]) ~f:(fun stmt ->
+           match split_nest stmt with
+           | Some (loops, tn, idcs, LL.Binop (Ir.Ops.Mul, (_, prec), l)) when Tn.equal tn neg_l ->
+               let positive = LL.Binop (Ir.Ops.Mul, (LL.Constant 1., prec), l) in
+               wrap_loops loops (B.set tn (Idx.Index_vec.to_array idcs) positive)
+           | _ -> stmt))
+  in
+  let declined =
+    with_softmax_gates ~on:true ~block:0 ~bwd:true (fun () ->
+        Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) wrong_sign)
+  in
+  claim "the opposite denominator-gradient sign prevents backward fusion"
+    (rowdot_writes declined = 0 && scans_of declined = 1);
   let grad_read = List.map base.grad_tns ~f:snd in
   let _, comp_aux_vals =
     B.optimize_and_execute
