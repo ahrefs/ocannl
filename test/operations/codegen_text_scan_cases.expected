@@ -230,7 +230,8 @@ ok: support module -- a test's module is not
 ok: support module -- a module no stanza owns is not
 ok: harness -- the frontier closes under reference and include, and nothing else
 ok: harness callbacks -- exported backend callback dispatchers match expected set
-ok: helpers -- a support module's helpers are derived with the fragments each spells, and nothing else
+ok: helpers -- the support helper list includes both alias names and the pattern-local open with their fragments
+the support binding reader excludes tuple components: true
 ok: helper -- a helper handed generated source is a pin through it
 ok: helper -- a caller's fragment through a helper's text parameter is the caller's pin
 ok: helper -- ordinary text handed to a helper is no use of it
