@@ -2151,7 +2151,8 @@ let () =
                function Ok ([], env) -> var_is env v 0 "rgb" && var_is env w 0 "rgb" | _ -> false )))
         ~f:Fn.id)
 
-(* The consumer checks its own spec again when deriving projections. *)
+(* The setter carries no basis, so its [Dim_size] waits for the equations in both source orders.
+   Only projection refuses, when the consumer checks its own spec again. *)
 let () =
   let open Operation.DSL_modules in
   let program ~size_first ~complement =
