@@ -72,6 +72,7 @@ benchmarks/test-gh834-cells.sh	benchmarks/test-gh834-cells.sh
 benchmarks/test-gh834-cells.sh	scripts/harness-support.sh
 benchmarks/test-gh834-cells.sh	scripts/process-group.sh
 benchmarks/test-gh834-cells.sh	tools/opam-env.sh
+scripts/test-harness-support.sh	scripts/fake-dune-prelude.sh
 scripts/test-harness-support.sh	scripts/harness-support.sh
 scripts/test-harness-support.sh	scripts/test-harness-support.sh
 scripts/test-harness-support.sh	tools/opam-env.sh
@@ -153,6 +154,7 @@ tools/test-affected-tests-repository.sh	benchmarks/box-gate.sh
 tools/test-affected-tests-repository.sh	benchmarks/fixture_digest.py
 tools/test-affected-tests-repository.sh	benchmarks/test-check-box.sh
 tools/test-affected-tests-repository.sh	benchmarks/test-gh1133-cells.sh
+tools/test-affected-tests-repository.sh	scripts/fake-dune-prelude.sh
 tools/test-affected-tests-repository.sh	scripts/harness-support.sh
 tools/test-affected-tests-repository.sh	tensor/dune
 tools/test-affected-tests-repository.sh	test/operations/scan_case_stubs/*	declares	--only '^harness legs of this repository$'
@@ -173,7 +175,6 @@ tools/test-affected-tests-runner.sh	scripts/harness-support.sh
 tools/test-affected-tests-runner.sh	scripts/process-group.sh
 tools/test-affected-tests-runner.sh	tools/affected-tests.sh
 tools/test-affected-tests-runner.sh	tools/batch-backends.sh
-tools/test-affected-tests-runner.sh	tools/bisect-steps.sh
 tools/test-affected-tests-runner.sh	tools/box-jobs.sh
 tools/test-affected-tests-runner.sh	tools/credential-env.sh
 tools/test-affected-tests-runner.sh	tools/device-probe.sh
@@ -191,7 +192,6 @@ tools/test-affected-tests-runner.sh	tools/opam-env.sh
 tools/test-affected-tests-runner.sh	tools/owed-run.sh
 tools/test-affected-tests-runner.sh	tools/per-test-cap.sh
 tools/test-affected-tests-runner.sh	tools/prepush-rewrite.sh
-tools/test-affected-tests-runner.sh	tools/repeat-steps.sh
 tools/test-affected-tests-runner.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-runner.sh	tools/test-affected-tests-runner.sh
 tools/test-affected-tests-runner.sh	tools/test-run.sh
@@ -357,7 +357,6 @@ tools/test-merge-build-check-compile.sh	benchmarks/test/test_cell_group.py
 tools/test-merge-build-check-compile.sh	scripts/harness-support.sh
 tools/test-merge-build-check-compile.sh	scripts/process-group.sh
 tools/test-merge-build-check-compile.sh	tools/batch-backends.sh
-tools/test-merge-build-check-compile.sh	tools/bisect-steps.sh
 tools/test-merge-build-check-compile.sh	tools/box-jobs.sh
 tools/test-merge-build-check-compile.sh	tools/credential-env.sh
 tools/test-merge-build-check-compile.sh	tools/device-probe.sh
@@ -372,7 +371,6 @@ tools/test-merge-build-check-compile.sh	tools/opam-env.sh
 tools/test-merge-build-check-compile.sh	tools/owed-run.sh
 tools/test-merge-build-check-compile.sh	tools/per-test-cap.sh
 tools/test-merge-build-check-compile.sh	tools/prepush-rewrite.sh
-tools/test-merge-build-check-compile.sh	tools/repeat-steps.sh
 tools/test-merge-build-check-compile.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-compile.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-compile.sh	tools/test-merge-build-check-compile.sh
@@ -410,7 +408,6 @@ tools/test-merge-build-check-linux.sh	tools/traced-check.sh
 tools/test-merge-build-check-loop.sh	scripts/harness-support.sh
 tools/test-merge-build-check-loop.sh	scripts/process-group.sh
 tools/test-merge-build-check-loop.sh	tools/batch-backends.sh
-tools/test-merge-build-check-loop.sh	tools/bisect-steps.sh
 tools/test-merge-build-check-loop.sh	tools/box-jobs.sh
 tools/test-merge-build-check-loop.sh	tools/credential-env.sh
 tools/test-merge-build-check-loop.sh	tools/device-probe.sh
@@ -425,7 +422,6 @@ tools/test-merge-build-check-loop.sh	tools/opam-env.sh
 tools/test-merge-build-check-loop.sh	tools/owed-run.sh
 tools/test-merge-build-check-loop.sh	tools/per-test-cap.sh
 tools/test-merge-build-check-loop.sh	tools/prepush-rewrite.sh
-tools/test-merge-build-check-loop.sh	tools/repeat-steps.sh
 tools/test-merge-build-check-loop.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-loop.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-loop.sh	tools/test-merge-build-check-loop.sh
@@ -436,7 +432,6 @@ tools/test-merge-build-check-owed.sh	.github/fleet-leg	declares	--only '#owed-re
 tools/test-merge-build-check-owed.sh	scripts/harness-support.sh
 tools/test-merge-build-check-owed.sh	scripts/process-group.sh
 tools/test-merge-build-check-owed.sh	tools/batch-backends.sh
-tools/test-merge-build-check-owed.sh	tools/bisect-steps.sh
 tools/test-merge-build-check-owed.sh	tools/box-jobs.sh
 tools/test-merge-build-check-owed.sh	tools/credential-env.sh
 tools/test-merge-build-check-owed.sh	tools/device-probe.sh
@@ -452,7 +447,6 @@ tools/test-merge-build-check-owed.sh	tools/owed-run-report.sh	declares	--only '#
 tools/test-merge-build-check-owed.sh	tools/owed-run.sh
 tools/test-merge-build-check-owed.sh	tools/per-test-cap.sh
 tools/test-merge-build-check-owed.sh	tools/prepush-rewrite.sh
-tools/test-merge-build-check-owed.sh	tools/repeat-steps.sh
 tools/test-merge-build-check-owed.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-owed.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-owed.sh	tools/test-merge-build-check-owed.sh
@@ -461,7 +455,6 @@ tools/test-merge-build-check-owed.sh	tools/traced-check.sh
 tools/test-merge-build-check-plan.sh	scripts/harness-support.sh
 tools/test-merge-build-check-plan.sh	scripts/process-group.sh
 tools/test-merge-build-check-plan.sh	tools/batch-backends.sh
-tools/test-merge-build-check-plan.sh	tools/bisect-steps.sh
 tools/test-merge-build-check-plan.sh	tools/box-jobs.sh
 tools/test-merge-build-check-plan.sh	tools/credential-env.sh
 tools/test-merge-build-check-plan.sh	tools/device-probe.sh
@@ -476,7 +469,6 @@ tools/test-merge-build-check-plan.sh	tools/opam-env.sh
 tools/test-merge-build-check-plan.sh	tools/owed-run.sh
 tools/test-merge-build-check-plan.sh	tools/per-test-cap.sh
 tools/test-merge-build-check-plan.sh	tools/prepush-rewrite.sh
-tools/test-merge-build-check-plan.sh	tools/repeat-steps.sh
 tools/test-merge-build-check-plan.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-plan.sh
@@ -486,7 +478,6 @@ tools/test-merge-build-check-scope.sh	scripts/harness-support.sh
 tools/test-merge-build-check-scope.sh	scripts/process-group.sh
 tools/test-merge-build-check-scope.sh	tools/affected-tests.sh
 tools/test-merge-build-check-scope.sh	tools/batch-backends.sh
-tools/test-merge-build-check-scope.sh	tools/bisect-steps.sh
 tools/test-merge-build-check-scope.sh	tools/box-jobs.sh
 tools/test-merge-build-check-scope.sh	tools/credential-env.sh
 tools/test-merge-build-check-scope.sh	tools/device-probe.sh
@@ -501,7 +492,6 @@ tools/test-merge-build-check-scope.sh	tools/opam-env.sh
 tools/test-merge-build-check-scope.sh	tools/owed-run.sh
 tools/test-merge-build-check-scope.sh	tools/per-test-cap.sh
 tools/test-merge-build-check-scope.sh	tools/prepush-rewrite.sh
-tools/test-merge-build-check-scope.sh	tools/repeat-steps.sh
 tools/test-merge-build-check-scope.sh	tools/test-harnesses.sh
 tools/test-merge-build-check-scope.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-scope.sh	tools/test-merge-build-check-scope.sh
@@ -520,6 +510,7 @@ tools/test-merge-build-replay.sh	tools/merge-build-check.sh
 tools/test-merge-build-replay.sh	tools/merge-build-replay.py
 tools/test-merge-build-replay.sh	tools/opam-env.sh
 tools/test-merge-build-replay.sh	tools/test-merge-build-replay.sh
+tools/test-mutation-run.sh	scripts/fake-dune-prelude.sh
 tools/test-mutation-run.sh	scripts/harness-support.sh
 tools/test-mutation-run.sh	scripts/process-group.sh
 tools/test-mutation-run.sh	test/operations/verdict_teardown.expected
@@ -528,7 +519,6 @@ tools/test-mutation-run.sh	tools/action-durations.py
 tools/test-mutation-run.sh	tools/action-durations.py	declares	-
 tools/test-mutation-run.sh	tools/action-durations.sh
 tools/test-mutation-run.sh	tools/batch-backends.sh
-tools/test-mutation-run.sh	tools/bisect-steps.sh
 tools/test-mutation-run.sh	tools/box-jobs.sh
 tools/test-mutation-run.sh	tools/credential-env.sh
 tools/test-mutation-run.sh	tools/device-probe.sh
@@ -542,9 +532,7 @@ tools/test-mutation-run.sh	tools/mutation-run.pl	declares	-
 tools/test-mutation-run.sh	tools/mutation-run.sh
 tools/test-mutation-run.sh	tools/opam-env.sh
 tools/test-mutation-run.sh	tools/per-test-cap.sh
-tools/test-mutation-run.sh	tools/prepush-rewrite.sh
 tools/test-mutation-run.sh	tools/promote.sh
-tools/test-mutation-run.sh	tools/repeat-steps.sh
 tools/test-mutation-run.sh	tools/test-mutation-run.sh
 tools/test-mutation-run.sh	tools/test-run.sh
 tools/test-owed-run-tty.sh	scripts/harness-support.sh
@@ -604,7 +592,6 @@ tools/test-real-dune-registrations.sh	tools/test-test-run-options.sh	declares	--
 tools/test-refusal-manifest-sync.sh	scripts/harness-support.sh
 tools/test-refusal-manifest-sync.sh	scripts/process-group.sh
 tools/test-refusal-manifest-sync.sh	tools/batch-backends.sh
-tools/test-refusal-manifest-sync.sh	tools/bisect-steps.sh
 tools/test-refusal-manifest-sync.sh	tools/box-jobs.sh
 tools/test-refusal-manifest-sync.sh	tools/credential-env.sh
 tools/test-refusal-manifest-sync.sh	tools/device-probe.sh
@@ -612,10 +599,8 @@ tools/test-refusal-manifest-sync.sh	tools/dune-golden-families.sh
 tools/test-refusal-manifest-sync.sh	tools/fleet-worker-candidates.sh
 tools/test-refusal-manifest-sync.sh	tools/opam-env.sh
 tools/test-refusal-manifest-sync.sh	tools/per-test-cap.sh
-tools/test-refusal-manifest-sync.sh	tools/prepush-rewrite.sh
 tools/test-refusal-manifest-sync.sh	tools/promote.sh
 tools/test-refusal-manifest-sync.sh	tools/refusal-manifest-sync.sh
-tools/test-refusal-manifest-sync.sh	tools/repeat-steps.sh
 tools/test-refusal-manifest-sync.sh	tools/test-refusal-manifest-sync.sh
 tools/test-refusal-manifest-sync.sh	tools/test-run.sh
 tools/test-row-trace-compact.sh	scripts/harness-support.sh
@@ -645,6 +630,7 @@ tools/test-test-harnesses.sh	tools/repeat-steps.sh
 tools/test-test-harnesses.sh	tools/test-harnesses.sh
 tools/test-test-harnesses.sh	tools/test-run.sh
 tools/test-test-harnesses.sh	tools/test-test-harnesses.sh
+tools/test-test-run-bisect.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-bisect.sh	scripts/harness-support.sh
 tools/test-test-run-bisect.sh	scripts/process-group.sh
 tools/test-test-run-bisect.sh	scripts/setup-ocaml-env.sh
@@ -679,6 +665,7 @@ tools/test-test-run-bisect.sh	tools/test-test-run-common.sh
 tools/test-test-run-bisect.sh	tools/test-test-run.sh
 tools/test-test-run-devices.sh	bin/device_props.ml
 tools/test-test-run-devices.sh	docs/agent-notes/build-and-test.md
+tools/test-test-run-devices.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-devices.sh	scripts/harness-support.sh
 tools/test-test-run-devices.sh	scripts/process-group.sh
 tools/test-test-run-devices.sh	scripts/setup-ocaml-env.sh
@@ -715,6 +702,7 @@ tools/test-test-run-devices.sh	tools/test-run.sh
 tools/test-test-run-devices.sh	tools/test-test-run-common.sh
 tools/test-test-run-devices.sh	tools/test-test-run-devices.sh
 tools/test-test-run-digest.sh	docs/agent-notes/build-and-test.md
+tools/test-test-run-digest.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-digest.sh	scripts/harness-support.sh
 tools/test-test-run-digest.sh	scripts/process-group.sh
 tools/test-test-run-digest.sh	scripts/setup-ocaml-env.sh
@@ -749,6 +737,7 @@ tools/test-test-run-digest.sh	tools/sweep.sh
 tools/test-test-run-digest.sh	tools/test-run.sh
 tools/test-test-run-digest.sh	tools/test-test-run-common.sh
 tools/test-test-run-digest.sh	tools/test-test-run-digest.sh
+tools/test-test-run-last.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-last.sh	scripts/harness-support.sh
 tools/test-test-run-last.sh	scripts/process-group.sh
 tools/test-test-run-last.sh	scripts/setup-ocaml-env.sh
@@ -778,6 +767,7 @@ tools/test-test-run-last.sh	tools/test-test-run-common.sh
 tools/test-test-run-last.sh	tools/test-test-run-last.sh
 tools/test-test-run-last.sh	tools/test-test-run.sh
 tools/test-test-run-last.sh	tools/test-test-run.sh	declares	--only '^102b:'
+tools/test-test-run-lifecycle.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-lifecycle.sh	scripts/harness-support.sh
 tools/test-test-run-lifecycle.sh	scripts/process-group.sh
 tools/test-test-run-lifecycle.sh	scripts/setup-ocaml-env.sh
@@ -806,6 +796,7 @@ tools/test-test-run-lifecycle.sh	tools/test-run.sh
 tools/test-test-run-lifecycle.sh	tools/test-test-run-common.sh
 tools/test-test-run-lifecycle.sh	tools/test-test-run-lifecycle.sh
 tools/test-test-run-options.sh	bin/device_props.ml
+tools/test-test-run-options.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-options.sh	scripts/harness-support.sh
 tools/test-test-run-options.sh	scripts/process-group.sh
 tools/test-test-run-options.sh	scripts/setup-ocaml-env.sh

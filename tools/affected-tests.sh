@@ -499,6 +499,17 @@
 #     `source` command, or a `# shellcheck source=` directive, loads each script
 #     its words name; a Python `import M` or `from M import N` loads `M.py`
 #     (and `M/N.py`, or `N.py` for a relative `from . import N`).
+#   - Only for a named tools/test-run.sh (never a sourced one), narrow
+#     literal `case $sub in` arms consisting solely of a readability guard,
+#     matching shellcheck directive and column-zero dot command. Keep both
+#     load lines if any arm verb occurs as a word anywhere in the harness
+#     program (including fixture text). Keep every arm for non-shell programs,
+#     unreadable text or an indeterminate verb after test-run.sh, including
+#     argument forwarding. Read physical lines, ignoring full-line comments.
+#     Simple copy/mode commands, heredoc output paths and paths with no
+#     following argument contribute no verb. No expansion, alias tracking or
+#     interpretation of generated code.
+#     Other loads and direct names of the siblings always count.
 #   - Text names a path when a maximal run of `[A-Za-z0-9_./-]` in it (trailing
 #     dots dropped), or a part of that run after one of its slashes, is the
 #     path itself (one holding a `/` or a `.`), its basename (one holding a
@@ -3375,10 +3386,51 @@ sub names_of {
   }
   return $names{"$f\0$h"} = \%r;
 }
-sub loads_of {   # (FILE [, OVERRIDES]) -> {SCRIPT => [LINE, RUN, OWNERS]}, as names_of, for what it loads
-  my ($f, $ov) = @_;
+# Key exclusions by physical line, not by loaded path: an independent
+# source of the same sibling (even in the runner itself) must still count.
+sub unused_runner_loads {
+  my ($prog) = @_;
+  my $text = "";
+  for my $f (@$prog) {
+    return unless $f =~ /\.sh\z/ && length raw($f);
+    for my $line (split /\n/, raw($f)) {
+      next if $line =~ /^\s*#/;
+      $text .= "$line\n";
+      next if $line =~ /^\s*(?:cp|mv|chmod)\s+[^;&|`()]*(?:\|\| exit \d+)?$/;
+      while ($line =~ /(?<![\w.-])test-run\.sh\b["']?/g) {
+        my $before = substr($line, 0, $-[0]);
+        next if $before =~ /^\s*cat >"[^"]*$/ && $line =~ /\G\s+<</gc;
+        # A stored path may be called indirectly. A redirect (even 2>)
+        # can precede the verb, so only a literal first word rules it out.
+        return if $before =~ /=[^\s()]*$/ && $line =~ /\G(?=\s*(?:$|[;|&]))/gc;
+        return unless $line =~ /\G(?=\s*(?:$|[;|)]|&&)|\s+[\w.-]+(?=$|[\s,;|&)'"]))/gc;
+      }
+    }
+  }
+  my @l = split /\n/, raw("tools/test-run.sh");
+  my %skip;
+  for my $i (0 .. $#l) {
+    next unless $l[$i] eq 'case $sub in';
+    my %arms;
+    my $j = $i + 1;
+    while ($j + 4 <= $#l && $l[$j] =~ /^  (\w+(?: \| \w+)*)\)$/) {
+      my @verbs = split / \| /, $1;
+      last unless $l[$j+3] =~ m{^\. tools/([\w.-]+\.sh)$};
+      my $file = $1;
+      last unless $l[$j+1] eq qq{[ -r tools/$file ] || die "cannot read tools/$file"}
+        && $l[$j+2] eq "# shellcheck source=$file" && $l[$j+4] eq "    ;;";
+      @arms{$j+2, $j+3} = (1, 1) unless grep { $text =~ /\b\Q$_\E\b/ } @verbs;
+      $j += 5;
+    }
+    %skip = (%skip, %arms) if ($l[$j] // "") eq "esac";
+  }
+  return \%skip;
+}
+sub loads_of {   # (FILE [, OVERRIDES, SKIP]) -> {SCRIPT => [LINE, RUN, OWNERS]}, as names_of, for what it loads
+  my ($f, $ov, $skip) = @_;
   my $okey = $ov ? join(",", sort grep { $ov->{$_} } keys %$ov) : "";
   my $ckey = "$f\0$okey";
+  $ckey .= "\0" . join(",", sort keys %$skip) if $skip;
   return $loads{$ckey} if $loads{$ckey};
   my %r;
   my @l = split /\n/, raw($f);
@@ -3389,6 +3441,7 @@ sub loads_of {   # (FILE [, OVERRIDES]) -> {SCRIPT => [LINE, RUN, OWNERS]}, as n
     $sh_p = %eff ? sh_parse($f, \%eff) : $base;
   }
   for my $i (0 .. $#l) {
+    next if $skip && $skip->{$i};
     my $line = $l[$i];
     my @words;
     if ($f =~ /\.sh\z/) {
@@ -3500,6 +3553,7 @@ for my $h (@members) {
     my $nm = names_of($x, $h, \@prog);
     for my $z (sort keys %$nm) { next if exists $par{$z}; $par{$z} = [$x, "names", @{$nm->{$z}}]; push @named, $z }
   }
+  my $skip = $par{"tools/test-run.sh"} ? unused_runner_loads(\@prog) : undef;
   my %named_ov;
   my $n_changed = 1;
   while ($n_changed) {
@@ -3512,7 +3566,8 @@ for my $h (@members) {
           if (!$named_ov{$fn}) { $named_ov{$fn} = 1; $n_changed = 1 }
         }
       }
-      my $ld = loads_of($named[$i], { %named_ov, "\0exec_stdout" => 1, "\0exec_stderr" => 1, "\0exec_any_fd" => 1 });
+      my $ld = loads_of($named[$i], { %named_ov, "\0exec_stdout" => 1, "\0exec_stderr" => 1, "\0exec_any_fd" => 1 },
+        $named[$i] eq "tools/test-run.sh" ? $skip : undef);
       for my $l (sort keys %$ld) { next if exists $par{$l}; $par{$l} = [$named[$i], "loads", @{$ld->{$l}}]; push @named, $l; $n_changed = 1 }
     }
   }

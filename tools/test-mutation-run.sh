@@ -20,6 +20,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/harness-support.sh"
+. "$root/scripts/fake-dune-prelude.sh"
 subject=
 harness_own_option --subject subject 'a file'
 harness_args "$@"
@@ -1405,7 +1406,7 @@ leg_22() {
 self=$fixture/self
 rm -rf "$self"
 mkdir -p "$self/tools" "$self/scripts"
-cp "$root/scripts/harness-support.sh" "$self/scripts/"
+cp "$root/scripts/harness-support.sh" "$root/scripts/fake-dune-prelude.sh" "$self/scripts/"
 cp "$mutation_subject" "$self/tools/mutation-run.sh"
 cp "$mutation_pl_subject" "$self/tools/mutation-run.pl"
 cp "$root/tools/mutant.sh" "$root/tools/test-run.sh" "$self/tools/"

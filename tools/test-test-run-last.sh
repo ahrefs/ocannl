@@ -1459,7 +1459,7 @@ leg_102b() {
   harness_git -C "$foreign" update-ref refs/heads/selected "$other"
 
   cp "$SELF" "$HERE/test-test-run-common.sh" "$HERE/test-test-run.sh" "$JOBS_SRC" "$SWEEP_SRC" "$target/tools/"
-  cp "$HERE/../scripts/harness-support.sh" "$GROUP_SRC" "$HOOK_SRC" "$target/scripts/"
+  cp "$HERE/../scripts/harness-support.sh" "$HERE/../scripts/fake-dune-prelude.sh" "$GROUP_SRC" "$HOOK_SRC" "$target/scripts/"
   member=$target/tools/${SELF##*/}
   probe_member=$target/tools/test-test-run-revprobe.sh
   cat >"$probe_member" <<'REVPROBE_MEMBER'

@@ -133,6 +133,7 @@ SWEEP_SRC="$HERE/sweep.sh"
 [ -f "$HOOK_SRC" ] || { echo "no $HOOK_SRC" >&2; exit 2; }
 [ -f "$SWEEP_SRC" ] || { echo "no $SWEEP_SRC" >&2; exit 2; }
 
+. "$HERE/../scripts/fake-dune-prelude.sh" || exit 2
 harness_scratch "test-test-run"
 harness_fake_dune_prelude || { echo "cannot write fake-dune prelude under $TMP" >&2; exit 2; }
 if [ -n "$subject_rev" ]; then

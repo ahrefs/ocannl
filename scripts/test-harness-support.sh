@@ -12,6 +12,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/harness-support.sh"
+. "$HERE/fake-dune-prelude.sh"
 harness_args "$@"
 harness_scratch harness-support
 cat >"$TMP/probe.sh" <<'PROBE'
@@ -1048,13 +1049,14 @@ report "$([ -z "$prelude_detail" ]; echo $?)" \
   'fake-dune prelude recognises runner own_trace/boundary words and rejects copies or non-runner traces' \
   "$prelude_detail"
 
-# Negative control: mutating own_trace in harness-support.sh to accept any
+# Negative control: mutating own_trace in fake-dune-prelude.sh to accept any
 # --trace-file= causes the fake to falsely strip a non-runner trace at $2.
-loose_support=$(mutant loose-own-trace '
+prelude_src=$HERE/fake-dune-prelude.sh
+loose_support=$(SRC=$prelude_src mutant loose-own-trace '
   /^own_trace\(\) \{/ { in_fn = 1; print "own_trace() { case ${1:-} in --trace-file=*) return 0 ;; *) return 1 ;; esac; }"; next }
   in_fn && /^\}$/ { in_fn = 0; next }
   !in_fn { print }') || loose_support=
-if [ -z "$loose_support" ] || cmp -s "$loose_support" "$SRC"; then
+if [ -z "$loose_support" ] || cmp -s "$loose_support" "$prelude_src"; then
   report 1 'control: loose own_trace mutant builds' 'mutant did not rewrite own_trace'
 else
   loose_got=$( (
@@ -1075,6 +1077,7 @@ cat >"$TMP/argv-assert.sh" <<'EOF'
 #!/usr/bin/env bash
 set -u
 . "$SUPPORT"
+. "${SUPPORT%/*}/fake-dune-prelude.sh"
 harness_args "$@"
 harness_scratch argv-assert
 sample=$'build -j 2 --trace-file=/a/b * [x] @cheap\nruntest --only=foo\r\nexec\v--vt\f--ff'
