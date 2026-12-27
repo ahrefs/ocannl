@@ -71,7 +71,7 @@ Expected loss: 9 + 8 + 7 + 6 = 30
 Expected input gradients: 1 at argmax positions, 0 elsewhere
 Expected kernel gradients: all 1s (each position is argmax once)
 
-HERE: test/einsum/test_tropical_kernel.ml:145:21
+HERE: test/einsum/test_tropical_kernel.ml:147:21
 ┌────────────────────────┐
 │[11]: =>_loss shape 0:1 │
 │┌┬─────────┐            │
@@ -88,7 +88,7 @@ HERE: test/einsum/test_tropical_kernel.ml:145:21
 │││ 1.00 │                            │
 │└┴──────┘                            │
 └─────────────────────────────────────┘
-HERE: test/einsum/test_tropical_kernel.ml:146:21
+HERE: test/einsum/test_tropical_kernel.ml:148:21
 ┌─────────────────────────┐
 │[0]: x shape 0:4,1:4,2:1 │
 │┌──────┬──────┐          │
@@ -141,7 +141,7 @@ HERE: test/einsum/test_tropical_kernel.ml:146:21
 ││      │ 0.00 │                 │
 │└──────┴──────┘                 │
 └────────────────────────────────┘
-HERE: test/einsum/test_tropical_kernel.ml:147:21
+HERE: test/einsum/test_tropical_kernel.ml:149:21
 ┌─────────────────────┐
 │[2]: k shape 0:2,1:2 │
 │┌──────┬────────────┐│
@@ -176,7 +176,7 @@ Expected input gradients:
   0 elsewhere
 Expected kernel gradients: [[0,0],[0,4]] - only (1,1) was argmax
 
-HERE: test/einsum/test_tropical_kernel.ml:213:21
+HERE: test/einsum/test_tropical_kernel.ml:214:21
 ┌────────────────────────┐
 │[11]: =>_loss shape 0:1 │
 │┌┬─────────┐            │
@@ -193,7 +193,7 @@ HERE: test/einsum/test_tropical_kernel.ml:213:21
 │││ 1.00 │                            │
 │└┴──────┘                            │
 └─────────────────────────────────────┘
-HERE: test/einsum/test_tropical_kernel.ml:214:21
+HERE: test/einsum/test_tropical_kernel.ml:215:21
 ┌─────────────────────────┐
 │[0]: x shape 0:4,1:4,2:1 │
 │┌──────┬──────┐          │
@@ -246,7 +246,7 @@ HERE: test/einsum/test_tropical_kernel.ml:214:21
 ││      │ 1.00 │                 │
 │└──────┴──────┘                 │
 └────────────────────────────────┘
-HERE: test/einsum/test_tropical_kernel.ml:215:21
+HERE: test/einsum/test_tropical_kernel.ml:216:21
 ┌────────────────────────┐
 │[2]: k shape 0:2,1:2    │
 │┌──────┬───────────────┐│

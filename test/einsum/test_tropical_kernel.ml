@@ -78,6 +78,9 @@ let test_tropical_kernel_forward () =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx output;
   printf "\n%!"
 
+let stored_requests nodes =
+  List.concat_map nodes ~f:(fun node -> [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+
 let check_values ctx label node expected =
   (* An unrun context has no result to compare. Report it under the same value claim. *)
   let actual = if Context.is_initialized ctx node then Context.get_values ctx node else [||] in
@@ -128,8 +131,7 @@ let test_tropical_kernel_backprop_zero_kernel () =
   let kernel_grad = (Option.value_exn ~here:[%here] kernel.diff).grad in
   let loss_grad = (Option.value_exn ~here:[%here] loss.diff).grad in
   let requests =
-    List.concat_map [ loss_grad; input.value; input_grad; kernel.value; kernel_grad ]
-      ~f:(fun node -> [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+    stored_requests [ loss_grad; input.value; input_grad; kernel.value; kernel_grad ]
   in
   let ctx = Train.update_once ~requests ~output_cd_file:false initial_ctx loss in
 
@@ -194,8 +196,7 @@ let test_tropical_kernel_backprop_nonzero_kernel () =
   let kernel_grad = (Option.value_exn ~here:[%here] kernel.diff).grad in
   let loss_grad = (Option.value_exn ~here:[%here] loss.diff).grad in
   let requests =
-    List.concat_map [ loss_grad; input.value; input_grad; kernel.value; kernel_grad ]
-      ~f:(fun node -> [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+    stored_requests [ loss_grad; input.value; input_grad; kernel.value; kernel_grad ]
   in
   let ctx = Train.update_once ~requests ~output_cd_file:false ctx loss in
 

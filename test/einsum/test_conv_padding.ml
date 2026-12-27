@@ -186,7 +186,7 @@ let test_conv2d_stride_without_padding_backprop () =
   let bias_grad = param_grad "bias" and kernel_grad = param_grad "kernel" in
   let loss_grad = grad_of loss in
   let requests =
-    List.concat_map [ loss_grad; input.value; bias_grad; kernel_grad ] ~f:(fun node ->
+    List.concat_map [ loss_grad; bias_grad; kernel_grad ] ~f:(fun node ->
         [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
   in
   let ctx = Train.update_once ~requests ~output_cd_file:false ctx loss in
@@ -201,18 +201,18 @@ let test_conv2d_stride_without_padding_backprop () =
     (Context.get_value ctx loss.value [| 0 |]);
   printf "Loss gradient: %s\n%!" (Float.to_string (Context.get_value ctx loss_grad [| 0 |]));
 
-  let input_values = Context.get_values ctx input.value in
   (* Each output contributes 1 to its bias and the corresponding input cell to its kernel gradient.
-     Kernel storage orders output channels before the input axes kh, kw and ic. *)
+     Kernel storage orders output channels before the input axes kh, kw and ic. Use the fixture's
+     row-major range so a bad input fetch cannot also change the expected gradient. *)
   let expected_at_offset kh kw =
-    let total = ref 0. in
+    let total = ref 0 in
     for oh = 0 to output_size - 1 do
       for ow = 0 to output_size - 1 do
         let row = (stride * oh) + kh and col = (stride * ow) + kw in
-        total := !total +. input_values.((row * input_size) + col)
+        total := !total + (row * input_size) + col
       done
     done;
-    !total
+    Float.of_int !total
   in
   let expected_channel =
     List.init kernel_size ~f:(fun kh -> Array.init kernel_size ~f:(expected_at_offset kh))
