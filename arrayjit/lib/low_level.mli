@@ -41,6 +41,11 @@ include module type of struct
   end
   with module For_low_level := Ll_scope.For_low_level
 
+include module type of struct
+    include Ll_cse
+  end
+  with module For_low_level := Ll_cse.For_low_level
+
 type read_charge = {
   loads : Set.M(Tnode).t;  (** Contributors loaded whichever way the selects below go. *)
   sites : Set.M(Read_site).t Map.M(Tnode).t;
@@ -1048,17 +1053,6 @@ val rewrite_one_hot_reductions : ?static_indices:Indexing.static_symbol list -> 
 
     Unmatched or unsupported reductions are left unchanged. Called internally by [optimize] between
     [simplify_llc] and [eliminate_common_subexpressions]; exposed for testing. *)
-
-val eliminate_common_subexpressions : t -> t
-(** Eliminates common subexpressions within each statement's scalar expression tree. Replaces
-    duplicate [Local_scope] nodes (structurally identical modulo [scope_id]) with [Get_local]
-    references to the first occurrence. Called internally by [optimize]; exposed for testing. *)
-
-val hoist_cross_statement_cse : t -> t
-(** Hoists shared [Local_scope] computations from sibling statements to the enclosing scope. When
-    two or more sibling statements share an alpha-equivalent [Local_scope] node, the computation is
-    extracted as a [Declare_local] + body preceding the first user, and all occurrences are replaced
-    with [Get_local]. *)
 
 val alias_eligible : sealed_routine -> Tnode.t -> bool
 (** gh-ocannl-489: whether the liveness planner may give the node bytes another node of the routine
