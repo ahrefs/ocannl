@@ -52,6 +52,7 @@ set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
 self_check=0
 if [ "${1:-}" = --self-check ]; then self_check=1; shift; fi
+harness_keep_env OCANNL_TOOL_AFFECTED_CONTROLS
 harness_args "$@"
 HERE=$(cd "$(dirname "$0")" && pwd)
 command -v dune >/dev/null 2>&1 || . "$HERE/opam-env.sh"

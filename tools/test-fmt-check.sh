@@ -16,9 +16,6 @@ harness_args "$@"
 harness_require perl
 harness_scratch fmt-check
 fixture_dir=$TMP
-# Isolate from inherited OCANNL_* gate settings (e.g. OCANNL_TOOL_FMT_CHECK_ODOC=0,
-# OCANNL_TOOL_FMT_CHECK_SCANS=0) and alternate Dune build directories.
-harness_scrub_ocannl_env
 unset DUNE_BUILD_DIR
 # No leg reaches this host's fleet: the default command's slot (gh-ocannl-1519) is driven by
 # the fake fleet-worker.sh below, and every other leg runs with the fleet turned off.

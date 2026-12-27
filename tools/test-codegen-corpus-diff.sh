@@ -63,9 +63,6 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
   GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
-# Sweep ambient OCANNL_* settings (except harness-support's own OCANNL_TOOL_HARNESS_*) so the
-# planted fixture controls never inherit caller settings they need to vary.
-harness_scrub_ocannl_env
 
 R=$TMP/repo
 mkdir -p "$R/emit" "$R/test/operations" "$TMP/subject-tmp"

@@ -26,6 +26,7 @@
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$here/../scripts/harness-support.sh"
+harness_keep_env OCANNL_TOOL_SWEEP_WAKE_LAB
 harness_args "$@"
 harness_require python3 perl
 harness_scratch test-check-box
