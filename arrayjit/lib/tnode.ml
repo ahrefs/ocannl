@@ -21,6 +21,10 @@ let request_to_string = function
   | Footprint -> "footprint"
   | Require_virtual -> "require_virtual"
 
+let requests_phrase requests =
+  let pairs = List.map requests ~f:(fun r -> "(tn, " ^ Sexp.to_string (sexp_of_request r) ^ ")") in
+  "~requests:[ " ^ String.concat ~sep:"; " pairs ^ " ]"
+
 module Search_request = struct
   type t = Materialize | Inline | Footprint [@@deriving sexp, compare, equal]
 

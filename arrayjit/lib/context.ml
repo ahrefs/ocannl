@@ -2307,7 +2307,7 @@ let stored_component_total ctx =
 let local_placement ctx (tn : Tn.t) : Tn.provenance option =
   match Tn.Placements.get (placements ctx) tn with Some (Tn.Local, prov) -> Some prov | _ -> None
 
-let refuse_local ~fn ctx (tn : Tn.t) prov =
+let refuse_local ~fn ~request ctx (tn : Tn.t) prov =
   (* gh-ocannl-609: when the decision began as a heuristic cap, materializing is not the only remedy
      -- raising the cap can leave the node virtual and pay recompute instead of memory. The
      provenance is what distinguishes that situation, so the message names the setting rather than
@@ -2333,11 +2333,10 @@ let refuse_local ~fn ctx (tn : Tn.t) prov =
        (Stdlib.Format.asprintf
           "Context.%s: node %a is placed Local in this context's lineage (provenance %s): \
            routine-scoped scratch with no context buffer, so host access to it cannot observe (or \
-           reach) what the routines compute. Request materialization -- e.g. \
-           Train.set_materialized, Context.decide_materialized, or Tnode.set_observable -- before \
-           the first routine using the node is compiled.%s Backend: %s"
-          fn Tn.Debug_name.pp (Tn.debug_name tn) (Tn.provenance_to_string prov) alternative
-          (backend_name ctx))
+           reach) what the routines compute. Pass %s for this node to the producing compile.%s \
+           Backend: %s"
+          fn Tn.Debug_name.pp (Tn.debug_name tn) (Tn.provenance_to_string prov)
+          (Tn.requests_phrase [ request ]) alternative (backend_name ctx))
 
 (* {2 Observability (gh-ocannl-777)}
 
@@ -2464,8 +2463,6 @@ let slice_alias ctx tn =
   check_node_valid tn;
   Tn.Placements.alias_of_open (placements ctx) tn
 
-let strict_observation_requests () = Utils.registered_flag ~arg_name:"strict_observation_requests"
-
 let copy_source_authorized src (tn : Tn.t) : bool =
   let intrinsic =
     match Tn.kind tn with
@@ -2514,8 +2511,7 @@ let observability ctx (tn : Tn.t) : observability =
   check_node_valid tn;
   match raw_observability ctx tn with
   | (Stored | Recomputable) as obs ->
-      if strict_observation_requests () && not (copy_source_authorized ctx tn) then Not_observed
-      else obs
+      if not (copy_source_authorized ctx tn) then Not_observed else obs
   | other -> other
 
 let path_to_string path =
@@ -2577,7 +2573,10 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
   | Unobservable_local [ _ ] ->
       (* The root itself is Local: [to_host] reports it through [refuse_local], with its provenance
          and the cap advice. *)
-      Some (Printf.sprintf "node %s is placed Local (routine-scoped scratch)" name)
+      Some
+        (Printf.sprintf
+           "node %s is placed Local (routine-scoped scratch). Pass %s to its producing compile."
+           name (Tn.requests_phrase [ Observe ]))
   | Unobservable_local path ->
       let local = List.last_exn path in
       let prov =
@@ -2589,11 +2588,13 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
         (Stdlib.Format.asprintf
            "node %s is virtual, and recomputing it reads %a, which this lineage placed Local \
             (provenance %s): routine-scoped scratch, kept by no routine, so %s cannot be observed \
-            (dependency path %s). Materialize %a -- e.g. Train.set_materialized or \
-            Context.decide_materialized -- before the first routine using it is compiled, or \
-            materialize %s itself."
+            (dependency path %s). Pass %s for %a and %s for %s to their producing compiles, or \
+            pass %s for %s itself."
            name Tn.Debug_name.pp (Tn.debug_name local) prov name (path_to_string path)
-           Tn.Debug_name.pp (Tn.debug_name local) name)
+           (Tn.requests_phrase [ Materialize ])
+           Tn.Debug_name.pp (Tn.debug_name local) (Tn.requests_phrase [ Observe ]) name
+           (Tn.requests_phrase [ Materialize; Observe ])
+           name)
   | Unobservable_aliased path ->
       let victim = List.last_exn path in
       let victim_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name victim) in
@@ -2602,31 +2603,33 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
            "%s: tensor node %s was buffer-aliased by the liveness memory planner (config \
             buffer_aliasing): its buffer is shared with other nodes and its values are not \
             preserved past its last read within the routine that computes it (dependency path %s). \
-            Mark %s observable (Tnode.set_observable) before compiling that routine, or disable \
-            buffer_aliasing."
+            Pass %s for %s to the producing compile."
            (if Tn.equal victim tn then "node " ^ name ^ " cannot be read"
             else "node " ^ name ^ " is virtual, and recomputing it reads " ^ victim_name)
-           victim_name (path_to_string path) victim_name)
+           victim_name (path_to_string path) (Tn.requests_phrase [ Observe ])
+           (if Tn.equal victim tn then name else victim_name ^ " and for " ^ name))
   | Unobservable_merge path ->
       Some
         (Stdlib.Format.asprintf
            "node %s is virtual, and recomputing it replays a read of a merge buffer (in the stored \
             computation of %a, dependency path %s): merge-buffer contents are transient to the \
-            routine receiving the transfer, so %s cannot be observed by recomputation. Materialize \
-            %s to observe it."
+            routine receiving the transfer, so %s cannot be observed by recomputation. Pass %s to \
+            its producing compile."
            name Tn.Debug_name.pp
            (Tn.debug_name (List.last_exn path))
-           (path_to_string path) name name)
+           (path_to_string path) name
+           (Tn.requests_phrase [ Materialize; Observe ]))
   | Launch_bound (path, syms) ->
       Some
         (Printf.sprintf
            "node %s is virtual, and its stored computation (dependency path %s) depends on the \
             launch index %s, whose value is bound only for a launch of the routine that stored it: \
-            a host read has no binding to supply, so %s cannot be observed by recomputation. \
-            Materialize %s to observe it."
+            a host read has no binding to supply, so %s cannot be observed by recomputation. Pass \
+            %s to its producing compile."
            name (path_to_string path)
            (String.concat ~sep:", " (List.map syms ~f:Idx.symbol_ident))
-           name name)
+           name
+           (Tn.requests_phrase [ Materialize; Observe ]))
   | Slice_view parent ->
       Some
         (Stdlib.Format.asprintf "node %s is an @| slice view; read its parent %a instead" name
@@ -2641,11 +2644,9 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
   | Not_observed ->
       Some
         (Printf.sprintf
-           "node %s was not requested as observable in its producing compile \
-            (strict_observation_requests=true): attach (%s, Tnode.Observe) to the producing \
-            computation (or pass ~requests:[(%s, Tnode.Observe)] to Context.compile), or copy from \
-            an authorized source"
-           name name name)
+           "node %s was not requested as observable in its producing compile. Pass %s to that \
+            compile, or copy from an authorized source."
+           name (Tn.requests_phrase [ Observe ]))
 
 (* A deep copy of a host [Ndarray] (same precision, dims, and layout). Used so reads of shared
    initialization buffers hand the caller a private buffer it may mutate. *)
@@ -3088,7 +3089,8 @@ let to_host_with_obs ~fn ctx (tn : Tn.t) (obs : observability) : Nd.t =
       (* A [Local] node's own buffer, if the context has one at all, holds only what a host write
          put there, and its host-init data predates every run -- neither is what the routines
          computed. *)
-      refuse_local ~fn ctx tn (Option.value_exn ~here:[%here] (local_placement ctx tn))
+      refuse_local ~fn ~request:Observe ctx tn
+        (Option.value_exn ~here:[%here] (local_placement ctx tn))
   | Needs_context _ | Not_computed ->
       refuse
         (Stdlib.Format.asprintf "node %a is not present in context: %s" Tn.Debug_name.pp
@@ -3290,7 +3292,7 @@ let upload ?persist ?(authorize = true) ctx (tn : Tn.t) (nd : Nd.t) : t =
      so the upload is silently lost either way; refusing here is also what keeps the context from
      acquiring a buffer for a node with no observable buffer, which is what made the later read look
      legitimate. *)
-  Option.iter (local_placement ctx tn) ~f:(refuse_local ~fn:"from_host" ctx tn);
+  Option.iter (local_placement ctx tn) ~f:(refuse_local ~fn:"from_host" ~request:Materialize ctx tn);
   (* Interval analysis, Phase B: a host write acts as a writer around the bounds-settlement point --
      pre-settlement it proposes the scanned [min, max] into the node's bounds candidate,
      post-settlement it validates against the settled bounds (or raises). See
@@ -3426,15 +3428,14 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
      merge-buffer fill writes the transient slab, not the node. *)
   (match into_merge_buffer with
   | BI.No ->
-      if strict_observation_requests () && not authorized then
+      if not authorized then
         raise
         @@ Utils.User_error
              (Stdlib.Format.asprintf
-                "Context.copy: source node %a was not authorized for host or cross-context copy \
-                 (strict_observation_requests=true): attach (%a, Tnode.Observe) to its producing \
-                 compile, upload it via Context.from_host/set_values, or copy from an authorized \
-                 source (backend %s)"
-                Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
+                "Context.copy: source node %a was not authorized for host or cross-context copy. \
+                 Pass %s to its producing compile, upload it via Context.from_host/set_values, or \
+                 copy from an authorized source (backend %s)"
+                Tn.Debug_name.pp (Tn.debug_name tn) (Tn.requests_phrase [ Observe ])
                 (backend_name src));
       check_copy_lasts ~src ~dst tn;
       check_slice_buffer ~fn:"copy" (placements dst) tn

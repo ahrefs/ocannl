@@ -148,9 +148,12 @@ let () =
   p "sink: never-reaccessed zero stays in place"
     (match result with LL.Zero_out a1 :: _ -> Tn.equal a1 a | _ -> false)
 
-(* An Observe request would itself exclude the node from reuse. Compare the same unobserved buffers
-   under both planners and allow a permissive read only to probe the alias guard. *)
-let inspect_unobserved f = Utils.with_stated_config [ ("strict_observation_requests", "false") ] f
+(* Observe would exclude these intermediates from reuse, so both planners see the same unobserved
+   nodes. Only a dedicated buffer reaches the authorization check. *)
+let dedicated ctx tn =
+  match (Tn.Placements.get (Context.placements ctx) tn, Context.observability ctx tn) with
+  | Some (On_device, _), Not_observed -> true
+  | _ -> false
 
 (* A chain of materialized unobservable intermediates: h1 dies once h2 is computed, so h1/h3 (and
    h2/h4) can share bytes under the planner. The links are matmuls, not elementwise maps, on
@@ -195,6 +198,10 @@ let chain_phase ~label () =
   let read name (t : Tensor.t) =
     match Context.get_values ctx t.Tensor.value with
     | (_ : float array) -> printf "%s: read %s: ok\n" label name
+    | exception Utils.User_error msg
+      when String.is_substring msg ~substring:(Tn.requests_phrase [ Observe ])
+           && not (String.is_substring msg ~substring:"buffer-aliased") ->
+        pf "%s: %s has dedicated unobserved storage" label name (dedicated ctx t.value)
     | exception Utils.User_error msg when String.is_substring msg ~substring:"buffer-aliased" ->
         printf "%s: read %s: raises buffer-aliased\n" label name;
         (* gh-ocannl-777: the query answers the same without attempting the read. *)
@@ -203,9 +210,8 @@ let chain_phase ~label () =
           | Unobservable_aliased [ v ] -> Tn.equal v t.Tensor.value
           | _ -> false)
   in
-  inspect_unobserved (fun () ->
-      read "h1" h1;
-      read "h4" h4);
+  read "h1" h1;
+  read "h4" h4;
   read "out" out;
   let out_v = Context.get_values ctx out.Tensor.value in
   (out_v.(0), mem_delta)
@@ -340,7 +346,7 @@ let () =
   let width = 16 in
   let exact = Array.equal Float.equal in
   let expected bias = Array.init width ~f:(fun i -> Float.of_int (width + i) +. bias) in
-  let run ~name ~aliasing =
+  let run ~name ~aliasing ~observe =
     Unix.putenv "OCANNL_BUFFER_ALIASING" (Bool.to_string aliasing);
     Tensor.unsafe_reinitialize ();
     let batch, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
@@ -357,12 +363,13 @@ let () =
     let ctx, routine =
       Context.compile
         ~requests:
-          [
-            (slice_parent.Tensor.value, Ir.Tnode.Require_virtual);
-            (copied.Tensor.value, Ir.Tnode.Materialize);
-            (slice_reader.Tensor.value, Ir.Tnode.Materialize);
-            (slice_late.Tensor.value, Ir.Tnode.Materialize);
-          ]
+          ([
+             (slice_parent.Tensor.value, Ir.Tnode.Require_virtual);
+             (copied.Tensor.value, Ir.Tnode.Materialize);
+             (slice_reader.Tensor.value, Ir.Tnode.Materialize);
+             (slice_late.Tensor.value, Ir.Tnode.Materialize);
+           ]
+          @ if observe then [ (copied.Tensor.value, Observe) ] else [])
         ~name ~kernels_transform:cut_producers (Context.auto ()) (Train.forward slice_out) bindings
     in
     IDX.find_exn routine.Context.bindings batch := 1;
@@ -387,18 +394,26 @@ let () =
         (match Context.get_values ctx slice with
         | _ -> false
         | exception Utils.User_error msg -> String.is_substring msg ~substring:"buffer-aliased"))
+    else if observe then (
+      p "slice: dedicated storage is classified stored"
+        (match Context.observability ctx slice with Stored -> true | _ -> false);
+      p "slice: host read returns the selected row"
+        (exact (Context.get_values ctx slice) (expected 1.)))
     else
-      inspect_unobserved (fun () ->
-          p "slice: dedicated storage is classified stored"
-            (match Context.observability ctx slice with Stored -> true | _ -> false);
-          p "slice: host read returns the selected row"
-            (exact (Context.get_values ctx slice) (expected 1.)));
+      p "slice: dedicated storage still requires observation"
+        (dedicated ctx slice
+        &&
+        match Context.get_values ctx slice with
+        | _ -> false
+        | exception Utils.User_error msg ->
+            String.is_substring msg ~substring:(Tn.requests_phrase [ Observe ]));
     Context.get_values ctx slice_out.Tensor.value
   in
-  let reference = run ~name:"buffer_alias_slice_reference" ~aliasing:false in
-  let result = run ~name:"buffer_alias_slice" ~aliasing:true in
+  let observed = run ~name:"buffer_alias_slice_observed" ~aliasing:false ~observe:true in
+  let reference = run ~name:"buffer_alias_slice_reference" ~aliasing:false ~observe:false in
+  let result = run ~name:"buffer_alias_slice" ~aliasing:true ~observe:false in
   p "slice: forward result matches the dedicated run and the closed form"
-    (exact result reference && exact result (expected 71.))
+    (exact result reference && exact reference observed && exact result (expected 71.))
 
 let () =
   let open Ll_test in
@@ -595,15 +610,11 @@ let () =
       let ctx, early, dep, tap, out, _ = run_case ~name ~aliasing ~shield ~stored:false in
       p
         (name ^ ": the upstream buffer has the expected aliasing")
-        (match inspect_unobserved (fun () -> Context.observability ctx early) with
+        (match Context.observability ctx early with
         | Unobservable_aliased [ v ] -> shield && aliasing && Tn.equal v early
-        | Stored -> not (shield && aliasing)
+        | Not_observed -> (not (shield && aliasing)) && dedicated ctx early
         | _ -> false);
-      if shield then
-        p (name ^ ": the shield is stored")
-          (match inspect_unobserved (fun () -> Context.observability ctx dep) with
-          | Stored -> true
-          | _ -> false);
+      if shield then p (name ^ ": the shield is stored") (dedicated ctx dep);
       p
         (name ^ ": the forward output matches the materialized run")
         (exact (Context.get_values ctx out) ref_out);
@@ -624,10 +635,10 @@ let () =
             false))
 
 (* --- Strict mode + buffer_aliasing=true: Unobservable_aliased precedence over Not_observed, and
-   comp-level Observe disabling aliasing and authorizing strict readback --- *)
+   comp-level Observe disabling aliasing and authorizing readback --- *)
 let () =
   Utils.with_stated_config
-    [ ("buffer_aliasing", "true"); ("strict_observation_requests", "true") ]
+    [ ("buffer_aliasing", "true") ]
     (fun () ->
       let width = 8192 in
       let make_chain ~name ~observe_early =
@@ -663,20 +674,18 @@ let () =
         make_chain ~name:"ba_strict_unobs" ~observe_early:false
       in
       let ctx_obs, early_obs, out_obs = make_chain ~name:"ba_strict_obs" ~observe_early:true in
-      p
-        "strict+aliasing: Materialize-only aliased early reports Unobservable_aliased, not \
-         Not_observed"
+      p "aliasing: Materialize-only aliased early reports Unobservable_aliased, not Not_observed"
         (match Context.observability ctx_unobs early_unobs.value with
         | Context.Unobservable_aliased [ v ] -> Tn.equal v early_unobs.value
         | _ -> false);
-      p "strict+aliasing: Observe on early disables aliasing and authorizes strict Stored readback"
+      p "aliasing: Observe on early disables aliasing and authorizes strict Stored readback"
         ((match Context.observability ctx_obs early_obs.value with
            | Context.Stored -> true
            | _ -> false)
         && Array.equal Float.equal
              (Context.get_values ctx_obs early_obs.value)
              (Array.init width ~f:(fun i -> Float.of_int (i + 2))));
-      p "strict+aliasing: both arms produce exact output"
+      p "aliasing: both arms produce exact output"
         (let want = Array.init width ~f:(fun i -> Float.of_int (i + 11)) in
          Array.equal Float.equal (Context.get_values ctx_unobs out_unobs.value) want
          && Array.equal Float.equal (Context.get_values ctx_obs out_obs.value) want))

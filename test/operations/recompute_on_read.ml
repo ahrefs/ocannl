@@ -188,93 +188,89 @@ let () =
       p "reading e, which embeds a launch index, is refused, naming the index"
         (says msg [ "launch index"; Ir.Indexing.symbol_ident k.Ir.Indexing.static_symbol ])
 
-(* --- Observe vs Materialize semantics under strict_observation_requests=true --- *)
+(* --- Observe vs Materialize semantics --- *)
 let () =
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      let build_arm ~name ~v_requests =
-        let x =
-          Operation.init ~mutable_:true ~l:("ror_strict_x_" ^ name) ~prec:Ir.Ops.single
-            ~o:[ rows; cols ]
-            ~f:(function [| i; j |] -> x_values.((i * cols) + j) | _ -> assert false)
-            ~grad_spec:Tensor.Prohibit_grad ()
-        in
-        let%op v = (x *. 0.5) + x in
-        let%op out = v *. 2 in
-        let comp = Tensor.consume_forward_code out in
-        let requests =
-          List.map v_requests ~f:(fun r -> (v.value, r))
-          @ [ (out.value, Tn.Materialize); (out.value, Tn.Observe) ]
-        in
-        let ctx, routine = Context.compile ~name (Context.auto ()) comp IDX.empty ~requests in
-        let ctx = Context.run ctx routine in
-        (ctx, x, v, out)
-      in
-      let expected_orig = Array.map x_values ~f:(fun a -> 1.5 *. a) in
-      let expected_mut = Array.map x_values' ~f:(fun a -> 1.5 *. a) in
-      (* Arm 1: Observe only -> stays Virtual, Recomputable, replays mutated x. *)
-      let obs_ctx, obs_x, obs_v, _ = build_arm ~name:"ror_strict_obs" ~v_requests:[ Tn.Observe ] in
-      p "strict Observe-only: v stays Virtual and Recomputable"
-        (is_mode Tn.Virtual obs_ctx obs_v
-        &&
-        match Context.observability obs_ctx obs_v.value with
-        | Context.Recomputable -> true
-        | _ -> false);
-      p_all2 "strict Observe-only: v replays initial 1.5 x"
-        (Context.get_values obs_ctx obs_v.value)
-        expected_orig ~f:Float.equal;
-      let obs_ctx' = Context.set_values obs_ctx obs_x.value x_values' in
-      p_all2 "strict Observe-only: v replays mutated 1.5 x' after leaf write"
-        (Context.get_values obs_ctx' obs_v.value)
-        expected_mut ~f:Float.equal;
-      (* Arm 2: Observe + Materialize -> On_device, Stored, retains original snapshot after
-         mutation. *)
-      let om_ctx, om_x, om_v, _ =
-        build_arm ~name:"ror_strict_obs_mat" ~v_requests:[ Tn.Observe; Tn.Materialize ]
-      in
-      p "strict Observe+Materialize: v is On_device and Stored"
-        (is_mode Tn.On_device om_ctx om_v && Context.mem om_ctx om_v.value
-        && match Context.observability om_ctx om_v.value with Context.Stored -> true | _ -> false);
-      let om_ctx' = Context.set_values om_ctx om_x.value x_values' in
-      p_all2 "strict Observe+Materialize: v retains original snapshot after leaf write"
-        (Context.get_values om_ctx' om_v.value)
-        expected_orig ~f:Float.equal;
-      (* Arm 3: Materialize only -> On_device, Not_observed, refuses strict inspection. *)
-      let mat_ctx, _, mat_v, mat_out =
-        build_arm ~name:"ror_strict_mat_only" ~v_requests:[ Tn.Materialize ]
-      in
-      p "strict Materialize-only: v is On_device with a buffer yet Not_observed"
-        (is_mode Tn.On_device mat_ctx mat_v
-        && Context.mem mat_ctx mat_v.value
-        &&
-        match Context.observability mat_ctx mat_v.value with
-        | Context.Not_observed -> true
-        | _ -> false);
-      p "strict Materialize-only: get_values on v is refused"
-        (Option.is_some (refusal (fun () -> Context.get_values mat_ctx mat_v.value)));
-      p_all2 "strict Materialize-only: observed out still reads back 3 x"
-        (Context.get_values mat_ctx mat_out.value)
-        (Array.map x_values ~f:(fun a -> 3. *. a))
-        ~f:Float.equal;
-      (* Arm 4: Materialize on a literal overrides Effectively_constant. *)
-      let lit = TDSL.number ~label:[ "ror_strict_lit" ] 3.5 in
-      let%op lit_out = lit + 1.5 in
-      let lit_ctx, lit_r =
-        Context.compile ~name:"ror_strict_lit_mat" (Context.auto ())
-          (Tensor.consume_forward_code lit_out)
-          IDX.empty
-          ~requests:
-            [
-              (lit.value, Tn.Materialize);
-              (lit.value, Tn.Observe);
-              (lit_out.value, Tn.Materialize);
-              (lit_out.value, Tn.Observe);
-            ]
-      in
-      let lit_ctx = Context.run lit_ctx lit_r in
-      p "strict Materialize on a literal seals On_device with a device buffer"
-        (is_mode Tn.On_device lit_ctx lit && Context.mem lit_ctx lit.value);
-      p_all2 "strict Materialize on a literal reads back exact 3.5"
-        (Context.get_values lit_ctx lit.value)
-        [| 3.5 |] ~f:Float.equal)
+  let build_arm ~name ~v_requests =
+    let x =
+      Operation.init ~mutable_:true ~l:("ror_strict_x_" ^ name) ~prec:Ir.Ops.single
+        ~o:[ rows; cols ]
+        ~f:(function [| i; j |] -> x_values.((i * cols) + j) | _ -> assert false)
+        ~grad_spec:Tensor.Prohibit_grad ()
+    in
+    let%op v = (x *. 0.5) + x in
+    let%op out = v *. 2 in
+    let comp = Tensor.consume_forward_code out in
+    let requests =
+      List.map v_requests ~f:(fun r -> (v.value, r))
+      @ [ (out.value, Tn.Materialize); (out.value, Tn.Observe) ]
+    in
+    let ctx, routine = Context.compile ~name (Context.auto ()) comp IDX.empty ~requests in
+    let ctx = Context.run ctx routine in
+    (ctx, x, v, out)
+  in
+  let expected_orig = Array.map x_values ~f:(fun a -> 1.5 *. a) in
+  let expected_mut = Array.map x_values' ~f:(fun a -> 1.5 *. a) in
+  (* Arm 1: Observe only -> stays Virtual, Recomputable, replays mutated x. *)
+  let obs_ctx, obs_x, obs_v, _ = build_arm ~name:"ror_strict_obs" ~v_requests:[ Tn.Observe ] in
+  p "Observe-only: v stays Virtual and Recomputable"
+    (is_mode Tn.Virtual obs_ctx obs_v
+    &&
+    match Context.observability obs_ctx obs_v.value with
+    | Context.Recomputable -> true
+    | _ -> false);
+  p_all2 "Observe-only: v replays initial 1.5 x"
+    (Context.get_values obs_ctx obs_v.value)
+    expected_orig ~f:Float.equal;
+  let obs_ctx' = Context.set_values obs_ctx obs_x.value x_values' in
+  p_all2 "Observe-only: v replays mutated 1.5 x' after leaf write"
+    (Context.get_values obs_ctx' obs_v.value)
+    expected_mut ~f:Float.equal;
+  (* Arm 2: Observe + Materialize -> On_device, Stored, retains original snapshot after mutation. *)
+  let om_ctx, om_x, om_v, _ =
+    build_arm ~name:"ror_strict_obs_mat" ~v_requests:[ Tn.Observe; Tn.Materialize ]
+  in
+  p "Observe+Materialize: v is On_device and Stored"
+    (is_mode Tn.On_device om_ctx om_v && Context.mem om_ctx om_v.value
+    && match Context.observability om_ctx om_v.value with Context.Stored -> true | _ -> false);
+  let om_ctx' = Context.set_values om_ctx om_x.value x_values' in
+  p_all2 "Observe+Materialize: v retains original snapshot after leaf write"
+    (Context.get_values om_ctx' om_v.value)
+    expected_orig ~f:Float.equal;
+  (* Arm 3: Materialize only -> On_device, Not_observed, refuses inspection. *)
+  let mat_ctx, _, mat_v, mat_out =
+    build_arm ~name:"ror_strict_mat_only" ~v_requests:[ Tn.Materialize ]
+  in
+  p "Materialize-only: v is On_device with a buffer yet Not_observed"
+    (is_mode Tn.On_device mat_ctx mat_v
+    && Context.mem mat_ctx mat_v.value
+    &&
+    match Context.observability mat_ctx mat_v.value with
+    | Context.Not_observed -> true
+    | _ -> false);
+  p "Materialize-only: get_values on v is refused"
+    (Option.is_some (refusal (fun () -> Context.get_values mat_ctx mat_v.value)));
+  p_all2 "Materialize-only: observed out still reads back 3 x"
+    (Context.get_values mat_ctx mat_out.value)
+    (Array.map x_values ~f:(fun a -> 3. *. a))
+    ~f:Float.equal;
+  (* Arm 4: Materialize on a literal overrides Effectively_constant. *)
+  let lit = TDSL.number ~label:[ "ror_strict_lit" ] 3.5 in
+  let%op lit_out = lit + 1.5 in
+  let lit_ctx, lit_r =
+    Context.compile ~name:"ror_strict_lit_mat" (Context.auto ())
+      (Tensor.consume_forward_code lit_out)
+      IDX.empty
+      ~requests:
+        [
+          (lit.value, Tn.Materialize);
+          (lit.value, Tn.Observe);
+          (lit_out.value, Tn.Materialize);
+          (lit_out.value, Tn.Observe);
+        ]
+  in
+  let lit_ctx = Context.run lit_ctx lit_r in
+  p "Materialize on a literal seals On_device with a device buffer"
+    (is_mode Tn.On_device lit_ctx lit && Context.mem lit_ctx lit.value);
+  p_all2 "Materialize on a literal reads back exact 3.5"
+    (Context.get_values lit_ctx lit.value)
+    [| 3.5 |] ~f:Float.equal

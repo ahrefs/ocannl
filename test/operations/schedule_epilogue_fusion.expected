@@ -14,7 +14,7 @@ staged fused shared structure as expected: true
 staged fused shared + Observe: observed accumulator stays On_device (not workgroup-shared): true
 staged fused shared + Observe: epilogue still fuses as a sibling of the fragment store-back: true
 staged fused shared + Observe: output values match two-kernel: true
-staged fused shared + Observe: accumulator is Stored under strict mode: true
+staged fused shared + Observe: accumulator is Stored: true
 staged fused shared + Observe: accumulator reads back exact matmul product: true
 fused-epilogue sketch twins seeded: true
 tuned matmul+tail matches two-kernel: true

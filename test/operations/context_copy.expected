@@ -28,16 +28,17 @@ a consumer of a superseded fill is refused, naming the fill: true
 releasing a copy's result releases its destination: true
 releasing the destination again is harmless: true
 releasing the destination releases a copy's result: true
-=== 7. Strict copy authorization, grant propagation, and sentinel negative control ===
+=== 7. Copy authorization, grant propagation, and sentinel negative control ===
 auto_same: premise: destination holds distinct sentinel values: true
-auto_same: strict copy from unauthorized Materialize-only source is refused: true
+auto_same: copy from unauthorized Materialize-only source is refused: true
+auto_same: unauthorized copy refuses before destination allocation: true
 auto_same: destination sentinel bytes are untouched after refused copy: true
 cross_cc_multi: premise: destination holds distinct sentinel values: true
-cross_cc_multi: strict copy from unauthorized Materialize-only source is refused: true
+cross_cc_multi: copy from unauthorized Materialize-only source is refused: true
+cross_cc_multi: unauthorized copy refuses before destination allocation: true
 cross_cc_multi: destination sentinel bytes are untouched after refused copy: true
-strict authorized fresh copy grants destination readback: true
+authorized fresh copy grants destination readback: true
 premise: unauthorized destination starts Not_observed: true
-strict authorized overwrite propagates grant and preserves lifecycle depth: true
-strict authorized cross-backend copy grants destination readback: true
-strict BI.Copy merge fill does not authorize destination node: true
-permissive switch-off copy (same or cross-backend) manufactures no strict grant: true
+authorized overwrite propagates grant and preserves lifecycle depth: true
+authorized cross-backend copy grants destination readback: true
+BI.Copy merge fill does not authorize destination node: true

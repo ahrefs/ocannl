@@ -22,6 +22,9 @@ type request =
 
 val request_to_string : request -> string
 
+val requests_phrase : request list -> string
+(** OCaml argument for a diagnostic about a single node, written as [tn]. *)
+
 (** The three-valued searchable subset of {!type-request} used by flip candidates, placement search,
     and persisted placement entries so [Observe] and [Require_virtual] are excluded by type. *)
 module Search_request : sig
