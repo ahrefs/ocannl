@@ -1191,12 +1191,20 @@ let () =
     (Result.is_ok (Sched.apply_classified [ privatize ] (accum 1)));
   let fuse = Sched.Fuse_epilogue { target; shared = false } in
   let tail = nodes ~dims:[| 2 |] "crf_tail" in
-  let fusion upto =
-    proc
-      (seq
-         (loop ~upto i (set target [| iter i |] (tick i)))
-         (loop_n j 2 (set tail [| iter j |] (add (get target [| iter j |]) (c 1.)))))
+  let fusion producer =
+    proc (seq producer (loop_n j 2 (set tail [| iter j |] (add (get target [| iter j |]) (c 1.)))))
   in
-  claim "Fuse_epilogue refuses an overflowing cover" (width_refused fuse (fusion m));
-  claim "Fuse_epilogue accepts an exact cover"
-    (Result.is_ok (Sched.apply_classified [ fuse ] (fusion 1)))
+  (* Only the fragment search counts the reduction axis. The plain-write cover counts only output
+     axes and is the first search to descend a Workgroup loop. *)
+  let reduction upto =
+    let k = sym () in
+    let at = [| iter k |] in
+    fusion (loop ~upto i (loop_n k 2 (set target at (add (get target at) (tick i)))))
+  in
+  let store upto = fusion (loop ~axis:LL.Workgroup ~upto i (set target [| iter i |] (tick i))) in
+  claim "Fuse_epilogue refuses overflow during fragment search" (width_refused fuse (reduction m));
+  claim "Fuse_epilogue accepts a short reduction"
+    (Result.is_ok (Sched.apply_classified [ fuse ] (reduction 1)));
+  claim "Fuse_epilogue refuses an overflowing Workgroup cover" (width_refused fuse (store m));
+  claim "Fuse_epilogue accepts an exact Workgroup cover"
+    (Result.is_ok (Sched.apply_classified [ fuse ] (store 1)))
