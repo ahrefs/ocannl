@@ -14,6 +14,20 @@ if harness_leg 'generated targets with probe'; then
   generated_targets
   affected --files owners/foo_bar.ml
   expect 'the probe keeps sibling test outputs separate' 0 @owners/runtest-foo_bar
+  product_edge='sub product_owners { @{$product{$_[0]} // []} }'
+  reach_control 'unlinked object and archive readers rank first' "$product_edge" 'sub product_owners { () }' \
+    --referenced-only --files owners/native_c.c -- \
+    @owners/runtest-read_stub @owners/runtest-read_foreign @owners/runtest-read_archive -- @owners/runtest-read_stub
+  reach_control 'an unlinked preprocessing reader ranks first' "$product_edge" 'sub product_owners { () }' \
+    --referenced-only --files owners/processed.ml -- @owners/runtest-read_pp --
+  # The object rule itself reads the C file. Change the library's OCaml source
+  # to isolate ownership from that direct read in the alias expansion.
+  printf '(alias (name runtest-object) (deps native_c.o))\n' >>"$repo/owners/dune"
+  reach_control 'a probed alias takes the owner of its object' \
+    '$a->{owners}{$_} = 1 for map { product_owners($_) } keys %own;' '' \
+    --referenced-only --files owners/native.ml -- @owners/runtest-object \
+    @owners/runtest-read_stub @owners/runtest-read_foreign @owners/runtest-read_archive -- \
+    @owners/runtest-read_stub @owners/runtest-read_foreign @owners/runtest-read_archive
   affected --files owners/make_data.ml
   expect 'the probe ignores an unconsumed underscore target' 0
   affected --gpu-gated --files owners/common.ml
@@ -34,6 +48,24 @@ DUNE
   expect 'a producer marker belongs to the test whose output rule reads it' 0 @owners/runtest-marked
   affected --files owners/make_data.ml
   expect 'a glob reaches the producer through its actual consumer' 0 @owners/runtest-globbed
+  mkdir -p "$repo/owners/lib" || exit 2
+  cat >"$repo/owners/lib/dune" <<'DUNE'
+(library (name consumer) (modules consumer) (libraries common) (preprocess (action (cat %{input-file}))))
+DUNE
+  : >"$repo/owners/lib/consumer.ml"
+  cat >>"$repo/owners/dune" <<'DUNE'
+(rule (alias runtest-sources) (deps (glob_files lib/*.ml)) (action (progn)))
+(rule (alias runtest-archives) (deps (glob_files lib/*.cma)) (action (progn)))
+(rule (alias runtest-pp) (deps (glob_files lib/*.pp.ml)) (action (progn)))
+DUNE
+  reach_control 'a source glob does not inherit the libraries linked by a preprocessed module' \
+    'next if !$generated_only && $f =~ /^(.+)\.pp(\.mli?)$/ && $matches->("$1$2");' '' \
+    --files owners/common.ml -- @owners/runtest-foo @owners/runtest-foo_bar @owners/runtest-archives @owners/runtest-pp -- \
+    @owners/runtest-foo @owners/runtest-foo_bar @owners/runtest-archives @owners/runtest-pp @owners/runtest-sources
+  reach_control 'archive and preprocessing-only globs take the producing stanza' \
+    'if ($product{$rel}) {' 'if ($product{$rel}) { next;' \
+    --referenced-only --files owners/lib/consumer.ml -- \
+    @owners/runtest-archives @owners/runtest-pp @owners/runtest-sources -- @owners/runtest-sources
   affected --files t4/pre.ml
   expect 'the probe follows the diff of UNIT_actual.ml only for its variant' 0 @t4/runtest-t_gate-pre
 fi
@@ -50,6 +82,9 @@ if harness_leg 'generated target edits'; then
   sed '/target payload[.]js/s/(run %{exe:emit.exe})/(echo x)/' "$TMP/owner-rules" >"$repo/owners/dune"
   affected HEAD
   expect 'a changed user rule for .js reaches its reader alone' 0 @owners/runtest-read_js
+  sed '/target payload[.]ml-gen/s/(run %{exe:emit.exe})/(echo x)/' "$TMP/owner-rules" >"$repo/owners/dune"
+  affected HEAD
+  expect 'a changed user rule for .ml-gen reaches its reader alone' 0 @owners/runtest-read_ml
 fi
 
 if harness_leg 'GPU-gated reach'; then

@@ -323,9 +323,16 @@
 #     stanza products (local library .cma/.cmxa/
 #     .cmxs/.a, executable .exe/.bc/.bc-for-jsoo, test .exe/.bc, module
 #     .pp.ml/.pp.mli, and .o from literal foreign_stubs names). Literal
-#     rule target(s) take precedence over product names. Follow unknown build
-#     files regardless of suffix, including listed targets matching a build
-#     glob. Queries are batched to fit the command line.
+#     rule target(s) take precedence over product names. A rule reading a listed
+#     product (File or matching build glob), or a probed alias expanding to
+#     one, takes its stanza as an owner. A rule glob that also matches the
+#     source name reads that source without taking the .pp.ml/.pp.mli copy's
+#     owner. Text scans need not follow libraries the module links. A probed
+#     alias depending on an executable also reads its link rule, so an archive
+#     there can rank the alias first even on a link-only change. No ownership
+#     is inferred from other suffixes or computed foreign_stubs names.
+#     Follow unknown build files regardless of suffix, including listed
+#     targets matching a build glob. Queries are batched to fit the command line.
 #     `dune rules` prints a glob with its escapes dropped, so a glob also
 #     matches with its braces, brackets and commas read literally, and as its
 #     own text. A compiled artifact a rule reads
@@ -472,7 +479,11 @@
 #     probe reads `HEAD^1:f` (gh-ocannl-2564); both probes load) reaches what
 #     dune says changed: a rule of its directory that differs
 #     between the probes. A changed twin lists its aliases. A changed
-#     compiler product reaches its stanza as a whole. A literal user target
+#     compiler product reaches its stanza as a whole. A library alias module
+#     (.ml-gen) listed by dune describe workspace follows that library's
+#     whole or split classification below and still reaches rules reading
+#     that file directly. This adds no filename inference
+#     for unlisted artifacts or executable wrappers. A literal user target
 #     (except .pp.ml/.pp.mli, still checked for a module owner) or any other
 #     changed target is read like a changed path, by the aliases' rules, a
 #     generated module's, a stub's, and the link and preprocessing rules of
@@ -4296,6 +4307,7 @@ my %by_modkey;   # "DIR\0Module" -> [stanza indices]
 my %lib_by_uid;  # local library uid -> stanza index
 my %lib_by_name; # public or local library name -> stanza index
 my %generated;   # generated module file -> [stanza indices owning it]
+my %alias_module;   # exact .ml-gen implementation -> library stanza index
 my @requires;
 for my $e (@{$ws->[0]}) {
   my ($kind, $v) = pair($e, "dune describe workspace");
@@ -4327,11 +4339,13 @@ for my $e (@{$ws->[0]}) {
   }
   for my $m (items(field($v, "modules"))) {
     my $name = atom(field($m, "name"), "module name");
-    next if $name =~ /__$/;   # alias modules dune generates
-    $st[$i]{units}{lcfirst $name} = 1;
+    $st[$i]{units}{lcfirst $name} = 1 unless $name =~ /__$/;
     for my $key ("impl", "intf") {
       for my $p (items(field($m, $key))) {
         my $rel = atom($p, $key) =~ s{^\Q$ctx\E/}{}r;
+        # LIB__ is evidence of ownership, not another source unit to rank.
+        $alias_module{$rel} = $i if $kind eq "library" && $key eq "impl" && $rel =~ /\.ml-gen$/;
+        next if $name =~ /__$/;
         my ($d) = dir_of($rel);
         # A module file with no source of that name is generated (ocamllex,
         # menhir, a (select) copy, a rule's output): its rule says from what.
@@ -4754,17 +4768,18 @@ my $artifact = qr/\.(?:exe|bc|bc-for-jsoo|js|cmi|cmo|cmx|cmt|cmti|cma|cmxa|cmxs|
 # traversal for products of a known stanza. A bare .exe inferred from the
 # listing can be a user rule too, so retain its name owner AND follow it.
 my (%product, %user_target, %ppx_pair);
-for my $s (@st) {
+for my $i (0 .. $#st) {
+  my $s = $st[$i];
   my $d = $s->{dir};
   for my $unit (keys %{$s->{units}}) {
-    $product{in_dir($d, "$unit.pp.$_")} = 1 for qw(ml mli);
+    push @{$product{in_dir($d, "$unit.pp.$_")}}, $i for qw(ml mli);
   }
   if ($s->{kind} eq "library") {
     my $n = $s->{local_name} // $s->{names}[0];
-    $product{in_dir($d, $_)} = 1 for map { "$n.$_" } qw(cma cmxa cmxs a);
+    push @{$product{in_dir($d, "$n.$_")}}, $i for qw(cma cmxa cmxs a);
   } elsif (!$s->{inferred}) {
     for my $n (@{$s->{names}}) {
-      $product{in_dir($d, "$n.$_")} = 1 for qw(exe bc bc-for-jsoo);
+      push @{$product{in_dir($d, "$n.$_")}}, $i for qw(exe bc bc-for-jsoo);
     }
   }
 }
@@ -4786,17 +4801,21 @@ for my $ds (@dstanzas) {
   } elsif ($ds->{kind} =~ /^(?:library|executables?|tests?)$/) {
     if ($ds->{kind} =~ /^tests?$/) {
       for my $n (dnames($ds)) {
-        $product{in_dir($d, "$n.$_")} = 1 for qw(exe bc);
+        $product{in_dir($d, "$n.$_")} = $exe{"$d\0$n"} // [] for qw(exe bc);
       }
     }
     for my $stub (dfields($x, "foreign_stubs")) {
       my $names = dfield(["foreign_stubs", @$stub], "names") // [];
-      $product{in_dir($d, "$_.o")} = 1 for grep { !ref && /^[\w.-]+$/ } @$names;
+      my @owners = $ds->{kind} eq "library"
+        ? map { $lib_by_name{$_} } grep { exists $lib_by_name{$_} } dnames($ds)
+        : map { @{$exe{"$d\0$_"} // []} } dnames($ds);
+      push @{$product{in_dir($d, "$_.o")}}, @owners for grep { !ref && /^[\w.-]+$/ } @$names;
     }
   }
 }
 # Even a conventional product name can be free (e.g. a disabled mode).
 delete @product{keys %user_target};
+sub product_owners { @{$product{$_[0]} // []} }
 
 # Directory-local fallback for actions the probe cannot describe. A dot
 # prefix claims a target outright. Otherwise only the longest UNIT_ owns
@@ -4944,6 +4963,7 @@ sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
       }
     }
   }
+  $a->{owners}{$_} = 1 for map { product_owners($_) } keys %own;
   $a->{own} = [sort keys %own];
 }
 source_query($_) for @al;
@@ -4976,6 +4996,8 @@ while (@queue) {
             $r{$_} = 1 for @{$exe{($1 // ".") . "\0$2"} // []};
             next if $product{$rel};
           }
+          # Keep the path too: stub archives identify their objects through %reads.
+          $r{$_} = 1 for product_owners($rel);
           $p{$rel} = 1;
           $v{$rel} = 1 if !-e $rel && !$product{$rel} && $rel !~ m{(?:^|/)\.[^/]+\.e?objs/};
         } elsif ($where eq "In_source_tree") { $p{$path} = 1 }
@@ -4988,14 +5010,19 @@ while (@queue) {
         my $gd = $where eq "In_build_dir" ? ($path eq $ctx ? "." : strip_ctx($path)) : $path;
         next unless defined $gd;
         my $matches = predicate(field($spec, "predicate"));
-        push @g, [$gd, $matches] unless (field($spec, "only_generated_files") // "false") eq "true";
+        my $generated_only = (field($spec, "only_generated_files") // "false") eq "true";
+        push @g, [$gd, $matches] unless $generated_only;
         # A build glob can consume a generated input without a File edge.
         # The probe's synthetic witnesses and twins are never real inputs.
         if ($where eq "In_build_dir") {
           for my $f (@{$targets->{$gd} // []}) {
             next if $f =~ /^__affected_probe_/ || !$matches->($f);
             my $rel = in_dir($gd, $f);
-            $v{$rel} = 1 unless -e $rel || $product{$rel};
+            if ($product{$rel}) {
+              # A source scan (e.g. *.ml) already reads X.ml through the glob.
+              next if !$generated_only && $f =~ /^(.+)\.pp(\.mli?)$/ && $matches->("$1$2");
+              $r{$_} = 1 for product_owners($rel);
+            } elsif (!-e $rel) { $v{$rel} = 1 }
           }
         }
       } elsif ($k eq "Alias") {
@@ -5460,6 +5487,9 @@ if (@scoped) {
           next if !$stubs && @ix && !grep { !$split{$_} } @ix;
           $whole{$_} = 1 for @ix;
           push @why, "a changed rule for $t, which no library here makes" if !@ix && $new_side;
+        } elsif (defined(my $i = $alias_module{$t})) {
+          $whole{$i} = 1 unless $split{$i};
+          push @paths, $t;  # Direct readers of the alias module.
         } elsif ($tb =~ /^(.+?)(?:__)?\.ml(?:-gen)?$/ && $split_lib->($td, $1)) {
           # The alias module dune writes for a wrapped library (`LIB__.ml-gen`, or
           # `LIB.ml-gen` when no module is named after it) names its modules.

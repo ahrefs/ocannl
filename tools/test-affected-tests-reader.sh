@@ -204,7 +204,7 @@ if harness_leg 'generated targets'; then
   affected --files owners/make_data.ml
   expect 'the longest unit owns its underscore target' 0 @owners/runtest-foo_bar
   affected --why all --files owners/native_c.c
-  expect 'a stub object belongs to its library' 0 @owners/runtest-read_stub
+  expect 'a stub object belongs to its library' 0 @owners/runtest-read_stub @owners/runtest-read_foreign @owners/runtest-read_archive
   if [ "$rc" != 0 ] || grep -Fq 'reads owners/native_c.c' "$err"; then
     report 1 'the reader followed a compiled stub as a user rule' "$(tail -8 "$err")"
   else report 0 'the compiled stub reaches its test through the library alone'; fi

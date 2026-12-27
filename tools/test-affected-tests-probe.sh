@@ -79,6 +79,8 @@ if harness_leg 'probe dune edits'; then
     expect 'a new module in an existing preprocessed test still reaches its owner and dune reader' 0 @p3/runtest-pa "$p3_scan"
     probe_restore
   }
+  printf '(rule (action (with-stdout-to stray.ml-gen (echo x))))\n' >>"$repo/p3/dune"
+  probe_leg 'an unowned .ml-gen artifact keeps the whole directory' "$p3_all $p3_scan"
   # A preprocessing-looking rule with no declared owner keeps the fail-safe.
   printf '(rule (target stray.pp.ml) (action (with-stdout-to %%{target} (echo x))))\n' >>"$repo/p3/dune"
   probe_leg 'an ownerless preprocessing rule keeps the whole directory' "$p3_all $p3_scan"
@@ -130,6 +132,26 @@ if harness_leg 'probe dune edits'; then
   expect '--files names no revision, so a dune file keeps its whole directory' 0 $p3_all @p3/runtest-pc $p3_scan
   if grep -q 'its whole directory, because --files names no revision' "$err"; then report 0 'a dune file kept whole says why'
   else report 1 'a dune file kept whole says why' "$(cat "$err")"; fi
+  probe_restore
+  # Like scan_case_mirror before it went unwrapped, this new library
+  # has an interface-only module, so membership alone cannot rank it.
+  probe_edit 's/\(modules pa\)/(modules pa) (libraries wrapped)/' && {
+    printf '(library (name wrapped) (modules wrapped api) (modules_without_implementation api))\n' >>"$repo/p3/dune"
+    : >"$repo/p3/wrapped.ml"
+    : >"$repo/p3/api.mli"
+    # shellcheck disable=SC2086
+    reach_control 'the described alias module keeps a new wrapped library scoped to its users' \
+      'defined(my $i = $alias_module{$t})' 'defined(my $i = undef)' \
+      HEAD -- @p3/runtest-pa $p3_scan -- $p3_all $p3_scan
+    # An existing rule can read the wrapper without linking its library.
+    printf '(rule (alias runtest-wrapper) (deps wrapped__.ml-gen) (action (progn)))\n' >>"$repo/p3/dune"
+    git_q add p3 && git_q commit -qm 'wrapped library with a direct reader' || exit 2
+    : >"$repo/p3/extra.mli"
+    probe_edit 's/wrapped api/wrapped api extra/ + s/implementation api/implementation api extra/' &&
+      reach_control 'a changed wrapper still reaches its direct reader' \
+        'push @paths, $t;  # Direct readers of the alias module.' '' \
+        HEAD -- @p3/runtest-pa @p3/runtest-wrapper "$p3_scan" -- @p3/runtest-pa "$p3_scan"
+  }
 fi
 leg_probe_merged_tree_dune_edits() {
   # gh-ocannl-2564: on a verified conflict-free two-parent merge (`MB..HEAD^2` inside the merged
