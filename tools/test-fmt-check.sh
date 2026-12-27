@@ -130,10 +130,14 @@ EOF
 # started it, which is dune's parent.
 fake_repo="$fixture_dir/fake-repo"
 mkdir -p "$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte" \
+  "$fake_repo/_build/default/test/support/.support_demo.objs/byte" "$fake_repo/test/support" \
   "$fake_repo/_build/default/_doc/_odocls/arrayjit" \
   "$fake_switch/lib/ocaml" "$fake_switch/lib/base"
+printf '(library\n (name support_demo)\n (public_name arrayjit.support_demo))\n' >"$fake_repo/test/support/dune"
 : >"$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte/demo.odoc"
 : >"$fake_repo/_build/default/_doc/_odocls/arrayjit/demo.odocl"
+: >"$fake_repo/_build/default/test/support/.support_demo.objs/byte/support_demo.odoc"
+: >"$fake_repo/_build/default/_doc/_odocls/arrayjit/support_demo.odocl"
 : >"$fake_switch/lib/ocaml/stdlib.cmi"
 : >"$fake_switch/lib/ocaml/stdlib__Bigarray.cmi"
 : >"$fake_switch/lib/base/base.cmi"
@@ -308,6 +312,16 @@ scans_leg "fake odoc: an unresolved intra-package target fails before scans" \
 scans_leg "fake odoc: odoc errors non-zero exit fails with its status" \
   123 "fmt odoc " "fmt-check: FAILED (exit 123): odoc errors failed" \
   OCANNL_TOOL_FMT_CHECK_SCANS=0 FAKE_ODOC_ERRORS_MODE=fail
+mv "$fake_repo/_build/default/test/support/.support_demo.objs" "$fixture_dir/support_demo.objs"
+scans_leg "fake odoc: missing public support objects fail before scans" \
+  2 "fmt odoc " "fmt-check: FAILED (exit 2): no .odoc artifacts found under _build/default/test/support/.support_demo.objs/byte" \
+  OCANNL_TOOL_FMT_CHECK_SCANS=1
+mv "$fixture_dir/support_demo.objs" "$fake_repo/_build/default/test/support/.support_demo.objs"
+mv "$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte/demo.odoc" "$fixture_dir/demo.odoc"
+scans_leg "fake odoc: public support objects cannot cover missing core objects" \
+  2 "fmt odoc " "fmt-check: FAILED (exit 2): no .odoc artifacts found under _build/default/arrayjit/lib/" \
+  OCANNL_TOOL_FMT_CHECK_SCANS=1
+mv "$fixture_dir/demo.odoc" "$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte/demo.odoc"
 
 # Missing odoc in the switch must refuse with a named message, never silently pass.
 # Build a minimal utility bin dir excluding any system-installed `odoc` (e.g. /usr/bin/odoc).
@@ -631,6 +645,51 @@ else
   report 1 "real odoc: DUNE_BUILD_DIR without default _build passes on clean tree" \
     "exited $got; see $fixture_dir/odoc-alt-clean.log"
 fi
+
+# Use the same bad reference on each side of the public-library boundary.
+support_project="$odoc_alt_only"
+mkdir -p "$support_project/test/support"
+cat >"$support_project/test/support/dune" <<'EOF'
+(library
+ (name support_demo)
+ (public_name arrayjit.support_demo)
+ (modules support_demo))
+
+(library
+ (name private_demo)
+ (modules private_demo))
+EOF
+printf 'let foo = 1\n' >"$support_project/test/support/support_demo.ml"
+printf 'let foo = 1\n' >"$support_project/test/support/private_demo.ml"
+cat >"$support_project/test/support/private_demo.mli" <<'EOF'
+val foo : int
+(** Broken support reference {!X.y}. *)
+EOF
+
+got=0
+(cd "$support_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") \
+  >"$fixture_dir/odoc-private-support.log" 2>&1 || got=$?
+if [ "$got" -eq 0 ]; then
+  report 0 "real odoc: planted private support reference passes"
+else
+  report 1 "real odoc: planted private support reference passes" \
+    "exited $got; see $fixture_dir/odoc-private-support.log"
+fi
+
+cp "$support_project/test/support/private_demo.mli" "$support_project/test/support/support_demo.mli"
+for cache in cold warm; do
+  got=0
+  log="$fixture_dir/odoc-public-support-$cache.log"
+  (cd "$support_project" && DUNE_BUILD_DIR="$fixture_dir/odoc-public-support-build" \
+    OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$log" 2>&1 || got=$?
+  if [ "$got" -eq 1 ] && grep -Fq 'File "test/support/support_demo.mli"' "$log" \
+    && grep -Fq 'unresolvedroot(X).y' "$log"; then
+    report 0 "real odoc: planted public support reference fails ($cache)"
+  else
+    report 1 "real odoc: planted public support reference fails ($cache)" \
+      "exited $got; see $log"
+  fi
+done
 
 got=0
 (cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-broken.log" 2>&1 || got=$?

@@ -22,9 +22,9 @@
       the running sums must leave behind) rather than which iteration wrote the cell.
     - Cells no writer covers must carry a {!sentinel}, so "wrote the wrong cells" fails the value
       check instead of reading whatever the buffer happened to hold.
-    - A claim must be able to FAIL. Every {!p} is an assertion, not a recorded observation: a run
-      with a false claim exits nonzero, so a regression cannot be [dune promote]d into the golden
-      (gh-ocannl-601). Claims are therefore phrased so [true] is the passing reading.
+    - Each {!Verdict.val-p} asserts a claim that must be able to fail. A false claim exits nonzero,
+      so a regression cannot be [dune promote]d into the golden (gh-ocannl-601). Phrase each claim
+      so [true] passes.
     - A run must not start from zero. A fresh device buffer is already zero, so a dropped zero
       computes the same values from it; {!run_linked} prefills every node the routine writes before
       reading unless the test seeds it or opts it out (gh-ocannl-1774).
@@ -2048,7 +2048,7 @@ type seeded_census = {
   refined : int;  (** Default segments the plan replaced by finer pieces ([sp_refined]). *)
   split : (Ir.Tnode.t * int) list;  (** The split reductions' targets and block counts. *)
 }
-(** What a seeded untuned plan ({!Autotune.seeded_plan}) decides, counted. *)
+(** What a seeded untuned plan ({!Autotune.type-seeded_plan}) decides, counted. *)
 
 (** [seeded_census plan], [None] where no plan was derived — the census a cc structural leg of a
     CUDA/HIP-gated seeding claim asserts (gh-ocannl-1626). The plan is host-side: derived with

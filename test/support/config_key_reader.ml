@@ -1,5 +1,5 @@
 (** Minimal OCaml source reader shared between the build-time eager-key generator
-    ([arrayjit/lib/gen_config_keys/generate_eager_config_keys.ml]) and {!Config_key_scan}.
+    ([arrayjit/lib/gen_config_keys/generate_eager_config_keys.ml]) and [Config_key_scan].
 
     Kept separate from the rest of [config_key_scan.ml] so that edits to scanner-only checks do not
     invalidate [arrayjit/lib/gen_config_keys], [arrayjit.utils] and ~1,100 downstream test aliases.

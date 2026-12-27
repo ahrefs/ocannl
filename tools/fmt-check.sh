@@ -2,7 +2,7 @@
 
 # Run the formatter gate while also rejecting the invalid-odoc warnings that
 # ocamlformat reports without changing its successful exit status, and checking
-# arrayjit/lib's odoc cross-references (gh-ocannl-2703).
+# arrayjit/lib and public arrayjit test/support odoc cross-references (gh-ocannl-2703, gh-ocannl-3020).
 #
 # The default command passes `--force`: ocamlformat's warning is printed only
 # when its action RUNS, and after a `dune fmt` every already-formatted file's
@@ -11,11 +11,10 @@
 # output is always a `fmt-check:` verdict naming the exit status, so a reader
 # who piped the output through `tail` still sees whether it passed.
 #
-# After `@fmt` passes, the default command checks `arrayjit/lib`'s odoc
-# cross-references (gh-ocannl-2703): it requires `odoc` in the opam switch
+# After `@fmt` passes, the default command checks the odoc cross-references
+# in the scope below. It requires `odoc` in the opam switch
 # (refusing with exit 2 when absent, never silently skipping), builds
-# `dune build -p arrayjit @doc`, and inspects every built library under
-# `${DUNE_BUILD_DIR:-_build}/default/arrayjit/lib/.*.objs` via `odoc errors`
+# `dune build -p arrayjit @doc`, and runs `odoc errors` on each checked library
 # over both its compile-time `.odoc` files and its linked
 # `${DUNE_BUILD_DIR:-_build}/default/_doc/_odocls/arrayjit/<lib>.odocl` file
 # (so a warm cached build still reads every warning without `--force`).
@@ -23,9 +22,11 @@
 # Odoc check boundary (fail-closed):
 # - Checked scope: all libraries built under
 #   `${DUNE_BUILD_DIR:-_build}/default/arrayjit/lib/` in the current switch
-#   (excluding libraries outside `arrayjit/lib/` such as `test/support/`,
-#   `arrayjit/autotune/`, and `neural_nets_lib`, and excluding optional backend
-#   libraries not enabled in the current switch).
+#   plus libraries declared by literal `(public_name arrayjit.<name>)` lines
+#   in `test/support/dune`, where the suffix is the Dune library name.
+#   Private support libraries, other source directories, and optional backend
+#   libraries disabled in the switch are outside this scope. Missing support
+#   artifacts are refused even when the whole library build directory is absent.
 # - Ignored (closed allowlist):
 #   1. Non-reference structural notices matching
 #      `^Hidden (fields|constructors) in type '` (e.g. private modules exposed
@@ -116,12 +117,13 @@ EOF
 }
 
 # Build arrayjit's documentation and reject unresolved/ambiguous/malformed odoc
-# references in arrayjit/lib (gh-ocannl-2703), ignoring only the closed
+# references in the checked libraries, ignoring only the closed
 # allowlist documented in this script's header.
 check_arrayjit_odoc() {
   local odoc_started odoc_build_status odoc_errors_status ocaml_where opam_lib
   local d base lib odocl ext_pkgs pkg pkg_dir ws_pkgs opam_file build_dir
-  local obj_dirs unit_odocs odoc_files
+  local obj_dirs unit_odocs odoc_files support_libs
+  local core_odoc_found=no
 
   in_switch sh -c 'command -v odoc >/dev/null 2>&1'
   if ! "${scrubbed_command[@]}"; then
@@ -133,7 +135,7 @@ check_arrayjit_odoc() {
     build_dir=${build_dir%/}
   done
 
-  echo "fmt-check: checking arrayjit/lib odoc references (dune build -p arrayjit @doc)"
+  echo "fmt-check: checking odoc references in arrayjit/lib and public arrayjit libraries under test/support (dune build -p arrayjit @doc)"
   odoc_started=$SECONDS
   in_switch dune build -p arrayjit @doc
   "${scrubbed_command[@]}"
@@ -148,6 +150,20 @@ check_arrayjit_odoc() {
   if [ "${#obj_dirs[@]}" -eq 0 ]; then
     verdict 2 "no built library artifacts found under $build_dir/default/arrayjit/lib/.*.objs"
   fi
+  if [ -f test/support/dune ]; then
+    if ! support_libs=$(awk '
+      /^[[:space:]]*\(public_name[[:space:]]+arrayjit\.[A-Za-z0-9_]+\)/ {
+        sub(/^[[:space:]]*\(public_name[[:space:]]+arrayjit\./, "")
+        sub(/\).*/, "")
+        print
+      }
+    ' test/support/dune); then
+      verdict 2 "could not read public arrayjit library names from test/support/dune"
+    fi
+    for lib in $support_libs; do
+      obj_dirs+=("$build_dir/default/test/support/.${lib}.objs")
+    done
+  fi
 
   odoc_files=()
   : >"$work_dir/internal-roots.txt"
@@ -159,12 +175,18 @@ check_arrayjit_odoc() {
     unit_odocs=("$d"/byte/*.odoc)
     shopt -u nullglob
     if [ "${#unit_odocs[@]}" -eq 0 ]; then
+      if [ "${d%/*}" = "$build_dir/default/test/support" ]; then
+        verdict 2 "no .odoc artifacts found under $d/byte for public arrayjit library '$lib'"
+      fi
       continue
+    fi
+    if [ "${d%/*}" = "$build_dir/default/arrayjit/lib" ]; then
+      core_odoc_found=yes
     fi
     odoc_files+=("${unit_odocs[@]}")
     odocl="$build_dir/default/_doc/_odocls/arrayjit/${lib}.odocl"
     if [ ! -f "$odocl" ]; then
-      verdict 2 "missing linked odoc artifact $odocl for arrayjit/lib library '$lib'"
+      verdict 2 "missing linked odoc artifact $odocl for library '$lib' under ${d%/*}"
     fi
     odoc_files+=("$odocl")
     printf '%s\n' "$lib" >>"$work_dir/internal-roots.txt"
@@ -172,7 +194,7 @@ check_arrayjit_odoc() {
       basename "$f" .odoc >>"$work_dir/internal-roots.txt"
     done
   done
-  if [ "${#odoc_files[@]}" -eq 0 ]; then
+  if [ "$core_odoc_found" = no ]; then
     verdict 2 "no .odoc artifacts found under $build_dir/default/arrayjit/lib/.*.objs/byte"
   fi
 
@@ -366,7 +388,7 @@ check_arrayjit_odoc() {
   echo "fmt-check: the arrayjit odoc check took $((SECONDS - odoc_started)) s"
   if [ -s "$work_dir/odoc-bad.log" ]; then
     cat "$work_dir/odoc-bad.log"
-    verdict 1 "unresolved or ambiguous odoc references in arrayjit/lib"
+    verdict 1 "unresolved or ambiguous odoc references in arrayjit/lib or public arrayjit libraries under test/support"
   fi
 }
 

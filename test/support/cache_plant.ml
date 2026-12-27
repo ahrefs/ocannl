@@ -309,8 +309,8 @@ let rests_on ?unless ?kind producers label b =
 
     {!not_every_store_refused}'s [expected] is derived from what the attempts rest on. Across
     producers, that is how many stores each keyed producer was bound to attempt in a directory: a
-    {!store_ledger} accumulates both, producer by producer ({!charge}), and judges a directory where
-    its keyed producers' bound stores come to two or more ({!judge_stores}). *)
+    {!val-store_ledger} accumulates both, producer by producer ({!charge}), and judges a directory
+    where its keyed producers' bound stores come to two or more ({!judge_stores}). *)
 
 type store_ledger = { mutable charged : SC.cache_io list; bound : (string, int) Hashtbl.t }
 

@@ -936,9 +936,9 @@ type text_test = {
   text : expression;  (** The fragment argument. *)
   tested : expression option;  (** The haystack, when the call takes one positionally. *)
   inherent : bool;
-      (** Whether the call is generated-source-testing by construction: {!Generated.assert_emits}
-          and {!Generated.assert_omits} name the routine rather than passing the source, and their
-          remaining positional argument is the claim, not the haystack. *)
+      (** True for {!Test_utils.Generated.val-assert_emits} and
+          {!Test_utils.Generated.val-assert_omits}. They read their own source, so [tested] is
+          [None] and the positional argument supplies the claim. *)
 }
 
 let text_test scope expr =
@@ -1155,8 +1155,8 @@ type uncertainty = Known | Unresolved | Replaced | Uncorrelated
       its fragment cannot be attributed at that call. Usually benign: it is the scan's safe default
       for a helper called on ordinary text, such as a backend name.
 
-    Provenance carries the set alongside its {!uncertainty}: any level but [Known] holds at least
-    one, a reset to [Known] clears them, and a join unions them. *)
+    Provenance carries the set alongside its {!field-uncertainty}: any level but [Known] holds at
+    least one, a reset to [Known] clears them, and a join unions them. *)
 type boundary =
   | Computed_fragment
   | Untraced_callback
@@ -2204,7 +2204,7 @@ let record_field_fragments scope structure =
   Map.of_alist_reduce (module String) !found ~f:( @ )
 
 (** The names bound to whole right-hand sides at structure level, with nested modules flattened.
-    Each alias of the whole value can name the same helper at a call site. *)
+    [Lexical_scope.pattern_whole_names] supplies the helper aliases. *)
 let top_level_values_with_rhs structure =
   let rec items_of structure =
     List.concat_map structure ~f:(fun item ->

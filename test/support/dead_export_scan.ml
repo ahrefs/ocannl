@@ -324,9 +324,9 @@ let module_expr_name module_expr =
     hold every such inference equal to the qualified calls in the installed PPX expansion
     (gh-ocannl-914). *)
 
-(** The family an expression extension references through its type, [hash] aside (see
-    {!add_type_references}' caller): [[%compare.equal: ty]] is equality computed through [compare].
-*)
+(** The family an expression extension references through its type. [[%compare.equal: ty]] tests
+    equality through the [compare] family. The extension walker handles [hash] separately for bare
+    constructors and compound types. *)
 let extension_deriver = function
   | "equal" -> Some "equal"
   | "compare" | "compare.equal" -> Some "compare"

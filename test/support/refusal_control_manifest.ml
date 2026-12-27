@@ -1776,8 +1776,8 @@ let evidence_labels direct_evidence key =
 
 (** Whether the control claim [label] answers for the direct failure whose [format] it is checked
     against: the claim passed, and one of the lines of the runs it made ([claim_lines]) is the
-    refusal's own ({!owns_line} against [rivals]). The one test {!standing} applies to the claim an
-    entry names and {!answering_claims} to every passed claim. *)
+    refusal's own ({!owns_line} against [rivals]). The one test {!val-standing} applies to the claim
+    an entry names and {!answering_claims} to every passed claim. *)
 let claim_answers ~passed_labels ~claim_lines ~rivals ~format label =
   List.mem passed_labels label ~equal:String.equal
   && List.exists (claim_lines label) ~f:(owns_line ~rivals ~format)
@@ -1828,8 +1828,8 @@ let standing ~direct_evidence ~catalogue_only ~observed ~refused ~claim_lines ~r
     caught branch records has no claim behind it). Only a failure is named: a run prints a subset of
     the row's markers, the rest exercised in another control golden, so "did not run" is every
     passing run's normal state and is left for the reader of a golden diff to infer. Taking the
-    table as an argument, as {!standing} does, lets the rule be pinned on tables the repository does
-    not have to hold.
+    table as an argument, as {!val-standing} does, lets the rule be pinned on tables the repository
+    does not have to hold.
 
     Answers the reason with the failed checks left for the markers after this one. A claim's marker
     consumes the failure it names, as {!claim_exercises} consumes a passing execution: two identical

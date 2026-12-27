@@ -108,8 +108,8 @@ let describe = function
       Printf.sprintf "line %d: cited hook `%s` is not declared in arrayjit/autotune/autotune.mli"
         line token
 
-(** All constructor names of {!Ir.Resource_fault_injection.point}, derived directly from the type.
-*)
+(** All constructor names of {!Ir.Resource_fault_injection.type-point}, derived directly from the
+    type. *)
 let derived_points () =
   List.map Ir.Resource_fault_injection.all_of_point ~f:(fun pt ->
       Sexp.to_string (Ir.Resource_fault_injection.sexp_of_point pt))

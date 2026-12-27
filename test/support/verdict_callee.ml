@@ -3,7 +3,7 @@
 
     [verdict_ratchet] runs several readers over the tree: the quantified-claim provenance layer
     ({!Verdict_provenance}), the line-break and dialect readers built on
-    {!Verdict_scan.claim_calls}, and the gate reader ({!Verdict_scan.gate_census}). Each used to
+    {!Verdict_scan.claim_calls}, and the gate reader ({!Verdict_scan.val-gate_census}). Each used to
     decide for itself whether a callee was [Verdict]'s, and they disagreed at the edges: the
     provenance layer read a [module Verdict = Local_printer] as [Verdict] and an unqualified [p]
     past an [open] of another module as certainly [Verdict]'s, the gate reader took any unbound
@@ -14,7 +14,7 @@
     {1 What it decides}
 
     For every value identifier whose last component is a {!members} name (a member of
-    [Verdict.Claims]), one {!ownership}, resolved through {!Lexical_scope} at the point the
+    [Verdict.Claims]), one {!type-ownership}, resolved through {!Lexical_scope} at the point the
     identifier is spelled:
 
     - A QUALIFIED identifier ([Verdict.p], [V.p], [Verdict.Claims.p], [C.p]) is [Verdict]'s when its
@@ -50,10 +50,10 @@
 
     {1 What is not decided here}
 
-    Which of the {!ownership}s a reader reads: the line-break and provenance readers read [Verdicts]
-    and [Ambiguous]; the gate reader reads [Free] too, since a [gated_*] name exists nowhere but in
-    [Verdict.Claims]. And everything beyond the callee's identity -- labels, populations, values
-    bound to a wrapper -- stays each reader's own. *)
+    Which of the {!type-ownership}s a reader reads: the line-break and provenance readers read
+    [Verdicts] and [Ambiguous]; the gate reader reads [Free] too, since a [gated_*] name exists
+    nowhere but in [Verdict.Claims]. And everything beyond the callee's identity -- labels,
+    populations, values bound to a wrapper -- stays each reader's own. *)
 
 open Base
 open Ppxlib
@@ -244,7 +244,7 @@ let declared_leg_constructors verdict_mli =
     ~seen_modules:(Set.empty (module String))
     (Ocaml_source.parse_interface ~file:"test/support/verdict.mli" verdict_mli)
 
-(** The functions of [Verdict] that build a leg ({!Verdict.leg}, {!Verdict.sub_leg}), which
+(** The functions of [Verdict] that build a leg ({!Verdict.val-leg}, {!Verdict.sub_leg}), which
     [Verdict.Claims] does not export: decided apart from {!members}, and only QUALIFIED
     ([Verdict.leg], [V.sub_leg] under [module V = Verdict]), since an unqualified [leg] is the name
     every test binds its leg to (gh-ocannl-1794). Held equal by [verdict_ratchet] to the values of
@@ -269,7 +269,7 @@ let leg_constructors = [ "leg"; "sub_leg" ]
     - Every other signature item inside [Claims] ([include], [module], [type], etc.) emits an
       [<unreadable Claims signature item ...>] sentinel.
 
-    Deliberately not read: values outside [module Claims] (such as {!Verdict.leg} and
+    Deliberately not read: values outside [module Claims] (such as {!Verdict.val-leg} and
     {!Verdict.sub_leg}, which are leg constructors covered by {!declared_leg_constructors}) and
     arguments of non-[when_] labels. *)
 let declared_gated_forms verdict_mli =

@@ -22,7 +22,7 @@
 
     {1 Library wrapper resolution}
 
-    {!library_reach} owns the single {!library_wrappers} list (pinned equal, as a sorted list
+    {!val-library_reach} owns the single {!library_wrappers} list (pinned equal, as a sorted list
     preserving duplicates, to the library wrappers derived from [arrayjit/lib/dune], [tensor/dune]
     and [lib/dune]) and reports:
     - any reachable 3+-component path through an unknown wrapper whose tail resolves in
@@ -31,7 +31,7 @@
       when the next module is neither a library module, nor a wrapper, nor an inline submodule of
       that wrapper.
 
-    {b Boundary (closed).} {!library_reach} reads direct re-exports under the module's own name.
+    {b Boundary (closed).} {!val-library_reach} reads direct re-exports under the module's own name.
     This includes a facade's single top-level [module M = M] binding of [M] to a compilation unit.
     Resolution through opens, shadowing includes or recursive modules is outside this syntax. An
     alias that renames a module, chains through another alias, or shares its name with an unrelated
@@ -1221,9 +1221,9 @@ type held_read = { held_key : string; holder : string; held_at : int }
       rather than one of its own.
 
     [external_keys] and [settings_field_keys] are {!top_level_key_reach}'s: with a
-    {!library_reach}'s, a call into another module of the library is followed through that module's
-    own reach (a lazy in [Schedulers] calling [Cc_backend.effective_pool_width]), and a field of
-    [Utils.settings] stands for every key its initializer reads.
+    {!val-library_reach}'s, a call into another module of the library is followed through that
+    module's own reach (a lazy in [Schedulers] calling [Cc_backend.effective_pool_width]), and a
+    field of [Utils.settings] stands for every key its initializer reads.
 
     Where it errs, it errs as {!top_level_key_reach} does: long where a local binding shadows a
     top-level name and where a value is only mentioned, short where that model names what it does
@@ -1803,7 +1803,7 @@ let keys_by_file files =
       ( Stdlib.Filename.basename fname,
         Set.of_list (module String) (keys_in_source content @ settings_keys_in_source content) ))
 
-(** Library wrapper modules whose leading component {!library_reach} drops when resolving a
+(** Library wrapper modules whose leading component {!val-library_reach} drops when resolving a
     qualified path into a library module (gh-ocannl-2833): Dune-generated wrappers ([Ir],
     [Ocannl_tensor]) and main modules that re-export other modules ([Context], [Ocannl], [Utils]).
     Pinned equal (as sorted lists, preserving duplicates) in [test_config_consistency]. *)

@@ -10,7 +10,7 @@ val stable_name : Ir.Tnode.t -> string
 (** Renders {!Ir.Tnode.pp_label_name} once (for diagnostic needles and display sorting). *)
 
 val code_name : Ir.Tnode.t -> string option
-(** Renders {!Ir.Tnode.field-code_name} once (for tests verifying emitted identifier names). *)
+(** Renders {!Ir.Tnode.t.field-code_name} once (for tests verifying emitted identifier names). *)
 
 val raw_label : ?sep:string -> Ir.Tnode.t -> string
 (** Renders {!Ir.Tnode.Label.pp} once (default [~sep:"_"]). *)

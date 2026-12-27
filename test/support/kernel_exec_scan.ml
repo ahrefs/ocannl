@@ -27,23 +27,23 @@
       [build], [build_exn] or a record writing [llc]. Statement evidence comes from constructors or
       {!statement_builders} (including their [Ll_test] exports), also through [if], lists built by
       [::] and [@] joined by [Low_level.unflat_lines], and the combiner of [List.reduce_exn].
-      Mapping the incoming code, matching a statement and forwarding a parameter are insufficient.
-      This is syntax, without type information, recursive unfolding or general tracking of builders
-      across modules. A support value must itself reach the compile. We do not substitute arguments
-      across functions: [cpu_channel_vectors] leg 4 hands a prefill to a local [run] that forwards
-      its parameter to [Context.compile], so only the text census sees that test.
+      Mapping input code, matching a statement or forwarding a parameter supplies no construction
+      evidence. Recursive rewrites are excluded, including zero or barrier insertions in
+      [model_default_fallback] and [schedule_pipelined_matmul]. The scan uses module-local syntax
+      without types or argument substitution. A support value must reach the compile itself.
+      [cpu_channel_vectors] leg 4 forwards a prefill through [run], so only the text census sees it.
     - {b through a harness}: it calls a value of a support module that does one of the above,
       directly or through further values -- [Ll_test.execute] reaches [Ll_test.link]'s seam call,
       and [Bench_harness.time_shipped_kernels] compiles each shipped kernel alone through it. A
       support value whose only kernel-text route is [Staged] (and which does not itself reach
       compilation or execution) counts only when the caller also reaches compilation or execution.
 
-    The harness values are DERIVED, not listed: {!harness} reads the support modules handed over and
-    closes both the kernel-text route set and the compilation-reach set under reference (preserving
-    nested module paths such as [Kit.Inner.run]), so a new executing helper is on the frontier the
-    day it is written. A support module's [include] or exported module alias passes its target
-    module's values on, and a test reaches a harness module by a qualifier, an alias of one, an
-    [open] or an [include].
+    The harness values are DERIVED, not listed: {!val-harness} reads the support modules handed over
+    and closes both the kernel-text route set and the compilation-reach set under reference
+    (preserving nested module paths such as [Kit.Inner.run]), so a new executing helper is on the
+    frontier the day it is written. A support module's [include] or exported module alias passes its
+    target module's values on, and a test reaches a harness module by a qualifier, an alias of one,
+    an [open] or an [include].
 
     Module aliases, value bindings, and opens are resolved lexically in frame order through
     {!Lexical_scope}, so arbitrary-length alias chains ([module A = Context; ...; module E = D])
@@ -111,9 +111,9 @@
       ([let dispatch w op = Backends.with_backend w op]), and callback records bound to a variable
       outside the call site are outside this closed list.
     - Compilation hidden behind an unlisted library wrapper outside the scanned support roots (not
-      in {!compile_entries} and not in a [(library)] module handed to {!harness}), or a first-class
-      backend module passed across an unannotated helper function boundary, is outside this closed
-      list. Attributes (such as docstrings) are skipped.
+      in {!compile_entries} and not in a [(library)] module handed to {!val-harness}), or a
+      first-class backend module passed across an unannotated helper function boundary, is outside
+      this closed list. Attributes (such as docstrings) are skipped.
 
     {1 The tests calling a backend's compiler themselves}
 
@@ -201,7 +201,7 @@ let backend_callback_entries = [ [ "Backends"; "with_backend" ]; [ "Backends"; "
 
 (** Role of a library compilation/execution entry point (audit TS-7, ahrefs/ocannl#2939):
     [Direct_execute] entries both qualify [Staged] kernel-execution reach here and serve as the
-    library execution forms of {!Tensorized_census_scan.forms}; [Compile] entries qualify
+    library execution forms of {!Tensorized_census_scan.val-forms}; [Compile] entries qualify
     compilation/execution reach here only. *)
 type entry_role = Compile | Direct_execute
 
@@ -263,7 +263,7 @@ let entries : compile_entry list =
     backend module, or a support-library harness value closing onto one (gh-ocannl-2537). *)
 let compile_entries : string list list = List.map entries ~f:(fun e -> e.entry_path)
 
-(** The [Direct_execute] subset of {!entries}, consumed by {!Tensorized_census_scan.forms}. *)
+(** The [Direct_execute] subset of {!entries}, consumed by {!Tensorized_census_scan.val-forms}. *)
 let execute_entries : string list list =
   List.filter_map entries ~f:(function
     | { entry_path; role = Direct_execute } -> Some entry_path
