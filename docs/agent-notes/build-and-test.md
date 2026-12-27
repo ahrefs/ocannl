@@ -4264,16 +4264,22 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   gh-ocannl-1338 renamed every GPU node identifier to `t_<name>`, all 103 text pins passed on CUDA
   and HIP and master still went red: `shipped_kernels_alone`'s staged callback writes
   `sk_staged[0] = 2.0f;` verbatim, and nothing renames inside a `Staged_compilation`.
-  `Test_scan.Kernel_exec_scan` names three routes: CONSTRUCTING a `Staged_compilation` in a file
+  `Test_scan.Kernel_exec_scan` names four routes: CONSTRUCTING a `Staged_compilation` in a file
   that also reaches backend compilation or execution (gh-ocannl-2537: a pattern matching it builds
   nothing, and a pure AST / in-memory render test constructing a dummy opacity probe without
   reaching compilation or execution stays out); making a lowering of its own with
   `Context.lowering_as_written`, which `Context.compile_lowered` compiles as written (`link_delta`'s
-  `~as_written:true` links nothing and is not the seam); and calling a support value that reaches either, directly or through other values.
-  That third route is how `Ll_test.execute` and `Bench_harness.time_shipped_kernels` (each shipped
+  `~as_written:true` links nothing and is not the seam). The third route (gh-ocannl-2669) passes a
+  `lowered_transform` or `kernels_transform` to a compile. Its result installs a statement built
+  with a constructor or `Ll_builders` in `llc`, or calls `Low_level.Scheduled.cut`, `build` or
+  `build_exn`. A wrapper forwarding a transform, a schedule applied to an ordinary program and a
+  separate structural probe stay out. The fourth route calls a support value reaching one of
+  these, directly or through other values. A pure builder beside a compiling helper in the same
+  module gains no route from that helper.
+  That fourth route is how `Ll_test.execute` and `Bench_harness.time_shipped_kernels` (each shipped
   kernel compiled alone) are found. The support values are derived, not listed: every module some
   `(library)` stanza owns, in the test roots and in `benchmarks/runners/ocannl` (whose sources and
-  `dune` the rule also hands over), closed under reference and `include` (for both kernel-text
+  `dune` the rule also hands over), closed under reference and `include` (for kernel-text
   routes and compilation reach). The golden prints that
   frontier. A test reaches it by a qualifier, an alias of one, or an `open`. The reading errs toward
   listing at file granularity: any compilation/execution reach anywhere in the file (`Context`,
@@ -4337,8 +4343,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   (gh-ocannl-2343, gh-ocannl-2777). Pass each alias as a separate `build` operand in a
   separate `tools/test-run.sh run --expect-backend <backend>` invocation. Combined slow batches
   exceeded 900 s on HIP and CUDA. The inventory report's `slow HIP batches on minix-amd-linux`
-  section gives caps for the widened oracle shards and scope generator there. Budget test action
-  time plus build and slot acquisition.
+  section gives estimates for the widened oracle shards, the scope generator and the two scratch
+  tests (`slow-hip_scratch_budget` and `slow-hip_scratch_tune_survives`) on unified memory.
+  Budget test action time plus build and slot acquisition.
 - **Count compiles with `Context.backend_compiles`, not a wrapper around `Context.compile`**
   (gh-ocannl-1882). A test-local function that shadows or wraps `Context.compile` misses compiles
   made outside it, such as those by the `Ll_test` helpers and Metal's link-time device compiles. `Context.backend_compiles ()` is
