@@ -503,7 +503,9 @@ let%op transformer_decoder ~label ~num_layers ~num_heads ~d_k ~d_v ~d_ff ?epsilo
     [(input_size - kernel_size) mod stride = 0], otherwise shape inference will fail with
     "incompatible stride" error. The output size is [(input_size - kernel_size) / stride + 1].
 
-    When [use_padding=true], there is no such restriction and output size is [input_size / stride].
+    When [use_padding=true], each input spatial dimension must be a multiple of [stride]. The output
+    size is [input_size / stride]. Crop or extend the input to a multiple of [stride], or use
+    [use_padding=false] where [(input_size - kernel_size) mod stride = 0].
 
     @param out_channels
       Optional number of output channels. If not provided, must be inferred from context (e.g., from
@@ -525,7 +527,8 @@ let%op conv2d ~label ?(kernel_size = 3) ?(stride = 1) ?(use_padding = true) ?out
 (** Depthwise separable convolution - more efficient for mobile/edge devices. Consists of depthwise
     conv (spatial filtering per channel) followed by pointwise conv (1x1 conv for channel mixing).
 
-    See {!conv2d} for dimension constraints when [use_padding=false].
+    With [use_padding=true], each input spatial dimension must be a multiple of [stride], and the
+    output size is [input_size / stride]. See {!conv2d} for the constraints without padding.
 
     @param out_channels Optional output channels of the pointwise conv, as in {!conv2d}. *)
 let%op depthwise_separable_conv2d ~label ?(kernel_size = 3) ?(stride = 1) ?(use_padding = true)
@@ -584,20 +587,20 @@ end
     size is [(input_size - window_size) / stride + 1]. The [<] in the einsum spec indicates
     no-padding mode (indices stay within bounds).
 
-    With [use_padding=true] ("same" pooling, output size [input_size / stride]), the window of
-    output position [o] starts at [stride * o - (window_size - 1) / 2], PyTorch's [padding='same']
-    anchor: the default 2/2 pool reads [2*o], [2*o + 1], tiling the input like TF's [SAME] pool
-    (gh-ocannl-1692). The pool lowers with clamped window bounds (gh-504): per output position the
-    window loop is range-guarded to the intersection of the window with the valid input range, and
-    an out-of-range position contributes the max-accumulation identity ([-inf]) — the same as not
-    visiting it — so clamping is semantically exact and the operand needs NO margins at all. The
-    operand therefore composes freely with 0-neutral margin-touching consumers such as padded convs
-    (the Inception-block pattern), with data nodes committed unpadded at creation (e.g.
-    [TDSL.wrap]), and with operands already lowered in earlier compilations of a staged flow. The
-    backward argmax scatter transposes the clamp (guarded writes). Interior outputs still see full
-    windows: the guards flip truth only at affine breakpoints of the output axis, so
-    [Schedule.Partition] at [Schedule.partition_breakpoints] specializes guard-free interior
-    segments (gh-508).
+    With [use_padding=true], each input spatial dimension must be a multiple of [stride], and the
+    output size is [input_size / stride]. The window of output position [o] starts at
+    [stride * o - (window_size - 1) / 2], PyTorch's [padding='same'] anchor: the default 2/2 pool
+    reads [2*o], [2*o + 1], tiling the input like TF's [SAME] pool (gh-ocannl-1692). The pool lowers
+    with clamped window bounds (gh-504): per output position the window loop is range-guarded to the
+    intersection of the window with the valid input range, and an out-of-range position contributes
+    the max-accumulation identity ([-inf]) — the same as not visiting it — so clamping is
+    semantically exact and the operand needs NO margins at all. The operand therefore composes
+    freely with 0-neutral margin-touching consumers such as padded convs (the Inception-block
+    pattern), with data nodes committed unpadded at creation (e.g. [TDSL.wrap]), and with operands
+    already lowered in earlier compilations of a staged flow. The backward argmax scatter transposes
+    the clamp (guarded writes). Interior outputs still see full windows: the guards flip truth only
+    at affine breakpoints of the output axis, so [Schedule.Partition] at
+    [Schedule.partition_breakpoints] specializes guard-free interior segments (gh-508).
 
     Overlapping pooling ([stride < window_size], AlexNet-style) has exact gradients: the gradient
     gate lives in the (output x window) product space (gh-512), so each position receives gradient

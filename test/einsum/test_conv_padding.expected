@@ -154,5 +154,16 @@ Expected output shape: 4x4 ((9-3)/2 + 1)
 Loss gradient: 1.
 unpadded convolution bias gradient counts every output position: true
 unpadded convolution kernel gradient sums strided input cells: true
+padded convolution with a 5x5 input is refused: true
+padded convolution with a 5x5 input reports incompatible stride: true
+padded convolution with a 5x5 input reports padded window: true
+padded convolution with a 5x5 input reports input size 5: true
+padded convolution with a 5x5 input reports multiple of stride 2: true
+unpadded convolution with the same 5x5 input yields a 1x1 output: true
+padded window with a held input size is refused: true
+padded window with a held input size reports incompatible stride: true
+padded window with a held input size reports padded window: true
+padded window with a held input size reports input size 5: true
+padded window with a held input size reports multiple of stride 2: true
 
 All conv padding tests completed!
