@@ -1188,16 +1188,46 @@ let () =
          | Ok ([], env) -> Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
          | _ -> false);
       let zero_orders = List.cartesian_product [ Row.default_basis; "rgb" ] [ false; true ] in
-      let zero_case ~size_first (basis, batched) =
+      let prov = Row.provenance ~sh_id:3101 ~kind:`Output in
+      let row d : Row.t = { beg_dims = []; dims = [ d ]; bcast = Broadcastable; prov } in
+      let row_eq r1 r2 = Row.Row_eq { r1; r2; origin } in
+      let axes lhs rhs = row_eq (row lhs) (row rhs) in
+      let zero_case ?(tie = false) route ~size_first (basis, batched) =
         let x = Row.get_var () and y = Row.get_var () in
         let init = env_with ~emptiable:[ x ] () in
         let lhs = Row.Concat [ Var x; plain 2 ] and rhs = Row.Concat [ Var y; plain 2 ] in
         let size = eq (Var x) (tagged 0 basis) in
-        let cs = if size_first then [ size; eq lhs rhs ] else [ eq lhs rhs; size ] in
+        let initial, meeting =
+          match route with
+          | `Direct -> ([], eq lhs rhs)
+          | `Row -> ([], axes lhs rhs)
+          | `Leading ->
+              let leading = { (row rhs) with beg_dims = [ rhs ]; dims = [] } in
+              ([], row_eq leading (row lhs))
+          | `Stored_row ->
+              let rv = Row.get_row_for_var prov (Row.get_row_var ()) in
+              ([ row_eq rv (row lhs) ], row_eq rv (row rhs))
+          | `Stored_dim ->
+              let v = Row.Var (Row.get_var ()) in
+              ([ eq v lhs ], eq v rhs)
+        in
+        let cs =
+          initial
+          @ (if size_first then [ size; meeting ] else [ meeting; size ])
+          @ if tie then [ eq (Var x) (Var y) ] else []
+        in
         let batches =
           if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
         in
-        (x, y, lhs, rhs, run ~init (batches @ [ (Row.Stage2, []) ]))
+        let result =
+          match run ~init batches with
+          | Error msg -> Error (`Registration msg)
+          | Ok (pending, env) ->
+              Result.map_error
+                (run ~init:env [ (Row.Stage2, pending) ])
+                ~f:(fun msg -> `Settlement msg)
+        in
+        (x, y, lhs, rhs, result)
       in
       let zero_case_ok basis (x, y, lhs, rhs, res) =
         match res with
@@ -1212,11 +1242,45 @@ let () =
         "cancelling 2 shares empty permission and preserves a forced zero claim given the equation \
          first"
         zero_orders ~f:(fun ((basis, _) as case) ->
-          zero_case_ok basis (zero_case ~size_first:false case));
+          zero_case_ok basis (zero_case `Direct ~size_first:false case));
       p_all ~min:4
         "cancelling 2 shares empty permission and preserves a forced zero claim given zero first"
         zero_orders ~f:(fun ((basis, _) as case) ->
-          zero_case_ok basis (zero_case ~size_first:true case));
+          zero_case_ok basis (zero_case `Direct ~size_first:true case));
+      (* gh-ocannl-3101: a raw row still has both sums. A stored binding has already become a plain
+         size when the zero arrives before the second binding. *)
+      p_all ~min:16 "closed row axes share zero permission in both orders"
+        (List.cartesian_product [ `Row; `Leading ]
+           (List.cartesian_product [ false; true ] zero_orders))
+        ~f:(fun (route, (size_first, ((basis, _) as case))) ->
+          zero_case_ok basis (zero_case route ~size_first case));
+      let stored route label =
+        p_all ~min:4 (label ^ " shares permission given the equation first") zero_orders
+          ~f:(fun ((basis, _) as case) ->
+            zero_case_ok basis (zero_case route ~size_first:false case));
+        p_all ~min:4 (label ^ " limit: zero first loses permission and refuses") zero_orders
+          ~f:(fun ((basis, _) as case) ->
+            match zero_case route ~size_first:true case with
+            | x, y, _, _, Ok (([ Row.Dim_eq _ ] as pending), env) -> (
+                String.equal basis Row.default_basis
+                && var_is env x 0 basis
+                && Option.is_none (Row.get_dim_from_env env y)
+                && (not (Set.mem (Row.emptiable_vars env) y))
+                &&
+                match through_closing ~init:env ~vars:[ x; y ] pending with
+                | Error msg ->
+                    String.is_substring msg ~substring:"solved dimensions for axis: mismatch"
+                | Ok _ -> false)
+            | _, _, _, _, Error (`Settlement msg) ->
+                String.equal basis "rgb"
+                && String.is_substring msg ~substring:"conflicting dimension bases"
+            | _ -> false);
+        p_all ~min:4 (label ^ " accepts zero first with the parts equated") zero_orders
+          ~f:(fun ((basis, _) as case) ->
+            zero_case_ok basis (zero_case ~tie:true route ~size_first:true case))
+      in
+      stored `Stored_row "stored row";
+      stored `Stored_dim "stored dimension";
       let positive_shapes =
         [
           (2, fun x y -> (Row.Concat [ Var x; plain 2 ], Row.Concat [ Var y; plain 2 ]));
@@ -1286,14 +1350,15 @@ let () =
               var_is env w 0 basis && var_is env x 0 basis && var_is env y 0 basis
               && Set.mem (Row.emptiable_vars env) y
           | _ -> false);
-      p_all ~min:8 "a non-zero target blocks positive-padded zero permission at Stage 1 and refuses"
-        (List.cartesian_product [ Row.default_basis; "rgb" ]
-           (List.cartesian_product [ false; true ] [ false; true ]))
-        ~f:(fun (basis, (size_first, batched)) ->
+      p_all ~min:16
+        "a non-zero target blocks positive-padded zero permission at Stage 1 and refuses"
+        (List.cartesian_product [ eq; axes ] (List.cartesian_product [ false; true ] zero_orders))
+        ~f:(fun (meet, (size_first, (basis, batched))) ->
           let x = Row.get_var () and y = Row.get_var () in
           let init = env_with ~emptiable:[ x ] ~non_zero:[ y ] () in
           let size = eq (Var x) (tagged 0 basis) in
-          let cs = if size_first then [ size; positive x y ] else [ positive x y; size ] in
+          let pair = meet (Row.Concat [ Var x; plain 2 ]) (Row.Concat [ Var y; plain 2 ]) in
+          let cs = if size_first then [ size; pair ] else [ pair; size ] in
           let batches =
             if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
           in
@@ -1394,16 +1459,25 @@ let () =
            ]
            ~f:(fun mk -> all_orders_and_batched ~mk))
         ~f:Fn.id;
-      p_all ~min:4
+      every ~min:3 "a claimed row padding cannot supply empty permission" (fun () ->
+          let x = Row.get_var () and y = Row.get_var () in
+          ( env_with ~emptiable:[ x ] (),
+            [
+              axes (Row.Concat [ Var x; tagged 2 "rgb" ]) (Row.Concat [ Var y; plain 2 ]);
+              eq (Var x) dim0;
+            ],
+            refused ));
+      p_all ~min:8
         "standalone positive-total or literal-zero equations do not grant empty permission"
-        (List.cartesian_product [ Row.default_basis; "rgb" ] [ `Standalone; `Literal_zero ])
-        ~f:(fun (basis, kind) ->
+        (List.cartesian_product [ eq; axes ]
+           (List.cartesian_product [ Row.default_basis; "rgb" ] [ `Standalone; `Literal_zero ]))
+        ~f:(fun (meet, (basis, kind)) ->
           let y = Row.get_var () in
           let c =
             match kind with
-            | `Standalone -> eq (Row.Concat [ Var y; plain 2 ]) (tagged 2 basis)
+            | `Standalone -> meet (Row.Concat [ Var y; plain 2 ]) (tagged 2 basis)
             | `Literal_zero ->
-                eq (Row.Concat [ tagged 0 basis; plain 2 ]) (Row.Concat [ Var y; plain 2 ])
+                meet (Row.Concat [ tagged 0 basis; plain 2 ]) (Row.Concat [ Var y; plain 2 ])
           in
           match run [ (Row.Stage1, [ c ]); (Row.Stage2, []) ] with
           | Ok ([ Row.Dim_eq _ ], env) ->
@@ -1412,17 +1486,19 @@ let () =
               String.equal basis "rgb"
               && String.is_substring msg ~substring:"conflicting dimension bases"
           | _ -> false);
-      p "an open common component still refuses mixed units only equation-first"
-        (let solve first =
-           let x = Row.get_var () and y = Row.get_var () in
-           let pair = equation (Var (Row.get_var ())) x y in
-           let sizes = [ eq (Var x) (plain 1); eq (Var y) bcast1 ] in
-           run
-             (List.map
-                (if first then pair :: sizes else sizes @ [ pair ])
-                ~f:(fun c -> (Row.Stage1, [ c ])))
-         in
-         refused (solve true) && match solve false with Ok ([], _) -> true | _ -> false);
+      p_all ~min:2 "an open common component still refuses mixed units only equation-first"
+        [ eq; axes ] ~f:(fun meet ->
+          let solve first =
+            let x = Row.get_var () and y = Row.get_var () in
+            let k = Row.Var (Row.get_var ()) in
+            let pair = meet (Row.Concat [ k; Var x ]) (Row.Concat [ k; Var y ]) in
+            let sizes = [ eq (Var x) (plain 1); eq (Var y) bcast1 ] in
+            run
+              (List.map
+                 (if first then pair :: sizes else sizes @ [ pair ])
+                 ~f:(fun c -> (Row.Stage1, [ c ])))
+          in
+          refused (solve true) && match solve false with Ok ([], _) -> true | _ -> false);
       p "cancelling open k links eagerly even when k later supplies a name"
         (let x = Row.get_var () and y = Row.get_var () and k = Row.get_var () in
          match run [ (Row.Stage1, [ equation (Var k) x y ]) ] with
@@ -2074,3 +2150,42 @@ let () =
                [ eq (Row.Concat [ Var v ]) rgb0; eq (Var v) (Var w); eq (Var w) rgb0 ],
                function Ok ([], env) -> var_is env v 0 "rgb" && var_is env w 0 "rgb" | _ -> false )))
         ~f:Fn.id)
+
+(* The setter carries no basis, so its [Dim_size] waits for the equations in both source orders.
+   Only projection refuses, when the consumer checks its own spec again. *)
+let () =
+  let open Operation.DSL_modules in
+  let program ~size_first ~complement =
+    Tensor.unsafe_reinitialize ();
+    let a = TDSL.term ~label:[ "a" ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ 2 ] () in
+    let x = Shape.get_variable_ref "x" and y = Shape.get_variable_ref "y" in
+    let shared = TDSL.einsum1 ~capture_dims:[ x ] "a => x^a" a () in
+    if size_first then Shape.set_dim x 0;
+    let out =
+      if complement then (
+        let b = Shape.get_variable_ref "b" in
+        let out = TDSL.einsum1 ~capture_dims:[ y; b ] "y^b => b" shared () in
+        Shape.set_dim b 2;
+        out)
+      else TDSL.einsum1 ~capture_dims:[ y ] "y^2 => " shared ()
+    in
+    if not size_first then Shape.set_dim x 0;
+    let published = ref false in
+    match
+      Shape.For_testing.with_closure_publication_hook
+        (fun () -> published := true)
+        (fun () -> Shape.to_dims out.Tensor.shape)
+    with
+    | dims ->
+        complement
+        && Array.equal Int.equal dims [| 2 |]
+        && Array.equal Int.equal (Shape.to_dims shared.Tensor.shape) [| 2 |]
+        && Option.equal Int.equal y.var_ref.solved_dim (Some 0)
+    | exception Row.Shape_error (msg, _) ->
+        (not complement) && !published
+        && String.is_substring msg ~substring:":y is sized 0, which only a concatenation component"
+  in
+  p_all ~min:2 "shared tensor limit: y^2 reduction refuses empty y during projection"
+    [ false; true ] ~f:(fun size_first -> program ~size_first ~complement:false);
+  p_all ~min:2 "shared tensor: sizing the complement of y permits empty y" [ false; true ]
+    ~f:(fun size_first -> program ~size_first ~complement:true)

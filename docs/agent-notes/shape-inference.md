@@ -287,11 +287,25 @@ files.
     Concat [Var y]` before `unify_dim` folds the concrete side. The next pass runs
     `share_concat_emptiability` (still respecting `non_zero`) and exposes a zero-total sum to
     `unify_concat_dim`. The alias preservation also resolves equation-first alias-after-zero
-    chains and neutral zero-padded pairs (`[x; 0] = [y; 0]`) after `x = w, w = 0`. Boundary:
-    indirect paths where `[u; 2]` already folded into a bare `Dim` (through a stored `Dim_var` or
-    `subst_row`), a literal zero replacing the source variable (`[0; 2] = [w; 2]`, distinct from
-    neutral zero padding beside an emptiable variable), and standalone `[w; 2] = 2` remain
-    unchanged.
+    chains and neutral zero-padded pairs (`[x; 0] = [y; 0]`) after `x = w, w = 0`.
+    A raw `Row_eq` between two closed single-axis rows gets the same positive-padding recovery
+    before `subst_row` folds either axis (gh-ocannl-3101). It does not split larger or open rows.
+    **Boundary.** Neutral padding still depends on order in a raw row equation. With only
+    `x` emptiable, `[x; 0] = [y; 0]` as row axes solves if the equation comes first and
+    refuses if `x = 0` comes first. The direct dimension equation solves in either order.
+    Through a shared row or dimension variable, binding both sums before
+    `x = 0` works. If the zero precedes the second binding, the stored `[x; 2]` has already
+    become a size indistinguishable from a standalone 2. Then `[y; 2] = 2` grants no permission,
+    waits at Stage 2 and fails at closing with `solved dimensions for axis: mismatch`.
+    For `0_rgb` the solver refuses at Stage 2 with `concat: conflicting dimension bases`.
+    Equate the parts directly to retain the connection. A literal `[0; 2]` grants no permission.
+    At tensor level each spec must also permit its own empty part during projection.
+    For a length-2 input, take `a => x^a` followed by `y^2 => ` with captured `y`.
+    Here `Shape.set_dim x 0` carries no basis, so its `Dim_size` waits for the ordinary
+    equations whether called before or after the second operation. Both placements reach
+    closure publication. Only projection refuses with `y is sized 0`.
+    Setting `y` to zero or equating the captures alone cannot change that spec. To extract
+    the nonempty part use `y^b => b` with `Shape.set_dim b 2`, then reduce it if needed.
     In `[k; u] = [k; w]`, `k` may later supply a name, so the residual sums alone cannot
     decide the claims. Mixed unit tags remain order-dependent while `k` is open.
     The bounded dump also includes
