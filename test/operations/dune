@@ -8377,9 +8377,9 @@
  ; ocannl-backend: none -- invokes ocamlc on extracted API examples; it executes no backend.
  (name doc_examples_compile_control)
  (package neural_nets_lib)
- (deps ocannl_config %{lib:arrayjit.context:context.cmi})
+ (deps %{lib:arrayjit.context:context.cmi})
  (modules doc_examples_compile_control)
- (libraries base stdio unix test_scan arrayjit.verdict fresh_process)
+ (libraries base stdio unix markdown_scan arrayjit.verdict fresh_process)
  (action
   (run %{test} %{ocamlc} %{lib:arrayjit.context:context.cmi})))
 
