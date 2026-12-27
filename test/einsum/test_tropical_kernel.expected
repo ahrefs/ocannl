@@ -71,15 +71,98 @@ Expected loss: 9 + 8 + 7 + 6 = 30
 Expected input gradients: 1 at argmax positions, 0 elsewhere
 Expected kernel gradients: all 1s (each position is argmax once)
 
-HERE: test/einsum/test_tropical_kernel.ml:144:21
-[11]: =>_loss shape 0:1  <not-computed>
-grad_=>_loss <not-computed>
-HERE: test/einsum/test_tropical_kernel.ml:145:21
-[0]: x shape 0:4,1:4,2:1  <not-in-context: needs x>
-grad_x <not-computed>
-HERE: test/einsum/test_tropical_kernel.ml:146:21
-[2]: k shape 0:2,1:2  <not-in-context: needs k>
-grad_k <not-computed>
+HERE: test/einsum/test_tropical_kernel.ml:147:21
+┌────────────────────────┐
+│[11]: =>_loss shape 0:1 │
+│┌┬─────────┐            │
+│││axis 0   │            │
+│├┼─────────┤            │
+│││ 3.00e+1 │            │
+│└┴─────────┘            │
+└────────────────────────┘
+┌─────────────────────────────────────┐
+│[11]: =>_loss shape 0:1  grad_=>_loss│
+│┌┬──────┐                            │
+│││axis 0│                            │
+│├┼──────┤                            │
+│││ 1.00 │                            │
+│└┴──────┘                            │
+└─────────────────────────────────────┘
+HERE: test/einsum/test_tropical_kernel.ml:148:21
+┌─────────────────────────┐
+│[0]: x shape 0:4,1:4,2:1 │
+│┌──────┬──────┐          │
+││      │axis 2│          │
+│├──────┼──────┤          │
+││0 @ 0 │ 9.00 │          │
+││axis 1│ 0.00 │          │
+││      │ 0.00 │          │
+││      │ 0.00 │          │
+│├──────┼──────┤          │
+││1 @ 0 │ 0.00 │          │
+││axis 1│ 0.00 │          │
+││      │ 0.00 │          │
+││      │ 8.00 │          │
+│├──────┼──────┤          │
+││2 @ 0 │ 0.00 │          │
+││axis 1│ 7.00 │          │
+││      │ 0.00 │          │
+││      │ 0.00 │          │
+│├──────┼──────┤          │
+││3 @ 0 │ 0.00 │          │
+││axis 1│ 0.00 │          │
+││      │ 6.00 │          │
+││      │ 0.00 │          │
+│└──────┴──────┘          │
+└─────────────────────────┘
+┌────────────────────────────────┐
+│[0]: x shape 0:4,1:4,2:1  grad_x│
+│┌──────┬──────┐                 │
+││      │axis 2│                 │
+│├──────┼──────┤                 │
+││0 @ 0 │ 1.00 │                 │
+││axis 1│ 0.00 │                 │
+││      │ 0.00 │                 │
+││      │ 0.00 │                 │
+│├──────┼──────┤                 │
+││1 @ 0 │ 0.00 │                 │
+││axis 1│ 0.00 │                 │
+││      │ 0.00 │                 │
+││      │ 1.00 │                 │
+│├──────┼──────┤                 │
+││2 @ 0 │ 0.00 │                 │
+││axis 1│ 1.00 │                 │
+││      │ 0.00 │                 │
+││      │ 0.00 │                 │
+│├──────┼──────┤                 │
+││3 @ 0 │ 0.00 │                 │
+││axis 1│ 0.00 │                 │
+││      │ 1.00 │                 │
+││      │ 0.00 │                 │
+│└──────┴──────┘                 │
+└────────────────────────────────┘
+HERE: test/einsum/test_tropical_kernel.ml:149:21
+┌─────────────────────┐
+│[2]: k shape 0:2,1:2 │
+│┌──────┬────────────┐│
+││      │axis 1      ││
+│├──────┼────────────┤│
+││axis 0│ 0.00  0.00 ││
+││      │ 0.00  0.00 ││
+│└──────┴────────────┘│
+└─────────────────────┘
+┌────────────────────────────┐
+│[2]: k shape 0:2,1:2  grad_k│
+│┌──────┬────────────┐       │
+││      │axis 1      │       │
+│├──────┼────────────┤       │
+││axis 0│ 1.00  1.00 │       │
+││      │ 1.00  1.00 │       │
+│└──────┴────────────┘       │
+└────────────────────────────┘
+zero kernel loss is 30: true
+zero kernel input gradient selects each window maximum: true
+zero kernel gradient counts one win per position: true
 
 Testing tropical conv backprop with non-zero kernel...
 Input shape: 4x4x1 (all 1s)
@@ -93,15 +176,98 @@ Expected input gradients:
   0 elsewhere
 Expected kernel gradients: [[0,0],[0,4]] - only (1,1) was argmax
 
-HERE: test/einsum/test_tropical_kernel.ml:211:21
-[11]: =>_loss shape 0:1  <not-computed>
-grad_=>_loss <not-computed>
-HERE: test/einsum/test_tropical_kernel.ml:212:21
-[0]: x shape 0:4,1:4,2:1  <not-in-context: needs x>
-grad_x <not-computed>
-HERE: test/einsum/test_tropical_kernel.ml:213:21
-[2]: k shape 0:2,1:2  <not-in-context: needs k>
-grad_k <not-computed>
+HERE: test/einsum/test_tropical_kernel.ml:214:21
+┌────────────────────────┐
+│[11]: =>_loss shape 0:1 │
+│┌┬─────────┐            │
+│││axis 0   │            │
+│├┼─────────┤            │
+│││ 4.40e+1 │            │
+│└┴─────────┘            │
+└────────────────────────┘
+┌─────────────────────────────────────┐
+│[11]: =>_loss shape 0:1  grad_=>_loss│
+│┌┬──────┐                            │
+│││axis 0│                            │
+│├┼──────┤                            │
+│││ 1.00 │                            │
+│└┴──────┘                            │
+└─────────────────────────────────────┘
+HERE: test/einsum/test_tropical_kernel.ml:215:21
+┌─────────────────────────┐
+│[0]: x shape 0:4,1:4,2:1 │
+│┌──────┬──────┐          │
+││      │axis 2│          │
+│├──────┼──────┤          │
+││0 @ 0 │ 1.00 │          │
+││axis 1│ 1.00 │          │
+││      │ 1.00 │          │
+││      │ 1.00 │          │
+│├──────┼──────┤          │
+││1 @ 0 │ 1.00 │          │
+││axis 1│ 1.00 │          │
+││      │ 1.00 │          │
+││      │ 1.00 │          │
+│├──────┼──────┤          │
+││2 @ 0 │ 1.00 │          │
+││axis 1│ 1.00 │          │
+││      │ 1.00 │          │
+││      │ 1.00 │          │
+│├──────┼──────┤          │
+││3 @ 0 │ 1.00 │          │
+││axis 1│ 1.00 │          │
+││      │ 1.00 │          │
+││      │ 1.00 │          │
+│└──────┴──────┘          │
+└─────────────────────────┘
+┌────────────────────────────────┐
+│[0]: x shape 0:4,1:4,2:1  grad_x│
+│┌──────┬──────┐                 │
+││      │axis 2│                 │
+│├──────┼──────┤                 │
+││0 @ 0 │ 0.00 │                 │
+││axis 1│ 0.00 │                 │
+││      │ 0.00 │                 │
+││      │ 0.00 │                 │
+│├──────┼──────┤                 │
+││1 @ 0 │ 0.00 │                 │
+││axis 1│ 1.00 │                 │
+││      │ 0.00 │                 │
+││      │ 1.00 │                 │
+│├──────┼──────┤                 │
+││2 @ 0 │ 0.00 │                 │
+││axis 1│ 0.00 │                 │
+││      │ 0.00 │                 │
+││      │ 0.00 │                 │
+│├──────┼──────┤                 │
+││3 @ 0 │ 0.00 │                 │
+││axis 1│ 1.00 │                 │
+││      │ 0.00 │                 │
+││      │ 1.00 │                 │
+│└──────┴──────┘                 │
+└────────────────────────────────┘
+HERE: test/einsum/test_tropical_kernel.ml:216:21
+┌────────────────────────┐
+│[2]: k shape 0:2,1:2    │
+│┌──────┬───────────────┐│
+││      │axis 1         ││
+│├──────┼───────────────┤│
+││axis 0│ 0.00  0.00    ││
+││      │ 0.00  1.00e+1 ││
+│└──────┴───────────────┘│
+└────────────────────────┘
+┌────────────────────────────┐
+│[2]: k shape 0:2,1:2  grad_k│
+│┌──────┬────────────┐       │
+││      │axis 1      │       │
+│├──────┼────────────┤       │
+││axis 0│ 0.00  0.00 │       │
+││      │ 0.00  4.00 │       │
+│└──────┴────────────┘       │
+└────────────────────────────┘
+nonzero kernel loss is 44: true
+nonzero kernel input gradient selects bottom right of each window: true
+nonzero kernel gradient counts four wins at bottom right: true
 
 
 All tropical kernel tests completed!

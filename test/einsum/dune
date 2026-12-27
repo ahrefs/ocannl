@@ -342,7 +342,14 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_conv_padding)
- (libraries base arrayjit.ir ocannl stdio arrayjit.context)
+ (libraries
+  base
+  arrayjit.ir
+  ocannl
+  stdio
+  arrayjit.context
+  arrayjit.verdict
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -371,7 +378,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_tropical_kernel)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio arrayjit.context arrayjit.verdict)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

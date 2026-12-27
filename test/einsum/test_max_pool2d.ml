@@ -159,19 +159,25 @@ let test_max_pool2d_backprop () =
 
   let ctx = Context.auto () in
   let input_grad = (Option.value_exn ~here:[%here] input.diff).grad in
-  ignore
-    (Train.update_once
-       ~requests:[ (input_grad, Materialize); (input_grad, Observe) ]
-       ~output_cd_file:false ctx loss);
+  let loss_grad = (Option.value_exn ~here:[%here] loss.diff).grad in
+  let requests =
+    List.concat_map [ loss_grad; input.value; input_grad ] ~f:(fun node ->
+        [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+  in
+  let ctx = Train.update_once ~requests ~output_cd_file:false ctx loss in
 
   printf "Input shape: 4x4x1\n%!";
   printf "Window size: 2x2\n%!";
   printf "Stride: 2\n%!";
   printf "Expected max pool output: [[9, 8], [7, 6]]\n%!";
   printf "Expected loss (sum): 9 + 8 + 7 + 6 = 30\n%!";
-  printf "Backprop completed successfully!\n%!";
   Train.printf ~here:[%here] ~with_code:false ctx loss;
-  Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx input
+  Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx input;
+  Verdict.p_all2 "max pool loss is 30" (Context.get_values ctx loss.value) [| 30. |] ~f:Float.equal;
+  Verdict.p_all2 "max pool input gradient selects each window maximum"
+    (Context.get_values ctx input_grad)
+    [| 1.; 0.; 0.; 0.; 0.; 0.; 0.; 1.; 0.; 1.; 0.; 0.; 0.; 0.; 1.; 0. |]
+    ~f:Float.equal
 
 (* 4x4 input with values -16..-1. All-negative inputs expose wrong margins: 0-margins would make the
    edge maxima 0 instead of the valid-range maxima. *)
