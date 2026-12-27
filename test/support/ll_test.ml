@@ -28,10 +28,9 @@
     - A run must not start from zero. A fresh device buffer is already zero, so a dropped zero
       computes the same values from it; {!run_linked} prefills every node the routine writes before
       reading unless the test seeds it or opts it out (gh-ocannl-1774).
-    - A node to be read back needs {!stored} requests (or legacy {!materialize}):
-      [known_non_virtual] does NOT mean "has a context buffer" — a node written and read within one
-      routine and never observed is placed [Local], routine-scoped scratch, and host access to it
-      raises (gh-ocannl-599).
+    - For stored readback, pass {!stored} to the producer: [known_non_virtual] does NOT mean "has a
+      context buffer" — a node written and read within one routine and never observed is placed
+      [Local], routine-scoped scratch, and host access to it raises (gh-ocannl-599).
 
     A test-support helper added here joins [ll_test_ratchet.expected]'s outside-the-IR-surface list
     and adopts nothing, so keep internal helpers local to each test.
@@ -938,8 +937,8 @@ let state_dropped_zeros dropped_zeros ctx routine =
     [seed], runs, and returns the context the values can be read from. It is the half of {!run} that
     survives keeping the routine — a test asserting on the [inputs]/[outputs] the link actually
     computed (gh-ocannl-590) holds the pair {!link} returned, so it needs the execution without
-    compiling a second time. Every node in [seed] needs {!stored} requests (or legacy
-    {!materialize}): host access to a node the pipeline placed [Local] raises (gh-ocannl-599).
+    compiling a second time. Request storage for [seed] nodes on the producer, using {!stored} for
+    readback. Host access to a node the pipeline placed [Local] raises (gh-ocannl-599).
 
     Before running, it PREFILLS every node the routine writes before reading
     ({!written_before_read}) that [seed] does not name and that [ctx] holds no value for — no run,

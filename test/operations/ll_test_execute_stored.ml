@@ -314,7 +314,7 @@ let () =
   in
   p "an empty ~read list succeeds" (match got_empty with [] -> true | _ :: _ -> false);
 
-  (* --- Strict mode on detached Virtual buffers --- *)
+  (* --- Authorization on detached Virtual buffers --- *)
   ((* Host-seeded detached Virtual buffer (seeded via Context.set_values) is authorized and
       transfers cleanly on both same-backend and cross-backend routes. *)
    let copy_seeded dst =

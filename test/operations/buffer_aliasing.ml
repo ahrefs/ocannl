@@ -634,8 +634,8 @@ let () =
             eprintf "%s: %s\n%!" name msg;
             false))
 
-(* --- Strict mode + buffer_aliasing=true: Unobservable_aliased precedence over Not_observed, and
-   comp-level Observe disabling aliasing and authorizing readback --- *)
+(* --- buffer_aliasing=true: Unobservable_aliased precedence over Not_observed, and comp-level
+   Observe disabling aliasing and authorizing readback --- *)
 let () =
   Utils.with_stated_config
     [ ("buffer_aliasing", "true") ]
