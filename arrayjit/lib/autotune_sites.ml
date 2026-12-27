@@ -475,7 +475,9 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
     | LL.If { body; _ } -> walk enclosing body
     | LL.For_loop { index; from_; to_; body; axis; _ } ->
         Hashtbl.set loop_body ~key:index ~data:body;
-        walk (enclosing @ [ (index, to_ - from_ + 1, axis) ]) body
+        (* An unrepresentable width cannot seed a split reduction. *)
+        let extent = Option.value (LL.loop_trip_count from_ to_) ~default:0 in
+        walk (enclosing @ [ (index, extent, axis) ]) body
     | LL.Set { tn; idcs; llsc; _ } ->
         (* rmw accumulation: the value re-reads the written node ([op_legality] then enforces the
            exact same-cell and operator discipline). *)
