@@ -1269,40 +1269,36 @@ let () =
         ~f:(fun (route, case) -> neutral route (false, case));
       p_all ~min:8 "neutral closed row axes share permission given zero first" neutral_rows
         ~f:(fun (route, case) -> neutral route (true, case));
-      let blocked = function
+      let blocked ?padding ?non_zero route ~size_first ((basis, _) as case) =
+        (* The literal control varies an unrelated x in both orders and registration modes. Neither
+           its permission nor its basis may leak into [0 = [y; 0]]. *)
+        let total_basis = match route with `Literal -> Row.default_basis | _ -> basis in
+        match zero_case ?padding ?non_zero route ~size_first case with
+        | x, y, _, _, Ok (([ Row.Dim_eq _ ] as pending), env) -> (
+            String.equal total_basis Row.default_basis
+            && var_is env x 0 basis
+            && Option.is_none (Row.get_dim_from_env env y)
+            && (not (Set.mem (Row.emptiable_vars env) y))
+            &&
+            match through_closing ~init:env ~vars:[ x; y ] pending with
+            | Error msg -> String.is_substring msg ~substring:"solved dimensions for axis: mismatch"
+            | Ok _ -> false)
         | _, _, _, _, Error (`Settlement msg) ->
-            String.is_substring msg ~substring:"conflicting dimension bases"
-        | x, y, _, _, Ok (pending, env) ->
-            (not (Set.mem (Row.emptiable_vars env) y))
-            && refused (through_closing ~init:env ~vars:[ x; y ] pending)
+            String.equal total_basis "rgb"
+            && String.is_substring msg ~substring:"conflicting dimension bases"
         | _ -> false
       in
       p_all ~min:8 "a required nonzero part blocks neutral row propagation in both orders" orders
-        ~f:(fun (size_first, case) ->
-          blocked (zero_case ~padding:0 ~non_zero:true `Row ~size_first case));
+        ~f:(fun (size_first, case) -> blocked ~padding:0 ~non_zero:true `Row ~size_first case);
       p_all ~min:8 "a literal zero opposite a padded row axis grants no permission" orders
-        ~f:(fun (size_first, case) -> blocked (zero_case ~padding:0 `Literal ~size_first case));
+        ~f:(fun (size_first, case) -> blocked ~padding:0 `Literal ~size_first case);
       let stored route label =
         p_all ~min:4 (label ^ " shares permission given the equation first") zero_orders
           ~f:(fun ((basis, _) as case) ->
             zero_case_ok basis (zero_case route ~size_first:false case));
-        p_all ~min:4 (label ^ " limit: zero first loses permission and refuses") zero_orders
-          ~f:(fun ((basis, _) as case) ->
-            match zero_case route ~size_first:true case with
-            | x, y, _, _, Ok (([ Row.Dim_eq _ ] as pending), env) -> (
-                String.equal basis Row.default_basis
-                && var_is env x 0 basis
-                && Option.is_none (Row.get_dim_from_env env y)
-                && (not (Set.mem (Row.emptiable_vars env) y))
-                &&
-                match through_closing ~init:env ~vars:[ x; y ] pending with
-                | Error msg ->
-                    String.is_substring msg ~substring:"solved dimensions for axis: mismatch"
-                | Ok _ -> false)
-            | _, _, _, _, Error (`Settlement msg) ->
-                String.equal basis "rgb"
-                && String.is_substring msg ~substring:"conflicting dimension bases"
-            | _ -> false);
+        p_all ~min:4
+          (label ^ " limit: zero first loses permission and refuses")
+          zero_orders ~f:(blocked route ~size_first:true);
         p_all ~min:4 (label ^ " accepts zero first with the parts equated") zero_orders
           ~f:(fun ((basis, _) as case) ->
             zero_case_ok basis (zero_case ~tie:true route ~size_first:true case))
