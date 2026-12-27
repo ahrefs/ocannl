@@ -243,8 +243,7 @@ let render_helper (h : Scan.helper) =
             (List.map texts ~f:(fun t -> render_destination t.Scan.destination)))
     (render_destination h.Scan.helper_source.Scan.destination)
 
-(* In binding order, with both names of the alias. [tuple_helper] binds only part of its RHS;
-   [markers] and [lines] test no text. *)
+(* In binding order, with both names of the alias. [markers] and [lines] test no text. *)
 let helper_frontier_expected =
   [
     {|Kit.has_barrier ["__syncthreads()"] source 0|};
@@ -3087,11 +3086,18 @@ let () =
   if List.equal String.equal helper_frontier helper_frontier_expected then
     printf
       "ok: helpers -- the support helper list includes both alias names and the pattern-local open \
-       with their fragments, and excludes the tuple binding\n"
+       with their fragments\n"
   else
     fail "helpers: expected [%s], found [%s]"
       (String.concat ~sep:"; " helper_frontier_expected)
       (String.concat ~sep:"; " helper_frontier);
+  (* Check before helper classification, which would discard a tuple RHS even for a name that
+     slipped through the pattern reader. *)
+  let support_bindings =
+    Test_scan.Ocaml_source.parse helper_module |> Scan.top_level_values_with_rhs
+  in
+  Verdict.Claims.p_none "the support binding reader excludes tuple components" support_bindings
+    ~f:(fun (name, _) -> String.equal name "tuple_helper");
   List.iter helper_cases ~f:(fun (name, source, expected) ->
       let found =
         Attempt.attempted ~what:"helper" ~name ~default:"<unscanned>" (fun () ->
