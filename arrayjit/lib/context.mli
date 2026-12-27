@@ -819,8 +819,8 @@ val rebase_lowering : base:Ir.Low_level.optimized -> lowering -> lowering
 (** [rebase_lowering ~base lowering] compiles [base]'s code where [lowering] would have compiled its
     own (gh-ocannl-3012): the result has every part of [base] but its lineage state, and the
     program, admission, name, bindings, prior-context demand and lineage state of [lowering]. [base]
-    is code as {!lowered} returns it, not as a transform receives it: {!compile_lowered} sinks its
-    zeros, and sinking twice can reorder them.
+    is the code {!lowered} returns, so candidate compiles start at the same stage as the base. Under
+    [buffer_aliasing], {!compile_lowered} sinks its zeros before the transform.
 
     The caller vouches that both lower the same program, up to what drifts between two lowerings of
     it (node value bounds); nothing here compares them. How a search compiles its base's code into
@@ -1225,11 +1225,11 @@ val lowering_as_written :
     {!lower}'s would, and then drives codegen AND the analysis layer (I/O classification, liveness
     planning, the context-buffer delta) alike -- so a hand-built {!Ir.Low_level.optimized} can be
     compiled, linked, seeded with {!set_values}, run, and read back with {!get_values}, rather than
-    only analyzed. Compiled as written: exempt from the zero elision {!compile} documents, though
-    not from the default schedule annotator -- pass {!compile_lowered}
-    [~lowered_transform:(fun o -> [ o ])] to keep the code exactly as built. The record's
-    [optimize_ctx] becomes the linked context's lineage state, so the caller owns its provenance;
-    production code should not use this function.
+    only analyzed. An as-written lowering bypasses zero sinking under [buffer_aliasing] and the zero
+    elision {!compile} documents. The default schedule annotator still runs unless the caller passes
+    [~lowered_transform:(fun o -> [ o ])] to {!compile_lowered} to keep the code exactly as built.
+    The record's [optimize_ctx] becomes the linked context's lineage state, so the caller owns its
+    provenance; production code should not use this function.
 
     [program] is the program the routine stands for, when it has one (gh-ocannl-2598: a rewritten
     lowering of a real computation): its nodes then settle against the prior context as a compile of

@@ -778,8 +778,8 @@ type lowering = {
       (** [None]: the routine demands nothing of a prior context -- an empty program, or hand-built
           code whose inputs are supplied through the context after linking. *)
   lw_as_written : bool;
-      (** Hand-built code compiled as written (gh-ocannl-562): exempt from the covering-zero elision
-          every other compile's kernel list goes through. *)
+      (** Hand-built code compiled as written (gh-ocannl-562). It bypasses pre-transform zero
+          sinking and post-transform covering-zero elision. *)
 }
 [@@deriving sexp_of]
 (** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered} leaves
@@ -819,10 +819,10 @@ module type Backend = sig
 
       The lowering's code drives codegen, I/O classification, liveness planning and context-node
       settlement alike, so a hand-built {!Ir.Low_level.optimized} is executable rather than only
-      analyzable (gh-ocannl-562). A lowering marked {!Ir.Backend_intf.lowering.lw_as_written} keeps
-      its zeros: it is exempt from the GPU backends' post-transform zero elision
-      ([gpu_elide_covered_zeros], {!Ir.Low_level.elide_covered_zeros}), which every other compile's
-      kernel list goes through. *)
+      analyzable (gh-ocannl-562). A lowering marked {!Ir.Backend_intf.lowering.lw_as_written}
+      bypasses pre-transform zero sinking ([buffer_aliasing], {!Ir.Low_level.sink_zero_outs}) and
+      the GPU backends' post-transform zero elision ([gpu_elide_covered_zeros],
+      {!Ir.Low_level.elide_covered_zeros}). *)
 
   include Backend_device_common
 

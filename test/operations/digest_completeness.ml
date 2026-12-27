@@ -1,5 +1,9 @@
 (* gh-ocannl-572: every codegen-affecting knob is in the cache identity, or explicitly exempted.
 
+   The search reach uses Config_key_scan's OCaml syntax walk over library .ml files. It follows
+   named bindings, qualified paths and supported includes. Name resolution through open is outside
+   the walk's boundary. The seeding claim uses the same walk as the settings classification checks.
+
    gh-ocannl-568 found the schedule disk cache keying on the canonical digest and the backend name
    while the numerics policy — consulted at codegen, invisible to the lowered code — was absent, so
    a default-flags run replayed a tf32-tuned winner at 5.9x slower than not tuning at all. That is
@@ -220,10 +224,23 @@ let () =
                   path )
             else None))
   in
+  (* A key-set comparison could pass through [seeded_menu], which also reads the sketch seed
+     settings. Tag the definition itself to pin [enumerate_seeds]'s reach. *)
+  let enumerate_seeds = "Search_state_parts.enumerate_seeds" in
+  let binding_tags ~file name =
+    if
+      String.equal name enumerate_seeds
+      && String.equal (Test_scan.Scan_floors.directory_of file) "arrayjit/lib"
+      && String.equal (Stdlib.Filename.basename file) "autotune.ml"
+    then [ enumerate_seeds ]
+    else []
+  in
   let { Config_key_scan.external_keys; settings_field_keys = _; unknown_wrappers } =
-    Config_key_scan.library_reach ~library_modules ()
+    Config_key_scan.library_reach ~binding_tags ~library_modules ()
   in
   let tune_reach = Set.of_list (module String) (external_keys tune_entry) in
+  p "Autotune.tune reaches Search_state_parts.enumerate_seeds" (Set.mem tune_reach enumerate_seeds);
+  let tune_reach = Set.remove tune_reach enumerate_seeds in
   eprintf "Autotune.tune reach (%d keys, not part of the golden): %s\n" (Set.length tune_reach)
     (listing tune_reach);
   let unknown_wrapper_paths = unknown_wrappers () in

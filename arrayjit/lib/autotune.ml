@@ -2717,9 +2717,9 @@ module Make (D : Driver) = struct
     accum_prec : Ir.Ops.prec -> Ir.Ops.prec;
     held : D.lowering;
     base_unsunk : LL.optimized;
-        (** The base's code as a candidate compile is handed it; [base_opt] is the same code as its
-            transform receives it ([D.lowered_transform_input], which must run once per compile:
-            sinking a zero twice can move it again). *)
+        (** The base's code as a candidate compile is handed it. [base_opt] is the same code as its
+            transform receives it ([D.lowered_transform_input]). Starting from [base_unsunk] keeps
+            candidate compiles at the same stage as the base. *)
     base_opt : LL.optimized;
     base_undispatched : bool;
     canon : SC.canonical;
@@ -4340,19 +4340,20 @@ module Make (D : Driver) = struct
     Option.map (fst st.pool.best_so_far) ~f:(fun c -> c.digest_after)
 
   let budget_allows (env : search_env) (st : search_state) ~what ~floor =
-    budget_allows_state ~cfg:env.cfg ~inst:env.inst st.control st.timings ~what ~floor
+    Search_state_parts.budget_allows_state ~cfg:env.cfg ~inst:env.inst st.control st.timings ~what
+      ~floor
 
   let budget_floor (env : search_env) spec =
     is_budget_floor ~default_candidate_label:env.default_candidate_label spec
 
   let budget_stop (env : search_env) (st : search_state) spec =
-    budget_stop_state ~cfg:env.cfg ~inst:env.inst
+    Search_state_parts.budget_stop_state ~cfg:env.cfg ~inst:env.inst
       ~default_candidate_label:env.default_candidate_label st.control st.timings spec
 
   let progress_phase_begin (env : search_env) (st : search_state) phase total =
-    progress_phase_begin_state ~inst:env.inst ~digests:st.digests ~timings:st.timings
-      ~control:st.control ~best_digest:(best_so_far_digest st) ~best_ms:(snd st.pool.best_so_far)
-      phase total
+    Search_state_parts.progress_phase_begin_state ~inst:env.inst ~digests:st.digests
+      ~timings:st.timings ~control:st.control ~best_digest:(best_so_far_digest st)
+      ~best_ms:(snd st.pool.best_so_far) phase total
 
   let check_abandon (env : search_env) (st : search_state) =
     check_abandon_state ~abandon:env.abandon ~cfg:env.cfg st.control st.timings
@@ -4981,8 +4982,8 @@ module Make (D : Driver) = struct
      split/segment sweeps) plus the single-phase dispatch (gh-ocannl-1138, gh-ocannl-1664,
      gh-ocannl-1697). *)
   let heaviest_first (env : search_env) ~pre_of ~what entries =
-    heaviest_first_entries ~accum_prec:env.base.accum_prec ~static_indices:env.static_indices
-      ~limits:env.base.limits ~pre_of ~what entries
+    Search_state_parts.heaviest_first_entries ~accum_prec:env.base.accum_prec
+      ~static_indices:env.static_indices ~limits:env.base.limits ~pre_of ~what entries
 
   (* One running composite over [keys], each with one choice: a segmentation's sketches (coarse, or
      fine: gh-ocannl-574), or the split-reduce sites' block counts, returned as a [sweeper] record:
@@ -5391,7 +5392,7 @@ module Make (D : Driver) = struct
         let plan, start_ms =
           seeded_split_sweep env st ~seeded_cut_on ~sr_num_blocks:seeds.se_sr_num_blocks plan
         in
-        let entries, pre = seeded_menu seed_inputs plan in
+        let entries, pre = Search_state_parts.seeded_menu seed_inputs plan in
         st.seeded.n_seeded_single_candidates <-
           List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
         seeded_sweep_run env st ~seeded_cut_on ~start_ms plan entries pre
@@ -6214,10 +6215,10 @@ module Make (D : Driver) = struct
        saved form, when the search ships it ([publish_pin]): a pin that does not replay would fail
        every later call strictly, where an unpinned process falls back. *)
     let pin_crown =
-      store_crown_cache ~cache_dir ~settings_guard:env.settings_guard ~use_cache:env.base.use_cache
-        ~pinning:env.cfg.pinning ~regime:env.base.regime ~base_digest:env.base.base_digest
-        ~key:env.base.key ~facts:env.facts ~search_shape:env.base.search_shape ~floor_unmeasured
-        ~nothing_timed
+      Search_state_parts.store_crown_cache ~cache_dir ~settings_guard:env.settings_guard
+        ~use_cache:env.base.use_cache ~pinning:env.cfg.pinning ~regime:env.base.regime
+        ~base_digest:env.base.base_digest ~key:env.base.key ~facts:env.facts
+        ~search_shape:env.base.search_shape ~floor_unmeasured ~nothing_timed
         ~best_form:(Option.map best_c ~f:(fun c -> (c.form, c.final_identity)))
         ~best_ms ~best_spread:(winner_spread st best_c) ~trajectory_steps:st.pool.trajectory_steps
         ~baseline:st.baseline ~digests:st.digests ~timings:st.timings ~control:st.control
@@ -6538,7 +6539,10 @@ module Make (D : Driver) = struct
           let search () =
             progress_stage env.inst "seed_enumeration";
             let seed_inputs = seed_menu_inputs_of env st in
-            let seeds = enumerate_seeds seed_inputs ~seeded_plan_value:env.base.seeded_plan_value in
+            let seeds =
+              Search_state_parts.enumerate_seeds seed_inputs
+                ~seeded_plan_value:env.base.seeded_plan_value
+            in
             progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
             let sweeps = run_sweeps env st seed_inputs seeds in
