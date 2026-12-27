@@ -46,6 +46,11 @@ include module type of struct
   end
   with module For_low_level := Ll_cse.For_low_level
 
+include module type of struct
+    include Ll_zero
+  end
+  with module For_low_level := Ll_zero.For_low_level
+
 type read_charge = {
   loads : Set.M(Tnode).t;  (** Contributors loaded whichever way the selects below go. *)
   sites : Set.M(Read_site).t Map.M(Tnode).t;
@@ -148,13 +153,6 @@ val replay_facts : ?placements:Tnode.Placements.open_ -> self:Tnode.t -> t -> re
 
 module Canonical_render = Canonical_render
 
-val touched_tns_in_order : t -> Tnode.t list
-(** The nodes {!code_mentions_tn} [~merge_buffer:false] reports, each once, in the order the code
-    first touches them (gh-ocannl-1473). A function of the code alone, independent of node uids and
-    of any hash-table traversal, so two fresh builds of one program list corresponding nodes at the
-    same positions -- the order kernel parameters and local declarations are emitted in. Equally
-    blind to [Staged_compilation]. *)
-
 val has_staged_compilation : t -> bool
 (** Whether the code holds a [Staged_compilation] anywhere, scalar positions included: a callback
     whose emitted code no analysis can inspect, so it may access any node. *)
@@ -210,45 +208,6 @@ val fuse_tile_fallback : d:Tnode.t -> t -> t
     ([C_syntax_config.compiler_contraction_off], gh-ocannl-1457). [Schedule.Tensorize] leaves the
     fallback in the form the contraction licence left it, so under a contraction-off compile the
     tile and its fallback compute the serial loop's two roundings. *)
-
-val zero_initializer_target : t -> Tnode.t option
-(** A whole-node zero, or its unconditional covering positive-zero [Expand_zero] loop nest. *)
-
-val zero_seed_candidate :
-  ?allow_workgroup_barriers:bool ->
-  Tnode.t ->
-  t ->
-  (Tnode.t Affine.access * Indexing.symbol list) option
-(** The zero-forwarding proof shared by code generation and [Schedule.Privatize]: one unconditional
-    same-cell RMW pair covering the whole node. Returns its write access and every loop that repeats
-    a cell; the accepting accumulator scope must contain all those loops. [allow_workgroup_barriers]
-    is for [Privatize], which retains the barriers while replacing the target accesses with
-    private-tile accesses. Opaque effects and [Tile_mma] are always refused. *)
-
-val zero_fill_target : t -> Tnode.t option
-(** {!zero_initializer_target}, also admitting the launch-extent guards of a hardware-mapped zero
-    nest: a guard bounding an enclosing loop's own symbol trims that loop's range before the
-    covering query (gh-ocannl-1257). *)
-
-val seed_first_write : tn:Tnode.t -> t -> t option
-(** [seed_first_write ~tn stmt]: [stmt], the first statement to touch [tn] after a covering zero of
-    it, rewritten so that its accumulation into [tn] opens from zero itself (gh-ocannl-1257) —
-    value-identical, given that zero, down to the accumulator's residency. A constant zero where no
-    loop repeats a cell; the localized scope form where code generation would localize, opening at
-    zero or at the cell guarded by the first iteration of the repeating loops outside the scope;
-    otherwise the opening read guarded by the first iteration of the repeating ([Serial]/[Unrolled])
-    loops. A guard is placed only where the loops it ranges over iterate no more times than the node
-    has cells: it costs an evaluation per iteration per cell to save one pass over the cells. [None]
-    when {!zero_seed_candidate} refuses [stmt], when where code generation localizes depends on
-    which hardware levels it serializes, when a needed guard does not pay, or when no form applies.
-*)
-
-val elide_covered_zeros : t list -> t option list
-(** [elide_covered_zeros segments], over a routine's kernel bodies in launch order: drops every
-    covering zero ({!zero_fill_target}) whose node's next access is a statement {!seed_first_write}
-    accepts, rewriting that statement (gh-ocannl-1257). Nothing opaque may lie between the two.
-    [None] marks a segment left with no statement. Post-schedule: the rewritten accumulations are no
-    longer in the shapes schedule transforms and sketch detection expect. *)
 
 val validate_scan_loops : is_virtual:(Tnode.t -> bool) -> t -> unit
 (** gh-ocannl-696: the well-formedness contract of {!t.Scan_loop} -- one state node DECLARED virtual
@@ -1089,46 +1048,6 @@ val reads_covered_query :
     enclosing the write also encloses the read (default [false]: any write may). Exposed so
     hand-built IR tests can assert the verdict itself where the pipeline's later passes would mask a
     wrong one (gh-ocannl-1244). *)
-
-val buffer_access_spans : stmt_serial:bool -> t list -> (Tnode.t, int * int) Base.Hashtbl.t option
-(** gh-ocannl-489 liveness-based buffer aliasing: per-tnode access span over the final
-    (post-schedule, post-fission) code of a routine, as a closed interval of positions; the input is
-    the routine's kernels in execution order (a singleton when not fissioned).
-
-    Position granularity is the soundness crux. With [stmt_serial:true] every top-level statement of
-    every segment gets its own position — sound only for backends where consecutive top-level
-    statements of one compiled procedure are fully synchronized (the C backends — parallel [Grid]
-    dispatches join before the next statement); with [stmt_serial:false] all statements of a segment
-    share one position, since on GPU backends a kernel's top-level statements have no grid-wide
-    synchronization between them (that lack is exactly where fission cuts), so only segment
-    boundaries — device-ordered by the fissioned routine's event chain — separate lifetimes.
-
-    Accesses are collected structurally over context-buffer reads and writes (including inside
-    [Local_scope] bodies and [Tile_mma] headers and fallbacks; excluding scope locals and
-    [Get_merge_buffer]). Returns [None] when the code contains [Staged_compilation] (opaque
-    accesses: no aliasing plan can be trusted). *)
-
-val sink_zero_outs : t -> t
-(** gh-ocannl-489 follow-up: sinks each top-level [Zero_out] to just before the first later
-    top-level statement that accesses the zeroed node's buffer (or stops sinking as a barrier).
-    [Train.grad_update] emits the surviving [Zero_out]s from [loss.zero_grads] in one up-front block
-    (every gradient in the non-accumulating path; under [~accum_steps], trained leaves' zeroings are
-    filtered out beforehand), which otherwise starts those gradients' live spans at that block,
-    nesting the backprop chain's intervals so {!buffer_access_spans} finds nothing for the arena
-    planner to overlay; after sinking, each sunk gradient's span starts at its first accumulation.
-
-    Reordering soundness: a [Zero_out] commutes with any top-level statement that does not access
-    the zeroed node's buffer (using the same structural buffer-access walk as
-    {!buffer_access_spans}). Sinking stops before any access of the node, any statement containing
-    [Staged_compilation] (opaque accesses), or any statement containing a [Workgroup_barrier] or
-    [Tile_mma] ({!contains_barrier}: workgroup-scoped synchronization or cooperative matrix
-    operations, top-level or nested in a loop, guard, scan or scope); multiple [Zero_out]s sunk to
-    the same statement keep their original order, including one already adjacent. Repeated zeros of
-    one node move together when the later zero sinks, making the pass idempotent. A [Zero_out] with
-    no later access of the node and no later barrier (e.g. an export initializing the node for later
-    routines) stays in place; if a barrier follows with no access, it sinks to just before that
-    barrier. Apply to whole-routine code BEFORE scheduling/fission, so segment cuts and cross-nest
-    merges see the sunk order. *)
 
 include module type of struct
     include Ll_print

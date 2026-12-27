@@ -726,6 +726,33 @@ let iter_buffer_accesses ~(touch : Tn.t -> unit) ~(on_opaque : unit -> unit) (c 
   in
   fold ~policy:structural ~hooks:{ (hooks ()) with statement; scalar } ~init:() c
 
+(* gh-ocannl-1473, audit LL-17: the nodes {!code_mentions_tn} [~merge_buffer:false] reports, each
+   once, in the order the code first touches them (a write before the reads of its own right-hand
+   side). Delegates to {!iter_buffer_accesses} so buffer-access order has one owner across kernel
+   parameters, liveness and layout planning. *)
+let touched_tns_in_order (llc : t) : Tn.t list =
+  let seen = Hash_set.create (module Tn) in
+  let acc = ref [] in
+  iter_buffer_accesses llc ~on_opaque:Fn.id ~touch:(fun tn ->
+      if not (Hash_set.mem seen tn) then (
+        Hash_set.add seen tn;
+        acc := tn :: !acc));
+  List.rev !acc
+
+let buffer_access_spans ~stmt_serial (segments : t list) : (Tn.t, int * int) Base.Hashtbl.t option =
+  let spans = Hashtbl.create (module Tn) in
+  let opaque = ref false in
+  let pos = ref 0 in
+  let touch tn =
+    Hashtbl.update spans tn ~f:(function None -> (!pos, !pos) | Some (lo, _) -> (lo, !pos))
+  in
+  List.iter segments ~f:(fun seg ->
+      List.iter (flat_lines [ seg ]) ~f:(fun line ->
+          iter_buffer_accesses ~touch ~on_opaque:(fun () -> opaque := true) line;
+          if stmt_serial then Int.incr pos);
+      if not stmt_serial then Int.incr pos);
+  if !opaque then None else Some spans
+
 (* Whether [s] mentions an embedded index syntactically (discarded operands included, [Local_scope]
    bodies excluded — a lowering guard splices its comparison in place, never behind a scope, and the
    only pass minting [Get_local] for an expression ([hoist_cross_statement_cse]) replaces
