@@ -39,6 +39,15 @@
 # are copied without interpreting their format, up to 40 lines and 512
 # bytes per line, ending before any split UTF-8 character. The log path on
 # the failure header points to the full output.
+# A fresh harness log directory gets index.tsv, with no header: capture name,
+# exit status (or "not run"), and selection. Rows are appended after each wait
+# or decision to skip a selection. An interrupted run may leave a partial index.
+# The index describes this invocation's stdout/stderr captures; .skips files
+# are bookkeeping. Leg names come from the existing line-based LEG listing.
+# Backslashes, tabs, CRs and LFs in a selection field use backslash escapes.
+# In the caller-owned log directory, create an absent index or truncate a
+# regular index. Symlinks and all other destination kinds are left alone.
+# Index I/O is best effort and does not change the harness verdict or output.
 #
 # With no HARNESS, discover candidates from the paths in tools/test-harnesses.sh
 # --list. The pre-filter looks for literal harness_leg or harness_leg_run
@@ -190,9 +199,18 @@ checkout_state() {
       fi
     done)
 }
-member() { # LOG SCRIPT [ARG...] -- one run; rc in $rc
-  local log=$1 script=$2 after
-  shift 2
+index_row() { # CAPTURE STATUS SELECTION
+  [ -n "$index" ] || return 0
+  local selection=$3
+  selection=${selection//\\/\\\\}
+  selection=${selection//$'\t'/\\t}
+  selection=${selection//$'\r'/\\r}
+  selection=${selection//$'\n'/\\n}
+  { printf '%s\t%s\t%s\n' "$1" "$2" "$selection" >>"$index"; } 2>/dev/null || :
+}
+member() { # LOG SCRIPT SELECTION [ARG...] -- one run; rc in $rc
+  local log=$1 script=$2 selection=$3 after
+  shift 3
   rc=0 current_log=$log
   : >"$log.skips"
   OCANNL_TOOL_HARNESS_NAME=$script OCANNL_TOOL_HARNESS_SKIP_LEGS=$log.skips \
@@ -202,6 +220,9 @@ member() { # LOG SCRIPT [ARG...] -- one run; rc in $rc
   # included, is the member's verdict.
   wait_child "$child" || rc=$?
   child= current_log=
+  if [ -f "$log" ]; then
+    index_row "${log##*/}" "$rc" "$selection"
+  fi
   after=$(checkout_state)
   if [ "$after" != "$baseline" ]; then
     findings=$((findings + 1))
@@ -236,7 +257,12 @@ for script in "${harnesses[@]}"; do
   [ -f "$root/$script" ] || { echo "harness-legs-alone.sh: no harness $script" >&2; exit 2; }
   slug=$(printf '%s' "$script" | tr '/ ' '__')
   mkdir -p "$logs/$slug"
-  member "$logs/$slug/list" "$script" --list-legs
+  index= index_path="$logs/$slug/index.tsv"
+  if [ ! -L "$index_path" ] && { [ ! -e "$index_path" ] || [ -f "$index_path" ]; } &&
+     { : >"$index_path"; } 2>/dev/null; then
+    index=$index_path
+  fi
+  member "$logs/$slug/list" "$script" --list-legs --list-legs
   legs=$(sed -n 's/^LEG  //p' "$logs/$slug/list")
   if [ -z "$legs" ]; then
     if [ "$named" -gt 0 ]; then
@@ -264,7 +290,7 @@ for script in "${harnesses[@]}"; do
     printf '  LISTING FAILED (exit %s): %s\n' "$rc" "$logs/$slug/list"
     excerpt "$logs/$slug/list"
   fi
-  member "$logs/$slug/full" "$script"
+  member "$logs/$slug/full" "$script" all
   full=$rc
   # Each skip as LEG<TAB>LABEL: a label one leg skips in the full run says
   # nothing about another leg skipping it alone.
@@ -298,14 +324,15 @@ for script in "${harnesses[@]}"; do
       matched=$matched$leg$'\n' want=$((want + 1))
     done <<<"$legs"
     n=$((n + 1))
+    log="$logs/$slug/alone-$n"
     if [ "$matched" != "$expected" ]; then
       findings=$((findings + 1))
+      index_row "${log##*/}" 'not run' "$selection"
       printf '  ALONE MISS  %s: --only %s selects %s leg(s), not exactly the ones meant; not run\n' \
         "$selection" "$regex" "$want"
       continue
     fi
-    log="$logs/$slug/alone-$n"
-    member "$log" "$script" --only "$regex"
+    member "$log" "$script" "$selection" --only "$regex"
     ran=$(sed -n 's/^  RAN   //p' "$log")
     new_skips=$(env LC_ALL=C sort -u "$log.skips" | env LC_ALL=C comm -23 - "$logs/$slug/full.skips")
     if [ "$rc" != 0 ]; then
