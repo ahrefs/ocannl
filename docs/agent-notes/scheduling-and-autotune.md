@@ -2468,8 +2468,9 @@ files.
   compile a `tune` call makes (the baseline, each candidate attempt, a replay, the winner, an
   untuned fallback) writes one `compiled` progress event and one `Autotune.compile_record` to the
   observers `BENCH_TIMING_TRACE` prints, with its verdict (`compiled|dedup|refused|failed`) and its
-  phases from `Ir.Compile_cost`: lowering, transform, codegen, the vendor compiler (`device_s`;
-  `none` on Metal, which compiles at link) and link, plus kernels rendered and compiled; the
+  phases from `Ir.Compile_cost`: lowering, link-floor construction and checking (`floor_s`),
+  transform, codegen, the vendor compiler (`device_s`, `none` on Metal, which compiles at link)
+  and link, plus kernels rendered and compiled; the
   report sums them in `report.compile_cost`. Read cost questions off these, not off CPU load: after
   gh-1340 the full `gpt2_mini_train` b8 step on gfx1102 (materialize-all graph) timed its first
   candidate 16.9 s in, and a candidate compiled in 6.5 s, 5.8 s of it hiprtc on all 261 kernels
@@ -2477,12 +2478,15 @@ files.
   candidates the issue reported were serial whole-routine compiles gh-1340 now refuses. The HIP
   kernel code cache (backend-memory.md#hip-kernel-code-cache) answers the rest: a candidate compiles
   only the kernels it changed.
-- Outside those phases, the link floor cost a median 38.08 ms per compiled CUDA candidate
+- The link floor cost a median 38.08 ms per compiled CUDA candidate
   (2.14 ms on cc) and 1.357% of CUDA search time (0.018% on cc) including deduplicated attempts
   and recompiles, mostly from filtering the traced store during CUDA zero elision
   (gh-ocannl-2348, `c1a09956da51a3fd7c23d2025441782542cd9226`, rog-nv, `gpt2_mini_train` b8,
   beam 1, zero rounds, search cut after two attempts per placement arm plus any remaining
-  mandatory seeds).
+  mandatory seeds). The [staging#3166 comparison](https://github.com/lukstafi/ocannl-staging/pull/3166)
+  used the same search cutoff on rog-nv. From the timing-only commit `c9804c05e` to `1c7f3bb27`,
+  the CUDA mean floor fell from 38.099 to 7.486 ms per compiled candidate and from 1.3661% to
+  0.2566% of search wall time. The cc means, 2.461 and 2.482 ms, were within observed variation.
 - The base compile staying unscheduled is a settled decision, not an oversight (gh-ocannl-552): the
   default pipeline is `maybe_default_schedules` — fission then per-segment annotation, so several
   kernels in general, not one `optimized` to rebase candidates on; every candidate family assumes

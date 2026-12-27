@@ -43,10 +43,10 @@ open Autotune_types
       in which the candidate being worked on is unnamed.
     - [compiled] ({!Autotune.Make.tune}, as every compile it makes RETURNS, gh-ocannl-1314; see
       {!compile_record}): [routine], [stage], [attempt], [verdict], [took_s] (this compile's wall),
-      [lower_s], [transform_s], [codegen_s], [device_s] ([none] where the backend compiles at link),
-      [link_s], [kernels], [kernels_compiled] and [kernels_reused] (gh-ocannl-1667). A candidate's
-      [compiled] line follows its [candidate] line; a compile killed before returning writes none,
-      so the stream's last [candidate] or [stage] line still names it.
+      [lower_s], [floor_s], [transform_s], [codegen_s], [device_s] ([none] where the backend
+      compiles at link), [link_s], [kernels], [kernels_compiled] and [kernels_reused]
+      (gh-ocannl-1667). A candidate's [compiled] line follows its [candidate] line; a compile killed
+      before returning writes none, so the stream's last [candidate] or [stage] line still names it.
     - [stage] ({!Autotune.Make.tune}): [routine], [elapsed_s], [stage], [attempts], [compile_s],
       [timing_s], written BEFORE each step outside the candidates that can block for long:
       [base_compile], [cache_replay], [baseline_timing], [seed_enumeration] (the lowerings the seeds

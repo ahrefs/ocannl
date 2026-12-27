@@ -164,16 +164,18 @@ let () =
     else (compile (), Ir.Compile_cost.empty)
   in
   Option.iter recompile ~f:(fun k ->
-      let report label wall_s (cost : Ir.Compile_cost.t) =
+      let report label total_s (cost : Ir.Compile_cost.t) =
+        let device = Option.value_map cost.device_s ~default:"none" ~f:(Printf.sprintf "%.3f") in
         Stdio.eprintf
-          "bench: %s: %.3f s (lower %.3f, transform %.3f, codegen %.3f, link %.3f, of which delta \
-           %.3f and pipelines %.3f), %d of %d kernels compiled, %d reused, %d pipelines created\n\
+          "bench: %s: %.3f s (lower %.3f, floor %.6f, transform %.3f, codegen %.3f, device %s, \
+           link %.3f, of which delta %.3f and pipelines %.3f), %d of %d kernels compiled, %d \
+           reused, %d pipelines created\n\
            %!"
-          label wall_s cost.lower_s cost.transform_s (Ir.Compile_cost.codegen_s cost) cost.link_s
-          cost.link_delta_s cost.pipeline_s cost.kernels_compiled cost.kernels cost.kernels_reused
-          cost.pipelines_created
+          label total_s cost.lower_s cost.floor_s cost.transform_s (Ir.Compile_cost.codegen_s cost)
+          device cost.link_s cost.link_delta_s cost.pipeline_s cost.kernels_compiled cost.kernels
+          cost.kernels_reused cost.pipelines_created
       in
-      report "first compile" (Ir.Compile_cost.total_s first_cost) first_cost;
+      report "first compile (phase total)" (Ir.Compile_cost.total_s first_cost) first_cost;
       let costs =
         List.init k ~f:(fun i ->
             let c = Mtime_clock.counter () in
@@ -182,7 +184,7 @@ let () =
                   H.compile_step ~tune:false ~tuned pre_step_ctx bindings step_shape)
             in
             let wall_s = Mtime.Span.to_float_ns (Mtime_clock.count c) /. 1e9 in
-            report ("recompile " ^ Int.to_string (i + 1)) wall_s cost;
+            report ("recompile " ^ Int.to_string (i + 1) ^ " (wall time)") wall_s cost;
             (* Leaf first: a host-gated step compiles its optimizer from the gradient routine's
                context, whose pools releasing the leaf does not free. *)
             Context.release recompiled;
