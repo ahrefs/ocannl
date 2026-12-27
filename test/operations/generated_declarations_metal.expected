@@ -1,0 +1,11 @@
+fixed Metal kernel has no unrecognized declarations: true
+fixed Metal declarations have exactly the expected names, lines and sites: true
+unlisted Metal attribute is refused: true
+second declarator after a Metal attribute is refused: true
+non-numeric Metal buffer index is refused: true
+non-integer Metal buffer index is refused: true
+Metal attribute before a declarator is refused: true
+leading Metal attribute in a kernel body is refused: true
+C identifiers can use Metal type names: true
+emitted Metal narrow-float kernel has no unrecognized declarations: true
+emitted Metal parameters match the pooled ABI and routine bindings: true

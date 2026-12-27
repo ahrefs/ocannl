@@ -128,8 +128,22 @@ let () =
 let () =
   let count_var_decls ~src (id : LL.scope_id) =
     let prefix = Scope_emission.local_prefix id.LL.scope_id in
-    String.split_lines (Generated.main_logic src)
-    |> List.count ~f:(fun line -> Scope_emission.declares ~prefix (String.lstrip line))
+    match Generated.extension () with
+    | (".c" | ".metal") as ext ->
+        let { Generated.declared; unrecognized } =
+          Generated.declarations ~metal:(String.equal ext ".metal") src
+        in
+        List.iter unrecognized ~f:(fun (line, text) ->
+            Stdlib.Printf.eprintf "unrecognized declaration on line %d: %s\n" line text);
+        if List.is_empty unrecognized then
+          List.count declared ~f:(fun d ->
+              match d.site with
+              | Variable -> String.is_prefix d.ident ~prefix
+              | Typedef | Parameter -> false)
+        else -1
+    | _ ->
+        String.split_lines (Generated.main_logic src)
+        |> List.count ~f:(fun line -> Scope_emission.declares ~prefix (String.lstrip line))
   in
   let scopes_of tn llc =
     let ids = ref [] in

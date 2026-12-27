@@ -232,6 +232,7 @@ test/operations/fold_llc_types.ml [run by @test/operations/runtest-fold_llc_type
 test/operations/fresh_build_kernel_text.ml [run by @test/operations/runtest-fresh_build_kernel_text; also pins text this scan cannot name: untraced callback]
 test/operations/frozen_master_pack.ml [run by @test/operations/runtest-frozen_master_pack; also pins text this scan cannot name: untraced callback]
     ... ^ "["
+test/operations/generated_declarations_metal.ml [run by @test/operations/runtest-generated_declarations_metal]
 test/operations/gpu_lane_reduction.ml [run by @test/operations/runtest-gpu_lane_reduction; also pins text this scan cannot name: computed fragment, untraced callback, opaque aggregate component, mutation or unseen buffer write, rebound parameter]
     " " ^ ... ^ " = 0;"
     "lane all-reduce into a scope local"
@@ -769,6 +770,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-fold_llc_types
 @test/operations/runtest-fresh_build_kernel_text
 @test/operations/runtest-frozen_master_pack
+@test/operations/runtest-generated_declarations_metal
 @test/operations/runtest-gpu_lane_reduction
 @test/operations/runtest-gpu_packed_prec
 @test/operations/runtest-gpu_serial_lanes
@@ -1006,6 +1008,7 @@ test/operations/footprint_materialization.ml [through Ll_test.execute; run by @t
 test/operations/fp_licence_values.ml [through Ll_test.execute; run by @test/operations/runtest-fp_licence_values]
 test/operations/fresh_output_fill.ml [as-written lowering; hand-built transform; through Ll_test.link; run by @test/operations/runtest-fresh_output_fill]
 test/operations/gather_table_placement.ml [through Ll_test.execute; run by @test/operations/runtest-gather_table_placement]
+test/operations/generated_declarations_metal.ml [through Ll_test.link; run by @test/operations/runtest-generated_declarations_metal]
 test/operations/gpu_lane_reduction.ml [through Ll_test.execute; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-gpu_lane_reduction]
 test/operations/gpu_packed_prec.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_packed_prec]
 test/operations/gpu_parallel_prefix.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_parallel_prefix]
@@ -1209,6 +1212,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-fp_licence_values
 @test/operations/runtest-fresh_output_fill
 @test/operations/runtest-gather_table_placement
+@test/operations/runtest-generated_declarations_metal
 @test/operations/runtest-gpu_lane_reduction
 @test/operations/runtest-gpu_packed_prec
 @test/operations/runtest-gpu_parallel_prefix
