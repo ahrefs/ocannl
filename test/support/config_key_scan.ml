@@ -822,10 +822,13 @@ type key_reach = {
     sees: the environment at that point of the walk -- the group's own for a [let rec] -- plus the
     initializer's local [let] bindings around it. [functor_bodies] walks a functor's body as a
     nested structure too, its parameters naming nothing local. [opaque] names values whose own reads
-    are not credited to them. *)
+    are not credited to them. [binding_tags] adds caller-supplied tags to a named binding's reach.
+    These propagate like keys, so callers can pin a binding's reach even when all its reads are also
+    reachable elsewhere. *)
 let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
     ?(settings_field_keys = fun field -> [ field ]) ?(opaque = Set.empty (module String))
-    ?(functor_bodies = false) ?(on_lazy = fun ~holder:_ ~at:_ (_ : string list) -> ()) content =
+    ?(binding_tags = fun (_ : string) -> []) ?(functor_bodies = false)
+    ?(on_lazy = fun ~holder:_ ~at:_ (_ : string list) -> ()) content =
   (* The names a binding is credited under: its simple name. *)
   let names_of pattern = Option.to_list (pattern_name pattern) in
   let structure = structure_with_inlined_functors content in
@@ -1051,7 +1054,8 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
                       let direct = direct_of binding.pvb_expr in
                       List.map names ~f:(fun name ->
                           let name = dotted (scope @ [ name ]) in
-                          (name, if Set.mem opaque name then ([], []) else direct)))
+                          let keys, calls = if Set.mem opaque name then ([], []) else direct in
+                          (name, (binding_tags name @ keys, calls))))
             in
             let rec close env =
               let env' =
@@ -1879,8 +1883,10 @@ type library_reach = {
 (** The key reach of a library given as [(module name, file on disk)] pairs, each module read once
     and only when a path reaches it (gh-ocannl-1149, gh-ocannl-1331, gh-ocannl-1535,
     gh-ocannl-2833). Wrapper stripping uses {!library_wrappers} exclusively so callers cannot drift
-    apart. *)
-let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~library_modules () =
+    apart. [binding_tags] receives the file path and the dotted name of a binding in that file. Its
+    tags are returned alongside keys by [external_keys]. *)
+let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String))
+    ?(binding_tags = fun ~file:_ (_ : string) -> []) ~library_modules () =
   let dir_of path = Stdlib.Filename.dirname path in
   let module_name_of_path path =
     String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path))
@@ -1964,7 +1970,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
         let reach =
           (top_level_key_reach ~external_keys:external_tagged ~settings_field_keys
              ~opaque:(opaque (module_name_of_path on_disk))
-             ~functor_bodies
+             ~binding_tags:(binding_tags ~file:on_disk) ~functor_bodies
              (Stdio.In_channel.read_all on_disk))
             .reach
         in

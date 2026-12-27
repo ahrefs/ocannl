@@ -285,6 +285,10 @@ files.
   the choice of routine boundaries are the user's knobs (see "Recompute-at-read" in
   docs/lowering_and_inlining.md; `splice_semantics.ml` phase 2 pins both readings of one
   program text). The acceptance pins are `test/operations/virtual_chain_fanin.ml` phases 3–5.
+- **Qualify the tuner's calls into `Search_state_parts` when the callee reads settings.**
+  `digest_completeness` follows qualified paths and supported includes, and skips name resolution
+  through `open`. It tags `enumerate_seeds` in that same walk: other paths, including
+  `seeded_menu`, share its sketch reads, so a comparison of key sets can hide the missing call.
 - **A knob read after lowering cannot reach a digest over lowered code** — it must be carried by a
   cache-key component or the cache replays across regimes (gh-ocannl-568: 5.9x). So every config
   key is registered in `Utils.config_key_registry` into a group whose constructor is its class --

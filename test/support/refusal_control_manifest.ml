@@ -697,6 +697,7 @@ let raw_entries =
         "[scanner-refusal:7cab0a5763f4811f331a4aab327c6784] which the codegen-stage";
         "[scanner-refusal:8109160f59717560ff5e6f7251a6a2b2] cache-key components no";
         "[scanner-refusal:1825a277ba0eda3313fbe079e465c15d] but classified code-borne";
+        "[scanner-refusal:7ef60392fda8fd93d0262d2b3a624244] Search_state_parts.enumerate_seeds";
         "[scanner-refusal:cab1fc405157b4e1c2c2927c421ade56] Autotune.tune's";
         "[scanner-refusal:3a04e06161978f8255007c739f6806a5] Autotune.tune's";
         "[scanner-refusal:d011313dec8b9e6e53f58ce97ef08a66] Autotune.tune's";
