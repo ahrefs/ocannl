@@ -210,6 +210,12 @@ if harness_leg 'generated targets'; then
   else report 0 'the compiled stub reaches its test through the library alone'; fi
 fi
 
+if harness_leg 'compiled ppx golden'; then
+  printf '(test (name t_gate_expected) (modules t_gate_expected))\n' >>"$repo/t4/dune"
+  affected --files t4/t_gate_expected.ml
+  expect 'a compiled golden also reaches its unprobed diff' 0 @t4/runtest-t_gate-pre @t4/runtest-t_gate_expected
+fi
+
 if harness_leg 'compiled artifacts'; then
   # objs.actual reads inert's compiled interfaces without linking it.
   affected --files t4/inert.ml

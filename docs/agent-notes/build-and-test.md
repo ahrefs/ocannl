@@ -4881,8 +4881,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `dune rules` on a twin is what the action reads, dune's own evaluation of `%{dep:}`, `diff`
   inference, nested or templated `chdir`, `%{workspace_root}` paths, globs and needed aliases. The
   reader follows generated inputs even with compiler-like suffixes and uses target names only
-  for blind or unprobed actions, preferring a matching `NAME.` to the longest `UNIT_` prefix
-  (gh-ocannl-3109). The converter is a strict allowlist (heads, alias/targets/action fields, literal names and paths);
+  for blind or unprobed actions and removed targets, preferring a matching `NAME.` to the longest `UNIT_` prefix
+  (gh-ocannl-3109). A literal PPX diff also owns its separately compiled golden. The converter
+  is a strict allowlist (heads, alias/targets/action fields, literal names and paths);
   an alias it does not vouch for stays BLIND and is listed as before -- for any changed path in its
   directory but an owned module source, and for a changed non-build input anywhere, with every
   alias needing it. What stays blind here: the inline-test library aliases (`runtest-LIB`; dune 3.20 has no

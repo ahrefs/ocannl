@@ -114,8 +114,9 @@
 #   a permitted stanza; duplicate definitions and undefined reader names fail.
 #   When a reached alias's owner reads a default whose `Module.def` matches `%mod_defs`
 #   (that definition changed, or `Module` changed as a whole; never comment-only or
-#   sibling-definition edits) and no own rule of that alias pins `; ocannl-backend:`
-#   disjoint from the default's backends, the alias is promoted from LINK-ONLY to
+#   sibling-definition edits), only pins on that alias or a rule directly
+#   running that owner restrict the matching backends. If any remain, the
+#   alias is promoted from LINK-ONLY to
 #   first-tier REFERENCED, and if the default names a GPU backend it is selected by
 #   `--gpu-gated`. Unreached aliases, transitive callees not listed in the definition,
 #   and off-build modules are outside this reading.
@@ -375,15 +376,10 @@
 #     never printed.
 #   - Its owners are the stanzas of DIR with NAME as a name, as a library's
 #     local name or as a module name, plus every executable that a rule of its
-#     own targets runs. Its own targets are DIR's targets named `NAME-VARIANT.*`
-#     or `NAME.VARIANT.*` (`NAME.*` when there is no variant), or `NAME_*` (a
-#     rule-made `NAME_actual.ml` beside `runtest-NAME-ppx`), other than
-#     compiled objects, executables and preprocessed copies: `fresh` attributes
-#     a test's time by the same names, `NAME_*` aside. A golden alias is one
-#     whose own targets, `NAME_*` aside, include an `.expected` file. An alias
-#     with neither owners nor own targets is unattributed: it is printed
-#     whenever a reached stanza or a changed path lies in its directory, since
-#     what it reads is unknown.
+#     own targets runs. The action and fallback rules below determine
+#     which targets it owns. An alias with neither owners nor own targets
+#     is unattributed. It is printed whenever a reached stanza or a changed
+#     path lies in its directory, since what it reads is unknown.
 #   - A changed `.ml`/`.mli` reaches the stanza whose module it is (by
 #     directory and module name: `foo.ml`, `foo.mli`, a `(select)` choice
 #     `foo.cudajit.ml` are `Foo`); failing that, in a directory with `tests`
@@ -426,10 +422,12 @@
 #     test's golden diff (dune's documented `(test)` action: its output rule,
 #     made in the probe, shows the stanza's `(deps)` and `(action)`): its own
 #     targets come from its twins, expanded dependencies and each test's
-#     NAME.expected and NAME.exe.output. Only for blind or unprobed actions
-#     do we guess by name: NAME. (variant separators hyphens or dots)
-#     takes precedence over the longest UNIT_ prefix in the directory,
-#     shared by that unit's variants (X_actual.ml for runtest-X-ppx).
+#     NAME.expected and NAME.exe.output. For blind or unprobed actions
+#     and targets gone from a revision comparison, NAME. (variant
+#     separators hyphens or dots) takes precedence over the longest UNIT_
+#     prefix in the directory, shared by that unit's variants. A literal
+#     (action (diff X_expected.ml X_actual.ml)) also owns both listed
+#     files in the fallback, even when the golden is a separate test.
 #     It stays BLIND -- an inline-test library's alias (`runtest-LIB`),
 #     a directory with a (cram) stanza, an alias a rule the converter
 #     does not rewrite attaches to (one with an `(:include)` or a `dynamic-run`,
@@ -466,8 +464,9 @@
 #     from `HEAD^1`'s, and whose `HEAD^1` holds the file, in which case the old
 #     probe reads `HEAD^1:f` (gh-ocannl-2564); both probes load) reaches what
 #     dune says changed: a rule of its directory that differs
-#     between the probes -- a changed twin lists its aliases; a changed `.exe`,
-#     `.pp.ml`, object or archive rule reaches its stanza as a whole; any other
+#     between the probes. A changed twin lists its aliases. A changed
+#     compiler product reaches its stanza as a whole. A literal user target
+#     (except .pp.ml/.pp.mli, still checked for a module owner) or any other
 #     changed target is read like a changed path, by the aliases' rules, a
 #     generated module's, a stub's, and the link and preprocessing rules of
 #     every stanza (`link_deps`, `preprocessor_deps`) -- plus a per-test alias
@@ -4685,7 +4684,7 @@ my $artifact = qr/\.(?:exe|bc|bc-for-jsoo|js|cmi|cmo|cmx|cmt|cmti|cma|cmxa|cmxs|
 # A suffix alone says nothing about who made a dependency. Only suppress
 # traversal for products of a known stanza. A bare .exe inferred from the
 # listing can be a user rule too, so retain its name owner AND follow it.
-my (%product, %user_target);
+my (%product, %user_target, %ppx_pair);
 for my $s (@st) {
   my $d = $s->{dir};
   for my $unit (keys %{$s->{units}}) {
@@ -4703,6 +4702,15 @@ for my $s (@st) {
 for my $ds (@dstanzas) {
   my ($d, $x) = @$ds{qw(dir x)};
   if ($ds->{kind} eq "rule") {
+    # A PPX diff and the test compiling its golden both read the same
+    # source. A unique name owner cannot represent this shared input.
+    my ($action) = @{dfield($x, "action") // []};
+    if (ref $action && @$action == 3 && !grep { ref } @$action) {
+      my ($op, $lhs, $rhs) = @$action;
+      if ($op eq "diff" && $lhs =~ /^([\w']+)_expected\.ml$/ && $rhs eq "${1}_actual.ml") {
+        push @{$ppx_pair{$d}{$_}}, $lhs, $rhs for rule_aliases($ds);
+      }
+    }
     for my $f (dfields($x, "target"), dfields($x, "targets")) {
       $user_target{in_dir($d, $_)} = 1 for grep { !ref } @$f;
     }
@@ -4769,6 +4777,7 @@ for my $d (sort keys %$aliases) {
       my @mine = grep { my $t = $_; grep { index($t, $_) == 0 } @prefix } @files;
       my @near = grep { ($near->{$_} // "") eq $unit } @files;
       $own{in_dir($d, $_)} = 1 for @mine, @near;
+      $own{in_dir($d, $_)} = 1 for grep { $listed{$_} } @{$ppx_pair{$d}{$a} // []};
       # A golden alone may be a run-and-diff inside the opaque action
       # (gh-ocannl-1431). Only a rule-made partner gives a known pair.
       $golden = grep({ /\.expected$/ } @mine) && grep { !/\.expected$/ && !-e in_dir($d, $_) } @mine, @near;
@@ -4797,8 +4806,7 @@ my @own_targets = sort { $a cmp $b } keys %{{ map { $_ => 1 } (map { @{$_->{own}
 # Each queried target's rule: the executables it runs, the files and globs it
 # reads, and the generated files it reads (`via`), whose rules are queried in
 # turn -- a `copy_files` copy, a file list -- so what a rule reaches through
-# them counts as its own. Compiled objects and executables are not followed:
-# an executable is reached through its stanza.
+# them counts as its own. The product table above bounds this traversal.
 # A compiled artifact a rule reads directly -- a stanza's `.NAME.objs` or
 # `.NAME.eobjs` directory, or an installed library's files -- makes that
 # stanza an owner of the reader, as an executable it runs does.
@@ -4814,7 +4822,7 @@ sub compiled_owners {
   return grep { $st[$_]{dir} eq $d && ($e ? $st[$_]{kind} ne "library" : $st[$_]{kind} eq "library")
                 && $st[$_]{units}{$x} } 0 .. $#st;
 }
-my (%runs, %reads, %globs, %via, %adeps, %copies_one);
+my (%runs, %direct_runs, %reads, %globs, %via, %adeps, %copies_one);
 my %eager_inputs;   # direct source arguments only, before folding transitive reads
 my %queried;
 # An alias some stanza makes depend on files (a rule with targets, an
@@ -4940,6 +4948,7 @@ while (@queue) {
       && ($act->[0] =~ /^copy#?$/ || ($act->[0] eq "ext" && @$act == 2 && !ref $act->[1] && $act->[1] =~ /^"?\((?:copy-line-directive|copy#?)\s/));
     for my $f (@files) {
       my $t = strip_ctx($f) // next;
+      $direct_runs{$t} = \%r;
       $runs{$t} = \%r; $reads{$t} = \%p; $globs{$t} = \@g; $via{$t} = [sort keys %v]; $adeps{$t} = \%ad;
       $copies_one{$t} = 1 if $is_copy;
       if ($t eq "arrayjit/lib/eager_config_keys.ml" && ref $act && @$act == 3
@@ -5138,7 +5147,7 @@ if (@scoped) {
   }
   my %twin_of;   # twin path -> [aliases], either side
   my %old_sources;   # DIR -> {alias some stanza of the old side made depend on files}
-  my %old_exp;
+  my (%old_exp, %old_near);
   sub old_expansion {   # DIR ALIAS: {target => 1} that `dune rules @ALIAS` gives in the old probe
     my ($d, $x) = @_;
     return $old_exp{"$d\0$x"} //= do {
@@ -5358,7 +5367,9 @@ if (@scoped) {
         my $new_side = exists $text{new}{$t};
         if ($tb =~ /^__affected_probe_/) {
           $direct_here{in_dir($td, $_)} = "a rule of it changed" for @{$twin_of{$t} // []};
-        } elsif ($user_target{$t} && $tb =~ /\.(?:o|exe|bc|a|cma|cmxa|cmxs)$/) {
+        } elsif ($new_side && $user_target{$t} && $tb !~ /\.pp\.mli?$/) {
+          # Keep the existing whole-directory fallback for unexplained
+          # preprocessing rules, even an explicit stray.pp.ml.
           push @paths, $t;
         } elsif ($tb =~ /^(.+)\.(?:exe|bc)$/) {
           my @ix = @{$exe{"$td\0$1"} // []};
@@ -5392,10 +5403,12 @@ if (@scoped) {
           # the aliases that may have owned it there (named after it, or made to
           # depend on files by an old stanza) are listed.
           unless ($new_side) {
+            my $near = $old_near{$td} //= near_units($old_aliases->{$td} // [], $old_targets->{$td} // []);
             for my $a (grep { $_->{dir} eq $td && !$_->{hidden} } @al) {
               my ($rest) = $a->{alias} =~ /^(?:runtest|train|slow)-(.+)$/ or next;
-              my ($unit, @var) = split /-/, $rest;
-              next unless grep({ index($tb, $_) == 0 } "$rest.", "${unit}_", join(".", $unit, @var) . ".")
+              my ($unit) = split /-/, $rest;
+              next unless grep({ index($tb, "$_.") == 0 } dot_names($rest))
+                || ($near->{$tb} // "") eq $unit
                 || ($old_sources{$td}{$a->{alias}} && grep { $_ } @{old_expansion($td, $a->{alias})}{$t, "\0all"});
               $direct_here{in_dir($td, $a->{alias})} = "a target it may have owned is gone";
             }
@@ -7183,10 +7196,12 @@ sub declared_touch {   # reached owner index -> arrayref of matched default reco
   }
   return $declared_touch_cache{$o} = \@hits;
 }
-sub alias_rule_backends {   # alias -> hashref of backends explicitly pinned on its own rules, or undef
-  my ($a) = @_;
+sub alias_rule_backends {   # alias, owner -> pins on the alias or on rules running this owner
+  my ($a, $o) = @_;
   return undef unless @rule_backend_stanzas;
-  my %own = map { $_ => 1 } @{$a->{own}};
+  # A producer can supply positive GPU evidence without restricting the
+  # consumer. Only its direct executable dependencies can inherit its pin.
+  my %own = map { $_ => 1 } grep { $direct_runs{$_} && $direct_runs{$_}{$o} } @{$a->{own}};
   my (%bks, $any);
   for my $ds (grep { $_->{dir} eq $a->{dir} } @rule_backend_stanzas) {
     my @aliases = map { @{dfield($ds->{x}, $_) // []} } qw(alias aliases);
@@ -7201,13 +7216,13 @@ sub alias_rule_backends {   # alias -> hashref of backends explicitly pinned on 
 sub alias_default_touches {   # alias, reached owners -> matched default records consistent with its own rules
   my ($a, @by_owner) = @_;
   return () unless @by_owner && @default_readers;
-  my $rule_bks = alias_rule_backends($a);
   my (%seen, @out);
   for my $o (@by_owner) {
+    my $rule_bks = alias_rule_backends($a, $o);
     for my $hit (@{declared_touch($o)}) {
-      next if $seen{$hit->{name}}++;
       my @eff_bks = $rule_bks ? (grep { $rule_bks->{$_} } @{$hit->{backends}}) : @{$hit->{backends}};
       next unless @eff_bks;
+      next if $seen{$hit->{name}}{join(",", @eff_bks)}++;
       push @out, {
         %$hit,
         backends => \@eff_bks,
