@@ -1504,6 +1504,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   coloured fixtures; the formatter subject, ppx target-listing subject, promotion
   subject, affected-test queries and saved-promotion recovery run with colour
   forced. Alias validation already tests both colour settings.
+- `harness_args` clears Bash variables whose names start with `OCANNL_` (any case)
+  except `OCANNL_TOOL_HARNESS_*` and exact names declared before the call with
+  `harness_keep_env` (gh-ocannl-3115). For example, `benchmarks/test-check-box.sh`
+  keeps `OCANNL_TOOL_SWEEP_WAKE_LAB` so `--ci-shell` can hide the host's fleet map.
+  Set fixture variables after `harness_args`. A caller's tracing settings can otherwise
+  break exact environment checks or supply a setting the subject forgot to set.
+  Sourcing the helper alone leaves the sweep's settings intact.
 - A harness names its locale (gh-ocannl-2002): `harness_args` exports `LANG=C` where neither
   `LANG` nor `LC_ALL` is set (a headless ssh session). There a Homebrew bash asks CoreFoundation
   for the user's preferred languages whenever a script assigns a locale variable (`local

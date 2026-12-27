@@ -12,16 +12,23 @@
 # receipt directory.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
 
-# Sweep ambient OCANNL_* variables (case-insensitively, keeping harness-support's
-# own OCANNL_TOOL_HARNESS_*) so fixture controls never inherit caller settings
-# they need to vary (lukstafi/ocannl-staging#2816). Pure Bash (`compgen -v`), so
-# harnesses that do not require perl can call it.
+# Declare exact caller inputs before harness_args. The sweep also sources this
+# file without starting a harness, so sourcing alone must leave OCANNL_* intact.
+harness_kept_env=()
+harness_keep_env() { harness_kept_env+=("$@"); }
+
+# Clear Bash variable names with a case-insensitive OCANNL_ prefix. Only the
+# harness protocol and explicitly named inputs may reach fixture children.
 harness_scrub_ocannl_env() {
-  local _v
+  local _v kept
   while IFS= read -r _v; do
     case $_v in
       OCANNL_TOOL_HARNESS_*) ;;
-      [Oo][Cc][Aa][Nn][Nn][Ll]_*) unset "$_v" ;;
+      [Oo][Cc][Aa][Nn][Nn][Ll]_*)
+        for kept in ${harness_kept_env[@]+"${harness_kept_env[@]}"}; do
+          [ "$_v" != "$kept" ] || continue 2
+        done
+        unset "$_v" ;;
     esac
   done < <(compgen -v)
 }
@@ -53,6 +60,7 @@ harness_own_option() { # --NAME DESTINATION EMPTY_HINT
 
 harness_args() {
   local own option value
+  harness_scrub_ocannl_env
   KEEP=0 failures=0 skipped=0 harness_finished=0
   harness_only= harness_only_set=0 legs_selected=0 legs_filtered=0
   harness_ran=() harness_skips=() harness_leg_running= harness_leg_current=

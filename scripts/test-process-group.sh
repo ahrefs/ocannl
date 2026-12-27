@@ -6,6 +6,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/harness-support.sh"
 . "$HERE/process-group.sh"
+harness_keep_env OCANNL_TOOL_SIGNAL_RACE_READY
 harness_args "$@"
 harness_scratch process-group
 harness_require perl python3 /bin/bash

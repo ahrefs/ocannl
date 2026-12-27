@@ -49,8 +49,6 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
   GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
-# The harness's own settings never reach the subject's pins through the caller.
-unset OCANNL_BACKEND OCANNL_LOG_LEVEL
 
 R=$TMP/repo
 # The planted directories by variable, and each source by its stem and extension apart: a fixture
