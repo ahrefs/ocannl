@@ -77,6 +77,17 @@ let finalize_raw_quietly raw =
   with exn when not (Ir.Schedule_outcome.must_propagate exn) ->
     Stdio.eprintf "Wait_wedge_fixture: releasing raw context failed: %s\n%!" (Exn.to_string exn)
 
+(* Submission and event recording can reap completed buffers before the wait sees them. Keep the
+   override around all three, then let production enforce the resulting wedge. *)
+let with_pending_work ?(before_reap = fun ~what:_ -> ()) ctx ~f =
+  if String.equal (Context.backend_name ctx) "metal" then
+    Ir.Metal_failure.For_testing.with_reap_status
+      (fun ~what ->
+        before_reap ~what;
+        Some Pending)
+      ~f
+  else f ()
+
 let with_setup ?(make_context = make_ctx) ?(comp = comp) ?(with_watchdog = true) f =
   if with_watchdog then watchdog ();
   let marked = ref false in
@@ -94,10 +105,11 @@ let with_setup ?(make_context = make_ctx) ?(comp = comp) ?(with_watchdog = true)
           p "the healthy wait completes" (Context.await_within !current ~seconds:60.);
           let mark ?(before_wait = fun () -> ()) () =
             marked := true;
-            current := Context.run !current routine;
-            before_wait ();
-            p "a zero bound expires on finite work"
-              (not (Context.await_within !current ~seconds:0.))
+            with_pending_work !current ~f:(fun () ->
+                current := Context.run !current routine;
+                before_wait ();
+                p "a zero bound expires on finite work"
+                  (not (Context.await_within !current ~seconds:0.)))
           in
           let raw =
             B.make_context (B.get_backend ~backend_name:(Context.backend_name !current) ())

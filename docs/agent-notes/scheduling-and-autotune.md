@@ -2279,7 +2279,12 @@ files.
   an exception the hook actually raised. Ordinary reported worker errors retain best-effort cleanup. The separate
   `wait_bound_delta_unwind`, `wait_bound_free_delta`, `wait_bound_transfer_cleanup`,
   `wait_bound_from_host`, `wait_bound_init_from_device` and `wait_bound_event_sync` executables
-  pin those paths with finite work and a watchdog. `wait_bound_placements` preserves the API choice:
+  pin those paths with finite work and a watchdog. On Metal the scoped reap seam reports command
+  buffers as pending through submission, event recording and the zero-bound wait (gh-ocannl-3137).
+  `wait_bound_completed_work` drains the routine before testing expiry and checks that the next
+  wait reports the device mark. The production wait still marks the device, and cleanup consults it.
+  The generic polls on CUDA, HIP and multidev_cc still rely on the finite work's duration.
+  `wait_bound_placements` preserves the API choice:
   `Train.tune_placements` propagates the arm's original failure; the caller's later release raises
   `Device_wedged` independently. This only covers waits after a bound expired in the same process:
   `schedule_partition` runs no tuner, so its HIP reset hang cannot be explained by this mark.
