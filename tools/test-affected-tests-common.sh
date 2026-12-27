@@ -341,13 +341,17 @@ generated_targets() {
 (test (name read_ml) (modules read_ml) (deps payload.ml-gen))
 (library (name native) (modules native) (foreign_stubs (language c) (names native_c)))
 (test (name read_stub) (modules read_stub) (libraries native) (deps native_c.o))
+(test (name read_foreign) (modules read_foreign) (deps native_c.o))
+(test (name read_archive) (modules read_archive) (deps native.cma))
+(library (name processed) (modules processed) (preprocess (action (cat %{input-file}))))
+(test (name read_pp) (modules read_pp) (deps processed.pp.ml))
 DUNE
-  for f in common foo make_data emit read_js read_ml read_obj native read_stub; do
+  for f in common foo make_data emit read_js read_ml read_obj native read_stub read_foreign read_archive processed read_pp; do
     : >"$repo/owners/$f.ml"
   done
   printf 'let on_gpu = false\nlet () = if on_gpu then print_endline "gpu"\n' >"$repo/owners/foo_bar.ml"
   : >"$repo/owners/native_c.c"
-  for f in foo foo_bar read_js read_ml read_obj read_stub; do : >"$repo/owners/$f.expected"; done
+  for f in foo foo_bar read_js read_ml read_obj read_stub read_foreign read_archive read_pp; do : >"$repo/owners/$f.expected"; done
 }
 
 affected() { # ARGS... -> $out, $err, $rc

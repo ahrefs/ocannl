@@ -323,7 +323,10 @@
 #     stanza products (local library .cma/.cmxa/
 #     .cmxs/.a, executable .exe/.bc/.bc-for-jsoo, test .exe/.bc, module
 #     .pp.ml/.pp.mli, and .o from literal foreign_stubs names). Literal
-#     rule target(s) take precedence over product names. Follow unknown build
+#     rule target(s) take precedence over product names. A rule reading a listed
+#     product (File or matching build glob), or a probed alias expanding to
+#     one, takes its stanza as an owner. No ownership is inferred from other
+#     suffixes or computed foreign_stubs names. Follow unknown build
 #     files regardless of suffix, including listed targets matching a build
 #     glob. Queries are batched to fit the command line.
 #     `dune rules` prints a glob with its escapes dropped, so a glob also
@@ -4754,17 +4757,18 @@ my $artifact = qr/\.(?:exe|bc|bc-for-jsoo|js|cmi|cmo|cmx|cmt|cmti|cma|cmxa|cmxs|
 # traversal for products of a known stanza. A bare .exe inferred from the
 # listing can be a user rule too, so retain its name owner AND follow it.
 my (%product, %user_target, %ppx_pair);
-for my $s (@st) {
+for my $i (0 .. $#st) {
+  my $s = $st[$i];
   my $d = $s->{dir};
   for my $unit (keys %{$s->{units}}) {
-    $product{in_dir($d, "$unit.pp.$_")} = 1 for qw(ml mli);
+    push @{$product{in_dir($d, "$unit.pp.$_")}}, $i for qw(ml mli);
   }
   if ($s->{kind} eq "library") {
     my $n = $s->{local_name} // $s->{names}[0];
-    $product{in_dir($d, $_)} = 1 for map { "$n.$_" } qw(cma cmxa cmxs a);
+    push @{$product{in_dir($d, "$n.$_")}}, $i for qw(cma cmxa cmxs a);
   } elsif (!$s->{inferred}) {
     for my $n (@{$s->{names}}) {
-      $product{in_dir($d, "$n.$_")} = 1 for qw(exe bc bc-for-jsoo);
+      push @{$product{in_dir($d, "$n.$_")}}, $i for qw(exe bc bc-for-jsoo);
     }
   }
 }
@@ -4786,17 +4790,21 @@ for my $ds (@dstanzas) {
   } elsif ($ds->{kind} =~ /^(?:library|executables?|tests?)$/) {
     if ($ds->{kind} =~ /^tests?$/) {
       for my $n (dnames($ds)) {
-        $product{in_dir($d, "$n.$_")} = 1 for qw(exe bc);
+        $product{in_dir($d, "$n.$_")} = $exe{"$d\0$n"} // [] for qw(exe bc);
       }
     }
     for my $stub (dfields($x, "foreign_stubs")) {
       my $names = dfield(["foreign_stubs", @$stub], "names") // [];
-      $product{in_dir($d, "$_.o")} = 1 for grep { !ref && /^[\w.-]+$/ } @$names;
+      my @owners = $ds->{kind} eq "library"
+        ? map { $lib_by_name{$_} } grep { exists $lib_by_name{$_} } dnames($ds)
+        : map { @{$exe{"$d\0$_"} // []} } dnames($ds);
+      push @{$product{in_dir($d, "$_.o")}}, @owners for grep { !ref && /^[\w.-]+$/ } @$names;
     }
   }
 }
 # Even a conventional product name can be free (e.g. a disabled mode).
 delete @product{keys %user_target};
+sub product_owners { @{$product{$_[0]} // []} }
 
 # Directory-local fallback for actions the probe cannot describe. A dot
 # prefix claims a target outright. Otherwise only the longest UNIT_ owns
@@ -4944,6 +4952,7 @@ sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
       }
     }
   }
+  $a->{owners}{$_} = 1 for map { product_owners($_) } keys %own;
   $a->{own} = [sort keys %own];
 }
 source_query($_) for @al;
@@ -4976,6 +4985,8 @@ while (@queue) {
             $r{$_} = 1 for @{$exe{($1 // ".") . "\0$2"} // []};
             next if $product{$rel};
           }
+          # Keep the path too: stub archives identify their objects through %reads.
+          $r{$_} = 1 for product_owners($rel);
           $p{$rel} = 1;
           $v{$rel} = 1 if !-e $rel && !$product{$rel} && $rel !~ m{(?:^|/)\.[^/]+\.e?objs/};
         } elsif ($where eq "In_source_tree") { $p{$path} = 1 }
@@ -4995,6 +5006,7 @@ while (@queue) {
           for my $f (@{$targets->{$gd} // []}) {
             next if $f =~ /^__affected_probe_/ || !$matches->($f);
             my $rel = in_dir($gd, $f);
+            $r{$_} = 1 for product_owners($rel);
             $v{$rel} = 1 unless -e $rel || $product{$rel};
           }
         }
