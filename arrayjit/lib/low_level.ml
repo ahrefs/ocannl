@@ -6213,6 +6213,15 @@ let fold_llc static_indices llc =
     refs
   in
   let unreferenced_externally id = not (Hash_set.mem externally_referenced_locals id) in
+  (* gh-ocannl-3098: deciding a bare [If] or [Where] condition would erase the only site where
+     [close_constants] can reject its conversion. Leave it for that walk. An [If] has no destination
+     node, so only the integer check applies there. *)
+  let constant_refused_by_close ~fp16_guarded ~prec f =
+    (Ops.is_integer prec && not (Ops.integer_constant_converts prec f))
+    || fp16_guarded && Ops.is_up_to_fp16 prec
+       && (Ops.exceeds_fp16_cutoff f
+          || (Ops.is_narrow_float prec && Ops.exceeds_fp16_cutoff (Ops.round_to_prec prec f)))
+  in
   (* Implements top-down rewriting. The interval environment [ienv] tracks every in-scope symbol's
      bounds (seeded from the static indices, extended per [For_loop]) for the interval-driven
      comparison folds. *)
@@ -6295,7 +6304,10 @@ let fold_llc static_indices llc =
            [Noop]. The comparison folds happen inside [loop_scalar]. *)
         let c', _ = loop_scalar ~fp16_guarded:false (c, cprec) in
         let truth =
-          match c' with Constant f -> literal_truth ~prec:cprec Ops.Cmpne f 0. | _ -> None
+          match c' with
+          | Constant f when not (constant_refused_by_close ~fp16_guarded:false ~prec:cprec f) ->
+              literal_truth ~prec:cprec Ops.Cmpne f 0.
+          | _ -> None
         in
         match truth with
         | Some false -> Noop
@@ -6566,9 +6578,10 @@ let fold_llc static_indices llc =
        gh-ocannl-2018: and only where a leaf can hold the result. [(uchar)300.0] is undefined, so a
        byte [200 + 100] stays an operator: the store converts its [int] 300 to 44, and [Min] reads
        300, which no wrapped fold would give. A uint32 [3 - 5] stays too, wrapping in the kernel. An
-       out-of-range operand needs no check: its conversion is undefined as written, so a fold to a
-       value that fits is a refinement. An integer [Div] truncates, and a double quotient can round
-       onto a neighboring integer, so it folds only where it divides exactly. *)
+       out-of-range operand of arithmetic or a comparison needs no check: its conversion is
+       undefined as written, so a fold to a value that fits is a refinement. An integer [Div]
+       truncates, and a double quotient can round onto a neighboring integer, so it folds only where
+       it divides exactly. *)
     | Binop (op, (Constant c1, _), (Constant c2, _))
       when Ops.is_integer eval
            && not
@@ -6582,9 +6595,11 @@ let fold_llc static_indices llc =
            operands representable at the target precision (f32, f16, bf16) that is the target's
            correctly rounded result: 53 >= 2p + 2 bits, so double rounding is innocuous. A constant
            that is not representable there is rounded once after folding, where a kernel would round
-           each operand first -- the documented choice. Decline when folding would change an
-           observable C type (e.g. a C-[int] comparison becoming a float literal under [Div] or
-           beside a nonfinite literal at double, gh-ocannl-2946). *)
+           each operand first. This includes a literal exposed by folding a decided [Where], [Arg1],
+           [Arg2] or [Identity]. If [Where] survives, the closing walk rounds its arms before the
+           kernel computes with them. Decline when folding would change an observable C type (e.g. a
+           C-[int] comparison becoming a float literal under [Div] or beside a nonfinite literal at
+           double, gh-ocannl-2946). *)
         let value =
           match op with
           | Cmplt | Cmple | Cmpeq | Cmpne | And | Or -> truth_value op c1 c2
@@ -6693,18 +6708,11 @@ let fold_llc static_indices llc =
                  pinning, then revisit the kept branch under the enclosing slot's [preserve_c_type]
                  while keeping the replaced [Where]'s annotation [prec] for heterogeneous
                  consumers. *)
-              let constant_refused_by_close ~prec f =
-                (Ops.is_integer prec && not (Ops.integer_constant_converts prec f))
-                || fp16_guarded && Ops.is_up_to_fp16 prec
-                   && (Ops.exceeds_fp16_cutoff f
-                      || Ops.is_narrow_float prec
-                         && Ops.exceeds_fp16_cutoff (Ops.round_to_prec prec f))
-              in
               let decision =
                 match v1 with
                 | Constant f, cprec
                   when (Ops.is_float cprec || Ops.is_integer cprec)
-                       && not (constant_refused_by_close ~prec:cprec f) ->
+                       && not (constant_refused_by_close ~fp16_guarded ~prec:cprec f) ->
                     Option.map (literal_truth ~prec:cprec Ops.Cmpne f 0.) ~f:(fun taken ->
                         (taken, None))
                 | Constant _, _ -> None

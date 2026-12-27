@@ -52,7 +52,8 @@ let same_value got expected =
   || Int64.equal (Int64.bits_of_float got) (Int64.bits_of_float expected)
 
 let run ~name ~materialized ~seed ~read llc =
-  let o = Ll_test.optimize ~requests:(Ll_test.stored read) ~materialized ~name llc in
+  let requests = List.concat_map materialized ~f:Ll_test.stored in
+  let o = Ll_test.optimize ~requests ~name llc in
   (o, (List.hd_exn (Ll_test.execute ~name o ~seed ~read:[ read ])).(0))
 
 let report label got expected =
@@ -93,6 +94,35 @@ let folded_operand prec =
   times_three ~prec ~label:"folded factor"
     (LL.Binop (Ops.Add, (LL.Constant a, prec), (LL.Constant b, prec)))
     ~expected:(6. +. (8. *. u))
+
+(* gh-ocannl-3098: deciding Where exposes the literal to the product. With a stored condition the
+   same arm rounds to zero before the multiplication. *)
+let where_product () =
+  let prec = Ops.half in
+  let cond = fresh ~prec "ncr_cond" in
+  let tiny = LL.Constant 1e-8 in
+  let where c = LL.Ternop (Ops.Where, (c, prec), (tiny, prec), (LL.Constant 0., prec)) in
+  let product ?(seed = []) label factor =
+    let dst = fresh ~prec (ident ~prec "d" label) in
+    let llc = Ll_test.set dst at0 (LL.Binop (Ops.Mul, (factor, prec), (LL.Constant 8192., prec))) in
+    let o, got =
+      run ~name:(ident ~prec "r" label) ~materialized:(dst :: List.map seed ~f:fst) ~seed ~read:dst
+        llc
+    in
+    Stdio.eprintf "%s: %h (not part of the golden)\n" label got;
+    (o, got)
+  in
+  let _, bare = product "bare" tiny in
+  let _, decided = product "decided" (where (LL.Constant 0.5)) in
+  let o, runtime = product ~seed:[ (cond, [| 0.5 |]) ] "runtime" (where (Ll_test.get cond at0)) in
+  p "half decided Where matches the bare product rounded once"
+    (same_value bare 0x1.578p-14 && same_value decided bare);
+  p "half runtime Where rounds the arm to zero before multiplication"
+    (Ll_test.count_scalar o.LL.llc ~f:(function
+       | LL.Ternop (Ops.Where, _, _, _) -> true
+       | _ -> false)
+     = 1
+    && same_value runtime 0.)
 
 let integer_exponent () =
   let prec = Ops.fp8 in
@@ -136,4 +166,5 @@ let () =
   List.iter [ Ops.half; Ops.bfloat16; Ops.fp8 ] ~f:(fun prec ->
       literal_operand prec;
       folded_operand prec);
+  where_product ();
   integer_exponent ()
