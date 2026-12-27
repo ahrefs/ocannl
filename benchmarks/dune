@@ -66,6 +66,8 @@
   ../bin/narrow_gebp_bench.ml
   ../arrayjit/lib/backends.ml
   ../arrayjit/lib/autotune.ml
+  ../arrayjit/lib/autotune_replay.ml
+  ../arrayjit/lib/autotune_seeded.ml
   ../arrayjit/lib/autotune_settings.ml
   ../arrayjit/lib/autotune_timing.ml
   ../lib/placement_tuning.ml
