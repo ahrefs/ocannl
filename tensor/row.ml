@@ -8919,11 +8919,62 @@ let%track5_sexp close_row_terminal ~held_caps ~packed_groups ~held_totals ~defer
           [%log6 "terminal row: keeping", (_r : row), "as", (r1 : row)];
           Env_result.make (Terminal_row (is_param, r1, origin) :: term_dims ()) env)
 
+let bound_component env seeds =
+  let rec visit seen = function
+    | [] -> seen
+    | v :: rest when Set.mem seen v -> visit seen rest
+    | v :: rest -> visit (Set.add seen v) (bound_links env (find_dim env.dim_env v) @ rest)
+  in
+  visit dim_var_set_empty seeds
+
+(* Only the early pass sees all pending relations. A plain Shape_row closes a bare row empty. Count
+   every occurrence in a total so a second product never gets to choose that row's size. *)
+let indexed_dependencies env ineqs =
+  let held_dims, held_rows, closing, products =
+    List.fold ineqs
+      ~init:(dim_var_set_empty, row_var_set_empty, row_var_set_empty, Map.empty (module Row_var))
+      ~f:(fun ((dims, rows, closing, products) as acc) -> function
+        | Shape_row (r, _) -> (
+            match (subst_row env r).bcast with
+            | Broadcastable -> acc
+            | Row_var u -> (dims, rows, Set.add closing u, products))
+        | Rows_constr { r; constr = Total_elems _; _ } ->
+            let products =
+              List.fold
+                (row_group_to_list (subst_row_group env r))
+                ~init:products
+                ~f:(fun counts r ->
+                  match r.bcast with
+                  | Broadcastable -> counts
+                  | Row_var u -> Map.update counts u ~f:(function None -> 1 | Some n -> n + 1))
+            in
+            (dims, rows, closing, products)
+        | c ->
+            let ds, rs = constraint_vars c in
+            let dims = Set.union dims (subst_dim_vars env (Set.of_list (module Dim_var) ds)) in
+            let dims, rows =
+              List.fold rs ~init:(dims, rows) ~f:(fun (dims, rows) u ->
+                  let r = subst_row env (row_of_var u []) in
+                  let dims = Set.union dims (dim_vars_of_row r) in
+                  match r.bcast with
+                  | Broadcastable -> (dims, rows)
+                  | Row_var u -> (dims, Set.add rows u))
+            in
+            (dims, rows, closing, products))
+  in
+  let closes_empty u =
+    Set.mem closing u
+    && (not (Set.mem held_rows u))
+    && Option.equal Int.equal (Map.find products u) (Some 1)
+    && Option.is_none (find_row env.row_env u)
+  in
+  (held_dims, closes_empty)
+
 (* A draw that has closed by role leaves its range on the worklist and its mark on the axis. Through
    a pointwise chain or at index zero the range can still be on the draw row, with its prospective
    axes in the closed GLB. Read either form without closing the row or changing the broadcast
    inequalities. *)
-let indexed_totals env totals =
+let indexed_totals ?(closes_empty = fun _ -> false) env totals =
   (* A total that cannot supply a size still competes for it. In particular a second draw can
      constrain the product of two indexed axes. Retain its variables even when its remaining rows
      only expose them through their bounds. *)
@@ -8939,20 +8990,32 @@ let indexed_totals env totals =
   in
   let inspect ~marked rows constr =
     let vars = List.fold rows ~init:(total_vars env constr) ~f:add_row in
-    let upper =
+    let interval =
       match constr with
-      | Total_elems { numerator = Range_elems { hi; _ }; divided_by = []; _ }
-        when List.for_all rows ~f:(fun r -> is_broadcastable r.bcast) -> (
+      | Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; _ } -> (
           let dims = List.concat_map rows ~f:(fun r -> r.beg_dims @ r.dims) in
+          let closed = List.for_all rows ~f:(fun r -> is_broadcastable r.bcast) in
+          (* With two open, non-output rows the total is requeued, leaving their ordinary Shape_row
+             closings in charge. A single remaining row can absorb the quotient. *)
+          let empty_remainders =
+            match List.filter rows ~f:(fun r -> not (is_broadcastable r.bcast)) with
+            | [
+             { bcast = Row_var u; beg_dims = []; dims = []; prov = p };
+             { bcast = Row_var w; beg_dims = []; dims = []; prov = q };
+            ] ->
+                (not (prov_has_kind `Output p || prov_has_kind `Output q))
+                && closes_empty u && closes_empty w
+            | _ -> false
+          in
           match collect_factors dims with
           | Some (product, [ x ])
-            when product > 0 && marked x
+            when product > 0 && marked x && (closed || empty_remainders)
                  && List.for_all dims ~f:(function Dim _ | Var _ -> true | _ -> false) ->
-              Some (hi / product)
+              Some (Int.((lo / product) + Bool.to_int (lo % product <> 0)), hi / product, closed)
           | _ -> None)
       | _ -> None
     in
-    (vars, upper)
+    (vars, interval)
   in
   List.map totals ~f:(fun (group, constr) ->
       inspect ~marked:(is_resolve_at_use_dim_in env)
@@ -8967,22 +9030,77 @@ let indexed_totals env totals =
         Some (inspect ~marked rows constr)
     | _ -> None)
 
-(* Follow the operand links through intermediate results. A second index or a use-site bound may
-   choose another size in this pass. Leave the defaults alone unless the indexed axis is the sole
-   demand on the whole operand component. *)
-let indexed_extent env totals v d_min =
-  if List.is_empty totals then d_min
+(* A range sizes only an operand of the indexed axis. A result outside the operand chain may follow
+   it, but any independent demand on that branch vetoes the guess. *)
+let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env)
+    ?(remember = fun _ _ -> ()) totals v d_min =
+  let component = if List.is_empty totals then dim_var_set_empty else bound_component env [ v ] in
+  let touching = List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem component)) in
+  if List.is_empty touching then (
+    (* Starting at a reachable member can only visit a subset of this component. *)
+    remember component None;
+    d_min)
   else
-    let operands = opnd_closure dim_param_ops env v in
+    let operands = operands_of v in
+    let can_extend = Option.exists held ~f:(fun held -> Set.are_disjoint component held) in
+    let supplied_by operands =
+      List.for_all touching ~f:(fun (vars, _) -> Set.is_subset vars ~of_:operands)
+    in
+    (* solve_dim_ineq propagates the same fixed-index minimum up to a reader. All its copies close
+       in this pass, so each must see the same draws. Do not coalesce separate sites, minima without
+       sites, or a draw minimum with one on its result. The draw and its result can be indexed
+       independently, even with the same spec and axis kind. *)
+    let draw_axis w = List.exists touching ~f:(fun (vars, _) -> Set.mem vars w) in
     let free w =
       match find_dim env.dim_env w with
-      | Some (Bounds_dim { res; glb = None; is_in_param = false; constr; _ }) ->
-          (equal_dim_var w v || equal_dim_constraint constr Unconstrained_dim)
-          && List.for_all res ~f:(Set.mem operands)
+      | Some (Bounds_dim { glb = None; is_in_param = false; constr; _ }) -> (
+          equal_dim_var w v
+          || equal_dim_constraint constr Unconstrained_dim
+          || can_extend
+             && (not (draw_axis v || draw_axis w))
+             &&
+             match (constr, find_dim env.dim_env v) with
+             | ( At_least_dim { d_min = n; sites = [ a ] },
+                 Some (Bounds_dim { constr = At_least_dim { sites = [ b ]; _ }; _ }) ) ->
+                 n = d_min && compare_fixed_index_site a b = 0 && supplied_by (operands_of w)
+             | _ -> false)
       | _ -> false
     in
-    match List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem operands)) with
-    | [ (_, Some hi) ] when Set.for_all operands ~f:free -> Int.max d_min hi
+    let independent = supplied_by operands && Set.for_all component ~f:free in
+    (* Once [free] succeeds, every other minimum in this component has the same size and sees
+       exactly the same totals. A veto need not travel backwards through a directed GLB link, so
+       never share one. *)
+    let choose hi =
+      let d = Int.max d_min hi in
+      if can_extend then remember component (Some d);
+      d
+    in
+    match (independent, Option.all (List.map touching ~f:snd)) with
+    | true, Some [ (_, hi, closed) ] when (closed && Set.equal component operands) || can_extend ->
+        choose hi
+    | true, Some (_ :: _ :: _ as ranges) when can_extend ->
+        let ranges = List.map ranges ~f:(fun (lo, hi, _) -> (lo, hi)) in
+        let lo, hi =
+          List.fold ranges ~init:(Int.min_value, Int.max_value) ~f:(fun (lo, hi) (l, h) ->
+              (Int.max lo l, Int.min hi h))
+        in
+        (* Only blame disagreement between individually feasible draws. The total's own check
+           explains a short capacity or an impossible factor, and a unit may broadcast. *)
+        if lo <= hi then choose hi
+        else if List.exists ranges ~f:(fun (l, h) -> l > h || l <= 1) then d_min
+        else
+          let windows =
+            List.dedup_and_sort ranges ~compare:[%compare: int * int]
+            |> List.map ~f:(fun (l, h) -> [%string "%{l#Int}..%{h#Int}"])
+            |> String.concat ~sep:", "
+          in
+          raise
+            (Shape_error
+               ( [%string
+                   "The fixed index requires at least %{d_min#Int} cells. The packed draws have no \
+                    common size in %{windows}. Specify compatible draw sizes or use matching block \
+                    counts."],
+                 [ Dim_mismatch [ Var v ] ] ))
     | _ -> d_min
 
 let%debug5_sexp eliminate_dim_entry ~get_totals stage origin env v ~defer_guess ~glb constr =
@@ -9508,12 +9626,6 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
     (* A minimum chosen for a result can flow back through its broadcast bounds and size a
        parameter. Exclude that whole unresolved bound component from this early guess, without
        changing its members' roles or the later closing rules (gh-ocannl-2236). *)
-    let rec parameter_bounds seen = function
-      | [] -> seen
-      | v :: rest when Set.mem seen v -> parameter_bounds seen rest
-      | v :: rest ->
-          parameter_bounds (Set.add seen v) (bound_links env (find_dim env.dim_env v) @ rest)
-    in
     let parameter_axes =
       List.filter_map entries ~f:(function
         | v, Bounds_dim { is_in_param = true; _ } -> Some v
@@ -9522,16 +9634,39 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
         | Terminal_row (true, r, _) -> Set.to_list (dim_vars_of_row (subst_row env r))
         | Terminal_dim (true, d, _) -> Set.to_list (vars_of_dim (subst_dim env d))
         | _ -> [])
-      |> parameter_bounds dim_var_set_empty
+      |> bound_component env
     in
-    let totals = lazy (indexed_totals env (pending_total_constrs ineqs)) in
+    (* A propagated minimum can make every reader inspect every other reader. They all see this same
+       environment until we submit the fixed equations. *)
+    let decisions = Hashtbl.create (module Dim_var) in
+    let remember component choice =
+      Set.iter component ~f:(fun key -> Hashtbl.set decisions ~key ~data:choice)
+    in
+    let closures = Hashtbl.create (module Dim_var) in
+    let operands_of v =
+      Hashtbl.find_or_add closures v ~default:(fun () -> opnd_closure dim_param_ops env v)
+    in
+    let dependencies = lazy (indexed_dependencies env ineqs) in
+    let totals =
+      lazy
+        (let closes_empty u = (snd (Lazy.force dependencies)) u in
+         indexed_totals ~closes_empty env (pending_total_constrs ineqs))
+    in
     let fixed =
       entries
       |> List.filter_map ~f:(fun (v, entry) ->
           match (entry, pending_minimum_size ~include_unit:true env v) with
           | Bounds_dim { origin; _ }, Some d_min
             when (not (Set.mem parameter_axes v)) && not (Set.mem waiting v) ->
-              let d = indexed_extent env (Lazy.force totals) v d_min in
+              let d =
+                match (Lazy.force totals, Hashtbl.find decisions v) with
+                | [], _ | _, Some None -> d_min
+                | _, Some (Some d) -> d
+                | totals, None ->
+                    indexed_extent
+                      ~held:(fst (Lazy.force dependencies))
+                      env ~operands_of ~remember totals v d_min
+              in
               if d <= 1 then None
               else Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d (); origin })
           | _ -> None)

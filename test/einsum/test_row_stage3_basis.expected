@@ -162,6 +162,50 @@ draw [2] by [x], range first, minimum 5 with total 9..12 -> 6(default): true
 draw [x], range first, minimum 13 with total 9..12 -> refused: true
 draw [x] bounded by 7, range first, minimum 6 with total 5..8 -> 7(default): true
 unmarked [x], range first, minimum 6 with total 5..8 -> 6(default): true
+independent 5..8 draws take 8, index first: true
+independent 9..12 draws take 12, index first: true
+19..22 over [2; x] intersects 9..12 at 10..11 and takes 11, index first: true
+incompatible draws explain the minimum, ranges and remedy, index first: true
+a possible unit broadcast leaves capacity checking to the draw, index first: true
+an impossible factor leaves divisibility checking to the draw, index first: true
+direct draw of 8 closes fully, index first: true
+bare batch and input close empty with output 8, index first: true
+direct draw of 12 closes fully, index first: true
+bare batch and input close empty with output 12, index first: true
+bounded batch closes fully, index first: true
+bounded batch keeps [2] by [6], index first: true
+extra reader on an unsized branch follows 8 closes fully, index first: true
+extra reader on an unsized branch follows 8, index first: true
+extra reader inherits the minimum through two links and follows 8 closes fully, index first: true
+extra reader inherits the minimum through two links and follows 8, index first: true
+extra reader with a distant use-site bound takes 7 closes fully, index first: true
+extra reader with a distant use-site bound takes 7, index first: true
+extra reader with a pending equation on its far end keeps 6 closes fully, index first: true
+extra reader with a pending equation on its far end keeps 6, index first: true
+extra reader with a separate minimum keeps 6 closes fully, index first: true
+extra reader with a separate minimum keeps 6, index first: true
+independent 5..8 draws take 8, range first: true
+independent 9..12 draws take 12, range first: true
+19..22 over [2; x] intersects 9..12 at 10..11 and takes 11, range first: true
+incompatible draws explain the minimum, ranges and remedy, range first: true
+a possible unit broadcast leaves capacity checking to the draw, range first: true
+an impossible factor leaves divisibility checking to the draw, range first: true
+direct draw of 8 closes fully, range first: true
+bare batch and input close empty with output 8, range first: true
+direct draw of 12 closes fully, range first: true
+bare batch and input close empty with output 12, range first: true
+bounded batch closes fully, range first: true
+bounded batch keeps [2] by [6], range first: true
+extra reader on an unsized branch follows 8 closes fully, range first: true
+extra reader on an unsized branch follows 8, range first: true
+extra reader inherits the minimum through two links and follows 8 closes fully, range first: true
+extra reader inherits the minimum through two links and follows 8, range first: true
+extra reader with a distant use-site bound takes 7 closes fully, range first: true
+extra reader with a distant use-site bound takes 7, range first: true
+extra reader with a pending equation on its far end keeps 6 closes fully, range first: true
+extra reader with a pending equation on its far end keeps 6, range first: true
+extra reader with a separate minimum keeps 6 closes fully, range first: true
+extra reader with a separate minimum keeps 6, range first: true
 draw and separately indexed result leave no pending constraint: true
 draw and separately indexed result retain their common minimum 6 in 5..8: true
 two totals on indexed operands leave no pending constraint: true

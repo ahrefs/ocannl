@@ -100,14 +100,32 @@ index 5 (shared [8] sibling last) draws 8 finite distinct values: true
 coupled draws keep [6] and [2; 6] and read the last cell of each: true
 first draw has 6 finite distinct values: true
 second draw has 12 finite distinct values: true
+two independent draws read cell 5 of both [8] operands: true
+first independent draw has 8 finite distinct values: true
+second independent draw has 8 finite distinct values: true
+two independent draws read cell 5 of both [12] operands: true
+first independent draw has 12 finite distinct values: true
+second independent draw has 12 finite distinct values: true
+index 13 exceeds the common two-block capacity: true
+two and three blocks at index 5 name the minimum, both ranges and remedy: true
 index 0 (stated 1 block) reads cell 0 of [4] and gives a singleton: true
 index 0 (stated 1 block) draws 4 finite distinct values: true
+index 5 (direct u, 2 blocks) reads cell 5 of [8] and gives a singleton: true
+index 5 (direct u, 2 blocks) draws 8 finite distinct values: true
+extra reader keeps [8] and index 5 reads its sixth cell: true
+second reader sums twice all 8 cells: true
+shared draw has 8 finite distinct values: true
 index 0 (stretch u, 2 blocks) reads cell 0 of [8] and gives a singleton: true
 index 0 (stretch u, 2 blocks) draws 8 finite distinct values: true
 index 5 (stretch u *. 2, 2 blocks) reads cell 5 of [8] and gives a singleton: true
 index 5 (stretch u *. 2, 2 blocks) draws 8 finite distinct values: true
 index 5 ((u *. 2) *. 2, 2 blocks) reads cell 5 of [8] and gives a singleton: true
 index 5 ((u *. 2) *. 2, 2 blocks) draws 8 finite distinct values: true
+index 5 (direct u, 3 blocks) reads cell 5 of [12] and gives a singleton: true
+index 5 (direct u, 3 blocks) draws 12 finite distinct values: true
+extra reader keeps [12] and index 5 reads its sixth cell: true
+second reader sums twice all 12 cells: true
+shared draw has 12 finite distinct values: true
 index 0 (stretch u, 3 blocks) reads cell 0 of [12] and gives a singleton: true
 index 0 (stretch u, 3 blocks) draws 12 finite distinct values: true
 index 5 (stretch u *. 2, 3 blocks) reads cell 5 of [12] and gives a singleton: true

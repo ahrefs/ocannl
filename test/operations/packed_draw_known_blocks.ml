@@ -173,6 +173,89 @@ let check_coupled_draws () =
   check_finite_distinct "first draw has 6 finite distinct values" ctx u 6;
   check_finite_distinct "second draw has 12 finite distinct values" ctx w 12
 
+let joint_draws ~index left right =
+  Tensor.unsafe_reinitialize ();
+  let draw blocks =
+    let _, u, _ = make_graph ~source:`Stated ~blocks ~batch_dims:[] ~input_dims:[] () in
+    u
+  in
+  let u = draw left in
+  let w = draw right in
+  (u, w, indexed index (TDSL.pointmul (stretch u) (stretch w) ()))
+
+let check_joint_draws () =
+  List.iter [ 2; 3 ] ~f:(fun blocks ->
+      let n = blocks * 4 in
+      Verdict.case (Printf.sprintf "independent draws at index 5 with %d blocks" blocks)
+      @@ fun () ->
+      let u, w, result = joint_draws ~index:5 blocks blocks in
+      let ctx = Train.forward_once ~requests:(observe u @ observe w) (Context.cpu ()) result in
+      let cells t = Context.get_values ctx t.Tensor.value in
+      let us, ws, out = (cells u, cells w, cells result) in
+      pf "two independent draws read cell 5 of both [%d] operands" n
+        (shape_matches u.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
+        && shape_matches w.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
+        && shape_matches result.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
+        && Array.length us = n
+        && Array.length ws = n
+        && Array.length out = 1
+        && Float.equal out.(0) Stdlib.Int32.(float_of_bits (bits_of_float (us.(5) *. ws.(5)))));
+      check_finite_distinct
+        (Printf.sprintf "first independent draw has %d finite distinct values" n)
+        ctx u n;
+      check_finite_distinct
+        (Printf.sprintf "second independent draw has %d finite distinct values" n)
+        ctx w n);
+  p "index 13 exceeds the common two-block capacity"
+    (match
+       let _, _, result = joint_draws ~index:13 2 2 in
+       Train.forward_once (Context.cpu ()) result
+     with
+    | exception Row.Shape_error (msg, _) ->
+        String.is_substring msg ~substring:"no total in 5..8 is a multiple of 14"
+    | _ -> false);
+  p "two and three blocks at index 5 name the minimum, both ranges and remedy"
+    (match
+       let _, _, result = joint_draws ~index:5 2 3 in
+       Train.forward_once (Context.cpu ()) result
+     with
+    | exception Row.Shape_error (msg, _) ->
+        String.is_substring msg ~substring:"at least 6"
+        && String.is_substring msg ~substring:"5..8"
+        && String.is_substring msg ~substring:"9..12"
+        && String.is_substring msg ~substring:"Specify compatible draw sizes"
+    | _ -> false)
+
+let check_reader blocks =
+  let n = 4 * blocks in
+  Verdict.case (Printf.sprintf "extra reader with %d blocks" blocks) @@ fun () ->
+  let _, draw, _ = build_graph ~source:`Stated ~blocks () in
+  let s = stretch draw in
+  let read = indexed 5 s in
+  let sum = TDSL.einsum1 "i => 0" (times2 s) () in
+  let forward t =
+    let first = Train.forward read in
+    Ir.Assignments.sequence [ first; Train.forward t ]
+  in
+  let ctx =
+    Train.run_once ~requests:(observe draw @ observe read) ~f:forward (Context.cpu ()) sum
+  in
+  let cells t = Context.get_values ctx t.Tensor.value in
+  let xs, out, reduced = (cells draw, cells read, cells sum) in
+  pf "extra reader keeps [%d] and index 5 reads its sixth cell" n
+    (shape_matches draw.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
+    && shape_matches s.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
+    && shape_matches read.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
+    && Array.length xs = n
+    && Array.length out = 1
+    && Float.equal out.(0) xs.(5));
+  let expected = 2. *. Array.sum (module Float) xs ~f:Fn.id in
+  pf "second reader sums twice all %d cells" n
+    (shape_matches sum.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
+    && Array.length reduced = 1
+    && Float.(abs (reduced.(0) - expected) <= 0.00001));
+  check_finite_distinct (Printf.sprintf "shared draw has %d finite distinct values" n) ctx draw n
+
 let ones_table ~batch_alignment ~b ~o =
   let values =
     Ir.Ndarray.init_array ~debug:"c" Ir.Ops.single
@@ -256,12 +339,15 @@ let () =
     ~f:(fun (source, source_label) ->
       check_index ~blocks:2 ~source ~source_label ~index:5 ~scale:1. stretch);
   check_coupled_draws ();
+  check_joint_draws ();
   check_index ~source:`Stated ~blocks:1 ~source_label:"stated 1 block" ~index:0 ~scale:1. stretch;
   List.iter [ 2; 3 ] ~f:(fun blocks ->
       let check label =
         check_index ~source:`Stated ~blocks
           ~source_label:(Printf.sprintf "%s, %d blocks" label blocks)
       in
+      check "direct u" ~index:5 ~scale:1. Fn.id;
+      check_reader blocks;
       check "stretch u" ~index:0 ~scale:1. stretch;
       check "stretch u *. 2" ~index:5 ~scale:2. (fun u -> times2 (stretch u));
       check "(u *. 2) *. 2" ~index:5 ~scale:4. (fun u -> times2 (times2 u)));
