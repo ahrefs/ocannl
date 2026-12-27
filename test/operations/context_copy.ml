@@ -230,9 +230,13 @@ let scenario_copy_authorization () =
     in
     Verdict.p (tag ^ ": copy from unauthorized Materialize-only source is refused") (refused dst);
     let fresh = make_dst () in
+    (* A failed copy could allocate in a derived context and never return it. *)
+    let before = Ir.Alloc_census.snapshot () in
+    let refused_fresh = refused fresh in
+    let after = Ir.Alloc_census.snapshot () in
     Verdict.p
       (tag ^ ": unauthorized copy refuses before destination allocation")
-      (refused fresh && not (Context.mem fresh tn));
+      (refused_fresh && before.working_pools_allocated = after.working_pools_allocated);
     Verdict.p_all2
       (tag ^ ": destination sentinel bytes are untouched after refused copy")
       (Context.get_values dst tn) sentinel_vals ~f:Float.equal

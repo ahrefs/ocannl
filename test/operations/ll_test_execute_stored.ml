@@ -360,15 +360,17 @@ let () =
     && match Context.observability unauth_detached vu with Not_observed -> true | _ -> false);
   (let check_refused tag make_dst =
      let dst = make_dst () in
+     let before = Ir.Alloc_census.snapshot () in
      let refused =
        match Context.copy ~src:unauth_detached ~dst vu with
        | _ -> false
        | exception Utils.User_error msg ->
            String.is_substring msg ~substring:(Tn.requests_phrase [ Observe ])
      in
+     let after = Ir.Alloc_census.snapshot () in
      p
        ("unauthorized detached Virtual buffer copy is refused (" ^ tag ^ ") before dst allocation")
-       (refused && not (Context.mem dst vu))
+       (refused && before.working_pools_allocated = after.working_pools_allocated)
    in
    check_refused "active" Context.auto;
    check_refused "cc" Context.cpu;
