@@ -453,6 +453,7 @@
   autotune_sites
   autotune_spec
   autotune_timing
+  autotune_transform
   autotune_types
   seeded_memo
   sketch_sites
@@ -466,7 +467,8 @@
   sketch_sites
   sketch_geometry
   sketch_builders
-  autotune_search_state)
+  autotune_search_state
+  autotune_transform)
  (preprocess
   (pps ppx_sexp_conv))
  (modes best))
