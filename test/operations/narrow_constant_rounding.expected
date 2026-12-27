@@ -28,5 +28,7 @@ bfloat16 literal factor: reads its rounded value: true
 bfloat16 folded factor: reads its rounded value: true
 fp8 literal factor: reads its rounded value: true
 fp8 folded factor: reads its rounded value: true
+half decided Where matches the bare product rounded once: true
+half runtime Where rounds the arm to zero before multiplication: true
 fp8 integer power: the exponent stays 9: true
 fp8 2 ** 9: reads its rounded value: true

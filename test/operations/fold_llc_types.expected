@@ -283,6 +283,7 @@ flt_int_if_uint64: as written matches worked values: true
 flt_int_if_uint64: simplified matches as written: true
 flt_int_if_uint64: stable on second pass: true
 flt_int_if_uint64: one-pass fold matches integer-guard rule: true
+out-of-range bare If conditions raise Unrepresentable_integer_constant: true
 fractional float If literals still fold in one pass: true
 flt_where_half_tiny: as written matches worked values: true
 flt_where_half_tiny: simplified matches as written: true

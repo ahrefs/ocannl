@@ -998,6 +998,14 @@ let case_literal_truth () =
       p_all (name ^ ": one-pass fold matches integer-guard rule") ((1.5, true, false) :: cases)
         ~f:(fun (value, taken, should_fold) ->
           if should_fold then folds prec (c value) taken else stays prec (c value)));
+  p_all "out-of-range bare If conditions raise Unrepresentable_integer_constant"
+    [ (Ops.byte, 300.); (Ops.uint32, -1.) ]
+    ~f:(fun (prec, value) ->
+      match LL.simplify_llc [] (if_at prec (c value) body) with
+      | exception
+          LL.Unrepresentable_integer_constant { tn = None; scope = None; prec = p; value = v } ->
+          Ops.equal_prec p prec && Float.equal v value
+      | _ -> false);
   p_all "fractional float If literals still fold in one pass" [ Ops.half; Ops.single; Ops.double ]
     ~f:(fun prec -> folds prec (c 0.5) true && folds prec (c (-0.5)) true)
 

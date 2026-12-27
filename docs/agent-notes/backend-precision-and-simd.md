@@ -538,7 +538,10 @@ files.
   renders the constant at, not the destination's: a statement's value at its destination's
   storage, homogeneous operands and `Where` arms at the enclosing slot, a `Where` condition, a
   heterogeneous or `Round_read` operand, an `If` condition and a dynamic index at their own
-  annotation. So a float `300.` compared inside
+  annotation. Folding leaves a bare `If` or `Where` condition that would fail this check for
+  the closing walk (gh-ocannl-3098). An `If` condition has no destination (`tn = None`) and
+  no fp16 cutoff. Integer arithmetic over an out-of-range operand may still fold when its
+  result fits, as may a comparison inside a guard. So a float `300.` compared inside
   a byte store passes, and a float-annotated `300.` in a byte `Add` does not. `tn` is the
   statement's destination, through inlined scopes; `scope` is the innermost scope, which at byte
   and uint16 is the inlined literal's own node (a promoted integer scope does not collapse). User
