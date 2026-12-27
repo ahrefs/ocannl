@@ -2122,7 +2122,7 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
                      lhs_kind = `Batch;
                      rhs_name = sh.debug_name;
                      rhs_kind = `Output;
-                     operation = Some "Uint4x32_to_prec RESULT total elements";
+                     operation = Some Row.packed_draw_total_operation;
                    };
                  ];
              };

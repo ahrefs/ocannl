@@ -128,6 +128,8 @@ all open, peer first: separate bits fill nine distinct cells: true
 all open, peer first: three shared blocks fill nine distinct cells: true
 first draw first: four and nine singles are refused: true
 first draw first: four and nine singles identify both block demands and the remedies: true
+first draw first: four singles and an einsum-sized draw are refused: true
+first draw first: four singles and an einsum-sized draw identify both block demands and the remedies: true
 first draw first: nine singles and nine doubles are refused: true
 first draw first: nine singles and nine doubles identify both block demands and the remedies: true
 first draw first: nine and twelve singles share three blocks: true
@@ -135,6 +137,8 @@ first draw first: separate bits keep both stated draw sizes: true
 first draw first: a stated block count keeps the range diagnostic: true
 second draw first: four and nine singles are refused: true
 second draw first: four and nine singles identify both block demands and the remedies: true
+second draw first: four singles and an einsum-sized draw are refused: true
+second draw first: four singles and an einsum-sized draw identify both block demands and the remedies: true
 second draw first: nine singles and nine doubles are refused: true
 second draw first: nine singles and nine doubles identify both block demands and the remedies: true
 second draw first: nine and twelve singles share three blocks: true

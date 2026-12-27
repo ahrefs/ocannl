@@ -389,6 +389,8 @@ type constraint_origin = {
 }
 [@@deriving sexp_of, compare, equal]
 
+let packed_draw_total_operation = "Uint4x32_to_prec RESULT total elements"
+
 type counter_source = {
   rows : row_var list option;
   closed_draw_eqs : (dim * constraint_origin list) list;
@@ -4447,6 +4449,8 @@ let%track5_sexp apply_row_constraint ?draw ?(candidate = fun env v -> find_row e
         match solve_strided_var ~coeff_val:coeff ~denom ~round_up d with
         | Some v ->
             let d2 = get_default_dim ~d:v () in
+            (* [remember_counter_source] also sees equations from row-constraint conjunctions and
+               elimination. This witness belongs specifically to a full closed total. *)
             let env = if round_up && denom = 1 then add_closed_draw_eq env var d2 origin else env in
             Settled (Env_result.make [ Dim_eq { d1 = Var var; d2; origin } ] env)
         | None ->
@@ -10222,11 +10226,13 @@ let closed_draw_pair_message env counter required message =
             Option.some_if (phys_equal dim rhs) origin)
       in
       let demand fallback origin blocks =
-        let name =
-          match origin with
-          | first :: _ when Lazy.force max_origins > 0 -> "Draw " ^ first.lhs_name
-          | _ -> fallback
+        let draw =
+          if Lazy.force max_origins <= 0 then None
+          else
+            List.find origin ~f:(fun o ->
+                Option.equal String.equal o.operation (Some packed_draw_total_operation))
         in
+        let name = Option.value_map draw ~default:fallback ~f:(fun o -> "Draw " ^ o.lhs_name) in
         [%string "%{name} needs %{format_block_count blocks}."]
       in
       Option.map

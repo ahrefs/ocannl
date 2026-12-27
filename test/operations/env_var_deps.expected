@@ -381,6 +381,7 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/operations/dune                     @runtest-routine_log_rng_init
   test/operations/dune                     @runtest-routine_log_source_lines
   test/operations/dune                     @runtest-routine_log_stream_files
+  test/operations/dune                     @runtest-row_closure_guess-origins_cap_0
   test/operations/dune                     @runtest-schedule_bench_padded
   test/operations/dune                     @runtest-schedule_cache_device-no_identity
   test/operations/dune                     @runtest-schedule_conv_gemm-tf32

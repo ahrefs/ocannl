@@ -584,6 +584,7 @@
   (alias runtest-render_decline_inventory)
   (alias runtest-resnet_block-origins_cap_0)
   (alias runtest-resource_fault_inventory_scan)
+  (alias runtest-row_closure_guess-origins_cap_0)
   (alias runtest-schedule_bench_padded)
   (alias runtest-schedule_cache_device-no_identity)
   (alias runtest-schedule_conv_gemm-tf32)
@@ -16873,6 +16874,26 @@
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; The closed-draw counts also come from the equations when the origin cap drops their names.
+
+(rule
+ (target row_closure_guess-origins_cap_0.actual)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{dep:row_closure_guess.exe} --ocannl_max_shape_error_origins=0))))
+
+(rule
+ (alias runtest-row_closure_guess-origins_cap_0)
+ (package neural_nets_lib)
+ (action
+  (diff row_closure_guess.expected row_closure_guess-origins_cap_0.actual)))
 
 ; gh-ocannl-2628: the composite-parts arm of eliminating a total leaves no reapply flag behind.
 
