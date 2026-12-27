@@ -385,9 +385,6 @@
 # Exit codes: `run` and `wait` exit with dune's status, with THREE substitutions.
 # A run the fleet's run-time slot refused (see plan_slot below) exits 75 under
 # the verdict `SLOT REFUSED`: nothing ran, and the fleet's own line says why.
-# With a slot record and no admission line, the only recognized refusal
-# prefixes are `EXECUTION SLOT REFUSED `, `EXECUTION SLOT UNREACHABLE ` and
-# `EXECUTION SLOT UNRESOLVED ` at the start of a log line.
 # And an invocation dune's own CLI refused -- an unknown option or subcommand, a
 # missing or malformed operand -- exits 2, this script's usage code, under the
 # verdict `INVOCATION REFUSED`. dune prints `dune: <complaint>` then `Usage:
