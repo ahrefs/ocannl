@@ -278,12 +278,13 @@ let rec atoms = function Sexp.Atom a -> [ a ] | Sexp.List l -> List.concat_map l
 (** A stanza's [(select <target> from (<libs> -> <arm>) … (-> <arm>))] choices in its [libraries],
     as [(target, condition, arm)] triples: [condition] is the library list before the [->], each
     forbidden one spelled with its [!], and empty for the fallback [(-> <arm>)]. *)
-let library_select_choices stanza =
+let library_select_choices ?(unreadable = ignore) stanza =
   Option.value (field stanza "libraries") ~default:[]
   |> List.concat_map ~f:(function
-    | Sexp.List (Sexp.Atom "select" :: Sexp.Atom target :: Sexp.Atom "from" :: arms) ->
+    | Sexp.List (Sexp.Atom "select" :: Sexp.Atom target :: Sexp.Atom "from" :: arms) as form ->
+        if List.is_empty arms then unreadable form;
         List.filter_map arms ~f:(function
-          | Sexp.List terms -> (
+          | Sexp.List terms as arm -> (
               let condition, rest =
                 List.split_while terms ~f:(fun term -> not (Sexp.equal term (Sexp.Atom "->")))
               in
@@ -291,11 +292,55 @@ let library_select_choices stanza =
               | [ Sexp.Atom "->"; Sexp.Atom source ] ->
                   Some
                     ( target,
-                      List.filter_map condition ~f:(function Sexp.Atom l -> Some l | _ -> None),
+                      List.filter_map condition ~f:(function
+                        | Sexp.Atom l -> Some l
+                        | other ->
+                            unreadable other;
+                            None),
                       source )
-              | _ -> None)
-          | _ -> None)
+              | _ ->
+                  unreadable arm;
+                  None)
+          | other ->
+              unreadable other;
+              None)
     | _ -> [])
+
+(** Follow every possible positive edge. Verdict capture needs the known edges even in an unfamiliar
+    form. Callers certifying absence must also handle [unreadable]. *)
+let library_dependencies ?(unreadable = ignore) stanza =
+  let check name =
+    if
+      String.is_empty name
+      || not
+           (String.for_all name ~f:(function
+             | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' | '.' | '+' -> true
+             | _ -> false))
+    then unreadable (Sexp.Atom name)
+  in
+  let direct =
+    Option.value (field stanza "libraries") ~default:[]
+    |> List.filter_map ~f:(function
+      | Sexp.Atom name | Sexp.List [ Sexp.Atom "re_export"; Sexp.Atom name ] ->
+          check name;
+          Some name
+      | Sexp.List (Sexp.Atom "select" :: Sexp.Atom _ :: Sexp.Atom "from" :: _) -> None
+      | other ->
+          unreadable other;
+          None)
+  in
+  let selected =
+    List.concat_map (library_select_choices ~unreadable stanza) ~f:(fun (_, conditions, _) ->
+        List.filter conditions ~f:(fun name ->
+            match String.chop_prefix name ~prefix:"!" with
+            | Some forbidden ->
+                check forbidden;
+                false
+            | None ->
+                check name;
+                true))
+  in
+  direct @ selected
 
 (** The choices that generate implementation modules. *)
 let select_choices stanza =

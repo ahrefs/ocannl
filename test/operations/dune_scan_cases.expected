@@ -351,6 +351,12 @@ ok: resolution -- a canary that moves directory leaves its exemption stale
 ok: resolution -- a shell action needs an exemption and an isolating sandbox
 ok: resolution -- what the scan cannot read is accepted only with the dep
 ok: resolution -- inline tests and tests are held to the same dep
+ok: resolution -- restoring the reading library invalidates the test exemption and reports the chain
+ok: resolution -- restoring only the config dependency leaves the exemption stale even without an owner
+ok: resolution -- a spent exemption needs the configuration owner even for an external leaf
+ok: resolution -- a select follows positive alternatives through public names, re_exports and all aliases
+ok: resolution -- a clean closure stays exempt through external leaves and negative select conditions
+ok: resolution -- unreadable edges and missing repository libraries cannot establish an exemption
 ok: resolution -- a test exemption spent, one gone stale by declaring the dep, one naming nothing, and one unlisted test still refused
 ok: resolution -- in a plural tests stanza, one member can be exempted while its sibling stays refused
 ok: resolution -- in a plural tests stanza, all members exempted individually pass, while a joined display key is stale and declaring the dep makes member exemptions stale
@@ -360,6 +366,9 @@ ok: resolution -- a tree with no ambient producer is reported
 ok: resolution -- a producer that records the environment but not the host is reported
 config_dep_completeness refuses a tree built to trip its refusals, exiting 1: true
 config_dep_completeness refuses a run handed no dune file, exiting 1: true
+config_dep_completeness refuses an exempt test linking the configuration reader, exiting 1: true
+config_dep_completeness refuses an exempt test with unreadable libraries, exiting 1: true
+config_dep_completeness refuses a spent test exemption without the configuration owner, exiting 1: true
 config_dep_completeness refuses an ambient record that leaves out the host, exiting 1: true
 config_dep_completeness refuses an ambient record whose producer depends on the host record and never reads it, exiting 1: true
 the sweep harness declares the generated policy inventory as a file input: true
@@ -372,6 +381,9 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:6c29eb9b1db92bba229707a7cd8e1b5b] Dune_stanza_scan.action_heads
   [scanner-refusal:cebf445823df462f70b459a86b20e3d3] Dune_stanza_scan
   [scanner-refusal:5e382153a89be91293964b5417659f1a] build-and-test.md#dune-mechanics
+  [scanner-refusal:9fbc83d4ec138c58cbe539b50ad68b40] configuration reader through
+  [scanner-refusal:7e2ba23dbf1d6e94ffd47630102c78f3] the declared libraries
+  [scanner-refusal:26f919695aac98dcb54bc428b38ac86b] cannot check exempt
   [scanner-refusal:6d151bed80a45201e61d096c2c38d210] which has no
   [scanner-refusal:5509acc7fac8ff0412e3631b49c06dc7] change directory without
   [scanner-refusal:cb948484fece727200c2dc74529ab671] the ambient environment

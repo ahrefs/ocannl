@@ -49,7 +49,10 @@
    diagnostic and tutorial executables (`bench_circles_step`, `gpt2_generate`, the `@slow` runners'
    companions) stay off this list without anyone maintaining one. What does need an exemption is a
    rule or test stanza that runs something this scan cannot vouch for or that reads no
-   configuration, and those are named below with their reasons.
+   configuration, and those are named below with their reasons. For exempt tests we follow literal
+   library names, re_exports and positive select alternatives in the supplied dune files. Unreadable
+   dependencies and unresolved arrayjit.* or neural_nets_lib.* names fail. Other unknown names are
+   external leaves.
 
    This file reads the repository and words the verdicts; deciding them is
    [Test_scan.Config_dep_resolution.analyze], which takes the tree as data so that `dune_scan_cases`
@@ -149,17 +152,11 @@ let exempt_sites =
 let exempt_tests =
   [
     ( "test/operations:doc_examples_compile_control",
-      "invokes ocamlc on Markdown snippets against context.cmi (gh-ocannl-3113). Links only base, \
-       stdio, unix, markdown_scan (base, ppxlib), arrayjit.verdict and fresh_process. No \
-       arrayjit.utils or configuration reader" );
+      "invokes ocamlc on Markdown snippets against context.cmi (gh-ocannl-3113)" );
     ( "test/operations:shape_private_compile_control",
-      "invokes ocamlc on interface and in-file-seal snippets (gh-ocannl-3030); links only base, \
-       stdio, compiler-libs.common and compile_control (fresh_process, arrayjit.verdict, unix) -- \
-       no arrayjit.utils or configuration reader" );
+      "invokes ocamlc on interface and in-file-seal snippets (gh-ocannl-3030)" );
     ( "test/operations:terminal_slice_compile_control",
-      "invokes ocamlc on Tensor, Shape and Ir interface snippets (gh-ocannl-3030); links only base \
-       and compile_control (stdio, unix, fresh_process, arrayjit.verdict) -- no arrayjit.utils or \
-       configuration reader" );
+      "invokes ocamlc on Tensor, Shape and Ir interface snippets (gh-ocannl-3030)" );
   ]
 
 module Resolution = Test_scan.Config_dep_resolution
@@ -267,6 +264,25 @@ let () =
                  dune_file name);
           match r.Resolution.verdict with
           | Resolution.Exempt -> bump "exempt"
+          | Resolution.Links_config chain ->
+              fail
+                (Printf.sprintf
+                   "%s: exempt test links the configuration reader through %s. Add %s to its deps \
+                    and drop %s from exempt_tests"
+                   dune_file (String.concat ~sep:" -> " chain) Scan.config_file r.Resolution.key)
+          | Resolution.Unreadable_libraries chain ->
+              fail
+                (Printf.sprintf
+                   "%s: cannot resolve the declared libraries of exempt test %s. Use literal \
+                    library names with matching repository stanzas, or add %s to its deps and drop \
+                    %s from exempt_tests"
+                   dune_file (String.concat ~sep:" -> " chain) Scan.config_file r.Resolution.key)
+          | Resolution.Missing_config_owner ->
+              fail
+                (Printf.sprintf
+                   "%s: cannot check exempt test %s without a library publishing %s. Check the \
+                    configuration owner's public name"
+                   dune_file name Resolution.config_owner)
           | Resolution.Counted -> bump (Scan.kind_name kind)
           | Resolution.No_config_in_reach ->
               fail
@@ -412,8 +428,8 @@ let () =
          "exempted sites that no rule or test runs any more -- drop them from the exemption list: \
           %s"
          (String.concat ~sep:", " stale));
-  (* The reviewable part: an exemption is a claim about what an executable links, which no scan can
-     check, so it is printed rather than merely held. *)
+  (* Review still covers [exempt_sites] (rules, scripts and generators), PPX runtime libraries,
+     sources brought in by copy_files and what an executable reads through a file. *)
   printf
     "\n\
      Stanza kinds that can run a test executable: %s (plus `test`, `tests` and a `library`'s \
@@ -437,7 +453,7 @@ let () =
           ~f:(Fn.non (String.equal Resolution.ambient_home))));
   printf "\nExempt rules, running an executable that reads no configuration:\n";
   List.iter exempt_sites ~f:(fun (key, why) -> printf "  %s -- %s\n" key why);
-  printf "\nExempt `(test)`/`(tests)` stanzas whose executable reads no configuration:\n";
+  printf "\nExempt tests whose declared libraries do not reach %s:\n" Resolution.config_owner;
   List.iter exempt_tests ~f:(fun (key, why) -> printf "  %s -- %s\n" key why);
   let count kind = Option.value (Hashtbl.find counts kind) ~default:0 in
   (* Not a golden line: stderr is where a number that moves with every added test can be read

@@ -15,7 +15,13 @@
 
     What it returns is typed rather than worded: the check's main turns each verdict into its
     refusal, keeping every diagnostic a literal in the scanner source, where the refusal-control
-    catalogue ([Refusal_control_manifest]) finds and holds it. *)
+    catalogue ([Refusal_control_manifest]) finds and holds it.
+
+    Test exemptions (gh-ocannl-3128) cover declared [libraries] in the supplied dune stanzas. Follow
+    literal names, [re_export] and every positive [select] alternative. Refuse unreadable edges and
+    unresolved names under [arrayjit.] or [neural_nets_lib.]. Other unknown names are external
+    leaves. This does not model rule exemptions, PPX runtime libraries, copied sources or what a
+    process reads from files. *)
 
 open Base
 module Scan = Dune_stanza_scan
@@ -98,6 +104,9 @@ let declares_nearest ~stanza_dir ~nearest declared =
 type verdict =
   | Counted  (** declares the config its process reads, and the ambient environment reaches it *)
   | Exempt  (** an exemption was spent on it *)
+  | Links_config of string list
+  | Unreadable_libraries of string list
+  | Missing_config_owner
   | No_config_in_reach  (** no directory on its search path has a config to depend on *)
   | Unestablished_directory
       (** a shell action, not exempt: which config the process finds cannot be established *)
@@ -216,6 +225,47 @@ let tally_of keys =
     ~init:(Map.empty (module String))
     ~f:(fun counts key -> Map.update counts key ~f:(fun n -> 1 + Option.value n ~default:0))
 
+let config_owner = "arrayjit.utils"
+
+(* Resolve each name to ALL declaring stanzas. The public name identifies the owner even when a
+   dependency uses its local name. An absent owner must never certify a clean closure. *)
+let library_index files =
+  List.concat_map files ~f:(fun (_, _, stanzas) ->
+      Scan.walk "" stanzas ~f:(fun _ stanza ->
+          match Scan.head stanza with
+          | Some "library" ->
+              List.map
+                (Scan.names_of stanza @ Scan.public_names stanza)
+                ~f:(fun name -> (name, stanza))
+          | _ -> []))
+  |> Map.of_alist_multi (module String)
+
+let test_exemption libraries member_name stanza =
+  let is_owner stanza = List.mem (Scan.public_names stanza) config_owner ~equal:String.equal in
+  if not (List.exists (Map.find_multi libraries config_owner) ~f:is_owner) then Missing_config_owner
+  else
+    With_return.with_return (fun { return } ->
+        let seen = Hash_set.create (module String) in
+        let rec visit path stanza =
+          if is_owner stanza then return (Links_config (List.rev path));
+          let unreadable form =
+            return (Unreadable_libraries (List.rev (Sexp.to_string_hum form :: path)))
+          in
+          Scan.library_dependencies ~unreadable stanza
+          |> List.iter ~f:(fun name ->
+              if not (Hash_set.mem seen name) then (
+                Hash_set.add seen name;
+                let targets = Map.find_multi libraries name in
+                if
+                  List.is_empty targets
+                  && (String.is_prefix name ~prefix:"arrayjit."
+                     || String.is_prefix name ~prefix:"neural_nets_lib.")
+                then unreadable (Sexp.Atom name);
+                List.iter targets ~f:(visit (name :: path))))
+        in
+        visit [ member_name ] stanza;
+        Exempt)
+
 (** [analyze ?test_exemption_keys ~exemption_keys ~config_files dune_files]: [dune_files] are
     [(path, content)] pairs and [config_files] paths, all repository-relative; [exemption_keys] are
     the rule {!site_report.key}s a rule site may spend instead of declaring the config, and
@@ -269,17 +319,25 @@ let analyze ?(test_exemption_keys = []) ~exemption_keys ~config_files dune_files
   let test_exemptions = string_set test_exemption_keys in
   let spent = ref (Set.empty (module String)) in
   let spent_tests = ref (Set.empty (module String)) in
+  let parsed =
+    List.map dune_files ~f:(fun (path, content) -> (path, content, Scan.stanzas content))
+  in
+  let libraries = lazy (library_index parsed) in
   let files =
-    List.map dune_files ~f:(fun (dune_file, content) ->
+    List.map parsed ~f:(fun (dune_file, content, stanzas) ->
         let dir = Stdlib.Filename.dirname dune_file in
         (* Both displacements matter and they compose: a `(subdir …)` stanza applies elsewhere, and
            a `chdir` action runs elsewhere again. The config an executable finds is the one in the
            directory the PROCESS runs in. *)
         let stanza_dir site = under dir site.Scan.subdir in
         let effective site = Scan.in_subdir site.Scan.subdir site.Scan.cwd in
-        let scanned_sites = Scan.sites content in
+        let sites_with_stanzas =
+          Scan.walk "" stanzas ~f:(fun subdir stanza ->
+              List.map (Scan.sites_of_stanza subdir stanza) ~f:(fun site -> (site, stanza)))
+        in
+        let scanned_sites = List.map sites_with_stanzas ~f:fst in
         let sites =
-          List.concat_map scanned_sites ~f:(fun site ->
+          List.concat_map sites_with_stanzas ~f:(fun (site, stanza) ->
               let directory = under dir (effective site) in
               let kind = site.Scan.kind in
               let nearest = nearest_config ~has_config directory in
@@ -355,6 +413,7 @@ let analyze ?(test_exemption_keys = []) ~exemption_keys ~config_files dune_files
                      over every site (Codex P2, round 11). *)
                   let verdict =
                     match (declares_config, exempt, kind) with
+                    | _, true, Scan.Test -> test_exemption (Lazy.force libraries) member_name stanza
                     | _, true, _ -> Exempt
                     | _, false, _ when Option.is_none nearest -> No_config_in_reach
                     | _, false, Scan.Unreadable_directory -> Unestablished_directory

@@ -1782,6 +1782,9 @@ let configured dir extra =
 let render_resolution_verdict = function
   | Test_scan.Config_dep_resolution.Counted -> "counted"
   | Exempt -> "exempt"
+  | Links_config chain -> "links config via " ^ String.concat ~sep:" -> " chain
+  | Unreadable_libraries chain -> "unresolved via " ^ String.concat ~sep:" -> " chain
+  | Missing_config_owner -> "missing config owner"
   | No_config_in_reach -> "no config in reach"
   | Unestablished_directory -> "directory cannot be established"
   | Ambient_unreached dir -> "ambient environment unreached through " ^ dir
@@ -2022,11 +2025,89 @@ let resolution_cases =
 (* gh-ocannl-3030: test-stanza exemption controls exercised against [test_exemption_keys], separate
    from rule [exemption_keys] so a rule running `%{bin:<name>}` or a same-named test `chdir`'d from
    another directory cannot inherit a test exemption. *)
+let config_owner = ("arrayjit/lib/dune", "(library (name utils) (public_name arrayjit.utils))")
+
+let reading_test =
+  ( "test/operations/dune",
+    {dune|(test (name doc_examples_compile_control) (libraries test_scan))
+(library (name test_scan) (libraries base arrayjit.utils))|dune}
+  )
+
+let unreadable_test =
+  ("test/operations/dune", "(test (name doc_examples_compile_control) (libraries (:include libs)))")
+
 let test_exemption_resolution_cases =
   [
+    ( "restoring the reading library invalidates the test exemption and reports the chain",
+      [ config_owner; reading_test ],
+      [ "test/operations:doc_examples_compile_control" ],
+      [
+        "test/operations:doc_examples_compile_control (reads nothing): links config via \
+         doc_examples_compile_control -> test_scan -> arrayjit.utils";
+      ] );
+    ( "restoring only the config dependency leaves the exemption stale even without an owner",
+      [ configured "test/e" "(test (name x) (deps ocannl_config) (libraries base))" ],
+      [ "test/e:x" ],
+      [ "test/e:x (reads test/e): counted"; "stale test exemption: test/e:x" ] );
+    ( "a spent exemption needs the configuration owner even for an external leaf",
+      [ configured "test/e" "(test (name x) (libraries base))" ],
+      [ "test/e:x" ],
+      [ "test/e:x (reads test/e): missing config owner" ] );
+    ( "a select follows positive alternatives through public names, re_exports and all aliases",
+      [
+        config_owner;
+        configured "test/e"
+          {dune|(tests (names a b) (libraries (select x.ml from
+ (base -> x.base.ml) (neural_nets_lib.front !stdio -> x.front.ml) (-> x.empty.ml))))
+(library (name front) (public_name neural_nets_lib.front) (libraries (re_export middle)))
+(subdir one (library (name middle) (libraries front)))
+(subdir two (library (name middle) (libraries utils)))|dune};
+      ],
+      [ "test/e:a" ],
+      [
+        "test/e:a (reads test/e): links config via a -> neural_nets_lib.front -> middle -> utils";
+        "test/e:b (reads test/e): undeclared";
+      ] );
+    ( "a clean closure stays exempt through external leaves and negative select conditions",
+      [
+        config_owner;
+        configured "test/e"
+          {dune|(test (name x) (libraries support))
+(library (name support) (libraries compiler-libs.common
+ (select x.ml from (!arrayjit.utils -> x.clean.ml) (-> x.empty.ml))))|dune};
+      ],
+      [ "test/e:x" ],
+      [ "test/e:x (reads test/e): exempt" ] );
+    ( "unreadable edges and missing repository libraries cannot establish an exemption",
+      [
+        config_owner;
+        unreadable_test;
+        configured "test/e"
+          {dune|(test (name a) (libraries support))
+(library (name support) (libraries %{env:LIB=base}))
+(test (name b) (libraries arrayjit.missing))
+(test (name c) (libraries neural_nets_lib.missing))
+(test (name d) (libraries (select x.ml from ((unknown form) -> x.bad.ml))))|dune};
+      ],
+      [
+        "test/e:a";
+        "test/e:b";
+        "test/e:c";
+        "test/e:d";
+        "test/operations:doc_examples_compile_control";
+      ],
+      [
+        "test/e:a (reads test/e): unresolved via a -> support -> %{env:LIB=base}";
+        "test/e:b (reads test/e): unresolved via b -> arrayjit.missing";
+        "test/e:c (reads test/e): unresolved via c -> neural_nets_lib.missing";
+        "test/e:d (reads test/e): unresolved via d -> (unknown form)";
+        "test/operations:doc_examples_compile_control (reads nothing): unresolved via \
+         doc_examples_compile_control -> (:include libs)";
+      ] );
     ( "a test exemption spent, one gone stale by declaring the dep, one naming nothing, and one \
        unlisted test still refused",
       [
+        config_owner;
         configured "test/e"
           {dune|(test (name x))
 (test (name y) (deps ocannl_config))
@@ -2048,12 +2129,13 @@ let test_exemption_resolution_cases =
        members can be exempted individually, a joined display-name key is never spent, and declaring
        `ocannl_config` makes a member's exemption stale (gh-ocannl-3030). *)
     ( "in a plural tests stanza, one member can be exempted while its sibling stays refused",
-      [ configured "test/e" "(tests (names a b))" ],
+      [ config_owner; configured "test/e" "(tests (names a b))" ],
       [ "test/e:a" ],
       [ "test/e:a (reads test/e): exempt"; "test/e:b (reads test/e): undeclared" ] );
     ( "in a plural tests stanza, all members exempted individually pass, while a joined display \
        key is stale and declaring the dep makes member exemptions stale",
       [
+        config_owner;
         configured "test/e"
           {dune|(tests (names c d))
 (tests (names p q))
@@ -2074,6 +2156,7 @@ let test_exemption_resolution_cases =
        another directory, while a chdir'd exempt test stays exempt and its helper rule stays \
        refused",
       [
+        config_owner;
         configured "test/e"
           {dune|(test (name x) (action (progn (chdir ../other (run %{test})) (run %{dep:helper.exe}))))
 (rule (alias runtest-r) (action (run %{bin:x})))|dune};
@@ -2194,6 +2277,9 @@ let scanner_refusal_controls exe =
   let exe = if Stdlib.Filename.is_relative exe then Stdlib.Filename.concat here exe else exe in
   List.iter
     [
+      ("an exempt test linking the configuration reader", [ config_owner; reading_test ]);
+      ("an exempt test with unreadable libraries", [ config_owner; unreadable_test ]);
+      ("a spent test exemption without the configuration owner", [ reading_test ]);
       ("an ambient record that leaves out the host", hostless_tree);
       ( "an ambient record whose producer depends on the host record and never reads it",
         host_unread_tree );

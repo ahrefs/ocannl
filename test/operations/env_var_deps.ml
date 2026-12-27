@@ -732,19 +732,6 @@ let normalize_path path =
         | component -> component :: acc)
     |> List.rev |> String.concat ~sep:"/")
 
-let library_dependencies stanza =
-  let direct =
-    Option.value (Scan.field stanza "libraries") ~default:[]
-    |> List.filter_map ~f:(function
-      | Sexp.Atom name | Sexp.List [ Sexp.Atom "re_export"; Sexp.Atom name ] -> Some name
-      | _ -> None)
-  in
-  let selected =
-    List.concat_map (Scan.library_select_choices stanza) ~f:(fun (_, conditions, _) ->
-        List.filter conditions ~f:(fun name -> not (String.is_prefix name ~prefix:"!")))
-  in
-  direct @ selected
-
 let verdict_linkage dune_files =
   let stanzas =
     List.concat_map dune_files ~f:(fun (path, content) ->
@@ -761,7 +748,8 @@ let verdict_linkage dune_files =
               (aliases @ owners, edges)
             else
               ( owners,
-                List.map (library_dependencies stanza) ~f:(fun name -> (name, aliases)) @ edges )
+                List.map (Scan.library_dependencies stanza) ~f:(fun name -> (name, aliases)) @ edges
+              )
         | _ -> (owners, edges))
   in
   let edges = Map.of_alist_multi (module String) edges in
@@ -773,7 +761,9 @@ let verdict_linkage dune_files =
         closure (Set.add seen name) (dependents @ rest)
   in
   let libraries = closure (Set.empty (module String)) owners in
-  let links_verdict stanza = List.exists (library_dependencies stanza) ~f:(Set.mem libraries) in
+  let links_verdict stanza =
+    List.exists (Scan.library_dependencies stanza) ~f:(Set.mem libraries)
+  in
   let programs =
     List.concat_map stanzas ~f:(fun (dir, stanza) ->
         match Scan.head stanza with
