@@ -11,7 +11,7 @@ warm: every compile was handed the blind lowering, not the base lowered after th
 warm: the shipped routine computes the host reference bit for bit: true
 cross-lineage: the winner's own lowering was taken after the drift, and is another program: true
 cross-lineage: every compile, the winner's included, was handed the base's code and records: true
-cross-lineage: sinking the base's zeros a second time would give other code: true
+cross-lineage: sinking the base's zeros a second time preserves the code: true
 cross-lineage: every transform received the base's code with its zeros sunk once: true
 cross-lineage: the winner is fissioned, reads the seeded input and has nodes that may alias: true
 cross-lineage: the search lineage compiled the winner too: true

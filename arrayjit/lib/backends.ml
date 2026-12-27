@@ -1302,7 +1302,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     } =
       lowering
     in
-    let lowered = maybe_sink_zeros lowered in
+    let lowered = if as_written then lowered else maybe_sink_zeros lowered in
     let limits = Device.hardware_limits () in
     let capabilities = Device.codegen_capabilities () in
     let floor =

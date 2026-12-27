@@ -6983,29 +6983,33 @@ let sink_zero_outs (llc : t) : t =
         (!s, !opaque || contains_barrier line))
   in
   let barrier i = snd accesses.(i) in
-  (* [inserts.(j)]: sunk [Zero_out] lines re-emitted just before line [j], in original order. *)
-  let inserts = Array.create ~len:(n + 1) [] in
-  let moved = Array.create ~len:n false in
-  Array.iteri lines ~f:(fun i line ->
-      match line with
-      | Zero_out tn -> (
-          let rec find j =
-            if j >= n then None
-            else if Set.mem (fst accesses.(j)) tn || barrier j then Some j
-            else find (j + 1)
-          in
-          match find (i + 1) with
-          | Some j when j > i + 1 ->
-              moved.(i) <- true;
-              inserts.(j) <- line :: inserts.(j)
-          | _ -> ())
-      | _ -> ());
-  if not (Array.exists moved ~f:Fn.id) then llc
+  (* Resolve destinations backwards. If the next access is itself a sinking zero, both must travel
+     together. Include even the adjacent zero in the same bucket so prepending keeps source order at
+     a shared destination (gh-ocannl-3099). *)
+  let dest = Array.init n ~f:Fn.id in
+  let inserts = Array.create ~len:n [] in
+  let changed = ref false in
+  for i = n - 1 downto 0 do
+    match lines.(i) with
+    | Zero_out tn -> (
+        let rec find j =
+          if j >= n then None
+          else if Set.mem (fst accesses.(j)) tn || barrier j then Some dest.(j)
+          else find (j + 1)
+        in
+        match find (i + 1) with
+        | Some j ->
+            if j > i + 1 then changed := true;
+            dest.(i) <- j;
+            inserts.(j) <- lines.(i) :: inserts.(j)
+        | None -> ())
+    | _ -> ()
+  done;
+  if not !changed then llc
   else
     unflat_lines
       (List.concat
-         (List.init (n + 1) ~f:(fun j ->
-              List.rev inserts.(j) @ if j < n && not moved.(j) then [ lines.(j) ] else [])))
+         (List.init n ~f:(fun j -> if dest.(j) = j then inserts.(j) @ [ lines.(j) ] else [])))
 
 (* gh-ocannl-2374: true when every integer in [from_, to_] is represented exactly and distinctly in
    [prec] -- no modular wrap-around for integers, and strictly below [float_exact_int_limit] for

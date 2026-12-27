@@ -6,12 +6,26 @@ planner: greedy-by-size packs small pair into one gap: true
 planner: over-cap layout falls back: true
 sink: zeros sink to their first access: true
 sink: barrier blocks sinking: true
-sink: a second application reorders two zeros that share a reader: true
+sink: two zeros in source order at a shared reader: true
+sink: idempotent for two zeros in source order at a shared reader: true
+sink: three zeros in source order at a shared reader: true
+sink: idempotent for three zeros in source order at a shared reader: true
+sink: interleaved readers: true
+sink: idempotent for interleaved readers: true
+sink: repeated zero of one node: true
+sink: idempotent for repeated zero of one node: true
+sink: shared barrier: true
+sink: idempotent for shared barrier: true
+sink: unread zero: true
+sink: idempotent for unread zero: true
+sink: first read in a loop: true
+sink: idempotent for first read in a loop: true
 sink: barrier nested in a For_loop blocks sinking: true
 sink: barrier nested in an If blocks sinking: true
 sink: top-level Tile_mma blocks sinking: true
 sink: Tile_mma nested in a For_loop blocks sinking: true
 sink: never-reaccessed zero stays in place: true
+sink: as-written transform receives the original zero before the unrelated set: true
 gate-off: h1 has dedicated unobserved storage: true
 gate-off: h4 has dedicated unobserved storage: true
 gate-off: read out: ok

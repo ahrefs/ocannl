@@ -3915,9 +3915,10 @@ files.
   - The base's code replaces the lowering's own (`D.rebase_lowering`) BEFORE `compile_lowered`, not
     inside the transform (gh-ocannl-3012), so the link floor, `plan_alias_spans`,
     `from_prior_context` and schedule sealing use the lowering that ships. Rebase on
-    `base_unsunk`, not `base_opt`: `compile_lowered` sinks zeros, and `sink_zero_outs` is not
-    idempotent (two zeros with one next reader swap at each application), so a sunk base compiles
-    other code than the search canonicalized under `buffer_aliasing`. A hand-built
+    `base_unsunk` so candidate compiles start at the same stage as the base. Under
+    `buffer_aliasing`, `compile_lowered` sinks zeros before the transform. Sinking is idempotent
+    and preserves source order at a shared destination (gh-ocannl-3099). As-written lowerings
+    skip sinking even when it would shorten a live span. A hand-built
     `kernels_transform` uses `Low_level.Scheduled.build` to thread one context through the
     kernels (gh-ocannl-3043). `Ll_test.stitch_segments` reuses registered records when optimizing
     fragments separately. A kernel carries only store membership. Its view uses the routine's
