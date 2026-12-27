@@ -1793,21 +1793,32 @@ done
 exec "$GIT" "\$@"
 LEASEGIT
   chmod +x "$sp_lease_bin/git"
-  lease_rc=0
-  (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
-    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --superseded-by "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || lease_rc=$?
-  lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_tip1" | awk '{ print $1 }')
-  [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] ||
-    bad_fc+=" [lease:rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")]"
-  if grep -qFx "owed-run: prune: the delete push to $sp_remote failed (prune --superseded-by $sp_pr101_head)" "$TMP/owed-out"; then
-    report 0 'failed delete push names the superseded-by prune form'
-  else
-    report 1 'failed delete push names the superseded-by prune form' "$(cat "$TMP/owed-out")"
-  fi
+  lease_ref=refs/owed-runs/$sp_tip1
+  lease_before=$(git -C "$sp_work" ls-remote "$sp_remote" "$lease_ref" | awk '{ print $1 }')
+  for lease_form in "--superseded-by $sp_pr101_head" '--pr 101'; do
+    lease_flag=${lease_form%% *}
+    lease_arg=${lease_form#* }
+    lease_label="failed delete push names the ${lease_flag#--} prune form"
+    # Give each invocation the same stale lease when the fake push replaces this ref.
+    if [ -z "$lease_before" ] || ! git -C "$sp_work" push -q -f "$sp_remote" "$lease_before:$lease_ref"; then
+      report 1 "$lease_label" 'could not seed the remote lease fixture'
+      continue
+    fi
+    lease_rc=0
+    (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+      OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune "$lease_flag" "$lease_arg") >"$TMP/owed-out" 2>&1 || lease_rc=$?
+    lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "$lease_ref" | awk '{ print $1 }')
+    if [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] &&
+       grep -qFx "owed-run: prune: the delete push to $sp_remote failed (prune $lease_form)" "$TMP/owed-out"; then
+      report 0 "$lease_label"
+    else
+      report 1 "$lease_label" "rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")"
+    fi
+  done
   if [ -z "$bad_fc" ]; then
-    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates'
+    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs and shallow clones'
   else
-    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates' "$bad_fc"
+    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs and shallow clones' "$bad_fc"
   fi
 
   # 6. Stacked PR rules (scope decision on ahrefs/ocannl#2884):

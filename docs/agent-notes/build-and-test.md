@@ -6815,7 +6815,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   certifies the suite, training and slow targets in one record. Before requesting a fleet leg,
   give `tools/owed-run.sh preflight` the same arguments that would follow `tools/test-run.sh`
   (starting with `run --expect-backend cc`). It uses the publisher's command allowlist and
-  prints the coverage without starting a run. When such a run finishes
+  prints the coverage without starting a run. When an eligible run finishes
   green on a clean git checkout, `tools/test-run.sh`'s digest asks `tools/owed-run.sh cmd-cover`
   and prints `record owed run: tools/owed-run.sh record <run dir>` rather than auto-recording
   (gh-ocannl-2775: a run does not know whether its head is final, and a fleet leg already
