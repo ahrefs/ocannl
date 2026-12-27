@@ -5006,8 +5006,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     first tier: that tier still says what the ranking could narrow, and the line for this case
     names it as where the local run starts (`affected --referenced-only`, which prints that tier
     alone and is judged on it). Both thresholds are over half today; the lists found were under
-    40% (`test/support/ll_test.ml`, 329) or over 76%. So `prepush` now runs for tests, test
-    support, tools and docs, and refuses for a library code change.
+    40% (`test/support/ll_test.ml`, 329) or over 76%. A list can pass both thresholds and still
+    exceed the merge build's launch limit (the pre-push command below).
     For comment-only library edits (gh-ocannl-2407, gh-ocannl-2733), each changed library `.ml` or
     `.mli` is classified on its own, independent of whatever other paths (Markdown, config, dune,
     tests, or other libraries) the diff also touches: its Git hunks must show only comments or
@@ -5046,8 +5046,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     and `--referenced-only` a deliberate trade (faster, with a possible miss) for iterating
     mid-change, except the explicit CROSS-CUTTING first-tier local run below. The pre-push run
     is `prepush`: the list after applying the comment-only scope and leaving off
-    `slow-`/`train-` members, unless the verdict is `cross-cutting`, when `prepush` refuses
-    and the PR's CI run owns the list.
+    `slow-`/`train-` members. Launch requires a complete, non-cross-cutting list within the
+    merge build's limit (the pre-push command below).
   - `--why ALIAS` (repeatable; `--why all` for every listed alias) explains a rank on stderr, in
     `affected: why @ALIAS:` lines, stdout untouched (gh-ocannl-1711): a verdict (REFERENCED,
     BLIND, LINK-ONLY, NOT LISTED), then each reason with the changed path behind it -- a dune file
