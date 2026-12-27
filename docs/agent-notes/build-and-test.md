@@ -4281,15 +4281,20 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   fails the run, as a text member does. `codegen_text_scan_cases` pins each route beside its near
   miss, including the negative control: a fixture whose staged callback writes a node by its bare
   label.
-- **Feed the non-slow GPU targets to the runner directly** (gh-ocannl-2489). For CUDA, run
-  `dune build test/operations/codegen_text_inventory.cuda.targets`, then
-  `env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda --targets-file
-  "${DUNE_BUILD_DIR:-_build}/default/test/operations/codegen_text_inventory.cuda.targets" build`. For HIP or Metal,
-  substitute `hip` or `metal` in the target and backend pin. The inventory rule emits these files
-  alongside its report. Each combines unconditional text routes, conditional text routes that
-  apply to the named backend, kernel-execution routes, and routes calling that backend's
-  compiler. An alias whose name starts with `slow-` belongs in a separate batch. The runner
-  handles aliases Dune disables on the execution host.
+- **Feed the regular backend targets to the runner directly** (gh-ocannl-2489, gh-ocannl-2777).
+  First run `tools/test-run.sh run build @test/operations/runtest-codegen_text_inventory`
+  without `--expect-backend`. This builds and checks the inventory and writes all the targets
+  files. A file build such as `test/operations/codegen_text_inventory.cuda.targets` with
+  `--expect-backend` gives `BACKEND REFUSED` because the runner cannot read the file target's
+  backends.
+  Then run `env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda --targets-file
+  "${DUNE_BUILD_DIR:-_build}/default/test/operations/codegen_text_inventory.cuda.targets" build`.
+  Substitute `hip`, `metal` or `cc` in both the filename and the backend pin.
+  The regular file combines the backend's applicable text routes, kernel-execution routes and
+  direct compiler callers. Aliases owned exclusively by stanzas pinned elsewhere are omitted.
+  The runner handles aliases Dune disables on the execution host. The regular file points to
+  its `.slow.targets` companion and the routine-logging aggregate. The comments name any
+  `manual-*` routes left for hand runs.
 - **Logged-only codegen changes do not require the full GPU kernel-execution list** (staging#2835,
   coordinator decision `logged-codegen-gpu-inventory-scope`). When a change alters emitted text
   solely under `Utils.debug_log_from_routines ()` — leaving non-logged kernels byte-identical and
@@ -4318,12 +4323,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   shards. Any later commit on the PR touching an emitter, a backend, a scheduler, `low_level.ml`, a
   helper called while the rewrite is disabled, or the gate's default restores the full inventory
   requirement.
-- **On minix-amd-linux, run the inventory's slow HIP batches one at a time** (gh-ocannl-2343).
-  The `slow HIP batches on minix-amd-linux` section gives one backend-pinned command per widened
-  oracle shard and the widened scope generator. Omit those aliases from
-  combined HIP batches. They remain in the inventory report. Use its estimates to budget test
-  action time, plus build and slot acquisition. The oracle shards serialize on the training lock, and the combined 900 s
-  batch in staging#2105 stopped after three shards. Each recipe sets its own runner cap.
+- **Run each alias in the backend's `.slow.targets` in its own backend-pinned batch**
+  (gh-ocannl-2343, gh-ocannl-2777). Pass each alias as a separate `build` operand in a
+  separate `tools/test-run.sh run --expect-backend <backend>` invocation. Combined slow batches
+  exceeded 900 s on HIP and CUDA. The inventory report's `slow HIP batches on minix-amd-linux`
+  section gives caps for the widened oracle shards and scope generator there. Budget test action
+  time plus build and slot acquisition.
 - **Count compiles with `Context.backend_compiles`, not a wrapper around `Context.compile`**
   (gh-ocannl-1882). A test-local function that shadows or wraps `Context.compile` misses compiles
   made outside it, such as those by the `Ll_test` helpers and Metal's link-time device compiles. `Context.backend_compiles ()` is

@@ -9,7 +9,9 @@ a test reading after the Main logic banner by hand reaches the after-marker refu
 an after-marker exemption of a file reading no banner reaches the stale-exemption refusal: true
 a golden no rule of its directory diffs reaches the unplaced-member refusal: true
 a snapshot under an extension no backend emits reaches the unselected-route refusal, through the route that diffs it: true
+backend targets keep any compatible alias owner and deduplicate the route union: true
 GPU targets combine applicable text, kernel and compiler aliases once, excluding slow and manual runs: true
+regular and slow targets partition the selected aliases except manual aliases: true
 every live compile, selector, callback, seam, and non-optional export entry of Kernel_exec_scan resolves against the refusal-control compiled interfaces: true
 every planted stale, non-value, private, or unknown-root Kernel_exec_scan entry produces its own compiled-interface refusal diagnostic naming it: true
 missing compiled interfaces (empty hand-over or wrapper without member .cmi) fail closed for Kernel_exec_scan entries: true
@@ -38,7 +40,9 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:82377b15fd7aac93b28c1deb390f5f55] reaches the stale-exemption
   [scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member
   [scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through
+  [scanner-refusal:c91a6c48dd3b50a702afd61ce8c585b2] compatible alias owner
   [scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable
+  [scanner-refusal:5379b76f6cc2af0474739c3751c5d309] selected aliases except
   [scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan
   [scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan
   [scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan
