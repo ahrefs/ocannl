@@ -663,6 +663,11 @@ publish() {
   done
 }
 
+# Callers supply their observed master tip and handle Git's three outcomes in context.
+head_on_master() {
+  git -C "$root" merge-base --is-ancestor "$1" "$2"
+}
+
 on_record_master() {
   local h=$1 master rc max_attempts=$((PUSH_RETRIES + 1)) attempt=1 delay=$PUSH_BACKOFF err step
   while :; do
@@ -686,7 +691,7 @@ on_record_master() {
       fi
     fi
     if [ "$rc" = 0 ]; then
-      git -C "$root" merge-base --is-ancestor "$h" "$master"
+      head_on_master "$h" "$master"
       rc=$?
       [ "$rc" -le 1 ] || die "record: could not compare $h with master on $OWED_RUN_URL"
       return "$rc"
@@ -1217,7 +1222,7 @@ list_records() {
     esac
     if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
       anc_rc=0
-      git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+      head_on_master "$h" "$tip" || anc_rc=$?
       case $anc_rc in
         0) class=on-master ;;
         1) ;;
@@ -1402,7 +1407,7 @@ prune_superseded() {
     die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
   fi
   anc_rc=0
-  git -C "$root" merge-base --is-ancestor "$pr_merge" "$tip" || anc_rc=$?
+  head_on_master "$pr_merge" "$tip" || anc_rc=$?
   if [ "$anc_rc" = 1 ]; then
     die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
   elif [ "$anc_rc" != 0 ]; then
@@ -1419,7 +1424,7 @@ prune_superseded() {
       fi
       if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
         anc_rc=0
-        git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+        head_on_master "$h" "$tip" || anc_rc=$?
         if [ "$anc_rc" = 0 ]; then
           echo "$me: kept refs/owed-runs/$h: ${h:0:8} is on master at ${tip:0:8}"
           continue
@@ -1715,7 +1720,7 @@ EOF
           esac
           if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
             anc_rc=0
-            git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+            head_on_master "$h" "$tip" || anc_rc=$?
             if [ "$anc_rc" = 0 ]; then
               queue_prune_del "$h"
               continue
