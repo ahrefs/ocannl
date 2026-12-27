@@ -23,12 +23,14 @@
 # FILE: its verdict is FILE's.
 #
 # --subject-rev REV stages tools/test-run.sh and the sourced siblings it
-# lists in REV under $TMP/subject. The harness comes from the working
-# checkout. The cap and credential checks use the staged helpers and count
-# a skip when the revision lacks the relevant helper or a required cap default.
-# Checks pairing batch-backends.sh with the backend configurations and
-# readers, credential-env.sh with dune-quiet.sh, or per-test-cap.sh with
-# sweep.sh count skips because those other inputs belong to the checkout.
+# lists in REV under $TMP/subject. The harness and some fixture inputs come
+# from the working checkout. The direct helper checks in legs 79 and 106
+# use the staged helpers. Those legs count a skip when REV lacks the
+# relevant helper or a required cap default.
+# Legs 57 and 58 skip the comparisons with the checkout's backend
+# configurations and readers. Leg 79 skips its direct dune-quiet.sh checks,
+# and leg 106 skips its sweep.sh comparison. These skips leave the exit status
+# to the checks that ran.
 # A missing revision, missing subject, non-conforming source line or
 # listed sibling absent from REV is refused (exit 2) before any leg.
 #

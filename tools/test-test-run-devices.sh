@@ -939,6 +939,7 @@ harness_leg_run '56: no slot where the fleet cannot give one safely #slot' leg_5
 # batch-backends.sh's BATCH_CONFIG_DIRS (the test directories copy theirs from
 # test/config), so a new directory with a backend of its own fails here until
 # the runner reads it too.
+# Legs 57 and 58 share this checkout inventory, including when run alone.
 if [ -z "$subject_rev" ]; then
   slot_dirs=$(sed -n 's/^BATCH_CONFIG_DIRS="\(.*\)"$/\1/p' "$HERE/batch-backends.sh")
 fi
