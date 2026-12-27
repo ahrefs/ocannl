@@ -52,9 +52,7 @@ let fp16_value c =
    and executed separately. *)
 let leg ~store_prec ~a_values ~name ~first_id ~tiled =
   let mk ~prec ~dims label =
-    let tn = Ll_builders.node_factory ~prec ~first_id ~dims () (name ^ "_" ^ label) in
-    Ll_builders.materialize tn;
-    tn
+    Ll_builders.node_factory ~prec ~first_id ~dims () (name ^ "_" ^ label)
   in
   let d = mk ~prec:Ir.Ops.single ~dims:[| m; n |] "d" in
   let a = mk ~prec:store_prec ~dims:[| m; 1 |] "a" in
@@ -79,11 +77,12 @@ let leg ~store_prec ~a_values ~name ~first_id ~tiled =
            debug = "";
          }
   in
+  let requests = List.concat_map [ d; a; b ] ~f:Ll_test.stored in
   let o =
     if tiled then
       let lane = Idx.get_symbol () in
       let origin = [| Idx.Fixed_idx 0; Idx.Fixed_idx 0 |] in
-      Ll_test.optimize_scoped ~materialized:[ d; a; b ] ~name ~raw:fallback
+      Ll_test.optimize_scoped ~requests ~materialized:[ d; a; b ] ~name ~raw:fallback
         (LL.For_loop
            {
              index = lane;
@@ -94,7 +93,7 @@ let leg ~store_prec ~a_values ~name ~first_id ~tiled =
                Ll_builders.tile_mma ~m ~n ~k:1 ~lane ~d:(d, origin) ~a:(a, origin) ~b:(b, origin)
                  fallback;
            })
-    else Ll_test.optimize ~materialized:[ d; a; b ] ~name fallback
+    else Ll_test.optimize ~requests ~materialized:[ d; a; b ] ~name fallback
   in
   match
     Ll_test.execute ~ctx:(Context.cpu ()) ~name o

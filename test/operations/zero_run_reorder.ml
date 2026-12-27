@@ -58,7 +58,7 @@ let ze = node ~dims:[| 16 |] "zrr_e"
 let zf = node ~dims:[| 2; 4; 8 |] "zrr_f"
 let zp = node ~dims:[| 3; 16 |] "zrr_p"
 let nodes = [ za; zb; zc; zd; ze; zf; zp ]
-let () = List.iter nodes ~f:L.materialize
+let requests = List.concat_map nodes ~f:L.stored
 let dims tn = Tn.dims_array tn
 let numel tn = Array.fold (dims tn) ~init:1 ~f:( * )
 
@@ -109,7 +109,7 @@ let original_order = zero_order (LL.flat_lines [ program () ])
 (* Each arm optimizes the code afresh (fission promotes placements of the record it is given),
    compiles it with [transform], prefills every node, runs once and reads every node back. *)
 let execute ~name ~transform =
-  let o = L.optimize ~name (program ()) in
+  let o = L.optimize ~requests ~name (program ()) in
   let ctx, routine =
     Context.link
       (Context.compile_lowered ~kernels_transform:transform (Lazy.force L.base_ctx)

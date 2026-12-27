@@ -55,8 +55,9 @@ let inspect (t : Tensor.t) (index_tn : Ir.Tnode.t) : int * int * bool * int =
       [ (t.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
   let opt =
-    Ir.Assignments.lower optim_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-      ~name:"onehot_probe" [] comp.Ir.Assignments.asgns
+    Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+      ~name:"onehot_probe" []
+      (Ir.Assignments.resolve_comp optim_ctx comp)
   in
   let dyn = ref 0 and loops = ref 0 and index_read = ref false and truncs = ref 0 in
   (* Does scalar [s] read [index_tn] via a plain [Get]? Exercises that traversals descend into a
@@ -322,18 +323,19 @@ let () =
   let ctx_wide = Train.forward_once ctx_wide emb_wide in
   ignore (Context.get_values ctx_wide emb_wide.Tensor.value : float array);
   (* (1) Lower and scan IR to verify Get_dynamic.dyn_value carries iprec = double. This scan uses
-     [Ir.Assignments.lower] just like the [inspect] helper above, called after [forward_once] so
-     memory modes are already fixed. Mutation evidence: reverting [Tensor.default_value_prec] to
-     [Ir.Ops.single] before creating [ids_wide] would change [ids_wide.value.storage_prec] from
-     [double] to [single], making [iprec = single] here. *)
+     [Ir.Assignments.lower_resolved] just like the [inspect] helper above, called after
+     [forward_once] so memory modes are already fixed. Mutation evidence: reverting
+     [Tensor.default_value_prec] to [Ir.Ops.single] before creating [ids_wide] would change
+     [ids_wide.value.storage_prec] from [double] to [single], making [iprec = single] here. *)
   let comp_wide = emb_wide.Tensor.forward in
   let optim_ctx_wide =
     LL.decide_search (LL.empty_optimize_ctx ())
       [ (emb_wide.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
   let opt_wide =
-    Ir.Assignments.lower optim_ctx_wide ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-      ~name:"onehot_probe_wide" [] comp_wide.Ir.Assignments.asgns
+    Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
+      ~name:"onehot_probe_wide" []
+      (Ir.Assignments.resolve_comp optim_ctx_wide comp_wide)
   in
   let found_iprec = ref None in
   Ll_test.walk opt_wide.LL.llc ~on_scalar:(function

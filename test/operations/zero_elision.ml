@@ -104,7 +104,6 @@ let step ~gate_on ~transform () =
     Set.to_list y.Tensor.params
     |> List.sort ~compare:(fun a b -> Int.compare a.Tensor.value.Tn.id b.Tensor.value.Tn.id)
   in
-  List.iter params ~f:(fun p -> Train.set_materialized (Option.value_exn p.Tensor.diff).Tensor.grad);
   let update = Train.grad_update loss in
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
   let limits = Context.hardware_limits ctx in
@@ -116,7 +115,11 @@ let step ~gate_on ~transform () =
              ~limits ~static_indices:[] o))
   in
   let ctx, routine =
-    Context.compile ?kernels_transform:lowered_transform ctx update Ir.Indexing.Empty
+    Context.compile
+      ~requests:
+        (List.concat_map params ~f:(fun p ->
+             Ll_test.stored (Option.value_exn p.Tensor.diff).Tensor.grad))
+      ?kernels_transform:lowered_transform ctx update Ir.Indexing.Empty
   in
   let read ctx =
     List.map params ~f:(fun p ->
@@ -290,7 +293,6 @@ let () =
   let r_n = 3 and i_n = 4 and s_n = 16 in
   let src = node ~dims:[| r_n; i_n; s_n |] "ze_narrow_src"
   and out = node ~dims:[| i_n |] "ze_narrow_out" in
-  List.iter [ src; out ] ~f:Ll_test.materialize;
   let r = Ll_test.sym () and i = Ll_test.sym () and s = Ll_test.sym () in
   let cell = [| Ll_test.iter i |] in
   let program =
@@ -308,7 +310,11 @@ let () =
     Array.init (r_n * i_n * s_n) ~f:(fun k -> Ll_test.drift ~dims (Ll_test.unflat ~dims k))
   in
   let run ~name ~elide_it =
-    let o = Ll_test.optimize_scoped ~materialized:[ src; out ] ~name ~raw:program program in
+    let o =
+      Ll_test.optimize_scoped
+        ~requests:(Ll_test.stored src @ Ll_test.stored out)
+        ~materialized:[ src; out ] ~name ~raw:program program
+    in
     let o =
       if not elide_it then o
       else
@@ -365,7 +371,6 @@ let () =
   in
   let case ~what ~tag ~zero ~acc_cells ~expected =
     let src = node (tag ^ "_src") and out = node (tag ^ "_out") in
-    List.iter [ src; out ] ~f:Ll_test.materialize;
     let i = Ll_test.sym () in
     let cell = [| Ll_test.iter i |] in
     let program =
@@ -375,7 +380,11 @@ let () =
             (Ll_test.set out cell (Ll_test.add (Ll_test.get out cell) (Ll_test.get src cell))) )
     in
     let run ~name ~elide_it =
-      let o = Ll_test.optimize_scoped ~materialized:[ src; out ] ~name ~raw:program program in
+      let o =
+        Ll_test.optimize_scoped
+          ~requests:(Ll_test.stored src @ Ll_test.stored out)
+          ~materialized:[ src; out ] ~name ~raw:program program
+      in
       let o =
         if not elide_it then o
         else

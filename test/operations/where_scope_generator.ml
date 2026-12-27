@@ -356,11 +356,7 @@ type built = {
 let build ~twin ~steps ~x ~m ~i prog =
   let p = prog.prec in
   let bin op a b = LL.Binop (op, (a, p), (b, p)) in
-  let local () =
-    let v = node p "wsg_v" in
-    virtualize v;
-    v
-  in
+  let local () = node p "wsg_v" in
   let sum_scope_over ?id v ~at =
     let id = match id with Some id -> id | None -> LL.get_scope v in
     let k = sym () in
@@ -574,7 +570,6 @@ let same_values a b = Array.equal Float.equal a b
 let batch_nodes prec rows =
   let x = node prec "wsg_x" and m = node prec ~dims:[| n |] "wsg_m" in
   let out = node prec ~dims:[| rows; n |] "wsg_out" in
-  List.iter [ x; m; out ] ~f:materialize;
   (x, m, out)
 
 (* Compiles [progs] as one routine and returns each row's values, with the rendered tree, its oracle
@@ -596,7 +591,10 @@ let compile ~name ~steps progs =
          (set out [| fixed 0; iter i |] (get m [| iter i |])
          :: List.init rows ~f:(fun r -> set out [| fixed r; iter i |] (get x [| iter i |]))))
   in
-  let o = optimize_scoped ~name ~raw scoped in
+  let locals = ref [] in
+  walk scoped ~on_scope:(fun id -> locals := id.LL.tn :: !locals);
+  let requests = List.concat_map [ x; m; out ] ~f:stored @ List.concat_map !locals ~f:inlined in
+  let o = optimize_scoped ~requests ~name ~raw scoped in
   let got =
     List.hd_exn
       (execute ~name o ~seed:[ (x, xs); (m, mask); (out, blank (rows * n)) ] ~read:[ out ])

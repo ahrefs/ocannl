@@ -169,12 +169,14 @@ let run ?(divisionless = false) ~materialize_all () =
   let%op tot = s ++ "ok => o" in
   let%op out = where (tot - 6.0) (where par pool x) (0.25 + 0.0) in
   let ctx = Context.auto () in
-  List.iter [ x; s; out ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  if materialize_all then
-    List.iter [ pool; r; par; tot ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
+  let requests =
+    List.map
+      (if materialize_all then [ x; s; pool; r; par; tot ] else [ x; s ])
+      ~f:(fun t -> (t.Tensor.value, Ir.Tnode.Materialize))
+  in
   let observed = ref None in
   let ctx, routine =
-    Context.compile
+    Context.compile ~requests
       ~lowered_transform:(fun o ->
         observed := Some o.LL.llc;
         [ o ])

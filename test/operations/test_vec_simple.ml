@@ -11,7 +11,6 @@ let () =
   Ir.Tnode.update_prec uniform_floats.value Ir.Ops.single;
 
   (* Compile and run *)
-  Ocannl.Train.set_materialized uniform_floats.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_floats in
   let result = Context.get_values ctx uniform_floats.value in
 

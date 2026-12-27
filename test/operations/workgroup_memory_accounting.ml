@@ -201,11 +201,11 @@ let make_conv tag ~hw ~ic =
   y
 
 (* The routine's whole lowering, captured on its way through a compile. *)
-let lowering name t =
+let lowering ?requests name t =
   let captured = ref None in
   let ctx = Context.auto () in
   let _ctx, _routine =
-    Context.compile ~name
+    Context.compile ?requests ~name
       ~lowered_transform:(fun opt ->
         captured := Some opt;
         [ opt ])
@@ -435,8 +435,8 @@ let gemm_lowering name ~materialize ~m ~k ~n =
   in
   let%op z = x +* "ik;kj=>ij" w in
   let%op y = z + pos in
-  if materialize then Train.set_materialized z.Tensor.value;
-  (lowering name y, z.Tensor.value)
+  let requests = if materialize then [ (z.Tensor.value, Ir.Tnode.Materialize) ] else [] in
+  (lowering ~requests name y, z.Tensor.value)
 
 (* The attention out projection [d[b,s,j] += w[j,h,e] * x[b,s,h,e]]: the coalesced branch's site. *)
 let out_proj_lowering name =

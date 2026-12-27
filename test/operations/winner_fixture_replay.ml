@@ -211,8 +211,9 @@ let compile_gh2347 ~scheduled name =
       let limits = Context.hardware_limits ctx in
       (ctx, WF.replay_exn ~is_gpu ~limits gh2347_fixture)
   in
+  let requests = if not scheduled then [ (prod, Ir.Tnode.Observe) ] else [] in
   let ctx, routine =
-    Context.compile ~name ~kernels_transform:lowered_transform ctx (Train.forward out)
+    Context.compile ~requests ~name ~kernels_transform:lowered_transform ctx (Train.forward out)
       Ir.Indexing.Empty
   in
   Stdio.eprintf "%s: shipped %d segments, mma %s (not part of the golden)\n%!" name

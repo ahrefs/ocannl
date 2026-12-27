@@ -34,7 +34,6 @@ let () =
   Generated.init ~backend_name:"metal";
   let ctx = Context.metal () in
   let embedded = build_embedding [| 1.; 3.; 0. |] in
-  Train.set_materialized embedded.Tensor.value;
   let ctx, routine =
     Context.compile ~name:"mggc_embed" ctx (Train.forward embedded) Ir.Indexing.Empty
   in

@@ -102,9 +102,10 @@ let case_local_shared_loop ~label ~tag ~in_loop_out ~observable_reader =
     let v_reader = node (tag ^ "_v_reader") in
     let out = node (tag ^ "_out") in
     let out_replay = node (tag ^ "_out_replay") in
-    L.materialize out;
-    L.materialize out_replay;
-    if observable_reader then Tn.set_observable v_reader;
+    let requests =
+      L.stored out @ L.stored out_replay
+      @ if observable_reader then [ (v_reader, Tn.Observe) ] else []
+    in
     let i4 = L.sym () and i5 = L.sym () in
     let between_writes =
       if in_loop_out then Some (fun i3 -> L.set_at out (L.iter i3) (L.get v_reader [| L.iter i3 |]))
@@ -126,20 +127,24 @@ let case_local_shared_loop ~label ~tag ~in_loop_out ~observable_reader =
         | `V_loc -> Some v_loc
         | `V_reader -> Some v_reader)
     in
-    (loc, v_loc, v_reader, out, out_replay, materialized, llc)
+    (loc, v_loc, v_reader, out, out_replay, materialized, requests, llc)
   in
-  let loc, v_loc, v_reader, out, out_replay, _, llc = build ~materialized_extra:[] in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:("vslr_" ^ tag) llc) in
+  let loc, v_loc, v_reader, out, out_replay, _, requests, llc = build ~materialized_extra:[] in
+  let o =
+    with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:("vslr_" ^ tag) llc)
+  in
   let ctx = L.run ~ctx:(Context.auto ()) ~name:("vslr_" ^ tag) o ~seed:[] in
   (* Expected values: loc[i] = 210 + 20*i W1: v_loc[i] = loc[i] + (1 + i) = 211 + 21*i =>
      producer-time out = 221 + 21*i W2: v_loc[i] = loc[i] + (2 + 2*i) = 212 + 22*i => replay-time
      out = 222 + 22*i *)
   let expected_producer = Array.init n ~f:(fun i -> Float.of_int (221 + (21 * i))) in
   let expected_replay = Array.init n ~f:(fun i -> Float.of_int (222 + (22 * i))) in
-  let _, _, _, out_m, out_replay_m, mat, llc_m = build ~materialized_extra:[ `V_loc; `V_reader ] in
+  let _, _, _, out_m, out_replay_m, mat, requests, llc_m =
+    build ~materialized_extra:[ `V_loc; `V_reader ]
+  in
   let o_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:mat ~name:("vslr_" ^ tag ^ "_mat") llc_m)
+        L.optimize ~requests ~materialized:mat ~name:("vslr_" ^ tag ^ "_mat") llc_m)
   in
   let got_m = L.execute ~name:("vslr_" ^ tag ^ "_mat") o_m ~seed:[] ~read:[ out_m; out_replay_m ] in
   let mat_producer, mat_replay = match got_m with [ a; b ] -> (a, b) | _ -> assert false in
@@ -212,10 +217,13 @@ let case_shared_vs_split () =
     let forward = node (name ^ "_forward") in
     let out = node (name ^ "_out") in
     let tap_at_read = node (name ^ "_tap_at_read") in
-    L.materialize early;
-    L.materialize forward;
-    if shield then Tn.set_observable dep;
-    if same_routine_out then L.materialize out;
+    let requests =
+      L.stored early @ L.stored forward
+      @ [ (tap, Tn.Observe) ]
+      @ (if shield then [ (dep, Tn.Observe) ] else [])
+      @ (if same_routine_out then L.stored out else [])
+      @ if stored then [ (tap_at_read, Tn.Observe) ] else []
+    in
     let at tn i = L.get tn [| L.iter i |] in
     let w1 i = L.add (at early i) (L.add (L.c 5.) (L.embed i)) in
     let w2 i = L.add (at early i) (L.add (L.c 6.) (L.mul (L.c 2.) (L.embed i))) in
@@ -251,7 +259,9 @@ let case_shared_vs_split () =
       @ if stored then [ L.loop_n i6 n (L.set_at tap_at_read (L.iter i6) (tap_expr i6)) ] else []
     in
     let materialized = if stored then [ dep; tap; tap_at_read ] else [] in
-    let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name ~materialized llc) in
+    let o =
+      with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name ~materialized llc)
+    in
     let direct_gets, captured_scopes = stored_reader_shape o.LL.optimize_ctx ~self:tap ~dep in
     let ctx = L.run ~ctx:(Context.auto ()) ~name o ~seed:[ (early, early_vals) ] in
     (o, ctx, dep, tap, out, tap_at_read, direct_gets, captured_scopes)
@@ -306,8 +316,6 @@ let case_shared_vs_split () =
   and forward_sl = node "svs_shield_loc_fwd"
   and out2_sl = node "svs_shield_loc_out2"
   and tmp_sl_tn = node ~dims:[| 1 |] "svs_shield_loc_tmp" in
-  List.iter [ early_sl; forward_sl; out2_sl ] ~f:L.materialize;
-  L.virtualize tmp_sl_tn;
   let tmp_sl = LL.get_scope tmp_sl_tn in
   let at tn i = L.get tn [| L.iter i |] in
   let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i5 = L.sym () and i6 = L.sym () in
@@ -333,7 +341,11 @@ let case_shared_vs_split () =
   in
   let o_sl_r1 =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"svs_shield_loc_r1" llc_sl_r1)
+        L.optimize_in
+          ~requests:
+            (L.stored early_sl @ L.stored forward_sl @ L.inlined tmp_sl_tn
+            @ [ (dep_sl, Tn.Observe) ])
+          (LL.empty_optimize_ctx ()) ~name:"svs_shield_loc_r1" llc_sl_r1)
   in
   let gets_sl, scopes_sl = stored_reader_shape o_sl_r1.LL.optimize_ctx ~self:tap_sl ~dep:dep_sl in
   p
@@ -342,14 +354,15 @@ let case_shared_vs_split () =
     (L.known_virtual o_sl_r1 tap_sl
     && L.known_non_virtual o_sl_r1 dep_sl
     && gets_sl = 0 && scopes_sl = 1);
-  Tn.set_observable dep_sl;
   let ctx_sl_r1 =
     L.run ~ctx:(Context.auto ()) ~name:"svs_shield_loc_r1" o_sl_r1 ~seed:[ (early_sl, early_vals) ]
   in
   let llc_sl_r2 = L.loop_n i6 n (L.set_at out2_sl (L.iter i6) (at tap_sl i6)) in
   let o_sl_r2 =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (L.linked_state ctx_sl_r1 o_sl_r1) ~name:"svs_shield_loc_r2" llc_sl_r2)
+        L.optimize_in ~requests:(L.stored out2_sl)
+          (L.linked_state ctx_sl_r1 o_sl_r1)
+          ~name:"svs_shield_loc_r2" llc_sl_r2)
   in
   p
     "split (materialized shield, retracted producer local): R2 without tmp retracts dep scope to \
@@ -410,8 +423,6 @@ let case_retained_chain () =
   let build ~tag =
     let x = node (tag ^ "_x") and a = node (tag ^ "_a") and b = node (tag ^ "_b") in
     let c = node (tag ^ "_c") and out = node (tag ^ "_out") in
-    L.materialize x;
-    L.materialize out;
     let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () in
     let at tn i = L.get tn [| L.iter i |] in
     let llc =
@@ -433,7 +444,10 @@ let case_retained_chain () =
     (x, a, b, c, out, llc)
   in
   let x, a, b, c, out, llc = build ~tag:"rc" in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_chain" llc) in
+  let o =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~requests:(L.stored x @ L.stored out) ~name:"vslr_chain" llc)
+  in
   p "retained chain: a, b, and c stay virtual"
     (L.known_virtual o a && L.known_virtual o b && L.known_virtual o c);
   p "retained chain: no buffer reads of a, b, or c survive"
@@ -442,7 +456,9 @@ let case_retained_chain () =
   let xm, am, bm, cm, outm, llcm = build ~tag:"rc_m" in
   let o_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ am; bm; cm ] ~name:"vslr_chain_mat" llcm)
+        L.optimize
+          ~requests:(L.stored xm @ L.stored outm)
+          ~materialized:[ am; bm; cm ] ~name:"vslr_chain_mat" llcm)
   in
   let got_m = L.execute ~name:"vslr_chain_mat" o_m ~seed:[ (xm, x_vals) ] ~read:[ outm ] in
   (* Producer-time (materialized): a reads b before b's sibling update, so a = (x + 1) + 10 = x +
@@ -461,9 +477,7 @@ let case_cyclic_retained_reads () =
   let build ~tag ~declare_a_virtual =
     let x = node (tag ^ "_x") and a = node (tag ^ "_a") and b = node (tag ^ "_b") in
     let out = node (tag ^ "_out") in
-    L.materialize x;
-    L.materialize out;
-    if declare_a_virtual then L.virtualize a;
+    let requests = L.stored x @ L.stored out @ if declare_a_virtual then L.inlined a else [] in
     let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i4 = L.sym () in
     let at tn i = L.get tn [| L.iter i |] in
     let llc =
@@ -484,28 +498,30 @@ let case_cyclic_retained_reads () =
           L.loop_n i4 n (L.set_at out (L.iter i4) (at a i4));
         ]
     in
-    (x, a, b, out, llc)
+    (x, a, b, out, requests, llc)
   in
-  let x, a, b, out, llc = build ~tag:"cyc_u" ~declare_a_virtual:false in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_cyc_u" llc) in
+  let x, a, b, out, requests, llc = build ~tag:"cyc_u" ~declare_a_virtual:false in
+  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_cyc_u" llc) in
   p "cyclic retained reads (undecided): cycle breaks by materializing a with 162"
     (Option.equal Tn.equal_provenance (L.rejection_code o a)
        (Some (Tn.Site "162:cyclic-virtual-replay"))
     && L.known_virtual o b);
   let got = L.execute ~name:"vslr_cyc_u" o ~seed:[ (x, x_vals) ] ~read:[ out ] in
-  let xm, am, bm, outm, llcm = build ~tag:"cyc_m" ~declare_a_virtual:false in
+  let xm, am, bm, outm, requests, llcm = build ~tag:"cyc_m" ~declare_a_virtual:false in
   let o_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ am; bm ] ~name:"vslr_cyc_m" llcm)
+        L.optimize ~requests ~materialized:[ am; bm ] ~name:"vslr_cyc_m" llcm)
   in
   let got_m = L.execute ~name:"vslr_cyc_m" o_m ~seed:[ (xm, x_vals) ] ~read:[ outm ] in
   let expected = Array.map x_vals ~f:(fun v -> v +. 4.) in
   p "cyclic retained reads (undecided): executed out matches materialized run and closed form"
     (exact (List.hd_exn got) expected && exact (List.hd_exn got) (List.hd_exn got_m));
 
-  let _, av, _, _, llc_v = build ~tag:"cyc_v" ~declare_a_virtual:true in
+  let _, av, _, _, requests, llc_v = build ~tag:"cyc_v" ~declare_a_virtual:true in
   let refused =
-    match with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_cyc_v" llc_v) with
+    match
+      with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_cyc_v" llc_v)
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"cyclic virtual replay"
@@ -518,9 +534,6 @@ let case_cyclic_retained_reads () =
 let case_inherited_updated_dep () =
   let early = node "iud_early" and dep = node "iud_dep" and tap = node "iud_tap" in
   let out_before = node "iud_out_before" and out_after = node "iud_out_after" in
-  L.materialize early;
-  L.materialize out_before;
-  L.materialize out_after;
   let early_vals = Array.init n ~f:(fun i -> Float.of_int (2 + (3 * i))) in
   let at tn i = L.get tn [| L.iter i |] in
   let i1 = L.sym () and i2 = L.sym () in
@@ -545,10 +558,14 @@ let case_inherited_updated_dep () =
   in
   let ctx = LL.empty_optimize_ctx () in
   let o_a, o_a_next =
-    with_pinned_virtualize_settings (fun () -> L.optimize_chain ctx ~name:"vslr_iud_a" llc_a)
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_chain ~requests:(L.stored early) ctx ~name:"vslr_iud_a" llc_a)
   in
   let o_b =
-    with_pinned_virtualize_settings (fun () -> L.optimize_in o_a_next ~name:"vslr_iud_b" llc_b)
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in
+          ~requests:(List.concat_map [ early; out_before; out_after ] ~f:L.stored)
+          o_a_next ~name:"vslr_iud_b" llc_b)
   in
   p "inherited updated dep: routine A defers both tap and dep"
     (L.known_virtual o_a tap && L.known_virtual o_a dep);
@@ -570,10 +587,6 @@ let case_inloop_uninit_input_after_read () =
   let late_x = node "p1_late_x" in
   let out_before = node "p1_out_before" in
   let out_after = node "p1_out_after" in
-  L.materialize base;
-  L.materialize late_x;
-  L.materialize out_before;
-  L.materialize out_after;
   let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () in
   let at tn i = L.get tn [| L.iter i |] in
   let llc =
@@ -592,7 +605,12 @@ let case_inloop_uninit_input_after_read () =
       ]
   in
   let base_vals = Array.init n ~f:(fun i -> Float.of_int (5 + (2 * i))) in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_p1" llc) in
+  let o =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize
+          ~requests:(List.concat_map [ base; late_x; out_before; out_after ] ~f:L.stored)
+          ~name:"vslr_p1" llc)
+  in
   p "in-loop late input: dep and reader stay virtual"
     (L.known_virtual o dep && L.known_virtual o reader);
   p "in-loop late input: late_x is not read before write" (not (L.read_before_write o late_x));
@@ -616,10 +634,10 @@ let case_mid_write_read () =
   let build ~tag ~declare_a_virtual =
     let late_x = node (tag ^ "_late_x") and a = node (tag ^ "_a") in
     let out = node (tag ^ "_out") and out_after = node (tag ^ "_out_after") in
-    L.materialize late_x;
-    L.materialize out;
-    L.materialize out_after;
-    if declare_a_virtual then L.virtualize a;
+    let requests =
+      List.concat_map [ late_x; out; out_after ] ~f:L.stored
+      @ if declare_a_virtual then L.inlined a else []
+    in
     let i1 = L.sym () and i2 = L.sym () in
     let at tn i = L.get tn [| L.iter i |] in
     let llc =
@@ -636,10 +654,10 @@ let case_mid_write_read () =
           L.loop_n i2 n (L.set_at out_after (L.iter i2) (at a i2));
         ]
     in
-    (late_x, a, out, out_after, llc)
+    (late_x, a, out, out_after, requests, llc)
   in
-  let late_x, a, out, out_after, llc = build ~tag:"mw" ~declare_a_virtual:false in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_mw" llc) in
+  let late_x, a, out, out_after, requests, llc = build ~tag:"mw" ~declare_a_virtual:false in
+  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_mw" llc) in
   p "mid-write read (undecided): candidate materializes with 163"
     (Option.equal Tn.equal_provenance (L.rejection_code o a)
        (Some (Tn.Site "163:shared-loop-mid-write-read")));
@@ -650,9 +668,11 @@ let case_mid_write_read () =
   p "mid-write read (undecided): post-loop out_after sees second write (150 + i)"
     (exact got_after (Array.init n ~f:(fun i -> Float.of_int (150 + i))));
 
-  let _, av, _, _, llc_v = build ~tag:"mw_v" ~declare_a_virtual:true in
+  let _, av, _, _, requests, llc_v = build ~tag:"mw_v" ~declare_a_virtual:true in
   let refused =
-    match with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_mw_v" llc_v) with
+    match
+      with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_mw_v" llc_v)
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"shared-loop mid-write read"
@@ -666,9 +686,6 @@ let case_mid_write_read () =
 let case_dead_arm_local_cycle () =
   let x = node "dac_x" and a = node "dac_a" and b = node "dac_b" in
   let w = node "dac_w" and out = node "dac_out" in
-  L.materialize x;
-  L.materialize out;
-  L.virtualize a;
   let x_vals = Array.init n ~f:(fun i -> Float.of_int (30 + (4 * i))) in
   let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i4 = L.sym () and i5 = L.sym () in
   let at tn i = L.get tn [| L.iter i |] in
@@ -693,7 +710,10 @@ let case_dead_arm_local_cycle () =
         L.loop_n i5 n (L.set_at out (L.iter i5) (at w i5));
       ]
   in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dac" llc) in
+  let o =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~requests:(L.stored x @ L.stored out @ L.inlined a) ~name:"vslr_dac" llc)
+  in
   p "dead-arm local cycle: undecided capture falls back to 164 and compiles"
     (Option.equal Tn.equal_provenance (L.rejection_code o w)
        (Some (Tn.Site "164:capture-cyclic-replay")));
@@ -706,9 +726,6 @@ let case_disjoint_cell_replay () =
   let mk2 = L.node_factory ~first_id:2510900 ~dims:[| 2; n |] () in
   let x = node "dcr_x" and b = node "dcr_b" and out = node "dcr_out" in
   let a = mk2 "dcr_a" in
-  L.materialize x;
-  L.materialize out;
-  L.virtualize a;
   let x_vals = Array.init n ~f:(fun i -> Float.of_int (40 + (3 * i))) in
   let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i4 = L.sym () in
   let at1 tn i = L.get tn [| L.iter i |] in
@@ -729,7 +746,10 @@ let case_disjoint_cell_replay () =
         L.loop_n i4 n (L.set_at out (L.iter i4) (at2 1 i4));
       ]
   in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dcr" llc) in
+  let o =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize ~requests:(L.stored x @ L.stored out @ L.inlined a) ~name:"vslr_dcr" llc)
+  in
   p "disjoint cell replay: both a and b stay virtual with no false cycle"
     (L.known_virtual o a && L.known_virtual o b && L.count_get o a = 0 && L.count_get o b = 0);
   let got = L.execute ~name:"vslr_dcr" o ~seed:[ (x, x_vals) ] ~read:[ out ] in
@@ -748,14 +768,12 @@ let case_disjoint_cell_replay () =
     let x = node (tag ^ "_x") and b = node (tag ^ "_b") in
     let tap = node (tag ^ "_tap") and out2 = node (tag ^ "_out2") in
     let a = mk2 (tag ^ "_a") and tmp_tn = node ~dims:[| 1 |] (tag ^ "_tmp") in
-    L.materialize x;
-    L.materialize out2;
-    L.virtualize a;
-    L.virtualize tmp_tn;
-    if materialize_tap then L.materialize tap
-    else (
-      Tn.set_observable tap;
-      if declare_tap_virtual then L.virtualize tap);
+    let requests =
+      L.stored x @ L.inlined a @ L.inlined tmp_tn
+      @
+      if materialize_tap then L.stored tap
+      else [ (tap, Tn.Observe) ] @ if declare_tap_virtual then L.inlined tap else []
+    in
     let tmp = LL.get_scope tmp_tn in
     let i1 = L.sym () and i2 = L.sym () and i3 = L.sym () and i4 = L.sym () in
     let at1 tn i = L.get tn [| L.iter i |] in
@@ -780,14 +798,14 @@ let case_disjoint_cell_replay () =
           ])
     in
     let llc2 = L.loop_n i4 n (L.set_at out2 (L.iter i4) (at1 tap i4)) in
-    (llc1, llc2, x, tap, out2)
+    (requests, llc1, llc2, x, tap, out2)
   in
-  let llc1_u, llc2_u, x_u, tap_u, out2_u =
+  let requests, llc1_u, llc2_u, x_u, tap_u, out2_u =
     build_dcr_local ~tag:"dcrlu" ~declare_tap_virtual:false ~materialize_tap:false
   in
   let o1_u =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlu_r1" llc1_u)
+        L.optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlu_r1" llc1_u)
   in
   p
     "disjoint cell replay (local): undecided observable tap commits On_device \
@@ -799,7 +817,8 @@ let case_disjoint_cell_replay () =
   let ctx1_u = L.run ~name:"vslr_dcrlu_r1" o1_u ~seed:[ (x_u, x_vals) ] in
   let o2_u =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (L.linked_state ctx1_u o1_u) ~name:"vslr_dcrlu_r2" llc2_u)
+        L.optimize_in ~requests:(L.stored out2_u) (L.linked_state ctx1_u o1_u) ~name:"vslr_dcrlu_r2"
+          llc2_u)
   in
   p "disjoint cell replay (local): R2 reads tap from buffer without tmp" (L.count_get o2_u tap_u = 1);
   let got_u =
@@ -808,17 +827,18 @@ let case_disjoint_cell_replay () =
          ~seed:[ (out2_u, L.blank n) ]
          ~read:[ out2_u ])
   in
-  let llc1_m, llc2_m, x_m, _, out2_m =
+  let requests, llc1_m, llc2_m, x_m, _, out2_m =
     build_dcr_local ~tag:"dcrlm" ~declare_tap_virtual:false ~materialize_tap:true
   in
   let o1_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlm_r1" llc1_m)
+        L.optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlm_r1" llc1_m)
   in
   let ctx1_m = L.run ~name:"vslr_dcrlm_r1" o1_m ~seed:[ (x_m, x_vals) ] in
   let o2_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (L.linked_state ctx1_m o1_m) ~name:"vslr_dcrlm_r2" llc2_m)
+        L.optimize_in ~requests:(L.stored out2_m) (L.linked_state ctx1_m o1_m) ~name:"vslr_dcrlm_r2"
+          llc2_m)
   in
   let got_m =
     List.hd_exn
@@ -829,13 +849,13 @@ let case_disjoint_cell_replay () =
   p "disjoint cell replay (local): R2 out2 agrees with materialized two-routine oracle"
     (exact got_u got_m);
 
-  let llc1_dv, _, _, tap_dv, _ =
+  let requests, llc1_dv, _, _, tap_dv, _ =
     build_dcr_local ~tag:"dcrldv" ~declare_tap_virtual:true ~materialize_tap:false
   in
   let dv_rejected =
     match
       with_pinned_virtualize_settings (fun () ->
-          L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrldv_r1" llc1_dv)
+          L.optimize_in ~requests (LL.empty_optimize_ctx ()) ~name:"vslr_dcrldv_r1" llc1_dv)
     with
     | _ -> false
     | exception Utils.User_error msg ->
@@ -857,8 +877,6 @@ let case_observable_retraction_in_computations () =
     let v_reader = node (tag ^ "_v_reader") in
     let w = node (tag ^ "_w") in
     let out_replay = node (tag ^ "_out_replay") in
-    Tn.set_observable v_reader;
-    L.materialize out_replay;
     let i4 = L.sym () and i5 = L.sym () in
     let llc =
       LL.unflat_lines
@@ -881,7 +899,9 @@ let case_observable_retraction_in_computations () =
   let _, v_loc_m, v_reader_m, w_m, out_replay_m, llc_m = build_r1 ~tag:"orc_m" in
   let o_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ v_loc_m; v_reader_m; w_m ] ~name:"vslr_orc_mat" llc_m)
+        L.optimize
+          ~requests:(L.stored out_replay_m @ [ (v_reader_m, Tn.Observe); (w_m, Tn.Observe) ])
+          ~materialized:[ v_loc_m; v_reader_m; w_m ] ~name:"vslr_orc_mat" llc_m)
   in
   let got_m = L.execute ~name:"vslr_orc_mat" o_m ~seed:[] ~read:[ w_m; out_replay_m ] in
   let mat_w, mat_replay_w = match got_m with [ a; b ] -> (a, b) | _ -> assert false in
@@ -893,7 +913,9 @@ let case_observable_retraction_in_computations () =
   let loc, v_loc, v_reader, w, out_replay, llc_r1 = build_r1 ~tag:"orc" in
   let o1 =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_orc_r1" llc_r1)
+        L.optimize_in
+          ~requests:(L.stored out_replay @ [ (v_reader, Tn.Observe) ])
+          (LL.empty_optimize_ctx ()) ~name:"vslr_orc_r1" llc_r1)
   in
   let ctx1 = L.run ~ctx:(Context.auto ()) ~name:"vslr_orc_r1" o1 ~seed:[] in
   p "observable retraction (computations): loc settles Local and v_loc stays Virtual"
@@ -916,15 +938,24 @@ let case_observable_retraction_in_computations () =
   p "observable retraction (computations): routine 1 out_replay witnesses post-W2 v_loc"
     (exact (Context.get_values ctx1 out_replay) mat_replay_w);
 
-  (* Host readback of virtual [w] directly on [ctx1] immediately after routine 1, before any
-     follow-on routine runs. *)
+  (* Observable readers are classified together before v_reader shields w from loc. Observe alone
+     would materialize w too. Keep the undecided arm above for the optimizer's choice and require
+     that same virtual placement for the host read. *)
   case "observable-retraction-host-readback" (fun () ->
+      let o_host =
+        with_pinned_virtualize_settings (fun () ->
+            L.optimize
+              ~requests:
+                (L.stored out_replay @ L.inlined w @ [ (v_reader, Tn.Observe); (w, Tn.Observe) ])
+              ~name:"vslr_orc_host" llc_r1)
+      in
+      let ctx_host = L.run ~ctx:(Context.auto ()) ~name:"vslr_orc_host" o_host ~seed:[] in
       p "observable retraction (computations): w is Recomputable for host readback"
-        (match Context.observability ctx1 w with Context.Recomputable -> true | _ -> false);
+        (match Context.observability ctx_host w with Context.Recomputable -> true | _ -> false);
       p
         "observable retraction (computations): Context.get_values on w agrees with materialized \
          producer-time w"
-        (exact (Context.get_values ctx1 w) mat_w));
+        (exact (Context.get_values ctx_host w) mat_w));
 
   (* Second routine covering [loc] with the same producer value [210 + 20*i], on a fresh copy of
      routine 1's linked state: without retraction inside [optim_ctx.computations], [w] keeps
@@ -933,7 +964,6 @@ let case_observable_retraction_in_computations () =
      24*i]. *)
   case "observable-retraction-r2-covered" (fun () ->
       let out_r2_recomp = node "orc_out_r2_recomp" in
-      L.materialize out_r2_recomp;
       let llc_r2_recomp =
         let i_loc = L.sym () and i_out = L.sym () in
         LL.unflat_lines
@@ -945,7 +975,8 @@ let case_observable_retraction_in_computations () =
       in
       let o2_recomp =
         with_pinned_virtualize_settings (fun () ->
-            L.optimize_in (L.linked_state ctx1 o1) ~name:"vslr_orc_r2_recomp" llc_r2_recomp)
+            L.optimize_in ~requests:(L.stored out_r2_recomp) (L.linked_state ctx1 o1)
+              ~name:"vslr_orc_r2_recomp" llc_r2_recomp)
       in
       let ctx2_recomp = L.run ~ctx:ctx1 ~name:"vslr_orc_r2_recomp" o2_recomp ~seed:[] in
       p
@@ -961,14 +992,14 @@ let case_observable_retraction_in_computations () =
      stored computation drops its [Local_scope(v_reader)] reference to [loc]. *)
   case "observable-retraction-r2-direct" (fun () ->
       let out_r2_direct = node "orc_out_r2_direct" in
-      L.materialize out_r2_direct;
       let llc_r2_direct =
         let i_out = L.sym () in
         L.loop_n i_out n (L.set_at out_r2_direct (L.iter i_out) (L.get w [| L.iter i_out |]))
       in
       let o2_direct =
         with_pinned_virtualize_settings (fun () ->
-            L.optimize_in (L.linked_state ctx1 o1) ~name:"vslr_orc_r2_direct" llc_r2_direct)
+            L.optimize_in ~requests:(L.stored out_r2_direct) (L.linked_state ctx1 o1)
+              ~name:"vslr_orc_r2_direct" llc_r2_direct)
       in
       let ctx2_direct = L.run ~ctx:ctx1 ~name:"vslr_orc_r2_direct" o2_direct ~seed:[] in
       p "observable retraction (computations): routine 2 (direct) replays w from v_reader buffer"
@@ -990,12 +1021,11 @@ let case_dead_arm_mid_write_read () =
     let out_w = node (tag ^ "_out_w") in
     let out_a = node ~dims:[| outer_n |] (tag ^ "_out_a") in
     let out_b = node ~dims:[| outer_n |] (tag ^ "_out_b") in
-    L.materialize x;
-    L.materialize out_w;
-    L.materialize out_a;
-    L.materialize out_b;
-    if declare_a_virtual then L.virtualize a;
-    if declare_w_virtual then L.virtualize w;
+    let requests =
+      List.concat_map [ x; out_w; out_a; out_b ] ~f:L.stored
+      @ (if declare_a_virtual then L.inlined a else [])
+      @ if declare_w_virtual then L.inlined w else []
+    in
     let at tn s = L.get tn [| L.iter s |] in
     let i = L.sym () and j = L.sym () and k1 = L.sym () and k2 = L.sym () and k3 = L.sym () in
     let live_w = L.add (at x j) (L.add (L.c 10.) (L.mul (L.c 2.) (L.embed j))) in
@@ -1021,7 +1051,7 @@ let case_dead_arm_mid_write_read () =
           L.loop_n k3 outer_n (L.set_at out_b (L.iter k3) (at b k3));
         ]
     in
-    (x, a, b, w, out_w, out_a, out_b, llc)
+    (x, a, b, w, out_w, out_a, out_b, requests, llc)
   in
   (* Expected values: x[i] = 30 + 4*i; W1: a[i] = 31 + 5*i; b[i] = 37 + 5*i; live w[j] = 40 + 6*j;
      W2: a[i] = 80 + 7*i. *)
@@ -1031,24 +1061,26 @@ let case_dead_arm_mid_write_read () =
 
   (* 11a: dead arm (j < n), declared-virtual a, undecided w -> 165:capture-mid-write-read, compiles,
      and executes in parity with materialized oracle. *)
-  let x, a, b, w, out_w, out_a, out_b, llc =
+  let x, a, b, w, out_w, out_a, out_b, requests, llc =
     build ~tag:"dmw_dead" ~outer_n:n ~cond_bound:n ~read_a_arm:true ~declare_a_virtual:true
       ~declare_w_virtual:false
   in
-  let o = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_dead" llc) in
+  let o =
+    with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_dmw_dead" llc)
+  in
   p "dead-arm mid-write read: undecided inner w falls back to 165 and compiles"
     (Option.equal Tn.equal_provenance (L.rejection_code o w)
        (Some (Tn.Site "165:capture-mid-write-read")));
   p "dead-arm mid-write read: outer candidates a and b stay virtual"
     (L.known_virtual o a && L.known_virtual o b);
   let got = L.execute ~name:"vslr_dmw_dead" o ~seed:[ (x, x_vals) ] ~read:[ out_w; out_a; out_b ] in
-  let xm, am, bm, wm, out_wm, out_am, out_bm, llc_m =
+  let xm, am, bm, wm, out_wm, out_am, out_bm, requests, llc_m =
     build ~tag:"dmw_dead_m" ~outer_n:n ~cond_bound:n ~read_a_arm:true ~declare_a_virtual:false
       ~declare_w_virtual:false
   in
   let o_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ am; bm; wm ] ~name:"vslr_dmw_dead_m" llc_m)
+        L.optimize ~requests ~materialized:[ am; bm; wm ] ~name:"vslr_dmw_dead_m" llc_m)
   in
   let got_m =
     L.execute ~name:"vslr_dmw_dead_m" o_m ~seed:[ (xm, x_vals) ] ~read:[ out_wm; out_am; out_bm ]
@@ -1064,12 +1096,14 @@ let case_dead_arm_mid_write_read () =
   (* 11b: live-arm control (j < n - 1), declared-virtual a, undecided w -> raises named shared-loop
      mid-write error; materialized oracle executes and discriminates W1 from both the live arm and
      W2 at cell n - 1. *)
-  let _, al, _, _, _, _, _, llc_l =
+  let _, al, _, _, _, _, _, requests, llc_l =
     build ~tag:"dmw_live" ~outer_n:n ~cond_bound:(n - 1) ~read_a_arm:true ~declare_a_virtual:true
       ~declare_w_virtual:false
   in
   let live_refused =
-    match with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_live" llc_l) with
+    match
+      with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_dmw_live" llc_l)
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"shared-loop mid-write read"
@@ -1077,13 +1111,13 @@ let case_dead_arm_mid_write_read () =
              ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name al))
   in
   p "dead-arm mid-write read (live-arm control): raises named User_error" live_refused;
-  let xlm, alm, blm, wlm, out_wlm, out_alm, out_blm, llc_lm =
+  let xlm, alm, blm, wlm, out_wlm, out_alm, out_blm, requests, llc_lm =
     build ~tag:"dmw_live_m" ~outer_n:n ~cond_bound:(n - 1) ~read_a_arm:true ~declare_a_virtual:false
       ~declare_w_virtual:false
   in
   let o_lm =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ alm; blm; wlm ] ~name:"vslr_dmw_live_m" llc_lm)
+        L.optimize ~requests ~materialized:[ alm; blm; wlm ] ~name:"vslr_dmw_live_m" llc_lm)
   in
   let got_lm =
     L.execute ~name:"vslr_dmw_live_m" o_lm
@@ -1101,12 +1135,14 @@ let case_dead_arm_mid_write_read () =
     && not (Float.equal mlw.(n - 1) (expected_a n).(n - 1)));
 
   (* 11c: dead arm with declared-virtual w -> raises named mid-write User_error. *)
-  let _, av, _, _, _, _, _, llc_v =
+  let _, av, _, _, _, _, _, requests, llc_v =
     build ~tag:"dmw_dv" ~outer_n:n ~cond_bound:n ~read_a_arm:true ~declare_a_virtual:true
       ~declare_w_virtual:true
   in
   let dv_refused =
-    match with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_dv" llc_v) with
+    match
+      with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_dmw_dv" llc_v)
+    with
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"shared-loop mid-write read"
@@ -1118,11 +1154,13 @@ let case_dead_arm_mid_write_read () =
   (* 11d: without the mid-write read, accumulating w[j] += 40 + 6*j detects lost repetitions: a
      width-4 outer loop rejects w honestly as 147 (not bare-statement 9) and accumulates 4*(40 +
      6*j), while a width-1 outer loop virtualizes w alongside a and b and accumulates once. *)
-  let x4, a4, b4, w4, out_w4, out_a4, out_b4, llc4 =
+  let x4, a4, b4, w4, out_w4, out_a4, out_b4, requests, llc4 =
     build ~tag:"dmw_w4" ~outer_n:n ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:true
       ~declare_w_virtual:false
   in
-  let o4 = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_w4" llc4) in
+  let o4 =
+    with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_dmw_w4" llc4)
+  in
   p "nested inner loop (width-4 outer, no mid-write read): w is rejected with 147 (not 9)"
     (Option.equal Tn.equal_provenance (L.rejection_code o4 w4)
        (Some (Tn.Site "147:enclosing-repetition-loop"))
@@ -1130,13 +1168,13 @@ let case_dead_arm_mid_write_read () =
   let got4 =
     L.execute ~name:"vslr_dmw_w4" o4 ~seed:[ (x4, x_vals) ] ~read:[ out_w4; out_a4; out_b4 ]
   in
-  let x4m, a4m, b4m, w4m, out_w4m, out_a4m, out_b4m, llc4m =
+  let x4m, a4m, b4m, w4m, out_w4m, out_a4m, out_b4m, requests, llc4m =
     build ~tag:"dmw_w4m" ~outer_n:n ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:false
       ~declare_w_virtual:false
   in
   let o4m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ a4m; b4m; w4m ] ~name:"vslr_dmw_w4m" llc4m)
+        L.optimize ~requests ~materialized:[ a4m; b4m; w4m ] ~name:"vslr_dmw_w4m" llc4m)
   in
   let got4m =
     L.execute ~name:"vslr_dmw_w4m" o4m ~seed:[ (x4m, x_vals) ] ~read:[ out_w4m; out_a4m; out_b4m ]
@@ -1151,24 +1189,26 @@ let case_dead_arm_mid_write_read () =
     && exact g4b (expected_b n)
     && Array.equal Float.equal (Array.concat got4) (Array.concat got4m));
 
-  let x1, a1, b1, w1, out_w1, out_a1, out_b1, llc1 =
+  let x1, a1, b1, w1, out_w1, out_a1, out_b1, requests, llc1 =
     build ~tag:"dmw_w1" ~outer_n:1 ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:true
       ~declare_w_virtual:false
   in
-  let o1 = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"vslr_dmw_w1" llc1) in
+  let o1 =
+    with_pinned_virtualize_settings (fun () -> L.optimize ~requests ~name:"vslr_dmw_w1" llc1)
+  in
   p "nested inner loop (width-1 outer, no mid-write read): a, b, and w all stay virtual"
     (L.known_virtual o1 a1 && L.known_virtual o1 b1 && L.known_virtual o1 w1
     && L.count_get o1 w1 = 0);
   let got1 =
     L.execute ~name:"vslr_dmw_w1" o1 ~seed:[ (x1, x_vals) ] ~read:[ out_w1; out_a1; out_b1 ]
   in
-  let x1m, a1m, b1m, w1m, out_w1m, out_a1m, out_b1m, llc1m =
+  let x1m, a1m, b1m, w1m, out_w1m, out_a1m, out_b1m, requests, llc1m =
     build ~tag:"dmw_w1m" ~outer_n:1 ~cond_bound:n ~read_a_arm:false ~declare_a_virtual:false
       ~declare_w_virtual:false
   in
   let o1m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize ~materialized:[ a1m; b1m; w1m ] ~name:"vslr_dmw_w1m" llc1m)
+        L.optimize ~requests ~materialized:[ a1m; b1m; w1m ] ~name:"vslr_dmw_w1m" llc1m)
   in
   let got1m =
     L.execute ~name:"vslr_dmw_w1m" o1m ~seed:[ (x1m, x_vals) ] ~read:[ out_w1m; out_a1m; out_b1m ]

@@ -54,7 +54,6 @@ let outlined =
   | _ -> failwith "usage: thread_private_gate.exe [outlined] [--ocannl_<key>=<value>...]"
 
 let mk = node_factory ~first_id:13130 ~dims:[| 64 |] ()
-let never_virtual tn = Tn.update_memory_mode tn Tn.Never_virtual (Site "99:test-setup")
 
 (* One materialized output and four scratch nodes, each filled forward and drained in REVERSE into
    the output (a forward drain lets a device compiler forward every store and drop the array):
@@ -68,16 +67,10 @@ let never_virtual tn = Tn.update_memory_mode tn Tn.Never_virtual (Site "99:test-
    away. *)
 let kernel () =
   let out = mk "tpg_out" in
-  materialize out;
   let declared = mk "tpg_declared" in
-  Tn.update_memory_mode declared Tn.Local (Site "99:test-setup");
   let small = mk "tpg_small" in
-  never_virtual small;
   let big = mk ~dims:[| 8192 |] "tpg_big" in
-  never_virtual big;
   let observed = mk "tpg_observed" in
-  never_virtual observed;
-  Tn.set_observable observed;
   let fill tn n =
     let s = sym () in
     loop_n s n (set tn [| iter s |] (tick s))
@@ -97,15 +90,20 @@ let kernel () =
       [ fill declared 64; fill small 64; fill big 8192; fill observed 64 ]
       ~init:drain ~f:seq
   in
-  (optimize ~materialized:[ out ] ~name:"tpg_kernel" llc, declared, small, big, observed)
+  ( optimize
+      ~requests:(stored out @ [ (observed, Tn.Observe) ])
+      ~locals:[ declared ] ~never_virtual:[ small; big; observed ] ~materialized:[ out ]
+      ~name:"tpg_kernel" llc,
+    declared,
+    small,
+    big,
+    observed )
 
 (* gh-ocannl-1341: the sweep's two one-thread blocks keep the array private even above the serial
    scratch cutoff. Disjoint values and output slices distinguish the two reverse drains. *)
 let cuda_frame ~name n =
   let frame = mk ~dims:[| n |] "tpg_frame" in
-  Tn.update_memory_mode frame Tn.Local (Site "99:test-setup");
   let out = mk ~dims:[| 2 * n |] "tpg_values" in
-  materialize out;
   let x = sym () and y = sym () and block = sym () in
   let value = add (tick x) (mul (c (Float.of_int n)) (embed block)) in
   let llc =
@@ -115,7 +113,7 @@ let cuda_frame ~name n =
          (loop_n y n
             (set out [| aff [ (n, block); (1, y) ] 0 |] (get frame [| aff [ (-1, y) ] (n - 1) |]))))
   in
-  (optimize ~materialized:[ out ] ~name llc, out)
+  (optimize ~locals:[ frame ] ~requests:(stored out) ~materialized:[ out ] ~name llc, out)
 
 let refusal ~limits opt =
   match

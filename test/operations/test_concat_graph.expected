@@ -6,16 +6,22 @@ x2 = [4.0, 5.0] (dim 2)
 
 --- Forward pass: sin((x1, x2) ++^ "a; b => a^b") ---
 Concatenated result (after sin):
-HERE: test/operations/test_concat_graph.ml:46:21
-[6]: sin_result shape 0:5  <not-in-context: needs sin_result>
+HERE: test/operations/test_concat_graph.ml:59:21
+┌──────────────────────────────────────────────────┐
+│[6]: sin_result shape 0:5                         │
+│┌┬───────────────────────────────────────────────┐│
+│││axis 0                                         ││
+│├┼───────────────────────────────────────────────┤│
+│││ 8.41e-1  9.09e-1  1.41e-1  -7.56e-1  -9.58e-1 ││
+│└┴───────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────┘
 
 --- Backward pass: gradients ---
 Loss (sum of all sin values):
-HERE: test/operations/test_concat_graph.ml:50:21
-[9]: =>_loss shape 0:1  <not-in-context: needs loss>
+two-way loss matches the sum of sines: true
 
 Gradient of x1 (cos of original values):
-HERE: test/operations/test_concat_graph.ml:53:21
+HERE: test/operations/test_concat_graph.ml:66:21
 ┌─────────────────────┐
 │[0]: 1,2,3 shape 0:3 │
 │┌┬──────────────────┐│
@@ -24,10 +30,17 @@ HERE: test/operations/test_concat_graph.ml:53:21
 │││ 1.00  2.00  3.00 ││
 │└┴──────────────────┘│
 └─────────────────────┘
-grad_1,2,3 <not-in-context: needs n0.grad>
+┌────────────────────────────────┐
+│[0]: 1,2,3 shape 0:3  grad_1,2,3│
+│┌┬─────────────────────────────┐│
+│││axis 0                       ││
+│├┼─────────────────────────────┤│
+│││ 5.40e-1  -4.16e-1  -9.89e-1 ││
+│└┴─────────────────────────────┘│
+└────────────────────────────────┘
 
 Gradient of x2:
-HERE: test/operations/test_concat_graph.ml:56:21
+HERE: test/operations/test_concat_graph.ml:69:21
 ┌───────────────────┐
 │[2]: 4,5 shape 0:2 │
 │┌┬────────────┐    │
@@ -36,7 +49,14 @@ HERE: test/operations/test_concat_graph.ml:56:21
 │││ 4.00  5.00 │    │
 │└┴────────────┘    │
 └───────────────────┘
-grad_4,5 <not-in-context: needs n2.grad>
+┌────────────────────────────┐
+│[2]: 4,5 shape 0:2  grad_4,5│
+│┌┬───────────────────┐      │
+│││axis 0             │      │
+│├┼───────────────────┤      │
+│││ -6.53e-1  2.83e-1 │      │
+│└┴───────────────────┘      │
+└────────────────────────────┘
 
 === Three-way Concatenation Forward and Backprop Graph Test ===
 
@@ -47,16 +67,22 @@ x3_3 = [6.0, 7.0] (dim 2)
 
 --- Forward pass: sin((x1_3, x2_3, x3_3) ++^ "a; b; c => a^b^c") ---
 Concatenated result (after sin):
-HERE: test/operations/test_concat_graph.ml:97:21
-[20]: sin_result3 shape 0:7  <not-in-context: needs sin_result3>
+HERE: test/operations/test_concat_graph.ml:107:21
+┌─────────────────────────────────────────────┐
+│[20]: sin_result3 shape 0:7                  │
+│┌┬──────────────────────────────────────────┐│
+│││axis 0                                    ││
+│├┼──────────────────────────────────────────┤│
+│││ 8.41e-1  9.09e-1  ...  -2.79e-1  6.56e-1 ││
+│└┴──────────────────────────────────────────┘│
+└─────────────────────────────────────────────┘
 
 --- Backward pass: gradients ---
 Loss (sum of all sin values):
-HERE: test/operations/test_concat_graph.ml:101:21
-[23]: =>_loss3 shape 0:1  <not-in-context: needs loss3>
+three-way loss matches the sum of sines: true
 
 Gradient of x1_3 (cos of original values):
-HERE: test/operations/test_concat_graph.ml:104:21
+HERE: test/operations/test_concat_graph.ml:114:21
 ┌────────────────────┐
 │[12]: 1,2 shape 0:2 │
 │┌┬────────────┐     │
@@ -65,10 +91,17 @@ HERE: test/operations/test_concat_graph.ml:104:21
 │││ 1.00  2.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_1,2 <not-in-context: needs n12.grad>
+┌─────────────────────────────┐
+│[12]: 1,2 shape 0:2  grad_1,2│
+│┌┬───────────────────┐       │
+│││axis 0             │       │
+│├┼───────────────────┤       │
+│││ 5.40e-1  -4.16e-1 │       │
+│└┴───────────────────┘       │
+└─────────────────────────────┘
 
 Gradient of x2_3:
-HERE: test/operations/test_concat_graph.ml:107:21
+HERE: test/operations/test_concat_graph.ml:117:21
 ┌──────────────────────┐
 │[14]: 3,4,5 shape 0:3 │
 │┌┬──────────────────┐ │
@@ -77,10 +110,17 @@ HERE: test/operations/test_concat_graph.ml:107:21
 │││ 3.00  4.00  5.00 │ │
 │└┴──────────────────┘ │
 └──────────────────────┘
-grad_3,4,5 <not-in-context: needs n14.grad>
+┌─────────────────────────────────┐
+│[14]: 3,4,5 shape 0:3  grad_3,4,5│
+│┌┬─────────────────────────────┐ │
+│││axis 0                       │ │
+│├┼─────────────────────────────┤ │
+│││ -9.89e-1  -6.53e-1  2.83e-1 │ │
+│└┴─────────────────────────────┘ │
+└─────────────────────────────────┘
 
 Gradient of x3_3:
-HERE: test/operations/test_concat_graph.ml:110:21
+HERE: test/operations/test_concat_graph.ml:120:21
 ┌────────────────────┐
 │[16]: 6,7 shape 0:2 │
 │┌┬────────────┐     │
@@ -89,7 +129,14 @@ HERE: test/operations/test_concat_graph.ml:110:21
 │││ 6.00  7.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_6,7 <not-in-context: needs n16.grad>
+┌─────────────────────────────┐
+│[16]: 6,7 shape 0:2  grad_6,7│
+│┌┬──────────────────┐        │
+│││axis 0            │        │
+│├┼──────────────────┤        │
+│││ 9.60e-1  7.53e-1 │        │
+│└┴──────────────────┘        │
+└─────────────────────────────┘
 
 === Three-way Concat With Unit Dimension Test ===
 
@@ -100,16 +147,22 @@ x3_u = [4.0, 5.0] (dim 2)
 
 --- Forward pass: sin((x1_u, x2_u, x3_u) ++^ "a; b; c => a^b^c") ---
 Concatenated result (after sin):
-HERE: test/operations/test_concat_graph.ml:154:23
-[34]: sin_result_u shape 0:5  <not-in-context: needs sin_result_u>
+HERE: test/operations/test_concat_graph.ml:155:25
+┌──────────────────────────────────────────────────┐
+│[34]: sin_result_u shape 0:5                      │
+│┌┬───────────────────────────────────────────────┐│
+│││axis 0                                         ││
+│├┼───────────────────────────────────────────────┤│
+│││ 8.41e-1  9.09e-1  1.41e-1  -7.56e-1  -9.58e-1 ││
+│└┴───────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────┘
 
 --- Backward pass: gradients ---
 Loss (sum of all sin values):
-HERE: test/operations/test_concat_graph.ml:158:23
-[37]: =>_loss_u shape 0:1  <not-in-context: needs loss_u>
+unit axis loss matches the sum of sines: true
 
 Gradient of x1_u (cos of original values):
-HERE: test/operations/test_concat_graph.ml:161:23
+HERE: test/operations/test_concat_graph.ml:162:25
 ┌────────────────────┐
 │[26]: 1,2 shape 0:2 │
 │┌┬────────────┐     │
@@ -118,10 +171,17 @@ HERE: test/operations/test_concat_graph.ml:161:23
 │││ 1.00  2.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_1,2 <not-in-context: needs n26.grad>
+┌─────────────────────────────┐
+│[26]: 1,2 shape 0:2  grad_1,2│
+│┌┬───────────────────┐       │
+│││axis 0             │       │
+│├┼───────────────────┤       │
+│││ 5.40e-1  -4.16e-1 │       │
+│└┴───────────────────┘       │
+└─────────────────────────────┘
 
 Gradient of x2_u:
-HERE: test/operations/test_concat_graph.ml:164:23
+HERE: test/operations/test_concat_graph.ml:165:25
 ┌──────────────────┐
 │[28]: 3 shape 0:1 │
 │┌┬──────┐         │
@@ -130,10 +190,17 @@ HERE: test/operations/test_concat_graph.ml:164:23
 │││ 3.00 │         │
 │└┴──────┘         │
 └──────────────────┘
-grad_3 <not-in-context: needs _3.grad>
+┌─────────────────────────┐
+│[28]: 3 shape 0:1  grad_3│
+│┌┬──────────┐            │
+│││axis 0    │            │
+│├┼──────────┤            │
+│││ -9.89e-1 │            │
+│└┴──────────┘            │
+└─────────────────────────┘
 
 Gradient of x3_u:
-HERE: test/operations/test_concat_graph.ml:167:23
+HERE: test/operations/test_concat_graph.ml:168:25
 ┌────────────────────┐
 │[30]: 4,5 shape 0:2 │
 │┌┬────────────┐     │
@@ -142,7 +209,14 @@ HERE: test/operations/test_concat_graph.ml:167:23
 │││ 4.00  5.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_4,5 <not-in-context: needs n30.grad>
+┌─────────────────────────────┐
+│[30]: 4,5 shape 0:2  grad_4,5│
+│┌┬───────────────────┐       │
+│││axis 0             │       │
+│├┼───────────────────┤       │
+│││ -6.53e-1  2.83e-1 │       │
+│└┴───────────────────┘       │
+└─────────────────────────────┘
 
 === Nested Concatenation Test ===
 
@@ -153,16 +227,22 @@ n3 = [6.0, 7.0] (dim 2)
 
 --- Forward pass: sin(((n1, n2) ++^ "a; b => a^b", n3) ++^ "a; b => a^b") ---
 Nested concatenation result (after sin):
-HERE: test/operations/test_concat_graph.ml:205:21
-[50]: sin_nested shape 0:7  <not-in-context: needs sin_nested>
+HERE: test/operations/test_concat_graph.ml:204:21
+┌─────────────────────────────────────────────┐
+│[50]: sin_nested shape 0:7                   │
+│┌┬──────────────────────────────────────────┐│
+│││axis 0                                    ││
+│├┼──────────────────────────────────────────┤│
+│││ 8.41e-1  9.09e-1  ...  -2.79e-1  6.56e-1 ││
+│└┴──────────────────────────────────────────┘│
+└─────────────────────────────────────────────┘
 
 --- Backward pass: gradients ---
 Loss:
-HERE: test/operations/test_concat_graph.ml:209:21
-[53]: =>_loss_n shape 0:1  <not-in-context: needs loss_n>
+nested loss matches the sum of sines: true
 
 Gradient of n1:
-HERE: test/operations/test_concat_graph.ml:212:21
+HERE: test/operations/test_concat_graph.ml:211:21
 ┌────────────────────┐
 │[40]: 1,2 shape 0:2 │
 │┌┬────────────┐     │
@@ -171,10 +251,17 @@ HERE: test/operations/test_concat_graph.ml:212:21
 │││ 1.00  2.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_1,2 <not-in-context: needs n40.grad>
+┌─────────────────────────────┐
+│[40]: 1,2 shape 0:2  grad_1,2│
+│┌┬───────────────────┐       │
+│││axis 0             │       │
+│├┼───────────────────┤       │
+│││ 5.40e-1  -4.16e-1 │       │
+│└┴───────────────────┘       │
+└─────────────────────────────┘
 
 Gradient of n2:
-HERE: test/operations/test_concat_graph.ml:215:21
+HERE: test/operations/test_concat_graph.ml:214:21
 ┌──────────────────────┐
 │[42]: 3,4,5 shape 0:3 │
 │┌┬──────────────────┐ │
@@ -183,10 +270,17 @@ HERE: test/operations/test_concat_graph.ml:215:21
 │││ 3.00  4.00  5.00 │ │
 │└┴──────────────────┘ │
 └──────────────────────┘
-grad_3,4,5 <not-in-context: needs n42.grad>
+┌─────────────────────────────────┐
+│[42]: 3,4,5 shape 0:3  grad_3,4,5│
+│┌┬─────────────────────────────┐ │
+│││axis 0                       │ │
+│├┼─────────────────────────────┤ │
+│││ -9.89e-1  -6.53e-1  2.83e-1 │ │
+│└┴─────────────────────────────┘ │
+└─────────────────────────────────┘
 
 Gradient of n3:
-HERE: test/operations/test_concat_graph.ml:218:21
+HERE: test/operations/test_concat_graph.ml:217:21
 ┌────────────────────┐
 │[44]: 6,7 shape 0:2 │
 │┌┬────────────┐     │
@@ -195,7 +289,14 @@ HERE: test/operations/test_concat_graph.ml:218:21
 │││ 6.00  7.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_6,7 <not-in-context: needs n44.grad>
+┌─────────────────────────────┐
+│[44]: 6,7 shape 0:2  grad_6,7│
+│┌┬──────────────────┐        │
+│││axis 0            │        │
+│├┼──────────────────┤        │
+│││ 9.60e-1  7.53e-1 │        │
+│└┴──────────────────┘        │
+└─────────────────────────────┘
 
 === Boundary Unit Dim: First Component Dim 1 ===
 
@@ -206,13 +307,20 @@ b3 = [5.0, 6.0] (dim 2)
 
 --- Forward pass ---
 Concatenated result (after sin):
-HERE: test/operations/test_concat_graph.ml:254:21
-[64]: sin_result_b1 shape 0:6  <not-in-context: needs sin_result_b1>
+HERE: test/operations/test_concat_graph.ml:251:21
+┌──────────────────────────────────────────────┐
+│[64]: sin_result_b1 shape 0:6                 │
+│┌┬───────────────────────────────────────────┐│
+│││axis 0                                     ││
+│├┼───────────────────────────────────────────┤│
+│││ 8.41e-1  9.09e-1  ...  -9.58e-1  -2.79e-1 ││
+│└┴───────────────────────────────────────────┘│
+└──────────────────────────────────────────────┘
 
 --- Backward pass: gradients ---
 
 Gradient of b1:
-HERE: test/operations/test_concat_graph.ml:258:21
+HERE: test/operations/test_concat_graph.ml:255:21
 ┌──────────────────┐
 │[56]: 1 shape 0:1 │
 │┌┬──────┐         │
@@ -221,10 +329,17 @@ HERE: test/operations/test_concat_graph.ml:258:21
 │││ 1.00 │         │
 │└┴──────┘         │
 └──────────────────┘
-grad_1 <not-in-context: needs _1.grad>
+┌─────────────────────────┐
+│[56]: 1 shape 0:1  grad_1│
+│┌┬─────────┐             │
+│││axis 0   │             │
+│├┼─────────┤             │
+│││ 5.40e-1 │             │
+│└┴─────────┘             │
+└─────────────────────────┘
 
 Gradient of b2:
-HERE: test/operations/test_concat_graph.ml:261:21
+HERE: test/operations/test_concat_graph.ml:258:21
 ┌──────────────────────┐
 │[58]: 2,3,4 shape 0:3 │
 │┌┬──────────────────┐ │
@@ -233,10 +348,17 @@ HERE: test/operations/test_concat_graph.ml:261:21
 │││ 2.00  3.00  4.00 │ │
 │└┴──────────────────┘ │
 └──────────────────────┘
-grad_2,3,4 <not-in-context: needs n58.grad>
+┌─────────────────────────────────┐
+│[58]: 2,3,4 shape 0:3  grad_2,3,4│
+│┌┬──────────────────────────────┐│
+│││axis 0                        ││
+│├┼──────────────────────────────┤│
+│││ -4.16e-1  -9.89e-1  -6.53e-1 ││
+│└┴──────────────────────────────┘│
+└─────────────────────────────────┘
 
 Gradient of b3:
-HERE: test/operations/test_concat_graph.ml:264:21
+HERE: test/operations/test_concat_graph.ml:261:21
 ┌────────────────────┐
 │[60]: 5,6 shape 0:2 │
 │┌┬────────────┐     │
@@ -245,7 +367,14 @@ HERE: test/operations/test_concat_graph.ml:264:21
 │││ 5.00  6.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_5,6 <not-in-context: needs n60.grad>
+┌─────────────────────────────┐
+│[60]: 5,6 shape 0:2  grad_5,6│
+│┌┬──────────────────┐        │
+│││axis 0            │        │
+│├┼──────────────────┤        │
+│││ 2.83e-1  9.60e-1 │        │
+│└┴──────────────────┘        │
+└─────────────────────────────┘
 
 === Boundary Unit Dim: Last Component Dim 1 ===
 
@@ -256,13 +385,20 @@ l3 = [6.0] (dim 1)
 
 --- Forward pass ---
 Concatenated result (after sin):
-HERE: test/operations/test_concat_graph.ml:300:21
-[78]: sin_result_l shape 0:6  <not-in-context: needs sin_result_l>
+HERE: test/operations/test_concat_graph.ml:295:21
+┌──────────────────────────────────────────────┐
+│[78]: sin_result_l shape 0:6                  │
+│┌┬───────────────────────────────────────────┐│
+│││axis 0                                     ││
+│├┼───────────────────────────────────────────┤│
+│││ 8.41e-1  9.09e-1  ...  -9.58e-1  -2.79e-1 ││
+│└┴───────────────────────────────────────────┘│
+└──────────────────────────────────────────────┘
 
 --- Backward pass: gradients ---
 
 Gradient of l1:
-HERE: test/operations/test_concat_graph.ml:304:21
+HERE: test/operations/test_concat_graph.ml:299:21
 ┌────────────────────┐
 │[70]: 1,2 shape 0:2 │
 │┌┬────────────┐     │
@@ -271,10 +407,17 @@ HERE: test/operations/test_concat_graph.ml:304:21
 │││ 1.00  2.00 │     │
 │└┴────────────┘     │
 └────────────────────┘
-grad_1,2 <not-in-context: needs n70.grad>
+┌─────────────────────────────┐
+│[70]: 1,2 shape 0:2  grad_1,2│
+│┌┬───────────────────┐       │
+│││axis 0             │       │
+│├┼───────────────────┤       │
+│││ 5.40e-1  -4.16e-1 │       │
+│└┴───────────────────┘       │
+└─────────────────────────────┘
 
 Gradient of l2:
-HERE: test/operations/test_concat_graph.ml:307:21
+HERE: test/operations/test_concat_graph.ml:302:21
 ┌──────────────────────┐
 │[72]: 3,4,5 shape 0:3 │
 │┌┬──────────────────┐ │
@@ -283,10 +426,17 @@ HERE: test/operations/test_concat_graph.ml:307:21
 │││ 3.00  4.00  5.00 │ │
 │└┴──────────────────┘ │
 └──────────────────────┘
-grad_3,4,5 <not-in-context: needs n72.grad>
+┌─────────────────────────────────┐
+│[72]: 3,4,5 shape 0:3  grad_3,4,5│
+│┌┬─────────────────────────────┐ │
+│││axis 0                       │ │
+│├┼─────────────────────────────┤ │
+│││ -9.89e-1  -6.53e-1  2.83e-1 │ │
+│└┴─────────────────────────────┘ │
+└─────────────────────────────────┘
 
 Gradient of l3:
-HERE: test/operations/test_concat_graph.ml:310:21
+HERE: test/operations/test_concat_graph.ml:305:21
 ┌──────────────────┐
 │[74]: 6 shape 0:1 │
 │┌┬──────┐         │
@@ -295,6 +445,13 @@ HERE: test/operations/test_concat_graph.ml:310:21
 │││ 6.00 │         │
 │└┴──────┘         │
 └──────────────────┘
-grad_6 <not-in-context: needs _6.grad>
+┌─────────────────────────┐
+│[74]: 6 shape 0:1  grad_6│
+│┌┬─────────┐             │
+│││axis 0   │             │
+│├┼─────────┤             │
+│││ 9.60e-1 │             │
+│└┴─────────┘             │
+└─────────────────────────┘
 
 === Concatenation Graph Test Complete ===

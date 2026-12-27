@@ -20199,7 +20199,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_concat_graph)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio arrayjit.context arrayjit.verdict)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

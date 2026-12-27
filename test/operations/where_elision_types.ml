@@ -228,7 +228,6 @@ let case_int32_where () =
     and z = fresh_node ~prec:Ops.int32 (tag ^ "_z")
     and v = fresh_node ~prec:Ops.int32 (tag ^ "_v")
     and out = fresh_node ~prec:Ops.int32 (tag ^ "_out") in
-    List.iter [ x; y; z; out ] ~f:materialize;
     let s1 = sym () and s2 = sym () in
     let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| get z [| iter s1 |] |] in
     let llc_a =
@@ -242,11 +241,13 @@ let case_int32_where () =
   in
   let x, y, z, v, out, llc_a, llc_b = build_deferred "wet_i32_def" in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, o_a_next = optimize_chain ctx ~name:"wet_i32_def_a" llc_a in
+  let o_a, o_a_next =
+    optimize_chain ~requests:(List.concat_map [ x; y; z ] ~f:stored) ctx ~name:"wet_i32_def_a" llc_a
+  in
   p "int32 deferred where: routine A defers v" (known_virtual o_a v);
   p "int32 deferred where: stored template keeps sin z"
     (Option.value (template_count o_a.LL.optimize_ctx v ~f:is_sin) ~default:0 > 0);
-  let o_b = optimize_in o_a_next ~name:"wet_i32_def_b" llc_b in
+  let o_b = optimize_in ~requests:(stored out) o_a_next ~name:"wet_i32_def_b" llc_b in
   let got =
     execute ~name:"wet_i32_def_b" o_b
       ~seed:[ (x, sx); (y, sy); (z, sz); (out, blank dim) ]
@@ -254,10 +255,13 @@ let case_int32_where () =
     |> List.hd_exn
   in
   let xm, ym, zm, vm, outm, llc_am, llc_bm = build_deferred "wet_i32_defm" in
-  materialize vm;
   let ctx_m = LL.empty_optimize_ctx () in
-  let o_am, o_am_next = optimize_chain ctx_m ~name:"wet_i32_defm_a" llc_am in
-  let o_bm = optimize_in o_am_next ~name:"wet_i32_defm_b" llc_bm in
+  let o_am, o_am_next =
+    optimize_chain
+      ~requests:(List.concat_map [ xm; ym; zm; vm ] ~f:stored)
+      ctx_m ~name:"wet_i32_defm_a" llc_am
+  in
+  let o_bm = optimize_in ~requests:(stored outm) o_am_next ~name:"wet_i32_defm_b" llc_bm in
   let after_am = run ~name:"wet_i32_defm_a" o_am ~seed:[ (xm, sx); (ym, sy); (zm, sz) ] in
   let got_m =
     execute ~ctx:after_am ~name:"wet_i32_defm_b" o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
@@ -271,7 +275,6 @@ let case_int32_where () =
   and zc = fresh_node ~prec:Ops.int32 "wet_i32_ctrl_z"
   and vc = fresh_node ~prec:Ops.int32 "wet_i32_ctrl_v"
   and outc = fresh_node ~prec:Ops.int32 "wet_i32_ctrl_out" in
-  List.iter [ xc; yc; zc; outc ] ~f:materialize;
   let s1 = sym () and s2 = sym () in
   let cos_y = LL.apply_op (Ops.Unop Ops.Cos) [| get yc [| iter s1 |] |] in
   let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| get zc [| iter s1 |] |] in
@@ -281,12 +284,16 @@ let case_int32_where () =
   in
   let llc_cb = loop_n s2 dim (set outc [| iter s2 |] (get vc [| iter s2 |])) in
   let ctx_c = LL.empty_optimize_ctx () in
-  let o_ca, o_ca_next = optimize_chain ctx_c ~name:"wet_i32_ctrl_a" llc_ca in
+  let o_ca, o_ca_next =
+    optimize_chain
+      ~requests:(List.concat_map [ xc; yc; zc ] ~f:stored)
+      ctx_c ~name:"wet_i32_ctrl_a" llc_ca
+  in
   p "int32 float-kept control: routine A defers v" (known_virtual o_ca vc);
   p "int32 float-kept control: dead sin z is elided from template"
     (Option.equal Int.equal (template_count o_ca.LL.optimize_ctx vc ~f:(read_of zc)) (Some 0)
     && Option.equal Int.equal (template_count o_ca.LL.optimize_ctx vc ~f:is_sin) (Some 0));
-  let o_cb = optimize_in o_ca_next ~name:"wet_i32_ctrl_b" llc_cb in
+  let o_cb = optimize_in ~requests:(stored outc) o_ca_next ~name:"wet_i32_ctrl_b" llc_cb in
   p "int32 float-kept control: z is not an input of routine B" (not (Set.mem (inputs o_cb) zc))
 
 let case_half_where () =
@@ -390,7 +397,7 @@ let case_half_where () =
       and delta_tn = fresh_node ~dims:[| dim; kdim |] ~prec:Ops.half "wet_hacc_delta"
       and out_opt = fresh_node ~prec:Ops.half "wet_hacc_opt"
       and out_raw = fresh_node ~prec:Ops.half "wet_hacc_raw" in
-      List.iter [ init_tn; delta_tn; out_opt; out_raw ] ~f:materialize;
+      let requests out = List.concat_map [ init_tn; delta_tn; out ] ~f:stored in
       let build out =
         let s1 = sym () and s2 = sym () and k = sym () in
         seq
@@ -411,8 +418,11 @@ let case_half_where () =
                 [| iter s |]
                 (add_own (get init_tn [| iter s |]) (get delta_tn [| iter s; iter k |]))))
       in
-      let o_opt = optimize ~name:"wet_hacc_opt" (build out_opt) in
-      let o_raw = optimize_scoped ~name:"wet_hacc_raw" ~raw:raw_acc (build out_raw) in
+      let o_opt = optimize ~requests:(requests out_opt) ~name:"wet_hacc_opt" (build out_opt) in
+      let o_raw =
+        optimize_scoped ~requests:(requests out_raw) ~name:"wet_hacc_raw" ~raw:raw_acc
+          (build out_raw)
+      in
       p "half accum where RNG: optimized IR retains mentions_rng_conversion"
         (has_rng_conversion o_opt.LL.llc);
       let got_opt =
@@ -662,17 +672,17 @@ let case_nested_where_cond_prec () =
     and b = fresh_node ~prec:Ops.int32 (name ^ "_b")
     and out_opt = fresh_node ~prec:Ops.int32 (name ^ "_out_opt")
     and out_raw = fresh_node ~prec:Ops.int32 (name ^ "_out_raw") in
-    List.iter [ x; y; z; a; b; out_opt; out_raw ] ~f:materialize;
+    let requests out = List.concat_map [ x; y; z; a; b; out ] ~f:stored in
     let build out =
       let s = sym () in
       let at = [| iter s |] in
       let inner = make_inner s (binop_own Ops.Div (get x at) (get y at)) (get z at) in
       loop_n s dim (set out at (where_own inner (get a at) (get b at)))
     in
-    let o_opt = optimize ~name:(name ^ "_opt") (build out_opt) in
+    let o_opt = optimize ~requests:(requests out_opt) ~name:(name ^ "_opt") (build out_opt) in
     p (label ^ ": inner Where folds while outer Where remains") (count_where o_opt = 1);
     let o_raw =
-      optimize_scoped ~name:(name ^ "_raw")
+      optimize_scoped ~requests:(requests out_raw) ~name:(name ^ "_raw")
         ~raw:(raw_carrier ~out:out_raw [ x; y; z; a; b ])
         (build out_raw)
     in
@@ -712,7 +722,6 @@ let case_one_pass_nested_gates () =
     and gx = fresh_node ~prec (tag ^ "_gx")
     and z = fresh_node ~prec (tag ^ "_z")
     and out = fresh_node ~prec (tag ^ "_out") in
-    List.iter [ ell; gx; z; out ] ~f:materialize;
     let s = sym () in
     let at = [| iter s |] in
     let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| get z at |] in
@@ -721,7 +730,7 @@ let case_one_pass_nested_gates () =
       if depth = 1 then inner else binop_own Ops.Relu_gate (c (-1.)) (where_own (ic 1) inner sin_z)
     in
     let llc = loop_n s dim (set out at (add_own (get ell at) gated)) in
-    let o = optimize ~name:tag llc in
+    let o = optimize ~requests:(List.concat_map [ ell; gx; z; out ] ~f:stored) ~name:tag llc in
     let label = Printf.sprintf "one-pass consumer (%s, depth %d)" prec_label depth in
     p (label ^ ": gx is elided in pass 1") (count_get o gx = 0);
     p (label ^ ": z is elided in pass 1") (count_get o z = 0);
@@ -760,11 +769,10 @@ let case_one_pass_nested_gates () =
       and ell = fresh_node ~prec:Ops.single (tag ^ "_ell")
       and z = fresh_node ~prec:Ops.single (tag ^ "_z")
       and out = fresh_node ~prec:Ops.single (tag ^ "_out") in
-      List.iter [ msrc; ell; z; out ] ~f:materialize;
       let ctx = LL.empty_optimize_ctx () in
       let s1 = sym () in
       let o_a, o_a_next =
-        optimize_chain ctx ~name:(tag ^ "_a")
+        optimize_chain ~requests:(stored msrc) ctx ~name:(tag ^ "_a")
           (loop_n s1 dim
              (set v [| iter s1 |] (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s1)))))
       in
@@ -780,7 +788,11 @@ let case_one_pass_nested_gates () =
       in
       let llc_b = loop_n s2 dim (set out at (add_own (get ell at) gated)) in
       match
-        try Ok (optimize_in o_a_next ~name:(tag ^ "_b") llc_b)
+        try
+          Ok
+            (optimize_in
+               ~requests:(List.concat_map [ ell; z; out ] ~f:stored)
+               o_a_next ~name:(tag ^ "_b") llc_b)
         with Utils.User_error msg -> Error msg
       with
       | Error msg -> p (label ^ ": routine B compiles legally (refused: " ^ msg ^ ")") false
@@ -806,7 +818,6 @@ let case_one_pass_nested_gates () =
         and ell = fresh_node ~prec (tag ^ "_ell")
         and v = fresh_node ~prec (tag ^ "_v")
         and out = fresh_node ~prec (tag ^ "_out") in
-        List.iter [ gx; z; ell; out ] ~f:materialize;
         let s1 = sym () and s2 = sym () in
         let at = [| iter s1 |] in
         let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| get z at |] in
@@ -823,14 +834,18 @@ let case_one_pass_nested_gates () =
       let tag = "wet_d2_" ^ prec_label in
       let gx, z, ell, v, out, llc_a, llc_b = build tag in
       let ctx = LL.empty_optimize_ctx () in
-      let o_a, o_a_next = optimize_chain ctx ~name:(tag ^ "_a") llc_a in
+      let o_a, o_a_next =
+        optimize_chain
+          ~requests:(List.concat_map [ gx; z; ell ] ~f:stored)
+          ctx ~name:(tag ^ "_a") llc_a
+      in
       let label = Printf.sprintf "deferred depth-2 gate (%s)" prec_label in
       p (label ^ ": routine A defers v") (known_virtual o_a v);
       p
         (label ^ ": stored template elides gx and z")
         (Option.equal Int.equal (template_count o_a.LL.optimize_ctx v ~f:(read_of gx)) (Some 0)
         && Option.equal Int.equal (template_count o_a.LL.optimize_ctx v ~f:(read_of z)) (Some 0));
-      let o_b = optimize_in o_a_next ~name:(tag ^ "_b") llc_b in
+      let o_b = optimize_in ~requests:(stored out) o_a_next ~name:(tag ^ "_b") llc_b in
       let ins_b = inputs o_b in
       let no_dead_inputs = (not (Set.mem ins_b gx)) && not (Set.mem ins_b z) in
       p (label ^ ": neither gx nor z is an input of routine B") no_dead_inputs;
@@ -842,10 +857,13 @@ let case_one_pass_nested_gates () =
             |> List.hd_exn
           in
           let gxm, zm, ellm, vm, outm, llc_am, llc_bm = build (tag ^ "_m") in
-          materialize vm;
           let ctx_m = LL.empty_optimize_ctx () in
-          let o_am, o_am_next = optimize_chain ctx_m ~name:(tag ^ "_ma") llc_am in
-          let o_bm = optimize_in o_am_next ~name:(tag ^ "_mb") llc_bm in
+          let o_am, o_am_next =
+            optimize_chain
+              ~requests:(List.concat_map [ gxm; zm; ellm; vm ] ~f:stored)
+              ctx_m ~name:(tag ^ "_ma") llc_am
+          in
+          let o_bm = optimize_in ~requests:(stored outm) o_am_next ~name:(tag ^ "_mb") llc_bm in
           let after_am =
             run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
           in

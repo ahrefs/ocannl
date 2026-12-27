@@ -1,7 +1,7 @@
 === Block Tensor Literal Tests ===
 
 --- Test 1: List output axis [x1; x2] ---
-HERE: test/operations/test_block_tensor.ml:29:21
+HERE: test/operations/test_block_tensor.ml:33:21
 ┌───────────────────────────────┐
 │[8]: ++^_stacked shape 0:2,1:3 │
 │┌──────┬──────────────────┐    │
@@ -13,7 +13,7 @@ HERE: test/operations/test_block_tensor.ml:29:21
 └───────────────────────────────┘
 
 --- Test 2: Array batch axis [|x1; x2|] ---
-HERE: test/operations/test_block_tensor.ml:44:21
+HERE: test/operations/test_block_tensor.ml:47:21
 ┌────────────────────────────────┐
 │[18]: ++^_batched shape 0:2|1:2 │
 │┌──────┬──────────────────┐     │
@@ -25,7 +25,7 @@ HERE: test/operations/test_block_tensor.ml:44:21
 └────────────────────────────────┘
 
 --- Test 3: Tuple input axis (x1, x2) ---
-HERE: test/operations/test_block_tensor.ml:51:21
+HERE: test/operations/test_block_tensor.ml:53:21
 ┌─────────────────────────────────────┐
 │[24]: ++^_input_stack shape 1:2->0:3 │
 │┌──────┬────────────┐                │
@@ -38,7 +38,7 @@ HERE: test/operations/test_block_tensor.ml:51:21
 └─────────────────────────────────────┘
 
 --- Test 4: 3-way list [x1; x2; x3] ---
-HERE: test/operations/test_block_tensor.ml:62:21
+HERE: test/operations/test_block_tensor.ml:63:21
 ┌───────────────────────────────┐
 │[34]: ++^_triple shape 0:3,1:3 │
 │┌──────┬──────────────────┐    │
@@ -66,7 +66,7 @@ HERE: test/operations/test_block_tensor.ml:71:21
 └───────────────────────────────────┘
 
 --- Test 5b: Deeper nest [[[..]]] (3 levels) ---
-HERE: test/operations/test_block_tensor.ml:79:21
+HERE: test/operations/test_block_tensor.ml:78:21
 ┌────────────────────────────────────────┐
 │[94]: ++^_nested3 shape 0:2,1:2,2:2,3:3 │
 │┌──────┬──────────────────┐             │
@@ -91,7 +91,7 @@ HERE: test/operations/test_block_tensor.ml:79:21
 └────────────────────────────────────────┘
 
 --- Test 5c: Cross-kind output/input [ (x1, x2); (x1, x2) ] ---
-HERE: test/operations/test_block_tensor.ml:91:21
+HERE: test/operations/test_block_tensor.ml:89:21
 ┌────────────────────────────────────┐
 │[112]: ++^_cross shape 2:2->0:2,1:3 │
 │┌──────┬────────────┬────────────┐  │
@@ -105,7 +105,7 @@ HERE: test/operations/test_block_tensor.ml:91:21
 └────────────────────────────────────┘
 
 --- Test 5c2: Cross-kind batch/output [| [x1; x2]; [x1; x2] |] ---
-HERE: test/operations/test_block_tensor.ml:100:21
+HERE: test/operations/test_block_tensor.ml:97:21
 ┌──────────────────────────────────────────────┐
 │[130]: ++^_cross_b shape 0:2|1:2,2:3          │
 │┌──────┬──────────────────┬──────────────────┐│
@@ -118,7 +118,7 @@ HERE: test/operations/test_block_tensor.ml:100:21
 └──────────────────────────────────────────────┘
 
 --- Test 5c3: Three-way [| [ (x1, x2); (x1, x2) ]; ... |] ---
-HERE: test/operations/test_block_tensor.ml:112:21
+HERE: test/operations/test_block_tensor.ml:108:21
 ┌─────────────────────────────────────────┐
 │[172]: ++^_cross3 shape 0:2|3:2->1:2,2:3 │
 │┌──────┬────────────┬────────────┐       │
@@ -137,7 +137,7 @@ HERE: test/operations/test_block_tensor.ml:112:21
 
 --- Test 5d: Mixed-rank [[x1; x2]; {c}] ---
 mixed (shape 2; 2; 3):
-HERE: test/operations/test_block_tensor.ml:123:21
+HERE: test/operations/test_block_tensor.ml:118:21
 ┌───────────────────────────────────────┐
 │[195]: ++^_mixed shape 0:2,1:2,2:3     │
 │┌──────┬──────────────────────────────┐│
@@ -151,7 +151,7 @@ HERE: test/operations/test_block_tensor.ml:123:21
 │└──────┴──────────────────────────────┘│
 └───────────────────────────────────────┘
 c (rank inferred up to output 2; 3):
-HERE: test/operations/test_block_tensor.ml:125:21
+HERE: test/operations/test_block_tensor.ml:120:21
 ┌───────────────────────────────────────┐
 │[183]: *._c shape 0:2,1:3              │
 │┌──────┬──────────────────────────────┐│
@@ -164,7 +164,7 @@ HERE: test/operations/test_block_tensor.ml:125:21
 
 --- Test 5e: Concat residual ii^jj^kk = 7 (a_e=2, b_e=3 => kk=2) ---
 concat_resid (output axis 7 = 2 + 3 + kk, so kk inferred = 2):
-HERE: test/operations/test_block_tensor.ml:154:21
+HERE: test/operations/test_block_tensor.ml:148:21
 ┌────────────────────────────────────────┐
 │[215]: +_concat_resid shape 0:7         │
 │┌┬─────────────────────────────────────┐│
@@ -180,7 +180,7 @@ concat_mc exact (expected 10 20 30 40 50 60 70): 10.00 20.00 30.00 40.00 50.00 6
 
 --- Test 5f: 2-component Concat + Dim (Dim on LHS) ---
 concat_2c (Dim on LHS; expected 1.0 2.0 3.0 4.0 5.0):
-HERE: test/operations/test_block_tensor.ml:210:21
+HERE: test/operations/test_block_tensor.ml:202:21
 ┌─────────────────────────────────┐
 │[237]: +_concat_2c shape 0:5     │
 │┌┬──────────────────────────────┐│
@@ -192,7 +192,7 @@ HERE: test/operations/test_block_tensor.ml:210:21
 
 --- Test 5g: Nested concat (flatten-concat) + Dim ---
 nested_dim (nested (2+(3+2)) + Dim; expected 1.0 2.0 3.0 4.0 5.0 6.0 7.0):
-HERE: test/operations/test_block_tensor.ml:241:21
+HERE: test/operations/test_block_tensor.ml:232:21
 ┌────────────────────────────────┐
 │[251]: +_nested_dim shape 0:7   │
 │┌┬─────────────────────────────┐│
@@ -205,7 +205,7 @@ nested_dim exact: 1.00 2.00 3.00 4.00 5.00 6.00 7.00
 
 --- Test 5h: Gradient through Concat + Dim ---
 concat_g forward (expected 1.0 2.0 3.0 4.0 5.0 6.0 7.0):
-HERE: test/operations/test_block_tensor.ml:277:21
+HERE: test/operations/test_block_tensor.ml:267:21
 ┌────────────────────────────────┐
 │[263]: +_concat_g shape 0:7     │
 │┌┬─────────────────────────────┐│
@@ -217,7 +217,7 @@ HERE: test/operations/test_block_tensor.ml:277:21
 concat_g exact: 1.00 2.00 3.00 4.00 5.00 6.00 7.00
 
 Gradient of q1 (expected [1.0 1.0]):
-HERE: test/operations/test_block_tensor.ml:283:21
+HERE: test/operations/test_block_tensor.ml:273:21
 ┌─────────────────────┐
 │[253]: 1,2 shape 0:2 │
 │┌┬────────────┐      │
@@ -236,7 +236,7 @@ HERE: test/operations/test_block_tensor.ml:283:21
 └──────────────────────────────┘
 
 Gradient of q2 (expected [1.0 1.0 1.0]):
-HERE: test/operations/test_block_tensor.ml:285:21
+HERE: test/operations/test_block_tensor.ml:275:21
 ┌───────────────────────┐
 │[255]: 3,4,5 shape 0:3 │
 │┌┬──────────────────┐  │
@@ -255,7 +255,7 @@ HERE: test/operations/test_block_tensor.ml:285:21
 └──────────────────────────────────┘
 
 Gradient of q3 (expected [1.0 1.0]):
-HERE: test/operations/test_block_tensor.ml:287:21
+HERE: test/operations/test_block_tensor.ml:277:21
 ┌─────────────────────┐
 │[257]: 6,7 shape 0:2 │
 │┌┬────────────┐      │
@@ -275,7 +275,7 @@ HERE: test/operations/test_block_tensor.ml:287:21
 
 --- Test 5i: AC1 GLB-merge (two same-shape 3-component concats added) ---
 glb_result (AC1 GLB-merge; expected 11.0 22.0 33.0 44.0 55.0 66.0 77.0):
-HERE: test/operations/test_block_tensor.ml:328:21
+HERE: test/operations/test_block_tensor.ml:317:21
 ┌────────────────────────────────────────────┐
 │[284]: +_glb_result shape 0:7               │
 │┌┬─────────────────────────────────────────┐│
@@ -287,7 +287,7 @@ HERE: test/operations/test_block_tensor.ml:328:21
 glb_result exact: 11.00 22.00 33.00 44.00 55.00 66.00 77.00
 
 --- Test 6: Single element [x1] ---
-HERE: test/operations/test_block_tensor.ml:339:21
+HERE: test/operations/test_block_tensor.ml:327:21
 ┌────────────────────────────────────┐
 │[288]: ++^_unsqueezed shape 0:1,1:3 │
 │┌──────┬──────────────────┐         │
@@ -299,11 +299,19 @@ HERE: test/operations/test_block_tensor.ml:339:21
 
 --- Test 7: Gradient flow (2-way) ---
 grad_result (sin of stacked):
-HERE: test/operations/test_block_tensor.ml:360:21
-[300]: sin_grad_result shape 0:2,1:2  <not-in-context: needs sin_grad_result>
+HERE: test/operations/test_block_tensor.ml:348:21
+┌─────────────────────────────────────┐
+│[300]: sin_grad_result shape 0:2,1:2 │
+│┌──────┬───────────────────┐         │
+││      │axis 1             │         │
+│├──────┼───────────────────┤         │
+││axis 0│ 8.41e-1  9.09e-1  │         │
+││      │ 1.41e-1  -7.56e-1 │         │
+│└──────┴───────────────────┘         │
+└─────────────────────────────────────┘
 
 Gradient of g1 (should be cos of original):
-HERE: test/operations/test_block_tensor.ml:362:21
+HERE: test/operations/test_block_tensor.ml:350:21
 ┌─────────────────────┐
 │[290]: 1,2 shape 0:2 │
 │┌┬────────────┐      │
@@ -312,10 +320,17 @@ HERE: test/operations/test_block_tensor.ml:362:21
 │││ 1.00  2.00 │      │
 │└┴────────────┘      │
 └─────────────────────┘
-grad_1,2 <not-in-context: needs n290.grad>
+┌──────────────────────────────┐
+│[290]: 1,2 shape 0:2  grad_1,2│
+│┌┬───────────────────┐        │
+│││axis 0             │        │
+│├┼───────────────────┤        │
+│││ 5.40e-1  -4.16e-1 │        │
+│└┴───────────────────┘        │
+└──────────────────────────────┘
 
 Gradient of g2:
-HERE: test/operations/test_block_tensor.ml:364:21
+HERE: test/operations/test_block_tensor.ml:352:21
 ┌─────────────────────┐
 │[292]: 3,4 shape 0:2 │
 │┌┬────────────┐      │
@@ -324,15 +339,31 @@ HERE: test/operations/test_block_tensor.ml:364:21
 │││ 3.00  4.00 │      │
 │└┴────────────┘      │
 └─────────────────────┘
-grad_3,4 <not-in-context: needs n292.grad>
+┌──────────────────────────────┐
+│[292]: 3,4 shape 0:2  grad_3,4│
+│┌┬────────────────────┐       │
+│││axis 0              │       │
+│├┼────────────────────┤       │
+│││ -9.89e-1  -6.53e-1 │       │
+│└┴────────────────────┘       │
+└──────────────────────────────┘
 
 --- Test 8: Gradient flow (3-way) ---
 grad3_result (sin of 3-way stacked):
-HERE: test/operations/test_block_tensor.ml:390:21
-[320]: sin_grad3_result shape 0:3,1:2  <not-in-context: needs sin_grad3_result>
+HERE: test/operations/test_block_tensor.ml:377:21
+┌──────────────────────────────────────┐
+│[320]: sin_grad3_result shape 0:3,1:2 │
+│┌──────┬──────────────────┐           │
+││      │axis 1            │           │
+│├──────┼──────────────────┤           │
+││axis 0│ 4.79e-1  9.97e-1 │           │
+││      │ 8.41e-1  9.09e-1 │           │
+││      │ 1.41e-1  9.98e-2 │           │
+│└──────┴──────────────────┘           │
+└──────────────────────────────────────┘
 
 Gradient of h1:
-HERE: test/operations/test_block_tensor.ml:392:21
+HERE: test/operations/test_block_tensor.ml:379:21
 ┌─────────────────────────┐
 │[306]: 0.5,1.5 shape 0:2 │
 │┌┬───────────────┐       │
@@ -341,10 +372,17 @@ HERE: test/operations/test_block_tensor.ml:392:21
 │││ 5.00e-1  1.50 │       │
 │└┴───────────────┘       │
 └─────────────────────────┘
-grad_0.5,1.5 <not-in-context: needs n306.grad>
+┌──────────────────────────────────────┐
+│[306]: 0.5,1.5 shape 0:2  grad_0.5,1.5│
+│┌┬──────────────────┐                 │
+│││axis 0            │                 │
+│├┼──────────────────┤                 │
+│││ 8.77e-1  7.07e-2 │                 │
+│└┴──────────────────┘                 │
+└──────────────────────────────────────┘
 
 Gradient of h2:
-HERE: test/operations/test_block_tensor.ml:394:21
+HERE: test/operations/test_block_tensor.ml:381:21
 ┌─────────────────────┐
 │[308]: 1,2 shape 0:2 │
 │┌┬────────────┐      │
@@ -353,10 +391,17 @@ HERE: test/operations/test_block_tensor.ml:394:21
 │││ 1.00  2.00 │      │
 │└┴────────────┘      │
 └─────────────────────┘
-grad_1,2 <not-in-context: needs n308.grad>
+┌──────────────────────────────┐
+│[308]: 1,2 shape 0:2  grad_1,2│
+│┌┬───────────────────┐        │
+│││axis 0             │        │
+│├┼───────────────────┤        │
+│││ 5.40e-1  -4.16e-1 │        │
+│└┴───────────────────┘        │
+└──────────────────────────────┘
 
 Gradient of h3:
-HERE: test/operations/test_block_tensor.ml:396:21
+HERE: test/operations/test_block_tensor.ml:383:21
 ┌───────────────────────┐
 │[310]: 3,0.1 shape 0:2 │
 │┌┬───────────────┐     │
@@ -365,11 +410,18 @@ HERE: test/operations/test_block_tensor.ml:396:21
 │││ 3.00  1.00e-1 │     │
 │└┴───────────────┘     │
 └───────────────────────┘
-grad_3,0.1 <not-in-context: needs n310.grad>
+┌──────────────────────────────────┐
+│[310]: 3,0.1 shape 0:2  grad_3,0.1│
+│┌┬───────────────────┐            │
+│││axis 0             │            │
+│├┼───────────────────┤            │
+│││ -9.89e-1  9.95e-1 │            │
+│└┴───────────────────┘            │
+└──────────────────────────────────┘
 
 --- Test 8b: Nested gradient flow [[n1; n2]; [n3; n4]] ---
 grad_nested (sin of nested stacked):
-HERE: test/operations/test_block_tensor.ml:428:21
+HERE: test/operations/test_block_tensor.ml:413:21
 ┌─────────────────────────────────────────┐
 │[352]: sin_grad_nested shape 0:2,1:2,2:2 │
 │┌──────┬──────────────────┐              │
@@ -384,7 +436,7 @@ HERE: test/operations/test_block_tensor.ml:428:21
 └─────────────────────────────────────────┘
 
 Gradient of n1 (should be cos of [0.2; 0.4] = [0.980; 0.921]):
-HERE: test/operations/test_block_tensor.ml:430:21
+HERE: test/operations/test_block_tensor.ml:415:21
 ┌─────────────────────────┐
 │[326]: 0.2,0.4 shape 0:2 │
 │┌┬──────────────────┐    │
@@ -403,7 +455,7 @@ HERE: test/operations/test_block_tensor.ml:430:21
 └──────────────────────────────────────┘
 
 Gradient of n4 (should be cos of [1.4; 1.6] = [0.170; -0.029]):
-HERE: test/operations/test_block_tensor.ml:432:21
+HERE: test/operations/test_block_tensor.ml:417:21
 ┌─────────────────────────┐
 │[332]: 1.4,1.6 shape 0:2 │
 │┌┬────────────┐          │
@@ -422,7 +474,7 @@ HERE: test/operations/test_block_tensor.ml:432:21
 └──────────────────────────────────────┘
 
 --- Test 9: ndarray constant tuple (1.0, 2.0) ---
-HERE: test/operations/test_block_tensor.ml:439:21
+HERE: test/operations/test_block_tensor.ml:423:21
 ┌────────────────────────────────┐
 │[358]: 1,2_nd_tuple shape 0:2-> │
 │┌┬────────────┐                 │
@@ -433,7 +485,7 @@ HERE: test/operations/test_block_tensor.ml:439:21
 └────────────────────────────────┘
 
 --- Test 10: ndarray constant list [1.0; 2.0; 3.0] ---
-HERE: test/operations/test_block_tensor.ml:446:21
+HERE: test/operations/test_block_tensor.ml:429:21
 ┌───────────────────────────────┐
 │[359]: 1,2,3_nd_list shape 0:3 │
 │┌┬──────────────────┐          │
@@ -444,7 +496,7 @@ HERE: test/operations/test_block_tensor.ml:446:21
 └───────────────────────────────┘
 
 --- Test 11: ndarray constant array [|1.0; 2.0|] ---
-HERE: test/operations/test_block_tensor.ml:453:21
+HERE: test/operations/test_block_tensor.ml:435:21
 ┌───────────────────────────────┐
 │[360]: 1,2_nd_array shape 0:2| │
 │┌┬────────────┐                │
@@ -455,7 +507,7 @@ HERE: test/operations/test_block_tensor.ml:453:21
 └───────────────────────────────┘
 
 --- Test 12: Tuple in apply preserved ---
-HERE: test/operations/test_block_tensor.ml:462:21
+HERE: test/operations/test_block_tensor.ml:443:21
 ┌─────────────────────────────────────┐
 │[361]: sin_preserved_tuple shape 0:3 │
 │┌┬───────────────────────────┐       │
@@ -466,7 +518,7 @@ HERE: test/operations/test_block_tensor.ml:462:21
 └─────────────────────────────────────┘
 
 --- Test 13: List block tensor with input dims ---
-HERE: test/operations/test_block_tensor.ml:478:21
+HERE: test/operations/test_block_tensor.ml:458:21
 ┌──────────────────────────────────────────┐
 │[372]: ++^_stacked_mat shape 2:2->0:2,1:2 │
 │┌──────┬────────────┬────────────┐        │
@@ -479,7 +531,7 @@ HERE: test/operations/test_block_tensor.ml:478:21
 └──────────────────────────────────────────┘
 
 --- Test 14: Callable TDSL.O.stack `Output [| x1; x2 |] ---
-HERE: test/operations/test_block_tensor.ml:487:21
+HERE: test/operations/test_block_tensor.ml:466:21
 ┌───────────────────────────┐
 │[378]: ++^ shape 0:2,1:3   │
 │┌──────┬──────────────────┐│
@@ -494,7 +546,7 @@ HERE: test/operations/test_block_tensor.ml:487:21
 raised Invalid_argument: Operation.stack: empty rhses
 
 --- Test 16: Tuple arg element translated ([%oc fst] (x1 + x2, x1)) ---
-HERE: test/operations/test_block_tensor.ml:508:21
+HERE: test/operations/test_block_tensor.ml:486:21
 ┌───────────────────────────────────────────┐
 │[382]: sin_tuple_elem_translated shape 0:3 │
 │┌┬────────────────────────────┐            │
@@ -505,7 +557,7 @@ HERE: test/operations/test_block_tensor.ml:508:21
 └───────────────────────────────────────────┘
 
 --- Test 17: Inline style on beg_dims shape (was crash) ---
-HERE: test/operations/test_block_tensor.ml:515:21
+HERE: test/operations/test_block_tensor.ml:493:21
 [8]: ++^_stacked shape 0:2,1:3  [
   [ 1.00 ; 2.00 ; 3.00 ]
   ; [ 4.00 ; 5.00 ; 6.00 ]

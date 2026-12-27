@@ -59,11 +59,9 @@ let narrow_on_device ?label ?(src_prec = Ir.Ops.single) values =
      emitting no conversion at all. [~top_down_prec:false] and [~prec:src_prec] together are what
      make the emitted statement a conversion; the generated source is the check (a conversion of
      [src[i]] from a buffer declared at [src_prec]). *)
-  Train.set_materialized src.Tensor.value;
   let dst = TDSL.O.( *. ) ?label src (TDSL.number 1.0) in
   Ir.Tnode.update_prec dst.Tensor.value Ir.Ops.fp8;
-  Train.set_materialized dst.Tensor.value;
-  let ctx = Train.forward_once ctx dst in
+  let ctx = Train.forward_once ~requests:[ (src.value, Ir.Tnode.Materialize) ] ctx dst in
   Context.get_values ctx dst.Tensor.value
 
 (* The same values narrowed on the host: [Ndarray.set_from_float] runs [Ops.single_to_fp8]. *)
@@ -188,14 +186,22 @@ let () =
     let expo =
       TDSL.ndarray ~prec:Ir.Ops.fp8 [| 5.0 |] ~label:[ "codec_exp" ] ~output_dims:[ 1 ] ()
     in
-    List.iter [ base; expo ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
     (* Named, so its debug artifacts do not collide with the narrowing routine's: a same-named
        routine silently overwrites the earlier one's .c/.ll (AGENTS.md), and reading the emitted
        kernel is how this leg was checked to be non-vacuous. *)
     let%cd fp8pow_asn = { fp8pow } =: base ** expo in
     Ir.Tnode.update_prec fp8pow.Tensor.value Ir.Ops.fp8;
-    Train.set_materialized fp8pow.Tensor.value;
-    let ctx, routine = Context.compile ctx (named "fp8pow" fp8pow_asn) Ir.Indexing.Empty in
+    let ctx, routine =
+      Context.compile
+        ~requests:
+          [
+            (base.value, Ir.Tnode.Materialize);
+            (expo.value, Ir.Tnode.Materialize);
+            (fp8pow.value, Ir.Tnode.Materialize);
+            (fp8pow.value, Ir.Tnode.Observe);
+          ]
+        ctx (named "fp8pow" fp8pow_asn) Ir.Indexing.Empty
+    in
     let ctx = Context.run ctx routine in
     (Context.get_values ctx fp8pow.Tensor.value).(0)
   in

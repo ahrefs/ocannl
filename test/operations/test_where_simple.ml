@@ -3,6 +3,11 @@ open Ocannl
 open Operation.At
 open Nn_blocks.DSL_modules
 
+let stored_grads inputs =
+  List.concat_map inputs ~f:(fun t ->
+      let grad = (Option.value_exn ~here:[%here] t.Tensor.diff).grad in
+      [ (grad, Ir.Tnode.Materialize); (grad, Ir.Tnode.Observe) ])
+
 let () =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
@@ -13,16 +18,11 @@ let () =
   (* true *)
   let result = Operation.where ~grad_spec:If_needed cond x y () in
 
-  Train.set_materialized x.value;
-  Train.set_materialized y.value;
-  Train.set_materialized cond.value;
-  Train.set_materialized result.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] y.diff).grad;
-
   let ctx = Train.init_params ctx Train.IDX.empty result in
   let update = Train.grad_update result in
-  let ctx, routine = Train.to_routine ctx Train.IDX.empty update in
+  let ctx, routine =
+    Train.to_routine ~requests:(stored_grads [ x; y ]) ctx Train.IDX.empty update
+  in
   Train.run ctx routine;
 
   Stdio.printf "x = %.4g, gradient = %.4g\n" (ctx, x).@[0] (ctx, x).@%[0];
@@ -38,16 +38,11 @@ let () =
   (* false *)
   let result2 = Operation.where ~grad_spec:If_needed cond2 x2 y2 () in
 
-  Train.set_materialized x2.value;
-  Train.set_materialized y2.value;
-  Train.set_materialized cond2.value;
-  Train.set_materialized result2.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] y2.diff).grad;
-
   let ctx2 = Train.init_params ctx Train.IDX.empty result2 in
   let update2 = Train.grad_update result2 in
-  let ctx, routine2 = Train.to_routine ctx2 Train.IDX.empty update2 in
+  let ctx, routine2 =
+    Train.to_routine ~requests:(stored_grads [ x2; y2 ]) ctx2 Train.IDX.empty update2
+  in
   Train.run ctx routine2;
 
   Stdio.printf "x = %.4g, gradient = %.4g\n" (ctx, x2).@[0] (ctx, x2).@%[0];

@@ -9,6 +9,12 @@ open Ocannl
 open Nn_blocks.DSL_modules
 
 let get_vals ctx t = Context.get_values ctx t.Tensor.value
+
+let stored_grads inputs =
+  List.concat_map inputs ~f:(fun t ->
+      let grad = (Option.value_exn ~here:[%here] t.Tensor.diff).grad in
+      [ (grad, Ir.Tnode.Materialize); (grad, Ir.Tnode.Observe) ])
+
 let get_grad ctx t = Context.get_values ctx (Option.value_exn ~here:[%here] t.Tensor.diff).grad
 
 let fmt_arr vals =
@@ -100,11 +106,8 @@ let () =
   let c =
     Tensor.ndarray ~grad_spec:Tensor.Require_grad [| 1.; 0.; 0.; 1. |] ~output_dims:[ 2; 2 ] ()
   in
-  Train.set_materialized (Option.value_exn ~here:[%here] a.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] c.diff).grad;
   let tern = Operation.einsum3 "ij;jk;km=>im" ~grad_spec:Require_grad a b c () in
-  let ctx = Train.update_once ~output_cd_file:false ctx tern in
+  let ctx = Train.update_once ~requests:(stored_grads [ a; b; c ]) ~output_cd_file:false ctx tern in
   let ga_tern = get_grad ctx a in
   let gb_tern = get_grad ctx b in
   let gc_tern = get_grad ctx c in
@@ -123,12 +126,11 @@ let () =
   let c2 =
     Tensor.ndarray ~grad_spec:Tensor.Require_grad [| 1.; 0.; 0.; 1. |] ~output_dims:[ 2; 2 ] ()
   in
-  Train.set_materialized (Option.value_exn ~here:[%here] a2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] c2.diff).grad;
   let ab2 = Operation.einsum "ij;jk=>ik" ~grad_spec:If_needed a2 b2 () in
   let bin = Operation.einsum "ik;km=>im" ~grad_spec:Require_grad ab2 c2 () in
-  let ctx2 = Train.update_once ~output_cd_file:false ctx2 bin in
+  let ctx2 =
+    Train.update_once ~requests:(stored_grads [ a2; b2; c2 ]) ~output_cd_file:false ctx2 bin
+  in
   let ga_bin = get_grad ctx2 a2 in
   let gb_bin = get_grad ctx2 b2 in
   let gc_bin = get_grad ctx2 c2 in
@@ -184,10 +186,8 @@ let () =
   let b =
     Tensor.ndarray ~grad_spec:Tensor.Require_grad [| 1.; 2.; 3.; 4. |] ~output_dims:[ 4 ] ()
   in
-  Train.set_materialized (Option.value_exn ~here:[%here] a.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b.diff).grad;
   let wein = Operation.where ~spec:"i;i;i=>i" ~grad_spec:Require_grad pred a b () in
-  let ctx = Train.update_once ~output_cd_file:false ctx wein in
+  let ctx = Train.update_once ~requests:(stored_grads [ a; b ]) ~output_cd_file:false ctx wein in
   Stdio.printf "where einsum grad_a (expect [1 0 1 0]) = %s\n" (fmt_arr (get_grad ctx a));
   Stdio.printf "where einsum grad_b (expect [0 1 0 1]) = %s\n" (fmt_arr (get_grad ctx b))
 
@@ -201,7 +201,6 @@ let () =
   let b = NTDSL.ndarray [| 0.; 1.; 1.; 0. |] ~output_dims:[ 2; 2 ] () in
   let c = NTDSL.ndarray [| 1.; 0.; 0.; 1. |] ~output_dims:[ 2; 2 ] () in
   let%cd fwd = { out } =:+ mul3 a b c ~logic:"ij;jk;km=>im" in
-  Train.set_materialized out.value;
   let ctx = Train.init_params ctx Train.IDX.empty out in
   let ctx, routine = Train.to_routine ctx Train.IDX.empty fwd in
   Train.run ctx routine;
@@ -277,10 +276,8 @@ let () =
   let b =
     Tensor.ndarray ~grad_spec:Tensor.Require_grad [| 1.; 2.; 3.; 4. |] ~output_dims:[ 2; 2 ] ()
   in
-  Train.set_materialized (Option.value_exn ~here:[%here] a.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b.diff).grad;
   let wein = Operation.where ~spec:"ij;ij;ij=>i" ~grad_spec:Require_grad pred a b () in
-  let ctx = Train.update_once ~output_cd_file:false ctx wein in
+  let ctx = Train.update_once ~requests:(stored_grads [ a; b ]) ~output_cd_file:false ctx wein in
   let ga = get_grad ctx a in
   let gb = get_grad ctx b in
   Stdio.printf "where einsum grad_a (expect [[1 0],[0 1]]) = %s\n" (fmt_arr ga);
@@ -295,11 +292,11 @@ let () =
   let b2 =
     Tensor.ndarray ~grad_spec:Tensor.Require_grad [| 1.; 2.; 3.; 4. |] ~output_dims:[ 2; 2 ] ()
   in
-  Train.set_materialized (Option.value_exn ~here:[%here] a2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b2.diff).grad;
   let w2 = Operation.where ~grad_spec:If_needed pred2 a2 b2 () in
   let ref2 = Operation.einsum1 "ij=>i" ~grad_spec:Require_grad w2 () in
-  let ctx2 = Train.update_once ~output_cd_file:false ctx2 ref2 in
+  let ctx2 =
+    Train.update_once ~requests:(stored_grads [ a2; b2 ]) ~output_cd_file:false ctx2 ref2
+  in
   let ga2 = get_grad ctx2 a2 in
   let gb2 = get_grad ctx2 b2 in
   Stdio.printf "decomposed grad_a = %s\n" (fmt_arr ga2);

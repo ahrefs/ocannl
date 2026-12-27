@@ -23,7 +23,6 @@ let () =
   let counter1 = TDSL.range 4 in
   let fp8_bits1 = O.threefry4x32 (O.embed_self_id ()) counter1 |> O.uint4x32_to_prec_uniform1 in
   Ir.Tnode.update_prec fp8_bits1.value Ir.Ops.fp8;
-  Train.set_materialized fp8_bits1.value;
   let ctx = Train.forward_once ctx fp8_bits1 in
   print_values "fp8 uniform1" (Context.get_values ctx fp8_bits1.value);
 
@@ -31,7 +30,6 @@ let () =
   let counter2 = TDSL.range 4 in
   let fp8_bits_vec = O.threefry4x32 (O.embed_self_id ()) counter2 |> O.uint4x32_to_prec_uniform in
   Ir.Tnode.update_prec fp8_bits_vec.value Ir.Ops.fp8;
-  Train.set_materialized fp8_bits_vec.value;
   let ctx = Train.forward_once ctx fp8_bits_vec in
   let vec_values = Context.get_values ctx fp8_bits_vec.value in
   print_values "fp8 uniform vec, first 16" (Array.sub vec_values ~pos:0 ~len:16);
@@ -47,11 +45,19 @@ let () =
   Ir.Tnode.update_prec shifted.value Ir.Ops.fp8;
   let result = O.relu shifted in
   Ir.Tnode.update_prec result.value Ir.Ops.fp8;
-  Train.set_materialized base.value;
-  Train.set_materialized doubled.value;
-  Train.set_materialized shifted.value;
-  Train.set_materialized result.value;
-  let ctx = Train.forward_once ctx result in
+  let ctx =
+    Train.forward_once
+      ~requests:
+        [
+          (base.value, Ir.Tnode.Materialize);
+          (doubled.value, Ir.Tnode.Materialize);
+          (shifted.value, Ir.Tnode.Materialize);
+          (base.value, Ir.Tnode.Observe);
+          (doubled.value, Ir.Tnode.Observe);
+          (shifted.value, Ir.Tnode.Observe);
+        ]
+      ctx result
+  in
   print_values "base" (Context.get_values ctx base.value);
   print_values "doubled" (Context.get_values ctx doubled.value);
   print_values "shifted" (Context.get_values ctx shifted.value);

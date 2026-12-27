@@ -40,11 +40,16 @@ let () =
       (* id=2 *)
       let sum = NTDSL.add t_return t_int () in
       let result = NTDSL.add sum t_float () in
-      Train.set_materialized t_return.value;
-      Train.set_materialized t_int.value;
-      Train.set_materialized t_float.value;
-      Train.set_materialized result.value;
-      let _ctx = Train.forward_once ctx result in
+      let _ctx =
+        Train.forward_once
+          ~requests:
+            [
+              (t_return.value, Ir.Tnode.Materialize);
+              (t_int.value, Ir.Tnode.Materialize);
+              (t_float.value, Ir.Tnode.Materialize);
+            ]
+          ctx result
+      in
       print_code_name "return" t_return.value;
       print_code_name "int" t_int.value;
       print_code_name "float" t_float.value);
@@ -57,10 +62,11 @@ let () =
       let t_log = mk "log" in
       (* id=1 *)
       let result2 = NTDSL.add t_exp t_log () in
-      Train.set_materialized t_exp.value;
-      Train.set_materialized t_log.value;
-      Train.set_materialized result2.value;
-      let _ctx2 = Train.forward_once ctx2 result2 in
+      let _ctx2 =
+        Train.forward_once
+          ~requests:[ (t_exp.value, Ir.Tnode.Materialize); (t_log.value, Ir.Tnode.Materialize) ]
+          ctx2 result2
+      in
       print_code_name "exp" t_exp.value;
       print_code_name "log" t_log.value);
 
@@ -89,16 +95,25 @@ let () =
       let a = mk "a" and b = mk "b" in
       (* Keep the call opaque to constant folding: the identifier collision needs an actual call in
          the kernel, not just a node with the right label. *)
-      List.iter [ a; b ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
       let t_tanh = NTDSL.tanh (NTDSL.add a b ()) () in
       let bf_a = mk "bfloat16_to_single" in
       let bf_b = mk "single_to_bfloat16" in
       let bf_sum = NTDSL.add bf_a bf_b () in
       List.iter [ bf_a; bf_b; bf_sum ] ~f:(fun t -> Tn.update_prec t.Tensor.value Ir.Ops.bfloat16);
       let result3 = NTDSL.add t_tanh bf_sum () in
-      List.iter [ t_tanh; bf_a; bf_b; bf_sum; result3 ] ~f:(fun t ->
-          Train.set_materialized t.Tensor.value);
-      let ctx3, routine = Train.to_routine ctx3 Train.IDX.empty (Train.forward result3) in
+      let ctx3, routine =
+        Train.to_routine
+          ~requests:
+            [
+              (a.value, Ir.Tnode.Materialize);
+              (b.value, Ir.Tnode.Materialize);
+              (t_tanh.value, Ir.Tnode.Materialize);
+              (bf_a.value, Ir.Tnode.Materialize);
+              (bf_b.value, Ir.Tnode.Materialize);
+              (bf_sum.value, Ir.Tnode.Materialize);
+            ]
+          ctx3 Train.IDX.empty (Train.forward result3)
+      in
       let _ctx3 = Context.run ctx3 routine in
       let call = if String.equal (Context.backend_name ctx3) "metal" then "tanh(" else "tanhf(" in
       Generated.assert_emits ~routine:routine.name ~contains:call "backend builtin call is emitted";

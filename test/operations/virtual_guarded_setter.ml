@@ -63,7 +63,7 @@ let case_guarded_rmw () =
   and a = mk "grmw_a"
   and x = mk "grmw_x"
   and out = mk "grmw_out" in
-  List.iter [ flag; a; out ] ~f:materialize;
+  let requests = List.concat_map [ flag; a; out ] ~f:stored in
   let s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -73,7 +73,7 @@ let case_guarded_rmw () =
             (loop_n s n (set x [| iter s |] (add (get x [| iter s |]) (get a [| iter s |])))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  let o = optimize ~name:"vgs_rmw" llc in
+  let o = optimize ~requests ~name:"vgs_rmw" llc in
   p "guarded RMW: candidate rejected (stays non-virtual)" (known_non_virtual o x);
   p "guarded RMW: the consumer reads the candidate through a buffer" (count_get o x >= 1);
   p "guarded RMW: the guard survives in the emitted code" (count_if o >= 1);
@@ -83,7 +83,7 @@ let case_guarded_rmw () =
   p "guarded RMW: flag on applies the update" (close on avals);
   let moff, mon =
     run_both
-      (optimize ~materialized:[ x ] ~name:"vgs_rmw_mat" llc)
+      (optimize ~requests ~materialized:[ x ] ~name:"vgs_rmw_mat" llc)
       ~name:"vgs_rmw_mat" ~flag ~seed:((x, x_prefill) :: seed) ~out
   in
   p "guarded RMW: agrees with the materialized arm at both flag values"
@@ -97,7 +97,7 @@ let case_guarded_rmw () =
    does not reach. *)
 let case_guarded_reset () =
   let flag = mk ~dims:[| 1 |] "grst_flag" and x = mk "grst_x" and out = mk "grst_out" in
-  List.iter [ flag; out ] ~f:materialize;
+  let requests = stored flag @ stored out in
   let s = sym () and t = sym () in
   let llc =
     seq
@@ -106,7 +106,7 @@ let case_guarded_reset () =
          (if_ (get flag [| fixed 0 |]) (zero x))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  let o = optimize ~name:"vgs_reset" llc in
+  let o = optimize ~requests ~name:"vgs_reset" llc in
   p "guarded reset: candidate rejected (stays non-virtual)" (known_non_virtual o x);
   p "guarded reset: the consumer reads the candidate through a buffer" (count_get o x >= 1);
   p "guarded reset: the guard survives in the emitted code" (count_if o >= 1);
@@ -117,7 +117,7 @@ let case_guarded_reset () =
   p "guarded reset: flag on applies the reset" (close on (Array.create ~len:n 0.));
   let moff, mon =
     run_both
-      (optimize ~materialized:[ x ] ~name:"vgs_reset_mat" llc)
+      (optimize ~requests ~materialized:[ x ] ~name:"vgs_reset_mat" llc)
       ~name:"vgs_reset_mat" ~flag ~seed ~out
   in
   p "guarded reset: agrees with the materialized arm at both flag values"
@@ -130,7 +130,7 @@ let case_guarded_reset () =
    enclosing case onto the documented contract rather than inventing a new one. *)
 let case_interior_guard () =
   let mask = mk "gint_mask" and x = mk "gint_x" and out = mk "gint_out" in
-  List.iter [ mask; out ] ~f:materialize;
+  let requests = stored mask @ stored out in
   let s = sym () and t = sym () in
   let llc =
     seq (zero x)
@@ -138,7 +138,7 @@ let case_interior_guard () =
          (loop_n s n (if_ (get mask [| iter s |]) (set x [| iter s |] (tick s))))
          (loop_n t n (set out [| iter t |] (get x [| iter t |]))))
   in
-  let o = optimize ~name:"vgs_interior" llc in
+  let o = optimize ~requests ~name:"vgs_interior" llc in
   p "interior guard: candidate rejected (stays non-virtual)" (known_non_virtual o x);
   p "interior guard: the consumer reads the candidate through a buffer" (count_get o x >= 1);
   (* Odd cells masked in, even cells masked out: a per-cell mask discriminates in a way a uniform
@@ -149,7 +149,7 @@ let case_interior_guard () =
   let got = execute ~name:"vgs_interior" o ~seed ~read:[ out ] in
   let mat =
     execute ~name:"vgs_interior_mat"
-      (optimize ~materialized:[ x ] ~name:"vgs_interior_mat" llc)
+      (optimize ~requests ~materialized:[ x ] ~name:"vgs_interior_mat" llc)
       ~seed:((x, x_prefill) :: seed) ~read:[ out ]
   in
   p "interior guard: only the masked-in cells carry the write" (same got [ expected ]);

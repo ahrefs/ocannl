@@ -7,6 +7,21 @@ open Stdio
 
     Uses sin of concatenated tensor to show both forward and backward pass. *)
 
+let stored_result_and_grads result inputs =
+  let stored tn = [ (tn, Ir.Tnode.Materialize); (tn, Ir.Tnode.Observe) ] in
+  stored result.Tensor.value
+  @ List.concat_map inputs ~f:(fun t -> stored (Option.value_exn ~here:[%here] t.Tensor.diff).grad)
+
+(* Each fixture concatenates consecutive integers from 1 through n. *)
+let check_loss ctx label ~n loss =
+  let expected =
+    List.sum (module Float) (List.range 1 (n + 1)) ~f:(fun i -> Float.sin (Float.of_int i))
+  in
+  let actual = (Context.get_values ctx loss.Tensor.value).(0) in
+  eprintf "%s loss %.9g, expected %.9g (not part of the golden)\n%!" label actual expected;
+  (* Allow a few f32 ulps per sine and per addition of at most seven unit-bounded terms. *)
+  Verdict.p (label ^ " loss matches the sum of sines") Float.(abs (actual - expected) <= 1e-5)
+
 let () =
   printf "=== Concatenation Forward and Backprop Graph Test ===\n\n%!";
   Tensor.unsafe_reinitialize ();
@@ -29,14 +44,12 @@ let () =
 
   let ctx = Context.auto () in
 
-  (* Set tensors as hosted to enable printing *)
-  Train.set_materialized loss.value;
-  Train.set_materialized result.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] x2.diff).grad;
-
   (* Run forward and backward pass *)
-  ignore (Train.update_once ~output_cd_file:false ctx loss);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads result [ x1; x2 ])
+      ~output_cd_file:false ctx loss
+  in
 
   printf "--- Input tensors ---\n%!";
   printf "x1 = [1.0, 2.0, 3.0] (dim 3)\n%!";
@@ -47,7 +60,7 @@ let () =
 
   printf "\n--- Backward pass: gradients ---\n%!";
   printf "Loss (sum of all sin values):\n%!";
-  Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx loss;
+  check_loss ctx "two-way" ~n:5 loss;
 
   printf "\nGradient of x1 (cos of original values):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x1;
@@ -78,15 +91,12 @@ let () =
 
   let ctx3 = Context.auto () in
 
-  (* Set tensors as hosted to enable printing *)
-  Train.set_materialized loss3.value;
-  Train.set_materialized result3.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x1_3.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] x2_3.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] x3_3.diff).grad;
-
   (* Run forward and backward pass *)
-  ignore (Train.update_once ~output_cd_file:false ctx3 loss3);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads result3 [ x1_3; x2_3; x3_3 ])
+      ~output_cd_file:false ctx3 loss3
+  in
 
   printf "--- Input tensors ---\n%!";
   printf "x1_3 = [1.0, 2.0] (dim 2)\n%!";
@@ -98,7 +108,7 @@ let () =
 
   printf "\n--- Backward pass: gradients ---\n%!";
   printf "Loss (sum of all sin values):\n%!";
-  Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx loss3;
+  check_loss ctx "three-way" ~n:7 loss3;
 
   printf "\nGradient of x1_3 (cos of original values):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x1_3;
@@ -129,42 +139,33 @@ let () =
 
   let ctx_u = Context.auto () in
 
-  Train.set_materialized loss_u.value;
-  Train.set_materialized result_u.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x1_u.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] x2_u.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] x3_u.diff).grad;
+  (match
+     Train.update_once
+       ~requests:(stored_result_and_grads result_u [ x1_u; x2_u; x3_u ])
+       ~output_cd_file:false ctx_u loss_u
+   with
+  | exception exn -> printf "ERROR: %s\n%!" (Exn.to_string exn)
+  | ctx ->
+      printf "--- Input tensors ---\n%!";
+      printf "x1_u = [1.0, 2.0] (dim 2)\n%!";
+      printf "x2_u = [3.0] (dim 1)\n%!";
+      printf "x3_u = [4.0, 5.0] (dim 2)\n%!";
+      printf "\n--- Forward pass: sin((x1_u, x2_u, x3_u) ++^ \"a; b; c => a^b^c\") ---\n%!";
+      printf "Concatenated result (after sin):\n%!";
+      Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx result_u;
 
-  let update_ok =
-    try
-      ignore (Train.update_once ~output_cd_file:false ctx_u loss_u);
-      true
-    with exn ->
-      printf "ERROR: %s\n%!" (Exn.to_string exn);
-      false
-  in
+      printf "\n--- Backward pass: gradients ---\n%!";
+      printf "Loss (sum of all sin values):\n%!";
+      check_loss ctx "unit axis" ~n:5 loss_u;
 
-  if update_ok then (
-    printf "--- Input tensors ---\n%!";
-    printf "x1_u = [1.0, 2.0] (dim 2)\n%!";
-    printf "x2_u = [3.0] (dim 1)\n%!";
-    printf "x3_u = [4.0, 5.0] (dim 2)\n%!";
-    printf "\n--- Forward pass: sin((x1_u, x2_u, x3_u) ++^ \"a; b; c => a^b^c\") ---\n%!";
-    printf "Concatenated result (after sin):\n%!";
-    Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx result_u;
+      printf "\nGradient of x1_u (cos of original values):\n%!";
+      Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x1_u;
 
-    printf "\n--- Backward pass: gradients ---\n%!";
-    printf "Loss (sum of all sin values):\n%!";
-    Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx loss_u;
+      printf "\nGradient of x2_u:\n%!";
+      Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x2_u;
 
-    printf "\nGradient of x1_u (cos of original values):\n%!";
-    Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x1_u;
-
-    printf "\nGradient of x2_u:\n%!";
-    Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x2_u;
-
-    printf "\nGradient of x3_u:\n%!";
-    Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x3_u);
+      printf "\nGradient of x3_u:\n%!";
+      Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx x3_u);
 
   printf "\n=== Nested Concatenation Test ===\n\n%!";
   (* Concatenate results of concatenations: (a^b)^c *)
@@ -188,13 +189,11 @@ let () =
 
   let ctx_n = Context.auto () in
 
-  Train.set_materialized loss_n.value;
-  Train.set_materialized nested.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] n1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] n2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] n3.diff).grad;
-
-  ignore (Train.update_once ~output_cd_file:false ctx_n loss_n);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads nested [ n1; n2; n3 ])
+      ~output_cd_file:false ctx_n loss_n
+  in
 
   printf "--- Input tensors ---\n%!";
   printf "n1 = [1.0, 2.0] (dim 2)\n%!";
@@ -206,7 +205,7 @@ let () =
 
   printf "\n--- Backward pass: gradients ---\n%!";
   printf "Loss:\n%!";
-  Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx loss_n;
+  check_loss ctx "nested" ~n:7 loss_n;
 
   printf "\nGradient of n1:\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx n1;
@@ -237,13 +236,11 @@ let () =
 
   let ctx_b1 = Context.auto () in
 
-  Train.set_materialized loss_b1.value;
-  Train.set_materialized result_b1.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] b1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] b3.diff).grad;
-
-  ignore (Train.update_once ~output_cd_file:false ctx_b1 loss_b1);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads result_b1 [ b1; b2; b3 ])
+      ~output_cd_file:false ctx_b1 loss_b1
+  in
 
   printf "--- Input tensors ---\n%!";
   printf "b1 = [1.0] (dim 1)\n%!";
@@ -283,13 +280,11 @@ let () =
 
   let ctx_l = Context.auto () in
 
-  Train.set_materialized loss_l.value;
-  Train.set_materialized result_l.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] l1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] l2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] l3.diff).grad;
-
-  ignore (Train.update_once ~output_cd_file:false ctx_l loss_l);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads result_l [ l1; l2; l3 ])
+      ~output_cd_file:false ctx_l loss_l
+  in
 
   printf "--- Input tensors ---\n%!";
   printf "l1 = [1.0, 2.0] (dim 2)\n%!";

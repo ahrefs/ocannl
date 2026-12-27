@@ -97,7 +97,6 @@ let () =
     let ctx = Context.cpu () in
     let%op filler = embed_self_id () in
     let%op hey = embed_self_id () in
-    Train.set_materialized hey.value;
     let ctx = Train.forward_once ctx hey in
     ignore filler;
     (Context.get_values ctx hey.value).(0)

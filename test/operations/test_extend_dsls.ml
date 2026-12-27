@@ -87,11 +87,16 @@ let () =
       ("NTDSL effectful-base power", ntdsl_counted);
     ]
   in
-  List.iter cases ~f:(fun (_, t) -> Ocannl.Train.set_materialized t.Tensor.value);
   let combined =
     List.reduce_exn (List.map cases ~f:(fun (_, t) -> t)) ~f:(fun a b -> TDSL.O.(a + b))
   in
-  let ctx = Ocannl.Train.forward_once (Context.cpu ()) combined in
+  let ctx =
+    Ocannl.Train.forward_once
+      ~requests:
+        (List.concat_map cases ~f:(fun (_, t) ->
+             [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ]))
+      (Context.cpu ()) combined
+  in
   List.iter cases ~f:(fun (name, t) ->
       pf "%s computes the squares" name
         (Array.equal Float.equal (Context.get_values ctx t.Tensor.value) squares))
@@ -281,13 +286,22 @@ module Extended_inherited_labels = struct
       (Sexp.equal (label_sexp nte) (expected_sexp [ "nterm" ]));
     p "NTDSL chained %%extend_dsls operator forwards ?node_label"
       (Sexp.equal (label_sexp ncc) (expected_sexp [ "+"; "nchain" ]));
-    Ocannl.Train.set_materialized c.Tensor.value;
-    Ocannl.Train.set_materialized ra.Tensor.value;
-    Ocannl.Train.set_materialized ce.Tensor.value;
-    Ocannl.Train.set_materialized cc.Tensor.value;
-    Ocannl.Train.set_materialized c_shadow_chain.Tensor.value;
     let ctx =
-      Ocannl.Train.forward_once (Context.cpu ())
+      Ocannl.Train.forward_once
+        ~requests:
+          [
+            (c.value, Ir.Tnode.Materialize);
+            (ra.value, Ir.Tnode.Materialize);
+            (ce.value, Ir.Tnode.Materialize);
+            (cc.value, Ir.Tnode.Materialize);
+            (c_shadow_chain.value, Ir.Tnode.Materialize);
+            (c.value, Ir.Tnode.Observe);
+            (ra.value, Ir.Tnode.Observe);
+            (ce.value, Ir.Tnode.Observe);
+            (cc.value, Ir.Tnode.Observe);
+            (c_shadow_chain.value, Ir.Tnode.Observe);
+          ]
+        (Context.cpu ())
         (TDSL.O.( + ) (TDSL.O.( + ) (TDSL.O.( + ) c ra) (TDSL.O.( + ) ce cc)) c_shadow_chain)
     in
     p "plain %%extend_dsls operator computes expected sum"

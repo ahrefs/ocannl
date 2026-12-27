@@ -21,7 +21,6 @@ let () =
   let a = make_tensor ~input_dims:[ 3 ] ~output_dims:[ 2 ] "a" [| 1.0; 2.0; 3.0; 4.0; 5.0; 6.0 |] in
   let b = make_tensor ~input_dims:[ 1 ] ~output_dims:[ 3 ] "b" [| 1.0; 0.0; 1.0 |] in
   let%cd fwd = { c } =:+ a * b ~logic:"@" in
-  Train.set_materialized c.value;
   let ctx, routine = Train.to_routine ctx Train.IDX.empty fwd in
   Train.run ctx routine;
   let vals = Context.get_values ctx c.value in

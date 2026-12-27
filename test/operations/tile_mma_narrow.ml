@@ -350,8 +350,7 @@ let () =
   let twin_at prec (m : Tensor.t) =
     let t = Operation.cast ~grad_spec:Tensor.Prohibit_grad m () in
     Tn.update_prec t.Tensor.value prec;
-    Train.set_virtual t.Tensor.value;
-    t
+    Tensor.with_forward_requests [ (t.Tensor.value, Tn.Require_virtual) ] t
   in
   let matmul a_cell b_cell =
     Array.init (n * n) ~f:(fun flat ->
@@ -526,8 +525,7 @@ let () =
     let twin (m : Tensor.t) =
       let t = Operation.cast ~grad_spec:Tensor.Prohibit_grad m () in
       Tn.update_prec t.Tensor.value Ir.Ops.half;
-      Train.set_virtual t.Tensor.value;
-      t
+      Tensor.with_forward_requests [ (t.Tensor.value, Tn.Require_virtual) ] t
     in
     let a = twin (master "ma_tuned" a_base) and b = twin (master "mb_tuned" b_base) in
     let%op c = a * b in

@@ -16,7 +16,7 @@ let () =
   let source = node "vdc_source" in
   let candidate = node "vdc_candidate" in
   let output = node "vdc_output" in
-  Ll_test.materialize output;
+  let requests = Ll_test.stored output in
   (* Setter first, reader second: without the seam, cleanup can commit [candidate] Virtual and drop
      its setter before its read asks for Never_virtual -- the order-dependent collision #805 is
      about. The source read also proves the positive path checks inside the inlined scope body. *)
@@ -26,7 +26,7 @@ let () =
       (Ll_test.set_at output (Ll_test.fixed 0) (Ll_test.get candidate [| Ll_test.fixed 0 |]))
   in
 
-  let undecided_ctx = LL.empty_optimize_ctx () in
+  let undecided_ctx = Ll_test.admit ~requests (LL.empty_optimize_ctx ()) in
   let rejection =
     match LL.validate_virtualization_decision_coverage undecided_ctx.LL.placements program with
     | () -> None
@@ -45,7 +45,7 @@ let () =
   p "the seam refusal states the missing decision" (says "no virtualization decision");
   p "the seam refusal states which reads carry the obligation" (says "Get / Get_dynamic");
 
-  let optimized = Ll_test.optimize ~materialized:[ output ] ~name:"vdc_normal" program in
+  let optimized = Ll_test.optimize ~requests ~materialized:[ output ] ~name:"vdc_normal" program in
   p "normal optimization virtualizes the producer" (Ll_test.known_virtual optimized candidate);
   p "normal optimization replaces the candidate read" (Ll_test.count_get optimized candidate = 0);
   p "normal optimization decides the source read nested in the inlined body"
@@ -53,8 +53,9 @@ let () =
 
   (* Before cleanup, the candidate already has a virtual decision and its setter is gone. Inject the
      surviving read at the post-virtualization boundary. *)
-  let committed = LL.empty_optimize_ctx () in
-  Ll_test.virtualize candidate;
+  let committed =
+    Ll_test.admit ~requests:(Ll_test.inlined candidate @ requests) (LL.empty_optimize_ctx ())
+  in
   let placement = Tn.Placements.debug committed.placements candidate in
   let residual =
     Ll_test.set_at output (Ll_test.fixed 0) (Ll_test.get candidate [| Ll_test.fixed 0 |])

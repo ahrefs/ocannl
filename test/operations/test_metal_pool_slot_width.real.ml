@@ -36,7 +36,6 @@ let () =
   Generated.init ~backend_name:"metal";
   let ctx = Context.metal () in
   let sum = TDSL.O.(make_const "a" 1. + make_const "b" 2.) in
-  Train.set_materialized sum.Tensor.value;
   let ctx, routine = Context.compile ~name:"mpsw_sum" ctx (Train.forward sum) Ir.Indexing.Empty in
   let (_ : Context.t) = Context.run ctx routine in
   let src = Generated.read "mpsw_sum" in

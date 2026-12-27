@@ -12,6 +12,9 @@ let () =
   Tn.update_prec b.value Ir.Ops.half;
   Tn.update_prec d.value Ir.Ops.bfloat16;
   (* Even when the default precision is single, c is bfloat16 and a is half. *)
-  Ocannl.Train.set_materialized d.value;
-  let ctx = Ocannl.Train.forward_once ctx d in
+  let ctx =
+    Ocannl.Train.forward_once
+      ~requests:(Set.to_list d.forward.embedded_nodes |> List.map ~f:(fun tn -> (tn, Tn.Observe)))
+      ctx d
+  in
   Train.printf_tree ctx d

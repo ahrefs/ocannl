@@ -8,6 +8,11 @@ open Stdio
    concat). - Computed-number expressions like [Float.sin 1.0; 2.0] are reclassified as block
    tensors (accepted compatibility break; such patterns don't exist in the project). *)
 
+let stored_result_and_grads result inputs =
+  let stored tn = [ (tn, Ir.Tnode.Materialize); (tn, Ir.Tnode.Observe) ] in
+  stored result.Tensor.value
+  @ List.concat_map inputs ~f:(fun t -> stored (Option.value_exn ~here:[%here] t.Tensor.diff).grad)
+
 let () =
   printf "=== Block Tensor Literal Tests ===\n\n%!";
   Tensor.unsafe_reinitialize ();
@@ -24,7 +29,6 @@ let () =
   in
   let%op stacked = [ x1; x2 ] in
   let ctx = Context.auto () in
-  Train.set_materialized stacked.value;
   let ctx = Train.forward_once ctx stacked in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx stacked;
 
@@ -39,14 +43,12 @@ let () =
       ~output_dims:[ 2 ] ()
   in
   let%op batched = [| x3; x4 |] in
-  Train.set_materialized batched.value;
   let ctx = Train.forward_once ctx batched in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx batched;
 
   (* --- Test 3: Tuple — input axis stacking (x1, x2) --- *)
   printf "\n--- Test 3: Tuple input axis (x1, x2) ---\n%!";
   let%op input_stack = (x1, x2) in
-  Train.set_materialized input_stack.value;
   let ctx = Train.forward_once ctx input_stack in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx input_stack;
 
@@ -57,7 +59,6 @@ let () =
       ~output_dims:[ 3 ] ()
   in
   let%op triple = [ x1; x2; x5 ] in
-  Train.set_materialized triple.value;
   let ctx = Train.forward_once ctx triple in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx triple;
 
@@ -66,7 +67,6 @@ let () =
      axes 2; 2; 3 (two fresh size-2 stack axes ahead of the operand's 3). *)
   printf "\n--- Test 5: Nested [[x1; x2]; [x1; x2]] ---\n%!";
   let%op nested = [ [ x1; x2 ]; [ x1; x2 ] ] in
-  Train.set_materialized nested.value;
   let ctx = Train.forward_once ctx nested in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx nested;
 
@@ -74,7 +74,6 @@ let () =
      [x1; x2]]] reproduces the nested literal at depth 3: output axes 2; 2; 2; 3. *)
   printf "\n--- Test 5b: Deeper nest [[[..]]] (3 levels) ---\n%!";
   let%op nested3 = [ [ [ x1; x2 ]; [ x1; x2 ] ]; [ [ x1; x2 ]; [ x1; x2 ] ] ] in
-  Train.set_materialized nested3.value;
   let ctx = Train.forward_once ctx nested3 in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx nested3;
 
@@ -86,7 +85,6 @@ let () =
      level). *)
   printf "\n--- Test 5c: Cross-kind output/input [ (x1, x2); (x1, x2) ] ---\n%!";
   let%op cross = [ (x1, x2); (x1, x2) ] in
-  Train.set_materialized cross.value;
   let ctx = Train.forward_once ctx cross in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx cross;
 
@@ -95,7 +93,6 @@ let () =
      output axes 2; 3. *)
   printf "\n--- Test 5c2: Cross-kind batch/output [| [x1; x2]; [x1; x2] |] ---\n%!";
   let%op cross_b = [| [ x1; x2 ]; [ x1; x2 ] |] in
-  Train.set_materialized cross_b.value;
   let ctx = Train.forward_once ctx cross_b in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx cross_b;
 
@@ -107,7 +104,6 @@ let () =
      corresponding three-way nested ndarray literal would produce. *)
   printf "\n--- Test 5c3: Three-way [| [ (x1, x2); (x1, x2) ]; ... |] ---\n%!";
   let%op cross3 = [| [ (x1, x2); (x1, x2) ]; [ (x1, x2); (x1, x2) ] |] in
-  Train.set_materialized cross3.value;
   let ctx = Train.forward_once ctx cross3 in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx cross3;
 
@@ -117,7 +113,6 @@ let () =
      than erroring or auto-unsqueezing. *)
   printf "\n--- Test 5d: Mixed-rank [[x1; x2]; {c}] ---\n%!";
   let%op mixed = [ [ x1; x2 ]; { c } ] in
-  Train.set_materialized mixed.value;
   let ctx = Train.forward_once ctx mixed in
   printf "mixed (shape 2; 2; 3):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx mixed;
@@ -148,7 +143,6 @@ let () =
       ~batch_dims:[] ~input_dims:[] ~output_dims:[ 7 ] ()
   in
   let%op concat_resid = (a_e, b_e, { c_e }) ++^ "ii; jj; kk => ii^jj^kk" + fixed7 in
-  Train.set_materialized concat_resid.value;
   let ctx = Train.forward_once ctx concat_resid in
   printf "concat_resid (output axis 7 = 2 + 3 + kk, so kk inferred = 2):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx concat_resid;
@@ -181,7 +175,6 @@ let () =
       ~batch_dims:[] ~input_dims:[] ~output_dims:[ 7 ] ()
   in
   let%op concat_mc = (a_mc, b_mc, c_mc) ++^ "ii; mm; kk => ii^mm^kk" + fixed7_mc in
-  Train.set_materialized concat_mc.value;
   let ctx = Train.forward_once ctx concat_mc in
   (let vals = Context.get_values ctx concat_mc.value in
    printf "concat_mc exact (expected 10 20 30 40 50 60 70):";
@@ -204,7 +197,6 @@ let () =
       ~input_dims:[] ~output_dims:[ 5 ] ()
   in
   let%op concat_2c = fixed5 + ((pf1, pf2) ++^ "ii; jj => ii^jj") in
-  Train.set_materialized concat_2c.value;
   let ctx = Train.forward_once ctx concat_2c in
   printf "concat_2c (Dim on LHS; expected 1.0 2.0 3.0 4.0 5.0):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx concat_2c;
@@ -235,7 +227,6 @@ let () =
   let%op bc_g = (ng2, ng3) ++^ "jj; kk => jj^kk" in
   let%op nested_concat = (ng1, bc_g) ++^ "ii; jjkk => ii^jjkk" in
   let%op nested_dim = nested_concat + fixed7g in
-  Train.set_materialized nested_dim.value;
   let ctx = Train.forward_once ctx nested_dim in
   printf "nested_dim (nested (2+(3+2)) + Dim; expected 1.0 2.0 3.0 4.0 5.0 6.0 7.0):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx nested_dim;
@@ -267,12 +258,11 @@ let () =
   in
   let%op concat_g = (q1, q2, q3) ++^ "ii; jj; kk => ii^jj^kk" + fixed7h in
   let%op loss_g = concat_g ++ "...|... => |->0" in
-  Train.set_materialized loss_g.value;
-  Train.set_materialized concat_g.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] q1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] q2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] q3.diff).grad;
-  let ctx = Train.update_once ~output_cd_file:false ctx loss_g in
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads concat_g [ q1; q2; q3 ])
+      ~output_cd_file:false ctx loss_g
+  in
   printf "concat_g forward (expected 1.0 2.0 3.0 4.0 5.0 6.0 7.0):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx concat_g;
   (let vals = Context.get_values ctx concat_g.value in
@@ -322,7 +312,6 @@ let () =
   let%op glb_result =
     (r1, r2, r3) ++^ "ii; jj; kk => ii^jj^kk" + ((s1, s2, s3) ++^ "pp; qq; rr => pp^qq^rr")
   in
-  Train.set_materialized glb_result.value;
   let ctx = Train.forward_once ctx glb_result in
   printf "glb_result (AC1 GLB-merge; expected 11.0 22.0 33.0 44.0 55.0 66.0 77.0):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx glb_result;
@@ -334,7 +323,6 @@ let () =
   (* --- Test 6: Single element [x1] — unsqueeze --- *)
   printf "\n--- Test 6: Single element [x1] ---\n%!";
   let%op unsqueezed = [ x1 ] in
-  Train.set_materialized unsqueezed.value;
   let ctx = Train.forward_once ctx unsqueezed in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx unsqueezed;
 
@@ -350,11 +338,11 @@ let () =
   in
   let%op grad_result = sin [ g1; g2 ] in
   let%op loss = grad_result ++ "...|... => |->0" in
-  Train.set_materialized loss.value;
-  Train.set_materialized grad_result.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] g1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] g2.diff).grad;
-  ignore (Train.update_once ~output_cd_file:false ctx loss);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads grad_result [ g1; g2 ])
+      ~output_cd_file:false ctx loss
+  in
 
   printf "grad_result (sin of stacked):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx grad_result;
@@ -379,12 +367,11 @@ let () =
   in
   let%op grad3_result = sin [ h1; h2; h3 ] in
   let%op loss3 = grad3_result ++ "...|... => |->0" in
-  Train.set_materialized loss3.value;
-  Train.set_materialized grad3_result.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] h1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] h2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] h3.diff).grad;
-  ignore (Train.update_once ~output_cd_file:false ctx loss3);
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads grad3_result [ h1; h2; h3 ])
+      ~output_cd_file:false ctx loss3
+  in
 
   printf "grad3_result (sin of 3-way stacked):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx grad3_result;
@@ -417,13 +404,11 @@ let () =
   in
   let%op grad_nested = sin [ [ n1; n2 ]; [ n3; n4 ] ] in
   let%op loss_nested = grad_nested ++ "...|... => |->0" in
-  Train.set_materialized loss_nested.value;
-  Train.set_materialized grad_nested.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] n1.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] n2.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] n3.diff).grad;
-  Train.set_materialized (Option.value_exn ~here:[%here] n4.diff).grad;
-  let ctx = Train.update_once ~output_cd_file:false ctx loss_nested in
+  let ctx =
+    Train.update_once
+      ~requests:(stored_result_and_grads grad_nested [ n1; n2; n3; n4 ])
+      ~output_cd_file:false ctx loss_nested
+  in
   printf "grad_nested (sin of nested stacked):\n%!";
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx grad_nested;
   printf "\nGradient of n1 (should be cos of [0.2; 0.4] = [0.980; 0.921]):\n%!";
@@ -434,21 +419,18 @@ let () =
   (* --- Test 9: ndarray constant tuple (1.0, 2.0) — must NOT become block tensor --- *)
   printf "\n--- Test 9: ndarray constant tuple (1.0, 2.0) ---\n%!";
   let%op nd_tuple = (1.0, 2.0) in
-  Train.set_materialized nd_tuple.value;
   let ctx = Train.forward_once ctx nd_tuple in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx nd_tuple;
 
   (* --- Test 10: ndarray constant list [1.0; 2.0; 3.0] --- *)
   printf "\n--- Test 10: ndarray constant list [1.0; 2.0; 3.0] ---\n%!";
   let%op nd_list = [ 1.0; 2.0; 3.0 ] in
-  Train.set_materialized nd_list.value;
   let ctx = Train.forward_once ctx nd_list in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx nd_list;
 
   (* --- Test 11: ndarray constant array [|1.0; 2.0|] --- *)
   printf "\n--- Test 11: ndarray constant array [|1.0; 2.0|] ---\n%!";
   let%op nd_array = [| 1.0; 2.0 |] in
-  Train.set_materialized nd_array.value;
   let ctx = Train.forward_once ctx nd_array in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx nd_array;
 
@@ -457,7 +439,6 @@ let () =
      OCaml tuple, not a block tensor.  Wrapping in sin produces a root tensor. *)
   printf "\n--- Test 12: Tuple in apply preserved ---\n%!";
   let%op preserved_tuple = sin ([%oc fst] (x1, x2)) in
-  Train.set_materialized preserved_tuple.value;
   let ctx = Train.forward_once ctx preserved_tuple in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx preserved_tuple;
 
@@ -473,7 +454,6 @@ let () =
       ~input_dims:[ 2 ] ~output_dims:[ 2 ] ()
   in
   let%op stacked_mat = [ m1; m2 ] in
-  Train.set_materialized stacked_mat.value;
   let ctx = Train.forward_once ctx stacked_mat in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx stacked_mat;
 
@@ -482,7 +462,6 @@ let () =
      explicit call to the named operation rather than the [x1; x2] desugaring. *)
   printf "\n--- Test 14: Callable TDSL.O.stack `Output [| x1; x2 |] ---\n%!";
   let called_stack = TDSL.O.stack `Output [| x1; x2 |] in
-  Train.set_materialized called_stack.value;
   let ctx = Train.forward_once ctx called_stack in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx called_stack;
 
@@ -503,7 +482,6 @@ let () =
      this would not even compile (no [+] for Tensor.t). *)
   printf "\n--- Test 16: Tuple arg element translated ([%%oc fst] (x1 + x2, x1)) ---\n%!";
   let%op tuple_elem_translated = sin ([%oc fst] (x1 + x2, x1)) in
-  Train.set_materialized tuple_elem_translated.value;
   let ctx = Train.forward_once ctx tuple_elem_translated in
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ~style:`Default ctx
     tuple_elem_translated;

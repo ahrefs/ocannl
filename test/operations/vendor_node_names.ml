@@ -54,8 +54,11 @@ let sum_beside_plain name =
   let ctx = Context.auto () in
   let named = input ~scale:1 name and plain = input ~scale:100 "plain" in
   let total = NTDSL.add named plain () in
-  List.iter [ named; plain; total ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  match Train.forward_once ctx total with
+  match
+    Train.forward_once
+      ~requests:[ (named.value, Ir.Tnode.Materialize); (plain.value, Ir.Tnode.Materialize) ]
+      ctx total
+  with
   | ctx -> Ok (Context.get_values ctx total.value)
   | exception e -> Error (Stdlib.Printexc.to_string e)
 
@@ -93,8 +96,11 @@ let () =
       let rng = NTDSL.threefry4x32 (NTDSL.bits 7L) (NTDSL.bits 9L) () in
       let draw = NTDSL.uint4x32_to_prec_uniform1 rng () in
       let total = NTDSL.add named (NTDSL.relu (NTDSL.neg draw ()) ()) () in
-      List.iter [ named; rng; total ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-      let ctx = Train.forward_once ctx total in
+      let ctx =
+        Train.forward_once
+          ~requests:[ (named.value, Ir.Tnode.Materialize); (rng.value, Ir.Tnode.Materialize) ]
+          ctx total
+      in
       Ok (Context.get_values ctx total.value)
     with e -> Error (Stdlib.Printexc.to_string e)
   in

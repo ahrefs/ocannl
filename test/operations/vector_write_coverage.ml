@@ -11,14 +11,15 @@ let build channels =
   Tensor.unsafe_reinitialize ();
   let r = TDSL.uniform () ~output_dims:[ channels; 1; 1 ] ~input_dims:[ 2 ] () in
   let%op y = 0.5 *. (r - 0.5) in
-  Ocannl.Train.set_materialized y.value;
   (r, y)
 
 let run channels ~materialized =
   let r, y = build channels in
-  if materialized then Ocannl.Train.set_materialized r.value;
   let ctx = Context.auto () in
-  let comp = Ocannl.Train.forward y in
+  let comp =
+    Ocannl.Train.forward y
+    |> Ir.Assignments.with_requests (if materialized then [ (r.value, Tn.Materialize) ] else [])
+  in
   let opt = Context.lowered_for_decisions ctx comp Ir.Indexing.Empty in
   let lowered = Context.lowered_transform_input opt in
   let delta = Context.link_delta ctx lowered (Ir.Low_level.Scheduled.whole lowered) in

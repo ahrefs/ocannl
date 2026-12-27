@@ -290,10 +290,11 @@ let convert ~name ~prec ~upload ~read_back patterns =
   Ir.Tnode.update_prec source.value prec;
   let counter = NTDSL.cast source ~label:[ label ] () in
   Ir.Tnode.update_prec counter.value Ir.Ops.uint4x32;
-  Train.set_materialized source.value;
-  Train.set_materialized counter.value;
   Generated.arm routine;
-  ctx := Train.forward_once !ctx counter;
+  ctx :=
+    Train.forward_once
+      ~requests:[ (source.value, Ir.Tnode.Materialize); (source.value, Ir.Tnode.Observe) ]
+      !ctx counter;
   let stored =
     let nd = Context.to_host !ctx source.value in
     match read_back nd with

@@ -339,7 +339,6 @@ let run ?(ops = ops) c ~first_id =
   let name = "umsv_" ^ c.label in
   let node = Ll_test.node_factory ~prec:c.prec ~first_id ~dims:[| n |] () in
   let input = node (name ^ "_in") and out = node ~dims:[| n * m |] (name ^ "_out") in
-  List.iter [ input; out ] ~f:Ll_test.materialize;
   let body =
     List.foldi ops ~init:LL.Noop ~f:(fun k acc (op, _, _, _) ->
         List.foldi inputs ~init:acc ~f:(fun i acc _ ->
@@ -348,7 +347,7 @@ let run ?(ops = ops) c ~first_id =
                  [| Ll_test.fixed ((k * n) + i) |]
                  (LL.Unop (op, (Ll_test.get input [| Ll_test.fixed i |], c.prec))))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored input @ Ll_test.stored out) ~name body in
   let half_tanh =
     Ops.equal_prec c.prec Ops.half
     && List.exists ops ~f:(fun (op, _, _, _) -> Ops.equal_unop op Tanh_approx)
@@ -379,14 +378,17 @@ let run_band () =
   let node = Ll_test.node_factory ~prec:Ops.single ~first_id:20400 ~dims:[| n |] () in
   let input = node (name ^ "_in") in
   let outs = List.map [ "log"; "log2" ] ~f:(fun op -> node (name ^ "_" ^ op)) in
-  List.iter (input :: outs) ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = [| Ll_test.iter i |] in
   let body =
     List.fold2_exn outs [ Ops.Log; Ops.Log2 ] ~init:LL.Noop ~f:(fun acc out op ->
         Ll_test.seq acc (Ll_test.set out at (LL.Unop (op, (Ll_test.get input at, Ops.single)))))
   in
-  let o = Ll_test.optimize ~name (Ll_test.loop_n i n body) in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map (input :: outs) ~f:Ll_test.stored)
+      ~name (Ll_test.loop_n i n body)
+  in
   Ll_test.execute ~name o
     ~seed:((input, Array.of_list band) :: List.map outs ~f:(fun out -> (out, Ll_test.blank n)))
     ~read:outs
@@ -425,7 +427,6 @@ let run_binary ?(binops = binops) c ~first_id =
   let name = "umsv_bin_" ^ c.label in
   let node = Ll_test.node_factory ~prec:c.prec ~first_id ~dims:[| n |] () in
   let lhs = node (name ^ "_lhs") and rhs = node (name ^ "_rhs") and out = node (name ^ "_out") in
-  List.iter [ lhs; rhs; out ] ~f:Ll_test.materialize;
   let body =
     List.foldi pairs ~init:LL.Noop ~f:(fun j acc (op, _, _, _, _) ->
         let at = [| Ll_test.fixed j |] in
@@ -433,7 +434,9 @@ let run_binary ?(binops = binops) c ~first_id =
           (Ll_test.set out at
              (LL.Binop (op, (Ll_test.get lhs at, c.prec), (Ll_test.get rhs at, c.prec)))))
   in
-  let o = Ll_test.optimize ~name body in
+  let o =
+    Ll_test.optimize ~requests:(List.concat_map [ lhs; rhs; out ] ~f:Ll_test.stored) ~name body
+  in
   let got =
     List.hd_exn
       (Ll_test.execute ~name o
@@ -466,7 +469,6 @@ let run_folded_fmod ?(binops = binops) c ~first_id =
   let n = List.length pairs in
   let kernel = "umsv_fold_" ^ c.label in
   let out = Ll_test.node_factory ~prec:c.prec ~first_id ~dims:[| n |] () (kernel ^ "_out") in
-  Ll_test.materialize out;
   let body =
     List.foldi pairs ~init:LL.Noop ~f:(fun j acc (x, y) ->
         Ll_test.seq acc
@@ -474,7 +476,7 @@ let run_folded_fmod ?(binops = binops) c ~first_id =
              [| Ll_test.fixed j |]
              (LL.Binop (Mod, (LL.Constant x, c.prec), (LL.Constant y, c.prec)))))
   in
-  let o = Ll_test.optimize ~name:kernel body in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored out) ~name:kernel body in
   let got =
     List.hd_exn (Ll_test.execute ~name:kernel o ~seed:[ (out, Ll_test.blank n) ] ~read:[ out ])
   in

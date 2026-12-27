@@ -15,12 +15,14 @@ let test_raw_dependency () =
   let%op l = d *. { f = [ -2 ] } in
   let grad = Train.grad_update l in
   let%op learning_rate = 0.1 in
-  Train.every_non_literal_materialized l;
-  Train.every_non_literal_materialized learning_rate;
   let sgd = Train.sgd_update ~learning_rate l in
   let ctx = Train.init_params ctx IDX.empty l in
-  let grad_ctx, grad_routine = Train.to_routine ctx IDX.empty grad in
-  let _, sgd_routine = Train.to_routine grad_ctx IDX.empty sgd in
+  let grad_ctx, grad_routine =
+    Train.to_routine ~requests:(Train.materialize_non_literals l) ctx IDX.empty grad
+  in
+  let _, sgd_routine =
+    Train.to_routine ~requests:(Train.materialize_non_literals learning_rate) grad_ctx IDX.empty sgd
+  in
   let grad_id = grad_routine.Context.routine_id in
   let sgd_deps = sgd_routine.Context.execution_deps in
   Verdict.p "sgd depends on grad" (Set.mem sgd_deps grad_id);
@@ -37,15 +39,17 @@ let test_disjoint () =
   let ctx = Context.auto () in
   let%op loss_x = { x_param = [ 5 ] } *. { x_in = [ 3 ] } in
   let%op loss_y = { y_param = [ 7 ] } *. { y_in = [ 2 ] } in
-  Train.every_non_literal_materialized loss_x;
-  Train.every_non_literal_materialized loss_y;
   let grad_x = Train.grad_update loss_x in
   let grad_y = Train.grad_update loss_y in
   let ctx = Train.init_params ctx IDX.empty loss_x in
   let ctx = Train.init_params ctx IDX.empty loss_y in
   (* Compile from same context — sibling branches, should be independent *)
-  let _, routine_x = Train.to_routine ctx IDX.empty grad_x in
-  let _, routine_y = Train.to_routine ctx IDX.empty grad_y in
+  let _, routine_x =
+    Train.to_routine ~requests:(Train.materialize_non_literals loss_x) ctx IDX.empty grad_x
+  in
+  let _, routine_y =
+    Train.to_routine ~requests:(Train.materialize_non_literals loss_y) ctx IDX.empty grad_y
+  in
   let x_id = routine_x.Context.routine_id in
   let y_id = routine_y.Context.routine_id in
   let x_deps = routine_x.Context.execution_deps in
@@ -90,12 +94,14 @@ let test_wrong_order_raises () =
   let%op l = d *. { f = [ -2 ] } in
   let grad = Train.grad_update l in
   let%op learning_rate = 0.1 in
-  Train.every_non_literal_materialized l;
-  Train.every_non_literal_materialized learning_rate;
   let sgd = Train.sgd_update ~learning_rate l in
   let ctx = Train.init_params ctx IDX.empty l in
-  let grad_ctx, _grad_routine = Train.to_routine ctx IDX.empty grad in
-  let _, sgd_routine = Train.to_routine grad_ctx IDX.empty sgd in
+  let grad_ctx, _grad_routine =
+    Train.to_routine ~requests:(Train.materialize_non_literals l) ctx IDX.empty grad
+  in
+  let _, sgd_routine =
+    Train.to_routine ~requests:(Train.materialize_non_literals learning_rate) grad_ctx IDX.empty sgd
+  in
   (* sgd depends on grad — running sgd first must fail *)
   let is_enforcement =
     match Context.run ctx sgd_routine with
@@ -161,10 +167,11 @@ let test_poisoned_lineage () =
   let ctx = Context.auto () in
   let%op e = { a = [ 2 ] } *. { b = [ -3 ] } in
   let%op l = e + { c = [ 10 ] } in
-  Train.every_non_literal_materialized l;
   let grad = Train.grad_update l in
   let ctx = Train.init_params ctx IDX.empty l in
-  let _, routine = Train.to_routine ctx IDX.empty grad in
+  let _, routine =
+    Train.to_routine ~requests:(Train.materialize_non_literals l) ctx IDX.empty grad
+  in
   let ctx = Context.run ctx routine in
   Context.poison_lineage ctx ~routine_name:routine.Context.name (Failure "synthetic device failure");
   let refuses what f =
@@ -201,10 +208,10 @@ let test_merge_buffer_read_dependency () =
   let%op source_values = [ 1.; 2. ] + [ 10.; 20. ] in
   let%op merge_output = [ 0.; 0. ] + [ 0.; 0. ] in
   let%op destination_tick = [ 40.; 2. ] + [ 1.; 0. ] in
-  Train.set_materialized merge_value.Tensor.value;
-  Train.set_materialized merge_output.Tensor.value;
-  Train.set_materialized destination_tick.Tensor.value;
-  let source_write = [%cd merge_value =: source_values] in
+  let source_write =
+    [%cd merge_value =: source_values]
+    |> Ir.Assignments.with_requests [ (merge_value.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   (* Unowned copies ([Ll_test.unowned_copy]): the test compiles the writer twice along one lineage,
      which a lineage refuses for the tensor fragments it embeds (gh-ocannl-1724). *)
   let named_source_write name = Ll_test.unowned_copy ~name source_write in
@@ -247,7 +254,10 @@ let test_merge_buffer_read_dependency () =
     Context.copy ~into_merge_buffer:Copy ~src:source_ctx ~dst:destination_ctx
       merge_value.Tensor.value
   in
-  let consumer_comp = [%cd merge_output =: merge_value.merge] in
+  let consumer_comp =
+    [%cd merge_output =: merge_value.merge]
+    |> Ir.Assignments.with_requests (Ll_test.stored merge_output.Tensor.value)
+  in
   (* Unowned, like the source writer: the consumer is compiled again along its lineage below. *)
   let consumer_comp = Ll_test.unowned_copy ~name:"merge_dep_consumer" consumer_comp in
   let consumer_ctx, consumer = Context.compile merge_ctx consumer_comp IDX.empty in
@@ -313,21 +323,25 @@ let test_merge_reader_upload_release () =
   let%op merge_value = [ 0.; 0. ] + [ 0.; 0. ] in
   let%op source_values = [ 1.; 2. ] + [ 10.; 20. ] in
   let%op merge_output = [ 0.; 0. ] + [ 0.; 0. ] in
-  Train.set_materialized merge_value.Tensor.value;
-  Train.set_materialized merge_output.Tensor.value;
   let zeros = Ir.Ndarray.init_array ~debug:"mrur" Ir.Ops.single ~dims:[| 2 |] ~padding:None in
   (* Host-backed parameters no routine reads: absent from every context until uploaded. *)
   let unrelated k =
     (TDSL.wrap_param ~l:(Printf.sprintf "mrur_unrelated%d" k) ~o:[ 2 ] (zeros ~f:(fun _ -> 0.)) ())
       .Tensor.value
   in
-  let source_write = [%cd merge_value =: source_values] in
+  let source_write =
+    [%cd merge_value =: source_values]
+    |> Ir.Assignments.with_requests [ (merge_value.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let source_write =
     { source_write with asgns = Ir.Assignments.Block_comment ("mrur_source", source_write.asgns) }
   in
   let source_ctx, source_writer = Context.compile (Context.auto ()) source_write IDX.empty in
   let source_ctx = Context.run source_ctx source_writer in
-  let consumer_comp = [%cd merge_output =: merge_value.merge] in
+  let consumer_comp =
+    [%cd merge_output =: merge_value.merge]
+    |> Ir.Assignments.with_requests (Ll_test.stored merge_output.Tensor.value)
+  in
   let consumer_comp =
     {
       consumer_comp with

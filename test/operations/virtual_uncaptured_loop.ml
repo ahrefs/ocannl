@@ -28,14 +28,15 @@ let mk = node_factory ~first_id:2800 ~dims:[| 4 |] ()
 let n = 4
 
 (* Every case reads back [out] under both placements, against a reference stated independently. *)
-let both ~label ~llc ~cand ~out ~seed ~expected =
-  let o = optimize ~name:label llc in
+let both ~inputs ~label ~llc ~cand ~out ~seed ~expected =
+  let requests = List.concat_map (out :: inputs) ~f:stored in
+  let o = optimize ~requests ~name:label llc in
   let len = Array.length expected in
   let seed = (out, blank len) :: seed in
   let got = execute ~name:label o ~seed ~read:[ out ] in
   let mat =
     execute ~name:(label ^ "_mat")
-      (optimize ~materialized:[ cand ] ~name:(label ^ "_mat") llc)
+      (optimize ~requests ~materialized:[ cand ] ~name:(label ^ "_mat") llc)
       ~seed ~read:[ out ]
   in
   p (label ^ ": executed values are the reference") (same got [ expected ]);
@@ -48,7 +49,6 @@ let both ~label ~llc ~cand ~out ~seed ~expected =
    whole nest into the same cells. Each cell must end at 2. *)
 let case_repetition_above () =
   let x = mk "ucl_rep_x" and out = mk "ucl_rep_out" in
-  materialize out;
   let k = sym () and t = sym () and u = sym () in
   let llc =
     seq (zero x)
@@ -57,7 +57,8 @@ let case_repetition_above () =
          (loop_n u n (set out [| iter u |] (get x [| iter u |]))))
   in
   let o =
-    both ~label:"repetition_above" ~llc ~cand:x ~out ~seed:[] ~expected:(Array.create ~len:n 2.)
+    both ~inputs:[] ~label:"repetition_above" ~llc ~cand:x ~out ~seed:[]
+      ~expected:(Array.create ~len:n 2.)
   in
   p "repetition above the capture: candidate rejected (stays non-virtual)" (known_non_virtual o x);
   p "repetition above the capture: rejected as Non_virtual 147"
@@ -67,7 +68,6 @@ let case_repetition_above () =
 (* === Case 2: a symbol-free map captures its entire reduction (gh-ocannl-2149). === *)
 let case_symbol_free_map () =
   let x = mk ~dims:[| 1 |] "ucl_sf_x" and out = mk ~dims:[| 1 |] "ucl_sf_out" in
-  materialize out;
   let s = sym () in
   let llc =
     seq (zero x)
@@ -75,7 +75,7 @@ let case_symbol_free_map () =
          (loop_n s n (set x [| fixed 0 |] (add (get x [| fixed 0 |]) (tick s))))
          (set out [| fixed 0 |] (get x [| fixed 0 |])))
   in
-  let o = both ~label:"symbol_free_map" ~llc ~cand:x ~out ~seed:[] ~expected:[| 10. |] in
+  let o = both ~inputs:[] ~label:"symbol_free_map" ~llc ~cand:x ~out ~seed:[] ~expected:[| 10. |] in
   p "symbol-free index map: candidate virtual" (known_virtual o x);
   p "symbol-free index map: no array read survives" (count_get o x = 0)
 
@@ -83,7 +83,6 @@ let case_symbol_free_map () =
    iteration. The tag varies with both symbols and is clear of the zero init. *)
 let case_nested_scalar () =
   let x = mk ~dims:[||] "ucl_scalar" and out = mk ~dims:[||] "ucl_scalar_out" in
-  materialize out;
   let i = sym () and j = sym () in
   let llc =
     seq (zero x)
@@ -91,7 +90,7 @@ let case_nested_scalar () =
          (loop_n i n (loop_n j 3 (set x [||] (add (get x [||]) (tag i j)))))
          (set out [||] (get x [||])))
   in
-  let o = both ~label:"nested_scalar" ~llc ~cand:x ~out ~seed:[] ~expected:[| 204. |] in
+  let o = both ~inputs:[] ~label:"nested_scalar" ~llc ~cand:x ~out ~seed:[] ~expected:[| 204. |] in
   p "nested scalar: candidate virtual" (known_virtual o x);
   p "nested scalar: no array read survives" (count_get o x = 0)
 
@@ -99,7 +98,6 @@ let case_nested_scalar () =
    each other or replaying an update twice. Both producers vary with their own symbol. *)
 let case_sequential_reductions () =
   let x = mk ~dims:[| 1 |] "ucl_seq_x" and out = mk ~dims:[| 1 |] "ucl_seq_out" in
-  materialize out;
   let i = sym () and j = sym () in
   let llc =
     seq (zero x)
@@ -110,7 +108,9 @@ let case_sequential_reductions () =
             (set out [| fixed 0 |] (get x [| fixed 0 |]))))
   in
   (* (1 + 2 + 3 + 4) + (11 + 12 + 13) = 46. *)
-  let o = both ~label:"sequential_reductions" ~llc ~cand:x ~out ~seed:[] ~expected:[| 46. |] in
+  let o =
+    both ~inputs:[] ~label:"sequential_reductions" ~llc ~cand:x ~out ~seed:[] ~expected:[| 46. |]
+  in
   p "sequential reductions: candidate virtual" (known_virtual o x);
   p "sequential reductions: no array read survives" (count_get o x = 0)
 
@@ -121,8 +121,6 @@ let case_sequential_reductions () =
    ([virtualize_max_inline_reduction]) exists to price, so rejecting it would be a real loss. *)
 let case_inner_reduction () =
   let a = mk "ucl_in_a" and x = mk "ucl_in_x" and out = mk "ucl_in_out" in
-  materialize a;
-  materialize out;
   let t = sym () and s = sym () and u = sym () in
   let avals = [| 1.; 2.; 3.; 4. |] in
   let llc =
@@ -133,7 +131,7 @@ let case_inner_reduction () =
          (loop_n u n (set out [| iter u |] (get x [| iter u |]))))
   in
   let o =
-    both ~label:"inner_reduction" ~llc ~cand:x ~out
+    both ~inputs:[ a ] ~label:"inner_reduction" ~llc ~cand:x ~out
       ~seed:[ (a, avals) ]
       ~expected:(Array.create ~len:n 10.)
   in
@@ -146,7 +144,6 @@ let case_inner_reduction () =
    presence of an uncaptured loop. *)
 let case_width_one_enclosing () =
   let x = mk "ucl_w1_x" and out = mk "ucl_w1_out" in
-  materialize out;
   let k = sym () and t = sym () and u = sym () in
   let llc =
     seq
@@ -154,7 +151,7 @@ let case_width_one_enclosing () =
       (loop_n u n (set out [| iter u |] (get x [| iter u |])))
   in
   let o =
-    both ~label:"width_one_enclosing" ~llc ~cand:x ~out ~seed:[]
+    both ~inputs:[] ~label:"width_one_enclosing" ~llc ~cand:x ~out ~seed:[]
       ~expected:(Array.init n ~f:(fun i -> 1. +. Float.of_int i))
   in
   p "width-1 enclosing loop: candidate still virtual" (known_virtual o x);

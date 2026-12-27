@@ -8,13 +8,20 @@ open Nn_blocks.DSL_modules
 
 module type Backend = Ir.Backend_intf.Backend
 
+(* The tree printer reads intermediate values too. Observation alone leaves their placement open. *)
+let observe_tree t =
+  let nodes = ref [] in
+  Tensor.iter_embedded t ~f:(fun node -> nodes := (node, Ir.Tnode.Observe) :: !nodes);
+  !nodes
+
+let store_tree t = Train.materialize_non_literals t @ observe_tree t
+
 let%expect_test "Graph drawing recompile" =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
   let open Operation.At in
   let%op f_nd = (3 *. ({ x = [ 5 ] } **. 2)) - (4 *. x) + 5 in
-  Train.set_materialized x.value;
-  let ctx = Train.forward_once ctx f_nd in
+  let ctx = Train.forward_once ~requests:(observe_tree f_nd) ctx f_nd in
   Train.printf_tree ~with_grad:true ~depth:9 ctx f_nd;
   [%expect
     {|
@@ -40,10 +47,9 @@ let%expect_test "Graph drawing recompile" =
           │<not-computed>   │      │      │           │
     |}];
   let%op f = (3 *. ({ x = [ 5 ] } **. 2)) - (4 *. x) + 5 in
-  Train.every_non_literal_materialized f;
   let f_upd = Train.grad_update f in
   let ctx = Train.init_params ctx IDX.empty f in
-  let ctx, f_bprop = Train.to_routine ctx IDX.empty f_upd in
+  let ctx, f_bprop = Train.to_routine ~requests:(store_tree f) ctx IDX.empty f_upd in
   Train.run ctx f_bprop;
   Train.printf_tree ~with_grad:true ~depth:9 ctx f;
   [%expect
@@ -143,8 +149,7 @@ let%expect_test "Graph drawing fetch" =
   let open Operation.At in
   let%op f x = (3 *. (x **. 2)) - (4 *. x) + 5 in
   let%op f5 = f 5 in
-  Train.every_non_literal_materialized f5;
-  let ctx = Train.forward_once ctx f5 in
+  let ctx = Train.forward_once ~requests:(store_tree f5) ctx f5 in
   Train.printf_tree ~with_grad:false ~depth:9 ctx f5;
   [%expect
     {|
@@ -166,10 +171,16 @@ let%expect_test "Graph drawing fetch" =
   let step_sym, bindings = IDX.get_static_symbol ~static_range:size IDX.empty in
   let%op x = x_flat @| step_sym in
   let%op fx = f x in
-  Train.set_materialized x.value;
-  Train.set_materialized (Option.value_exn ~here:[%here] x.diff).grad;
   let update = Train.grad_update fx in
-  let ctx, fx_routine = Train.to_routine ctx bindings update in
+  let ctx, fx_routine =
+    Train.to_routine
+      ~requests:
+        [
+          ((Option.value_exn ~here:[%here] x.diff).grad, Ir.Tnode.Materialize);
+          ((Option.value_exn ~here:[%here] x.diff).grad, Ir.Tnode.Observe);
+        ]
+      ctx bindings update
+  in
   let step_ref = IDX.find_exn fx_routine.Context.bindings step_sym in
   let ys, dys =
     Array.unzip
@@ -253,12 +264,12 @@ let%expect_test "Simple gradients hosted" =
      rootness check. *)
   let grad = Train.grad_update l in
   let%op learning_rate = 0.1 in
-  Train.every_non_literal_materialized l;
-  Train.every_non_literal_materialized learning_rate;
   let sgd = Train.sgd_update ~learning_rate l in
   let ctx = Train.init_params ctx IDX.empty l in
-  let ctx, grad_routine = Train.to_routine ctx IDX.empty grad in
-  let ctx, sgd_routine = Train.to_routine ctx IDX.empty sgd in
+  let ctx, grad_routine = Train.to_routine ~requests:(store_tree l) ctx IDX.empty grad in
+  let ctx, sgd_routine =
+    Train.to_routine ~requests:(Train.materialize_non_literals learning_rate) ctx IDX.empty sgd
+  in
   (* Note the initial state without running an init or forward pass can contain garbage. *)
   (* Train.printf_tree ~with_grad:true ~depth:9 l; *)
   (* Do not update the params: all values and gradients will be at initial points, which are
@@ -346,7 +357,7 @@ let%expect_test "Simple gradients virtual" =
   let%op learning_rate = 0.1 in
   let sgd = Train.sgd_update ~learning_rate l in
   let ctx = Train.init_params ctx IDX.empty l in
-  let ctx, grad_routine = Train.to_routine ctx IDX.empty grad in
+  let ctx, grad_routine = Train.to_routine ~requests:(observe_tree l) ctx IDX.empty grad in
   (* Note the state without running initialization can contain garbage. *)
   (* Train.printf_tree ~with_grad:true ~depth:9 l; *)
   (* Do not update the params: all values and gradients will be at initial points, which are
@@ -431,10 +442,9 @@ let%expect_test "2D neuron hosted" =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
   let%op v = ({ w = [ (-3, 1) ] } * { x = [ 2; 0 ] }) + { b = [ 6.7 ] } in
-  Train.every_non_literal_materialized v;
   let update = Train.grad_update v in
   let ctx = Train.init_params ctx IDX.empty v in
-  let ctx, routine = Train.to_routine ctx IDX.empty update in
+  let ctx, routine = Train.to_routine ~requests:(store_tree v) ctx IDX.empty update in
   Train.run ctx routine;
   Train.printf_tree ~with_grad:true ~depth:9 ctx v;
   [%expect
@@ -459,7 +469,7 @@ let%expect_test "2D neuron virtual" =
   let%op v = ({ w = [ (-3, 1) ] } * { x = [ 2; 0 ] }) + { b = [ 6.7 ] } in
   let update = Train.grad_update v in
   let ctx = Train.init_params ctx IDX.empty v in
-  let ctx, routine = Train.to_routine ctx IDX.empty update in
+  let ctx, routine = Train.to_routine ~requests:(observe_tree v) ctx IDX.empty update in
   Train.run ctx routine;
   Train.printf_tree ~with_grad:true ~depth:9 ctx v;
   [%expect

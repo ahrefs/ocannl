@@ -18,10 +18,14 @@ let () =
   let ctx = Context.auto () in
   let input = TDSL.range 4 in
   let%op sparse = input ++ "i=>i0" in
-  Ir.Tnode.update_memory_mode sparse.value Ir.Tnode.Never_virtual (Ir.Tnode.Site "99:test-setup");
   let%op out = (sparse ++ "i2=>i") *. (sparse ++ "i2=>i") in
-  Ocannl.Train.set_materialized out.value;
-  let ctx = Ocannl.Train.forward_once ctx out in
+  let ctx =
+    Train.run_once
+      ~requests:[ (input.value, Ir.Tnode.Observe) ]
+      ~f:(fun t ->
+        Train.forward t |> Ll_test.with_scratch_proposals ~never_virtual:[ sparse.value ])
+      ctx out
+  in
   Train.printf_tree ctx out
 
 (* gh-ocannl-1625: the leg above cannot discriminate by value -- [sparse] is Local scratch, which no
@@ -39,10 +43,11 @@ let zold_node = L.node_factory ~first_id:1_625_000 ~dims:[| 1 |] ()
 (* Compiles [llc] AS WRITTEN (the identity transform: no schedule may move a zero), with [locals]
    declared Local and every seeded or read node materialized. *)
 let run_as_written ~name ~locals ~seed ~read llc =
-  Base.List.iter locals ~f:(fun tn ->
-      Ir.Tnode.update_memory_mode tn Ir.Tnode.Local (Ir.Tnode.Site "99:test-setup"));
-  Base.List.iter (Base.List.map seed ~f:fst) ~f:L.materialize;
-  let o = L.optimize ~materialized:(Base.List.map seed ~f:fst) ~name llc in
+  let o =
+    L.optimize ~locals
+      ~requests:(Base.List.concat_map seed ~f:(fun (tn, _) -> L.stored tn))
+      ~materialized:(Base.List.map seed ~f:fst) ~name llc
+  in
   L.execute ~name o ~seed ~read
 
 let () =

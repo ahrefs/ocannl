@@ -19,7 +19,6 @@ let run_uniform ~prec ?input_dims output_dims =
   let ctx = Context.auto () in
   let t = TDSL.uniform () ?input_dims ~output_dims () in
   Ir.Tnode.update_prec t.value prec;
-  Ocannl.Train.set_materialized t.value;
   let ctx = Ocannl.Train.forward_once ctx t in
   Context.get_values ctx t.value
 

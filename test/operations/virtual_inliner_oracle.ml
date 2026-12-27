@@ -283,7 +283,7 @@ type built = {
   init_links : Ir.Tnode.t list;
   inputs : (Ir.Tnode.t * float array) list;
   outs : Ir.Tnode.t array;
-  routines : LL.t list;
+  routines : ((Tn.t * Tn.request) list * LL.t) list;
   static_indices : Idx.static_symbol list;
   bindings : (unit -> unit) Idx.bindings;
   launch : (Idx.static_symbol * int) list;
@@ -403,14 +403,12 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
   let x = mk ~dims:prog.dims "x" and src = mk ~dims:src_dims "src" in
   let init_links = ref [] in
   let inputs, source =
-    if not (Poly.equal prog.source Input) then (
-      if materialized_src then materialize src else virtualize src;
+    if not (Poly.equal prog.source Input) then
       let input = mk ~dims:[| 4; 4; 2 |] "src_input" in
       let init_inputs, init =
         match prog.source with
         | Reduce_init | Reduce_chain _ ->
             let init = mk ~dims:src_dims "src_init" in
-            materialize init;
             ([ (init, src_init_cells) ], Some init)
         | Input | Reduce_zero -> ([], None)
       in
@@ -425,7 +423,6 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
           else
             let init_node = mk ~dims:src_dims (Printf.sprintf "src_init%d" level) in
             init_links := init_node :: !init_links;
-            if materialized_src then materialize init_node else virtualize init_node;
             let i = sym () and j = sym () in
             let from =
               if plant_transpose && not materialized_src then [| iter i; iter j |]
@@ -441,7 +438,6 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
         in
         links 1 init LL.Noop
       in
-      materialize input;
       let i = sym () and j = sym () and k = sym () in
       let idcs = [| iter i; iter j |] in
       ( (input, src_input_cells) :: init_inputs,
@@ -453,12 +449,9 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
                       (Option.value_map init ~default:(c 0.) ~f:(fun init -> get init idcs)))
                    (loop_n k 2
                       (set src idcs (add (get src idcs) (get input [| iter i; iter j; iter k |])))))))
-      ))
-    else (
-      materialize src;
-      ([ (src, src_cells) ], LL.Noop))
+      )
+    else ([ (src, src_cells) ], LL.Noop)
   in
-  declare x;
   let static = ref None in
   let static_of k =
     match !static with
@@ -511,7 +504,6 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
     Array.mapi prog.read_accesses ~f:(fun i a ->
         mk ~dims:[| out_len a |] (Printf.sprintf "out%d" i))
   in
-  Array.iter outs ~f:materialize;
   let read_stmt i a =
     let syms = fresh () in
     let terms, off = out_terms a in
@@ -530,16 +522,24 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
     | Read i -> read_stmt i prog.read_accesses.(i)
   in
   let chain steps = List.reduce_exn (List.map steps ~f:stmt) ~f:seq in
+  let source_requests =
+    match prog.source with
+    | Input -> []
+    | _ -> List.concat_map (src :: !init_links) ~f:(if materialized_src then stored else inlined)
+  in
+  let producer_requests =
+    declare x @ source_requests @ List.concat_map inputs ~f:(fun (tn, _) -> stored tn)
+  in
+  let output_requests = List.concat_map (Array.to_list outs) ~f:stored in
   let routines =
     match prog.standing with
-    | Undecided | Declared -> [ chain prog.steps ]
+    | Undecided | Declared ->
+        [ (producer_requests @ output_requests, seq source (chain prog.steps)) ]
     | Inherited ->
         let is_read = function Read _ -> true | Zero | Write _ -> false in
         let before, after = List.split_while prog.steps ~f:(Fn.non is_read) in
-        [ chain before; chain after ]
-  in
-  let routines =
-    match routines with [] -> assert false | first :: rest -> seq source first :: rest
+        let first = chain before in
+        [ (producer_requests, seq source first); (output_requests, chain after) ]
   in
   match !static with
   | None ->
@@ -571,8 +571,10 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
 
 let optimize_routines ?materialized b =
   snd
-    (List.fold_map b.routines ~init:(LL.empty_optimize_ctx ()) ~f:(fun ctx llc ->
-         let o = optimize_in ?materialized ~static_indices:b.static_indices ctx ~name:"vio" llc in
+    (List.fold_map b.routines ~init:(LL.empty_optimize_ctx ()) ~f:(fun ctx (requests, llc) ->
+         let o =
+           optimize_in ~requests ?materialized ~static_indices:b.static_indices ctx ~name:"vio" llc
+         in
          (o.LL.optimize_ctx, o)))
 
 let evaluate prog b (os : LL.optimized list) =
@@ -704,7 +706,7 @@ let check_program prog =
   in
   match prog.standing with
   | Undecided -> (
-      let b = build prog ~declare:ignore in
+      let b = build prog ~declare:(fun _ -> []) in
       match optimize_routines b with
       | exception e ->
           tally "raised";
@@ -716,14 +718,14 @@ let check_program prog =
           judge "virtual arm" (fun () -> evaluate prog b os);
           judge "materialized arm" (fun () ->
               if not (Poly.equal prog.source Input) then
-                let twin = build ~materialized_src:true prog ~declare:materialize in
+                let twin = build ~materialized_src:true prog ~declare:stored in
                 evaluate prog twin (optimize_routines twin)
               else evaluate prog b (optimize_routines ~materialized:[ b.x ] b)))
   | Declared | Inherited -> (
-      let twin = build ~materialized_src:true prog ~declare:materialize in
+      let twin = build ~materialized_src:true prog ~declare:stored in
       judge "materialized twin" (fun () -> evaluate prog twin (optimize_routines twin));
       let b =
-        build prog ~declare:(match prog.standing with Declared -> virtualize | _ -> ignore)
+        build prog ~declare:(match prog.standing with Declared -> inlined | _ -> fun _ -> [])
       in
       match optimize_routines b with
       | exception Utils.User_error msg -> (
@@ -788,8 +790,8 @@ let audit_ordinal ordinal =
 
 let dump prog =
   Stdio.eprintf "PROGRAM %s\nreplay %s\n" (show_program prog) (show_outs (replay prog));
-  let b = build prog ~declare:(match prog.standing with Declared -> virtualize | _ -> ignore) in
-  List.iter b.routines ~f:(fun llc ->
+  let b = build prog ~declare:(match prog.standing with Declared -> inlined | _ -> fun _ -> []) in
+  List.iter b.routines ~f:(fun (_, llc) ->
       Stdio.eprintf "raw:\n%s\n" (Sexp.to_string_hum (LL.sexp_of_t llc)));
   let os = optimize_routines b in
   Stdio.eprintf "outcome %s\n" (outcome_of b os);
@@ -954,7 +956,7 @@ let enumerate dims =
    components in the other order, is a different program, whose whole pipeline must disagree with
    the original's replay. *)
 let disagrees ~original corrupted =
-  let b = build corrupted ~declare:ignore in
+  let b = build corrupted ~declare:(fun _ -> []) in
   not (same_outs (evaluate corrupted b (optimize_routines b)) (replay original))
 
 let self_controls () =
@@ -1080,11 +1082,12 @@ let ordinary_anchor_limit = 16
 
 let compile_anchor ?plant_transpose ~name ~materialized prog =
   let declare =
-    if materialized then materialize
-    else match prog.standing with Declared -> virtualize | _ -> ignore
+    if materialized then stored
+    else match prog.standing with Declared -> inlined | _ -> fun _ -> []
   in
   let b = build ~materialized_src:materialized ?plant_transpose prog ~declare in
-  match optimize ~static_indices:b.static_indices ~name (List.hd_exn b.routines) with
+  let requests, llc = List.hd_exn b.routines in
+  match optimize ~requests ~static_indices:b.static_indices ~name llc with
   | exception Utils.User_error _ when not materialized -> None
   | o ->
       let seed = if materialized || read_before_write o b.x then [ (b.x, entries prog) ] else [] in

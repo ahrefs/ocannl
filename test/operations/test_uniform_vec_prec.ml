@@ -12,7 +12,6 @@ let test_prec ~name prec =
   let%op random_bits = threefry4x32 (embed_self_id ()) 42L in
   let%op uniform_vals = uint4x32_to_prec_uniform random_bits in
   Ir.Tnode.update_prec uniform_vals.value prec;
-  Ocannl.Train.set_materialized uniform_vals.value;
   let ctx = Ocannl.Train.forward_once ctx uniform_vals in
   let result = Context.get_values ctx uniform_vals.value in
   Stdio.printf "%s: generated %d values:\n" name (Array.length result);
