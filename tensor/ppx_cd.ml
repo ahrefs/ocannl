@@ -332,6 +332,15 @@ let prod_slot_tensor_dims debug loc (setup : array_setup) =
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: the product-space (_pspace) slot at %s requires a tensor filler" debug
 
+let conflicting_slots_error ~loc debug slots =
+  Ast_builder.Default.pexp_extension ~loc
+  @@ Location.error_extensionf ~loc
+       "ppx_ocannl %%cd: operand at %s needs one projection but has conflicting slots (%s). \
+        Compute a part into a slot-named intermediate (e.g. { part_rhs1 } =: ...), keep operands \
+        separate (e.g. mul3), or pass ~projections explicitly."
+       debug
+       (String.concat ~sep:", " (List.map slots ~f:slot_to_string))
+
 let project_p_slot debug loc (setup : array_setup) =
   match setup.slot with
   | LHS -> [%expr p.project_lhs]
@@ -350,13 +359,7 @@ let project_p_slot debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
-  | Conflicting_slots slots ->
-      Ast_builder.Default.pexp_extension ~loc
-      @@ Location.error_extensionf ~loc
-           "ppx_ocannl %%cd: branches at %s have conflicting projection slots (%s); pass \
-            ~projections explicitly or use branches with the same slot"
-           debug
-           (String.concat ~sep:", " (List.map slots ~f:slot_to_string))
+  | Conflicting_slots slots -> conflicting_slots_error ~loc debug slots
 
 let project_p_dims debug loc (setup : array_setup) =
   match setup.slot with
@@ -376,13 +379,7 @@ let project_p_dims debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
-  | Conflicting_slots slots ->
-      Ast_builder.Default.pexp_extension ~loc
-      @@ Location.error_extensionf ~loc
-           "ppx_ocannl %%cd: branches at %s have conflicting projection slots (%s); pass \
-            ~projections explicitly or use branches with the same slot"
-           debug
-           (String.concat ~sep:", " (List.map slots ~f:slot_to_string))
+  | Conflicting_slots slots -> conflicting_slots_error ~loc debug slots
 
 let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
   let loc = filler.pexp_loc in
@@ -620,34 +617,37 @@ let args_for ~loc = function
         [%expr false],
         [%expr false] )
 
-let compare_slots a b =
-  match (a, b) with
-  | Conflicting_slots _, _ -> -1
-  | _, Conflicting_slots _ -> 1
-  | Nonslot, _ -> 1
-  | _, Nonslot -> -1
-  | Undet, _ -> 1
-  | _, Undet -> -1
-  | Scalar, _ -> 1
-  | _, Scalar -> -1
-  | _ -> 0
+let agreed_slot slots =
+  let flat = List.concat_map slots ~f:(function Conflicting_slots ss -> ss | s -> [ s ]) in
+  let distinct =
+    List.fold_left flat ~init:[] ~f:(fun acc s ->
+        if List.mem acc s ~equal:equal_projections_slot then acc else s :: acc)
+    |> List.rev
+  in
+  match distinct with [ single ] -> single | [] -> Undet | multiple -> Conflicting_slots multiple
+
+(* Alternatives must agree even on an unknown slot. In an application, operators, helpers and
+   scalars contribute no projection. Filter before flattening so an existing conflict (e.g. a branch
+   choosing between t1 and an unknown tensor) survives intact. *)
+let application_slot slots =
+  match
+    List.filter slots ~f:(function
+      | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ -> true
+      | Scalar | Nonslot | Undet -> false)
+  with
+  | [] ->
+      if List.mem slots Scalar ~equal:equal_projections_slot then Scalar
+      else if List.mem slots Undet ~equal:equal_projections_slot then Undet
+      else Nonslot
+  | named -> agreed_slot named
 
 let combine_branch_slot ~typ slots =
   match typ with
   | Code _ -> Nonslot
   | Function | Error -> Undet
   | Array | Value_of_tensor _ | Grad_of_tensor _ | Merge_value _ | Merge_grad _ | Tensor | Unknown
-  | No_grad_tensor_intro _ -> (
-      let flat = List.concat_map slots ~f:(function Conflicting_slots ss -> ss | s -> [ s ]) in
-      let distinct =
-        List.fold_left flat ~init:[] ~f:(fun acc s ->
-            if List.mem acc s ~equal:equal_projections_slot then acc else s :: acc)
-        |> List.rev
-      in
-      match distinct with
-      | [ single ] -> single
-      | [] -> Undet
-      | multiple -> Conflicting_slots multiple)
+  | No_grad_tensor_intro _ ->
+      agreed_slot slots
 
 (* Combines the translated branch tags of [if ... then ... else ...] and [match ... with ...]
    wrappers (gh-ocannl-2918). Scope boundary: covers the four wrapper forms in [transl]
@@ -858,8 +858,8 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
     | None ->
         let lhs_dims = project_p_dims "LHS" lhs.pexp_loc setup_l in
         let rhs_dims =
-          List.map2_exn rhses setup_rs ~f:(fun ((_, debug), _) setup ->
-              project_p_dims debug lhs.pexp_loc setup)
+          List.map2_exn rhses setup_rs ~f:(fun ((_, debug), rhs) setup ->
+              project_p_dims debug rhs.pexp_loc setup)
         in
         let project_lhs = project_p_slot "LHS" lhs.pexp_loc setup_l in
         let project_rhs =
@@ -1656,7 +1656,7 @@ let translate ?ident_label (expr : expression) : result =
         | Einsum_binary (expr1, expr2) ->
             let res1 = loop ~proj_in_scope expr1 in
             let res2 = loop ~proj_in_scope expr2 in
-            let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
+            let slot = application_slot [ res1.slot; res2.slot ] in
             {
               vbs = reduce_vbss [ res1.vbs; res2.vbs; capture_vbs ];
               typ = Tensor;
@@ -1887,9 +1887,7 @@ let translate ?ident_label (expr : expression) : result =
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
         let res3 = loop ~proj_in_scope expr3 in
-        let slot =
-          List.hd_exn @@ List.sort [ res1.slot; res2.slot; res3.slot ] ~compare:compare_slots
-        in
+        let slot = application_slot [ res1.slot; res2.slot; res3.slot ] in
         let typ =
           match (res1.typ, res2.typ, res3.typ) with
           | Error, _, _ | _, Error, _ | _, _, Error -> Error
@@ -1905,7 +1903,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1] [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let slot = List.hd_exn @@ List.sort [ res1.slot; res2.slot ] ~compare:compare_slots in
+        let slot = application_slot [ res1.slot; res2.slot ] in
         let typ =
           match (res1.typ, res2.typ) with
           | Error, _ | _, Error -> Error
@@ -1956,10 +1954,7 @@ let translate ?ident_label (expr : expression) : result =
                 translate_cases ~bad_pun_hints ~proj_in_scope transl_bind_captures cases
               in
               let vbs = reduce_vbss (List.map results ~f:(fun r -> r.vbs)) in
-              let slot =
-                List.hd_exn
-                @@ List.sort (List.map results ~f:(fun r -> r.slot)) ~compare:compare_slots
-              in
+              let slot = agreed_slot (List.map results ~f:(fun r -> r.slot)) in
               {
                 vbs;
                 typ = Function;

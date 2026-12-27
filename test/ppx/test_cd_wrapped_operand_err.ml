@@ -72,3 +72,22 @@ let%cd implicit_proj_conflicting_slots cond ~t ~t1 ~t2 ~projections =
 let if_repeated_merge cond c a b p =
   let%cd _r = c =: (if cond then a.merge.merge else b.merge) ~projections:p in
   _r
+
+(* Each of these needs one implicit projection (gh-ocannl-3131). The former pointdiv rule silently
+   indexed its quotient by t1, even when the denominator broadcast differently. *)
+let%cd old_quotient ~g ~t1 ~t2 ~projections = g2 =+ g * (-1 *. t1 /. (t2 **. 2))
+let%cd mixed_einsum ~t ~t1 ~t2 ~projections = v =: t1 +* "i; j => ij" t2
+let%cd applied_lambda ~t ~t1 ~t2 ~projections = v =: (fun x -> x *. t1) t2
+let%cd applied_cases k ~t ~t1 ~t2 ~projections = v =: (function `A -> t1 | `B -> t2) k
+let%cd unknown_case k x ~t ~t1 ~projections = v =: (function `A -> t1 | `B -> x) k
+
+(* Include each distinct slot once, preserving the order even through a nested conflict. *)
+let%cd nested_slots gate_pspace ~t ~t1 ~t3 ~projections = v =: gate_pspace *. (t1 *. (t3 *. t1))
+
+(* An unknown alternative still conflicts when surrounded by an application. *)
+let%cd inner_conflict cond x ~t ~t1 ~projections = v =: (if cond then t1 else x) *. t1
+
+(* A repeated slot, a scalar and a helper agree on rhs1. Explicit projections bypass slot selection
+   altogether, even when the operand combines both inputs. *)
+let%cd same_slot f ~t ~t1 ~projections = v =: f (2 *. t1 *. t1)
+let%cd explicit_slots ~t ~t1 ~t2 ~projections = v =: (t1 *. t2) ~projections

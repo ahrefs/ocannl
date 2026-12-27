@@ -298,8 +298,12 @@ files.
   RHS-only. Branches of `if`/`match` whose tags disagree (e.g. `.value` vs `.grad`, tensor vs array)
   are refused at the wrapper with a located error naming the form; `Code`/`Function`/`Tensor` still
   combine with `Unknown` (needed for `Asgns.empty_comp`, `[%oc ...]` escapes and plain tensor
-  identifiers). Under implicit `~projections`, branches whose projection slots disagree produce
-  `Conflicting_slots` and are refused by `project_p_slot`/`project_p_dims`. Generated per-slot
+  identifiers). Under implicit projections, `project_p_slot`/`project_p_dims` refuse
+  `Conflicting_slots` (gh-ocannl-3131). Alternatives in `if`/`match` and applied `function`
+  cases must agree, even on unknown slots. Applications and binary einsum compare only
+  named slots. Filter out scalars and unmarked parts **before** flattening conflicts so
+  an inner branch disagreement survives. Defer refusal until projection selection so
+  explicit `~projections` and `raw_accum` still work. Generated per-slot
   temporaries (`__cd_lhs`/`__cd_rhs1..3`/`__cd_tensor`) use `make_fresh_ident` (collecting AST
   identifiers via `collect_idents_visitor` plus identifier-shaped tokens in string literals so
   einsum spec coefficients cannot collide), and `process_assign`'s `Option.map` callback binders

@@ -331,9 +331,24 @@ The naming convention patterns:
 | `rhs3_*` or `*_rhs3` | RHS3 | third input shape (from `t3`) |
 | `pspace_*` or `*_pspace` | product space | the operation's projections (see below) |
 
-This applies to:
-- **Inline tensor definitions**: `{ cond_rhs1 }` declares a tensor with slot RHS1 and shape of `t1`
-- **Identifier references**: When `sum_rhs1` is used in an expression, it's recognized as having slot RHS1
+An inline declaration such as `{ part_rhs1 }` selects RHS1 and equates its shape with
+`t1`'s. The corresponding shape for `*_pspace` is the operation's product-space proxy
+described below. Leave explicit dimensions off that declaration. A name on a tensor
+built elsewhere, such as `part_rhs1`, asserts its slot without adding a shape constraint.
+
+**One projection per operand.** When an assignment uses the enclosing `projections`
+implicitly, each operand needs a single slot. Within an application or binary einsum,
+all parts that name a slot must agree. Operators, unmarked helpers and scalar factors
+do not contribute a slot, so `2 *. t1` and `t1 *. t1` both use RHS1. Alternatives in
+`if`, `match` and `function` must agree even when one alternative has an unknown slot.
+
+For example, `g2 =+ g * (-1 *. t1 /. (t2 **. 2))` asks for one projection for the
+parenthesized expression. It combines RHS1 and RHS2, which can index different cells
+under broadcasting, so `%cd` refuses it. Compute a part separately into a named
+intermediate such as `{ part_rhs1 } =: ...`, or keep the operands separate as in
+`pointdiv`'s `g2 =- mul3 v1 inverse_square_rhs2 g`. Each argument of `mul3` gets
+its own projection. You can also supply the assignment's `~projections` explicitly.
+Assignments that infer their own projections (including `~logic`) do not use this slot check.
 
 **The product-space slot** (`*_pspace`): the tensor is laid out over the operation's full product space — the result's axes followed by the reduced-over (contracted) axes — and is indexed by the identity projection over the product iterators. This is the index space in which per-(result, reduced position) facts live. The inline-declared tensor's shape is unified with the operation's product-space proxy shape (`Shape.product_space_shape`): the result's rows with the contracted axes appended (fixed-index axes pinned to dimension 1 — their projections are pinned, so they are never product axes). At most one whole row variable may be reduced over (it becomes the row variable of the appended flank); otherwise, or for a non-einsum operation, a shape-inference error is raised. The identity projection (`Ir.Indexing.prod_project_for`) skips dimension-1 axes and pairs the rest with product components by extent (first-fit, so the layout order may deviate from the product order); a leftover on either side raises at lowering.
 
@@ -354,8 +369,6 @@ in
 ```
 
 (The initializing max-accumulation `=:@^` gives pairs whose `t1` access is clamped out of range by a padded window spec the max-neutral `-inf`; the `=:||` validity mask handles the corner where `t` itself is `-inf` — an out-of-range read substitutes the statement's accumulation neutral, which for `Or` is 0 where an in-range read contributes 1.)
-
-**Important**: The naming convention affects both projection slot assignment and shape inference. In addition to determining which projection from `~projections` to use when indexing the tensor, a shape equality constraint is generated between the inline-defined tensor and the corresponding operation tensor assumed to be in scope: `t` for `*_lhs`, `t1` for `*_rhs` and `*_rhs1`, `t2` for `*_rhs2`, etc. This means the shape from the tensor's initialization is unified with the shape of the operation component. For `*_pspace` the unification target is the operation's product-space proxy shape instead, and the declared tensor should not be given explicit dimensions.
 
 ## Numeric and N-dimensional array literals
 
