@@ -43,8 +43,8 @@
 # exit status (or "not run"), and selection. Rows are appended after each wait
 # or decision to skip a selection. An interrupted run may leave a partial index.
 # The index describes this invocation's stdout/stderr captures; .skips files
-# are bookkeeping. Leg names come from the existing line-based LEG listing.
-# Backslashes, tabs, CRs and LFs in a selection field use backslash escapes.
+# are bookkeeping. The line-based LEG listing ends a name at its first LF.
+# Backslashes, tabs and CRs in a selection field use backslash escapes.
 # In the caller-owned log directory, create an absent index or truncate a
 # regular index. Symlinks and all other destination kinds are left alone.
 # Index I/O is best effort and does not change the harness verdict or output.
@@ -205,7 +205,6 @@ index_row() { # CAPTURE STATUS SELECTION
   selection=${selection//\\/\\\\}
   selection=${selection//$'\t'/\\t}
   selection=${selection//$'\r'/\\r}
-  selection=${selection//$'\n'/\\n}
   { printf '%s\t%s\t%s\n' "$1" "$2" "$selection" >>"$index"; } 2>/dev/null || :
 }
 member() { # LOG SCRIPT SELECTION [ARG...] -- one run; rc in $rc

@@ -326,8 +326,9 @@ dot abc #c'
 
   # A TERM to the check stops the harness it is running, and waits for it.
   hold="$TMP/hold.pid"
+  interrupted_logs="$TMP/interrupted-logs"
   rm -f "$hold"
-  (cd "$TMP" && exec env HOLD="$hold" "$subject" fixtures/gated.sh) >"$TMP/out" 2>&1 &
+  (cd "$TMP" && exec env HOLD="$hold" "$subject" --logs "$interrupted_logs" fixtures/gated.sh) >"$TMP/out" 2>&1 &
   checker=$!
   for _ in $(seq 100); do [ -s "$hold" ] && break; sleep 0.1; done
   if [ -s "$hold" ]; then
@@ -346,6 +347,9 @@ dot abc #c'
     wait "$checker" 2>/dev/null
     report 1 'TERM to the check stops the running harness first and keeps its status' "the held leg never started: $(cat "$TMP/out")"
   fi
+  if cmp -s "$interrupted_logs/fixtures_gated.sh/index.tsv" <(printf 'list\t0\t--list-legs\n'); then
+    report 0 'index retains the completed listing when TERM interrupts the full run'
+  else report 1 'index retains the completed listing when TERM interrupts the full run'; fi
 
   kept="$(cd "$TMP" && pwd -P)/kept"
   run --logs "$kept" fixtures/gated.sh
