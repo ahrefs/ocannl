@@ -17,7 +17,7 @@ seed_members() {
 # Linux satisfies it by itself; non-shell edits and unreached/non-sweep scripts owe nothing new.
 linux_shell_leg() {
   local darwin_bin=$TMP/darwinbin:$TMP/dunebin linux_bin=$TMP/linuxbin:$TMP/dunebin
-  local head_sha tree lr_repo lr_line hook leg_path state_root receipt_dir rc_leg
+  local head_sha tree lr_repo lr_line hook leg_path state_root receipt_dir rc_leg dir
   fixture linux-shell
   cp "$HERE/linux-shell-leg.sh" "$R/tools/" || { harness_abandon 'could not copy linux-shell-leg.sh'; return; }
   hook=$(sed -n 's/^owed-record //p' "$HERE/../.github/fleet-leg")
@@ -315,6 +315,11 @@ owed-run: v2 linux-shell head=$head_sha writer=record exit=0 clean=yes os=Linux 
   # 12. Base-side rename to *.sh queries sweep-driver reach for the renamed path and preserves
   #     literal-dependency evidence emitted solely by that rename query to cover the script.
   fixture linux-shell-rename
+  mkdir -p "$R/arrayjit/lib" "$R/tensor" "$R/lib"
+  for dir in arrayjit/lib tensor lib; do
+    printf '(preprocessor_deps (env_var OCANNL_LOG_LEVEL_UTILS))\n' >"$R/$dir/dune"
+  done
+  commit_on base && git -C "$R" branch -f side HEAD
   git -C "$R" checkout -q base && git -C "$R" mv r.txt tools/sub/renamed.sh && commit_on base
   git -C "$R" checkout -q side && last r.txt && commit_on side && merge_side
   : >"$TMP/reach"
@@ -336,6 +341,33 @@ build --root . -j 4 @test/operations/runtest-sweep_harness" ] &&
     report 0 'rename-only literal-dependency evidence lets the scheduled sweep alias cover the renamed script and skip harnesses'
   else report 1 'rename-only literal-dependency evidence lets the scheduled sweep alias cover the renamed script and skip harnesses' \
     "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # A failed head-path sort widens the two local tiers, but the renamed path still
+  # needs its separate sweep-driver Dune alias even when the ordinary test list is empty.
+  local ls_head_sort_bin=$TMP/ls-head-sort-bin ls_real_sort
+  ls_real_sort=$(type -P sort)
+  mkdir -p "$ls_head_sort_bin"
+  cat >"$ls_head_sort_bin/sort" <<SHIM
+#!/bin/sh
+if [ "\$*" = -u ]; then
+  input=\$(cat)
+  [ "\$input" != r.txt ] || exit 2
+  printf '%s\n' "\$input" | "$ls_real_sort" "\$@"
+  exit \$?
+fi
+exec "$ls_real_sort" "\$@"
+SHIM
+  chmod +x "$ls_head_sort_bin/sort"
+  FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$ls_head_sort_bin:$linux_bin"
+  if [ "$rc" = 0 ] &&
+     grep -qxF 'affected --files tools/sub/renamed.sh' "$TMP/record.tiers" &&
+     grep -qxF 'build --root . -j 4 @test/operations/runtest-sweep_harness' "$TMP/record" &&
+     grep -qxF 'shell --jobs 4' "$TMP/record" &&
+     has 'harness tier: SELECTED -- could not sort the paths the head side changed' &&
+     has 'traced-compile tier passed' && has 'merge-build-check: passed'; then
+    report 0 'failed head-path sort retains sweep-driver reach through the base-side rename'
+  else report 1 'failed head-path sort retains sweep-driver reach through the base-side rename' \
+    "exit $rc; tiers=$(tiers); record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   # 13. Quoted paths on Darwin: decoded via git diff -z so non-shell edits owe nothing, clean shell
   #     edits keep exact scoped reach, and quoted shell paths stay fail-closed yet satisfiable.
@@ -557,6 +589,34 @@ full_harness_owed_leg() {
      has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses"; then
     report 0 'bare --plan on a whole-manifest change names linux:harnesses and its --all-harnesses command'
   else report 1 'bare --plan on a whole-manifest change names linux:harnesses and its --all-harnesses command' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # The manifest comparison can succeed. Fail the coverage sort only after Git
+  # confirms the base did not change the manifest.
+  local fh_sort_bin=$TMP/fh-sort-bin fh_real_sort
+  fh_real_sort=$(type -P sort)
+  mkdir -p "$fh_sort_bin"
+  cat >"$fh_sort_bin/git" <<SHIM
+#!/bin/sh
+"$GIT" "\$@" || exit \$?
+case "\$*" in
+  *' diff --quiet '*' -- tools/test-harnesses.sh') : >"\$FAKE_FAIL_COVERAGE_SORT" ;;
+esac
+SHIM
+  cat >"$fh_sort_bin/sort" <<SHIM
+#!/bin/sh
+if [ -f "\$FAKE_FAIL_COVERAGE_SORT" ] && [ "\$*" = -u ]; then
+  cat >/dev/null
+  exit 2
+fi
+exec "$fh_real_sort" "\$@"
+SHIM
+  chmod +x "$fh_sort_bin/git" "$fh_sort_bin/sort"
+  FAKE_FAIL_COVERAGE_SORT=$TMP/fh-fail-coverage-sort FAKE_MANIFEST=$fh_manifest run "$fh_sort_bin:$linux_bin" --plan
+  if [ "$rc" = 0 ] && [ -f "$TMP/fh-fail-coverage-sort" ] &&
+     has 'manifest differs from head, so the full harness tier runs here' &&
+     ! has 'harness tier: OWED'; then
+    report 0 'failed manifest coverage sort keeps the merged-tree harness tier in-build'
+  else report 1 'failed manifest coverage sort keeps the merged-tree harness tier in-build' "exit $rc; $(cat "$TMP/out")"; fi
 
   # 1b. Linux --plan-merge and merge build refuse without a linux:harnesses record.
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin" --plan-merge
@@ -1186,7 +1246,9 @@ shell --jobs 4" ] &&
   cat >"$cs_badsort_bin/sort" <<BADSORT
 #!/bin/sh
 for a do
-  case \$a in */sweep-raw) exit 2 ;; esac
+  case \$a in
+    */sweep-raw) printf '%s\n' '$ALIAS_A'; exit 2 ;;
+  esac
 done
 exec "$cs_real_sort" "\$@"
 BADSORT

@@ -490,17 +490,18 @@ reaches_whole_manifest() {
 # head_manifest_covers_merged REACH_TEXT: true when `$head`'s manifest covers every member in
 # REACH_TEXT — specifically, the base side did not modify `tools/test-harnesses.sh` since `$mb`
 # and Git confirms every manifest member exists in both `HEAD` and `$head` (gh-ocannl-2587). Any
-# failed Git lookup fails closed and keeps the merged-tree harness tier in-build.
+# failed sort or Git lookup fails closed and keeps the merged-tree harness tier in-build.
 head_manifest_covers_merged() {
-  local reach_text=$1 m
+  local reach_text=$1 members m
   [ -n "$mb" ] && [ -n "$base" ] && [ -n "$head" ] || return 1
   git -C "$root" diff --quiet "$mb" "$base" -- tools/test-harnesses.sh || return 1
+  members=$(printf '%s\n' "$reach_text" | awk 'NF { print $1 }' | env LC_ALL=C sort -u) || return 1
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     git -C "$root" cat-file -e "HEAD:$m" 2>/dev/null || return 1
     git -C "$root" cat-file -e "$head:$m" 2>/dev/null || return 1
   done <<EOF
-$(printf '%s\n' "$reach_text" | awk 'NF { print $1 }' | env LC_ALL=C sort -u)
+$members
 EOF
   return 0
 }
@@ -610,7 +611,7 @@ select_tiers() {
   harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   traced_compile=0 traced_why=
   linux_harness_members=() linux_harness_all=0 linux_scope_err=
-  local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit=
+  local head_names= base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit= unread_why=
   if [ -z "$base" ]; then
     traced_why='HEAD is not a two-parent merge'
     [ "$all" = 0 ] || { why='--all'; return; }
@@ -624,7 +625,13 @@ select_tiers() {
   base_pairs=${side_pairs-}
   [ "$rc" != 0 ] || read_side "$mb" "$head" || rc=$?
   case $rc in
-    0) ;;
+    0)
+      head_names=$(printf '%s' "$side_names" | env LC_ALL=C sort -u) || {
+        unread_why="could not sort the paths the head side changed (sort -u exit $?)"
+        # Sweep-driver reach still needs every script, including base-side renames,
+        # when the whole harness and traced-compile tiers run.
+        head_names=$side_names
+      } ;;
     3)
       # Preserve the whole local harness tier on quoted paths, while decoding NUL-delimited Git
       # diffs for Linux shell scope and traced-compile trigger so a quoted non-matching path
@@ -638,14 +645,8 @@ select_tiers() {
       }
       if [ "$all" = 1 ]; then why='--all'; else why='git quoted a path one side changed, so the whole harness tier runs'; fi
       return ;;
-    *)
-      linux_scope_err='the paths each side changed could not be read, so non-Linux cannot verify whether a shell source changed'
-      traced_compile=1
-      traced_why='the paths each side changed could not be read, so the traced-compile tier runs'
-      if [ "$all" = 1 ]; then why='--all'; else why='the paths each side changed could not be read, so the whole harness tier runs'; fi
-      return ;;
+    *) unread_why='the paths each side changed could not be read' ;;
   esac
-  head_names=$(printf '%s' "$side_names" | env LC_ALL=C sort -u)
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     n=$((n + 1))
@@ -677,6 +678,13 @@ EOF
   done <<EOF
 $head_names
 EOF
+  if [ -n "$unread_why" ]; then
+    linux_scope_err="$unread_why, so non-Linux cannot verify whether a shell source changed"
+    traced_compile=1
+    traced_why="$unread_why, so the traced-compile tier runs"
+    if [ "$all" = 1 ]; then why='--all'; else why="$unread_why, so the whole harness tier runs"; fi
+    return
+  fi
   if [ -n "$traced_hit" ]; then
     traced_compile=1
     traced_why=$traced_hit
@@ -820,7 +828,7 @@ ask_tests() {
 # `train-` alias the change reaches, with `train_why` saying why. A reach it cannot read sets
 # `tests` to unread.
 owed_needs() {
-  local f n counted rc=0 verdict line
+  local f n counted sorted_train rc=0 verdict line
   needs=() train_why=
   [ -z "$tests_owed" ] || needs+=(runtest)
   if [ "$tests_incomplete" = 1 ]; then
@@ -837,9 +845,13 @@ owed_needs() {
   counted=$(sed -n -E 's/.*left off: ([0-9]+) train-.*/\1/p' "$f" | tail -n 1)
   sed -n 's/^test-run: prepush: train: //p' "$f" >"$tests_dir/train-names"
   if [ -s "$tests_dir/train-names" ]; then
+    sorted_train=$(sort -u "$tests_dir/train-names") || {
+      tests=unread tests_why="could not sort prepush train- names (sort -u exit $?)"
+      return
+    }
     n=$(grep -c . "$tests_dir/train-names")
     if [ -z "$counted" ] || [ "$n" != "$counted" ] ||
-       [ "$(sort -u "$tests_dir/train-names" | grep -c .)" != "$n" ]; then
+       [ "$(grep -c . <<<"$sorted_train")" != "$n" ]; then
       tests=unread tests_why="prepush train- names disagree with its count (${counted:-missing})"
       return
     fi
