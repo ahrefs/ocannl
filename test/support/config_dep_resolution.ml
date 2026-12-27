@@ -103,10 +103,13 @@ let declares_nearest ~stanza_dir ~nearest declared =
 
 type verdict =
   | Counted  (** declares the config its process reads, and the ambient environment reaches it *)
-  | Exempt  (** an exemption was spent on it *)
+  | Exempt  (** accepted exemption. For a test, no declared library path reaches the reader *)
   | Links_config of string list
+      (** chain from the test member to the reader, with library names as declared *)
   | Unreadable_libraries of string list
+      (** chain from the test member ending in the unreadable form or unresolved library name *)
   | Missing_config_owner
+      (** a test spent an exemption but no library publishes the configuration reader's name *)
   | No_config_in_reach  (** no directory on its search path has a config to depend on *)
   | Unestablished_directory
       (** a shell action, not exempt: which config the process finds cannot be established *)
