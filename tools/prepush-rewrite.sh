@@ -5,6 +5,8 @@
 # reader accepts exactly one column-zero TESTS_MAX=<positive decimal integer>
 # line in tools/merge-build-check.sh. It reads the assignment as text, without
 # evaluating shell expressions or reading merge-plan output. --list skips it.
+# The full-suite advice uses only the collected train- aliases in the full
+# list, including in first-tier mode. Refusals print it before any launch.
 # Sourced by tools/test-run.sh from the
 # repository root, after the helpers it calls (die, opt_value, opt_flag,
 # refuse_slot_option, reject_misplaced_options, explicit_build_root,
@@ -178,13 +180,14 @@ prepush_rewrite() {
     fi
     [ ${#pp_train[@]} -eq 0 ] || printf 'test-run: prepush: train: %s\n' "${pp_train[@]}"
   } >&2
-  # The full-suite run the refusals send the caller to, in the form `tools/owed-run.sh record` accepts.
-  # shellcheck disable=SC2016 # literal backticks: shell code quoted for the reader
-  pp_owed='`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`'
+  # Use a command that tools/owed-run.sh can record for the full reach.
+  local pp_owed_targets=runtest pp_owed
+  if [ ${#pp_train[@]} -gt 0 ]; then pp_owed_targets='build @runtest @train'; fi
+  pp_owed="\`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc $pp_owed_targets -j 4\`, then \`tools/owed-run.sh record <its run directory>\`"
   if [ "$pp_cross" = 1 ] && [ "$pp_tier" = 1 ]; then
     # Counts explain the refusal; only the validated verdict above decides it.
     pp_counts=$(sed -n 's/^affected: CROSS-CUTTING: \([0-9][0-9]*\) of the \([0-9][0-9]*\) per-test aliases rank first.*/\1 of \2 aliases/p' "$pp_dir/affected.err")
-    die "prepush: the first tier is itself cross-cutting (${pp_counts:-counts above}); no local tier run applies: run the tests that exercise the change and the applicable full-list slow- aliases, plus a full dune runtest on a CPU-only box before the merge ($pp_owed), all named in the PR body; then dune build @check (AGENTS.md, gh-ocannl-2160); nothing run"
+    die "prepush: the first tier is itself cross-cutting (${pp_counts:-counts above}); no local tier run applies: run the tests that exercise the change and the applicable full-list slow- aliases, plus a full-suite run on a CPU-only box before the merge ($pp_owed), all named in the PR body; then dune build @check (AGENTS.md, gh-ocannl-2160); nothing run"
   fi
   [ "$pp_cross" = 0 ] ||
     die "prepush: this change is CROSS-CUTTING (above), so the pre-push run is not this list: a full-suite run on a CPU-only box before the merge ($pp_owed) owns it but its slow- aliases; run those and the tests that exercise the change, named in the PR body with that run, then dune build @check (AGENTS.md, gh-ocannl-1765); nothing run"
@@ -207,7 +210,7 @@ prepush_rewrite() {
   fi
   pp_limit=${pp_limit#TESTS_MAX=}
   if [ "${#pp_keep[@]}" -gt "$pp_limit" ]; then
-    die "prepush: ${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_limit. The merge owes a recorded full runtest on the head, on a CPU-only box ($pp_owed). Run the tests that exercise the change, the applicable slow- aliases and dune build @check before pushing. Nothing run"
+    die "prepush: ${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_limit. The merge owes a recorded full-suite run on the head, on a CPU-only box ($pp_owed). Run the tests that exercise the change, the applicable slow- aliases and dune build @check before pushing. Nothing run"
   fi
   if [ ${#pp_keep[@]} -eq 0 ]; then
     [ "$pp_mode" != start ] ||
