@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # `tools/test-run.sh prepush` (gh-ocannl-1829, extracted under gh-ocannl-2992):
 # rewrite `prepush` into a `run` or `start` over `affected`'s default list
-# without its slow- and train- members. Sourced by tools/test-run.sh from the
+# without its slow- and train- members. For launch, the merge-build limit
+# reader accepts exactly one column-zero TESTS_MAX=<positive decimal integer>
+# line in tools/merge-build-check.sh. It reads the assignment as text, without
+# evaluating shell expressions or reading merge-plan output. --list skips it.
+# Sourced by tools/test-run.sh from the
 # repository root, after the helpers it calls (die, opt_value, opt_flag,
 # refuse_slot_option, reject_misplaced_options, explicit_build_root,
 # prepush_scan_members); never executed.
@@ -174,7 +178,7 @@ prepush_rewrite() {
     fi
     [ ${#pp_train[@]} -eq 0 ] || printf 'test-run: prepush: train: %s\n' "${pp_train[@]}"
   } >&2
-  # The full-suite run both refusals send the caller to, in the form `tools/owed-run.sh record` accepts.
+  # The full-suite run the refusals send the caller to, in the form `tools/owed-run.sh record` accepts.
   # shellcheck disable=SC2016 # literal backticks: shell code quoted for the reader
   pp_owed='`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`'
   if [ "$pp_cross" = 1 ] && [ "$pp_tier" = 1 ]; then
@@ -193,6 +197,17 @@ prepush_rewrite() {
   if [ "$pp_incomplete" = 1 ]; then
     echo "test-run: prepush: the list is INCOMPLETE (UNMAPPED above): a changed path reaches what this build cannot place, so this is not the pre-push list; nothing run. prepush --since $pp_base --list prints what was found, to extend (the OFF-BUILD aliases, on a box that builds them) and run as run --targets-file F" >&2
     exit 3
+  fi
+  local pp_merge_build=tools/merge-build-check.sh pp_limit
+  if ! [ -f "$pp_merge_build" ] ||
+     ! pp_limit=$(sed -n '/^TESTS_MAX=/p' "$pp_merge_build" 2>/dev/null) ||
+     ! [[ $pp_limit =~ ^TESTS_MAX=[1-9][0-9]*$ ]] ||
+     ! [ "${pp_limit#TESTS_MAX=}" -gt 0 ] 2>/dev/null; then
+    die "prepush: cannot read a single positive decimal TESTS_MAX from $pp_merge_build; nothing run"
+  fi
+  pp_limit=${pp_limit#TESTS_MAX=}
+  if [ "${#pp_keep[@]}" -gt "$pp_limit" ]; then
+    die "prepush: ${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_limit. The merge owes a recorded full runtest on the head, on a CPU-only box ($pp_owed). Run the tests that exercise the change, the applicable slow- aliases and dune build @check before pushing. Nothing run"
   fi
   if [ ${#pp_keep[@]} -eq 0 ]; then
     [ "$pp_mode" != start ] ||

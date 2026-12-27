@@ -166,6 +166,10 @@
 # UNMAPPED); `--list` then still prints what it found and exits 3. A list with
 # no `runtest-` alias runs nothing and exits 0. `--targets-file` is refused
 # (the list is affected's): name any further alias after `build`.
+# A launch whose kept list exceeds TESTS_MAX in tools/merge-build-check.sh
+# exits 2 before the batch and gives the command for a recordable full suite.
+# This also applies to --start and --referenced-only. An unreadable limit
+# refuses launch. --list gives the same list and status regardless of the limit.
 # The shell harnesses are no dune aliases, so the run does not hold them
 # (gh-ocannl-1929): the commands `affected --harnesses --since BASE` prints
 # are NAMED, not run, as the last lines of stderr -- a count line, one

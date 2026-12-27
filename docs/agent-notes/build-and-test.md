@@ -5013,8 +5013,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     first tier: that tier still says what the ranking could narrow, and the line for this case
     names it as where the local run starts (`affected --referenced-only`, which prints that tier
     alone and is judged on it). Both thresholds are over half today; the lists found were under
-    40% (`test/support/ll_test.ml`, 329) or over 76%. So `prepush` now runs for tests, test
-    support, tools and docs, and refuses for a library code change.
+    40% (`test/support/ll_test.ml`, 329) or over 76%. A list can pass both thresholds and still
+    exceed the merge build's launch limit (the pre-push command below).
     For comment-only library edits (gh-ocannl-2407, gh-ocannl-2733), each changed library `.ml` or
     `.mli` is classified on its own, independent of whatever other paths (Markdown, config, dune,
     tests, or other libraries) the diff also touches: its Git hunks must show only comments or
@@ -5053,8 +5053,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     and `--referenced-only` a deliberate trade (faster, with a possible miss) for iterating
     mid-change, except the explicit CROSS-CUTTING first-tier local run below. The pre-push run
     is `prepush`: the list after applying the comment-only scope and leaving off
-    `slow-`/`train-` members, unless the verdict is `cross-cutting`, when `prepush` refuses
-    and the PR's CI run owns the list.
+    `slow-`/`train-` members. Launch requires a complete, non-cross-cutting list within the
+    merge build's limit (the pre-push command below).
   - `--why ALIAS` (repeatable; `--why all` for every listed alias) explains a rank on stderr, in
     `affected: why @ALIAS:` lines, stdout untouched (gh-ocannl-1711): a verdict (REFERENCED,
     BLIND, LINK-ONLY, NOT LISTED), then each reason with the changed path behind it -- a dune file
@@ -5239,6 +5239,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     with the OFF-BUILD aliases on a box that builds them). A list with no `runtest-` member runs
     nothing, exit 0 (`--start` refuses it, exit 2), and `--list` then prints nothing, which
     `run --targets-file` refuses: check the list before shipping it.
+    If the kept list exceeds the merge build's limit, `prepush` exits 2 before launch and
+    prints the recordable full-suite command. This applies to `--start` and the first tier
+    as well. Launch reads the limit from `tools/merge-build-check.sh` and refuses if it
+    cannot read it. `--list` keeps its usual output and status at any length.
     For a complete default CROSS-CUTTING list, the local command is
     `prepush --referenced-only --since BASE [--start] [build -j 4]`, beside tests exercising
     the change and applicable slow aliases, named in the PR body. It launches only the first
@@ -6703,6 +6707,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   Scratch Dune queries are advisory. The real merge build still owns readiness. A CROSS-CUTTING
   banner comes first in `affected` diagnostics, with the widest observed contributors, and
   the merge build carries those contributors into its missing-record refusal.
+  Before launching an over-limit list, `prepush` refuses and prints the full-run and record
+  commands. The merge plan also counts reached sweep-driver aliases, so it can owe the suite
+  even when `prepush` fits within the limit.
 - **Test-reach cache across repeated plans and merge builds (gh-ocannl-2488).** Successful
   `read_tests` answers are cached under
   `${OCANNL_TOOL_MERGE_BUILD_REACH_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ocannl/merge-build-reach}`
