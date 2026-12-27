@@ -6883,14 +6883,19 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   git ancestry.
 - **After the merge,** `.github/ship-pr-merge-build` (opening with `requires-grammar 5`,
   gh-ocannl-3068) runs both prune forms automatically via `post-merge` once ship-pr confirms the PR
-  merged. It prunes the merged head by `SHIP_PR_MERGE_HEAD_SHA` and superseded records by
-  `--pr "$SHIP_PR_MERGE_PR"` because GitHub's commit-to-PR lookup can lag the merge (gh-ocannl-3094).
+  merged. Plain `prune` uses master reachability to remove records of the merged head and its
+  earlier heads that reached master (gh-ocannl-3117). `prune --pr "$SHIP_PR_MERGE_PR"` handles
+  superseded records by PR number because GitHub's commit-to-PR lookup can lag the merge
+  (gh-ocannl-3094).
   For `--pr`, a valid GraphQL reply reporting the requested PR as unmerged gets one retry after
   two seconds. The retry must confirm the merge, and other lookup failures stop the superseded
   prune immediately.
   The hook runs in a scratch checkout of the merge commit (bounded at 300 s, after the merge lease is
-  released), runs both forms even when the first fails, exits with the last failure, bears duplicate
-  runs, and prints a warning without changing `merge`'s exit status if anything stops it. For manual
+  released), runs both forms even when the first fails, and exits with the last failure. On failure,
+  ship-pr warns and prints a command to rerun from a full checkout of the merge commit while
+  preserving the successful merge status. A concurrent prune can make a delete's lease stale.
+  The next invocation builds a fresh inventory, skipping absent refs and using fresh leases for the
+  remaining eligible refs. For manual
   pruning or fallback, `tools/owed-run.sh prune [--dry-run] [HEAD...]` deletes the existing remote
   record refs of heads already on master (all of them when no `HEAD` is named; positional `HEAD`s
   are deduplicated and intersected with `refs/owed-runs/*`), leasing every delete with

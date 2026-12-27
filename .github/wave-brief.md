@@ -71,8 +71,8 @@ AGENTS.md's dependency-pin guidance.
   independently of any live loop (`--plan` prints the leg command).
   If the first tier is itself CROSS-CUTTING, run the tests exercising the change and name them in
   the PR body beside that leg. Run applicable `slow-` aliases named from the full list: no per-PR
-  job runs `@slow`. After your merge, `tools/owed-run.sh prune <the merged head sha>` deletes any
-  record ref you published (build-and-test.md#the-owed-run-record).
+  job runs `@slow`. After your merge, ship-pr prunes owed-run records automatically. If the hook
+  warns, use its printed retry command (build-and-test.md#the-owed-run-record).
   Follow the notes for `train-` members and shell harnesses; a long batch needs the common
   brief's execution request.
 - Under the common brief's *Which green counts*, a comment edit to an OCANNL library `.ml` (or

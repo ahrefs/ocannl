@@ -1704,7 +1704,7 @@ LEASEGIT
 for a do
   case \$a in
     push)
-      "$GIT" -C "$sp_work" push -q -f "$sp_remote" "$sp_pos_new:refs/owed-runs/$sp_pr101_head"
+      "$GIT" -C "$sp_work" push -q -f "$sp_remote" "\${SP_POS_REPLACEMENT}:refs/owed-runs/$sp_pr101_head" || exit 2
       exec "$GIT" "\$@" ;;
   esac
 done
@@ -1712,7 +1712,8 @@ exec "$GIT" "\$@"
 POSLEASEGIT
   chmod +x "$sp_pos_lease_bin/git"
   pos_lease_rc=0
-  (cd "$sp_work" && PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+  (cd "$sp_work" && SP_POS_REPLACEMENT=$sp_pos_new \
+    PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
     "$BASH" tools/owed-run.sh prune "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || pos_lease_rc=$?
   pos_lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_pr101_head" | awk '{ print $1 }')
   if [ "$pos_lease_rc" = 2 ] && [ "$pos_lease_oid" = "$sp_pos_new" ]; then
@@ -1720,6 +1721,21 @@ POSLEASEGIT
   else
     report 1 'positional prune rejects a concurrently updated record with --force-with-lease' \
       "rc=$pos_lease_rc oid=$pos_lease_oid expected=$sp_pos_new out=$(cat "$TMP/owed-out")"
+  fi
+
+  # The same race with a concurrent deletion can warn once. A fresh prune sees no ref to delete.
+  pos_delete_rc=0
+  (cd "$sp_work" && LC_ALL=C SP_POS_REPLACEMENT= \
+    PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+    "$BASH" tools/owed-run.sh prune "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || pos_delete_rc=$?
+  pos_delete_out=$(cat "$TMP/owed-out")
+  sp_owed prune "$sp_pr101_head"
+  if [ "$pos_delete_rc" = 2 ] && grep -qF 'stale info' <<<"$pos_delete_out" &&
+     [ "$orc" = 0 ] && grep -qF "no refs/owed-runs/$sp_pr101_head" "$TMP/owed-out"; then
+    report 0 'a concurrent deletion rejects the lease and a fresh prune skips the absent ref'
+  else
+    report 1 'a concurrent deletion rejects the lease and a fresh prune skips the absent ref' \
+      "race=$pos_delete_rc ($pos_delete_out); retry=$orc ($(cat "$TMP/owed-out"))"
   fi
 fi
 
