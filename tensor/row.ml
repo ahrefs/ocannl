@@ -1903,6 +1903,14 @@ let effective_kernel_span ~dilation ~kernel_size =
      range of input indices covered by the kernel. *)
   1 + ((kernel_size - 1) * dilation)
 
+let incompatible_stride_message ~conv ~stride ~input_size =
+  match conv with
+  | Some { use_padding = true; _ } ->
+      [%string
+        "solved dimensions for axis: incompatible stride for a padded window: input size \
+         %{input_size#Int} must be a multiple of stride %{stride#Int}"]
+  | None | Some { use_padding = false; _ } -> "solved dimensions for axis: incompatible stride"
+
 (* A stride-1 valid window of effective span 1 -- [input = 1 * (output - 1) + 1] -- is the identity
    on its output extent, as a stride-1 padded window or a plain stride-1 affine is (a valid 1x1
    conv, say). On a shape-scheme trace's unsolved extents it must collapse: kept, a residual add
@@ -5658,8 +5666,8 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       unify_dim ?settling ~stage origin
         (get_dim ~d:(stride * s.d) ~basis:(stride_input_basis ~stride s) (), dim)
         env
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ }, Dim s
-  | Dim s, Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+  | Affine { stride; over; conv = (None | Some { use_padding = true; _ }) as conv; _ }, Dim s
+  | Dim s, Affine { stride; over; conv = (None | Some { use_padding = true; _ }) as conv; _ } ->
       (* stride_offset doesn't contribute to shapes when conv = None or use_padding = true *)
       if s.d >= 0 && s.d % stride = 0 then
         let d = s.d / stride in
@@ -5668,7 +5676,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           ~settle:(then_reunify solve_over)
           (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
                String.equal (stride_input_basis ~stride extent) s.basis))
-      else raise @@ mismatch "solved dimensions for axis: incompatible stride"
+      else raise @@ mismatch (incompatible_stride_message ~conv ~stride ~input_size:s.d)
   | Window_pair_offset { stride; over = Dim s; span }, dim
   | dim, Window_pair_offset { stride; over = Dim s; span } ->
       let basis =
@@ -9810,7 +9818,7 @@ let%debug4_sexp check_held_sizes ~(sizes : constraint_ list) (ineqs : constraint
             if remainder < minimum || remainder % stride <> 0 then
               raise
                 (Shape_error
-                   ( "solved dimensions for axis: incompatible stride",
+                   ( incompatible_stride_message ~conv ~stride ~input_size:size,
                      [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
             learn over (remainder / stride))
     | Window_pair_offset { stride; over; span } when stride > 0 ->

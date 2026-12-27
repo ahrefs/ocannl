@@ -65,8 +65,8 @@ let test_conv2d_no_padding_reduces_dims () =
 
 (** Test conv2d with stride=2 and use_padding=true.
 
-    With stride=2 and use_padding=true, output dims should be ceil(input/stride). For 6x6 input,
-    stride=2: output should be 3x3. *)
+    With padding, input dims must be multiples of stride and output dims are input / stride. A 6x6
+    input at stride 2 gives a 3x3 output. *)
 let test_conv2d_stride_with_padding () =
   printf "Testing conv2d with stride=2 and use_padding=true...\n%!";
   Tensor.unsafe_reinitialize ();
@@ -277,6 +277,51 @@ let test_conv2d_stride_without_padding_backprop () =
     (Context.get_values ctx kernel_grad)
     expected_kernel ~f:Float.equal
 
+let check_padded_stride_refusal label solve =
+  let message =
+    try
+      solve ();
+      None
+    with Row.Shape_error (message, _) ->
+      eprintf "%s: %s\n%!" label message;
+      Some message
+  in
+  Verdict.p (label ^ " is refused") (Option.is_some message);
+  List.iter [ "incompatible stride"; "padded window"; "input size 5"; "multiple of stride 2" ]
+    ~f:(fun substring ->
+      Verdict.p
+        (label ^ " reports " ^ substring)
+        (Option.value_map message ~default:false ~f:(String.is_substring ~substring)))
+
+let test_conv2d_odd_input () =
+  let apply ~use_padding input =
+    [%op
+      conv2d ~label:[ "test_conv" ] ~kernel_size:5 ~stride:2 ~use_padding ~out_channels:4 () input]
+  in
+  let input () = TDSL.range_of_shape ~output_dims:[ 5; 5; 1 ] () in
+  Tensor.unsafe_reinitialize ();
+  check_padded_stride_refusal "padded convolution with a 5x5 input" (fun () ->
+      ignore (Shape.to_dims (apply ~use_padding:true (input ())).shape : int array));
+  Tensor.unsafe_reinitialize ();
+  let output = apply ~use_padding:false (input ()) in
+  Verdict.p "unpadded convolution with the same 5x5 input yields a 1x1 output"
+    (Array.equal Int.equal (Shape.to_dims output.shape) [| 1; 1; 4 |])
+
+let test_held_padded_stride_refusal () =
+  let window =
+    Row.Affine
+      {
+        stride = 2;
+        stride_offset = 0;
+        over = Row.Var (Row.get_var ());
+        conv = Some { dilation = 1; kernel = Row.get_default_dim ~d:5 (); use_padding = true };
+      }
+  in
+  let size = Row.Dim_size { dim = window; size = 5; fallback = Fallback_default; origin = [] } in
+  (* Stage1 checks the held size before a later stage can turn it into an equality. *)
+  check_padded_stride_refusal "padded window with a held input size" (fun () ->
+      ignore (Row.solve_inequalities ~stage:Stage1 [ size ] Row.empty_env : _ * _))
+
 let () =
   test_conv2d_padding_preserves_dims ();
   test_conv2d_no_padding_reduces_dims ();
@@ -284,4 +329,6 @@ let () =
   test_conv2d_stride_with_padding_backprop ();
   test_conv2d_stride_without_padding ();
   test_conv2d_stride_without_padding_backprop ();
+  test_conv2d_odd_input ();
+  test_held_padded_stride_refusal ();
   printf "\nAll conv padding tests completed!\n%!"

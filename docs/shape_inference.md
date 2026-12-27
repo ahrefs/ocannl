@@ -108,6 +108,8 @@ The `Affine` constructor represents affine transformations of dimensions, suppor
 
 where `effective_kernel_span = 1 + (kernel_dim - 1) * dilation`.
 
+For a padded window, `input_dim` must be a multiple of `stride`, and `output_dim = input_dim / stride`.
+
 The formula for `use_padding = false` comes from the standard valid convolution relationship. For output position `o` (0 to output_dim-1) and kernel position `k` (0 to kernel_dim-1), the input index is:
 
 ```
