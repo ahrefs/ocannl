@@ -325,10 +325,14 @@
 #     .pp.ml/.pp.mli, and .o from literal foreign_stubs names). Literal
 #     rule target(s) take precedence over product names. A rule reading a listed
 #     product (File or matching build glob), or a probed alias expanding to
-#     one, takes its stanza as an owner. No ownership is inferred from other
-#     suffixes or computed foreign_stubs names. Follow unknown build
-#     files regardless of suffix, including listed targets matching a build
-#     glob. Queries are batched to fit the command line.
+#     one, takes its stanza as an owner. A rule glob that also matches the
+#     source name reads that source without taking the .pp.ml/.pp.mli copy's
+#     owner. Text scans need not follow libraries the module links. A probed
+#     alias depending on an executable also reads its link rule, so an archive
+#     there can rank the alias first even on a link-only change. No ownership
+#     is inferred from other suffixes or computed foreign_stubs names.
+#     Follow unknown build files regardless of suffix, including listed
+#     targets matching a build glob. Queries are batched to fit the command line.
 #     `dune rules` prints a glob with its escapes dropped, so a glob also
 #     matches with its braces, brackets and commas read literally, and as its
 #     own text. A compiled artifact a rule reads
@@ -5006,15 +5010,19 @@ while (@queue) {
         my $gd = $where eq "In_build_dir" ? ($path eq $ctx ? "." : strip_ctx($path)) : $path;
         next unless defined $gd;
         my $matches = predicate(field($spec, "predicate"));
-        push @g, [$gd, $matches] unless (field($spec, "only_generated_files") // "false") eq "true";
+        my $generated_only = (field($spec, "only_generated_files") // "false") eq "true";
+        push @g, [$gd, $matches] unless $generated_only;
         # A build glob can consume a generated input without a File edge.
         # The probe's synthetic witnesses and twins are never real inputs.
         if ($where eq "In_build_dir") {
           for my $f (@{$targets->{$gd} // []}) {
             next if $f =~ /^__affected_probe_/ || !$matches->($f);
             my $rel = in_dir($gd, $f);
-            $r{$_} = 1 for product_owners($rel);
-            $v{$rel} = 1 unless -e $rel || $product{$rel};
+            if ($product{$rel}) {
+              # A source scan (e.g. *.ml) already reads X.ml through the glob.
+              next if !$generated_only && $f =~ /^(.+)\.pp(\.mli?)$/ && $matches->("$1$2");
+              $r{$_} = 1 for product_owners($rel);
+            } elsif (!-e $rel) { $v{$rel} = 1 }
           }
         }
       } elsif ($k eq "Alias") {

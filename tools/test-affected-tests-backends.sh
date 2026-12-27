@@ -48,6 +48,24 @@ DUNE
   expect 'a producer marker belongs to the test whose output rule reads it' 0 @owners/runtest-marked
   affected --files owners/make_data.ml
   expect 'a glob reaches the producer through its actual consumer' 0 @owners/runtest-globbed
+  mkdir -p "$repo/owners/lib" || exit 2
+  cat >"$repo/owners/lib/dune" <<'DUNE'
+(library (name consumer) (modules consumer) (libraries common) (preprocess (action (cat %{input-file}))))
+DUNE
+  : >"$repo/owners/lib/consumer.ml"
+  cat >>"$repo/owners/dune" <<'DUNE'
+(rule (alias runtest-sources) (deps (glob_files lib/*.ml)) (action (progn)))
+(rule (alias runtest-archives) (deps (glob_files lib/*.cma)) (action (progn)))
+(rule (alias runtest-pp) (deps (glob_files lib/*.pp.ml)) (action (progn)))
+DUNE
+  reach_control 'a source glob does not inherit the libraries linked by a preprocessed module' \
+    'next if !$generated_only && $f =~ /^(.+)\.pp(\.mli?)$/ && $matches->("$1$2");' '' \
+    --files owners/common.ml -- @owners/runtest-foo @owners/runtest-foo_bar @owners/runtest-archives @owners/runtest-pp -- \
+    @owners/runtest-foo @owners/runtest-foo_bar @owners/runtest-archives @owners/runtest-pp @owners/runtest-sources
+  reach_control 'archive and preprocessing-only globs take the producing stanza' \
+    'if ($product{$rel}) {' 'if ($product{$rel}) { next;' \
+    --referenced-only --files owners/lib/consumer.ml -- \
+    @owners/runtest-archives @owners/runtest-pp @owners/runtest-sources -- @owners/runtest-sources
   affected --files t4/pre.ml
   expect 'the probe follows the diff of UNIT_actual.ml only for its variant' 0 @t4/runtest-t_gate-pre
 fi
