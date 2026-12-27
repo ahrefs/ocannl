@@ -796,6 +796,15 @@ let declared_arrays source =
       [dispatch_apply] rendering of a pool-parallel [Grid] loop passes its chunk body as one): each
       parameter in the signature-parameter form, the body read as statements.
 
+    With [~metal:true], also read the Metal emitter's address-space specifiers ([device],
+    [constant], [threadgroup], [thread]), its scalar, vector and SIMD-group fragment type words, and
+    its static indices passed by reference. These cover the pooled parameters and slot table,
+    pool-pointer prologue, threadgroup arrays and ordinary narrow-float locals. A Metal declarator
+    may end in one of [ [[buffer(N)]] ] (decimal digits only), [ [[threadgroup_position_in_grid]] ],
+    [ [[thread_position_in_threadgroup]] ], [ [[simdgroup_index_in_threadgroup]] ], or
+    [ [[thread_index_in_simdgroup]] ]. A different attribute, or one before the declarator, is
+    unrecognized. CUDA/HIP-specific forms and general C++ declarators are outside this allowlist.
+
     Also unrecognized, as a declaration this reading cannot classify: a second declarator; a
     function declaration; [struct] / [union] / [enum]; a GNU statement expression [({ ... })]; a
     label, [goto], [case] or [default]; a call of a declaring macro anywhere but as a whole
@@ -974,6 +983,34 @@ let base_type_words =
 let qualifier_words =
   [ "const"; "volatile"; "restrict"; "__restrict"; "static"; "register"; "inline"; "__volatile__" ]
 
+let metal_spec_words =
+  [
+    "device";
+    "constant";
+    "threadgroup";
+    "thread";
+    "uchar";
+    "ushort";
+    "uint";
+    "ulong";
+    "half";
+    "bfloat";
+    "uint3";
+    "uint4";
+    "float4_t";
+    "int32x4_t";
+    "uint32x4_t";
+    "int64x2_t";
+    "uint64x2_t";
+    "int8x16_t";
+    "uint16x8_t";
+    "bfloat16x8_t";
+    "half8_t";
+    "simdgroup_float8x8";
+    "simdgroup_half8x8";
+    "simdgroup_bfloat8x8";
+  ]
+
 let token_text = function
   | Ident s -> s
   | Punct c -> String.of_char c
@@ -1064,24 +1101,53 @@ let rec drop_groups = function
       drop_groups (snd (split_paren rest))
   | toks -> toks
 
-(* The single declarator of a declaration whose specifiers are already dropped: its identifier, or
-   [None] when the rest is not an allowlisted form. [~with_init] admits [= ...]. *)
-let declarator ~with_init toks =
+(* The single declarator of a declaration whose specifiers are already dropped. *)
+let declarator ~metal ~parameter ~with_init toks =
   let rec stars = function
     | (_, Punct '*') :: rest -> stars rest
     | (_, Ident ("const" | "restrict" | "volatile" | "__restrict")) :: rest -> stars rest
     | toks -> toks
   in
-  match stars toks with
+  let toks =
+    match toks with
+    | (_, Punct '&') :: ((_, Ident _) :: _ as rest) when metal && parameter -> rest
+    | _ -> stars toks
+  in
+  match toks with
   | (_, Ident name) :: rest -> (
       let rec suffixes = function
         | (_, Punct '[') :: (_, (Literal | Numeric _)) :: (_, Punct ']') :: rest -> suffixes rest
         | (_, Ident "__attribute__") :: _ as toks -> suffixes (drop_groups toks)
         | toks -> toks
       in
+      let rest = suffixes rest in
       let rest =
-        match List.rev (suffixes rest) with (_, Punct ';') :: r -> List.rev r | r -> List.rev r
+        match rest with
+        | (_, Punct '[')
+          :: (_, Punct '[')
+          :: (_, Ident "buffer")
+          :: (_, Punct '(')
+          :: (_, Numeric n)
+          :: (_, Punct ')')
+          :: (_, Punct ']')
+          :: (_, Punct ']')
+          :: rest
+          when metal && String.for_all n ~f:Char.is_digit ->
+            rest
+        | (_, Punct '[')
+          :: (_, Punct '[')
+          :: ( _,
+               Ident
+                 ( "threadgroup_position_in_grid" | "thread_position_in_threadgroup"
+                 | "simdgroup_index_in_threadgroup" | "thread_index_in_simdgroup" ) )
+          :: (_, Punct ']')
+          :: (_, Punct ']')
+          :: rest
+          when metal ->
+            rest
+        | _ -> rest
       in
+      let rest = match List.rev rest with (_, Punct ';') :: r -> List.rev r | r -> List.rev r in
       match rest with
       | [] -> Some name
       | (_, Punct '=') :: (_ :: _ as init) when with_init && List.length (split_commas init) = 1 ->
@@ -1123,7 +1189,7 @@ let macro_of_directive (line, text) =
     statement of theirs outside the allowlisted declaration forms (the boundary and the forms: the
     section head above). The sources {!main_logic_lines} refuses fail the run through {!Verdict}
     here too. *)
-let declarations source =
+let declarations ?(metal = false) source =
   let lines = Array.of_list (String.split_lines source) in
   let numbered ks = List.map ks ~f:(fun k -> (k + 1, lines.(k))) in
   let all_toks, all_directives = tokenize (numbered (List.range 0 (Array.length lines))) in
@@ -1150,6 +1216,7 @@ let declarations source =
   let is_spec_word w =
     List.mem base_type_words w ~equal:String.equal
     || List.mem qualifier_words w ~equal:String.equal
+    || (metal && List.mem metal_spec_words w ~equal:String.equal)
     || Hash_set.mem typedef_names w
   in
   let line_of = function (l, _) :: _ -> l | [] -> 0 in
@@ -1191,7 +1258,7 @@ let declarations source =
   (* Read [toks], a run of statements. [decl] receives each declared identifier (with the line it is
      declared on), [refuse] each statement outside the allowlist; [params] are a macro body's
      parameters, admitted as type names. *)
-  and scan ~depth ~params ~decl ~refuse toks =
+  and scan ?(metal_parameter = false) ~depth ~params ~decl ~refuse toks =
     let is_spec w = is_spec_word w || List.mem params w ~equal:String.equal in
     let declaring_macro m =
       Hashtbl.mem macros m && match effects ~depth m with Some [] -> false | Some _ | None -> true
@@ -1210,16 +1277,16 @@ let declarations source =
         | rest -> (acc, rest)
       in
       let with_init = with_init && not is_typedef in
+      let declarator = declarator ~metal ~parameter:metal_parameter ~with_init in
       let acc, rest = specs [] body in
       let found =
-        match ((if List.is_empty acc then None else declarator ~with_init rest), rest, acc) with
+        match ((if List.is_empty acc then None else declarator rest), rest, acc) with
         | (Some _ as found), _, _ -> found
         (* An unknown type name: the first identifier past the specifiers, its declarator after. *)
-        | None, (_, Ident _) :: (_ :: _ as rest'), _
-          when Option.is_some (declarator ~with_init rest') ->
-            declarator ~with_init rest'
+        | None, (_, Ident _) :: (_ :: _ as rest'), _ when Option.is_some (declarator rest') ->
+            declarator rest'
         (* The declarator spelled like a type name: a typedef's own name. *)
-        | None, _, last :: _ :: _ -> declarator ~with_init (last :: rest)
+        | None, _, last :: _ :: _ -> declarator (last :: rest)
         | None, _, _ -> None
       in
       match found with
@@ -1256,6 +1323,7 @@ let declarations source =
     let rec statement toks =
       match toks with
       | [] | [ (_, Punct ';') ] -> ()
+      | (_, Punct '[') :: (_, Punct '[') :: _ when metal -> refuse toks
       | (_, Ident "for") :: (_, Punct '(') :: rest ->
           let header, after = split_paren rest in
           statement (List.take_while header ~f:(function _, Punct ';' -> false | _ -> true));
@@ -1319,7 +1387,8 @@ let declarations source =
       go toks;
       List.rev !outside
     in
-    List.iter (statements toks) ~f:statement
+    if metal_parameter then declaration ~with_init:false toks
+    else List.iter (statements toks) ~f:statement
   in
   let declared = ref [] and unrecognized = ref [] in
   let refuse toks = unrecognized := (line_of toks, render_tokens toks) :: !unrecognized in
@@ -1378,7 +1447,7 @@ let declarations source =
           | [] | [ (_, Ident "void") ] -> ()
           | params ->
               List.iter (split_commas params) ~f:(fun param ->
-                  scan ~depth:0 ~params:[] ~refuse
+                  scan ~metal_parameter:metal ~depth:0 ~params:[] ~refuse
                     ~decl:(fun ~site:_ ~typedef:_ d -> record ~site:Parameter ~typedef:false d)
                     (param @ [ (line_of param, Punct ';') ])))
       | [] -> refuse sig_toks);

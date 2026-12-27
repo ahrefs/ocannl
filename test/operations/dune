@@ -10104,6 +10104,23 @@
  (modules gen_codec_header)
  (libraries arrayjit.builtins_cc))
 
+(test
+ (name generated_declarations_metal)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules generated_declarations_metal)
+ (libraries
+  base
+  stdio
+  arrayjit.context
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test
+  test_utils))
+
 ; gh-ocannl-1749: a program that calls `Generated.init` and runs under several stanzas shares one
 ; `(locks …)` across all of them, or its stanza carries the exempting marker (grammar in the scan's
 ; header). The
