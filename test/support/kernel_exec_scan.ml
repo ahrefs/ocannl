@@ -7,7 +7,7 @@
     [shipped_kernels_alone]'s staged callback writes [sk_staged[0] = 2.0f;] verbatim -- text no
     renderer renames -- and nothing listed it.
 
-    A test reaches such text three ways, and the scan names which:
+    A test reaches such text four ways, and the scan names which:
 
     - {b a staged callback}: it CONSTRUCTS a [Low_level.Staged_compilation], whose document the
       C-family renderers emit verbatim, invisible to every analysis and renamed by nothing — AND the
@@ -20,7 +20,15 @@
       (gh-ocannl-562) -- an IR shape the pipeline never emits, compiled as written by
       [Context.compile_lowered]. [Context.link_delta]'s [~as_written:true] links nothing and is not
       the seam.
-    - {b through a harness}: it calls a value of a support module that does either of the above,
+    - {b a hand-built transform} (gh-ocannl-2669): a [lowered_transform] or [kernels_transform]
+      argument to a Context or Context_driver compile returns a segment of its own. The closed
+      reading follows whole-value local bindings, functions, branches, lists, options, results,
+      [map], [Scheduled.whole] and pipelines to [Low_level.Scheduled.cut], [build], [build_exn] or a
+      record writing [llc] directly from a statement constructor or {!statement_builders}. Mapping
+      the incoming code, matching a statement and forwarding a parameter are insufficient. This is
+      syntax, without type information, interprocedural argument substitution, recursive unfolding
+      or tracking builders across modules. A support value must itself reach the compile.
+    - {b through a harness}: it calls a value of a support module that does one of the above,
       directly or through further values -- [Ll_test.execute] reaches [Ll_test.link]'s seam call,
       and [Bench_harness.time_shipped_kernels] compiles each shipped kernel alone through it. A
       support value whose only kernel-text route is [Staged] (and which does not itself reach
@@ -109,7 +117,7 @@
     builtins prelude, its compiler flags, how its compiler is resolved -- and pins nothing either:
     the tests that hand source of their own to a backend's compiler, the way [test_shared_builtins]
     compiles [Builtins_cc.source] and a probe of its own with [Cc_backend.compiler_command]
-    (gh-ocannl-1772). The scan recognises them by a fourth route, {b a compiler call}: a reference
+    (gh-ocannl-1772). The scan recognises them by a separate route, {b a compiler call}: a reference
     to one of {!compiler_entries}, the values through which a test reaches a backend's compiler,
     which names the backend. The entries are spellings, as the two seams above are; what keeps them
     from going stale silently is [codegen_text_inventory]'s claim that each is still spelled by some
@@ -125,6 +133,7 @@ module Longident = Ppxlib.Longident
 type route =
   | Staged  (** constructs a [Staged_compilation] *)
   | As_written  (** makes a lowering of its own with [lowering_as_written] *)
+  | Transform  (** hands a hand-built segment to a compile through a transform *)
   | Compiles of string  (** references a {!compiler_entries} value of this backend *)
   | Through of string  (** references this harness value, as [Module.value] *)
 
@@ -133,16 +142,19 @@ let compare_route : route -> route -> int = Poly.compare
 let route_name = function
   | Staged -> "staged callback"
   | As_written -> "as-written lowering"
+  | Transform -> "hand-built transform"
   | Compiles backend -> "calls " ^ backend ^ "'s compiler"
   | Through value -> "through " ^ value
 
 (** Whether a base route is a kernel built outside the pipeline (the gh-ocannl-1685 population). *)
-let builds_kernel_text = function Staged | As_written -> true | Compiles _ | Through _ -> false
+let builds_kernel_text = function
+  | Staged | As_written | Transform -> true
+  | Compiles _ | Through _ -> false
 
 (** The backend whose compiler a base route calls (the gh-ocannl-1772 population). *)
 let compiler_of = function
   | Compiles backend -> Some backend
-  | Staged | As_written | Through _ -> None
+  | Staged | As_written | Transform | Through _ -> None
 
 type entry = { entry_backend : string; entry_path : string list }
 (** A value through which a test reaches [entry_backend]'s compiler with source of its own, spelled
@@ -392,7 +404,7 @@ and mod_denotes =
   | Unpacked_backend
   | Shadowed
 
-type entry_kind = Carrier | Callback
+type entry_kind = Carrier | Callback | Library
 type val_lookup = Val_hit | Val_shadowed | Val_not_found
 
 let rec included_paths_of members =
@@ -405,7 +417,42 @@ let with_parent_finality parent_final = function
   | Self_sub (prefix, is_final, members) -> Self_sub (prefix, parent_final && is_final, members)
   | (Paths _ | Local_struct _ | Unpacked_backend | Shadowed) as d -> d
 
+(* Keep evidence of construction local to a binding. Publishing it as a route before seeing the
+   compile would put every caller of a pure support builder on the frontier. *)
+type construction = Statement | Segment | Neither
+
+let statement_builders =
+  [
+    "set";
+    "zero";
+    "seq";
+    "if_at";
+    "if_";
+    "loop";
+    "loop_n";
+    "set_at";
+    "declare_local";
+    "set_from_vec";
+    "set_next";
+    "scan";
+    "scatter";
+    "scatter_add";
+    "tile_mma";
+    "if_idx";
+  ]
+  |> List.map ~f:(fun name -> [ "Ll_builders"; name ])
+
+let transform_compiles =
+  List.filter compile_entries ~f:(fun path ->
+      match List.rev path with
+      | ("compile" | "compile_outcome" | "compile_lowered" | "compile_lowered_outcome")
+        :: ("Context" | "Context_driver")
+        :: _ ->
+          true
+      | _ -> false)
+
 type top_self_info = {
+  construction : construction Lazy.t;
   bid : int;
   key : string;
   is_final : bool;
@@ -421,6 +468,7 @@ type top_self_info = {
 
 type val_denotes =
   | Local
+  | Builder of construction Lazy.t
   | Backend_val
   | Backend_callback
   | Top_self of top_self_info
@@ -736,12 +784,15 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
     match kind with
     | Carrier -> is_harness_carrier_path ps v
     | Callback -> is_harness_callback_path ps v
+    | Library -> false
   in
   let rec check_members_entries ~kind members v entries =
     match members with
     | [] -> Val_not_found
     | Local_val { name = n; is_carrier; is_callback; _ } :: _ when String.equal n v ->
-        let hit = match kind with Carrier -> is_carrier | Callback -> is_callback in
+        let hit =
+          match kind with Carrier -> is_carrier | Callback -> is_callback | Library -> false
+        in
         if hit then Val_hit else Val_shadowed
     | Local_include (Paths ps) :: rest ->
         let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
@@ -895,8 +946,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 | frame :: rest -> (
                     match Map.find frame key with
                     | Some (Mod_bound denotes) -> Some denotes
-                    | Some (Local | Backend_val | Backend_callback | Top_self _ | Opened _) | None
-                      -> (
+                    | Some
+                        (Local | Builder _ | Backend_val | Backend_callback | Top_self _ | Opened _)
+                    | None -> (
                         match Map.find frame open_frame_key with
                         | Some (Opened (Paths ps)) ->
                             let exported =
@@ -932,7 +984,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                                 walk_frames seen_opens rest)
                         | Some
                             ( Opened (Unpacked_backend | Shadowed)
-                            | Local | Backend_val | Backend_callback | Top_self _ | Mod_bound _ )
+                            | Local | Builder _ | Backend_val | Backend_callback | Top_self _
+                            | Mod_bound _ )
                         | None ->
                             walk_frames seen_opens rest))
               in
@@ -985,12 +1038,14 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               | [] -> false
               | frame :: rest -> (
                   match Map.find frame v with
-                  | Some Backend_val -> ( match kind with Carrier -> true | Callback -> false)
-                  | Some Backend_callback -> (
-                      match kind with Callback -> true | Carrier -> false)
+                  | Some Backend_val -> Poly.equal kind Carrier
+                  | Some Backend_callback -> Poly.equal kind Callback
                   | Some (Top_self { is_carrier; is_callback; _ }) -> (
-                      match kind with Carrier -> is_carrier | Callback -> is_callback)
-                  | Some (Local | Opened _ | Mod_bound _) -> false
+                      match kind with
+                      | Carrier -> is_carrier
+                      | Callback -> is_callback
+                      | Library -> false)
+                  | Some (Local | Builder _ | Opened _ | Mod_bound _) -> false
                   | None -> (
                       match Map.find frame open_frame_key with
                       | Some (Opened (Paths ps)) ->
@@ -1008,7 +1063,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           | Val_not_found -> walk_frames rest)
                       | Some
                           ( Opened Shadowed
-                          | Local | Backend_val | Backend_callback | Top_self _ | Mod_bound _ )
+                          | Local | Builder _ | Backend_val | Backend_callback | Top_self _
+                          | Mod_bound _ )
                       | None ->
                           walk_frames rest))
             in
@@ -1351,14 +1407,113 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         else if self_obj#is_backend_callback env binding.pvb_expr then Backend_callback
         else Local
 
+      (* Demand only the return expressions of transforms. Looking anywhere in the file would pair
+         structural probes with unrelated compiles in e.g. gpu_fission_mapping. *)
+      method construction env e =
+        let builds = self_obj#construction env in
+        let segment es =
+          if List.exists es ~f:(fun e -> Poly.equal (builds e) Segment) then Segment else Neither
+        in
+        let cases env cs =
+          if
+            List.exists cs ~f:(fun c ->
+                Poly.equal
+                  (self_obj#construction (self_obj#bind_patterns env [ c.pc_lhs ]) c.pc_rhs)
+                  Segment)
+          then Segment
+          else Neither
+        in
+        match e.pexp_desc with
+        | Pexp_constraint (body, _) | Pexp_coerce (body, _, _) | Pexp_sequence (_, body) ->
+            builds body
+        | Pexp_let (flag, bindings, body) ->
+            let env =
+              match flag with
+              | Nonrecursive -> env
+              | Recursive -> self_obj#bind_patterns env (List.map bindings ~f:(fun b -> b.pvb_pat))
+            in
+            self_obj#construction
+              (self_obj#bind_group env bindings (List.map bindings ~f:(fun _ -> Local)))
+              body
+        | Pexp_letmodule ({ txt = Some name; _ }, m, body) ->
+            self_obj#construction (self_obj#bind_local_module env name m) body
+        | Pexp_open ({ popen_expr; _ }, body) ->
+            let inner =
+              match self_obj#module_of env popen_expr with Some m -> push_open env m | None -> env
+            in
+            self_obj#construction inner body
+        | Pexp_function (params, _, body) -> (
+            let patterns =
+              List.filter_map params ~f:(fun p ->
+                  match p.pparam_desc with
+                  | Pparam_val (_, _, pat) -> Some pat
+                  | Pparam_newtype _ -> None)
+            in
+            let inner = self_obj#bind_patterns env patterns in
+            match body with
+            | Pfunction_body body -> self_obj#construction inner body
+            | Pfunction_cases (cs, _, _) -> cases inner cs)
+        | Pexp_match (_, cs) -> cases env cs
+        | Pexp_try (body, cs) -> (
+            match builds body with Neither -> cases env cs | built -> built)
+        | Pexp_ifthenelse (_, yes, no) -> segment (yes :: Option.to_list no)
+        | Pexp_construct ({ txt; _ }, payload) -> (
+            match (Longident.last_exn txt, payload) with
+            | ("Ok" | "Some"), Some x -> builds x
+            | "::", Some { pexp_desc = Pexp_tuple xs; _ } -> segment xs
+            | ( ( "Noop" | "Comment" | "Staged_compilation" | "Seq" | "For_loop" | "Scan_loop"
+                | "Zero_out" | "Set" | "Set_dynamic" | "Set_from_vec" | "Set_local"
+                | "Declare_local" | "Workgroup_barrier" | "If" | "Tile_mma" ),
+                _ ) ->
+                Statement
+            | _ -> Neither)
+        | Pexp_record (fields, _) ->
+            if
+              List.exists fields ~f:(fun ({ txt; _ }, value) ->
+                  String.equal (Longident.last_exn txt) "llc" && Poly.equal (builds value) Statement)
+            then Segment
+            else Neither
+        | Pexp_ident { txt = Lident name; _ } -> (
+            match Lexical_scope.lookup env name with
+            | Some (Builder origin | Top_self { construction = origin; _ }) -> Lazy.force origin
+            | _ -> Neither)
+        | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as fn), args) -> (
+            let matches = self_obj#value_matches_entries ~kind:Library env txt in
+            if matches statement_builders then Statement
+            else if
+              matches
+                [
+                  [ "Low_level"; "Scheduled"; "cut" ];
+                  [ "Low_level"; "Scheduled"; "build" ];
+                  [ "Low_level"; "Scheduled"; "build_exn" ];
+                ]
+            then Segment
+            else
+              match Longident.last_exn txt with
+              | "map" | "whole" | "|>" | "@@" -> segment (List.map args ~f:snd)
+              | _ -> builds fn)
+        | Pexp_apply (fn, _) -> builds fn
+        | _ -> Neither
+
       method! bind_group env bindings denotes =
+        let outer = env in
         List.fold2_exn bindings denotes ~init:env ~f:(fun env b denote ->
+            let construction = lazy (self_obj#construction outer b.pvb_expr) in
+            let default_denote name =
+              if List.mem (Lexical_scope.pattern_whole_names b.pvb_pat) name ~equal:String.equal
+              then
+                match denote with
+                | Local -> Builder construction
+                | Top_self info -> Top_self { info with construction }
+                | _ -> denote
+              else denote
+            in
             let carrier =
               match denote with
               | Backend_val | Top_self { is_carrier = true; _ } -> true
               | _ -> false
             in
-            self_obj#bind_classified env ~default_denote:(fun _ -> denote) ~carrier [ b.pvb_pat ])
+            self_obj#bind_classified env ~default_denote ~carrier [ b.pvb_pat ])
 
       method self_item_key v =
         match self with
@@ -1417,6 +1572,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           let is_callback = match d with Backend_callback -> true | _ -> false in
                           Top_self
                             {
+                              construction = lazy Neither;
                               bid;
                               key;
                               is_final = final;
@@ -1469,6 +1625,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 | _, Some (item_routes, item_compiles) ->
                     Top_self
                       {
+                        construction = lazy Neither;
                         bid;
                         key;
                         is_final = final;
@@ -1531,7 +1688,10 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                             routes := Through key :: !routes
                           else routes := binding_routes @ !routes;
                         if binding_compiles then compiles := true)
-                  | Some (Local | Backend_val | Backend_callback | Opened _ | Mod_bound _) -> ()
+                  | Some
+                      (Local | Builder _ | Backend_val | Backend_callback | Opened _ | Mod_bound _)
+                    ->
+                      ()
                   | None -> (
                       match Map.find frame open_frame_key with
                       | Some (Opened Unpacked_backend) ->
@@ -1559,7 +1719,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           if not (hit_entry || hit_harness) then walk_frames rest
                       | Some
                           ( Opened Shadowed
-                          | Local | Backend_val | Backend_callback | Top_self _ | Mod_bound _ )
+                          | Local | Builder _ | Backend_val | Backend_callback | Top_self _
+                          | Mod_bound _ )
                       | None ->
                           walk_frames rest))
             in
@@ -1629,6 +1790,16 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
           | Pexp_ident { txt; _ }
             when List.mem seam_callees (Longident.last_exn txt) ~equal:String.equal ->
               routes := As_written :: !routes;
+              super#expression env e
+          | Pexp_apply ({ pexp_desc = Pexp_ident { txt; _ }; _ }, args)
+            when List.exists args ~f:(function
+                   | ( ( Asttypes.Labelled ("lowered_transform" | "kernels_transform")
+                       | Optional ("lowered_transform" | "kernels_transform") ),
+                       arg ) ->
+                       self_obj#value_matches_entries ~kind:Library env txt transform_compiles
+                       && Poly.equal (self_obj#construction env arg) Segment
+                   | _ -> false) ->
+              routes := Transform :: !routes;
               super#expression env e
           | Pexp_apply (callee, args) when self_obj#is_backend_callback env callee ->
               ignore (self_obj#expression env callee : expression);
@@ -1763,7 +1934,7 @@ let harness modules =
   close { empty_harness with modules = names }
 
 (** The routes [routes] reach once every [Through] is followed to the harness values it names:
-    [Staged], [As_written] and [Compiles], deduplicated. *)
+    [Staged], [As_written], [Transform] and [Compiles], deduplicated. *)
 let base_routes harness routes =
   let rec go seen acc = function
     | [] -> acc
@@ -1797,8 +1968,8 @@ let classify harness ~contents =
       | Through _ as route ->
           List.exists (base_routes harness [ route ]) ~f:(function
             | Staged -> false
-            | As_written | Compiles _ | Through _ -> true)
-      | As_written | Compiles _ -> true)
+            | As_written | Transform | Compiles _ | Through _ -> true)
+      | As_written | Transform | Compiles _ -> true)
 
 (** [routes] restricted to those reaching a base route [keep] holds of: a direct route kept as it
     is, a [Through] kept when the value it names reaches one. How one population is printed without

@@ -2102,6 +2102,12 @@ let run ~name o = Context.run (link ~name o)
 let execute ~name o ~seed ~read = ignore (seed, read); run ~name o
 let cycle x = x + 1|}
       );
+      ( "Transform_kit",
+        {|module LL = Ir.Low_level
+let build o = { o with LL.llc = Ll_builders.zero dst }
+let forward ctx ~lowered_transform = Context.compile ctx ~lowered_transform
+let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [build o])|}
+      );
       ("Ll_wrap", {|include Ll_test|});
       ("Bridge", {|module Ll_test = Ll_test|});
       ("Ctx_wrap", {|include Context|});
@@ -2284,14 +2290,14 @@ end|}
 let exec_frontier_expected =
   "Anon_open_export.Saved.execute [through Ll_test.execute]; Anon_open_export.execute [through \
    Ll_test.execute]; Anon_open_shadow.execute [through Ll_test.execute]; Asm_kit.compile [calls \
-   cc's compiler]; Ast_kit.compile_staged [through Ast_kit.dummy_staged]; Ast_kit.dummy_staged \
-   [staged callback]; Ast_kit.local_module_compile [as-written lowering]; Ast_wrap.compile_staged \
-   [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through Ast_kit.dummy_staged]; \
-   Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
+   cc's compiler]; Ast_kit.compile_staged [hand-built transform; through Ast_kit.dummy_staged]; \
+   Ast_kit.dummy_staged [staged callback]; Ast_kit.local_module_compile [as-written lowering]; \
+   Ast_wrap.compile_staged [through Ast_kit.compile_staged]; Ast_wrap.dummy_staged [through \
+   Ast_kit.dummy_staged]; Ast_wrap.local_module_compile [through Ast_kit.local_module_compile]; \
    Bench_harness.compile_shipped_kernel [as-written lowering]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
    Ll_test.execute]; Bridge.Ll_test.link [through Ll_test.link]; Bridge.Ll_test.run [through \
-   Ll_test.run]; Dispatch_compile_kit.compile_staged [staged callback]; \
+   Ll_test.run]; Dispatch_compile_kit.compile_staged [staged callback; hand-built transform]; \
    Dispatch_compile_kit.dispatch [through Dispatch_compile_kit.compile_staged]; \
    Dispatch_compile_kit.saved [through Dispatch_compile_kit.dispatch]; Kit.Inner.run [as-written \
    lowering]; Kit.Pure.run [as-written lowering]; Ll_test.execute [through Ll_test.run]; \
@@ -2301,7 +2307,8 @@ let exec_frontier_expected =
    Mod_harness_alias.Saved.link [through Ll_test.link]; Mod_harness_alias.Saved.run [through \
    Ll_test.run]; Mod_internal_capture.execute [staged callback]; Mod_nested_capture.execute \
    [staged callback]; Rebind_cycle.a [through Rebind_cycle.b]; Rebind_cycle.b [staged callback]; \
-   Run_kit.run [through Bench_harness.time_shipped_kernels]"
+   Run_kit.run [through Bench_harness.time_shipped_kernels]; Transform_kit.run [hand-built \
+   transform]"
 
 let exec_callbacks_expected =
   "Dispatch_compile_kit.dispatch; Dispatch_compile_kit.saved; Dispatch_kit.dispatch; \
@@ -2317,6 +2324,89 @@ let exec_cases =
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let () = H.run_train_step routines ctx_ref ~step:0|},
       "staged callback" );
+    (* gh-ocannl-2669: the compile must receive the built code. Structural probes can share a file,
+       or even a binding, with a compile of the unmodified program. *)
+    ( "a driver prepending a segment to the transformed candidate",
+      {|module LL = Ir.Low_level
+let compile ?lowered_transform ctx =
+  let lowered_transform = Option.map lowered_transform ~f:(fun transform o ->
+    Result.map (transform o) ~f:(fun s ->
+      LL.Scheduled.build_exn ctx (head :: LL.Scheduled.segments s) ~f:prepare)) in
+  Autotune.Context_driver.compile_lowered_outcome ctx ?lowered_transform|},
+      "hand-built transform" );
+    ( "a named transform cutting a program into kernels",
+      {|module LL = Ir.Low_level
+let split o = LL.flat_lines [o.LL.llc] |> LL.Scheduled.cut o
+let run ctx = Context.compile ctx ~kernels_transform:split|},
+      "hand-built transform" );
+    ( "a transform building a schedule with a fallible builder",
+      {|let run ctx = Context.compile_outcome ctx
+  ~lowered_transform:(fun o -> Ir.Low_level.Scheduled.build ctx [o] ~f:prepare)|},
+      "hand-built transform" );
+    ( "a transform installing a locally built statement",
+      {|module B = Ll_builders
+let replace o = let llc = B.loop_n i n (B.zero dst) in { o with LL.llc }
+let run ctx = Context.compile_outcome ctx
+  ~lowered_transform:(fun o -> Ok (LL.Scheduled.whole (replace o)))|},
+      "hand-built transform" );
+    ( "a transform installing a statement constructor",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [ { o with LL.llc = LL.Seq (LL.Zero_out dst, o.LL.llc) } ])|},
+      "hand-built transform" );
+    ( "a local helper returns the statement installed by the transform",
+      {|let make () = LL.Zero_out dst
+let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [{o with LL.llc = make ()}])|},
+      "hand-built transform" );
+    ( "a successful try body returns a hand-built segment",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  try [{o with LL.llc = LL.Zero_out dst}] with _ -> [o])|},
+      "hand-built transform" );
+    ( "a local identity shadows an opened statement builder",
+      {|open Ll_builders
+let zero x = x
+let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [{o with LL.llc = zero o.llc}])|},
+      "none" );
+    ( "a driver only forwarding a transform",
+      {|let compile ?lowered_transform ctx =
+  Autotune.Context_driver.compile_lowered_outcome ctx ?lowered_transform|},
+      "none" );
+    ( "a transform applying only a schedule",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [Schedule.apply plan o])|},
+      "none" );
+    ( "wrapping and inspecting the existing segment",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  Ir.Low_level.Scheduled.segments (Ir.Low_level.Scheduled.whole o))|},
+      "none" );
+    ( "a built statement without compilation",
+      {|let replace o = { o with LL.llc = LL.Zero_out dst }|},
+      "none" );
+    ( "mapping over the incoming statements",
+      {|let rec rewrite = function LL.Seq (a,b) -> LL.Seq (rewrite a,rewrite b) | x -> x
+let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [{o with LL.llc = rewrite o.LL.llc}])|},
+      "none" );
+    ( "a pattern matching a statement constructs nothing",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  match o.LL.llc with LL.Seq (a,_) -> [{o with LL.llc = a}] | _ -> [o])|},
+      "none" );
+    ( "structural probes beside an ordinary compile",
+      {|let cut o = Ir.Low_level.Scheduled.cut o parts
+let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  let probe = {o with LL.llc = LL.Zero_out dst} in inspect probe; [o])|},
+      "none" );
+    ( "a local compile shadows the open even beside a real compile",
+      {|open Context
+let compile ~lowered_transform o = lowered_transform o
+let inspect = compile ~lowered_transform:(fun o -> [{o with LL.llc = LL.Noop}])
+let real ctx = Context.compile ctx comp bindings|},
+      "none" );
+    ( "a support value both building and compiling",
+      {|let run ctx = Transform_kit.run ctx|},
+      "through Transform_kit.run" );
+    ( "a support builder and a forwarder export no route on their own",
+      {|let inspect o = Transform_kit.build o
+let run ctx = Transform_kit.forward ctx ~lowered_transform:identity|},
+      "none" );
     (* gh-ocannl-2537: pure AST tests constructing dummy [Staged_compilation] opacity probes do not
        compile or run a kernel, while real staged-callback compilation tests stay classified. *)
     ( "a dummy staged callback in a pure AST walk is not a member",
@@ -2334,7 +2424,7 @@ let _ = compile (LL.Staged_compilation (fun () -> PPrint.empty))|},
     ( "a staged callback compiled through lowered_transform is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a staged callback in a test calling Train.forward_once is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Train.forward_once ctx t|},
@@ -2422,13 +2512,13 @@ let _ =
        lowering is a member",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Autotune.Context_driver.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a staged callback compiled through Autotune.Context_driver.compile_outcome under open \
        Autotune is a member",
       {|open Autotune
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Context_driver.compile_outcome ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a staged callback compiled through a five-step module alias chain is a member",
       {|module A = Context
 module B = A
@@ -2437,7 +2527,7 @@ module D = C
 module E = D
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = E.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a dummy staged callback calling a locally shadowed Context module is not a member",
       {|module Context = struct
   let compile x = x
@@ -2477,7 +2567,7 @@ let got = execute ~name o ~seed ~read|},
 open Context
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a harness helper compiling inside a local module retains its route",
       {|let _ = Ast_kit.local_module_compile o ctx comp bindings|},
       "through Ast_kit.local_module_compile" );
@@ -2634,7 +2724,7 @@ let _ = compile (LL.Staged_compilation (fun () -> assert false))|},
 open Autotune.Context_driver
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     (* The sealed driver executes through [dispatch]: it has no [run] to supply or to shadow. *)
     ( "opening Autotune.Context_driver does not make a test's own run an entry",
       {|let run _ = ()
@@ -2687,7 +2777,7 @@ let _ =
 module C = Context
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "opening a support module whose submodule C exports a compiler keeps reach",
       {ocaml|module C = struct
   let compile x = x
@@ -2794,7 +2884,7 @@ let _ =
       {ocaml|open Outer_trunc.Kit_trunc.Sub
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a support module named Cc_backend does not suppress Context.Cc_backend.compiler_command",
       {ocaml|let _ = Context.Cc_backend.compiler_command ()|ocaml},
       "calls cc's compiler" );
@@ -2877,7 +2967,7 @@ let _ = B.num_devices ()|},
 end
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
-      "staged callback" );
+      "staged callback; hand-built transform" );
     ( "a local module including Context then shadowing compile does not qualify a dummy staged \
        callback",
       {|module C = struct
@@ -2981,6 +3071,11 @@ let population_cases =
     ( "a value reaching the seam reaches an as-written lowering",
       (fun () -> Exec.base_routes exec_harness [ Exec.Through "Ll_wrap.execute" ]),
       "as-written lowering" );
+    ( "a support transform belongs to kernel execution",
+      (fun () ->
+        Exec.base_routes exec_harness [ Exec.Through "Transform_kit.run" ]
+        |> List.filter ~f:Exec.builds_kernel_text),
+      "hand-built transform" );
     ( "a value calling a compiler reaches that compiler alone",
       (fun () -> Exec.base_routes exec_harness [ Exec.Through "Asm_kit.compile" ]),
       "calls cc's compiler" );

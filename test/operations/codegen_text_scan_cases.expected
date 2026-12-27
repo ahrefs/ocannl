@@ -273,11 +273,30 @@ ok: support alias rejection -- opening an emitter alias re-exported through a su
 ok: support alias rejection -- opening a reader alias imported from an opened support module is refused
 ok: support alias rejection -- opening a name hidden by a support module's .mli is not refused
 ok: population -- a value reaching the seam reaches an as-written lowering
+ok: population -- a support transform belongs to kernel execution
 ok: population -- a value calling a compiler reaches that compiler alone
 ok: population -- the kernel-text population keeps only the routes reaching a built kernel
 ok: entry -- an entry spelled through an alias
 ok: entry -- an entry in a comment is not spelled
 ok: executing -- a staged callback naming a node is a member
+ok: executing -- a driver prepending a segment to the transformed candidate
+ok: executing -- a named transform cutting a program into kernels
+ok: executing -- a transform building a schedule with a fallible builder
+ok: executing -- a transform installing a locally built statement
+ok: executing -- a transform installing a statement constructor
+ok: executing -- a local helper returns the statement installed by the transform
+ok: executing -- a successful try body returns a hand-built segment
+ok: executing -- a local identity shadows an opened statement builder
+ok: executing -- a driver only forwarding a transform
+ok: executing -- a transform applying only a schedule
+ok: executing -- wrapping and inspecting the existing segment
+ok: executing -- a built statement without compilation
+ok: executing -- mapping over the incoming statements
+ok: executing -- a pattern matching a statement constructs nothing
+ok: executing -- structural probes beside an ordinary compile
+ok: executing -- a local compile shadows the open even beside a real compile
+ok: executing -- a support value both building and compiling
+ok: executing -- a support builder and a forwarder export no route on their own
 ok: executing -- a dummy staged callback in a pure AST walk is not a member
 ok: executing -- a dummy staged callback with pure harness builders and in-memory rendering is not a member
 ok: executing -- a dummy staged callback beside an unqualified local compile is not a member
