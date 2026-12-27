@@ -144,10 +144,14 @@ let run net ~mode =
       ( log,
         Result.map built ~f:(fun out ->
             let%op loss = out ++ "...|... => 0" in
-            Ocannl.Train.set_materialized out.Tensor.value;
-            Set.iter loss.Tensor.params ~f:(fun t ->
-                Option.iter t.Tensor.diff ~f:(fun d -> Ocannl.Train.set_materialized d.Tensor.grad));
-            let ctx = Ocannl.Train.update_once (Context.auto ()) loss in
+            let requests =
+              Set.fold loss.Tensor.params
+                ~init:[ (out.Tensor.value, Ir.Tnode.Materialize); (out.Tensor.value, Observe) ]
+                ~f:(fun acc t ->
+                  Option.fold t.Tensor.diff ~init:acc ~f:(fun acc d ->
+                      (d.Tensor.grad, Materialize) :: acc))
+            in
+            let ctx = Ocannl.Train.update_once ~requests (Context.auto ()) loss in
             let params =
               List.sort (Set.to_list loss.Tensor.params) ~compare:(fun a b ->
                   String.compare
@@ -226,7 +230,6 @@ let late_sized ~mode ~width =
                 let%op out = paired + ((x *. y) ++ "...|... => 0") in
                 out
           in
-          Ocannl.Train.set_materialized out.Tensor.value;
           let ctx = Ocannl.Train.forward_once (Context.auto ()) out in
           Array.to_list (Context.get_values ctx out.Tensor.value)))
 
@@ -273,7 +276,6 @@ let () =
             let%op out =
               x ++ "2*o1 => o1" ++ "...|... => 0" + (((x ++ "3*o2 => o2") *. y) ++ "...|... => 0")
             in
-            Ocannl.Train.set_materialized out.Tensor.value;
             let ctx = Ocannl.Train.forward_once (Context.auto ()) out in
             Array.to_list (Context.get_values ctx out.Tensor.value))
       in

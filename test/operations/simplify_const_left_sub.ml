@@ -18,8 +18,6 @@ open Verdict.Claims
 let case ~prec ~first_id ~const_left label =
   let mk = Ll_test.node_factory ~prec ~first_id ~dims:[| 1 |] () in
   let input = mk (label ^ "_input") and output = mk (label ^ "_output") in
-  Ll_test.materialize input;
-  Ll_test.materialize output;
   let x = (Ll_test.get input [| Idx.Fixed_idx 0 |], prec) in
   let c2 = (LL.Constant 2., prec) in
   let sum = if const_left then LL.Binop (Ops.Add, c2, x) else LL.Binop (Ops.Add, x, c2) in
@@ -46,7 +44,11 @@ let check ~prec ~first_id ~const_left label =
   p (label ^ ": folds to (c1 - c2) - x") (folded_subtractions simplified = 1);
   p (label ^ ": x is not added after folding") (added_reads simplified = 0);
   let name = "csub_" ^ label in
-  let optimized = Ll_test.optimize ~materialized:[ input; output ] ~name llc in
+  let optimized =
+    Ll_test.optimize
+      ~requests:[ (input, Materialize); (output, Materialize); (output, Observe) ]
+      ~name llc
+  in
   let got = Ll_test.execute ~name optimized ~seed:[ (input, [| 3. |]) ] ~read:[ output ] in
   p (label ^ ": 1 - (2 + x) at x = 3 evaluates to -4") (Ll_test.same got [ [| -4. |] ])
 

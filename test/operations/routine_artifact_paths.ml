@@ -67,7 +67,6 @@ let () =
         let x = TDSL.range 16 in
         let multiplier = TDSL.number scale in
         let%op y = (multiplier *. x) + 1. in
-        Train.set_materialized y.value;
         let comp = Train.forward y in
         let comp = { comp with Ir.Assignments.asgns = Block_comment (name, comp.asgns) } in
         let ctx, routine = Train.to_routine ctx ~output_cd_file:true Ir.Indexing.Empty comp in
@@ -151,10 +150,8 @@ let () =
     let a = TDSL.ndarray av ~label:[ "a" ] ~output_dims:[ n; n ] () in
     let b = TDSL.ndarray bv ~label:[ "b" ] ~output_dims:[ n; n ] () in
     let%op d = a + b in
-    Train.set_materialized d.Tensor.value;
     let%op e = (d *. (d ++ "ij=>ji")) + !.bias in
-    Train.set_materialized e.Tensor.value;
-    let comp = Train.forward e in
+    let comp = Train.forward e |> Ir.Assignments.with_requests [ (d.Tensor.value, Materialize) ] in
     let comp = { comp with Ir.Assignments.asgns = Block_comment (routine_name, comp.asgns) } in
     let (ctx, routine), cost =
       CC.with_census (fun () ->

@@ -100,25 +100,29 @@ let template_count (ctx : LL.optimize_ctx) self ~f =
 
 let merge_read_of src = function LL.Get_merge_buffer (tn, _) -> Tn.equal tn src | _ -> false
 let read_of tn = function LL.Get (t, _) -> Tn.equal t tn | _ -> false
+let cuts nodes = List.map nodes ~f:(fun tn -> (tn, Tn.Materialize))
+let io_requests seed reads = cuts (List.map seed ~f:fst) @ List.concat_map reads ~f:Ll_test.stored
 
 (* Routine B on the deferring lineage, or the message it was refused with. *)
-let consume ctx ~name llc =
-  try Ok (optimize_in ctx ~name llc) with Utils.User_error msg -> Error msg
+let consume ?requests ctx ~name llc =
+  try Ok (optimize_in ?requests ctx ~name llc) with Utils.User_error msg -> Error msg
 
 (* The materialized reading: A and B in a fresh lineage, [v] declared materialized, A run on the
    seeds, then B on the context A left. *)
-let materialized_reading ~name ~v ~llc_a ~llc_b ~seed_a ~seed_b ~read =
-  materialize v;
+let materialized_reading ~extra ~name ~v ~llc_a ~llc_b ~seed_a ~seed_b ~read =
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, o_a_next = optimize_chain ctx ~name:(name ^ "_ma") llc_a in
-  let o_b = optimize_in o_a_next ~name:(name ^ "_mb") llc_b in
+  let o_a, o_a_next =
+    optimize_chain
+      ~requests:(cuts (v :: extra) @ io_requests seed_a [])
+      ctx ~name:(name ^ "_ma") llc_a
+  in
+  let o_b = optimize_in ~requests:(io_requests seed_b read) o_a_next ~name:(name ^ "_mb") llc_b in
   let after_a = run ~name:(name ^ "_ma") o_a ~seed:seed_a in
   execute ~ctx:after_a ~name:(name ^ "_mb") o_b ~seed:seed_b ~read
 
 let case_merge () =
   let build () =
     let msrc = mk "msrc" and ell = mk "ell" and v = mk "v" and out = mk "out" in
-    List.iter [ msrc; ell; out ] ~f:materialize;
     let llc_a =
       let s = sym () in
       loop_n s dim
@@ -138,11 +142,15 @@ let case_merge () =
   let expected = Array.map ell_vals ~f:(fun x -> x +. 100.) in
   let msrc, ell, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"sts_merge_a" llc_a in
+  let o_a, ctx =
+    optimize_chain
+      ~requests:[ (msrc, Materialize); (ell, Materialize) ]
+      ctx ~name:"sts_merge_a" llc_a
+  in
   p "merge: routine A defers v" (known_virtual o_a v);
   p "merge: the stored template no longer reads the merge buffer"
     (Option.equal Int.equal (template_count ctx v ~f:(merge_read_of msrc)) (Some 0));
-  match consume ctx ~name:"sts_merge_b" llc_b with
+  match consume ~requests:[ (out, Materialize); (out, Observe) ] ctx ~name:"sts_merge_b" llc_b with
   | Error msg -> p ("merge: consuming v in a later routine is legal (refused: " ^ msg ^ ")") false
   | Ok o_b ->
       p "merge: consuming v in a later routine is legal" true;
@@ -152,9 +160,9 @@ let case_merge () =
       in
       p_all2 "merge: executed values are the selected arm's" (List.hd_exn got) expected
         ~f:Float.equal;
-      let _, ell_m, v_m, out_m, llc_am, llc_bm = build () in
+      let msrc_m, ell_m, v_m, out_m, llc_am, llc_bm = build () in
       let got_m =
-        materialized_reading ~name:"sts_merge" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
+        materialized_reading ~extra:[ msrc_m ] ~name:"sts_merge" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
           ~seed_a:[ (ell_m, ell_vals) ]
           ~seed_b:[ (out_m, blank dim) ]
           ~read:[ out_m ]
@@ -165,7 +173,6 @@ let case_merge () =
 let case_gate () =
   let build () =
     let gx = mk "gx" and ell = mk "gell" and v = mk "gv" and out = mk "gout" in
-    List.iter [ gx; ell; out ] ~f:materialize;
     let llc_a =
       let s = sym () in
       loop_n s dim
@@ -183,11 +190,13 @@ let case_gate () =
   let gx_vals = Array.init dim ~f:(fun i -> 50. +. Float.of_int i) in
   let gx, ell, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"sts_gate_a" llc_a in
+  let o_a, ctx =
+    optimize_chain ~requests:[ (gx, Materialize); (ell, Materialize) ] ctx ~name:"sts_gate_a" llc_a
+  in
   p "gate: routine A defers v" (known_virtual o_a v);
   p "gate: the stored template no longer reads behind the shut gate"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0));
-  let o_b = optimize_in ctx ~name:"sts_gate_b" llc_b in
+  let o_b = optimize_in ~requests:(Ll_test.stored out) ctx ~name:"sts_gate_b" llc_b in
   p "gate: the gated leaf is not an input of routine B" (not (Set.mem (inputs o_b) gx));
   let got =
     execute ~name:"sts_gate_b" o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
@@ -195,7 +204,7 @@ let case_gate () =
   p_all2 "gate: executed values are the live operand's" (List.hd_exn got) ell_vals ~f:Float.equal;
   let gx_m, ell_m, v_m, out_m, llc_am, llc_bm = build () in
   let got_m =
-    materialized_reading ~name:"sts_gate" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
+    materialized_reading ~extra:[] ~name:"sts_gate" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
       ~seed_a:[ (ell_m, ell_vals); (gx_m, gx_vals) ]
       ~seed_b:[ (out_m, blank dim) ]
       ~read:[ out_m ]
@@ -210,7 +219,6 @@ let case_gate () =
    (deciding at the gate's own single annotation would elide it). *)
 let case_precision_dependent_gate () =
   let gx = mk "pgx" in
-  materialize gx;
   let v = (node_factory ~prec:Ir.Ops.half ~first_id:6400 ~dims:[| dim |] ()) "pgv" in
   let ctx = LL.empty_optimize_ctx () in
   let llc =
@@ -220,7 +228,7 @@ let case_precision_dependent_gate () =
          [| iter s |]
          (binop Ir.Ops.And (binop Ir.Ops.Cmpeq (c 2049.) (c 2048.)) (get gx [| iter s |])))
   in
-  let o = optimize_in ctx ~name:"sts_pgate_a" llc in
+  let o = optimize_in ~requests:[ (gx, Materialize) ] ctx ~name:"sts_pgate_a" llc in
   p "precision-dependent gate: routine A defers v" (known_virtual o v);
   p "precision-dependent gate: the operand behind it is kept"
     (Option.equal Int.equal (template_count o.LL.optimize_ctx v ~f:(read_of gx)) (Some 1))
@@ -236,7 +244,6 @@ let case_second_pass_elision () =
   let build_gx () =
     let gx = mk "sp_gx" and z = mk "sp_z" and ell = mk "sp_ell" in
     let v = mk "sp_v" and out = mk "sp_out" in
-    List.iter [ gx; z; ell; out ] ~f:materialize;
     let llc_a =
       let s = sym () in
       let sin_z = LL.apply_op (Ir.Ops.Unop Ir.Ops.Sin) [| get z [| iter s |] |] in
@@ -258,12 +265,16 @@ let case_second_pass_elision () =
   let z_vals = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let gx, z, ell, v, out, llc_a, llc_b = build_gx () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"sts_sp_gx_a" llc_a in
+  let o_a, ctx =
+    optimize_chain
+      ~requests:[ (gx, Materialize); (z, Materialize); (ell, Materialize) ]
+      ctx ~name:"sts_sp_gx_a" llc_a
+  in
   p "second-pass gate: routine A defers v" (known_virtual o_a v);
   p "second-pass gate: the stored template elides gx after the dead sin arm is cleared"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0)
     && Option.equal Int.equal (template_count ctx v ~f:(read_of z)) (Some 0));
-  let o_b = optimize_in ctx ~name:"sts_sp_gx_b" llc_b in
+  let o_b = optimize_in ~requests:(Ll_test.stored out) ctx ~name:"sts_sp_gx_b" llc_b in
   p "second-pass gate: neither gx nor z is an input of routine B"
     ((not (Set.mem (inputs o_b) gx)) && not (Set.mem (inputs o_b) z));
   let got =
@@ -273,7 +284,7 @@ let case_second_pass_elision () =
     ~f:Float.equal;
   let gx_m, z_m, ell_m, v_m, out_m, llc_am, llc_bm = build_gx () in
   let got_m =
-    materialized_reading ~name:"sts_sp_gx" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
+    materialized_reading ~extra:[] ~name:"sts_sp_gx" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
       ~seed_a:[ (ell_m, ell_vals); (gx_m, gx_vals); (z_m, z_vals) ]
       ~seed_b:[ (out_m, blank dim) ]
       ~read:[ out_m ]
@@ -284,7 +295,6 @@ let case_second_pass_elision () =
      is refused for a cross-routine merge splice. *)
   let msrc = mk "sp_msrc" and zm = mk "sp_zm" and ellm = mk "sp_ellm" in
   let vm = mk "sp_vm" and outm = mk "sp_outm" in
-  List.iter [ msrc; zm; ellm; outm ] ~f:materialize;
   let llc_ma =
     let s = sym () in
     let sin_z = LL.apply_op (Ir.Ops.Unop Ir.Ops.Sin) [| get zm [| iter s |] |] in
@@ -301,11 +311,17 @@ let case_second_pass_elision () =
     loop_n s dim (set outm [| iter s |] (get vm [| iter s |]))
   in
   let ctx_m = LL.empty_optimize_ctx () in
-  let o_ma, ctx_m = optimize_chain ctx_m ~name:"sts_sp_merge_a" llc_ma in
+  let o_ma, ctx_m =
+    optimize_chain
+      ~requests:[ (msrc, Materialize); (zm, Materialize); (ellm, Materialize) ]
+      ctx_m ~name:"sts_sp_merge_a" llc_ma
+  in
   p "second-pass merge gate: routine A defers v" (known_virtual o_ma vm);
   p "second-pass merge gate: the stored template no longer reads the merge buffer"
     (Option.equal Int.equal (template_count ctx_m vm ~f:(merge_read_of msrc)) (Some 0));
-  (match consume ctx_m ~name:"sts_sp_merge_b" llc_mb with
+  (match
+     consume ~requests:[ (outm, Materialize); (outm, Observe) ] ctx_m ~name:"sts_sp_merge_b" llc_mb
+   with
   | Error msg ->
       p
         ("second-pass merge gate: consuming v in a later routine is legal (refused: " ^ msg ^ ")")
@@ -326,7 +342,6 @@ let case_second_pass_elision () =
   let ctr = (node_factory ~prec:Ir.Ops.uint4x32 ~first_id:6440 ~dims:[| 1 |] ()) "sp_ctr" in
   let msrc_v = (node_factory ~prec:Ir.Ops.uint4x32 ~first_id:6445 ~dims:[| 1 |] ()) "sp_vmsrc" in
   let vv = mk "sp_vv" in
-  List.iter [ ctr; msrc_v ] ~f:materialize;
   let llc_va =
     let i = sym () in
     loop_n i 1
@@ -338,7 +353,11 @@ let case_second_pass_elision () =
            Ir.Ops.uint4x32 ))
   in
   let ctx_v = LL.empty_optimize_ctx () in
-  let o_va, ctx_v = optimize_chain ctx_v ~name:"sts_sp_vec_a" llc_va in
+  let o_va, ctx_v =
+    optimize_chain
+      ~requests:[ (ctr, Materialize); (msrc_v, Materialize) ]
+      ctx_v ~name:"sts_sp_vec_a" llc_va
+  in
   p "second-pass raw Set_from_vec: routine A defers v" (known_virtual o_va vv);
   p "second-pass raw Set_from_vec: the stored template elides the dead merge arm and keeps ctr"
     (Option.equal Int.equal (template_count ctx_v vv ~f:(merge_read_of msrc_v)) (Some 0)
@@ -349,11 +368,14 @@ let case_gate_precision_contracts () =
     let dims = [| dim |] in
     let node = node_factory ~prec ~first_id:6470 ~dims () in
     let x = node (name ^ "_x") and y = node (name ^ "_y") and out = node (name ^ "_out") in
-    List.iter [ x; y; out ] ~f:materialize;
     let s = sym () in
     let i = [| iter s |] in
     let code = loop_n s dim (set out i (rhs (get x i) (get y i))) in
-    let o = optimize ~name code in
+    let o =
+      optimize
+        ~requests:[ (x, Materialize); (y, Materialize); (out, Materialize); (out, Observe) ]
+        ~name code
+    in
     let values = execute ~name o ~seed:[ (x, first); (y, second) ] ~read:[ out ] in
     Array.equal Float.equal (List.hd_exn values) expected
   in
@@ -381,7 +403,6 @@ let case_provenance () =
   let build () =
     let gflag = mk ~dims:[| 1 |] "gflag" and extra = mk "extra" and ell = mk "pell" in
     let v = mk "pv" and ew_out = mk "ewout" and out = mk "pout" in
-    List.iter [ gflag; extra; ell; ew_out; out ] ~f:materialize;
     let llc_a =
       let s = sym () in
       loop_n s dim
@@ -401,11 +422,17 @@ let case_provenance () =
   let ell_vals = Array.init dim ~f:(fun i -> 33. +. Float.of_int i) in
   let gflag, extra, ell, v, ew_out, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"sts_prov_a" llc_a in
+  let o_a, ctx =
+    optimize_chain
+      ~requests:[ (gflag, Materialize); (extra, Materialize); (ell, Materialize) ]
+      ctx ~name:"sts_prov_a" llc_a
+  in
   p "provenance: routine A defers v" (known_virtual o_a v);
   p "provenance: the stored template no longer reads the dead arm"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of extra)) (Some 0));
-  let o_b = optimize_in ctx ~name:"sts_prov_b" llc_b in
+  let o_b =
+    optimize_in ~requests:(Ll_test.stored ew_out @ Ll_test.stored out) ctx ~name:"sts_prov_b" llc_b
+  in
   p "provenance: extra keeps its raw guards-taken verdict (not spliced, not an input)"
     ((not (read_before_write o_b extra))
     && (not (Set.mem o_b.LL.spliced_rbw extra))
@@ -428,7 +455,8 @@ let case_provenance () =
     ~f:Float.equal;
   let gflag_m, extra_m, ell_m, v_m, ew_out_m, out_m, llc_am, llc_bm = build () in
   let got_m =
-    materialized_reading ~name:"sts_prov" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
+    materialized_reading ~extra:[ gflag_m; extra_m ] ~name:"sts_prov" ~v:v_m ~llc_a:llc_am
+      ~llc_b:llc_bm
       ~seed_a:[ (ell_m, ell_vals) ]
       ~seed_b:(seed_b ~gflag:gflag_m ~extra:extra_m ~ell:ell_m ~ew_out:ew_out_m ~out:out_m)
       ~read:[ ew_out_m; out_m ]
@@ -440,7 +468,6 @@ let case_kept_loop () =
   let build () =
     let msrc = mk "kmsrc" and a = mk ~dims:[| dim; kdim |] "ka" and v = mk "kv" in
     let out = mk "kout" in
-    List.iter [ msrc; a; out ] ~f:materialize;
     let llc_a =
       let s = sym () and k = sym () in
       seq (zero v)
@@ -471,11 +498,13 @@ let case_kept_loop () =
   in
   let msrc, a, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"sts_kept_a" llc_a in
+  let o_a, ctx =
+    optimize_chain ~requests:[ (msrc, Materialize); (a, Materialize) ] ctx ~name:"sts_kept_a" llc_a
+  in
   p "kept loop: routine A defers v" (known_virtual o_a v);
   p "kept loop: the reduction extent folded the guard at store time"
     (Option.equal Int.equal (template_count ctx v ~f:(merge_read_of msrc)) (Some 0));
-  match consume ctx ~name:"sts_kept_b" llc_b with
+  match consume ~requests:[ (out, Materialize); (out, Observe) ] ctx ~name:"sts_kept_b" llc_b with
   | Error msg ->
       p ("kept loop: consuming v in a later routine is legal (refused: " ^ msg ^ ")") false
   | Ok o_b ->
@@ -485,9 +514,9 @@ let case_kept_loop () =
       in
       p_all2 "kept loop: executed values are the reduction's" (List.hd_exn got) expected
         ~f:Float.equal;
-      let _, a_m, v_m, out_m, llc_am, llc_bm = build () in
+      let msrc_m, a_m, v_m, out_m, llc_am, llc_bm = build () in
       let got_m =
-        materialized_reading ~name:"sts_kept" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
+        materialized_reading ~extra:[ msrc_m ] ~name:"sts_kept" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
           ~seed_a:[ (a_m, a_vals) ]
           ~seed_b:[ (out_m, blank dim) ]
           ~read:[ out_m ]
@@ -522,7 +551,6 @@ let x_vals = Array.init dim ~f:(fun i -> 40. +. Float.of_int i)
 (* A fresh lineage whose routine A deferred the merge-reading [v]. *)
 let tainted_lineage ~label ~tag =
   let msrc = mk (tag ^ "msrc") and ell = mk (tag ^ "ell") and v = mk (tag ^ "v") in
-  List.iter [ msrc; ell ] ~f:materialize;
   let ctx = LL.empty_optimize_ctx () in
   let llc_a =
     let s = sym () in
@@ -531,7 +559,13 @@ let tainted_lineage ~label ~tag =
          [| iter s |]
          (add (get ell [| iter s |]) (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s)))))
   in
-  let o_a, ctx = optimize_chain ctx ~name:("sts_" ^ tag ^ "_a") llc_a in
+  let o_a, ctx =
+    optimize_chain
+      ~requests:[ (msrc, Materialize); (ell, Materialize) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_a")
+      llc_a
+  in
   p
     (label ^ ": routine A defers v, its template reading the merge buffer")
     (known_virtual o_a v
@@ -545,8 +579,13 @@ let consumer_b ~shape ~x ~v ~out =
 let case_consumer_decided ?(expected = x_vals) ~label ~tag shape =
   let ctx, v = tainted_lineage ~label ~tag in
   let x = mk (tag ^ "x") and out = mk (tag ^ "out") in
-  List.iter [ x; out ] ~f:materialize;
-  match consume ctx ~name:("sts_" ^ tag ^ "_b") (consumer_b ~shape ~x ~v ~out) with
+  match
+    consume
+      ~requests:[ (x, Materialize); (out, Materialize); (out, Observe) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      (consumer_b ~shape ~x ~v ~out)
+  with
   | Error msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Ok o_b ->
       p (label ^ ": routine B compiles") true;
@@ -562,8 +601,13 @@ let case_consumer_decided ?(expected = x_vals) ~label ~tag shape =
         (label ^ ": executed values are the live arm's")
         (List.hd_exn got) expected ~f:Float.equal;
       let v_m = mk (tag ^ "vm") and x_m = mk (tag ^ "xm") and out_m = mk (tag ^ "outm") in
-      List.iter [ v_m; x_m; out_m ] ~f:materialize;
-      let o_m = optimize ~name:("sts_" ^ tag ^ "_m") (consumer_b ~shape ~x:x_m ~v:v_m ~out:out_m) in
+      let o_m =
+        optimize
+          ~requests:
+            [ (v_m, Materialize); (x_m, Materialize); (out_m, Materialize); (out_m, Observe) ]
+          ~name:("sts_" ^ tag ^ "_m")
+          (consumer_b ~shape ~x:x_m ~v:v_m ~out:out_m)
+      in
       let got_m =
         execute
           ~name:("sts_" ^ tag ^ "_m")
@@ -584,8 +628,13 @@ let case_consumer_decided ?(expected = x_vals) ~label ~tag shape =
 let case_consumer_refused ~label ~tag shape =
   let ctx, v = tainted_lineage ~label ~tag in
   let x = mk (tag ^ "x") and out = mk (tag ^ "out") in
-  List.iter [ x; out ] ~f:materialize;
-  match consume ctx ~name:("sts_" ^ tag ^ "_b") (consumer_b ~shape ~x ~v ~out) with
+  match
+    consume
+      ~requests:[ (x, Materialize); (out, Materialize); (out, Observe) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      (consumer_b ~shape ~x ~v ~out)
+  with
   | Ok _ -> p (label ^ ": routine B is refused (it compiled)") false
   | Error msg ->
       p
@@ -597,7 +646,6 @@ let case_consumer_refused ~label ~tag shape =
 let case_nested_consumer_decided () =
   let source = mk "nested_merge" and dep = mk "nested_dep" and tap = mk "nested_tap" in
   let out = mk ~dims:[| 1 |] "nested_out" in
-  List.iter [ source; out ] ~f:materialize;
   let provider i = LL.Get_merge_buffer (source, Idx.Index_vec.singleton (iter i)) in
   let j = sym () and i = sym () in
   let llc_a =
@@ -609,13 +657,19 @@ let case_nested_consumer_decided () =
             (set_at dep (iter i) (add (provider i) (tick i)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, ctx = optimize_chain ctx ~name:"sts_nested_producer" llc_a in
+  let o_a, ctx =
+    optimize_chain ~requests:[ (source, Materialize) ] ctx ~name:"sts_nested_producer" llc_a
+  in
   p "nested replay: the tap retains the separately stored merge dependency"
     (known_virtual o_a tap && known_virtual o_a dep
     && Option.value (template_count ctx tap ~f:(read_of dep)) ~default:0 > 0
     && Option.value (template_count ctx dep ~f:(merge_read_of source)) ~default:0 > 0);
   let reader index = set_at out (fixed 0) (get tap [| fixed index |]) in
-  (match consume ctx ~name:"sts_nested_dead_arm" (reader 1) with
+  (match
+     consume
+       ~requests:[ (out, Materialize); (out, Observe) ]
+       ctx ~name:"sts_nested_dead_arm" (reader 1)
+   with
   | Error msg -> p ("nested replay: the dead arm permits the read (refused: " ^ msg ^ ")") false
   | Ok optimized ->
       let values =
@@ -624,7 +678,11 @@ let case_nested_consumer_decided () =
       p_all2 "nested replay: the dead arm leaves the live cell value" (List.hd_exn values) [| 71. |]
         ~f:Float.equal);
   p "nested replay: the live arm refuses the cross-routine merge splice"
-    (match consume ctx ~name:"sts_nested_live_arm" (reader 0) with
+    (match
+       consume
+         ~requests:[ (out, Materialize); (out, Observe) ]
+         ctx ~name:"sts_nested_live_arm" (reader 0)
+     with
     | Error msg -> String.is_substring msg ~substring:"reads a merge buffer"
     | Ok _ -> false)
 
@@ -636,7 +694,6 @@ let case_consumer_kept_loop () =
   let build () =
     let x2 = mk ~dims:[| dim; kdim |] (tag ^ "x2") and w = mk (tag ^ "w") in
     let out = mk (tag ^ "out") in
-    List.iter [ x2; out ] ~f:materialize;
     let llc ~v =
       let s = sym () and k = sym () and s2 = sym () in
       List.reduce_exn ~f:seq
@@ -666,7 +723,11 @@ let case_consumer_kept_loop () =
         Array.fold (Array.sub x2_vals ~pos:(i * kdim) ~len:kdim) ~init:0. ~f:( +. ))
   in
   let x2, w, out, llc = build () in
-  match consume ctx ~name:"sts_ck_b" (llc ~v) with
+  match
+    consume
+      ~requests:[ (x2, Materialize); (out, Materialize); (out, Observe) ]
+      ctx ~name:"sts_ck_b" (llc ~v)
+  with
   | Error msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Ok o_b ->
       p (label ^ ": routine B compiles, deferring w") (known_virtual o_b w);
@@ -679,8 +740,12 @@ let case_consumer_kept_loop () =
         (List.hd_exn got) expected ~f:Float.equal;
       let x2_m, _, out_m, llc_m = build () in
       let v_m = mk (tag ^ "vm") in
-      materialize v_m;
-      let o_m = optimize ~name:"sts_ck_m" (llc_m ~v:v_m) in
+      let o_m =
+        optimize
+          ~requests:
+            [ (v_m, Materialize); (x2_m, Materialize); (out_m, Materialize); (out_m, Observe) ]
+          ~name:"sts_ck_m" (llc_m ~v:v_m)
+      in
       let got_m =
         execute ~name:"sts_ck_m" o_m
           ~seed:
@@ -700,7 +765,6 @@ let case_consumer_kept_loop () =
    extent. [w[i] := where (i < 4) x[i] y[i]] keeps its read of [y]. *)
 let case_consumer_write_index_opaque () =
   let x = mk "wox" and y = mk "woy" and w = mk "wow" in
-  List.iter [ x; y ] ~f:materialize;
   let ctx = LL.empty_optimize_ctx () in
   let llc =
     let s = sym () in
@@ -709,7 +773,7 @@ let case_consumer_write_index_opaque () =
          [| iter s |]
          (where_ (lt (embed s) (ic dim)) (get x [| iter s |]) (get y [| iter s |])))
   in
-  let o = optimize_in ctx ~name:"sts_wo" llc in
+  let o = optimize_in ~requests:[ (x, Materialize); (y, Materialize) ] ctx ~name:"sts_wo" llc in
   p "write index: w is deferred" (known_virtual o w);
   p "write index: its loop decides nothing in the stored template"
     (Option.equal Int.equal (template_count o.LL.optimize_ctx w ~f:(read_of y)) (Some 1))
@@ -760,7 +824,6 @@ let merge_lineage =
    capture walk, whose hit is the refusal under test. *)
 let local_scratch ?(stored = true) ~label ~tag () =
   let a = mk (tag ^ "a") and outa = mk (tag ^ "outa") and v = mk ~dims:[| dim + 1 |] (tag ^ "v") in
-  List.iter [ a; outa ] ~f:materialize;
   let ctx = LL.empty_optimize_ctx () in
   let llc_a =
     let s = sym () and s2 = sym () in
@@ -777,7 +840,7 @@ let local_scratch ?(stored = true) ~label ~tag () =
         (loop_n s2 dim (set outa [| iter s2 |] (get v [| iter s2 |])))
   in
   let name = "sts_" ^ tag ^ "_a" in
-  let o_a = optimize_in ctx ~name llc_a in
+  let o_a = optimize_in ~requests:[ (a, Materialize); (outa, Materialize) ] ctx ~name llc_a in
   let linked, o_a = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
   let ctx = o_a.LL.optimize_ctx in
   let _ctx = run_linked linked ~seed:[ (a, Array.init dim ~f:(fun i -> 60. +. Float.of_int i)) ] in
@@ -802,10 +865,11 @@ let local_lineage =
 let uninlinable_lineage =
   let lineage ~label ~tag =
     let ell = mk (tag ^ "ell") and v = mk (tag ^ "v") in
-    materialize ell;
     let ctx = LL.empty_optimize_ctx () in
     let o_a =
-      optimize_in ctx
+      optimize_in
+        ~requests:[ (ell, Materialize) ]
+        ctx
         ~name:("sts_" ^ tag ^ "_a")
         (set v [| fixed 0 |] (add (get ell [| fixed 0 |]) (c 100.)))
     in
@@ -826,7 +890,9 @@ let case_capture ~lineage:lin ~label ~tag build =
   let ctx, v = lin.lineage ~label ~tag in
   let llc, seed, reads, placement_claims = build ~refused:(refused_by lin) ~sfx:"" ~v in
   let llc = with_prelude lin v llc in
-  match consume ctx ~name:("sts_" ^ tag ^ "_b") llc with
+  match
+    consume ~requests:(io_requests seed (List.map reads ~f:fst)) ctx ~name:("sts_" ^ tag ^ "_b") llc
+  with
   | Error msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Ok o_b ->
       p (label ^ ": routine B compiles") true;
@@ -841,10 +907,14 @@ let case_capture ~lineage:lin ~label ~tag build =
                Tn.Debug_name.pp (Tn.debug_name tn))
             got expected ~f:Float.equal);
       let v_m = mk (tag ^ "vm") in
-      materialize v_m;
       let llc_m, seed_m, reads_m, _ = build ~refused:(refused_by lin) ~sfx:"m" ~v:v_m in
       let llc_m = with_prelude lin v_m llc_m in
-      let o_m = optimize ~name:("sts_" ^ tag ^ "_m") llc_m in
+      let o_m =
+        optimize
+          ~requests:((v_m, Tn.Materialize) :: io_requests seed_m (List.map reads_m ~f:fst))
+          ~name:("sts_" ^ tag ^ "_m")
+          llc_m
+      in
       let got_m =
         execute
           ~name:("sts_" ^ tag ^ "_m")
@@ -857,7 +927,6 @@ let case_capture ~lineage:lin ~label ~tag build =
 (* [w[i] := shape i x[i] v[i]] for [i < 4], then [out[i] := w[i]]; [w] is a virtual candidate. *)
 let own_loop_consumer ~tag shape ~refused ~sfx ~v =
   let x = mk (tag ^ "x" ^ sfx) and w = mk (tag ^ "w" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; out ] ~f:materialize;
   let s = sym () and s2 = sym () in
   let llc =
     seq
@@ -874,7 +943,6 @@ let own_loop_consumer ~tag shape ~refused ~sfx ~v =
 let sibling_consumer ~tag ~refused:_ ~sfx ~v =
   let x = mk (tag ^ "x" ^ sfx) and w = mk (tag ^ "w" ^ sfx) and o2 = mk (tag ^ "o2" ^ sfx) in
   let out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; o2; out ] ~f:materialize;
   let s = sym () and s2 = sym () in
   let llc =
     seq
@@ -896,7 +964,6 @@ let sibling_consumer ~tag ~refused:_ ~sfx ~v =
 let ordered_consumers ~tag ~refused ~sfx ~v =
   let x = mk (tag ^ "x" ^ sfx) and pp = mk (tag ^ "p" ^ sfx) and w = mk (tag ^ "w" ^ sfx) in
   let r = mk (tag ^ "r" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; out ] ~f:materialize;
   let s = sym () and s2 = sym () in
   let llc =
     seq
@@ -925,7 +992,6 @@ let ordered_consumers ~tag ~refused ~sfx ~v =
 let zeroed_consumer ~tag ~refused ~sfx ~v =
   let x2 = mk ~dims:[| dim; kdim |] (tag ^ "x2" ^ sfx) and w = mk (tag ^ "w" ^ sfx) in
   let out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x2; out ] ~f:materialize;
   let s = sym () and k = sym () and s2 = sym () in
   let llc =
     List.reduce_exn ~f:seq
@@ -962,15 +1028,19 @@ let zeroed_consumer ~tag ~refused ~sfx ~v =
 let case_capture_refused ~lineage:lin ~label ~tag ~declare_virtual shape =
   let ctx, v = lin.lineage ~label ~tag in
   let x = mk (tag ^ "x") and w = mk (tag ^ "w") and out = mk (tag ^ "out") in
-  List.iter [ x; out ] ~f:materialize;
-  if declare_virtual then virtualize w;
   let s = sym () and s2 = sym () in
   let llc =
     seq
       (loop_n s dim (set w [| iter s |] (shape s ~x:(get x [| iter s |]) ~v:(get v [| iter s |]))))
       (loop_n s2 dim (set out [| iter s2 |] (get w [| iter s2 |])))
   in
-  match consume ctx ~name:("sts_" ^ tag ^ "_b") (with_prelude lin v llc) with
+  match
+    consume
+      ~requests:(cuts [ x; out ] @ if declare_virtual then inlined w else [])
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      (with_prelude lin v llc)
+  with
   | Ok _ -> p (label ^ ": routine B is refused (it compiled)") false
   | Error msg ->
       p
@@ -1004,8 +1074,8 @@ let capture_family ~kind ~lineage =
    emitted walk evaluates. An outcome distinguishes an actionable refusal from a crash. *)
 type local_outcome = Compiled of LL.optimized | Refused of string | Crashed of string
 
-let consume_local ctx ~name llc =
-  try Compiled (optimize_in ctx ~name llc) with
+let consume_local ?requests ctx ~name llc =
+  try Compiled (optimize_in ?requests ctx ~name llc) with
   | Utils.User_error msg -> Refused msg
   | exn -> Crashed (Exn.to_string exn)
 
@@ -1016,8 +1086,14 @@ let local_vals = Array.init dim ~f:(fun i -> 500. +. Float.of_int i)
    which no evaluated read may observe. *)
 let case_local_accepted ?stored ~label ~tag build =
   let ctx, v = local_scratch ?stored ~label ~tag () in
-  let llc, seed, reads, claims = build ~sfx:"" ~v in
-  match consume_local ctx ~name:("sts_" ^ tag ^ "_b") llc with
+  let llc, seed, reads, extra, claims = build ~sfx:"" ~v in
+  match
+    consume_local
+      ~requests:(io_requests seed (List.map reads ~f:fst) @ extra)
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      llc
+  with
   | Refused msg | Crashed msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Compiled o_b ->
       p
@@ -1031,9 +1107,14 @@ let case_local_accepted ?stored ~label ~tag build =
                (Tn.debug_name tn))
             got expected ~f:Float.equal);
       let v_m = mk (tag ^ "vm") in
-      materialize v_m;
-      let llc_m, seed_m, reads_m, _ = build ~sfx:"m" ~v:v_m in
-      let o_m = optimize ~name:("sts_" ^ tag ^ "_m") llc_m in
+      let llc_m, seed_m, reads_m, extra_m, _ = build ~sfx:"m" ~v:v_m in
+      let o_m =
+        optimize
+          ~requests:
+            (((v_m, Tn.Materialize) :: io_requests seed_m (List.map reads_m ~f:fst)) @ extra_m)
+          ~name:("sts_" ^ tag ^ "_m")
+          llc_m
+      in
       let got_m =
         execute
           ~name:("sts_" ^ tag ^ "_m")
@@ -1045,7 +1126,11 @@ let case_local_accepted ?stored ~label ~tag build =
 
 let case_local_refused ?stored ~label ~tag llc_of =
   let ctx, v = local_scratch ?stored ~label ~tag () in
-  match consume_local ctx ~name:("sts_" ^ tag ^ "_b") (llc_of ~v) with
+  let llc = llc_of ~v in
+  let requests =
+    cuts (List.filter (LL.touched_tns_in_order llc) ~f:(fun tn -> not (Tn.equal tn v)))
+  in
+  match consume_local ~requests ctx ~name:("sts_" ^ tag ^ "_b") llc with
   | Compiled _ -> p (label ^ ": routine B is refused (it compiled)") false
   | Crashed msg ->
       p (label ^ ": routine B is refused with an actionable message (crashed: " ^ msg ^ ")") false
@@ -1057,11 +1142,11 @@ let case_local_refused ?stored ~label ~tag llc_of =
 (* Item 1: [out[i] := shape i x[i] v[i]], B only reading [v]. *)
 let dead_arm_reader ~tag shape ~sfx ~v =
   let x = mk (tag ^ "x" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; out ] ~f:materialize;
   let s = sym () in
   ( loop_n s dim (set out [| iter s |] (shape s ~x:(get x [| iter s |]) ~v:(get v [| iter s |]))),
     [ (x, x_vals); (out, blank dim) ],
     [ (out, x_vals) ],
+    [],
     [] )
 
 let fill_v v =
@@ -1071,18 +1156,17 @@ let fill_v v =
 (* Item 2: B writes every cell of [v], then [out[i] := v[i] + x[i]] reads it. *)
 let covered_reader ~tag ~sfx ~v =
   let x = mk (tag ^ "x" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; out ] ~f:materialize;
   let s = sym () in
   ( seq (fill_v v)
       (loop_n s dim (set out [| iter s |] (add (get v [| iter s |]) (get x [| iter s |])))),
     [ (x, x_vals); (out, blank dim) ],
     [ (out, Array.map2_exn local_vals x_vals ~f:( +. )) ],
+    [],
     [] )
 
 (* A read in a dead arm ahead of B's write, which no coverage verdict may count. *)
 let dead_then_covered_reader ~tag ~sfx ~v =
   let x = mk (tag ^ "x" ^ sfx) and o2 = mk (tag ^ "o2" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; o2; out ] ~f:materialize;
   let s = sym () and s2 = sym () in
   ( List.reduce_exn ~f:seq
       [
@@ -1092,6 +1176,7 @@ let dead_then_covered_reader ~tag ~sfx ~v =
       ],
     [ (x, x_vals); (o2, blank dim); (out, blank dim) ],
     [ (o2, x_vals); (out, Array.map2_exn local_vals x_vals ~f:( +. )) ],
+    [],
     [] )
 
 let refused_local o tn =
@@ -1101,8 +1186,6 @@ let refused_local o tn =
    executes here, but [w]'s template would carry it to every routine that replays it. *)
 let covered_capture_reader ?(declare_virtual = false) ~tag ~sfx ~v () =
   let x = mk (tag ^ "x" ^ sfx) and w = mk (tag ^ "w" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  List.iter [ x; out ] ~f:materialize;
-  if declare_virtual then virtualize w;
   let s = sym () and s2 = sym () in
   ( List.reduce_exn ~f:seq
       [
@@ -1112,6 +1195,7 @@ let covered_capture_reader ?(declare_virtual = false) ~tag ~sfx ~v () =
       ],
     [ (x, x_vals); (out, blank dim) ],
     [ (out, Array.map2_exn local_vals x_vals ~f:( +. )) ],
+    (if declare_virtual then inlined w else []),
     [
       (if declare_virtual then
          ( "w stays virtual, its stored template reading v",
@@ -1124,7 +1208,6 @@ let covered_capture_reader ?(declare_virtual = false) ~tag ~sfx ~v () =
 (* The same through the per-statement store, outside any loop capture. *)
 let covered_statement_reader ~tag ~sfx ~v =
   let w = mk (tag ^ "w" ^ sfx) and out = mk (tag ^ "out" ^ sfx) in
-  materialize out;
   ( List.reduce_exn ~f:seq
       [
         fill_v v;
@@ -1133,6 +1216,7 @@ let covered_statement_reader ~tag ~sfx ~v =
       ],
     [ (out, blank dim) ],
     [ (out, Array.init dim ~f:(fun i -> if i = 0 then 501.5 else sentinel)) ],
+    [],
     [ ("w is refused by its per-statement store and materializes", fun o -> refused_local o w) ] )
 
 let case_local_reads () =
@@ -1146,7 +1230,7 @@ let case_local_reads () =
   case_local_accepted ~label:"local, read-only: dead by B's loop extent" ~tag:"lr2"
     (dead_arm_reader ~tag:"lr2" dead_extent);
   let reads shape ~v =
-    let llc, _, _, _ = dead_arm_reader ~tag:"lrx" shape ~sfx:"" ~v in
+    let llc, _, _, _, _ = dead_arm_reader ~tag:"lrx" shape ~sfx:"" ~v in
     llc
   in
   case_local_refused ~label:"local, read-only: live arm" ~tag:"lr3"
@@ -1192,7 +1276,6 @@ let case_local_reads () =
     (fun ~sfx ~v -> covered_capture_reader ~declare_virtual:true ~tag:"lc5" ~sfx ~v ());
   let read_v ~tag ~v =
     let out = mk (tag ^ "out") in
-    materialize out;
     let s = sym () in
     loop_n s dim (set out [| iter s |] (get v [| iter s |]))
   in
@@ -1202,13 +1285,11 @@ let case_local_reads () =
     (fun ~v -> seq (set v [| fixed 0 |] (c 7.)) (read_v ~tag:"lu1n" ~v));
   case_local_refused ~label:"local: a partial write, read at another cell" ~tag:"lu1c" (fun ~v ->
       let out = mk "lu1cout" in
-      materialize out;
       seq (set v [| fixed 0 |] (c 7.)) (set out [| fixed 0 |] (get v [| fixed 1 |])));
   case_local_refused ~label:"local: read before write" ~tag:"lu2" (fun ~v ->
       seq (read_v ~tag:"lu2" ~v) (fill_v v));
   case_local_refused ~label:"local: an accumulation with no initialization" ~tag:"lu3" (fun ~v ->
       let x = mk "lu3x" in
-      materialize x;
       let s = sym () in
       seq
         (loop_n s dim (set v [| iter s |] (add (get v [| iter s |]) (get x [| iter s |]))))
@@ -1238,10 +1319,9 @@ let guarded_v ~a ~v =
   loop_n s dim
     (if_idx (lt (embed s) (ic dim)) (set v [| iter s |] (add (get a [| iter s |]) (c 1000.))))
 
-let carried_scratch ?(v_code = cells_v) ~label ~tag ~w_code ~read_w () =
+let carried_scratch ?(siblings = []) ?(v_code = cells_v) ~label ~tag ~w_code ~read_w () =
   let a = mk (tag ^ "a") and outa = mk (tag ^ "outa") and outw = mk (tag ^ "outw") in
   let v = mk ~dims:[| dim + 1 |] (tag ^ "v") and w = mk (tag ^ "w") and x = mk (tag ^ "x") in
-  List.iter [ a; outa; outw; x ] ~f:materialize;
   let ctx = LL.empty_optimize_ctx () in
   let llc_a =
     let s = sym () in
@@ -1254,7 +1334,7 @@ let carried_scratch ?(v_code = cells_v) ~label ~tag ~w_code ~read_w () =
       ]
   in
   let name = "sts_" ^ tag ^ "_a" in
-  let o_a = optimize_in ctx ~name llc_a in
+  let o_a = optimize_in ~requests:(cuts (a :: outa :: outw :: x :: siblings)) ctx ~name llc_a in
   let seed_a = [ (a, Array.init dim ~f:(fun i -> 60. +. Float.of_int i)); (x, x_vals) ] in
   let linked, o_a = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
   let ctx = o_a.LL.optimize_ctx in
@@ -1265,7 +1345,7 @@ let carried_scratch ?(v_code = cells_v) ~label ~tag ~w_code ~read_w () =
     )
     (known_local o_a v && known_virtual o_a w
     && Option.value (template_count ctx w ~f:(read_of v)) ~default:0 > 0);
-  (ctx, llc_a, seed_a, v, w, x)
+  (ctx, llc_a, outa :: outw :: siblings, seed_a, v, w, x)
 
 let loop_w ~w ~x ~v =
   let s = sym () in
@@ -1281,8 +1361,13 @@ let cell_read_w ~out ~w = set out [| fixed 0 |] (get w [| fixed 0 |])
 (* An uncovered replay of [w] in a routine after B: refused, naming the scratch (gh-ocannl-1646). *)
 let later_uncovered_replay ~label ~tag ctx ~w =
   let out = mk (tag ^ "outr") in
-  materialize out;
-  match consume_local ctx ~name:("sts_" ^ tag ^ "_r") (loop_read_w ~out ~w) with
+  match
+    consume_local
+      ~requests:[ (out, Materialize) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_r")
+      (loop_read_w ~out ~w)
+  with
   | Compiled _ -> p (label ^ ": a later uncovered replay of w is refused (it compiled)") false
   | Crashed msg ->
       p (label ^ ": a later uncovered replay of w is refused (crashed: " ^ msg ^ ")") false
@@ -1291,11 +1376,12 @@ let later_uncovered_replay ~label ~tag ctx ~w =
         (label ^ ": a later uncovered replay of w is refused, naming v routine-local scratch")
         (String.is_substring msg ~substring:"routine-local scratch")
 
-let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_code ~read_w ~expected
-    () =
-  let ctx, llc_a, seed_a, v, w, x = carried_scratch ~label ~tag ~w_code ~read_w () in
+let case_carried_accepted ?siblings ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_code ~read_w
+    ~expected () =
+  let ctx, llc_a, extra, seed_a, v, w, x =
+    carried_scratch ?siblings ~label ~tag ~w_code ~read_w ()
+  in
   let out = mk (tag ^ "out") in
-  materialize out;
   let b_w_code = Option.value b_w_code ~default:w_code in
   let llc_b = List.reduce_exn ~f:seq [ fill_v v; b_w_code ~w ~x ~v; read_w ~out ~w ] in
   (* Which component B stores is read off the template's head: a re-store of the same setter
@@ -1304,7 +1390,13 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
   let head (c : LL.optimize_ctx) = Option.bind (Map.find c.LL.computations w) ~f:List.hd in
   let head_a = head ctx in
   let seed_b = [ (x, x_vals); (out, blank dim) ] in
-  match consume_local ctx ~name:("sts_" ^ tag ^ "_b") llc_b with
+  match
+    consume_local
+      ~requests:[ (out, Materialize); (out, Observe) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      llc_b
+  with
   | Refused msg | Crashed msg ->
       p (label ^ ": routine B re-stores the committed-virtual w (refused: " ^ msg ^ ")") false
   | Compiled o_b ->
@@ -1327,7 +1419,8 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
         (label ^ ": out executes to its expected values")
         (List.hd_exn got) expected ~f:Float.equal;
       let got_m =
-        materialized_reading ~name:("sts_" ^ tag) ~v ~llc_a ~llc_b ~seed_a ~seed_b ~read:[ out ]
+        materialized_reading ~extra ~name:("sts_" ^ tag) ~v ~llc_a ~llc_b ~seed_a ~seed_b
+          ~read:[ out ]
       in
       p_all2
         (label ^ ": the reading agrees with the materialized one")
@@ -1335,10 +1428,15 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
       if then_uncovered then later_uncovered_replay ~label ~tag ctx ~w
 
 let case_carried_refused ?(w_code = loop_w) ~label ~tag ~b_code () =
-  let ctx, _, _, v, w, x = carried_scratch ~label ~tag ~w_code ~read_w:loop_read_w () in
+  let ctx, _, _, _, v, w, x = carried_scratch ~label ~tag ~w_code ~read_w:loop_read_w () in
   let out = mk (tag ^ "out") in
-  materialize out;
-  match consume_local ctx ~name:("sts_" ^ tag ^ "_b") (b_code ~w ~x ~v ~out) with
+  match
+    consume_local
+      ~requests:[ (out, Materialize) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      (b_code ~w ~x ~v ~out)
+  with
   | Compiled _ -> p (label ^ ": routine B is refused (it compiled)") false
   | Crashed msg ->
       p (label ^ ": routine B is refused with an actionable message (crashed: " ^ msg ^ ")") false
@@ -1369,8 +1467,7 @@ let case_carried_reads () =
      since a later routine replaying it must cover [v] or is refused. *)
   let sibling_tag = "cs1" in
   let sibling = mk (sibling_tag ^ "sib") in
-  materialize sibling;
-  case_carried_accepted
+  case_carried_accepted ~siblings:[ sibling ]
     ~label:"carried, covered: only a sibling setter of the inherited capture reads v"
     ~tag:sibling_tag
     ~w_code:(fun ~w ~x ~v ->
@@ -1389,11 +1486,17 @@ let case_carried_reads () =
    executes C against [expected] (C's own [v] values are distinct from A's [1060 + i]) and against
    the materialized reading. *)
 let case_replayed ?v_code ?(w_code = loop_w) ?(read_w = loop_read_w) ~label ~tag ~c_code outcome =
-  let ctx, llc_a, seed_a, v, w, x = carried_scratch ?v_code ~label ~tag ~w_code ~read_w () in
+  let ctx, llc_a, extra, seed_a, v, w, x = carried_scratch ?v_code ~label ~tag ~w_code ~read_w () in
   let out = mk (tag ^ "out") in
-  materialize out;
   let llc_c = c_code ~w ~x ~v ~out in
-  match (consume_local ctx ~name:("sts_" ^ tag ^ "_c") llc_c, outcome) with
+  match
+    ( consume_local
+        ~requests:[ (out, Materialize); (out, Observe) ]
+        ctx
+        ~name:("sts_" ^ tag ^ "_c")
+        llc_c,
+      outcome )
+  with
   | Crashed msg, _ -> p (label ^ ": routine C compiles or is refused (crashed: " ^ msg ^ ")") false
   | Compiled _, `Refused -> p (label ^ ": routine C is refused (it compiled)") false
   | Refused msg, `Refused ->
@@ -1413,8 +1516,8 @@ let case_replayed ?v_code ?(w_code = loop_w) ?(read_w = loop_read_w) ~label ~tag
         (label ^ ": out executes to its expected values")
         (List.hd_exn got) expected ~f:Float.equal;
       let got_m =
-        materialized_reading ~name:("sts_" ^ tag) ~v ~llc_a ~llc_b:llc_c ~seed_a ~seed_b:seed_c
-          ~read:[ out ]
+        materialized_reading ~extra ~name:("sts_" ^ tag) ~v ~llc_a ~llc_b:llc_c ~seed_a
+          ~seed_b:seed_c ~read:[ out ]
       in
       p_all2
         (label ^ ": the reading agrees with the materialized one")
@@ -1495,8 +1598,6 @@ let case_new_dependency () =
   let label = "new dependency: a declared-virtual consumer's template" and tag = "nd1" in
   let ctx, v = local_scratch ~label ~tag () in
   let x = mk (tag ^ "x") and w = mk (tag ^ "w") and outb = mk (tag ^ "outb") in
-  List.iter [ x; outb ] ~f:materialize;
-  virtualize w;
   let llc_b =
     let s = sym () and s2 = sym () in
     List.reduce_exn ~f:seq
@@ -1506,7 +1607,13 @@ let case_new_dependency () =
         loop_n s2 dim (set outb [| iter s2 |] (get w [| iter s2 |]));
       ]
   in
-  match consume_local ctx ~name:("sts_" ^ tag ^ "_b") llc_b with
+  match
+    consume_local
+      ~requests:[ (x, Materialize); (outb, Materialize); (outb, Observe); (w, Require_virtual) ]
+      ctx
+      ~name:("sts_" ^ tag ^ "_b")
+      llc_b
+  with
   | Refused msg | Crashed msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Compiled o_b -> (
       p
@@ -1527,14 +1634,19 @@ let case_new_dependency () =
         (Array.map2_exn local_vals x_vals ~f:( +. ))
         ~f:Float.equal;
       let out = mk (tag ^ "outc") in
-      materialize out;
       let s = sym () and s2 = sym () in
       let llc_c =
         seq
           (loop_n s dim (set v [| iter s |] (ramp 700. s)))
           (loop_n s2 dim (set out [| iter s2 |] (get w [| iter s2 |])))
       in
-      match consume_local ctx ~name:("sts_" ^ tag ^ "_c") llc_c with
+      match
+        consume_local
+          ~requests:[ (out, Materialize); (out, Observe) ]
+          ctx
+          ~name:("sts_" ^ tag ^ "_c")
+          llc_c
+      with
       | Refused msg | Crashed msg ->
           p (label ^ ": a covering later routine compiles (refused: " ^ msg ^ ")") false
       | Compiled o_c ->

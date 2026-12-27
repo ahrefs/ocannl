@@ -43,8 +43,10 @@ let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 (* Runs one training step of [sum (out *. weight)] and returns the context to read from. *)
 let run_step ~out ~weight ~materialize =
   let%op loss = (out *. weight) ++ "...|... => |->0" in
-  List.iter materialize ~f:Train.set_materialized;
-  Train.update_once ~output_cd_file:false (Context.auto ()) loss
+  let requests =
+    List.concat_map materialize ~f:(fun tn -> [ (tn, Ir.Tnode.Materialize); (tn, Observe) ])
+  in
+  Train.update_once ~requests ~output_cd_file:false (Context.auto ()) loss
 
 let rows = 2
 

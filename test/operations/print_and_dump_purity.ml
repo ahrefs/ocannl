@@ -176,7 +176,6 @@ let () =
     [ sl_parent; sl_other; sl_view; sl_out ] ~f:(fun tn -> Option.is_some tn.Tn.code_name);
 
   let low_a = mk "pdp_low_dup" and low_b = mk "pdp_low_dup" and low_out = mk "pdp_low_out" in
-  List.iter [ low_a; low_b; low_out ] ~f:Ll_test.materialize;
   let low_code = make_1d_add_asgns ~n ~a:low_a ~b:low_b ~out:low_out in
   let cd_cb_text = ref "" in
   let cd_cb_registered = ref [] in
@@ -185,7 +184,11 @@ let () =
     [ ("cd_ident_style", "name_only") ]
     (fun () ->
       ignore
-        (Asgns.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
+        (Asgns.lower
+           (Ll_test.admit
+              ~requests:[ (low_a, Materialize); (low_b, Materialize); (low_out, Materialize) ]
+              (LL.empty_optimize_ctx ()))
+           ~unoptim_ll_source:None ~ll_source:None
            ~cd_source:
              (Some
                 (fun doc ->
@@ -206,7 +209,6 @@ let () =
 
   (* --- 2. Low_level.optimize unoptim_ll_source and ll_source (ll_dump_doc) --- *)
   let ll_a = mk "pdp_ll_dup" and ll_b = mk "pdp_ll_dup" in
-  List.iter [ ll_a; ll_b ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let staged_calls = ref 0 in
@@ -228,7 +230,10 @@ let () =
     [ ("ll_ident_style", "heuristic") ]
     (fun () ->
       ignore
-        (LL.optimize (LL.empty_optimize_ctx ())
+        (LL.optimize
+           (Ll_test.admit
+              ~requests:[ (ll_a, Materialize); (ll_b, Materialize) ]
+              (LL.empty_optimize_ctx ()))
            ~unoptim_ll_source:
              (Some
                 (fun doc ->
@@ -277,14 +282,16 @@ let () =
       ~padding:(lazy None)
       ()
   in
-  List.iter [ unsettled_zero; specified_zero ] ~f:Ll_test.materialize;
   let zero_unoptim_text = ref "" and zero_optim_text = ref "" in
   let zero_unoptim_forced = ref true and zero_optim_forced = ref true in
   Utils.with_stated_config
     [ ("output_prec_in_ll_files", "true"); ("ll_ident_style", "heuristic") ]
     (fun () ->
       ignore
-        (LL.optimize (LL.empty_optimize_ctx ())
+        (LL.optimize
+           (Ll_test.admit
+              ~requests:[ (unsettled_zero, Materialize); (specified_zero, Materialize) ]
+              (LL.empty_optimize_ctx ()))
            ~unoptim_ll_source:
              (Some
                 (fun doc ->
@@ -320,7 +327,6 @@ let () =
       ~padding:(lazy None)
       ()
   in
-  Ll_test.materialize set_unsettled;
   let set_i = Ll_test.sym () in
   let set_unoptim_text = ref "" in
   let set_unoptim_forced = ref true in
@@ -329,7 +335,8 @@ let () =
     [ ("output_prec_in_ll_files", "true"); ("ll_ident_style", "heuristic") ]
     (fun () ->
       ignore
-        (LL.optimize (LL.empty_optimize_ctx ())
+        (LL.optimize
+           (Ll_test.admit ~requests:[ (set_unsettled, Materialize) ] (LL.empty_optimize_ctx ()))
            ~unoptim_ll_source:
              (Some
                 (fun doc ->
@@ -365,9 +372,6 @@ let () =
         ~padding:(lazy None)
         ()
     in
-    List.iter [ x; one; two; mat_dup ] ~f:Ll_test.materialize;
-    Ll_test.virtualize virt_dup;
-    Ll_test.virtualize unused_zero;
     let s1 = Idx.get_symbol () in
     let it1 = Idx.Iterator s1 in
     let add_one_proj : Idx.projections =
@@ -417,7 +421,20 @@ let () =
               let root = Context.set_values root one [| 1. |] in
               let root = Context.set_values root two [| 2. |] in
               let root = Context.set_values root mat_dup (Ll_test.blank n) in
-              let ctx, routine = Context.compile root comp Idx.Empty in
+              let ctx, routine =
+                Context.compile
+                  ~requests:
+                    [
+                      (x, Materialize);
+                      (one, Materialize);
+                      (two, Materialize);
+                      (mat_dup, Materialize);
+                      (mat_dup, Observe);
+                      (virt_dup, Require_virtual);
+                      (unused_zero, Require_virtual);
+                    ]
+                  root comp Idx.Empty
+              in
               let ctx = Context.run ctx routine in
               Context.get_values ctx mat_dup))
     in

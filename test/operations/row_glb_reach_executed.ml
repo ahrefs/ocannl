@@ -68,8 +68,11 @@ let shape t = Shape.to_string_hum t.Tensor.shape
 let observe build =
   Tensor.unsafe_reinitialize ();
   let draws, use, root = build () in
-  List.iter draws ~f:(fun u -> Train.set_materialized u.Tensor.value);
-  let ctx = Train.forward_once (context ()) root in
+  let requests =
+    List.concat_map draws ~f:(fun u ->
+        [ (u.Tensor.value, Ir.Tnode.Materialize); (u.Tensor.value, Observe) ])
+  in
+  let ctx = Train.forward_once ~requests (context ()) root in
   (List.map draws ~f:(fun u -> (shape u, unique (Context.get_values ctx u.Tensor.value))), cells use)
 
 (* [want] is the shape every draw of the case closes to. A draw that fills holds a value per cell of
@@ -439,14 +442,22 @@ let () =
   let c9 = const [ 9 ] and c12 = const [ 12 ] in
   let%op y = relu u + (c9 ++ "a => a...") in
   let%op z = relu v + (c12 ++ "a => a...") in
-  Train.set_materialized u.Tensor.value;
-  Train.set_materialized v.Tensor.value;
   (* Sequence the roots without adding a tensor operation that would constrain their shapes. *)
   let forward y =
     let y_code = Train.forward y in
     Ir.Assignments.sequence [ y_code; Train.forward z ]
   in
-  let ctx = Train.run_once ~f:forward (context ()) y in
+  let ctx =
+    Train.run_once
+      ~requests:
+        [
+          (u.Tensor.value, Materialize);
+          (u.Tensor.value, Observe);
+          (v.Tensor.value, Materialize);
+          (v.Tensor.value, Observe);
+        ]
+      ~f:forward (context ()) y
+  in
   p_all ~min:3 "the shared bits and both draws take their full shapes"
     [ (bits, [ 3 ]); (u, [ 9 ]); (v, [ 12 ]) ]
     ~f:(fun (t, want) -> List.equal Int.equal (dims t) want);
@@ -479,13 +490,22 @@ let lane_width_pair name uses =
        Ir.Tnode.update_prec u.Tensor.value Ir.Ops.single;
        Ir.Tnode.update_prec v.Tensor.value Ir.Ops.double;
        let y, z = uses u v in
-       Train.set_materialized u.Tensor.value;
-       Train.set_materialized v.Tensor.value;
        let forward y =
          let y_code = Train.forward y in
          Ir.Assignments.sequence [ y_code; Train.forward z ]
        in
-       (Train.run_once ~f:forward ctx y, bits, u, v))
+       ( Train.run_once
+           ~requests:
+             [
+               (u.Tensor.value, Materialize);
+               (u.Tensor.value, Observe);
+               (v.Tensor.value, Materialize);
+               (v.Tensor.value, Observe);
+             ]
+           ~f:forward ctx y,
+         bits,
+         u,
+         v ))
   in
   in_legf ~leg "%s: the draws keep their lane widths" name (fun label ->
       let _, _, u, v = Lazy.force run in
@@ -601,9 +621,17 @@ let minima_pair ~ia ~ib =
   let y = TDSL.einsum1 (Printf.sprintf "...|%d => ...|0" ia) mu () in
   let z = TDSL.einsum1 (Printf.sprintf "...|%d => ...|0" ib) mv () in
   let%op root = y + z in
-  Train.set_materialized u.Tensor.value;
-  Train.set_materialized v.Tensor.value;
-  let ctx = Train.forward_once (context ()) root in
+  let ctx =
+    Train.forward_once
+      ~requests:
+        [
+          (u.Tensor.value, Materialize);
+          (u.Tensor.value, Observe);
+          (v.Tensor.value, Materialize);
+          (v.Tensor.value, Observe);
+        ]
+      (context ()) root
+  in
   Stdio.printf "shared counter, fixed-index minima %d and %d: bits %s, u %s, v %s, mu %s, mv %s\n"
     (ia + 1) (ib + 1) (shape bits) (shape u) (shape v) (shape mu) (shape mv);
   (ctx, bits, u, v, mu, mv)

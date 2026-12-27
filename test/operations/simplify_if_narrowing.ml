@@ -231,7 +231,6 @@ let copy_proj t ~n : Idx.projections =
   }
 
 let exec ~name ~n (llc, dst, src) ~src_vals =
-  Tn.update_memory_mode dst Tn.On_device (Site "99:test-setup");
   let carrier =
     Asgns.Leaf
       (Asgns.Accum_op
@@ -248,7 +247,9 @@ let exec ~name ~n (llc, dst, src) ~src_vals =
   let ctx = Context.auto () in
   let ctx = Context.set_values ctx src src_vals in
   let ctx, routine =
-    Context.compile ~name
+    Context.compile
+      ~requests:[ (dst, Materialize); (dst, Observe) ]
+      ~name
       ~lowered_transform:(fun o -> [ { o with LL.llc = LL.Seq (LL.Zero_out dst, llc) } ])
       ctx comp Idx.Empty
   in

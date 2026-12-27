@@ -91,7 +91,7 @@ type forms = {
   wrapped_direct : LL.t;  (** [Noop] for the iterator counter. *)
   wrapped_setter : LL.t;  (** [Noop] for the iterator counter. *)
   rest : LL.t;  (** The materialized forms and the control. *)
-  materialized : Ir.Tnode.t list;
+  requests : (Ir.Tnode.t * Ir.Tnode.request) list;
   outputs : Ir.Tnode.t list;
 }
 
@@ -112,14 +112,12 @@ let case ~first_id ~name ~(counter : Idx.symbol -> Idx.axis_index) ~fixed =
   let out_double = mk (name ^ "_double") in
   let out_wrapped = mk (name ^ "_wrapped") in
   let out_wrapped_mat = mk (name ^ "_wrapped_mat") in
-  List.iter [ self_v; key_v; ctr_v ] ~f:Ll_test.virtualize;
   let fixed_outputs =
     if Option.is_some fixed then [ out_double; out_wrapped; out_wrapped_mat ] else []
   in
   let fixed_nodes = if Option.is_some fixed then [ ctr_w ] else [] in
   let outputs = [ out_scoped; out_direct; out_mat ] @ fixed_outputs in
   let materialized = [ key_m; ctr_m ] @ fixed_nodes @ outputs in
-  List.iter materialized ~f:Ll_test.materialize;
   let key_direct () = threefry (LL.Constant_bits self_bits, u4) (LL.Constant_bits seed_bits, u4) in
   let at0 = [| Idx.Fixed_idx 0 |] in
   let loop body =
@@ -178,7 +176,9 @@ let case ~first_id ~name ~(counter : Idx.symbol -> Idx.axis_index) ~fixed =
     wrapped_direct;
     wrapped_setter;
     rest = LL.unflat_lines (materialized_stmts @ fixed_stmts);
-    materialized;
+    requests =
+      List.concat_map [ self_v; key_v; ctr_v ] ~f:Ll_test.inlined
+      @ List.concat_map materialized ~f:Ll_test.stored;
     outputs;
   }
 
@@ -207,7 +207,7 @@ let check ~first_id ~name ~counter ~fixed =
     LL.unflat_lines [ f.scoped; f.direct; f.wrapped_direct; f.wrapped_setter; f.rest ]
   in
   let routine = "rngop_" ^ name in
-  let optimized = Ll_test.optimize ~materialized:f.materialized ~name:routine program in
+  let optimized = Ll_test.optimize ~requests:f.requests ~name:routine program in
   let values = Ll_test.execute ~name:routine optimized ~seed:[] ~read:f.outputs in
   let allowed = List.map (Option.to_list fixed) ~f:Float.of_int in
   Generated.assert_double_counter_literals ~routine ~allowed (Generated.read routine)
@@ -245,8 +245,6 @@ let check ~first_id ~name ~counter ~fixed =
 let check_foreign_scope ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let out = mk "foreign_out" and inner = mk "foreign_inner" in
-  Ll_test.materialize out;
-  Ll_test.virtualize inner;
   let i = Ll_test.sym () in
   let ctr = scope inner ~orig:[| Ll_test.iter i |] (LL.Embed_index (Idx.Fixed_idx 3)) in
   let llc =
@@ -264,7 +262,6 @@ let check_foreign_scope ~first_id =
 let check_two_packed_draws ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| 4 |] () in
   let a = mk "packed_a" and b = mk "packed_b" in
-  List.iter [ a; b ] ~f:Ll_test.materialize;
   let block () =
     ( threefry
         (threefry (LL.Constant_bits self_bits, u4) (LL.Constant_bits seed_bits, u4), u4)
@@ -279,7 +276,7 @@ let check_two_packed_draws ~first_id =
   p "two packed draws: no scope is left in either block argument"
     (scopes (LL.simplify_llc [] llc) = 0);
   let name = "rngop_two_packed" in
-  let optimized = Ll_test.optimize ~materialized:[ a; b ] ~name llc in
+  let optimized = Ll_test.optimize ~requests:(Ll_test.stored a @ Ll_test.stored b) ~name llc in
   let values = Ll_test.execute ~name optimized ~seed:[] ~read:[ a; b ] in
   Generated.assert_double_counter_literals ~routine:name ~allowed:[] (Generated.read name)
     "two packed draws: the fixed counters emit no double literal conversions";
@@ -296,7 +293,6 @@ let check_two_packed_draws ~first_id =
 let check_lane ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let out = mk "lane_out" in
-  Ll_test.materialize out;
   let i = Ll_test.sym () in
   let bits = threefry (LL.Constant_bits self_bits, u4) (LL.Embed_index (Ll_test.iter i), u4) in
   let lane =

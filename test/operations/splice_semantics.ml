@@ -46,16 +46,18 @@ let phase1 () =
      output-only -- its incoming cells 1.. feed out yet the interface said the entry value was
      ignorable (aliasing-eligible, dropped from link-time input verification). *)
   let ell = mk "ell" in
-  materialize ell;
   let out = mk "cpout" in
-  materialize out;
   let llc_copy =
     let s = sym () in
     seq
       (set ell [| fixed 0 |] (c 5000.))
       (loop_n s dim (set out [| iter s |] (get ell [| iter s |])))
   in
-  let o_copy = optimize ~name:"ssem_copypos" llc_copy in
+  let o_copy =
+    optimize
+      ~requests:[ (ell, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:"ssem_copypos" llc_copy
+  in
   p "copy-position raw reads after a partial write: ell is read-before-write"
     (read_before_write o_copy ell);
   p "copy-position raw reads: ell is an input of the routine" (Set.mem (inputs o_copy) ell);
@@ -68,14 +70,14 @@ let phase1 () =
   (* True read-modify-write with no preceding initialization: x[i] = x[i] + a[i] consumes x's entry
      values, so x is an input -- the tracer-mirroring exemption must not classify it output-only. *)
   let x = mk "x" in
-  materialize x;
   let a = mk "a" in
-  materialize a;
   let llc_rmw =
     let s = sym () in
     loop_n s dim (set x [| iter s |] (add (get x [| iter s |]) (get a [| iter s |])))
   in
-  let o_rmw = optimize ~name:"ssem_rmw" llc_rmw in
+  let o_rmw =
+    optimize ~requests:[ (x, Materialize); (x, Observe); (a, Materialize) ] ~name:"ssem_rmw" llc_rmw
+  in
   p "uninitialized accumulation: x is read-before-write" (read_before_write o_rmw x);
   p "uninitialized accumulation: x is an input of the routine" (Set.mem (inputs o_rmw) x);
   let x_old = Array.init dim ~f:(fun i -> 21. +. Float.of_int i) in
@@ -87,14 +89,16 @@ let phase1 () =
      verdict must not overreach onto routine-complete accumulations, whose lowering emits the
      initialization first. *)
   let y = mk "y" in
-  materialize y;
   let b = mk "b" in
-  materialize b;
   let llc_ctrl =
     let s = sym () in
     seq (zero y) (loop_n s dim (set y [| iter s |] (add (get y [| iter s |]) (get b [| iter s |]))))
   in
-  let o_ctrl = optimize ~name:"ssem_zeroed" llc_ctrl in
+  let o_ctrl =
+    optimize
+      ~requests:[ (y, Materialize); (y, Observe); (b, Materialize) ]
+      ~name:"ssem_zeroed" llc_ctrl
+  in
   p "zero-initialized accumulation: covered by the real write, not read-before-write"
     (not (read_before_write o_ctrl y));
   p "zero-initialized accumulation: y is not an input" (not (Set.mem (inputs o_ctrl) y));
@@ -110,9 +114,7 @@ let phase1 () =
      AC6, is emitted behind a neutral fill and stays virtualizable. *)
   let z = mk ~dims:[| 3; 4 |] "z" in
   let src = mk ~dims:[| 3; 2 |] "zsrc" in
-  materialize src;
   let zout = mk ~dims:[| 3; 4 |] "zout" in
-  materialize zout;
   let llc_und =
     let s1 = sym () and s2 = sym () and a = sym () and b = sym () in
     seq
@@ -121,7 +123,11 @@ let phase1 () =
             (set z [| iter s1; aff [ (1, s1); (1, s2) ] 0 |] (get src [| iter s1; iter s2 |]))))
       (loop_n a 3 (loop_n b 4 (set zout [| iter a; iter b |] (get z [| iter a; iter b |]))))
   in
-  let o_und = optimize ~name:"ssem_undecided" llc_und in
+  let o_und =
+    optimize
+      ~requests:[ (src, Materialize); (zout, Materialize); (zout, Observe) ]
+      ~name:"ssem_undecided" llc_und
+  in
   p "uninitialized partial-write producer: not virtualized" (not (known_virtual o_und z));
   p "uninitialized partial-write producer: read-before-write and an input"
     (read_before_write o_und z && Set.mem (inputs o_und) z);
@@ -148,11 +154,8 @@ let phase1 () =
      contents, contradicting the entry values the reads consume. The executed leg is the pin: it
      seeds x2 and reads back the preserved cells, which a [Local] placement cannot even seed. *)
   let x2 = mk ~dims:[| 6 |] "x2" in
-  Tn.set_observable x2;
   let a2 = mk ~dims:[| 3; 2 |] "a2" in
-  materialize a2;
   let out2 = mk ~dims:[| 6 |] "lateout" in
-  materialize out2;
   let llc_late =
     let s1 = sym () and s2 = sym () and t = sym () in
     seq
@@ -160,7 +163,11 @@ let phase1 () =
          (loop_n s2 2 (set x2 [| aff [ (1, s1); (1, s2) ] 0 |] (get a2 [| iter s1; iter s2 |]))))
       (loop_n t 6 (set out2 [| iter t |] (get x2 [| iter t |])))
   in
-  let o_late = optimize ~name:"ssem_late" llc_late in
+  let o_late =
+    optimize
+      ~requests:[ (x2, Observe); (a2, Materialize); (out2, Materialize); (out2, Observe) ]
+      ~name:"ssem_late" llc_late
+  in
   p "non-injective scatter, undecided: not virtualized" (not (known_virtual o_late x2));
   p "non-injective scatter, undecided: read-before-write" (read_before_write o_late x2);
   p "non-injective scatter, undecided: an input of the routine" (Set.mem (inputs o_late) x2);
@@ -181,9 +188,7 @@ let phase1 () =
      values the kernel consumes. *)
   let x3 = mk ~dims:[| 6 |] "x3" in
   let a3 = mk ~dims:[| 3; 2 |] "a3" in
-  materialize a3;
   let out3 = mk ~dims:[| 6 |] "lateout2" in
-  materialize out3;
   let llc_late2 =
     let s1 = sym () and s2 = sym () and t = sym () in
     seq
@@ -191,7 +196,11 @@ let phase1 () =
          (loop_n s2 2 (set x3 [| aff [ (1, s1); (1, s2) ] 0 |] (get a3 [| iter s1; iter s2 |]))))
       (loop_n t 6 (set out3 [| iter t |] (get x3 [| iter t |])))
   in
-  let o_late2 = optimize ~name:"ssem_late2" llc_late2 in
+  let o_late2 =
+    optimize
+      ~requests:[ (a3, Materialize); (out3, Materialize); (out3, Observe) ]
+      ~name:"ssem_late2" llc_late2
+  in
   p "unobservable late input: promoted to a persistent buffer (an interface input, not scratch)"
     (Set.mem (inputs o_late2) x3);
   (* Guards-taken control: the closing pass judges raw-positioned reads with the raw contract's
@@ -199,11 +208,8 @@ let phase1 () =
      routine-wide guard strictness broke flows whose initialization runs under a flag; the
      guard-filtered strict query is for spliced reads only). *)
   let flag = mk ~dims:[| 1 |] "flag" in
-  materialize flag;
   let xg = mk "xg" in
-  materialize xg;
   let outg = mk "guardout" in
-  materialize outg;
   let llc_guard =
     let s = sym () and t = sym () in
     seq
@@ -214,7 +220,11 @@ let phase1 () =
          })
       (loop_n t dim (set outg [| iter t |] (get xg [| iter t |])))
   in
-  let o_guard = optimize ~name:"ssem_guardcov" llc_guard in
+  let o_guard =
+    optimize
+      ~requests:[ (flag, Materialize); (xg, Materialize); (outg, Materialize); (outg, Observe) ]
+      ~name:"ssem_guardcov" llc_guard
+  in
   p "guarded full write: raw guards-taken coverage keeps xg off read-before-write"
     (not (read_before_write o_guard xg));
   (* An uninitialized accumulator past the reduction cap: r's in-place update consumes its entry
@@ -223,11 +233,8 @@ let phase1 () =
      of the seed, changing the value (gh-ocannl-793). *)
   assert ((LL.virtualize_settings ()).max_inline_reduction = 16);
   let r = mk "r" in
-  Tn.set_observable r;
   let ar = mk ~dims:[| 2; 20 |] "ar" in
-  materialize ar;
   let outr = mk "capout" in
-  materialize outr;
   let llc_cap =
     let s = sym () and k = sym () and t = sym () in
     seq
@@ -238,7 +245,11 @@ let phase1 () =
                (add (get r [| aff [ (2, s) ] 0 |]) (get ar [| iter s; iter k |])))))
       (loop_n t dim (set outr [| iter t |] (get r [| iter t |])))
   in
-  let o_cap = optimize ~name:"ssem_cap" llc_cap in
+  let o_cap =
+    optimize
+      ~requests:[ (r, Observe); (ar, Materialize); (outr, Materialize); (outr, Observe) ]
+      ~name:"ssem_cap" llc_cap
+  in
   p "cap-selected accumulator: read-before-write and an input"
     (read_before_write o_cap r && Set.mem (inputs o_cap) r);
   (* Emptiness is the passing case: a routine with no flip candidates at all offers r none. *)
@@ -271,9 +282,7 @@ let phase1 () =
   let ctx4 = LL.empty_optimize_ctx () in
   let tmp = mk "tmp" in
   let a4 = mk "a4" in
-  materialize a4;
   let outa = mk ~dims:[| dim - 1 |] "scrout" in
-  materialize outa;
   let llc_a4 =
     let s = sym () and t = sym () in
     seq
@@ -283,21 +292,28 @@ let phase1 () =
             [| iter t |]
             (add (get tmp [| aff [ (1, t) ] 1 |]) (get tmp [| aff [ (1, t) ] 1 |]))))
   in
-  let o_a4 = optimize_in ctx4 ~name:"ssem_scratch_a" llc_a4 in
+  let o_a4 =
+    optimize_in
+      ~requests:[ (a4, Materialize); (outa, Materialize) ]
+      ctx4 ~name:"ssem_scratch_a" llc_a4
+  in
   let a4_vals = Array.init dim ~f:(fun i -> 81. +. Float.of_int i) in
   let cctx4 = Context.auto () in
   let linked_a4, o_a4 = link_finalized ~ctx:cctx4 ~placements:[ tmp ] ~name:"ssem_scratch_a" o_a4 in
   let _cctx4 = run_linked linked_a4 ~seed:[ (a4, a4_vals) ] in
   p "scratch producer: tmp resolved to routine-local scratch" (known_local o_a4 tmp);
   let b4 = mk "b4" in
-  materialize b4;
   let llc_b4 =
     let s = sym () in
     loop_n s dim (set tmp [| iter s |] (add (get tmp [| iter s |]) (get b4 [| iter s |])))
   in
   let rejected_scratch =
     try
-      ignore (optimize_in o_a4.LL.optimize_ctx ~name:"ssem_scratch_b" llc_b4 : LL.optimized);
+      ignore
+        (optimize_in
+           ~requests:[ (b4, Materialize) ]
+           o_a4.LL.optimize_ctx ~name:"ssem_scratch_b" llc_b4
+          : LL.optimized);
       false
     with Utils.User_error msg ->
       String.is_substring msg ~substring:"routine-local scratch"
@@ -315,16 +331,16 @@ let phase2 () =
      f(ell) at the read -- B's new values -- and the full overwrite covers the spliced reads, so ell
      is not even an input of B. *)
   let ell = mk "ell2" in
-  materialize ell;
   let v = mk "v" in
   let out = mk "rarout" in
-  materialize out;
   let ctx = LL.empty_optimize_ctx () in
   let llc_a =
     let s = sym () in
     loop_n s dim (set v [| iter s |] (add (get ell [| iter s |]) (c 100.)))
   in
-  let o_a, o_a_next = optimize_chain ctx ~name:"ssem_rar_a" llc_a in
+  let o_a, o_a_next =
+    optimize_chain ~requests:[ (ell, Materialize) ] ctx ~name:"ssem_rar_a" llc_a
+  in
   p "recompute-at-read: routine A defers v" (known_virtual o_a v);
   let llc_b =
     let s = sym () and s2 = sym () in
@@ -332,7 +348,11 @@ let phase2 () =
       (loop_n s dim (set ell [| iter s |] (ramp 2000. s)))
       (loop_n s2 dim (set out [| iter s2 |] (get v [| iter s2 |])))
   in
-  let o_b = optimize_in o_a_next ~name:"ssem_rar_b" llc_b in
+  let o_b =
+    optimize_in
+      ~requests:(Ll_test.stored ell @ Ll_test.stored out)
+      o_a_next ~name:"ssem_rar_b" llc_b
+  in
   p "overwrite-then-consume: the full overwrite covers the spliced reads -- ell is not an input"
     ((not (read_before_write o_b ell)) && not (Set.mem (inputs o_b) ell));
   let ell_old = Array.init dim ~f:(fun i -> 41. +. Float.of_int i) in
@@ -350,27 +370,29 @@ let phase2 () =
      and observes C's values -- the deferred computation is index-parametric code, evaluated where
      it is read. *)
   let ell3 = mk "ell3" in
-  materialize ell3;
   let v2 = mk "v2" in
   let out2 = mk "interout" in
-  materialize out2;
   let ctx2 = LL.empty_optimize_ctx () in
   let llc_a2 =
     let s = sym () in
     loop_n s dim (set v2 [| iter s |] (add (get ell3 [| iter s |]) (c 100.)))
   in
-  let o_a2, o_a2_next = optimize_chain ctx2 ~name:"ssem_inter_a" llc_a2 in
+  let o_a2, o_a2_next =
+    optimize_chain ~requests:[ (ell3, Materialize) ] ctx2 ~name:"ssem_inter_a" llc_a2
+  in
   p "intervening write: routine A defers v2" (known_virtual o_a2 v2);
   let llc_c =
     let s = sym () in
     loop_n s dim (set ell3 [| iter s |] (ramp 3000. s))
   in
-  let o_c, o_c_next = optimize_chain o_a2_next ~name:"ssem_inter_c" llc_c in
+  let o_c, o_c_next =
+    optimize_chain ~requests:[ (ell3, Materialize) ] o_a2_next ~name:"ssem_inter_c" llc_c
+  in
   let llc_b2 =
     let s = sym () in
     loop_n s dim (set out2 [| iter s |] (get v2 [| iter s |]))
   in
-  let o_b2 = optimize_in o_c_next ~name:"ssem_inter_b" llc_b2 in
+  let o_b2 = optimize_in ~requests:(Ll_test.stored out2) o_c_next ~name:"ssem_inter_b" llc_b2 in
   p "intervening write: ell3 is an input of the consuming routine" (Set.mem (inputs o_b2) ell3);
   let ell3_old = Array.init dim ~f:(fun i -> 51. +. Float.of_int i) in
   let cctx = Context.auto () in
@@ -385,17 +407,18 @@ let phase2 () =
      execution, unaffected by B's overwrite. Placement selects which reading -- both are legal,
      which is exactly the option-1 stance: arrayjit does not fix the semantics. *)
   let ell4 = mk "ell4" in
-  materialize ell4;
   let v3 = mk "v3" in
-  materialize v3;
   let out3 = mk "snapout" in
-  materialize out3;
   let ctx3 = LL.empty_optimize_ctx () in
   let llc_a3 =
     let s = sym () in
     loop_n s dim (set v3 [| iter s |] (add (get ell4 [| iter s |]) (c 100.)))
   in
-  let o_a3, o_a3_next = optimize_chain ctx3 ~name:"ssem_snap_a" llc_a3 in
+  let o_a3, o_a3_next =
+    optimize_chain
+      ~requests:[ (ell4, Materialize); (v3, Materialize) ]
+      ctx3 ~name:"ssem_snap_a" llc_a3
+  in
   p "materialized twin: v3 stays non-virtual" (known_non_virtual o_a3 v3);
   let llc_b3 =
     let s = sym () and s2 = sym () in
@@ -403,7 +426,11 @@ let phase2 () =
       (loop_n s dim (set ell4 [| iter s |] (ramp 4000. s)))
       (loop_n s2 dim (set out3 [| iter s2 |] (get v3 [| iter s2 |])))
   in
-  let o_b3 = optimize_in o_a3_next ~name:"ssem_snap_b" llc_b3 in
+  let o_b3 =
+    optimize_in
+      ~requests:[ (ell4, Materialize); (ell4, Observe); (out3, Materialize); (out3, Observe) ]
+      o_a3_next ~name:"ssem_snap_b" llc_b3
+  in
   let ell4_old = Array.init dim ~f:(fun i -> 61. +. Float.of_int i) in
   let cctx3 = Context.auto () in
   let cctx3 = run ~ctx:cctx3 ~name:"ssem_snap_a" o_a3 ~seed:[ (ell4, ell4_old) ] in

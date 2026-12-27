@@ -72,8 +72,6 @@ let refusal f =
    constant. *)
 let () =
   let out = node "unroll_out" and tmp = node "unroll_cond" in
-  materialize out;
-  virtualize tmp;
   let r = sym () and t = sym () in
   let id = LL.get_scope tmp in
   let sum =
@@ -89,7 +87,11 @@ let () =
          (if_ (cmp_at Ops.single Ops.Cmplt cond (c 2.)) (set out [| iter r |] (c 1.))))
   in
   let raw = program (add (embed r) (embed r)) and scoped = program sum in
-  let opt = optimize_scoped ~name:"scw_unroll" ~raw scoped in
+  let opt =
+    optimize_scoped
+      ~requests:[ (out, Materialize); (tmp, Require_virtual) ]
+      ~name:"scw_unroll" ~raw scoped
+  in
   let unrolled = Sched.apply [ Sched.Unroll { axis = r; materialize = true } ] opt in
   let ids = scope_ids unrolled.LL.llc in
   pf "the unrolled program keeps the condition's scope in both copies (%d)" (List.length ids)
@@ -116,8 +118,6 @@ let () =
    reads 1, then 2, so the guard takes both branches only if the read happens. *)
 let () =
   let acc = node ~dims:[| 1 |] "priv_acc" and obs = node "priv_obs" and tmp = node "priv_scope" in
-  List.iter [ acc; obs ] ~f:materialize;
-  virtualize tmp;
   let over = sym () and s = sym () in
   let id = LL.get_scope tmp in
   let program cond =
@@ -139,7 +139,13 @@ let () =
                   (lt (embed s) (ic 1))
                   (LL.Set_local (id, add (LL.Get_local id) (get acc [| fixed 0 |])))))))
   in
-  let opt = optimize_scoped ~name:"scw_privatize" ~raw:(program (get acc [| fixed 0 |])) scoped in
+  let opt =
+    optimize_scoped
+      ~requests:[ (acc, Materialize); (obs, Materialize); (tmp, Require_virtual) ]
+      ~name:"scw_privatize"
+      ~raw:(program (get acc [| fixed 0 |]))
+      scoped
+  in
   let refused =
     refusal (fun () -> Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:acc ~over ] opt)
   in
@@ -156,7 +162,6 @@ let () =
   let tensorized ?scoped_read ~name ~read_of_d () =
     let d = node ~dims:[| 2; 2 |] (name ^ "_d") and a = node ~dims:[| 2; 2 |] (name ^ "_a") in
     let b = node ~dims:[| 2; 2 |] (name ^ "_b") and obs = node (name ^ "_obs") in
-    List.iter [ d; a; b; obs ] ~f:materialize;
     let r = sym () and i = sym () and j = sym () and k = sym () in
     let nest =
       loop_n i 2
@@ -171,8 +176,14 @@ let () =
     let program read = loop_n r 2 (seq nest (read ~d ~a ~obs ~r)) in
     let opt =
       match scoped_read with
-      | None -> optimize ~name (program read_of_d)
-      | Some scoped -> optimize_scoped ~name ~raw:(program read_of_d) (program scoped)
+      | None ->
+          optimize
+            ~requests:[ (d, Materialize); (a, Materialize); (b, Materialize); (obs, Materialize) ]
+            ~name (program read_of_d)
+      | Some scoped ->
+          optimize_scoped
+            ~requests:[ (d, Materialize); (a, Materialize); (b, Materialize); (obs, Materialize) ]
+            ~name ~raw:(program read_of_d) (program scoped)
     in
     let lane = sym () in
     let refused = ref None in
@@ -255,8 +266,9 @@ let () =
   (* The guard's condition is a scope summing row 0 of [a] over a loop of its own: [1 + 2 > 2.5],
      which neither iteration alone passes. The unscoped twin [optimize] sees sums it inline. *)
   let scoped_guard ~d:_ ~a ~obs ~r =
-    let tmp = node "scoped_guard_scope" in
-    virtualize tmp;
+    let tmp =
+      node ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" }) "scoped_guard_scope"
+    in
     let s = sym () in
     let id = LL.get_scope tmp in
     let sum =
@@ -364,14 +376,15 @@ let () =
    entry, before any op runs. *)
 let () =
   let w = node "entry_written" and out = node "entry_out" and tmp = node "entry_scope" in
-  List.iter [ w; out ] ~f:materialize;
-  virtualize tmp;
   let r = sym () in
   let id = LL.get_scope tmp in
   let cond = scope_of id (seq (set w [| fixed 0 |] (c 1.)) (LL.Set_local (id, c 1.))) in
   let raw = loop_n r 2 (set out [| iter r |] (c 1.)) in
   let opt =
-    optimize_scoped ~name:"scw_entry" ~raw (loop_n r 2 (if_ cond (set out [| iter r |] (c 1.))))
+    optimize_scoped
+      ~requests:[ (w, Materialize); (out, Materialize); (tmp, Require_virtual) ]
+      ~name:"scw_entry" ~raw
+      (loop_n r 2 (if_ cond (set out [| iter r |] (c 1.))))
   in
   let split, _, _ = Sched.split ~axis:r ~factor:2 ~outer:LL.Serial ~inner:LL.Serial in
   p "a schedule refuses at its entry a write inside a guard condition's scope"
@@ -383,8 +396,6 @@ let () =
    over [r < 2], the loop over [t] bound only inside the condition. *)
 let () =
   let out = node "locator_out" and tmp = node "locator_scope" in
-  materialize out;
-  virtualize tmp;
   let r = sym () and t = sym () in
   let id = LL.get_scope tmp in
   let sum =
@@ -400,7 +411,11 @@ let () =
          (if_ (cmp_at Ops.single Ops.Cmplt cond (c 2.)) (set out [| iter r |] (c 1.))))
   in
   let opt =
-    optimize_scoped ~name:"scw_locator" ~raw:(program (add (embed r) (embed r))) (program sum)
+    optimize_scoped
+      ~requests:[ (out, Materialize); (tmp, Require_virtual) ]
+      ~name:"scw_locator"
+      ~raw:(program (add (embed r) (embed r)))
+      (program sum)
   in
   let split, _, _ = Sched.split ~axis:t ~factor:2 ~outer:LL.Serial ~inner:LL.Serial in
   p "Split refuses a loop bound only inside a guard condition's scope"
@@ -424,8 +439,6 @@ let () =
    guarded-path refusal. *)
 let () =
   let acc = node ~dims:[| 1 |] "path_acc" and x = node "path_x" and tmp = node "path_scope" in
-  List.iter [ acc; x ] ~f:materialize;
-  virtualize tmp;
   let k = sym () and t = sym () in
   let id = LL.get_scope tmp in
   let sum =
@@ -439,7 +452,13 @@ let () =
       (cmp_at Ops.single Ops.Cmplt cond (c 5.))
       (loop_n k 2 (set acc [| fixed 0 |] (add (get acc [| fixed 0 |]) (get x [| iter k |]))))
   in
-  let opt = optimize_scoped ~name:"scw_path" ~raw:(program (c 1.)) (program sum) in
+  let opt =
+    optimize_scoped
+      ~requests:[ (acc, Materialize); (x, Materialize); (tmp, Require_virtual) ]
+      ~name:"scw_path"
+      ~raw:(program (c 1.))
+      (program sum)
+  in
   let split_reduce, _, _, _ = Sched.split_reduce ~axis:k ~target:acc ~num_blocks:2 in
   p "Split_reduce finds the guarded reduction loop and refuses its guard"
     (Option.exists
@@ -455,8 +474,6 @@ let () =
   and flag = node ~dims:[| 1 |] "inventory_flag" in
   (* The guard's body is a bare local statement: a write of a local, not of a tensor. *)
   let tmp = node "inventory_scope" in
-  List.iter [ a; out ] ~f:materialize;
-  List.iter [ tmp; flag ] ~f:virtualize;
   let r = sym () and t = sym () in
   let id = LL.get_scope tmp in
   let sum =
@@ -471,7 +488,10 @@ let () =
       (loop_n r 2 (set out [| iter r |] (get a [| iter r |])))
   in
   let opt =
-    optimize_scoped ~name:"scw_inventory"
+    optimize_scoped
+      ~requests:
+        [ (a, Materialize); (out, Materialize); (tmp, Require_virtual); (flag, Require_virtual) ]
+      ~name:"scw_inventory"
       ~raw:(program (add (get a [| fixed 0 |]) (get a [| fixed 1 |])))
       (program sum)
   in
@@ -491,8 +511,6 @@ let () =
    the nest's loop over [r]; the condition's loop over [t] stays [Serial], and the values match. *)
 let () =
   let a = node "spine_a" and out = node "spine_out" and tmp = node "spine_scope" in
-  List.iter [ a; out ] ~f:materialize;
-  virtualize tmp;
   let r = sym () and t = sym () in
   let id = LL.get_scope tmp in
   let sum =
@@ -507,7 +525,9 @@ let () =
       (loop_n r 2 (set out [| iter r |] (get a [| iter r |])))
   in
   let opt =
-    optimize_scoped ~name:"scw_spine"
+    optimize_scoped
+      ~requests:[ (a, Materialize); (out, Materialize); (tmp, Require_virtual) ]
+      ~name:"scw_spine"
       ~raw:(program (add (get a [| fixed 0 |]) (get a [| fixed 1 |])))
       (program sum)
   in

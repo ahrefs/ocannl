@@ -81,7 +81,6 @@ let () =
   let mk = L.node_factory ~first_id:116500 ~dims:[||] () in
   let w = mk ~dims:[| hh; ee; kk |] "co_w" and x = mk ~dims:[| bb; ss; kk |] "co_x" in
   let g = mk ~dims:[| hh |] "co_g" in
-  List.iter [ w; x; g ] ~f:L.materialize;
   (* [d[b,s,h,e] := 0; for k: d[b,s,h,e] += w[h,e,k] * x[b,s,k] * extra] over the nest b, s, h, e,
      with the pair (h, e) returned for the op to name. *)
   let nest ~dst ~extra =
@@ -120,9 +119,12 @@ let () =
   (* Positive control: applies, is [Op_legal], merges the pair into one loop of extent [hh * ee]
      whose accesses read [Sub_axis; Iterator f], and computes what the uncoalesced nest computes. *)
   let d = mk ~dims:[| bb; ss; hh; ee |] "co_d" in
-  L.materialize d;
   let llc, h, e = nest ~dst:d ~extra:None in
-  let o = L.optimize ~name:"co_plain" llc in
+  let o =
+    L.optimize
+      ~requests:[ (w, Materialize); (x, Materialize); (d, Materialize); (d, Observe) ]
+      ~name:"co_plain" llc
+  in
   let op, merged = Sched.coalesce ~outer:h ~inner:e in
   p "control: Coalesce of the head pair is Op_legal"
     (Sched.equal_op_verdict (Sched.op_legality o op) Sched.Op_legal);
@@ -174,9 +176,12 @@ let () =
     (Array.exists want ~f:(fun v -> Float.(v <> 0.)) && Array.equal Float.equal want got);
   (* A per-head operand reads [h] alone: the composed index cannot stand for it. *)
   let dg = mk ~dims:[| bb; ss; hh; ee |] "co_dg" in
-  L.materialize dg;
   let llc, h, e = nest ~dst:dg ~extra:(Some (fun ~h -> L.get g [| L.iter h |])) in
-  let o = L.optimize ~name:"co_per_head" llc in
+  let o =
+    L.optimize
+      ~requests:[ (w, Materialize); (x, Materialize); (g, Materialize); (dg, Materialize) ]
+      ~name:"co_per_head" llc
+  in
   let op = fst (Sched.coalesce ~outer:h ~inner:e) in
   p "per-head operand: Coalesce declines because a read does not hold the pair"
     (raises_with ~substring:"does not read" (fun () -> Sched.apply [ op ] o));
@@ -185,9 +190,12 @@ let () =
   (* A padded inner axis: the node's dim exceeds the loop's extent, so the inner stride is not the
      inner extent and [ee*h + e] is not the address. *)
   let dp = mk ~dims:[| bb; ss; hh; ee + 2 |] "co_dp" in
-  L.materialize dp;
   let llc, h, e = nest ~dst:dp ~extra:None in
-  let o = L.optimize ~name:"co_padded" llc in
+  let o =
+    L.optimize
+      ~requests:[ (w, Materialize); (x, Materialize); (dp, Materialize) ]
+      ~name:"co_padded" llc
+  in
   let op = fst (Sched.coalesce ~outer:h ~inner:e) in
   p "padded inner axis: Coalesce declines on the dims"
     (raises_with ~substring:"padded axis" (fun () -> Sched.apply [ op ] o));
@@ -201,12 +209,11 @@ let () =
   let hh = 3 and ee = 4 in
   let mk = L.node_factory ~first_id:116700 ~dims:[||] () in
   let ds = mk ~dims:[| 2; hh; ee |] "cr_ds" in
-  L.materialize ds;
   let h = L.sym () and e = L.sym () in
   let llc =
     L.loop_n h hh (L.loop_n e ee (L.set ds [| Ir.Indexing.Sub_axis; L.iter h; L.iter e |] (L.c 1.)))
   in
-  let o = L.optimize ~name:"cr_after_run" llc in
+  let o = L.optimize ~requests:[ (ds, Materialize) ] ~name:"cr_after_run" llc in
   let op = fst (Sched.coalesce ~outer:h ~inner:e) in
   p "after a flattened run: Coalesce declines because the pair follows a Sub_axis run"
     (raises_with ~substring:"after a flattened (Sub_axis) run" (fun () -> Sched.apply [ op ] o));
@@ -227,7 +234,6 @@ let () =
   let hh = 3 and ee = 4 and kk = 16 in
   let mk = L.node_factory ~first_id:116600 ~dims:[||] () in
   let x = mk ~dims:[| kk; hh; ee |] "cs_x" and d = mk ~dims:[| hh; ee |] "cs_d" in
-  List.iter [ x; d ] ~f:L.materialize;
   let h = L.sym () and e = L.sym () and k = L.sym () in
   let at = [| L.iter h; L.iter e |] in
   let llc =
@@ -245,7 +251,9 @@ let () =
           ~f:(L.cycle_flat ~dims:[| kk; hh; ee |] ~modulus:13 ~offset:(-6.) ~stride:0.5) );
     ]
   in
-  let o = L.optimize ~name:"cs_plain" llc in
+  let o =
+    L.optimize ~requests:[ (x, Materialize); (d, Materialize); (d, Observe) ] ~name:"cs_plain" llc
+  in
   let co, _ = Sched.coalesce ~outer:h ~inner:e in
   let sr, _, _, _ = Sched.split_reduce ~axis:k ~target:d ~num_blocks:4 in
   let os = Sched.apply [ co; sr ] o in
@@ -311,7 +319,6 @@ let () =
   let hh = 3 and ee = 4 and kk = 5 in
   let mk = L.node_factory ~first_id:116800 ~dims:[||] () in
   let x = mk ~dims:[| kk; hh; ee |] "cp_x" and d = mk ~dims:[| hh; ee |] "cp_d" in
-  List.iter [ x; d ] ~f:L.materialize;
   let h = L.sym () and e = L.sym () and k = L.sym () in
   let at = [| L.iter h; L.iter e |] in
   let llc =
@@ -329,7 +336,9 @@ let () =
           ~f:(L.cycle_flat ~dims:[| kk; hh; ee |] ~modulus:13 ~offset:(-6.) ~stride:0.5) );
     ]
   in
-  let o = L.optimize ~name:"cp_plain" llc in
+  let o =
+    L.optimize ~requests:[ (x, Materialize); (d, Materialize); (d, Observe) ] ~name:"cp_plain" llc
+  in
   let co, f = Sched.coalesce ~outer:h ~inner:e in
   let sp, _f_o, f_i = Sched.split ~axis:f ~factor:4 ~outer:LL.Serial ~inner:LL.Serial in
   let stage =
@@ -407,7 +416,6 @@ let () =
   let mk = L.node_factory ~first_id:127900 ~dims:[||] () in
   let w = mk ~dims:[| jj; hh; ee |] "ck_w" and x = mk ~dims:[| ss; hh; ee |] "ck_x" in
   let d = mk ~dims:[| ss; jj |] "ck_d" and r = mk ~dims:[| ss; hh; ee |] "ck_r" in
-  List.iter [ w; x; d; r ] ~f:L.materialize;
   let s = L.sym () and j = L.sym () and h = L.sym () and e = L.sym () in
   let s' = L.sym () and h' = L.sym () and e' = L.sym () in
   let at = [| L.iter s; L.iter j |] in
@@ -441,7 +449,19 @@ let () =
           ~f:(L.cycle_flat ~dims:[| ss; hh; ee |] ~modulus:13 ~offset:1. ~stride:0.25) );
     ]
   in
-  let o = L.optimize ~name:"ck_plain" llc in
+  let o =
+    L.optimize
+      ~requests:
+        [
+          (w, Materialize);
+          (x, Materialize);
+          (d, Materialize);
+          (d, Observe);
+          (r, Materialize);
+          (r, Observe);
+        ]
+      ~name:"ck_plain" llc
+  in
   let co, f = Sched.coalesce ~outer:h ~inner:e in
   p "contraction: Coalesce of the contraction pair is Op_legal"
     (Sched.equal_op_verdict (Sched.op_legality o co) Sched.Op_legal);
@@ -543,7 +563,6 @@ let () =
       mk ~dims:[| ss; hh; (if String.equal tag "padded" then ee + 2 else ee) |] ("ck_x_" ^ tag)
     in
     let g = mk ~dims:[| hh |] ("ck_g_" ^ tag) in
-    List.iter [ w'; d'; x'; g ] ~f:L.materialize;
     let s = L.sym () and j = L.sym () and h = L.sym () and e = L.sym () in
     let at = [| L.iter s; L.iter j |] in
     let prod = L.mul (L.get w' (w_at ~j ~h ~e)) (L.get x' [| L.iter s; L.iter h; L.iter e |]) in
@@ -552,7 +571,11 @@ let () =
       L.loop_n s ss
         (L.loop_n j jj (L.loop_n h hh (L.loop_n e ee (L.set d' at (L.add (L.get d' at) prod)))))
     in
-    let o = L.optimize ~name:("ck_" ^ tag) llc in
+    let o =
+      L.optimize
+        ~requests:[ (w', Materialize); (d', Materialize); (x', Materialize); (g, Materialize) ]
+        ~name:("ck_" ^ tag) llc
+    in
     let op = fst (Sched.coalesce ~outer:h ~inner:e) in
     p
       (Printf.sprintf "contraction %s: Coalesce declines" tag)
@@ -579,7 +602,6 @@ let () =
   let mk = L.node_factory ~first_id:127950 ~dims:[||] () in
   let w = mk ~dims:[| jj; hh; ee |] "cks_w" and x = mk ~dims:[| hh; ee |] "cks_x" in
   let d = mk ~dims:[| jj |] "cks_d" in
-  List.iter [ w; x; d ] ~f:L.materialize;
   let j = L.sym () and h = L.sym () and e = L.sym () in
   let at = [| L.iter j |] in
   let llc =
@@ -604,7 +626,11 @@ let () =
           ~f:(L.cycle_flat ~dims:[| hh; ee |] ~modulus:13 ~offset:1. ~stride:0.25) );
     ]
   in
-  let o = L.optimize ~name:"cks_plain" llc in
+  let o =
+    L.optimize
+      ~requests:[ (w, Materialize); (x, Materialize); (d, Materialize); (d, Observe) ]
+      ~name:"cks_plain" llc
+  in
   let co, f = Sched.coalesce ~outer:h ~inner:e in
   let oc = Sched.apply [ co ] o in
   let sr, _, _, _ = Sched.split_reduce ~axis:f ~target:d ~num_blocks:4 in
@@ -669,7 +695,6 @@ let () =
   let mk = L.node_factory ~first_id:129300 ~dims:[||] () in
   let x = mk ~dims:[| kk; hh; ee |] "cf_x" and d = mk ~dims:[| hh; ee |] "cf_d" in
   let out = mk ~dims:[| hh; ee |] "cf_out" in
-  List.iter [ x; d; out ] ~f:L.materialize;
   let h = L.sym () and e = L.sym () and k = L.sym () in
   let at = [| L.iter h; L.iter e |] in
   let h' = L.sym () and e' = L.sym () in
@@ -683,7 +708,11 @@ let () =
                   (L.set d at (L.add (L.get d at) (L.get x [| L.iter k; L.iter h; L.iter e |])))))))
       (L.loop_n h' hh (L.loop_n e' ee (L.set out at' (L.add (L.get d at') (L.c 1.)))))
   in
-  let o = L.optimize ~name:"cf_plain" llc in
+  let o =
+    L.optimize
+      ~requests:[ (x, Materialize); (d, Materialize); (out, Materialize) ]
+      ~name:"cf_plain" llc
+  in
   let fuse = Sched.Fuse_epilogue { target = d; shared = false } in
   let flattened = "flattened (Sub_axis)" in
   p "fuse-epilogue: the uncoalesced reduction's tail fuses"
@@ -730,9 +759,9 @@ let capture fwd =
   Option.value_exn ~here:[%here] !captured
 
 let run_with fwd tensor transform =
-  Train.set_materialized tensor.Tensor.value;
   let ctx, routine =
     Context.compile
+      ~requests:[ (tensor.Tensor.value, Materialize); (tensor.Tensor.value, Observe) ]
       ~lowered_transform:(fun o -> [ transform o ])
       (Context.auto ()) fwd Ir.Indexing.Empty
   in
@@ -871,7 +900,7 @@ let () =
   let cand =
     let xv = x () and wv = w () in
     let%op z = xv +* "bsk;hjk=>bshj" wv in
-    Train.set_materialized z.Tensor.value;
+    let z = Tensor.with_forward_requests [ (z.Tensor.value, Materialize) ] z in
     let%op y = relu z in
     y
   in
@@ -897,7 +926,7 @@ let () =
   let cand =
     let xv = x () and wv = w () in
     let%op z = xv +* "bsk;hjk=>bshj" wv in
-    Train.set_materialized z.Tensor.value;
+    let z = Tensor.with_forward_requests [ (z.Tensor.value, Materialize) ] z in
     let%op y = z ++ "bshj=>bs" in
     y
   in
@@ -932,7 +961,7 @@ let () =
   let cand =
     let xv = x () and wv = w () in
     let%op z = xv +* "bsk;hjk=>bshj" wv in
-    Train.set_materialized z.Tensor.value;
+    let z = Tensor.with_forward_requests [ (z.Tensor.value, Materialize) ] z in
     z
   in
   let opt = capture (named "co_folded" (Train.forward cand)) in
@@ -1585,8 +1614,10 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
       let w, att, bias = operands tag in
       let%op prod = w * att in
       let%op out = relu (prod + bias) in
-      Train.set_materialized prod.Tensor.value;
-      let fwd = named (tag ^ "_ep") (Train.forward out) in
+      let fwd =
+        named (tag ^ "_ep") (Train.forward out)
+        |> Ir.Assignments.with_requests [ (prod.Tensor.value, Materialize) ]
+      in
       let want = run_with fwd out Fn.id in
       (* The reference the candidates are held to, a graph materializing [prod], tied to the same
          host sums. *)

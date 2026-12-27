@@ -67,9 +67,12 @@ let run_leg ?(build = make_model) base_ctx ~input_l ~prepare ~w_vals =
   let y = f x in
   let%op loss = y ++ "i=>0" in
   prepare loss;
-  Train.set_materialized y.Tensor.value;
   let ctx = Train.init_params base_ctx IDX.empty loss in
-  let ctx, routine = Train.to_routine ctx IDX.empty (Train.grad_update loss) in
+  let ctx, routine =
+    Train.to_routine
+      ~requests:[ (y.Tensor.value, Materialize); (y.Tensor.value, Observe) ]
+      ctx IDX.empty (Train.grad_update loss)
+  in
   let w1 = find_param loss "w1" and w2 = find_param loss "w2" in
   let ctx =
     match w_vals with

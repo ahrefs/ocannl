@@ -88,7 +88,7 @@ let () =
 
 (* 1. Multi-pattern compiled corpus covering parameters, ndarray inputs, literal constants,
    cap-materialized small and large [Never_virtual] nodes, virtualized intermediates, explicit
-   [set_virtual]/[set_materialized], and undecided nodes. *)
+   [Require_virtual]/[Materialize], and undecided nodes. *)
 let () =
   Tensor.unsafe_reinitialize ();
   let x_small =
@@ -103,19 +103,28 @@ let () =
     && Ir.Schedule.settled_on_device Tn.Placements.empty x_small.value
     && Ir.Schedule.settled_on_device Tn.Placements.empty w_param.value);
   p "forcing a parameter virtual is refused at the request"
-    (match Ocannl.Train.set_virtual w_param.value with
-    | () -> false
-    | exception Invalid_argument _ -> true);
+    (match
+       Tn.Placements.apply_requests Tn.Placements.empty
+         ~requests:[ (w_param.value, Require_virtual) ]
+         ()
+     with
+    | Error (Tn.Placements.Incompatible_constraint _) -> true
+    | _ -> false);
   let lit = NTDSL.number ~label:[ "ppe_lit" ] 3.0 in
   let lit_obs = NTDSL.number ~label:[ "ppe_lit_obs" ] 7.0 in
-  Tn.set_observable lit_obs.Tensor.value;
   let%op virt_mid = x_small + lit in
   let%op explicit_virt = x_small + lit_obs in
-  Ocannl.Train.set_virtual explicit_virt.Tensor.value;
   let%op explicit_mat = w_param + virt_mid in
-  Ocannl.Train.set_materialized explicit_mat.Tensor.value;
   let%op out = explicit_mat + explicit_virt in
-  let comp = Ocannl.Train.forward out in
+  let comp =
+    Ocannl.Train.forward out
+    |> Ir.Assignments.with_requests
+         [
+           (lit_obs.Tensor.value, Observe);
+           (explicit_virt.Tensor.value, Require_virtual);
+           (explicit_mat.Tensor.value, Materialize);
+         ]
+  in
   let root = Ocannl.Train.init_params (Context.auto ()) Idx.Empty out in
   let lowering = Context.lower ~name:"ppe_frontend" root comp Idx.Empty in
   let opt = Context.lowered lowering in
@@ -124,10 +133,8 @@ let () =
      alongside compiled [Virtual] and [On_device] states. *)
   let lit_const = NTDSL.number ~label:[ "ppe_lit_const" ] 5.0 in
   let lit_const_obs = NTDSL.number ~label:[ "ppe_lit_const_obs" ] 9.0 in
-  Tn.set_observable lit_const_obs.Tensor.value;
   let extra_undecided = mk ~dims:[| 4 |] "ppe_undecided" in
   let extra_undecided_obs = mk ~dims:[| 4 |] "ppe_undecided_obs" in
-  Tn.set_observable extra_undecided_obs;
   let dom_pre =
     PPC.domain_of ~comp ~lowered:opt
       ~extra:
@@ -141,7 +148,12 @@ let () =
         ]
       ()
   in
-  let plc_pre = opt.LL.optimize_ctx.placements in
+  let plc_pre =
+    (Ll_test.admit
+       ~requests:[ (lit_const_obs.Tensor.value, Observe); (extra_undecided_obs, Observe) ]
+       opt.LL.optimize_ctx)
+      .placements
+  in
   PPC.check_placements ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre ();
   PPC.check_state_present ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre
     ~state:`Virtual "Virtual";
@@ -161,13 +173,11 @@ let () =
      On_device) before sealing, then compiling to concrete Local / On_device / Virtual. *)
   let small_cap = mk ~dims:[| 4 |] "ppe_small_cap" in
   let small_cap_obs = mk ~dims:[| 4 |] "ppe_small_cap_obs" in
-  Tn.set_observable small_cap_obs;
   let large_cap = mk ~dims:[| 4096 |] "ppe_large_cap" in
   let src_small = mk ~dims:[| 4 |] "ppe_src_s" in
   let src_large = mk ~dims:[| 4096 |] "ppe_src_l" in
   let out_cap = mk ~dims:[| 4 |] "ppe_out_cap" in
   let out_cap_l = mk ~dims:[| 4096 |] "ppe_out_cap_l" in
-  List.iter [ src_small; src_large; out_cap; out_cap_l ] ~f:Ll_test.materialize;
   let open Ll_test in
   let make_multi_read ~src ~mid ~out dim =
     let i = sym () and j = sym () in
@@ -185,7 +195,17 @@ let () =
   let opt_cap =
     Utils.with_stated_config
       [ ("stack_threshold_in_bytes", "256") ]
-      (fun () -> Ll_test.optimize ~name:"ppe_caps" llc_cap)
+      (fun () ->
+        Ll_test.optimize
+          ~requests:
+            [
+              (small_cap_obs, Observe);
+              (src_small, Materialize);
+              (src_large, Materialize);
+              (out_cap, Materialize);
+              (out_cap_l, Materialize);
+            ]
+          ~name:"ppe_caps" llc_cap)
   in
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "256") ]
@@ -209,9 +229,25 @@ let () =
   let cases = ref [] in
   let entries = ref Tn.Placements.empty in
   let add_node ~label ?dims ?(obs = false) ?intent ?table () =
-    let tn = mk ?dims label in
-    if obs then Tn.set_observable tn;
-    Option.iter intent ~f:(fun m -> Tn.update_memory_mode tn m prov_a);
+    let minted role = Some (Tn.Minted { role; by = prov_a }) in
+    let kind, request =
+      match intent with
+      | None -> (None, None)
+      | Some Tn.Effectively_constant -> (minted Minted_packed_constant, None)
+      | Some Tn.Never_virtual -> (minted Minted_scratch, None)
+      | Some Tn.Local -> (minted Minted_local, None)
+      | Some Tn.On_device -> (None, Some Tn.Materialize)
+      | Some Tn.Virtual -> (None, Some Tn.Require_virtual)
+    in
+    let tn = mk ?dims ?kind label in
+    let requests =
+      List.map (Option.to_list request) ~f:(fun r -> (tn, r))
+      @ if obs then [ (tn, Tn.Observe) ] else []
+    in
+    (entries :=
+       match Tn.Placements.apply_requests !entries ~requests () with
+       | Ok plc -> plc
+       | Error r -> failwith (Sexp.to_string (Tn.Placements.sexp_of_refusal r)));
     Option.iter table ~f:(fun m -> entries := Tn.Placements.update !entries tn m prov_b);
     cases := tn :: !cases;
     tn
@@ -291,8 +327,11 @@ let () =
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "256") ]
     (fun () ->
-      let c_small = mk ~dims:[| 4 |] "m_direct_const_nv" in
-      Tn.update_memory_mode c_small Tn.Effectively_constant prov_a;
+      let c_small =
+        mk
+          ~kind:(Minted { role = Minted_packed_constant; by = prov_a })
+          ~dims:[| 4 |] "m_direct_const_nv"
+      in
       let o =
         match
           Tn.Placements.propose_never_virtual

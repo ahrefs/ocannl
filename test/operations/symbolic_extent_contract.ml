@@ -72,16 +72,24 @@ let () =
   Shape.set_sym_dim s extent;
   Shape.set_dim a width;
   let%op over = x ++ "s a => a" in
-  Train.set_materialized onto.Tensor.value;
-  Train.set_materialized over.Tensor.value;
   let x_tn = x.Tensor.value and onto_tn = onto.Tensor.value and over_tn = over.Tensor.value in
   p "the reduction onto the symbolic axis is sized at the declared maximum"
     (Array.equal Int.equal (Tn.dims_array onto_tn) [| range |]);
   let onto_accum = accum_of onto and over_accum = accum_of over in
-  List.iter [ x_tn; onto_tn; over_tn ] ~f:Ll_test.materialize;
   let link ~name accum =
     let llc = Asgns.to_low_level ~static_indices accum in
-    let o = Ll_test.optimize ~materialized:[ x_tn; onto_tn; over_tn ] ~static_indices ~name llc in
+    let o =
+      Ll_test.optimize
+        ~requests:
+          [
+            (x_tn, Materialize);
+            (onto_tn, Materialize);
+            (onto_tn, Observe);
+            (over_tn, Materialize);
+            (over_tn, Observe);
+          ]
+        ~static_indices ~name llc
+    in
     Ll_test.link ~bindings ~name o
   in
   (* One compile per program; each extent is a launch of it, as gh-490 promises. *)
@@ -165,7 +173,16 @@ let () =
      lowering, the claims above would fail the same way. *)
   let link_unguarded ~name accum =
     let o =
-      Ll_test.optimize ~materialized:[ x_tn; onto_tn; over_tn ] ~name (Asgns.to_low_level accum)
+      Ll_test.optimize
+        ~requests:
+          [
+            (x_tn, Materialize);
+            (onto_tn, Materialize);
+            (onto_tn, Observe);
+            (over_tn, Materialize);
+            (over_tn, Observe);
+          ]
+        ~name (Asgns.to_low_level accum)
     in
     Ll_test.link ~bindings ~name o
   in
@@ -229,12 +246,16 @@ let () =
   in
   let gu = grad_of u and gv = grad_of v and gcat = grad_of cat in
   let cat_width = 3 in
-  List.iter [ gu; gv; gcat ] ~f:Ll_test.materialize;
   let rev_init =
     let name = "sym_contract_rev_init" in
     let llc = Asgns.to_low_level ~static_indices rev_sides in
     Ll_test.link ~bindings ~name
-      (Ll_test.optimize ~materialized:[ gu; gv; gcat ] ~static_indices ~name llc)
+      (Ll_test.optimize
+         ~requests:
+           [
+             (gu, Materialize); (gu, Observe); (gv, Materialize); (gv, Observe); (gcat, Materialize);
+           ]
+         ~static_indices ~name llc)
   in
   (* [cat]'s gradient as [x] is seeded: [1 + 10 s + j] in extent, poison past it. *)
   let gcat_cells e =

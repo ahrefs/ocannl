@@ -51,8 +51,6 @@ type case = {
 let program tag ~hidden =
   let acc = node ("acc" ^ tag) and x = node ~dims:[| 2; 2 |] ("x" ^ tag) in
   let sink = node ~dims:[| 2; 2 |] ("sink" ^ tag) and v = node ("v" ^ tag) in
-  virtualize v;
-  List.iter [ acc; x; sink ] ~f:materialize;
   let r = sym () and i = sym () in
   let id = LL.get_scope v in
   let update = set acc [| iter i |] (add (get acc [| iter i |]) (get x [| iter r; iter i |])) in
@@ -67,7 +65,9 @@ let program tag ~hidden =
   in
   let build ~scoped = loop_n r 2 (loop_n i 2 (body ~scoped)) in
   let opt =
-    optimize_scoped ~name:("se2314_" ^ tag) ~raw:(build ~scoped:false) (build ~scoped:true)
+    optimize_scoped
+      ~requests:[ (v, Require_virtual); (acc, Materialize); (x, Materialize); (sink, Materialize) ]
+      ~name:("se2314_" ^ tag) ~raw:(build ~scoped:false) (build ~scoped:true)
   in
   { opt; acc; x; r; i }
 
@@ -224,8 +224,6 @@ let () =
     ~f:Float.equal;
   (* The other half of the scope grammar is left to the ops, which can repair it. *)
   let s = node "sink_g" and v = node "v_g" in
-  virtualize v;
-  materialize s;
   let i = sym () and j = sym () in
   let id = LL.get_scope v in
   let build axis =
@@ -235,7 +233,9 @@ let () =
          (scope_of id (loop_n ~axis j 2 (LL.Set_local (id, add (c 1.) (embed j))))))
   in
   let grid =
-    optimize_scoped ~name:"se2314_grid"
+    optimize_scoped
+      ~requests:[ (v, Require_virtual); (s, Materialize) ]
+      ~name:"se2314_grid"
       ~raw:(loop_n i 2 (set s [| iter i |] (c 1.)))
       (build LL.Grid)
   in

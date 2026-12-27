@@ -128,8 +128,12 @@ let () =
   let%op y = x + b in
   let%op loss = (y *. dy) ++ "... => 0" in
   let g = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad in
-  Train.set_materialized g;
-  let opt = capture (named "pri_bias" (Train.grad_update loss)) in
+  let opt =
+    capture
+      (Ir.Assignments.with_requests
+         [ (g, Materialize) ]
+         (named "pri_bias" (Train.grad_update loss)))
+  in
   leg ~name:"bias gradient"
     ~minted:("partials", "the partials' record", fun _ -> true)
     opt
@@ -205,10 +209,13 @@ let () =
     NTDSL.ndarray ~prec:Ir.Ops.single (values ~n:stage_n ~stride:211) ~label:[ "pri_m" ]
       ~output_dims:[ stage_n ] ~top_down_prec:false ()
   in
-  Train.set_materialized m.Tensor.value;
   let%op pri_sq = m *. m in
-  Train.set_materialized pri_sq.Tensor.value;
-  let opt = capture (named "pri_stage" (Train.forward pri_sq)) in
+  let opt =
+    capture
+      (Ir.Assignments.with_requests
+         [ (m.Tensor.value, Materialize) ]
+         (named "pri_stage" (Train.forward pri_sq)))
+  in
   leg ~name:"hoisted stage"
     ~minted:("packed", "the packed tile's record", fun r -> r.LL.read_only)
     opt
@@ -269,8 +276,12 @@ let () =
   in
   let%op pri_sp_emb = wte * onehot in
   let%op pri_sp_loss = (pri_sp_emb *. coeff) ++ "...|... => |->0" in
-  Train.set_materialized (Option.value_exn ~here:[%here] wte.Tensor.diff).Tensor.grad;
-  let opt = capture (named "pri_scatter_packets" (Train.grad_update pri_sp_loss)) in
+  let opt =
+    capture
+      (Ir.Assignments.with_requests
+         [ ((Option.value_exn ~here:[%here] wte.Tensor.diff).Tensor.grad, Materialize) ]
+         (named "pri_scatter_packets" (Train.grad_update pri_sp_loss)))
+  in
   (* The rewrite's parallelism floor is a config key; state its reference value so an ambient
      setting cannot make the leg decline. *)
   Utils.with_stated_config
@@ -314,13 +325,14 @@ let () =
      written under a [Zero_out], so a check that published the placements it seals would show it
      settled in the caller's. *)
   let unsettled =
-    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
+    Ir.Tnode.create
+      ~kind:(Minted { role = Minted_scratch; by = Site "999:test-setup" })
+      (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
       ~label:(Ir.Tnode.Label.of_string "pri_unsettled")
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(lazy None)
       ()
   in
-  Ir.Tnode.update_memory_mode unsettled Ir.Tnode.Never_virtual (Site "999:test-setup");
   let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
   let opt =
     {

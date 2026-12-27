@@ -80,9 +80,6 @@ let indices = TDSL.range_of_shape ~batch_dims:[] ~input_dims:[] ~output_dims:[ r
 let%op index_total = indices ++ "ij => 0"
 
 let () =
-  Train.set_materialized total.Tensor.value;
-  Train.set_materialized per_col.Tensor.value;
-  Train.set_materialized index_total.Tensor.value;
   let ctx = Context.auto () in
   let ctx, r_total =
     Context.compile ~name:"res_total" ctx (Train.forward total) Ir.Indexing.Empty
@@ -285,7 +282,6 @@ let () =
   let node = node_factory ~first_id:9890 () in
   let src = node ~dims:[| 2; 4 |] "res_expanded_src" in
   let out = node ~dims:[| 2 |] "res_expanded_out" in
-  List.iter [ src; out ] ~f:materialize;
   let z = sym () and j = sym () and i = sym () in
   let init = loop_n z 2 (set_at out (iter z) (c 0.)) in
   let cell = [| iter j |] in
@@ -293,7 +289,11 @@ let () =
     loop_n j 2 (loop_n i 4 (set out cell (add (get out cell) (get src [| iter j; iter i |]))))
   in
   let program = seq init reduction in
-  let opt = optimize_scoped ~materialized:[ src; out ] ~name:"res_expanded" ~raw:program program in
+  let opt =
+    optimize_scoped
+      ~requests:[ (src, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:"res_expanded" ~raw:program program
+  in
   let ref_ctx, ref_r =
     Context.link
       (Context.compile_lowered
@@ -311,7 +311,9 @@ let () =
   check_localized r_expanded "res_expanded" "expanded-zero reduction";
   let partial = seq (loop_n z 1 (set_at out (iter z) (c 0.))) reduction in
   let partial_opt =
-    optimize_scoped ~materialized:[ src; out ] ~name:"res_expanded_partial" ~raw:partial partial
+    optimize_scoped
+      ~requests:[ (src, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:"res_expanded_partial" ~raw:partial partial
   in
   let ctx, r_partial = link ~name:"res_expanded_partial" partial_opt in
   let ctx = run_linked (ctx, r_partial) ~seed in
@@ -335,7 +337,6 @@ let () =
   let module LL = Ir.Low_level in
   let node = Ll_test.node_factory ~first_id:9810 () in
   let src = node ~dims:[| 8 |] "res_partial_src" and out = node ~dims:[| 2 |] "res_partial_out" in
-  List.iter [ src; out ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let cell = [| Ll_test.fixed 0 |] in
   let program =
@@ -345,7 +346,11 @@ let () =
           (Ll_test.set out cell
              (Ll_test.add (Ll_test.get out cell) (Ll_test.get src [| Ll_test.iter i |]))) )
   in
-  let optimized = Ll_test.optimize ~materialized:[ src; out ] ~name:"res_partial" program in
+  let optimized =
+    Ll_test.optimize
+      ~requests:[ (src, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:"res_partial" program
+  in
   let ctx, routine = Ll_test.link ~name:"res_partial" optimized in
   let src_values = Array.init 8 ~f:(fun k -> Float.of_int (k + 1)) in
   let ctx =
@@ -368,7 +373,6 @@ let () =
   let node = Ll_test.node_factory ~first_id:9860 () in
   let src = node ~dims:[| 2; 2; 2 |] "res_repeat_src" in
   let out = node ~dims:[| 2 |] "res_repeat_out" in
-  List.iter [ src; out ] ~f:Ll_test.materialize;
   let k = Ll_test.sym () and j = Ll_test.sym () and i = Ll_test.sym () in
   let out_cell = [| Ll_test.iter j |] in
   let update =
@@ -379,7 +383,11 @@ let () =
   let program =
     LL.Seq (LL.Zero_out out, Ll_test.loop_n k 2 (Ll_test.loop_n j 2 (Ll_test.loop_n i 2 update)))
   in
-  let optimized = Ll_test.optimize ~materialized:[ src; out ] ~name:"res_repeat" program in
+  let optimized =
+    Ll_test.optimize
+      ~requests:[ (src, Materialize); (out, Materialize); (out, Observe) ]
+      ~name:"res_repeat" program
+  in
   let ctx, routine = Ll_test.link ~name:"res_repeat" optimized in
   let values = Array.init 8 ~f:(fun n -> Float.of_int (n + 1)) in
   let ctx = Ll_test.run_linked (ctx, routine) ~seed:[ (src, values); (out, [| -7.0; -9.0 |]) ] in
@@ -399,7 +407,6 @@ let () =
   let module LL = Ir.Low_level in
   let node = Ll_test.node_factory ~first_id:9870 () in
   let out = node ~dims:[| 2 |] "res_dead_out" in
-  Ll_test.materialize out;
   let k = Ll_test.sym () and j = Ll_test.sym () and i = Ll_test.sym () in
   let out_cell = [| Ll_test.iter j |] in
   let update =
@@ -409,7 +416,7 @@ let () =
     LL.Seq (LL.Zero_out out, Ll_test.loop_n k 0 (Ll_test.loop_n j 2 (Ll_test.loop_n i 2 update)))
   in
   let optimized =
-    Ll_test.optimize_scoped ~materialized:[ out ] ~name:"res_dead" ~raw:program program
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored out) ~name:"res_dead" ~raw:program program
   in
   let ctx, routine = Ll_test.link ~name:"res_dead" optimized in
   let ctx = Ll_test.run_linked (ctx, routine) ~seed:[ (out, [| -7.0; -9.0 |]) ] in
@@ -429,7 +436,6 @@ let () =
   let node = Ll_test.node_factory ~first_id:9880 () in
   let src = node ~dims:[| 2; 2 |] "res_extent_src" in
   let out = node ~dims:[| 2 |] "res_extent_out" in
-  List.iter [ src; out ] ~f:Ll_test.materialize;
   let j = Ll_test.sym () and i = Ll_test.sym () in
   let extent = Idx.make_static_symbol ~static_range:2 ~used_as:`Extent (Idx.get_symbol ()) in
   let bindings : Idx.unit_bindings = Idx.Bind (extent, Idx.Empty) in
@@ -452,8 +458,9 @@ let () =
         Ll_test.loop_n j 2 (LL.If { cond = (guard, iprec); body = Ll_test.loop_n i 2 update }) )
   in
   let optimized =
-    Ll_test.optimize ~materialized:[ src; out ] ~static_indices:(Idx.bound_symbols bindings)
-      ~name:"res_extent" program
+    Ll_test.optimize
+      ~requests:[ (src, Materialize); (out, Materialize); (out, Observe) ]
+      ~static_indices:(Idx.bound_symbols bindings) ~name:"res_extent" program
   in
   let ctx, routine =
     Context.link
@@ -486,8 +493,6 @@ let () =
   and out_a = node ~dims:[| 1 |] "res_lift_a"
   and out_b = node ~dims:[| 1 |] "res_lift_b"
   and tmp = node ~dims:[| 1 |] "res_lift_tmp" in
-  List.iter [ src; out_a; out_b ] ~f:Ll_test.materialize;
-  Ll_test.virtualize tmp;
   (* One fresh loop symbol per user: the two scopes are alpha-equivalent, which is what the CSE
      lifts, while [optimize]'s loop-binder lint refuses one symbol bound twice (gh-ocannl-1402). *)
   let id = LL.get_scope tmp in
@@ -513,7 +518,19 @@ let () =
       ( Ll_test.set out_a [| Ll_test.fixed 0 |] (scoped ()),
         Ll_test.set out_b [| Ll_test.fixed 0 |] (scoped ()) )
   in
-  let optimized = Ll_test.optimize ~materialized:[ src; out_a; out_b ] ~name:"res_lifted" program in
+  let optimized =
+    Ll_test.optimize
+      ~requests:
+        [
+          (src, Materialize);
+          (out_a, Materialize);
+          (out_a, Observe);
+          (out_b, Materialize);
+          (out_b, Observe);
+          (tmp, Require_virtual);
+        ]
+      ~name:"res_lifted" program
+  in
   let rec count_declarations = function
     | LL.Declare_local _ -> 1
     | LL.Seq (a, b) -> count_declarations a + count_declarations b
@@ -554,8 +571,6 @@ let () =
   let mask = node "res_guard_mask"
   and out = node ~dims:[| 1 |] "res_guard_out"
   and tmp = node ~dims:[| 1 |] "res_guard_tmp" in
-  List.iter [ mask; out ] ~f:Ll_test.materialize;
-  Ll_test.virtualize tmp;
   let i = Ll_test.sym () in
   let id = LL.get_scope tmp in
   let body =
@@ -579,7 +594,11 @@ let () =
            mint = LL.Inlined_computation;
          })
   in
-  let optimized = Ll_test.optimize ~materialized:[ mask; out ] ~name:"res_guarded" program in
+  let optimized =
+    Ll_test.optimize
+      ~requests:[ (mask, Materialize); (out, Materialize); (out, Observe); (tmp, Require_virtual) ]
+      ~name:"res_guarded" program
+  in
   Verdict.p "conditional reduction retains its scope-local accumulator"
     (Ll_test.count_scopes optimized.LL.llc = 1);
   let ctx, routine = Ll_test.link ~name:"res_guarded" optimized in
@@ -646,7 +665,6 @@ let () =
     in
     let src = node_factory ~first_id:9911 ~dims:[| positions; d_model |] () "res_scat_src" in
     let acc = node_factory ~first_id:9912 ~dims:[| d_model; vocab |] () "res_scat_acc" in
-    List.iter [ ids; src; acc ] ~f:materialize;
     let pos = sym () and d = sym () in
     let id_read = get ids [| iter pos |] in
     let guard = cmp_at Ops.uint32 Ops.Cmplt id_read (ic vocab) in
@@ -666,7 +684,11 @@ let () =
                  (get acc [| iter d; fixed 0 |])
                  (add (get src [| iter pos; iter d |]) (get ids [| iter pos |])))))
     in
-    let opt = optimize_scoped ~materialized:[ ids; src; acc ] ~name:"res_scat_rmw" ~raw program in
+    let opt =
+      optimize_scoped
+        ~requests:[ (ids, Materialize); (src, Materialize); (acc, Materialize); (acc, Observe) ]
+        ~name:"res_scat_rmw" ~raw program
+    in
     let ctx, routine = link ~name:"res_scat_rmw" opt in
     let ids_vals = [| 2.; 0.; 2.; 4.; 2. |] in
     let src_vals =
@@ -795,7 +817,6 @@ let () =
     let src = node_factory ~first_id:9921 ~dims:[| n |] () "res_gset_src" in
     let out = node_factory ~first_id:9922 ~dims:[| 1 |] () "res_gset_out" in
     let sink = node_factory ~first_id:9923 ~dims:[| n |] () "res_gset_sink" in
-    List.iter [ mask; src; out; sink ] ~f:materialize;
     let i = sym () in
     let program =
       loop_n i n
@@ -805,7 +826,19 @@ let () =
               (set out [| fixed 0 |] (add (get out [| fixed 0 |]) (get src [| iter i |])))
               (set sink [| iter i |] (get out [| fixed 0 |]))))
     in
-    let opt = optimize ~materialized:[ mask; src; out; sink ] ~name:"res_gset_rmw" program in
+    let opt =
+      optimize
+        ~requests:
+          [
+            (mask, Materialize);
+            (src, Materialize);
+            (out, Materialize);
+            (out, Observe);
+            (sink, Materialize);
+            (sink, Observe);
+          ]
+        ~name:"res_gset_rmw" program
+    in
     let ctx, routine = link ~name:"res_gset_rmw" opt in
     let mask_vals = [| 1.; 0.; 1.; 1.; 0.; 1. |] in
     let src_vals = Array.init n ~f:(fun k -> 1.0 +. (2.0 *. Float.of_int k)) in
@@ -850,7 +883,6 @@ let () =
     let ids = node_factory ~prec:Ops.uint32 ~first_id:9930 ~dims:[| positions |] () "res_ow_ids" in
     let src = node_factory ~first_id:9931 ~dims:[| positions |] () "res_ow_src" in
     let out = node_factory ~first_id:9932 ~dims:[| vocab |] () "res_ow_out" in
-    List.iter [ ids; src; out ] ~f:materialize;
     let pos = sym () in
     let id_read = get ids [| iter pos |] in
     let guard = cmp_at Ops.uint32 Ops.Cmplt id_read (ic vocab) in
@@ -866,7 +898,11 @@ let () =
       loop_n pos positions
         (set out [| iter pos |] (add (get src [| iter pos |]) (get ids [| iter pos |])))
     in
-    let opt = optimize_scoped ~materialized:[ ids; src; out ] ~name:"res_scat_ow" ~raw program in
+    let opt =
+      optimize_scoped
+        ~requests:[ (ids, Materialize); (src, Materialize); (out, Materialize); (out, Observe) ]
+        ~name:"res_scat_ow" ~raw program
+    in
     let ctx, routine = link ~name:"res_scat_ow" opt in
     let ids_vals = [| 3.; 1.; 4.; 1. |] in
     let src_vals = [| 2.0; 4.0; 8.0; 16.0 |] in
@@ -889,7 +925,6 @@ let () =
     let ids = node_factory ~prec:Ops.uint32 ~first_id:9940 ~dims:[| 1 |] () "res_st_ids" in
     let src = node_factory ~first_id:9941 ~dims:[| d_model |] () "res_st_src" in
     let acc = node_factory ~first_id:9942 ~dims:[| d_model; vocab |] () "res_st_acc" in
-    List.iter [ ids; src; acc ] ~f:materialize;
     let d = sym () in
     let id_read = get ids [| fixed 0 |] in
     let guard = cmp_at Ops.uint32 Ops.Cmplt id_read (ic vocab) in
@@ -910,7 +945,9 @@ let () =
               (add (get src [| iter d |]) (get ids [| fixed 0 |]))))
     in
     let opt =
-      optimize_scoped ~materialized:[ ids; src; acc ] ~name:"res_scat_static" ~raw program
+      optimize_scoped
+        ~requests:[ (ids, Materialize); (src, Materialize); (acc, Materialize); (acc, Observe) ]
+        ~name:"res_scat_static" ~raw program
     in
     let ctx, routine = link ~name:"res_scat_static" opt in
     let src_vals = [| 1.5; 2.5; 3.5 |] in
@@ -938,7 +975,6 @@ let () =
     let ids = node_factory ~prec:Ops.uint32 ~first_id:9951 ~dims:[| positions |] () "res_og_ids" in
     let src = node_factory ~first_id:9952 ~dims:[| positions; d_model |] () "res_og_src" in
     let acc = node_factory ~first_id:9953 ~dims:[| d_model; vocab |] () "res_og_acc" in
-    List.iter [ flag; ids; src; acc ] ~f:materialize;
     let d = sym () and pos = sym () in
     let id_read = get ids [| iter pos |] in
     let program =
@@ -963,7 +999,16 @@ let () =
                     (add (get src [| iter pos; iter d |]) (get ids [| iter pos |]))))))
     in
     let opt =
-      optimize_scoped ~materialized:[ flag; ids; src; acc ] ~name:"res_scat_outer" ~raw program
+      optimize_scoped
+        ~requests:
+          [
+            (flag, Materialize);
+            (ids, Materialize);
+            (src, Materialize);
+            (acc, Materialize);
+            (acc, Observe);
+          ]
+        ~name:"res_scat_outer" ~raw program
     in
     let ctx, routine = link ~name:"res_scat_outer" opt in
     let flag_vals = [| 1.; 0. |] in
@@ -1002,8 +1047,6 @@ let () =
     let src = node_factory ~first_id:9961 ~dims:[| positions |] () "res_loc_src" in
     let tmp = node_factory ~first_id:9962 ~dims:[| vocab |] () "res_loc_tmp" in
     let out = node_factory ~first_id:9963 ~dims:[| vocab |] () "res_loc_out" in
-    List.iter [ ids; src; out ] ~f:materialize;
-    Tn.update_memory_mode tmp Tn.Local (Site "99:test-setup");
     let pos = sym () and v = sym () in
     let id_read = get ids [| iter pos |] in
     let guard = cmp_at Ops.uint32 Ops.Cmplt id_read (ic vocab) in
@@ -1029,7 +1072,15 @@ let () =
                     (add (get src [| iter pos |]) (get ids [| iter pos |])))))
            (loop_n v vocab (set out [| iter v |] (get tmp [| iter v |]))))
     in
-    let opt = optimize_scoped ~materialized:[ ids; src; out ] ~name:"res_scat_local" ~raw program in
+    let opt =
+      optimize_scoped ~locals:[ tmp ]
+        ~requests:[ (ids, Materialize); (src, Materialize); (out, Materialize); (out, Observe) ]
+        ~name:"res_scat_local" ~raw program
+    in
+    Verdict.p "res_loc_tmp is routine-local before linking"
+      (match Tn.Placements.peek opt.LL.optimize_ctx.placements tmp with
+      | Some Local -> true
+      | _ -> false);
     let ctx, routine = link ~name:"res_scat_local" opt in
     let ids_vals = [| 1.; 3.; 1.; 4. |] in
     let src_vals = [| 2.0; 5.0; 7.0; 11.0 |] in
@@ -1049,7 +1100,6 @@ let () =
     let n = 4 in
     let src = node_factory ~first_id:9970 ~dims:[| n |] () "res_pw_src" in
     let acc = node_factory ~first_id:9971 ~dims:[| n |] () "res_pw_acc" in
-    List.iter [ src; acc ] ~f:materialize;
     let i = sym () in
     let sel = (embed i, iprec ()) in
     let guard = lt (embed i) (ic n) in
@@ -1064,7 +1114,11 @@ let () =
     let raw =
       loop_n i n (set acc [| iter i |] (add (get acc [| iter i |]) (get src [| iter i |])))
     in
-    let opt = optimize_scoped ~materialized:[ src; acc ] ~name:"res_scat_pw" ~raw program in
+    let opt =
+      optimize_scoped
+        ~requests:[ (src, Materialize); (acc, Materialize); (acc, Observe) ]
+        ~name:"res_scat_pw" ~raw program
+    in
     let ctx, routine = link ~name:"res_scat_pw" opt in
     let src_vals = [| 1.5; 2.5; 3.5; 4.5 |] in
     let acc_init = [| 10.; 20.; 30.; 40. |] in
@@ -1083,7 +1137,6 @@ let () =
     let n = 4 in
     let src = node_factory ~first_id:9980 ~dims:[| n |] () "res_sow_src" in
     let out = node_factory ~first_id:9981 ~dims:[| 2; n |] () "res_sow_out" in
-    List.iter [ src; out ] ~f:materialize;
     let i = sym () in
     let sel_read = get out [| fixed 0; iter i |] in
     let guard = cmp_at Ops.single Ops.Cmplt sel_read (ic n) in
@@ -1099,7 +1152,11 @@ let () =
       loop_n i n
         (set out [| fixed 1; iter i |] (add (get out [| fixed 0; iter i |]) (get src [| iter i |])))
     in
-    let opt = optimize_scoped ~materialized:[ src; out ] ~name:"res_scat_sow" ~raw program in
+    let opt =
+      optimize_scoped
+        ~requests:[ (src, Materialize); (out, Materialize); (out, Observe) ]
+        ~name:"res_scat_sow" ~raw program
+    in
     let ctx, routine = link ~name:"res_scat_sow" opt in
     let src_vals = [| 11.; 22.; 33.; 44. |] in
     let out_init = [| 3.; 1.; 4.; 0.; -1.; -2.; -3.; -4. |] in

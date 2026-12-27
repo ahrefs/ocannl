@@ -276,11 +276,16 @@ let run_loss ~b ~o f =
   let w = NTDSL.init ~l:"w" ~prec:Ir.Ops.single ~b ~o ~f:(at wv) () in
   let y = f x in
   let%op loss = (y *. w) ++ "... | ... => | ->0" in
-  Train.set_materialized y.Tensor.value;
-  Train.set_materialized (grad_of x);
   let update = Train.grad_update loss in
   let ctx = Train.init_params (Context.auto ()) IDX.empty loss in
-  let ctx, routine = Context.compile ctx update IDX.empty in
+  let ctx, routine =
+    Context.compile
+      ~requests:
+        [
+          (y.value, Materialize); (y.value, Observe); (grad_of x, Materialize); (grad_of x, Observe);
+        ]
+      ctx update IDX.empty
+  in
   let ctx = Context.run ctx routine in
   (xv, wv, Context.get_values ctx y.value, Context.get_values ctx (grad_of x))
 
@@ -371,10 +376,13 @@ let grad_l2_norm_case label =
   in
   let%op loss = (p1 *. k1) ++ "... | ... => | ->0" + ((p2 *. k2) ++ "... | ... -> ... => | ->0") in
   let norm, norm_comp = Train.grad_l2_norm loss in
-  List.iter [ p1; p2 ] ~f:(fun p -> Train.set_materialized (grad_of p));
   let step = Ir.Assignments.sequence [ Train.grad_update loss; norm_comp ] in
   let ctx = Train.init_params (Context.auto ()) IDX.empty loss in
-  let ctx, routine = Context.compile ctx step IDX.empty in
+  let ctx, routine =
+    Context.compile
+      ~requests:[ (grad_of p1, Materialize); (grad_of p2, Materialize) ]
+      ctx step IDX.empty
+  in
   let ctx = Context.run ctx routine in
   pf_close "%s: each parameter's gradient is its upstream constant" label
     (Array.append (Context.get_values ctx (grad_of p1)) (Context.get_values ctx (grad_of p2)))
@@ -436,7 +444,6 @@ let () =
           ~output_dims:[ n; n ] ()
     in
     let out = make m in
-    Train.set_materialized out.Tensor.value;
     let ctx = Train.forward_once (Context.auto ()) out in
     pf_all2 "%s: one matrix as both operands computes the full product, not its diagonal" label
       (Context.get_values ctx out.value)

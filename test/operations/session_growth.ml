@@ -235,8 +235,15 @@ let retained (m : member) = List.Assoc.find_exn (Ir.Rewrites.retained ()) m.name
 (* The nodes the enabled tier's rewrite of [t]'s raw code holds and marks: the raw form, since the
    optimizer inlines a virtual state away. *)
 let minted_in (m : member) role (t : Tensor.t) =
-  Ir.Assignments.to_low_level t.Tensor.forward.Ir.Assignments.asgns
-  |> Ir.Rewrites.apply |> m.candidates |> List.filter ~f:role
+  let open Ir.Assignments in
+  let resolved =
+    resolve_comp (LL.empty_optimize_ctx ())
+      (with_requests [ (t.value, Materialize); (t.value, Observe) ] t.forward)
+  in
+  let placements = resolved_placements resolved in
+  to_low_level ~placements (resolved_code resolved)
+  |> Ir.Rewrites.apply ~intent_root:(Ir.Online_softmax_core.intent_root_of_placements placements)
+  |> m.candidates |> List.filter ~f:role
   |> List.dedup_and_sort ~compare:Tn.compare
 
 let[@inline never] rewrite_cycle (m : member) =
@@ -255,7 +262,6 @@ type held = {
 
 let hold (m : member) =
   let graph = m.build () in
-  Train.set_materialized graph.value;
   let root = Context.auto () in
   let c1 = Train.init_params root IDX.empty graph in
   let held_ctx, routine = Train.to_routine c1 IDX.empty (Train.forward graph) in

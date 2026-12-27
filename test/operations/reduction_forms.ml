@@ -425,7 +425,7 @@ type prog = {
   r : Idx.symbol;
   k : Idx.symbol;
   out : Tn.t;
-  materialized : Tn.t list;
+  requests : (Tn.t * Tn.request) list;
   seed : (Tn.t * float array) list;
   bindings : Idx.unit_bindings;
   bind : Idx.lowered_bindings -> unit;
@@ -460,8 +460,6 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
   in
   let out = node ~dims:[| rows |] "rfout" in
   let x = node "rfxs" in
-  Ll_test.materialize out;
-  Ll_test.materialize x;
   let r = Ll_test.sym () and k = Ll_test.sym () in
   let iprec = Ops.index_prec () in
   let ri = Idx.Iterator r and ki = Idx.Iterator k in
@@ -478,7 +476,7 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
       r;
       k;
       out;
-      materialized = [ out; x ];
+      requests = [ (out, Materialize); (out, Observe); (x, Materialize) ];
       seed;
       bindings = Idx.Empty;
       bind = (fun _ -> ());
@@ -530,7 +528,6 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
       }
   | Data_guard ->
       let mask = node ~dims:[| cols |] "rfmask" in
-      Ll_test.materialize mask;
       let cond =
         LL.Binop
           (Ops.Cmplt, (LL.Get (mask, Idx.Index_vec.singleton ki), prec), (LL.Constant 1.0, prec))
@@ -538,7 +535,7 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
       {
         base with
         llc = nest ~body:(LL.If { cond = (cond, prec); body = plain_body }) ();
-        materialized = [ out; x; mask ];
+        requests = [ (out, Materialize); (out, Observe); (x, Materialize); (mask, Materialize) ];
         seed = (mask, Array.init cols ~f:(fun k -> if k < guard_terms then 0.0 else 1.0)) :: seed;
       }
   | Side_write ->
@@ -546,7 +543,6 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
          the level holding a single statement again and the member would silently become a
          localizing one. *)
       let side = node "rfside" in
-      Ll_test.materialize side;
       let sibling =
         LL.Set
           {
@@ -559,7 +555,14 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
       {
         base with
         llc = nest ~body:(LL.Seq (plain_body, sibling)) ();
-        materialized = [ out; x; side ];
+        requests =
+          [
+            (out, Materialize);
+            (out, Observe);
+            (x, Materialize);
+            (side, Materialize);
+            (side, Observe);
+          ];
         seed = (side, Array.create ~len:(rows * cols) Ll_test.sentinel) :: seed;
         verify =
           [
@@ -570,7 +573,6 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
       }
   | Virtual_acc ->
       let tmp = node ~dims:[| rows |] "rftmp" in
-      Ll_test.virtualize tmp;
       let tmp_update =
         LL.Set
           {
@@ -612,6 +614,7 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
       in
       {
         base with
+        requests = Ll_test.inlined tmp @ base.requests;
         llc = LL.Seq (LL.Zero_out tmp, LL.Seq (accumulate, copy));
         seed = [ (x, x_values) ];
       }
@@ -1064,9 +1067,9 @@ let execute ~name ~(prog : prog) ~(sched : Sched.schedule) =
   let static_indices = Idx.bound_symbols prog.bindings in
   let o =
     match prog.raw with
-    | None -> Ll_test.optimize ~materialized:prog.materialized ~static_indices ~name prog.llc
+    | None -> Ll_test.optimize ~requests:prog.requests ~static_indices ~name prog.llc
     | Some raw ->
-        Ll_test.optimize_scoped ~materialized:prog.materialized ~static_indices ~name ~raw prog.llc
+        Ll_test.optimize_scoped ~requests:prog.requests ~static_indices ~name ~raw prog.llc
   in
   (* The transform's INPUT and OUTPUT are both kept. A coverage entry that only checks its member
      exists says nothing about whether that member still exercises the op it is credited with (Codex
@@ -2025,7 +2028,6 @@ let device_draw (prec_name, prec) =
       ~padding:(lazy None)
       ()
   in
-  Ll_test.materialize uvals;
   let prog =
     {
       llc =
@@ -2040,7 +2042,7 @@ let device_draw (prec_name, prec) =
       r = Ll_test.sym ();
       k = Ll_test.sym ();
       out = uvals;
-      materialized = [ uvals ];
+      requests = [ (uvals, Materialize); (uvals, Observe) ];
       seed = [];
       bindings = Idx.Empty;
       bind = (fun _ -> ());
@@ -2587,7 +2589,6 @@ let () =
            ()
        in
        let out = node ~dims:[| 1 |] "rffmaout" and x = node "rffmax" in
-       List.iter [ out; x ] ~f:Ll_test.materialize;
        let k = Ll_test.sym () in
        let acc = [| Ll_test.fixed 0 |] in
        (* The positive product lies halfway between two half values and rounds up to 1 + 2^-6. The
@@ -2613,7 +2614,7 @@ let () =
            r = Ll_test.sym ();
            k;
            out;
-           materialized = [ out; x ];
+           requests = [ (out, Materialize); (out, Observe); (x, Materialize) ];
            seed = [ (out, [| seed |]); (x, x_values) ];
            bindings = Idx.Empty;
            bind = (fun _ -> ());

@@ -1,5 +1,5 @@
-(* gh-ocannl-2921, gh-ocannl-2955: [Train.set_virtual] on a tensor followed by [Train.to_routine]
-   (or [Train.init_params]) on a [@|] slice of it compiles, lowers the slice to its own buffer, and
+(* gh-ocannl-2921, gh-ocannl-2955: [Require_virtual] on a tensor followed by [Train.to_routine] (or
+   [Train.init_params]) on a [@|] slice of it compiles, lowers the slice to its own buffer, and
    reads back directly as [Stored] (without a workaround copy routine) with the same values as a
    materialized parent; a copying slice under a different-precision parent reads back as [Stored]
    too, while an aliased slice view still refuses with [Slice_view] and host writes stay refused. *)
@@ -59,9 +59,9 @@ let () =
   case "guess_materialized structural contract" (fun () ->
       let unforced what = lazy (failwith ("guess_materialized forced " ^ what)) in
       let next_id = ref 29210 in
-      let mk_node name =
+      let mk_node ?kind name =
         Int.incr next_id;
-        Tn.create
+        Tn.create ?kind
           (Tn.Inferred (unforced "prec"))
           ~id:!next_id ~label:(Tn.Label.of_list [ name ]) ~unpadded_dims:(unforced "dims")
           ~padding:(unforced "padding") ()
@@ -90,9 +90,12 @@ let () =
       let set tns = Set.of_list (module Tn) tns in
       let idx, _ = Ir.Indexing.get_static_symbol ~static_range:batches Ir.Indexing.Empty in
       let src = mk_node "svp_struct_src" in
-      let vparent = mk_node "svp_struct_vparent" in
+      let vparent =
+        mk_node
+          ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" })
+          "svp_struct_vparent"
+      in
       let vview = mk_node "svp_struct_vview" in
-      Train.set_virtual vparent;
       let vslice = mk_slice ~parent:vparent ~view:vview ~idx in
       let vseq = Asgns.Seq (mk_write ~lhs:vparent ~rhs:src, vslice) in
       p "guess_materialized drops a virtual parent on a bare slice"
@@ -126,7 +129,11 @@ let run_direct_slice ~tag ~virtual_parent =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
   let data = make_data ("svp_dir_data_" ^ tag) in
   let%op parent = (data *. 2) + 3 in
-  if virtual_parent then Train.set_virtual parent.Tensor.value;
+  let parent =
+    if virtual_parent then
+      Tensor.with_forward_requests [ (parent.Tensor.value, Require_virtual) ] parent
+    else parent
+  in
   let%op sliced = parent @| batch_n in
   let base = Context.auto () in
   Exn.protect
@@ -187,7 +194,11 @@ let run_fused_consumer ~tag ~virtual_parent =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
   let data = make_data ("svp_fused_data_" ^ tag) in
   let%op parent = (data *. 2) + 3 in
-  if virtual_parent then Train.set_virtual parent.Tensor.value;
+  let parent =
+    if virtual_parent then
+      Tensor.with_forward_requests [ (parent.Tensor.value, Require_virtual) ] parent
+    else parent
+  in
   let%op out = (parent @| batch_n) + 5 in
   let base = Context.auto () in
   Exn.protect
@@ -219,7 +230,11 @@ let run_param_init ~tag ~virtual_parent =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
   let data = make_data ("svp_pinit_data_" ^ tag) in
   let%op parent = (data *. 2) + 3 in
-  if virtual_parent then Train.set_virtual parent.Tensor.value;
+  let parent =
+    if virtual_parent then
+      Tensor.with_forward_requests [ (parent.Tensor.value, Require_virtual) ] parent
+    else parent
+  in
   let param = TDSL.param ("svp_pinit_p_" ^ tag) ~param_init:(NTDSL.slice batch_n parent) () in
   let base = Context.auto () in
   Exn.protect
@@ -271,13 +286,14 @@ let () =
       let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
       let data = make_data "svp_defer_data" in
       let%op parent = (data *. 2) + 3 in
-      Train.set_virtual parent.Tensor.value;
       let base = Context.auto () in
       Exn.protect
         ~finally:(fun () -> Context.release base)
         ~f:(fun () ->
           let ctx1, defer_routine =
-            Context.compile ~name:"svp_defer_parent" base
+            Context.compile
+              ~requests:[ (parent.Tensor.value, Require_virtual) ]
+              ~name:"svp_defer_parent" base
               (Tensor.consume_forward_code parent)
               IDX.empty
           in
@@ -371,9 +387,15 @@ let siblings ~copy_first =
   let prefix = Tensor.consume_forward_code parent in
   let%op view = parent @| idx in
   let%op out = view + 1 in
-  let program = Tensor.consume_forward_code out in
+  let program =
+    Tensor.consume_forward_code out
+    |> Ir.Assignments.with_requests [ (view.Tensor.value, Observe); (out.Tensor.value, Observe) ]
+  in
   let%op later = view + 2 in
-  let reader = Tensor.consume_forward_code later in
+  let reader =
+    Tensor.consume_forward_code later
+    |> Ir.Assignments.with_requests [ (later.Tensor.value, Observe) ]
+  in
   let%cd writer = view =: !.99. in
   let root = Context.auto () in
   let parent = parent.Tensor.value and slice = view.Tensor.value in
@@ -471,7 +493,7 @@ let siblings ~copy_first =
   p
     (label "a placement alone supplies no slice")
     (refused (Context.decide_materialized materialized [ slice ]) "orphan_decided" reader "parent");
-  let ctx, w = compile a "view_write" writer bindings in
+  let ctx, w = compile a "view_write" (Asgns.with_requests [ (parent, Observe) ] writer) bindings in
   set_binding_if_present w idx 1;
   let ctx = Context.run ctx w in
   p_all2
@@ -548,7 +570,7 @@ let () =
          a copy. *)
       let program = Asgns.sequence [ producer; fetch; writer ] in
       let staged = Context.lower ~name:"svp_staged_write" root program bindings in
-      Train.set_virtual tn;
+      let program = Asgns.with_requests [ (tn, Require_virtual) ] program in
       p "fresh admission would refuse the write through a copy"
         (match Context.lower ~name:"svp_fresh_write" root program bindings with
         | exception Utils.User_error msg -> String.is_substring msg ~substring:"fetch"

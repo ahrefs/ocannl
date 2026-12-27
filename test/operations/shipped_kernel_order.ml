@@ -41,8 +41,6 @@ let run_case ~ctx ~prefix ~expect_swapped =
   let z_a = (Option.value_exn a.Tensor.diff).Tensor.grad in
   let z_b = (Option.value_exn b.Tensor.diff).Tensor.grad in
   let out = NTDSL.term ~label:[ prefix ^ "_out" ] ~output_dims:[ 4 ] () in
-  List.iter [ z_a; z_b; out.Tensor.value ] ~f:Train.set_materialized;
-  Tn.set_observable out.Tensor.value;
   let zero tn shape =
     Ir.Assignments.comp
       ~embedded:(Set.singleton (module Tn) tn)
@@ -59,7 +57,17 @@ let run_case ~ctx ~prefix ~expect_swapped =
           out =+ x];
       ]
   in
-  let ctx, shipped = Context.compile ~name:prefix ctx comp Ir.Indexing.Empty in
+  let ctx, shipped =
+    Context.compile
+      ~requests:
+        [
+          (z_a, Materialize);
+          (z_b, Materialize);
+          (out.Tensor.value, Materialize);
+          (out.Tensor.value, Observe);
+        ]
+      ~name:prefix ctx comp Ir.Indexing.Empty
+  in
   let shipped_src = Test_utils.Generated.read prefix in
   Train.run ctx shipped;
   Context.sync ctx;

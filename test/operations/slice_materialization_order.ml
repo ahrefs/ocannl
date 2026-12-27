@@ -1,6 +1,5 @@
-(* Ordinary slices have no parameter-imposed storage intent. The helper is the only setup that
-   materializes this parent and view, so a copying slice cannot inline into its later consumer and
-   hide a reader emitted before its producer. All values are small exact integers. *)
+(* Keep the copying slice and its parent stored so inlining cannot hide a reader emitted before its
+   producer. All values are small exact integers. *)
 open Base
 open Ocannl
 open Nn_blocks.DSL_modules
@@ -18,12 +17,15 @@ let () =
   let reader = NTDSL.slice index parent () in
   let later = NTDSL.add owner (NTDSL.number 1.) () in
   let out = NTDSL.add reader later () in
-  Ll_test.materialize_copying_slice ~copy_prec:Ir.Ops.half ~array:reader.Tensor.value
-    ~sliced:parent.Tensor.value;
-  Train.set_materialized out.Tensor.value;
+  Ir.Tnode.update_prec reader.Tensor.value Ir.Ops.half;
   let base = Context.auto () in
   let ctx, routine =
-    Context.compile ~name:"smo_order" base (Tensor.consume_forward_code out) bindings
+    Context.compile
+      ~requests:
+        (Ll_test.stored reader.Tensor.value
+        @ Ll_test.stored parent.Tensor.value
+        @ Ll_test.stored out.Tensor.value)
+      ~name:"smo_order" base (Tensor.consume_forward_code out) bindings
   in
   Train.IDX.find_exn routine.bindings index := 1;
   let ctx = Context.run ctx routine in

@@ -110,22 +110,22 @@ let sign_leg = Verdict.leg ~when_:signs_kept ~on:"hip under its fast-math umbrel
 
 (* [?with_ctx] brackets each run with a context (leg 7's carries a merge buffer, released after the
    run). *)
-let check ?wrong ?(leg = every_backend) ?with_ctx ~label ~first_id ~(build : node:node -> _) ~want
-    () =
+let check_with_requests ?wrong ?(leg = every_backend) ?with_ctx ~label ~first_id
+    ~(build : node:node -> _) ~want () =
   let run ~name ~first_id ~placement =
-    let u, inputs, out, llc = build ~node:(node_maker ~first_id) in
-    let materialized = out :: List.map inputs ~f:fst in
-    let materialized =
+    let extra, u, inputs, out, llc = build ~node:(node_maker ~first_id) in
+    let requests =
+      extra @ Ll_test.stored out
+      @ List.map inputs ~f:(fun (tn, _) -> (tn, Ir.Tnode.Materialize))
+      @
       match placement with
-      | `Materialized -> u :: materialized
-      | `Undecided -> materialized
-      | `Declared_virtual ->
-          Ll_test.virtualize u;
-          materialized
+      | `Materialized -> [ (u, Ir.Tnode.Materialize) ]
+      | `Undecided -> []
+      | `Declared_virtual -> Ll_test.inlined u
     in
     let run_with ?ctx () =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize_and_execute ?ctx ~materialized ~name llc
+          Ll_test.optimize_and_execute ?ctx ~requests ~name llc
             ~seed:(inputs @ [ (out, Ll_test.blank n) ])
             ~read:[ out ])
     in
@@ -159,6 +159,13 @@ let check ?wrong ?(leg = every_backend) ?with_ctx ~label ~first_id ~(build : nod
       in_leg ~leg
         (label ^ " (" ^ what ^ "): the result equals the materialized twin bitwise")
         (fun l -> p_all2 l (snd (Lazy.force result)) (Lazy.force oracle) ~f:Float.equal))
+
+let check ?wrong ?(leg = every_backend) ?with_ctx ~label ~first_id ~build ~want () =
+  check_with_requests ?wrong ~leg ?with_ctx ~label ~first_id ~want
+    ~build:(fun ~node ->
+      let u, inputs, out, llc = build ~node in
+      ([], u, inputs, out, llc))
+    ()
 
 (* [u = f v c], then [out[i] = reader u i]. *)
 let producer ~f ~reader ~v_seed ~c_seed ~(node : node) =
@@ -302,8 +309,11 @@ let () =
    [src]'s values, copied there from a seeding context. [src] lies a quarter of an f16 ulp off
    integers, so an omitted rounding differs in every cell. *)
 let () =
-  let src = Ll_test.node_factory ~first_id:10140 ~dims:[| n |] () "rrp_msrc" in
-  Ll_test.materialize src;
+  let src =
+    Ll_test.node_factory ~first_id:10140 ~dims:[| n |] ()
+      ~kind:(Minted { role = Minted_device; by = Site "99:test-setup" })
+      "rrp_msrc"
+  in
   let src_vals = Array.init n ~f:(fun i -> whole i +. Float.copysign delta (whole i)) in
   let with_ctx f = Ll_test.with_merge_buffer_ctx ~src src_vals f in
   let build ~(node : node) =
@@ -363,10 +373,10 @@ let () =
   (* The rounded loads the inlined [u] holds. *)
   let roundings ~first_id ~arm =
     let u, _, out, llc = selection ~arm ~node:(node_maker ~first_id) in
-    Ll_test.virtualize u;
     let o =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize ~materialized:[ out ] ~name:"rrp_selection_form" llc)
+          Ll_test.optimize ~requests:(Ll_test.inlined u) ~materialized:[ out ]
+            ~name:"rrp_selection_form" llc)
     in
     Ll_test.count_scalar o.LL.llc ~f:(function
       | LL.Round_read (LL.Read_get _, t) -> Ops.equal_prec t half
@@ -567,11 +577,12 @@ let () =
            ((Context.codegen_capabilities (Lazy.force Ll_test.base_ctx)).compute_prec prec)
            prec)
     in
-    let u, inputs, out, llc = build ~node:(node_maker ~first_id) in
-    Ll_test.virtualize u;
+    let extra, u, inputs, out, llc = build ~node:(node_maker ~first_id) in
     let _, got =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize_and_execute ~materialized:(out :: List.map inputs ~f:fst) ~name:label llc
+          Ll_test.optimize_and_execute
+            ~requests:(extra @ Ll_test.inlined u @ Ll_test.stored out)
+            ~materialized:(List.map inputs ~f:fst) ~name:label llc
             ~seed:(inputs @ [ (out, Ll_test.blank n) ])
             ~read:[ out ])
     in
@@ -594,7 +605,7 @@ let () =
                 (Ll_test.where_own (at m k) (Ll_test.add_own (at v k) (at v k)) (at y k))))
           (Ll_test.loop_n i n (times_three ~u ~out i))
       in
-      (u, [ (m, Array.create ~len:n 0.); (v, v_seed); (y, v_seed) ], out, llc))
+      ([], u, [ (m, Array.create ~len:n 0.); (v, v_seed); (y, v_seed) ], out, llc))
     ~selected:(fun i -> v_seed.(i))
     ~rounded:whole;
   (* [u = where(m, v, where(c, z, a + b))], the mask selecting [v], under a float and an integer
@@ -620,7 +631,8 @@ let () =
                  (Ll_test.set_at u (Ll_test.iter k) (Ll_test.where_own (at m k) (at v k) inner)))
               (Ll_test.loop_n i n (times_three ~u ~out i))
           in
-          ( u,
+          ( [],
+            u,
             [
               (m, Array.create ~len:n 1.);
               (v, v_seed);
@@ -651,13 +663,13 @@ let () =
                  (Ll_test.where_own (at m k) (LL.Constant_bits b) (at s k))))
            (Ll_test.loop_n i n (times_three ~u ~out i)))
     in
-    Ll_test.virtualize s;
-    ( u,
+    ( Ll_test.inlined s,
+      u,
       [ (m, Array.create ~len:n 0.); (a, Array.create ~len:n 1.); (e, Array.create ~len:n e9) ],
       out,
       llc )
   in
-  check ~label:"rrp_selection_inexact_integer_sibling" ~first_id:10560
+  check_with_requests ~label:"rrp_selection_inexact_integer_sibling" ~first_id:10560
     ~build:(sibling ~b:Int64.(shift_left 1L 53 + 1L))
     ~want:(Array.create ~len:n 3.)
     ~wrong:(Array.create ~len:n (3. *. (1. +. e9)))
@@ -695,7 +707,8 @@ let () =
   in
   let opt_nested, got_nested =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute ~materialized:[ v1; out1 ] ~name:"rrp_nested_round" llc_nested
+        Ll_test.optimize_and_execute ~requests:(Ll_test.stored out1) ~materialized:[ v1 ]
+          ~name:"rrp_nested_round" llc_nested
           ~seed:[ (v1, v_seed); (out1, Ll_test.blank n) ]
           ~read:[ out1 ])
   in
@@ -719,8 +732,8 @@ let () =
   in
   let _, got_twin =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute ~materialized:[ v2; mid_f16; mid_bf16; out2 ]
-          ~name:"rrp_nested_round_twin" llc_twin
+        Ll_test.optimize_and_execute ~requests:(Ll_test.stored out2)
+          ~materialized:[ v2; mid_f16; mid_bf16 ] ~name:"rrp_nested_round_twin" llc_twin
           ~seed:[ (v2, v_seed); (out2, Ll_test.blank n) ]
           ~read:[ out2 ])
   in
@@ -748,14 +761,13 @@ let () =
   (* Include both in-bounds IDs (0..3) and OOB IDs (-1, vocab) so the index guard is live. *)
   let ids_seed = [| 0.; 1.; 2.; 3.; Float.of_int vocab; -1.; 2.; 1. |] in
   let mask_seed = [| 1.; 1.; 1.; 1.; 1.; 1.; 0.; 1. |] in
-  let build ~virtual_lookup ~(node : node) =
+  let build ~(node : node) =
     let tbl = node ~dims:[| vocab |] "oh_tbl"
     and ids = node ~prec:Ops.int32 "oh_ids"
     and m = node "oh_m"
     and lookup = node "oh_lookup"
     and u = node ~prec:half "oh_u"
     and out = node "oh_out" in
-    if virtual_lookup then Ll_test.virtualize lookup;
     let i1 = Ll_test.sym ()
     and k = Ll_test.sym ()
     and i2 = Ll_test.sym ()
@@ -798,30 +810,28 @@ let () =
         if Float.(mask_seed.(i) = 0.) || id < 0 || id >= vocab then 0. else 3. *. whole id)
   in
   (* Materialized-lookup reference: neither [lookup] nor [u] is virtual. *)
-  let mat_u, mat_lookup, mat_inputs, mat_out, mat_llc =
-    build ~virtual_lookup:false ~node:(node_maker ~first_id:10640)
-  in
+  let mat_u, mat_lookup, mat_inputs, mat_out, mat_llc = build ~node:(node_maker ~first_id:10640) in
   let _, got_mat_lookup =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize_and_execute
-          ~materialized:(mat_u :: mat_lookup :: mat_out :: List.map mat_inputs ~f:fst)
+        Ll_test.optimize_and_execute ~requests:(Ll_test.stored mat_out)
+          ~materialized:(mat_u :: mat_lookup :: List.map mat_inputs ~f:fst)
           ~name:"rrp_one_hot_selected_mat_lookup" mat_llc
           ~seed:(mat_inputs @ [ (mat_out, Ll_test.blank n) ])
           ~read:[ mat_out ])
   in
   p_all2 "rrp_one_hot_selected: materialized lookup+u twin matches host arithmetic bitwise"
     (List.hd_exn got_mat_lookup) want ~f:Float.equal;
-  check ~label:"rrp_one_hot_selected" ~first_id:10660
+  check_with_requests ~label:"rrp_one_hot_selected" ~first_id:10660
     ~build:(fun ~node ->
-      let u, _, inputs, out, llc = build ~virtual_lookup:true ~node in
-      (u, inputs, out, llc))
+      let u, lookup, inputs, out, llc = build ~node in
+      (Ll_test.inlined lookup, u, inputs, out, llc))
     ~want ();
-  let u, _, inputs, out, llc = build ~virtual_lookup:true ~node:(node_maker ~first_id:10700) in
-  Ll_test.virtualize u;
+  let u, lookup, inputs, out, llc = build ~node:(node_maker ~first_id:10700) in
   let opt =
     with_pinned_virtualize_settings (fun () ->
-        Ll_test.optimize ~materialized:(out :: List.map inputs ~f:fst)
-          ~name:"rrp_one_hot_selected_form" llc)
+        Ll_test.optimize
+          ~requests:(Ll_test.inlined lookup @ Ll_test.inlined u)
+          ~materialized:(out :: List.map inputs ~f:fst) ~name:"rrp_one_hot_selected_form" llc)
   in
   let vocab_loops = ref 0 and gathers = ref 0 in
   Ll_test.walk opt.LL.llc
@@ -860,7 +870,6 @@ let () =
     and ids = node ~prec:Ops.int32 "ohb_ids"
     and lookup = node ~prec:half "ohb_lookup"
     and out = node "ohb_out" in
-    Ll_test.virtualize lookup;
     let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
     let idx_expr =
       if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
@@ -886,14 +895,16 @@ let () =
                (round_to Ops.bfloat16 lookup [| Ll_test.iter i2 |]));
         ]
     in
-    let materialized = if bounded then [ tbl; out ] else [ tbl; ids; out ] in
+    let materialized = if bounded then [ tbl ] else [ tbl; ids ] in
     let seed =
       if bounded then [ (tbl, tbl_seed); (out, Ll_test.blank n) ]
       else [ (tbl, tbl_seed); (ids, ids_seed); (out, Ll_test.blank n) ]
     in
     let opt, got =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
+          Ll_test.optimize_and_execute
+            ~requests:(Ll_test.inlined lookup @ Ll_test.stored out)
+            ~materialized ~name:label llc ~seed ~read:[ out ])
     in
     let vocab_loops = ref 0 and gathers = ref 0 and wheres = ref 0 in
     Ll_test.walk opt.LL.llc
@@ -937,7 +948,6 @@ let () =
     and ids = node ~prec:Ops.int32 "ohz_ids"
     and lookup = node "ohz_lookup"
     and out = node "ohz_out" in
-    if virtual_lookup then Ll_test.virtualize lookup;
     let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
     let idx_expr =
       if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
@@ -964,8 +974,7 @@ let () =
         ]
     in
     let materialized =
-      (if virtual_lookup then [] else [ lookup ])
-      @ if bounded then [ tbl; out ] else [ tbl; ids; out ]
+      (if virtual_lookup then [] else [ lookup ]) @ if bounded then [ tbl ] else [ tbl; ids ]
     in
     let seed =
       if bounded then [ (tbl, neg_zero_tbl); (out, Ll_test.blank n) ]
@@ -973,7 +982,9 @@ let () =
     in
     let _, got =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
+          Ll_test.optimize_and_execute
+            ~requests:(Ll_test.stored out @ if virtual_lookup then Ll_test.inlined lookup else [])
+            ~materialized ~name:label llc ~seed ~read:[ out ])
     in
     List.hd_exn got
   in

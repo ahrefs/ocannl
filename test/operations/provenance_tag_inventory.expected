@@ -191,7 +191,7 @@ test/operations/gather_table_placement.ml -- 17 152
 test/operations/local_host_access.ml -- 39
 test/operations/observability_query.expected -- 39 1000
 test/operations/observability_query.ml -- 39
-test/operations/persistent_state.ml -- 29
+test/operations/persistent_state.ml -- 1006
 test/operations/placement_policy_equivalence.ml -- 24 49 241
 test/operations/provenance_tag_inventory.ml -- 178
 test/operations/recompute_on_read.ml -- 39

@@ -56,9 +56,15 @@ let values n ~f = Array.init n ~f:(fun i -> f (Float.of_int (i + 1)))
 let write_then_read ~tag ~hoisted x =
   let%cd write = x =: x + !.100.0 in
   let%op y = x *. 2 in
-  let ctx, writer = Context.compile ~name:("w_" ^ tag) (Context.auto ()) write IDX.empty in
+  let ctx, writer =
+    Context.compile
+      ~requests:[ (x.Tensor.value, Materialize) ]
+      ~name:("w_" ^ tag) (Context.auto ()) write IDX.empty
+  in
   let ctx, reader =
-    Context.compile ~name:("r_" ^ tag)
+    Context.compile
+      ~requests:[ (x.Tensor.value, Materialize) ]
+      ~name:("r_" ^ tag)
       ~lowered_transform:(fun o -> [ (if hoisted then stage x o else o) ])
       ctx (Train.forward y) IDX.empty
   in
@@ -83,7 +89,6 @@ let () =
       List.iter [ false; true ] ~f:(fun hoisted ->
           let tag = Printf.sprintf "%d_%s" n (if hoisted then "hoisted" else "materialized") in
           let x = TDSL.ndarray (values n ~f:Fn.id) ~label:[ "literal" ] ~output_dims:[ n ] () in
-          Train.set_materialized x.Tensor.value;
           (match write_then_read ~tag ~hoisted x with
           | ys ->
               p (tag ^ ": a writer of the literal is refused at compile") false;
@@ -98,7 +103,9 @@ let () =
           (* The other order: the hoisted consumer first, then the writer from its context. *)
           let%op y = x *. 2 in
           let ctx, reader =
-            Context.compile ~name:("r_first_" ^ tag)
+            Context.compile
+              ~requests:[ (x.Tensor.value, Materialize) ]
+              ~name:("r_first_" ^ tag)
               ~lowered_transform:(fun o -> [ (if hoisted then stage x o else o) ])
               (Context.auto ()) (Train.forward y) IDX.empty
           in
@@ -106,7 +113,10 @@ let () =
           p
             (tag ^ ": the writer compiled after the consumer is refused too")
             (Option.value_map ~default:false ~f:(names_literal ~node:"literal")
-               (refusal (fun () -> Context.compile ~name:("w_after_" ^ tag) ctx write IDX.empty)));
+               (refusal (fun () ->
+                    Context.compile
+                      ~requests:[ (x.Tensor.value, Materialize) ]
+                      ~name:("w_after_" ^ tag) ctx write IDX.empty)));
           let ctx = Context.run ctx reader in
           p_all2
             (tag ^ ": the consumer reads the literal's own values")

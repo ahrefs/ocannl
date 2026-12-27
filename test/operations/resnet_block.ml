@@ -20,8 +20,6 @@ let run tag ~stride ?out_channels () =
       in
       let block = Nn_blocks.resnet_block ~label:[ tag ] ~stride ?out_channels () in
       let y = block ~train_step:None x in
-      Train.set_materialized y.Tensor.value;
-      Ir.Tnode.set_observable y.Tensor.value;
       let ctx = Context.auto () in
       let ctx = Train.init_params ctx Ir.Indexing.Empty y in
       (* Zero the main branch. The projection sums input channels, then inference uses zero running

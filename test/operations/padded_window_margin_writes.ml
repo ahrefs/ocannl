@@ -64,10 +64,16 @@ let () =
   let%op loss = (y *. w) ++ "...|... => |->0" in
   let gx = grad_of x in
   let%cd smooth = { sm } =:+ x.grad * kernel ~logic:"s, o=+k; k => s, o" in
-  Train.set_materialized gx;
-  Train.set_materialized sm.Tensor.value;
-  let ctx = Train.update_once ~output_cd_file:false (Context.auto ()) loss in
-  let ctx, routine = Context.compile ~name:"smooth" ctx smooth Ir.Indexing.Empty in
+  let ctx =
+    Train.update_once
+      ~requests:[ (gx, Materialize); (gx, Observe) ]
+      ~output_cd_file:false (Context.auto ()) loss
+  in
+  let ctx, routine =
+    Context.compile
+      ~requests:[ (gx, Materialize); (sm.Tensor.value, Materialize); (sm.Tensor.value, Observe) ]
+      ~name:"smooth" ctx smooth Ir.Indexing.Empty
+  in
   let ctx = Context.run ctx routine in
   let left, right =
     match Tn.get_padding gx with

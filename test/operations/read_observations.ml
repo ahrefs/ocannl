@@ -227,14 +227,17 @@ let holes () =
    while failing the correspondence check against the original reference. *)
 let mutation () =
   let d = node "source" and out = node ~dims:[| 1 |] "result" in
-  List.iter [ d; out ] ~f:materialize;
   let sample idx =
     seq
       (at "first" d (fixed 0) (c 11.))
       (seq (at "second" d (fixed 1) (c 22.)) (at "sample" out (fixed 0) (get d idx)))
   in
   let raw = sample [| fixed 0 |] and idx = [| fixed 0 |] in
-  let candidate = optimize_scoped ~name:"obs_mutation" ~raw (sample idx) in
+  let candidate =
+    optimize_scoped
+      ~requests:[ (d, Materialize); (out, Materialize) ]
+      ~name:"obs_mutation" ~raw (sample idx)
+  in
   let legal cand = Result.is_ok (Ir.Schedule.Validated.check ~facts:(cc_legality_facts ()) cand) in
   let reference = trace raw in
   let snapshot = trace candidate.llc in
@@ -247,7 +250,11 @@ let mutation () =
     (legal candidate
     && Poly.equal (serial ~reference (trace candidate.llc)) Accept
     && equal (run out candidate.llc) [| 11. |]);
-  let changed = optimize_scoped ~name:"obs_changed" ~raw (sample idx) in
+  let changed =
+    optimize_scoped
+      ~requests:[ (d, Materialize); (out, Materialize) ]
+      ~name:"obs_changed" ~raw (sample idx)
+  in
   p "a second legal candidate reading the other cell fails the correspondence check"
     (legal changed
     && Poly.equal (serial ~reference snapshot) Accept

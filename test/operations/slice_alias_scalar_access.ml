@@ -94,7 +94,6 @@ let () =
   let materialized =
     [ parent; src; through_write; read_back; vparent; vsrc; vthrough_write; vread_back ]
   in
-  List.iter materialized ~f:Ll_test.materialize;
   let name = "sasa_scalar_views" in
   let rows base = Array.init 3 ~f:(fun i -> base +. Float.of_int i) in
   let ctx =
@@ -103,7 +102,8 @@ let () =
       ~name
       (Ll_test.optimize_in
          { (LL.empty_optimize_ctx ()) with placements }
-         ~materialized ~static_indices ~name llc)
+         ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+         ~static_indices ~name llc)
       ~seed:[ (parent, rows 10.); (src, [| 7.5 |]); (vparent, rows 20.); (vsrc, [| 9.25 |]) ]
   in
   let got tn = Context.get_values ctx tn in

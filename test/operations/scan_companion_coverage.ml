@@ -197,7 +197,6 @@ let indep ~tag ~cols =
   let b = NTDSL.init ~l:(tag ^ "_b") ~prec:Ir.Ops.half ~b:[] ~i:[] ~o:[ kk; n ] ~f:z_b_f () in
   let%op z = a +* "ik;kj=>ij" b in
   Tn.update_prec z.Tensor.value Ir.Ops.single;
-  Train.set_materialized z.Tensor.value;
   let x =
     NTDSL.init ~l:(tag ^ "_x") ~prec:Ir.Ops.single ~b:[ n ] ~i:[ red ] ~o:[ cols ]
       ~f:(Ll_test.weighted ~weights:[| 5; 3; 1 |] ~modulus:11 ~offset:(-5.) ~stride:0.125)
@@ -207,8 +206,16 @@ let indep ~tag ~cols =
   (* The scan's row max and normalizer stay buffers whatever kernel boundaries fission draws, as in
      the materialize-all training recipe -- otherwise a segmentation keeping the softmax beside the
      scan leaves them routine-local scratch, which needs no covering. *)
-  Train.every_non_literal_materialized sm;
-  (Ir.Assignments.sequence [ Train.forward z; Train.forward sm ], a, b, z, sm)
+  let fwd = Train.forward sm in
+  ( Ir.Assignments.sequence
+      [
+        Train.forward z;
+        Ir.Assignments.with_requests (Train.materialize_non_literals ~comp:fwd sm) fwd;
+      ],
+    a,
+    b,
+    z,
+    sm )
 
 let is_node (t : Tensor.t) tn = Tn.equal tn t.Tensor.value
 

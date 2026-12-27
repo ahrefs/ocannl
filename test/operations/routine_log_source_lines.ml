@@ -110,7 +110,6 @@ let () =
     && not Utils.settings.output_debug_files_in_build_directory);
   let mk = Ll_test.node_factory ~first_id:2660000 ~dims:[| n |] () in
   let a = mk "rlsl_a" and x = mk "rlsl_x" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let value = Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.) in
@@ -190,13 +189,18 @@ let () =
      annotating the stores must not call it an extra time. *)
   let optimized_calls, optimized_staged = counting_staged () in
   ignore
-    (Ll_test.optimize ~materialized:[ a; x ] ~name:"rlsl_staged"
+    (Ll_test.optimize
+       ~requests:[ (a, Materialize); (x, Materialize) ]
+       ~name:"rlsl_staged"
        (Ll_test.seq optimized_staged (Ll_test.loop_n i n (Ll_test.set_at x at value)))
       : LL.optimized);
   p "optimizing under routine logging leaves a staged callback uncalled" (!optimized_calls = 0);
   let name = "rlsl_shift" in
   let o =
-    Ll_test.optimize ~materialized:[ a; x ] ~name (Ll_test.loop_n i n (Ll_test.set_at x at value))
+    Ll_test.optimize
+      ~requests:[ (a, Materialize); (x, Materialize); (x, Observe) ]
+      ~name
+      (Ll_test.loop_n i n (Ll_test.set_at x at value))
   in
   p_all "optimizing under routine logging leaves stores' debug text empty" (stores o.LL.llc)
     ~f:(fun s -> Option.equal String.equal (debug_of s) (Some ""));
@@ -224,11 +228,12 @@ let () =
     ~f:(fun source -> List.mem statements source ~equal:String.equal);
   let run_expand_zero ?ident_style ~in_label ~out_label ~name () =
     let ez_in = mk in_label and ez_out = mk out_label in
-    List.iter [ ez_in; ez_out ] ~f:Ll_test.materialize;
     let ez_i = Ll_test.sym () in
     let ez_at = Ll_test.iter ez_i in
     let ez_o =
-      Ll_test.optimize ~materialized:[ ez_in; ez_out ] ~name
+      Ll_test.optimize
+        ~requests:[ (ez_in, Materialize); (ez_out, Materialize); (ez_out, Observe) ]
+        ~name
         (Ll_test.seq (LL.Zero_out ez_out)
            (Ll_test.loop_n ez_i n
               (Ll_test.set_at ez_out ez_at
@@ -284,7 +289,6 @@ let () =
   (* gh-ocannl-2855 path 2: [Context.lower] with dumps and logging off, followed by
      [Context.compile_lowered] with routine logging switched on. *)
   let low_in = mk "rlsl_low_in" and low_out = mk "rlsl_low_out" in
-  List.iter [ low_in; low_out ] ~f:Ll_test.materialize;
   let low_comp =
     Asgns.to_comp
       (Asgns.Leaf
@@ -305,7 +309,9 @@ let () =
   in
   let lowering =
     with_routine_logging false (fun () ->
-        Context.lower ~name:"rlsl_lowered_unlogged" low_root low_comp Idx.Empty)
+        Context.lower
+          ~requests:[ (low_in, Materialize); (low_out, Materialize); (low_out, Observe) ]
+          ~name:"rlsl_lowered_unlogged" low_root low_comp Idx.Empty)
   in
   let lowered_stores = stores (Context.lowered lowering).LL.llc in
   p_all "unlogged Context.lower leaves every store's debug text empty" lowered_stores ~f:(fun s ->
@@ -332,7 +338,6 @@ let () =
   and rtwin2 = mk "rlsl_rtwin"
   and dyn_out = mk "rlsl_dyn"
   and vec_out = mk "rlsl_vec" in
-  List.iter [ keep; rtwin1; rtwin2; dyn_out; vec_out ] ~f:Ll_test.materialize;
   let z = Idx.Fixed_idx 0 in
   let mix_raw =
     LL.unflat_lines
@@ -361,7 +366,9 @@ let () =
   let mix_o =
     with_routine_logging false (fun () ->
         Ll_test.optimize_scoped
-          ~materialized:[ keep; rtwin1; rtwin2; dyn_out; vec_out ]
+          ~requests:
+            (Ll_test.stored keep @ Ll_test.stored rtwin1 @ Ll_test.stored rtwin2
+           @ Ll_test.stored dyn_out @ Ll_test.stored vec_out)
           ~name:"rlsl_mixed_stores" ~raw:mix_raw mix_llc)
   in
   let mix_values, mix_lines =
@@ -424,16 +431,19 @@ let () =
      batch [B.procs], not per kernel segment, whether [optimize] ran with routine logging off or
      on. *)
   let seg_src = mk "rlsl_seg_src" in
-  Ll_test.materialize seg_src;
   let run_shared_twin_segments ~dup_label ~seg0_name ~seg1_name ~routine_name ~k_a ~k_b0 ~k_b1
       ~log_during_optimize =
     let dup_a = mk dup_label and dup_b = mk dup_label in
-    List.iter [ dup_a; dup_b ] ~f:Ll_test.materialize;
     let s0 = Ll_test.sym () and s1 = Ll_test.sym () in
     let opt f = if log_during_optimize then f () else with_routine_logging false f in
     let seg_both =
       opt (fun () ->
-          Ll_test.optimize ~materialized:[ seg_src; dup_a; dup_b ] ~name:seg0_name
+          Ll_test.optimize
+            ~requests:
+              [
+                (seg_src, Materialize); (dup_a, Materialize); (dup_a, Observe); (dup_b, Materialize);
+              ]
+            ~name:seg0_name
             (Ll_test.loop_n s0 n
                (Ll_test.seq
                   (Ll_test.set dup_a
@@ -445,7 +455,9 @@ let () =
     in
     let seg_only_b ctx =
       opt (fun () ->
-          Ll_test.optimize_in ctx ~materialized:[ seg_src; dup_b ] ~name:seg1_name
+          Ll_test.optimize_in
+            ~requests:[ (seg_src, Materialize); (dup_b, Materialize); (dup_b, Observe) ]
+            ctx ~name:seg1_name
             (Ll_test.loop_n s1 n
                (Ll_test.set dup_b
                   [| Ll_test.iter s1 |]
@@ -493,11 +505,12 @@ let () =
     | Some id0, Some id1 -> (not (String.equal id0 "rlsl_seg_dup")) && String.equal id0 id1
     | _ -> false);
   let split_a = mk "rlsl_split_dup" and split_b = mk "rlsl_split_dup" in
-  List.iter [ split_a; split_b ] ~f:Ll_test.materialize;
   let sp0 = Ll_test.sym () and sp1 = Ll_test.sym () in
   let seg_split_a =
     with_routine_logging false (fun () ->
-        Ll_test.optimize ~materialized:[ seg_src; split_a ] ~name:"rlsl_split_a"
+        Ll_test.optimize
+          ~requests:[ (seg_src, Materialize); (split_a, Materialize); (split_a, Observe) ]
+          ~name:"rlsl_split_a"
           (Ll_test.loop_n sp0 n
              (Ll_test.set split_a
                 [| Ll_test.iter sp0 |]
@@ -505,7 +518,9 @@ let () =
   in
   let seg_split_b ctx =
     with_routine_logging false (fun () ->
-        Ll_test.optimize_in ctx ~materialized:[ seg_src; split_b ] ~name:"rlsl_split_b"
+        Ll_test.optimize_in
+          ~requests:[ (seg_src, Materialize); (split_b, Materialize); (split_b, Observe) ]
+          ctx ~name:"rlsl_split_b"
           (Ll_test.loop_n sp1 n
              (Ll_test.set split_b
                 [| Ll_test.iter sp1 |]
@@ -562,11 +577,8 @@ let () =
     lazy
       (let wg_x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 3) + 1)) in
        let wg_x = mk "rlsl_wg_x" and wg_out = mk "wg_loc_0__" in
-       List.iter [ wg_x; wg_out ] ~f:Ll_test.materialize;
        let wg_tile = mk "rlsl_wg_tile" in
-       Tn.update_memory_mode wg_tile Tn.Local (Site "99:test-setup");
        let wg_loc_tn = mk ~dims:[| 1 |] "rlsl_wg_loc" in
-       Ll_test.virtualize wg_loc_tn;
        let wg_loc_id = LL.get_scope wg_loc_tn in
        let w = Ll_test.sym () and wg_i = Ll_test.sym () in
        let shifted =
@@ -600,14 +612,21 @@ let () =
        let seg0 =
          let opt =
            with_routine_logging false (fun () ->
-               Ll_test.optimize_scoped ~materialized:[ wg_x; wg_out ] ~name:"rlsl_wg_bar"
-                 ~raw:seg0_raw seg0_llc)
+               Ll_test.optimize_scoped ~locals:[ wg_tile ]
+                 ~requests:
+                   [
+                     (wg_x, Materialize);
+                     (wg_out, Materialize);
+                     (wg_out, Observe);
+                     (wg_loc_tn, Require_virtual);
+                   ]
+                 ~name:"rlsl_wg_bar" ~raw:seg0_raw seg0_llc)
          in
          { opt with LL.workgroup_shared = Set.singleton (module Tn) wg_tile }
        in
        let seg1 ctx =
          with_routine_logging false (fun () ->
-             Ll_test.optimize_in ctx ~materialized:[ wg_out ] ~name:"rlsl_wg_sibling"
+             Ll_test.optimize_in ~requests:(Ll_test.stored wg_out) ctx ~name:"rlsl_wg_sibling"
                (Ll_test.loop_n wg_i n
                   (Ll_test.set_at wg_out (Ll_test.iter wg_i)
                      (Ll_test.add (Ll_test.get wg_out [| Ll_test.iter wg_i |]) (Ll_test.c 17.)))))
@@ -718,7 +737,6 @@ let () =
      different). *)
   let run_cached_debug_pair ~tag ~debug1 ~debug2 =
     let ca_in = mk ("rlsl_ca_in_" ^ tag) and ca_out = mk ("rlsl_ca_out_" ^ tag) in
-    List.iter [ ca_in; ca_out ] ~f:Ll_test.materialize;
     let mk_prog debug =
       let k = Ll_test.sym () in
       let at = Ll_test.iter k in
@@ -727,10 +745,14 @@ let () =
            (Ll_test.add (Ll_test.get ca_in [| at |]) (Ll_test.c 3.)))
     in
     ignore
-      (Ll_test.optimize ~materialized:[ ca_in; ca_out ] ~name:("rlsl_ca1_" ^ tag) (mk_prog debug1)
+      (Ll_test.optimize
+         ~requests:[ (ca_in, Materialize); (ca_out, Materialize); (ca_out, Observe) ]
+         ~name:("rlsl_ca1_" ^ tag) (mk_prog debug1)
         : LL.optimized);
     let opt2 =
-      Ll_test.optimize ~materialized:[ ca_in; ca_out ] ~name:("rlsl_ca2_" ^ tag) (mk_prog debug2)
+      Ll_test.optimize
+        ~requests:[ (ca_in, Materialize); (ca_out, Materialize); (ca_out, Observe) ]
+        ~name:("rlsl_ca2_" ^ tag) (mk_prog debug2)
     in
     let vals, lines =
       new_stream_lines ~backend_prefix (fun () ->
@@ -785,11 +807,9 @@ let () =
         ~padding:(lazy (Some ([| Ops.{ left = 1; right = 1 } |], neutral)))
         ()
     in
-    Ll_test.materialize tn;
     tn
   in
   let pad_in = mk "rlsl_pad_in" and pad_bias = mk "rlsl_pad_bias" in
-  List.iter [ pad_in; pad_bias ] ~f:Ll_test.materialize;
   let bias_v = [| 10.; 20.; 30.; 40. |] in
   let pad_a = mk_padded ~id:2660201 ~label:"rlsl_pad_twin" ~neutral:7. in
   let pad_b = mk_padded ~id:2660202 ~label:"rlsl_pad_twin" ~neutral:9. in
@@ -826,7 +846,19 @@ let () =
     let ctx = Context.set_values ctx pad_a (Ll_test.blank n) in
     Context.set_values ctx pad_b (Ll_test.blank n)
   in
-  let pad_lowering = Context.lower ~name:"rlsl_pad_twins" pad_root pad_twins_comp Idx.Empty in
+  let pad_lowering =
+    Context.lower
+      ~requests:
+        [
+          (pad_in, Materialize);
+          (pad_bias, Materialize);
+          (pad_a, Materialize);
+          (pad_a, Observe);
+          (pad_b, Materialize);
+          (pad_b, Observe);
+        ]
+      ~name:"rlsl_pad_twins" pad_root pad_twins_comp Idx.Empty
+  in
   let pad_lowered_stores = stores (Context.lowered pad_lowering).LL.llc in
   p_all ~min:4 "lowering padded twin assignments leaves every store's debug text empty"
     pad_lowered_stores ~f:(fun s -> Option.equal String.equal (debug_of s) (Some ""));
@@ -896,7 +928,14 @@ let () =
     let ctx = Context.set_values ctx pad_in av in
     Context.set_values ctx pad_suf (Ll_test.blank n)
   in
-  let pad_suf_lowering = Context.lower ~name:"rlsl_pad_suf" pad_suf_root pad_suf_comp Idx.Empty in
+  let pad_suf_lowering =
+    Context.lower
+      ~requests:
+        [
+          (pad_in, Materialize); (pad_bias, Materialize); (pad_suf, Materialize); (pad_suf, Observe);
+        ]
+      ~name:"rlsl_pad_suf" pad_suf_root pad_suf_comp Idx.Empty
+  in
   let pad_suf_vals, pad_suf_lines =
     new_stream_lines ~backend_prefix (fun () ->
         let pad_suf_code =

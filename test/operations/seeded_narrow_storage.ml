@@ -117,9 +117,15 @@ let layer prec =
   let wgrad = grad_of w and bgrad = grad_of b in
   Tn.update_prec wgrad prec;
   Tn.update_prec bgrad prec;
-  Train.set_materialized wgrad;
-  Train.set_materialized bgrad;
-  { tag; comp = Train.grad_update loss; wgrad; bgrad }
+  {
+    tag;
+    comp =
+      Train.grad_update loss
+      |> Ir.Assignments.with_requests
+           [ (wgrad, Materialize); (wgrad, Observe); (bgrad, Materialize); (bgrad, Observe) ];
+    wgrad;
+    bgrad;
+  }
 
 let layers = List.map precs ~f:(fun prec -> (prec, layer prec))
 

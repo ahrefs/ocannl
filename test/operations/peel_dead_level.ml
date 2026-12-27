@@ -261,8 +261,6 @@ let () =
   let node = Ll_test.node_factory ~first_id:940_200_000 ~dims:[| 4 |] () in
   let dacc = node ~dims:[| 1 |] "pdl_dacc" in
   let dsrc = node "pdl_dsrc" in
-  Ll_test.materialize dacc;
-  Ll_test.materialize dsrc;
   let u = Ll_test.sym () in
   let update =
     Ll_test.set dacc
@@ -279,8 +277,9 @@ let () =
   let seeded = 7.5 in
   let outcome =
     match
-      Ll_test.optimize_scoped ~materialized:[ dacc; dsrc ] ~name:"pdl_dead_unrolled" ~raw
-        dead_unrolled
+      Ll_test.optimize_scoped
+        ~requests:[ (dacc, Materialize); (dacc, Observe); (dsrc, Materialize) ]
+        ~name:"pdl_dead_unrolled" ~raw dead_unrolled
     with
     | o ->
         Ll_test.execute ~name:"pdl_dead_unrolled" o

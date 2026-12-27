@@ -52,7 +52,6 @@ let run_named ~label ~name =
   let a = TDSL.ndarray av ~label:[ label ^ "_a" ] ~output_dims:[ n ] () in
   let b = TDSL.ndarray bv ~label:[ label ^ "_b" ] ~output_dims:[ n ] () in
   let%op c = a + b in
-  Train.set_materialized c.Tensor.value;
   let comp = Train.forward c in
   let ctx = Context.auto () in
   let ctx, routine = Context.compile ~name ctx comp Idx.Empty in
@@ -118,13 +117,16 @@ let () =
   let a = TDSL.ndarray av ~label:[ "gh686_bc_a" ] ~output_dims:[ n ] () in
   let b = TDSL.ndarray bv ~label:[ "gh686_bc_b" ] ~output_dims:[ n ] () in
   let%op c = a + b in
-  Train.set_materialized c.Tensor.value;
   let comp = Tensor.consume_forward_code c in
   let comp = { comp with Asgns.asgns = Asgns.Block_comment ("asm", comp.Asgns.asgns) } in
   p "the block comment derives the reserved name"
     (String.equal (Asgns.get_name_exn comp.Asgns.asgns) "asm");
   let ctx = Context.auto () in
-  let ctx, routine = Context.compile ctx comp Idx.Empty in
+  let ctx, routine =
+    Context.compile
+      ~requests:[ (c.Tensor.value, Materialize); (c.Tensor.value, Observe) ]
+      ctx comp Idx.Empty
+  in
   let ctx = Context.run ctx routine in
   p_close "a Block_comment-named reserved routine computes correct values"
     (Context.get_values ctx c.Tensor.value)
@@ -143,7 +145,6 @@ let () =
 let () =
   let a = TDSL.ndarray av ~label:[ "gh686_not_a" ] ~output_dims:[ n ] () in
   let t = NTDSL.not a () in
-  Train.set_materialized t.Tensor.value;
   let ctx = Context.auto () in
   let ctx = Train.forward_once ctx t in
   let expected_not = Array.map av ~f:(fun x -> if Float.(x = 0.) then 1. else 0.) in

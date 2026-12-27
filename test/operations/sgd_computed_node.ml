@@ -156,7 +156,6 @@ let classification () =
 
 let learning_rate () =
   let%op learning_rate = 0.125 in
-  Train.every_non_literal_materialized learning_rate;
   learning_rate
 
 let lr = 0.125
@@ -242,7 +241,7 @@ let computed_refused () =
   let x = leaf ~l:"xc" [| 1.; 2. |] in
   let%op hc = x *. 2 in
   let%op l = hc *. hc in
-  Train.set_materialized hc.Tensor.value;
+  let l = Tensor.with_forward_requests [ (hc.Tensor.value, Materialize) ] l in
   refused "a computed node" ~params:(one hc) ~node:"hc" l
 
 let views_refused () =
@@ -302,7 +301,7 @@ let step_before_forward_refused () =
   let x = leaf ~l:"xf" [| 1.; 2. |] in
   let%op hf = x *. 2 in
   let%op l = hf *. hf in
-  Train.set_materialized hf.Tensor.value;
+  let l = Tensor.with_forward_requests [ (hf.Tensor.value, Materialize) ] l in
   refused "a step sequenced before its node's forward" ~step_first:true ~params:(one hf) ~node:"hf"
     l
 
@@ -314,7 +313,7 @@ let bare_step_refused () =
   let x = leaf ~l:"xb" [| 1.; 2. |] in
   let%op hb = x *. 2 in
   let%op l = hb *. hb in
-  Train.set_materialized hb.Tensor.value;
+  let l = Tensor.with_forward_requests [ (hb.Tensor.value, Materialize) ] l in
   refused "bare sgd_one on a computed node"
     ~step:(fun _ _ -> Train.sgd_one ~learning_rate:(learning_rate ()) hb)
     ~node:"hb" l;
@@ -322,7 +321,7 @@ let bare_step_refused () =
   let x = leaf ~l:"xm" [| 1.; 2. |] in
   let%op hm = x *. 2 in
   let%op l = hm *. hm in
-  Train.set_materialized hm.Tensor.value;
+  let l = Tensor.with_forward_requests [ (hm.Tensor.value, Materialize) ] l in
   refused "a marked hand-written step on a computed node"
     ~step:(fun _ _ ->
       let learning_rate = learning_rate () in
@@ -356,7 +355,9 @@ let accumulating_node () =
   let x = leaf ~l:"xa" xs in
   let s = accumulating x ~label:"sa" in
   let%op l = s *. s in
-  Train.set_materialized s.Tensor.value;
+  let l =
+    Tensor.with_forward_requests [ (s.Tensor.value, Materialize); (s.Tensor.value, Observe) ] l
+  in
   builds_on "a node the forward accumulates into" ~l ~watched:s
     ~params:(Some (one s))
     ~start:[| 0.; 0. |]
@@ -388,7 +389,10 @@ let view_of_persistent_parent () =
   let step = Train.sgd_update ~learning_rate:(learning_rate ()) ~params:(one kept_view) l in
   Verdict.p "a view of a persistent parent: accepted" true;
   let ctx, routine =
-    Train.to_routine (Context.auto ()) bindings (Asgns.sequence [ Train.grad_update l; step ])
+    Train.to_routine
+      ~requests:[ (s.Tensor.value, Observe) ]
+      (Context.auto ()) bindings
+      (Asgns.sequence [ Train.grad_update l; step ])
   in
   Verdict.p "that view is an alias"
     (Option.is_some (Context.slice_alias ctx kept_view.Tensor.value));
@@ -436,7 +440,6 @@ let computed_once () =
      it, and the value is the caller's from here on. *)
   let x = leaf ~l:"xo" [| 1.; 2. |] in
   let%op ho = x *. 2 in
-  Train.set_materialized ho.Tensor.value;
   let ctx, fwd = Train.to_routine (Context.auto ()) IDX.empty (Train.forward ho) in
   let ctx = Context.run ctx fwd in
   let%op l = ho *. ho in
@@ -451,7 +454,6 @@ let computed_once () =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
   let p = rows ~l:"po" in
   let%op hq = p *. 2 in
-  Train.set_materialized hq.Tensor.value;
   let ctx, fwd = Train.to_routine (Context.auto ()) IDX.empty (Train.forward hq) in
   let ctx = Context.run ctx fwd in
   let%op late_view = hq @| batch_n in
@@ -475,7 +477,6 @@ let computed_once () =
 let stepped_after_forward ~tag ~step =
   let x = leaf ~l:("xs" ^ tag) [| 1.; 2. |] in
   let%op hs = x *. 2 in
-  Train.set_materialized hs.Tensor.value;
   let ctx, fwd = Train.to_routine (Context.auto ()) IDX.empty (Train.forward hs) in
   let ctx = Context.run ctx fwd in
   let%op l = hs *. hs in
@@ -528,7 +529,6 @@ let separate_forward_rerun () =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
   let p = rows ~l:"pr" in
   let%op hr = p *. 2 in
-  Train.set_materialized hr.Tensor.value;
   let ctx, fwd = Train.to_routine (Context.auto ()) IDX.empty (Train.forward hr) in
   let ctx = Context.run ctx fwd in
   let%op late_view = hr @| batch_n in
@@ -597,7 +597,6 @@ let replaced_values () =
 let seeded_forward ~tag =
   let x = leaf ~l:("xp" ^ tag) [| 1.; 2. |] in
   let%op hs = x *. 2 in
-  Train.set_materialized hs.Tensor.value;
   let ctx, fwd = Train.to_routine (Context.auto ()) IDX.empty (Train.forward hs) in
   (Context.run ctx fwd, fwd, hs)
 
@@ -632,7 +631,11 @@ let persisting_host_write () =
   seed_kept "a persisting seed, a second attempt" ~ctx ~fwd ~hs ~by:by_host;
   (* No blanket refusal: a routine reading the seed runs, and reads it. *)
   let out = NTDSL.term ~label:[ "outp" ] () in
-  let ctx, read = Context.compile ~name:"read_seed" ctx [%cd out =: hs] IDX.empty in
+  let ctx, read =
+    Context.compile
+      ~requests:[ (out.Tensor.value, Materialize); (out.Tensor.value, Observe) ]
+      ~name:"read_seed" ctx [%cd out =: hs] IDX.empty
+  in
   (match Context.run ctx read with
   | ctx ->
       Verdict.p "a reader of a persisting seed: accepted" true;
@@ -648,7 +651,6 @@ let persisting_host_write () =
   (* A forward compiled after the seed: refused at its run all the same. *)
   let x = leaf ~l:"xpc" [| 1.; 2. |] in
   let%op hs = x *. 2 in
-  Train.set_materialized hs.Tensor.value;
   let ctx = persist (Context.auto ()) hs in
   let ctx, fwd = Train.to_routine ctx IDX.empty (Train.forward hs) in
   seed_kept "a forward compiled after the seed" ~ctx ~fwd ~hs ~by:by_host;
@@ -691,7 +693,6 @@ let persisting_host_write () =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
   let p = rows ~l:"pp" in
   let%op hp = p *. 2 in
-  Train.set_materialized hp.Tensor.value;
   let ctx, _ = Train.to_routine (Context.auto ()) IDX.empty (Train.forward hp) in
   let%op view = hp @| batch_n in
   let outv = NTDSL.term ~label:[ "outpv" ] () in
@@ -738,7 +739,6 @@ let partial_replacement () =
   let batch_n, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
   let p = rows ~l:"pz" in
   let%op hz = p *. 2 in
-  Train.set_materialized hz.Tensor.value;
   let ctx, fwd = Train.to_routine (Context.auto ()) IDX.empty (Train.forward hz) in
   let ctx = Context.run ctx fwd in
   let%op l = hz *. hz in
@@ -764,15 +764,17 @@ let reader_forward_order () =
     let x = leaf ~l:"xpc" [| 1.; 2. |] in
     let%op hs = x *. 2 in
     let out = NTDSL.term ~label:[ "reader_out" ] ~output_dims:[ 2 ] () in
-    Train.set_materialized hs.Tensor.value;
-    Train.set_materialized out.Tensor.value;
     (x, hs, out)
   in
   let _, hs, out = make () in
   let ctx, fwd =
     Context.compile ~name:"forward_before" (Context.auto ()) (Train.forward hs) IDX.empty
   in
-  let ctx, reader = Context.compile ~name:"read_after" ctx [%cd out =: hs] IDX.empty in
+  let ctx, reader =
+    Context.compile
+      ~requests:[ (out.Tensor.value, Materialize); (out.Tensor.value, Observe) ]
+      ~name:"read_after" ctx [%cd out =: hs] IDX.empty
+  in
   let ctx = Context.run ctx fwd in
   let ctx = Context.run ctx reader in
   matches "forward first: the reader reads hs" (values ctx out) [| 2.; 4. |];
@@ -782,7 +784,17 @@ let reader_forward_order () =
       eprintf "reader owned: %s (not part of the golden)\n%!" (Asgns.Fragment.describe f));
   Verdict.p "reader first: owns the input fetch" (Set.mem read.owned (x.Tensor.value, Asgns.Fwd));
   Verdict.p "reader first: owns hs's computation" (Set.mem read.owned (hs.Tensor.value, Asgns.Fwd));
-  let ctx, reader = Context.compile ~name:"read_before" (Context.auto ()) read IDX.empty in
+  let ctx, reader =
+    Context.compile
+      ~requests:
+        [
+          (hs.Tensor.value, Materialize);
+          (hs.Tensor.value, Observe);
+          (out.Tensor.value, Materialize);
+          (out.Tensor.value, Observe);
+        ]
+      ~name:"read_before" (Context.auto ()) read IDX.empty
+  in
   let msg =
     match Context.compile ~name:"forward_after" ctx (Train.forward hs) IDX.empty with
     | _ ->

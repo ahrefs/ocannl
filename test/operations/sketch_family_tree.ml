@@ -1140,7 +1140,7 @@ let () =
   in
   let%op fprod = av +* "ik;kj=>ij" bv in
   let%op fmm = relu (fprod + fbias) in
-  Train.set_materialized fprod.Tensor.value;
+  let fmm = Tensor.with_forward_requests [ (fprod.Tensor.value, Materialize) ] fmm in
   let opt_f = with_lowering ~name:"sft_fusable" fmm in
   let fusable_section name ~is_gpu ~is_cpu ~limits opt =
     match Autotune.matmul_sketch_tree ~is_gpu ~is_cpu ~limits opt with

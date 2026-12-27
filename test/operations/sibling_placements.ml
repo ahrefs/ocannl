@@ -17,9 +17,9 @@ open Verdict.Claims
 let single = Ops.single
 let next_id = ref 5000
 
-let mk ~dims label =
+let mk ?kind ~dims label =
   Int.incr next_id;
-  Tn.create (Tn.Specified single) ~id:!next_id ~label:(Tn.Label.of_string label)
+  Tn.create ?kind (Tn.Specified single) ~id:!next_id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()
@@ -78,12 +78,16 @@ let () =
   let x = mk ~dims:[| n |] "x_shared" in
   let out1 = mk ~dims:[| n |] "out1" in
   let out2 = mk ~dims:[| n |] "out2" in
-  Tn.update_memory_mode out1 Tn.On_device (Site "99:test-setup");
-  Tn.update_memory_mode out2 Tn.On_device (Site "99:test-setup");
   (* Lineage A: x consumed at one visit per cell -> virtualizable. *)
-  let comp_a = make_comp ~name:"sibling_a" ~src ~x ~out:out1 ~repeat_cell0:false in
+  let comp_a =
+    make_comp ~name:"sibling_a" ~src ~x ~out:out1 ~repeat_cell0:false
+    |> Ir.Assignments.with_requests [ (out1, Materialize); (out1, Observe) ]
+  in
   (* Lineage B: x's cell 0 re-read at every iteration -> over the visit cap, kept non-virtual. *)
-  let comp_b = make_comp ~name:"sibling_b" ~src ~x ~out:out2 ~repeat_cell0:true in
+  let comp_b =
+    make_comp ~name:"sibling_b" ~src ~x ~out:out2 ~repeat_cell0:true
+    |> Ir.Assignments.with_requests [ (out2, Materialize); (out2, Observe) ]
+  in
   let ctx0 = Context.auto () in
   let ctx0 = Context.set_values ctx0 src [| 1.; 2.; 3.; 4. |] in
   (* Lower before compiling so we can check differential placement-policy equivalence against the
@@ -227,12 +231,15 @@ let () =
     (Option.equal Tn.equal_decision (Tn.Placements.peek sib_after_fail p_extra) (Some Tn.Local)
     && Tn.equal_decision (Tn.Placements.seal_node sib_after_fail p_div) Tn.Virtual);
   (* Refusal constraints and fixed-intent compatibility. *)
-  let p_fix_dev = mk ~dims:[| n |] "y1_fix_dev" in
-  let p_fix_virt = mk ~dims:[| n |] "y1_fix_virt" in
-  let p_fix_nv = mk ~dims:[| n |] "y1_fix_nv" in
-  Tn.update_memory_mode p_fix_dev Tn.On_device prov_a;
-  Tn.update_memory_mode p_fix_virt Tn.Virtual prov_a;
-  Tn.update_memory_mode p_fix_nv Tn.Never_virtual prov_a;
+  let p_fix_dev =
+    mk ~kind:(Minted { role = Minted_device; by = prov_a }) ~dims:[| n |] "y1_fix_dev"
+  in
+  let p_fix_virt =
+    mk ~kind:(Minted { role = Minted_virtual; by = prov_a }) ~dims:[| n |] "y1_fix_virt"
+  in
+  let p_fix_nv =
+    mk ~kind:(Minted { role = Minted_scratch; by = prov_a }) ~dims:[| n |] "y1_fix_nv"
+  in
   p
     "Y1a: Never_virtual -> Virtual, Current_virtual -> Never_virtual, and fixed-intent violations \
      return Incompatible_constraint"
@@ -254,7 +261,9 @@ let () =
   let p_nv_order1 = mk ~dims:[| n |] "y1_nv_ord1" in
   let p_nv_order2 = mk ~dims:[| n |] "y1_nv_ord2" in
   let p_obs_loc = mk ~dims:[| n |] "y1_obs_loc" in
-  Tn.set_observable p_obs_loc;
+  let observed =
+    ok_exn (Tn.Placements.apply_requests sib_a ~requests:[ (p_obs_loc, Observe) ] ())
+  in
   let o_ord1 =
     ok_exn
       (Tn.Placements.propose
@@ -273,7 +282,7 @@ let () =
     (is_incompat_nv (Tn.Placements.propose o_ord1 p_nv_order1 Tn.Virtual prov_b)
     && is_incompat_nv (Tn.Placements.propose o_ord2 p_nv_order2 Tn.Virtual prov_b));
   p "Y1a: proposing Local for an observable node returns Observable_cannot_be_local"
-    (is_obs_local (Tn.Placements.propose sib_a p_obs_loc Tn.Local prov_a));
+    (is_obs_local (Tn.Placements.propose observed p_obs_loc Tn.Local prov_a));
   (* Idempotence of imported proposals/constraints after legacy intent strengthening
      (tnode.mli:568): repeating the already-recorded proposal/constraint succeeds and preserves
      original provenance. *)
@@ -309,7 +318,7 @@ let () =
 
   (* ahrefs/ocannl#1000 Slice 4 (Y1b): what a pass, a link, a pricing world and a segment join do to
      a placement value. *)
-  let y1b label = mk ~dims:[| n |] ("y1b_" ^ label) in
+  let y1b ?kind label = mk ?kind ~dims:[| n |] ("y1b_" ^ label) in
   let decided_as plc tn d = Option.equal Tn.equal_decision (Tn.Placements.peek plc tn) (Some d) in
   let b_loc = y1b "loc" and b_nv = y1b "nv" and b_other = y1b "other" in
   let u0 = Tn.Placements.update Tn.Placements.empty b_loc Tn.Local prov_a in
@@ -400,14 +409,10 @@ let () =
       && Result.is_ok (Tn.Placements.propose plc both Tn.On_device prov_b));
   (* Sealing records what a node only declares, so that the lineage started from it holds it as
      final. *)
-  let declared d label =
-    let tn = y1b label in
-    Tn.update_memory_mode tn d prov_a;
-    tn
-  in
-  let d_loc = declared Tn.Local "declared_loc"
-  and d_dev = declared Tn.On_device "declared_dev"
-  and d_nv_loc = declared Tn.Local "declared_nv_loc" in
+  let declared role label = y1b ~kind:(Minted { role; by = prov_a }) label in
+  let d_loc = declared Tn.Minted_local "declared_loc"
+  and d_dev = declared Tn.Minted_device "declared_dev"
+  and d_nv_loc = declared Tn.Minted_local "declared_nv_loc" in
   let unsettled = ok_exn (Tn.Placements.propose_never_virtual u2 d_nv_loc prov_b) in
   let sealed =
     let nodes = store [ d_loc; d_dev; d_nv_loc; b_loc; b_nv ] in
@@ -502,13 +507,14 @@ let () =
   let y5_src = mk ~dims:[| n |] "y5_src" in
   let y5_x = mk ~dims:[| n |] "y5_x" in
   let y5_out = mk ~dims:[| n |] "y5_out" in
-  Tn.update_memory_mode y5_src Tn.On_device prov_a;
-  Tn.update_memory_mode y5_out Tn.On_device prov_a;
-  let y5_comp = make_comp ~name:"y5_sib" ~src:y5_src ~x:y5_x ~out:y5_out ~repeat_cell0:false in
+  let y5_comp =
+    make_comp ~name:"y5_sib" ~src:y5_src ~x:y5_x ~out:y5_out ~repeat_cell0:false
+    |> Ir.Assignments.with_requests [ (y5_src, Materialize); (y5_out, Materialize) ]
+  in
   let y5_in_ctx = LL.empty_optimize_ctx () in
   let y5_opt =
-    Asgns.lower y5_in_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"y5_sib" []
-      y5_comp.Asgns.asgns
+    Asgns.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"y5_sib" []
+      (Asgns.resolve_comp y5_in_ctx y5_comp)
   in
   p "Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map"
     (Map.is_empty y5_in_ctx.LL.computations && Map.mem y5_opt.LL.optimize_ctx.LL.computations y5_x);
@@ -792,8 +798,9 @@ let () =
   in
   p "Y1f: Train.to_routine ~requests:[(out, Require_virtual)] suppresses guessed Materialize"
     (Tn.Placements.known_virtual (Context.placements tr_ctx) tr_out.Tensor.value);
-  let decl_loc = mk ~dims:[| n |] "y1f_decl_local" in
-  Tn.update_memory_mode decl_loc Tn.Local prov_a;
+  let decl_loc =
+    mk ~kind:(Minted { role = Minted_local; by = prov_a }) ~dims:[| n |] "y1f_decl_local"
+  in
   p "Y1f: Observe alone on a pre-seal declared Local node is refused"
     (match
        Tn.Placements.apply_requests Tn.Placements.empty ~requests:[ (decl_loc, Tn.Observe) ] ()

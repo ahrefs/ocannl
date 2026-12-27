@@ -375,7 +375,6 @@ let () =
   let w = NTDSL.init ~l:"bp_wout" ~prec:Ir.Ops.single ~o:[ 64 ] ~i:[ 2; 32 ] ~f:cell () in
   let x = NTDSL.init ~l:"bp_xout" ~prec:Ir.Ops.single ~b:[ 2; 64 ] ~o:[ 2; 32 ] ~f:cell () in
   let%op d = w * x in
-  Train.set_materialized d.Tensor.value;
   let base_opt = Ll_test.captured_lowering ~name:"scp_cap_bp_fallback" (Train.forward d) in
   let find_64 cap =
     let limits =
@@ -819,7 +818,6 @@ let () =
     NTDSL.init ~l:"scp_ex_wave_x" ~prec:Ir.Ops.single ~b:[ 16 ] ~o:[ 64; 63; 2 ] ~f:cell ()
   in
   let%op tx_ex_d = tx_ex_x ++ "...|w, k, 0 => ...|w" in
-  Train.set_materialized tx_ex_d.Tensor.value;
   let explain_txns ~tag limits =
     let limits =
       { limits with BI.peak_flops = Some 1e12; issue_rate = Some 1e12; transaction_rate = None }
@@ -874,7 +872,6 @@ let () =
       NTDSL.init ~l:(name ^ "_x") ~prec:Ir.Ops.single ~b:[ nb; 128 ] ~o:[ 8; 32 ] ~f:cell ()
     in
     let%op d = w * x in
-    Train.set_materialized d.Tensor.value;
     Ll_test.captured_lowering ~name (Train.forward d)
   in
   let opt_b8 = outproj_opt ~name:"scp_res_outproj_b8" ~nb:8 in
@@ -954,7 +951,6 @@ let () =
     NTDSL.init ~l:"scp_res_xqkv" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell ()
   in
   let%op d_qkv = w_qkv * x_qkv in
-  Train.set_materialized d_qkv.Tensor.value;
   let opt_qkv_b256 = Ll_test.captured_lowering ~name:"scp_res_qkv_b256" (Train.forward d_qkv) in
   let qkv_rog_64x8 =
     Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits:rog_limits opt_qkv_b256
@@ -1011,7 +1007,6 @@ let () =
     TDSL.ndarray xv ~label:[ "respar_x" ] ~batch_dims:[ nb; ns ] ~output_dims:[ nh; ne ] ()
   in
   let%op d_par = w_par * x_par in
-  Train.set_materialized d_par.Tensor.value;
   let comp_par = named "scp_res_parity" (Train.forward d_par) in
   let run_transform ~routine_name transform =
     let ctx, routine =
@@ -1049,7 +1044,6 @@ let () =
     NTDSL.init ~l:"scp_2552_xout" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 8; 32 ] ~f:cell ()
   in
   let%op d_b256 = w_b256 * x_b256 in
-  Train.set_materialized d_b256.Tensor.value;
   let opt_out_2552 = Ll_test.captured_lowering ~name:"scp_2552_outproj" (Train.forward d_b256) in
   let find_16x16x8_bgrid ~limits opt =
     Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt
@@ -1230,7 +1224,6 @@ let () =
      comparison also works on f32. *)
   let dy = operand "scp_2577_dy" 251 and x = operand "scp_2577_x" 2048 in
   let%op dw = dy +* "ko; ki => oi" x in
-  Train.set_materialized dw.Tensor.value;
   let comp = named "scp_2577_wgrad" (Train.forward dw) in
   let base = Ll_test.captured_lowering ~name:"scp_2577_capture" comp in
   let limits =
@@ -1351,7 +1344,6 @@ let () =
   let w = NTDSL.ndarray wv ~label:[ "scp_3088_w" ] ~output_dims:[ n ] ~input_dims:[ k ] () in
   let x = NTDSL.ndarray xv ~label:[ "scp_3088_x" ] ~batch_dims:[ b; m ] ~output_dims:[ k ] () in
   let d = NTDSL.matmul w x () in
-  Train.set_materialized d.Tensor.value;
   let comp = named "scp_3088_4then8" (Train.forward d) in
   let schedule (opt : LL.optimized) : Sched.schedule =
     let paths = Ll_test.nest_paths opt.LL.llc in

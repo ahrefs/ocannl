@@ -60,8 +60,6 @@ let run ~name o ~seed ~read =
 let check_set ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "nls_set_a" and x = mk "nls_set_x" and t = mk "nls_set_t" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
-  Ll_test.virtualize t;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let id = LL.get_scope t in
@@ -77,7 +75,9 @@ let check_set ~first_id =
   in
   let name = "nls_set" in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ a; x ] ~name
+    Ll_test.optimize_scoped
+      ~requests:[ (a, Materialize); (x, Materialize); (x, Observe); (t, Require_virtual) ]
+      ~name
       ~raw:(store (Ll_test.mul value value))
       (store squared)
   in
@@ -95,8 +95,6 @@ let check_set_dynamic ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "nls_dyn_a" and rows = mk "nls_dyn_rows" and y = mk "nls_dyn_y" in
   let t = mk "nls_dyn_t" and r = mk "nls_dyn_r" in
-  List.iter [ a; rows; y ] ~f:Ll_test.materialize;
-  List.iter [ t; r ] ~f:Ll_test.virtualize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let id_value = LL.get_scope t and id_row = LL.get_scope r in
@@ -111,7 +109,18 @@ let check_set_dynamic ~first_id =
   let raw = Ll_test.loop_n i n (Ll_test.set_at y at (Ll_test.add value row)) in
   let name = "nls_dyn" in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ a; rows; y ] ~name ~raw
+    Ll_test.optimize_scoped
+      ~requests:
+        [
+          (a, Materialize);
+          (rows, Materialize);
+          (rows, Observe);
+          (y, Materialize);
+          (y, Observe);
+          (t, Require_virtual);
+          (r, Require_virtual);
+        ]
+      ~name ~raw
       (scatter ~row:(Ll_test.scope ~id:id_row r row) (Ll_test.scope ~id:id_value t value))
   in
   let reversed = Array.init n ~f:(fun i -> Float.of_int (n - 1 - i)) in
@@ -132,8 +141,6 @@ let check_set_from_vec ~first_id =
   let blk =
     Ll_test.node_factory ~prec:u4 ~first_id:(first_id + 50) ~dims:[| 1 |] () "nls_vec_blk"
   in
-  List.iter [ z; plain ] ~f:Ll_test.materialize;
-  Ll_test.virtualize blk;
   let id = LL.get_scope blk in
   let threefry a b = LL.Binop (Ops.Threefry4x32_light, a, b) in
   let block =
@@ -148,7 +155,16 @@ let check_set_from_vec ~first_id =
   let raw = Ll_test.seq (draw z block) (draw plain block) in
   let name = "nls_vec" in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ z; plain ] ~name ~raw
+    Ll_test.optimize_scoped
+      ~requests:
+        [
+          (z, Materialize);
+          (z, Observe);
+          (plain, Materialize);
+          (plain, Observe);
+          (blk, Require_virtual);
+        ]
+      ~name ~raw
       (Ll_test.seq (draw z (Ll_test.scope ~id blk block)) (draw plain block))
   in
   (match run ~name o ~seed:[] ~read:[ z; plain ] with
@@ -164,8 +180,6 @@ let check_set_from_vec ~first_id =
 let check_if ~first_id =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk "nls_if_a" and w = mk "nls_if_w" and t = mk "nls_if_t" in
-  List.iter [ a; w ] ~f:Ll_test.materialize;
-  Ll_test.virtualize t;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let id = LL.get_scope t in
@@ -177,7 +191,9 @@ let check_if ~first_id =
   in
   let name = "nls_if" in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ a; w ] ~name ~raw:(guarded cond)
+    Ll_test.optimize_scoped
+      ~requests:[ (a, Materialize); (w, Materialize); (w, Observe); (t, Require_virtual) ]
+      ~name ~raw:(guarded cond)
       (guarded (Ll_test.scope ~id t cond))
   in
   (match run ~name o ~seed:[ (a, input); (w, Ll_test.blank n) ] ~read:[ w ] with

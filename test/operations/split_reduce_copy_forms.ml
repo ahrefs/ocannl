@@ -101,7 +101,6 @@ let () =
   let x = node ~dims:[| 4; 8 |] "srcf_x" in
   let g = node ~dims:[| 8 |] "srcf_g" in
   let ids = node_factory ~prec:Ir.Ops.uint32 ~first_id:27420 ~dims:[| 8 |] () "srcf_ids" in
-  List.iter [ target; x; g; ids ] ~f:materialize;
   (* The copies share their loop symbol, as a materializing [Unroll]'s copies do. [optimize] refuses
      that at its entry, and a [Set_dynamic] too (a scatter reaches it lowered), so [raw] -- the same
      nodes read by static accumulations, a symbol per loop -- builds the record, and the
@@ -133,7 +132,9 @@ let () =
          ])
   in
   let opt =
-    optimize_scoped ~name:"srcf_copies" ~raw
+    optimize_scoped
+      ~requests:[ (target, Materialize); (x, Materialize); (g, Materialize); (ids, Materialize) ]
+      ~name:"srcf_copies" ~raw
       (loop_n i 4 (LL.unflat_lines [ static_copy k; scatter_copy k ]))
   in
   p "static + scatter program holds two copies of the reduction loop"
@@ -149,8 +150,6 @@ let () =
   let sink = node ~dims:[| 4 |] "srcf_mixed_sink" in
   let x = node ~dims:[| 4; 8 |] "srcf_mixed_x" in
   let tmp = node ~dims:[| 1 |] "srcf_mixed_tmp" in
-  List.iter [ target; sink; x ] ~f:materialize;
-  virtualize tmp;
   let i = sym () and k = sym () and k' = sym () in
   let id = LL.get_scope tmp in
   let static_copy k =
@@ -177,7 +176,10 @@ let () =
          ])
   in
   let opt =
-    optimize_scoped ~name:"srcf_mixed" ~raw
+    optimize_scoped
+      ~requests:
+        [ (target, Materialize); (sink, Materialize); (x, Materialize); (tmp, Require_virtual) ]
+      ~name:"srcf_mixed" ~raw
       (loop_n i 4 (LL.unflat_lines [ static_copy k; scope_copy k ]))
   in
   p "mixed program holds one statement-level copy and two reachable copies of the reduction loop"

@@ -52,10 +52,13 @@ let () =
   let st = TDSL.uniform () () in
   let x = TDSL.range_of_shape ~label:[ "x" ] ~output_dims:[ 3; 4; 5 ] () in
   let%op y = (st *. x) +* "...|h,w,..c..; ...|..c.. => ...|h" st in
-  Train.set_materialized st.Tensor.value;
   let ctx = Context.auto () in
   Stdio.eprintf "(not part of the golden) backend: %s\n%!" (Context.backend_name ctx);
-  let ctx = Train.forward_once ctx y in
+  let ctx =
+    Train.forward_once
+      ~requests:[ (st.Tensor.value, Materialize); (st.Tensor.value, Observe) ]
+      ctx y
+  in
   let dims t = Array.to_list (Shape.to_dims t.Tensor.shape) in
   p "the statistic takes x's last axis: [5]" (List.equal Int.equal (dims st) [ 5 ]);
   p "the result is over h: [3]" (List.equal Int.equal (dims y) [ 3 ]);

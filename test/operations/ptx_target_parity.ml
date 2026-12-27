@@ -70,9 +70,9 @@ let make_merged tag =
   let%op pr =
     x +* "...| 1*oh<+kh, 1*ow<+kw, ..ic..; |kh, kw, ..ic.. -> ..oc.. => ...| oh, ow, ..oc.." kern
   in
-  Ir.Tnode.update_memory_mode pr.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
+  let pr = Tensor.with_forward_requests [ (pr.Tensor.value, Materialize) ] pr in
   let%op y2 = relu pr in
-  Ir.Tnode.update_memory_mode y2.Tensor.value Ir.Tnode.On_device (Site "99:test-setup");
+  let y2 = Tensor.with_forward_requests [ (y2.Tensor.value, Materialize) ] y2 in
   let%op y3 = y2 *. 0.5 in
   y3
 

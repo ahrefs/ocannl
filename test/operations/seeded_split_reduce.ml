@@ -61,8 +61,10 @@ let bgrad_exact =
 let%op y = x + b
 let%op loss = (y *. dy) ++ "... => 0"
 let bgrad = (Option.value_exn ~here:[%here] b.Tensor.diff).Tensor.grad
-let () = Train.set_materialized bgrad
-let comp = Train.grad_update loss
+
+let comp =
+  Train.grad_update loss |> Ir.Assignments.with_requests [ (bgrad, Materialize); (bgrad, Observe) ]
+
 let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
 (* Either summation order lands within 5e-5 of the f64 sum on this fixture (the stderr line below

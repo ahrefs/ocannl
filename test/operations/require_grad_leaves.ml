@@ -81,8 +81,10 @@ let input_optimization () =
   let checksum, checksum_comp = Train.grad_checksum ~params:xs l in
   let clip = Train.clip_by_global_norm ~params:xs ~max_norm:100. l in
   let%op learning_rate = 0.125 in
-  Train.every_non_literal_materialized learning_rate;
-  let sgd = Train.sgd_update ~learning_rate ~params:xs l in
+  let sgd =
+    Train.sgd_update ~learning_rate ~params:xs l |> fun comp ->
+    Ir.Assignments.with_requests (Train.materialize_non_literals ~comp learning_rate) comp
+  in
   let ctx = Train.init_params ctx IDX.empty l in
   let ctx, step =
     Context.compile ctx
@@ -114,7 +116,6 @@ let accumulation () =
   let x = data_leaf ~l:"xacc" [| 1.; 2. |] in
   let z = data_leaf ~l:"zdet" [| 7.; 7. |] in
   let d = data_leaf ~l:"data" ~mutable_:true ~grad_spec:Tensor.Prohibit_grad [| 1.; 1. |] in
-  Train.set_materialized d.Tensor.value;
   (* h = x d is an intermediate the loss is nonlinear in: dl/dh = 2 w h must be re-zeroed every
      micro-step. dl/dx = 2 w x d^2, dl/dw = h^2; [z] is detached. *)
   let%op h = x *. d in
@@ -150,8 +151,7 @@ let accumulation () =
 
 let fresh_learning_rate () =
   let%op learning_rate = 0.125 in
-  Train.every_non_literal_materialized learning_rate;
-  learning_rate
+  Tensor.with_forward_requests (Train.materialize_non_literals learning_rate) learning_rate
 
 (* Compiles [grad_update l] followed by [step] into one routine and runs it twice, returning [x]
    after each run. *)

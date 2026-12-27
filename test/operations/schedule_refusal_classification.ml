@@ -36,7 +36,6 @@ let node = Ll_test.node_factory ~first_id:1_323_000_000 ~dims:[| 4 |] ()
 let program () =
   let open Ll_test in
   let a = node ~dims:[| 4; 4 |] "a" and b = node "b" and acc = node "acc" in
-  List.iter [ a; b; acc ] ~f:materialize;
   let i = sym () and k = sym () in
   let body =
     set acc
@@ -44,7 +43,11 @@ let program () =
       (add (get acc [| iter i |]) (mul (get a [| iter i; iter k |]) (get b [| iter k |])))
   in
   let llc = seq (zero acc) (loop_n i 4 (loop_n k 4 body)) in
-  (optimize ~name:"refusal_classification" llc, acc, i)
+  ( optimize
+      ~requests:[ (a, Materialize); (b, Materialize); (acc, Materialize) ]
+      ~name:"refusal_classification" llc,
+    acc,
+    i )
 
 let classify ~strict f =
   Outcome.protect ~strict
@@ -202,13 +205,14 @@ let () =
 let () =
   let open Ll_test in
   let acc = node "dead_unroll_acc" in
-  materialize acc;
   let idcs = [| fixed 0 |] in
   let store = set acc idcs (c 7.) in
   let update = set acc idcs (add (get acc idcs) (c 1.)) in
   let axis = sym () in
   let live = loop_n axis 2 update in
-  let opt = optimize_scoped ~name:"mintable_unroll" ~raw:store live in
+  let opt =
+    optimize_scoped ~requests:[ (acc, Materialize) ] ~name:"mintable_unroll" ~raw:store live
+  in
   let result =
     Sched.or_raise_transform
       (Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt)
@@ -225,14 +229,18 @@ let () =
         ~f:(fun (from_, upto) ->
           let axis = sym () in
           let dead = loop ~from_ ~upto axis body in
-          let opt = optimize_scoped ~name:"dead_unroll" ~raw:store dead in
+          let opt =
+            optimize_scoped ~requests:[ (acc, Materialize) ] ~name:"dead_unroll" ~raw:store dead
+          in
           pf "%s [%d..%d]: materializing Unroll removes the dead body entirely" kind from_ upto
             (match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
             | Ok result -> ( match result.LL.llc with LL.Noop -> true | _ -> false)
             | Error _ -> false)));
   let axis = sym () in
   let live = loop ~from_:2 ~upto:2 axis store in
-  let opt = optimize_scoped ~name:"singleton_unroll" ~raw:store live in
+  let opt =
+    optimize_scoped ~requests:[ (acc, Materialize) ] ~name:"singleton_unroll" ~raw:store live
+  in
   let result =
     Sched.or_raise_transform
       (Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt)
@@ -244,7 +252,9 @@ let () =
     ~f:(fun (from_, upto) ->
       let axis = sym () in
       let live = loop ~from_ ~upto axis store in
-      let opt = optimize_scoped ~name:"oversized_unroll" ~raw:store live in
+      let opt =
+        optimize_scoped ~requests:[ (acc, Materialize) ] ~name:"oversized_unroll" ~raw:store live
+      in
       pf "live [%d..%d]: an unrepresentable trip count refuses typed" from_ upto
         (match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
         | Ok _ -> false
@@ -262,13 +272,14 @@ let () =
   let open Ll_test in
   let cap = Sched.max_unroll_copies in
   let acc = node "budget_unroll_acc" in
-  materialize acc;
   let idcs = [| fixed 0 |] in
   let store = set acc idcs (c 7.) in
   let unroll ~from_ ~upto =
     let axis = sym () in
     let live = loop ~from_ ~upto axis (set acc idcs (tick axis)) in
-    let opt = optimize_scoped ~name:"budget_unroll" ~raw:store live in
+    let opt =
+      optimize_scoped ~requests:[ (acc, Materialize) ] ~name:"budget_unroll" ~raw:store live
+    in
     let before = Stdlib.Gc.minor_words () in
     let result =
       match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
@@ -313,13 +324,13 @@ let () =
 let () =
   let module Backend = Context.Backends.Cc_b in
   let array = node "default_refusal" in
-  Ll_test.materialize array;
   let comp =
     Ir.Assignments.(
       to_comp
         (Leaf
            (Fetch { array; fetch_op = Range_over_offsets; dims = lazy (Ir.Tnode.dims_array array) })))
   in
+  let comp = Ir.Assignments.with_requests [ (array, Materialize) ] comp in
   let ctx = Context.cpu () in
   let lowering =
     Context.Backends.lower

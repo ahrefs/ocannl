@@ -52,12 +52,11 @@ let () =
   let mk = Ll.node_factory ~first_id:913950 ~dims:[| 2 |] () in
   let run ~name ~addend =
     let c = mk name in
-    Ll.materialize c;
     let k = Ll.sym () in
     let llc =
       Ll.loop_n k 8 (Ll.set c [| Ll.fixed 0 |] (Ll.add (Ll.get c [| Ll.fixed 0 |]) (addend c k)))
     in
-    let o = Ll.optimize ~name llc in
+    let o = Ll.optimize ~requests:[ (c, Materialize) ] ~name llc in
     let sched, drops = Autotune.privatize_extension ~accum_prec ~static_indices:[] [] o in
     (c, privatize_targets sched, drops)
   in

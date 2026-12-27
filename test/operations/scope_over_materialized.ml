@@ -31,8 +31,6 @@ let () =
   (* === the shape that used to collapse === *)
   let acc = node ~dims:[| 1 |] "som_acc" in
   let xs = node "som_xs" in
-  Ll_test.materialize acc;
-  Ll_test.materialize xs;
   let i = Ll_test.sym () in
   let id = LL.get_scope acc in
   let body =
@@ -76,7 +74,11 @@ let () =
          (Ll_test.add (Ll_test.get acc [| Ll_test.fixed 0 |]) (Ll_test.get xs [| Ll_test.iter i |])))
   in
   let raw_vals =
-    let o = Ll_test.optimize ~materialized:[ acc; xs ] ~name:"som_raw" raw in
+    let o =
+      Ll_test.optimize
+        ~requests:[ (acc, Materialize); (acc, Observe); (xs, Materialize) ]
+        ~name:"som_raw" raw
+    in
     Ll_test.execute ~name:"som_raw" o ~seed:[ (acc, [| seeded |]); (xs, xs_values) ] ~read:[ acc ]
   in
   p "the same accumulation without the scope optimizes and executes"
@@ -90,9 +92,6 @@ let () =
   let out = node ~dims:[| 4 |] "som_out" in
   let src = node ~dims:[| 4; 3 |] "som_src" in
   let tmp = node ~dims:[| 1 |] "som_tmp" in
-  Ll_test.materialize out;
-  Ll_test.materialize src;
-  Ll_test.virtualize tmp;
   let r = Ll_test.sym () in
   let c = Ll_test.sym () in
   let vid = LL.get_scope tmp in
@@ -117,7 +116,11 @@ let () =
               mint = LL.Inlined_computation;
             }))
   in
-  let vo = Ll_test.optimize ~materialized:[ out; src ] ~name:"som_virtual" vllc in
+  let vo =
+    Ll_test.optimize
+      ~requests:[ (out, Materialize); (out, Observe); (src, Materialize); (tmp, Require_virtual) ]
+      ~name:"som_virtual" vllc
+  in
   p "a Local_scope over a virtual node survives optimization" (Ll_test.count_scopes vo.LL.llc = 1);
   let src_values =
     Array.init 12 ~f:(fun k -> 1.0 +. (10.0 *. Float.of_int (k / 3)) +. Float.of_int (k % 3))
@@ -132,8 +135,9 @@ let () =
   (* === the supported route for the post-optimize form === *)
   (* The honest provenance for this shape: it is what a materializing [Unroll] mints. *)
   let so =
-    Ll_test.optimize_scoped ~materialized:[ acc; xs ] ~name:"som_prelowered" ~raw
-      (scoped LL.Schedule_minted)
+    Ll_test.optimize_scoped
+      ~requests:[ (acc, Materialize); (acc, Observe); (xs, Materialize) ]
+      ~name:"som_prelowered" ~raw (scoped LL.Schedule_minted)
   in
   let svals =
     Ll_test.execute ~name:"som_prelowered" so
@@ -212,8 +216,6 @@ let () =
   let v = node "smr_v" in
   let out = node "smr_out" in
   let flag = node ~dims:[| 1 |] "smr_flag" in
-  Ll_test.materialize out;
-  Ll_test.materialize flag;
   let producer =
     let i = Ll_test.sym () in
     Ll_test.seq (Ll_test.zero v)
@@ -236,12 +238,16 @@ let () =
      read really does mint a scope. [v] ends virtual with not one read of its buffer left, so the
      read was served by an inlined computation and by nothing else. *)
   let control =
-    Ll_test.optimize ~materialized:[ out; flag ] ~name:"smr_control" (Ll_test.seq producer consumer)
+    Ll_test.optimize
+      ~requests:[ (out, Materialize); (out, Observe); (flag, Materialize) ]
+      ~name:"smr_control" (Ll_test.seq producer consumer)
   in
   p "without the later refusal the read site inlines the producer"
     (Ll_test.known_virtual control v && Ll_test.count_get control v = 0);
   let retracted =
-    Ll_test.optimize ~materialized:[ out; flag ] ~name:"smr_retract"
+    Ll_test.optimize
+      ~requests:[ (out, Materialize); (out, Observe); (flag, Materialize) ]
+      ~name:"smr_retract"
       (Ll_test.seq producer (Ll_test.seq consumer overwrite))
   in
   (* Provenance 142 is written by [check_and_store_virtual], which only runs on a node still
@@ -259,7 +265,9 @@ let () =
      first's debug artifacts, so a failing leg would otherwise be debugged against another leg's
      IR. *)
   let reference =
-    Ll_test.optimize ~materialized:[ out; flag; v ] ~name:"smr_reference"
+    Ll_test.optimize
+      ~requests:(Ll_test.stored out @ Ll_test.stored v)
+      ~materialized:[ flag ] ~name:"smr_reference"
       (Ll_test.seq producer (Ll_test.seq consumer overwrite))
   in
   let run_at o name f reads =
@@ -330,7 +338,6 @@ let () =
   let src = node "smr2_src" in
   let oa = node "smr2_oa" in
   let ob = node "smr2_ob" in
-  List.iter [ src; oa; ob ] ~f:Ll_test.materialize;
   (* [3 + 10*4 = 43] identifies both source cells, so a producer inlined against the wrong operand,
      or a read served from an uninitialized buffer, cannot reproduce it. *)
   let src_values = [| 3.; 4. |] in
@@ -347,14 +354,14 @@ let () =
     let j = Ll_test.sym () in
     Ll_test.loop_n j 1 (Ll_test.set ob [| Ll_test.fixed 0 |] (Ll_test.get w [| Ll_test.iter j |]))
   in
+  let requests = (src, Tn.Materialize) :: (Ll_test.stored oa @ Ll_test.stored ob) in
   let control =
-    Ll_test.optimize ~materialized:[ src; oa; ob ] ~name:"smr2_control"
-      (Ll_test.seq producer matching_read)
+    Ll_test.optimize ~requests ~name:"smr2_control" (Ll_test.seq producer matching_read)
   in
   p "the matching read alone inlines the fixed-cell producer"
     (Ll_test.known_virtual control w && Ll_test.count_get control w = 0);
   let retracted =
-    Ll_test.optimize ~materialized:[ src; oa; ob ] ~name:"smr2_retract"
+    Ll_test.optimize ~requests ~name:"smr2_retract"
       (Ll_test.seq producer (Ll_test.seq matching_read iterator_read))
   in
   p "a later unservable read commits the already-inlined node Never_virtual"
@@ -364,7 +371,7 @@ let () =
   p "consumption-time refusal retracts the minted scope too, rather than refusing the program"
     (Ll_test.count_scopes retracted.LL.llc = 0 && Ll_test.count_get retracted w > 0);
   let reference =
-    Ll_test.optimize ~materialized:[ src; oa; ob; w ] ~name:"smr2_reference"
+    Ll_test.optimize ~requests:((w, Materialize) :: requests) ~name:"smr2_reference"
       (Ll_test.seq producer (Ll_test.seq matching_read iterator_read))
   in
   let read_both o name =

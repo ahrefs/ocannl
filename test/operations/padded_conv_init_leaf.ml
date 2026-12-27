@@ -73,8 +73,6 @@ let () =
       let x = init_leaf ~l:"x" ~o:[ 1; n ] x_vals in
       let kernel = init_leaf ~l:"kernel" ~o:[ 3 ] kernel_vals in
       let%op y = x +* "s, o=+k; k => s, o" kernel in
-      Train.set_materialized x.Tensor.value;
-      Train.set_materialized y.Tensor.value;
       let ctx = Train.forward_once (Context.auto ()) y in
       Exact_sums.check_sums "the convolution's host sums are its executed values" forward
         (Context.get_values ctx y.Tensor.value);
@@ -102,8 +100,9 @@ let () =
       let%op y = x +* "s, o=+k; k => s, o" kernel in
       let%op loss = (y *. w) ++ "...|... => |->0" in
       let gx = grad_of x in
-      Train.set_materialized gx;
-      let ctx = Train.update_once (Context.auto ()) loss in
+      let ctx =
+        Train.update_once ~requests:[ (gx, Materialize); (gx, Observe) ] (Context.auto ()) loss
+      in
       Exact_sums.check_sums "the input gradient's host sums are its executed values" gradient
         (Context.get_values ctx gx);
       pf_all2 "the leaf's gradient is the transposed convolution of w" (Context.get_values ctx gx)

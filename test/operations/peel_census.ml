@@ -97,7 +97,6 @@ let make shape : prog =
   let out = node ~dims:[| rows |] "pcout" in
   let tot = node ~dims:[| 1 |] "pctot" in
   let x = node "pcxs" in
-  List.iter [ out; tot; x ] ~f:Ll_test.materialize;
   let r = Ll_test.sym () and k = Ll_test.sym () in
   let iprec = Ops.index_prec () in
   let ri = Idx.Iterator r and ki = Idx.Iterator k in
@@ -192,7 +191,6 @@ let make shape : prog =
       }
   | Data_guard ->
       let mask = node ~dims:[| cols |] "pcmask" in
-      Ll_test.materialize mask;
       let cond =
         LL.Binop
           (Ops.Cmplt, (LL.Get (mask, Idx.Index_vec.singleton ki), prec), (LL.Constant 1.0, prec))
@@ -226,7 +224,11 @@ type run = {
 let compile_and_run ~name shape =
   let prog = make shape in
   let static_indices = Idx.bound_symbols prog.bindings in
-  let o = Ll_test.optimize ~materialized:prog.materialized ~static_indices ~name prog.llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map prog.materialized ~f:Ll_test.stored)
+      ~static_indices ~name prog.llc
+  in
   let ((ctx, routine), bracketed), bracketed_render =
     Cs.with_render_census (fun () ->
         Cs.with_peel_census (fun () ->

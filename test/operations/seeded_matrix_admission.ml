@@ -74,9 +74,7 @@ let product ?(batch = 1) ?(m = 1024) ?(n = 256) ?(k = 256) ?(prec = Ops.half) ?(
   let open Ll_test in
   let node prec dims label =
     Int.incr ids;
-    let t = node_factory ~prec ~first_id:!ids ~dims () label in
-    materialize t;
-    t
+    node_factory ~prec ~first_id:!ids ~dims () label
   in
   let dims x y = if batch = 1 then [| x; y |] else [| batch; x; y |] in
   let a = node (if rounded then single else prec) (dims m k) "a"
@@ -116,7 +114,9 @@ let product ?(batch = 1) ?(m = 1024) ?(n = 256) ?(k = 256) ?(prec = Ops.half) ?(
         let uv = [| iter u; iter v |] in
         seq dot (loop_n u m (loop_n v n (set c uv (mul (get d uv) (get d uv)))))
   in
-  optimize ~name:"sma" ~accum_prec:capabilities.accum_prec code
+  optimize
+    ~requests:[ (a, Materialize); (b, Materialize); (c, Materialize); (d, Materialize) ]
+    ~name:"sma" ~accum_prec:capabilities.accum_prec code
 
 let seed ?(caps = capabilities) limits o =
   Autotune.seeded_params ~capabilities:caps ~limits ~min_reduction:1 o
@@ -233,7 +233,6 @@ let () =
        and b = NTDSL.init ~l:"sma_b" ~prec:Ops.fp8 ~i:[ n ] ~o:[ k ] ~f:y () in
        let d = NTDSL.O.(a * b) in
        Ir.Tnode.update_prec d.Tensor.value Ops.single;
-       Train.set_materialized d.Tensor.value;
        let comp = Train.forward d in
        let seed_gate =
          Autotune.seeded_default_gate ~limits:{ favorable with multiprocessors = Some 1 }

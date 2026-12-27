@@ -52,8 +52,7 @@ let construction_c ctx (w, y) =
   let%op d = y - t in
   let%op loss = (d *. d) ++ "i => 0" in
   let grad = (Option.value_exn ~here:[%here] w.Tensor.diff).grad in
-  Train.set_materialized grad;
-  let ctx = Train.update_once ctx loss in
+  let ctx = Train.update_once ~requests:[ (grad, Materialize); (grad, Observe) ] ctx loss in
   (Context.get_values ctx loss.Tensor.value, Context.get_values ctx grad)
 
 let hex xs = String.concat ~sep:" " (Array.to_list (Array.map xs ~f:(Printf.sprintf "%h")))

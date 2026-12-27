@@ -1255,8 +1255,6 @@ let () =
         (let idx_sym, bindings = Idx.get_static_symbol ~static_range:4 Idx.Empty in
          let b_mid = (Ll_test.node_factory ~first_id:257100 ~dims:[| 8 |] ()) "rh_gpu_mid"
          and b_out = (Ll_test.node_factory ~first_id:257110 ~dims:[| 8 |] ()) "rh_gpu_out" in
-         Ll_test.materialize b_mid;
-         Ll_test.materialize b_out;
          let i = Ll_test.sym () and j = Ll_test.sym () in
          let llc =
            Ll_test.seq
@@ -1270,8 +1268,9 @@ let () =
                    (Ll_test.add (Ll_test.get b_mid [| Ll_test.iter j |]) (Ll_test.c 10.))))
          in
          let pre =
-           Ll_test.optimize ~materialized:[ b_mid; b_out ] ~static_indices:[ idx_sym ]
-             ~name:"rh_gpu_two_execs" llc
+           Ll_test.optimize
+             ~requests:[ (b_mid, Materialize); (b_out, Materialize); (b_out, Observe) ]
+             ~static_indices:[ idx_sym ] ~name:"rh_gpu_two_execs" llc
          in
          (idx_sym, bindings, b_out, pre))
     in

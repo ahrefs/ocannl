@@ -7,7 +7,6 @@ open Verdict.Claims
 
 let check name expected layouts d =
   Verdict.case name (fun () ->
-      Train.set_materialized d.Tensor.value;
       let opt =
         Context.lowered_for_decisions ~name (Context.cpu ()) (Train.forward d) Ir.Indexing.Empty
       in

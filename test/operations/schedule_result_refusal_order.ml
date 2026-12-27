@@ -42,7 +42,6 @@ let () =
   let open Ll_test in
   let out = node ~dims:[| 4; 4 |] "pad_out" in
   let a = node ~dims:[| 4; 4 |] "pad_a" and b = node ~dims:[| 4; 4 |] "pad_b" in
-  List.iter [ out; a; b ] ~f:materialize;
   let mk_tile_mma () =
     tile_mma ~m:4 ~n:4 ~k:4
       ~d:(out, [| fixed 0; fixed 0 |])
@@ -54,7 +53,11 @@ let () =
   let pad_of name body =
     let i = sym () in
     let raw = loop_n i 4 (set out [| iter i; fixed 0 |] (c 1.0)) in
-    let opt = optimize_scoped ~name ~raw (loop_n i 4 body) in
+    let opt =
+      optimize_scoped
+        ~requests:[ (out, Materialize); (a, Materialize); (b, Materialize) ]
+        ~name ~raw (loop_n i 4 body)
+    in
     (opt, [ Sched.Pad { axis = i; to_multiple_of = 8 } ])
   in
   let opt_st, sched_st = pad_of "pad_st" (seq staged (mk_tile_mma ())) in
@@ -75,17 +78,31 @@ let () =
   and z = node ~dims:[| 4; 4 |] "coal_z"
   and ls_tn = node ~dims:[| 4; 4 |] "coal_ls"
   and out = node ~dims:[| 4; 4 |] "coal_out" in
-  List.iter [ x; y; z; ls_tn; out ] ~f:materialize;
   let coalesce_of name build =
     let o = sym () and i = sym () in
     let raw = loop_n o 4 (loop_n i 4 (set out [| iter o; iter i |] (get x [| iter o; iter i |]))) in
-    let opt = optimize_scoped ~name ~raw (loop_n o 4 (loop_n i 4 (build o i))) in
+    let opt =
+      optimize_scoped
+        ~requests:
+          [
+            (x, Materialize);
+            (y, Materialize);
+            (z, Materialize);
+            (ls_tn, Materialize);
+            (out, Materialize);
+          ]
+        ~name ~raw
+        (loop_n o 4 (loop_n i 4 (build o i)))
+    in
     let op, _ = Sched.coalesce ~outer:o ~inner:i in
     (opt, [ op ])
   in
   let mk_scan o =
-    let state = node ~dims:[| 1 |] "coal_state" in
-    virtualize state;
+    let state =
+      node
+        ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" })
+        ~dims:[| 1 |] "coal_state"
+    in
     let c0 = carry ~init:(c 0.0) state in
     scan ~upto:1 o ~carried:[ c0 ] (set_next c0 (prev c0))
   in
@@ -257,13 +274,16 @@ let () =
 let () =
   let open Ll_test in
   let acc = node "fe_acc" and out = node "fe_out" and x = node "fe_x" in
-  List.iter [ acc; out; x ] ~f:materialize;
   let fuse_seq name mk_body =
     let i = sym () and ti = sym () in
     let red = loop_n i 4 (mk_body i) in
     let tail = loop_n ti 4 (set out [| iter ti |] (add (get acc [| iter ti |]) (c 1.0))) in
     let raw = seq (loop_n i 4 (set acc [| iter i |] (get x [| iter i |]))) tail in
-    let opt = optimize_scoped ~name ~raw (seq red tail) in
+    let opt =
+      optimize_scoped
+        ~requests:[ (acc, Materialize); (out, Materialize); (x, Materialize) ]
+        ~name ~raw (seq red tail)
+    in
     (opt, [ Sched.Fuse_epilogue { target = acc; shared = false } ])
   in
   let dyn_write i =
@@ -291,9 +311,7 @@ let () =
 let () =
   let open Ll_test in
   let acc = node ~dims:[| 1 |] "priv_acc" and x = node "priv_x" in
-  List.iter [ acc; x ] ~f:materialize;
   let state = node ~dims:[| 1 |] "priv_state" in
-  virtualize state;
   let priv_copies name mk_pair =
     let k = sym () and s = sym () in
     let c0 = carry ~init:(c 0.0) state in
@@ -307,7 +325,11 @@ let () =
     let raw =
       loop_n k 4 (set acc [| fixed 0 |] (add (get acc [| fixed 0 |]) (get x [| iter k |])))
     in
-    let opt = optimize_scoped ~name ~raw (mk_pair ~with_scan ~no_acc) in
+    let opt =
+      optimize_scoped
+        ~requests:[ (acc, Materialize); (x, Materialize); (state, Require_virtual) ]
+        ~name ~raw (mk_pair ~with_scan ~no_acc)
+    in
     (opt, [ Sched.privatize ~accum_prec:Fn.id ~target:acc ~over:k ])
   in
   let opt_sn, sch_sn = priv_copies "priv_sn" (fun ~with_scan ~no_acc -> seq with_scan no_acc) in
@@ -321,11 +343,15 @@ let () =
 let () =
   let open Ll_test in
   let src = node "stg_src" and out = node "stg_out" in
-  List.iter [ src; out ] ~f:materialize;
   let stage_seq name mk_body =
     let i = sym () in
     let raw = loop_n i 4 (set out [| iter i |] (get src [| iter i |])) in
-    let opt = optimize_scoped ~name ~raw (loop_n i 4 (mk_body i)) in
+    let opt =
+      optimize_scoped
+        ~requests:[ (src, Materialize); (out, Materialize) ]
+        ~name ~raw
+        (loop_n i 4 (mk_body i))
+    in
     (opt, [ Sched.stage ~source:src ~tile_loops:[ i ] () ])
   in
   let write_src i = set src [| iter i |] (c 1.0) in
@@ -348,13 +374,14 @@ let () =
 let () =
   let open Ll_test in
   let y = node "sr_y" and x = node ~dims:[| 4; 8 |] "sr_x" in
-  List.iter [ y; x ] ~f:materialize;
   let k = sym () and i = sym () in
   let inner_cell_llc =
     loop_n k 8
       (loop_n i 4 (set y [| iter i |] (add (get y [| iter i |]) (get x [| iter i; iter k |]))))
   in
-  let opt_ic = optimize ~name:"sr_inner_cell" inner_cell_llc in
+  let opt_ic =
+    optimize ~requests:[ (y, Materialize); (x, Materialize) ] ~name:"sr_inner_cell" inner_cell_llc
+  in
   let sr_ic, _, _, _ = Sched.split_reduce ~axis:k ~target:y ~num_blocks:2 in
   p "Split_reduce inner-cell obstruction returns typed Error naming Swap remedy"
     (has_sub ~sub:"Swap it outside" (Sched.apply_classified [ sr_ic ] opt_ic)
@@ -362,7 +389,6 @@ let () =
   p "split_reduce_hoist extracts the exact offending inner symbol from Result without raising"
     (List.equal Idx.equal_symbol (Sched.split_reduce_hoist opt_ic sr_ic) [ i ]);
   let y2 = node ~dims:[| 2; 2 |] "sr_y2" and x2 = node ~dims:[| 2; 2; 8 |] "sr_x2" in
-  List.iter [ y2; x2 ] ~f:materialize;
   let o2 = sym () and k2 = sym () and j2 = sym () in
   let dup_llc =
     loop_n o2 2
@@ -376,7 +402,7 @@ let () =
     Sched.or_raise_transform
       (Sched.apply_classified
          [ Sched.Unroll { axis = j2; materialize = true } ]
-         (optimize ~name:"sr_dup" dup_llc))
+         (optimize ~requests:[ (y2, Materialize); (x2, Materialize) ] ~name:"sr_dup" dup_llc))
   in
   let sr_dup, _, _, _ = Sched.split_reduce ~axis:k2 ~target:y2 ~num_blocks:2 in
   p "ordinary Split_reduce refusal (duplicate copies) returns typed Error naming 2 copies"
@@ -389,9 +415,13 @@ let () =
 let () =
   let open Ll_test in
   let acc = node "ch_acc" and x = node "ch_x" in
-  List.iter [ acc; x ] ~f:materialize;
   let i = sym () in
-  let opt = optimize ~name:"chain_sc" (loop_n i 4 (set acc [| iter i |] (get x [| iter i |]))) in
+  let opt =
+    optimize
+      ~requests:[ (acc, Materialize); (x, Materialize) ]
+      ~name:"chain_sc"
+      (loop_n i 4 (set acc [| iter i |] (get x [| iter i |])))
+  in
   let refusing = Sched.Fuse_epilogue { target = acc; shared = false } in
   let benign = Sched.Retype { axis = i; ty = LL.Serial } in
   let dispatched = ref 0 in

@@ -67,13 +67,14 @@ let n = 4
 let run_logged ?ctx ~first_id ~label () =
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk (label ^ "_src") and x = mk label in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i n (Ll_test.set_at x at (Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.)))
   in
-  let o = Ll_test.optimize ~materialized:[ a; x ] ~name:label llc in
+  let o =
+    Ll_test.optimize ~requests:[ (a, Materialize); (x, Materialize); (x, Observe) ] ~name:label llc
+  in
   let av = Array.init n ~f:Float.of_int in
   Utils.capture_stdout_logs (fun () ->
       let ctx, _routine =

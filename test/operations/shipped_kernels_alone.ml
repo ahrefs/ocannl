@@ -67,10 +67,9 @@ let () =
    would emit a reference to an undeclared pointer. *)
 let () =
   let tn = (Ll_test.node_factory ~first_id:9950 ~dims:[| 1 |] ()) "sk_staged" in
-  Ll_test.materialize tn;
   let cell = [| Ll_test.fixed 0 |] in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ tn ] ~name:"sk_staged"
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored tn) ~name:"sk_staged"
       ~raw:(Ll_test.set tn cell (Ir.Low_level.Constant 9.0))
       (* Staged text is emitted verbatim, so it spells the node as the dialect emits it
          (gh-ocannl-1338: [t_sk_staged] on a GPU backend). *)

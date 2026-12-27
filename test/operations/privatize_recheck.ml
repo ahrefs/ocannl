@@ -170,8 +170,6 @@ let node = Ll_test.node_factory ~prec:bf16 ~first_id:14000 ~dims:[| 1 |] ()
 
 let build_rst name =
   let acc = node (name ^ "_acc") and x = node ~dims:[| 2; 2; 2 |] (name ^ "_x") in
-  Ll_test.materialize acc;
-  Ll_test.materialize x;
   let r = Ll_test.sym () and s = Ll_test.sym () and t = Ll_test.sym () in
   let c0 = [| Ll_test.fixed 0 |] in
   let raw =
@@ -181,15 +179,18 @@ let build_rst name =
             (Ll_test.set acc c0
                (bin Ir.Ops.Add (Ll_test.get acc c0) (Ll_test.get x [| it r; it s; it t |])))))
   in
-  (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, acc, x, r, s, t)
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (acc, Observe); (x, Materialize) ] ~name raw,
+    acc,
+    x,
+    r,
+    s,
+    t )
 
 (* [r { s { u { t { acc[0] += x[r, s, u, t] } } } }] with [s] of extent 1: the materializing
    [Unroll] of [s] leaves the [u] loop inside the minted scope, and a [Stage] of [x] over [t] is
    anchored at [u], so its loads would go in [u]'s body. *)
 let build_rsut name =
   let acc = node (name ^ "_acc") and x = node ~dims:[| 2; 1; 2; 2 |] (name ^ "_x") in
-  Ll_test.materialize acc;
-  Ll_test.materialize x;
   let r = Ll_test.sym () and s = Ll_test.sym () and u = Ll_test.sym () and t = Ll_test.sym () in
   let c0 = [| Ll_test.fixed 0 |] in
   let raw =
@@ -200,7 +201,12 @@ let build_rsut name =
                (Ll_test.set acc c0
                   (bin Ir.Ops.Add (Ll_test.get acc c0) (Ll_test.get x [| it r; it s; it u; it t |]))))))
   in
-  (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, acc, x, r, s, t)
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (acc, Observe); (x, Materialize) ] ~name raw,
+    acc,
+    x,
+    r,
+    s,
+    t )
 
 (* f32 accumulators, so a [Privatize] tile is at storage precision, not wide: [r { i { acc[i] +=
    x[r, i] } }] (the cell mentions the inner loop [i]) and [i { r { acc[i] += x[i, r] } }] (the
@@ -209,8 +215,6 @@ let node32 = Ll_test.node_factory ~prec:Ir.Ops.single ~first_id:14300 ~dims:[| 2
 
 let build_f32 name ~inner_mentioned =
   let acc = node32 (name ^ "_acc") and x = node32 ~dims:[| 2; 2 |] (name ^ "_x") in
-  Ll_test.materialize acc;
-  Ll_test.materialize x;
   let r = Ll_test.sym () and i = Ll_test.sym () in
   let update =
     Ll_test.set acc
@@ -225,7 +229,10 @@ let build_f32 name ~inner_mentioned =
     if inner_mentioned then Ll_test.loop_n r 2 (Ll_test.loop_n i 2 update)
     else Ll_test.loop_n i 2 (Ll_test.loop_n r 2 update)
   in
-  (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, acc, r, i)
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (acc, Observe); (x, Materialize) ] ~name raw,
+    acc,
+    r,
+    i )
 
 let stage_over x t =
   Sched.Stage
@@ -424,8 +431,6 @@ let node2 = Ll_test.node_factory ~prec:bf16 ~first_id:14100 ~dims:[| 2 |] ()
 (* [i { k { acc[i] += x[i, k] } }], localized at [k]. *)
 let build_ik name =
   let acc = node2 (name ^ "_acc") and x = node2 ~dims:[| 2; 4 |] (name ^ "_x") in
-  Ll_test.materialize acc;
-  Ll_test.materialize x;
   let i = Ll_test.sym () and k = Ll_test.sym () in
   let raw =
     Ll_test.loop_n i 2
@@ -434,13 +439,15 @@ let build_ik name =
             [| it i |]
             (bin Ir.Ops.Add (Ll_test.get acc [| it i |]) (Ll_test.get x [| it i; it k |]))))
   in
-  (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, acc, x, i, k)
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (acc, Observe); (x, Materialize) ] ~name raw,
+    acc,
+    x,
+    i,
+    k )
 
 (* [i { k { m { acc[i] += x[i, k, m] } } }], localized at [k]. *)
 let build_ikm name =
   let acc = node2 (name ^ "_acc") and x = node2 ~dims:[| 2; 2; 2 |] (name ^ "_x") in
-  Ll_test.materialize acc;
-  Ll_test.materialize x;
   let i = Ll_test.sym () and k = Ll_test.sym () and m = Ll_test.sym () in
   let raw =
     Ll_test.loop_n i 2
@@ -450,7 +457,12 @@ let build_ikm name =
                [| it i |]
                (bin Ir.Ops.Add (Ll_test.get acc [| it i |]) (Ll_test.get x [| it i; it k; it m |])))))
   in
-  (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, acc, x, i, k, m)
+  ( Ll_test.optimize ~requests:[ (acc, Materialize); (acc, Observe); (x, Materialize) ] ~name raw,
+    acc,
+    x,
+    i,
+    k,
+    m )
 
 let split ~factor axis = Sched.split ~axis ~factor ~outer:LL.Serial ~inner:LL.Serial
 
@@ -626,7 +638,6 @@ let build_ikm_tot name =
   let acc = node_sr (name ^ "_acc")
   and tot = node_sr (name ^ "_tot")
   and x = node_sr ~dims:[| 2; 4; 2 |] (name ^ "_x") in
-  List.iter [ acc; tot; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () and k = Ll_test.sym () and m = Ll_test.sym () in
   let raw =
     Ll_test.loop_n i 2
@@ -644,7 +655,14 @@ let build_ikm_tot name =
                    (Ll_test.get tot [| it i |])
                    (Ll_test.get x [| it i; it k; Ll_test.fixed 0 |])) )))
   in
-  (Ll_test.optimize ~materialized:[ acc; tot; x ] ~name raw, acc, tot, x, m, k)
+  ( Ll_test.optimize
+      ~requests:[ (acc, Materialize); (acc, Observe); (tot, Materialize); (x, Materialize) ]
+      ~name raw,
+    acc,
+    tot,
+    x,
+    m,
+    k )
 
 let exec_tot ~name ~acc ~tot ~x o =
   Ll_test.execute ~name o

@@ -1,6 +1,6 @@
 settled result node survives collections: true
-settled result releases every virtual ancestor node: true
-settled result releases every virtual ancestor precision cell: true
+settled result releases every ancestor node: true
+settled result releases every ancestor precision cell: true
 operand storage remains unsettled: true
 dropped graph releases other value node after closure: true
 operand storage remains unsettled: true

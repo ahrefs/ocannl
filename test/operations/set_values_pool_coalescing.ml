@@ -70,7 +70,6 @@ struct
     check_nodes params;
     let label s = if String.is_empty prefix then s else prefix ^ ": " ^ s in
     let%op sum = List.reduce_exn params ~f:(fun a b -> a + b) in
-    Train.set_materialized sum.Tensor.value;
     let before = AC.snapshot () in
     let ctx = Context.auto () in
     let ctx =
@@ -297,7 +296,6 @@ struct
     p_alli "every surviving upload remains intact after repeated sibling retirement" params
       ~f:(fun k p -> Array.equal Float.equal (Context.get_values ctx p.Tensor.value) (values k));
     let%op sum = List.reduce_exn params ~f:(fun a b -> a + b) in
-    Train.set_materialized sum.Tensor.value;
     let compiled, routine =
       Context.compile ~name:"svpc_tail_sum" ctx (Train.forward sum) Ir.Indexing.Empty
     in

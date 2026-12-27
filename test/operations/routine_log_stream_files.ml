@@ -78,14 +78,15 @@ let () =
     "capture windows leave no descriptor open" (leaked = 0);
   let mk = Ll_test.node_factory ~first_id:1636000 ~dims:[| n |] () in
   let a = mk "rlsf_a" and x = mk "rlsf_x" in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i n (Ll_test.set_at x at (Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.)))
   in
   let name = "rlsf_shift" in
-  let o = Ll_test.optimize ~materialized:[ a; x ] ~name llc in
+  let o =
+    Ll_test.optimize ~requests:[ (a, Materialize); (x, Materialize); (x, Observe) ] ~name llc
+  in
   let computes = "the logged routine computes its values"
   and quiet = "the logged run writes nothing to stdout"
   and filed = "the logged run's lines reach its stream file" in

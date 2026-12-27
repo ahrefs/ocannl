@@ -64,17 +64,12 @@ let scope_ids_of_tn ~(tn : Tn.t) (llc : LL.t) =
 
 let next_id = ref 26860
 
-let mk_raw_node ~prec ~dims name =
+let mk_node ?kind ~prec ~dims name =
   Int.incr next_id;
-  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string name)
+  Tn.create ?kind (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string name)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()
-
-let mk_node ~prec ~dims name =
-  let tn = mk_raw_node ~prec ~dims name in
-  Ll_test.materialize tn;
-  tn
 
 let declines_illegal_schedule ~sub f =
   match f () with
@@ -98,8 +93,11 @@ let direct_rekey_helper_leg () =
   let target = mk_node ~prec:bf16 ~dims:[| 2; 2 |] "prs_dir_tgt" in
   let tile = mk_node ~prec:single ~dims:[| 2; 2 |] "prs_dir_tile" in
   let other = mk_node ~prec:single ~dims:[| 2; 2 |] "prs_dir_other" in
-  let state = mk_raw_node ~prec:single ~dims:[| 1 |] "prs_dir_state" in
-  Ll_test.virtualize state;
+  let state =
+    mk_node
+      ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" })
+      ~prec:single ~dims:[| 1 |] "prs_dir_state"
+  in
   let base_id = LL.get_scope target in
   let keep_id = LL.get_scope target in
   let rekeyed_id = { base_id with tn = tile } in
@@ -205,7 +203,8 @@ let control_widened_scope_leg () =
             (Ll_test.set acc [| it i |] (add_bf16 (Ll_test.get acc [| it i |]) dyn_read))))
   in
   let opt =
-    Ll_test.optimize_scoped ~materialized:[ acc; table; idx ] ~name:"prs_ctrl" ~raw scoped
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ table; idx ]
+      ~name:"prs_ctrl" ~raw scoped
   in
   let seed =
     [
@@ -268,7 +267,10 @@ let repro_if_cond_in_scope_leg () =
          [| fx 0 |]
          (add_bf16 (Ll_test.get acc [| fx 0 |]) (Ll_test.get x [| it k |])))
   in
-  let opt = Ll_test.optimize_scoped ~materialized:[ acc; x ] ~name:"prs_if" ~raw scoped in
+  let opt =
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ x ] ~name:"prs_if" ~raw
+      scoped
+  in
   let seed = [ (acc, [| 1.0 |]); (x, [| 2.0; 4.0 |]) ] in
   let serial =
     Ll_test.execute ~name:"prs_if_ser" opt ~seed ~read:[ acc ] |> List.hd_exn |> Array.to_list
@@ -320,7 +322,10 @@ let repro_get_dynamic_in_scope_leg () =
             [| fx 0 |]
             (add_bf16 (Ll_test.get acc [| fx 0 |]) (Ll_test.get table [| it k |]))))
   in
-  let opt = Ll_test.optimize_scoped ~materialized:[ acc; table ] ~name:"prs_gd" ~raw scoped in
+  let opt =
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ table ] ~name:"prs_gd"
+      ~raw scoped
+  in
   (* 4 steps: acc=0 -> +table[0]=1 -> +table[1]=2 -> +table[3]=2 -> +table[5]=2 => 7. *)
   let seed = [ (acc, [| 0.0 |]); (table, [| 1.0; 2.0; 0.0; 2.0; 0.0; 2.0; 0.0; 0.0 |]) ] in
   let serial =
@@ -444,8 +449,12 @@ let repro_sibling_reads_leg () =
          (Ll_test.set side [| it k |] (Ll_test.get x [| it k; fx 0 |])))
   in
   let opt_exec =
-    Ll_test.optimize_scoped ~materialized:[ acc; x; side ] ~name:"prs_sib_exec" ~raw:raw_exec
-      scoped_exec
+    Ll_test.optimize_scoped
+      ~requests:
+        [
+          (acc, Materialize); (acc, Observe); (x, Materialize); (side, Materialize); (side, Observe);
+        ]
+      ~name:"prs_sib_exec" ~raw:raw_exec scoped_exec
   in
   let seed = [ (acc, [| 1.0 |]); (x, [| 1.0; 2.0; 3.0; 4.0 |]); (side, [| 0.0; 0.0 |]) ] in
   let ser_exec =
@@ -490,8 +499,11 @@ let refused_positions_leg () =
   let x = mk_node ~prec:bf16 ~dims:[| 2 |] "prs_ref_x" in
   let k = Ll_test.sym () and s = Ll_test.sym () in
   let base_id = LL.get_scope acc in
-  let state = mk_raw_node ~prec:single ~dims:[| 1 |] "prs_ref_state" in
-  Ll_test.virtualize state;
+  let state =
+    mk_node
+      ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" })
+      ~prec:single ~dims:[| 1 |] "prs_ref_state"
+  in
   let carried = Ll_test.carry ~init:(LL.Constant 0.0) state in
   let scan_llc =
     Ll_test.loop_n k 2

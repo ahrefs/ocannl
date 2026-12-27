@@ -842,10 +842,10 @@ let () =
      and computes the exact reference. *)
   let seg_a = TDSL.ndarray values ~label:[ "rfi_seg_a" ] ~output_dims:[ 4 ] () in
   let%op seg_mid = relu seg_a in
-  Train.set_materialized seg_mid.Tensor.value;
   let%op seg_out = seg_mid + 1. in
-  Train.set_materialized seg_out.Tensor.value;
-  let seg_comp = Train.forward seg_out in
+  let seg_comp =
+    Train.forward seg_out |> Ir.Assignments.with_requests [ (seg_mid.Tensor.value, Materialize) ]
+  in
   let two_segments (o : Ir.Low_level.optimized) =
     let stmts =
       List.filter (Ir.Low_level.flat_lines [ o.llc ]) ~f:(function
