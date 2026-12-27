@@ -111,13 +111,30 @@ let () =
      (match result with
      | [ LL.Set _; LL.Zero_out a1; LL.Workgroup_barrier; LL.Set _ ] -> Tn.equal a1 a
      | _ -> false));
-  (* Why a compile must sink what it is handed exactly once (gh-ocannl-3012): of two zeros with one
-     next reader, each application moves the one that is not already beside it. *)
-  (let once = sunk [ LL.Zero_out a; LL.Zero_out b; set c (Ll_test.add (get a) (get b)) ] in
-   let zeros lines = List.filter_map lines ~f:(function LL.Zero_out tn -> Some tn | _ -> None) in
-   p "sink: a second application reorders two zeros that share a reader"
-     (List.equal Ir.Tnode.equal (zeros once) [ b; a ]
-     && List.equal Ir.Tnode.equal (zeros (sunk once)) [ a; b ]));
+  let same x y = Sexp.equal (LL.sexp_of_t x) (LL.sexp_of_t y) in
+  let check label lines expected =
+    let once = LL.sink_zero_outs (LL.unflat_lines lines) in
+    p ("sink: " ^ label) (same once (LL.unflat_lines expected));
+    p ("sink: idempotent for " ^ label) (same once (LL.sink_zero_outs once))
+  in
+  let za = LL.Zero_out a and zb = LL.Zero_out b and zc = LL.Zero_out c in
+  let other = set c (LL.Constant 1.) in
+  let use_a = set c (get a) and use_b = set c (get b) in
+  let both = set c (Ll_test.add (get a) (get b)) in
+  let all = set c (Ll_test.add (get c) (Ll_test.add (get a) (get b))) in
+  let shared = [ za; zb; both ] in
+  check "two zeros in source order at a shared reader" shared shared;
+  let triple = [ za; zb; zc; all ] in
+  check "three zeros in source order at a shared reader" triple triple;
+  let use_ac = set a (Ll_test.add (get a) (get c)) in
+  check "interleaved readers" [ za; zb; zc; use_ac; use_b ] [ za; zc; use_ac; zb; use_b ];
+  check "repeated zero of one node" [ za; za; other; use_a ] [ other; za; za; use_a ];
+  check "shared barrier"
+    [ za; other; zb; LL.Workgroup_barrier ]
+    [ other; za; zb; LL.Workgroup_barrier ];
+  check "unread zero" [ za; other; use_b ] [ za; other; use_b ];
+  let loop = Ll_test.loop_n (Ll_test.sym ()) 2 use_a in
+  check "first read in a loop" [ za; other; loop ] [ other; za; loop ];
   (let i = Ll_test.sym () in
    let loop_barrier = Ll_test.loop_n i 2 LL.Workgroup_barrier in
    let result = sunk [ LL.Zero_out a; set c (LL.Constant 1.); loop_barrier; set a (get c) ] in
@@ -147,6 +164,32 @@ let () =
   let result = sunk [ LL.Zero_out a; set c (LL.Constant 1.); set b (get c) ] in
   p "sink: never-reaccessed zero stays in place"
     (match result with LL.Zero_out a1 :: _ -> Tn.equal a1 a | _ -> false)
+
+(* Even an idempotent sink would move this zero on its first application. *)
+let () =
+  let module LL = Ir.Low_level in
+  let open Ll_test in
+  let node = node_factory ~first_id:309900 ~dims:[| 1 |] () in
+  let a = node "written_a" and b = node "written_b" and c = node "written_c" in
+  let idx = [| Ir.Indexing.Fixed_idx 0 |] in
+  let raw = LL.unflat_lines [ LL.Zero_out a; set c idx (LL.Constant 1.); set b idx (get a idx) ] in
+  let name = "alias_as_written" in
+  let lowered = optimize_scoped ~requests:(List.concat_map [ a; b; c ] ~f:stored) ~name ~raw raw in
+  let ctx = Context.auto () in
+  let received = ref None in
+  let kernels_transform (o : LL.optimized) =
+    received := Some o.llc;
+    LL.Scheduled.whole o
+  in
+  Utils.with_stated_config
+    [ ("buffer_aliasing", "true") ]
+    (fun () ->
+      ignore
+        (Context.compile_lowered ~kernels_transform ctx (Context.lowering_as_written ~name lowered)
+          : Context.code));
+  Context.release ctx;
+  p "sink: as-written transform receives the original zero before the unrelated set"
+    (Option.exists !received ~f:(fun llc -> Sexp.equal (LL.sexp_of_t raw) (LL.sexp_of_t llc)))
 
 (* Observe would exclude these intermediates from reuse, so both planners see the same unobserved
    nodes. Only a dedicated buffer reaches the authorization check. *)

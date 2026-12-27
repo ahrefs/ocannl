@@ -1373,17 +1373,13 @@ let volatility_field (summary : Ir.C_syntax.volatility_summary) =
     if List.is_empty targets then base
     else Printf.sprintf "%s [%s]" base (String.concat ~sep:", " targets)
 
-(** Compile a single already-scheduled segment as written, keeping its exact statement order even
-    when [buffer_aliasing] runs [Backends.maybe_sink_zeros] on the transform input (gh-ocannl-3081).
-    All other fields of the compiled record come from the transform input. Used by both
-    {!time_segments} (reconstructed pre-elision segments) and {!compile_shipped_kernel} (shipped
-    post-elision segments). *)
+(** An as-written lowering preserves the segment's zeros. Supply an identity transform too, since
+    omitting the transform would run the default scheduler again. *)
 let compile_scheduled_segment ~ctx ~bindings ~name (seg : Ir.Low_level.optimized) =
   let provenance = Ir.Schedule_outcome.User_schedule in
   Result.bind
     (Context.compile_lowered_outcome
-       ~lowered_transform:(fun o ->
-         Ok (Ir.Low_level.Scheduled.whole { o with Ir.Low_level.llc = seg.Ir.Low_level.llc }))
+       ~lowered_transform:(fun o -> Ok (Ir.Low_level.Scheduled.whole o))
        ~provenance ctx
        (Context.lowering_as_written ~name ~bindings seg))
     ~f:(Context.link_outcome ~provenance)
@@ -1425,8 +1421,7 @@ let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~
           (List.map (writes_of pre.LL.llc) ~f:(fun tn ->
                Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
       in
-      (* The full step already owns its fragments in [ctx]. Compile just this segment, keeping its
-         scheduled order even when buffer aliasing sinks zeros on the way to the transform. *)
+      (* The full step already owns its fragments in [ctx]. Compile just this segment. *)
       let compile () =
         compile_scheduled_segment ~ctx ~bindings ~name:(Printf.sprintf "bench_segment_%d" i) post
       in

@@ -30,9 +30,9 @@
    handed is still the base's code ([Context.rebase_lowering]), which every reader of the lowering
    consults: that compile and the same candidate's in the search lineage agree on their inputs,
    alias candidates, live spans, planned allocation and output. It runs under [buffer_aliasing], on
-   a routine whose zeros a second sinking would reorder: a compile sinks what it is handed, so the
-   base must be handed over unsunk. A warm call then finds the winner under the blind lowering's
-   key, which names the sunk form the cold call stored it under.
+   a routine with two zeros sharing a reader. The compile receives the unsunk base and sinking again
+   leaves the transform input unchanged. A warm call then finds the winner under the blind
+   lowering's key, which names the sunk form the cold call stored it under.
 
    Every value is a multiple of 1/4 small enough that any summation order computes it exactly, so
    outputs are compared bit for bit. *)
@@ -262,7 +262,8 @@ let () =
     (Array.equal Float.equal twin.output reference)
 
 (* The cross-lineage search, on a gather of ids of its own that nothing has uploaded. [zero_a] and
-   [zero_b] are zeroed together ahead of the one statement that reads both. *)
+   [zero_b] must sink across the unrelated forward computation to reach their shared reader.
+   Starting them there would leave the sunk and unsunk forms indistinguishable. *)
 let ids = Nn_blocks.class_ids_of_int_list ~label:"lrd_cross_ids" (List.init tokens ~f:id_of)
 let node_name tn = Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn)
 let vector label = NTDSL.term ~label:[ label ] ~input_dims:[] ~output_dims:[ embed ] ()
@@ -293,7 +294,7 @@ let () =
       result =: step_2 + bias]
   in
   let comp =
-    Ir.Assignments.sequence [ forward; zero zero_a; zero zero_b; tail ]
+    Ir.Assignments.sequence [ zero zero_a; zero zero_b; forward; tail ]
     |> Ir.Assignments.with_requests
          [
            (bias.Tensor.value, Ir.Tnode.Materialize);
@@ -353,10 +354,13 @@ let () =
   p_all
     "cross-lineage: every compile, the winner's included, was handed the base's code and records"
     o.handed ~f:is_base;
-  p "cross-lineage: sinking the base's zeros a second time would give other code"
-    (not (String.equal (llc (sink base)) (llc (sink (sink base)))));
+  let sunk = sink base in
+  p "cross-lineage: sinking the base's zeros changes the code"
+    (not (String.equal (llc base) (llc sunk)));
+  p "cross-lineage: sinking the base's zeros a second time preserves the code"
+    (String.equal (llc sunk) (llc (sink sunk)));
   p_all "cross-lineage: every transform received the base's code with its zeros sunk once"
-    o.received ~f:(fun opt -> String.equal (llc opt) (llc (sink base)));
+    o.received ~f:(fun opt -> String.equal (llc opt) (llc sunk));
   (* The same candidate twice: compiled in the search lineage from the held lowering, and shipped
      into the caller's. *)
   let (shipped_from, shipped), searched = winner_links o crowned in

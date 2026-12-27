@@ -1932,10 +1932,12 @@ val sink_zero_outs : t -> t
     [Staged_compilation] (opaque accesses), or any statement containing a [Workgroup_barrier] or
     [Tile_mma] ({!contains_barrier}: workgroup-scoped synchronization or cooperative matrix
     operations, top-level or nested in a loop, guard, scan or scope); multiple [Zero_out]s sunk to
-    the same statement keep their original order. A [Zero_out] with no later access of the node and
-    no later barrier (e.g. an export initializing the node for later routines) stays in place; if a
-    barrier follows with no access, it sinks to just before that barrier. Apply to whole-routine
-    code BEFORE scheduling/fission, so segment cuts and cross-nest merges see the sunk order. *)
+    the same statement keep their original order, including one already adjacent. Repeated zeros of
+    one node move together when the later zero sinks, making the pass idempotent. A [Zero_out] with
+    no later access of the node and no later barrier (e.g. an export initializing the node for later
+    routines) stays in place; if a barrier follows with no access, it sinks to just before that
+    barrier. Apply to whole-routine code BEFORE scheduling/fission, so segment cuts and cross-nest
+    merges see the sunk order. *)
 
 include module type of struct
     include Ll_print
