@@ -149,7 +149,14 @@ let () =
       match
         ( float_field f "took_s",
           Option.all
-            [ phase "lower_s"; phase "transform_s"; phase "codegen_s"; device; phase "link_s" ] )
+            [
+              phase "lower_s";
+              phase "floor_s";
+              phase "transform_s";
+              phase "codegen_s";
+              device;
+              phase "link_s";
+            ] )
       with
       | Some wall, Some phases ->
           List.for_all phases ~f:(fun x -> Float.(x >= -0.001))
