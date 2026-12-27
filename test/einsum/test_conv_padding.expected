@@ -101,28 +101,13 @@ Input: single prec 6+3x6+3x1
 
 Testing backprop for conv2d with stride=2 and use_padding=true...
 Input shape: 6x6x1
-Kernel size: 3x3
+Kernel size: 5x5
 Stride: 2
 use_padding: true
 out_channels: 4
-Backprop completed successfully!
-HERE: test/einsum/test_conv_padding.ml:124:21
-┌────────────────────────┐
-│[18]: =>_loss shape 0:1 │
-│┌┬──────────┐           │
-│││axis 0    │           │
-│├┼──────────┤           │
-│││ -1.67e+2 │           │
-│└┴──────────┘           │
-└────────────────────────┘
-┌─────────────────────────────────────┐
-│[18]: =>_loss shape 0:1  grad_=>_loss│
-│┌┬──────┐                            │
-│││axis 0│                            │
-│├┼──────┤                            │
-│││ 1.00 │                            │
-│└┴──────┘                            │
-└─────────────────────────────────────┘
+padded convolution bias gradient counts every output position: true
+padded convolution kernel gradient sums in-image strided input cells: true
+padded convolution loss agrees with the host oracle: true
 Testing conv2d with stride=2 and use_padding=false...
 Input shape: 9x9x1
 Kernel size: 3x3
@@ -130,7 +115,7 @@ Stride: 2
 use_padding: false
 out_channels: 4
 Expected output spatial dims: 4x4 ((9-3)/2 + 1)
-HERE: test/einsum/test_conv_padding.ml:154:21
+HERE: test/einsum/test_conv_padding.ml:204:21
 ┌──────────────────────────────────────────────┐
 │[16]: +_conv2d_test_conv shape 0:4,1:4,2:4    │
 │┌──────┬─────────────────────────────────────┐│
