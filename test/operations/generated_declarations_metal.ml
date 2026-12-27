@@ -74,7 +74,10 @@ let () =
     ~body:[] 2 "non-integer Metal buffer index is refused";
   refuses
     ~params:[ "[[buffer(3)]] device float* ptr" ]
-    ~body:[] 2 "Metal attribute before a declarator is refused"
+    ~body:[] 2 "Metal attribute before a declarator is refused";
+  refuses ~params:[ "void" ]
+    ~body:[ "[[buffer(3)]] device float* ptr;" ]
+    5 "leading Metal attribute in a kernel body is refused"
 
 let () =
   let source =
@@ -121,11 +124,10 @@ let () =
       let static_params =
         List.map routine.bindings ~f:(fun (s, _) -> Idx.symbol_ident s.static_symbol)
       in
+      let max_pools = Option.value_exn (Context.hardware_limits routine.context).max_bound_pools in
       let expected =
-        (* The current pooled Metal ABI has 16 slab bindings and the slot table even for two nodes.
-           The launch-index spelling comes from the linked routine itself. *)
         static_params
-        @ List.init 16 ~f:(fun i -> "__pool" ^ Int.to_string i)
+        @ List.init max_pools ~f:(fun i -> "__pool" ^ Int.to_string i)
         @ [ "__pool_slots" ]
         @ [ "gid"; "lid"; "ocannl_simdgroup"; "ocannl_simd_lane" ]
       in

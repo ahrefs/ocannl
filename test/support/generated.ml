@@ -802,8 +802,11 @@ let declared_arrays source =
     pool-pointer prologue, threadgroup arrays and ordinary narrow-float locals. A Metal declarator
     may end in one of [ [[buffer(N)]] ] (decimal digits only), [ [[threadgroup_position_in_grid]] ],
     [ [[thread_position_in_threadgroup]] ], [ [[simdgroup_index_in_threadgroup]] ], or
-    [ [[thread_index_in_simdgroup]] ]. A different attribute, or one before the declarator, is
-    unrecognized. CUDA/HIP-specific forms and general C++ declarators are outside this allowlist.
+    [ [[thread_index_in_simdgroup]] ]. Other trailing attributes of this syntax are unrecognized, as
+    are attributes at the start of a parameter or body statement. The body reader identifies
+    declarations by the statement starts described above. A general C++ local such as
+    [vec<half, 4> v;] can look like an expression to that reader. The Metal additions cover the
+    emitter's forms only.
 
     Also unrecognized, as a declaration this reading cannot classify: a second declarator; a
     function declaration; [struct] / [union] / [enum]; a GNU statement expression [({ ... })]; a
@@ -1101,7 +1104,9 @@ let rec drop_groups = function
       drop_groups (snd (split_paren rest))
   | toks -> toks
 
-(* The single declarator of a declaration whose specifiers are already dropped. *)
+(* The identifier of a single declarator after removing its specifiers, or [None] for a form outside
+   the allowlist. [~with_init] admits [= ...]. [~metal] admits one trailing Metal attribute from the
+   list above. With [~metal], [~parameter] also admits a leading [&]. *)
 let declarator ~metal ~parameter ~with_init toks =
   let rec stars = function
     | (_, Punct '*') :: rest -> stars rest
