@@ -71,10 +71,40 @@ DUNE
   reach_control 'a Sexplib marker even in a comment reaches utils' \
     'if $eager_unchanged && $p eq $eager_manifest' 'if defined $eager_manifest && $p eq $eager_manifest' \
     --referenced-only HEAD -- @consumers/runtest-source @consumers/runtest-linked -- @consumers/runtest-source
+  git_q commit -qm old-marker -- "$eager_dir/dune" || exit 2
   cp "$TMP/eager-dune" "$eager_dir/dune"
+  reach_control 'removing the last Sexplib marker still reaches utils' \
+    'return () if slurp($path)' 'return () if $side eq "new" && slurp($path)' \
+    --referenced-only HEAD -- @consumers/runtest-source @consumers/runtest-linked -- @consumers/runtest-source
+  # Keep each indirection identical across the edit. A changed form would
+  # already reach the directory through the general comparison fallback.
+  : >"$eager_dir/extra.inc"
+  for form in '(include extra.inc)' '(subdir extra (alias (name unused)))'; do
+    cp "$TMP/eager-dune" "$eager_dir/dune"
+    printf '%s\n' "$form" >>"$eager_dir/dune"
+    git_q add arrayjit/lib && git_q commit -qm indirect-manifest || exit 2
+    sed 's/modules ir/modules ir extra/' "$eager_dir/dune" >"$TMP/expanded" &&
+      mv "$TMP/expanded" "$eager_dir/dune" || exit 2
+    reach_control "an unchanged $form keeps the eager dependency" \
+      'return () if $r->{head} eq "include" || $r->{head} eq "subdir"' 'return () if 0' \
+      --referenced-only HEAD -- @consumers/runtest-source @consumers/runtest-uses_ir @consumers/runtest-linked -- \
+      @consumers/runtest-source @consumers/runtest-uses_ir
+  done
+  cp "$TMP/eager-dune" "$eager_dir/dune"
+  git_q commit -qm direct-manifest -- "$eager_dir/dune" || exit 2
   printf '(* reader comment *)\n' >>"$reader"
   affected HEAD
   expect 'a comment in the generator copy keeps both scans' 0 @consumers/runtest-source @consumers/runtest-copy
+  cp "$repo/consumers/dune" "$TMP/glob-dune" &&
+    sed "s|(glob_files ../arrayjit/lib/gen_config_keys/[*].ml)|../arrayjit/lib/gen_config_keys/$reader_module.ml|" \
+      "$TMP/glob-dune" >"$repo/consumers/dune" &&
+    git_q commit -qm explicit-copy-reader -- consumers/dune || exit 2
+  reach_control 'an explicit dependency on the copy keeps linked users' \
+    '&& !grep { $reads{$_}{$eager_copy}' '&& !grep { 0' \
+    HEAD -- @consumers/runtest-source @consumers/runtest-copy @consumers/runtest-linked -- \
+    @consumers/runtest-source @consumers/runtest-copy
+  cp "$TMP/glob-dune" "$repo/consumers/dune" &&
+    git_q commit -qm glob-copy-reader -- consumers/dune || exit 2
   printf 'let read = 2\n' >"$reader"
   reach_control 'a token in the generator copy reaches linked users' \
     'next if $comment_only_module{$p} && ($copied' 'next if $copied || $comment_only_module{$p} && ($copied' \
