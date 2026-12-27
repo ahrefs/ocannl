@@ -2484,9 +2484,11 @@ files.
   (gh-ocannl-2348, `c1a09956da51a3fd7c23d2025441782542cd9226`, rog-nv, `gpt2_mini_train` b8,
   beam 1, zero rounds, search cut after two attempts per placement arm plus any remaining
   mandatory seeds). The [staging#3166 comparison](https://github.com/lukstafi/ocannl-staging/pull/3166)
-  used the same search cutoff on rog-nv. From the timing-only commit `c9804c05e` to `1c7f3bb27`,
-  the CUDA mean floor fell from 38.099 to 7.486 ms per compiled candidate and from 1.3661% to
-  0.2566% of search wall time. The cc means, 2.461 and 2.482 ms, were within observed variation.
+  used the same search cutoff on rog-nv. The timing-only commit `c9804c05e` walked the kernel
+  for each traced-store key. Commit `1c7f3bb27` made one walk of each changed kernel before the
+  rewrite and one after to identify lost buffer accesses. The CUDA mean floor fell from 38.099
+  to 7.486 ms per compiled candidate and from 1.3661% to 0.2566% of search wall time. The cc
+  means, 2.461 and 2.482 ms, were within observed variation.
 - The base compile staying unscheduled is a settled decision, not an oversight (gh-ocannl-552): the
   default pipeline is `maybe_default_schedules` — fission then per-segment annotation, so several
   kernels in general, not one `optimized` to rebase candidates on; every candidate family assumes
