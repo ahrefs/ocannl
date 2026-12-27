@@ -1625,6 +1625,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   upload that directory via `actions/upload-artifact@v4` when the checker step fails, and link
   the uploaded artifact from `$GITHUB_STEP_SUMMARY` (gh-ocannl-2544); `ci_matrix.sh`'s
   `harness-logs` leg pins the step conditions, shared path, artifact naming, and summary link.
+  Each harness's log directory has an `index.tsv` pairing `list`, `full`, and each `alone-N`
+  with its exit status and selection, including `not run` rows for unused `alone-N` names.
   `tools/harness-legs-alone.sh` uses the `/bin/sh` launcher pattern above (gh-ocannl-2401).
   `ci_matrix.sh` checks the workflow supplies every shard once and leaves siblings running
   after a failure. Run it locally, slot-wrapped,

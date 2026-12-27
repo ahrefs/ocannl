@@ -5,6 +5,8 @@
 # --list's stdout. Per-leg output and wording are outside their membership check.
 # The excerpt check matches only the fixture's diagnostic and noise markers
 # in the single failing leg's output.
+# The index check reads three TSV fields and the fixture's list, full and
+# alone-N captures. The .skips sidecars are outside the index.
 # Opposing controls for tools/harness-legs-alone.sh (gh-ocannl-1367): on a
 # fixture repository whose manifest names a gated and an ungated harness, a
 # clean harness passes leg by leg and group by group; a leg that reads what an
@@ -70,7 +72,11 @@ leg_3() {
   else report 0 'three'; fi
 }
 leg_4() {
-  [ "${SELFTERM:-0}" = 0 ] || exit 143
+  if [ "${SELFTERM:-0}" = 1 ]; then
+    # Model an exit that leaves neither a leg name in cleanup nor a RAN footer.
+    harness_leg_running=
+    exit 143
+  fi
   [ "${LITTER:-0}" = 0 ] || : >"$(dirname "$0")/../litter"
   [ "${REWRITE:-0}" = 0 ] || echo rewritten >"$(dirname "$0")/../scribble"
   [ "${EMPTYDIR:-0}" = 0 ] || mkdir -p "$(dirname "$0")/../hollow"
@@ -82,6 +88,7 @@ harness_leg_run '2: two (x.y) reads them #a' leg_2
 harness_leg_run '3: three [z]+ #b' leg_3
 harness_leg_run '4: four #b' leg_4
 [ "${DUP:-0}" = 0 ] || harness_leg_run '4: four #b' leg_4
+if [ "${TAB_NAME:-0}" = 1 ]; then harness_leg_run $'tab\tbackslash\\end #c' leg_1; fi
 if harness_leg 'dot a.c #c'; then dot a.c; fi
 if harness_leg 'dot abc #c'; then dot abc; fi
 finish
@@ -128,7 +135,7 @@ git -C "$fixture" init -q && git -C "$fixture" add -A &&
 subject="$fixture/tools/harness-legs-alone.sh"
 subject_impl="$fixture/tools/harness-legs-alone-impl.sh"
 unset OCANNL_TOOL_HARNESS_STRICT OCANNL_TOOL_HARNESS_SKIP_LEGS LEAK SKIPLEAK SHAREDSKIP RED DUP NEVER BROKEN HOLD \
-  LITTER REWRITE EMPTYDIR SELFTERM DISCOVERY
+  LITTER REWRITE EMPTYDIR SELFTERM DISCOVERY TAB_NAME
 run() { # [subject arguments] -- from an unrelated directory
   rc=0
   (cd "$TMP" && "${SUBJECT:-$subject}" "$@") >"$TMP/out" 2>&1 || rc=$?
@@ -136,6 +143,56 @@ run() { # [subject arguments] -- from an unrelated directory
 has() { grep -qxF -- "$1" "$TMP/out"; }
 refusal_matches() {
   [ "$rc" = 2 ] && grep -qF -- "$reason" "$TMP/out" && ! grep -q 'ALONE' "$TMP/out"
+}
+
+index_matches_captures() { # DIR
+  local dir=$1 capture
+  for capture in "$dir"/list "$dir"/full "$dir"/alone-*; do
+    case $capture in *.skips) continue ;; esac
+    [ ! -f "$capture" ] || printf '%s\n' "${capture##*/}"
+  done | LC_ALL=C sort >"$TMP/captures"
+  # Keep duplicates so cmp catches duplicate rows as well as missing and stray ones.
+  awk -F '\t' '
+    NF != 3 || $3 == "" { exit 1 }
+    $2 == "not run" { next }
+    $2 !~ /^[0-9]+$/ { exit 1 }
+    { print $1 }
+  ' "$dir/index.tsv" >"$TMP/index-names" &&
+    LC_ALL=C sort "$TMP/index-names" >"$TMP/index-sorted" &&
+    cmp -s "$TMP/captures" "$TMP/index-sorted"
+}
+
+leg_index() {
+  local logs=$TMP/index-logs dir
+  dir=$logs/fixtures_gated.sh
+  SELFTERM=1 TAB_NAME=1 run --logs "$logs" fixtures/gated.sh
+  if [ "$rc" = 1 ] && index_matches_captures "$dir" &&
+     grep -qxF $'list\t0\t--list-legs' "$dir/index.tsv" &&
+     grep -qxF $'full\t143\tall' "$dir/index.tsv" &&
+     grep -qxF $'alone-2\t143\t#b' "$dir/index.tsv" &&
+     grep -qxF $'alone-7\t143\t4: four #b' "$dir/index.tsv" &&
+     ! grep -qF '4: four #b' "$dir/alone-7" &&
+     grep -qxF $'alone-8\t0\ttab\\tbackslash\\\\end #c' "$dir/index.tsv"; then
+    report 0 'index covers every capture and records the silent exit and escaped leg name'
+  else report 1 'index covers every capture and records the silent exit and escaped leg name' "exit $rc; $(cat "$dir/index.tsv" 2>/dev/null)"; fi
+
+  logs=$TMP/index-miss
+  dir=$logs/fixtures_gated.sh
+  DUP=1 run --logs "$logs" fixtures/gated.sh
+  if [ "$rc" = 1 ] && index_matches_captures "$dir" &&
+     grep -qxF $'alone-7\tnot run\t4: four #b' "$dir/index.tsv" &&
+     grep -qxF $'alone-8\tnot run\t4: four #b' "$dir/index.tsv" &&
+     [ ! -e "$dir/alone-7" ] && [ ! -e "$dir/alone-8" ]; then
+    report 0 'index records skipped selections at their reserved capture numbers'
+  else report 1 'index records skipped selections at their reserved capture numbers' "exit $rc; $(cat "$dir/index.tsv" 2>/dev/null)"; fi
+
+  logs=$TMP/index-list-only
+  dir=$logs/fixtures_ungated.sh
+  BROKEN=1 run --logs "$logs"
+  if [ "$rc" = 1 ] && index_matches_captures "$dir" &&
+     grep -qxF $'list\t1\t--list-legs' "$dir/index.tsv"; then
+    report 0 'index records a failed listing with no subsequent capture'
+  else report 1 'index records a failed listing with no subsequent capture' "exit $rc; $(cat "$dir/index.tsv" 2>/dev/null)"; fi
 }
 
 leg_isolation() {
@@ -269,8 +326,9 @@ dot abc #c'
 
   # A TERM to the check stops the harness it is running, and waits for it.
   hold="$TMP/hold.pid"
+  interrupted_logs="$TMP/interrupted-logs"
   rm -f "$hold"
-  (cd "$TMP" && exec env HOLD="$hold" "$subject" fixtures/gated.sh) >"$TMP/out" 2>&1 &
+  (cd "$TMP" && exec env HOLD="$hold" "$subject" --logs "$interrupted_logs" fixtures/gated.sh) >"$TMP/out" 2>&1 &
   checker=$!
   for _ in $(seq 100); do [ -s "$hold" ] && break; sleep 0.1; done
   if [ -s "$hold" ]; then
@@ -289,6 +347,9 @@ dot abc #c'
     wait "$checker" 2>/dev/null
     report 1 'TERM to the check stops the running harness first and keeps its status' "the held leg never started: $(cat "$TMP/out")"
   fi
+  if cmp -s "$interrupted_logs/fixtures_gated.sh/index.tsv" <(printf 'list\t0\t--list-legs\n'); then
+    report 0 'index retains the completed listing when TERM interrupts the full run'
+  else report 1 'index retains the completed listing when TERM interrupts the full run'; fi
 
   kept="$(cd "$TMP" && pwd -P)/kept"
   run --logs "$kept" fixtures/gated.sh
@@ -473,6 +534,7 @@ leg_locale() {
 }
 
 harness_leg_run 'leg isolation controls' leg_isolation
+harness_leg_run 'log capture index' leg_index
 harness_leg_run 'shard membership and dealing' leg_shards
 harness_leg_run 'list candidates and shards without running members' leg_list
 harness_leg_run 'unset-locale startup guard' leg_locale
