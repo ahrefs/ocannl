@@ -433,8 +433,8 @@ let check_final_identity ~recorded ~found =
   | Recorded recorded, Recorded found ->
       refused
         (Printf.sprintf
-           "the final identity differs: the schedule gives this program other kernels than the \
-            ones the entry's times were measured on (recorded %s, found %s)"
+           "the final identity differs: the schedule produced other kernels than the ones timed \
+            (recorded %s, found %s)"
            (kernels recorded) (kernels found))
   | Unrecorded, _ | _, Unrecorded ->
       refused

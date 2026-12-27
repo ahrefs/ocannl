@@ -194,6 +194,141 @@ let logged ~reason o =
 let expected program = Scripted_search.untuned ~ctx:(Context.auto ()) program.output program.comp
 let right o program = Array.equal Float.equal o.values (expected program)
 
+(* A cold winner is compiled twice even with the cache disabled. Repeat the pure overwrite
+   computation after the saved schedule has passed its own checks, so the backend really renders
+   extra kernels, with the same values and hardware dispatch. Only the winner compile changes, never
+   the search or a later fallback (gh-ocannl-3096). *)
+let repeat_schedule scheduled =
+  let segments = LL.Scheduled.segments scheduled in
+  LL.Scheduled.build_exn (List.hd_exn segments).optimize_ctx (segments @ segments)
+    ~f:(fun optimize_ctx _ segment -> { segment with LL.optimize_ctx })
+
+let cold_shipment ~deferred ~drift =
+  let armed = ref false and replay = ref None and linked = ref false in
+  let candidates = Hashtbl.create (module String) in
+  let identity code = SC.final_identity ~static_indices:[] (Context.code_segments code) in
+  let module Driver : module type of Autotune.Context_driver = struct
+    include Autotune.Context_driver
+
+    let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
+      let winner = !armed in
+      armed := false;
+      let lowered_transform =
+        if winner && drift then
+          Option.map lowered_transform ~f:(fun transform opt ->
+              Result.map (transform opt) ~f:repeat_schedule)
+        else lowered_transform
+      in
+      let result =
+        Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate
+          ctx lowering
+      in
+      (match (result, candidate) with
+      | Ok code, Some label when winner ->
+          replay := Some (code, Hashtbl.find_exn candidates label, identity code)
+      | _ -> ());
+      result
+
+    let link_outcome ~provenance ?candidate code =
+      (match !replay with
+      | None ->
+          Option.iter candidate ~f:(fun key -> Hashtbl.set candidates ~key ~data:(identity code))
+      | Some (winner, _, _) -> if phys_equal winner code then linked := true);
+      Autotune.Context_driver.link_outcome ~provenance ?candidate code
+  end
+  in
+  let module Search = Autotune.Make (Driver) in
+  let program = crossed () in
+  let reference = expected program in
+  let pools () = Ir.Alloc_census.(live_pools (snapshot ())) in
+  let before = pools () in
+  let delivered = ref None and substituted = ref false and before_compile = ref false in
+  let report r = delivered := Some r in
+  let ship () =
+    let caller = Context.auto () in
+    Scripted_search.owning (fun () -> caller) @@ fun () ->
+    let run (ctx, routine) =
+      Scripted_search.owning (fun () -> ctx) @@ fun () ->
+      Context.get_values (Context.run ctx routine) program.output.Tensor.value
+    in
+    if deferred then (
+      let timing_ctx = Context.auto () in
+      Scripted_search.owning (fun () -> timing_ctx) @@ fun () ->
+      let d =
+        Search.tune_deferred ~timing_ctx ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:"" ~log:false
+          ~progress:false ~report caller program.comp Ir.Indexing.Empty
+      in
+      before_compile := Option.is_some !delivered && not (Search.shipped_substitute d);
+      let shipped = Search.compile_deferred d in
+      substituted := Search.shipped_substitute d;
+      run shipped)
+    else
+      run
+        (Search.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:"" ~log:false ~progress:false
+           ~report caller program.comp Ir.Indexing.Empty)
+  in
+  let (values, record), log =
+    Stderr_capture.capture @@ fun () ->
+    Scripted_search.scripted ~measure @@ fun () ->
+    FI.with_callback
+      (function FI.Autotune_before_winner_replay -> armed := true | _ -> ())
+      ~f:ship
+  in
+  let r = Option.value_exn !delivered in
+  let tag =
+    (if deferred then "deferred across lineages" else "immediate")
+    ^ if drift then " drift" else " control"
+  in
+  p_all2 (tag ^ " computes the reference") values reference ~f:Float.equal;
+  p (tag ^ " leaves no pool after release") (pools () = before);
+  let timed = not (List.is_empty record.windows) in
+  p
+    (tag ^ " only unreadable timing can prevent a crown")
+    (timed
+    || (r.timings_unreadable > 0 && match r.outcome with Searched_untimed -> true | _ -> false));
+  let check what b =
+    gated ~aggregation:`Environment ~when_:timed ~on:"unreadable winner timing" (tag ^ " " ^ what) b
+  in
+  check
+    (if drift then "compiled different kernels" else "reproduced the timed kernels")
+    (Option.exists !replay ~f:(fun (_, timed, found) ->
+         Bool.equal (SC.equal_final_identity timed found) (not drift)));
+  check "links the winner exactly when it matches" (Bool.equal !linked (not drift));
+  let searched =
+    match r.outcome with
+    | Searched -> Float.is_finite r.best_ms && not (String.is_empty r.best_label)
+    | _ -> false
+  in
+  if deferred then
+    check "reports the crown before compilation and exposes the shipment afterwards"
+      (!before_compile && searched && Bool.equal !substituted drift)
+  else if drift then
+    check "reports fallback without a crown"
+      (match r.outcome with
+      | Searched_replay_fallback -> Float.is_inf r.best_ms && String.is_empty r.best_label
+      | _ -> false)
+  else check "reports the searched crown" searched;
+  let warns = String.is_substring log ~substring:"did not replay" in
+  if drift then
+    check "warns with the timed and recompiled identities"
+      (warns
+      && String.is_substring log ~substring:"shipping the untuned default"
+      && String.is_substring log ~substring:differs
+      &&
+      match !replay with
+      | Some (_, SC.Recorded timed, SC.Recorded found) ->
+          String.is_substring log
+            ~substring:
+              ("recorded " ^ String.concat ~sep:"+" timed ^ ", found "
+             ^ String.concat ~sep:"+" found ^ ")")
+      | _ -> false)
+  else check "does not warn" (not warns)
+
+let () =
+  List.iter [ false; true ] ~f:(fun deferred ->
+      cold_shipment ~deferred ~drift:false;
+      cold_shipment ~deferred ~drift:true)
+
 let key ~aliasing program =
   Utils.with_stated_config
     [ ("buffer_aliasing", Bool.to_string aliasing) ]
