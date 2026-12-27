@@ -189,6 +189,7 @@ val contains_if : t -> bool
     {!Ll_ir.scalar_t.Local_scope} bodies). *)
 
 module For_low_level : sig
+  val is_embedded_range_iterator : Indexing.symbol -> scalar_t -> bool
   val cond_mentions_index : scalar_t -> bool
   val axis_index_mentions_symbol : Indexing.symbol -> Indexing.axis_index -> bool
   val checked_loop_width : int -> int -> int option

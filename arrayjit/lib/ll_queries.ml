@@ -764,7 +764,17 @@ let rec cond_mentions_index (s : scalar_t) =
   | Local_scope _ -> false
   | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:cond_mentions_index s
 
+(* task-73617488: true when [expr] is an embedded loop iterator [k] in either plain or unit-affine
+   form. Shared by [match_one_hot_contribution] and [is_one_hot_selector_assignment]. *)
+let is_embedded_range_iterator (k : Indexing.symbol) (expr : scalar_t) : bool =
+  match expr with
+  | Embed_index (Indexing.Iterator k') -> Indexing.equal_symbol k k'
+  | Embed_index (Indexing.Affine { symbols = [ (1, k') ]; offset = 0 }) ->
+      Indexing.equal_symbol k k'
+  | _ -> false
+
 module For_low_level = struct
+  let is_embedded_range_iterator = is_embedded_range_iterator
   let cond_mentions_index = cond_mentions_index
   let axis_index_mentions_symbol = axis_index_mentions_symbol
   let checked_loop_width = checked_loop_width
