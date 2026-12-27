@@ -677,6 +677,19 @@ harness_real_dune() {
 # when the caller's terminal would disable it. Scope it to the fixture command
 # (which may be a function); keep its status and streams unchanged.
 harness_dune_colour() { CLICOLOR_FORCE=1 "$@"; }
+# For readers of Dune's build diagnostics, exercise both layouts explicitly.
+# CI=true inserts an echoed command before the action output or golden diff.
+# Set CI at the executable boundary. On Bash 3.2 a temporary assignment
+# on an enclosing function can survive an unset in a nested function.
+harness_dune_display() { # plain|ci EXECUTABLE [ARG...]
+  local display=$1
+  shift
+  case $display in
+    plain) harness_dune_colour env -u CI "$@" ;;
+    ci) harness_dune_colour env CI=true "$@" ;;
+    *) echo "unknown dune display: $display" >&2; return 2 ;;
+  esac
+}
 # Normalize only at the matching boundary; retain the raw log as evidence.
 harness_plain() { LC_ALL=C sed "s/$(printf '\033')\[[0-9;]*[A-Za-z]//g" "$@"; }
 mutant() { # NAME AWK_PROGRAM [AWK_OPTION...], uses caller's SRC and TMP

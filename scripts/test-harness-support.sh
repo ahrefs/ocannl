@@ -736,6 +736,19 @@ colour_probe() { printf '%s\n' "$CLICOLOR_FORCE"; printf 'diagnostic\n' >&2; ret
     [ "$(cat "$TMP/colour.out")" = 1 ] && [ "$(cat "$TMP/colour.err")" = diagnostic ]
 )
 report $? 'forced dune colour preserves command streams, status and caller setting'
+check_display() ( # DISPLAY EXPECTED-CI
+  local rc=0 caller=${CI-unset}
+  CLICOLOR_FORCE=0
+  harness_dune_display "$1" sh -c '
+    printf "%s %s\n" "${CI-unset}" "$CLICOLOR_FORCE"
+    printf "%s\n" "$1" >&2
+    exit 7
+  ' probe "$1" >"$TMP/display.out" 2>"$TMP/display.err" || rc=$?
+  [ "$rc" = 7 ] && [ "$CLICOLOR_FORCE" = 0 ] && [ "${CI-unset}" = "$caller" ] &&
+    [ "$(cat "$TMP/display.out")" = "$2 1" ] && [ "$(cat "$TMP/display.err")" = "$1" ]
+)
+CI=true check_display plain unset && (unset CI; check_display ci true)
+report $? 'plain and CI dune displays override opposite environments only for the fixture'
 # A scratch directory removed while a leg runs FAILs that leg, by name, and the
 # leg after it gets a directory back (gh-ocannl-2242); without the check (the
 # control) the removing leg passes and the next one fails in its stead.

@@ -288,16 +288,13 @@ DUNE
 printf 'noise from the failing test\n' >"$proj/t/bad.expected"
 printf 'let () = print_string "ok\\n"\n' >"$proj/t/passing.ml"
 printf 'ok\n' >"$proj/t/passing.expected"
-build() { # LOG TARGET...
-  local log=$1
-  shift
-  # CI=true: the display GitHub's runners get, which echoes each failing
-  # command. CLICOLOR_FORCE=1: the colour setup-ocaml exports job-wide, so
-  # dune wraps the `File` headers, the echoed commands and its `Error:` in
-  # escapes there; forced here too, whatever the ambient setting, so a leg's
-  # own read of a raw log sees what CI's does (gh-ocannl-1928: two legs that
-  # read their log unstripped passed locally and failed in CI).
-  (cd "$proj" && CI=true harness_dune_colour dune build --root . "$@") >"$log" 2>&1
+# GitHub's display includes commands. The claims and golden legs also read
+# the same failures without them. Keep setup-ocaml's colour in both logs.
+build() { build_display ci "$@"; }
+build_display() { # DISPLAY LOG TARGET...
+  local display=$1 log=$2
+  shift 2
+  (cd "$proj" && harness_dune_display "$display" dune build --root . "$@") >"$log" 2>&1
 }
 first_two='Failed dune rules (1), in the order dune reported them:
   t/dune:6-17  (rule) target bad.actual'
@@ -591,6 +588,16 @@ if harness_leg 'a failing claim is quoted under its rule #dune'; then
      [[ $ann == '::error file=r/dune,line=1,endLine=5,title=Failed dune rule::r/dune:1-5  (rule) alias runtest-claims -- ran: '*"'cat claims.out; exit 1') -- FAIL: claim 1: the gradient is finite | FAIL: claim 3: the arena is released | FAIL: claim 4: two runs agree | (3 more such lines)" ]]; then
     report 0 '--github carries the quoted claims into the annotation'
   else report 1 '--github carries the quoted claims into the annotation' "exit $rc; $out"; fi
+  # Without the command, the first output line itself is the detail.
+  build_display plain "$TMP/claims-plain.log" --force @r/runtest-claims; brc=$?
+  out=$(cd "$proj" && subject "$TMP/claims-plain.log" 2>&1); rc=$?
+  want="$claims_want
+      checking 7 claims
+$claims_quoted
+      (3 more such lines)"
+  if [ "$brc" = 1 ] && [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
+    report 0 'plain display keeps the first output line and quoted claims'
+  else report 1 'plain display keeps the first output line and quoted claims' "build exit $brc, exit $rc; $out"; fi
 fi
 if harness_leg 'a Python AssertionError is quoted under its rule #dune'; then
   out=$(cd "$proj" && subject "$TMP/orchestrate.log" 2>&1); rc=$?
@@ -617,6 +624,11 @@ if harness_leg 'a scan'"'"'s FAIL: line is quoted under its golden #dune'; then
      harness_plain "$TMP/scan.log" | grep -q '^-canary held: the scan reads FAIL: markers$'; then
     report 0 'a scan'"'"'s FAIL: line is quoted under its golden'
   else report 1 'a scan'"'"'s FAIL: line is quoted under its golden' "build exit $scan_brc, exit $rc; $out"; fi
+  build_display plain "$TMP/scan-plain.log" --force @r/runtest-scan; brc=$?
+  out=$(cd "$proj" && subject "$TMP/scan-plain.log" 2>&1); rc=$?
+  if [ "$brc" = 1 ] && [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
+    report 0 'plain display quotes the same added line without an echoed diff command'
+  else report 1 'plain display quotes the same added line without an echoed diff command' "build exit $brc, exit $rc; $out"; fi
   # The negative control: reading the whole diff quotes its context line and the line it removes.
   if mut=$(mutant no-diff-filter '{ sub(/^  if \(qdiff\) \{.*$/, "  # diff filter removed") } 1'); then
     out=$(cd "$proj" && bash "$mut" "$TMP/scan.log" 2>&1); rc=$?
