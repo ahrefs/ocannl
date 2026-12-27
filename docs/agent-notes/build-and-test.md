@@ -4780,13 +4780,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `Backends.Add_device`; `test/operations/async_launch_bindings` pins it). One golden serves all five
   backends again. Before splitting, get a run-to-run repeat of the diverging member: a stable
   divergence can be a backend fact, a moving one never is.
-- Pinning output no claim can replace is the other half of that decision. The gh-ocannl-725 rule
-  relocates a device-produced float to stderr only when a stdout claim can be written that FAILS on
-  a wrong value, and no cheap claim over sampled text does — "non-empty, from the training alphabet,
-  properly terminated" passes on an untrained model sampling gibberish, while the name-likeness of
-  `holern`/`cern` is the legible canary that the model learned name structure. So `transformer_names`
-  keeps its three names pinned, and the burden falls where it belongs: on the backends being
-  deterministic and agreeing.
+- A sampled string can expose device rounding when a draw falls close to a cumulative probability
+  boundary. In `transformer_names`, cc on Linux and macOS produced different names after a change
+  in the sampling stream (gh-ocannl-3119). Check the distance to the nearest boundary against
+  observed cross-backend shifts before pinning sampled text. The three sets of draws in staging#3157
+  each had a close draw, so the names and margins go to stderr. Nonempty strings of letters within
+  the length limit can come from untrained weights. To check learning through the inference routine,
+  the test also scores known next tokens from the first training batch, excluding padding. Mean
+  cross-entropy must be nonnegative and beat uniform prediction by at least one bit per token.
 - Every per-backend golden family covers the backend vocabulary derived from
   `Backends.all_of_backend`; `backend_golden_family_scan` derives active family templates from the
   dune rules that read `ocannl_backend.txt`, relates them to the expected-file census, and fails

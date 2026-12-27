@@ -1641,11 +1641,11 @@ files.
   (`collect_factors` looks at flanks only, so `4,4,..w..` counts as settled). A refuted GLB is
   absent, not an error (gh-ocannl-1961), except its trailing flank: it bounds the row's last axes
   at any rank, so a row that must take axes reads it (gh-ocannl-2035, `refuted_flank`), a draw
-  filling it and a fixed total taking it when it holds the total. The bound itself was true: `pointdiv`'s `grad_asn` builds `-1 *. t1 /. (t2 **. 2)` on the primal, a pointwise result
-  over both operands, so dividing `h, w, ..c..` by `..c..` bounds the statistic by a spatial row.
-  A fresh evaluation never meets that GLB: its bound stays between variables, and stage 2 discharges
-  `Total_elems` with no GLB. A compile before training hides both, as the rows arrive solved.
-  `batch_norm_closure` pins it; a leaf closes rows at once, a result only bounds them, so test both.
+  filling it and a fixed total taking it when it holds the total. In gh-ocannl-1955 the old `pointdiv` gradient formed a
+  pointwise tensor over both primals, so dividing `h, w, ..c..` by `..c..` bounded the statistic by a
+  spatial row. The separate operand projections of gh-ocannl-3119 remove that source of the bound.
+  `batch_norm_closure` still checks fresh training with both leaves and operation results (a leaf
+  closes rows at once, a result only bounds them). It no longer pins that particular GLB.
 - On an open-operand deficit, record the zero rank edge from the template variable to the
   operand immediately (gh-ocannl-2976). Equal total lengths justify that edge even when
   the two splits differ. Waiting for a retry can lose the fact when the operand grows, and

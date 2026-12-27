@@ -159,21 +159,45 @@ open struct
 end
 
 let rec pointdiv ?spec ?(capture_dims = []) ?grad_spec t1 t2 : Tensor.op_fun =
-  let module NTDSL = struct
-    include Initial_NTDSL
-
-    module O = struct
-      include NDO_before_div
-
-      let ( /. ) t1 t2 = pointdiv ~grad_spec:Tensor.Prohibit_grad t1 t2 ()
-    end
-  end in
+  let module NTDSL = NTDSL_before_div in
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:+ v1 / v2 in
-  (* We cannot use g in a tensor expression since it's an array, so we keep it to the left
-     (RHS1). *)
-  let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections =
-    g1 =+ g / v2;
-    g2 =+ g * (-1 *. t1 /. (t2 **. 2))
+  let grad_asn ~t ~g ~t1 ~t2 ~projections =
+    let temporary label shape =
+      let tmp = NTDSL.term ~label:[ label ] () in
+      Shape.infer_equal tmp.shape shape;
+      (* A raw assignment does not link precisions. Follow the quotient even if its precision will
+         only be settled by a later consumer. *)
+      Tn.update_infer_prec tmp.value t.Tensor.value.storage_prec;
+      tmp
+    in
+    let%cd numerator ~projections = g1 =+ g / v2 in
+    let denominator =
+      match (t2.Tensor.diff, spec) with
+      | None, _ -> Asgns.empty_comp
+      | Some _, None ->
+          (* Reuse the quotient to avoid overflowing 1/y². A derived tensor keeps the result's batch
+             row open during inference. The rank-zero sign adds no output axis. *)
+          let minus_one =
+            NTDSL.term ~fetch_op:(Constant (-1.)) ~batch_dims:[] ~input_dims:[] ~output_dims:[] ()
+          in
+          let negated = NTDSL.O.(minus_one *. t2) in
+          let slope_lhs = pointdiv ~grad_spec:Tensor.Prohibit_grad t negated () in
+          let%cd update ~projections = g2 =+ g * slope_lhs in
+          update ~projections
+      | Some _, Some _ ->
+          (* A spec may reduce the quotient. Form x * (1/y²) before multiplying by g so a large
+             upstream gradient cannot overflow an intermediate g * (x/y). In FP32, 1/y² overflows
+             below |y| ≈ 2^-64, whereas the old y² rounded to zero below about 2^-75. *)
+          let inverse_rhs2 = temporary "inverse_rhs2" t2.shape in
+          let inverse_square_rhs2 = temporary "inverse_square_rhs2" t2.shape in
+          let%cd update ~projections =
+            inverse_rhs2 =: recip t2 ~logic:".";
+            inverse_square_rhs2 =: inverse_rhs2 / t2 ~logic:".";
+            g2 =- mul3 v1 inverse_square_rhs2 g
+          in
+          update ~projections
+    in
+    Asgns.sequence [ numerator ~projections; denominator ]
   in
 
   Tensor.binop

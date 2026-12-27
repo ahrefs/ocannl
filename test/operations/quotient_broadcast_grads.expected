@@ -1,0 +1,61 @@
+FP32 scalar over vector: true
+FP32 fewer axes, gradient of x: true
+FP32 fewer axes, gradient of y: true
+FP32 small divisor, gradient of x: true
+FP32 small divisor, gradient of y: true
+FP32 large upstream denominator: true
+FP32 singleton axis, gradient of x: true
+FP32 singleton axis, gradient of y: true
+FP32 two-way, gradient of x: true
+FP32 two-way, gradient of y: true
+FP32 full numerator, gradient of x: true
+FP32 full numerator, gradient of y: true
+FP32 shared divisor, gradient of x: true
+FP32 shared divisor, gradient of y: true
+FP32 transposed, gradient of x: true
+FP32 transposed, gradient of y: true
+FP32 full reduction denominator: true
+FP32 batch reduction denominator: true
+FP32 row reduction denominator: true
+FP32 diagonal denominator: true
+FP32 batch-only denominator: true
+FP32 power before broadcast: true
+FP32 sin before broadcast: true
+FP32 cos before broadcast: true
+FP32 log2 before broadcast: true
+FP32 exp2 before broadcast: true
+FP32 sqrt before broadcast: true
+FP32 recip before broadcast: true
+FP32 recip_sqrt before broadcast: true
+FP32 tanh before broadcast: true
+FP64 scalar over vector: true
+FP64 fewer axes, gradient of x: true
+FP64 fewer axes, gradient of y: true
+FP64 small divisor, gradient of x: true
+FP64 small divisor, gradient of y: true
+FP64 specified small divisor, gradient of x: true
+FP64 specified small divisor, gradient of y: true
+FP64 singleton axis, gradient of x: true
+FP64 singleton axis, gradient of y: true
+FP64 two-way, gradient of x: true
+FP64 two-way, gradient of y: true
+FP64 full numerator, gradient of x: true
+FP64 full numerator, gradient of y: true
+FP64 shared divisor, gradient of x: true
+FP64 shared divisor, gradient of y: true
+FP64 transposed, gradient of x: true
+FP64 transposed, gradient of y: true
+FP64 full reduction denominator: true
+FP64 batch reduction denominator: true
+FP64 row reduction denominator: true
+FP64 diagonal denominator: true
+FP64 batch-only denominator: true
+FP64 power before broadcast: true
+FP64 sin before broadcast: true
+FP64 cos before broadcast: true
+FP64 log2 before broadcast: true
+FP64 exp2 before broadcast: true
+FP64 sqrt before broadcast: true
+FP64 recip before broadcast: true
+FP64 recip_sqrt before broadcast: true
+FP64 tanh before broadcast: true

@@ -195,6 +195,14 @@ files.
   counted `Session` cell's `Session.set` or call `Session.note_mutation`, or a failure after it will
   not taint. An operation that knows its accumulation up-front
   (`Tensor.raw_accum`) creates the step directly.
+- A tensor expression inside a `%cd` assignment has just one projection slot. In the denominator
+  gradient of `pointdiv`, combining both primals in that expression read the broadcast quotient
+  factor at the numerator's indices (gh-ocannl-3119). Divide the forward quotient by the
+  denominator using their separate projections. Under `~spec` the result may already be a sum.
+  Accumulate `x * (1/y²) * g` directly at the denominator projection, with the upstream
+  gradient last. This also handles several contracted row variables and skips unused cells
+  on a diagonal. Link temporary precision explicitly to the quotient
+  (`test/operations/quotient_broadcast_grads.ml`).
 - Per-(result, reduced-position) facts in `%cd` grad code belong in a product-space intermediate
   (`*_pspace` suffix): its shape unifies with `Shape.product_space_shape` (result rows +
   contracted axes appended; fixed-index axes pinned to 1 — pinned projection means never a

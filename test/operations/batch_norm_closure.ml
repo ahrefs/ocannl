@@ -7,15 +7,15 @@ module Row = Ocannl.Row
 module Nn = Ocannl.Nn_blocks
 
 (* gh-ocannl-1955: [batch_norm2d] with a [train_step] closes in a fresh session, on an input whose
-   rows no earlier compile has closed. Compiling an evaluation pass first hid both failures this
-   pins, so every leg here starts from a reinitialized session and goes straight to training:
+   rows no earlier compile has closed. An evaluation pass first hid the failure, so each leg starts
+   from a reinitialized session and goes straight to training.
 
-   - [h, w, ..c.. = ..a.., d1, d2, d3], the spec against an operation's result, whose row is open on
-   the left. The overlap of the flanks waits for the rank, and the equation must not meanwhile read
-   the remainder of one side as the value of the other's row variable. - A statistic [..c..] is used
-   by a tensor over [h, w, ..c..]: true as a bound, impossible as a value, so the statistic's row
-   must not close to it. On 3x4 feature maps with 12 channels the use site's axes divide the channel
-   total, so the total alone would not have refused it.
+   In [h, w, ..c.. = ..a.., d1, d2, d3] the overlap of the flanks waits for the rank. The equation
+   must not meanwhile read the remainder of one side as the other's row variable.
+
+   Before gh-ocannl-3119 the mixed pointwise expression in [pointdiv]'s gradient also bounded the
+   statistic [..c..] by a spatial row [h, w, ..c..]. These legs still check fresh training but no
+   longer exercise rejection of that bound as a solution.
 
    [input] says what "sized" means: a leaf closes the row at once, a result only bounds it. *)
 
@@ -101,14 +101,7 @@ let () =
 let () =
   List.iter inputs ~f:(fun (name, input) ->
       List.iter
-        [
-          (* The use site's axes exceed the channel total, *)
-          (4, 4, 4);
-          (* divide it, *)
-          (3, 4, 12);
-          (* and equal it. *)
-          (2, 2, 4);
-        ]
+        [ (4, 4, 4); (3, 4, 12); (2, 2, 4) ]
         ~f:(fun (h, w, channels) ->
           let title = Printf.sprintf "conv_bn_relu, %dx%d to %d channels on %s" h w channels name in
           Verdict.case title (fun () ->
