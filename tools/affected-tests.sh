@@ -509,7 +509,10 @@
 #     Simple copy/mode commands, heredoc output paths and paths with no
 #     following argument contribute no verb. No expansion, alias tracking or
 #     interpretation of generated code.
-#     Other loads and direct names of the siblings always count.
+#     Other loads and direct names of the siblings always count. A verb
+#     used only by a driver the harness names but does not load is outside
+#     its program. Name the verb in the harness or declare the sibling
+#     with `# affected-reads:`.
 #   - Text names a path when a maximal run of `[A-Za-z0-9_./-]` in it (trailing
 #     dots dropped), or a part of that run after one of its slashes, is the
 #     path itself (one holding a `/` or a `.`), its basename (one holding a
