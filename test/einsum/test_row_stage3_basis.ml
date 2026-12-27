@@ -1202,6 +1202,125 @@ let () =
         ~minimum:6 "7(default)";
       indexed ~first ~marked:false ~label:"unmarked [x]" ~prefix:`None ~lo:5 ~hi:8 ~minimum:6
         "6(default)");
+  (* gh-ocannl-3133: install minima and totals separately, then expose the bound graph. Only
+     ordinary closure and propagation should remain after the joint default. *)
+  let bound ?(sites = []) v d_min =
+    Row.Dim_constr { d = Var v; constr = At_least_dim { d_min; sites }; origin }
+  in
+  let link res opnd =
+    Row.Dim_ineq { res = Var res; opnd = Var opnd; from_ = Sexp.List []; origin }
+  in
+  let axis v = closed_row ~dims:[ Var v ] () in
+  let shape r = Row.Shape_row (r, origin) in
+  let total r lo hi = Row.Rows_constr { r; constr = range_constr lo hi; origin } in
+  let solve first minima totals rest =
+    let a, b = if first then (minima, totals) else (totals, minima) in
+    let cs, env = Row.solve_inequalities ~stage:Stage1 a Row.empty_env in
+    let cs, env = Row.solve_inequalities ~stage:Stage1 (b @ cs) env in
+    let cs, env = Row.solve_inequalities ~stage:Stage5 (rest @ cs) env in
+    Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env
+  in
+  List.iter [ true; false ] ~f:(fun first ->
+      let order = if first then "index first" else "range first" in
+      let joint label left lo hi right_lo right_hi expected =
+        let x = Row.get_var () and y = Row.get_var () and v = Row.get_var () in
+        List.iter [ x; y ] ~f:Row.add_resolve_at_use_dim;
+        let rx = closed_row ~dims:(left @ [ Row.Var x ]) () in
+        let totals = [ total (One_row rx) lo hi; total (One_row (axis y)) right_lo right_hi ] in
+        let check =
+          match
+            solve first
+              [ bound v 6 ]
+              totals
+              [ link v x; link v y; shape rx; shape (axis y); shape (axis v) ]
+          with
+          | [], env ->
+              Option.exists expected ~f:(fun n ->
+                  List.equal String.equal (List.map [ x; y; v ] ~f:(dim_str env)) [ n; n; n ])
+          | exception Row.Shape_error (msg, _) ->
+              Option.is_none expected
+              && String.is_substring msg ~substring:"at least 6"
+              && String.is_substring msg ~substring:"5..8"
+              && String.is_substring msg ~substring:"9..12"
+              && String.is_substring msg ~substring:"Specify compatible draw sizes"
+          | _ -> false
+        in
+        pf "%s, %s" label order check
+      in
+      joint "independent 9..12 draws take 12" [] 9 12 9 12 (Some "12(default)");
+      joint "19..22 over [2; x] intersects 9..12 at 10..11 and takes 11"
+        [ dim_default 2 ]
+        19 22 9 12 (Some "11(default)");
+      joint "incompatible draws explain the minimum, ranges and remedy" [] 5 8 9 12 None;
+      let direct lo hi =
+        let x = Row.get_var () and b = Row.get_row_var () and i = Row.get_row_var () in
+        Row.add_resolve_at_use_dim x;
+        let open_axis u kind =
+          Row.add_resolve_at_use u;
+          { (open_row u) with prov = Row.provenance ~sh_id:3133 ~kind }
+        in
+        let batch = open_axis b `Batch and input = open_axis i `Input in
+        let output = axis x in
+        let cs, env =
+          solve first
+            [ bound x 6 ]
+            [ total (Three_rows (batch, output, input)) lo hi ]
+            (List.map [ batch; output; input ] ~f:shape)
+        in
+        p_empty ~over:[ b; i ] (Printf.sprintf "direct draw of %d closes fully, %s" hi order) cs;
+        pf "bare batch and input close empty with output %d, %s" hi order
+          (String.equal (dim_str env x) (Printf.sprintf "%d(default)" hi)
+          && String.equal (row_dims_str env b) "[]"
+          && String.equal (row_dims_str env i) "[]")
+      in
+      direct 5 8;
+      direct 9 12;
+      let x = Row.get_var () and b = Row.get_row_var () and i = Row.get_row_var () in
+      Row.add_resolve_at_use_dim x;
+      List.iter [ b; i ] ~f:Row.add_resolve_at_use;
+      let batch = open_row b and input = open_row i in
+      let cs, env =
+        solve first
+          [ bound x 6 ]
+          [ total (Three_rows (batch, axis x, input)) 9 12 ]
+          (Row.Row_ineq { res = closed_row ~dims:[ dim_default 2 ] (); opnd = batch; origin }
+          :: List.map [ batch; axis x; input ] ~f:shape)
+      in
+      p_empty ~over:[ b; i ] (Printf.sprintf "bounded batch closes fully, %s" order) cs;
+      pf "bounded batch keeps [2] by [6], %s" order
+        (String.equal (dim_str env x) "6(default)"
+        && String.equal (row_dims_str env b) "[2(default)]"
+        && String.equal (row_dims_str env i) "[]");
+      let reader ?(branch = false) label demand expected =
+        let x = Row.get_var ()
+        and v = Row.get_var ()
+        and m = Row.get_var ()
+        and w = Row.get_var () in
+        Row.add_resolve_at_use_dim x;
+        let sites : Row.fixed_index_site list = [ { spec = "5 => 0"; kind = `Output } ] in
+        let cs, env =
+          solve first (bound ~sites v 6 :: demand w)
+            [ total (One_row (axis x)) 5 8 ]
+            ([ link v x; link m (if branch then x else v); link w m ]
+            @ List.map [ x; v; m; w ] ~f:(fun d -> shape (axis d)))
+        in
+        p_empty ~over:[ x; v; m; w ]
+          (Printf.sprintf "extra reader %s closes fully, %s" label order)
+          cs;
+        pf "extra reader %s, %s" label order
+          (List.equal String.equal
+             (List.map [ x; v; m; w ] ~f:(dim_str env))
+             [ expected; expected; expected; expected ])
+      in
+      reader ~branch:true "on an unsized branch follows 8" (fun _ -> []) "8(default)";
+      reader "inherits the minimum through two links and follows 8" (fun _ -> []) "8(default)";
+      reader "with a distant use-site bound takes 7"
+        (fun w ->
+          [ Row.Dim_ineq { res = dim_default 7; opnd = Var w; from_ = Sexp.List []; origin } ])
+        "7(default)";
+      reader "with a separate minimum keeps 6"
+        (fun w -> [ bound ~sites:[ { spec = "|5 => 0"; kind = `Output } ] w 6 ])
+        "6(default)");
   (* Both minima close in the same pass. Maximising only the draw breaks the broadcast inequality
      even though both minima fit. *)
   Verdict.case "draw and separately indexed result" (fun () ->
