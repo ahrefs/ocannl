@@ -582,3 +582,156 @@ let () =
                  && not (String.is_substring msg ~substring:"same blocks")));
           pf "%s: separate bits fill nine distinct cells" name (run `Separate);
           pf "%s: three shared blocks fill nine distinct cells" name (run `Fits)))
+
+let closed_counters ?stated ~separate ~reverse (n1, prec1) (n2, prec2) =
+  Tensor.unsafe_reinitialize ();
+  let bits ?output_dims () =
+    let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
+    TDSL.threefry4x32 ~spec:Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
+  in
+  let shared = bits ?output_dims:stated () in
+  let second_bits = if separate then bits () else shared in
+  let draw bits label n prec =
+    let u =
+      TDSL.uint4x32_to_prec_uniform bits ~label:[ label ] ~batch_dims:[ n ] ~input_dims:[]
+        ~output_dims:[] ()
+    in
+    Ir.Tnode.update_prec u.Tensor.value prec;
+    u
+  in
+  let first () = draw shared "first_draw" n1 prec1 in
+  let second () = draw second_bits "second_draw" n2 prec2 in
+  let u, v =
+    if reverse then
+      let v = second () in
+      (first (), v)
+    else
+      let u = first () in
+      (u, second ())
+  in
+  Shape.finish_inference ();
+  [ dims u; dims v; dims shared; dims second_bits ]
+
+let packed_total counter r origin : Row.constraint_ =
+  let coeff = Utils.safe_lazy "four cells per block" (fun () -> 4) in
+  let constr : Row.row_constraint =
+    Total_elems
+      {
+        numerator = Strided_var { coeff; var = counter; denom = 1; round_up = true };
+        divided_by = [];
+        keep_axis = false;
+      }
+  in
+  Rows_constr { r = One_row r; constr; origin }
+
+let known_batch n : Row.t =
+  {
+    beg_dims = [];
+    dims = [ Row.get_default_dim ~d:n () ];
+    bcast = Broadcastable;
+    prov = Row.empty_provenance;
+  }
+
+(* Give Stage 1 the row equality of an einsum operand. It closes the open batch and contributes the
+   consumer's origin ahead of the packed total's own origin. *)
+let batch_closed_by_consumer ~reverse =
+  Tensor.unsafe_reinitialize ();
+  let counter = Row.get_var () in
+  let inferred = { (known_batch 9) with dims = []; bcast = Row_var (Row.get_row_var ()) } in
+  let draw_origin lhs_name : Row.constraint_origin list =
+    [
+      {
+        lhs_name;
+        lhs_kind = `Batch;
+        rhs_name = "bits";
+        rhs_kind = `Output;
+        operation = Some Row.packed_draw_total_operation;
+      };
+    ]
+  in
+  let first = packed_total counter (known_batch 4) (draw_origin "first_draw") in
+  let second = packed_total counter inferred (draw_origin "second_draw") in
+  let consumer =
+    Row.Row_eq
+      {
+        r1 = known_batch 9;
+        r2 = inferred;
+        origin =
+          [
+            {
+              lhs_name = "a|; a| => |";
+              lhs_kind = `Batch;
+              rhs_name = "second_draw";
+              rhs_kind = `Batch;
+              operation = Some "Broadcast ARGUMENT 1";
+            };
+          ];
+      }
+  in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      (if reverse then [ second; consumer; first ] else [ first; second; consumer ])
+      Row.empty_env
+  in
+  Row.solve_inequalities ~stage:Stage2 pending env
+
+let () =
+  let refused f = match f () with exception Row.Shape_error (msg, _) -> Some msg | _ -> None in
+  let single = Ir.Ops.single and double = Ir.Ops.double in
+  let origin_cap = Utils.registered_int ~arg_name:"max_shape_error_origins" in
+  List.iter [ false; true ] ~f:(fun reverse ->
+      let name = if reverse then "second draw first" else "first draw first" in
+      Verdict.case name @@ fun () ->
+      let run = closed_counters ~reverse in
+      let check ?(consumer = false) msg count1 count2 label =
+        let has substring = Option.exists msg ~f:(String.is_substring ~substring) in
+        let demand ?(need_origin = 1) draw blocks =
+          if need_origin <= origin_cap then has (draw ^ " needs " ^ blocks ^ ".")
+          else
+            let suffix = " needs " ^ blocks ^ "." in
+            (has ("One draw" ^ suffix) || has ("The other draw" ^ suffix)) && not (has draw)
+        in
+        pf "%s: %s are refused" name label (Option.is_some msg);
+        pf "%s: %s identify both block demands and the remedies" name label
+          (has "same blocks" && has "shared counter" && demand "first_draw" count1
+          && demand ~need_origin:(if consumer then 2 else 1) "second_draw" count2
+          && (not (has "Draw a|; a| => |"))
+          && has "Use separate bits or match the block counts"
+          && has "same size and precision")
+      in
+      let closed first second = refused (fun () -> run ~separate:false first second) in
+      check (closed (4, single) (9, single)) "1 block" "3 blocks" "four and nine singles";
+      check ~consumer:true
+        (refused (fun () -> batch_closed_by_consumer ~reverse))
+        "1 block" "3 blocks" "four singles and an einsum-sized draw";
+      check (closed (9, single) (9, double)) "3 blocks" "5 blocks" "nine singles and nine doubles";
+      pf "%s: nine and twelve singles share three blocks" name
+        (List.equal (List.equal Int.equal)
+           (run ~separate:false (9, single) (12, single))
+           [ [ 9 ]; [ 12 ]; [ 3 ]; [ 3 ] ]);
+      pf "%s: separate bits keep both stated draw sizes" name
+        (List.equal (List.equal Int.equal)
+           (run ~separate:true (4, single) (9, single))
+           [ [ 4 ]; [ 9 ]; [ 1 ]; [ 3 ] ]);
+      pf "%s: a stated block count keeps the range diagnostic" name
+        (Option.equal String.equal
+           (refused (fun () -> run ~stated:[ 1 ] ~separate:false (4, single) (9, single)))
+           (Some "Total_elems range constraint: no total in 1..4 is a multiple of 9")));
+  let mismatch =
+    refused (fun () ->
+        let counter = Row.get_var () in
+        (* Both totals emit their witnesses before the ordinary equation independently fixes the
+           counter at one block. The matching integer alone must not identify a draw. *)
+        let ordinary =
+          Row.Dim_eq { d1 = Var counter; d2 = Row.get_default_dim ~d:1 (); origin = [] }
+        in
+        Row.solve_inequalities ~stage:Stage2
+          [
+            packed_total counter (known_batch 4) [];
+            packed_total counter (known_batch 9) [];
+            ordinary;
+          ]
+          Row.empty_env)
+  in
+  p "an ordinary dimension equation keeps the mismatch diagnostic"
+    (Option.equal String.equal mismatch (Some "solved dimensions for axis: mismatch"))

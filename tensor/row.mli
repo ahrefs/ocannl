@@ -266,6 +266,9 @@ type constraint_origin = {
 }
 [@@deriving sexp_of]
 
+val packed_draw_total_operation : string
+(** The operation label on a packed draw's own total-element origin. *)
+
 val param_origin_rhs : string
 (** Sentinel [rhs_name] on {!constraint_origin} entries that mark a parameter terminal, recognized
     by the solver's uncapped parameter provenance tracking (gh-ocannl-2680). *)
