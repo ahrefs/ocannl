@@ -50,6 +50,13 @@ and proc_mentions_symbol (s : Indexing.symbol) (llc : t) : bool =
 let checked_loop_width lo hi =
   Option.bind (Indexing.Checked.Int.sub hi lo) ~f:(Indexing.Checked.Int.add 1)
 
+let loop_trip_count lo hi = if hi < lo then Some 0 else checked_loop_width lo hi
+
+let loop_trip_count_exn lo hi =
+  match loop_trip_count lo hi with
+  | Some n -> n
+  | None -> invalid_arg "loop trip count exceeds the integer range"
+
 (* The alpha-equivalence comparators of {!cse_equal_scalar} (documented there), over one set of
    renaming maps: a fresh call compares one pair of trees. Shared with the stored-template
    supersession of {!check_and_store_virtual} (gh-ocannl-1653), which compares statements. *)

@@ -188,6 +188,12 @@ val contains_if : t -> bool
 (** Whether [llc] contains an {!Ll_ir.t.If} conditional statement (including inside nested
     {!Ll_ir.scalar_t.Local_scope} bodies). *)
 
+val loop_trip_count : int -> int -> int option
+(** Zero for any reversed bounds, [None] for a live loop too wide for an int. *)
+
+val loop_trip_count_exn : int -> int -> int
+(** As {!loop_trip_count}, raising [Invalid_argument] on overflow during rendering. *)
+
 module For_low_level : sig
   val is_embedded_range_iterator : Indexing.symbol -> scalar_t -> bool
   val cond_mentions_index : scalar_t -> bool

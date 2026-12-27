@@ -205,6 +205,7 @@ type warp_reduce_violation =
       residency : Ops.prec;
     }
   | Warp_reduce_debug_logging of { index : Indexing.symbol }
+  | Warp_reduce_width_overflow of { index : Indexing.symbol }
   | Warp_reduce_dead_level of { index : Indexing.symbol }
   | Warp_reduce_rng_widened of {
       index : Indexing.symbol;
@@ -242,6 +243,9 @@ let warp_reduce_violation_message ?(site = "Schedule.Validated") (v : warp_reduc
             %s)"
            (Ops.prec_string store_prec) (Ops.prec_string residency))
   | Warp_reduce_debug_logging { index } -> detail index "debug_log_from_routines to be disabled"
+  | Warp_reduce_width_overflow { index } ->
+      site ^ ": Workgroup_reduce loop " ^ Indexing.symbol_ident index
+      ^ " trip count exceeds the integer range"
   | Warp_reduce_dead_level { index } ->
       detail index "a live extent (the level is dead: to_ < from_)"
   | Warp_reduce_rng_widened { index; store_prec; residency } ->
@@ -306,7 +310,12 @@ let decide_warp_reduce ~(facts : Device_description.legality_facts)
     ~(dominating_guards : Low_level.scalar_arg list)
     ~(inserted_collectives : Low_level.inserted_collective list Lazy.t) ~(index : Indexing.symbol)
     ~from_ ~to_ (body : Low_level.t) : warp_reduce_decision =
-  let extent = to_ - from_ + 1 in
+  let ( let* ) width f =
+    match width with
+    | None -> Wr_violation (Warp_reduce_width_overflow { index })
+    | Some extent -> f extent
+  in
+  let* extent = Low_level.loop_trip_count from_ to_ in
   if
     Option.is_some
       (Low_level.lane_all_reduce_local ~reassociable:Online_softmax.reassociable_local ~index
