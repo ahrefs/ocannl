@@ -9032,10 +9032,14 @@ let indexed_totals ?(closes_empty = fun _ -> false) env totals =
 
 (* A range sizes only an operand of the indexed axis. A result outside the operand chain may follow
    it, but any independent demand on that branch vetoes the guess. *)
-let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env) totals v d_min =
+let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env)
+    ?(remember = fun _ _ -> ()) totals v d_min =
   let component = if List.is_empty totals then dim_var_set_empty else bound_component env [ v ] in
   let touching = List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem component)) in
-  if List.is_empty touching then d_min
+  if List.is_empty touching then (
+    (* Starting at a reachable member can only visit a subset of this component. *)
+    remember component None;
+    d_min)
   else
     let operands = operands_of v in
     let can_extend = Option.exists held ~f:(fun held -> Set.are_disjoint component held) in
@@ -9063,9 +9067,17 @@ let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env) tot
       | _ -> false
     in
     let independent = supplied_by operands && Set.for_all component ~f:free in
+    (* Once [free] succeeds, every other minimum in this component has the same size and sees
+       exactly the same totals. A veto need not travel backwards through a directed GLB link, so
+       never share one. *)
+    let choose hi =
+      let d = Int.max d_min hi in
+      if can_extend then remember component (Some d);
+      d
+    in
     match (independent, Option.all (List.map touching ~f:snd)) with
     | true, Some [ (_, hi, closed) ] when (closed && Set.equal component operands) || can_extend ->
-        Int.max d_min hi
+        choose hi
     | true, Some (_ :: _ :: _ as ranges) when can_extend ->
         let ranges = List.map ranges ~f:(fun (lo, hi, _) -> (lo, hi)) in
         let lo, hi =
@@ -9074,7 +9086,7 @@ let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env) tot
         in
         (* Only blame disagreement between individually feasible draws. The total's own check
            explains a short capacity or an impossible factor, and a unit may broadcast. *)
-        if lo <= hi then Int.max d_min hi
+        if lo <= hi then choose hi
         else if List.exists ranges ~f:(fun (l, h) -> l > h || l <= 1) then d_min
         else
           let windows =
@@ -9626,6 +9638,10 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
     in
     (* A propagated minimum can make every reader inspect every other reader. They all see this same
        environment until we submit the fixed equations. *)
+    let decisions = Hashtbl.create (module Dim_var) in
+    let remember component choice =
+      Set.iter component ~f:(fun key -> Hashtbl.set decisions ~key ~data:choice)
+    in
     let closures = Hashtbl.create (module Dim_var) in
     let operands_of v =
       Hashtbl.find_or_add closures v ~default:(fun () -> opnd_closure dim_param_ops env v)
@@ -9643,12 +9659,13 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
           | Bounds_dim { origin; _ }, Some d_min
             when (not (Set.mem parameter_axes v)) && not (Set.mem waiting v) ->
               let d =
-                match Lazy.force totals with
-                | [] -> d_min
-                | totals ->
+                match (Lazy.force totals, Hashtbl.find decisions v) with
+                | [], _ | _, Some None -> d_min
+                | _, Some (Some d) -> d
+                | totals, None ->
                     indexed_extent
                       ~held:(fst (Lazy.force dependencies))
-                      env ~operands_of totals v d_min
+                      env ~operands_of ~remember totals v d_min
               in
               if d <= 1 then None
               else Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d (); origin })
