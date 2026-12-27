@@ -192,10 +192,12 @@ let device_arms () =
       p label (off_leaks > 0));
   off_leaks > 0
 
+let fmt_opt_int = Option.value_map ~default:"no" ~f:Int.to_string
+
 (* Shared harness for the graph-teardown child modes: runs [mode] with graph capture and exit
-   teardown enabled, parses its reported fields and stderr leak count, and checks both its exit
-   status and its HIP-only leak claim under the same skip gates. *)
-let run_graph_arm ~rocr_reports_leaks ~mode ~exit_claim ~leak_claim ~report ~check =
+   teardown enabled, parses its reported fields and stderr leak count, and checks the same capture
+   conditions on HIP (leak report) and CUDA (successful driver calls in order). *)
+let run_graph_arm ~rocr_reports_leaks ?cuda_claim mode ~exit_claim ~leak_claim ~report ~check =
   let code, _, out, err =
     run_child
       [
@@ -211,13 +213,33 @@ let run_graph_arm ~rocr_reports_leaks ~mode ~exit_claim ~leak_claim ~report ~che
   let leaks = leaked_signals err in
   report ~backend ~field ~int_field ~leaks;
   p exit_claim (code = 0);
+  let captured () = check ~field ~int_field in
+  Option.iter cuda_claim ~f:(fun claim ->
+      in_leg
+        ~leg:(Verdict.leg ~when_:(String.equal backend "cuda") ~on:backend ())
+        claim
+        (fun label ->
+          let created = int_field "driver created: " in
+          let before = int_field "driver destroyed before exit: " in
+          let at_stream = int_field "driver destroyed before stream: " in
+          let after = int_field "driver destroyed after teardown: " in
+          eprintf
+            "%s CUDA created/destroyed before exit/before stream/after teardown: %s/%s/%s/%s (not \
+             part of the golden)\n\
+             %!"
+            mode (fmt_opt_int created) (fmt_opt_int before) (fmt_opt_int at_stream)
+            (fmt_opt_int after);
+          p label
+            (captured ()
+            && Option.equal Int.equal created (int_field "created graphs: ")
+            && Option.equal Int.equal before (Some 0)
+            && Option.equal Int.equal at_stream created
+            && Option.equal Int.equal after created)));
   if not (String.equal backend "hip") then skipped ~backend leak_claim
   else if not rocr_reports_leaks then
     skipped ~aggregation:`Environment ~backend:"a ROCr build that does not report leaked signals"
       leak_claim
-  else p leak_claim (check ~field ~int_field ~leaks)
-
-let fmt_opt_int = Option.value_map ~default:"no" ~f:Int.to_string
+  else p leak_claim (captured () && leaks = 0)
 
 (* gh-ocannl-1445: a routine whose segments were graph-captured, still cached and unreleased at
    exit. Its instantiated graph used to outlive the process, and on hip that alone brought the
@@ -225,7 +247,7 @@ let fmt_opt_int = Option.value_map ~default:"no" ~f:Int.to_string
    forces capture on, whatever the ambient configuration, and reports how many graphs the backend
    caches, so a clean exit cannot pass for a run that captured nothing. *)
 let device_graph_arm ~rocr_reports_leaks =
-  run_graph_arm ~rocr_reports_leaks ~mode:"device_graph"
+  run_graph_arm ~rocr_reports_leaks "device_graph"
     ~exit_claim:"the graph-capturing device child exits normally"
     ~leak_claim:"graphs still cached at exit leave no leaked-signal report"
     ~report:(fun ~backend ~field:_ ~int_field ~leaks ->
@@ -235,8 +257,8 @@ let device_graph_arm ~rocr_reports_leaks =
          (not part of the golden)\n\
          %!"
         backend (fmt_opt_int cached) leaks)
-    ~check:(fun ~field:_ ~int_field ~leaks ->
-      Option.exists (int_field "cached graphs at exit: ") ~f:(fun n -> n >= 1) && leaks = 0)
+    ~check:(fun ~field:_ ~int_field ->
+      Option.exists (int_field "cached graphs at exit: ") ~f:(fun n -> n >= 1))
 
 (* gh-ocannl-3073: a graph-captured routine dropped before syncing can have its [graph_cache]
    collected (dropping it from [graph_caches]'s weak registry) while [H.Graph.launch]'s
@@ -246,7 +268,8 @@ let device_graph_arm ~rocr_reports_leaks =
    before the stream. Requiring a populated cache before GC and zero explicit destructions rules out
    a first-launch OOM fallback that already dropped and destroyed the exec. *)
 let device_graph_orphaned_arm ~rocr_reports_leaks =
-  run_graph_arm ~rocr_reports_leaks ~mode:"device_graph_orphaned"
+  run_graph_arm ~rocr_reports_leaks
+    ~cuda_claim:"CUDA destroys every orphaned graph before the stream" "device_graph_orphaned"
     ~exit_claim:"the orphaned-graph device child exits normally"
     ~leak_claim:"graphs whose cache was collected before exit leave no leaked-signal report"
     ~report:(fun ~backend ~field:_ ~int_field ~leaks ->
@@ -260,18 +283,19 @@ let device_graph_orphaned_arm ~rocr_reports_leaks =
         (fmt_opt_int (int_field "cached graphs before gc: "))
         (fmt_opt_int (int_field "cached graphs at exit: "))
         leaks)
-    ~check:(fun ~field:_ ~int_field ~leaks ->
+    ~check:(fun ~field:_ ~int_field ->
       Option.exists (int_field "created graphs: ") ~f:(fun n -> n >= 1)
       && Option.exists (int_field "cached graphs before gc: ") ~f:(fun n -> n >= 1)
       && Option.equal Int.equal (int_field "destroyed graphs before exit: ") (Some 0)
-      && Option.equal Int.equal (int_field "cached graphs at exit: ") (Some 0)
-      && leaks = 0)
+      && Option.equal Int.equal (int_field "cached graphs at exit: ") (Some 0))
 
 (* gh-ocannl-3073: if [H.Graph.destroy graph] raises [Sys.Break] right after [H.Graph.instantiate]
    succeeds, the break must escape [Context.run] and the instantiated exec — already registered in
    [device.dev.graph_execs] before template cleanup — must still be destroyed at process exit. *)
 let device_graph_template_interrupt_arm ~rocr_reports_leaks =
-  run_graph_arm ~rocr_reports_leaks ~mode:"device_graph_template_interrupt"
+  run_graph_arm ~rocr_reports_leaks
+    ~cuda_claim:"CUDA destroys every graph left by a template interrupt before the stream"
+    "device_graph_template_interrupt"
     ~exit_claim:"the template-interrupt graph device child exits normally"
     ~leak_claim:
       "a Break during template destruction still tears down the instantiated graph at exit"
@@ -286,12 +310,11 @@ let device_graph_template_interrupt_arm ~rocr_reports_leaks =
         (fmt_opt_int (int_field "destroyed graphs before exit: "))
         (fmt_opt_int (int_field "cached graphs at exit: "))
         leaks)
-    ~check:(fun ~field ~int_field ~leaks ->
+    ~check:(fun ~field ~int_field ->
       Option.equal String.equal (field "interrupt outcome: ") (Some "break_escaped")
       && Option.exists (int_field "created graphs: ") ~f:(fun n -> n >= 1)
       && Option.equal Int.equal (int_field "destroyed graphs before exit: ") (Some 0)
-      && Option.equal Int.equal (int_field "cached graphs at exit: ") (Some 0)
-      && leaks = 0)
+      && Option.equal Int.equal (int_field "cached graphs at exit: ") (Some 0))
 
 let bound_flag = Printf.sprintf "--ocannl_exit_stream_teardown_timeout=%g" bound
 

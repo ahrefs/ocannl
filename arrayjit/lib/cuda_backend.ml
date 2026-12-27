@@ -46,6 +46,7 @@ module Device_config = struct
     stack_size_baseline : int;
         (** The primary context's [STACK_SIZE] limit when this device was set up, before any of our
             launches grew it: what {!bound_local_memory} restores (gh-ocannl-1872). *)
+    graph_execs : (Cu.Graph.exec Backend_impl.Weak_registry.t[@sexp.opaque]);
     host_register_eligible : bool;
         (** Whether discrete host-array page-locking ([cuMemHostRegister_v2]) is worthwhile and
             supported on this device (gh-ocannl-1854). *)
@@ -492,6 +493,7 @@ end = struct
                     total_memory = snd (Cu.Device.get_free_and_total_mem ());
                     max_shared_memory_per_block = attributes.max_shared_memory_per_block;
                     stack_size_baseline = Cu.Context.get_limit Cu.Context.STACK_SIZE;
+                    graph_execs = Backend_impl.Weak_registry.create ();
                     host_register_eligible =
                       attributes.host_register_supported && not attributes.integrated;
                   }
@@ -1954,14 +1956,24 @@ end = struct
                        Cu.Stream.is_ready device.runner);
                    teardown =
                      (fun () ->
-                       (* Every cache is attempted, and the stream is destroyed whatever they
-                          raise. *)
+                       (* gh-ocannl-3100: a launch can outlive its cache, and template cleanup can
+                          raise before caching. cudajit's [Gc.finalise] keeps the weak cell visible
+                          until finalization, and [exec_destroy] is idempotent for execs already
+                          destroyed through a cache. *)
                        Exn.protect
                          ~f:(fun () ->
-                           Backend_impl.Weak_registry.live graph_caches
-                           |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
-                           |> List.map ~f:(fun g () -> destroy_graphs g)
-                           |> Backend_impl.attempt_each)
+                           let cache_teardowns =
+                             Backend_impl.Weak_registry.live graph_caches
+                             |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
+                             |> List.map ~f:(fun g () -> destroy_graphs g)
+                           in
+                           let exec_teardowns =
+                             Backend_impl.Weak_registry.live device.dev.graph_execs
+                             |> List.map ~f:(fun exec () ->
+                                 set_ctx device.dev.primary_context;
+                                 Cu.Graph.exec_destroy exec)
+                           in
+                           Backend_impl.attempt_each (cache_teardowns @ exec_teardowns))
                          ~finally:(fun () -> Cu.Stream.destroy device.runner));
                  }))
         in
@@ -2116,7 +2128,11 @@ end = struct
             Resource_fault_injection.hit ~artifact Graph_capture_instantiate;
             launch_with_memory_backoff ~verb:"instantiating" ~device ~name:("the graph of " ^ name)
               ~reservation:(Depot (lazy !graph_depot))
-              (fun () -> Cu.Graph.instantiate graph))
+              (fun () ->
+                let exec = Cu.Graph.instantiate graph in
+                Atomic.incr graph_execs_created;
+                Backend_impl.Weak_registry.register device.dev.graph_execs exec;
+                exec))
           ~finally:(fun () -> Cu.Graph.destroy graph)
       in
       Some
@@ -2138,7 +2154,6 @@ end = struct
                         | None -> (
                             match capture ~key () with
                             | exec ->
-                                Atomic.incr graph_execs_created;
                                 if Queue.length order >= max_cached_graphs then (
                                   let victim = Queue.dequeue_exn order in
                                   (* The evicted exec may still have a pending launch on the

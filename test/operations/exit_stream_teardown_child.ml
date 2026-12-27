@@ -19,13 +19,13 @@
    [device_graph_orphaned] (gh-ocannl-3073) drops the routine before syncing and runs a full GC
    while [H.Graph.launch]'s [stream.args_lifetimes] still retains the instantiated exec: the
    [graph_cache] is collected and disappears from [graph_caches]'s weak registry, while the exec
-   itself survives on the heap past [Context.sync] until exit. The HIP exit teardown must still
+   itself survives on the heap past [Context.sync] until exit. The GPU exit teardown must still
    destroy that orphaned exec before destroying the stream.
 
    [device_graph_template_interrupt] (gh-ocannl-3073) injects [Sys.Break] during the
    post-instantiate [H.Graph.destroy] template cleanup via [Interrupt_sweep.run_point]. The break
-   must escape [Context.run], leaving the exec uncached, and HIP's exit teardown must still destroy
-   it from the device's direct exec registry before destroying the stream.
+   must escape [Context.run], leaving the exec uncached, and the GPU exit teardown must still
+   destroy it from the device's direct exec registry before destroying the stream.
 
    [never_idle] and [never_idle_raise] open no device. They run [Utils.bounded_exit_teardown] from
    an [at_exit] handler over a stand-in stream that never becomes idle and whose teardown would hang
@@ -90,6 +90,24 @@ let stand_in ?(count = 1) ~idle () =
       (* The teardown call alone, without process startup, for claims too tight to absorb it. *)
       Stdio.printf "teardown seconds: %.3f\n%!"
         (Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9))
+
+let observe_graphs ctx =
+  if String.equal (Context.backend_name ctx) "cuda" then Exit_graph_cuda.observe ()
+  else fun () -> ()
+
+(* Once the exec loses its last strong owner, a GC finalizer could destroy it before teardown. OCaml
+   defers other finalizers while one is running. Enter that window before dropping the launch
+   reference or interrupting template cleanup, and run the real exit handlers inside it. *)
+let through_exit ctx f =
+  if String.equal (Context.backend_name ctx) "cuda" then (
+    Stdlib.Gc.finalise
+      (fun _ ->
+        f ();
+        Stdlib.exit 0)
+      (ref ());
+    Gc_witness.settle ();
+    failwith "CUDA graph exit probe did not run")
+  else f ()
 
 let () =
   (* Binary stdout: the driver matches "read at exit: 15\n" byte for byte, and Windows' text mode
@@ -178,6 +196,7 @@ let () =
   | Some "device_graph_orphaned" ->
       Tensor.unsafe_reinitialize ();
       let ctx0 = Context.auto () in
+      let before_exit = observe_graphs ctx0 in
       let run_and_drop () =
         let ctx, routine = Context.compile ctx0 (fissioned_chain ()) Ir.Indexing.Empty in
         (* Capture, instantiate and launch once; verify the cache is populated while [ctx] and
@@ -191,39 +210,47 @@ let () =
       in
       let cached_before = run_and_drop () in
       Gc_witness.settle ();
-      Context.sync ctx0;
-      let created = debug_field ctx0 "graph_execs_created" in
-      let destroyed = debug_field ctx0 "graph_execs_destroyed" in
-      let cached = debug_field ctx0 "live_graph_execs" in
-      Stdio.printf "backend: %s\n%!" (Context.backend_name ctx0);
-      Stdio.printf "created graphs: %s\n%!" (Option.value created ~default:"none");
-      Stdio.printf "destroyed graphs before exit: %s\n%!" (Option.value destroyed ~default:"none");
-      Stdio.printf "cached graphs before gc: %s\n%!" (Option.value cached_before ~default:"none");
-      Stdio.printf "cached graphs at exit: %s\n%!" (Option.value cached ~default:"none")
+      through_exit ctx0 (fun () ->
+          Context.sync ctx0;
+          before_exit ();
+          let created = debug_field ctx0 "graph_execs_created" in
+          let destroyed = debug_field ctx0 "graph_execs_destroyed" in
+          let cached = debug_field ctx0 "live_graph_execs" in
+          Stdio.printf "backend: %s\n%!" (Context.backend_name ctx0);
+          Stdio.printf "created graphs: %s\n%!" (Option.value created ~default:"none");
+          Stdio.printf "destroyed graphs before exit: %s\n%!"
+            (Option.value destroyed ~default:"none");
+          Stdio.printf "cached graphs before gc: %s\n%!"
+            (Option.value cached_before ~default:"none");
+          Stdio.printf "cached graphs at exit: %s\n%!" (Option.value cached ~default:"none"))
   | Some "device_graph_template_interrupt" ->
       Tensor.unsafe_reinitialize ();
       let ctx0 = Context.auto () in
+      let before_exit = observe_graphs ctx0 in
       let ctx, routine = Context.compile ctx0 (fissioned_chain ()) Ir.Indexing.Empty in
       let within frames = List.exists frames ~f:(String.is_substring ~substring:"Graph.destroy") in
-      let r =
-        Interrupt_sweep.run_point ~within ~k:1 (fun () ->
-            ignore (Context.run ctx routine : Context.t))
-      in
-      Context.sync ctx0;
-      let created = debug_field ctx0 "graph_execs_created" in
-      let destroyed = debug_field ctx0 "graph_execs_destroyed" in
-      let cached = debug_field ctx0 "live_graph_execs" in
-      let interrupt_outcome =
-        match (r.fired, r.escaped) with
-        | true, true -> "break_escaped"
-        | true, false -> "break_swallowed"
-        | false, _ -> "not_fired"
-      in
-      Stdio.printf "backend: %s\n%!" (Context.backend_name ctx0);
-      Stdio.printf "interrupt outcome: %s\n%!" interrupt_outcome;
-      Stdio.printf "created graphs: %s\n%!" (Option.value created ~default:"none");
-      Stdio.printf "destroyed graphs before exit: %s\n%!" (Option.value destroyed ~default:"none");
-      Stdio.printf "cached graphs at exit: %s\n%!" (Option.value cached ~default:"none")
+      through_exit ctx0 (fun () ->
+          let r =
+            Interrupt_sweep.run_point ~within ~k:1 (fun () ->
+                ignore (Context.run ctx routine : Context.t))
+          in
+          Context.sync ctx0;
+          before_exit ();
+          let created = debug_field ctx0 "graph_execs_created" in
+          let destroyed = debug_field ctx0 "graph_execs_destroyed" in
+          let cached = debug_field ctx0 "live_graph_execs" in
+          let interrupt_outcome =
+            match (r.fired, r.escaped) with
+            | true, true -> "break_escaped"
+            | true, false -> "break_swallowed"
+            | false, _ -> "not_fired"
+          in
+          Stdio.printf "backend: %s\n%!" (Context.backend_name ctx0);
+          Stdio.printf "interrupt outcome: %s\n%!" interrupt_outcome;
+          Stdio.printf "created graphs: %s\n%!" (Option.value created ~default:"none");
+          Stdio.printf "destroyed graphs before exit: %s\n%!"
+            (Option.value destroyed ~default:"none");
+          Stdio.printf "cached graphs at exit: %s\n%!" (Option.value cached ~default:"none"))
   | Some "never_idle" -> stand_in ~idle:false ()
   | Some "two_never_idle" -> stand_in ~count:2 ~idle:false ()
   | Some "never_idle_raise" ->
