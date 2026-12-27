@@ -3240,7 +3240,8 @@ else
   cp "$HERE/merge-build-check.sh" "$repeat_root/tools/" || { harness_abandon "cannot stage the merge build"; return; }
 fi
 pp_label="prepush: affected's list without slow-/train- reaches dune as run's; --list prints it"
-pp_refuse_label="prepush: usage errors, a cross-cutting or incomplete verdict and an unknown line run nothing"
+pp_refuse_label="prepush: usage errors, an incomplete verdict and an unknown line run nothing"
+pp_train_cmd='build @runtest @train -j 4'
 pp_verdict_label="prepush: the verdict is affected's trailer, not its prose; without one nothing runs"
 pp_harness_label="prepush: the harness commands affected --harnesses prints are named last, never run; none, no line"
 pp_stub=$repeat_root/tools/affected-tests.sh
@@ -3561,9 +3562,10 @@ pp_limit_checks() {
     fi
     for count in "$limit" "$over"; do
       expected=$(awk -v n="$count" 'BEGIN {for (i = 1; i <= n; i++) print "@a/runtest-limit-" i}')
-      printf '%s\n' "$expected" '@a/slow-limit' '@b/train-limit' >"$pp_out"
+      printf '%s\n' "$expected" '@a/slow-limit' >"$pp_out"
       cat "$pp_out" >"$pp_tier_full_out"
-      printf '%s\n' '@link/runtest-only' >>"$pp_tier_full_out"
+      printf '%s\n' '@link/runtest-only' '@b/train-limit' >>"$pp_tier_full_out"
+      if [ "$tier" = plain ]; then printf '%s\n' '@b/train-limit' >>"$pp_out"; fi
       for mode in run start list; do
         local mode_opts=()
         case $mode in start) mode_opts=(--start) ;; list) mode_opts=(--list) ;; esac
@@ -3582,7 +3584,7 @@ pp_limit_checks() {
           label="prepush $tier $mode refuses $count aliases before launch"
           [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ -z "$argv_dir" ] &&
             grep -Fq "$count kept aliases exceed the merge build's limit of $limit" <<<"$argv_err" &&
-            grep -Fq 'env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4' <<<"$argv_err" &&
+            grep -Fq "env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc $pp_train_cmd" <<<"$argv_err" &&
             grep -Fq 'tools/owed-run.sh record' <<<"$argv_err" &&
             grep -Fq 'tests that exercise the change' <<<"$argv_err" &&
             grep -Fq 'applicable slow- aliases' <<<"$argv_err" &&
@@ -3804,8 +3806,11 @@ done
 # CROSS-CUTTING refuses both forms; a line of no known family refuses the list;
 # a list with no runtest- member runs nothing, green.
 pp_cc_err=$TMP/prepush-affected-cc.err
+pp_no_train_out=$TMP/prepush-affected-no-train.out
+printf '%s\n' '@a/runtest-x' '@a/slow-y' '@train-dir/runtest-q' >"$pp_no_train_out"
 printf '%s\n' 'affected: CROSS-CUTTING: 9 of the 10 per-test aliases rank first' 'affected: verdict=cross-cutting' >"$pp_cc_err"
-for probe in "cc|$pp_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
+for probe in "cc-no-train|$pp_no_train_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
+             "cc|$pp_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
              "cc-tier|$pp_out|$pp_cc_err|--since base --referenced-only|2|the first tier is itself cross-cutting (9 of 10 aliases); no local tier run applies" \
              "cc-tier-start|$pp_out|$pp_cc_err|--since base --referenced-only --start|2|the first tier is itself cross-cutting (9 of 10 aliases); no local tier run applies" \
              "cc-tier-list|$pp_out|$pp_cc_err|--since base --referenced-only --list|2|the first tier is itself cross-cutting (9 of 10 aliases); no local tier run applies" \
@@ -3819,22 +3824,37 @@ for probe in "cc|$pp_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
   printf '%s\n' '@x/runtest-a @x/runtest-b' >"$TMP/prepush-spaced.out"
   printf '%s\n' '@x/slow-a' '@y/train-b' >"$TMP/prepush-none.out"
   # shellcheck disable=SC2086 # the probe's operands, split on purpose
-  PP_AFFECTED_OUT=$out PP_AFFECTED_ERR=$err PP_AFFECTED_CALLS=$TMP/pp-$tag.affected TMPDIR=$pp_tmp \
+  PP_AFFECTED_OUT=$out PP_AFFECTED_ERR=$err PP_TIER_OUT=$pp_no_train_out \
+    PP_AFFECTED_CALLS=$TMP/pp-$tag.affected TMPDIR=$pp_tmp \
     argv_probe "pp-$tag" prepush $args
   { [ "$argv_rc" = "$want_rc" ] && [ -z "$argv_calls" ] && [ -z "$argv_out" ] && grep -qF -- "$want" <<<"$argv_err" &&
     [ -z "$(pp_left)" ]; } ||
     pp_detail="$tag: exit $argv_rc (want $want_rc); dune calls: ${argv_calls:-<none>}; out: $argv_out; stderr: $argv_err"
   case $tag in cc*)
-    grep -qxF 'test-run: prepush: train: @b/train-z' <<<"$argv_err" ||
+    pp_cmd=$pp_train_cmd pp_cover='runtest train'
+    if [ "$tag" = cc-no-train ]; then
+      pp_cmd='runtest -j 4' pp_cover=runtest
+      if grep -qF 'test-run: prepush: train:' <<<"$argv_err"; then
+        pp_detail="$tag: unexpected train name before cross-cutting refusal; $argv_err"
+      fi
+    elif ! grep -qxF 'test-run: prepush: train: @b/train-z' <<<"$argv_err"; then
       pp_detail="$tag: missing train name before cross-cutting refusal; $argv_err"
+    fi
     # shellcheck disable=SC2016 # literal backticks: the quoted command
-    grep -qF '(`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`)' <<<"$argv_err" ||
+    pp_advice=$(printf '(`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc %s`, then `tools/owed-run.sh record <its run directory>`)' "$pp_cmd")
+    { grep -qF "$pp_advice" <<<"$argv_err" &&
+      [ "$(bash "$HERE/owed-run.sh" cmd-cover "$pp_cmd")" = "$pp_cover" ]; } ||
       pp_detail="$tag: the refusal names no recordable full-suite run; $argv_err" ;;
   esac
   case $tag in cc-tier*)
-    for route in 'tests that exercise the change' 'applicable full-list slow- aliases' 'full dune runtest on a CPU-only box' 'all named in the PR body' 'then dune build @check'; do
+    for route in 'tests that exercise the change' 'applicable full-list slow- aliases' 'plus a full-suite run on a CPU-only box before the merge' 'all named in the PR body' 'then dune build @check'; do
       grep -qF "$route" <<<"$argv_err" || pp_detail="$tag: missing recovery route: $route; $argv_err"
     done ;;
+  esac
+  case $tag in cc*)
+    label="prepush $args: cross-cutting refusal gives recordable coverage $pp_cover"
+    if [ -z "$pp_detail" ]; then report 0 "$label"; else report 1 "$label" "$pp_detail"; fi
+    pp_detail= ;;
   esac
 done
 if [ -z "$pp_detail" ]; then report 0 "$pp_refuse_label"; else report 1 "$pp_refuse_label" "$pp_detail"; fi
