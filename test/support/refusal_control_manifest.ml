@@ -545,7 +545,9 @@ let raw_entries =
         "[scanner-refusal:82377b15fd7aac93b28c1deb390f5f55] reaches the stale-exemption";
         "[scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member";
         "[scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through";
-        "[scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable";
+        "[scanner-refusal:e858812dd4e049812922488568820c5c] producers and deduplicate";
+        "[scanner-refusal:5b708f618be9d0e976f61d5e855e7a96] targets combine applicable";
+        "[scanner-refusal:5379b76f6cc2af0474739c3751c5d309] selected aliases except";
         "[scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan";
         "[scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan";
         "[scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan";
