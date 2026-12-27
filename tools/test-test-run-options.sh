@@ -1897,6 +1897,24 @@ EOF
     report 1 'a local run with a supplied FLEET_LEG_RECEIPT_LINK records no fleet metadata or receipt symlink' \
       "exit $argv_rc; launch_env=$seen_launch_env; receipt: $argv_dir; link: $(ls -ld "$local_link" 2>/dev/null || echo absent); outer_link: $(ls -ld "$outer_link" 2>/dev/null || echo absent)"
   fi
+
+  # Foreground prepush is reportable. Its detached form uses start and must stay unbound.
+  fixture_launcher=("$launch_wrap")
+  argv_probe fleet-start start --expect-backend cc build "$target" -j 1
+  seen_launch_env=$(cat "$launch_env_out" 2>/dev/null || echo absent)
+  local wait_rc=0
+  if [ -n "$argv_dir" ]; then
+    OCANNL_TOOL_TEST_RUNS=$TMP/argv-runs-fleet-start "$repeat_root/tools/test-run.sh" wait --timeout 60 "$argv_dir" \
+      >"$TMP/fleet-start.wait" 2>&1 || wait_rc=$?
+  fi
+  if [ "$argv_rc" = 0 ] && [ -n "$argv_dir" ] && [ "$wait_rc" = 0 ] &&
+     [ "$seen_launch_env" = "$path|$local_link|$TMP/inherited-receipt-dir" ] &&
+     [ ! -e "$argv_dir/fleet-leg-run-record" ]; then
+    report 0 'a fleet start publishes a run without a fleet invocation binding'
+  else
+    report 1 'a fleet start publishes a run without a fleet invocation binding' \
+      "launch exit $argv_rc; wait exit $wait_rc; launch_env=$seen_launch_env; record: $argv_dir"
+  fi
 }
 
 leg_125_with_caller_record() {

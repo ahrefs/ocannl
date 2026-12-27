@@ -26,10 +26,10 @@
 # `prepush --list` does) gets one line and none of its log. Any other runner -- a script shipped
 # with `--file`, an `env` option before the runner, `bisect`, `repeat`, `start`, `plan` -- gets
 # one line saying nothing is reported: it leaves no one main-run record bound to the leg. From a
-# bound record it prints a header (the record, its head, its command, its exit status), its log's
-# `(not part of the golden)` lines up to 140 (a cut is said, with the record's log as the place to
-# read the rest), then the log's last 40 lines. It reads the record and writes nothing to the
-# worktree. For `fresh` it reads only the first `verdict:` line from `status` on the bound
+# bound record it prints a header (the record, its head, its command and its exit status or
+# fresh digest verdict), up to 140 tagged `(not part of the golden)` lines, then the log's last
+# 40 lines. If the tagged section is cut, it names the log for the remaining lines. It reads
+# the record and writes nothing to the worktree. For `fresh` it takes the first `verdict:` line from `status` on the bound
 # record because a passing Dune exit can become NOT RUN when the trace lacks a named action.
 #
 # Exit status: 0 reported, or nothing to report for that runner; 1 no `FLEET_LEG_RUN_RECORD`, no
@@ -84,8 +84,7 @@ log=$record/log
 if [ "$leg_verb" = fresh ]; then
   # Ask for the verified directory explicitly so a new `last` cannot supply its verdict.
   verdict=
-  if [ -f "$record/exit" ] &&
-     status_out=$(env ${leg_assigns[@]+"${leg_assigns[@]}"} "$here/test-run.sh" status "$record" 2>/dev/null); then
+  if status_out=$(env ${leg_assigns[@]+"${leg_assigns[@]}"} "$here/test-run.sh" status "$record" 2>/dev/null); then
     verdict=$(grep -m 1 '^verdict: ' <<<"$status_out")
   fi
   outcome=${verdict:-'verdict: (none recorded)'}
