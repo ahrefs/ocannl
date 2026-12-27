@@ -7,6 +7,11 @@ include Tile_mma_loads
    approximation contract — every count here is an upper bound (exactness tracked per node) except
    under [opaque], the flagged under-counting escape hatch. *)
 
+(* Preserve the zero contribution of an unrepresentable serial width. This is pricing only,
+   including the tile enumeration in [lane_run]. Hardware widths are checked separately before
+   ranking. *)
+let estimated_width lo hi = Option.value (Low_level.loop_trip_count lo hi) ~default:0
+
 type node_footprint = {
   fp_read_bytes : int;
   fp_write_bytes : int;
@@ -455,7 +460,7 @@ let carrier_chains ~is_private ~carrier (body : Low_level.t) =
         walk frames a;
         walk frames b
     | For_loop { index; from_; to_; body; axis } ->
-        let extent = max 0 (to_ - from_ + 1) in
+        let extent = estimated_width from_ to_ in
         let hardware = Option.is_some (Low_level.hardware_kind_of_axis axis) in
         walk (Chain_loop { index; extent; hardware; body } :: frames) body
     | Scan_loop { body; _ } | If { body; _ } -> walk (Chain_stop :: frames) body
@@ -616,7 +621,7 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
     | Seq (c1, c2) ->
         go ~report ~ctx ~scale ~env ~frames c1 + go ~report ~ctx ~scale ~env ~frames c2
     | For_loop { index; from_; to_; body; axis; _ } ->
-        let extent = max 0 (to_ - from_ + 1) in
+        let extent = estimated_width from_ to_ in
         let kind = Low_level.hardware_kind_of_axis axis in
         let ctx =
           match kind with
@@ -628,7 +633,7 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
         go ~report ~ctx ~scale:(scale * extent) ~env:((index, extent) :: env) ~frames body
     | Scan_loop { index; from_; to_; carried; body; _ } ->
         (* The inits run once; the body's work scales with the range like a serial loop's. *)
-        let extent = max 0 (to_ - from_ + 1) in
+        let extent = estimated_width from_ to_ in
         emit ~report ctx ~tile:false
           (scale * List.sum (module Int) carried ~f:(fun c -> sc_flops c.init))
         + go ~report ~ctx ~scale:(scale * extent) ~env:((index, extent) :: env)
@@ -762,7 +767,8 @@ let access_cells_floor (a : Tn.t Affine.access) : int * bool =
     let run = if a.a_vec_last && a.a_vec_len > 1 then Some a.a_vec_len else None in
     let v = Affine.view ?dyn_axis:a.a_dyn_axis ~dims a.a_map in
     let domain =
-      List.map (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, (lo, hi)) -> (s, hi - lo + 1))
+      List.map (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, (lo, hi)) ->
+          (s, estimated_width lo hi))
     in
     (min (Tn.num_elems a.a_tn) (Affine.image_cardinality_lb ~range ?run ~domain v), false)
 
@@ -776,10 +782,10 @@ let floor_flops ~open_placement (code : Low_level.t) : int * bool =
         0
     | Seq (c1, c2) -> go ~scale ~env c1 + go ~scale ~env c2
     | For_loop { index; from_; to_; body; _ } ->
-        let extent = max 0 (to_ - from_ + 1) in
+        let extent = estimated_width from_ to_ in
         go ~scale:(scale * extent) ~env:((index, extent) :: env) body
     | Scan_loop { index; from_; to_; carried; body; _ } ->
-        let extent = max 0 (to_ - from_ + 1) in
+        let extent = estimated_width from_ to_ in
         (scale * List.sum (module Int) carried ~f:(fun c -> sc c.init))
         + go ~scale:(scale * extent) ~env:((index, extent) :: env) body
     | Set { tn; llsc; _ } -> if open_placement tn then set_open () else scale * sc llsc
@@ -1092,7 +1098,7 @@ let serial_reread_factors ~is_serial ~is_global ~capacity ~(nest_bytes : int opt
           | Affine.Unknown _ -> true)
       in
       List.fold (Affine.Loop_chain.to_alist a.a_loops) ~init:1 ~f:(fun factor (s, (lo, hi)) ->
-          let w = hi - lo + 1 in
+          let w = estimated_width lo hi in
           if w > 1 && is_serial s && (not (mentions s)) && exceeds_opt ~capacity (footprint s) then
             sat_mul factor w
           else factor)
@@ -1101,13 +1107,13 @@ let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code :
     reuse =
   let axis = loop_axes code in
   let is_grid s = Low_level.equal_axis_type (axis s) Low_level.Grid in
-  let width (lo, hi) = max 0 (hi - lo + 1) in
+  let width (lo, hi) = estimated_width lo hi in
   (* Per node: requested cells (blocks × per-block cells, summed over its reads). Per launch nest —
      the accesses under one sequence of [Grid] loops: per-block bytes and the blocks. The workgroup
      is the kernel's one launch block ({!Low_level.launch_dims}, per-slot maxima over its nests),
      not a nest's own loop product: a smaller sibling nest still launches the full block, so it
      cannot have more blocks resident than the hardware runs. *)
-  let threads = max 1 (Array.fold (Low_level.launch_dims code).Low_level.block ~init:1 ~f:( * )) in
+  let threads = Low_level.launch_block_threads (Low_level.launch_dims code) in
   let requested = Hashtbl.create (module Tn) and order = ref [] in
   let nests = Hashtbl.create (module String) in
   let scratch = Hashtbl.create (module Tn) and scratch_order = ref [] in
@@ -1437,9 +1443,7 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
     let direct = Option.map is_global ~f:(fun is_global -> (is_global, tally ())) in
     let shared_tally = if shared then Some (tally ()) else None in
     let barrier_tally = if barriers then Some (tally ()) else None in
-    let launch_block_threads =
-      lazy (max 1 (Array.fold (Low_level.launch_dims code).Low_level.block ~init:1 ~f:( * )))
-    in
+    let launch_block_threads = lazy (Low_level.launch_block_threads (Low_level.launch_dims code)) in
     let fresh () = Hash_set.Poly.create () in
     let loop_ranges = lazy (Low_level.loop_ranges code) in
     let scalar_policy : Access.policy =
@@ -1461,7 +1465,7 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
           go w a;
           go w b
       | For_loop { index; from_; to_; body; axis } ->
-          let extent = max 0 (to_ - from_ + 1) in
+          let extent = estimated_width from_ to_ in
           let hardware = Low_level.hardware_kind_of_axis axis in
           let ctx = w.cw_ctx in
           let cw_ctx =
@@ -1508,7 +1512,7 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
             }
             body
       | Scan_loop { from_; to_; body; carried; _ } ->
-          let extent = max 0 (to_ - from_ + 1) in
+          let extent = estimated_width from_ to_ in
           List.iter carried ~f:(fun c -> reads w [ c.Low_level.init ]);
           go
             {
@@ -1720,7 +1724,7 @@ let span_union_bytes (spans : (int * int) array) =
           reach := Some stop);
   !total
 
-let interval_width (lo, hi) = max 0 (hi - lo + 1)
+let interval_width (lo, hi) = estimated_width lo hi
 
 (* Row-major flat strides of the view's coordinates. *)
 let view_strides view =
@@ -1836,10 +1840,17 @@ let thread_block (code : Low_level.t) =
   let hw = Hashtbl.create (module Idx.Symbol) in
   List.iter (Low_level.hardware_axes code) ~f:(fun (h : Low_level.hardware_axis_info) ->
       Hashtbl.set hw ~key:h.ha_index ~data:(h.ha_kind, h.ha_slot));
-  let block = (Low_level.launch_dims code).Low_level.block in
+  (* Ranking has already checked the whole candidate. A standalone transaction query must not
+     enumerate a saturated workgroup either. *)
+  let dims, threads =
+    match Low_level.checked_launch_dims code with
+    | Some launch -> launch
+    | None -> invalid_arg "Cost_model.memory_transactions: launch size exceeds the integer range"
+  in
+  let block = dims.Low_level.block in
   let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
   {
-    tb_threads = max 1 (Array.fold block ~init:1 ~f:( * ));
+    tb_threads = threads;
     tb_coord = (fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1));
     tb_axis = Hashtbl.find hw;
   }

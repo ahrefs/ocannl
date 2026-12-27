@@ -627,7 +627,7 @@ let kernel_occupancy ~(limits : Ir.Backend_intf.hardware_limits) ~(rates : CM.ra
 
 let kernel_counts ?capabilities ~(limits : Ir.Backend_intf.hardware_limits) ~(rates : CM.rates)
     ~max_resident_threads ~lane_width ~threads_per_mp ~count_transactions ~price_direct_loads
-    (o : LL.optimized) (s : CM.summary) =
+    (o : LL.optimized) (dims, block_threads) (s : CM.summary) =
   let reuse = CM.priced_reuse ?max_resident_threads ~is_global:(CM.global_in o) rates o.LL.llc in
   (* gh-ocannl-1479: the compute nests' own launches, whether or not the cache tiers are on. *)
   let contexts = lazy (CM.launch_contexts ~is_private:(CM.private_in o) o.LL.llc) in
@@ -645,9 +645,12 @@ let kernel_counts ?capabilities ~(limits : Ir.Backend_intf.hardware_limits) ~(ra
     Option.value_map capabilities ~default:0 ~f:(fun capabilities ->
         Sched.workgroup_memory_bytes ~capabilities o)
   in
-  let dims = LL.launch_dims o.LL.llc in
-  let grid_blocks = Array.fold dims.LL.grid ~init:1 ~f:( * ) in
-  let block_threads = Array.fold dims.LL.block ~init:1 ~f:( * ) in
+  (* Only the separate dimensions launch. Their total is an occupancy estimate. *)
+  let grid_blocks =
+    Option.value
+      (Ir.Indexing.Checked.Int.product (Array.to_list dims.LL.grid))
+      ~default:Int.max_value
+  in
   let occupancy =
     kernel_occupancy ~limits ~rates ~threads_per_mp ~workgroup_bytes ~grid_blocks ~block_threads
   in
@@ -733,16 +736,22 @@ let segments_legs ?capabilities ?rates ?(count_transactions = false) ?(price_dir
     | Capacity _, Some resident, Some fm -> Some (resident / max 1 fm.CM.fm_multiprocessors)
     | _ -> None
   in
-  let summaries = List.map segs ~f:(fun o -> (o, CM.analyze o.LL.llc)) in
+  (* Check every segment before scoring any. Transaction pricing can enumerate the block, so a
+     saturated width is unsafe even for an estimate. *)
+  let ( let* ) o f = Option.bind o ~f in
+  let* launches = Option.all (List.map segs ~f:(fun o -> LL.checked_launch_dims o.LL.llc)) in
+  let summaries =
+    List.map2_exn segs launches ~f:(fun o launch -> ((o, launch), CM.analyze o.LL.llc))
+  in
   match summaries_roofline ~peak_flops ~peak_memory_bandwidth (List.map summaries ~f:snd) with
   | None -> None
   | Some bound ->
       Some
         ( bound,
-          List.map summaries ~f:(fun (o, s) ->
+          List.map summaries ~f:(fun ((o, launch), s) ->
               let counts, workgroup_bytes, block_threads, kl_transactions_by_sector =
                 kernel_counts ?capabilities ~limits ~rates ~max_resident_threads ~lane_width
-                  ~threads_per_mp ~count_transactions ~price_direct_loads o s
+                  ~threads_per_mp ~count_transactions ~price_direct_loads o launch s
               in
               let kl_legs = CM.ranking_legs_of ?peak_flops ?peak_memory_bandwidth rates counts in
               let kl_mma_work, kl_device_gathers = CM.ranking_mma_terms rates counts in
@@ -771,9 +780,10 @@ let kernel_rank { kl_legs; _ } = Option.value ~default:0. (CM.ranking_seconds_of
 
 (* The ranking score summed over a candidate's kernels, beside the roofline lower bound of the same
    kernels ([summaries_roofline]'s): [(rank, bound)], [rank >= bound] by
-   {!Ir.Cost_model.ranking_seconds_of}' contract. [None] exactly where [summaries_roofline] is. Read
-   by the untimed choosers only — [model_default], [model_explain] and the [auto] seeding gate. An
-   explicit [capacity] / [cache_bandwidth] (the gate's own, or a test's) overrides the readings. *)
+   {!Ir.Cost_model.ranking_seconds_of}' contract. [None] on launch overflow or where
+   [summaries_roofline] is. Read by the untimed choosers only — [model_default], [model_explain] and
+   the [auto] seeding gate. An explicit [capacity] / [cache_bandwidth] (the gate's own, or a test's)
+   overrides the readings. *)
 let segments_ranking ?capabilities ?rates ?price_direct_loads ~peak_flops ~peak_memory_bandwidth
     ~limits (segs : LL.optimized list) : (float * float) option =
   Option.map

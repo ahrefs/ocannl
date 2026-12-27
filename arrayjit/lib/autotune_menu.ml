@@ -121,7 +121,8 @@ let collect_loops registry llc =
                 ld_ref;
                 ld_sym = index;
                 ld_from_ = from_;
-                ld_extent = to_ - from_ + 1;
+                (* A wide loop is never a small unroll candidate. *)
+                ld_extent = Option.value (LL.loop_trip_count from_ to_) ~default:Int.max_value;
                 ld_axis = axis;
                 ld_innermost = not (contains_loop body);
                 ld_accumulating = LL.has_accumulation body;

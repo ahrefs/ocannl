@@ -659,6 +659,16 @@ files.
   entirely. `grid.(0)` is the deliberate sixth absence: 2^31-scale wherever hardware axes bind.
   Adding a cap means adding a row.
 
+- **Representability precedes the caps** (gh-ocannl-3136). Use
+  `Low_level.checked_launch_dims` for admission. The separate `launch_dims` and
+  `launch_block_threads` queries saturate for diagnostics, so they cannot distinguish overflow
+  from an exact `Int.max_value`. The hardware gate refuses an unrepresentable axis, folded
+  grid `.z` or block product even without device limits, including on cc, whose pool can
+  use a Grid width for chunking. Each folded decode stride divides the full fold. Autotune
+  checks all segments before pricing any of them because transaction pricing can enumerate
+  lanes. Grid `.x` still has no driver-specific cap. An exact `Int.max_value` passes the
+  representability check but can overflow the ceiling divisions in cc's `parallel_grid_loop`.
+
 - **One predicate for the launch caps, consulted by the gate AND by seeding** (gh-ocannl-709).
   Those five rows live in `Schedule.launch_geometry_excess : limits:hardware_limits ->
   launch_geometry -> launch_excess option`, not in the gate. A `launch_geometry` is the five capped
@@ -2374,6 +2384,11 @@ files.
   `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
   so tests can inject either a typed refusal (`Error`) or an untyped bug (`invalid_arg`)
   (`schedule_refusal_classification`, `schedule_result_refusal_order`).
+- **Launch checks see only the loops left by scheduling** (gh-ocannl-3136). `Pad` and
+  `Split_reduce` still use unchecked zero-based widths and round-ups, and their remainder
+  guards can round a large integer bound. `Coalesce` still multiplies the two widths
+  unchecked. Overflow in these transforms can turn a live loop into an empty one before
+  the gate or renderer sees it.
 - **Materializing `Unroll` drops a dead loop before inspecting its body** (gh-ocannl-2031).
   Compare `to_ < from_` before computing the trip count: subtraction can wrap, and even a
   zero-copy accumulation must not mint an accumulator load/store. The pure-IR cases in

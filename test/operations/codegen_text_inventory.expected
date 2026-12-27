@@ -58,6 +58,7 @@ test/einsum/test_cse-cse_d_fwd.ll.expected [ll] extension .ll.expected; markers 
 test/operations/byte_size_overflow.expected [derived] beside test/operations/byte_size_overflow.ml; re-run by @test/operations/runtest-byte_size_overflow
 test/operations/cache_key_agreement.expected [derived] beside test/operations/cache_key_agreement.ml; re-run by @test/operations/runtest-cache_key_agreement, @test/operations/runtest-cache_key_agreement-outranked
 test/operations/canonical_render.expected [ll] markers ll-assign; re-run by @test/operations/runtest-canonical_render
+test/operations/checked_range_folds.expected [derived] beside test/operations/checked_range_folds.ml; re-run by @test/operations/runtest-checked_range_folds
 test/operations/concat_loop_symbols.expected [derived] beside test/operations/concat_loop_symbols.ml; re-run by @test/operations/runtest-concat_loop_symbols
 test/operations/cost_model_floor.expected [derived] beside test/operations/cost_model_floor.ml; re-run by @test/operations/runtest-cost_model_floor
 test/operations/cpu_mma_companion_coverage.expected [derived] beside test/operations/cpu_mma_companion_coverage.ml; re-run by @test/operations/runtest-cpu_mma_companion_coverage
@@ -161,6 +162,7 @@ test/operations/cc_trig_reduction.ml [run by @test/operations/runtest-cc_trig_re
     "ocannl_cc_sinf("
     "sin("
     "sinf("
+test/operations/checked_range_folds.ml [renders generated text in memory; run by @test/operations/runtest-checked_range_folds]
 test/operations/child_map_boundaries.ml [run by @test/operations/runtest-child_map_boundaries]
 test/operations/concat_loop_symbols.ml [renders generated text in memory; run by @test/operations/runtest-concat_loop_symbols]
 test/operations/cost_model_floor.ml [renders generated text in memory; run by @test/operations/runtest-cost_model_floor]
@@ -744,6 +746,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-cc_march_census-w64_wide_foreign
 @test/operations/runtest-cc_march_census-w64_wide_host
 @test/operations/runtest-cc_trig_reduction
+@test/operations/runtest-checked_range_folds
 @test/operations/runtest-child_map_boundaries
 @test/operations/runtest-concat_loop_symbols
 @test/operations/runtest-cost_model_floor

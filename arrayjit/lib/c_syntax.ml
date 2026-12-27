@@ -2366,7 +2366,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     | Schedule.Warp_reduce_violation
         (( Schedule.Warp_reduce_nonzero_slot _ | Schedule.Warp_reduce_partial_workgroup_x _
          | Schedule.Warp_reduce_extra_workgroup_axes _ | Schedule.Warp_reduce_non_uniform_control _
-         | Schedule.Warp_reduce_dead_level _ ) as wv) ->
+         | Schedule.Warp_reduce_width_overflow _ | Schedule.Warp_reduce_dead_level _ ) as wv) ->
         raise
           (Schedule_outcome.Cause_at
              ( Schedule_outcome.Backend_codegen,
@@ -5319,7 +5319,7 @@ module C_syntax (Raw : C_syntax_config) = struct
   let try_lane_all_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option
       =
     let open PPrint in
-    let extent = to_ - from_ + 1 in
+    let extent = Low_level.loop_trip_count_exn from_ to_ in
     let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
     match stmts with
     | [ Low_level.Set_local (id, llsc) ] when Online_softmax.reassociable_local id.Low_level.tn -> (
@@ -5438,7 +5438,7 @@ module C_syntax (Raw : C_syntax_config) = struct
      make every thread race the read-modify-write. *)
   let try_warp_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
     let open PPrint in
-    let extent = to_ - from_ + 1 in
+    let extent = Low_level.loop_trip_count_exn from_ to_ in
     match
       Schedule.decide_warp_reduce ~facts:backend_legality_facts
         ~hardware_axes:ctx.current_hardware_axes ~loop_ranges:ctx.current_loop_ranges
@@ -5847,14 +5847,8 @@ module C_syntax (Raw : C_syntax_config) = struct
           match (try_localize_serial_reduce ctx ~render loop) () with
           | Some rendered -> rendered
           | None ->
-              (* [max 0]: a DEAD level ([to_ < from_]) unrolls to zero repetitions, and rendering
-                 nothing is exactly its access-free meaning. The clamp is load-bearing rather than
-                 defensive — [Base.List.init] RAISES on a negative length, so without it a dead
-                 [Unrolled] level aborts codegen. gh-ocannl-693 widened the reach of that: the
-                 localizer used to peel such a level and never fall through here, and now declines
-                 it (a dead level must not be peeled), so this arm receives what the peel
-                 refused. *)
-              let copies = max 0 (to_ - from_ + 1) in
+              (* A dead level emits no copies. A live level must never wrap to zero. *)
+              let copies = Low_level.loop_trip_count_exn from_ to_ in
               render_loop ctx loop
                 (Render_unrolled { copies })
                 (fun () ->

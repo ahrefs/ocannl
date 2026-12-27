@@ -106,7 +106,7 @@ let allocate_slots (llc : t) : slots =
   { grid; workgroup }
 
 let workgroup_dims slots = Array.of_list_map slots.workgroup ~f:(fun s -> s.extent)
-let workgroup_threads slots = Array.fold (workgroup_dims slots) ~init:1 ~f:( * )
+let single_thread slots = not (List.exists slots.workgroup ~f:(fun s -> s.extent > 1))
 
 let slot_info slots kind slot =
   let of_kind = match kind with `Grid -> slots.grid | `Workgroup -> slots.workgroup in
@@ -155,7 +155,8 @@ let eliminate_hardware_loops ~reassociable slots (llc : t) :
           match axis with
           | Workgroup_reduce -> (
               match
-                classify_workgroup_reduce ~reassociable ~index ~extent:(to_ - from_ + 1) body
+                classify_workgroup_reduce ~reassociable ~index
+                  ~extent:(loop_trip_count_exn from_ to_) body
               with
               | `Lane_all_reduce ->
                   For_loop
@@ -202,12 +203,13 @@ let eliminate_hardware_loops ~reassociable slots (llc : t) :
   and bind_to_slot sym_map kind ~index ~to_ body =
     let { sym = coord_sym; extent; _ } = slot_info slots kind (hardware_depth kind body) in
     let body = elim_hw (Map.set sym_map ~key:index ~data:coord_sym) body in
-    if to_ + 1 < extent then
+    let stop = loop_trip_count_exn 0 to_ in
+    if stop < extent then
       let cond =
         Binop
           ( Ops.Cmplt,
             (Embed_index (Indexing.Iterator coord_sym), iprec),
-            (Constant (Float.of_int (to_ + 1)), iprec) )
+            (Constant (Float.of_int stop), iprec) )
       in
       If { cond = (cond, iprec); body }
     else body
@@ -240,7 +242,7 @@ type replicated = {
 let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scopes ~cell_reduce_loops
     (proc : sealed_routine) : replicated =
   let wg_body = proc.llc in
-  if workgroup_threads slots <= 1 || not (has_sync wg_body) then
+  if single_thread slots || not (has_sync wg_body) then
     { rep_proc = proc; rep_fragment_scopes = fragment_scopes; rep_minted_tns = [] }
   else
     let wg_dims = workgroup_dims slots in
@@ -788,9 +790,8 @@ let rec expand_loop_cond_sync (c : t) : t =
         | None ->
             (* Loop-variant conditional sync: unroll per iteration substituting [index]. *)
             unflat_lines
-              (List.init
-                 (to_ - from_ + 1)
-                 ~f:(fun step -> subst_symbol_const ~sym:index ~value:(from_ + step) body)))
+              (List.init (loop_trip_count_exn from_ to_) ~f:(fun step ->
+                   subst_symbol_const ~sym:index ~value:(from_ + step) body)))
   | Scan_loop _ | Tile_mma _ -> c
   (* Scalars are kept physically: [specialize_if] finds a guard by its condition's identity. *)
   | _ -> map_stmt_bodies ~stmt:expand_loop_cond_sync c
@@ -889,9 +890,7 @@ let fission_at_barriers slots ~fragment_scopes (proc : sealed_routine) : t =
                 match if is_rotor index then None else try_shift_symbol_by_one ~sym:index head with
                 | None ->
                     (* Unroll when [index] cannot be shifted by +1 (pipelined rotor or Concat). *)
-                    List.init
-                      (to_ - from_ + 1)
-                      ~f:(fun step ->
+                    List.init (loop_trip_count_exn from_ to_) ~f:(fun step ->
                         let k = from_ + step in
                         Has_barrier
                           {
@@ -984,7 +983,7 @@ let fission_at_barriers slots ~fragment_scopes (proc : sealed_routine) : t =
             let false_branch = guard (negate_cond cond) (finish_stmts (p_tail @ r_same @ u_head)) in
             prefix_done @ true_branch @ false_branch @ u_mid @ finish_stmts (u_tail @ r_after_u))
   in
-  if workgroup_threads slots <= 1 then unflat_lines (wrap_wg [ strip_barriers wg_body ])
+  if single_thread slots then unflat_lines (wrap_wg [ strip_barriers wg_body ])
   else if not (has_sync wg_body) then unflat_lines (wrap_wg [ wg_body ])
   else unflat_lines (finish_stmts [ expand_loop_cond_sync wg_body ])
 

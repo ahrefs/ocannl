@@ -220,3 +220,58 @@ let () =
            max_workgroup_dims = Some (8, 1024, 1024);
          }
     = 8)
+
+(* gh-ocannl-3136. No advertised caps, and no affine access that could make the exact max_int
+   control enumerate lanes. Never emit or launch these nests. *)
+let () =
+  let opt = block_nest () and m = Int.max_value in
+  let nest axis uppers =
+    let llc =
+      List.fold_right uppers ~init:LL.Noop ~f:(fun upto body -> loop ~axis ~upto (sym ()) body)
+    in
+    { opt with LL.llc }
+  in
+  let gate ?(facts = cuda_like_legality_facts ()) o =
+    let capabilities = { BI.no_codegen_capabilities with legality_facts = Some facts } in
+    match
+      Sched.check_hardware_limits_classified ~name:"ldg_width" ~limits:BI.no_hardware_limits
+        ~capabilities o
+    with
+    | () -> true
+    | exception SO.Cause_at (Hardware_limits, Illegal_schedule { check = "launch_size_overflow"; _ })
+      ->
+        false
+  in
+  let ranked segs = Option.is_some (Autotune.ranking_ms ~limits:rated_limits segs) in
+  let exact = nest LL.Grid [ m - 1 ] and wide = nest LL.Grid [ m ] in
+  claim "uncapped grid x refuses overflow" (not (gate wide));
+  claim "uncapped grid x admits exact max_int" (gate exact);
+  claim "cc also refuses an unrepresentable Grid extent"
+    (not (gate ~facts:(cc_legality_facts ()) wide));
+  claim "cc admits exact max_int" (gate ~facts:(cc_legality_facts ()) exact);
+  claim "one overflowing grid drops the whole candidate" (not (ranked [ exact; wide ]));
+  claim "exact max_int grid still scores" (ranked [ exact ]);
+  let folded u v = nest LL.Grid [ u; v; 0; 0 ] in
+  let over = folded (m - 1) 1 and fits = folded ((m / 3) - 1) 2 in
+  claim "uncapped grid z refuses fold overflow" (not (gate over));
+  claim "uncapped grid z admits exact max_int" (gate fits && (LL.launch_dims fits.llc).grid.(2) = m);
+  claim "an overflowing folded grid cannot score" (not (ranked [ over ]));
+  claim "an exact folded grid still scores" (ranked [ fits ]);
+  let block = nest LL.Workgroup in
+  let over = block [ m - 1; 1 ] and fits = block [ (m / 3) - 1; 2 ] in
+  claim "uncapped workgroup refuses product overflow" (not (gate over));
+  claim "uncapped workgroup admits exact max_int"
+    (gate fits && LL.launch_block_threads (LL.launch_dims fits.llc) = m);
+  claim "an overflowing block product cannot score" (not (ranked [ over ]));
+  claim "an exact block product still scores" (ranked [ fits ]);
+  claim "a saturated block axis cannot score" (not (ranked [ block [ m ] ]));
+  claim "an exact max_int block axis still scores" (ranked [ block [ m - 1 ] ]);
+  let transactions o =
+    match Ir.Cost_model.memory_transactions ~lane_width:32 ~is_global:(fun _ -> true) o.LL.llc with
+    | _ -> true
+    | exception Invalid_argument msg when String.is_substring msg ~substring:"launch size exceeds"
+      ->
+        false
+  in
+  claim "transaction enumeration refuses an overflowing block" (not (transactions over));
+  claim "transaction enumeration accepts a small block" (transactions (block [ 1; 3 ]))

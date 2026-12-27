@@ -117,7 +117,7 @@ let tile_mma_scopes ~(capabilities : Device_description.codegen_capabilities)
     match c with
     | Low_level.For_loop { index; from_; to_; body; _ } | Scan_loop { index; from_; to_; body; _ }
       ->
-        let extent = max 0 (to_ - from_ + 1) in
+        let extent = Option.value (Low_level.loop_trip_count from_ to_) ~default:0 in
         go ~scale:(scale * extent) ~env:((index, extent) :: env) () body
     | Tile_mma
         {

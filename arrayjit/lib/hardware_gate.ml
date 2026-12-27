@@ -341,6 +341,22 @@ let with_gate_capabilities adjust ~f =
 let check_hardware_limits_classified ~name ~(limits : Device_description.hardware_limits)
     ~capabilities (opt : Low_level.optimized) : unit =
   let capabilities = (Stdlib.Domain.DLS.get gate_capabilities_seam) capabilities in
+  (* Even cc may turn a Grid extent into a host-pool chunk count. Refuse before scratch sizing,
+     independently of the optional device limits. *)
+  let dims, block_product =
+    match Low_level.checked_launch_dims opt.llc with
+    | Some launch -> launch
+    | None ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Hardware_limits,
+               Illegal_schedule
+                 {
+                   check = "launch_size_overflow";
+                   detail =
+                     [%string "Schedule: kernel %{name} launch size exceeds the integer range"];
+                 } ))
+  in
   let exceeded resource ~requested ~limit detail =
     raise
       (Schedule_outcome.Cause_at
@@ -348,7 +364,6 @@ let check_hardware_limits_classified ~name ~(limits : Device_description.hardwar
            Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail } ))
   in
   Option.iter limits.max_threads_per_workgroup ~f:(fun max_threads ->
-      let block_product = Low_level.launch_block_threads (Low_level.launch_dims opt.llc) in
       if block_product > max_threads then
         let detail =
           [%string
@@ -392,7 +407,7 @@ let check_hardware_limits_classified ~name ~(limits : Device_description.hardwar
      predicate, and whose block extents the annotators clamp against the same
      [max_workgroup_dims]). *)
   Option.iter
-    (launch_geometry_excess ~limits (launch_geometry_of_dims (Low_level.launch_dims opt.llc)))
+    (launch_geometry_excess ~limits (launch_geometry_of_dims dims))
     ~f:(fun { lx_resource; lx_requested; lx_limit; lx_phrase } ->
       exceeded lx_resource ~requested:lx_requested ~limit:lx_limit
         [%string "Schedule: kernel %{name} %{lx_phrase}"])

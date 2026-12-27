@@ -461,7 +461,9 @@ let statement_mappings (llc : Low_level.t) (sched : schedule) : (int * int) list
         | _ ->
             (match llc with
             | For_loop { index; from_; to_; _ } ->
-                Hashtbl.set extents ~key:index ~data:(to_ - from_ + 1)
+                (* Credit no parallelism for a width the mapping cannot express. *)
+                Hashtbl.set extents ~key:index
+                  ~data:(Option.value (loop_trip_count from_ to_) ~default:0)
             | _ -> ());
             fold_stmt_children ~stmt:loops ~scalar:(fun () _ -> ()) ~init:() llc
       in

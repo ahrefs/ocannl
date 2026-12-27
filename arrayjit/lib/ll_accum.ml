@@ -7,7 +7,6 @@ open Ll_precision
 open Ll_interval
 open Ll_interval.For_low_level
 open Ll_queries
-open Ll_queries.For_low_level
 
 type launch_dims = { grid : int array; block : int array } [@@deriving sexp_of, equal]
 
@@ -43,11 +42,12 @@ type hardware_axis_info = {
   ha_extent : int;
 }
 
-(* Launch geometry feeds the device limit checks. An unrepresentable size must stay larger than
-   their limits instead of wrapping back into the accepted range. *)
-let launch_size_product a b = Option.value (Indexing.Checked.Int.mul a b) ~default:Int.max_value
+(* Debugging and structural queries retain the saturating view. Admission uses the same traversal,
+   with a size reader that stops on the first overflow. *)
+let saturate size = Option.value size ~default:Int.max_value
+let launch_size_product ~size a b = size (Indexing.Checked.Int.mul a b)
 
-let hardware_axes (llc : t) : hardware_axis_info list =
+let hardware_axes_with ~size (llc : t) : hardware_axis_info list =
   List.rev
     (fold_statement_positions ~init:[] llc ~statement:(fun _ acc stmt ->
          let acc =
@@ -62,19 +62,21 @@ let hardware_axes (llc : t) : hardware_axis_info list =
                      ha_axis = axis;
                      ha_slot = hardware_depth kind body;
                      ha_from_ = from_;
-                     ha_extent = Option.value (checked_loop_width from_ to_) ~default:Int.max_value;
+                     ha_extent = size (loop_trip_count from_ to_);
                    }
                    :: acc)
            | _ -> acc
          in
          Access_fold.Continue acc))
 
+let hardware_axes llc = hardware_axes_with ~size:saturate llc
+
 let slot_max_extent axes kind slot =
   List.fold axes ~init:1 ~f:(fun m a ->
       if Poly.equal a.ha_kind kind && a.ha_slot = slot then max m a.ha_extent else m)
 
-let launch_dims (llc : t) : launch_dims =
-  let axes = hardware_axes llc in
+let launch_dims_with ~size (llc : t) : launch_dims =
+  let axes = hardware_axes_with ~size llc in
   let grid = [| 1; 1; 1 |] and block = [| 1; 1; 1 |] in
   let max_grid_slot =
     List.fold axes ~init:(-1) ~f:(fun m a ->
@@ -85,18 +87,28 @@ let launch_dims (llc : t) : launch_dims =
       | `Grid -> if a.ha_slot < 2 then grid.(a.ha_slot) <- max grid.(a.ha_slot) a.ha_extent
       | `Workgroup -> if a.ha_slot < 3 then block.(a.ha_slot) <- max block.(a.ha_slot) a.ha_extent);
   for s = 2 to max_grid_slot do
-    grid.(2) <- launch_size_product grid.(2) (slot_max_extent axes `Grid s)
+    grid.(2) <- launch_size_product ~size grid.(2) (slot_max_extent axes `Grid s)
   done;
   { grid; block }
 
-let launch_block_threads (launch : launch_dims) : int =
-  Array.fold launch.block ~init:1 ~f:launch_size_product
+let launch_dims llc = launch_dims_with ~size:saturate llc
+let block_threads ~size launch = Array.fold launch.block ~init:1 ~f:(launch_size_product ~size)
+let launch_block_threads launch = block_threads ~size:saturate launch
+
+let checked_launch_dims llc =
+  let exception Overflow in
+  let size = function Some n -> n | None -> Stdlib.raise_notrace Overflow in
+  try
+    let dims = launch_dims_with ~size llc in
+    let threads = block_threads ~size dims in
+    Some (dims, threads)
+  with Overflow -> None
 
 let grid_fold (axes : hardware_axis_info list) ~(slot : int) : int * int option =
   assert (slot >= 2);
   let stride = ref 1 in
   for s = 2 to slot - 1 do
-    stride := launch_size_product !stride (slot_max_extent axes `Grid s)
+    stride := launch_size_product ~size:saturate !stride (slot_max_extent axes `Grid s)
   done;
   let has_higher =
     List.exists axes ~f:(fun a ->

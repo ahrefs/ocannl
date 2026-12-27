@@ -74,7 +74,7 @@ let access_rows_verdict ~(decision : Tn.t -> Tn.decision) ~(syms : Indexing.symb
   let range = Affine.Loop_ranges.find env in
   let dup = Affine.Loop_ranges.mem env in
   let pairs = List.map syms ~f:(fun s -> (s, s)) in
-  let extent s = match range s with Some (lo, hi) -> hi - lo + 1 | None -> 1 in
+  let repeats s = match range s with Some (lo, hi) -> hi > lo | None -> false in
   List.fold
     (Parallel_chains.accesses_by_node accs ~node:(fun a -> a.Affine.a_tn))
     ~init:Op_legal
@@ -103,7 +103,7 @@ let access_rows_verdict ~(decision : Tn.t -> Tn.decision) ~(syms : Indexing.symb
                  acc_interpretable w && (not w.a_guarded)
                  && (not (licensed w w))
                  && List.exists syms ~f:(fun s ->
-                     extent s > 1 && not (Indexing.Index_vec.exists w.a_map ~f:(mentions_axis s))))
+                     repeats s && not (Indexing.Index_vec.exists w.a_map ~f:(mentions_axis s))))
              |> Option.is_some
         in
         if illegal then
@@ -744,7 +744,7 @@ let hardware_move_verdict ~(facts : Device_description.legality_facts) (opt : Lo
       match
         Low_level.outer_local_write_in_hardware_loop ~reassociable:Online_softmax.reassociable_local
           ~active_loop:(fun ~index ~axis:_ ~from_ ~to_ ~body:_ ->
-            if Indexing.equal_symbol index axis && to_ - from_ + 1 > 1 then Some ty else None)
+            if Indexing.equal_symbol index axis && to_ > from_ then Some ty else None)
           opt.Low_level.llc
       with
       | Some (loop, axis, local) ->
@@ -794,7 +794,7 @@ let hardware_move_verdict ~(facts : Device_description.legality_facts) (opt : Lo
               Low_level.outer_local_write_in_hardware_loop
                 ~reassociable:Online_softmax.reassociable_local
                 ~active_loop:(fun ~index ~axis:_ ~from_ ~to_ ~body:_ ->
-                  if to_ - from_ + 1 <= 1 then None
+                  if to_ <= from_ then None
                   else if outer_bound && Indexing.equal_symbol index outer_index then Some outer
                   else if inner_bound && Indexing.equal_symbol index inner_index then Some inner
                   else None)

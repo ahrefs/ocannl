@@ -1000,8 +1000,8 @@ let () =
             Resource_exceeded { resource = Workgroup_threads; requested; limit = Some 1024; _ } ) ->
         Some requested
   in
-  claim "a Workgroup width of max_int plus one is refused at the thread limit"
-    (eq_opt (check ~upto:m) (Some m));
+  claim "an exact max_int Workgroup width is refused at the thread limit"
+    (eq_opt (check ~upto:(m - 1)) (Some m));
   claim "a Workgroup width of 1024 is accepted at the thread limit"
     (Option.is_none (check ~upto:1023));
 
@@ -1085,3 +1085,126 @@ let () =
     (Option.is_some (unlicensed ~upto:Int.max_value));
   claim "an in-range Workgroup reduction licenses its outer local write"
     (Option.is_none (unlicensed ~upto:31))
+
+(* gh-ocannl-3136. Only tiny controls are expanded. The wide unroll has exactly max_int + 1
+   iterations, which the old renderer clamped to zero. *)
+module Width_syntax = Ir.C_syntax.C_syntax (Ir.C_syntax.Pure_C_config (struct
+  let procs = [||]
+  let full_printf_support = true
+end))
+
+let () =
+  let m = Int.max_value in
+  let out = nodes "crf_width" in
+  let opt = optimize ~requests:(stored out) ~name:"crf_width" (set out [| fixed 0 |] (c 1.)) in
+  let i = sym () in
+  let proc llc = { opt with LL.llc } in
+  let write = set out [| fixed 0 |] (tick i) in
+  let refused f =
+    match f () with
+    | _ -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"trip count exceeds"
+  in
+  let render upto () =
+    Width_syntax.compile_proc ~name:"crf_unrolled" []
+      (sealed (proc (loop ~axis:LL.Unrolled ~upto i write)))
+  in
+  claim "an overflowing Unrolled loop cannot disappear at emission" (refused (render m));
+  claim "a short Unrolled loop still renders" (not (refused (render 1)));
+  let serialize axis body upto () =
+    Ir.Serial_workgroup.serialize_workgroup_barriers
+      ~scope_prec:(fun _ -> Ir.Ops.single)
+      ~set_local_value_prec:(fun _ _ -> Ir.Ops.single)
+      ~reassociable:(fun _ -> true)
+      (sealed (proc (loop_n ~axis:LL.Workgroup (sym ()) 2 (loop ~axis ~upto i body))))
+  in
+  let conditional = serialize LL.Serial (if_idx (lt (embed i) (ic 1)) LL.Workgroup_barrier) in
+  claim "overflow refuses conditional barrier expansion" (refused (conditional m));
+  claim "short conditional barrier expansion succeeds" (not (refused (conditional 1)));
+  let unshiftable = set out [| Idx.Concat [ i ] |] (tick i) in
+  let fission = serialize LL.Serial (seq unshiftable (seq LL.Workgroup_barrier write)) in
+  claim "overflow refuses unshiftable barrier fission" (refused (fission m));
+  claim "short unshiftable barrier fission succeeds" (not (refused (fission 1)));
+  let local = LL.get_scope out in
+  let update = LL.Set_local (local, add (LL.Get_local local) (tick i)) in
+  let reduce = serialize LL.Workgroup_reduce update in
+  claim "overflow refuses serial collective classification" (refused (reduce m));
+  claim "short serial collective classification succeeds" (not (refused (reduce 1)));
+  let facts = cuda_like_legality_facts () in
+  let warp upto =
+    let llc = loop ~axis:LL.Workgroup_reduce ~upto i write in
+    match
+      Sched.decide_warp_reduce ~facts ~hardware_axes:(LL.hardware_axes llc)
+        ~loop_ranges:(LL.loop_ranges llc) ~dominating_guards:[]
+        ~inserted_collectives:(lazy [])
+        ~index:i ~from_:0 ~to_:upto write
+    with
+    | Wr_violation (Warp_reduce_width_overflow _) -> true
+    | _ -> false
+  in
+  claim "overflow refuses warp reduction planning" (warp m);
+  claim "a warp fits the reduction width" (not (warp 31));
+  let retype = Sched.Retype { axis = i; ty = LL.Workgroup } in
+  let illegal = function Sched.Op_illegal _ -> true | _ -> false in
+  let shared upto = illegal (Sched.op_legality (proc (loop ~upto i write)) retype) in
+  claim "an overflowing parallel loop repeats a shared write" (shared m);
+  claim "a singleton parallel loop does not repeat a shared write" (not (shared 0));
+  let local_loop upto =
+    proc (seq (declare_local local) (loop ~upto i (LL.Set_local (local, tick i))))
+  in
+  let outer upto = illegal (Sched.op_legality ~facts (local_loop upto) retype) in
+  claim "an overflowing hardware move repeats an outer local write" (outer m);
+  claim "a singleton hardware move does not repeat an outer local write" (not (outer 0));
+  let split, _, _ = Sched.split ~axis:i ~factor:2 ~outer:LL.Workgroup ~inner:LL.Serial in
+  let width_refused op opt =
+    match Sched.apply_classified [ op ] opt with
+    | Error (Illegal_schedule { detail; _ }) ->
+        String.is_substring detail ~substring:"trip count exceeds"
+    | _ -> false
+  in
+  claim "Split refuses an overflowing input" (width_refused split (local_loop m));
+  let exact, _, _ = Sched.split ~axis:i ~factor:3 ~outer:LL.Workgroup ~inner:LL.Serial in
+  claim "Split preserves repetition at the largest exact width"
+    (illegal (Sched.op_legality ~facts (local_loop (m - 1)) exact));
+  let guard_refused upto =
+    match Sched.apply_classified [ split ] (proc (loop ~upto i write)) with
+    | Error (Illegal_schedule { check = "split_remainder_bound"; _ }) -> true
+    | _ -> false
+  in
+  claim "Split refuses a remainder bound rounded up to the first padded index plus one"
+    (guard_refused (m - 1));
+  claim "Split accepts an exact remainder bound"
+    (Result.is_ok (Sched.apply_classified [ split ] (proc (loop ~upto:4 i write))));
+  let source = nodes ~dims:[| 2 |] "crf_stage_source" in
+  let stage = Sched.stage ~source ~tile_loops:[ i ] () in
+  let staged upto = proc (loop ~upto i (set out [| fixed 0 |] (get source [| iter i |]))) in
+  claim "Stage refuses an overflowing tile width" (width_refused stage (staged m));
+  claim "Stage accepts a small tile" (Result.is_ok (Sched.apply_classified [ stage ] (staged 1)));
+  let target = nodes ~dims:[| 2 |] "crf_target" and j = sym () in
+  let privatize = Sched.privatize ~accum_prec:Fn.id ~target ~over:j in
+  let accum upto =
+    let at = [| iter i |] in
+    proc (loop_n j 2 (loop ~upto i (set target at (add (get target at) (tick j)))))
+  in
+  claim "Privatize refuses an overflowing inner width" (width_refused privatize (accum m));
+  claim "Privatize accepts a small inner tile"
+    (Result.is_ok (Sched.apply_classified [ privatize ] (accum 1)));
+  let fuse = Sched.Fuse_epilogue { target; shared = false } in
+  let tail = nodes ~dims:[| 2 |] "crf_tail" in
+  let fusion producer =
+    proc (seq producer (loop_n j 2 (set tail [| iter j |] (add (get target [| iter j |]) (c 1.)))))
+  in
+  (* Only the fragment search counts the reduction axis. The plain-write cover counts only output
+     axes and is the first search to descend a Workgroup loop. *)
+  let reduction upto =
+    let k = sym () in
+    let at = [| iter k |] in
+    fusion (loop ~upto i (loop_n k 2 (set target at (add (get target at) (tick i)))))
+  in
+  let store upto = fusion (loop ~axis:LL.Workgroup ~upto i (set target [| iter i |] (tick i))) in
+  claim "Fuse_epilogue refuses overflow during fragment search" (width_refused fuse (reduction m));
+  claim "Fuse_epilogue accepts a short reduction"
+    (Result.is_ok (Sched.apply_classified [ fuse ] (reduction 1)));
+  claim "Fuse_epilogue refuses an overflowing Workgroup cover" (width_refused fuse (store m));
+  claim "Fuse_epilogue accepts an exact Workgroup cover"
+    (Result.is_ok (Sched.apply_classified [ fuse ] (store 1)))

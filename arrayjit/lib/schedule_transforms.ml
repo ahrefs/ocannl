@@ -403,6 +403,11 @@ let fold_scalar_children_result ~stmt ~scalar llsc =
 let refuse ?(check = "Schedule.apply") detail =
   Error (Schedule_outcome.Illegal_schedule { check; detail })
 
+let require_extent op from_ to_ =
+  match Low_level.loop_trip_count from_ to_ with
+  | Some n -> Ok n
+  | None -> refuse ("Schedule." ^ op ^ ": trip count exceeds the integer range")
+
 (* Rewrites every [For_loop] whose index is [sym] (a materializing transform duplicates a loop per
    copy, and a later op must reach all the copies). Loops inside [Local_scope] bodies are IN scope
    since gh-ocannl-639: the accumulation mints of [Unroll ~materialize:true] and [Partition] wrap
@@ -1262,12 +1267,13 @@ let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low
           ("Schedule.Split: loop " ^ Indexing.symbol_ident axis
          ^ " must start at 0 (lowering guarantees this)")
       else
-        let n = fc.to_ + 1 in
+        let open Result_syntax in
+        let* n = require_extent "Split" fc.from_ fc.to_ in
         let terms = split_terms ~factor ~outer_index ~inner_index in
         let by = { terms; offset = 0 } in
         let body = map_code ~fidx:(subst_axis_index ~sym:axis ~by) fc.body in
-        let body =
-          if n % factor = 0 then body
+        let* body =
+          if n % factor = 0 then Ok body
           else
             (* Remainder guard, construct-then-fold: [apply]'s trailing [simplify_llc] erases it
                when the loop extents prove it (i.e. exactly when [factor] divides [n]; here it does
@@ -1275,15 +1281,26 @@ let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low
                loop can still change the environment, so we keep the uniform discipline of always
                folding rather than special-casing). *)
             let iprec = Ops.index_prec () in
-            let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
-            If { cond = (cond, iprec); body }
+            (* [range_guard] stores the bound as a float. Rounding it upward admits padded
+               iterations, even with a 64-bit loop index. *)
+            let bound = Float.of_int n in
+            if
+              not
+                (Int64.equal (Int64.of_float bound) (Int64.of_int n)
+                && Ops.integer_constant_converts iprec bound)
+            then
+              refuse ~check:"split_remainder_bound"
+                "Schedule.Split: remainder guard cannot represent the exact loop bound"
+            else
+              let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
+              Ok (If { cond = (cond, iprec); body })
         in
         Ok
           (For_loop
              {
                index = outer_index;
                from_ = 0;
-               to_ = ((n + factor - 1) / factor) - 1;
+               to_ = (if n = 0 then -1 else (n - 1) / factor);
                axis = outer;
                body =
                  For_loop { index = inner_index; from_ = 0; to_ = factor - 1; axis = inner; body };
@@ -2072,7 +2089,7 @@ let stage_extent st s =
   let fl =
     Option.value_exn (Array.find st.st_stack ~f:(fun fl -> Indexing.equal_symbol fl.index s))
   in
-  fl.to_ - fl.from_ + 1
+  Low_level.loop_trip_count_exn fl.from_ fl.to_
 
 (* Compacting Stage (gh-ocannl-502, gh-ocannl-1148): see {!stage_compaction_factor}. The tile
    coordinate of axis [a] is its tile part divided by the factor when the factor exceeds 1; only the
@@ -2283,6 +2300,12 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
     | None -> Ok (Option.value round0 ~default:source_prec)
     | Some p -> exact_widening ?holds:round0 ~what:"Schedule.Stage: tile_prec" source p
   in
+  (* [stage_extent], tile sizing and cooperative copy partitioning all read this stack. *)
+  let* () =
+    result_list_iter stack0 ~f:(fun fl ->
+        let+ _ = require_extent "Stage" fl.from_ fl.to_ in
+        ())
+  in
   let stack0 =
     Array.of_list stack0
     (* outermost-first *)
@@ -2338,7 +2361,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
      validated against [depth_of] before [outer_axes] calls [extent]. *)
   let extent s =
     let _, fl = Option.value_exn (depth_of s) in
-    fl.to_ - fl.from_ + 1
+    Low_level.loop_trip_count_exn fl.from_ fl.to_
   in
   let compacted = stage_compacted decomp and tile_terms = stage_tile_terms decomp in
   (* Tile axes: source axes with a nonempty tile part; dim = the range of the tile coordinate over
@@ -2736,7 +2759,8 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
                   List.find_exn stage_axes ~f:(fun a ->
                       Poly.equal a.ha_kind `Workgroup && Indexing.equal_symbol a.ha_index fl.index)
                 in
-                Some (fl.index, fl.from_, fl.to_ - fl.from_ + 1, axis.ha_slot)
+                Some
+                  (fl.index, fl.from_, Low_level.loop_trip_count_exn fl.from_ fl.to_, axis.ha_slot)
             | Serial | Grid | Vectorized | Unrolled -> None)
     in
     let copy = stage_copy_partition ~access ~cooperative ~dense_eligible threads in
@@ -3805,13 +3829,15 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
                               ("Schedule.Privatize: inner index loop " ^ Indexing.symbol_ident s
                              ^ " must be Serial starting at 0 (a workgroup-indexed private tile \
                                 would store back other threads' elements)")
-                          else Ok ())
+                          else
+                            let+ _ = require_extent "Privatize" fl.from_ fl.to_ in
+                            ())
                   in
                   (tile_part, outer_part, offset))
         in
         let extent s =
           let fl = Option.value_exn (inner_loop s) in
-          fl.to_ - fl.from_ + 1
+          Low_level.loop_trip_count_exn fl.from_ fl.to_
         in
         let tile_axes =
           Array.filter_mapi decomp ~f:(fun a (tp, _, _) ->
@@ -4892,7 +4918,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   in
   let rec lane_extent = function
     | For_loop { index; from_; to_; axis = Workgroup; _ } when same_lane index ->
-        Some (to_ - from_ + 1)
+        Some (require_extent "Tensorize" from_ to_)
     | Seq (a, b) -> Option.first_some (lane_extent a) (lane_extent b)
     | For_loop { body; _ } | If { body; _ } -> lane_extent body
     | _ -> None
@@ -5181,7 +5207,8 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
                    && not (List.mem (bound_symbols [] fc.body) s ~equal:Indexing.equal_symbol)))
       -> (
         match lane_extent fc.body with
-        | Some simd_width ->
+        | Some width ->
+            let* simd_width = width in
             contract_around ~site:`Loop ~target ~d_base ~m ~n ~fallback ~simd_width
               ~reloop:(fun body -> for_loop { fc with body })
               ~body:fc.body
@@ -5251,9 +5278,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
                      "Schedule.Tensorize: pad-masked accumulator %a coincides with an operand"
                      Tn.Debug_name.pp (Tn.debug_name target))
             | [ Tile_mma { d = target, d_base; m; n; fallback; _ } ] -> (
+                let* simd_width = require_extent "Tensorize" from_ to_ in
                 let+ contracted =
-                  contract_around ~site:`Statement ~target ~d_base ~m ~n ~fallback
-                    ~simd_width:(to_ - from_ + 1)
+                  contract_around ~site:`Statement ~target ~d_base ~m ~n ~fallback ~simd_width
                     ~reloop:Fn.id ~body:(For_loop fc)
                 in
                 match contracted with Some replaced -> replaced | None -> For_loop fc)
@@ -6116,11 +6143,11 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
             match fc.axis with
             | Workgroup | Workgroup_reduce -> Ok (llc, false)
             | _ when fc.from_ = 0 ->
+                let* extent = require_extent "Fuse_epilogue" fc.from_ fc.to_ in
                 let* body, fused =
                   fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted
                     ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
-                    ~env:((fc.index, fc.to_ + 1) :: env)
-                    ~fused:false fc.body
+                    ~env:((fc.index, extent) :: env) ~fused:false fc.body
                 in
                 Ok (For_loop { fc with body }, fused)
             (* A Serial loop starting above 0 — a [Partition]'s later segment, the last writer of a
@@ -6129,6 +6156,7 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
                unseen by the textual written-again check: the dependence check over the enclosing
                loops proves it never touches the site's cells. *)
             | Serial when fc.from_ > 0 && fc.to_ >= fc.from_ ->
+                (* Positive start bounds the inclusive width by [fc.to_]. *)
                 let* body, fused =
                   fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted:(fc.index :: shifted)
                     ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
@@ -6222,7 +6250,9 @@ let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusa
             else Ok (`After (List.rev above, fc, below))
       in
       let env_of loops =
-        List.map loops ~f:(fun (fc : floop) -> (fc.index, fc.to_ - fc.from_ + 1))
+        result_list_map loops ~f:(fun (fc : floop) ->
+            let+ extent = require_extent "Fuse_epilogue" fc.from_ fc.to_ in
+            (fc.index, extent))
       in
       let place_at_last_write ~what ~allow_if ~at_site ~site_loops ~epilogue above llc =
         (* Descend toward the rightmost [target]-writing subtree (mirroring [fuse_at_fragment])
@@ -6275,10 +6305,8 @@ let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusa
           in
           (* The relocated tail lands inside the guards, beside the store it follows, so it writes
              exactly the cells the store-back writes. *)
-          let* () =
-            require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env:(env_of above)
-              w_idcs
-          in
+          let* env = env_of above in
+          let* () = require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env w_idcs in
           let* epilogue = subst_tail tail ~site_idcs:w_idcs in
           place_at_last_write ~what:"store-back write" ~allow_if:true
             ~at_site:(function Set { tn; _ } -> Tn.equal tn target | _ -> false)
@@ -6299,7 +6327,7 @@ let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusa
                 else if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0"
                 else Ok ())
           in
-          let env = env_of above @ env_of rebuild in
+          let* env = env_of (above @ rebuild) in
           let* () = require_bijective_cover ~dims ~what:"accumulation writes" ~env w_idcs in
           let* tail_init = subst_tail tail ~site_idcs:w_idcs in
           let epilogue =

@@ -1224,6 +1224,7 @@ type warp_reduce_violation =
       residency : Ops.prec;
     }
   | Warp_reduce_debug_logging of { index : Indexing.symbol }
+  | Warp_reduce_width_overflow of { index : Indexing.symbol }
   | Warp_reduce_dead_level of { index : Indexing.symbol }
   | Warp_reduce_rng_widened of {
       index : Indexing.symbol;

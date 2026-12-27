@@ -375,9 +375,13 @@ type lane_all_reduce_site = {
           copy, since the renderer meets each loop by its symbol. *)
 }
 
+val checked_launch_dims : t -> (launch_dims * int) option
+(** Dimensions and threads per block for admission. [None] if any annotated extent, folded grid
+    dimension or block product overflows. Every decode stride divides the fold. *)
+
 val launch_dims : t -> launch_dims
-(** Per-slot maximum extents over the kernel's annotated loops; [grid.(2)] is the product of the
-    per-slot maxima of grid slots [>= 2] (the [.z] fold, see the section comment). *)
+(** Saturating per-slot maximum extents over the kernel's annotated loops; [grid.(2)] is the product
+    of the per-slot maxima of grid slots [>= 2] (the [.z] fold, see the section comment). *)
 
 val launch_block_threads : launch_dims -> int
 (** Total threads per workgroup of a launch ([block.(0) * block.(1) * block.(2)]). *)
