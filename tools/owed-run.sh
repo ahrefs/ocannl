@@ -135,6 +135,7 @@
 # `post-merge` runs it after each merge, so the refs do not accumulate. Every delete push carries
 # `--force-with-lease=refs/owed-runs/<head>:<oid>` against the remote ref OID observed when the
 # inventory was read. A concurrent deletion or replacement can fail that ref's lease (exit 2).
+# The push failure names the prune form. Repeat that form to re-read the ref leases.
 # A replacement survives, and the non-atomic push can still delete refs with valid leases.
 # A fresh prune inventories the refs again and skips absent ones. An
 # unmerged head's record is kept; this form does not query open PR heads (and needs no `gh`)
@@ -1229,7 +1230,7 @@ list_records() {
   LC_ALL=C sort "$_owed_scratch/rows"
 }
 
-# queue_prune_del HEAD / push_prune_dels: shared leased-delete helpers for positional/master-reachable
+# queue_prune_del HEAD / push_prune_dels FORM: shared leased-delete helpers for positional/master-reachable
 # prune and prune_superseded (gh-ocannl-3068). Every delete is leased against the OID read by
 # load_remote_owed_refs so a concurrently replaced record survives and the push exits 2.
 queue_prune_del() {
@@ -1244,7 +1245,7 @@ queue_prune_del() {
 push_prune_dels() {
   [ ${#prune_dels[@]} -gt 0 ] || return 0
   bounded push git -C "$root" push --quiet "${prune_leases[@]}" "$OWED_RUN_URL" "${prune_dels[@]}" ||
-    die "prune: the delete push to $OWED_RUN_URL failed"
+    die "prune: the delete push to $OWED_RUN_URL failed ($1)"
 }
 
 prune_superseded() {
@@ -1444,7 +1445,11 @@ prune_superseded() {
     echo "$me: dry-run: would prune ${#prune_dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
     return 0
   fi
-  push_prune_dels
+  if [ -n "$superseded_by" ]; then
+    push_prune_dels "prune --superseded-by $superseded_by"
+  else
+    push_prune_dels "prune --pr $pr_num"
+  fi
   echo "$me: pruned ${#prune_dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
 }
 
@@ -1729,7 +1734,7 @@ EOF
         fi
         echo "$me: dry-run: would prune ${#prune_dels[@]} record(s) of merged heads on $OWED_RUN_URL"
       elif [ ${#prune_dels[@]} -gt 0 ]; then
-        push_prune_dels
+        push_prune_dels 'prune [HEAD...]'
         echo "$me: pruned ${#prune_dels[@]} record(s) of merged heads on $OWED_RUN_URL"
       fi
     fi ;;

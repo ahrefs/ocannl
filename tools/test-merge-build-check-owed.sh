@@ -1708,10 +1708,15 @@ LEASEGIT
   chmod +x "$sp_lease_bin/git"
   lease_rc=0
   (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
-    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --pr 101) >"$TMP/owed-out" 2>&1 || lease_rc=$?
+    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --superseded-by "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || lease_rc=$?
   lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_tip1" | awk '{ print $1 }')
   [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] ||
     bad_fc+=" [lease:rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")]"
+  if grep -qFx "owed-run: prune: the delete push to $sp_remote failed (prune --superseded-by $sp_pr101_head)" "$TMP/owed-out"; then
+    report 0 'failed delete push names the superseded-by prune form'
+  else
+    report 1 'failed delete push names the superseded-by prune form' "$(cat "$TMP/owed-out")"
+  fi
   if [ -z "$bad_fc" ]; then
     report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates'
   else
@@ -1846,6 +1851,11 @@ POSLEASEGIT
     PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
     "$BASH" tools/owed-run.sh prune "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || pos_lease_rc=$?
   pos_lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_pr101_head" | awk '{ print $1 }')
+  if grep -qFx "owed-run: prune: the delete push to $sp_remote failed (prune [HEAD...])" "$TMP/owed-out"; then
+    report 0 'failed delete push names the positional prune form'
+  else
+    report 1 'failed delete push names the positional prune form' "$(cat "$TMP/owed-out")"
+  fi
   if [ "$pos_lease_rc" = 2 ] && [ "$pos_lease_oid" = "$sp_pos_new" ]; then
     report 0 'positional prune rejects a concurrently updated record with --force-with-lease'
   else
