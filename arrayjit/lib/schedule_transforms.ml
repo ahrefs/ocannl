@@ -1272,8 +1272,8 @@ let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low
         let terms = split_terms ~factor ~outer_index ~inner_index in
         let by = { terms; offset = 0 } in
         let body = map_code ~fidx:(subst_axis_index ~sym:axis ~by) fc.body in
-        let body =
-          if n % factor = 0 then body
+        let* body =
+          if n % factor = 0 then Ok body
           else
             (* Remainder guard, construct-then-fold: [apply]'s trailing [simplify_llc] erases it
                when the loop extents prove it (i.e. exactly when [factor] divides [n]; here it does
@@ -1281,8 +1281,19 @@ let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low
                loop can still change the environment, so we keep the uniform discipline of always
                folding rather than special-casing). *)
             let iprec = Ops.index_prec () in
-            let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
-            If { cond = (cond, iprec); body }
+            (* [range_guard] stores the bound as a float. Rounding it upward admits padded
+               iterations, even with a 64-bit loop index. *)
+            let bound = Float.of_int n in
+            if
+              not
+                (Int64.equal (Int64.of_float bound) (Int64.of_int n)
+                && Ops.integer_constant_converts iprec bound)
+            then
+              refuse ~check:"split_remainder_bound"
+                "Schedule.Split: remainder guard cannot represent the exact loop bound"
+            else
+              let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
+              Ok (If { cond = (cond, iprec); body })
         in
         Ok
           (For_loop

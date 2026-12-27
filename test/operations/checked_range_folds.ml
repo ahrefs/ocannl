@@ -1163,8 +1163,18 @@ let () =
     | _ -> false
   in
   claim "Split refuses an overflowing input" (width_refused split (local_loop m));
+  let exact, _, _ = Sched.split ~axis:i ~factor:3 ~outer:LL.Workgroup ~inner:LL.Serial in
   claim "Split preserves repetition at the largest exact width"
-    (illegal (Sched.op_legality ~facts (local_loop (m - 1)) split));
+    (illegal (Sched.op_legality ~facts (local_loop (m - 1)) exact));
+  let guard_refused upto =
+    match Sched.apply_classified [ split ] (proc (loop ~upto i write)) with
+    | Error (Illegal_schedule { check = "split_remainder_bound"; _ }) -> true
+    | _ -> false
+  in
+  claim "Split refuses a remainder bound rounded up to the first padded index plus one"
+    (guard_refused (m - 1));
+  claim "Split accepts an exact remainder bound"
+    (Result.is_ok (Sched.apply_classified [ split ] (proc (loop ~upto:4 i write))));
   let source = nodes ~dims:[| 2 |] "crf_stage_source" in
   let stage = Sched.stage ~source ~tile_loops:[ i ] () in
   let staged upto = proc (loop ~upto i (set out [| fixed 0 |] (get source [| iter i |]))) in
