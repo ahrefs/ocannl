@@ -28,12 +28,11 @@
    search-less branches or a path marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its
    section below states the forms it reads). The codegen-stage modules are thereby covered by the
    first rule. The same two files may reference the Reporting accessor, with no sanctioned route
-   from the forbidden roots. The graph reads the driver, ranking and [autotune_calibration.ml] as
-   one structure so that a call from [tune] through [emit_calibration] into ranking cannot hide a
-   forbidden read. Calibration itself may reference neither accessor directly. The graph matches
-   top-level bindings and modules by name (including the final component of qualified references).
-   Shadowing can add edges. It does not resolve aliases or trace calls through other compilation
-   units.
+   from the forbidden roots. The graph reads the driver, ranking, calibration, sites and placement
+   as one structure so that a call from [tune] through [emit_calibration] into ranking cannot hide a
+   forbidden read. Only the driver and ranking may use the accessors. The graph matches top-level
+   bindings and modules by name (including the final component of qualified references). Shadowing
+   can add edges. It does not resolve aliases or trace calls through other compilation units.
 
    The scan rules are pure functions over source text, run on synthetic violations and their nearest
    honest neighbours before the repository. *)
@@ -1509,18 +1508,25 @@ let () =
       let ok = not (references ~name:reporting_accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f reporting_accessor;
       ok);
-  let calibration = core "autotune_calibration.ml" in
-  let inputs = Option.both autotune (Option.both ranking calibration) in
-  p "the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml and autotune_calibration.ml"
+  let helpers =
+    Option.all
+      [ core "autotune_calibration.ml"; core "autotune_sites.ml"; core "autotune_placement.ml" ]
+  in
+  let inputs = Option.both (Option.both autotune ranking) helpers in
+  p
+    "the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml, autotune_calibration.ml, \
+     autotune_sites.ml and autotune_placement.ml"
     (Option.is_some inputs);
-  Option.iter inputs ~f:(fun (driver, (ranking, calibration)) ->
+  Option.iter inputs ~f:(fun ((driver, ranking), helpers) ->
       let driver = read driver and ranking = read ranking in
       p "autotune.ml references the Untimed accessor" (references ~name:accessor driver);
       p "autotune_ranking.ml references the Reporting accessor"
         (references ~name:reporting_accessor ranking);
       (* Shared offsets keep a sanctioned fallback site from suppressing an unrelated edge at the
          same byte offset in another file. *)
-      let source = String.concat ~sep:"\n;;\n" [ ranking; read calibration; driver ] in
+      let source =
+        String.concat ~sep:"\n;;\n" ((ranking :: List.map helpers ~f:read) @ [ driver ])
+      in
       p "mma_peak_leg reaches the Reporting accessor (the reach is not blind)"
         (List.mem
            (reached_readers ~root:"mma_peak_leg" ~reader:reporting_accessor source)

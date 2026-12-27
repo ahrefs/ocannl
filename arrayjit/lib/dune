@@ -438,8 +438,10 @@
   autotune
   autotune_calibration
   autotune_menu
+  autotune_placement
   autotune_ranking
   autotune_settings
+  autotune_sites
   autotune_spec
   autotune_timing
   autotune_types

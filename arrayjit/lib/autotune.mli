@@ -353,23 +353,9 @@ val log_seeding :
 
 (** {2 Privatization and split-reduce sites; the beam's action menu} *)
 
-val privatize_extension :
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Schedule.schedule ->
-  Ir.Low_level.optimized ->
-  Ir.Schedule.schedule * privatize_drop list
-(** The privatized preset extension used by the fissioned candidates: appends a
-    [Schedule.privatize ~accum_prec ~target ~over] for every materialized read-modify-write
-    accumulator detected in the schedule's application to the segment — [over] being the outermost
-    enclosing [Serial] loop whose symbol the access vector does not mention and whose subtree
-    contains no hardware-typed loop. Each proposal is validated by try-applying the grown schedule
-    against the segment (proposals violating the op's preconditions are dropped), so the schedule
-    returned always applies cleanly where the input schedule does. Returned beside the proposals it
-    dropped, in detection order. Where a search's privatized presets drop proposals, they reach its
-    report as [privatize_drops] (gh-ocannl-1438); this is where a census of [Privatize]'s refusals
-    on segments no search compiles reads them (gh-ocannl-1395: [test/operations/privatize_census]).
-    Empty when the input schedule itself does not apply. Exposed for tests. *)
+include module type of struct
+  include Autotune_sites
+end
 
 val split_sites_label : ?staff:(sr_site * int) list -> (sr_site * int) list -> string
 (** The label of a split-reduce candidate ([F_split[...]]) over its [(site, num_blocks)] entries, in
@@ -379,49 +365,6 @@ val split_sites_label : ?staff:(sr_site * int) list -> (sr_site * int) list -> s
     the coalesced reduction pair ([coalesce:o*i]) and the cell loops the block loop is hoisted above
     ([hoist:c+c]) — so two sites that differ in any one field never share a label (gh-ocannl-1230).
     Entries are separated by [','], which no entry contains. *)
-
-val split_reduce_sites :
-  ?static_indices:Ir.Indexing.static_symbol list -> Ir.Low_level.optimized -> sr_site list
-(** The split-reduce seeding sites of the given lowering: rmw accumulations (and gh-466
-    [Set_dynamic] scatters) whose target has at most a few thousand cells while a serial reduction
-    loop of substantial extent feeds it — little output parallelism, lots of splittable reduction
-    work. Per site the largest-extent enclosing serial loop that passes the hermetic
-    {!Ir.Schedule.op_legality} probe of the corresponding [Split_reduce] is chosen (the op's own
-    recognizer decides the pinning discipline), so every returned site is seedable as proposed.
-
-    Every detected site is returned, ranked by descending estimated segment cost ([sr_cost], the
-    accumulation's trip count) — gh-ocannl-541: the earlier [sr_red / sr_out] integer-division ratio
-    zeroed every large-output site, and the in-detection cap then silently excluded (and, once
-    gh-537 made more sites reachable, evicted) exactly the sites carrying the most serial work. The
-    candidate-volume cap now lives in {!Make.tune} ([max_split_reduce_sites] / config
-    [autotune_split_reduce_max_sites]), which records evicted sites in the decline census.
-
-    A candidate rejected {e only} because the accumulation cell's loops sit inside the reduction
-    loop — how OCANNL lowers conv bias/weight gradients, where nothing else in the schedule space
-    reaches the dominant segment — is re-probed after the enabling loop interchange
-    ({!Ir.Schedule.split_reduce_hoist} names the loops, each [Swap] confirmed [Op_legal] on the code
-    it acts on); the chain is recorded in [sr_swaps] and replayed by the candidate's prelude.
-
-    A site no single loop splits — a small-batch parameter gradient [for b, s, o: g[o] += dy[b,s,o]]
-    with [b] too short to split and [s] enclosed by [b], which pins no component of the cell — is
-    re-probed with its two outermost reduction loops merged (gh-ocannl-1414): the cell loops below
-    the outer one are hoisted as above, the pair is merged by
-    [Sketch_families.coalesce_reduction_pair], and the split is probed on the merged loop, whose
-    extent is [sr_red]. A site one loop already splits keeps that split. [static_indices] only
-    reaches the interchange and coalescing probes' [Sched.apply]. Exposed for tests. *)
-
-val same_split_site : sr_site -> sr_site -> bool
-(** Whether two {!split_reduce_sites} enumerations' sites are one site (gh-ocannl-1697): the same
-    target, and the same split loop -- or, for a coalesced site, whose merged loop each enumeration
-    mints afresh, the same pair of loops merged. Exposed for tests. *)
-
-val split_reduce_prelude : (sr_site * int) list -> Ir.Schedule.schedule
-(** The whole-routine prelude splitting each [(site, num_blocks)]: per site its interchange
-    ([sr_swaps]), its coalescing ([sr_coalesce], minting the merged loop under the symbol [sr_axis]
-    names, as detection probed it), the {!Ir.Schedule.optop.Split_reduce}, then the [Swap]s hoisting
-    the split's block loop above the cell loops [sr_block_hoist] names (gh-ocannl-1412). The
-    schedule the search's [F_split] candidates and the untuned split ({!seeded_split_sites}) both
-    apply. Exposed for tests. *)
 
 include module type of struct
   include Autotune_menu
@@ -587,42 +530,9 @@ val model_prefilter : keep_fraction:float -> ('a * float option) list -> ('a * f
     kept, so the outcome is independent of enumeration order). The identity when
     [keep_fraction >= 1]. Exposed for tests. *)
 
-val placement_enablement :
-  is_gpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  base:Ir.Low_level.optimized ->
-  allmat:Ir.Low_level.optimized ->
-  Set.M(Ir.Tnode).t * Set.M(Ir.Tnode).t
-(** The enablement prior of the placement levels (gh-ocannl-514, the gh-ocannl-558 lesson): given
-    the default-policy lowering and its all-materialized specialization, classify the flip
-    candidates by whether their placement decides a sketch family's {e expressibility} — computable
-    from the seeders' own site classification, before any compile. Returns
-    [(enablement, disablement)]:
-
-    - [enablement]: operand/destination nodes of an mma-eligible matmul site (the backend advertises
-      a format tile and the wide-f16 policy's required scope for the site's unstaged form,
-      whole-routine or per-fission-segment — the granularity the seeders detect at, segmented as the
-      seeders of a GPU ([is_gpu]) or a CPU backend segment, gh-ocannl-1430) that exists in the
-      all-materialized lowering but has no eligible counterpart under default placements.
-      Materializing such a node is what makes the tensorized family expressible — the flip changes
-      the feasible set, not just the objective, which the per-node recompute-cost bound has no term
-      for (on gh-558's [mlp_wide]/hip/bf16, cost ranking buried the family-unlocking cast twins
-      below four no-op [`Inline] flips and a budget-5 chain found nothing).
-    - [disablement]: operand/destination nodes of sites already eligible under default placements.
-      An [`Inline] flip of a node in {e either} set can only move away from an eligible site —
-      {!rank_flip_candidates} demotes those.
-
-    Empty on backends without an [mma] capability. A classified fission failure degrades to
-    whole-routine detection; the classification is a ranking prior, never a legality fact. Exposed
-    for tests. *)
-
-val flip_profit_margin_of_string : string -> float
-(** Parse config [tune_flip_profit_margin] (gh-ocannl-579): a ratio of at least 1.0. Anything else —
-    unparseable, non-finite, or below 1.0, which would demote a family that WON — raises
-    {!Utils.Invalid_config_value} rather than falling back to the default, since a run that asked
-    for a profitability policy it also made impossible should not quietly get a different one.
-    Exposed for tests. *)
+include module type of struct
+  include Autotune_placement
+end
 
 (** {2 Abandoning a hopeless flip (gh-ocannl-1110)}
 
@@ -653,88 +563,6 @@ val abandon_verdict : abandon_rule -> k:int -> steps:(int * float) list -> aband
     — and the incumbent timed something by then. {!Make.tune} decides once, as soon as it has
     [k = beam_width] admitted timings (the depth at which its first beam is full), before its next
     attempt. Exposed for tests. *)
-
-val flip_abandon_ratio : ?margin:float -> unit -> float
-(** The trailing ratio the flip chain abandons at: config [tune_flip_profit_margin], squared (1.5625
-    at the default 1.25). The margin is the gap the chain already calls a measured loss for a
-    family; squared, a flip must trail by that much once more than the rest of its search could be
-    granted to catch up. That separates gh-719's hopeless flips (2.0x, 1.7x at equal depth) from arm
-    B's 1.07x with room on both sides. [margin] overrides the configured one; a malformed configured
-    value raises {!Utils.Invalid_config_value} as {!flip_profit_margin_of_string} does. *)
-
-val family_profit_of_reports : ?margin:float -> report list -> family_profit
-(** What completed searches measured about the tensorized family's profitability on this device
-    (gh-ocannl-579): [mma_best_ms] against [best_ms], compared to config [tune_flip_profit_margin].
-    A report with any [timings_contended] contributes [Unmeasured]: its admitted minima cover an
-    incomplete candidate set and cannot safely price the family. Over several reports the most
-    favourable evidence wins — the expressibility prior is deleted only by evidence that contradicts
-    it, never by the absence of a confirmation. A failing arm's report counts: its timings are
-    measurements of the family even though its [best_ms] is not shippable. Exposed for tests and for
-    [Train.tune_placements], which derives it from the placement A/B's two arm reports. *)
-
-val family_profit_summary : family_profit -> string
-(** A log-line phrase naming the evidence and its ratio. *)
-
-val effective_flip_ordering :
-  ordering:[ `Cost | `Enablement | `Profitable ] -> profit:family_profit -> [ `Cost | `Enablement ]
-(** The ordering [`Profitable] resolves to under the given evidence: [`Enablement] when the family
-    is unmeasured or competitive, [`Cost] when it is measured to lose here. Both of the prior's
-    classes go at once, because the promotion of family-unlocking flips and the demotion of
-    family-breaking ones are the same bet on the same family. Exposed for tests. *)
-
-val rank_flip_candidates :
-  ordering:[ `Cost | `Enablement | `Profitable ] ->
-  ?profit:family_profit ->
-  enablement:Set.M(Ir.Tnode).t ->
-  disablement:Set.M(Ir.Tnode).t ->
-  Ir.Low_level.flip_candidate list ->
-  Ir.Low_level.flip_candidate list
-(** Deduplicate (by [Tn.uid], keep-first), drop refused alternatives
-    ({!Ir.Low_level.flip_alternative.fa_refused}, gh-ocannl-1093: each replays to the materialized
-    placement) and the nodes left with none, and rank the decision surface. [`Cost] is the legacy
-    recompute-cost-descending order (the gh-555 chain's, kept as the evaluation baseline);
-    [`Enablement] sorts family-unlocking [`Materialize] flips ([enablement] members) first and
-    family-breaking [`Inline] flips (members of either set) last, cost-descending within each class.
-    The unit ranked is the candidate (gh-ocannl-1017): each node's alternatives are sorted by that
-    order and the node ranks where its best-ranked alternative does, so a top-N prefix is N nodes;
-    equal ranks keep the input's order (gh-ocannl-1777: the surface's program order, never node id).
-    [`Profitable] (gh-ocannl-579) is [`Enablement] weighed against [profit] per
-    {!effective_flip_ordering} — the prior models expressibility, and on a device where the family
-    it unlocks is measured hopeless, promotion is pure opportunity cost that displaces the winning
-    flip out of a small budget. [profit] defaults to [Unmeasured] (so a caller with no measurements,
-    such as {!Make.model_default}, gets the prior). Config [tune_flip_ordering] selects the default
-    ordering. Exposed for tests. *)
-
-val placement_floor_withheld : Ir.Low_level.flip_candidate list -> bool
-(** Whether {!Make.placement_surface} withholds [ps_floor_ms] over these candidates: when one of
-    them is not materialized by default ([fc_default]) and offers no [`Materialize] alternative — a
-    node an earlier routine of the lineage left virtual and this routine footprint-scoped, which
-    nothing here writes (gh-ocannl-616). The all-materialized specialization the floor is read from
-    keeps that node's scratch, so the floor would not lower-bound its inline completion. Decided by
-    the default reading (gh-ocannl-1017), not by which alternatives exist: a cap-materialized node
-    with no smaller footprint offers the same lone [`Inline] and leaves the floor sound. Exposed for
-    tests. *)
-
-val flip_twin_identity :
-  static_indices:Ir.Indexing.static_symbol list ->
-  lineage:Ir.Tnode.Placements.open_ ->
-  inherited:(Ir.Tnode.t -> bool) ->
-  enablement:Set.M(Ir.Tnode).t ->
-  disablement:Set.M(Ir.Tnode).t ->
-  Ir.Low_level.optimized ->
-  node_tag:(Ir.Tnode.t -> string option) ->
-  chain:(Ir.Tnode.t -> Ir.Tnode.Search_request.t option) ->
-  Ir.Low_level.flip_candidate ->
-  Ir.Low_level.flip_alternative ->
-  string option
-(** The rule behind {!type-placement_surface}'s [ps_twin_identity], over an already-lowered routine:
-    [placement_surface] applies it to its decision lowering with the context's placements as
-    [lineage], {!Context.inherits_computation} as [inherited] and the surface's enablement classes.
-    Exposed so a test can reach the two refusals no [Assignments] lowering can isolate
-    (test/operations/flip_twins.ml): a neighbourhood whose statement-level local is defined in a
-    separate top-level statement, or by none -- shapes only hand-built raw code has -- and the
-    inherited-computation refusal with everything else held fixed ([inherited] swapped on the same
-    lowering). *)
 
 (** {2 The untuned default: the model's choice and the seeded plan} *)
 
@@ -1057,15 +885,6 @@ val seeded_hopeless_cut : bool Seam.t
     split singles alone lost in none, and the 1.05 ratio is the suspect. Kept, and exercised by its
     tests, for the follow-up that measures another ratio. Exposed for tests. *)
 
-val on_privatize_proposal :
-  (target:Ir.Tnode.t -> over:Ir.Indexing.symbol -> (unit, Ir.Schedule_outcome.cause) Result.t)
-  Seam.t
-(** Fault-injection seam (gh-ocannl-1438, gh-ocannl-1463): called with each proposal just before
-    {!privatize_extension} validates it; returning [Error cause] drops the proposal as the op's own
-    refusal would, while an untyped exception escapes as a bug. No workload of the tuning corpus
-    reaches a real refusal on cc, so this is how a test puts a dropped proposal through a real
-    search. The default returns [Ok ()] and no configuration selects it. *)
-
 val search_setting : unit -> bool
 (** Config [autotune_search] (default [true]): what {!Make.tune} searches under when its caller
     passes no [?search]. *)
@@ -1088,11 +907,6 @@ val pin_dir_setting : unit -> string
     publication replays the kept pin strictly as a [Cache_replay], and a stored crown replays
     strictly: one that no longer replays ends the call as a [Pre_search_failure] rather than
     searching again. *)
-
-val lineage_accesses : Ir.Low_level.optimized -> Ir.Tnode.t -> string
-(** How the lowering's code accesses the node: ["r"], ["w"], ["rw"], or ["-"] for not at all. Stable
-    under the bounds drift, and per node, so [Train.placement_problem] tags each node with it inside
-    its canonically numbered (process-independent) key. *)
 
 val budget_setting : unit -> float option
 (** Config [autotune_budget_seconds] as {!Make.tune} resolves it (gh-ocannl-1409): [Some] seconds
