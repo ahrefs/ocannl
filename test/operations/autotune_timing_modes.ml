@@ -2449,16 +2449,17 @@ let () =
   in
   let module Timing = Autotune.Make (Driver) in
   let clock ~depth ~ordinal:_ _ = Float.of_int depth in
-  let observed_call_phase = ref None in
+  let observed_call = ref None in
   Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
       Autotune.with_timing_call_observer
         (fun (c : Autotune.timing_call) ->
           record `Observe;
-          observed_call_phase := c.timing_phase)
+          observed_call := Some c)
         (fun () ->
           ignore
             (Timing.time_routine ~repeats:1 ~timing:Autotune.Isolated ctx routine
               : Autotune.timing_result)));
+  let call = Option.value_exn !observed_call in
   let trace = List.rev !events in
   p "time_routine aligns the timing queue once and drains it before warmup"
     (Poly.equal (List.take trace 3) [ `Align; `Await; `Run ]
@@ -2468,11 +2469,15 @@ let () =
        (Result.equal
           (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
           String.equal)
-       !observed_call_phase (Some sample_probe)
+       call.timing_phase (Some sample_probe)
     && Poly.equal (List.last trace) (Some `Observe));
 
+  p "the unstaged probe carries the routine name when the caller supplied no label"
+    (Option.equal String.equal call.call_label (Some (Driver.routine_name routine))
+    && Option.is_none call.decision.phase);
+
   (* When a tagged call raises after alignment completes, timing_call_raised carries the probe. *)
-  let observed_raised_phase = ref None in
+  let observed_raised = ref None in
   let align_done = ref false in
   let module Stop_driver : module type of Autotune.Context_driver = struct
     include Driver
@@ -2487,21 +2492,26 @@ let () =
   let stopped = ref false in
   (try
      Autotune.with_timing_call_raised_observer
-       (fun (r : Autotune.timing_call_raised) -> observed_raised_phase := r.raised_timing_phase)
+       (fun (r : Autotune.timing_call_raised) -> observed_raised := Some r)
        (fun () ->
          ignore
-           (Stop_timing.time_routine ~tag_failures:true ~label:"gh2533_stopped"
+           (Stop_timing.time_routine ~tag_failures:true ~label:"gh2533_stopped" ~phase:"finals"
               ~stop:(fun () -> !align_done)
               ~repeats:1 ~timing:Autotune.Isolated ctx routine
              : Autotune.timing_result))
    with Autotune.Timing_stopped -> stopped := true);
+  let raised = Option.value_exn !observed_raised in
   p "time_routine carries completed timing_phase on timing_call_raised when a tagged call raises"
     (!stopped
     && Option.equal
          (Result.equal
             (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
             String.equal)
-         !observed_raised_phase (Some sample_probe));
+         raised.raised_timing_phase (Some sample_probe));
+  p "a stopped probe retains the candidate and search stage without a failure tag"
+    (String.equal raised.raised_label "gh2533_stopped"
+    && Option.equal String.equal raised.raised_search_phase (Some "finals")
+    && Option.is_none raised.raised_phase);
 
   (* Both timing-call and raised-call observers contain ordinary failures and preserve Sys.Break. *)
   let call_fail_contained =

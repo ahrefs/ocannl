@@ -676,7 +676,11 @@ end
 val compile_observer : compile_record Observer.t
 
 val report_timing_call_raised :
-  label:string -> timing_phase:Ir.Hip_timing_phase.probe_event option -> exn -> unit
+  label:string ->
+  search_phase:string option ->
+  timing_phase:Ir.Hip_timing_phase.probe_event option ->
+  exn ->
+  unit
 
 val publish_timing_call : on_call:(timing_call -> unit) -> timing_call -> unit
 
