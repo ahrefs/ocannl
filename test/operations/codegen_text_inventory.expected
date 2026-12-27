@@ -1378,7 +1378,7 @@ Tests naming a rewrite or its enable switch, including their Dune variants.
 Run each command as its own batch on minix-amd-linux (unified memory). Omit these aliases
 from combined HIP batches. The comments estimate test action time. Allow extra time for
 compilation and slot acquisition. Each runner invocation has its own cap.
-env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-hip_scratch_budget -j 4 # about ten seconds
+env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-hip_scratch_budget -j 4 # about one second
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-hip_scratch_tune_survives -j 4 # about thirty seconds
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-virtual_inliner_oracle-widen-0 -j 4 # about four to five minutes
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-virtual_inliner_oracle-widen-1 -j 4 # about four to five minutes

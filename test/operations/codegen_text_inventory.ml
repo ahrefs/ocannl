@@ -248,7 +248,7 @@ let check_hip_batch_coverage ~fail:(module F : Refusals.FAIL) ~aliases ~estimate
 let print_hip_slow_batches ~stanzas ~aliases =
   let estimates =
     [
-      ("slow-hip_scratch_budget", "about ten seconds");
+      ("slow-hip_scratch_budget", "about one second");
       ("slow-hip_scratch_tune_survives", "about thirty seconds");
       ("slow-virtual_inliner_oracle-widen-0", "about four to five minutes");
       ("slow-virtual_inliner_oracle-widen-1", "about four to five minutes");
