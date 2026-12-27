@@ -1651,6 +1651,7 @@ shift
 case ${FAKE_FW_MODE:-} in
   refuse) echo "EXECUTION SLOT REFUSED fakebox: all 2 GPU tokens (slots 1-2 of 4) busy after 0s; a batch that holds no GPU declares --cpu"; exit 1 ;;
   unreachable) echo "EXECUTION SLOT UNREACHABLE anchor: registry unread, no slot taken"; exit 4 ;;
+  unresolved) echo "EXECUTION SLOT UNRESOLVED anchor: registry unread, no slot taken (ssh: Could not resolve hostname anchor: Name or service not known; check the name, its ssh config entry and this host's name resolution)"; exit 4 ;;
   # The batch runs under the caller's measurement hold (lukstafi/ludics-lite#480),
   # and something inside it -- a nested runner, say -- logs a refusal of its own.
   measurement)

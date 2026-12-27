@@ -98,7 +98,8 @@
 #      answer outside its grammar is --gpu; the cap bounds the wait.
 #  53a. the nested-slot announcement matches reuse for a CPU batch or a
 #       token-equipped slot, and refusal for a GPU batch past the tokens.
-#  54. a refused or unreachable slot is SLOT REFUSED, exit 75, and dune never runs.
+#  54. REFUSED, UNREACHABLE and UNRESOLVED slot lines give SLOT REFUSED, exit 75,
+#      and dune never runs.
 #  55. a red suite under a held slot is still FAIL; `start` prints the caller's argv;
 #      a batch admitted inside a measurement hold is admitted, its red still FAIL.
 #  56. no probe, OCANNL_TOOL_FLEET_WORKER=none, and repeat all run dune directly;
@@ -824,11 +825,10 @@ done
 }
 harness_leg_run '53a: the nested-slot announcement #slot' leg_53a
 
-# Leg 54: a refused or unreachable slot is its own verdict, never a test one:
-# exit 75, dune never invoked, and the fleet's own line quoted in the log.
+# Leg 54: each fleet refusal gives exit 75 and SLOT REFUSED before dune runs.
 leg_54() {
 slot_detail=
-for mode in refuse unreachable; do
+for mode in refuse unreachable unresolved; do
   slot_probe "slot-$mode" "$mode" cc cc run build @cheap
   [ "$argv_rc" = 75 ] || { slot_detail="$mode: exit $argv_rc (want 75): $argv_out"; break; }
   [ -z "$argv_calls" ] || { slot_detail="$mode: dune ran: $argv_calls"; break; }
@@ -838,12 +838,12 @@ for mode in refuse unreachable; do
   esac
 done
 if [ -z "$slot_detail" ]; then
-  report 0 "slot: a refused or unreachable slot reports SLOT REFUSED (exit 75), and dune never runs"
+  report 0 "slot: REFUSED, UNREACHABLE and UNRESOLVED give SLOT REFUSED (exit 75) without running dune"
 else
-  report 1 "slot: a refused or unreachable slot reports SLOT REFUSED (exit 75), and dune never runs" "$slot_detail"
+  report 1 "slot: REFUSED, UNREACHABLE and UNRESOLVED give SLOT REFUSED (exit 75) without running dune" "$slot_detail"
 fi
 }
-harness_leg_run '54: a refused or unreachable slot is SLOT REFUSED #slot' leg_54
+harness_leg_run '54: the three fleet slot refusals give SLOT REFUSED #slot' leg_54
 
 # Leg 55a: `start` prints the caller's dune command, not the supervisor's.
 leg_55a() {
