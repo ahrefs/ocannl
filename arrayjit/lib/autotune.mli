@@ -199,157 +199,9 @@ val fiss_sketch_label :
     entries rendered alike, so the part before it is the candidate's focus and reads as the bare
     single's whole label does. *)
 
-val segment_preset :
-  ?block_size:int ->
-  presets:[ `Search | `Config ] ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  Ir.Low_level.optimized ->
-  Ir.Schedule.schedule
-(** The default preset a segment gets in the tuner's fission pipelines (gh-ocannl-1483):
-    {!Ir.Schedule.default_gpu} on a GPU backend, {!Ir.Schedule.default_cpu} on a CPU one, nothing
-    otherwise. [`Search] is the search's aggressive [min_parallel:1] thresholds — what
-    {!Make.tune}'s candidates, their per-segment seeding, and the threshold of
-    {!Make.model_default}'s per-segment substitution use (gh-ocannl-1512); [`Config] the configured
-    ones — with no [block_size] the untuned default pipeline's own presets, and what that
-    substitution ships on the segments it leaves unsketched. *)
-
-val tuner_fission_result :
-  ?arity_cuts:bool ->
-  ?fold_zeros:bool ->
-  ?scatter_packets:bool ->
-  is_gpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  (Ir.Schedule.fission, Ir.Schedule.refusal) Result.t
-(** Like {!tuner_fission}, retaining the scheduled routine for compilation. *)
-
-val tuner_fission :
-  ?arity_cuts:bool ->
-  ?fold_zeros:bool ->
-  ?scatter_packets:bool ->
-  is_gpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
-(** The fission pipeline the tuner's call sites segment under (gh-ocannl-1483):
-    {!Ir.Schedule.fission_segmented} {e in place} on the argument (its placements receive the
-    promotions, restored on [Error] or raise), with the untuned default pipeline's placements
-    ([promote_locals] on GPU), its schedule-aware merge probes ({!Ir.Schedule.fission_keep_mapping})
-    and its zero policy ({!Ir.Schedule.zero_expansion} on GPU, none otherwise). *)
-
-val tuner_replay_result :
-  ?scatter_packets:bool ->
-  is_gpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  plan:Ir.Schedule.segmentation ->
-  schedule:
-    (int -> Ir.Low_level.optimized -> (Ir.Schedule.schedule option, Ir.Schedule.refusal) Result.t) ->
-  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  (Ir.Schedule.fission, Ir.Schedule.refusal) Result.t
-(** Like {!tuner_fission_replay}, retaining the scheduled routine for compilation. *)
-
-val tuner_fission_replay :
-  ?scatter_packets:bool ->
-  is_gpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  plan:Ir.Schedule.segmentation ->
-  schedule:
-    (int -> Ir.Low_level.optimized -> (Ir.Schedule.schedule option, Ir.Schedule.refusal) Result.t) ->
-  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
-(** The replay twin of {!tuner_fission}: {!Ir.Schedule.fission_replay} {e in place} on the argument
-    with the same GPU local promotion and zero policy, applying [plan] and [schedule] without
-    re-deriving cuts or coalescing. *)
-
-val sketch_fission :
-  ?arity_cuts:bool ->
-  ?scatter_packets:bool ->
-  presets:[ `Search | `Config ] ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  (Ir.Schedule.fission, Ir.Schedule.refusal) Result.t
-(** Like {!sketch_segmentation}, retaining the scheduled routine for compilation. *)
-
-val sketch_segmentation :
-  ?arity_cuts:bool ->
-  ?scatter_packets:bool ->
-  presets:[ `Search | `Config ] ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
-(** The segmentation the per-segment sketch candidates are enumerated ({!Make.tune}, [arity_cuts]
-    for its finer pass), modeled ({!Make.model_default}) and explained ({!Make.model_explain})
-    under, all at [`Search] presets (gh-ocannl-1483, gh-ocannl-1512): the configured thresholds
-    leave a below-threshold nest unannotated, and fission coalesces adjacent unannotated segments
-    back into one kernel, so at [`Config] a small routine's sites are never cut apart.
-    {!tuner_fission} with the zero fold ([fold_zeros], gh-ocannl-1175) and {!segment_preset}'s
-    presets. The tuples' segments carry the segmentation's placements, promotions included; the
-    argument's are left as they were. A test that needs the tuner's per-segment view derives it here
-    rather than restating these settings. Returns [Error refusal] as
-    {!Ir.Schedule.fission_segmented} does. *)
-
-val search_seeding :
-  ?census:(where:string -> Ir.Low_level.optimized -> unit) ->
-  ?scatter_packets:bool ->
-  capabilities:Ir.Backend_intf.codegen_capabilities ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  search_seeding
-(** The seeds {!Make.tune} proposes for a base lowering before its model pre-filter
-    (gh-ocannl-1490): {!sketch_seed_params} then {!coalesced_seed_params}, on the whole routine and
-    on each keyed segment of {!sketch_segmentation} at [`Search] presets. {!Make.tune} enumerates
-    through this, so a driver taking the seeding census, or executing the seeds one by one, sees
-    what a search seeds without running one. [census] is called on every lowering seeded, tagged as
-    the [autotune_log_seeding] stream tags it (default: that stream, a no-op unless the key is on).
-*)
-
-val sketch_replay :
-  static_indices:Ir.Indexing.static_symbol list ->
-  sketch:
-    (sketch_params ->
-    Ir.Low_level.optimized ->
-    (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
-  Ir.Schedule.segmentation ->
-  (seg_key * sketch_params) list ->
-  Ir.Schedule.segmentation
-  * (int -> Ir.Low_level.optimized -> (Ir.Schedule.schedule option, Ir.Schedule.refusal) Result.t)
-(** The replay a per-segment sketch candidate compiles under ({!tuner_fission_replay}): the
-    segmentation, with each segment a key names by position — and whose structural digest is the
-    key's — scheduled by [sketch], every other one left to its preset. *)
-
-val log_seeding_enabled : unit -> bool
-(** Config [autotune_log_seeding], read once per process. Exposed for tests. *)
-
-val log_seeding :
-  ?coalesced:bool ->
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  where:string ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  Ir.Low_level.optimized ->
-  unit
-(** The census of one lowering on stderr, tagged [where]; a no-op unless {!log_seeding_enabled}.
-    Exposed for tests. *)
+include module type of struct
+  include Autotune_replay
+end
 
 (** {2 Privatization and split-reduce sites; the beam's action menu} *)
 
@@ -504,31 +356,9 @@ val finals_fields : report -> string
 
 (** {2 The cost model's readings, the ranking and the placement prefilter} *)
 
-val model_score :
-  static_indices:Ir.Indexing.static_symbol list ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  Ir.Low_level.optimized ->
-  Ir.Schedule.schedule ->
-  float option
-(** The analytic cost model's ranking score of a candidate schedule (gh-ocannl-491, the selection
-    half): {!Ir.Schedule.apply}, {!Ir.Cost_model.analyze}, then the roofline lower-bound seconds
-    under the envelope constants — [limits]' advisory [peak_flops] / [peak_memory_bandwidth], each
-    overridable by config [model_peak_flops] / [model_peak_memory_bandwidth] (calibrated per-machine
-    values beat the class constants). [None] — no model coverage — when the schedule fails to apply,
-    the code is opaque to the extraction (its counts may under-estimate, so ranking on them could
-    prune the true winner), or no envelope constant is present. A ranking score, not a runtime
-    prediction. Exposed for tests. *)
-
 include module type of struct
   include Autotune_ranking
 end
-
-val model_prefilter : keep_fraction:float -> ('a * float option) list -> ('a * float option) list
-(** The order-preserving pre-filter over model-scored candidates: keeps every unscored ([None])
-    candidate — the no-coverage exemption: never dropped, only measured — plus the best
-    [ceil (keep_fraction * n)] of the [n] scored ones (at least one; ties at the cutoff are all
-    kept, so the outcome is independent of enumeration order). The identity when
-    [keep_fraction >= 1]. Exposed for tests. *)
 
 include module type of struct
   include Autotune_placement
@@ -730,9 +560,6 @@ val model_seeding :
     it uses there. A backend with only reduction sinking can use the sunk incumbent while ranking
     the ordinary sketch menu. Exposed for tests. *)
 
-val seeded_memo : unit -> seeded_memo
-(** An empty {!type-seeded_memo}. Exposed for tests. *)
-
 val seeded_plan :
   ?min_reduction:int ->
   ?seed_gate:seed_gate ->
@@ -788,39 +615,11 @@ val seeded_plan_label : seeded_plan -> string
 (** The search's label for the plan's seed:
     [F_seeded[<n> segs, <k> seeded, <s> sunk, <p> split, plan <digest prefix>]]. *)
 
-val seeded_swap : seeded_plan -> (seg_key * sketch_params) list -> seeded_plan
-(** [seeded_swap plan choices] (gh-ocannl-1664): [plan] with every segment a key of [choices] names
-    -- by its first unit in the plan's own segmentation -- decided [Seeded_sketch] of the key's
-    parameters, under the key's structural digest. The split prelude, the segmentation and every
-    other decision are [plan]'s own, so the swapped plan's replay cuts and schedules as [plan]'s
-    does except on the named segments. [plan] itself where it has no segmentation of its own.
-    Exposed for tests. *)
-
 val seeded_swap_label :
   ?staff:(seg_key * sketch_params) list -> seeded_plan -> (seg_key * sketch_params) list -> string
 (** A seeded single's label: [F_swap[<entries>[ | staff <staff>]; plan <digest prefix>]], the
     entries and staff rendered as {!fiss_sketch_label} renders its entries, the digest prefix the
     one {!seeded_plan_label} prints for [plan]. Exposed for tests. *)
-
-val seeded_single_seeds :
-  ?census:(where:string -> Ir.Low_level.optimized -> unit) ->
-  ?scatter_packets:bool ->
-  capabilities:Ir.Backend_intf.codegen_capabilities ->
-  is_gpu:bool ->
-  is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  seeded_plan ->
-  Ir.Low_level.optimized ->
-  segment_seeds list
-(** The seeded singles' menu before {!Make.tune}'s model pre-filter (gh-ocannl-1664): the keyed
-    segments of the plan's own segmentation, cut on the base lowering as an [F_seeded] candidate
-    cuts it -- the plan's split prelude applied whole-routine, then its recorded segmentation
-    replayed -- each with the seeds {!val-search_seeding} proposes for a segment
-    ({!sketch_seed_params} then {!coalesced_seed_params}); a segment with none is left out. Keys are
-    {!seg_key}s of that segmentation, so {!seeded_swap} finds their segments. Empty where the plan
-    has no segmentation of its own or it no longer applies. [census] as {!val-search_seeding}'s,
-    tagged [tune seeded segment <key tag>]. Exposed for tests. *)
 
 val refine_segments :
   coarse:(int * 'k * int * 'p) list ->

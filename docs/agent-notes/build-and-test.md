@@ -8891,7 +8891,7 @@ box.
   section is prose.
 - `affine.ml`: `legality_crosscheck`.
 - `backends.ml`: `debug_check_upload_arenas`.
-- `autotune.ml`: `autotune_log_seeding`, `model_default_geometry_lattice`, `model_default_schedule`.
+- `autotune.ml`: `model_default_geometry_lattice`, `model_default_schedule`.
 - `autotune_calibration.ml`: `autotune_bound_pruning`, `autotune_calibration_file`.
 - `autotune_ranking.ml`: `model_barrier_rate`, `model_cache_bandwidth`, `model_cache_capacity`,
   `model_device_gather_rate`,
@@ -8900,6 +8900,7 @@ box.
   `model_peak_memory_bandwidth`, `model_peak_mma_bf16`, `model_peak_mma_f16`, `model_peak_mma_fp8`,
   `model_peak_mma_tf32`, `model_shared_load_rate`, `model_staged_copy_rate`,
   `model_staged_idle_rate`, `model_transaction_rate`, `model_workgroup_bytes_per_multiprocessor`.
+- `autotune_replay.ml`: `autotune_log_seeding`.
 - `autotune_timing.ml`: `autotune_log`, `autotune_progress`.
 - `c_syntax.ml`: `cc_grid_private_bytes_cap`, `schedule_log_declines`.
 - `context.ml`: `debug_fill_fresh_outputs`.
