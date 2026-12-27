@@ -139,6 +139,7 @@
   ll_precision
   ll_interval
   ll_simplify
+  ll_queries
   low_level
   lowered_nests
   rewrite_kit
