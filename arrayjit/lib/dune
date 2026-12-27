@@ -146,6 +146,7 @@
   ll_cse
   ll_zero
   ll_one_hot
+  ll_gates
   low_level
   lowered_nests
   rewrite_kit

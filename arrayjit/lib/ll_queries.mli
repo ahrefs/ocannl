@@ -184,11 +184,16 @@ val contains_barrier : t -> bool
 (** Whether [llc] contains an explicit {!Ll_ir.t.Workgroup_barrier} or a {!Ll_ir.t.Tile_mma}
     statement. *)
 
+val has_staged_compilation : t -> bool
+(** Whether the code holds a [Staged_compilation] anywhere, scalar positions included: a callback
+    whose emitted code no analysis can inspect, so it may access any node. *)
+
 val contains_if : t -> bool
 (** Whether [llc] contains an {!Ll_ir.t.If} conditional statement (including inside nested
     {!Ll_ir.scalar_t.Local_scope} bodies). *)
 
 module For_low_level : sig
+  val scalar_has_staged : scalar_t -> bool
   val is_embedded_range_iterator : Indexing.symbol -> scalar_t -> bool
   val cond_mentions_index : scalar_t -> bool
   val axis_index_mentions_symbol : Indexing.symbol -> Indexing.axis_index -> bool

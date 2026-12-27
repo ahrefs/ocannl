@@ -644,6 +644,17 @@ and scalar_contains_barrier_aux ~tile_mma_is_barrier (llsc : scalar_t) : bool =
 let contains_explicit_barrier (llc : t) : bool = contains_barrier_aux ~tile_mma_is_barrier:false llc
 let contains_barrier (llc : t) : bool = contains_barrier_aux ~tile_mma_is_barrier:true llc
 
+(* Whether a subtree holds a [Staged_compilation]: a callback emitting code no analysis can inspect
+   -- a scan containing one has no checkable contract, and a kernel holding one may read any node it
+   has a pointer to. *)
+let rec has_staged_compilation (llc : t) : bool =
+  match llc with
+  | Staged_compilation _ -> true
+  | _ -> exists_stmt_children ~stmt:has_staged_compilation ~scalar:scalar_has_staged llc
+
+and scalar_has_staged (llsc : scalar_t) : bool =
+  exists_scalar_children ~stmt:has_staged_compilation ~scalar:scalar_has_staged llsc
+
 let rec contains_if (llc : t) : bool =
   match llc with
   | If _ -> true
@@ -774,6 +785,7 @@ let is_embedded_range_iterator (k : Indexing.symbol) (expr : scalar_t) : bool =
   | _ -> false
 
 module For_low_level = struct
+  let scalar_has_staged = scalar_has_staged
   let is_embedded_range_iterator = is_embedded_range_iterator
   let cond_mentions_index = cond_mentions_index
   let axis_index_mentions_symbol = axis_index_mentions_symbol
