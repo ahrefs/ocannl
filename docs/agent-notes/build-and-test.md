@@ -6596,8 +6596,13 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   `Verify dispatch commit`, compiler setup, `Check Windows opam cache round trip (Git Bash)`,
   and `Smoke tools/test-run.sh (Git Bash)`. The smoke caches only the switch's `dune.exe`
   (gh-ocannl-3112), keyed by runner image, architecture, actual compiler version and pinned
-  Dune version. A miss installs that Dune with opam. The smoke requires a successful version
-  probe. The nightly and `windows_only` use the full archive, check the mingw64 curl DLLs,
+  Dune version. A miss installs that Dune with opam. The first smoke dispatch on a branch
+  usually misses unless the default branch has the same cache key. A successful smoke dispatch
+  on `master` can supply that key to other branches while the cache survives. The cold job took
+  4 min 29 s, with 116 s installing Dune
+  ([staging run 52059384555](https://github.com/lukstafi/ocannl-staging/actions/runs/52059384555)).
+  The smoke requires a successful version probe. The nightly and `windows_only`
+  use the full archive, check the mingw64 curl DLLs,
   and require a successful unpack or dependency install before the smoke can run.
   The smoke dispatch skips the host-capability probe, OCaml test and build aliases, `train`,
   other operating systems, side jobs, and failure triage. It requires `expected_sha` and is mutually
