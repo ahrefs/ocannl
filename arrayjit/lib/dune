@@ -144,6 +144,8 @@
   ll_parallel
   ll_scope
   ll_cse
+  ll_zero
+  ll_one_hot
   low_level
   lowered_nests
   rewrite_kit

@@ -151,6 +151,31 @@ val iter_buffer_accesses : touch:(Tnode.t -> unit) -> on_opaque:(unit -> unit) -
     bodies included, and [on_opaque] on [Staged_compilation]. Scope locals and the merge buffer own
     no context buffer and are skipped. *)
 
+val touched_tns_in_order : t -> Tnode.t list
+(** The nodes {!code_mentions_tn} [~merge_buffer:false] reports, each once, in the order the code
+    first touches them (gh-ocannl-1473). A function of the code alone, independent of node uids and
+    of any hash-table traversal, so two fresh builds of one program list corresponding nodes at the
+    same positions -- the order kernel parameters and local declarations are emitted in. Equally
+    blind to [Staged_compilation]. *)
+
+val buffer_access_spans : stmt_serial:bool -> t list -> (Tnode.t, int * int) Base.Hashtbl.t option
+(** gh-ocannl-489 liveness-based buffer aliasing: per-tnode access span over the final
+    (post-schedule, post-fission) code of a routine, as a closed interval of positions; the input is
+    the routine's kernels in execution order (a singleton when not fissioned).
+
+    Position granularity is the soundness crux. With [stmt_serial:true] every top-level statement of
+    every segment gets its own position — sound only for backends where consecutive top-level
+    statements of one compiled procedure are fully synchronized (the C backends — parallel [Grid]
+    dispatches join before the next statement); with [stmt_serial:false] all statements of a segment
+    share one position, since on GPU backends a kernel's top-level statements have no grid-wide
+    synchronization between them (that lack is exactly where fission cuts), so only segment
+    boundaries — device-ordered by the fissioned routine's event chain — separate lifetimes.
+
+    Accesses are collected structurally over context-buffer reads and writes (including inside
+    [Local_scope] bodies and [Tile_mma] headers and fallbacks; excluding scope locals and
+    [Get_merge_buffer]). Returns [None] when the code contains [Staged_compilation] (opaque
+    accesses: no aliasing plan can be trusted). *)
+
 val contains_explicit_barrier : t -> bool
 (** Whether [llc] contains an explicit {!Ll_ir.t.Workgroup_barrier} statement (excluding bare
     {!Ll_ir.t.Tile_mma} on CPU register-tiled schedules). *)
@@ -164,6 +189,7 @@ val contains_if : t -> bool
     {!Ll_ir.scalar_t.Local_scope} bodies). *)
 
 module For_low_level : sig
+  val is_embedded_range_iterator : Indexing.symbol -> scalar_t -> bool
   val cond_mentions_index : scalar_t -> bool
   val axis_index_mentions_symbol : Indexing.symbol -> Indexing.axis_index -> bool
   val checked_loop_width : int -> int -> int option
