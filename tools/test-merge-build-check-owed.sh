@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Owed-run admission, record publication, transport, slow needs and pruning.
+# The GraphQL fixture creates an executable regular file at an absent path under private
+# harness scratch. Git points its fixture GitHub URL at a disposable local repository.
 # affected-reads: .github/fleet-leg tools/owed-run-report.sh --only '#owed-record'
 # Usage: tools/test-merge-build-check-owed.sh [--keep] [--only REGEX] [--list-legs]
 . "$(cd "$(dirname "$0")" && pwd)/test-merge-build-check-common.sh"
@@ -1283,6 +1285,91 @@ LOOKUP
     report 1 'list checks master after a PR merges during lookup' "exit=$orc; $(cat "$TMP/owed-out")"
   fi
 fi
+
+owed_list_graphql() {
+  local jq_bin remote url fake_bin master earlier head status output
+  if ! jq_bin=$(type -P jq); then
+    skip 'offline GraphQL timeline decoder' 'no jq on PATH for the fake gh filter'
+    return
+  fi
+  R=$APART
+  remote=$TMP/owed-graphql.git
+  url=https://github.com/fixture/owed-run.git
+  fake_bin=$TMP/owed-graphql-bin
+  master=$(git -C "$R" rev-parse 'HEAD^1')
+  earlier=$APART_HEAD
+  head=$(git -C "$R" rev-parse HEAD)
+  if ! git init -q --bare "$remote" ||
+     ! git -C "$R" push -q "$remote" "$master:refs/heads/master" ||
+     ! plant "$remote" "$earlier" "$earlier^{tree}" "$earlier" 'GraphQL fixture record' ||
+     ! mkdir "$fake_bin"; then
+    harness_abandon 'could not set up the GraphQL fixture repository'
+    return
+  fi
+  cat >"$fake_bin/gh" <<'FAKEGH'
+#!/bin/sh
+set -eu
+[ "$1/$2/$3/$4" = api/graphql/--hostname/github.com ] || exit 2
+shift 4
+pr= cursor= filter=
+while [ $# -gt 0 ]; do
+  case "$1:$2" in
+    -f:owner=fixture | -f:repo=owed-run | -f:query=*) ;;
+    -F:pr=101) pr=101 ;;
+    -f:endCursor=*) cursor=${2#endCursor=} ;;
+    --jq:*) filter=$2 ;;
+    *) exit 2 ;;
+  esac
+  shift 2
+done
+[ -n "$filter" ] || exit 2
+first_page='{"hasNextPage":true,"endCursor":"timeline+/="}'
+last_page='{"hasNextPage":false,"endCursor":null}'
+pr_fields="\"number\":101,\"state\":\"MERGED\",\"headRefOid\":\"$FIXTURE_HEAD\""
+case "$pr:$cursor" in
+  :)
+    listing="{\"pageInfo\":$last_page,\"nodes\":[{$pr_fields,\"timelineItems\":{\"timelinePage\":$first_page,\"nodes\":[]}}]}"
+    repository="{\"pullRequests\":$listing}" ;;
+  101:)
+    repository="{\"pullRequest\":{$pr_fields,\"timelineItems\":{\"pageInfo\":$first_page,\"nodes\":[]}}}" ;;
+  '101:timeline+/=')
+    pr_fields="\"number\":101,\"state\":\"MERGED\",\"headRefOid\":\"$FIXTURE_LAST_HEAD\""
+    event="{\"__typename\":\"PullRequestCommit\",\"commit\":{\"oid\":\"$FIXTURE_EARLIER\"}}"
+    repository="{\"pullRequest\":{$pr_fields,\"timelineItems\":{\"pageInfo\":$last_page,\"nodes\":[$event]}}}" ;;
+  *) printf 'unexpected PR or cursor: %s\n' "$pr:$cursor" >&2; exit 2 ;;
+esac
+exec "$FIXTURE_JQ" -r "$filter" <<JSON
+{"data":{"repository":$repository}}
+JSON
+FAKEGH
+  if ! chmod +x "$fake_bin/gh"; then
+    harness_abandon 'could not make the GraphQL fixture executable'
+    return
+  fi
+  graphql_list() {
+    status=0
+    output=$(cd "$R" &&
+      PATH=$fake_bin:$TMP/gitbin:$SYS_PATH GIT_ALLOW_PROTOCOL=file \
+        GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$remote.insteadOf" GIT_CONFIG_VALUE_0=$url \
+        OCANNL_TOOL_OWED_RUN_URL=$url FIXTURE_JQ=$jq_bin FIXTURE_HEAD=$head \
+        FIXTURE_LAST_HEAD=$1 FIXTURE_EARLIER=$earlier \
+        "$BASH" tools/owed-run.sh list 2>&1) || status=$?
+  }
+  graphql_list "$head"
+  if [ "$status" = 0 ] && grep -qF "$(printf 'superseded\t%s\t#101/earlier\t' "$earlier")" <<<"$output"; then
+    report 0 'GraphQL list passes the timeline cursor and classifies a commit from the second page'
+  else
+    report 1 'GraphQL list passes the timeline cursor and classifies a commit from the second page' "exit=$status; $output"
+  fi
+  graphql_list "$master"
+  if [ "$status" = 2 ] && grep -qFx 'inconsistent header across timeline pages for PR #101' <<<"$output" &&
+     ! grep -qE '^(on-master|open-pr|superseded|unattached)[[:space:]]' <<<"$output"; then
+    report 0 'GraphQL list refuses a changed PR header before printing any classification'
+  else
+    report 1 'GraphQL list refuses a changed PR header before printing any classification' "exit=$status; $output"
+  fi
+}
+harness_leg_run 'list decodes GraphQL timeline pages offline #owed-run-graphql' owed_list_graphql
 
 if harness_leg 'prune --superseded-by, --pr and --dry-run remove superseded heads while keeping master, merged and open-PR heads #owed-run #owed-run-prune'; then
   # Build a dedicated repository with master, a merged PR whose branch was force-pushed twice
