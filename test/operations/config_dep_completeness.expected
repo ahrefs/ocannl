@@ -63,7 +63,7 @@ Exempt rules, running an executable that reads no configuration:
   benchmarks:python3, handed %{dep:test_orchestrate.py}, %{shell_drivers} -- the benchmark orchestrator's unit tests import Python modules and run drivers with stub benchmarks. No OCANNL executable or configuration reader is in reach
 
 Exempt `(test)`/`(tests)` stanzas whose executable reads no configuration:
-  test/operations:doc_examples_compile_control -- invokes ocamlc on Markdown snippets against context.cmi (gh-ocannl-3113). The Markdown reader links only base and ppxlib, and the control links no configuration reader
+  test/operations:doc_examples_compile_control -- invokes ocamlc on Markdown snippets against context.cmi (gh-ocannl-3113). Links only base, stdio, unix, markdown_scan (base, ppxlib), arrayjit.verdict and fresh_process. No arrayjit.utils or configuration reader
   test/operations:shape_private_compile_control -- invokes ocamlc on interface and in-file-seal snippets (gh-ocannl-3030); links only base, stdio, compiler-libs.common and compile_control (fresh_process, arrayjit.verdict, unix) -- no arrayjit.utils or configuration reader
   test/operations:terminal_slice_compile_control -- invokes ocamlc on Tensor, Shape and Ir interface snippets (gh-ocannl-3030); links only base and compile_control (stdio, unix, fresh_process, arrayjit.verdict) -- no arrayjit.utils or configuration reader
 

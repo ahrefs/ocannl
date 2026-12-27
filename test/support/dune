@@ -132,10 +132,13 @@
 
 ; Source scanners pay for ppxlib and compiler-libs; runtime tests do not.
 
-; Markdown controls need the OCaml parser but no OCANNL configuration reader (gh-ocannl-3113).
+; The doc_examples_compile_control exemption in config_dep_completeness relies on this library
+; staying on base and ppxlib. Unwrapped modules preserve the names in test_scan without -open,
+; which prevents affected from ranking its callers as link-only (gh-ocannl-3113).
 
 (library
  (name markdown_scan)
+ (wrapped false)
  (package neural_nets_lib)
  (modules
   agent_notes_scan
@@ -147,7 +150,6 @@
 
 (library
  (name test_scan)
- (flags :standard -open Markdown_scan)
  (package neural_nets_lib)
  (modules
   test_scan

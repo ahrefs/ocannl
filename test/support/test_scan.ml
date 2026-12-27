@@ -3,7 +3,7 @@
     Linking ppxlib pulls in the compiler archive, whose units are forced into every native
     executable. Keep that dependency on the scanning side (gh-ocannl-2010). *)
 
-module Ocaml_source = Markdown_scan.Ocaml_source
+module Ocaml_source = Ocaml_source
 (** Shared OCaml source-parsing ([parse ?file], [parse_interface ?file]), AST-peeling ([peel]), and
     [Longident] helpers for the repository scans (ahrefs/ocannl#2939). *)
 
@@ -69,13 +69,13 @@ module Verdict_provenance = Verdict_provenance
     can rest on, through bindings, helpers, wrappers, matches and modules, and which populations are
     witnessed non-empty when it holds. *)
 
-module Doc_examples_scan = Markdown_scan.Doc_examples_scan
+module Doc_examples_scan = Doc_examples_scan
 
-module Agent_notes_scan = Markdown_scan.Agent_notes_scan
+module Agent_notes_scan = Agent_notes_scan
 (** Reading [docs/agent-notes.md] and [docs/agent-notes/] as structure: bullet integrity, index-hook
     agreement, table shape, reachability from the index, and repetition across files. *)
 
-module Markdown_link_scan = Markdown_scan.Markdown_link_scan
+module Markdown_link_scan = Markdown_link_scan
 (** Checking the closed inline-link dialect against repository source paths. *)
 
 module Dead_export_scan = Dead_export_scan

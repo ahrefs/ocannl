@@ -149,8 +149,9 @@ let exempt_sites =
 let exempt_tests =
   [
     ( "test/operations:doc_examples_compile_control",
-      "invokes ocamlc on Markdown snippets against context.cmi (gh-ocannl-3113). The Markdown \
-       reader links only base and ppxlib, and the control links no configuration reader" );
+      "invokes ocamlc on Markdown snippets against context.cmi (gh-ocannl-3113). Links only base, \
+       stdio, unix, markdown_scan (base, ppxlib), arrayjit.verdict and fresh_process. No \
+       arrayjit.utils or configuration reader" );
     ( "test/operations:shape_private_compile_control",
       "invokes ocamlc on interface and in-file-seal snippets (gh-ocannl-3030); links only base, \
        stdio, compiler-libs.common and compile_control (fresh_process, arrayjit.verdict, unix) -- \
