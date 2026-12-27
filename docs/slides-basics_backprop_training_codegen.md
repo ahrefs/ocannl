@@ -624,19 +624,35 @@ flowchart LR
 
 {pause up .example title="Pointwise Division"}
 > 
-> This code defines pointwise division, $t_1/t_2$. The gradient is derived from the quotient rule: $\nabla\left(\frac{t_1}{t_2}\right) = \frac{\nabla(t_1)t_2 - t_1\nabla(t_2)}{t_2^2}$.
+> This simplified pointwise division uses the quotient rule to send $g/t_2$ to the numerator
+> and $-g t_1/t_2^2$ to the denominator. The reciprocal temporaries have the denominator's
+> shape, and the `_rhs2` suffix selects its projection in the gradient update.
+> Each argument to `mul3` is a separate operand with its own projection, so broadcasting
+> can index the numerator, reciprocal square and upstream gradient independently.
 > 
 > ```ocaml
-> let rec pointdiv ?(label = []) ~grad_spec t1 t2 =
->   let module NTDSL = ... in
->   let%cd op_asn ~t ~t1 ~t2 ~projections = v =: v1 / v2 in
->   let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections =
->     g1 =+ g / v2;
->     g2 =+ g * (-1. *. v1 /. (v2 **. 2.))
+> open Ocannl.Operation.DSL_modules
+>
+> let pointdiv ~grad_spec t1 t2 =
+>   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:+ v1 / v2 in
+>   let grad_asn ~t ~g ~t1 ~t2 ~projections =
+>     let temporary label =
+>       let tmp = NTDSL.term ~label:[ label ] () in
+>       Shape.infer_equal tmp.shape t2.Tensor.shape;
+>       Ir.Tnode.update_infer_prec tmp.value t.Tensor.value.storage_prec;
+>       tmp
+>     in
+>     let inverse_rhs2 = temporary "inverse_rhs2" in
+>     let inverse_square_rhs2 = temporary "inverse_square_rhs2" in
+>     let%cd update ~projections =
+>       g1 =+ g / v2;
+>       inverse_rhs2 =: recip t2 ~logic:".";
+>       inverse_square_rhs2 =: inverse_rhs2 / t2 ~logic:".";
+>       g2 =- mul3 v1 inverse_square_rhs2 g
+>     in
+>     update ~projections
 >   in
->   Tensor.binop ~label:("/." :: label)
->     ~compose_op:Pointwise_bin ~op_asn ~grad_asn ~grad_spec
->     t1 t2
+>   Tensor.binop ~op_label:"/." ~op_asn ~grad_asn ~grad_spec t1 t2
 > ```
 
 {pause up}
