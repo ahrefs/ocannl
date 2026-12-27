@@ -298,8 +298,8 @@
 #     (rejecting block strings, `%{...}` variables, `..`, absolute paths,
 #     whitespace/control characters, and `-`-prefixed paths; `(include ...)`
 #     of whole `dune` fragments is deliberately not followed here). A
-#     `NAME.exe` target no stanza there names is a `tests` stanza naming no
-#     library, which neither describe answer lists.
+#     `NAME.exe` target no stanza there names is treated as a library-free test for
+#     name ownership. Its producer is still followed unless a stanza names it.
 #   - `dune exec --root . --no-build -- printf '%s\n' 'system=%{system}'`
 #     supplies the current context's system for an otherwise ownerless
 #     module in a directory with literal OS guards. A failed query or an
@@ -310,9 +310,14 @@
 #     archive (`libNAME_stubs.a`): the
 #     executables those rules run and the files, or globs of files, they read.
 #     A generated file such a rule reads (a `copy_files` copy, a file list) is
-#     asked in turn, and what its rule reads counts as read; compiled objects
-#     and executables are not followed (an executable is reached through its
-#     stanza). Queries are batched to stay within any command-line limit.
+#     asked in turn, and what its rule reads counts as read. Stop at .NAME.objs/
+#     or .NAME.eobjs/, Dune's .ppx/HASH/ppx.exe drivers and known
+#     stanza products (local library .cma/.cmxa/
+#     .cmxs/.a, executable .exe/.bc/.bc-for-jsoo, test .exe/.bc, module
+#     .pp.ml/.pp.mli, and .o from literal foreign_stubs names). Literal
+#     rule target(s) take precedence over product names. Follow unknown build
+#     files regardless of suffix, including listed targets matching a build
+#     glob. Queries are batched to fit the command line.
 #     `dune rules` prints a glob with its escapes dropped, so a glob also
 #     matches with its braces, brackets and commas read literally, and as its
 #     own text. A compiled artifact a rule reads
@@ -420,8 +425,12 @@
 #     alias is DESCRIBED when every action attached to it is a twin or a
 #     test's golden diff (dune's documented `(test)` action: its output rule,
 #     made in the probe, shows the stanza's `(deps)` and `(action)`): its own
-#     targets then include its twins, and it is printed only for what their
-#     rules read. It stays BLIND -- an inline-test library's alias (`runtest-LIB`),
+#     targets come from its twins, expanded dependencies and each test's
+#     NAME.expected and NAME.exe.output. Only for blind or unprobed actions
+#     do we guess by name: NAME. (variant separators hyphens or dots)
+#     takes precedence over the longest UNIT_ prefix in the directory,
+#     shared by that unit's variants (X_actual.ml for runtest-X-ppx).
+#     It stays BLIND -- an inline-test library's alias (`runtest-LIB`),
 #     a directory with a (cram) stanza, an alias a rule the converter
 #     does not rewrite attaches to (one with an `(:include)` or a `dynamic-run`,
 #     whose dependencies `dune rules` does not print), every alias of a
@@ -4242,6 +4251,7 @@ for my $e (@{$ws->[0]}) {
   if ($kind eq "library") {
     $lib_by_uid{atom(field($v, "uid"), "uid")} = $i;
     $st[$i]{units}{$objname} = 1;
+    $st[$i]{local_name} = $objname;
     for my $n ($names[0], $objname) {
       !defined $lib_by_name{$n} || $lib_by_name{$n} == $i or fail("two libraries answer to the name $n");
       $lib_by_name{$n} = $i;
@@ -4353,7 +4363,7 @@ sub in_dir { my ($d, $f) = @_; $d eq "." ? $f : "$d/$f" }
 for my $d (sort keys %$targets) {
   for my $x (map { /^(.+)\.exe$/ ? $1 : () } @{$targets->{$d}}) {
     next if grep { $st[$_]{dir} eq $d && $st[$_]{kind} ne "library" && grep { $_ eq $x } @{$st[$_]{names}} } 0 .. $#st;
-    push @st, { kind => "tests", dir => $d, names => [$x], units => { $x => 1 }, to => [] };
+    push @st, { kind => "tests", dir => $d, names => [$x], inferred => 1, units => { $x => 1 }, to => [] };
   }
 }
 
@@ -4389,54 +4399,11 @@ sub blind_reason {   # why an alias of DIR named NAME is not described, or undef
   return "no stanza this reader read attaches it";
 }
 
-# Per-test aliases, their name owners and their own targets.
-my @al;   # { name, dir, owners => {index => 1}, own => [target...] }
-my $artifact = qr/\.(?:exe|bc|bc-for-jsoo|js|cmi|cmo|cmx|cmt|cmti|cma|cmxa|cmxs|a|o|so|dll|pp\.ml|pp\.mli|ml-gen|d)$/;
-for my $d (sort keys %$aliases) {
-  my @in = grep { $st[$_]{dir} eq $d } 0 .. $#st;
-  my %listed = map { $_ => 1 } @{$targets->{$d} // []};
-  for my $a (@{$aliases->{$d}}) {
-    my ($rest) = $a =~ /^(?:runtest|train|slow)-(.+)$/ or next;
-    my ($unit, @variant) = split /-/, $rest;
-    my @prefix = @variant ? ("$rest.", join(".", $unit, @variant) . ".") : ("$rest.");
-    my @mine = grep { my $t = $_; $t !~ $artifact && grep { index($t, $_) == 0 } @prefix } @{$targets->{$d} // []};
-    # `UNIT_*` targets count too (a rule-made `X_actual.ml` beside `runtest-X-ppx`,
-    # test/ppx), though only a golden named as above makes the action a known diff.
-    my @near = grep { $_ !~ $artifact && index($_, "${unit}_") == 0 } @{$targets->{$d} // []};
-    my %own = map { in_dir($d, $_) => 1 } @mine, @near;
-    # A golden pair diffs its golden against an output a rule makes. A golden
-    # with no rule-made target beside it is diffed inside the alias's own action
-    # (the run-and-diff shape: `runtest-kernel_attribution`, a `slow-` rule),
-    # whose `(deps)` dune never dumps -- so that alias is opaque, not golden
-    # (gh-ocannl-1431: an edit to the benchmarks/gh1002_cells.py such a rule
-    # names in its `(deps)` missed it).
-    my $golden = grep({ /\.expected$/ } @mine) && grep { !/\.expected$/ && !-e in_dir($d, $_) } @mine, @near;
-    # With the probe, an alias's actions are its twins (a disabled rule makes
-    # none) and its tests' golden diffs: described, unless the converter said
-    # otherwise. Without it, a golden pair is the one action known.
-    my $why;
-    if ($probe_ok) {
-      $why = blind_reason($d, $a);
-      $own{$_} = 1 for grep { $listed{(dir_of($_))[1]} } @{$twins{$d}{$a} // []};
-    }
-    push @al, { name => "\@" . in_dir($d, $a), dir => $d, alias => $a,
-                described => $probe_ok ? !defined $why : $golden ? 1 : 0, blind_why => $why,
-                owners => { map { $_ => 1 } grep { $st[$_]{units}{$unit} } @in }, own => [sort keys %own] };
-  }
-}
-
-# The rules of those targets: what they run and what they read.
 # dune's own build directory is never a source, even where git does not ignore it.
 my @changed = grep { $_ ne "" && !m{^_build(?:/|$)} } map { s{^\./}{}r } split /\n/, slurp("$tmp/changed");
 # The paths the change deleted (the revision forms; `--files` names paths, not a change).
 my %deleted;
 if (-f "$tmp/deleted") { $deleted{s{^\./}{}r} = 1 for grep { $_ ne "" } split /\n/, slurp("$tmp/deleted") }
-# C-family stubs: the objects dune compiles (`X.o`) and the libraries' stub
-# archives (`libNAME_stubs.a`) that bundle them, in every directory: an
-# object's inputs can be generated elsewhere (a header a generator writes).
-my @stub_targets = map { my $d = $_; map { in_dir($d, $_) } grep { /\.o$/ || /^lib.+_stubs\.a$/ } @{$targets->{$d} // []} }
-  sort keys %$targets;
-my @own_targets = sort { $a cmp $b } keys %{{ map { $_ => 1 } (map { @{$_->{own}} } @al), keys %generated, @stub_targets }};
 my %exe;   # "DIR\0NAME" -> stanza indices that build that executable
 for my $i (grep { $st[$_]{kind} ne "library" } 0 .. $#st) {
   push @{$exe{"$st[$i]{dir}\0$_"}}, $i for @{$st[$i]{names}};
@@ -4713,6 +4680,120 @@ for my $s (grep { $_->{kind} =~ /^(?:dynamic_)?include$/ } @dstanzas) {
   push @{$fragment_dirs{$p}}, $s->{dir} if defined $p;
 }
 
+# Unmapped artifact-looking rule changes widen the revision comparison.
+my $artifact = qr/\.(?:exe|bc|bc-for-jsoo|js|cmi|cmo|cmx|cmt|cmti|cma|cmxa|cmxs|a|o|so|dll|pp\.ml|pp\.mli|ml-gen|d)$/;
+# A suffix alone says nothing about who made a dependency. Only suppress
+# traversal for products of a known stanza. A bare .exe inferred from the
+# listing can be a user rule too, so retain its name owner AND follow it.
+my (%product, %user_target);
+for my $s (@st) {
+  my $d = $s->{dir};
+  for my $unit (keys %{$s->{units}}) {
+    $product{in_dir($d, "$unit.pp.$_")} = 1 for qw(ml mli);
+  }
+  if ($s->{kind} eq "library") {
+    my $n = $s->{local_name} // $s->{names}[0];
+    $product{in_dir($d, $_)} = 1 for map { "$n.$_" } qw(cma cmxa cmxs a);
+  } elsif (!$s->{inferred}) {
+    for my $n (@{$s->{names}}) {
+      $product{in_dir($d, "$n.$_")} = 1 for qw(exe bc bc-for-jsoo);
+    }
+  }
+}
+for my $ds (@dstanzas) {
+  my ($d, $x) = @$ds{qw(dir x)};
+  if ($ds->{kind} eq "rule") {
+    for my $f (dfields($x, "target"), dfields($x, "targets")) {
+      $user_target{in_dir($d, $_)} = 1 for grep { !ref } @$f;
+    }
+  } elsif ($ds->{kind} =~ /^(?:library|executables?|tests?)$/) {
+    if ($ds->{kind} =~ /^tests?$/) {
+      for my $n (dnames($ds)) {
+        $product{in_dir($d, "$n.$_")} = 1 for qw(exe bc);
+      }
+    }
+    for my $stub (dfields($x, "foreign_stubs")) {
+      my $names = dfield(["foreign_stubs", @$stub], "names") // [];
+      $product{in_dir($d, "$_.o")} = 1 for grep { !ref && /^[\w.-]+$/ } @$names;
+    }
+  }
+}
+# Even a conventional product name can be free (e.g. a disabled mode).
+delete @product{keys %user_target};
+
+# Directory-local fallback for actions the probe cannot describe. A dot
+# prefix claims a target outright. Otherwise only the longest UNIT_ owns
+# it, shared by that unit's variants (X_actual.ml beside runtest-X-ppx).
+sub dot_names {
+  my ($rest) = @_;
+  return ($rest, $rest =~ tr/-/./r);
+}
+sub near_units {
+  my ($names, $files) = @_;
+  my (%unit, %exact, %near);
+  for my $a (@$names) {
+    my ($rest) = $a =~ /^(?:runtest|train|slow)-(.+)$/ or next;
+    $unit{(split /-/, $rest)[0]} = 1;
+    $exact{$_} = 1 for dot_names($rest);
+  }
+  TARGET: for my $t (@$files) {
+    my $stem = $t;
+    while ($stem =~ s/\.[^.]*$//) { next TARGET if $exact{$stem} }
+    $stem = $t;
+    while ($stem =~ s/_[^_]*$//) {
+      next unless $unit{$stem};
+      $near{$t} = $stem;
+      last;
+    }
+  }
+  return \%near;
+}
+
+# Per-test aliases, their name owners and their own targets.
+my @al;   # { name, dir, owners => {index => 1}, own => [target...] }
+for my $d (sort keys %$aliases) {
+  my @in = grep { $st[$_]{dir} eq $d } 0 .. $#st;
+  my %listed = map { $_ => 1 } @{$targets->{$d} // []};
+  my ($near, @files);
+  for my $a (@{$aliases->{$d}}) {
+    my ($rest) = $a =~ /^(?:runtest|train|slow)-(.+)$/ or next;
+    my ($unit, @variant) = split /-/, $rest;
+    my $why = $probe_ok ? blind_reason($d, $a) : undef;
+    my (%own, $golden);
+    if (!$probe_ok || defined $why) {
+      unless ($near) {
+        @files = grep { !$product{in_dir($d, $_)} } sort keys %listed;
+        $near = near_units($aliases->{$d}, \@files);
+      }
+      my @prefix = @variant ? map { "$_." } dot_names($rest) : ("$rest.");
+      my @mine = grep { my $t = $_; grep { index($t, $_) == 0 } @prefix } @files;
+      my @near = grep { ($near->{$_} // "") eq $unit } @files;
+      $own{in_dir($d, $_)} = 1 for @mine, @near;
+      # A golden alone may be a run-and-diff inside the opaque action
+      # (gh-ocannl-1431). Only a rule-made partner gives a known pair.
+      $golden = grep({ /\.expected$/ } @mine) && grep { !/\.expected$/ && !-e in_dir($d, $_) } @mine, @near;
+    }
+    if ($probe_ok) {
+      $own{$_} = 1 for grep { $listed{(dir_of($_))[1]} } @{$twins{$d}{$a} // []};
+      if ($tested{$d}{$a}) {
+        $own{in_dir($d, $_)} = 1 for grep { $listed{$_} } "$rest.expected", "$rest.exe.output";
+      }
+    }
+    push @al, { name => "\@" . in_dir($d, $a), dir => $d, alias => $a,
+                described => $probe_ok ? !defined $why : $golden ? 1 : 0, blind_why => $why,
+                owners => { map { $_ => 1 } grep { $st[$_]{units}{$unit} } @in }, own => [sort keys %own] };
+  }
+}
+
+# C-family stubs: the objects dune compiles (`X.o`) and the libraries' stub
+# archives (`libNAME_stubs.a`) that bundle them, in every directory: an
+# object's inputs can be generated elsewhere (a header a generator writes).
+my @stub_targets = grep { !$user_target{$_} } map {
+  my $d = $_;
+  map { in_dir($d, $_) } grep { /\.o$/ || /^lib.+_stubs\.a$/ } @{$targets->{$d} // []}
+} sort keys %$targets;
+my @own_targets = sort { $a cmp $b } keys %{{ map { $_ => 1 } (map { @{$_->{own}} } @al), keys %generated, @stub_targets }};
+
 # Each queried target's rule: the executables it runs, the files and globs it
 # reads, and the generated files it reads (`via`), whose rules are queried in
 # turn -- a `copy_files` copy, a file list -- so what a rule reaches through
@@ -4811,11 +4892,15 @@ while (@queue) {
           if (my @o = compiled_owners($path)) { $r{$_} = 1 for @o; next }
           my $rel = strip_ctx($path) // next;   # another context's, or _build/install
           next if $alias_witness{$rel};
-          if ($rel =~ m{^(?:(.*)/)?([^/]+)\.(?:exe|bc)$}) { $r{$_} = 1 for @{$exe{($1 // ".") . "\0$2"} // []} }
-          else {
-            $p{$rel} = 1;
-            $v{$rel} = 1 if !-e $rel && $rel !~ $artifact && $rel !~ m{(?:^|/)\.[^/]+\.e?objs/};
+          # Only the Dune invocation that assigned the driver digest can
+          # resolve it. The stanza edges already include its rewriters.
+          next if $rel =~ m{^\.ppx/[0-9a-f]{32}/ppx\.exe$};
+          if ($rel =~ m{^(?:(.*)/)?([^/]+)\.(?:exe|bc)$}) {
+            $r{$_} = 1 for @{$exe{($1 // ".") . "\0$2"} // []};
+            next if $product{$rel};
           }
+          $p{$rel} = 1;
+          $v{$rel} = 1 if !-e $rel && !$product{$rel} && $rel !~ m{(?:^|/)\.[^/]+\.e?objs/};
         } elsif ($where eq "In_source_tree") { $p{$path} = 1 }
         elsif ($where ne "External") { fail("a File dependency \"$where\" is outside this helper's boundary") }
       } elsif ($k eq "glob") {
@@ -4823,10 +4908,19 @@ while (@queue) {
         my ($where, $path) = pair(field($spec, "dir"), "a glob dependency");
         next if $where eq "External";
         if ($where eq "In_build_dir" and my @o = compiled_owners("$path/")) { $r{$_} = 1 for @o; next }
-        next if (field($spec, "only_generated_files") // "false") eq "true";
-        my $gd = $where eq "In_build_dir" ? strip_ctx($path) : $path;
+        my $gd = $where eq "In_build_dir" ? ($path eq $ctx ? "." : strip_ctx($path)) : $path;
         next unless defined $gd;
-        push @g, [$gd, predicate(field($spec, "predicate"))];
+        my $matches = predicate(field($spec, "predicate"));
+        push @g, [$gd, $matches] unless (field($spec, "only_generated_files") // "false") eq "true";
+        # A build glob can consume a generated input without a File edge.
+        # The probe's synthetic witnesses and twins are never real inputs.
+        if ($where eq "In_build_dir") {
+          for my $f (@{$targets->{$gd} // []}) {
+            next if $f =~ /^__affected_probe_/ || !$matches->($f);
+            my $rel = in_dir($gd, $f);
+            $v{$rel} = 1 unless -e $rel || $product{$rel};
+          }
+        }
       } elsif ($k eq "Alias") {
         # Another alias this rule needs: when that one is listed, so is this.
         my $spec = $dep->[1];
@@ -4875,6 +4969,15 @@ sub probe_query {
   exit 4;
 }
 probe_query(@own_targets);
+# Backend markers live on the producer of a diff input, not necessarily
+# on the diff itself. Keep direct generated inputs of actions and test output rules.
+for my $a (@al) {
+  my %own = map { $_ => 1 } @{$a->{own}};
+  for my $t (@{$a->{own}}) {
+    $own{$_} = 1 for @{$via{$t} // []};
+  }
+  $a->{own} = [sort keys %own];
+}
 # A helper alias a queried rule needs (`(deps (alias NAME))`, NAME no per-test
 # alias) is an entry of its own, never printed: its twins are queried and read
 # like a per-test alias's, and an alias needing it is listed when it would be
@@ -5255,6 +5358,8 @@ if (@scoped) {
         my $new_side = exists $text{new}{$t};
         if ($tb =~ /^__affected_probe_/) {
           $direct_here{in_dir($td, $_)} = "a rule of it changed" for @{$twin_of{$t} // []};
+        } elsif ($user_target{$t} && $tb =~ /\.(?:o|exe|bc|a|cma|cmxa|cmxs)$/) {
+          push @paths, $t;
         } elsif ($tb =~ /^(.+)\.(?:exe|bc)$/) {
           my @ix = @{$exe{"$td\0$1"} // []};
           $whole{$_} = 1 for @ix;

@@ -10,6 +10,34 @@
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 unset OCANNL_TOOL_AFFECTED_PROBE
 
+if harness_leg 'generated targets with probe'; then
+  generated_targets
+  affected --files owners/foo_bar.ml
+  expect 'the probe keeps sibling test outputs separate' 0 @owners/runtest-foo_bar
+  affected --files owners/make_data.ml
+  expect 'the probe ignores an unconsumed underscore target' 0
+  affected --gpu-gated --files owners/common.ml
+  expect 'only the longer test has GPU evidence among both users' 0 @owners/runtest-foo_bar
+  affected --files owners/emit.ml
+  expect 'the probe follows .js, .ml-gen and user-made .o inputs' 0 @owners/runtest-read_js @owners/runtest-read_ml @owners/runtest-read_obj
+  cat >>"$repo/owners/dune" <<'DUNE'
+(executable (name make_marker) (modules make_marker))
+(rule
+ ; ocannl-backend: cuda -- GPU-only producer
+ (target marked.data)
+ (action (with-stdout-to %{target} (run %{exe:make_marker.exe}))))
+(test (name marked) (modules marked) (deps marked.data))
+(test (name globbed) (modules globbed) (deps (glob_files foo_bar_*)))
+DUNE
+  for f in marked globbed make_marker; do : >"$repo/owners/$f.ml"; done
+  affected --gpu-gated --files owners/make_marker.ml
+  expect 'a producer marker belongs to the test whose output rule reads it' 0 @owners/runtest-marked
+  affected --files owners/make_data.ml
+  expect 'a glob reaches the producer through its actual consumer' 0 @owners/runtest-globbed
+  affected --files t4/pre.ml
+  expect 'the probe follows the diff of UNIT_actual.ml only for its variant' 0 @t4/runtest-t_gate-pre
+fi
+
 if harness_leg 'GPU-gated reach'; then
   repo=$TMP/gpu-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/tests"

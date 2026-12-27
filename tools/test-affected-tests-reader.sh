@@ -83,8 +83,8 @@ fi
 
 if harness_leg 'generated module'; then
   affected --files lib/lx.mll
-  expect 'an .mll reaches the stanza of the module its rule generates' 0 \
-    @t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scenario_x @t2/slow-gen @t5/slow-usesh
+  expect 'an .mll reaches both the generated module and the scan globbing lib/*.ml' 0 \
+    @t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t2/runtest-scenario_x @t2/slow-gen @t5/slow-usesh
 fi
 
 if harness_leg 'golden'; then
@@ -191,6 +191,23 @@ if harness_leg 'batched query'; then
   if [ "$rc" = 0 ] && [ -s "$out" ] && cmp -s "$TMP/whole" "$out"; then
     report 0 'dune rules queried in small batches gives the same list'
   else report 1 'dune rules queried in small batches gives the same list' "exit $rc; $(cat "$out" "$err")"; fi
+fi
+
+if harness_leg 'generated targets'; then
+  generated_targets
+  control 'the more specific name excludes the shorter unit' \
+    '($near->{$_} // "") eq $unit' 'index($_, "${unit}_") == 0' \
+    --files owners/foo_bar.ml -- @owners/runtest-foo_bar
+  control 'a generated dependency is followed regardless of extension' \
+    '!$product{$rel} && $rel !~' '$rel !~ $artifact && $rel !~' \
+    --files owners/emit.ml -- @owners/runtest-read_js @owners/runtest-read_ml @owners/runtest-read_obj
+  affected --files owners/make_data.ml
+  expect 'the longest unit owns its underscore target' 0 @owners/runtest-foo_bar
+  affected --why all --files owners/native_c.c
+  expect 'a stub object belongs to its library' 0 @owners/runtest-read_stub
+  if [ "$rc" != 0 ] || grep -Fq 'reads owners/native_c.c' "$err"; then
+    report 1 'the reader followed a compiled stub as a user rule' "$(tail -8 "$err")"
+  else report 0 'the compiled stub reaches its test through the library alone'; fi
 fi
 
 if harness_leg 'compiled artifacts'; then
@@ -1322,7 +1339,7 @@ fi
 if harness_leg 'negative controls'; then
   # shellcheck disable=SC2086
   control 'a rule'"'"'s glob over sources is what lists the scan' \
-    'push @g, [$gd, predicate(field($spec, "predicate"))];' '' \
+    'push @g, [$gd, $matches] unless' 'push @g, [$gd, $matches] if 0 &&' \
     --files lib/helper.ml -- $reached_by_core
   # shellcheck disable=SC2086
   control 'the executable a target'"'"'s rule runs is what owns runtest-scenario_x' \
@@ -1336,7 +1353,7 @@ if harness_leg 'negative controls'; then
     --files lib/myppx.ml -- @t1/runtest-m_one @t2/runtest-scan
   control 'a generated module file is what carries an .mll to its stanza' \
     'push @{$generated{$rel}}, $i unless -e $rel;' '' \
-    --files lib/lx.mll -- @t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scenario_x @t2/slow-gen @t5/slow-usesh
+    --files lib/lx.mll -- @t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t2/runtest-scenario_x @t2/slow-gen @t5/slow-usesh
   # shellcheck disable=SC2086
   control 'an opaque action is what lists the aliases for a changed config' \
     'my $blind = $unknown_touched || $opaque_listed;' 'my $blind = $unknown_touched;' \
@@ -1355,7 +1372,7 @@ if harness_leg 'negative controls'; then
     'for my $w (obj_owners($o)) { push @{$st[$w]{to}}, keys %{$runs{$o}}; push @{$st[$w]{gen_to}}, keys %{$runs{$o}} }' '' \
     --files lib/helper.ml -- $reached_by_core
   control 'UNIT_ targets are what tie an alias to the executable making them' \
-    'my @near = grep { $_ !~ $artifact && index($_, "${unit}_") == 0 } @{$targets->{$d} // []};' 'my @near;' \
+    'my @near = grep { ($near->{$_} // "") eq $unit } @files;' 'my @near;' \
     --files t4/pre.ml -- @t4/runtest-gated @t4/runtest-t_gate @t4/runtest-t_gate-pre
   control 'a compiled-object glob is what reaches the stanza it reads' \
     'if ($where eq "In_build_dir" and my @o = compiled_owners("$path/")) { $r{$_} = 1 for @o; next }' '' \
