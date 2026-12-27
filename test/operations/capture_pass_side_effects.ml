@@ -526,9 +526,11 @@ let case_dead_arm_splice () =
   in
   let requests, llc_a, llc_b, v, extra, w, seed, read = build ~v_materialized:false in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a, o_a_next = optimize_chain ~requests ctx ~name:("cpse_" ^ tag ^ "_a") llc_a in
+  let o_a, o_a_next =
+    optimize_chain ~requests:(stored extra) ctx ~name:("cpse_" ^ tag ^ "_a") llc_a
+  in
   p (label ^ ": routine A defers v") (known_virtual o_a v);
-  let o_b = optimize_in o_a_next ~name:("cpse_" ^ tag ^ "_b") llc_b in
+  let o_b = optimize_in ~requests o_a_next ~name:("cpse_" ^ tag ^ "_b") llc_b in
   p (label ^ ": the candidate w stays virtual") (known_virtual o_b w);
   p
     (label ^ ": extra keeps its raw guards-taken verdict (not spliced, not an input)")

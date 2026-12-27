@@ -407,14 +407,20 @@ let () =
   Tn.propose_bounds ~what:"flip_twins" b2.Tensor.value (Ir.Interval.of_int_range 0 3);
   p "a bounds candidate on x2's operand separates x2 from x1"
     (x_were_twins && b2_unknown && not (twins x1 x2));
-  (* Rebuild the surface with the observation on the producing computation. *)
+  (* Compare both surfaces under the same operand bounds. *)
+  let ctx = Context.auto () in
+  let unobserved = Autotune.placement_surface ctx comp Ir.Indexing.Empty in
   let observed =
-    Autotune.placement_surface (Context.auto ())
+    Autotune.placement_surface ctx
       (Ir.Assignments.with_requests [ (y2.Tensor.value, Tn.Observe) ] comp)
       Ir.Indexing.Empty
   in
   p "declaring y2 observable separates it from its twin y1"
-    (twins y1 y2 && not (twins ~surface:observed y1 y2))
+    (twins ~surface:unobserved y1 y2
+    &&
+    match (identity ~surface:observed y1, identity ~surface:observed y2) with
+    | Some a, Some b -> not (String.equal a b)
+    | _ -> false)
 
 (* Statement-level locals. A neighbourhood is closed over the scope locals it reads: a top-level
    statement defining one joins it, and a local no statement defines refuses the identity. No

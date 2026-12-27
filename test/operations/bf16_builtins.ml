@@ -21,12 +21,6 @@ let bf16 t =
   Tn.update_prec t.Tensor.value Ir.Ops.bfloat16;
   t
 
-(* Precision without materialization: the builtin's result stays virtual and is inlined into
-   whatever consumes it. *)
-let bf16_virtual t =
-  Tn.update_prec t.Tensor.value Ir.Ops.bfloat16;
-  t
-
 let show ctx label t =
   Stdio.printf "%s: " label;
   Test_utils.print_floats ~prec:4 (Array.to_list (Context.get_values ctx t.Tensor.value));
@@ -77,7 +71,7 @@ let () =
   let%op zeroed = x - x in
   let%op exp_inline = exp zeroed in
   let%op inlined_exp = y *. exp_inline in
-  List.iter [ sqrt_inline; zeroed; exp_inline ] ~f:(fun t -> ignore (bf16_virtual t));
+  List.iter [ sqrt_inline; zeroed; exp_inline ] ~f:(fun t -> ignore (bf16 t));
   let exact = [ ("sqrt", bf16 sqrt_x); ("max", bf16 max_x); ("max sum", bf16 max_xy) ] in
   let exact =
     exact
@@ -106,6 +100,8 @@ let () =
       (List.map exact ~f:snd @ List.map ranged ~f:(fun (_, t, _, _) -> t))
       ~init:ctx
       ~f:(fun ctx t ->
+        (* Each root is stored. Only x and y get extra storage cuts, leaving the inner sqrt and exp
+           eligible for inlining. *)
         Train.forward_once
           ~requests:
             [ (x.Tensor.value, Ir.Tnode.Materialize); (y.Tensor.value, Ir.Tnode.Materialize) ]
