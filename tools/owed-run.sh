@@ -10,6 +10,7 @@
 #                                                  #   @test/training/train-NAME | slow |
 #                                                  #   @<DIR>/slow-<NAME> | linux:harnesses |
 #                                                  #   linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)
+#   tools/owed-run.sh list                         # inventory remote records by class (read-only)
 #   tools/owed-run.sh prune [--dry-run] [HEAD...]              # delete the records of merged heads
 #   tools/owed-run.sh prune [--dry-run] --superseded-by HEAD   # delete earlier heads' records/waivers of a merged PR
 #   tools/owed-run.sh prune [--dry-run] --pr N                 # same, naming the merged PR directly
@@ -169,12 +170,26 @@
 #     PR opened (GitHub records no PR timeline event for pre-PR force-pushes, e.g. #2812), refs
 #     of closed-unmerged (abandoned) PRs, and refs outside refs/owed-runs/*.
 #   - Offline test seam: `OCANNL_TOOL_OWED_RUN_PR_LOOKUP` names an executable that replaces the
-#     `gh api` calls, invoked under `bounded read` with one of three subcommands and closed line
+#     `gh api` calls, invoked under `bounded read` with these subcommands and closed line
 #     grammars:
 #       resolve-head <sha>  -> `pr <N> merged=<true|false> head=<sha|none> merge=<sha|none> base=<ref|none>`
 #       pr-info <N>         -> same `pr ...` line (identical across pages), plus
 #                              `force-push-before <sha>`, `force-push-after <sha>`, `pr-commit <sha>`
 #       open-pr-heads       -> `open-head <sha>`
+#
+# `list` reads only full-SHA refs/owed-runs/<sha> names, remote master ancestry, and GitHub
+# PR head OIDs and direct timeline commit OIDs (PR commits and force-push endpoints).
+# It does not read record messages or infer membership from PR branch ancestry, buried commits,
+# or pre-PR pushes. It prints one tab-separated row per ref, sorted by class and SHA:
+# class, SHA, PR (#N/head or #N/earlier, or -), commit time (UTC), age (whole days), subject.
+# Master reachability takes priority, then open PRs, then merged timelines, then unattached.
+# Ties prefer a current head and then the lowest PR number. The classes do not authorize
+# deletion; in particular a merged PR's head or a PR merged outside master can be superseded.
+# `list` fetches master objects without updating refs or FETCH_HEAD. It pushes and deletes nothing.
+# The offline lookup also accepts `list-info prs [N]` (all PRs, or all pages for PR N):
+#   `match <sha> <N> <OPEN|MERGED|CLOSED> <head|earlier>` or `more <N>` (timeline needs paging).
+# `list-info commit <sha>` gives `missing` or `date <UTC time>` and `subject <one line>`.
+# Failed or malformed lookups stop the list. A missing commit only makes its metadata unknown.
 #
 # Exit status: 0 done or admitted, 1 record refused (`check`), 2 usage or write/certification error,
 #              3 transport unreadable (`check`).
@@ -843,21 +858,22 @@ parse_pr_header() {
 }
 
 pr_lookup_init() {
+  local action=${1:-prune}
   local gh_repo
   pr_lookup_cmd=${OCANNL_TOOL_OWED_RUN_PR_LOOKUP:-}
   pr_lookup_owner= pr_lookup_repo=
   if [ -n "$pr_lookup_cmd" ]; then
-    case $pr_lookup_cmd in *$'\n'*) die "prune: OCANNL_TOOL_OWED_RUN_PR_LOOKUP must be a single line" ;; esac
+    case $pr_lookup_cmd in *$'\n'*) die "$action: OCANNL_TOOL_OWED_RUN_PR_LOOKUP must be a single line" ;; esac
     [ -x "$pr_lookup_cmd" ] && [ ! -d "$pr_lookup_cmd" ] ||
-      die "prune: OCANNL_TOOL_OWED_RUN_PR_LOOKUP is not an executable file: $pr_lookup_cmd"
+      die "$action: OCANNL_TOOL_OWED_RUN_PR_LOOKUP is not an executable file: $pr_lookup_cmd"
     return 0
   fi
   gh_repo=$(github_repo_of_url "$OWED_RUN_URL") ||
-    die "prune: cannot derive GitHub owner/repo from $OWED_RUN_URL (set OCANNL_TOOL_OWED_RUN_PR_LOOKUP to override)"
+    die "$action: cannot derive GitHub owner/repo from $OWED_RUN_URL (set OCANNL_TOOL_OWED_RUN_PR_LOOKUP to override)"
   pr_lookup_owner=${gh_repo%%/*}
   pr_lookup_repo=${gh_repo#*/}
   command -v gh >/dev/null 2>&1 ||
-    die "prune: 'gh' is required for --superseded-by/--pr (or set OCANNL_TOOL_OWED_RUN_PR_LOOKUP)"
+    die "$action: 'gh' is required for PR lookup (or set OCANNL_TOOL_OWED_RUN_PR_LOOKUP)"
 }
 
 pr_lookup() {
@@ -933,6 +949,125 @@ pr_lookup() {
         -f owner="$pr_lookup_owner" -f repo="$pr_lookup_repo" \
         -f query="$q" --jq '.data.repository.pullRequests.nodes[]? | select(. != null) | .headRefOid // empty | "open-head " + .' \
         >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err" ;;
+    list-info)
+      if [ "$2" = commit ]; then
+        q='query($owner:String!, $repo:String!, $sha:GitObjectID!) {
+          repository(owner:$owner, name:$repo) {
+            object(oid:$sha) { ... on Commit { committedDate message } }
+          }
+        }'
+        jq_expr='.data.repository
+          | if type != "object" or (has("object") | not) then error("missing commit lookup result")
+            elif .object == null then "missing"
+            elif (.object.committedDate | type) != "string" or (.object.message | type) != "string"
+              then error("malformed commit metadata")
+            else "date " + .object.committedDate,
+              "subject " + (.object.message | sub("^([ \t\r]*\n)+"; "") | split("\n")
+                | map(sub("[ \t\r]+$"; "")) | .[:(index("") // length)] | join(" ") | gsub("[[:cntrl:]]"; " "))
+            end'
+        LC_ALL=C bounded read gh api graphql --hostname github.com \
+          -f owner="$pr_lookup_owner" -f repo="$pr_lookup_repo" -f sha="$3" \
+          -f query="$q" --jq "$jq_expr" >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err"
+        return $?
+      fi
+      local fields next_cursor='' page_args=() cursor_expr pr_arg='' header_expr=''
+      fields='
+            nodes {
+              __typename
+              ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } }
+              ... on PullRequestCommit { commit { oid } }
+            }'
+      # A long timeline is paginated on its own, using the same fields and response decoder.
+      if [ $# = 3 ]; then
+        pr_arg=$3
+        q='query($owner:String!, $repo:String!, $pr:Int!, $endCursor:String) {
+            repository(owner:$owner, name:$repo) {
+              pullRequest(number:$pr) {
+                number state headRefOid
+                timelineItems(first:100, after:$endCursor, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) {
+                  pageInfo { hasNextPage endCursor }
+                  '"$fields"'
+                }
+              }
+            }
+          }'
+        cursor_expr='.data.repository.pullRequest.timelineItems'
+        jq_expr='.data.repository.pullRequest'
+        header_expr='("pr \($pr.number) \($pr.state) \($pr.headRefOid | sha)"),'
+      else
+        q='query($owner:String!, $repo:String!, $endCursor:String) {
+            repository(owner:$owner, name:$repo) {
+              pullRequests(first:100, after:$endCursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  number state headRefOid
+                  timelineItems(first:100, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) {
+                    timelinePage: pageInfo { hasNextPage endCursor }
+                    '"$fields"'
+                  }
+                }
+              }
+            }
+          }'
+        cursor_expr='.data.repository.pullRequests'
+        jq_expr='.data.repository.pullRequests.nodes[]'
+      fi
+      # Limit output to the requested refs, but validate every page before accepting it.
+      local wanted
+      wanted=$(awk '{ printf "%s\"%s\"", sep, $2; sep="," }' "$_owed_scratch/owed-refs") || return 2
+      jq_expr='
+          def sha: if type == "string" and test("^[0-9a-f]{40}$") then . else error("malformed commit OID") end;
+          def connection($page):
+            if (.nodes | type) == "array" and ($page.hasNextPage | type) == "boolean"
+              and (if $page.hasNextPage then ($page.endCursor | type) == "string" and $page.endCursor != "" else true end)
+            then . else error("malformed PR connection") end;
+          (('"$cursor_expr"') | connection(.pageInfo).pageInfo |
+            if .hasNextPage then "cursor " + .endCursor else "done" end),
+          (['"$wanted"'] as $wanted | ('"$jq_expr"') as $pr
+          | if ($pr.number | type) != "number" or
+               ($pr.state != "OPEN" and $pr.state != "MERGED" and $pr.state != "CLOSED")
+            then error("malformed PR header") else . end
+          | def match($kind): . as $oid | select($wanted | index($oid))
+              | "match \($oid) \($pr.number) \($pr.state) \($kind)";
+            '"$header_expr"'
+            ($pr.headRefOid | sha | match("head")),
+            ($pr.timelineItems | connection(.timelinePage // .pageInfo)
+              | (.nodes[] | if .__typename == "PullRequestCommit" then .commit.oid | sha
+                elif .__typename == "HeadRefForcePushedEvent" then
+                  if has("beforeCommit") and has("afterCommit") then
+                    (.beforeCommit, .afterCommit) | select(. != null) | .oid | sha
+                  else error("malformed force-push event") end
+                else error("malformed PR timeline item") end | select(. != $pr.headRefOid) | match("earlier")),
+                (select(.timelinePage.hasNextPage == true) | "more \($pr.number)")))'
+      : >"$_owed_scratch/lookup.out"
+      local page_header previous_cursor pr_header='' page_pr
+      while :; do
+        page_args=(-f "owner=$pr_lookup_owner" -f "repo=$pr_lookup_repo")
+        [ -z "${pr_arg:-}" ] || page_args+=(-F "pr=$pr_arg")
+        [ -z "$next_cursor" ] || page_args+=(-f "endCursor=$next_cursor")
+        LC_ALL=C bounded read gh api graphql --hostname github.com "${page_args[@]}" \
+          -f query="$q" --jq "$jq_expr" >"$_owed_scratch/lookup.page" 2>"$_owed_scratch/lookup.err" || return $?
+        {
+          IFS= read -r page_header || return 2
+          if [ -n "$pr_arg" ]; then
+            IFS= read -r page_pr || return 2
+            case $page_pr in "pr $pr_arg "*) ;; *) return 2 ;; esac
+            [ -z "$pr_header" ] || [ "$pr_header" = "$page_pr" ] || {
+              printf 'inconsistent header across timeline pages for PR #%s\n' "$pr_arg" >"$_owed_scratch/lookup.err"
+              return 2
+            }
+            pr_header=$page_pr
+          fi
+          cat >>"$_owed_scratch/lookup.out" || return 2
+        } <"$_owed_scratch/lookup.page"
+        previous_cursor=$next_cursor
+        case $page_header in
+          done) return 0 ;;
+          'cursor '?*) next_cursor=${page_header#'cursor '} ;;
+          *) return 2 ;;
+        esac
+        [ "$previous_cursor" != "$next_cursor" ] || return 2
+      done ;;
     *) die "prune: internal error: unknown lookup '$sub'" ;;
   esac
 }
@@ -946,16 +1081,137 @@ add_prune_cand() {
 # load_remote_owed_refs: lists refs/owed-runs/* on OWED_RUN_URL into $_owed_scratch/owed-refs
 # (`<oid> <head>` per line) and populates space-padded `remote_owed` for membership checks.
 load_remote_owed_refs() {
+  local action=${1:-prune}
   local oid sha
   remote_owed=' '
   ensure_scratch
   rgit ls-remote "$OWED_RUN_URL" 'refs/owed-runs/*' >"$_owed_scratch/out" 2>"$_owed_scratch/err" ||
-    die "prune: could not list refs/owed-runs on $OWED_RUN_URL"
+    die "$action: could not list refs/owed-runs on $OWED_RUN_URL"
   awk '$2 ~ /^refs\/owed-runs\// { sub("^refs/owed-runs/", "", $2); print $1, $2 }' "$_owed_scratch/out" >"$_owed_scratch/owed-refs"
   while IFS=' ' read -r oid sha || [ -n "${oid:-}${sha:-}" ]; do
-    is_sha "$oid" && is_sha "$sha" || continue
+    if ! is_sha "$oid" || ! is_sha "$sha"; then
+      [ "$action" != list ] || die "list: malformed owed-run ref '$sha'"
+      continue
+    fi
     remote_owed="$remote_owed$sha "
   done <"$_owed_scratch/owed-refs"
+}
+
+list_lookup() {
+  local rc=0
+  pr_lookup list-info "$@" || rc=$?
+  if [ "$rc" != 0 ]; then
+    cat "$_owed_scratch/lookup.err" >&2
+    die "list: lookup failed for $* (exit $rc)"
+  fi
+}
+
+list_pr_matches() {
+  local requested=${1:-} line sha number state relation rank
+  local match_re='^match ([0-9a-f]{40}) ([1-9][0-9]*) (OPEN|MERGED|CLOSED) (head|earlier)$'
+  local more_re='^more ([1-9][0-9]*)$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $match_re ]]; then
+      sha=${BASH_REMATCH[1]} number=${BASH_REMATCH[2]}
+      state=${BASH_REMATCH[3]} relation=${BASH_REMATCH[4]}
+      [ -z "$requested" ] || [ "$requested" = "$number" ] ||
+        die "list: lookup returned PR #$number for requested PR #$requested"
+      case $remote_owed in
+        *" $sha "*) ;;
+        *) die "list: lookup returned unrequested commit $sha" ;;
+      esac
+      case $state in OPEN) rank=0 ;; MERGED) rank=2 ;; CLOSED) rank=4 ;; esac
+      [ "$relation" = head ] || rank=$((rank + 1))
+      printf '%s %s %s %s %s\n' "$sha" "$rank" "$number" "$state" "$relation" >>"$_owed_scratch/matches"
+    elif [ -z "$requested" ] && [[ $line =~ $more_re ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}" >>"$_owed_scratch/more"
+    else
+      die "list: malformed PR lookup line: $line"
+    fi
+  done <"$_owed_scratch/lookup.out"
+}
+
+list_commit_details() {
+  local h=$1 details subject date age
+  if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
+    details=$(TZ=UTC git -C "$root" show -s --no-show-signature --no-notes \
+      --date=format-local:%Y-%m-%dT%H:%M:%SZ --format='date %cd%nsubject %s' "$h") ||
+      die "list: could not read commit $h"
+  else
+    list_lookup commit "$h"
+    details=$(cat "$_owed_scratch/lookup.out")
+  fi
+  if [ "$details" = missing ]; then
+    printf 'unknown\tunknown\tunknown'
+    return
+  fi
+  local details_re=$'^date ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\nsubject ([^\n]*)$'
+  [[ $details =~ $details_re ]] || die "list: malformed commit metadata for $h"
+  date=${BASH_REMATCH[1]} subject=${BASH_REMATCH[2]}
+  age=$(perl -MTime::Local=timegm -e '
+    my ($year, $month, $day, $hour, $min, $sec) = split /[-T:Z]/, shift;
+    my $seconds = time - timegm($sec, $min, $hour, $day, $month - 1, $year);
+    printf "%dd", $seconds > 0 ? int($seconds / 86400) : 0;
+  ' "$date") || die "list: invalid commit time for $h"
+  subject=$(printf '%s' "$subject" | LC_ALL=C tr '\000-\037\177' ' ')
+  printf '%s\t%s\t%s' "$date" "$age" "${subject:-unknown}"
+}
+
+list_records() {
+  local tip shallow oid h anc_rc class number state relation pr details
+  load_remote_owed_refs list
+  [ -s "$_owed_scratch/owed-refs" ] || return 0
+  shallow=$(git -C "$root" rev-parse --is-shallow-repository) ||
+    die "list: could not determine whether $root is a shallow clone"
+  [ "$shallow" = false ] || die "list: cannot verify master ancestry in a shallow clone"
+  remote_ref refs/heads/master || die "list: could not read master from $OWED_RUN_URL"
+  tip=$remote_sha
+  is_sha "$tip" || die "list: $OWED_RUN_URL has no master"
+  # Fetch the observed tip by OID so a move of the branch cannot change the comparison.
+  fetch_objects "$tip" || die "list: could not fetch master at $tip from $OWED_RUN_URL"
+
+  pr_lookup_init list
+  : >"$_owed_scratch/matches"
+  : >"$_owed_scratch/more"
+  list_lookup prs
+  list_pr_matches
+  if [ -s "$_owed_scratch/more" ]; then
+    # The complete lookup replaces the first-page observations for each of these PRs.
+    awk 'NR == FNR { more[$1]; next } !($3 in more)' "$_owed_scratch/more" "$_owed_scratch/matches" \
+      >"$_owed_scratch/complete-matches" &&
+      mv -- "$_owed_scratch/complete-matches" "$_owed_scratch/matches" ||
+      die "list: could not discard partial PR matches"
+    while IFS= read -r number; do
+      list_lookup prs "$number"
+      list_pr_matches "$number"
+    done <"$_owed_scratch/more"
+  fi
+  LC_ALL=C sort -k1,1 -k2,2n -k3,3n "$_owed_scratch/matches" >"$_owed_scratch/ranked" ||
+    die "list: could not sort PR matches"
+
+  : >"$_owed_scratch/rows"
+  while read -r oid h; do
+    read -r number state relation <<<"$(awk -v h="$h" '$1 == h { print $3, $4, $5; exit }' "$_owed_scratch/ranked")"
+    pr=-
+    [ -z "$number" ] || pr="#$number/$relation"
+    case $state in
+      OPEN) class=open-pr ;;
+      MERGED) class=superseded ;;
+      *) class=unattached ;;
+    esac
+    if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
+      anc_rc=0
+      git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+      case $anc_rc in
+        0) class=on-master ;;
+        1) ;;
+        *) die "list: could not compare $h with master at $tip (exit $anc_rc)" ;;
+      esac
+    fi
+    details=$(list_commit_details "$h") || exit $?
+    printf '%s\t%s\t%s\t%s\n' "$class" "$h" "$pr" "$details" >>"$_owed_scratch/rows"
+  done <"$_owed_scratch/owed-refs"
+  LC_ALL=C sort "$_owed_scratch/rows"
 }
 
 # queue_prune_del HEAD / push_prune_dels: shared leased-delete helpers for positional/master-reachable
@@ -1360,6 +1616,9 @@ EOF
     done
     [ -z "$missing" ] || refuse "$ref covers no run of:$missing"
     printf '%s' "$admitted" ;;
+  list)
+    [ $# = 0 ] || die "list: takes no arguments"
+    list_records ;;
   prune)
     dry_run=0 superseded_by= pr_num=
     pos_heads=()
@@ -1443,5 +1702,5 @@ EOF
       fi
     fi ;;
   -h | --help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: tools/owed-run.sh record|add|waive|check|prune|url ... (--help)" ;;
+  *) die "usage: tools/owed-run.sh record|add|waive|check|list|prune|url ... (--help)" ;;
 esac

@@ -6923,6 +6923,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   or the hook stopped before it ran. On-master leftovers are eligible at the next merge's
   plain prune. The `tools/owed-run.sh` prune header describes the leased deletes and the
   manual `prune [--dry-run] [HEAD...]` form.
+  Use `tools/owed-run.sh list` to inspect remaining refs by class, with PR relation and commit
+  metadata (gh-ocannl-2969).
   For force-pushed-over PR heads that never reach master (gh-ocannl-2884), `tools/owed-run.sh prune
   [--dry-run] --superseded-by <merged head>` (accepting either the merged PR's head SHA or its
   merge commit SHA) or `tools/owed-run.sh prune [--dry-run] --pr <N>` deletes the
