@@ -726,7 +726,19 @@ let iter_buffer_accesses ~(touch : Tn.t -> unit) ~(on_opaque : unit -> unit) (c 
   in
   fold ~policy:structural ~hooks:{ (hooks ()) with statement; scalar } ~init:() c
 
+(* Whether [s] mentions an embedded index syntactically (discarded operands included, [Local_scope]
+   bodies excluded — a lowering guard splices its comparison in place, never behind a scope, and the
+   only pass minting [Get_local] for an expression ([hoist_cross_statement_cse]) replaces
+   [Local_scope]s, never a guard). Shared by {!speculable_select} and {!unguarded_read_violation}'s
+   [never_blends] check so both agree on which select/gate conditions never blend. *)
+let rec cond_mentions_index (s : scalar_t) =
+  match s with
+  | Embed_index _ -> true
+  | Local_scope _ -> false
+  | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:cond_mentions_index s
+
 module For_low_level = struct
+  let cond_mentions_index = cond_mentions_index
   let axis_index_mentions_symbol = axis_index_mentions_symbol
   let checked_loop_width = checked_loop_width
   let alpha_comparators = alpha_comparators
