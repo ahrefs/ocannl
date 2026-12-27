@@ -449,6 +449,7 @@
   autotune
   autotune_calibration
   autotune_menu
+  autotune_model
   autotune_placement
   autotune_ranking
   autotune_replay
@@ -467,12 +468,13 @@
   sketch_families)
  ; Private: outside the library [Autotune.seeded_memo] stays abstract under every path, and
  ; the modules included behind [Sketch_families] keep their inter-file helpers internal.
- ; Search state and candidate transforms are internal to [Autotune.Make].
+ ; Model decisions, search state and candidate transforms are internal to [Autotune.Make].
  (private_modules
   seeded_memo
   sketch_sites
   sketch_geometry
   sketch_builders
+  autotune_model
   autotune_search_state
   autotune_transform)
  (preprocess
