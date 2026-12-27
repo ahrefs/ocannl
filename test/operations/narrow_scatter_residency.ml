@@ -1242,7 +1242,8 @@ let () =
           in
           let run ~name ?lowered_transform () =
             let prelowered =
-              optimize_scoped ~name ~materialized:[ table; ids; grad ] ~raw scatter
+              optimize_scoped ~name ~requests:(stored table) ~materialized:[ ids; grad ] ~raw
+                scatter
             in
             let pair =
               Context.link
