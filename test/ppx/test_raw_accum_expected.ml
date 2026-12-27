@@ -8,10 +8,7 @@ let test_raw_unop a =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -46,10 +43,7 @@ let test_raw_unop_transpose a =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -84,10 +78,7 @@ let test_raw_unop_permute a =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -124,10 +115,7 @@ let test_raw_identity a =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -162,10 +150,7 @@ let test_raw_ternop_fma a b c =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -217,10 +202,7 @@ let test_raw_ternop_pointwise a b c =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -272,10 +254,7 @@ let test_raw_ternop_einsum a b c =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -329,10 +308,7 @@ let test_merge_value_operand a =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            [__cd_fwd1;
            Ir.Assignments.to_comp
              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
@@ -361,10 +337,7 @@ let test_merge_grad_operand a b =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root b
              then Tensor.embed_forward_code b
@@ -408,10 +381,7 @@ let test_statement_sequence a =
         Ir.Assignments.sequence
           (let __cd_stmt1 =
              Ir.Assignments.sequence
-               (let __cd_fwd1 =
-                  Ir.Assignments.comp
-                    ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                                 p1.Tensor.value) Ir.Assignments.Noop in
+               (let __cd_fwd1 = Ir.Assignments.embed_node p1.Tensor.value in
                 let __cd_fwd2 =
                   if Tensor.is_fwd_root a
                   then Tensor.embed_forward_code a
@@ -432,10 +402,7 @@ let test_statement_sequence a =
                              }))]) in
            [__cd_stmt1;
            Ir.Assignments.sequence
-             (let __cd_fwd1 =
-                Ir.Assignments.comp
-                  ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                               p2.Tensor.value) Ir.Assignments.Noop in
+             (let __cd_fwd1 = Ir.Assignments.embed_node p2.Tensor.value in
               let __cd_fwd2 =
                 if Tensor.is_fwd_root a
                 then Tensor.embed_forward_code a

@@ -13,7 +13,7 @@ module DSL_modules =
           let open! TDSL.O in
             let __ocannl_body x =
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> TDSL.pointpow (Float.of_int 2) x) in
+                (fun () -> TDSL.pointpow (Stdlib.Float.of_int 2) x) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
                 ~name:"%op function at ./test_extend_dsls_power.ml:7"
@@ -53,7 +53,8 @@ module DSL_modules =
           let open! TDSL.O in
             let __ocannl_body x =
               let square =
-                TDSL.O.( **. ) ?label:(Some ["square"]) x (Float.of_int 2) in
+                TDSL.O.( **. ) ?label:(Some ["square"]) x
+                  (Stdlib.Float.of_int 2) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
                    TDSL.relu (TDSL.O.( **. ) ?label:None square (!exponent))) in
@@ -105,7 +106,7 @@ module DSL_modules =
           let open! NTDSL.O in
             fun x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointpow (Float.of_int 2) x)
+                (fun () -> NTDSL.pointpow (Stdlib.Float.of_int 2) x)
         and counted_power =
           let open! NTDSL.O in
             fun x ->
@@ -122,7 +123,8 @@ module DSL_modules =
           let open! NTDSL.O in
             fun x ->
               let square =
-                NTDSL.O.( **. ) ?label:(Some ["square"]) x (Float.of_int 2) in
+                NTDSL.O.( **. ) ?label:(Some ["square"]) x
+                  (Stdlib.Float.of_int 2) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
                    NTDSL.relu

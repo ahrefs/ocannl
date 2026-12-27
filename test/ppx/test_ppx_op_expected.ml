@@ -7,8 +7,8 @@ let y0 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey1") () in
     (+) ?label:(Some ["y0"])
-      (( *. ) ?label:None (TDSL.number (Float.of_int 2)) hey1)
-      (TDSL.number (Float.of_int 3))
+      (( *. ) ?label:None (TDSL.number (Stdlib.Float.of_int 2)) hey1)
+      (TDSL.number (Stdlib.Float.of_int 3))
 let y1 =
   let open! TDSL.O in
     let hey2 =
@@ -19,7 +19,7 @@ let y1 =
                          (Ir.Tnode.Label.concat
                             [Ir.Tnode.Label.of_list ["y1"];
                             (x.Tensor.value).Ir.Tnode.label]))
-        (( * ) ?label:None hey2 (TDSL.number (Float.of_int 2))) x in
+        (( * ) ?label:None hey2 (TDSL.number (Stdlib.Float.of_int 2))) x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"y1" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -47,13 +47,17 @@ let y2 =
 let a =
   let open! TDSL.O in
     (TDSL.ndarray
-       [|(Float.of_int 1);(Float.of_int 2);(Float.of_int 3);(Float.of_int 4);(
-         Float.of_int 5);(Float.of_int 6)|]) ~label:["a"] ~batch_dims:[]
-      ~input_dims:[3] ~output_dims:[2] ()
+       [|(Stdlib.Float.of_int 1);(Stdlib.Float.of_int 2);(Stdlib.Float.of_int
+                                                            3);(Stdlib.Float.of_int
+                                                                  4);(
+         Stdlib.Float.of_int 5);(Stdlib.Float.of_int 6)|]) ~label:["a"]
+      ~batch_dims:[] ~input_dims:[3] ~output_dims:[2] ()
 let b =
   let open! TDSL.O in
     (TDSL.ndarray
-       [|(Float.of_int 7);(Float.of_int 8);(Float.of_int 9);(Float.of_int 10)|])
+       [|(Stdlib.Float.of_int 7);(Stdlib.Float.of_int 8);(Stdlib.Float.of_int
+                                                            9);(Stdlib.Float.of_int
+                                                                  10)|])
       ~label:["b"] ~batch_dims:[2] ~input_dims:[] ~output_dims:[2] ()
 let y =
   let open! TDSL.O in
@@ -229,7 +233,8 @@ let () = ignore (initialized_no_unit, initialized_expr)
 let mlp_layer =
   let open! TDSL.O in
     fun ~label ~hid_dim () ->
-      let __ocannl_result_label = ["mlp_layer"] @ (label : string list) in
+      let __ocannl_result_label =
+        Stdlib.List.append ["mlp_layer"] (label : string list) in
       let w =
         (TDSL.param ?more_label:(Some label) ?value:None ?values:None
            ?param_init:None "w") () in
@@ -262,7 +267,8 @@ let _use_layer =
 let _config_layer =
   let open! TDSL.O in
     fun ~label () ->
-      let __ocannl_result_label = ["_config_layer"] @ (label : string list) in
+      let __ocannl_result_label =
+        Stdlib.List.append ["_config_layer"] (label : string list) in
       let l =
         Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
           (fun () -> mlp_layer ~label:(label @ ["L"]) ~hid_dim:3 ()) in
@@ -278,7 +284,7 @@ let _three_layer_perceptron =
   let open! TDSL.O in
     fun ~label ~dim1 ~dim2 ~dim3 () ->
       let __ocannl_result_label =
-        ["_three_layer_perceptron"] @ (label : string list) in
+        Stdlib.List.append ["_three_layer_perceptron"] (label : string list) in
       let l1 =
         Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
           (fun () -> mlp_layer ~label:(label @ ["L1"]) ~hid_dim:dim1 ()) in
@@ -710,7 +716,7 @@ let _opt_label =
   let open! TDSL.O in
     fun ?label ~hid_dim () ->
       let __ocannl_result_label =
-        ["_opt_label"] @
+        Stdlib.List.append ["_opt_label"]
           (match label with
            | Some label -> (label : string list)
            | None -> []) in
@@ -732,7 +738,7 @@ let _opt_label_default =
   let open! TDSL.O in
     fun ?(label= ["dflt"]) () ->
       let __ocannl_result_label =
-        ["_opt_label_default"] @ (label : string list) in
+        Stdlib.List.append ["_opt_label_default"] (label : string list) in
       let odw =
         (TDSL.param ?more_label:(Some label) ?value:None ?values:None
            ?param_init:None "odw") () in

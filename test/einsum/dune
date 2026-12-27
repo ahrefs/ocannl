@@ -225,7 +225,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules inline_permuted_view)
- (libraries base ocannl arrayjit.context stdio)
+ (libraries ocannl arrayjit.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

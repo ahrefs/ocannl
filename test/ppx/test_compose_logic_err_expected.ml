@@ -10,10 +10,7 @@ let test_div_compose a b =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -58,10 +55,7 @@ let test_pow_compose a b =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -106,10 +100,7 @@ let test_div_alias_compose a b =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -154,10 +145,7 @@ let test_pow_alias_compose a b =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a
@@ -202,10 +190,7 @@ let test_add_compose_accepted a b =
     let open! NTDSL.O in
       let uncommented_comp =
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode) r.Tensor.value)
-               Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r.Tensor.value in
            let __cd_fwd2 =
              if Tensor.is_fwd_root a
              then Tensor.embed_forward_code a

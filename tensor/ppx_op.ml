@@ -23,11 +23,11 @@ let constant_param_value = function
   | { pexp_desc = Pexp_constant (Pconst_float _); _ } as value -> Some value
   | { pexp_desc = Pexp_constant (Pconst_integer (_, None)); _ } as int_val ->
       let loc = int_val.pexp_loc in
-      Some [%expr Float.of_int [%e int_val]]
+      Some [%expr Stdlib.Float.of_int [%e int_val]]
   | [%expr !.[%e? value]] -> Some value
   | [%expr !..[%e? int_val]] ->
       let loc = int_val.pexp_loc in
-      Some [%expr Float.of_int [%e int_val]]
+      Some [%expr Stdlib.Float.of_int [%e int_val]]
   | _ -> None
 
 let make_p ~dsl_name ~opt_label ~late ~loc ?is_primitive ?value ?values ?param_init ~extra_args name
@@ -315,7 +315,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         match kind with
         | Float_literal -> (dsl_fn "number", value)
         | Bits_literal -> (dsl_fn "bits", value)
-        | Int_literal -> (dsl_fn "number", [%expr Float.of_int [%e value]])
+        | Int_literal -> (dsl_fn "number", [%expr Stdlib.Float.of_int [%e value]])
       in
       let label_arg =
         match (kind, axis_basis) with
@@ -491,7 +491,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       let vbs, base = loop base in
       let exponent =
         match exponent.pexp_desc with
-        | Pexp_constant (Pconst_integer _) -> [%expr Float.of_int [%e exponent]]
+        | Pexp_constant (Pconst_integer _) -> [%expr Stdlib.Float.of_int [%e exponent]]
         | Pexp_extension ({ txt = "oc"; _ }, _) -> snd (loop exponent)
         | _ -> exponent
       in
@@ -761,7 +761,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                 let name = fresh_name "__ocannl_result_label" in
                 match (binding_label, label) with
                 | Some bl, _ ->
-                    let value = [%expr [%e bl] @ [%e application_label]] in
+                    let value = [%expr Stdlib.List.append [%e bl] [%e application_label]] in
                     let vb = Ast_helper.Vb.mk ~loc (Ast_builder.Default.pvar ~loc name) value in
                     ([ vb ], Some (String_list (Ast_builder.Default.evar ~loc name)))
                 | None, Some (Node_label nl) ->
@@ -778,7 +778,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                       | Some (String_list e) -> e
                       | None | Some (Node_label _) -> [%expr []]
                     in
-                    let value = [%expr [%e bl] @ [%e application_label]] in
+                    let value = [%expr Stdlib.List.append [%e bl] [%e application_label]] in
                     let vb = Ast_helper.Vb.mk ~loc (Ast_builder.Default.pvar ~loc name) value in
                     ([ vb ], Some (String_list (Ast_builder.Default.evar ~loc name))))
           in
@@ -888,7 +888,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
               Node_label [%expr Ir.Tnode.Label.concat [%e Ast_builder.Default.elist ~loc elems]]
             else
               let elems = List.map labels ~f:(function String_list e | Node_label e -> e) in
-              String_list [%expr List.concat [%e Ast_builder.Default.elist ~loc elems]]
+              String_list [%expr Stdlib.List.concat [%e Ast_builder.Default.elist ~loc elems]]
           in
           let vbs, body =
             match body with

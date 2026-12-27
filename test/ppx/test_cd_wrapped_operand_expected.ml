@@ -16,12 +16,9 @@ let run_if_value_raw cond =
      let open! NTDSL.O in
        let uncommented_comp =
          let __cd_rhs1 = if cond then a else b
-         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
          Ir.Assignments.sequence
-           (let __cd_fwd1 =
-              Ir.Assignments.comp
-                ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                             r1.Tensor.value) Ir.Assignments.Noop in
+           (let __cd_fwd1 = Ir.Assignments.embed_node r1.Tensor.value in
             let __cd_fwd2 =
               if Tensor.is_fwd_root __cd_rhs1
               then Tensor.embed_forward_code __cd_rhs1
@@ -66,45 +63,48 @@ let run_if_value_proj cond =
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1 ~t2 ~projections ->
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map (Some (t.Tensor.value))
-              ~f:(fun lhs ->
-                    let __cd_rhs1 = if cond then t1 else t2 in
-                    Ir.Assignments.sequence
-                      (let __cd_fwd1 =
-                         if Tensor.is_fwd_root __cd_rhs1
-                         then Tensor.embed_forward_code __cd_rhs1
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd2 =
-                         if Tensor.is_fwd_root t2
-                         then Tensor.embed_forward_code t2
-                         else Ir.Assignments.empty_comp in
-                       [__cd_fwd1;
-                       __cd_fwd2;
-                       Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map2
-                               (Some
-                                  (Ir.Assignments.Node
-                                     (__cd_rhs1.Tensor.value)))
-                               (Some (Ir.Assignments.Node (t2.Tensor.value)))
-                               ~f:(fun rhs1 rhs2 ->
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Arg2;
-                                         lhs;
-                                         rhs =
-                                           (Binop
-                                              { op = Ir.Ops.Arg1; rhs1; rhs2
-                                              });
-                                         projections =
-                                           (projections.Tensor.projections);
-                                         projections_debug =
-                                           (projections.Tensor.projections_debug)
-                                       })))]))) in
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs ->
+                 let __cd_rhs1 = if cond then t1 else t2 in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd2 =
+                      if Tensor.is_fwd_root t2
+                      then Tensor.embed_forward_code t2
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    __cd_fwd2;
+                    Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          (match ((Some
+                                     (Ir.Assignments.Node
+                                        (__cd_rhs1.Tensor.value))),
+                                   (Some
+                                      (Ir.Assignments.Node (t2.Tensor.value))))
+                           with
+                           | (Some rhs1, Some rhs2) ->
+                               Some
+                                 (Ir.Assignments.Accum_op
+                                    {
+                                      initialize_neutral = false;
+                                      accum = Ir.Ops.Arg2;
+                                      lhs;
+                                      rhs =
+                                        (Binop
+                                           { op = Ir.Ops.Arg1; rhs1; rhs2 });
+                                      projections =
+                                        (projections.Tensor.projections);
+                                      projections_debug =
+                                        (projections.Tensor.projections_debug)
+                                    })
+                           | _ -> None)))])) (Some (t.Tensor.value)))
+           ~default:Ir.Assignments.empty_comp in
    let grad_asn =
      let open! NTDSL.O in
        fun ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ -> Ir.Assignments.empty_comp in
@@ -124,12 +124,9 @@ let run_match_value choice =
      let open! NTDSL.O in
        let uncommented_comp =
          let __cd_rhs1 = match opt with | Some x -> x | None -> b
-         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
          Ir.Assignments.sequence
-           (let __cd_fwd1 =
-              Ir.Assignments.comp
-                ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                             r_m.Tensor.value) Ir.Assignments.Noop in
+           (let __cd_fwd1 = Ir.Assignments.embed_node r_m.Tensor.value in
             let __cd_fwd2 =
               if Tensor.is_fwd_root __cd_rhs1
               then Tensor.embed_forward_code __cd_rhs1
@@ -180,12 +177,9 @@ let run_open_value () =
        let open! NTDSL.O in
          let uncommented_comp =
            let __cd_rhs1 = let open Local_tensors in local_t
-           and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+           and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
            Ir.Assignments.sequence
-             (let __cd_fwd1 =
-                Ir.Assignments.comp
-                  ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                               r_o1.Tensor.value) Ir.Assignments.Noop in
+             (let __cd_fwd1 = Ir.Assignments.embed_node r_o1.Tensor.value in
               let __cd_fwd2 =
                 if Tensor.is_fwd_root __cd_rhs1
                 then Tensor.embed_forward_code __cd_rhs1
@@ -225,12 +219,9 @@ let run_open_value () =
        let open! NTDSL.O in
          let uncommented_comp =
            let __cd_rhs1 = let open Local_tensors in only_here
-           and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+           and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
            Ir.Assignments.sequence
-             (let __cd_fwd1 =
-                Ir.Assignments.comp
-                  ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                               r_o2.Tensor.value) Ir.Assignments.Noop in
+             (let __cd_fwd1 = Ir.Assignments.embed_node r_o2.Tensor.value in
               let __cd_fwd2 =
                 if Tensor.is_fwd_root __cd_rhs1
                 then Tensor.embed_forward_code __cd_rhs1
@@ -281,12 +272,9 @@ let run_letmodule_value () =
            let module M =
              struct let () = Int.incr calls
                     let t = mk_val 23.0 end in M.t
-         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
          Ir.Assignments.sequence
-           (let __cd_fwd1 =
-              Ir.Assignments.comp
-                ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                             r_lm.Tensor.value) Ir.Assignments.Noop in
+           (let __cd_fwd1 = Ir.Assignments.embed_node r_lm.Tensor.value in
             let __cd_fwd2 =
               if Tensor.is_fwd_root __cd_rhs1
               then Tensor.embed_forward_code __cd_rhs1
@@ -335,12 +323,9 @@ let run_nested_wrapper cond =
              if cond
              then let open M in t
              else (match Some fallback with | Some x -> x | None -> fallback)
-           and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+           and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
            Ir.Assignments.sequence
-             (let __cd_fwd1 =
-                Ir.Assignments.comp
-                  ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                               r_n.Tensor.value) Ir.Assignments.Noop in
+             (let __cd_fwd1 = Ir.Assignments.embed_node r_n.Tensor.value in
               let __cd_fwd2 =
                 if Tensor.is_fwd_root __cd_rhs1
                 then Tensor.embed_forward_code __cd_rhs1
@@ -387,12 +372,9 @@ let run_if_grad_raw cond =
      let open! NTDSL.O in
        let uncommented_comp =
          let __cd_rhs1 = if cond then a else b
-         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
          Ir.Assignments.sequence
-           (let __cd_fwd1 =
-              Ir.Assignments.comp
-                ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                             r_g.Tensor.value) Ir.Assignments.Noop in
+           (let __cd_fwd1 = Ir.Assignments.embed_node r_g.Tensor.value in
             let __cd_fwd2 =
               if Tensor.is_fwd_root __cd_rhs2
               then Tensor.embed_forward_code __cd_rhs2
@@ -589,10 +571,7 @@ let check_wrapped_non_ident_merge cond a b =
       let uncommented_comp =
         let __cd_rhs1 = if cond then lookup () else b in
         Ir.Assignments.sequence
-          (let __cd_fwd1 =
-             Ir.Assignments.comp
-               ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                            r_mg.Tensor.value) Ir.Assignments.Noop in
+          (let __cd_fwd1 = Ir.Assignments.embed_node r_mg.Tensor.value in
            [__cd_fwd1;
            Ir.Assignments.to_comp
              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
@@ -622,51 +601,54 @@ let run_proj_callback_lhs_no_capture () =
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1:_ ~t2:_ ~projections ->
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map (Some (t.Tensor.value))
-              ~f:(fun lhs_ ->
-                    let __cd_rhs1 =
-                      if Base.phys_equal lhs a.Tensor.value then a else b in
-                    Ir.Assignments.sequence
-                      (let __cd_fwd1 =
-                         if Tensor.is_fwd_root t
-                         then Tensor.embed_forward_code t
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd2 =
-                         if Tensor.is_fwd_root __cd_rhs1
-                         then Tensor.embed_forward_code __cd_rhs1
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd3 =
-                         if Tensor.is_fwd_root b
-                         then Tensor.embed_forward_code b
-                         else Ir.Assignments.empty_comp in
-                       [__cd_fwd1;
-                       __cd_fwd2;
-                       __cd_fwd3;
-                       Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map2
-                               (Some
-                                  (Ir.Assignments.Node
-                                     (__cd_rhs1.Tensor.value)))
-                               (Some (Ir.Assignments.Node (b.Tensor.value)))
-                               ~f:(fun rhs1 rhs2 ->
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Arg2;
-                                         lhs = lhs_;
-                                         rhs =
-                                           (Binop
-                                              { op = Ir.Ops.Arg1; rhs1; rhs2
-                                              });
-                                         projections =
-                                           (projections.Tensor.projections);
-                                         projections_debug =
-                                           (projections.Tensor.projections_debug)
-                                       })))]))) in
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs_ ->
+                 let __cd_rhs1 =
+                   if Base.phys_equal lhs a.Tensor.value then a else b in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root t
+                      then Tensor.embed_forward_code t
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd2 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd3 =
+                      if Tensor.is_fwd_root b
+                      then Tensor.embed_forward_code b
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    __cd_fwd2;
+                    __cd_fwd3;
+                    Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          (match ((Some
+                                     (Ir.Assignments.Node
+                                        (__cd_rhs1.Tensor.value))),
+                                   (Some
+                                      (Ir.Assignments.Node (b.Tensor.value))))
+                           with
+                           | (Some rhs1, Some rhs2) ->
+                               Some
+                                 (Ir.Assignments.Accum_op
+                                    {
+                                      initialize_neutral = false;
+                                      accum = Ir.Ops.Arg2;
+                                      lhs = lhs_;
+                                      rhs =
+                                        (Binop
+                                           { op = Ir.Ops.Arg1; rhs1; rhs2 });
+                                      projections =
+                                        (projections.Tensor.projections);
+                                      projections_debug =
+                                        (projections.Tensor.projections_debug)
+                                    })
+                           | _ -> None)))])) (Some (t.Tensor.value)))
+           ~default:Ir.Assignments.empty_comp in
    let grad_asn =
      let open! NTDSL.O in
        fun ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ -> Ir.Assignments.empty_comp in
@@ -687,12 +669,9 @@ let run_non_ident_value_raw cond =
      let open! NTDSL.O in
        let uncommented_comp =
          let __cd_rhs1 = if check () then a else b
-         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
          Ir.Assignments.sequence
-           (let __cd_fwd1 =
-              Ir.Assignments.comp
-                ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                             r_nv.Tensor.value) Ir.Assignments.Noop in
+           (let __cd_fwd1 = Ir.Assignments.embed_node r_nv.Tensor.value in
             let __cd_fwd2 =
               if Tensor.is_fwd_root __cd_rhs1
               then Tensor.embed_forward_code __cd_rhs1
@@ -781,53 +760,48 @@ let run_proj_callback_einsum_lhs cond =
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1:_ ~projections ->
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map (Some (t.Tensor.value))
-              ~f:(fun lhs_ ->
-                    let __cd_rhs1 =
-                      if cond
-                      then
-                        einsum1 ~spec_source:"lhs*o => o"
-                          (Stdlib.String.concat ""
-                             [Stdlib.Int.to_string lhs;
-                             "*";
-                             "o";
-                             " => ";
-                             "o"]) x
-                      else b in
-                    Ir.Assignments.sequence
-                      (let __cd_fwd1 =
-                         if Tensor.is_fwd_root t
-                         then Tensor.embed_forward_code t
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd2 =
-                         if Tensor.is_fwd_root __cd_rhs1
-                         then Tensor.embed_forward_code __cd_rhs1
-                         else Ir.Assignments.empty_comp in
-                       [__cd_fwd1;
-                       __cd_fwd2;
-                       Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map
-                               (Some
-                                  (Ir.Assignments.Node
-                                     (__cd_rhs1.Tensor.value)))
-                               ~f:(fun rhs ->
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Arg2;
-                                         lhs = lhs_;
-                                         rhs =
-                                           (Unop
-                                              { op = Ir.Ops.Identity; rhs });
-                                         projections =
-                                           (projections.Tensor.projections);
-                                         projections_debug =
-                                           (projections.Tensor.projections_debug)
-                                       })))]))) in
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs_ ->
+                 let __cd_rhs1 =
+                   if cond
+                   then
+                     einsum1 ~spec_source:"lhs*o => o"
+                       (Stdlib.String.concat ""
+                          [Stdlib.Int.to_string lhs; "*"; "o"; " => "; "o"])
+                       x
+                   else b in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root t
+                      then Tensor.embed_forward_code t
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd2 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    __cd_fwd2;
+                    Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          Stdlib.Option.map
+                            (fun rhs ->
+                               Ir.Assignments.Accum_op
+                                 {
+                                   initialize_neutral = false;
+                                   accum = Ir.Ops.Arg2;
+                                   lhs = lhs_;
+                                   rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                   projections =
+                                     (projections.Tensor.projections);
+                                   projections_debug =
+                                     (projections.Tensor.projections_debug)
+                                 })
+                            (Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+              (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp in
    let grad_asn =
      let open! NTDSL.O in
        fun ~t:_ ~g:_ ~t1:_ ~projections:_ -> Ir.Assignments.empty_comp in
@@ -845,53 +819,48 @@ let run_proj_callback_einsum_lhs_underscore lhs =
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1:_ ~projections ->
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map (Some (t.Tensor.value))
-              ~f:(fun lhs__ ->
-                    let __cd_rhs1 =
-                      if lhs
-                      then
-                        einsum1 ~spec_source:"lhs_*o => o"
-                          (Stdlib.String.concat ""
-                             [Stdlib.Int.to_string lhs_;
-                             "*";
-                             "o";
-                             " => ";
-                             "o"]) x
-                      else b in
-                    Ir.Assignments.sequence
-                      (let __cd_fwd1 =
-                         if Tensor.is_fwd_root t
-                         then Tensor.embed_forward_code t
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd2 =
-                         if Tensor.is_fwd_root __cd_rhs1
-                         then Tensor.embed_forward_code __cd_rhs1
-                         else Ir.Assignments.empty_comp in
-                       [__cd_fwd1;
-                       __cd_fwd2;
-                       Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map
-                               (Some
-                                  (Ir.Assignments.Node
-                                     (__cd_rhs1.Tensor.value)))
-                               ~f:(fun rhs ->
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Arg2;
-                                         lhs = lhs__;
-                                         rhs =
-                                           (Unop
-                                              { op = Ir.Ops.Identity; rhs });
-                                         projections =
-                                           (projections.Tensor.projections);
-                                         projections_debug =
-                                           (projections.Tensor.projections_debug)
-                                       })))]))) in
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs__ ->
+                 let __cd_rhs1 =
+                   if lhs
+                   then
+                     einsum1 ~spec_source:"lhs_*o => o"
+                       (Stdlib.String.concat ""
+                          [Stdlib.Int.to_string lhs_; "*"; "o"; " => "; "o"])
+                       x
+                   else b in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root t
+                      then Tensor.embed_forward_code t
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd2 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    __cd_fwd2;
+                    Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          Stdlib.Option.map
+                            (fun rhs ->
+                               Ir.Assignments.Accum_op
+                                 {
+                                   initialize_neutral = false;
+                                   accum = Ir.Ops.Arg2;
+                                   lhs = lhs__;
+                                   rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                   projections =
+                                     (projections.Tensor.projections);
+                                   projections_debug =
+                                     (projections.Tensor.projections_debug)
+                                 })
+                            (Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+              (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp in
    let grad_asn =
      let open! NTDSL.O in
        fun ~t:_ ~g:_ ~t1:_ ~projections:_ -> Ir.Assignments.empty_comp in
@@ -913,12 +882,9 @@ let run_string_token_freshness cond =
            then
              NTDSL.ndarray [|131.0|] ~label:["__cd_rhs1"] ~output_dims:[1] ()
            else b
-         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         and __cd_rhs2 = NTDSL.number (Stdlib.Float.of_int 0) in
          Ir.Assignments.sequence
-           (let __cd_fwd1 =
-              Ir.Assignments.comp
-                ~embedded:(Base.Set.singleton (module Ir.Tnode)
-                             r_st.Tensor.value) Ir.Assignments.Noop in
+           (let __cd_fwd1 = Ir.Assignments.embed_node r_st.Tensor.value in
             let __cd_fwd2 =
               if Tensor.is_fwd_root __cd_rhs1_
               then Tensor.embed_forward_code __cd_rhs1_
@@ -965,54 +931,53 @@ let run_proj_callback_nested_lhs lhs =
      let open! NTDSL.O in
        fun ~t ~t1:_ ~projections ->
          let __cd_lhs = if Int.equal lhs_ 2 then t else alt in
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map (Some (__cd_lhs.Tensor.value))
-              ~f:(fun lhs__ ->
-                    let __cd_rhs1 =
-                      if lhs
-                      then
-                        let open! NTDSL.O in
-                          einsum1 ~spec_source:"lhs_*o => o"
-                            (Stdlib.String.concat ""
-                               [Stdlib.Int.to_string lhs_;
-                               "*";
-                               "o";
-                               " => ";
-                               "o"]) x
-                      else b in
-                    Ir.Assignments.sequence
-                      (let __cd_fwd1 =
-                         if Tensor.is_fwd_root __cd_lhs
-                         then Tensor.embed_forward_code __cd_lhs
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd2 =
-                         if Tensor.is_fwd_root __cd_rhs1
-                         then Tensor.embed_forward_code __cd_rhs1
-                         else Ir.Assignments.empty_comp in
-                       [__cd_fwd1;
-                       __cd_fwd2;
-                       Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map
-                               (Some
-                                  (Ir.Assignments.Node
-                                     (__cd_rhs1.Tensor.value)))
-                               ~f:(fun rhs ->
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Arg2;
-                                         lhs = lhs__;
-                                         rhs =
-                                           (Unop
-                                              { op = Ir.Ops.Identity; rhs });
-                                         projections =
-                                           (projections.Tensor.projections);
-                                         projections_debug =
-                                           (projections.Tensor.projections_debug)
-                                       })))]))) in
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs__ ->
+                 let __cd_rhs1 =
+                   if lhs
+                   then
+                     let open! NTDSL.O in
+                       einsum1 ~spec_source:"lhs_*o => o"
+                         (Stdlib.String.concat ""
+                            [Stdlib.Int.to_string lhs_;
+                            "*";
+                            "o";
+                            " => ";
+                            "o"]) x
+                   else b in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root __cd_lhs
+                      then Tensor.embed_forward_code __cd_lhs
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd2 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    __cd_fwd2;
+                    Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          Stdlib.Option.map
+                            (fun rhs ->
+                               Ir.Assignments.Accum_op
+                                 {
+                                   initialize_neutral = false;
+                                   accum = Ir.Ops.Arg2;
+                                   lhs = lhs__;
+                                   rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                   projections =
+                                     (projections.Tensor.projections);
+                                   projections_debug =
+                                     (projections.Tensor.projections_debug)
+                                 })
+                            (Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+              (Some (__cd_lhs.Tensor.value)))
+           ~default:Ir.Assignments.empty_comp in
    let grad_asn =
      let open! NTDSL.O in
        fun ~t:_ ~g:_ ~t1:_ ~projections:_ -> Ir.Assignments.empty_comp in
@@ -1035,57 +1000,53 @@ let run_proj_callback_nested_rhs rhs =
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1:_ ~projections ->
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map (Some (t.Tensor.value))
-              ~f:(fun lhs ->
-                    let __cd_rhs1 = if Int.equal rhs_ 2 then a else b in
-                    Ir.Assignments.sequence
-                      (let __cd_fwd1 =
-                         if Tensor.is_fwd_root t
-                         then Tensor.embed_forward_code t
-                         else Ir.Assignments.empty_comp in
-                       let __cd_fwd2 =
-                         if Tensor.is_fwd_root __cd_rhs1
-                         then Tensor.embed_forward_code __cd_rhs1
-                         else Ir.Assignments.empty_comp in
-                       [__cd_fwd1;
-                       __cd_fwd2;
-                       Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map
-                               (Some
-                                  (Ir.Assignments.Node
-                                     (__cd_rhs1.Tensor.value)))
-                               ~f:(fun rhs__ ->
-                                     let __cd_projections =
-                                       choose rhs
-                                         (let open! NTDSL.O in
-                                            einsum1
-                                              ~spec_source:"rhs_*o => o"
-                                              (Stdlib.String.concat ""
-                                                 [Stdlib.Int.to_string rhs_;
-                                                 "*";
-                                                 "o";
-                                                 " => ";
-                                                 "o"]) x) projections in
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Arg2;
-                                         lhs;
-                                         rhs =
-                                           (Unop
-                                              {
-                                                op = Ir.Ops.Identity;
-                                                rhs = rhs__
-                                              });
-                                         projections =
-                                           (__cd_projections.Tensor.projections);
-                                         projections_debug =
-                                           (__cd_projections.Tensor.projections_debug)
-                                       })))]))) in
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs ->
+                 let __cd_rhs1 = if Int.equal rhs_ 2 then a else b in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root t
+                      then Tensor.embed_forward_code t
+                      else Ir.Assignments.empty_comp in
+                    let __cd_fwd2 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    __cd_fwd2;
+                    Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          Stdlib.Option.map
+                            (fun rhs__ ->
+                               let __cd_projections =
+                                 choose rhs
+                                   (let open! NTDSL.O in
+                                      einsum1 ~spec_source:"rhs_*o => o"
+                                        (Stdlib.String.concat ""
+                                           [Stdlib.Int.to_string rhs_;
+                                           "*";
+                                           "o";
+                                           " => ";
+                                           "o"]) x) projections in
+                               Ir.Assignments.Accum_op
+                                 {
+                                   initialize_neutral = false;
+                                   accum = Ir.Ops.Arg2;
+                                   lhs;
+                                   rhs =
+                                     (Unop
+                                        { op = Ir.Ops.Identity; rhs = rhs__ });
+                                   projections =
+                                     (__cd_projections.Tensor.projections);
+                                   projections_debug =
+                                     (__cd_projections.Tensor.projections_debug)
+                                 })
+                            (Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+              (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp in
    let grad_asn =
      let open! NTDSL.O in
        fun ~t:_ ~g:_ ~t1:_ ~projections:_ -> Ir.Assignments.empty_comp in

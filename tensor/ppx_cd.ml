@@ -248,8 +248,8 @@ let assignment ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body ()
     | Some body_for_lhs, None ->
         let loc = body_for_lhs.pexp_loc in
         ( [%expr
-            Option.value_map ~default:Ir.Assignments.Noop
-              ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+            Stdlib.Option.fold ~none:Ir.Assignments.Noop
+              ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
               [%e body_for_lhs]],
           true )
     | None, Some raw_body -> (raw_body, false)
@@ -308,8 +308,9 @@ let assignment ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body ()
     if is_for_lhs then
       let lhs_pat = Ast_builder.Default.pvar ~loc lhs_var in
       [%expr
-        Option.value ~default:Ir.Assignments.empty_comp
-        @@ Option.map [%e lhs.array_opt] ~f:(fun [%p lhs_pat] -> [%e body])]
+        Stdlib.Option.value
+          (Stdlib.Option.map (fun [%p lhs_pat] -> [%e body]) [%e lhs.array_opt])
+          ~default:Ir.Assignments.empty_comp]
     else body
   in
   let expr =
@@ -453,7 +454,8 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
     if is_lhs then [%expr Some [%e tn]] else [%expr Some (Ir.Assignments.Node [%e tn])]
   in
   let buffer opt_tn =
-    if is_lhs then opt_tn else [%expr Option.map [%e opt_tn] ~f:(fun tn -> Ir.Assignments.Node tn)]
+    if is_lhs then opt_tn
+    else [%expr Stdlib.Option.map (fun tn -> Ir.Assignments.Node tn) [%e opt_tn]]
   in
   let pun_hint_tnode no_filler_label =
     guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler
@@ -533,13 +535,7 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
       }
   | _, No_grad_tensor_intro _ ->
       (* Inline tensors are not allowed to have forward code, but they are embedded. *)
-      let fwd_code_or_noop =
-        Some
-          [%expr
-            Ir.Assignments.comp
-              ~embedded:(Base.Set.singleton (module Ir.Tnode) [%e filler].Tensor.value)
-              Ir.Assignments.Noop]
-      in
+      let fwd_code_or_noop = Some [%expr Ir.Assignments.embed_node [%e filler].Tensor.value] in
       { (default_setup false) with fwd_code_or_noop; tensor = Some filler }
   | _, Function ->
       {
@@ -568,7 +564,7 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
       {
         (default_setup true) with
         vb;
-        array_opt = buffer [%expr Option.map [%e t].Tensor.diff ~f:(fun d -> d.Tensor.grad)];
+        array_opt = buffer [%expr Stdlib.Option.map (fun d -> d.Tensor.grad) [%e t].Tensor.diff];
         tensor = Some t;
       }
   | _, (Merge_value _ | Merge_grad _) when is_lhs ->
@@ -598,15 +594,15 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
         vb;
         array_opt =
           [%expr
-            Option.map
-              (Option.map [%e t].Tensor.diff ~f:(fun d -> d.Tensor.grad))
-              ~f:(fun tn -> Ir.Assignments.Merge_buffer tn)];
+            Stdlib.Option.map
+              (fun tn -> Ir.Assignments.Merge_buffer tn)
+              (Stdlib.Option.map (fun d -> d.Tensor.grad) [%e t].Tensor.diff)];
         tensor = Some t;
       }
   | _, Merge_grad (Ident t) ->
       {
         (default_setup false) with
-        array_opt = [%expr Option.map [%e filler] ~f:(fun tn -> Ir.Assignments.Merge_buffer tn)];
+        array_opt = [%expr Stdlib.Option.map (fun tn -> Ir.Assignments.Merge_buffer tn) [%e filler]];
         tensor = Some t;
       }
 
@@ -803,7 +799,8 @@ let shape_infer loc (lhs : result) =
       (* Product-space intermediate (gh-512): its shape is the operation's product-space proxy —
          result axes then contracted axes; see [Shape.product_space_shape]. *)
       [%expr
-        Shape.infer_equal [%e lhs.expr].Tensor.shape (Lazy.force projections.Tensor.product_shape)]
+        Shape.infer_equal [%e lhs.expr].Tensor.shape
+          (Stdlib.Lazy.force projections.Tensor.product_shape)]
   | _ -> [%expr ()]
 
 (* An assignment's operation over its right-hand-side operands, with the operator ['op] as written
@@ -872,7 +869,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
         let proj_lazy =
           [%expr
             lazy
-              (let p = Lazy.force projections.Tensor.projections in
+              (let p = Stdlib.Lazy.force projections.Tensor.projections in
                Ir.Indexing.
                  {
                    components = p.components;
@@ -900,7 +897,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
               if String.is_empty slot_suffix then [%expr projections.Tensor.projections_debug]
               else
                 let suffix_expr = Ast_builder.Default.estring ~loc slot_suffix in
-                [%expr projections.Tensor.projections_debug ^ [%e suffix_expr]]
+                [%expr Stdlib.( ^ ) projections.Tensor.projections_debug [%e suffix_expr]]
         in
         (None, proj_lazy, proj_debug)
   in
@@ -1047,24 +1044,30 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
   in
   (* FIXME: might be better to treat missing operands as zeros or errors rather than eliding the
      code, only lhs should decide whether to elide the code. *)
+  (* Tuple scrutinees evaluate every operand once, in the same right-to-left order as the
+     function arguments in [Option.map2] and [Option.map3]. *)
   let write_if_present =
     match (setup_rs, rhs_vars) with
     | [ r ], [ v ] ->
         [%expr
-          Option.map [%e r.array_opt] ~f:(fun [%p Ast_builder.Default.pvar ~loc v] -> [%e write])]
+          Stdlib.Option.map
+            (fun [%p Ast_builder.Default.pvar ~loc v] -> [%e write])
+            [%e r.array_opt]]
     | [ r1; r2 ], [ v1; v2 ] ->
         [%expr
-          Option.map2 [%e r1.array_opt] [%e r2.array_opt]
-            ~f:(fun [%p Ast_builder.Default.pvar ~loc v1] [%p Ast_builder.Default.pvar ~loc v2] ->
-              [%e write])]
+          match ([%e r1.array_opt], [%e r2.array_opt]) with
+          | Some [%p Ast_builder.Default.pvar ~loc v1], Some [%p Ast_builder.Default.pvar ~loc v2]
+            ->
+              Some [%e write]
+          | _ -> None]
     | [ r1; r2; r3 ], [ v1; v2; v3 ] ->
         [%expr
-          Option.map3 [%e r1.array_opt] [%e r2.array_opt] [%e r3.array_opt]
-            ~f:(fun
-                [%p Ast_builder.Default.pvar ~loc v1]
-                [%p Ast_builder.Default.pvar ~loc v2]
-                [%p Ast_builder.Default.pvar ~loc v3]
-              -> [%e write])]
+          match ([%e r1.array_opt], [%e r2.array_opt], [%e r3.array_opt]) with
+          | ( Some [%p Ast_builder.Default.pvar ~loc v1],
+              Some [%p Ast_builder.Default.pvar ~loc v2],
+              Some [%p Ast_builder.Default.pvar ~loc v3] ) ->
+              Some [%e write]
+          | _ -> None]
     | _ -> assert false (* One setup per operand, and an operation has one to three. *)
   in
   let body_for_lhs =
@@ -1084,17 +1087,21 @@ let process_accum_op ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lh
     | Unary { op = un_op; rhs } ->
         let _, op = lookup_unary_op ~loc un_op in
         ( Unary { op; rhs },
-          [%expr "ppx_cd " ^ [%e string_expr ~loc accu_op] ^ " " ^ [%e string_expr ~loc un_op]] )
+          [%expr
+            Stdlib.String.concat " "
+              [ "ppx_cd"; [%e string_expr ~loc accu_op]; [%e string_expr ~loc un_op] ]] )
     | Binary { op = bin_op; rhs1; rhs2 } ->
         let _, op = lookup_binary_op ~loc bin_op in
         ( Binary { op; rhs1; rhs2 },
-          [%expr "ppx_cd " ^ [%e expr2string_or_empty accum] ^ " " ^ [%e expr2string_or_empty op]]
-        )
+          [%expr
+            Stdlib.String.concat " "
+              [ "ppx_cd"; [%e expr2string_or_empty accum]; [%e expr2string_or_empty op] ]] )
     | Ternary { op = tern_op; rhs1; rhs2; rhs3 } ->
         let _, op = lookup_ternary_op ~loc tern_op in
         ( Ternary { op; rhs1; rhs2; rhs3 },
-          [%expr "ppx_cd " ^ [%e expr2string_or_empty accum] ^ " " ^ [%e expr2string_or_empty op]]
-        )
+          [%expr
+            Stdlib.String.concat " "
+              [ "ppx_cd"; [%e expr2string_or_empty accum]; [%e expr2string_or_empty op] ]] )
   in
   process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc
     ~kind:(Accum_op { initialize_neutral; accum; operation })
@@ -1105,7 +1112,7 @@ let process_vec_unop ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un
   let _, op = lookup_vec_unary_op ~loc vec_un_op in
   process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc
     ~kind:(Set_vec_unop { op; rhs })
-    ~trace:[%expr "ppx_cd vec " ^ [%e string_expr ~loc vec_un_op]]
+    ~trace:[%expr Stdlib.( ^ ) "ppx_cd vec " [%e string_expr ~loc vec_un_op]]
     ~lhs ?projections ~proj_in_scope ()
 
 let unop_of_buffers ~loc op = function
@@ -1488,7 +1495,7 @@ let translate ?ident_label (expr : expression) : result =
           match kind with
           | Float_literal -> ([%expr NTDSL.number], value)
           | Bits_literal -> ([%expr NTDSL.bits], value)
-          | Int_literal -> ([%expr NTDSL.number], [%expr Float.of_int [%e value]])
+          | Int_literal -> ([%expr NTDSL.number], [%expr Stdlib.Float.of_int [%e value]])
         in
         let axis_basis =
           Option.value_map axis_basis ~default:[] ~f:(fun axis -> [ (Labelled "axis_basis", axis) ])
@@ -1587,7 +1594,7 @@ let translate ?ident_label (expr : expression) : result =
           default_result with
           typ = Grad_of_tensor (Ident [%expr t1]);
           slot = RHS1;
-          expr = [%expr Option.map t1.Tensor.diff ~f:(fun d -> d.Tensor.grad)];
+          expr = [%expr Stdlib.Option.map (fun d -> d.Tensor.grad) t1.Tensor.diff];
         }
     | [%expr rhs2] -> { default_result with typ = Array; slot = RHS2 }
     | [%expr t2] -> { default_result with typ = Tensor; slot = RHS2 }
@@ -1597,7 +1604,7 @@ let translate ?ident_label (expr : expression) : result =
           default_result with
           typ = Grad_of_tensor (Ident [%expr t2]);
           slot = RHS2;
-          expr = [%expr Option.map t2.Tensor.diff ~f:(fun d -> d.Tensor.grad)];
+          expr = [%expr Stdlib.Option.map (fun d -> d.Tensor.grad) t2.Tensor.diff];
         }
     | [%expr rhs3] -> { default_result with typ = Array; slot = RHS3 }
     | [%expr t3] -> { default_result with typ = Tensor; slot = RHS3 }
@@ -1607,7 +1614,7 @@ let translate ?ident_label (expr : expression) : result =
           default_result with
           typ = Grad_of_tensor (Ident [%expr t3]);
           slot = RHS3;
-          expr = [%expr Option.map t3.Tensor.diff ~f:(fun d -> d.Tensor.grad)];
+          expr = [%expr Stdlib.Option.map (fun d -> d.Tensor.grad) t3.Tensor.diff];
         }
     | { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ } when is_primitive_op op_ident ->
         default_result
@@ -1642,7 +1649,7 @@ let translate ?ident_label (expr : expression) : result =
         {
           res1 with
           typ = Tensor;
-          expr = [%expr NTDSL.O.( **. ) [%e res1.expr] (Float.of_int [%e i])];
+          expr = [%expr NTDSL.O.( **. ) [%e res1.expr] (Stdlib.Float.of_int [%e i])];
         }
     | [%expr [%e? expr1] **. [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
@@ -1677,7 +1684,7 @@ let translate ?ident_label (expr : expression) : result =
             {
               res1 with
               typ = Grad_of_tensor (tensor_ref_of_expr res1.expr);
-              expr = [%expr Option.map [%e res1.expr].Tensor.diff ~f:(fun d -> d.Tensor.grad)];
+              expr = [%expr Stdlib.Option.map (fun d -> d.Tensor.grad) [%e res1.expr].Tensor.diff];
               (* It's never a good idea to embed backprop code outside of a proper backprop pass. *)
             }
         | Merge_value _ ->
@@ -1798,8 +1805,8 @@ let translate ?ident_label (expr : expression) : result =
                 [%expr
                   match [%e res1.expr].diff with
                   | None ->
-                      raise
-                        (Invalid_argument
+                      Stdlib.raise
+                        (Stdlib.Invalid_argument
                            "ppx_ocannl %cd: .zero_grads requires a differentiable tensor")
                   | Some diff -> diff.zero_grads];
             }
@@ -1875,7 +1882,7 @@ let translate ?ident_label (expr : expression) : result =
                 ([%e comment_expr]) with
                 Ir.Assignments.asgns =
                   Ir.Assignments.Block_comment
-                    ( String.concat_array ~sep:" " [%e Ast_helper.Exp.array ~loc:pexp_loc elements],
+                    ( Stdlib.String.concat " " [%e Ast_builder.Default.elist ~loc:pexp_loc elements],
                       [%e comment_expr].Ir.Assignments.asgns );
               }];
         }

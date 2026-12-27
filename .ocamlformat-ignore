@@ -25,3 +25,4 @@ test/ppx/test_cd_code_operand_err_expected.ml
 test/ppx/test_cd_wrapped_operand_expected.ml
 test/ppx/test_cd_wrapped_operand_err_expected.ml
 test/ppx/test_ppx_hygiene_expected.ml
+test/ppx/test_shadowed_helpers_expected.ml

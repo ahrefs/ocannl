@@ -115,7 +115,7 @@ let ndarray_constant expr =
           match expr with
           | { pexp_desc = Pexp_constant (Pconst_float _); _ } -> expr :: accu
           | { pexp_desc = Pexp_constant (Pconst_integer _); _ } ->
-              [%expr Float.of_int [%e expr]] :: accu
+              [%expr Stdlib.Float.of_int [%e expr]] :: accu
           | { pexp_desc = Pexp_tuple _; pexp_loc = loc; _ } ->
               (pexp_extension ~loc
               @@ Location.error_extensionf ~loc
@@ -1331,7 +1331,8 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
                 let loc = exponent.pexp_loc in
                 let exponent =
                   match desc with
-                  | Pexp_constant (Pconst_integer (_, None)) -> [%expr Float.of_int [%e exponent]]
+                  | Pexp_constant (Pconst_integer (_, None)) ->
+                      [%expr Stdlib.Float.of_int [%e exponent]]
                   | _ -> exponent
                 in
                 [%expr [%oc [%e exponent]]]
