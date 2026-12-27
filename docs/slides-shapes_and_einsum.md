@@ -281,18 +281,30 @@ is still being designed—the natural `[rhs1; rhs2]` conflicts with block tensor
 ## Advanced: Building Custom Operations
 
 {#custom-ops .example title="Beyond Built-in Operators"}
-> You can define operations with custom accumulation:
-> 
+> This example takes the maximum of pairwise products over the contracted axes of an
+> unpadded einsum. Each product that attains the maximum sends the upstream gradient
+> times the other operand to each input. If several products tie, each gets the full
+> contribution. The `_pspace` temporaries hold one value per result and contracted index.
+>
 > ```ocaml
-> let einmax ?(label = []) ?(capture_dims = []) spec =
+> open Ocannl.Operation.DSL_modules
+>
+> let einmax ?(capture_dims = []) spec =
 >   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:@^ v1 * v2 in
->   let%cd grad_asn ~t ~g ~t1 ~t2 ~projections =
->     g1 =+ where (t = t1 + t2) (g *. v2) 0;
->     g2 =+ where (t = t1 + t2) (v1 *. g) 0
+>   let grad_asn ~t ~g ~t1 ~t2 ~projections =
+>     let%cd update ~projections =
+>       { product_pspace } =: v1 * v2;
+>       { winner_pspace } =: eq (t, product_pspace);
+>       { dx_pspace } =: g * v2;
+>       { dy_pspace } =: v1 * g;
+>       g1 =+ where winner_pspace dx_pspace 0;
+>       g2 =+ where winner_pspace dy_pspace 0
+>     in
+>     update ~projections
 >   in
 >   Tensor.binop
 >     ~compose_op:(Shape.Einsum (Shape.einsum_spec spec, capture_dims))
->     ~op_asn ~grad_asn ~label:("@^=>*" :: label)
+>     ~op_asn ~grad_asn ~op_label:"@^=>*"
 > ```
 
 {pause center}
