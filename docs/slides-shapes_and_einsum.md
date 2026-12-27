@@ -285,6 +285,8 @@ is still being designed—the natural `[rhs1; rhs2]` conflicts with block tensor
 > unpadded einsum. Each product that attains the maximum sends the upstream gradient
 > times the other operand to each input. If several products tie, each gets the full
 > contribution. The `_pspace` temporaries hold one value per result and contracted index.
+> The inner `update` gives each call to `grad_asn` fresh temporaries, because `%cd`
+> lifts inline declarations to the start of its quotation.
 >
 > ```ocaml doc-check=slides_einmax
 > open Ocannl.Operation.DSL_modules

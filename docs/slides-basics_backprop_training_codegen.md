@@ -611,11 +611,11 @@ flowchart LR
 >       Asgns.empty_comp
 >     else if Float.equal p 2.0
 >     then fun ~t:_ ~g ~t1 ~t2:_ ~projections ->
->       g1 =+ p_t * t1 * g
+>       g1 =+ p_t *. t1 * g
 >     else if Float.equal p 1.0
 >     then fun ~t:_ ~g ~t1:_ ~t2:_ ~projections -> g1 =+ g
 >     else fun ~t:_ ~g ~t1 ~t2:_ ~projections ->
->       g1 =+ p_t * (t1 **. (p -. 1.)) * g
+>       g1 =+ p_t *. (t1 **. (p -. 1.)) * g
 >   in
 >   Tensor.binop ~label:("**." :: label)
 >     ~compose_op:Pointwise_bin ~op_asn ~grad_asn ~grad_spec
