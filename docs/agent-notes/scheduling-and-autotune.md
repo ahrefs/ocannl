@@ -3613,15 +3613,21 @@ files.
   old stamp and the next opener retries; power-loss durability is the filesystem's, not an fsync
   guarantee. Pre-gh-835 binaries do not take the lock and must not share a live cache directory
   during an upgrade.
-- **A replay is checked against the kernels the entry's times were measured on** (gh-ocannl-1000,
+- **A winner must recompile to the kernels that were timed** (gh-ocannl-1000,
   `Schedule_cache.final_identity`). Two programs can share a key and get different kernels from one
   schedule, because a cut that promotes scratch decides what `buffer_aliasing` may alias. The identity
   is read off `Context.code_segments`, what the backend sealed and rendered, and never computed in
   the tuner: the backend elides zero kernels, seals the union of the segments and plans aliasing for
   the whole routine, so one segment asked alone answers wrong, and segment `i` of a schedule need
   not be kernel `i`. The search records it in `compile_candidate_gated`, and a replay compares its
-  own there, between codegen and the link; a mismatch reads as a miss, or fails the call under a pin
-  directory. An entry for a schedule nobody searched is refused until it is given the identity of
+  own there, between codegen and the link. A cache mismatch reads as a miss or fails the call under
+  a pin directory. A fresh search passes the timed identity to `compile_winner_ship` even without
+  a cache (gh-ocannl-3096). A mismatch warns and ships the untuned default, reported through
+  `Searched_replay_fallback` or, after a deferred compile, `shipped_substitute`. An ordinary entry
+  already stored stays in place. The next replay checks it again and searches if it still differs.
+  `autotune_final_identity` changes the scheduled kernels only for the winner compile and checks
+  that the refused code never links.
+  An entry for a schedule nobody searched is refused until it is given the identity of
   that schedule compiled (`Autotune.final_identity_of_saved`): a test plants one with
   `Cache_plant_ctx.plant ~compiled`, the splice-segments A/B completes its hybrid with
   `Bench_splice.identify`.

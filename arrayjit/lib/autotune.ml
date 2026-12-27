@@ -5239,7 +5239,7 @@ module Make (D : Driver) = struct
 
   (* Winner (and cache-hit) compiles target the caller's context; they replay against the same base
      lowering as the search's candidates, the caller's lineage lowering to it ([Lineage_refused]).
-     [recorded] is what a replay of a stored form checks its kernels against
+     [recorded] identifies the kernels timed by the current search or recorded in a cache entry
      ([SC.check_final_identity]). *)
   let compile_spec_real ?name ?label ?recorded ?keep_code ~inst ~static_indices
       (target : compile_real_target) ctx comp bindings provenance spec =
@@ -8060,6 +8060,12 @@ module Make (D : Driver) = struct
           ~base_partial:ship_partial_base
           (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
 
+  (* Each shipment of a saved schedule states whether it claims a measurement. *)
+  let compile_shipped (ship_t : ship_target) ~label ~recorded spec =
+    compile_spec_real ?name:ship_t.st_name ~label ?recorded ~inst:ship_t.st_inst
+      ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx ship_t.st_comp
+      ship_t.st_bindings Outcome.Candidate spec
+
   (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller would have
      shipped is that plan, so the fallbacks compile it -- replayed as its [F_seeded] candidate is,
      from the plan already in the trajectory identity -- and keep the seeded floor. A replay that
@@ -8070,11 +8076,9 @@ module Make (D : Driver) = struct
     | None -> plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
     | Some plan -> (
         let spec = Fiss (F_seeded plan) in
-        match
-          compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec) ~inst:ship_t.st_inst
-            ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx
-            ship_t.st_comp ship_t.st_bindings Outcome.Candidate spec
-        with
+        (* The seeded plan may never have been timed. As a substitute or an untimed default it
+           carries no measurement, so there is no identity to check. *)
+        match compile_shipped ship_t ~label:(spec_label spec) ~recorded:None spec with
         | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
             (c.cctx, c.routine)
         | Ok c ->
@@ -8089,16 +8093,12 @@ module Make (D : Driver) = struct
               ~base_partial:ship_partial_base fatal)
 
   let compile_winner_ship (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base ~label
-      spec () =
+      ~timed spec () =
     progress_stage ship_t.st_inst "winner_compile";
     Ir.Resource_fault_injection.hit
       ~artifact:(Routine { name = label })
       Ir.Resource_fault_injection.Autotune_before_winner_replay;
-    match
-      compile_spec_real ?name:ship_t.st_name ~label ~inst:ship_t.st_inst
-        ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx ship_t.st_comp
-        ship_t.st_bindings Outcome.Candidate spec
-    with
+    match compile_shipped ship_t ~label ~recorded:(Some timed) spec with
     | Ok c when not (shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c) ->
         (* Completes the invariant rather than fixing an observed bug: the winner was timed, so it
            was dispatchable when measured, and the replay is digest-guarded. But this is the last of
@@ -8223,9 +8223,10 @@ module Make (D : Driver) = struct
         let best_c = Option.value_exn best_c ~message:timed_winner_exists in
         (* Compile the winner from the caller's context out of its saved schedule, as the cache-hit
            path does: every candidate's buffers were released at its timing (gh-ocannl-1326), and
-           with [timing_ctx] the search ran against the scratch lineage anyway. Digest mismatch or
-           replay failure falls back to the production default schedule. *)
-        let spec = spec_of_form best_c.form in
+           with [timing_ctx] the search ran against the scratch lineage anyway. Extract the schedule
+           and timed identity here so the deferred compile never retains [best_c] and its
+           context. *)
+        let spec = spec_of_form best_c.form and timed = best_c.final_identity in
         (* The rebuilt spec has lost what the winner was timed as: a round candidate's parent and
            move, a sketch's or preset's parameters -- its saved form alone would print as the bare
            [F_saved[N segs]] every round candidate of one parent shares. So the replay, and a
@@ -8237,7 +8238,7 @@ module Make (D : Driver) = struct
            (gh-ocannl-550). *)
         release_all_candidates st;
         let pin_outcome = publish_pin ~cache_dir env st ship_t ~pin_crown ~label spec in
-        ( compile_winner_ship ship_t ~ship_partial_emitted ~ship_partial_base ~label spec,
+        ( compile_winner_ship ship_t ~ship_partial_emitted ~ship_partial_base ~label ~timed spec,
           pin_outcome )
     in
     (* The budget fallback discarded the search's timed candidates and ships the untuned default

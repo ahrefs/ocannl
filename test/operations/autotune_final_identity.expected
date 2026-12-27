@@ -1,3 +1,31 @@
+immediate control computes the reference: true
+immediate control leaves no pool after release: true
+immediate control only unreadable timing can prevent a crown: true
+immediate control reproduced the timed kernels: true
+immediate control links the winner exactly when it matches: true
+immediate control reports the searched crown: true
+immediate control does not warn: true
+immediate drift computes the reference: true
+immediate drift leaves no pool after release: true
+immediate drift only unreadable timing can prevent a crown: true
+immediate drift compiled different kernels: true
+immediate drift links the winner exactly when it matches: true
+immediate drift reports fallback without a crown: true
+immediate drift warns with the timed and recompiled identities: true
+deferred across lineages control computes the reference: true
+deferred across lineages control leaves no pool after release: true
+deferred across lineages control only unreadable timing can prevent a crown: true
+deferred across lineages control reproduced the timed kernels: true
+deferred across lineages control links the winner exactly when it matches: true
+deferred across lineages control reports the crown before compilation and exposes the shipment afterwards: true
+deferred across lineages control does not warn: true
+deferred across lineages drift computes the reference: true
+deferred across lineages drift leaves no pool after release: true
+deferred across lineages drift only unreadable timing can prevent a crown: true
+deferred across lineages drift compiled different kernels: true
+deferred across lineages drift links the winner exactly when it matches: true
+deferred across lineages drift reports the crown before compilation and exposes the shipment afterwards: true
+deferred across lineages drift warns with the timed and recompiled identities: true
 aliasing off: (premise) the lowering seals the crossing node as scratch: true
 aliasing off: the search's winner cuts, and the cut promotes it: true
 aliasing off: an unchanged second compile accepts the stored winner: true

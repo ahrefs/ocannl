@@ -138,7 +138,8 @@ val canonicalize :
     to the device: which nodes, and so which buffers the liveness planner may then alias, depends on
     where it cuts. Two programs with one key can end in different kernels, and the key does not
     predict it ([docs/design/gh-ocannl-1000.md] §4). An entry records instead what its winner's
-    schedule made of the program, and a replay checks the program it is about to compile. *)
+    schedule made of the program. Both a cache replay and the shipment of a fresh search's winner
+    check the recompiled kernels against the measured ones before linking. *)
 
 type final_identity = private
   | Recorded of string list  (** One digest per shipped kernel, in launch order. *)
@@ -161,8 +162,8 @@ val unrecorded : final_identity
 
 val check_final_identity :
   recorded:final_identity -> found:final_identity -> (unit, Schedule_outcome.cause) Result.t
-(** [Error] where the two differ, and where [recorded] is {!Unrecorded}, each with its own detail.
-*)
+(** [recorded] comes from the timed winner or a cache entry. Returns [Error] if the recompiled
+    kernels differ or either identity is {!Unrecorded}, each with its own detail. *)
 
 val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}
