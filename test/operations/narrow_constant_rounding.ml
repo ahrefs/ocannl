@@ -96,12 +96,12 @@ let folded_operand prec =
     ~expected:(6. +. (8. *. u))
 
 (* gh-ocannl-3098: deciding Where exposes the literal to the product. With a stored condition the
-   same arm rounds to zero before the multiplication. *)
+   same arm rounds to zero before the multiplication. Taking the wrong arm would give 8192. *)
 let where_product () =
   let prec = Ops.half in
   let cond = fresh ~prec "ncr_cond" in
   let tiny = LL.Constant 1e-8 in
-  let where c = LL.Ternop (Ops.Where, (c, prec), (tiny, prec), (LL.Constant 0., prec)) in
+  let where c = LL.Ternop (Ops.Where, (c, prec), (tiny, prec), (LL.Constant 1., prec)) in
   let product ?(seed = []) label factor =
     let dst = fresh ~prec (ident ~prec "d" label) in
     let llc = Ll_test.set dst at0 (LL.Binop (Ops.Mul, (factor, prec), (LL.Constant 8192., prec))) in
