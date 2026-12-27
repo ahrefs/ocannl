@@ -119,6 +119,17 @@ let elide_covered_zeros () = Utils.get_global_flag ~default:true ~arg_name:"gpu_
 
 module Scheduled = Low_level.Scheduled
 
+(* A lost zero can leave an unused kernel parameter whose name is no longer disambiguated
+   (gh-ocannl-1391). Remove only lost touches: a store can also hold nodes neither body names.
+   Staged text can use any parameter, so it keeps the whole store. *)
+let store_after_zero_elision ~before ~after store =
+  let lost = Hash_set.create (module Tn) in
+  Low_level.iter_buffer_accesses before ~touch:(Hash_set.add lost) ~on_opaque:Fn.id;
+  let staged = ref false in
+  Low_level.iter_buffer_accesses after ~touch:(Hash_set.remove lost) ~on_opaque:(fun () ->
+      staged := true);
+  if !staged then store else Set.filter store ~f:(fun key -> not (Hash_set.mem lost key))
+
 let maybe_elide_zeros ~(facts : backend_facts) schedule =
   if not (binds_hardware_grid facts && elide_covered_zeros ()) then schedule
   else
@@ -127,18 +138,9 @@ let maybe_elide_zeros ~(facts : backend_facts) schedule =
         Option.map llc ~f:(fun llc ->
             if phys_equal llc seg.Low_level.llc then seg
             else
-              (* The nodes whose only touch was a dropped zero leave the segment's store too
-                 (gh-ocannl-1391): every store entry the code no longer touches stays a kernel
-                 parameter, and parameter names are disambiguated over the code alone, so a folded
-                 zero segment that lost two same-labelled zeros named two parameters alike --
-                 harmless inside the routine's batch, whose other kernels still touch them, and a
-                 compile error for the segment compiled on its own. *)
               let traced_store =
-                if Low_level.has_staged_compilation llc then seg.Low_level.traced_store
-                else
-                  Set.filter seg.Low_level.traced_store ~f:(fun key ->
-                      Low_level.code_mentions_tn ~merge_buffer:false key llc
-                      || not (Low_level.code_mentions_tn ~merge_buffer:false key seg.Low_level.llc))
+                store_after_zero_elision ~before:seg.Low_level.llc ~after:llc
+                  seg.Low_level.traced_store
               in
               { seg with Low_level.llc; traced_store }))
 
@@ -1305,7 +1307,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let capabilities = Device.codegen_capabilities () in
     let floor =
       Option.map floor_domain ~f:(fun domain ->
-          floor_nodes ~facts:(device_facts ()) ~limits ~domain ~as_written lowered)
+          Compile_cost.time_floor (fun () ->
+              floor_nodes ~facts:(device_facts ()) ~limits ~domain ~as_written lowered))
     in
     let+ lowereds =
       Compile_cost.time_transform @@ fun () ->
@@ -1381,7 +1384,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           Either.Second { batch; count = List.length segments }
     in
     let lowered = routine_for_link ~lowered ~union lowereds in
-    Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
+    Option.iter floor ~f:(fun f ->
+        Compile_cost.time_floor (fun () -> check_floor_nodes ~name f lowered));
     (* The raw assignments over-approximate what the RESIDUAL schedule needs — a deferral-only
        routine reads nothing at run time, so linking it on a fresh context must not demand its
        deferred computations' leaves (gh-ocannl-611, review round 3). The reconciled traced store is

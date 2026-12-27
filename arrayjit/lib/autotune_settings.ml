@@ -257,9 +257,9 @@ open struct
     let cost = r.compile_cost in
     let device = Option.value_map cost.device_s ~default:"none" ~f:(Printf.sprintf "%.3f") in
     Printf.sprintf
-      "stage=%s attempt=%S verdict=%s took_s=%.3f lower_s=%.3f transform_s=%.3f codegen_s=%.3f \
-       device_s=%s link_s=%.3f kernels=%d kernels_compiled=%d kernels_reused=%d"
-      r.compile_stage r.compile_attempt r.compile_verdict r.compile_wall_s cost.lower_s
+      "stage=%s attempt=%S verdict=%s took_s=%.3f lower_s=%.3f floor_s=%.6f transform_s=%.3f \
+       codegen_s=%.3f device_s=%s link_s=%.3f kernels=%d kernels_compiled=%d kernels_reused=%d"
+      r.compile_stage r.compile_attempt r.compile_verdict r.compile_wall_s cost.lower_s cost.floor_s
       cost.transform_s (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels
       cost.kernels_compiled cost.kernels_reused
 
@@ -267,11 +267,11 @@ open struct
     let cost = r.compile_cost in
     let device = Option.value_map cost.device_s ~default:"none" ~f:(Printf.sprintf "%.3f") in
     Printf.sprintf
-      "%s: compile %s in %.3f s (lower %.3f, transform %.3f, codegen %.3f, device %s, link %.3f; \
-       %d of %d kernels compiled, %d reused)"
-      r.compile_attempt r.compile_verdict r.compile_wall_s cost.lower_s cost.transform_s
-      (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels_compiled cost.kernels
-      cost.kernels_reused
+      "%s: compile %s in %.3f s (lower %.3f, floor %.6f, transform %.3f, codegen %.3f, device %s, \
+       link %.3f; %d of %d kernels compiled, %d reused)"
+      r.compile_attempt r.compile_verdict r.compile_wall_s cost.lower_s cost.floor_s
+      cost.transform_s (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels_compiled
+      cost.kernels cost.kernels_reused
 
   let format_search_done_progress ~costs (r : report) =
     Printf.sprintf

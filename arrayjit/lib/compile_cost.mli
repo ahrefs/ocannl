@@ -9,6 +9,8 @@
     What each field covers:
 
     - [lower_s]: the assignments' lowering and its optimization ([Backends.lower_assignments]).
+    - [floor_s]: constructing the link floor before the transform and checking it after compilation.
+      A duplicate stopped by the transform pays only for construction.
     - [transform_s]: the [?lowered_transform] (a search candidate's schedule, fission and the
       search's pre-codegen gate), or the default schedules when none is given.
     - [backend_compile_s]: the backend's [compile] / [compile_batch] call as a whole: rendering the
@@ -46,6 +48,7 @@
 
 type t = {
   lower_s : float;
+  floor_s : float;
   transform_s : float;
   backend_compile_s : float;
   device_s : float option;
@@ -67,7 +70,8 @@ val codegen_s : t -> float
     bookkeeping around the vendor compile. *)
 
 val total_s : t -> float
-(** The sum of the disjoint phases: [lower_s +. transform_s +. backend_compile_s +. link_s]. *)
+(** The sum of the disjoint phases:
+    [lower_s +. floor_s +. transform_s +. backend_compile_s +. link_s]. *)
 
 val add : t -> t -> t
 (** Field-wise sum; [device_s] is [None] only when both are, [reuse_capable] is the disjunction. *)
@@ -78,6 +82,7 @@ val with_census : (unit -> 'a) -> 'a * t
     receives them and the exception propagates. *)
 
 val time_lower : (unit -> 'a) -> 'a
+val time_floor : (unit -> 'a) -> 'a
 val time_transform : (unit -> 'a) -> 'a
 val time_backend_compile : (unit -> 'a) -> 'a
 val time_device : (unit -> 'a) -> 'a

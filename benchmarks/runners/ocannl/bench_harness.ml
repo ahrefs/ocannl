@@ -536,12 +536,12 @@ let install_timing_trace () =
         kernels := !kernels + c.kernels;
         kernels_compiled := !kernels_compiled + c.kernels_compiled;
         pr
-          "timing-trace: compile %d at %.1fs: %s %S %s, %.3f s (lower %.3f, transform %.3f, \
-           codegen %.3f, device %s, link %.3f), %d of %d kernels compiled | totals: %d compiles, \
-           %.2f s, device %.2f s, %d of %d kernels compiled\n"
+          "timing-trace: compile %d at %.1fs: %s %S %s, %.3f s (lower %.3f, floor %.6f, transform \
+           %.3f, codegen %.3f, device %s, link %.3f), %d of %d kernels compiled | totals: %d \
+           compiles, %.2f s, device %.2f s, %d of %d kernels compiled\n"
           !compiles
           (now () -. t0)
-          r.compile_stage r.compile_attempt r.compile_verdict r.compile_wall_s c.lower_s
+          r.compile_stage r.compile_attempt r.compile_verdict r.compile_wall_s c.lower_s c.floor_s
           c.transform_s (Ir.Compile_cost.codegen_s c)
           (Option.value_map c.device_s ~default:"none" ~f:(Printf.sprintf "%.3f"))
           c.link_s c.kernels_compiled c.kernels !compiles !compile_s !device_s !kernels_compiled

@@ -79,6 +79,11 @@ exception Prior_context_lacks of Ir.Tnode.t
     context does not hold. [Context] is [link]'s one caller and turns it into a {!Utils.User_error}
     naming the node, with what its compilation lineage knows about it (gh-ocannl-1724). *)
 
+val store_after_zero_elision :
+  before:Ir.Low_level.t -> after:Ir.Low_level.t -> Ir.Tnode.t_set -> Ir.Tnode.t_set
+(** Drop only the kernel parameters whose last buffer access disappeared. Exposed for testing with
+    hand-built kernels, including staged code whose accesses are opaque. *)
+
 val with_segments_census : (unit -> 'a) -> 'a * Ir.Low_level.sealed_routine list
 (** gh-ocannl-1006: runs [f] and returns, beside its result, the kernel segments the backend compile
     inside it shipped — one element per kernel, in launch order, after zero elision and settlement

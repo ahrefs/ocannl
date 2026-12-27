@@ -169,7 +169,8 @@ let () = Scripted_search.scripted (fun () ->
   Printf.eprintf "autotune: candidate_two: 2.0000 ms (digest %s/%s)\n" h2 h1;
   Printf.eprintf "autotune: F_saved[2 segs from %s/%s]+seg0:Unroll: 0.9000 ms\n" h1 h2;
   Printf.eprintf "autotune: structural digest %s artifact_pid%d_n%04x_run1 pid=%d\n" h32 (1000 + n) (0xa000 + n) (1000 + n);
-  Printf.eprintf "autotune: W_preset[bs=cfg]: compile compiled in 0.%03d s (lower 0.001, transform 0.002, codegen 0.003, device 0.%03d, link 0.001; 1 of 1 kernels compiled, 0 reused)\n" (10 + n) (5 + n);
+  Printf.eprintf "autotune: W_preset[bs=cfg]: compile compiled in 0.%03d s (lower 0.001, floor 0.000%03d, transform 0.002, codegen 0.003, device 0.%03d, link 0.001; 1 of 1 kernels compiled, 0 reused)\n" (10 + n) (3 + n) (5 + n);
+  Printf.eprintf "autotune-progress: event=compiled floor_s=0.000%03d\n" (3 + n);
   Printf.eprintf "autotune: baseline: compile lowered in 0.%03d s (lower 0.001, transform 0.000, codegen 0.000, device none, link 0.000; 0 of 0 kernels compiled, 0 reused)\n" (1 + n);
   if n mod 2 = 1 then
     Printf.eprintf "autotune: untuned-default in-process control: 0.%04d ms\n" (5 + n)
@@ -602,6 +603,10 @@ leg1() {
     'autotune: candidate_one: 1.0000 ms (digest <HASH#1>)'
   has "narrow normalizer preserves parent digest identity across lines" "$TMP/kept1/head/tuner_alpha.stderr" \
     'autotune: F_saved[2 segs from <HASH#1>]+seg0:Unroll: 0.9000 ms'
+  has "normalizes the link floor in progress" "$TMP/kept1/head/tuner_alpha.stderr" \
+    'autotune-progress: event=compiled floor_s=<S>'
+  has "normalizes the link floor in compile logs" "$TMP/kept1/head/tuner_alpha.stderr" \
+    'autotune: W_preset[bs=cfg]: compile compiled in <S> s (lower <S>, floor <S>, transform <S>, codegen <S>, device <S>, link <S>; 1 of 1 kernels compiled, 0 reused)'
   has "narrow normalizer preserves device none vs numeric device_s" "$TMP/kept1/head/tuner_alpha.stderr" \
     'autotune: baseline: compile lowered in <S> s (lower <S>, transform <S>, codegen <S>, device none, link <S>; 0 of 0 kernels compiled, 0 reused)'
   has "narrow normalizer normalizes pids and hashes" "$TMP/kept1/head/tuner_alpha.stderr" \
