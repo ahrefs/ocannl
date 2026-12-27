@@ -1757,18 +1757,6 @@ fi
 [ -r tools/fleet-worker-candidates.sh ] || die "cannot read tools/fleet-worker-candidates.sh"
 # shellcheck source=fleet-worker-candidates.sh
 . tools/fleet-worker-candidates.sh
-# The `bisect` verb and its steps (gh-ocannl-1225).
-[ -r tools/bisect-steps.sh ] || die "cannot read tools/bisect-steps.sh"
-# shellcheck source=bisect-steps.sh
-. tools/bisect-steps.sh
-# The `prepush` rewrite (gh-ocannl-2992).
-[ -r tools/prepush-rewrite.sh ] || die "cannot read tools/prepush-rewrite.sh"
-# shellcheck source=prepush-rewrite.sh
-. tools/prepush-rewrite.sh
-# The `repeat` verb (gh-ocannl-2992).
-[ -r tools/repeat-steps.sh ] || die "cannot read tools/repeat-steps.sh"
-# shellcheck source=repeat-steps.sh
-. tools/repeat-steps.sh
 
 # perl is load-bearing rather than a convenience: the per-worktree flock, the
 # cap supervisor and the atomic rename behind the `last` pointer are all
@@ -4905,6 +4893,26 @@ pp_scope=
 sub=${1:-}
 [ -n "$sub" ] || die "usage: tools/test-run.sh run|start|plan|repeat|fresh|bisect|status|wait|stop|recover-query|list|idle|paths|lock-status|affected|aliases|prepush ... (see header)"
 shift
+
+# The fixture and --subject-rev readers stage the literal column-zero
+# guards and sources, including these verb-specific ones.
+case $sub in
+  bisect | _bisect_step)
+[ -r tools/bisect-steps.sh ] || die "cannot read tools/bisect-steps.sh"
+# shellcheck source=bisect-steps.sh
+. tools/bisect-steps.sh
+    ;;
+  prepush)
+[ -r tools/prepush-rewrite.sh ] || die "cannot read tools/prepush-rewrite.sh"
+# shellcheck source=prepush-rewrite.sh
+. tools/prepush-rewrite.sh
+    ;;
+  repeat)
+[ -r tools/repeat-steps.sh ] || die "cannot read tools/repeat-steps.sh"
+# shellcheck source=repeat-steps.sh
+. tools/repeat-steps.sh
+    ;;
+esac
 
 # `prepush` (gh-ocannl-1829; see the header): the pre-push run is `affected
 # --since BASE`'s default list without its slow- and train- members, run as

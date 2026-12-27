@@ -155,6 +155,49 @@ twin_teardown() {
   : >"$hrepo/tools/clib.sh" || exit 2
 }
 self0='here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2'
+
+if harness_leg 'harness runner verb reach'; then
+  # Only the fixture names the runner. Keep the sibling names independent
+  # of the verb words so a direct read cannot masquerade as a verb match.
+  runner=tools/test-run''.sh
+  cat >"$hrepo/$runner" <<'RUNNER'
+case $sub in
+  a | _a)
+[ -r tools/first.sh ] || die "cannot read tools/first.sh"
+# shellcheck source=first.sh
+. tools/first.sh
+    ;;
+  b)
+[ -r tools/second.sh ] || die "cannot read tools/second.sh"
+# shellcheck source=second.sh
+. tools/second.sh
+    ;;
+esac
+RUNNER
+  : >"$hrepo/tools/first.sh"
+  : >"$hrepo/tools/second.sh"
+  echo "$runner a" >"$hrepo/tools/test-a.sh"
+  echo "$runner _a" >"$hrepo/tools/test-b.sh"
+  for call in "$runner"' "$verb"' "$runner"' "$@"' "$runner"' 2>/dev/null "$@"' "r=$runner"'; "$r" "$verb"'; do
+    twin_text "$call"
+    haffected --harnesses --files tools/first.sh
+    hexpect "a, _a and $call reach the first sibling" 0 tools/test-a.sh tools/test-b.sh tools/test-c.sh
+    haffected --harnesses --files tools/second.sh
+    hexpect "only $call reaches the second sibling" 0 tools/test-c.sh
+  done
+  twin_text "$runner"' "$verb"'
+  hcontrol 'literal verbs exclude the other arm' \
+    'next if $skip && $skip->{$i};' 'next if 0;' --harnesses --files tools/second.sh -- tools/test-c.sh
+  hcontrol 'an indeterminate verb retains every arm' \
+    'return unless $line =~ /\G' 'return unless 1 || $line =~ /\G' --harnesses --files tools/second.sh -- tools/test-c.sh
+  twin_text "$runner a" 'cat tools/second.sh'
+  haffected --harnesses --files tools/second.sh
+  hexpect 'a direct name still reaches the unused sibling' 0 tools/test-c.sh
+  twin_text ". $runner"
+  haffected --harnesses --files tools/second.sh
+  hexpect 'sourcing the runner retains its loads' 0 tools/test-c.sh
+fi
+
 if harness_leg 'harness shared basenames'; then
   twin_setup
   twin_text 'python3 data/twin.py'
