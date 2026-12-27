@@ -200,7 +200,15 @@
 # directly by gen_config_keys/generate_eager_config_keys.exe on sibling .ml
 # arguments. It reads parsed configuration calls and emits keys, ignoring
 # comments and locations. A comment-only argument owned by that same library
-# adds no whole-library hit. Other actions, rule changes and scans stay in.
+# adds no whole-library hit. For this same action only (gh-ocannl-3125):
+# - Ignore its first argument dune only after a successful comparison with
+#   one unchanged literal utils library and one unchanged eager target rule.
+#   Includes, subdirs, nonliteral library names and raw #| or #; on either
+#   side keep ordinary reach, as do --files and failed comparisons.
+# - Ignore a proven comment in test/support/config_key_reader.ml through
+#   its plain copy only when the generator alone owns it and no other rule
+#   names the copy. A scan glob may also match it if the scan already reaches
+#   its source. Other generators, consumers and scans stay in.
 # Deliberately NOT covered (fail-closed, keeping ordinary reach): inline or
 # trailing comments on lines carrying code, unrecognized brace-delimited openers
 # at lexical boundaries, missing quote closers, added/deleted/mode-changed/
@@ -4208,6 +4216,11 @@ populate_old_probe() {
     r=${scoped_rev[i]}
     printf '%s\t%s\n' "$f" "${scoped_side[i]}" >>"$tmp/scoped-sides" || return 1
     git cat-file blob "$r:$f" >"$tmp/probe-old/$f" 2>>"$tmp/err" || return 1
+    # The generator rejects Sexplib comment markers even in comments the
+    # converter strips. Keep the actual comparison side (possibly HEAD^1).
+    if [ "$f" = arrayjit/lib/dune ]; then
+      cp "$tmp/probe-old/$f" "$tmp/eager-old" || return 1
+    fi
   done
 }
 qroot=.
@@ -4912,6 +4925,8 @@ sub compiled_owners {
 }
 my (%runs, %direct_runs, %reads, %globs, %via, %adeps, %copies_one);
 my %eager_inputs;   # direct source arguments only, before folding transitive reads
+my $eager_target = "arrayjit/lib/eager_config_keys.ml";
+my $eager_manifest;
 my %queried;
 # An alias some stanza makes depend on files (a rule with targets, an
 # `(alias)` stanza, `copy_files`): `dune rules @ALIAS` expands those
@@ -5047,11 +5062,12 @@ while (@queue) {
       $direct_runs{$t} = \%r;
       $runs{$t} = \%r; $reads{$t} = \%p; $globs{$t} = \@g; $via{$t} = [sort keys %v]; $adeps{$t} = \%ad;
       $copies_one{$t} = 1 if $is_copy;
-      if ($t eq "arrayjit/lib/eager_config_keys.ml" && ref $act && @$act == 3
+      if ($t eq $eager_target && ref $act && @$act == 3
           && $act->[0] eq "with-stdout-to" && $act->[1] eq "eager_config_keys.ml") {
         my $run = $act->[2];
         if (ref $run && @$run > 2 && $run->[0] eq "run"
             && $run->[1] eq "gen_config_keys/generate_eager_config_keys.exe") {
+          $eager_manifest = "arrayjit/lib/dune" if $run->[2] =~ m{\A(?:\./)?dune\z};
           for my $arg (@$run[2 .. $#$run]) {
             $eager_inputs{$t}{"arrayjit/lib/$1"} = 1 if !ref $arg && $arg =~ m{\A(?:\./)?([\w']+\.ml)\z};
           }
@@ -5230,6 +5246,7 @@ sub under { my ($x, $root) = @_; $root eq "." || $x eq $root || index($x, "$root
 # `(alias)` with an action), or a changed rule this reader cannot map to an
 # owner, keeps the reach of the whole directory beneath the file, and says why.
 my (%covered, %direct, %delta_paths);
+my $eager_unchanged;
 my %unscoped = map { my ($f, $w) = split /\t/; ($f => $w) } grep { $_ ne "" } split /\n/, slurp("$tmp/unscoped");
 my %scoped_side = map { my ($f, $s) = split /\t/, $_, 2; ($f => $s) } grep { $_ ne "" } split /\n/, slurp("$tmp/scoped-sides");
 my @scoped = grep { $_ ne "" } split /\n/, slurp("$tmp/scoped");
@@ -5525,6 +5542,31 @@ if (@scoped) {
     }
     my $cmp_side = $scoped_side{$f} // "the old revision";
     $covered{$f} = $cmp_side;
+    if (defined $eager_manifest && $f eq $eager_manifest) {
+      # check_sources reads only the utils module list. Compare the full
+      # stanza and rule, including fields invisible in Dune's expanded action.
+      my $inputs = sub {
+        my ($side, $path) = @_;
+        return () if slurp($path) =~ /#[|;]/;
+        my (@utils, @rules);
+        for my $r (@{$forms{$side}{$f} // []}) {
+          return () if $r->{head} eq "include" || $r->{head} eq "subdir";
+          if ($r->{head} eq "library") {
+            return () unless @{$r->{names}} == 1;
+            push @utils, $r->{canon} if $r->{names}[0] eq "utils";
+          } elsif ($r->{head} eq "rule") {
+            my $x = eval { parse_dune($r->{canon}, "a rule of $f") } or return ();
+            my $target = dfield($x->[0], "target") // [];
+            push @rules, $r->{canon} if @$target == 1 && $target->[0] eq "eager_config_keys.ml";
+          }
+        }
+        return () unless @utils == 1 && @rules == 1;
+        return ($utils[0], $rules[0]);
+      };
+      my @old = $inputs->("old", "$tmp/eager-old");
+      my @new = $inputs->("new", $f);
+      $eager_unchanged = @old && @new && $old[0] eq $new[0] && $old[1] eq $new[1];
+    }
     # A stanza whose modules are not all known (a generated one) has no names to
     # rank it by: whole.
     $whole{$_} = 1 for grep { $st[$_]{gen_mod} || !$st[$_]{mods} } keys %split;
@@ -5608,6 +5650,7 @@ sub disabled_stanzas {
 }
 
 my (%library_module, %ppx_driver_changed, %pending_eager);
+my $eager_copy = "arrayjit/lib/gen_config_keys/config_key_reader.ml";
 for my $p (@changed) {
   my ($d, $b) = dir_of($p);
   for my $a (@al) {
@@ -5616,15 +5659,25 @@ for my $p (@changed) {
   my $n_read = keys %{$read_by{$p} // {}};
   my (@ix, @parts, $unmapped, $by_module, $gone);
   my @gen = grep { reads($_, $p, $d, $b) } sort keys %generated;
+  @gen = grep { $_ ne $eager_target } @gen if $eager_unchanged && $p eq $eager_manifest;
   if (@gen) {
     my %seen_g;
     my @g = grep { !$seen_g{$_}++ } map { @{$generated{$_}} } @gen;
-    $hit{$_} = 1 for @g;
+    my $copy = @gen == 1 && $gen[0] eq $eager_copy && @g == 1
+      && $p eq "test/support/config_key_reader.ml" && (copy_source($eager_copy) // "") eq $p
+      && defined $eager_manifest && $direct_runs{$eager_target}{$g[0]}
+      && $st[$g[0]]{kind} eq "executables" && @{$st[$g[0]]{names}} == 1
+      && $st[$g[0]]{names}[0] eq "generate_eager_config_keys"
+      # A build glob (e.g. digest_completeness) picks up the generated
+      # copy via %via. Only discount this when fold kept its source as a
+      # data dependency, independently of the executable's module hit.
+      && !grep { $reads{$_}{$eager_copy}
+                 || (reads($_, $eager_copy, dir_of($eager_copy)) && !$reads{$_}{$p}) } keys %queried;
     my $eager = @gen == 1 && $eager_inputs{$gen[0]}{$p};
-    if ($eager) { $pending_eager{$_}{$p} = 1 for @g }
-    else { $whole_hit{$_} = 1 for @g }
+    if ($copy || $eager) { $pending_eager{$_}{$p} = $copy ? "copy" : "argument" for @g }
+    else { $hit{$_} = $whole_hit{$_} = 1 for @g }
     $ppx_driver_changed{$p} = 1 if grep { is_ppx_driver($_) } @g;
-    hit_reason($_, $p, "$p (the rule generating " . join(", ", @gen) . " reads it)", $eager) for @g;
+    hit_reason($_, $p, "$p (the rule generating " . join(", ", @gen) . " reads it)", $eager || $copy) for @g;
     push @parts, "the rule generating " . join(", ", @gen) . " reads it: " . join(", ", map { label($_) } @g);
   }
   for my $o (grep { /\.o$/ && reads($_, $p, $d, $b) } @stub_targets) {
@@ -5864,7 +5917,6 @@ sub reach_closure {
   }
   return %r;
 }
-my %reached = reach_closure(%hit);
 # Substantive reach (populated once %comment_only_module and %for_testing_only_module
 # are classified below): every hit except module-ownership hits from comment-only
 # or unreferenced For_testing-only library files.
@@ -6618,11 +6670,17 @@ if (-f "$tmp/ml-diff") {
   }
 }
 
-# A proven comment already reaches its own library as a module. Never undo
-# another reason for that library to be whole (including a changed rule).
+# A sibling argument still reaches its own library as a module. The copy
+# has no such independent hit in the executable. Defer both until the
+# comment proof, leaving every other hit (including a changed rule) intact.
 for my $i (keys %pending_eager) {
-  $whole_hit{$i} = 1 if grep { !$lib_mod_hit{$i}{$_} || !$comment_only_module{$_} } keys %{$pending_eager{$i}};
+  for my $p (keys %{$pending_eager{$i}}) {
+    my $copied = $pending_eager{$i}{$p} eq "copy";
+    next if $comment_only_module{$p} && ($copied || $lib_mod_hit{$i}{$p});
+    $hit{$i} = $whole_hit{$i} = 1;
+  }
 }
+my %reached = reach_closure(%hit);
 
 # Read a source file's For_testing structure on demand (cached for unchanged siblings).
 my %disk_ft_cache;

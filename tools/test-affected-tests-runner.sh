@@ -16,27 +16,101 @@ dune_shim
 
 if harness_leg 'comment-only eager key inputs'; then
   eager_dir=$repo/arrayjit/lib
-  mkdir -p "$eager_dir/gen_config_keys" "$repo/consumers" || exit 2
+  support=$repo/test/support
+  mkdir -p "$eager_dir/gen_config_keys" "$repo/consumers" "$support" || exit 2
   generator=generate_eager_config_keys
-  printf '(executable (name %s))\n' "$generator" >"$eager_dir/gen_config_keys/dune"
+  reader_module=config_key_reader
+  reader=$support/$reader_module.ml
+  printf 'let read = 1\n' >"$reader"
+  printf '(library (name reader) (modules %s))\n' "$reader_module" >"$support/dune"
+  cat >"$eager_dir/gen_config_keys/dune" <<DUNE
+(copy_files ../../../test/support/$reader_module.ml)
+(executable (name $generator) (modules $generator $reader_module))
+DUNE
   : >"$eager_dir/gen_config_keys/$generator.ml"
-  cat >"$eager_dir/dune" <<'DUNE'
+  cat >"$TMP/eager-dune" <<'DUNE'
 (rule (target eager_config_keys.ml)
  (action (with-stdout-to %{target}
-  (run %{exe:gen_config_keys/generate_eager_config_keys.exe} %{dep:utils.ml} %{dep:settings.ml}))))
+  (run %{exe:gen_config_keys/generate_eager_config_keys.exe} %{dep:dune} %{dep:utils.ml} %{dep:settings.ml}))))
 (library (name utils) (modules utils settings eager_config_keys) (private_modules eager_config_keys))
+(library (name ir) (modules ir))
 DUNE
+  cp "$TMP/eager-dune" "$eager_dir/dune"
+  touch "$eager_dir/ir.ml" "$eager_dir/extra.ml"
   printf 'let first = 1\n' >"$eager_dir/utils.ml"
   printf 'let second = 2\n' >"$eager_dir/settings.ml"
-  cat >"$repo/consumers/dune" <<'DUNE'
+  cat >"$repo/consumers/dune" <<DUNE
 (test (name linked) (modules linked) (libraries utils))
-(rule (target scan.actual) (deps ../arrayjit/lib/settings.ml) (action (with-stdout-to %{target} (echo scan))))
+(test (name uses_ir) (modules uses_ir) (libraries ir))
+(rule (target scan.actual) (deps ../arrayjit/lib/settings.ml ../arrayjit/lib/dune ../test/support/$reader_module.ml)
+ (action (with-stdout-to %{target} (echo scan))))
 (rule (alias runtest-source) (action (diff scan.expected scan.actual)))
+(rule (target copied.actual) (deps (glob_files ../arrayjit/lib/gen_config_keys/*.ml))
+ (action (with-stdout-to %{target} (echo scan))))
+(rule (alias runtest-copy) (action (diff copied.expected copied.actual)))
 DUNE
   : >"$repo/consumers/linked.ml"
   : >"$repo/consumers/linked.expected"
   : >"$repo/consumers/scan.expected"
-  git_q add arrayjit consumers && git_q commit -qm eager-fixture || exit 2
+  : >"$repo/consumers/copied.expected"
+  printf 'open Ir\n' >"$repo/consumers/uses_ir.ml"
+  : >"$repo/consumers/uses_ir.expected"
+  git_q add arrayjit consumers test/support && git_q commit -qm eager-fixture || exit 2
+  export OCANNL_TOOL_AFFECTED_PROBE=1
+  sed 's/modules ir/modules ir extra/' "$TMP/eager-dune" >"$eager_dir/dune"
+  affected --referenced-only HEAD
+  expect 'another module list keeps its users and the scan' 0 @consumers/runtest-source @consumers/runtest-uses_ir
+  sed 's/modules utils/modules extra utils/' "$TMP/eager-dune" >"$eager_dir/dune"
+  affected --referenced-only HEAD
+  expect 'a utils module list edit reaches every linked user' 0 @consumers/runtest-source @consumers/runtest-linked
+  sed 's/(rule /(rule (locks changed) /' "$TMP/eager-dune" >"$eager_dir/dune"
+  affected --referenced-only HEAD
+  expect 'a changed eager rule keeps the library whole' 0 @consumers/runtest-source @consumers/runtest-linked
+  cp "$TMP/eager-dune" "$eager_dir/dune"
+  printf '; #;\n' >>"$eager_dir/dune"
+  reach_control 'a Sexplib marker even in a comment reaches utils' \
+    'if $eager_unchanged && $p eq $eager_manifest' 'if defined $eager_manifest && $p eq $eager_manifest' \
+    --referenced-only HEAD -- @consumers/runtest-source @consumers/runtest-linked -- @consumers/runtest-source
+  git_q commit -qm old-marker -- "$eager_dir/dune" || exit 2
+  cp "$TMP/eager-dune" "$eager_dir/dune"
+  reach_control 'removing the last Sexplib marker still reaches utils' \
+    'return () if slurp($path)' 'return () if $side eq "new" && slurp($path)' \
+    --referenced-only HEAD -- @consumers/runtest-source @consumers/runtest-linked -- @consumers/runtest-source
+  # Keep each indirection identical across the edit. A changed form would
+  # already reach the directory through the general comparison fallback.
+  : >"$eager_dir/extra.inc"
+  for form in '(include extra.inc)' '(subdir extra (alias (name unused)))'; do
+    cp "$TMP/eager-dune" "$eager_dir/dune"
+    printf '%s\n' "$form" >>"$eager_dir/dune"
+    git_q add arrayjit/lib && git_q commit -qm indirect-manifest || exit 2
+    sed 's/modules ir/modules ir extra/' "$eager_dir/dune" >"$TMP/expanded" &&
+      mv "$TMP/expanded" "$eager_dir/dune" || exit 2
+    reach_control "an unchanged $form keeps the eager dependency" \
+      'return () if $r->{head} eq "include" || $r->{head} eq "subdir"' 'return () if 0' \
+      --referenced-only HEAD -- @consumers/runtest-source @consumers/runtest-uses_ir @consumers/runtest-linked -- \
+      @consumers/runtest-source @consumers/runtest-uses_ir
+  done
+  cp "$TMP/eager-dune" "$eager_dir/dune"
+  git_q commit -qm direct-manifest -- "$eager_dir/dune" || exit 2
+  printf '(* reader comment *)\n' >>"$reader"
+  affected HEAD
+  expect 'a comment in the generator copy keeps both scans' 0 @consumers/runtest-source @consumers/runtest-copy
+  cp "$repo/consumers/dune" "$TMP/glob-dune" &&
+    sed "s|(glob_files ../arrayjit/lib/gen_config_keys/[*].ml)|../arrayjit/lib/gen_config_keys/$reader_module.ml|" \
+      "$TMP/glob-dune" >"$repo/consumers/dune" &&
+    git_q commit -qm explicit-copy-reader -- consumers/dune || exit 2
+  reach_control 'an explicit dependency on the copy keeps linked users' \
+    '&& !grep { $reads{$_}{$eager_copy}' '&& !grep { 0' \
+    HEAD -- @consumers/runtest-source @consumers/runtest-copy @consumers/runtest-linked -- \
+    @consumers/runtest-source @consumers/runtest-copy
+  cp "$TMP/glob-dune" "$repo/consumers/dune" &&
+    git_q commit -qm glob-copy-reader -- consumers/dune || exit 2
+  printf 'let read = 2\n' >"$reader"
+  reach_control 'a token in the generator copy reaches linked users' \
+    'next if $comment_only_module{$p} && ($copied' 'next if $copied || $comment_only_module{$p} && ($copied' \
+    HEAD -- @consumers/runtest-source @consumers/runtest-copy @consumers/runtest-linked -- \
+    @consumers/runtest-source @consumers/runtest-copy
+  printf 'let read = 1\n' >"$reader"
   printf '(* another input *)\n' >>"$eager_dir/settings.ml"
   reach_control 'a comment in a second eager input keeps the scan alone' \
     'my $eager = @gen == 1' 'my $eager = 0' --for-prepush HEAD -- \
@@ -49,6 +123,17 @@ DUNE
     mv "$TMP/other" "$eager_dir/dune" && git_q commit -qm other-generator -- "$eager_dir/dune" || exit 2
   affected --referenced-only HEAD
   expect 'another generator writing the same target keeps the library whole' 0 @consumers/runtest-source @consumers/runtest-linked
+  printf 'let second = 2\n' >"$eager_dir/settings.ml"
+  sed "s/$generator/other/g" "$TMP/eager-dune" >"$eager_dir/dune"
+  sed "s/$generator/other/g" "$eager_dir/gen_config_keys/dune" >"$TMP/other" &&
+    mv "$TMP/other" "$eager_dir/gen_config_keys/dune" &&
+    git_q mv "arrayjit/lib/gen_config_keys/$generator.ml" arrayjit/lib/gen_config_keys/other.ml &&
+    git_q commit -qam other-copy-owner || exit 2
+  printf '(* reader comment *)\n' >>"$reader"
+  affected --referenced-only HEAD
+  expect 'a comment copied into another generator reaches utils' 0 \
+    @consumers/runtest-source @consumers/runtest-copy @consumers/runtest-linked
+  export OCANNL_TOOL_AFFECTED_PROBE=0
 fi
 
 if harness_leg 'comment-only library reach and merge plan'; then
