@@ -2717,9 +2717,9 @@ module Make (D : Driver) = struct
     accum_prec : Ir.Ops.prec -> Ir.Ops.prec;
     held : D.lowering;
     base_unsunk : LL.optimized;
-        (** The base's code as a candidate compile is handed it; [base_opt] is the same code as its
-            transform receives it ([D.lowered_transform_input], which must run once per compile:
-            sinking a zero twice can move it again). *)
+        (** The base's code as a candidate compile is handed it. [base_opt] is the same code as its
+            transform receives it ([D.lowered_transform_input]). Starting from [base_unsunk] keeps
+            candidate compiles at the same stage as the base. *)
     base_opt : LL.optimized;
     base_undispatched : bool;
     canon : SC.canonical;
