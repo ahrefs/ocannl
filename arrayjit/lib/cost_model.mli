@@ -420,7 +420,8 @@ val no_transactions : transactions
 
 val memory_transactions :
   ?sector:int -> lane_width:int -> is_global:(Tnode.t -> bool) -> Low_level.t -> transactions
-(** The excess memory transactions of one kernel. The sectors are the ones the kernel's launch block
+(** Raises [Invalid_argument] for unrepresentable launch geometry, before enumerating lanes. The
+    excess memory transactions of one kernel. The sectors are the ones the kernel's launch block
     touches together (slot [.x] fastest): its lane groups, [lane_width] consecutive threads each,
     share what L1 serves (gh-ocannl-1661's partitioned copies: two warps reading the halves of the
     same sectors carry no excess); [lane_width] sizes the run window and the estimate of an

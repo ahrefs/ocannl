@@ -1107,7 +1107,7 @@ let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code :
      is the kernel's one launch block ({!Low_level.launch_dims}, per-slot maxima over its nests),
      not a nest's own loop product: a smaller sibling nest still launches the full block, so it
      cannot have more blocks resident than the hardware runs. *)
-  let threads = max 1 (Array.fold (Low_level.launch_dims code).Low_level.block ~init:1 ~f:( * )) in
+  let threads = Low_level.launch_block_threads (Low_level.launch_dims code) in
   let requested = Hashtbl.create (module Tn) and order = ref [] in
   let nests = Hashtbl.create (module String) in
   let scratch = Hashtbl.create (module Tn) and scratch_order = ref [] in
@@ -1437,9 +1437,7 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
     let direct = Option.map is_global ~f:(fun is_global -> (is_global, tally ())) in
     let shared_tally = if shared then Some (tally ()) else None in
     let barrier_tally = if barriers then Some (tally ()) else None in
-    let launch_block_threads =
-      lazy (max 1 (Array.fold (Low_level.launch_dims code).Low_level.block ~init:1 ~f:( * )))
-    in
+    let launch_block_threads = lazy (Low_level.launch_block_threads (Low_level.launch_dims code)) in
     let fresh () = Hash_set.Poly.create () in
     let loop_ranges = lazy (Low_level.loop_ranges code) in
     let scalar_policy : Access.policy =
@@ -1836,10 +1834,17 @@ let thread_block (code : Low_level.t) =
   let hw = Hashtbl.create (module Idx.Symbol) in
   List.iter (Low_level.hardware_axes code) ~f:(fun (h : Low_level.hardware_axis_info) ->
       Hashtbl.set hw ~key:h.ha_index ~data:(h.ha_kind, h.ha_slot));
-  let block = (Low_level.launch_dims code).Low_level.block in
+  (* Ranking has already checked the whole candidate. A standalone transaction query must not
+     enumerate a saturated workgroup either. *)
+  let dims, threads =
+    match Low_level.checked_launch_dims code with
+    | Some launch -> launch
+    | None -> invalid_arg "Cost_model.memory_transactions: launch size exceeds the integer range"
+  in
+  let block = dims.Low_level.block in
   let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
   {
-    tb_threads = max 1 (Array.fold block ~init:1 ~f:( * ));
+    tb_threads = threads;
     tb_coord = (fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1));
     tb_axis = Hashtbl.find hw;
   }

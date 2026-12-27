@@ -1000,8 +1000,8 @@ let () =
             Resource_exceeded { resource = Workgroup_threads; requested; limit = Some 1024; _ } ) ->
         Some requested
   in
-  claim "a Workgroup width of max_int plus one is refused at the thread limit"
-    (eq_opt (check ~upto:m) (Some m));
+  claim "an exact max_int Workgroup width is refused at the thread limit"
+    (eq_opt (check ~upto:(m - 1)) (Some m));
   claim "a Workgroup width of 1024 is accepted at the thread limit"
     (Option.is_none (check ~upto:1023));
 

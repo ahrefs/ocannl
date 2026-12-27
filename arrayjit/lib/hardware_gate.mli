@@ -172,7 +172,8 @@ val check_hardware_limits_classified :
   capabilities:Device_description.codegen_capabilities ->
   Low_level.optimized ->
   unit
-(** Internal candidate-facing variant of {!check_hardware_limits}; transports excess thread,
+(** Internal candidate-facing variant of {!check_hardware_limits}. Unrepresentable launch sizes are
+    an [Illegal_schedule] at [Hardware_limits] even without device caps. Transports excess thread,
     workgroup-memory, per-work-item scratch ({!Schedule_outcome.Thread_scratch} at phase
     [Hardware_limits], before any codegen — the post-link HIP budget check reports the same resource
     at [Backend_link]), per-workgroup-dimension, [.y]-grid or folded-[.z]-grid requests as typed

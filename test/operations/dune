@@ -11800,6 +11800,7 @@
   ocannl
   stdio
   arrayjit.verdict
+  arrayjit.autotune
   ll_test
   arrayjit.ir
   arrayjit.utils)

@@ -659,6 +659,15 @@ files.
   entirely. `grid.(0)` is the deliberate sixth absence: 2^31-scale wherever hardware axes bind.
   Adding a cap means adding a row.
 
+- **Representability precedes the caps** (gh-ocannl-3136). Use
+  `Low_level.checked_launch_dims` for admission. The separate `launch_dims` and
+  `launch_block_threads` queries saturate for diagnostics, so they cannot distinguish overflow
+  from an exact `Int.max_value`. The hardware gate refuses an unrepresentable axis, folded
+  grid `.z` or block product even without device limits, including on cc, whose pool can
+  use a Grid width for chunking. Each folded decode stride divides the full fold. Autotune
+  checks all segments before pricing any of them because transaction pricing can enumerate
+  lanes. This checks OCaml integer arithmetic only. Grid `.x` still has no driver-specific cap.
+
 - **One predicate for the launch caps, consulted by the gate AND by seeding** (gh-ocannl-709).
   Those five rows live in `Schedule.launch_geometry_excess : limits:hardware_limits ->
   launch_geometry -> launch_excess option`, not in the gate. A `launch_geometry` is the five capped
