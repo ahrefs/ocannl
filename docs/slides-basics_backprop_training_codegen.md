@@ -608,11 +608,11 @@ flowchart LR
 >   let%cd grad_asn =
 >     if Tensor.is_prohibit_grad grad_spec
 >     then fun ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ ->
->       Asgns.Noop
+>       Asgns.empty_comp
 >     else if Float.equal p 2.0
 >     then fun ~t:_ ~g ~t1 ~t2:_ ~projections ->
 >       g1 =+ p_t * t1 * g
->     else if Float.equal p 1.0]
+>     else if Float.equal p 1.0
 >     then fun ~t:_ ~g ~t1:_ ~t2:_ ~projections -> g1 =+ g
 >     else fun ~t:_ ~g ~t1 ~t2:_ ~projections ->
 >       g1 =+ p_t * (t1 **. (p -. 1.)) * g
@@ -630,7 +630,7 @@ flowchart LR
 > Each argument to `mul3` is a separate operand with its own projection, so broadcasting
 > can index the numerator, reciprocal square and upstream gradient independently.
 > 
-> ```ocaml
+> ```ocaml doc-check=slides_pointdiv
 > open Ocannl.Operation.DSL_modules
 >
 > let pointdiv ~grad_spec t1 t2 =

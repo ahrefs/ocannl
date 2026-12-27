@@ -286,7 +286,7 @@ is still being designed—the natural `[rhs1; rhs2]` conflicts with block tensor
 > times the other operand to each input. If several products tie, each gets the full
 > contribution. The `_pspace` temporaries hold one value per result and contracted index.
 >
-> ```ocaml
+> ```ocaml doc-check=slides_einmax
 > open Ocannl.Operation.DSL_modules
 >
 > let einmax ?(capture_dims = []) spec =
