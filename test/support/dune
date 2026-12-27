@@ -132,14 +132,27 @@
 
 ; Source scanners pay for ppxlib and compiler-libs; runtime tests do not.
 
+; The doc_examples_compile_control exemption in config_dep_completeness relies on this library
+; staying on base and ppxlib. Unwrapped modules preserve the names in test_scan without -open,
+; which prevents affected from ranking its callers as link-only (gh-ocannl-3113).
+
+(library
+ (name markdown_scan)
+ (wrapped false)
+ (package neural_nets_lib)
+ (modules
+  agent_notes_scan
+  markdown_link_scan
+  doc_examples_scan
+  config_key_reader
+  ocaml_source)
+ (libraries base ppxlib))
+
 (library
  (name test_scan)
  (package neural_nets_lib)
  (modules
   test_scan
-  agent_notes_scan
-  markdown_link_scan
-  doc_examples_scan
   dead_export_scan
   api_drift
   codegen_stage_modules
@@ -147,8 +160,6 @@
   kernel_exec_scan
   rerun_aliases
   scan_attempt
-  config_key_reader
-  ocaml_source
   config_key_scan
   cache_dir_scan
   refusal_control_scan
@@ -186,6 +197,7 @@
   stdio
   unix
   fresh_process
+  markdown_scan
   test_utils
   config_reads
   arrayjit.utils
