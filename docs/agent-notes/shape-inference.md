@@ -290,10 +290,9 @@ files.
     chains and neutral zero-padded pairs (`[x; 0] = [y; 0]`) after `x = w, w = 0`.
     A raw `Row_eq` between two closed single-axis rows gets the same positive-padding recovery
     before `subst_row` folds either axis (gh-ocannl-3101). It does not split larger or open rows.
-    **Boundary.** Neutral padding still depends on order in a raw row equation. With only
-    `x` emptiable, `[x; 0] = [y; 0]` as row axes solves if the equation comes first and
-    refuses if `x = 0` comes first. The direct dimension equation solves in either order.
-    Through a shared row or dimension variable, binding both sums before
+    For neutral padding (`[x; 0] = [y; 0]`), both forms share permission before a known
+    zero folds, then use their own unifier because the total stays zero (gh-ocannl-3134).
+    **Boundary.** Through a shared row or dimension variable, binding both sums before
     `x = 0` works. If the zero precedes the second binding, the stored `[x; 2]` has already
     become a size indistinguishable from a standalone 2. Then `[y; 2] = 2` grants no permission,
     waits at Stage 2 and fails at closing with `solved dimensions for axis: mismatch`.

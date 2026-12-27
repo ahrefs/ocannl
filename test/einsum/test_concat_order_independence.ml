@@ -1192,15 +1192,18 @@ let () =
       let row d : Row.t = { beg_dims = []; dims = [ d ]; bcast = Broadcastable; prov } in
       let row_eq r1 r2 = Row.Row_eq { r1; r2; origin } in
       let axes lhs rhs = row_eq (row lhs) (row rhs) in
-      let zero_case ?(tie = false) route ~size_first (basis, batched) =
+      let zero_case ?(tie = false) ?(padding = 2) ?(non_zero = false) route ~size_first
+          (basis, batched) =
         let x = Row.get_var () and y = Row.get_var () in
-        let init = env_with ~emptiable:[ x ] () in
-        let lhs = Row.Concat [ Var x; plain 2 ] and rhs = Row.Concat [ Var y; plain 2 ] in
+        let init = env_with ~emptiable:[ x ] ~non_zero:(if non_zero then [ y ] else []) () in
+        let sum v = Row.Concat [ Var v; plain padding ] in
+        let lhs = sum x and rhs = sum y in
         let size = eq (Var x) (tagged 0 basis) in
         let initial, meeting =
           match route with
           | `Direct -> ([], eq lhs rhs)
           | `Row -> ([], axes lhs rhs)
+          | `Literal -> ([], axes dim0 rhs)
           | `Leading ->
               let leading = { (row rhs) with beg_dims = [ rhs ]; dims = [] } in
               ([], row_eq leading (row lhs))
@@ -1229,13 +1232,13 @@ let () =
         in
         (x, y, lhs, rhs, result)
       in
-      let zero_case_ok basis (x, y, lhs, rhs, res) =
+      let zero_case_ok ?(padding = 2) basis (x, y, lhs, rhs, res) =
         match res with
         | Ok ([], env) ->
             var_is env x 0 basis && var_is env y 0 basis
             && Set.mem (Row.emptiable_vars env) y
-            && dim_is (subst_axis env lhs) 2 basis
-            && dim_is (subst_axis env rhs) 2 basis
+            && dim_is (subst_axis env lhs) padding basis
+            && dim_is (subst_axis env rhs) padding basis
         | _ -> false
       in
       p_all ~min:4
@@ -1254,6 +1257,31 @@ let () =
            (List.cartesian_product [ false; true ] zero_orders))
         ~f:(fun (route, (size_first, ((basis, _) as case))) ->
           zero_case_ok basis (zero_case route ~size_first case));
+      (* gh-ocannl-3134: a literal zero is neutral padding. Only two sums connect the parts. *)
+      let orders = List.cartesian_product [ false; true ] zero_orders in
+      let neutral route (size_first, ((basis, _) as case)) =
+        zero_case_ok ~padding:0 basis (zero_case ~padding:0 route ~size_first case)
+      in
+      p_all ~min:8 "neutral dimension pairs share zero permission in both orders" orders
+        ~f:(neutral `Direct);
+      let neutral_rows = List.cartesian_product [ `Row; `Leading ] zero_orders in
+      p_all ~min:8 "neutral closed row axes share permission given the equation first" neutral_rows
+        ~f:(fun (route, case) -> neutral route (false, case));
+      p_all ~min:8 "neutral closed row axes share permission given zero first" neutral_rows
+        ~f:(fun (route, case) -> neutral route (true, case));
+      let blocked = function
+        | _, _, _, _, Error (`Settlement msg) ->
+            String.is_substring msg ~substring:"conflicting dimension bases"
+        | x, y, _, _, Ok (pending, env) ->
+            (not (Set.mem (Row.emptiable_vars env) y))
+            && refused (through_closing ~init:env ~vars:[ x; y ] pending)
+        | _ -> false
+      in
+      p_all ~min:8 "a required nonzero part blocks neutral row propagation in both orders" orders
+        ~f:(fun (size_first, case) ->
+          blocked (zero_case ~padding:0 ~non_zero:true `Row ~size_first case));
+      p_all ~min:8 "a literal zero opposite a padded row axis grants no permission" orders
+        ~f:(fun (size_first, case) -> blocked (zero_case ~padding:0 `Literal ~size_first case));
       let stored route label =
         p_all ~min:4 (label ^ " shares permission given the equation first") zero_orders
           ~f:(fun ((basis, _) as case) ->
