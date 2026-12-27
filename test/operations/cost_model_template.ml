@@ -439,8 +439,8 @@ let () =
   let cond = LL.Binop (Ops.And, (lower, ip), (upper, ip)) in
   let code = set out [| fixed 0 |] (where_ cond (get input [| fixed 0 |]) (c 0.)) in
   let o =
-    optimize ~materialized:[ input; out ] ~static_indices:(Idx.bound_symbols bindings)
-      ~name:"cmt_index_boundary" code
+    optimize ~requests:(stored out) ~materialized:[ input ]
+      ~static_indices:(Idx.bound_symbols bindings) ~name:"cmt_index_boundary" code
   in
   p "near-limit domain retains a short-circuit RHS and bounded operation price"
     (count_scalar o.LL.llc ~f:(function LL.Binop (Ops.And, _, _) -> true | _ -> false) = 1
@@ -490,8 +490,8 @@ let () =
         && Ops.equal_prec prec ip
         && Float.equal value (limit +. 1.));
   let o =
-    optimize ~materialized:[ input; out ] ~static_indices:(Idx.bound_symbols bindings)
-      ~name:"cmt_literal_boundary" safe
+    optimize ~requests:(stored out) ~materialized:[ input ]
+      ~static_indices:(Idx.bound_symbols bindings) ~name:"cmt_literal_boundary" safe
   in
   p "valid boundary literal executes its matching arm"
     (same

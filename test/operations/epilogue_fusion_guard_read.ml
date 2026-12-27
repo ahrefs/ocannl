@@ -17,11 +17,11 @@ let epilogue_program ~requests ~name ~prefix ~materialized ~consumer =
   let tail = loop_n t 2 (set out [| iter t |] (mul (c 2.) (get acc [| iter t |]))) in
   let later = consumer ~acc ~out ~observed in
   let llc store = seq (zero frag) (seq (seq reduce store) (seq tail later)) in
-  let materialized = if materialized then [ acc ] else [] in
+  let requests = if materialized then requests @ stored acc else requests in
   let opt =
     optimize_scoped
       ~requests:(requests @ stored out @ stored observed)
-      ~never_virtual:[ frag; acc ] ~materialized ~name ~raw:(llc store)
+      ~never_virtual:[ frag; acc ] ~name ~raw:(llc store)
       (llc (loop_n ~axis:LL.Workgroup lane 1 store))
   in
   (* Supply the lane-0 store-back and fragment membership that Tensorize normally supplies. *)

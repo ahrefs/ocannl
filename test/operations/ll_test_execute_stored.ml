@@ -20,6 +20,8 @@
    ([Ll_test.refused_as_local] for a [Local] node, and the dependency path for a [Virtual] node
    reading [Local], including through a seeded virtual dependency).
 
+   Computed outputs need observation before either seed or prefill can authorize readback.
+
    Positive controls: materialized [out], the same program re-optimized with [~materialized:[ v ]],
    and an empty [~read:[]] all succeed and match exact cell-by-cell expected values. *)
 
@@ -281,7 +283,57 @@ let () =
   p "a seeded virtual dependency keeps the path to Local"
     (Context.mem loc_seeded v_loc && has_local_path loc_seeded);
 
+  (* Keep the buffers alive in the parent. The root's write ledger then sees even uploads made by a
+     child that is released on refusal. *)
+  let check_unobserved suffix ~seed_output =
+    let name = "les_missing_" ^ suffix in
+    let x = node ~zero_valid:true ("les_input_" ^ suffix) in
+    let out = node ~zero_valid:true ("les_out_" ^ suffix) in
+    let parent = name ^ "_parent" in
+    let dst = node (parent ^ "_dst") in
+    let i = L.sym () in
+    let read tn = L.get tn [| L.iter i |] in
+    let reader =
+      L.optimize ~materialized:[ x; out; dst ] ~name:parent
+        (L.loop ~upto:(n - 1) i (L.set_at dst (L.iter i) (L.add (read x) (read out))))
+    in
+    let ctx = L.run ~ctx:(Context.auto ()) ~name:parent reader ~seed:[] in
+    let o =
+      L.optimize ~materialized:[ x; out ] ~name
+        (L.loop ~upto:(n - 1) i (L.set_at out (L.iter i) (L.add (read x) (L.tick i))))
+    in
+    let untouched tn = Context.mem ctx tn && not (Context.buffer_written ctx tn) in
+    let seed = if seed_output then [ (x, xv); (out, L.blank n) ] else [ (x, xv) ] in
+    let refused =
+      refused_with
+        ~substrings:[ name; "les_out_" ^ suffix; "Ll_test.stored"; "Observe" ]
+        (fun () -> L.execute ~ctx ~name o ~seed ~read:[ x; out ])
+    in
+    p
+      ("the " ^ suffix ^ " output without Observe is refused before any upload")
+      (refused && untouched x && untouched out);
+    Context.release ctx
+  in
+  check_unobserved "seeded" ~seed_output:true;
+  check_unobserved "prefilled" ~seed_output:false;
+
   (* --- Positive controls: stored readbacks succeed --- *)
+  let got_input =
+    L.execute ~ctx:(Context.auto ()) ~name:"les_upload_only" o ~seed:[ (x, xv) ] ~read:[ x ]
+  in
+  p_all2 "an uploaded input needs no Observe" (List.hd_exn got_input) xv ~f:Float.equal;
+  let acc = node "les_acc" in
+  let i = L.sym () in
+  let update =
+    L.loop ~upto:(n - 1) i (L.set_at acc (L.iter i) (L.add (L.get acc [| L.iter i |]) (L.tick i)))
+  in
+  let _, got_acc =
+    L.optimize_and_execute ~requests:(L.stored acc) ~ctx:(Context.auto ()) ~name:"les_update" update
+      ~seed:[ (acc, xv) ]
+      ~read:[ acc ]
+  in
+  p_all2 "an observed read-before-write output returns the update" (List.hd_exn got_acc) v_expected
+    ~f:Float.equal;
   let got_out, _census =
     L.execute_with_census ~ctx:(Context.auto ()) ~name:"les_ok_out" o
       ~seed:[ (x, xv) ]

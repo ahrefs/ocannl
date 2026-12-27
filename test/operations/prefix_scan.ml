@@ -1994,9 +1994,7 @@ let () =
           (out_b, Materialize);
           (v_in, Materialize);
           (y, Materialize);
-          (y, Observe);
           (out_c, Materialize);
-          (out_c, Observe);
           (v_def, Require_virtual);
         ]
       (LL.empty_optimize_ctx ())
@@ -2061,8 +2059,9 @@ let () =
     (B.known_virtual o_b v_def);
   let llc_c = build_consumer_routine ~first_id:179870 ~p_tn ~v_def ~v_in ~y ~out:out_c in
   let rewritten_c = Prefix_scan.rewrite llc_c in
-  let o_comp = B.optimize_in o_b_next ~name:"ps_split_loc_comp" llc_c in
-  let o_scan = B.optimize_in o_b_next ~name:"ps_split_loc_scan" rewritten_c in
+  let requests = [ (y, Tn.Observe); (out_c, Tn.Observe) ] in
+  let o_comp = B.optimize_in ~requests o_b_next ~name:"ps_split_loc_comp" llc_c in
+  let o_scan = B.optimize_in ~requests o_b_next ~name:"ps_split_loc_scan" rewritten_c in
   let seed = [ (v_in, pay); (y, B.blank len); (out_c, B.blank (len * len)) ] in
   let comp_res = B.execute ~name:"ps_split_loc_comp" o_comp ~seed ~read:[ y; out_c ] in
   let scan_res = B.execute ~name:"ps_split_loc_scan" o_scan ~seed ~read:[ y; out_c ] in

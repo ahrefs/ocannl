@@ -64,7 +64,9 @@ type exec_case = {
 }
 
 let check_exec_refused ~label ~name ~shared_sym (case : exec_case) =
-  let opt = optimize ~materialized:[ case.d; case.out ] ~name:(name ^ "_opt") case.llc in
+  let opt =
+    optimize ~requests:(stored case.out) ~materialized:[ case.d ] ~name:(name ^ "_opt") case.llc
+  in
   let n_elems = Tn.num_elems case.d in
   let seed =
     [ (case.d, neg_prefill ~base:100. n_elems); (case.out, neg_prefill ~base:500. n_elems) ]
@@ -82,7 +84,9 @@ let check_exec_refused ~label ~name ~shared_sym (case : exec_case) =
     cand_vals ref_vals ~f:Float.equal
 
 let check_exec_admitted ~label ~name (case : exec_case) =
-  let opt = optimize ~materialized:[ case.d; case.out ] ~name:(name ^ "_opt") case.llc in
+  let opt =
+    optimize ~requests:(stored case.out) ~materialized:[ case.d ] ~name:(name ^ "_opt") case.llc
+  in
   let n_elems = Tn.num_elems case.d in
   let seed =
     [ (case.d, neg_prefill ~base:100. n_elems); (case.out, neg_prefill ~base:500. n_elems) ]
@@ -131,7 +135,9 @@ let test_plain_leaf_diagonal () =
             (set d_r [| iter ir; iter ir |] (add (get d_r [| iter ir; iter ir |]) (tick ir)))
             (set out_r [| iter ir; iter ir |] (add (get d_r [| iter ir; iter ir |]) (c 10.)))))
   in
-  let reloc_opt = optimize ~materialized:[ d_r; out_r ] ~name:"ep2834_leaf_reloc_opt" reloc_llc in
+  let reloc_opt =
+    optimize ~requests:(stored out_r) ~materialized:[ d_r ] ~name:"ep2834_leaf_reloc_opt" reloc_llc
+  in
   let prefill_out = neg_prefill ~base:500. 9 in
   let seed = [ (d_r, neg_prefill ~base:100. 9); (out_r, prefill_out) ] in
   let reloc_vals =

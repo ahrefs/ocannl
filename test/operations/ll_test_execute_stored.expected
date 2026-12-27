@@ -27,6 +27,10 @@ execute preserves refused_as_local for a Local node: true
 execute preserves User_error dependency path for an unreadable Virtual node reading Local: true
 the reader retains a virtual dependency that reads Local: true
 a seeded virtual dependency keeps the path to Local: true
+the seeded output without Observe is refused before any upload: true
+the prefilled output without Observe is refused before any upload: true
+an uploaded input needs no Observe: true
+an observed read-before-write output returns the update: true
 reading the materialized output of the virtualized program succeeds: true
 Exact_sums.get_stored_values reads the materialized output of the seeded program: true
 re-optimizing with ~materialized:[ v ] leaves v non-virtual: true

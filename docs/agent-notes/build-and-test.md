@@ -3875,7 +3875,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   Where compile provenance is opaque,
   `Exact_sums.get_stored_values` checks `Context.observability` before reading the reference.
   `Ll_test.execute_with_census` (and `Ll_test.execute` built on it) also requires `Stored`
-  readback, refusing `Recomputable` and `Host_init` nodes (gh-ocannl-2452). Both helpers rely on
+  readback, refusing `Recomputable` and `Host_init` nodes (gh-ocannl-2452). For routine outputs in
+  the read list, it checks for `Observe` on the producing compile or in the linked lineage before
+  any upload. A seed or prefill can grant
+  `Stored` without that producer request (gh-ocannl-3129). Both helpers rely on
   `Context.observability` to classify a `Virtual` node from its stored computation even after a
   host upload (gh-ocannl-2475).
   Unknown forms stay debt; a row is not a diagnosis of a wrong premise. Convert when next touched and
