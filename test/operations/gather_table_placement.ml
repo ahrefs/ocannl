@@ -122,7 +122,7 @@ let () =
             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tbl3))));
   p "the refusal names the gather reading" (says "Get_dynamic");
   p "the refusal names the virtualization decision" (says "is virtual in this routine");
-  p "the refusal says what to do instead" (says "set_materialized");
+  p "the refusal says what to do instead" (says (Tn.requests_phrase [ Materialize ]));
   (* And it is not the old message, which named a provenance transition instead. *)
   p "the refusal is not the raw provenance collision" (not (says "Tnode.Placements.update:"));
   Stdlib.prerr_endline

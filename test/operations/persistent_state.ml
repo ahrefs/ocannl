@@ -51,5 +51,6 @@ let () =
   p "forced virtual: compilation is refused, naming the node and its placement"
     (says (Test_utils.Node_lookup.stable_name acc) && says "1006:request-virtual");
   p "forced virtual: the refusal names the cause and the remedy"
-    (says "carries state from one run of the routine to the next" && says "Train.set_materialized");
+    (says "carries state from one run of the routine to the next"
+    && says (Tn.requests_phrase [ Materialize ]));
   Stdio.printf "refusal: %s\n" (Option.value refusal ~default:"<none>")

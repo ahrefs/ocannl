@@ -17,7 +17,7 @@ let intent_root_of_placements (plc : Tn.Placements.open_) (tn : Tn.t) =
   | _ when Tn.Placements.is_materialize_requested plc tn ->
       Some (tn, Declared (Tn.Site "1005:request-materialize"))
   | _ when Tn.Placements.is_alias_parent plc tn -> Some (tn, Slice_parent)
-  | _ when Tn.Placements.is_effective_observable_open plc tn -> Some (tn, Observable)
+  | _ when Tn.Placements.is_observed_open plc tn -> Some (tn, Observable)
   | _ -> None
 
 let is_unobserved ~intent_root tn = Option.is_none (intent_root tn)

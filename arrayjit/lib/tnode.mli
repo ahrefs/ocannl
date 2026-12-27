@@ -710,8 +710,6 @@ module Placements : sig
   val is_observed_open : open_ -> node -> bool
   (** Whether [node] is explicitly observed in {!open_}'s inherited lineage or current requests. *)
 
-  val is_effective_observable_open : open_ -> node -> bool
-  val is_effective_observable_sealed : sealed -> node -> bool
   val is_inline_preferred : open_ -> node -> bool
   val is_footprint_preferred : open_ -> node -> bool
   val is_require_virtual : open_ -> node -> bool

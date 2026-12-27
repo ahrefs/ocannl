@@ -1231,9 +1231,9 @@ let row_block_components_two_terms_contained () =
    for cells [0..n-1], [x[0]] for cell [n] -- and adds [tick t], so every output cell names both the
    producer's value and the consumer iteration that read it. [~committed] rows are constant
    producers, committed virtual as [40:scalar-constexpr]: before gh-ocannl-1690 the loop read's
-   [13:call-site-index-mismatch] tried to retract that commitment and raised in
-   [Tnode.update_memory_mode] instead of compiling. Since gh-ocannl-1735 the commitment lands only
-   after every read site was asked, so a refusal declines instead ([row_constexpr_*] below). *)
+   [13:call-site-index-mismatch] tried to retract that commitment and raised in the placement update
+   instead of compiling. Since gh-ocannl-1735 the commitment lands only after every read site was
+   asked, so a refusal declines instead ([row_constexpr_*] below). *)
 let unit_axis_row ~inputs ~label ~x ~producer ~seed ~value ~committed =
   let out = mk ~dims:[| n + 1 |] (label ^ "_out") in
   let requests = stored out @ inputs in
@@ -1584,9 +1584,9 @@ let row_trailing_sub_axis_read () =
 
    A constant scalar is exempt from the heuristic caps, but its [40:scalar-constexpr] commitment now
    waits for the walk to ask every store and read site. Before, it was committed in
-   [decide_placements], ahead of both, and a refusal at either phase raised "already virtual" in
-   [Tnode.update_memory_mode] instead of materializing the node. Each row first pins that the
-   candidate IS a scalar constexpr, so it cannot pass by never having been one. *)
+   [decide_placements], ahead of both, and a refusal at either phase raised "already virtual" in the
+   placement update instead of materializing the node. Each row first pins that the candidate IS a
+   scalar constexpr, so it cannot pass by never having been one. *)
 let is_scalar_constexpr (o : Ir.Low_level.optimized) tn =
   (Map.find_exn o.Ir.Low_level.traced_store tn).Ir.Low_level.is_scalar_constexpr
 
@@ -1856,10 +1856,21 @@ let virtual_store_refusal () =
           (String.is_substring msg ~substring:("decision " ^ decided_by)
           && String.is_substring msg ~substring:"could not be stored for inlining"
           && String.is_substring msg ~substring:"rejection 10:escaping-index-symbol:"
-          && String.is_substring msg ~substring:"Train.set_materialized"
+          && String.is_substring msg ~substring:(Tn.requests_phrase [ Materialize ])
+          && String.is_substring msg ~substring:"replacing any Require_virtual"
           && (not (String.is_substring msg ~substring:"Initialize every cell"))
           && (not (String.is_substring msg ~substring:"is declared virtual"))
-          && not (String.is_substring msg ~substring:"is already virtual"))
+          && not (String.is_substring msg ~substring:"is already virtual"));
+        if not committed then
+          let o =
+            optimize_in
+              ~requests:[ (x, Materialize) ]
+              (LL.empty_optimize_ctx ()) ~name:"declared_store_materialized" llc
+          in
+          p "declared store: replacing Require_virtual with Materialize gives a device buffer"
+            (match Tn.Placements.get o.optimize_ctx.placements x with
+            | Some (On_device, _) -> true
+            | _ -> false)
   in
   check ~committed:false;
   check ~committed:true

@@ -1096,8 +1096,6 @@ module Placements = struct
     Option.exists (Request_map.find o.requests tn) ~f:(fun nr -> nr.observe)
 
   let is_observed_open (o : open_) tn = is_observed_lineage o tn || is_observed_requested o tn
-  let is_effective_observable_open = is_observed_open
-  let is_effective_observable_sealed = is_observed
 
   let soft_preference_of (o : open_) tn =
     match Option.bind (Request_map.find o.requests tn) ~f:(fun nr -> nr.soft) with
@@ -1170,7 +1168,7 @@ module Placements = struct
         if already_satisfied then Ok o
         else
           match proposed with
-          | `Decision (Local : decision) when is_effective_observable_open o tn ->
+          | `Decision (Local : decision) when is_observed_open o tn ->
               Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
           | _ -> (
               let intent_violation =
@@ -1334,7 +1332,7 @@ module Placements = struct
 
   (* Sole internal default-policy resolver shared by [seal] and [seal_node]. *)
   let resolve_node (o : open_) (tn : tn) : decision * (provenance -> provenance) =
-    let obs = is_effective_observable_open o tn in
+    let obs = is_observed_open o tn in
     let resolve_never_virtual prior : decision * (provenance -> provenance) =
       let d : decision = if obs then On_device else most_local_decision tn in
       (d, fun seal_prov -> Refined (prior, seal_prov))
@@ -1453,7 +1451,7 @@ module Placements = struct
 
   let update (o : open_) (tn : tn) mode provenance : open_ =
     (match mode with
-    | Local when is_effective_observable_open o tn ->
+    | Local when is_observed_open o tn ->
         invalid_arg
           (Stdlib.Format.asprintf
              "Tnode.Placements.update: cannot place observable node %a Local (by %s)" Debug_name.pp

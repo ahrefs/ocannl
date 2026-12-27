@@ -494,7 +494,7 @@ let () =
             "renders at single (4 lanes)";
             "fixed modulus 8 > 4";
             "first invalid lane is 4";
-            "Train.set_materialized";
+            Tn.requests_phrase [ Materialize ];
           ]
         (match LL.validate_lane_bounds ~comp_prec llc with
         | () -> `Accepted
