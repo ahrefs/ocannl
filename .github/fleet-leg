@@ -27,7 +27,7 @@
 #     from the execution box after a clean, successful main run. Its status leaves the leg verdict
 #     unchanged.
 #   - `run-report <worktree path>` (lukstafi/ludics#829, lukstafi/ludics#900,
-#     lukstafi/ludics#1768): after a `tools/test-run.sh run` or foreground `prepush` main run,
+#     lukstafi/ludics#1768): after a `tools/test-run.sh run`, `fresh` or foreground `prepush` main run,
 #     matches `$record/fleet-leg-run-record` against the leg's `FLEET_LEG_RUN_RECORD` (path
 #     comparison only; withholds when unset/empty) and prints the record's `(not part of the
 #     golden)` lines and log tail next to the leg verdict. Its status leaves the leg verdict

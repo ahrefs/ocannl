@@ -723,6 +723,10 @@ tools/test-test-run-digest.sh	tools/fleet-worker-candidates.sh
 tools/test-test-run-digest.sh	tools/gpu-tokens.sh
 tools/test-test-run-digest.sh	tools/kernel-window.sh
 tools/test-test-run-digest.sh	tools/lab-map.sh
+tools/test-test-run-digest.sh	tools/leg-hook-lib.sh
+tools/test-test-run-digest.sh	tools/leg-hook-lib.sh	declares	-
+tools/test-test-run-digest.sh	tools/leg-run-report.sh
+tools/test-test-run-digest.sh	tools/leg-run-report.sh	declares	-
 tools/test-test-run-digest.sh	tools/opam-env.sh
 tools/test-test-run-digest.sh	tools/per-test-cap.sh
 tools/test-test-run-digest.sh	tools/prepush-rewrite.sh

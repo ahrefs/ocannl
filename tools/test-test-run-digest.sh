@@ -14,7 +14,7 @@
 # and the fixtures the legs run against -- are tools/test-test-run-common.sh's
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
-# affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py tools/dune_sexp.py
+# affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py tools/dune_sexp.py tools/leg-run-report.sh tools/leg-hook-lib.sh
 #
 # Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b-36g, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
 #
@@ -2172,7 +2172,8 @@ harness_leg_run '80: the digest names the batch'\''s slowest actions #digest' le
 # its link (`iota.exe`) and preprocessing (`iota.pp.ml`) are compile
 # artifacts and count for nobody; delta writes an output of another name, so
 # only its program finds it; the compile and a bystander test count for
-# nobody either.
+# nobody either. The fleet report reads the bound record's tagged diagnostics
+# and final verdict, with no owed receipt or fleet environment in the action.
 leg_81() {
 fresh_label="fresh: forced, uncached, own build directory; per-test times; NOT RUN refused"
 if ! command -v python3 >/dev/null 2>&1; then
@@ -2384,7 +2385,110 @@ PY
   else
     report 1 "$fresh_label" "$fresh_detail"
   fi
+  fresh_fleet_reports
 fi
+}
+
+fresh_fleet_reports() {
+  local label='fresh fleet reports bind the run, its verdict and tagged stderr'
+  local wt=$repeat_root fleet_bin=$TMP/fresh-fleet-bin head record out rc variant expect verdict
+  local repeat_root=$TMP/fresh-fleet-repo
+  local FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
+  local git_env_names name
+  local -a fixture_launcher=(env)
+  # A caller inside a Git hook can export repository paths even when we cd to the fixture.
+  git_env_names=$(git rev-parse --local-env-vars) ||
+    { harness_abandon "cannot list Git's repository-local environment"; return; }
+  while IFS= read -r name; do fixture_launcher+=(-u "$name"); done <<<"$git_env_names"
+  fixture_launcher+=(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+    GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid)
+  fresh_fixture_git() { "${fixture_launcher[@]}" git -C "$wt" "$@"; }
+  export FLEET_LEG_RECEIPT_LINK="$TMP/fresh leg/receipt"
+  export FLEET_LEG_RECEIPT_DIR="$TMP/inherited-receipt"
+  local tagged='(not part of the golden) fleet probe'
+  mkdir -p "$fleet_bin" "$TMP/fresh leg" &&
+    cp -R "$wt" "$repeat_root" &&
+    wt=$repeat_root &&
+    cp "$HERE"/{leg-run-report,leg-hook-lib}.sh "$wt/tools/" &&
+    fresh_fixture_git init -q --template= &&
+    fresh_fixture_git add -A &&
+    fresh_fixture_git commit -q -m fixture &&
+    head=$(fresh_fixture_git rev-parse HEAD) ||
+    { harness_abandon "cannot set up the fresh fleet fixture"; return; }
+  cat >"$fleet_bin/dune" <<EOF
+#!/usr/bin/env bash
+if [ "\${1-}" = build ]; then
+  printf '%s|%s|%s\n' "\${FLEET_LEG_RUN_RECORD-unset}" "\${FLEET_LEG_RECEIPT_LINK-unset}" "\${FLEET_LEG_RECEIPT_DIR-unset}" >"\$REPEAT_TEST_CALLS.fleet"
+  printf '%s\n' '$tagged' >&2
+fi
+exec "$repeat_bin/dune" "\$@"
+EOF
+  chmod +x "$fleet_bin/dune"
+  local repeat_bin=$fleet_bin
+  local argv_runs=$TMP/fresh-fleet-runs
+  local alias=@test/operations/runtest-alpha child_env
+  local -a runner=(tools/test-run.sh fresh --expect-backend cc "$alias")
+  for variant in pass red absent; do
+    local FRESH_TRACE=$TMP/fresh-full.trace argv_mode=stable
+    case $variant in
+      pass) expect=0 verdict=pass ;;
+      red) expect=1 verdict=FAIL argv_mode=red ;;
+      absent) expect=2 verdict='NOT RUN' FRESH_TRACE=$TMP/fresh-all.trace ;;
+    esac
+    export FLEET_LEG_RUN_RECORD="$TMP/fresh leg/$variant"
+    fresh_probe "fresh-fleet-$variant" --expect-backend cc "$alias"
+    record=$argv_dir
+    rc=0
+    if [ "$variant" = red ]; then
+      out=$(cd "$wt" && OCANNL_TOOL_TEST_RUNS=$argv_runs "${fixture_launcher[@]}" \
+        tools/leg-run-report.sh "${runner[@]}" 2>&1) || rc=$?
+    else
+      out=$(cd "$wt" && "${fixture_launcher[@]}" tools/leg-run-report.sh env \
+        "OCANNL_TOOL_TEST_RUNS=$argv_runs" "${runner[@]}" 2>&1) || rc=$?
+    fi
+    if [ "$argv_rc" = "$expect" ] && [ "$rc" = 0 ] &&
+       grep -qxF "leg-run-report: record $record" <<<"$out" &&
+       grep -qF "leg-run-report: head $head; command: " <<<"$out" &&
+       [[ $out == *"verdict: $verdict"*"(exit $expect)"* ]] &&
+       grep -qxF "$tagged" <<<"$out"; then
+      report 0 "$label ($variant)"
+    else
+      report 1 "$label ($variant)" "fresh exit $argv_rc, report exit $rc: $out"
+    fi
+    if [ -n "$record" ] && [ ! -e "$record/fleet-leg-command" ] &&
+       [ ! -e "$record/fleet-leg-ineligible" ] &&
+       [ ! -e "$FLEET_LEG_RECEIPT_LINK" ] && [ ! -L "$FLEET_LEG_RECEIPT_LINK" ]; then
+      report 0 "fresh fleet $variant leaves no owed receipt or owed metadata"
+    else
+      report 1 "fresh fleet $variant leaves no owed receipt or owed metadata" "record: $record"
+    fi
+    child_env=$(cat "$TMP/fresh-fleet-$variant.calls.fleet" 2>/dev/null)
+    if [ "$child_env" = 'unset|unset|unset' ]; then
+      report 0 "fresh fleet $variant does not pass fleet variables to Dune"
+    else
+      report 1 "fresh fleet $variant does not pass fleet variables to Dune" "child saw: $child_env"
+    fi
+  done
+  rc=0
+  out=$(cd "$wt" && FLEET_LEG_RUN_RECORD="$TMP/fresh leg/pass" "${fixture_launcher[@]}" tools/leg-run-report.sh env \
+    "OCANNL_TOOL_TEST_RUNS=$argv_runs" "${runner[@]}" 2>&1) || rc=$?
+  if [ "$rc" = 1 ] && [[ $out == *"belongs to another leg"* && $out != *"$tagged"* ]]; then
+    report 0 'fresh fleet reports withhold a different invocation at the same head'
+  else
+    report 1 'fresh fleet reports withhold a different invocation at the same head' "report exit $rc: $out"
+  fi
+
+  fresh_fixture_git commit -q --allow-empty -m next ||
+    { harness_abandon "cannot advance the fresh fleet fixture's HEAD"; return; }
+  rc=0
+  out=$(cd "$wt" && "${fixture_launcher[@]}" tools/leg-run-report.sh env \
+    "OCANNL_TOOL_TEST_RUNS=$argv_runs" "${runner[@]}" 2>&1) || rc=$?
+  if [ "$rc" = 1 ] && [[ $out == *"ran at $head, not at HEAD "* && $out != *"$tagged"* ]]; then
+    report 0 'fresh fleet reports withhold a matching invocation at another head'
+  else
+    report 1 'fresh fleet reports withhold a matching invocation at another head' "report exit $rc: $out"
+  fi
 }
 harness_leg_run '81: fresh runs per-test aliases forced, uncached and timed #fresh' leg_81
 

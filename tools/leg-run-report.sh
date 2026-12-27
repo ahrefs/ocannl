@@ -7,8 +7,8 @@
 # before this hook (staging#2731).
 #
 # Boundary, fail-closed: it reports one run, the leg's main run, and only when the runner is
-# `tools/test-run.sh run` or `tools/test-run.sh prepush` (whose foreground batch is a `run`),
-# spelled `tools/test-run.sh` or `./tools/test-run.sh`, after an optional `env NAME=VALUE...`,
+# `tools/test-run.sh run`, `tools/test-run.sh fresh` or foreground `tools/test-run.sh prepush`.
+# It accepts `tools/test-run.sh` or `./tools/test-run.sh` after an optional `env NAME=VALUE...`,
 # whose assignments it keeps when it asks that runner for `paths run last` (so a private
 # `OCANNL_TOOL_TEST_RUNS` is read where the run wrote it; stdout and stderr of that query are
 # captured separately so stderr diagnostics never corrupt the record path). The record that names
@@ -17,19 +17,20 @@
 #     runner and the main run's report (lukstafi/ludics#1768), and leaves it unset for control runs
 #     and older callers; when `FLEET_LEG_RUN_RECORD` is unset or empty, this hook withholds the log
 #     without calling the runner;
-#   - `run` (and foreground `prepush`) writes that path into `$record/fleet-leg-run-record`, and
+#   - `run`, `fresh` and foreground `prepush` write that path into `$record/fleet-leg-run-record`, and
 #     this hook compares the stored string byte-for-byte against `$FLEET_LEG_RUN_RECORD` without
 #     requiring the run file on disk (the `owed-record` hook runs first and may have removed it);
 #   - `$record/head` must match the worktree's current `HEAD`.
 # A record that fails this (an earlier or SIGKILLed leg's at the same SHA, a run outside any leg,
 # a detached `prepush --start`'s, or none at all because the runner stopped before making one, as
 # `prepush --list` does) gets one line and none of its log. Any other runner -- a script shipped
-# with `--file`, an `env` option before the runner, `fresh`, `bisect`, `repeat`, `start` -- gets
+# with `--file`, an `env` option before the runner, `bisect`, `repeat`, `start`, `plan` -- gets
 # one line saying nothing is reported: it leaves no one main-run record bound to the leg. From a
 # bound record it prints a header (the record, its head, its command, its exit status), its log's
 # `(not part of the golden)` lines up to 140 (a cut is said, with the record's log as the place to
 # read the rest), then the log's last 40 lines. It reads the record and writes nothing to the
-# worktree.
+# worktree. For `fresh` it reads only the first `verdict:` line from `status` on the bound
+# record because a passing Dune exit can become NOT RUN when the trace lacks a named action.
 #
 # Exit status: 0 reported, or nothing to report for that runner; 1 no `FLEET_LEG_RUN_RECORD`, no
 # record, or one not bound to this leg at this HEAD; 2 the hook cannot find its own checkout. The
@@ -50,8 +51,8 @@ if ! leg_parse_runner ${1+"$@"}; then
   exit 0
 fi
 case $leg_verb in
-  run | prepush) ;;
-  *) echo "$me: only a run or prepush main run leaves one record bound to the leg, not tools/test-run.sh $leg_verb: nothing reported"; exit 0 ;;
+  run | fresh | prepush) ;;
+  *) echo "$me: only a run, fresh or prepush main run leaves one record bound to the leg, not tools/test-run.sh $leg_verb: nothing reported"; exit 0 ;;
 esac
 if [ -z "$leg_identity" ]; then
   echo "$me: FLEET_LEG_RUN_RECORD is unset or empty (a control run, an older caller, or outside a leg): cannot bind a record to this leg, nothing reported"
@@ -80,8 +81,19 @@ if [ -n "$unbound" ]; then
   exit 1
 fi
 log=$record/log
+if [ "$leg_verb" = fresh ]; then
+  # Ask for the verified directory explicitly so a new `last` cannot supply its verdict.
+  verdict=
+  if [ -f "$record/exit" ] &&
+     status_out=$(env ${leg_assigns[@]+"${leg_assigns[@]}"} "$here/test-run.sh" status "$record" 2>/dev/null); then
+    verdict=$(grep -m 1 '^verdict: ' <<<"$status_out")
+  fi
+  outcome=${verdict:-'verdict: (none recorded)'}
+else
+  outcome="exit $(cat "$record/exit" 2>/dev/null || echo '(none recorded)')"
+fi
 echo "$me: record $record"
-echo "$me: head $rec_head; command: $(cat "$record/cmd" 2>/dev/null || echo '(none recorded)'); exit $(cat "$record/exit" 2>/dev/null || echo '(none recorded)')"
+echo "$me: head $rec_head; command: $(cat "$record/cmd" 2>/dev/null || echo '(none recorded)'); $outcome"
 n=$(grep -cF '(not part of the golden)' "$log" 2>/dev/null) || n=0
 echo "$me: $n line(s) of the log are (not part of the golden):"
 grep -F '(not part of the golden)' "$log" 2>/dev/null | head -n "$max_lines"
