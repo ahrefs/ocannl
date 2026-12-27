@@ -82,12 +82,20 @@ different names conflict after cancelling 2: true
 unsized pair links at settlement after cancelling 2: true
 cancelling 2 shares empty permission and preserves a forced zero claim given the equation first: true
 cancelling 2 shares empty permission and preserves a forced zero claim given zero first: true
+closed row axes share zero permission in both orders: true
+stored row shares permission given the equation first: true
+stored row limit: zero first loses permission and refuses: true
+stored row accepts zero first with the parts equated: true
+stored dimension shares permission given the equation first: true
+stored dimension limit: zero first loses permission and refuses: true
+stored dimension accepts zero first with the parts equated: true
 positive-padded zero propagation agrees across swapped roles, side positions, extra sizes, and broadcast zero: true
 alias-inherited zero propagates across positive and neutral padding in all orders: true
 a non-zero target blocks positive-padded zero permission at Stage 1 and refuses: true
 a required middle component blocks positive-padded zero permission across a chain: true
 impossible zero beside positive padding is refused in both orders: true
 distinct claims conflict beside positive padding in every order: true
+a claimed row padding cannot supply empty permission: true
 standalone positive-total or literal-zero equations do not grant empty permission: true
 an open common component still refuses mixed units only equation-first: true
 cancelling open k links eagerly even when k later supplies a name: true
@@ -125,3 +133,5 @@ multi-var residual retains bcast claim: [2_bcast; x; y] = 3_bcast, x = 0_default
 late At_least_dim after v = [a; z] and z = 0 attaches to a and closes both to 5_default: true
 Total_elems 4 over closed row [[a; z]] with z = 0 factors a = 4_default: true
 Stage-1 named zero residual: [v] = 0_rgb, v = w (only w emptiable), w = 0_rgb accepts in all orders: true
+shared tensor limit: y^2 reduction refuses empty y during projection: true
+shared tensor: sizing the complement of y permits empty y: true
