@@ -174,12 +174,13 @@
 #            its distinct member set equals the non-empty manifest from `tools/test-harnesses.sh
 #            --list`, the base side did not modify `tools/test-harnesses.sh` since the merge
 #            base, and Git confirms every manifest member exists in both `HEAD` and `HEAD^2`
-#            (any failed Git lookup fails closed); deliberately NOT moved out of the build:
+#            (a failed sort or Git lookup keeps the tier in-build); deliberately NOT moved out
+#            of the build:
 #            scoped (`--affected`) subsets (which keep running in-build), explicit `--all`,
 #            merges where the base changed `tools/test-harnesses.sh` or where Git cannot confirm
 #            every manifest member in both `HEAD` and `HEAD^2`, and fail-closed fallbacks
-#            (one-parent HEAD, failed git read, quoted path, failed `ask_reach`, unreadable or
-#            empty `--list`, unmarked unreached script with no covering alias, or scoped exit 2).
+#            (one-parent HEAD, failed git read or head-path sort, quoted path, failed `ask_reach`,
+#            unreadable or empty `--list`, unmarked unreached script with no covering alias, or scoped exit 2).
 #            When an unreached script leaves a whole-manifest merge `PENDING`, bare `--plan`
 #            keeps the Dune-free `PENDING` status and notes the conditional `linux:harnesses`
 #            need and `--all-harnesses` command.
@@ -200,12 +201,12 @@
 #            then, and this build only the clash of two.
 # The harness tier's scope is a fail-closed allowlist: it narrows only when HEAD is a two-parent
 # merge, its merge base and both sides' changes were read, git listed every changed path
-# unquoted, each changed path matching SHELL_GLOBS (`*.sh`, `tools/*.pl`, `tools/*.py`;
-# case-sensitive, `*` crossing `/`; `.pl`/`.py` outside `tools/` and OCaml sources are
+# unquoted, the head paths sorted successfully, each changed path matching SHELL_GLOBS
+# (`*.sh`, `tools/*.pl`, `tools/*.py`; case-sensitive, `*` crossing `/`; `.pl`/`.py` outside `tools/` and OCaml sources are
 # deliberately not matched), asked alone, reaches a member, has a verified marker, or is
 # covered (above: named as a dependency by an alias in the effective list the tests tier runs here,
 # read whole-line from that ask), and the ask for all the paths answers. Anything else -- a one-parent
-# HEAD, a failed git read, a path git had to quote, an ask that fails (test-harnesses.sh refuses a
+# HEAD, a failed git read or head-path sort, a path git had to quote, an ask that fails (test-harnesses.sh refuses a
 # line of `affected --harnesses` it does not recognize, a path reading as an option, a failed
 # `affected`), an unmarked script no member reaches and no alias run here names (one an alias outside the
 # effective list names, a non-sweep alias on an OWED list, a glob or source-tree read), or a scoped
@@ -717,7 +718,7 @@ EOF
   if [ "$whole_manifest_reached" = 1 ]; then
     if ! owe_whole_manifest; then
       scoped=1
-      narrowed ' (manifest differs from head, so the full harness tier runs here)'
+      narrowed ' (head manifest coverage could not be confirmed, so the full harness tier runs here)'
     fi
   elif [ "$scoped" = 1 ]; then
     narrowed

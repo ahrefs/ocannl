@@ -613,7 +613,7 @@ SHIM
   chmod +x "$fh_sort_bin/git" "$fh_sort_bin/sort"
   FAKE_FAIL_COVERAGE_SORT=$TMP/fh-fail-coverage-sort FAKE_MANIFEST=$fh_manifest run "$fh_sort_bin:$linux_bin" --plan
   if [ "$rc" = 0 ] && [ -f "$TMP/fh-fail-coverage-sort" ] &&
-     has 'manifest differs from head, so the full harness tier runs here' &&
+     has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
      ! has 'harness tier: OWED'; then
     report 0 'failed manifest coverage sort keeps the merged-tree harness tier in-build'
   else report 1 'failed manifest coverage sort keeps the merged-tree harness tier in-build' "exit $rc; $(cat "$TMP/out")"; fi
@@ -874,7 +874,7 @@ owed-run: v2 linux-shell head=$fh_unr_head writer=record exit=0 clean=yes os=Lin
 owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/ba1 targets=harnesses"
   printf '%s\ttools/test-one.sh\n%s\ttools/test-base-new.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$fh_ba_repo FAKE_MANIFEST=$fh_ba_manifest run "$linux_bin"
-  if [ "$rc" = 0 ] && has 'manifest differs from head, so the full harness tier runs here' &&
+  if [ "$rc" = 0 ] && has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
      grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a base-added harness member absent from head keeps the merged-tree harness tier in-build'
   else report 1 'a base-added harness member absent from head keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -885,7 +885,7 @@ owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linu
   git -C "$R" checkout -q base && printf '\n# base changed manifest\n' >>"$R/tools/test-harnesses.sh" && commit_on base && merge_side
   printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
-  if [ "$rc" = 0 ] && has 'manifest differs from head, so the full harness tier runs here' &&
+  if [ "$rc" = 0 ] && has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
      grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build'
   else report 1 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -904,7 +904,7 @@ owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linu
 owed-run: v2 linux-shell head=$fh_miss_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/m1 targets=harnesses"
   printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$fh_miss_repo FAKE_MANIFEST=$fh_manifest run "$linux_bin"
-  if [ "$rc" = 0 ] && has 'manifest differs from head, so the full harness tier runs here' &&
+  if [ "$rc" = 0 ] && has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
      grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a failed merged-tree Git lookup for a manifest member fails closed and runs harnesses in-build'
   else report 1 'a failed merged-tree Git lookup for a manifest member fails closed and runs harnesses in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
