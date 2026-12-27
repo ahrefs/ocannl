@@ -137,7 +137,8 @@ Check the batch's verdict and any carry-over comparison separately.
 )
 ```
 
-For a cited command such as `dune build @check` or `tools/fmt-check.sh`, run
+For a cited command such as `tools/dune-quiet.sh build @check` (which loads the opam environment
+when `dune` is missing from `PATH`) or `tools/fmt-check.sh`, run
 `fleet-worker.sh execution hold --record <new-dir> -- <command>` inside its slot, from the
 checkout you intend to test. The hold records `head` and `dirty` for the command.
 The [`--worktree` form](https://github.com/lukstafi/ludics/blob/f6e36c764dbfb3768fbb9c495c421c4815668509/lib/ludics/fleetworker/slot.py#L2640-L2655)
