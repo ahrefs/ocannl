@@ -584,6 +584,9 @@ let raw_entries =
         "[scanner-refusal:6c29eb9b1db92bba229707a7cd8e1b5b] Dune_stanza_scan.action_heads";
         "[scanner-refusal:cebf445823df462f70b459a86b20e3d3] Dune_stanza_scan";
         "[scanner-refusal:5e382153a89be91293964b5417659f1a] build-and-test.md#dune-mechanics";
+        "[scanner-refusal:9fbc83d4ec138c58cbe539b50ad68b40] configuration reader through";
+        "[scanner-refusal:7e2ba23dbf1d6e94ffd47630102c78f3] the declared libraries";
+        "[scanner-refusal:26f919695aac98dcb54bc428b38ac86b] cannot check exempt";
         "[scanner-refusal:6d151bed80a45201e61d096c2c38d210] which has no";
         "[scanner-refusal:5509acc7fac8ff0412e3631b49c06dc7] change directory without";
         "[scanner-refusal:cb948484fece727200c2dc74529ab671] the ambient environment";
@@ -1548,6 +1551,14 @@ let raw_direct_evidence =
       "attaching a real-stall rule to another alias beside its hand-run alias is refused: true" );
     ( "env_var_deps.ml:df0749c14c2de54466239d856c78c413",
       "listing a real-stall alias in slow is refused: true" );
+    ( "config_dep_completeness.ml:9fbc83d4ec138c58cbe539b50ad68b40",
+      "config_dep_completeness refuses an exempt test linking the configuration reader, exiting 1: \
+       true" );
+    ( "config_dep_completeness.ml:7e2ba23dbf1d6e94ffd47630102c78f3",
+      "config_dep_completeness refuses an exempt test with unreadable libraries, exiting 1: true" );
+    ( "config_dep_completeness.ml:26f919695aac98dcb54bc428b38ac86b",
+      "config_dep_completeness refuses a spent test exemption without the configuration owner, \
+       exiting 1: true" );
   ]
 
 (** Direct failures no control executes, each with the reason none does: a refusal the scanner can
