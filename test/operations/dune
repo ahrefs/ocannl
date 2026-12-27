@@ -8943,7 +8943,8 @@
   exit_stream_teardown
   exit_stream_teardown_child
   exit_stream_teardown_marker
-  exit_graph_cuda)
+  exit_graph_cuda
+  exit_graph_hip)
  (libraries
   base
   ocannl
@@ -8961,7 +8962,12 @@
    exit_graph_cuda.ml
    from
    (cudajit.cuda -> exit_graph_cuda.real.ml)
-   (-> exit_graph_cuda.missing.ml)))
+   (-> exit_graph_cuda.missing.ml))
+  (select
+   exit_graph_hip.ml
+   from
+   (hipjit.hip -> exit_graph_hip.real.ml)
+   (-> exit_graph_hip.missing.ml)))
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

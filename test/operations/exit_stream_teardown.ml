@@ -196,8 +196,9 @@ let fmt_opt_int = Option.value_map ~default:"no" ~f:Int.to_string
 
 (* Shared harness for the graph-teardown child modes: runs [mode] with graph capture and exit
    teardown enabled, parses its reported fields and stderr leak count, and checks the same capture
-   conditions on HIP (leak report) and CUDA (successful driver calls in order). *)
-let run_graph_arm ~rocr_reports_leaks ?cuda_claim mode ~exit_claim ~leak_claim ~report ~check =
+   conditions on HIP and CUDA. The uncached cases also check the order of successful driver calls,
+   independently of ROCm's leak report. *)
+let run_graph_arm ~rocr_reports_leaks ?destroy_claim mode ~exit_claim ~leak_claim ~report ~check =
   let code, _, out, err =
     run_child
       [
@@ -214,27 +215,31 @@ let run_graph_arm ~rocr_reports_leaks ?cuda_claim mode ~exit_claim ~leak_claim ~
   report ~backend ~field ~int_field ~leaks;
   p exit_claim (code = 0);
   let captured () = check ~field ~int_field in
-  Option.iter cuda_claim ~f:(fun claim ->
-      in_leg
-        ~leg:(Verdict.leg ~when_:(String.equal backend "cuda") ~on:backend ())
-        claim
-        (fun label ->
-          let created = int_field "driver created: " in
-          let before = int_field "driver destroyed before exit: " in
-          let at_stream = int_field "driver destroyed before stream: " in
-          let after = int_field "driver destroyed after teardown: " in
-          eprintf
-            "%s CUDA created/destroyed before exit/before stream/after teardown: %s/%s/%s/%s (not \
-             part of the golden)\n\
-             %!"
-            mode (fmt_opt_int created) (fmt_opt_int before) (fmt_opt_int at_stream)
-            (fmt_opt_int after);
-          p label
-            (captured ()
-            && Option.equal Int.equal created (int_field "created graphs: ")
-            && Option.equal Int.equal before (Some 0)
-            && Option.equal Int.equal at_stream created
-            && Option.equal Int.equal after created)));
+  Option.iter destroy_claim ~f:(fun claim ->
+      let check_driver driver name =
+        in_leg
+          ~leg:(Verdict.leg ~when_:(String.equal backend driver) ~on:backend ())
+          (name ^ " " ^ claim)
+          (fun label ->
+            let created = int_field "driver created: " in
+            let before = int_field "driver destroyed before exit: " in
+            let at_stream = int_field "driver destroyed before stream: " in
+            let after = int_field "driver destroyed after teardown: " in
+            eprintf
+              "%s %s created/destroyed before exit/before stream/after teardown: %s/%s/%s/%s (not \
+               part of the golden)\n\
+               %!"
+              mode name (fmt_opt_int created) (fmt_opt_int before) (fmt_opt_int at_stream)
+              (fmt_opt_int after);
+            p label
+              (captured ()
+              && Option.equal Int.equal created (int_field "created graphs: ")
+              && Option.equal Int.equal before (Some 0)
+              && Option.equal Int.equal at_stream created
+              && Option.equal Int.equal after created))
+      in
+      check_driver "cuda" "CUDA";
+      check_driver "hip" "HIP");
   if not (String.equal backend "hip") then skipped ~backend leak_claim
   else if not rocr_reports_leaks then
     skipped ~aggregation:`Environment ~backend:"a ROCr build that does not report leaked signals"
@@ -268,9 +273,8 @@ let device_graph_arm ~rocr_reports_leaks =
    before the stream. Requiring a populated cache before GC and zero explicit destructions rules out
    a first-launch OOM fallback that already dropped and destroyed the exec. *)
 let device_graph_orphaned_arm ~rocr_reports_leaks =
-  run_graph_arm ~rocr_reports_leaks
-    ~cuda_claim:"CUDA destroys every orphaned graph before the stream" "device_graph_orphaned"
-    ~exit_claim:"the orphaned-graph device child exits normally"
+  run_graph_arm ~rocr_reports_leaks ~destroy_claim:"destroys every orphaned graph before the stream"
+    "device_graph_orphaned" ~exit_claim:"the orphaned-graph device child exits normally"
     ~leak_claim:"graphs whose cache was collected before exit leave no leaked-signal report"
     ~report:(fun ~backend ~field:_ ~int_field ~leaks ->
       eprintf
@@ -294,7 +298,7 @@ let device_graph_orphaned_arm ~rocr_reports_leaks =
    [device.dev.graph_execs] before template cleanup — must still be destroyed at process exit. *)
 let device_graph_template_interrupt_arm ~rocr_reports_leaks =
   run_graph_arm ~rocr_reports_leaks
-    ~cuda_claim:"CUDA destroys every graph left by a template interrupt before the stream"
+    ~destroy_claim:"destroys every graph left by a template interrupt before the stream"
     "device_graph_template_interrupt"
     ~exit_claim:"the template-interrupt graph device child exits normally"
     ~leak_claim:

@@ -91,22 +91,47 @@ let stand_in ?(count = 1) ~idle () =
       Stdio.printf "teardown seconds: %.3f\n%!"
         (Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9))
 
+(* [exec_destroy] is idempotent: count successful driver calls so visiting the same exec twice
+   cannot count as two destructions. Each child opens one device stream and observes it until
+   exit. *)
+let graph_counts observe =
+  let created = Atomic.make 0 and destroyed = Atomic.make 0 in
+  let at_stream = Atomic.make (-1) in
+  observe
+    ~instantiated:(fun () -> Atomic.incr created)
+    ~destroyed:(fun () -> Atomic.incr destroyed)
+    ~stream_destroyed:(fun () ->
+      ignore (Atomic.compare_and_set at_stream (-1) (Atomic.get destroyed) : bool));
+  Utils.exit_teardown_observer :=
+    Some
+      (fun ~what:_ _ ->
+        Stdio.printf "driver destroyed before stream: %d\ndriver destroyed after teardown: %d\n%!"
+          (Atomic.get at_stream) (Atomic.get destroyed));
+  fun () ->
+    Stdio.printf "driver created: %d\ndriver destroyed before exit: %d\n%!" (Atomic.get created)
+      (Atomic.get destroyed)
+
 let observe_graphs ctx =
-  if String.equal (Context.backend_name ctx) "cuda" then Exit_graph_cuda.observe ()
-  else fun () -> ()
+  match Context.backend_name ctx with
+  | "cuda" -> graph_counts Exit_graph_cuda.observe
+  | "hip" -> graph_counts Exit_graph_hip.observe
+  | _ -> fun () -> ()
 
 (* Once the exec loses its last strong owner, a GC finalizer could destroy it before teardown. OCaml
    defers other finalizers while one is running. Enter that window before dropping the launch
    reference or interrupting template cleanup, and run the real exit handlers inside it. *)
 let through_exit ctx f =
-  if String.equal (Context.backend_name ctx) "cuda" then (
+  if
+    List.mem Exit_stream_teardown_marker.stream_teardown_backends (Context.backend_name ctx)
+      ~equal:String.equal
+  then (
     Stdlib.Gc.finalise
       (fun _ ->
         f ();
         Stdlib.exit 0)
       (ref ());
     Gc_witness.settle ();
-    failwith "CUDA graph exit probe did not run")
+    failwith "graph exit probe did not run")
   else f ()
 
 let () =

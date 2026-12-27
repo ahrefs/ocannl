@@ -287,7 +287,16 @@
 (library
  (name exit_graph_cuda_arm)
  (modules exit_graph_cuda)
- (libraries arrayjit.utils cudajit_stub))
+ (libraries cudajit_stub))
+
+(rule
+ (action
+  (copy# ../../../test/operations/exit_graph_hip.real.ml exit_graph_hip.ml)))
+
+(library
+ (name exit_graph_hip_arm)
+ (modules exit_graph_hip)
+ (libraries hipjit_stub))
 
 ; test/operations: the CUDA, HIP and Metal device-open probes used by device_open_race.
 

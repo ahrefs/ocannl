@@ -488,7 +488,9 @@ files.
   `Context.global_debug_info`'s `live_graph_execs` counts only cache contents.
   `test/operations/graph_exec_release` pins release. `exit_stream_teardown` covers cached graphs,
   collected caches and interrupted template cleanup (gh-ocannl-3073, gh-ocannl-3100), using
-  ROCm's leak report and, for the two uncached cases, successful CUDA driver calls.
+  ROCm's leak report and, for the two uncached cases, successful CUDA and HIP driver calls.
+  The uncached probes run the exit handlers inside a GC finalizer so another finalizer cannot
+  destroy the graph exec between dropping its last strong owner and exit teardown.
 
 - HIP scratch (private segment) is budgeted **per work-item, independent of launch geometry**, and
   a kernel over budget aborts the HSA queue instead of failing cleanly (gh-ocannl-533). The
