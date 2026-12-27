@@ -105,11 +105,11 @@
 
     The lists start from the derived Dune routes for text pins, kernel execution and direct calls to
     the selected backend's compiler. Text routes are selected by their golden-path substitutions.
-    For each resulting alias, {!Test_scan.Slot_kind} supplies the stanza declarations from the same
-    Dune files. Only aliases whose every owner in Dune's alias scope is pinned elsewhere are
-    removed. Unknown owners, unmarked stanzas and [none] remain eligible. This selection reads the
-    declarations of alias owners. The runner still checks the full dependency closure and Dune's
-    enabled aliases on the execution host.
+    For each resulting alias, {!Test_scan.Slot_kind} follows its build dependencies in the same Dune
+    files, including the rule producing an actual file for a diff. Reached configuration readers and
+    aliases with no known pins stay eligible. A direct backend-free check keeps its alias eligible
+    even if a dependency is pinned. Shared compilation leaves backend selection to the alias's own
+    closure. The runner also checks host-disabled aliases.
 
     The emitter writes only the fixed Dune-declared targets in its action directory. Dune owns
     preparing and replacing those build artifacts as regular files. The emitter accepts no
@@ -153,19 +153,48 @@ let slot_stanzas dune_files =
   | Error (`Unreadable why) -> failwith why
   | Error (`Refused reasons) -> failwith (String.concat ~sep:"\n" reasons)
 
-let applies_to_backend stanzas ~backend target =
-  match Slot.target_of target with
-  | Some (Slot.Alias { dir = root; alias; recursive }) ->
-      let owners =
-        List.filter stanzas ~f:(fun (s : Slot.stanza) ->
-            Slot.in_scope ~recursive ~root s.dir && List.mem s.attached alias ~equal:String.equal)
-      in
-      List.is_empty owners
-      || List.exists owners ~f:(fun s ->
-          s.reads_config || List.is_empty s.named || List.mem s.named backend ~equal:String.equal)
-  | _ -> true
+let backend_filter stanzas =
+  (* The shared compilation closure has no backend of its own. Removing it here lets each alias
+     reuse the same reachability reader without visiting the shared closure again. *)
+  let shared = Slot.reached stanzas [] in
+  let route_stanzas = List.filter stanzas ~f:(fun s -> not (List.mem shared s ~equal:phys_equal)) in
+  let unread (s : Slot.stanza) = not (List.is_empty s.unplaced) in
+  let unread_tree =
+    List.exists stanzas ~f:(fun s -> Option.is_some (Slot.unread_head s))
+    || List.exists shared ~f:(fun s -> s.reads_config || (not (List.is_empty s.named)) || unread s)
+  in
+  let cache = Hashtbl.create (module String) in
+  fun ~backend target ->
+    let pins =
+      Hashtbl.find_or_add cache target ~default:(fun () ->
+          match Slot.target_of target with
+          | Some (Slot.Alias { dir = root; alias; recursive }) when not unread_tree ->
+              let owns_alias (s : Slot.stanza) =
+                Slot.in_scope ~recursive ~root s.dir
+                && List.mem s.attached alias ~equal:String.equal
+              in
+              (* A diff runs no program of its own. A direct backend-free check is different: its
+                 explicit [none] declaration keeps the alias eligible even beside a pin. *)
+              let open_owner (s : Slot.stanza) =
+                owns_alias s
+                && (s.reads_config
+                   || List.is_empty s.named
+                      && not (List.is_empty (Dune.sites_of_stanza s.dir s.sexp)))
+              in
+              if List.exists stanzas ~f:open_owner then None
+              else
+                let reached = Slot.reached route_stanzas [ (root, alias, recursive) ] in
+                let named = List.concat_map reached ~f:(fun s -> s.named) in
+                if
+                  List.is_empty named
+                  || List.exists reached ~f:(fun s -> s.reads_config || unread s)
+                then None
+                else Some named
+          | _ -> None)
+    in
+    Option.value_map pins ~default:true ~f:(fun named -> List.mem named backend ~equal:String.equal)
 
-let backend_targets ~stanzas ~backend ~text_routes ~kernel_aliases ~compiler_aliases =
+let backend_targets ~eligible ~backend ~text_routes ~kernel_aliases ~compiler_aliases =
   let text_aliases =
     List.filter text_routes ~f:(fun route ->
         match Rerun.selection route with
@@ -175,7 +204,7 @@ let backend_targets ~stanzas ~backend ~text_routes ~kernel_aliases ~compiler_ali
     |> alias_names
   in
   sort_aliases (text_aliases @ kernel_aliases @ compiler_aliases)
-  |> List.filter ~f:(applies_to_backend stanzas ~backend)
+  |> List.filter ~f:(eligible ~backend)
 
 let split_targets aliases =
   let manual, automated = List.partition_tf aliases ~f:is_manual_alias in
@@ -740,6 +769,13 @@ let refusal_control ~wrapper ~entry_cmis =
          ; ocannl-backend: cc -- a pinned owner\n\
          )\n\
          (rule (alias runtest-shared) (action (run %{dep:shared_other.exe})))\n\
+         (rule (target split.actual) (action (run %{dep:split.exe}))\n\
+         ; ocannl-backend: cc -- the producer runs on cc\n\
+         )\n\
+         (rule (alias runtest-split) (action (diff split.expected split.actual)))\n\
+         (rule (alias runtest-neutral) (deps split.actual) (action (run %{dep:neutral.exe}))\n\
+         ; ocannl-backend: none -- this alias also runs a backend-free check\n\
+         )\n\
          (rule (alias runtest-kept-extension) (action (diff \
          \"kept.%{read:../config/ocannl_backend_extension.txt}.expected\" kept.actual)))\n\
          (rule (alias runtest-hip_only) (action (diff \
@@ -763,13 +799,14 @@ let refusal_control ~wrapper ~entry_cmis =
         "t/plain.expected";
         "t/metal_only.expected";
         "t/backend_free.expected";
+        "t/split.expected";
         "t/slow.expected";
       ] ~f:(fun path -> Rerun.for_golden stanzas ~path)
   in
-  let stanzas = slot_stanzas dune_files in
+  let eligible = backend_filter (slot_stanzas dune_files) in
   let cases =
     [
-      ("cc", [ "runtest-cc_only" ]);
+      ("cc", [ "runtest-cc_only"; "runtest-split" ]);
       ("cuda", [ "runtest-either_gpu"; "runtest-kept-extension" ]);
       ("hip", [ "runtest-either_gpu"; "runtest-hip_only" ]);
       ("metal", [ "runtest-metal_only" ]);
@@ -778,12 +815,13 @@ let refusal_control ~wrapper ~entry_cmis =
   let targets =
     List.map cases ~f:(fun (backend, specific) ->
         let selected =
-          backend_targets ~stanzas ~backend ~text_routes
+          backend_targets ~eligible ~backend ~text_routes
             ~kernel_aliases:
               [
                 "@t/runtest-kernel";
                 "@t/runtest-cc_only";
                 "@t/runtest-shared";
+                "@t/runtest-neutral";
                 "@t/slow-kernel";
                 "@t/manual-kernel";
               ]
@@ -797,6 +835,7 @@ let refusal_control ~wrapper ~entry_cmis =
                "runtest-compiler";
                "runtest-kernel";
                "runtest-plain";
+               "runtest-neutral";
                "runtest-shared";
                "slow-kernel";
                "slow-text";
@@ -808,10 +847,10 @@ let refusal_control ~wrapper ~entry_cmis =
         in
         (selected, expected))
   in
-  Verdict.p_all "backend targets keep any compatible alias owner and deduplicate the route union"
-    targets ~f:(fun (selected, expected) -> List.equal String.equal selected expected);
+  Verdict.p_all "backend targets follow test producers and deduplicate the route union" targets
+    ~f:(fun (selected, expected) -> List.equal String.equal selected expected);
   Verdict.p_all
-    "GPU targets combine applicable text, kernel and compiler aliases once, excluding slow and \
+    "regular targets combine applicable text, kernel and compiler aliases once, excluding slow and \
      manual runs"
     targets ~f:(fun (selected, expected) ->
       let regular, _, _ = split_targets selected in
@@ -951,8 +990,8 @@ let () =
     in
     refusal_control ~wrapper:argv.(2) ~entry_cmis;
     Stdlib.exit 0);
-  let emit_gpu_targets = Array.length argv > 1 && String.equal argv.(1) "--gpu-targets" in
-  let root_pos = if emit_gpu_targets then 2 else 1 in
+  let emit_backend_targets = Array.length argv > 1 && String.equal argv.(1) "--gpu-targets" in
+  let root_pos = if emit_backend_targets then 2 else 1 in
   if Array.length argv <= root_pos then (
     eprintf "Usage: %s [--gpu-targets] <workspace_root> <file...>\n" argv.(0);
     Stdlib.exit 1);
@@ -1614,13 +1653,13 @@ let () =
   Verdict.p "live support aliases keep Winner_fixture's .mli-hidden LL alias out of scope"
     (Option.is_none live_hidden_winner_fixture);
   Test_scan.Refusal_control_manifest.print "codegen_text_inventory.ml";
-  if emit_gpu_targets && not (Verdict.any_failed ()) then
-    let stanzas = slot_stanzas dune_files in
+  if emit_backend_targets && not (Verdict.any_failed ()) then
+    let eligible = backend_filter (slot_stanzas dune_files) in
     List.iter ("cc" :: Slot.gpu_backends) ~f:(fun backend ->
         let stem = "codegen_text_inventory." ^ backend in
         let slow_path = stem ^ ".slow.targets" in
         let regular, slow, manual =
-          backend_targets ~stanzas ~backend ~text_routes ~kernel_aliases
+          backend_targets ~eligible ~backend ~text_routes ~kernel_aliases
             ~compiler_aliases:(compiler_aliases backend)
           |> split_targets
         in

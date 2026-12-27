@@ -4291,7 +4291,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   "${DUNE_BUILD_DIR:-_build}/default/test/operations/codegen_text_inventory.cuda.targets" build`.
   Substitute `hip`, `metal` or `cc` in both the filename and the backend pin.
   The regular file combines the backend's applicable text routes, kernel-execution routes and
-  direct compiler callers. Aliases owned exclusively by stanzas pinned elsewhere are omitted.
+  direct compiler callers. The runner's Dune reachability reader follows the alias to its test
+  producers, including producers behind a golden diff. Aliases pinned exclusively elsewhere are
+  omitted. A backend-selecting run or an explicit backend-free alias check keeps a route eligible.
   The runner handles aliases Dune disables on the execution host. The regular file points to
   its `.slow.targets` companion and the routine-logging aggregate. The comments name any
   `manual-*` routes left for hand runs.
