@@ -306,9 +306,12 @@ snapshot() {
 snapshot >"$TMP/before" 2>&1 || fixture_ok=0
 
 out="$TMP/out" err="$TMP/err"
-run() { # run the subject on the planted repository; status in $rc, stdout in $out, stderr in $err
+run() { run_display plain "$@"; }
+run_display() { # DISPLAY ARGS...; status in $rc, stdout in $out, stderr in $err
+  local display=$1
+  shift
   rc=0
-  TMPDIR="$TMP/subject-tmp" harness_dune_colour "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
+  TMPDIR="$TMP/subject-tmp" harness_dune_display "$display" "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
 }
 expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 always needs its reason
   if [ "$rc" = "$2" ] &&
@@ -939,11 +942,17 @@ leg14() {
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
   # Under CI=true, dune enables --always-show-command-line and echoes the diff command line
   # between `File "...expected", line ...:` and `diff --git` / `--- ` (gh-ocannl-2922).
-  CI=true OCANNL_BACKEND=cc run --logged nckinds nckinds
+  OCANNL_BACKEND=cc run_display ci --logged nckinds nckinds
   expect_rc "under CI=true, inventory with all three NO CORPUS kinds exits 0" 0
   has "under CI=true, unlogged-golden still named for golden diff in logged mode" "$err" \
     'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
-  CI=true OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
+  has "under CI=true, unlogged-golden still named for verdict failure in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_verdict: exit 1 on both sides, no file'
+  has "under CI=true, test-failure still named in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (test-failure) logged @emit/runtest-always_fail: exit 1 on both sides, no file'
+  has "under CI=true, empty-alias still named in plain mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (empty-alias) plain @emit/runtest-elsewhere: exit 1 on both sides, no file'
+  OCANNL_BACKEND=cc run_display ci --logged --targets "$TMP/t-unlog" nckinds nckinds
   expect_rc "under CI=true, --targets still tolerates unlogged-golden" 0
   has "under CI=true, --targets names tolerated unlogged-golden golden diff" "$err" \
     'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
