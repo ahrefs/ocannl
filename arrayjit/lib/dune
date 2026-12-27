@@ -140,6 +140,8 @@
   ll_interval
   ll_simplify
   ll_queries
+  ll_accum
+  ll_parallel
   low_level
   lowered_nests
   rewrite_kit
