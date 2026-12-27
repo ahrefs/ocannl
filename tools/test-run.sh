@@ -4177,18 +4177,17 @@ dune_refusal() { # FILE [PRELUDE BYTES]
 # diffed across commits and so normalizes a dune location to its stanza.
 # Sets `digest_rc`, the status `run` and `wait` exit with: the recorded status,
 # except 2 for a refused invocation (see the header's exit-code contract).
-# A run that took the fleet's slot (it has a `slot` record) and never got
-# one: fleet-worker.sh refused (exit 1: no slot or GPU token before the
-# deadline, a measurement holding the box, a spec it could not read) or could
-# not read the anchor's registry (exit 4), and says so in a line of its own --
-# while a run it admitted logs the admission before dune starts: the slot it
-# holds, the enclosing slot it nests in, or the live measurement hold it runs
-# under (`execution hold --request <id> -- ...` exports FLEET_MEASUREMENT_HELD,
-# and the slot then admits the batch inside it; lukstafi/ludics-lite#480). A
-# refusal line with no admission is the slot's verdict, not the suite's.
+# A run with a `slot` record asked fleet-worker.sh for admission. The fleet
+# reports REFUSED (exit 1) for an unavailable slot or token, a measurement
+# hold, or an unreadable spec. An unreadable anchor registry gives UNREACHABLE
+# or, when the anchor's name fails to resolve, UNRESOLVED (both exit 4).
+# The fleet logs the assigned slot, enclosing slot, or live measurement hold
+# before dune starts. `execution hold --request <id> -- ...` exports
+# FLEET_MEASUREMENT_HELD so the slot can admit the batch inside the hold
+# (lukstafi/ludics-lite#480). Admission takes precedence over any refusal line.
 slot_refusal() { # <run dir>; 0 iff the slot was refused and dune never ran
   [ -f "$1/slot" ] || return 1
-  grep -Eq '^EXECUTION SLOT (REFUSED|UNREACHABLE) ' "$1/log" 2>/dev/null || return 1
+  grep -Eq '^EXECUTION SLOT (REFUSED|UNREACHABLE|UNRESOLVED) ' "$1/log" 2>/dev/null || return 1
   ! grep -Eq '^EXECUTION SLOT [^ ]+: (slot [0-9]+ of [0-9]+.* held for|inside slot [0-9]+ of [0-9]+|inside measurement [^ ]+)' "$1/log"
 }
 
