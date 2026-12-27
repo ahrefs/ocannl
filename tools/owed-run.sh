@@ -126,7 +126,9 @@
 # positional HEADs are deduplicated and intersected with the remote refs/owed-runs/* inventory):
 # `post-merge` runs it after each merge, so the refs do not accumulate. Every delete push carries
 # `--force-with-lease=refs/owed-runs/<head>:<oid>` against the remote ref OID observed when the
-# inventory was read, so a concurrently updated record survives and the command exits 2. An
+# inventory was read. A concurrent deletion or replacement can fail that ref's lease (exit 2).
+# A replacement survives, and the non-atomic push can still delete refs with valid leases.
+# A fresh prune inventories the refs again and skips absent ones. An
 # unmerged head's record is kept; this form does not query open PR heads (and needs no `gh`)
 # because a commit already reachable from master has nothing left to merge into master.
 # `--dry-run` prints the refs that would be deleted and pushes nothing.

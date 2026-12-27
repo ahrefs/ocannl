@@ -440,8 +440,11 @@ if harness_leg "the config's post-merge line prunes merged and superseded record
     git -C "$pm_work" add sup.txt && git -C "$pm_work" commit -q -m 'PR #101 superseded head'
     pm_sup=$(git -C "$pm_work" rev-parse HEAD)
 
-    # Final head of PR #101, merged into master.
+    # Two heads of PR #101 both reach master through the merge commit.
     git -C "$pm_work" checkout -q -b pr101-head "$pm_base"
+    echo earlier >"$pm_work/earlier.txt"
+    git -C "$pm_work" add earlier.txt && git -C "$pm_work" commit -q -m 'PR #101 earlier head'
+    pm_earlier=$(git -C "$pm_work" rev-parse HEAD)
     echo head >"$pm_work/head.txt"
     git -C "$pm_work" add head.txt && git -C "$pm_work" commit -q -m 'PR #101 merged head'
     pm_head=$(git -C "$pm_work" rev-parse HEAD)
@@ -477,7 +480,8 @@ case "\$1" in
         echo "pr 101 merged=true head=$pm_head merge=$pm_merge base=master"
         echo "force-push-before $pm_open"
         echo "force-push-before $pm_sup"
-        echo "force-push-after $pm_head"
+        echo "force-push-after $pm_earlier"
+        echo "pr-commit $pm_earlier"
         echo "pr-commit $pm_head" ;;
       *) echo "not-found" ;;
     esac ;;
@@ -509,12 +513,12 @@ LOOKUP
     fi
 
     pm_seed_bad=
-    for h in "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached"; do
+    for h in "$pm_head" "$pm_earlier" "$pm_sup" "$pm_open" "$pm_unattached"; do
       (cd "$pm_work" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$pm_remote \
         "$BASH" tools/owed-run.sh waive --head "$h" --reason 'post-merge fixture') >"$pm_dir/seed.out" 2>&1 ||
         pm_seed_bad+=" $h($(cat "$pm_dir/seed.out"))"
     done
-    pm_expected_before=$(printf '%s\n' "$pm_head" "$pm_sup" "$pm_open" "$pm_unattached" | LC_ALL=C sort)
+    pm_expected_before=$(printf '%s\n' "$pm_head" "$pm_earlier" "$pm_sup" "$pm_open" "$pm_unattached" | LC_ALL=C sort)
     pm_expected_after=$(printf '%s\n' "$pm_open" "$pm_unattached" | LC_ALL=C sort)
     pm_before=$(pm_refs)
 
@@ -565,7 +569,7 @@ STUB
       (cd "$pm_rc_dir" && PM_CALLS=$calls PM_RC1=$c1 PM_RC2=$c2 \
         SHIP_PR_MERGE_HEAD_SHA=$pm_head SHIP_PR_MERGE_PR=101 \
         sh -c "$post_merge_cmd") >"$pm_dir/rc-$c1-$c2.out" 2>&1 || got_rc=$?
-      want_calls=$(printf 'prune %s\nprune --pr 101\n' "$pm_head")
+      want_calls=$(printf '%s\n' 'prune' 'prune --pr 101')
       got_calls=$(cat "$calls")
       if [ "$got_rc" != "$want" ] || [ "$got_calls" != "$want_calls" ]; then
         pm_rc_bad+=" [$triple: got rc=$got_rc calls=$got_calls]"
