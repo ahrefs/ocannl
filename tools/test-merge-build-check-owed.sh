@@ -1154,6 +1154,105 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
   fi
 fi
 
+if harness_leg 'list classifies remote records and fails closed without changing refs #owed-run #owed-run-list'; then
+  R=$APART
+  list_remote=$TMP/owed-list.git
+  git init -q --bare "$list_remote"
+  master_head=$(git -C "$R" rev-parse 'HEAD^1')
+  git -C "$R" push -q "$list_remote" "$master_head:refs/heads/master"
+  list_tree=$(merged_tree)
+  list_date=2025-01-02T03:04:05Z
+  list_commit() {
+    GIT_COMMITTER_DATE=$list_date git -C "$R" commit-tree "$list_tree" -p "$2" -m "$1"
+  }
+  open_old=$(list_commit 'open earlier commit' "$master_head")
+  open_head=$(list_commit 'open current head' "$open_old")
+  rebased_old=$(list_commit 'rebased old head' "$master_head")
+  closed_head=$(list_commit 'closed PR head' "$master_head")
+  absent=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  missing=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  for h in "$master_head" "$open_head" "$open_old" "$rebased_old" "$closed_head" "$absent" "$missing"; do
+    # Its ref points at a record commit, and its suffix names the commit to describe.
+    plant "$list_remote" "$h" "$list_tree" "$master_head" 'record commit subject' || exit 2
+  done
+  lookup=$TMP/list-lookup.sh
+  cat >"$lookup" <<LOOKUP
+#!/bin/sh
+set -eu
+mode=\${LIST_MODE:-normal}
+case "\${1}:\${2}:\${3-}" in
+  list-info:prs:)
+    case "\$mode" in
+      failed) echo 'simulated lookup failure' >&2; exit 1 ;;
+      malformed) printf 'match invalid'; exit 0 ;;
+      merged-during-lookup)
+        "$GIT" -C "$R" push -q "$list_remote" "$open_head:refs/heads/master"
+        echo 'match $open_head 200 MERGED head' ;;
+      *) echo 'match $open_head 200 OPEN head' ;;
+    esac
+    echo 'match $master_head 100 MERGED head'
+    echo 'match $open_old 100 MERGED earlier'
+    echo 'match $open_old 200 OPEN earlier'
+    echo 'match $absent 102 MERGED earlier'
+    echo 'match $missing 102 MERGED earlier'
+    echo 'match $closed_head 201 CLOSED head'
+    echo 'match $rebased_old 101 OPEN head'
+    echo 'more 101' ;;
+  list-info:prs:101)
+    [ "\$mode" != failed-timeline ] || exit 1
+    echo 'match $rebased_old 101 MERGED earlier' ;;
+  list-info:commit:$absent)
+    [ "\$mode" != failed-metadata ] || exit 1
+    printf '%s\n' 'date $list_date' 'subject GitHub-only subject' ;;
+  list-info:commit:$missing) echo 'missing' ;;
+  *) exit 2 ;;
+esac
+LOOKUP
+  chmod +x "$lookup"
+  list_before=$(git -C "$R" ls-remote "$list_remote")
+  local_before=$(git -C "$R" show-ref)
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$lookup owed "$list_remote" list
+  list_rc=$orc
+  list_out=$(cat "$TMP/owed-out")
+  list_expected=$(
+    printf '%s\n' "on-master $master_head #100/head" "open-pr $open_head #200/head" "open-pr $open_old #200/earlier" \
+      "superseded $rebased_old #101/earlier" "superseded $absent #102/earlier" "superseded $missing #102/earlier" \
+      "unattached $closed_head #201/head" |
+      LC_ALL=C sort
+  )
+  if [ "$list_rc" = 0 ] &&
+     [ "$(awk -F '\t' '{ print $1, $2, $3 }' <<<"$list_out")" = "$list_expected" ] &&
+     grep -qE "$(printf '^superseded\t%s\t#102/earlier\t%s\t[0-9]+d\tGitHub-only subject$' "$absent" "$list_date")" <<<"$list_out" &&
+     grep -qFx "$(printf 'superseded\t%s\t#102/earlier\tunknown\tunknown\tunknown' "$missing")" <<<"$list_out" &&
+     grep -qF "$(printf '\trebased old head')" <<<"$list_out"; then
+    report 0 'list groups all four classes and describes the commit named by each ref'
+  else
+    report 1 'list groups all four classes and describes the commit named by each ref' "exit=$list_rc; $list_out"
+  fi
+
+  for mode in failed malformed failed-timeline failed-metadata; do
+    LIST_MODE=$mode OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$lookup owed "$list_remote" list
+    if [ "$orc" = 2 ] && grep -q '^owed-run: list:' "$TMP/owed-out" &&
+       ! grep -qE '^(on-master|open-pr|superseded|unattached)[[:space:]]' "$TMP/owed-out"; then
+      report 0 "list refuses $mode PR lookup without reporting classes"
+    else
+      report 1 "list refuses $mode PR lookup without reporting classes" "exit=$orc; $(cat "$TMP/owed-out")"
+    fi
+  done
+  if [ "$(git -C "$R" ls-remote "$list_remote")" = "$list_before" ] &&
+     [ "$(git -C "$R" show-ref)" = "$local_before" ]; then
+    report 0 'list leaves remote and local refs and their OIDs unchanged'
+  else
+    report 1 'list leaves remote and local refs and their OIDs unchanged'
+  fi
+  LIST_MODE=merged-during-lookup OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$lookup owed "$list_remote" list
+  if [ "$orc" = 0 ] && grep -qF "$(printf 'on-master\t%s\t#200/head\t' "$open_head")" "$TMP/owed-out"; then
+    report 0 'list checks master after a PR merges during lookup'
+  else
+    report 1 'list checks master after a PR merges during lookup' "exit=$orc; $(cat "$TMP/owed-out")"
+  fi
+fi
+
 if harness_leg 'prune --superseded-by, --pr and --dry-run remove superseded heads while keeping master, merged and open-PR heads #owed-run #owed-run-prune'; then
   # Build a dedicated repository with master, a merged PR whose branch was force-pushed twice
   # (including a multi-commit pre-force-push branch like PR #2714), a squash-merged PR, an open PR
