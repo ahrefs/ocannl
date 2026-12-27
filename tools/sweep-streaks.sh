@@ -118,6 +118,10 @@
 #   tools/sweep-streaks.sh [--min-streak N] \
 #     [--skip-report FILE]... [--bypass-report FILE]...
 #
+# A family is judged when at least one valid report from that selected family
+# was read. When just one family is judged, the result verdict before the
+# first ` -- ` ends in `FOR SKIP REPORTS ONLY` or `FOR BYPASS REPORTS ONLY`.
+#
 # Exit 0 when no streak reached min-streak and no malformed older historical
 # reports were encountered (including when no reports were supplied);
 # 1 when one or more streaks reached min-streak (even if malformed older

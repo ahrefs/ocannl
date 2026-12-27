@@ -751,8 +751,23 @@ grep -qxF '  STREAK: unit at 100% bypass (3 consecutive sweeps): m4-max/metal (2
   <<<"$streak_r3"
 grep -qxF '  STREAK: UNVERIFIED bypassed claim (3 consecutive sweeps): fixture.exe: always-bypassed claim (m4-max/cc 1 of 1, m4-max/metal 1 of 1)' \
   <<<"$streak_r3"
+# A forced part at the same commit with no completed unit writes only skip
+# coverage, so the earlier bypass streak is outside this part's verdict.
+streak_r3_sha=$(sed -n 's/^sweep [^ ]*  ref=\([^ ]*\) .*/\1/p' <<<"$streak_r3")
+streak_r3_skip_only=$(state=$streak_state SWEEP_TEST_OPAM_RC=142 SWEEP_TEST_OPAM_NO_RECORDS=1 \
+  run_sweep_args --ref "$streak_r3_sha" --force --only cc --only metal)
+streak_r3_skip_report=$(sed -n 's/^coverage streaks: .* -- //p' <<<"$streak_r3_skip_only")
+grep -qxF "coverage streaks: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 3 consecutive sweeps -- $streak_r3_skip_report" \
+  <<<"$streak_r3_skip_only"
+streak_r3_skip_coverage=$(sed -n 's/^skip coverage: .* -- //p' <<<"$streak_r3_skip_only")
+grep -qxF 'completed backends: <none>' "$streak_r3_skip_coverage"
+grep -qxF "$(printf 'commit\t%s' "$streak_r3_sha")" "${streak_r3_skip_coverage%.txt}.tsv"
+grep -qxF "bypass rates: not aggregated (no unit's verdict records were staged)" \
+  <<<"$streak_r3_skip_only"
+grep -qxF 'bypass reports: 0' "$streak_r3_skip_report"
+absent '^  STREAK:' <<<"$streak_r3_skip_only"
 streak_r4=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep 4 --only cc)
-grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r4"
+grep -q '^coverage streaks: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r4"
 absent '^  STREAK:' <<<"$streak_r4"
 # Night 4 only ran sometimes-checked claim (always-bypassed claim was
 # cached-unreached), so hitting always-bypassed claim on Night 5 resumes its
@@ -765,9 +780,9 @@ grep -qxF '  STREAK: UNVERIFIED bypassed claim (4 consecutive sweeps): fixture.e
 # CLEAR even at --min-streak 2.
 hatch_always_checked=$'OCANNL_TOOL_VERDICT_CHECKED\tqueued window contended\tfixture.exe\talways-bypassed claim'
 streak_r6=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep 6 --only cc)
-grep -q '^coverage streaks: CLEAR -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r6"
+grep -q '^coverage streaks: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r6"
 streak_r7=$(SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 7 --only cc)
-grep -q '^coverage streaks: CLEAR -- no streak reached 2 consecutive sweeps -- ' <<<"$streak_r7"
+grep -q '^coverage streaks: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps -- ' <<<"$streak_r7"
 absent '^  STREAK:' <<<"$streak_r7"
 grep -q '^coverage streaks: not checked (requires no --target)$' \
   <<<"$(run_streak_sweep 8 --target streak-probe)"
@@ -793,7 +808,7 @@ SWEEP_TEST_OPAM_OUT_CC=$hatch_always_checked run_streak_sweep 11 --only cc \
   >"$tmp/streaks/sweep-malformed.out" 2>"$tmp/streaks/sweep-malformed.err"
 streak_malformed_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/sweep-malformed.out" | tail -1)
 [ -f "$streak_malformed_report" ]
-grep -qxF "coverage streaks: CLEAR WITH WARNINGS -- no streak reached 3 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_report" \
+grep -qxF "coverage streaks: CLEAR WITH WARNINGS FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_report" \
   "$tmp/streaks/sweep-malformed.out"
 grep -q "^  WARNING: malformed history .*/20200101T000000Z-bypass-rates\\.tsv (line 4: unknown summary record 'bad\\\\xfftag')\$" \
   "$tmp/streaks/sweep-malformed.out"
@@ -812,13 +827,13 @@ streak_malformed_record=$(sed -n 's/^run:  *//p' "$tmp/streaks/sweep-malformed.o
 # on sweep stdout (captured separately from stderr).
 SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 12 --only cc \
   >"$tmp/streaks/sweep-malformed-hit1.out" 2>"$tmp/streaks/sweep-malformed-hit1.err"
-grep -q '^coverage streaks: CLEAR WITH WARNINGS -- no streak reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- ' \
+grep -q '^coverage streaks: CLEAR WITH WARNINGS FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- ' \
   "$tmp/streaks/sweep-malformed-hit1.out"
 SWEEP_TEST_STREAK_MIN=2 SWEEP_TEST_OPAM_OUT_CC=$hatch_bypass run_streak_sweep 13 --only cc \
   >"$tmp/streaks/sweep-malformed-hit2.out" 2>"$tmp/streaks/sweep-malformed-hit2.err"
 streak_malformed_alert_report=$(sed -n 's/^coverage streaks: .* -- //p' "$tmp/streaks/sweep-malformed-hit2.out" | tail -1)
 [ -f "$streak_malformed_alert_report" ]
-grep -qxF "coverage streaks: ALERT -- 2 streak(s) reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_alert_report" \
+grep -qxF "coverage streaks: ALERT FOR BYPASS REPORTS ONLY -- 2 streak(s) reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive) -- $streak_malformed_alert_report" \
   "$tmp/streaks/sweep-malformed-hit2.out"
 grep -qxF '  STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/cc (1 of 1 bypassed, 0 checked)' \
   "$tmp/streaks/sweep-malformed-hit2.out"
@@ -3574,7 +3589,7 @@ run_box_streak_inc() {
   return "$rc"
 }
 box_s3=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_box_streak_inc)
-grep -q '^coverage streaks: CLEAR -- no streak reached 2 consecutive sweeps -- ' <<<"$box_s3"
+grep -q '^coverage streaks: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps -- ' <<<"$box_s3"
 absent '^  STREAK:' <<<"$box_s3"
 
 # Negative control for the one-list contract: changing only the declaration to

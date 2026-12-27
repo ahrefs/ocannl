@@ -1188,19 +1188,25 @@ if (@warnings > 0) {
 my $rc = 0;
 my $n_valid = $valid_skips + $valid_bypass;
 my $n_warn  = scalar(@warnings);
+my $scope = "";
+if ($valid_skips && !$valid_bypass) {
+  $scope = " FOR SKIP REPORTS ONLY";
+} elsif ($valid_bypass && !$valid_skips) {
+  $scope = " FOR BYPASS REPORTS ONLY";
+}
 if ($n_valid == 0 && $n_warn == 0) {
   write_line("result: NOT CHECKED -- no skip or bypass reports supplied");
 } elsif ($n_valid == 0) {
   write_line("result: NOT CHECKED -- no valid reports ($n_warn malformed historical report(s))");
   $rc = 3;
 } elsif (@alerts == 0 && $n_warn == 0) {
-  write_line("result: CLEAR -- no streak reached $min_streak consecutive sweeps");
+  write_line("result: CLEAR$scope -- no streak reached $min_streak consecutive sweeps");
 } elsif (@alerts == 0) {
-  write_line("result: CLEAR WITH WARNINGS -- no streak reached $min_streak consecutive sweeps ($n_warn malformed historical report(s) treated as inconclusive)");
+  write_line("result: CLEAR WITH WARNINGS$scope -- no streak reached $min_streak consecutive sweeps ($n_warn malformed historical report(s) treated as inconclusive)");
   $rc = 3;
 } else {
   my $warn_suffix = $n_warn > 0 ? " ($n_warn malformed historical report(s) treated as inconclusive)" : "";
-  write_line("result: ALERT -- " . scalar(@alerts) . " streak(s) reached $min_streak consecutive sweeps$warn_suffix");
+  write_line("result: ALERT$scope -- " . scalar(@alerts) . " streak(s) reached $min_streak consecutive sweeps$warn_suffix");
   for my $a (@alerts) {
     write_line($a);
   }
