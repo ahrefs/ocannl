@@ -9720,13 +9720,27 @@ let permitted_zero_to_open env src dst =
 (* A permitted zero beside positive padding folds to a positive size in both [unify_dim] and
    [subst_row]. Preserve the singleton sums so the next pass can share permission (respecting
    [non_zero]) and see the zero total that forces a named zero (gh-ocannl-3070, gh-ocannl-3101). *)
-let recover_positive_zero_pair ~stage ~origin env xs ys =
-  if (not (defers_concat_tags ~stage)) || Set.is_empty env.emptiable_vars then None
+let recover_padded_zero_pair ~stage ~origin env xs ys =
+  if (not (defers_concat_tags ~stage)) || Set.is_empty env.emptiable_vars then (None, env)
   else
     match positive_padded_concat_pair xs ys with
     | Some (x, y) when permitted_zero_to_open env x y || permitted_zero_to_open env y x ->
-        Some (Dim_eq { d1 = Concat [ Var x ]; d2 = Concat [ Var y ]; origin })
-    | _ -> None
+        (Some (Dim_eq { d1 = Concat [ Var x ]; d2 = Concat [ Var y ]; origin }), env)
+    | _ ->
+        (* Neutral padding leaves a zero total. Share permission before substitution loses the
+           source variable, then let the original dimension or row unifier handle it
+           (gh-ocannl-3134). Permission may be new since [share_concat_emptiability] ran. *)
+        let env =
+          match
+            Option.both
+              (neutral_zero_padded_var_of_concat xs)
+              (neutral_zero_padded_var_of_concat ys)
+          with
+          | Some (x, y) when permitted_zero_to_open env x y -> share_emptiable_var env ~src:x ~dst:y
+          | Some (x, y) when permitted_zero_to_open env y x -> share_emptiable_var env ~src:y ~dst:x
+          | _ -> env
+        in
+        (None, env)
 
 let single_concat_axis (r : row) =
   match (r.bcast, r.beg_dims, r.dims) with
@@ -9746,29 +9760,14 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~held_bounds ~pac
       match stated_zero env d1 d2 with
       | Some v -> zero_waits ~stage ineq env v
       | None -> (
-          match (d1, d2) with
-          | Concat xs, Concat ys -> (
-              match recover_positive_zero_pair ~stage ~origin env xs ys with
-              | Some recovered -> ([ recovered ], env)
-              | None ->
-                  (* A neutral pair may have gained permission earlier in this same pass, after
-                     [share_concat_emptiability] ran. Share it before the zero side folds. *)
-                  let env =
-                    if (not (defers_concat_tags ~stage)) || Set.is_empty env.emptiable_vars then env
-                    else
-                      match
-                        Option.both
-                          (neutral_zero_padded_var_of_concat xs)
-                          (neutral_zero_padded_var_of_concat ys)
-                      with
-                      | Some (x, y) when permitted_zero_to_open env x y ->
-                          share_emptiable_var env ~src:x ~dst:y
-                      | Some (x, y) when permitted_zero_to_open env y x ->
-                          share_emptiable_var env ~src:y ~dst:x
-                      | _ -> env
-                  in
-                  unify_dim ~stage origin (d1, d2) env)
-          | _ -> unify_dim ~stage origin (d1, d2) env))
+          let recovered, env =
+            match (d1, d2) with
+            | Concat xs, Concat ys -> recover_padded_zero_pair ~stage ~origin env xs ys
+            | _ -> (None, env)
+          in
+          match recovered with
+          | Some c -> ([ c ], env)
+          | None -> unify_dim ~stage origin (d1, d2) env))
   | Dim_size { dim; size; fallback; origin } -> (
       let dim = subst_dim env dim in
       validate_valid_windows ~trace:[ Dim_mismatch [ dim ] ] ~input_extent:size dim;
@@ -9799,10 +9798,10 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~held_bounds ~pac
           | None -> unify_dim ~stage origin (dim, sized) env))
   | Row_eq { r1; r2; origin } -> (
       (* Only here does one raw axis equation account for the entire row equation. *)
-      let recovered =
+      let recovered, env =
         match (single_concat_axis r1, single_concat_axis r2) with
-        | Some xs, Some ys -> recover_positive_zero_pair ~stage ~origin env xs ys
-        | _ -> None
+        | Some xs, Some ys -> recover_padded_zero_pair ~stage ~origin env xs ys
+        | _ -> (None, env)
       in
       match recovered with Some c -> ([ c ], env) | None -> unify_row ~stage origin (r1, r2) env)
   | Dim_ineq { res; opnd; origin; _ } ->

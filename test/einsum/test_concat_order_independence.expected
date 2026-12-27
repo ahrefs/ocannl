@@ -83,6 +83,11 @@ unsized pair links at settlement after cancelling 2: true
 cancelling 2 shares empty permission and preserves a forced zero claim given the equation first: true
 cancelling 2 shares empty permission and preserves a forced zero claim given zero first: true
 closed row axes share zero permission in both orders: true
+neutral dimension pairs share zero permission in both orders: true
+neutral closed row axes share permission given the equation first: true
+neutral closed row axes share permission given zero first: true
+a required nonzero part blocks neutral row propagation in both orders: true
+a literal zero opposite a padded row axis grants no permission: true
 stored row shares permission given the equation first: true
 stored row limit: zero first loses permission and refuses: true
 stored row accepts zero first with the parts equated: true
