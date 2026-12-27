@@ -952,6 +952,10 @@ let state_dropped_zeros dropped_zeros ctx routine =
     prefilled again. Cells no writer covers are not written over by the routine, so a test reading
     them seeds them itself, with {!blank}, rather than relying on either fill.
 
+    Each upload authorizes host reads independently of the producing compile. [Context.Stored]
+    afterwards establishes that a buffer is readable, even if the producer omitted [Observe]. A
+    caller checking the producer must do so before these uploads (gh-ocannl-3129).
+
     [~fresh_zero] opts nodes out, each with the reason the test relies on starting from zero, which
     it uploads for a node [ctx] holds no value for: under [debug_fill_fresh_outputs]
     (gh-ocannl-1873) the buffer would otherwise not start from zero. It raises on an empty reason,
@@ -1015,7 +1019,7 @@ let check_launch ~bindings ~launch =
 (* {!run}, keeping the routine for the census {!execute_with_census} returns. Releases the linked
    child's latest handle if binding or execution raises; on normal return ownership transfers to the
    caller. *)
-let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero ~name
+let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero ?(read = []) ~name
     (o : LL.optimized) ~seed =
   check_launch ~bindings ~launch;
   let ctx, routine = link ?ctx ?program ~bindings ~name o in
@@ -1024,6 +1028,20 @@ let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero
     (fun () -> !current)
     (fun () ->
       List.iter launch ~f:(fun (sym, v) -> Idx.find_exn routine.Context.bindings sym := v);
+      (* [outputs] also includes traced stores whose only write is dead or hidden in staged text.
+         The seal publishes observation only for live IR writers, so accept the producing compile's
+         own explicit request even when it could not publish a grant. *)
+      List.iter read ~f:(fun tn ->
+          if
+            Set.mem routine.Context.outputs tn
+            && (not (Tn.Placements.is_observed_lineage (Context.placements ctx) tn))
+            && not (Tn.Placements.is_observed_requested o.optimize_ctx.placements tn)
+          then
+            invalid_arg
+              (Stdlib.Format.asprintf
+                 "Ll_test.execute_with_census: node %a is written by routine %s without \
+                  observation. Add Ll_test.stored or Observe to the producing compile"
+                 Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name));
       prepare_run_uploads ?fresh_zero current routine ~seed;
       current := Context.run !current routine;
       (!current, routine))
@@ -1045,7 +1063,7 @@ let run ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed =
     another routine ({!linked_state}, a value that outlives the context). *)
 let execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
     ~(read : Tn.t list) f =
-  let ctx, routine = run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed in
+  let ctx, routine = run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read in
   Context_test.owning
     (fun () -> ctx)
     (fun () ->
@@ -1090,17 +1108,21 @@ let execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optim
     claim about an executed TENSORIZED candidate requires {!rendered_tensorized} of this census
     beside its values.
 
-    Every node in [read] must be [Context.Stored] in the executed context (gh-ocannl-2452).
-    [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and missing outcomes
-    ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error] diagnostics. *)
+    Before uploading anything, require [Observe] on the producing compile or in the linked lineage
+    for each routine output in [read], including read-before-write outputs. An uploaded input alone
+    needs no request. After execution, [Context.Stored] establishes readable storage for every node
+    in [read], but an upload can grant that without producer observation (gh-ocannl-2452,
+    gh-ocannl-3129). [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and
+    missing outcomes ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error]
+    diagnostics. *)
 let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read =
   execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read
     (fun _ routine values -> (values, routine.Context.mma))
 
-(** {!run}, then read back [read] in order. Same materialization requirement, on both lists —
-    enforced on [read] by {!execute_with_census}, which refuses [Virtual] and [Host_init] nodes
-    instead of recomputing or copying host-init data. The routine, and with it the mma census, is
-    discarded: a test executing a tensorized candidate calls {!execute_with_census} instead. *)
+(** {!run}, then read back [read] in order. Request {!stored} for outputs in [read].
+    {!execute_with_census} checks observation before uploads and refuses [Virtual] and [Host_init]
+    nodes after execution. The routine, and with it the mma census, is discarded: a test executing a
+    tensorized candidate calls {!execute_with_census} instead. *)
 let execute ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read =
   fst (execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read)
 
@@ -1119,9 +1141,10 @@ let refused_as_local f =
   with Utils.User_error msg -> String.is_substring msg ~substring:"placed Local"
 
 (** [optimize_and_execute] is {!optimize} followed by {!execute} under the same name, returning both
-    the optimized record (for structural probes) and the values read back. A case whose [~bindings]
-    also have to be declared to the optimization as [~static_indices] calls {!optimize} and
-    {!execute} separately: this helper's optimize half takes no [~static_indices]. *)
+    the optimized record (for structural probes) and the values read back. Pass {!stored} in
+    [~requests] for outputs in [~read], as for {!execute}. A case whose [~bindings] also have to be
+    declared to the optimization as [~static_indices] calls {!optimize} and {!execute} separately:
+    this helper's optimize half takes no [~static_indices]. *)
 let optimize_and_execute ?ctx ?bindings ?launch ?fresh_zero ?requests ?locals ?never_virtual
     ?materialized ~name llc ~seed ~read =
   let o = optimize ?requests ?locals ?never_virtual ?materialized ~name llc in

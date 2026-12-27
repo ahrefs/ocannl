@@ -32,7 +32,9 @@ let run prec target name delta bases =
          (Ll_test.set output dst_at
             (LL.Round_read (LL.Read_get (source, Ir.Indexing.Index_vec.of_array dst_at), prec))))
   in
-  let o = Ll_test.optimize ~materialized:[ input; source; output ] ~name llc in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored output) ~materialized:[ input; source ] ~name llc
+  in
   List.hd_exn (Ll_test.execute ~name o ~seed:[ (input, bases) ] ~read:[ output ])
 
 let check prec max_e signed =

@@ -135,7 +135,7 @@ let case_reverse () =
   (* [a] is one cell wider than the loop so that the read-ahead of the last iteration stays in
      bounds: the executed leg reads this array for real. *)
   let a = mk ~dims:[| 4 |] "a" and b = mk "b" in
-  let requests = stored b in
+  let requests = (a, Tn.Observe) :: stored b in
   let i = sym () in
   let read_ahead = get a [| aff [ (1, i) ] 1 |] in
   let shared =

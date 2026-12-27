@@ -188,7 +188,7 @@ let () =
   let outer = cmp_at Ir.Ops.single Ir.Ops.Cmple (side [ (c, s); (1, t) ]) (side [ (c, s) ]) in
   let inner = lt (embed t) (ic 1) in
   let o =
-    optimize ~materialized:[ out ] ~name:"crf_narrow"
+    optimize ~requests:(stored out) ~name:"crf_narrow"
       (loop_n s 5
          (loop_n t 2
             (if_at Ir.Ops.single outer (if_idx inner (set out [| iter s; iter t |] (tick s))))))
@@ -234,7 +234,7 @@ let guard_overflow ~name ~cells ~from_ ~read_at =
     (a, out, seq producer consumer)
   in
   let a, out, llc = program ~suffix:"" in
-  let o = optimize ~materialized:[ out ] ~name llc in
+  let o = optimize ~requests:(stored out) ~name llc in
   let code = Option.map (rejection_code o a) ~f:Ir.Tnode.provenance_to_string in
   Stdio.printf "%-60s %s\n" name (Option.value code ~default:"(no decision recorded)");
   p
@@ -244,7 +244,7 @@ let guard_overflow ~name ~cells ~from_ ~read_at =
   let am, outm, llcm = program ~suffix:"_mat" in
   let materialized =
     read1 ~name:(name ^ "_mat")
-      (optimize ~materialized:[ outm; am ] ~name:(name ^ "_mat") llcm)
+      (optimize ~requests:(stored outm) ~materialized:[ am ] ~name:(name ^ "_mat") llcm)
       ~seed:[ (outm, [| 0. |]) ]
       outm
   in
@@ -291,7 +291,9 @@ let scatter_sum ~name ~n1 ~n2 ~c1 ~c2 ~offset ~expected =
            projections_debug = name;
          })
   in
-  let o = optimize ~materialized:[ dst; src ] ~name (Ir.Assignments.to_low_level asgn) in
+  let o =
+    optimize ~requests:(stored dst) ~materialized:[ src ] ~name (Ir.Assignments.to_low_level asgn)
+  in
   let values = Array.init (n1 * n2) ~f:(fun k -> Float.of_int (1 + (10 * (k / n2)) + (k % n2))) in
   let got = read1 ~name o ~seed:[ (src, values); (dst, [| 0. |]) ] dst in
   Stdio.printf "%-60s %s\n" name (Float.to_string got.(0));
