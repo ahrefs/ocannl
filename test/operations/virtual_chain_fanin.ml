@@ -165,11 +165,7 @@ let phase1 () =
 
 let phase1b () =
   let mk = node_factory ~first_id:3100 ~dims:[| dim |] () in
-  let ws =
-    Array.init 9 ~f:(fun k ->
-        let w = mk (Printf.sprintf "sw%d" (k + 1)) in
-        w)
-  in
+  let ws = Array.init 9 ~f:(fun k -> mk (Printf.sprintf "sw%d" (k + 1))) in
   let y = mk "y" and out = mk "sout" and lv = mk "lv" in
   let inputs = List.concat_map (Array.to_list ws) ~f:stored in
   let i = sym () and j = sym () in
@@ -344,11 +340,7 @@ let phase1b () =
 
 let phase1c () =
   let mk = node_factory ~first_id:3150 ~dims:[| dim |] () in
-  let ws =
-    Array.init 9 ~f:(fun k ->
-        let w = mk (Printf.sprintf "bw%d" (k + 1)) in
-        w)
-  in
+  let ws = Array.init 9 ~f:(fun k -> mk (Printf.sprintf "bw%d" (k + 1))) in
   let m = mk "bm" in
   let inputs = List.concat_map (m :: Array.to_list ws) ~f:stored in
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
@@ -508,11 +500,7 @@ let phase1c () =
 
 let phase1d () =
   let mk = node_factory ~first_id:4100 ~dims:[| dim |] () in
-  let ws =
-    Array.init 11 ~f:(fun k ->
-        let w = mk (Printf.sprintf "ew%d" (k + 1)) in
-        w)
-  in
+  let ws = Array.init 11 ~f:(fun k -> mk (Printf.sprintf "ew%d" (k + 1))) in
   let m = mk "em" in
   let inputs = List.concat_map (m :: Array.to_list ws) ~f:stored in
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
@@ -1849,11 +1837,7 @@ let phase6 () =
 let phase7 () =
   let cells = 2 * dim in
   let mk = node_factory ~first_id:8100 ~dims:[| dim |] () in
-  let ws =
-    Array.init 10 ~f:(fun k ->
-        let w = mk (Printf.sprintf "cw%d" (k + 1)) in
-        w)
-  in
+  let ws = Array.init 10 ~f:(fun k -> mk (Printf.sprintf "cw%d" (k + 1))) in
   let m = mk "cm" in
   let m_vals = Array.init dim ~f:(fun i -> Float.of_int (i % 2)) in
   let dw_vals = Array.init cells ~f:(fun j -> Float.of_int (5000 + j)) in
