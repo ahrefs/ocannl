@@ -5,6 +5,12 @@
 (copy_files
  (files ../config/ambient/ocannl_config))
 
+; Give the stub a distinct unit name from the scanner whose snippets open it.
+
+(rule
+ (action
+  (copy scan_case_stubs/tuner_silenced_stream_scan.mli tuner_stub.mli)))
+
 ; The ambient-environment gate (gh-ocannl-652). `(universe)` makes dune rerun it on every
 ; invocation, which is the only way a rejected environment spelling reaches a check at all:
 ; every other rule here is cached against declarations that no longer name those spellings,
@@ -17054,6 +17060,14 @@
   arrayjit.context
   arrayjit.utils))
 
+(library
+ (name scan_case_mirror)
+ (wrapped false)
+ (package neural_nets_lib)
+ (modules scan_case_mirror tuner_stub)
+ (modules_without_implementation tuner_stub)
+ (libraries arrayjit.ir arrayjit.context arrayjit.autotune))
+
 (test
  ; gh-ocannl-1134: a Scan_loop nest is a companion of the GPU sketch sharing its kernel.
  (name scan_companion_coverage)
@@ -22371,7 +22385,7 @@
 
 (executable
  (name verdict_ratchet)
- (modules verdict_ratchet)
+ (modules verdict_ratchet verdict_leg_scan_cases)
  (libraries base stdio test_scan arrayjit.verdict unix))
 
 (rule

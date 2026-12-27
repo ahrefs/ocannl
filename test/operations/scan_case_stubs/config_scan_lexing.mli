@@ -1,9 +1,9 @@
-(** The stand-in names the [{ocaml|...|ocaml}] snippets of [config_scan_lexing.ml] call, for
+(** A model of the names the [{ocaml|...|ocaml}] snippets of [config_scan_lexing.ml] call, for
     [tools/typecheck-scan-cases.sh], which compiles this interface first and opens it at the top of
     every snippet -- so an arm may rebind any of these names, as it may over the real library. *)
 
 val get : arg_name:string -> default:string -> string
-(** The getter the arms spell their reads with, typed as [Utils.get_global_arg] is. *)
+(** The getter the arms spell their reads with, modelled on [Utils.get_global_arg]. *)
 
 val get_style : ?arg_name:string -> unit -> string
 val g : ?arg_name:string -> unit -> string

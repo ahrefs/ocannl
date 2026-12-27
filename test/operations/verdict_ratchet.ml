@@ -3358,41 +3358,21 @@ let leg_constructors_match declared =
 (* Self-contained synthetic interfaces so formatter rewrapping of [test/support/verdict.mli] cannot
    break the controls themselves. *)
 let run_leg_constructor_coverage_controls () =
-  let base_sig ~type_decl ~leg_decl =
-    String.concat ~sep:"\n"
-      [
-        type_decl;
-        "module Claims : sig";
-        "  val p : string -> bool -> unit";
-        "  val in_leg : leg:leg -> string -> (string -> unit) -> unit";
-        "end";
-        "include module type of Claims";
-        leg_decl;
-        "val sub_leg : leg -> when_:bool Lazy.t -> on:string -> leg";
-      ]
-  in
-  let wrapped_leg_decl = "val leg :\n  when_:bool ->\n  on:string ->\n  unit ->\n  leg" in
-  let matches_for source =
-    leg_constructors_match (Test_scan.Verdict_callee.declared_leg_constructors source)
-  in
-  let base = base_sig ~type_decl:"type leg" ~leg_decl:wrapped_leg_decl in
+  let module Cases = Verdict_leg_scan_cases in
   [
     ( "discovers a leg constructor whose signature wraps across lines in verdict.mli",
-      matches_for base );
+      leg_constructors_match Cases.wrapped );
     ( "refuses an unresolved leg constructor added to verdict.mli",
-      not
-        (matches_for (base ^ "\nval extra_leg_fixture : when_:bool -> on:string -> unit -> leg\n"))
-    );
+      not (leg_constructors_match Cases.added) );
     ( "refuses a leg constructor removed from verdict.mli",
-      not (matches_for (base_sig ~type_decl:"type leg" ~leg_decl:"")) );
+      not (leg_constructors_match Cases.removed) );
     ( "refuses a compound leg return, aliased leg type, non-abstract type leg, or unreadable \
        include in verdict.mli",
-      (not (matches_for (base ^ "\nval maybe_leg_fixture : when_:bool -> leg option\n")))
-      && (not
-            (matches_for (base ^ "\nval aliased_leg_fixture : ?parent:(leg as 'a) -> unit -> 'a\n")))
-      && (not (matches_for (base ^ "\ntype leg_alias_fixture = leg\n")))
-      && (not (matches_for (base_sig ~type_decl:"type leg = unit" ~leg_decl:wrapped_leg_decl)))
-      && not (matches_for (base ^ "\ninclude Other_sig\n")) );
+      (not (leg_constructors_match Cases.compound))
+      && (not (leg_constructors_match Cases.aliased))
+      && (not (leg_constructors_match Cases.type_alias))
+      && (not (leg_constructors_match Cases.concrete))
+      && not (leg_constructors_match Cases.unreadable_include) );
   ]
 
 (* {1 One dialect per gated claim (gh-ocannl-997)}
