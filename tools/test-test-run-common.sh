@@ -22,17 +22,17 @@
 # working tree's. The header of such a run and the line above its footer name
 # FILE: its verdict is FILE's.
 #
-# --subject-rev REV instead reads tools/test-run.sh AND the sourced siblings
-# that revision's tools/test-run.sh lists from commit REV of this checkout,
-# staging them together under $TMP/subject so every fixture root, leg 1b, leg
-# 95, and the common harness's direct GROUP_SRC / JOBS_SRC readers read REV's
-# siblings. (Cross-file working-tree contract legs in other members, such as
-# devices' batch-backends.sh vs test/config/* and bisect's credential-env.sh
-# vs dune-quiet.sh, stay pointed at the checkout.) A sibling REV's
-# tools/test-run.sh lists that REV does not contain is refused (exit 2) before
-# any leg, never falling back to the working tree. The harness itself always
-# comes from the working checkout. A missing revision, missing subject or
-# non-conforming source line refuses before any leg.
+# --subject-rev REV stages tools/test-run.sh and the sourced siblings it
+# lists in REV under $TMP/subject. The harness and some fixture inputs come
+# from the working checkout. The direct helper checks in legs 79 and 106
+# use the staged helpers. Those legs count a skip when REV lacks the
+# relevant helper or a required cap default.
+# Legs 57 and 58 skip the comparisons with the checkout's backend
+# configurations and readers. Leg 79 skips its direct dune-quiet.sh checks,
+# and leg 106 skips its sweep.sh comparison. These skips leave the exit status
+# to the checks that ran.
+# A missing revision, missing subject, non-conforming source line or
+# listed sibling absent from REV is refused (exit 2) before any leg.
 #
 # Each leg's body is a function, run by `harness_leg_run 'N: what it pins
 # #group' leg_N` (scripts/harness-support.sh), its name led by its leg numbers
@@ -287,8 +287,8 @@ stage_tool_script() { # <fixture root> <script basename under tools/>
 # tree for --subject, from $subject_commit for --subject-rev), because the
 # script works from the parent of the directory it sits in (the legs that run
 # "$SRC" directly) and every fixture root is given a copy of SRC and its
-# siblings from $subject_root. For --subject-rev, direct readers of
-# GROUP_SRC/JOBS_SRC also point at the revision's staged copies when listed.
+# siblings from $subject_root. Direct helper checks can also use this root.
+# GROUP_SRC/JOBS_SRC point at the revision's staged copies when listed.
 if [ -n "$subject" ]; then
   mkdir -p "$TMP/subject/tools" && cp -- "$SRC" "$TMP/subject/tools/test-run.sh" &&
     chmod +x "$TMP/subject/tools/test-run.sh" ||
