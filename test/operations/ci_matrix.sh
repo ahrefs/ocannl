@@ -37,14 +37,15 @@
 # `type:`/`default:`/`options:` fields), single-line job `if:` guards,
 # `notify-triage-routine`'s folded `if: >-` guard, and every step of `run`
 # (via `workflow_steps` + `step_keys` and single-line `if:` guards evaluated
-# against the closed warm/cold/failure allowlists); other YAML shapes fail
-# closed.
+# against the closed Windows step lists and named Dune providers' outcomes);
+# other YAML shapes fail closed. Cache contents and opam are checked by
+# the hosted Windows job.
 # The shape-cross-check leg reads the shape-cross-check job's guard, its named
 # test step's shell and OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK env binding, and
 # executes the extracted script against hermetic opam/dune/test stubs in scratch
 # (no real OCaml build or test binary is executed).
 # The windows-helper leg reads the `run` job's `Check mingw64 curl DLL
-# compatibility (Windows)` step (its literal `if: runner.os == 'Windows'`,
+# compatibility (Windows)` step (its literal Windows non-smoke guard,
 # Git Bash `shell:`, and literal `run:` block; other step keys, alternate
 # guard expressions, or unexpected `/usr/bin` / `/mingw64` paths fail closed),
 # rewrites its `/usr/bin` and `/mingw64/bin` references to a scratch stub
@@ -103,6 +104,7 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
                per_pr_only=False, windows_smoke_only=False, ref='', job_status='success',
                runner_os='', matrix_os='', matrix_compiler='', suite='', shard='',
                windows_opam_cache_hit='', windows_opam_cache_outcome='', opam_cache_hit='',
+               windows_smoke_dune_outcome='', windows_full_dune_unpack='', windows_full_dune_install='',
                depexts_packages='', census_baseline='', census_save='',
                run_legs_outcome='', upload_artifact_url=''):
     # This is the workflow's small expression vocabulary, not a second matrix.
@@ -112,6 +114,7 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
         r"'(?:[^']*)'|github\.(?:event_name|sha|ref)|inputs\.[a-z_]+"
         r"|runner\.os|matrix\.(?:os|ocaml-compiler|suite|shard)"
         r"|steps\.windows-opam-cache\.(?:outputs\.cache-hit|outcome)"
+        r"|steps\.(?:windows-smoke-dune|windows-opam-unpack|windows-opam-install)\.outcome"
         r"|steps\.opam-cache\.outputs\.cache-hit|steps\.depexts\.outputs\.packages"
         r"|steps\.census-baseline\.outcome|steps\.census-save\.outputs\.save"
         r"|steps\.run-legs\.outcome|steps\.upload-logs\.outputs\.artifact-url"
@@ -128,6 +131,9 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
                'matrix.shard': 'shard',
                'steps.windows-opam-cache.outputs.cache-hit': 'windows_opam_cache_hit',
                'steps.windows-opam-cache.outcome': 'windows_opam_cache_outcome',
+               'steps.windows-smoke-dune.outcome': 'windows_smoke_dune_outcome',
+               'steps.windows-opam-unpack.outcome': 'windows_full_dune_unpack',
+               'steps.windows-opam-install.outcome': 'windows_full_dune_install',
                'steps.opam-cache.outputs.cache-hit': 'opam_cache_hit',
                'steps.depexts.outputs.packages': 'depexts_packages',
                'steps.census-baseline.outcome': 'census_baseline',
@@ -155,6 +161,9 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
                      suite=suite, shard=shard,
                      windows_opam_cache_hit=windows_opam_cache_hit,
                      windows_opam_cache_outcome=windows_opam_cache_outcome,
+                     windows_smoke_dune_outcome=windows_smoke_dune_outcome,
+                     windows_full_dune_unpack=windows_full_dune_unpack,
+                     windows_full_dune_install=windows_full_dune_install,
                      opam_cache_hit=opam_cache_hit, depexts_packages=depexts_packages,
                      census_baseline=census_baseline, census_save=census_save,
                      run_legs_outcome=run_legs_outcome, upload_artifact_url=upload_artifact_url,
@@ -322,43 +331,54 @@ full = sorted(normal + [('macos-latest', '5.5.x', 'train'), ('windows-latest', '
 windows = [('windows-latest', '5.5.x', 'main'), ('windows-latest', '5.5.x', 'train')]
 windows_smoke = [('windows-latest', '5.5.x', 'main')]
 
-WINDOWS_SMOKE_WARM_STEPS = [
+WINDOWS_SMOKE_STEPS = [
     'Set git to use LF',
     'uses:actions/checkout@v7',
     'Verify dispatch commit',
     'uses:ocaml/setup-ocaml@v3',
     'Route archive fetches through the opam.ocaml.org cache',
-    'run:opam pin -n printbox-text https://github.com/c-cube/printbox.git',
-    'run:opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git',
-    'run:opam pin -n .',
-    'Resolve opam dependency source revisions',
-    'Restore opam dependency archives (Windows)',
-    'Unpack opam dependencies (Windows)',
-    'Check mingw64 curl DLL compatibility (Windows)',
+    'Identify the Windows smoke Dune cache',
+    'Cache Dune for Windows smoke',
+    'Provide Dune for Windows smoke',
     'Check Windows opam cache round trip (Git Bash)',
     'Smoke tools/test-run.sh (Git Bash)',
 ]
 
-WINDOWS_SMOKE_COLD_STEPS = [
-    'Set git to use LF',
-    'uses:actions/checkout@v7',
-    'Verify dispatch commit',
-    'uses:ocaml/setup-ocaml@v3',
-    'Route archive fetches through the opam.ocaml.org cache',
-    'run:opam pin -n printbox-text https://github.com/c-cube/printbox.git',
-    'run:opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git',
-    'run:opam pin -n .',
-    'Resolve opam dependency source revisions',
-    'Restore opam dependency archives (Windows)',
+WINDOWS_FULL_WARM_STEPS = [
+    'Unpack opam dependencies (Windows)',
+    'Check mingw64 curl DLL compatibility (Windows)',
+]
+
+WINDOWS_FULL_COLD_STEPS = [
     'Install system dependencies (Windows)',
     'Check cygwin pkgconf loads the mingw personality (Windows)',
     'Check mingw64 curl DLL compatibility (Windows)',
     'Install opam dependencies (Windows)',
     'Prune sources from the switch before caching',
     'Pack opam dependency archives (Windows)',
-    'Check Windows opam cache round trip (Git Bash)',
-    'Smoke tools/test-run.sh (Git Bash)',
 ]
+
+
+def windows_full_steps(event, archive_steps, suite):
+    return [
+        'Set git to use LF',
+        'Exclude build directories from Defender (Windows)',
+        'uses:actions/checkout@v7',
+        *(['Verify dispatch commit'] if event == 'workflow_dispatch' else []),
+        'uses:ocaml/setup-ocaml@v3',
+        'Route archive fetches through the opam.ocaml.org cache',
+        'run:opam pin -n printbox-text https://github.com/c-cube/printbox.git',
+        'run:opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git',
+        'run:opam pin -n .',
+        'Resolve opam dependency source revisions',
+        'Restore opam dependency archives (Windows)',
+        *archive_steps,
+        *(['Check Windows opam cache round trip (Git Bash)'] if suite == 'main' else []),
+        "Print the host's capabilities",
+        'Verify the host probe saved a host line (Windows)',
+        'unsharded Windows build',
+        *(['Smoke tools/test-run.sh (Git Bash)'] if suite == 'main' else []),
+    ]
 
 
 def run_step_label(step):
@@ -401,14 +421,23 @@ def enabled_run_steps(text, event, **ctx):
 
 
 def windows_smoke_steps(text):
-    # Bind the simulated windows-opam-cache outcome to its actual producer step and ordering.
+    # Bind each simulated Dune outcome to its producer and ordering.
     run_steps = workflow_steps(text, 'run')
-    restore_step = named_step(text, 'run', 'Restore opam dependency archives (Windows)')
-    smoke_step = named_step(text, 'run', 'Smoke tools/test-run.sh (Git Bash)')
-    assert step_single_line(restore_step, 'id', 'Windows opam cache restore step') == 'windows-opam-cache', \
-        'Restore opam dependency archives (Windows) must carry id: windows-opam-cache'
-    assert run_steps.index(restore_step) < run_steps.index(smoke_step), \
-        'Restore opam dependency archives (Windows) must precede Smoke tools/test-run.sh (Git Bash)'
+    smoke_label = 'Smoke tools/test-run.sh (Git Bash)'
+    smoke_step = named_step(text, 'run', smoke_label)
+    producers = {
+        'Provide Dune for Windows smoke': 'windows-smoke-dune',
+        'Unpack opam dependencies (Windows)': 'windows-opam-unpack',
+        'Install opam dependencies (Windows)': 'windows-opam-install',
+    }
+    restore_label = 'Restore opam dependency archives (Windows)'
+    restore = named_step(text, 'run', restore_label)
+    assert step_single_line(restore, 'id', restore_label) == 'windows-opam-cache', \
+        '%s must carry id: windows-opam-cache' % restore_label
+    for label, step_id in producers.items():
+        step = named_step(text, 'run', label)
+        assert step_single_line(step, 'id', label) == step_id, '%s must carry id: %s' % (label, step_id)
+        assert run_steps.index(step) < run_steps.index(smoke_step), '%s must precede %s' % (label, smoke_label)
     # Verify dispatch commit must remain selected for every workflow_dispatch combination
     # (including refused pairs) and stay off pull_request and schedule.
     verify_step = named_step(text, 'run', 'Verify dispatch commit')
@@ -432,57 +461,60 @@ def windows_smoke_steps(text):
         windows=False, compiler='5.5.x', windows_smoke_only=True,
         expected_sha='a' * 40, sha='a' * 40, runner_os='Windows',
         matrix_os='windows-latest', matrix_compiler='5.5.x', suite='main', shard='',
-        windows_opam_cache_outcome='success', opam_cache_hit='',
+        windows_smoke_dune_outcome='success', opam_cache_hit='',
         depexts_packages='', census_baseline='skipped', census_save='',
     )
-    warm = enabled_run_steps(text, 'workflow_dispatch', windows_opam_cache_hit='true', **base)
-    assert [label for label, _ in warm] == WINDOWS_SMOKE_WARM_STEPS, \
-        'windows_smoke_only warm steps drifted: %s' % [label for label, _ in warm]
-    cold = enabled_run_steps(text, 'workflow_dispatch', windows_opam_cache_hit='false', **base)
-    assert [label for label, _ in cold] == WINDOWS_SMOKE_COLD_STEPS, \
-        'windows_smoke_only cold steps drifted: %s' % [label for label, _ in cold]
-    for label, step in warm + cold:
+    smoke_steps = enabled_run_steps(text, 'workflow_dispatch', **base)
+    assert [label for label, _ in smoke_steps] == WINDOWS_SMOKE_STEPS, \
+        'windows_smoke_only steps drifted: %s' % [label for label, _ in smoke_steps]
+    for label, step in smoke_steps:
         assert not dune_commands(step), 'windows_smoke_only runs a direct dune command: ' + label
         if 'run:' in step:
             script = workflow_script(step)
             for forbidden in ('@check', '@runtest', '@train'):
                 assert forbidden not in script, 'windows_smoke_only references %s in %s' % (forbidden, label)
-    # Failure in Verify dispatch commit (before windows-opam-cache) runs nothing further.
-    pre_setup_fail = enabled_run_steps(
-        text, 'workflow_dispatch',
-        **{**base, 'job_status': 'failure', 'windows_opam_cache_outcome': 'skipped', 'windows_opam_cache_hit': ''})
-    assert [label for label, _ in pre_setup_fail] == [], \
-        'windows_smoke_only pre-setup failure ran extra steps: %s' % [label for label, _ in pre_setup_fail]
+    # A refused dispatch skips provisioning. A failed provider (including a
+    # successful cache lookup with no usable Dune) must also leave smoke off.
+    for outcome in ('skipped', 'failure'):
+        missing = enabled_run_steps(
+            text, 'workflow_dispatch',
+            **{**base, 'job_status': 'failure', 'windows_smoke_dune_outcome': outcome})
+        assert not missing, 'windows_smoke_only with %s Dune provider ran extra steps: %s' % (
+            outcome, [label for label, _ in missing])
     # Failure after setup (e.g. cache round trip) still runs the Git Bash smoke alone.
     post_setup_fail = enabled_run_steps(
         text, 'workflow_dispatch',
-        **{**base, 'job_status': 'failure', 'windows_opam_cache_hit': 'true'})
-    assert [label for label, _ in post_setup_fail] == ['Smoke tools/test-run.sh (Git Bash)'], \
+        **{**base, 'job_status': 'failure'})
+    assert [label for label, _ in post_setup_fail] == [smoke_label], \
         'windows_smoke_only post-setup failure steps drifted: %s' % [label for label, _ in post_setup_fail]
     cancelled = enabled_run_steps(
         text, 'workflow_dispatch',
-        **{**base, 'job_status': 'cancelled', 'windows_opam_cache_hit': 'true'})
+        **{**base, 'job_status': 'cancelled'})
     assert [label for label, _ in cancelled] == [], \
         'windows_smoke_only cancelled ran extra steps: %s' % [label for label, _ in cancelled]
-    # Non-smoke Windows (scheduled and windows_only) keeps Defender exclusion, host probe, build, and failure steps.
+    # Full-mode jobs keep their archive and build steps on both cache branches.
     for ev, win_opt, smoke_opt in (('schedule', False, True), ('schedule', False, False),
                                    ('workflow_dispatch', True, False)):
-        non_smoke = {label for label, _ in enabled_run_steps(
-            text, ev, **{**base, 'windows': win_opt, 'windows_smoke_only': smoke_opt,
-                         'windows_opam_cache_hit': 'true'})}
-        for required in ('Exclude build directories from Defender (Windows)',
-                         "Print the host's capabilities",
-                         'Verify the host probe saved a host line (Windows)',
-                         'unsharded Windows build',
-                         'Smoke tools/test-run.sh (Git Bash)'):
-            assert required in non_smoke, '%s (win=%s, smoke=%s) dropped %s' % (ev, win_opt, smoke_opt, required)
-        non_smoke_fail = {label for label, _ in enabled_run_steps(
-            text, ev, **{**base, 'windows': win_opt, 'windows_smoke_only': smoke_opt,
-                         'job_status': 'failure', 'windows_opam_cache_hit': 'true'})}
-        for required in ('Keep the cc census table',
-                         'Smoke tools/test-run.sh (Git Bash)',
-                         'List the failed dune rules (Windows)'):
-            assert required in non_smoke_fail, '%s failure dropped %s' % (ev, required)
+        full = dict(base, windows=win_opt, windows_smoke_only=smoke_opt,
+                    windows_smoke_dune_outcome='skipped', windows_opam_cache_outcome='success')
+        for hit, archive_steps, outcome_key in (
+            ('true', WINDOWS_FULL_WARM_STEPS, 'windows_full_dune_unpack'),
+            ('false', WINDOWS_FULL_COLD_STEPS, 'windows_full_dune_install'),
+        ):
+            cached = dict(full, windows_opam_cache_hit=hit)
+            for suite in ('main', 'train'):
+                non_smoke = [label for label, _ in enabled_run_steps(
+                    text, ev, **dict(cached, suite=suite, **{outcome_key: 'success'}))]
+                assert non_smoke == windows_full_steps(ev, archive_steps, suite), \
+                    '%s %s full Windows steps drifted with cache hit %s: %s' % (ev, suite, hit, non_smoke)
+            for outcome in ('success', 'failure', 'skipped'):
+                non_smoke_fail = {label for label, _ in enabled_run_steps(
+                    text, ev, **dict(cached, job_status='failure', **{outcome_key: outcome}))}
+                assert (smoke_label in non_smoke_fail) == (outcome == 'success'), \
+                    '%s with cache hit %s and Dune provider %s selected %s' % (
+                        ev, hit, outcome, sorted(non_smoke_fail))
+                for required in ('Keep the cc census table', 'List the failed dune rules (Windows)'):
+                    assert required in non_smoke_fail, '%s failure dropped %s' % (ev, required)
 
 
 def build_steps(text):
@@ -990,6 +1022,7 @@ if leg == 'matrix':
     print('PASS per PR ci.yml runs the Dune-floor promotion harnesses and the CPU-torch tests, and nothing else')
     print('PASS per_pr_only dispatch runs the same job set as pull_request, turning off run, scheduled jobs, shard-balance and triage')
     print('PASS windows_smoke_only dispatch runs one windows-latest main job with only the closed smoke step list, no side jobs, and no triage')
+    print('PASS nightly and windows_only retain the ordered Windows main and train steps on both archive cache branches')
     print('PASS ci.yml runs per PR, unfiltered, and has no push trigger')
     print('PASS normal, scheduled, explicit Windows fallback and windows_smoke_only matrix selections')
     print('PASS every ocaml_compiler option: the default is the ordinary matrix, another is one ubuntu job')
@@ -1043,17 +1076,30 @@ if leg == 'matrix':
         old_line = guard_match[0]
         new_line = old_line + ' && !inputs.per_pr_only'
         per_pr_drop_mutants.append((job + ' skipped in per_pr_only dispatch', source.replace(old_line, new_line, 1)))
-    defender_if = "      if: runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only)\n"
+    defender_step = named_step(source, 'run', 'Exclude build directories from Defender (Windows)')
+    defender_if = '      if: ' + run_step_if(defender_step, 'Windows Defender exclusion') + '\n'
+    pack_step = named_step(source, 'run', 'Pack opam dependency archives (Windows)')
+    pack_if = '      if: ' + run_step_if(pack_step, 'Pack opam dependency archives (Windows)')
+    skips_nightly_pack = pack_step.replace(pack_if, pack_if + " && github.event_name != 'schedule'", 1)
+    rejects_order(windows_smoke_steps, source.replace(pack_step, skips_nightly_pack, 1),
+                  'full Windows archive pack skipped on the nightly',
+                  'schedule main full Windows steps drifted with cache hit false')
     verify_dispatch_if = "    - name: Verify dispatch commit\n      if: github.event_name == 'workflow_dispatch'\n"
     cache_restore_id = "    - name: Restore opam dependency archives (Windows)\n      id: windows-opam-cache\n"
     win_build_if = "    - if: ${{ !matrix.shard && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
-    host_probe_if = "      if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
+    host_probe_step = named_step(source, 'run', "Print the host's capabilities")
+    host_probe_if = '      if: ' + run_step_if(host_probe_step, 'host probe') + '\n'
     host_verify_win_if = "      if: ${{ runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     census_upload_if = "      if: ${{ failure() && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
     failed_rules_win_if = "      if: ${{ failure() && runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only) }}\n"
-    smoke_step_if = "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' && steps.windows-opam-cache.outcome == 'success' }}\n"
-    for needle in (defender_if, verify_dispatch_if, cache_restore_id, win_build_if,
-                   host_probe_if, host_verify_win_if, census_upload_if,
+    smoke_step = named_step(source, 'run', 'Smoke tools/test-run.sh (Git Bash)')
+    smoke_step_if = '      if: ' + run_step_if(smoke_step, 'Git Bash smoke') + '\n'
+    smoke_dune_ready = "steps.windows-smoke-dune.outcome == 'success'"
+    full_dune_ready = "(steps.windows-opam-unpack.outcome == 'success' || steps.windows-opam-install.outcome == 'success')"
+    assert smoke_dune_ready in smoke_step_if and full_dune_ready in smoke_step_if, \
+        'Windows smoke Dune readiness control sites moved'
+    for needle in (verify_dispatch_if, cache_restore_id, win_build_if,
+                   host_verify_win_if, census_upload_if,
                    failed_rules_win_if, smoke_step_if):
         assert source.count(needle) == 1, 'windows_smoke_only step guard moved: ' + needle.strip()
     for label, mutant in (
@@ -1103,7 +1149,7 @@ if leg == 'matrix':
          source.replace("inputs.windows_smoke_only\n          && '[]'",
                         "inputs.windows_smoke_only\n          && '[{\"os\": \"windows-latest\", \"ocaml-compiler\": \"5.5.x\", \"suite\": \"train\"}]'", 1)),
         ('Defender exclusion left on in windows_smoke_only',
-         source.replace(defender_if, "      if: runner.os == 'Windows'\n", 1)),
+         source.replace(defender_step, defender_step.replace(defender_if, "      if: runner.os == 'Windows'\n", 1), 1)),
         ('Verify dispatch commit bypassed on per_pr_only combination',
          source.replace(verify_dispatch_if,
                         "    - name: Verify dispatch commit\n      if: github.event_name == 'workflow_dispatch' && !inputs.per_pr_only\n", 1)),
@@ -1112,7 +1158,7 @@ if leg == 'matrix':
         ('PowerShell build step left on in windows_smoke_only',
          source.replace(win_build_if, "    - if: ${{ !matrix.shard && runner.os == 'Windows' }}\n", 1)),
         ('host probe left on in windows_smoke_only',
-         source.replace(host_probe_if, '', 1)),
+         source.replace(host_probe_step, host_probe_step.replace(host_probe_if, '', 1), 1)),
         ('Windows host verification left on in windows_smoke_only',
          source.replace(host_verify_win_if, "      if: ${{ runner.os == 'Windows' }}\n", 1)),
         ('cc census upload left on in windows_smoke_only failure',
@@ -1121,6 +1167,16 @@ if leg == 'matrix':
          source.replace(failed_rules_win_if, "      if: ${{ failure() && runner.os == 'Windows' }}\n", 1)),
         ('Git Bash smoke runs after failed Verify dispatch commit',
          source.replace(smoke_step_if, "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' }}\n", 1)),
+        ('smoke dispatch runs without Dune',
+         source.replace(smoke_step_if, smoke_step_if.replace(smoke_dune_ready, "'success' == 'success'"), 1)),
+        ('nightly smoke uses cache lookup as Dune readiness',
+         source.replace(smoke_step_if, smoke_step_if.replace(
+             full_dune_ready, "(github.event_name == 'schedule' && steps.windows-opam-cache.outcome == 'success' || "
+             "github.event_name != 'schedule' && " + full_dune_ready + ")"), 1)),
+        ('windows_only smoke uses cache lookup as Dune readiness',
+         source.replace(smoke_step_if, smoke_step_if.replace(
+             full_dune_ready, "(inputs.windows_only && steps.windows-opam-cache.outcome == 'success' || "
+             "!inputs.windows_only && " + full_dune_ready + ")"), 1)),
         ('Git Bash smoke skipped in windows_smoke_only',
          source.replace(smoke_step_if, "      if: ${{ !cancelled() && runner.os == 'Windows' && matrix.suite != 'train' && !inputs.windows_smoke_only }}\n", 1)),
         ('formatting in the Windows fallback', source.replace("  fmt:\n    if: " + scheduled_text, "  fmt:\n    if: github.event_name != 'never'")),
@@ -1918,7 +1974,7 @@ elif leg == 'windows-helper':
         step = named_step(text, 'run', 'Check mingw64 curl DLL compatibility (Windows)')
         check_step_keys(step, {'name', 'if', 'shell', 'run'})
         cond = step_single_line(step, 'if', 'Windows curl DLL step')
-        assert cond == "runner.os == 'Windows'", \
+        assert cond == "runner.os == 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.windows_smoke_only)", \
             'Windows curl DLL step guard drifted: ' + cond
         shell = step_single_line(step, 'shell', 'Windows curl DLL step')
         assert shell == win_shell, 'Windows curl DLL step shell drifted: ' + shell
