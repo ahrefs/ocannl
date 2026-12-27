@@ -888,7 +888,7 @@ end = struct
       let free_name = "hipHostFree" in
       (match Hipjit_loader.missing_symbols Hip_ffi.C.library [ free_name ] with
       | [] -> ()
-      | _ -> raise (Unavailable free_name));
+      | _ -> raise (Unavailable ("undefined symbol: " ^ free_name)));
       let free = Runtime.foreign free_name (ptr void @-> returning int) in
       let host = allocate (ptr void) null and device = allocate (ptr void) null in
       let bytes_int = workgroups * sizeof uint32_t in
@@ -950,8 +950,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 
   let make_timing_phase_probe ~arch ~period primary_context =
     Option.map period ~f:(fun workgroups ->
-        set_ctx primary_context;
-        match compile_timing_phase_probe ~arch ~workgroups with
+        match
+          set_ctx primary_context;
+          compile_timing_phase_probe ~arch ~workgroups
+        with
         | probe -> Ok probe
         | exception
             (( Mapped_phase_memory.Unavailable _ | Failure _ | Hipjit_loader.Library_not_found _

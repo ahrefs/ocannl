@@ -276,6 +276,7 @@ let () =
         let aligned = ref 0 in
         let padded = ref 0 in
         let declined = ref 0 in
+        let unavailable = ref 0 in
         let pad_hist : (int, int) Hashtbl.t = Hashtbl.create (module Int) in
         let on_probe ?label ({ Ir.Hip_timing_phase.ids; padding } : Ir.Hip_timing_phase.reading) =
           Int.incr probes;
@@ -299,15 +300,20 @@ let () =
                 (Ir.Hip_timing_phase.parity_string ids)
                 (Ir.Hip_timing_phase.ids_hex ids)
         in
+        let on_phase ?label = function
+          | None -> ()
+          | Some (Error reason) ->
+              Int.incr unavailable;
+              Stdio.eprintf "hip-phase: site=%s status=unavailable reason=%S\n%!" site reason
+          | Some (Ok reading) -> on_probe ?label reading
+        in
         let res =
           Autotune.with_timing_call_observer
-            (fun (c : Autotune.timing_call) ->
-              Option.iter c.timing_phase ~f:(Result.iter ~f:(on_probe ?label:None)))
+            (fun (c : Autotune.timing_call) -> on_phase c.timing_phase)
             (fun () ->
               Autotune.with_timing_call_raised_observer
                 (fun (r : Autotune.timing_call_raised) ->
-                  Option.iter r.raised_timing_phase
-                    ~f:(Result.iter ~f:(on_probe ~label:r.raised_label)))
+                  on_phase ~label:r.raised_label r.raised_timing_phase)
                 run_tune)
         in
         let pad_hist_str =
@@ -318,9 +324,9 @@ let () =
         in
         Stdio.eprintf
           "hip-phase: summary site=%s probes=%d recognized=%d aligned=%d padded=%d declined=%d \
-           pad_hist=%s\n\
+           unavailable=%d pad_hist=%s\n\
            %!"
-          site !probes (!aligned + !padded) !aligned !padded !declined
+          site !probes (!aligned + !padded) !aligned !padded !declined !unavailable
           (if String.is_empty pad_hist_str then "none" else pad_hist_str);
         res
     in

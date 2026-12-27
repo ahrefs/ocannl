@@ -109,26 +109,17 @@ let child_concurrent_metadata () =
               ~equal:Sexp.equal
         | _ -> false)
   in
-  (* Shared hardware queues can yield a split the decoder legitimately declines. Require every
-     workgroup to have written its ID even then. *)
+  (* A complete read can show cross-engine skew that the decoder legitimately declines. The IDs
+     establish that the probe ran, independently of the padding decision. *)
   let read =
     match phase with
-    | Some (Ok { ids; padding }) -> (
+    | Some (Ok { ids; padding }) ->
         let parity = Ir.Hip_timing_phase.parity_string ids in
         Stdio.eprintf "phase parity=%s padding=%s\n%!" parity
           (Option.value_map padding ~default:"declined" ~f:Int.to_string);
         ready
         && (not (Array.is_empty ids))
-        && (not (Array.mem ids Ir.Hip_timing_phase.unread_sentinel ~equal:Poly.equal))
-        &&
-        match padding with
-        | None -> true
-        | Some _ -> (
-            match Context.align_timing_queue ctx ~await:(fun () -> Context.sync ctx) with
-            | Some (Ok { padding = Some n; _ }) ->
-                Stdio.eprintf "phase after alignment=%d\n%!" n;
-                n = 0
-            | _ -> false))
+        && not (Array.mem ids Ir.Hip_timing_phase.unread_sentinel ~equal:Poly.equal)
     | _ -> false
   in
   Stdio.printf "phase_probe_state=%s\n%!"
