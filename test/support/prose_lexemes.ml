@@ -6,7 +6,7 @@
     as an attribute. So this reads the token stream instead, with the lexer the compiler uses, which
     is what keeps the classic approximations out — a quoted string inside a comment, a character
     literal of a double quote opening nothing, a quoted-string literal holding a comment's closing
-    delimiter (the reasons {!Config_key_scan}'s header gives for parsing rather than matching text).
+    delimiter (the reasons [Config_key_scan]'s header gives for parsing rather than matching text).
     The lexer records every comment it skips, documentation comments included, and hands every
     string literal over as a token carrying its DECODED value.
 

@@ -354,7 +354,7 @@ type collected = {
           resolve in the defining interface (gh-ocannl-2878). *)
   mutable modtypes_by_ident : (string * Ident.t * modtype_def) list;
       (** Module-type declarations recorded directly from each [.cmi], keyed by [(unit, Ident.t)].
-          Bare [Mty_ident (Path.Pident id)] references resolve here by {!Ident.same}, so a shadowing
+          Bare [Mty_ident (Path.Pident id)] references resolve here by [Ident.same], so a shadowing
           module type or alias of the same name cannot capture its own RHS. *)
   mutable modules_by_ident : (string * Ident.t * string) list;
       (** Module declarations recorded directly from each [.cmi], mapping [(unit, Ident.t)] to their
@@ -437,13 +437,13 @@ let rec path_head_and_fields acc = function
 
 (** Resolves an [Mty_ident] path using compiler binding identity where the target lives in the same
     interface unit, and Dune library-alias normalisation for cross-module paths (gh-ocannl-2878):
-    - [Path.Pident id]: resolved strictly by {!Ident.same} within [unit]'s declarations, never by
+    - [Path.Pident id]: resolved strictly by [Ident.same] within [unit]'s declarations, never by
       name, so a shadowing signature or alias cannot capture its own RHS;
     - [Path.Pdot] with a persistent head ([Ir.C_syntax.C_syntax_config], [Utils__.Cpu_topology.S]):
       looked up as spelled and with {!normalise_library_alias};
     - [Path.Pdot] with a local module head ([Outer.NESTED], [Box.RENDERER]): the head module is
-      resolved by {!Ident.same} within [unit], and the trailing fields are looked up under its
-      export scope;
+      resolved by [Ident.same] within [unit], and the trailing fields are looked up under its export
+      scope;
     - functor applications ([Path.Papply]), local module aliases, and external libraries not handed
       to {!derive} are deliberately not resolved ([None]). *)
 let resolve_modtype_path ~libraries ~into ~unit = function

@@ -572,16 +572,16 @@ let judged_paths sources =
 let unjudged content =
   List.filter (tensorized_executed content) ~f:(fun reading -> not reading.judged)
 
-(** The [Ll_test] functions that execute a routine, derived from the harness source itself: the
-    names of its top-level bindings that reach [Context.run]. The ratchet holds the executor forms
-    of {!forms} equal to this set, so a new executor in the harness is not a way around the rule. *)
+(** The [Ll_test] bindings that reach [Context.run], derived from the harness source. The ratchet
+    holds the executor entries in {!val-forms} equal to this set so every new harness executor comes
+    under the same rule. *)
 let executors_of_harness content =
   let census = read content in
   let executes = reaches census ~holds:(fun i -> i.executes) in
   List.concat_map census.items ~f:(fun item -> if executes item.id then item.names else [])
   |> List.dedup_and_sort ~compare:String.compare
 
-(** The executor forms {!forms} lists for [Ll_test]. *)
+(** The executor forms {!val-forms} lists for [Ll_test]. *)
 let ll_test_executors =
   List.filter_map
     (Option.value (List.Assoc.find forms "Ll_test" ~equal:String.equal) ~default:[])

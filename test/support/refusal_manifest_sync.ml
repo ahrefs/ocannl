@@ -155,8 +155,8 @@ let align ~equal ~before ~after =
 (** The control claims reworded between two versions of one source: the formats of its [Claim]
     diagnostics that {!align} pairs, old to new, where the text changed, then the old formats it
     pairs with nothing -- a claim removed, or reworded beside an insertion or a removal, which no
-    one-for-one pairing settles. Feeds {!plan} the claims of files outside the manifest's rows -- a
-    [*_cases.ml] control whose claim a [raw_direct_evidence] entry names. *)
+    one-for-one pairing settles. Feeds {!val-plan} the claims of files outside the manifest's rows
+    -- a [*_cases.ml] control whose claim a [raw_direct_evidence] entry names. *)
 let claim_renames ~before ~after =
   let claims source =
     List.filter (Scan.diagnostics source) ~f:(fun d ->

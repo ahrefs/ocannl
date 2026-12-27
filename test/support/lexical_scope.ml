@@ -114,9 +114,9 @@ let push_frame env frame = { env with frames = frame :: env.frames }
 
 let lookup env name = List.find_map env.frames ~f:(fun frame -> Map.find frame name)
 
-(** Walks a structure under {!env}. A scan instantiates it with what a name denotes ({!local}, a
-    binding group's {!define}, a module path's {!module_path}) and observes the walk through
-    {!ident}, called on every value identifier with the scope it is spelled in. *)
+(** Walks a structure under {!env}. A scan instantiates it with what a name denotes ([local], a
+    binding group's [define], a module path's [module_path]) and observes the walk through [ident],
+    called on every value identifier with the scope it is spelled in. *)
 class virtual ['v, 'm] scoped =
   object (self)
     inherit [('v, 'm) env] Ast_traverse.map_with_context as super
@@ -140,7 +140,7 @@ class virtual ['v, 'm] scoped =
     (** What the names of one [let] binding denote, for a [let] in expression or class position. *)
 
     method binding_denotes (_ : ('v, 'm) env) binding = self#let_denotes binding
-    (** The lexical form of {!let_denotes}, for a scan following an identifier in the RHS. *)
+    (** The lexical form of [let_denotes], for a scan following an identifier in the RHS. *)
 
     method recursive_denotes ~top:(_ : bool) env bindings = self#denotations env Recursive bindings
     (** Bindings visible in recursive RHSs; defaults to the group's ordinary denotations. *)
@@ -158,7 +158,7 @@ class virtual ['v, 'm] scoped =
         group is in the file's own structure. *)
 
     method declare ~top:(_ : bool) (_ : ('v, 'm) env) (_ : value_description) : 'v = self#local
-    (** What an [external] declares, as {!define} for a binding group. *)
+    (** What an [external] declares, as [define] for a binding group. *)
 
     method opened ~top:(_ : bool) ~include_:(_ : bool) env (_ : 'm option) : ('v, 'm) env = env
     (** The scope after an [open] (or, with [include_], a structure's [include]) of a module
@@ -198,11 +198,11 @@ class virtual ['v, 'm] scoped =
 
     method bind_patterns env patterns =
       self#forget (bind_values env (pattern_vars patterns) self#local) (pattern_unpacks patterns)
-    (** A pattern's value variables enter scope as {!local}, and the modules it unpacks
+    (** A pattern's value variables enter scope as [local], and the modules it unpacks
         ([(module B : S)]) shadow whatever those names denoted. *)
 
     method bind_parameters env patterns = self#bind_patterns env patterns
-    (** The parameter-specific form of {!bind_patterns}, defaulting to the same local denotation. *)
+    (** The parameter-specific form of [bind_patterns], defaulting to the same local denotation. *)
 
     method bind_parameter env (_ : arg_label) pattern = self#bind_parameters env [ pattern ]
     (** One ordinary function parameter, with its argument label available to a scan. *)
@@ -213,7 +213,7 @@ class virtual ['v, 'm] scoped =
         denotes
         ~init:(self#forget env (pattern_unpacks (List.map bindings ~f:(fun b -> b.pvb_pat))))
         ~f:(fun env names denotes -> bind_values env names denotes)
-    (** A binding group's names, each binding's with what {!let_denotes} gives it. *)
+    (** A binding group's names, each binding's with what [let_denotes] gives it. *)
 
     method denotations env rec_flag bindings =
       let rhs_scope =

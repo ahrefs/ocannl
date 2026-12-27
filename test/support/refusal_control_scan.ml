@@ -137,9 +137,9 @@ let minus xs ys =
       before @ Option.value (List.tl after) ~default:[])
 
 (** [Verdict.Claims] owns which claim forms there are; these two lists only judge which of them emit
-    their label as a refusal. {!claims_mismatch} holds the two lists together equal to the members
-    [Claims] declares, so a combinator [Claims] gains is a red scan until it is judged here, never a
-    refusal this reader silently stops seeing. *)
+    their label as a refusal. {!val-claims_mismatch} holds the two lists together equal to the
+    members [Claims] declares, so a combinator [Claims] gains is a red scan until it is judged here,
+    never a refusal this reader silently stops seeing. *)
 let refusing_claims =
   [
     "fail";

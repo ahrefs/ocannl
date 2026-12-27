@@ -396,8 +396,8 @@ type dialect_census = {
   skipped_sites : int;  (** Every [skipped] call whose label was read. *)
   pass_fail_sites : int;  (** Every PASS/FAIL claim whose label was read. *)
 }
-(** The site counts are what a blind walk cannot produce, as {!scan}'s literal counts are for the
-    claim-shape scan: they let the consuming test tell "no pairing" from "nothing read". *)
+(** The site counts are what a blind walk cannot produce, as {!val-scan}'s literal counts are for
+    the claim-shape scan: they let the consuming test tell "no pairing" from "nothing read". *)
 
 let pass_fail_callees =
   List.filter Verdict_callee.members ~f:(fun member ->
@@ -578,10 +578,10 @@ let dialect_census content =
     refuses it where it is written rather than leaving the sanitizer to turn it into a stray space.
 
     What it reads is the label argument of every claim form in {!labelled_claims} that is
-    [Verdict]'s (see {!claim_calls}): the first positional argument, keyed as {!dialect_census} keys
-    it, so a name bound to a literal is that literal. A [pf]/[claimf]/[pf_all2] format is its label
-    too, and a line break in the format is one in every rendered label. [Verdict.fail] is not read:
-    its argument is a message, multi-line by design, and every line of it is printed with the
+    [Verdict]'s (see {!claim_calls}): the first positional argument, keyed as {!val-dialect_census}
+    keys it, so a name bound to a literal is that literal. A [pf]/[claimf]/[pf_all2] format is its
+    label too, and a line break in the format is one in every rendered label. [Verdict.fail] is not
+    read: its argument is a message, multi-line by design, and every line of it is printed with the
     prefix.
 
     Where a label counts as LITERAL is a deliberate, closed list: a string constant, under any type
@@ -701,7 +701,7 @@ let floored_definitions content =
       | _ -> [])
 
 type floor_site = {
-  floor_site : dialect_site;  (** The claim, keyed by its label as {!dialect_census} keys one. *)
+  floor_site : dialect_site;  (** The claim keyed as in {!val-dialect_census}. *)
   floor : int;  (** The literal's value: below one. *)
   floor_ambiguous : bool;  (** The callee reaches [Verdict]'s only past another [open]. *)
 }
@@ -1254,7 +1254,7 @@ let tolerance_census content =
       branches (not the condition) of an [if], the cases of a [match] (the scrutinee only through a
       name a case pattern binds and the case returns -- and of that name, only the component it
       takes apart, where the scrutinee is, through [let]-bound names, a literal tuple, record or
-      constructor application: see {!parts}), the body of a function in data position (a
+      constructor application: see [parts]), the body of a function in data position (a
       [~default:(fun () -> ...)] thunk), the body and handlers of a [try], the body of a [let],
       [let module], local [open] or sequence, the elements of a list, array or tuple literal or
       constructor payload, the operand of [!] and of [ref] and both operands of [@] (where the
@@ -1265,13 +1265,13 @@ let tolerance_census content =
       followed through any number of [let]s, though not a partial application), and not under a name
       a local module took over ([module Map = Custom]); an unqualified [List] is [Stdlib]'s until an
       [open Base] in scope rebinds it. Which arguments carry it is the role {!collection_functions}
-      gives the function by its exact name ({!builds}): every positional one for a transformation,
-      constructor, conversion or quantifier, the collection alone for a [Base]-ordered selector
-      ([find], [nth], [take], [remove], ...), the value filled in for [make]/[create] and not the
-      count, what the callback returns for [init], and nothing for [range], plus the data-bearing
-      labels [~default], [~init], [~data], [~sep], [~with_], [~replacement]. A function of a
-      collection module the table does not list is REPORTED ({!unlisted_call}), never read by a
-      guess (gh-ocannl-1303);
+      gives the function by its exact name ({!field-builds}): every positional one for a
+      transformation, constructor, conversion or quantifier, the collection alone for a
+      [Base]-ordered selector ([find], [nth], [take], [remove], ...), the value filled in for
+      [make]/[create] and not the count, what the callback returns for [init], and nothing for
+      [range], plus the data-bearing labels [~default], [~init], [~data], [~sep], [~with_],
+      [~replacement]. A function of a collection module the table does not list is REPORTED
+      ({!unlisted_call}), never read by a guess (gh-ocannl-1303);
     - the body of a binding operator ([let+ x = e in body]), where [x] is a part of [e];
     - the POPULATION of a [gated] claim is what its boolean's quantifiers range over, each followed
       as above: the boolean is read through a name into its right-hand side and what the source
@@ -1289,7 +1289,7 @@ let tolerance_census content =
     - and, for a name it reaches, whatever the source writes into that binding, directly or through
       a [let alias = name] renaming: the right-hand side of [x := e] and of [x.field <- e], and what
       a function of a mutable collection module ({!mutable_modules}) that {!collection_functions}
-      marks as writing ({!writes}: [Queue.enqueue x e], [Hashtbl.set x ~key ~data],
+      marks as writing ({!field-writes}: [Queue.enqueue x e], [Hashtbl.set x ~key ~data],
       [Hashtbl.filter_keys_inplace x ~f], ...) is handed with [x], where [x] is the first positional
       argument in [Base]'s order and any of them in [Stdlib]'s. A function of a mutable collection
       module the table does not list, handed [x], may write into it: a claim that reaches [x] is
@@ -1331,7 +1331,7 @@ let tolerance_census content =
     function is deferred, and its claims are no population, unless a collection-module function
     calls it back, or the make function itself runs it (gh-ocannl-1893): a function defined inside
     the make function and applied there by its name, or a [lazy] defined there and forced there by
-    its name ([Lazy.force], [Base]'s [force]), is walked again where it runs ({!replay}), its claims
+    its name ([Lazy.force], [Base]'s [force]), is walked again where it runs ([replay]), its claims
     the make function's. A leg claim nested in a make function is a claim that make function makes:
     its population is every enclosing leg's too. Anything else the reader cannot follow is outside
     the model: such a leg is counted as UNCOMPARED (below), never refused.
@@ -1351,14 +1351,14 @@ let tolerance_census content =
     either side, is the chosen application's argument alone, so one call's gate never meets another
     call's population. Every claim inside a named function -- a leg claim, under each of its
     resolutions, and a [gated_*] claim -- is also compared once per CALL CHAIN reaching that
-    function ({!call_chains}: an application of it, then one of the function that application is
+    function ([call_chains]: an application of it, then one of the function that application is
     written in, and so on up to code no function encloses, at most 256 chains), so a leg a helper
     builds from its own [~when_] parameter, and
     [let check ~when_ label xs = gated_all ~when_ ~on label xs ~f], are read at their callers, one
     call at a time, through forwarding helpers too. A parameter of a function no resolution or chain
     chose is followed into every application's argument (the loud direction). A make function given
     by name is followed through a [let] to its definition, and through a parameter to each argument
-    as a [~leg] is, and the function found is walked again with the claim's collector ({!replay}); a
+    as a [~leg] is, and the function found is walked again with the claim's collector ([replay]); a
     helper applied in its place keeps the helper rule above. A local function's application on a
     [~leg]'s way binds its parameters to that application's arguments.
 
@@ -1398,7 +1398,7 @@ let tolerance_census content =
     walked, any other source parsed past every source walked before it, so it shares no positions,
     and walked as a caller is, so what it writes into its bindings and its own applications are read
     as a caller's are; its [Verdict] resolutions join this source's. A destructured parameter of [f]
-    is the parts of what the application supplies ({!parts}), and [?l:None] for a parameter with a
+    is the parts of what the application supplies ([parts]), and [?l:None] for a parameter with a
     default is the default. A readable submodule or module alias is followed through its exports,
     asking the index in the directory where each aliased path was bound. An [f] that is no [fun] its
     body follows, an [f] whose body writes into a binding, or whose own gate reads a binding the
@@ -1432,7 +1432,7 @@ let tolerance_census content =
     is -- so one element's gate never meets another element's population; a claim written inside
     such a callback, or in a function an application inside one reaches, is compared once per
     element of each such callback too. A destructured parameter is likewise, on the gate and
-    population sides, the part of each argument its pattern takes apart ({!parts}), with what the
+    population sides, the part of each argument its pattern takes apart ([parts]), with what the
     source writes into that field before the claim; a field a [{ base with ... }] leaves is taken
     from the base where that is a literal too.
 
@@ -1468,7 +1468,7 @@ let tolerance_census content =
     ([List.(permute raw)]) that {!collection_functions} does not list: such a name is read as
     whatever else binds it, and is not reported as unlisted, since without the module's signature it
     cannot be told from a function of the source (a listed name there is the module's,
-    {!resolve_callee}); a destructured [let] binds names that are followed no further, and a value
+    [resolve_callee]); a destructured [let] binds names that are followed no further, and a value
     reached through a module path ([M.rows]) is an identity on neither side. A gate threaded into a
     wrapper as its own parameter is read at the wrapper's applications, in this source and its
     callers, as above; a wrapper no application read applies is read at its definition, where the
@@ -1610,9 +1610,9 @@ let empty_gate_census =
 let leg_claims = [ "in_leg"; "in_legf" ]
 
 (** Where a claim made inside a leg's [make] carries its population: a boolean, read as a [gated]
-    boolean is ({!Verdict_scan.gate_census}'s [quantified]), at a positional argument or the last
-    one (after a format's arguments); or collections, read as a [gated_*] claim's is, at positional
-    arguments or the last [n] of them, each with a labelled [~over]. *)
+    boolean is ({!Verdict_scan.val-gate_census}'s [quantified]), at a positional argument or the
+    last one (after a format's arguments); or collections, read as a [gated_*] claim's is, at
+    positional arguments or the last [n] of them, each with a labelled [~over]. *)
 type leg_slot =
   | Boolean_at of int
   | Boolean_last
@@ -1796,8 +1796,8 @@ let rec projection_to name pattern =
               Field (Ppxlib.Longident.last_exn field.txt) :: rest))
   | _ -> None
 
-(** [Verdict.gated ~when_ ~on label b]: its population is what the quantifiers its boolean reduces
-    to range over ({!quantifiers}). *)
+(** [Verdict.gated ~when_ ~on label b]: its population is what the boolean's quantifiers range over,
+    as identified by {!collection_functions}. *)
 let gated_boolean = "gated"
 
 (* The arguments a quantifier ranges over: in [Base]'s order the first positional argument, the
@@ -2338,7 +2338,7 @@ type caller = {
       (** Some other source spells this one's module, so a module this one re-exports -- an alias or
           an [include] in its structure -- is reachable from there. *)
 }
-(** A source that may apply another's functions, for {!gate_census} (gh-ocannl-2286). *)
+(** A source that may apply another's functions, for {!val-gate_census} (gh-ocannl-2286). *)
 
 type callers = { module_name : string; sources : caller list }
 (** The sources that may apply this one's functions: the module [M] this source is compiled as, and
@@ -3549,7 +3549,7 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
          qualified by a standard library), [!] and [ref], the branches of an [if] (never the
          condition), the cases of a [match] and the body and handlers of a [try], the body of a
          [let], [let module], local [open] or sequence, type constraints, and a pipeline, as an
-         application. A quantifier is a {!quantifiers} function of a collection module, reached as
+         application. The [collection_functions] table marks the quantifiers, reached as
          {!population} reaches one. *)
       method quantified env expr =
         let seen = Hash_set.create (module Int) in
@@ -5666,7 +5666,7 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
 
 (** {1 A hand-written skip list (gh-ocannl-1794)}
 
-    A claim sequence only some backends can evaluate is written ONCE, as a leg ({!Verdict.leg},
+    A claim sequence only some backends can evaluate is written ONCE, as a leg ({!Verdict.val-leg},
     {!Verdict.in_leg}): where the leg is closed each claim skips under its own label, in the order
     the same code reaches it. The two-branch form the legs replaced kept the off-gate side in a
     second copy -- the evaluating branch's claims, then [List.iter claims ~f:skipped] over a
@@ -7332,15 +7332,15 @@ let probe_token_guards structure =
     - Unqualified identifiers imported by an [open] of an external production module (e.g.
       [open Autotune]) that does not appear in a qualified path or module alias;
     - Functor parameters, first-class modules, or legs passed across module or file boundaries
-      (cross-file leg construction is handled by {!gate_census});
+      (cross-file leg construction is handled by {!val-gate_census});
     - Imperative [Ir.Numerics.set_policy] ordering outside structured [Test_utils.with_*] scopes;
     - Capability-descriptor queries ([Ir.Backend_intf.advertises_mma_format_in_scope],
       [Ir.Backend_intf.mma], [Ll_test.advertised]) are allowlisted because GPU execution legs
       legitimately gate on hardware ISA capability, so a leg gated on the descriptor it claims about
       (without an independent hardware-floor claim) is not refused by this reader;
     - [Verdict.gated] / [Verdict.gated_*] claims (this reader governs [Verdict.leg] and
-      [Verdict.sub_leg] legs; population-reading gates on both forms are checked by {!gate_census}).
-*)
+      [Verdict.sub_leg] legs; population-reading gates on both forms are checked by
+      {!val-gate_census}). *)
 
 type leg_gate_call = {
   leg_call_form : string;

@@ -412,8 +412,8 @@ let backend_env_var = "OCANNL_BACKEND"
     stanza may carry several dependency fields and an action runs under exactly one of them, so a
     declaration in a neighbouring field reruns nothing that matters while reading, to a whole-stanza
     search, as a declaration (Codex P2, round 3). Recursion is through the dependency forms only —
-    the same shapes {!declared_config_paths} descends — so an [(env_var …)] appearing somewhere that
-    is not a dependency at all is not mistaken for one. *)
+    the same shapes {!val-declared_config_paths} descends — so an [(env_var …)] appearing somewhere
+    that is not a dependency at all is not mistaken for one. *)
 let declares_env_var args name =
   let rec collect sexp =
     match sexp with
@@ -972,14 +972,14 @@ type site = {
   name : string;
   declares_config : bool;
       (** whether the deps depend on any config file at all; WHICH one had to be named is
-          {!declared_config_paths}, since only the caller knows where configs exist *)
+          {!val-declared_config_paths}, since only the caller knows where configs exist *)
   declared_config_paths : string list;
   declared_ambient_paths : string list;
       (** the [ocannl_ambient] files the same deps depend on, as written (gh-ocannl-1149) *)
   depends_on_universe : bool;  (** whether the same deps include [(universe)] (gh-ocannl-1149) *)
   isolating_sandbox : bool;
-      (** whether the same deps run the action in a sandbox that ISOLATES it: {!isolating_sandbox}
-          (gh-ocannl-1359) *)
+      (** whether the same deps run the action in a sandbox that ISOLATES it:
+          {!val-isolating_sandbox} (gh-ocannl-1359) *)
   declares_backend : bool;
       (** whether THE DEPS THIS SITE RUNS UNDER declare [(env_var OCANNL_BACKEND)] — read from the
           same field as {!declares_config}, and for the same reason. A stanza can carry dependency
@@ -2951,7 +2951,7 @@ type stanza_programs = {
   programs : program list;  (** one per name, in [(names …)] order *)
 }
 
-(** The stanza heads that declare programs, which {!stanza_programs} answers for. *)
+(** The stanza heads that declare programs, which {!val-stanza_programs} answers for. *)
 let program_heads = [ "test"; "tests"; "executable"; "executables" ]
 
 (** The programs a [(test)], [(tests)], [(executable)] or [(executables)] stanza declares, or [None]

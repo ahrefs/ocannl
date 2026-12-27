@@ -72,7 +72,7 @@ val census_delta : (unit -> 'a) -> 'a * census_delta
     the call. *)
 
 val census_delta_exn : (unit -> 'a) -> ('a, exn) Base.Result.t * census_delta
-(** Like {!census_delta}, capturing any exception raised by [f ()] as [Error exn] so a raising
+(** Like {!val-census_delta}, capturing any exception raised by [f ()] as [Error exn] so a raising
     path's context release balance can be asserted. *)
 
 val is_balanced : census_delta -> bool

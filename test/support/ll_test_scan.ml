@@ -4,13 +4,13 @@ open Base
     same-named foreign constructor is conservatively counted. Expressions and patterns are separate:
     one record construction or one recursive binding inspecting at least two distinct IR
     constructors warrants the harness. Quoted fixtures and comments are not AST nodes. Adoption is
-    linking the harness AND calling into its IR surface ({!surface}); linking it for an operand
-    helper alone adopts nothing (gh-ocannl-1052). In {!surface}, exported module bindings come only
-    from top-level [module], [module rec], and [include] of an earlier harness module, never from
-    [open] (see {!surface} for the closed set of recognised forms and deliberate exclusions). This
-    does not ban test-specific match arms. For selected sources, the owning stanza's direct library
-    names and the source's own positive arm conditions can earn the link. The other arms are checked
-    with their own conditions.
+    linking the harness AND calling into its IR surface ({!val-surface}); linking it for an operand
+    helper alone adopts nothing (gh-ocannl-1052). In {!val-surface}, exported module bindings come
+    only from top-level [module], [module rec], and [include] of an earlier harness module, never
+    from [open] (see {!val-surface} for the closed set of recognised forms and deliberate
+    exclusions). This does not ban test-specific match arms. For selected sources, the owning
+    stanza's direct library names and the source's own positive arm conditions can earn the link.
+    The other arms are checked with their own conditions.
 
     Beside that refusing census, a census-only column counts private traversals of [Assignments.t]
     ({!assignments_census}), by the constructors recursive in that type's own declaration: one such
@@ -133,7 +133,7 @@ class virtual scoped (surface : surface) =
     method! ident env { txt; _ } = self#use (resolve surface env txt)
 
     method included (_ : string) = ()
-    (** Called for each top-level [include] of a harness module, in order with {!define}. *)
+    (** Called for each top-level [include] of a harness module, in order with [define]. *)
 
     method! opened ~top ~include_ env denoted =
       (match denoted with

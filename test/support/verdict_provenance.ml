@@ -25,8 +25,8 @@
       binding three references away, while a guard in a different scope covers nothing;
     - a constant, when the value is one, so that [if all then true else true] is a constant and
       [if all then true else false] is [all];
-    - a {!closure}, when the value is a function: its parameters, the value it returns in terms of
-      them, and the claims its body fires in terms of them. Applying a closure substitutes the
+    - a {!type-closure}, when the value is a function: its parameters, the value it returns in terms
+      of them, and the claims its body fires in terms of them. Applying a closure substitutes the
       actual arguments -- Boolean parameters by the argument's provenance, population parameters by
       the argument's identity, a destructured parameter by the matching component -- so a wrapper, a
       helper, a partially applied native claim and a [function]-case are the same mechanism.
@@ -38,7 +38,7 @@
     are two populations, which is what keeps a witness from vouching for a shadowed collection
     without any sealing rule.
 
-    The consumer of all this is {!claims}: every [Verdict] claim the structure fires, with the
+    The consumer of all this is {!val-claims}: every [Verdict] claim the structure fires, with the
     sources its value can rest on and who wrote each. *)
 
 open Base

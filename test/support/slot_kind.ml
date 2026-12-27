@@ -980,8 +980,8 @@ let dune_files ?(workspace_root = true) ~root () =
 
 (** Every stanza reading the configuration -- declaring [(env_var OCANNL_BACKEND)], or neither it
     nor a marker -- whose nearest configuration is not one the runner resolves (gh-ocannl-1249): a
-    refusal each. Shared by {!refusals} and, failing closed, by {!answer} (Codex review round 5 on
-    staging#1318). [config_files] are the repository-relative paths of the [ocannl_config] files
+    refusal each. Shared by {!refusals} and, failing closed, by {!val-answer} (Codex review round 5
+    on staging#1318). [config_files] are the repository-relative paths of the [ocannl_config] files
     present in the tree. *)
 let unresolved_readers ~config_files ~stanzas dune_files =
   let paths = List.map dune_files ~f:(fun (dir, content) -> (join dir "dune", content)) in
@@ -1297,10 +1297,10 @@ let answer ?(getenv = Stdlib.Sys.getenv_opt) ?(config_free = config_free_aliases
                   Reaches { named; reads_config })))
 
 (** The [ocannl_config] files checked into the tree [dune_files] was read from, as the run-time
-    resolver hands them to {!answer}: the one in each directory holding a dune file, or above one,
-    below [root]. A configuration only a [chdir] reaches, in a directory with no dune file at or
-    below it, is not seen, so a reader there reads as having nothing in reach: the loud direction.
-*)
+    resolver hands them to {!val-answer}: the one in each directory holding a dune file, or above
+    one, below [root]. A configuration only a [chdir] reaches, in a directory with no dune file at
+    or below it, is not seen, so a reader there reads as having nothing in reach: the loud
+    direction. *)
 let config_files_of ~root dune_files =
   let rec ancestors dir =
     if String.is_empty dir then []
