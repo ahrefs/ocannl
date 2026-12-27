@@ -40,7 +40,8 @@ let power_int source =
   let open! TDSL.O in
     let w =
       (TDSL.param ?more_label:None ?value:None ?values:None
-         ?param_init:(Some (NTDSL.pointpow (Float.of_int 2) source)) "w") () in
+         ?param_init:(Some (NTDSL.pointpow (Stdlib.Float.of_int 2) source))
+         "w") () in
     w
 let power_float source =
   let open! TDSL.O in
@@ -90,7 +91,7 @@ let number_float x =
 let number_int n =
   let open! TDSL.O in
     let w =
-      (TDSL.param ?more_label:None ?value:(Some (Float.of_int n))
+      (TDSL.param ?more_label:None ?value:(Some (Stdlib.Float.of_int n))
          ?values:None ?param_init:None "w") () in
     w
 let number_nested source x =
@@ -104,7 +105,7 @@ let number_let_local =
     fun n () ->
       let w =
         (TDSL.param ?more_label:None
-           ?value:(Some (Float.of_int (let n = 3 in n))) ?values:None
+           ?value:(Some (Stdlib.Float.of_int (let n = 3 in n))) ?values:None
            ?param_init:None "w") () in
       let __ocannl_body x =
         let n = Int.succ n in
@@ -122,7 +123,7 @@ let number_object_local =
       let w =
         (TDSL.param ?more_label:None
            ?value:(Some
-                     (Float.of_int
+                     (Stdlib.Float.of_int
                         (object (n) method base = 3 method value = n#base end)#value))
            ?values:None ?param_init:None "w") () in
       let __ocannl_body x =
@@ -141,7 +142,7 @@ let number_object_field =
       let w =
         ((TDSL.param ?more_label:None
             ?value:(Some
-                      (Float.of_int
+                      (Stdlib.Float.of_int
                          (let selected = ref 0 in
                           let field =
                             (object
@@ -181,7 +182,7 @@ let number_inherited_alias =
       let w =
         ((TDSL.param ?more_label:None
             ?value:(Some
-                      (Float.of_int
+                      (Stdlib.Float.of_int
                          (object
                             inherit  alias_parent as parent
                             method! value = 97

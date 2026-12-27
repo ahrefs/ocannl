@@ -100,7 +100,7 @@ let field_in_nested =
       let __ocannl_body x =
         let g n y = (+) ?label:(Some ["g"]) y b in
         Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-          (fun () -> g (TDSL.number (Float.of_int 3)) x) in
+          (fun () -> g (TDSL.number (Stdlib.Float.of_int 3)) x) in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.closure ~name:"field_in_nested" ~arity:1
           (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -784,8 +784,10 @@ let number_default_earlier_param =
     fun () ->
       let w =
         (TDSL.param ?more_label:None
-           ?value:(Some (Float.of_int ((fun n ?(scale= n) () -> scale) 2 ())))
-           ?values:None ?param_init:None "w") () in
+           ?value:(Some
+                     (Stdlib.Float.of_int
+                        ((fun n ?(scale= n) () -> scale) 2 ()))) ?values:None
+           ?param_init:None "w") () in
       let __ocannl_body x =
         let n = 3 in
         (+) ?label:(Some ["number_default_earlier_param"])
@@ -821,7 +823,7 @@ let number_guard_case_param =
       let w =
         (TDSL.param ?more_label:None
            ?value:(Some
-                     (Float.of_int
+                     (Stdlib.Float.of_int
                         (match Some 2 with | Some n when n > 0 -> n | _ -> 1)))
            ?values:None ?param_init:None "w") () in
       let __ocannl_body x =

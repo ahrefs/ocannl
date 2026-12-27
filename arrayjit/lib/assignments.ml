@@ -208,6 +208,7 @@ let comp ?(owned = no_fragments) ?(requires = no_fragments) ?(zeroes = no_nodes)
     seed_proposals;
   }
 
+let embed_node node = comp ~embedded:(Set.singleton (module Tn) node) Noop
 let persisting nodes c = { c with persists = Set.union c.persists (Set.of_list (module Tn) nodes) }
 
 let with_requests reqs c =

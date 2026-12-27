@@ -493,6 +493,7 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/ppx/dune                            @runtest-test_ppx_name_conflict-ppx
   test/ppx/dune                            @runtest-test_ppx_op-ppx
   test/ppx/dune                            @runtest-test_raw_accum-ppx
+  test/ppx/dune                            @runtest-test_shadowed_helpers-ppx
   test/training/dune                       @runtest
   test/training/dune                       @runtest-env_spelling_gate
   test/training/dune                       @slow

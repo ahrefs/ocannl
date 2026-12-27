@@ -401,3 +401,34 @@ let () =
   p "projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0)"
     (Float.equal nr_extra 30.0);
   p "projection callback evaluates non-ident ~projections once (1)" (Int.equal nr_calls 1)
+
+(* Wrapped array operands evaluate their conditions when the projection assignment is built. *)
+let () =
+  Tensor.unsafe_reinitialize ();
+  let a = mk_val 2.0 and b = mk_val 3.0 and c = mk_val 5.0 in
+  let evaluated = ref [] in
+  let pick operand =
+    evaluated := operand :: !evaluated;
+    true
+  in
+  let%cd binary ~t ~t1 ~t2 ~projections =
+    v =: (if pick 1 then v1 else v2) + (if pick 2 then v2 else v1) ~projections
+  in
+  let%cd ternary ~t ~t1 ~t2 ~t3 ~projections =
+    v
+    =: fma
+         (if pick 1 then v1 else v2)
+         (if pick 2 then v2 else v3)
+         (if pick 3 then v3 else v1)
+         ~projections
+  in
+  let binary_grad ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let ternary_grad ~t:_ ~g:_ ~t1:_ ~t2:_ ~t3:_ ~projections:_ = Ir.Assignments.empty_comp in
+  ignore (Tensor.binop ~op_asn:binary ~grad_asn:binary_grad ~grad_spec:Tensor.Prohibit_grad a b ());
+  p "binary projection operands evaluate once from right to left"
+    (Poly.equal (List.rev !evaluated) [ 2; 1 ]);
+  evaluated := [];
+  ignore
+    (Tensor.ternop ~op_asn:ternary ~grad_asn:ternary_grad ~grad_spec:Tensor.Prohibit_grad a b c ());
+  p "ternary projection operands evaluate once from right to left"
+    (Poly.equal (List.rev !evaluated) [ 3; 2; 1 ])

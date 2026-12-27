@@ -1,0 +1,2 @@
+%op integer scalar and vector literals evaluate to [4; 5]: true
+%cd commented assignment copies the value 8: true

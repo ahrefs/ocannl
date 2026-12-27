@@ -164,6 +164,10 @@ val comp :
 (** The computation constructor; [owned], [requires], [zeroes], [accumulates], [accumulation_runs],
     [persists], [placement_requests] and [seed_proposals] default to empty. *)
 
+val embed_node : Tnode.t -> comp
+(** [embed_node node] records a node as embedded without adding an assignment, for an inline tensor
+    declaration in a [%cd] operand. *)
+
 val persisting : Tnode.t list -> comp -> comp
 (** [persisting nodes c] adds [nodes] to [c]'s {!field-persists}: the writes [c] makes to them are
     meant to last, as a hand-written [%cd] optimizer step's are. *)
