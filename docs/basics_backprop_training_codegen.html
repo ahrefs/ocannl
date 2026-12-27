@@ -1760,8 +1760,6 @@ let%op learning_rate =
   0.1 *. ((2 *. !..steps) - !@step_n) /. !..steps in
 (* Use the default backend (C compiler, CPU). *)
 let ctx = Context.auto () in
-(* Don't inline learning rate so we can debug its value. *)
-Train.set_materialized learning_rate.value;
 let sgd =
   Train.sgd_update ~learning_rate ~weight_decay scalar_loss in
 let ctx =
@@ -1769,6 +1767,7 @@ let ctx =
 (* Combine forward, backward passes with parameter updates. *)
 let ctx, sgd_routine =
   Train.to_routine ctx bindings
+    ~requests:[ (learning_rate.value, Materialize); (learning_rate.value, Observe) ]
     (Asgns.sequence [ update; sgd ])
 in
 &lt;/code&gt;&lt;/pre&gt;

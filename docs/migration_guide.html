@@ -664,15 +664,15 @@ with Per-Step Data</h4>
 <span id="cb18-8"><a href="#cb18-8" aria-hidden="true" tabindex="-1"></a>  </span>
 <span id="cb18-9"><a href="#cb18-9" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Dynamic learning rate that decreases over time *)</span></span>
 <span id="cb18-10"><a href="#cb18-10" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%op learning_rate = <span class="fl">0.1</span> *. (<span class="fl">1.0</span> - (!@step_n /. !..steps)) <span class="kw">in</span></span>
-<span id="cb18-11"><a href="#cb18-11" aria-hidden="true" tabindex="-1"></a>  Train.set_materialized learning_rate.value;</span>
-<span id="cb18-12"><a href="#cb18-12" aria-hidden="true" tabindex="-1"></a>  </span>
-<span id="cb18-13"><a href="#cb18-13" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Compile with dynamic learning rate *)</span></span>
-<span id="cb18-14"><a href="#cb18-14" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> update = Train.grad_update loss <span class="kw">in</span></span>
-<span id="cb18-15"><a href="#cb18-15" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> sgd = Train.sgd_update ~learning_rate loss <span class="kw">in</span></span>
-<span id="cb18-16"><a href="#cb18-16" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> ctx = Train.init_params ctx bindings loss <span class="kw">in</span></span>
-<span id="cb18-17"><a href="#cb18-17" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Value access is context-mediated (gh-ocannl-333): read/write through the post-compile</span></span>
-<span id="cb18-18"><a href="#cb18-18" aria-hidden="true" tabindex="-1"></a><span class="co">     context that [to_routine] returns (also available as [routine.Context.context]). *)</span></span>
-<span id="cb18-19"><a href="#cb18-19" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> ctx, routine = Train.to_routine ctx bindings </span>
+<span id="cb18-11"><a href="#cb18-11" aria-hidden="true" tabindex="-1"></a>  </span>
+<span id="cb18-12"><a href="#cb18-12" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Compile with dynamic learning rate *)</span></span>
+<span id="cb18-13"><a href="#cb18-13" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> update = Train.grad_update loss <span class="kw">in</span></span>
+<span id="cb18-14"><a href="#cb18-14" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> sgd = Train.sgd_update ~learning_rate loss <span class="kw">in</span></span>
+<span id="cb18-15"><a href="#cb18-15" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> ctx = Train.init_params ctx bindings loss <span class="kw">in</span></span>
+<span id="cb18-16"><a href="#cb18-16" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Value access is context-mediated (gh-ocannl-333): read/write through the post-compile</span></span>
+<span id="cb18-17"><a href="#cb18-17" aria-hidden="true" tabindex="-1"></a><span class="co">     context that [to_routine] returns (also available as [routine.Context.context]). *)</span></span>
+<span id="cb18-18"><a href="#cb18-18" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> ctx, routine = Train.to_routine ctx bindings</span>
+<span id="cb18-19"><a href="#cb18-19" aria-hidden="true" tabindex="-1"></a>    ~requests:[ (learning_rate.value, Materialize); (learning_rate.value, Observe) ]</span>
 <span id="cb18-20"><a href="#cb18-20" aria-hidden="true" tabindex="-1"></a>    (Asgns.sequence [update; sgd]) <span class="kw">in</span></span>
 <span id="cb18-21"><a href="#cb18-21" aria-hidden="true" tabindex="-1"></a>  </span>
 <span id="cb18-22"><a href="#cb18-22" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Get reference to step counter *)</span></span>
@@ -758,20 +758,17 @@ with Per-Step Data</h4>
 <span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>        output <span class="op">=</span> model(test_input)</span>
 <span id="cb21-5"><a href="#cb21-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> output.numpy()</span></code></pre></div>
 <p><strong>OCANNL:</strong></p>
-<div class="sourceCode" id="cb22"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> inference ctx model =</span>
-<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Define inference computation - use %cd to avoid initialization *)</span></span>
-<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%cd <span class="dt">output</span> = model { test_input } <span class="kw">in</span></span>
-<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a>  Train.set_materialized <span class="dt">output</span>.value;</span>
+<div class="sourceCode" id="cb22"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> inference ctx model test_input =</span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%op <span class="dt">output</span> = model test_input <span class="kw">in</span></span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Train.forward requests a readable, stored result for output. *)</span></span>
+<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> ctx, routine = Context.compile ctx (Train.forward <span class="dt">output</span>) IDX.empty <span class="kw">in</span></span>
 <span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a>  </span>
-<span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Compile inference routine; value access goes through the returned context. *)</span></span>
-<span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> ctx, routine = Context.compile ctx <span class="dt">output</span> IDX.empty <span class="kw">in</span></span>
-<span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a>  </span>
-<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> input_data -&gt;</span>
-<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a>    <span class="co">(* Run inference: write the input on-device, run, read the output back on demand. *)</span></span>
-<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">ignore</span> (Context.set_values ctx test_input.value input_data : Context.t);</span>
-<span id="cb22-12"><a href="#cb22-12" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> ctx = Context.run ctx routine <span class="kw">in</span></span>
-<span id="cb22-13"><a href="#cb22-13" aria-hidden="true" tabindex="-1"></a>    <span class="co">(* Flattened (unpadded) values via an on-demand device-to-host transfer (gh-ocannl-333): *)</span></span>
-<span id="cb22-14"><a href="#cb22-14" aria-hidden="true" tabindex="-1"></a>    Context.get_values ctx <span class="dt">output</span>.value</span></code></pre></div>
+<span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> input_data -&gt;</span>
+<span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">(* Run inference: write the input on-device, run, read the output back on demand. *)</span></span>
+<span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> ctx = Context.set_values ctx test_input.value input_data <span class="kw">in</span></span>
+<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> ctx = Context.run ctx routine <span class="kw">in</span></span>
+<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a>    <span class="co">(* Flattened (unpadded) values via an on-demand device-to-host transfer (gh-ocannl-333): *)</span></span>
+<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a>    Context.get_values ctx <span class="dt">output</span>.value</span></code></pre></div>
 <h3 id="key-api-functions">Key API Functions</h3>
 <ul>
 <li><strong><code>Context.auto ()</code></strong>: Automatically selects
@@ -835,7 +832,7 @@ autograd/<strong>init</strong>.py</a>):</p>
 <span id="cb24-7"><a href="#cb24-7" aria-hidden="true" tabindex="-1"></a>    <span class="co"># 2. Set output gradient to grad_tensors (default 1.0)</span></span>
 <span id="cb24-8"><a href="#cb24-8" aria-hidden="true" tabindex="-1"></a>    <span class="co"># 3. Walk computation graph backwards accumulating gradients</span></span></code></pre></div>
 <p><strong>OCANNL</strong> (simplified from train.ml):
-<code>ocaml doc-adapted=lib/train.ml let grad_update ?(setup_for_parallel = false) loss =   set_materialized loss.Tensor.value;   (* This just builds a computation graph, doesn&#39;t execute *)   [%cd     loss.forward;           (* Run forward pass *)     loss.zero_grads;        (* Zero all parameter gradients *)     loss.grad =: 1;         (* Set output gradient to 1 *)     loss.backprop]          (* Run backpropagation *)</code></p>
+<code>ocaml doc-adapted=lib/train.ml let grad_update ?(setup_for_parallel = false) loss =   let requests =     [ (loss.Tensor.value, Ir.Tnode.Materialize); (loss.Tensor.value, Ir.Tnode.Observe) ]   in   let comp =     [%cd       loss.forward;           (* Run forward pass *)       loss.zero_grads;        (* Zero all parameter gradients *)       loss.grad =: 1;         (* Set output gradient to 1 *)       loss.backprop]          (* Run backpropagation *)   in   Ir.Assignments.with_requests requests comp</code></p>
 <p>Key difference: PyTorch executes immediately, OCANNL returns a
 computation description to compile.</p>
 <h3 id="sgd-optimizer">SGD Optimizer</h3>
@@ -872,20 +869,24 @@ optim/sgd.py</a>):</p>
 <span id="cb25-29"><a href="#cb25-29" aria-hidden="true" tabindex="-1"></a>            <span class="co"># Update parameters</span></span>
 <span id="cb25-30"><a href="#cb25-30" aria-hidden="true" tabindex="-1"></a>            p.add_(d_p, alpha<span class="op">=-</span>lr)</span></code></pre></div>
 <p><strong>OCANNL</strong> (simplified from train.ml): ```ocaml
-doc-adapted=lib/train.ml let sgd_one ~learning_rate ?(momentum = 0.0)
-?(weight_decay = 0.0) ?(nesterov = false) p = (* Again, just building
-computation graph *) [%cd { sgd_delta } =: p.grad + (!.weight_decay
-<em>. p); if Float.(momentum &gt; 0.0) then ( { sgd_momentum } =:
-(!.momentum </em>. sgd_momentum) + sgd_delta; if nesterov then sgd_delta
-=+ !.momentum <em>. sgd_momentum else sgd_delta =: sgd_momentum); p =-
-learning_rate </em> sgd_delta]</p>
+doc-adapted=lib/train.ml doc-check=optimizer_updates open Base open
+Ocannl.Nn_blocks.DSL_modules module Asgns = Ir.Assignments</p>
+<p>let sgd_one ~learning_rate ?(momentum = 0.0) ?(weight_decay = 0.0)
+?(nesterov = false) p = let velocity = Tensor.zero_valid_term
+~zero_valid:true ~label:[ “velocity” ] () in let update = [%cd {
+sgd_delta } =: p.grad + (!.weight_decay <em>. p); if Float.(momentum
+&gt; 0.0) then ( velocity =: (!.momentum </em>. velocity) + sgd_delta;
+if nesterov then sgd_delta =+ !.momentum <em>. velocity else sgd_delta
+=: velocity); p =- learning_rate </em> sgd_delta ~logic:“.”] in if
+Float.(momentum &gt; 0.0) then Asgns.with_requests [
+(velocity.Tensor.value, Ir.Tnode.Observe) ] update else update</p>
 <p>let sgd_update ~learning_rate ?momentum ?weight_decay ?nesterov loss
 = (* Apply sgd_one to the parameters the loss trains: those of
 [loss.params] whose gradient the backprop code writes (so e.g. a
 backbone frozen behind [stop_gradient] takes no step) <em>) let f =
 sgd_one ~learning_rate ?momentum ?weight_decay ?nesterov in Set.to_list
-(trainable_params loss) |&gt; List.map ~f |&gt; Asgns.sequence (</em>
-Combine into single computation *)</p>
+(Ocannl.Train.trainable_params loss) |&gt; List.map ~f |&gt;
+Asgns.sequence (</em> Combine into single computation *)</p>
 <pre><code>
 The math is identical! The difference is compilation vs eager execution.
 
@@ -914,21 +915,15 @@ optimizer.step()             # Updates parameters</code></pre>
 Functions</h3>
 <p>Since <code>Train</code> is just convenience functions, you can
 easily write your own:</p>
-<p><strong>Custom optimizer example:</strong></p>
-<div class="sourceCode" id="cb28"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Adam optimizer - not in Train module but easy to add *)</span></span>
-<span id="cb28-2"><a href="#cb28-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> adam_update ~learning_rate ~beta1 ~beta2 ~epsilon loss =</span>
-<span id="cb28-3"><a href="#cb28-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> adam_one p =</span>
-<span id="cb28-4"><a href="#cb28-4" aria-hidden="true" tabindex="-1"></a>    [%cd</span>
-<span id="cb28-5"><a href="#cb28-5" aria-hidden="true" tabindex="-1"></a>      <span class="co">(* First moment estimate *)</span></span>
-<span id="cb28-6"><a href="#cb28-6" aria-hidden="true" tabindex="-1"></a>      { m } =: (!.beta1 *. m) + ((<span class="fl">1.0</span> - !.beta1) *. p.grad);</span>
-<span id="cb28-7"><a href="#cb28-7" aria-hidden="true" tabindex="-1"></a>      <span class="co">(* Second moment estimate *)</span>  </span>
-<span id="cb28-8"><a href="#cb28-8" aria-hidden="true" tabindex="-1"></a>      { v } =: (!.beta2 *. v) + ((<span class="fl">1.0</span> - !.beta2) *. (p.grad *. p.grad));</span>
-<span id="cb28-9"><a href="#cb28-9" aria-hidden="true" tabindex="-1"></a>      <span class="co">(* Bias correction and update *)</span></span>
-<span id="cb28-10"><a href="#cb28-10" aria-hidden="true" tabindex="-1"></a>      p =- learning_rate * (m / (<span class="dt">sqrt</span> v + !.epsilon))]</span>
-<span id="cb28-11"><a href="#cb28-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span>
-<span id="cb28-12"><a href="#cb28-12" aria-hidden="true" tabindex="-1"></a>  <span class="dt">Set</span>.to_list loss.Tensor.params </span>
-<span id="cb28-13"><a href="#cb28-13" aria-hidden="true" tabindex="-1"></a>  |&gt; <span class="dt">List</span>.map ~f:adam_one</span>
-<span id="cb28-14"><a href="#cb28-14" aria-hidden="true" tabindex="-1"></a>  |&gt; Asgns.sequence</span></code></pre></div>
+<p><strong>Custom optimizer example</strong></p>
+<p>A routine that reads its moments before updating them keeps them on
+the device across steps. <code>Checkpoint.training_state</code>
+discovers them automatically. To let <code>Checkpoint.save</code> read
+them, bind the moments outside <code>%cd</code> and attach
+<code>Observe</code> to the update. Otherwise the first save can fail
+even after many successful steps. Here is a simplified Adam update
+without bias correction.</p>
+<p><code>ocaml doc-check=optimizer_updates let adam_update ~learning_rate ~beta1 ~beta2 ~epsilon loss =   let adam_one p =     let first_moment = Tensor.zero_valid_term ~zero_valid:true ~label:[ &quot;first_moment&quot; ] () in     let second_moment = Tensor.zero_valid_term ~zero_valid:true ~label:[ &quot;second_moment&quot; ] () in     let update =       [%cd         { g } =: p.grad;         first_moment =: (!.beta1 *. first_moment) + ((1.0 - !.beta1) *. g);         second_moment =: (!.beta2 *. second_moment) + ((1.0 - !.beta2) *. (g *. g));         p =- learning_rate * (first_moment /. (sqrt second_moment + !.epsilon)) ~logic:&quot;.&quot;]     in     Asgns.with_requests       [ (first_moment.Tensor.value, Ir.Tnode.Observe);         (second_moment.Tensor.value, Ir.Tnode.Observe) ]       update   in   Set.to_list (Ocannl.Train.trainable_params loss)   |&gt; List.map ~f:adam_one   |&gt; Asgns.sequence</code></p>
 <h3 id="key-insights">Key Insights</h3>
 <ol type="1">
 <li><strong>No magic</strong>: <code>Train</code> functions are just
@@ -1004,13 +999,13 @@ with <code>~train_step</code> to split the randomness key</li>
 </ul></li>
 </ol>
 <p><strong>Example:</strong></p>
-<div class="sourceCode" id="cb29"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Parameter init - happens once, deterministic is fine *)</span></span>
-<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a>{ w = uniform () }</span>
-<span id="cb29-3"><a href="#cb29-3" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb29-4"><a href="#cb29-4" aria-hidden="true" tabindex="-1"></a><span class="co">(* Training randomness - needs train_step for proper key splitting: the step counter as a tensor,</span></span>
-<span id="cb29-5"><a href="#cb29-5" aria-hidden="true" tabindex="-1"></a><span class="co">   e.g. ~train_step:(Some !@step_n); None for evaluation *)</span></span>
-<span id="cb29-6"><a href="#cb29-6" aria-hidden="true" tabindex="-1"></a>dropout ~rate:<span class="fl">0.5</span> () ~train_step x</span>
-<span id="cb29-7"><a href="#cb29-7" aria-hidden="true" tabindex="-1"></a><span class="co">(* internally uses: uniform_at train_step *)</span></span></code></pre></div>
+<div class="sourceCode" id="cb28"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Parameter init - happens once, deterministic is fine *)</span></span>
+<span id="cb28-2"><a href="#cb28-2" aria-hidden="true" tabindex="-1"></a>{ w = uniform () }</span>
+<span id="cb28-3"><a href="#cb28-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb28-4"><a href="#cb28-4" aria-hidden="true" tabindex="-1"></a><span class="co">(* Training randomness - needs train_step for proper key splitting: the step counter as a tensor,</span></span>
+<span id="cb28-5"><a href="#cb28-5" aria-hidden="true" tabindex="-1"></a><span class="co">   e.g. ~train_step:(Some !@step_n); None for evaluation *)</span></span>
+<span id="cb28-6"><a href="#cb28-6" aria-hidden="true" tabindex="-1"></a>dropout ~rate:<span class="fl">0.5</span> () ~train_step x</span>
+<span id="cb28-7"><a href="#cb28-7" aria-hidden="true" tabindex="-1"></a><span class="co">(* internally uses: uniform_at train_step *)</span></span></code></pre></div>
 <h2 id="further-resources">Further Resources</h2>
 <ul>
 <li><a href="../dev/neural_nets_lib/Ocannl/Shape/index.html">Shape

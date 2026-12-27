@@ -823,8 +823,15 @@ persistent: <code>Train.sgd_update ~momentum</code> writes
 (the first step reads allocation’s zero, which <code>zero_valid</code>
 declares correct; see <em><code>%cd</code> state that starts from
 zero</em> below), and the buffer carries the velocity from one step to
-the next. Forcing such a node virtual
-(e.g. <code>Train.set_virtual</code>) is refused at compilation.</p>
+the next. Forcing such a node virtual with
+<code>~requests:[ (tn, Require_virtual) ]</code> is refused at
+compilation.</p>
+<p>Persistence between steps does not grant host access. To save a
+hand-written moment with <code>Checkpoint.save</code>, request
+<code>Observe</code> on its producing computation. The <a href="migration_guide.md#writing-your-own-training-functions">optimizer
+examples</a> bind each moment outside <code>%cd</code> so its node is
+available for the request. Library SGD supplies this request for its
+momentum buffer.</p>
 <p>Advanced note: when a <code>~projections</code> parameter is in scope
 but no assignment-specific <code>~projections</code> argument is given –
 the typical case in <code>tensor/operation.ml</code> – the actual
