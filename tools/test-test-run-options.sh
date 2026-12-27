@@ -3233,6 +3233,12 @@ pp_src=${SRC%/*}/prepush-rewrite.sh
   harness_abandon "prepush-rewrite.sh is not staged beside $SRC; cannot cut leg 98 mutants"
   return
 }
+if [ -n "$subject_rev" ]; then
+  harness_git -C "$HERE" cat-file blob "${subject_commit}:tools/merge-build-check.sh" \
+    >"$repeat_root/tools/merge-build-check.sh" || { harness_abandon "cannot stage the revision's merge build"; return; }
+else
+  cp "$HERE/merge-build-check.sh" "$repeat_root/tools/" || { harness_abandon "cannot stage the merge build"; return; }
+fi
 pp_label="prepush: affected's list without slow-/train- reaches dune as run's; --list prints it"
 pp_refuse_label="prepush: usage errors, a cross-cutting or incomplete verdict and an unknown line run nothing"
 pp_verdict_label="prepush: the verdict is affected's trailer, not its prose; without one nothing runs"
@@ -3537,6 +3543,76 @@ pp_tier_check() {
 pp_tier_check
 if [ -z "$pp_tier_detail" ]; then report 0 "prepush --referenced-only: run/list/start filter the first tier and label its scope";
 else report 1 "prepush --referenced-only: run/list/start filter the first tier and label its scope" "$pp_tier_detail"; fi
+
+pp_limit_checks() {
+  local limit over tier count mode tag rc label expected wait_rc
+  local pp_out=$TMP/pp-limit-affected.out pp_err=$TMP/pp-limit-affected.err
+  local pp_tier_full_out=$TMP/pp-limit-full.out pp_tier_fixture
+  limit=$(awk -F= '$1 == "TESTS_MAX" {print $2}' "$repeat_root/tools/merge-build-check.sh")
+  if ! [ "$limit" -gt 0 ]; then harness_abandon "cannot read the fixture's TESTS_MAX"; return; fi
+  over=$((limit + 1))
+  printf '%s\n' 'affected: verdict=ok' >"$pp_err"
+  for tier in plain referenced-only; do
+    local tier_opts=()
+    pp_tier_fixture=0
+    if [ "$tier" = referenced-only ]; then
+      tier_opts=(--referenced-only)
+      pp_tier_fixture=1
+    fi
+    for count in "$limit" "$over"; do
+      expected=$(awk -v n="$count" 'BEGIN {for (i = 1; i <= n; i++) print "@a/runtest-limit-" i}')
+      printf '%s\n' "$expected" '@a/slow-limit' '@b/train-limit' >"$pp_out"
+      cat "$pp_out" >"$pp_tier_full_out"
+      printf '%s\n' '@link/runtest-only' >>"$pp_tier_full_out"
+      for mode in run start list; do
+        local mode_opts=()
+        case $mode in start) mode_opts=(--start) ;; list) mode_opts=(--list) ;; esac
+        tag="pp-limit-$tier-$count-$mode"
+        pp_probe "$tag" 0 --since base ${tier_opts[@]+"${tier_opts[@]}"} ${mode_opts[@]+"${mode_opts[@]}"}
+        wait_rc=0
+        if [ "$mode" = start ] && [ -n "$argv_dir" ]; then
+          OCANNL_TOOL_TEST_RUNS="$TMP/argv-runs-$tag" "$repeat_root/tools/test-run.sh" \
+            wait --timeout 60 "$argv_dir" >"$TMP/$tag.wait" 2>&1 || wait_rc=$?
+          argv_calls=$(cat "$TMP/$tag.calls")
+        fi
+        if [ "$mode" = list ]; then
+          label="prepush $tier --list prints all $count aliases"
+          [ "$argv_rc" = 0 ] && [ "$argv_out" = "$expected" ] && [ -z "$argv_calls" ]
+        elif [ "$count" = "$over" ]; then
+          label="prepush $tier $mode refuses $count aliases before launch"
+          [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ -z "$argv_dir" ] &&
+            grep -Fq "$count kept aliases exceed the merge build's limit of $limit" <<<"$argv_err" &&
+            grep -Fq 'env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4' <<<"$argv_err" &&
+            grep -Fq 'tools/owed-run.sh record' <<<"$argv_err" &&
+            grep -Fq 'tests that exercise the change' <<<"$argv_err" &&
+            grep -Fq 'applicable slow- aliases' <<<"$argv_err" &&
+            grep -Fq 'dune build @check' <<<"$argv_err"
+        else
+          label="prepush $tier $mode runs all $count aliases"
+          [ "$argv_rc" = 0 ] && [ "$wait_rc" = 0 ] && [ "$argv_calls" = "build ${expected//$'\n'/ }" ]
+        fi
+        rc=$?
+        if [ "$rc" = 0 ] && [ -z "$(pp_left)" ]; then report 0 "$label"
+        else report 1 "$label" "exit $argv_rc; wait $wait_rc; dune argv length ${#argv_calls}; stderr: $argv_err"; fi
+      done
+    done
+  done
+}
+pp_limit_checks
+pp_merge_fixture=$repeat_root/tools/merge-build-check.sh
+if mv "$pp_merge_fixture" "$TMP/pp-merge-build.sh"; then
+  pp_probe pp-limit-missing 0 --since base
+  if [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ -z "$argv_dir" ] &&
+     grep -Fq 'cannot read a single positive decimal TESTS_MAX from tools/merge-build-check.sh' <<<"$argv_err"; then
+    report 0 "prepush refuses launch when the merge build's limit is unavailable"
+  else
+    report 1 "prepush refuses launch when the merge build's limit is unavailable" "exit $argv_rc; stderr: $argv_err"
+  fi
+  mv "$TMP/pp-merge-build.sh" "$pp_merge_fixture" || { harness_abandon "cannot restore the fixture's merge build"; return; }
+else
+  harness_abandon "cannot move the fixture's merge build"; return
+fi
+
 # Negative control: accepting the flag without passing it through must fail.
 perl -pe 's/^    pp_query --referenced-only$/    pp_query/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
 if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
