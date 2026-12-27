@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Scripted_search (neural_nets_lib.Tuner_stub.Scripted_search)</title><meta charset="utf-8"/><link rel="stylesheet" href="../../../odoc.support/odoc.css"/><meta name="generator" content="odoc 3.3.0"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><script src="../../../odoc.support/highlight.pack.js"></script><script>hljs.initHighlightingOnLoad();</script></head><body class="odoc"><nav class="odoc-nav"><a href="../index.html">Up</a> – <a href="../../../index.html">Index</a> &#x00BB; <a href="../../index.html">neural_nets_lib</a> &#x00BB; <a href="../index.html">Tuner_stub</a> &#x00BB; Scripted_search</nav><header class="odoc-preamble"><h1>Module <code><span>Tuner_stub.Scripted_search</span></code></h1></header><div class="odoc-content"><div class="odoc-spec"><div class="spec type anchored" id="type-window"><a href="#type-window" class="anchor"></a><code><span><span class="keyword">type</span> window</span></code></div></div><div class="odoc-spec"><div class="spec type anchored" id="type-record"><a href="#type-record" class="anchor"></a><code><span><span class="keyword">type</span> record</span></code></div></div><div class="odoc-spec"><div class="spec type anchored" id="type-observed"><a href="#type-observed" class="anchor"></a><code><span><span class="keyword">type</span> observed</span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-scripted"><a href="#val-scripted" class="anchor"></a><code><span><span class="keyword">val</span> scripted : 
+  <span><span class="optlabel">?settings</span>:<span><span>(string * string)</span> list</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?attempt_clock</span>:bool <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">measure</span>:<span>(<span><a href="#type-window">window</a> <span class="arrow">&#45;&gt;</span></span> float)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span>(<span>unit <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'a</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span class="type-var">'a</span> * <a href="#type-record">record</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-search"><a href="#val-search" class="anchor"></a><code><span><span class="keyword">val</span> search : 
+  <span><span class="optlabel">?settings</span>:<span><span>(string * string)</span> list</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?attempt_clock</span>:bool <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?ctx</span>:<a href="../Context/index.html#type-t">Context.t</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?cache_dir</span>:string <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?beam_width</span>:int <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?rounds</span>:int <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?log</span>:bool <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?progress</span>:bool <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tag</span>:string <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">measure</span>:<span>(<span><a href="#type-window">window</a> <span class="arrow">&#45;&gt;</span></span> float)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Ir/Assignments/index.html#type-comp">Ir.Assignments.comp</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="#type-observed">observed</a></span></code></div></div></div></body></html>
