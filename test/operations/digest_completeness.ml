@@ -2,7 +2,8 @@
 
    The search reach uses Config_key_scan's OCaml syntax walk over library .ml files. It follows
    named bindings, qualified paths and supported includes. Name resolution through open is outside
-   the walk's boundary. The seeding claim uses the same walk as the settings classification checks.
+   the walk's boundary. The seeding and transform claims use the same walk as the classification
+   checks.
 
    gh-ocannl-568 found the schedule disk cache keying on the canonical digest and the backend name
    while the numerics policy — consulted at codegen, invisible to the lowered code — was absent, so
@@ -277,6 +278,17 @@ let () =
       reached);
   p_all ~min:1 "each exempted placement-shaping or untimed-model key is still within tune's reach"
     reached_unread_exemptions ~f:(fun (key, _) -> Set.mem tune_reach key);
+  (* Seeding also reaches the presets, so [tune_reach] alone can miss a broken call from the
+     candidate transform. Check that route independently. *)
+  let transform_keys =
+    Set.of_list (module String) (external_keys [ "Autotune_transform"; "candidate_transform" ])
+  in
+  p_all "candidate_transform reaches every key read by segment_preset"
+    (external_keys [ "Autotune_replay"; "segment_preset" ])
+    ~f:(fun key ->
+      let reached = Set.mem transform_keys key in
+      if not reached then eprintf "%s is outside candidate_transform's reach\n" key;
+      reached);
   (* [include Ll_print] makes an unqualified [For_optimize.dump] type-check, but the source walk
      only follows the explicitly qualified calls across this boundary. *)
   let optimize_keys = Set.of_list (module String) (external_keys [ "Low_level"; "optimize" ]) in

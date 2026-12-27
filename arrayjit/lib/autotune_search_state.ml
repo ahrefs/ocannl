@@ -1,11 +1,11 @@
 open Base
 open Sketch_families
 open Autotune_types
-open Autotune_timing
-open Autotune_settings
-open Autotune_spec
-open Autotune_replay
-open Autotune_seeded
+include Autotune_timing
+include Autotune_settings
+include Autotune_spec
+include Autotune_replay
+include Autotune_seeded
 module Sched = Ir.Schedule
 module LL = Ir.Low_level
 module Idx = Ir.Indexing

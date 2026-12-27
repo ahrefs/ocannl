@@ -702,6 +702,7 @@ let raw_entries =
         "[scanner-refusal:3a04e06161978f8255007c739f6806a5] Autotune.tune's";
         "[scanner-refusal:d011313dec8b9e6e53f58ce97ef08a66] Autotune.tune's";
         "[scanner-refusal:12aa84c890c2e9d7e1f3bdca30397d4e] placement-shaping or untimed-model";
+        "[scanner-refusal:7297a8d9e0c0564a68b0318e110b1f65] candidate_transform";
         "[scanner-refusal:b0486cb243a3c4067c1d7b335fd160c6] Low_level.optimize";
         "[scanner-refusal:55743888dd2a4a2234ee1d3f031ea47e] meets its source-count";
         "[scanner-refusal:5e2800ca22fd1c7629755f638e39e542] is classified code-borne";

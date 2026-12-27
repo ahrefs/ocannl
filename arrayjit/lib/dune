@@ -462,6 +462,7 @@
   sketch_families)
  ; Private: outside the library [Autotune.seeded_memo] stays abstract under every path, and
  ; the modules included behind [Sketch_families] keep their inter-file helpers internal.
+ ; Search state and candidate transforms are internal to [Autotune.Make].
  (private_modules
   seeded_memo
   sketch_sites

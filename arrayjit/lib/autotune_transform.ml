@@ -1,16 +1,16 @@
 open Base
-open Sketch_families
-open Autotune_timing
-open Autotune_sites
-open Autotune_spec
-open Autotune_replay
 
-open struct
-  module Sched = Ir.Schedule
-  module LL = Ir.Low_level
-  module Outcome = Ir.Schedule_outcome
-  module SC = Ir.Schedule_cache
-end
+(* Keep the same paths to settings readers as in [Autotune]. Config_key_scan follows includes and
+   top-level aliases. The interface hides these implementation dependencies. *)
+include Sketch_families
+include Autotune_timing
+include Autotune_sites
+include Autotune_spec
+include Autotune_replay
+module Sched = Ir.Schedule
+module LL = Ir.Low_level
+module Outcome = Ir.Schedule_outcome
+module SC = Ir.Schedule_cache
 
 let flat_schedule = function
   | Whole_saved saved -> saved
