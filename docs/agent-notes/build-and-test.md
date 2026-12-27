@@ -5126,7 +5126,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     writable directory or an existing regular file is written; symlinks, directories, FIFOs,
     devices, sockets, and descriptor paths (`-`, `/dev/fd/...`, `/proc/.../fd/...`) refuse with exit
     2 and leave the destination untouched. On an `INCOMPLETE` verdict (exit 3, `UNMAPPED` path) the
-    file is not written so an incomplete tier cannot read as a complete one. Each `slow-` alias
+    file is not written so an incomplete tier cannot read as a complete one.
+    Use `--regular-only` with `--targets-out` to write only direct `runtest-` aliases after GPU
+    selection (gh-ocannl-3126). The header counts direct aliases left out and stderr gives one
+    `affected: --regular-only: omitted FAMILY @ALIAS` line per omitted `slow-` or `train-` alias.
+    A complete result with zero regular aliases writes a header-only file, which the targets-file
+    reader refuses. Stdout, verdict, exit status and direct-alias validation keep the original
+    selection. Each `slow-` alias
     printed on stdout is also reported on stderr as `affected: slow: @ALIAS: <backend>` while stdout
     remains bare `@alias` lines. By design (gh-ocannl-2882 scope decision), only directly readable
     declarations resolve: a `(rule ...)` attached to the alias carrying `; ocannl-backend:` (sorted

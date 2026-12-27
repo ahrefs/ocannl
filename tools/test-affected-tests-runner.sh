@@ -532,6 +532,9 @@ if harness_leg 'targets-out and slow- alias backends'; then
  (deps (env_var OCANNL_BACKEND))
  (action (run %{exe:ship_arm_runner.exe})))
 (rule
+ (alias train-ship_arm)
+ (action (run %{exe:ship_arm_runner.exe})))
+(rule
  (alias slow-env_nested)
  (deps (:cfg (env_var OCANNL_BACKEND)))
  (action (run %{exe:ship_arm_runner.exe})))
@@ -659,6 +662,7 @@ DUNE
     @tests/slow-rule_plus_alias
     @tests/slow-tune_ship_arm
     @tests/slow-undeclared
+    @tests/train-ship_arm
   )
   all_aliases=(
     "${direct_aliases[@]}"
@@ -699,14 +703,60 @@ WANT
   tfile=$TMP/ts-direct.targets
   rm -f "$tfile"
   affected --targets-out "$tfile" HEAD
+  base_verdict=$verdict
   printf '%s\n' "${direct_aliases[@]}" >"$TMP/ts-want-direct"
+  {
+    printf '# affected: direct tier (%d alias(es), 2 link-only omitted)\n' "${#direct_aliases[@]}"
+    cat "$TMP/ts-want-direct"
+  } >"$TMP/ts-want-direct-file"
   if [ "$rc" = 0 ] && cmp -s "$TMP/ts-base-out" "$out" && [ -f "$tfile" ] &&
-     head -n 1 "$tfile" | grep -q '^# affected: direct tier ' &&
-     grep -v '^#' "$tfile" | cmp -s - "$TMP/ts-want-direct"; then
+     cmp -s "$tfile" "$TMP/ts-want-direct-file"; then
     report 0 '--targets-out writes exactly the direct tier while keeping stdout byte-identical to the full list'
   else
     report 1 '--targets-out writes exactly the direct tier while keeping stdout byte-identical to the full list' \
       "exit $rc; file: $(cat "$tfile" 2>&1)"
+  fi
+
+  # Select only regular direct aliases even when stdout also lists link-only aliases.
+  regular_file=$TMP/ts-regular.targets
+  regular_want=$TMP/ts-want-regular
+  omitted_want=$TMP/ts-want-omitted
+  omitted_got=$TMP/ts-got-omitted
+  sed -nE 's~^(@tests/((slow|train)-).*)$~affected: --regular-only: omitted \2 \1~p' \
+    "$TMP/ts-want-direct" >"$omitted_want"
+  printf '# affected: direct runtest- tier (1 alias(es), 2 link-only omitted, %d non-regular omitted)\n%s\n' \
+    "$((${#direct_aliases[@]} - 1))" '@tests/runtest-direct_run' >"$regular_want"
+  affected --targets-out "$regular_file" HEAD --regular-only
+  grep '^affected: --regular-only: omitted ' "$err" >"$omitted_got" || true
+  grep '^affected: slow: ' "$err" >"$TMP/ts-got-slow" || true
+  regular_label='--regular-only writes the regular direct tier and names all omitted slow- and train- aliases'
+  if alias_reader_completed && [ "$rc" = 0 ] && [ "$verdict" = "$base_verdict" ] &&
+     cmp -s "$TMP/ts-base-out" "$out" && cmp -s "$regular_want" "$regular_file" &&
+     cmp -s "$omitted_want" "$omitted_got" && cmp -s "$TMP/ts-want-slow" "$TMP/ts-got-slow"; then
+    report 0 "$regular_label"
+  else
+    report 1 "$regular_label" \
+      "exit $rc; file: $(cat "$regular_file" 2>&1); omissions: $(diff -u "$omitted_want" "$omitted_got"); stderr: $(tail -n 4 "$err" | tr '\n' '|')"
+  fi
+
+  # In this fixture the GPU selection has direct slow aliases and zero regular ones.
+  gpu_file=$TMP/ts-gpu.targets
+  affected --gpu-gated --targets-out "$gpu_file" HEAD
+  gpu_rc=$rc gpu_verdict=$verdict
+  cp "$out" "$TMP/ts-gpu-out"
+  sed -nE 's~^(@tests/((slow|train)-).*)$~affected: --regular-only: omitted \2 \1~p' \
+    "$gpu_file" >"$TMP/ts-gpu-omitted"
+  affected --regular-only --gpu-gated --targets-out "$TMP/ts-gpu-regular.targets" HEAD
+  grep '^affected: --regular-only: omitted ' "$err" >"$omitted_got" || true
+  if [ "$gpu_rc" = 0 ] && alias_reader_completed && [ "$rc" = 0 ] && [ "$verdict" = "$gpu_verdict" ] &&
+     grep -qxF '@tests/slow-multi_gpu' "$gpu_file" && cmp -s "$TMP/ts-gpu-out" "$out" &&
+     cmp -s "$TMP/ts-gpu-omitted" "$omitted_got" &&
+     head -n 1 "$TMP/ts-gpu-regular.targets" | grep -q '^# affected: direct runtest- tier (--gpu-gated; 0 alias(es),' &&
+     [ "$(wc -l <"$TMP/ts-gpu-regular.targets")" -eq 1 ]; then
+    report 0 '--regular-only applies after --gpu-gated and writes only a header when the regular tier is empty'
+  else
+    report 1 '--regular-only applies after --gpu-gated and writes only a header when the regular tier is empty' \
+      "exit $rc; GPU file: $(cat "$gpu_file" 2>&1); regular file: $(cat "$TMP/ts-gpu-regular.targets" 2>&1); omissions: $(diff -u "$TMP/ts-gpu-omitted" "$omitted_got")"
   fi
 
   # 3. Existing regular file is replaced atomically; relative path works through test-run.sh affected
@@ -742,6 +792,16 @@ WANT
   else
     report 1 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since and with =) and replaces an existing regular file' \
       "exit $rc; file: $(cat "$caller_sub/rel.targets" "$caller_sub/rel-since.targets" "$caller_sub/rel-eq.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
+  fi
+  rc=0
+  (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out rel-regular.targets HEAD --regular-only) \
+    >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 0 ] && cmp -s "$TMP/ts-base-out" "$out" &&
+     cmp -s "$regular_want" "$caller_sub/rel-regular.targets" && [ ! -e "$repo/rel-regular.targets" ]; then
+    report 0 'test-run.sh affected writes a regular-only file relative to the caller'
+  else
+    report 1 'test-run.sh affected writes a regular-only file relative to the caller' \
+      "exit $rc; stderr: $(tail -n 5 "$err" | tr '\n' '|')"
   fi
   # Negative control (self-checked): dropping OCANNL_TOOL_CALLER_PWD resolution writes
   # into repo root instead of caller cwd when invoked from the repo root with caller cwd handed in.
@@ -799,19 +859,22 @@ WANT
   # 5. INCOMPLETE / UNMAPPED (exit 3) refuses to write --targets-out (absent stays absent; existing untouched).
   inc_new=$TMP/ts-inc-new.targets
   inc_old=$TMP/ts-inc-old.targets
-  rm -f "$inc_new"
-  printf 'keep-me\n' >"$inc_old"
-  affected --targets-out "$inc_new" --files nowhere/ghost.ml
-  inc_ok=1
-  if [ "$rc" = 3 ] && [ ! -e "$inc_new" ] && grep -q 'list is INCOMPLETE.*not writing' "$err" &&
-     alias_reader_completed && [ "$verdict" = incomplete ]; then
-    affected --targets-out "$inc_old" --files nowhere/ghost.ml
-    if [ "$rc" = 3 ] && [ "$(cat "$inc_old")" = keep-me ] && alias_reader_completed && [ "$verdict" = incomplete ]; then
-      report 0 'INCOMPLETE / UNMAPPED (exit 3) refuses to write --targets-out, leaving absent absent and existing untouched'
-    else inc_ok=0; fi
-  else inc_ok=0; fi
-  [ "$inc_ok" = 1 ] || report 1 'INCOMPLETE / UNMAPPED (exit 3) refuses to write --targets-out, leaving absent absent and existing untouched' \
-    "exit $rc; new_exists=$([ -e "$inc_new" ] && echo yes || echo no); old=$(cat "$inc_old" 2>&1); stderr: $(tail -n 4 "$err" | tr '\n' '|')"
+  for regular_flag in '' --regular-only; do
+    rm -f "$inc_new"
+    printf 'keep-me\n' >"$inc_old"
+    inc_label="INCOMPLETE refuses to write --targets-out${regular_flag:+ $regular_flag}, leaving absent absent and existing untouched"
+    affected --targets-out "$inc_new" --files nowhere/ghost.ml ${regular_flag:+"$regular_flag"}
+    if [ "$rc" = 3 ] && [ ! -e "$inc_new" ] && grep -q 'list is INCOMPLETE.*not writing' "$err" &&
+       alias_reader_completed && [ "$verdict" = incomplete ]; then
+      affected --targets-out "$inc_old" --files nowhere/ghost.ml ${regular_flag:+"$regular_flag"}
+      if [ "$rc" = 3 ] && [ "$(cat "$inc_old")" = keep-me ] && alias_reader_completed && [ "$verdict" = incomplete ]; then
+        report 0 "$inc_label"
+        continue
+      fi
+    fi
+    report 1 "$inc_label" \
+      "exit $rc; new_exists=$([ -e "$inc_new" ] && echo yes || echo no); old=$(cat "$inc_old" 2>&1); stderr: $(tail -n 4 "$err" | tr '\n' '|')"
+  done
 
   # 6. Closed destination-kind refusals (exit 2, stdout empty, destinations untouched, no temp files left).
   dest_dir=$TMP/ts-dest-kinds
@@ -854,19 +917,24 @@ WANT
     "--targets-out=|--targets-out requires a file" \
     "--targets-out $TMP/a.t --targets-out $TMP/b.t|--targets-out given twice" \
     "--harnesses --targets-out $TMP/a.t|--harnesses prints no alias" \
-    "--harness-census --targets-out $TMP/a.t|--harness-census prints no alias"; do
+    "--harness-census --targets-out $TMP/a.t|--harness-census prints no alias" \
+    "--regular-only|--regular-only requires --targets-out" \
+    "--targets-out $TMP/a.t --regular-only=x|--regular-only is a flag and takes no value" \
+    "--regular-only --harnesses --targets-out $TMP/a.t|--harnesses prints no alias" \
+    "--harness-census --targets-out $TMP/a.t --regular-only|--harness-census prints no alias"; do
     oargs=${spec%%|*}
     owant=${spec#*|}
     # shellcheck disable=SC2086
     affected $oargs HEAD
-    if [ "$rc" != 2 ] || [ -s "$out" ] || ! grep -qF -- "$owant" "$err"; then
+    if [ "$rc" != 2 ] || [ -s "$out" ] || ! grep -qF -- "$owant" "$err" ||
+       ! grep -qF 'usage: affected ' "$err"; then
       opt_ok=0; opt_detail="$oargs: exit $rc; $(tr '\n' '|' <"$err")"; break
     fi
   done
   if [ "$opt_ok" = 1 ]; then
-    report 0 '--targets-out refuses empty value, duplicate flag, and --harnesses/--harness-census combinations'
+    report 0 '--targets-out and --regular-only refuse invalid options and combinations with usage'
   else
-    report 1 '--targets-out refuses empty value, duplicate flag, and --harnesses/--harness-census combinations' "$opt_detail"
+    report 1 '--targets-out and --regular-only refuse invalid options and combinations with usage' "$opt_detail"
   fi
 
   # 8. Negative controls (mutants).
@@ -875,7 +943,7 @@ WANT
   m_dir_file=$TMP/ts-m-direct.targets
   rm -f "$m_dir_file"
   if run_affected_mutant "$m_dir_label" \
-      'my $body = $hdr . join("", map { "$_\n" } @direct_selected);' \
+      'my $body = $hdr . join("", map { "$_\n" } @targets_selected);' \
       'my $body = $hdr . join("", map { "$_\n" } @selected);' \
       --targets-out "$m_dir_file" HEAD; then
     if alias_reader_completed && [ "$rc" = 0 ] && [ -f "$m_dir_file" ] &&
@@ -886,6 +954,35 @@ WANT
     fi
   fi
   rm -f "$m_dir_file"
+
+  m_regular_label='negative control: writing the full direct tier leaks slow- and train- aliases into the regular-only file'
+  if run_affected_mutant "$m_regular_label" \
+      'my $body = $hdr . join("", map { "$_\n" } @targets_selected);' \
+      'my $body = $hdr . join("", map { "$_\n" } @direct_selected);' \
+      --regular-only --targets-out "$m_dir_file" HEAD; then
+    if ! alias_reader_completed || [ "$rc" != 0 ] || [ ! -f "$m_dir_file" ]; then
+      report_mutant 2 "$m_regular_label" "exit $rc; stderr: $(tail -n 4 "$err" | tr '\n' '|')"
+    elif grep -v '^#' "$m_dir_file" | cmp -s - "$TMP/ts-want-direct"; then
+      report_mutant 0 "$m_regular_label"
+    else
+      report_mutant 1 "$m_regular_label" "file: $(cat "$m_dir_file")"
+    fi
+  fi
+
+  m_omitted_label='negative control: dropping the omission diagnostics loses slow- and train- names'
+  if run_affected_mutant "$m_omitted_label" \
+      'print STDERR "affected: --regular-only: omitted $family $op\n";' \
+      'print STDERR "affected: --regular-only: omitted $family $op\n" if 0;' \
+      --regular-only --targets-out "$m_dir_file" HEAD; then
+    grep '^affected: --regular-only: omitted ' "$err" >"$omitted_got" || true
+    if ! alias_reader_completed || [ "$rc" != 0 ] || ! cmp -s "$regular_want" "$m_dir_file"; then
+      report_mutant 2 "$m_omitted_label" "exit $rc; stderr: $(tail -n 4 "$err" | tr '\n' '|')"
+    elif [ ! -s "$omitted_got" ]; then
+      report_mutant 0 "$m_omitted_label"
+    else
+      report_mutant 1 "$m_omitted_label" "omissions: $(cat "$omitted_got")"
+    fi
+  fi
 
   # 8b. Dropping the INCOMPLETE guard must write the file on exit 3 (caught by our control).
   m_inc_label='negative control: dropping the INCOMPLETE guard writes --targets-out on UNMAPPED'

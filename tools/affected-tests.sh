@@ -5,9 +5,9 @@
 # and then runs this script. It prints aliases and runs none of them.
 #
 # Usage:
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] --since BASE [-- PATHSPEC...]
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] REV | REV..REV | REV...REV [-- PATHSPEC...]
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] --files PATH...
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] --since BASE [-- PATHSPEC...]
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] REV | REV..REV | REV...REV [-- PATHSPEC...]
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] --files PATH...
 #   ... [--why ALIAS|all]... (with any of the forms above)
 #   ... --harnesses (with any of the forms above, without alias selection or
 #   explanation options: the harness commands, below, without asking dune)
@@ -19,7 +19,7 @@
 # harness manifest. Marker parity covers well-formed backend pins and the
 # closed backend-default grammar. env_var_deps owns malformed ordinary pins.
 #
-# `--referenced-only`, `--gpu-gated`, `--targets-out`, `--why` and `--harnesses`
+# `--referenced-only`, `--gpu-gated`, `--targets-out`, `--regular-only`, `--why` and `--harnesses`
 # may stand before a `--` (after `--since BASE`, a revision, or the `--files`
 # paths too).
 #
@@ -50,6 +50,13 @@
 # is created, an existing file is left untouched, stderr notes the refusal, and
 # stdout and the `affected: verdict=...` trailer exit 3 as usual. Incompatible
 # with `--harnesses` and `--harness-census` (exit 2).
+# `--regular-only` (gh-ocannl-3126) requires `--targets-out`. It writes only
+# selected direct `runtest-` aliases, using the family of each alias's final
+# component after GPU selection. The header counts omitted direct `slow-` and
+# `train-` aliases, and stderr names each as
+# `affected: --regular-only: omitted FAMILY @ALIAS` (`slow-` or `train-`).
+# A complete result with zero regular aliases writes the header alone.
+# Stdout, the verdict, exit status, and operand validation use the original selection.
 #
 # Each `slow-` alias printed on stdout is also reported on stderr as
 # `affected: slow: @ALIAS: <backend>` (gh-ocannl-2882), while stdout stays one
@@ -746,7 +753,7 @@ fi
 
 CDPATH= cd -P "$script_dir/.." || die "cannot cd to the repository root"
 
-usage="usage: affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
+usage="usage: affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
 # Link-only aliases (see the Perl below) are printed last, and named on stderr;
 # --referenced-only leaves them off stdout.
 referenced_only=0
@@ -755,6 +762,7 @@ gpu_gated=0
 harnesses=0
 census=0 census_member=
 targets_out=
+regular_only=0
 why_args=()
 mode=git
 old_rev= new_rev=
@@ -780,6 +788,8 @@ while [ $# -gt 0 ]; do
       [ -z "$targets_out" ] || die "--targets-out given twice ($usage)"
       targets_out=${1#--targets-out=}; shift ;;
     --targets-out=) die "--targets-out requires a file ($usage)" ;;
+    --regular-only) regular_only=1; shift ;;
+    --regular-only=*) die "--regular-only is a flag and takes no value: $1 ($usage)" ;;
     --harnesses) harnesses=1; shift ;;
     --harnesses=*) die "--harnesses is a flag and takes no value: $1 ($usage)" ;;
     # Its MEMBER is the next word, unless that is an option.
@@ -800,6 +810,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 set -- ${args[@]+"${args[@]}"}
+[ "$regular_only" = 0 ] || [ -n "$targets_out" ] || die "--regular-only requires --targets-out ($usage)"
 # The census reads every member's text, never a change, and prints no alias.
 if [ "$census" = 1 ]; then
   [ "$harnesses" = 0 ] || die "--harness-census and --harnesses print different lists ($usage)"
@@ -4249,7 +4260,7 @@ listings
 cat >"$tmp/main.pl" <<'PERL'
 use strict; use warnings;
 use Digest::SHA qw(sha1_hex sha256_hex);
-my ($tmp, $referenced_only, $probe_ok, $qroot, $old_root, $gpu_gated, $for_prepush, $targets_out, $script_dir) = @ARGV;
+my ($tmp, $referenced_only, $probe_ok, $qroot, $old_root, $gpu_gated, $for_prepush, $targets_out, $script_dir, $regular_only) = @ARGV;
 $targets_out //= "";
 $script_dir //= "tools";
 require "$tmp/dune-source.pl";
@@ -7735,6 +7746,7 @@ my @direct_selected = grep { !$gpu_gated || $gpu_reason{$_} } sort keys %out;
 my @all_link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @link_only;
 my @link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @printed_link;
 my @selected = (@direct_selected, @link_selected);
+my (@targets_selected, @targets_omitted);
 if (length $targets_out && !$verdict{incomplete}) {
   # Derive the --targets-file operand allowlist from its single owner in
   # `tools/test-run.sh` so producer and consumer cannot drift.
@@ -7755,10 +7767,17 @@ if (length $targets_out && !$verdict{incomplete}) {
   for my $op (@direct_selected) {
     fail("--targets-out: direct alias `$op` is not a valid --targets-file operand (must match $targets_operand_pat); refusing to write $targets_out")
       unless $op =~ $targets_operand_re;
+    if (!$regular_only || $op =~ m{(?:^\@|/)runtest-[^/]+\z}) {
+      push @targets_selected, $op;
+    } else {
+      push @targets_omitted, $op;
+    }
   }
-  my $hdr = sprintf("# affected: direct tier (%s%d alias(es), %d link-only omitted)\n",
-    $gpu_gated ? "--gpu-gated; " : "", scalar(@direct_selected), scalar(@all_link_selected));
-  my $body = $hdr . join("", map { "$_\n" } @direct_selected);
+  my $scope = $regular_only ? "direct runtest- tier" : "direct tier";
+  my $omitted = $regular_only ? sprintf(", %d non-regular omitted", scalar @targets_omitted) : "";
+  my $hdr = sprintf("# affected: %s (%s%d alias(es), %d link-only omitted%s)\n",
+    $scope, $gpu_gated ? "--gpu-gated; " : "", scalar(@targets_selected), scalar(@all_link_selected), $omitted);
+  my $body = $hdr . join("", map { "$_\n" } @targets_selected);
   eval { write_targets_out($targets_out, $body); 1 } or fail($@ =~ s/\n$//r);
 }
 if ($verdict{"cross-cutting"}) {
@@ -7852,7 +7871,11 @@ if (length $targets_out) {
   if ($verdict{incomplete}) {
     print STDERR "affected: --targets-out: list is INCOMPLETE (see UNMAPPED above); not writing $targets_out\n";
   } else {
-    printf STDERR "affected: --targets-out: wrote %d direct alias(es) to %s\n", scalar(@direct_selected), $targets_out;
+    printf STDERR "affected: --targets-out: wrote %d direct alias(es) to %s\n", scalar(@targets_selected), $targets_out;
+    for my $op (@targets_omitted) {
+      my ($family) = $op =~ m{(?:^\@|/)(slow-|train-)[^/]+\z};
+      print STDERR "affected: --regular-only: omitted $family $op\n";
+    }
   }
 }
 # The harness legs (gh-ocannl-1900): what each changed path reached, and the
@@ -7931,7 +7954,7 @@ printf STDERR "affected: verdict=%s\n", join(",", grep { $verdict{$_} } qw(cross
 exit($verdict{incomplete} ? 3 : 0);
 PERL
 rc=0
-perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" "$script_dir" || rc=$?
+perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" "$script_dir" "$regular_only" || rc=$?
 # 4: the probe loaded, but dune could not print a rule there (an input the copy
 # lacks, say): the whole reading again, without the probe.
 if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
@@ -7945,6 +7968,6 @@ if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
   fi
   listings
   rc=0
-  perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" "$script_dir" || rc=$?
+  perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" "$script_dir" "$regular_only" || rc=$?
 fi
 exit "$rc"

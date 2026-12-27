@@ -87,13 +87,15 @@
 #   tools/test-run.sh lock-status [RUN|last]          # idle/held; exits 0/3 (2 error)
 #   tools/test-run.sh idle                             # 0 idle, 3 locked, 2 unreadable
 #                                                     # snapshot, not a reservation
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all] [--harnesses] --since BASE | REV | REV..REV | --files PATH...
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all] [--harnesses] --since BASE | REV | REV..REV | --files PATH...
 #                                                      # (REV and REV..REV are positional:
 #                                                      # --since takes no range)
 #                                                      # the per-test aliases a change reaches,
 #                                                      # link-only ones last; runs none;
 #                                                      # --targets-out writes the direct tier
 #                                                      # atomically for --targets-file;
+#                                                      # --regular-only writes just runtest-
+#                                                      # and reports omitted slow-/train-;
 #                                                      # each slow- alias reports its backend
 #                                                      # on stderr;
 #                                                      # --why explains one on stderr;
