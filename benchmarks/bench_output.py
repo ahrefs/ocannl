@@ -936,7 +936,8 @@ FORMATS = {
                         "pinned": True},
     "seeded_default": {"readers": ("seeded_default",), "anchor": r"seeded_default:",
                        "producers": {"arrayjit/lib/autotune.ml": '"seeded_default: ',
-                                     "arrayjit/lib/autotune_replay.ml": '"seeded_default: '},
+                                     "arrayjit/lib/autotune_replay.ml": '"seeded_default: ',
+                                     "arrayjit/lib/autotune_seeded.ml": '"seeded_default: '},
                        "pinned": True},
 }
 
