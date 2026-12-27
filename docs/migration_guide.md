@@ -590,24 +590,31 @@ def step(self):
 ```
 
 **OCANNL** (simplified from train.ml):
-```ocaml doc-adapted=lib/train.ml
+```ocaml doc-adapted=lib/train.ml doc-check=optimizer_updates
+open Base
+open Ocannl.Nn_blocks.DSL_modules
+module Asgns = Ir.Assignments
+
 let sgd_one ~learning_rate ?(momentum = 0.0) ?(weight_decay = 0.0) ?(nesterov = false) p =
-  (* Again, just building computation graph *)
-  [%cd
-    { sgd_delta } =: p.grad + (!.weight_decay *. p);
-    if Float.(momentum > 0.0) then (
-      { sgd_momentum } =: (!.momentum *. sgd_momentum) + sgd_delta;
-      if nesterov then 
-        sgd_delta =+ !.momentum *. sgd_momentum 
-      else 
-        sgd_delta =: sgd_momentum);
-    p =- learning_rate * sgd_delta]
+  let velocity = Tensor.zero_valid_term ~zero_valid:true ~label:[ "velocity" ] () in
+  let update =
+    [%cd
+      { sgd_delta } =: p.grad + (!.weight_decay *. p);
+      if Float.(momentum > 0.0) then (
+        velocity =: (!.momentum *. velocity) + sgd_delta;
+        if nesterov then sgd_delta =+ !.momentum *. velocity
+        else sgd_delta =: velocity);
+      p =- learning_rate * sgd_delta ~logic:"."]
+  in
+  if Float.(momentum > 0.0) then
+    Asgns.with_requests [ (velocity.Tensor.value, Ir.Tnode.Observe) ] update
+  else update
 
 let sgd_update ~learning_rate ?momentum ?weight_decay ?nesterov loss =
   (* Apply sgd_one to the parameters the loss trains: those of [loss.params] whose gradient the
      backprop code writes (so e.g. a backbone frozen behind [stop_gradient] takes no step) *)
   let f = sgd_one ~learning_rate ?momentum ?weight_decay ?nesterov in
-  Set.to_list (trainable_params loss)
+  Set.to_list (Ocannl.Train.trainable_params loss)
   |> List.map ~f 
   |> Asgns.sequence  (* Combine into single computation *)
 ```
@@ -644,20 +651,31 @@ Train.run ctx routine  (* NOW it executes everything *)
 
 Since `Train` is just convenience functions, you can easily write your own:
 
-**Custom optimizer example:**
-```ocaml
-(* Adam optimizer - not in Train module but easy to add *)
+**Custom optimizer example**
+
+A routine that reads its moments before updating them keeps them on the device across steps.
+`Checkpoint.training_state` discovers them automatically. To let `Checkpoint.save` read them,
+bind the moments outside `%cd` and attach `Observe` to the update. Otherwise the first save
+can fail even after many successful steps. Here is a simplified Adam update without bias correction.
+
+```ocaml doc-check=optimizer_updates
 let adam_update ~learning_rate ~beta1 ~beta2 ~epsilon loss =
   let adam_one p =
-    [%cd
-      (* First moment estimate *)
-      { m } =: (!.beta1 *. m) + ((1.0 - !.beta1) *. p.grad);
-      (* Second moment estimate *)  
-      { v } =: (!.beta2 *. v) + ((1.0 - !.beta2) *. (p.grad *. p.grad));
-      (* Bias correction and update *)
-      p =- learning_rate * (m / (sqrt v + !.epsilon))]
+    let first_moment = Tensor.zero_valid_term ~zero_valid:true ~label:[ "first_moment" ] () in
+    let second_moment = Tensor.zero_valid_term ~zero_valid:true ~label:[ "second_moment" ] () in
+    let update =
+      [%cd
+        { g } =: p.grad;
+        first_moment =: (!.beta1 *. first_moment) + ((1.0 - !.beta1) *. g);
+        second_moment =: (!.beta2 *. second_moment) + ((1.0 - !.beta2) *. (g *. g));
+        p =- learning_rate * (first_moment /. (sqrt second_moment + !.epsilon)) ~logic:"."]
+    in
+    Asgns.with_requests
+      [ (first_moment.Tensor.value, Ir.Tnode.Observe);
+        (second_moment.Tensor.value, Ir.Tnode.Observe) ]
+      update
   in
-  Set.to_list loss.Tensor.params 
+  Set.to_list (Ocannl.Train.trainable_params loss)
   |> List.map ~f:adam_one
   |> Asgns.sequence
 ```

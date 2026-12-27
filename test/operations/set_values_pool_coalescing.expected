@@ -70,10 +70,10 @@ mixed-kind: every partial sum of every cell's uploads is exact in f32: true
 mixed-kind: the routine sums every upload: true
 mixed-kind: every parameter reads back its own upload: true
 mixed-kind: releasing the upload contexts leaves no working pools or context owners: true
-a None-intent upload reuses spare capacity in an On_device arena: true
-the cross-intent upload reads back its own values: true
-earlier On_device uploads stay intact after cross-intent reuse: true
-releasing cross-intent reuse context leaves no working pools or context owners: true
+a computed node reuses spare capacity in a parameter arena: true
+the cross-kind upload reads back its own values: true
+earlier parameter uploads stay intact after cross-kind reuse: true
+releasing cross-kind reuse context leaves no working pools or context owners: true
 an oversized upload arena is refused and retried once at the exact size: true
 only the two exact upload arenas are recorded: true
 both uploads read back after the exact-size retry: true
@@ -149,7 +149,7 @@ mixed-kind: every partial sum of every cell's uploads is exact in f32: true
 mixed-kind: the routine sums every upload: true
 mixed-kind: every parameter reads back its own upload: true
 mixed-kind: releasing the upload contexts leaves no working pools or context owners: true
-a None-intent upload reuses spare capacity in an On_device arena: true
-the cross-intent upload reads back its own values: true
-earlier On_device uploads stay intact after cross-intent reuse: true
-releasing cross-intent reuse context leaves no working pools or context owners: true
+a computed node reuses spare capacity in a parameter arena: true
+the cross-kind upload reads back its own values: true
+earlier parameter uploads stay intact after cross-kind reuse: true
+releasing cross-kind reuse context leaves no working pools or context owners: true

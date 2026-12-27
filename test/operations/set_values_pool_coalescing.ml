@@ -14,13 +14,13 @@
    [n] nodes of one size are uploaded one [set_values] at a time, then one routine reads all of them
    (both uniform parameters and mixed computed, parameter and mutable host nodes). The claims, on
    every backend: - the uploads took at most [1 + ceil(log2 n)] working pools (the doubling policy's
-   bound; the regression is [n] of them, or one sequence per intent), holding at most twice the
-   bytes uploaded; - a [None]-intent upload reuses spare capacity in an [On_device] arena with no
-   new pool or bytes; - the routine computes the sum of all of them, and every node reads back what
-   was uploaded (distinct per node and per element, so an overlap or a wrong offset shows); -
-   pool-mates outlive a released child: a context compiled from the uploads' context gets arenas of
-   its own for ITS uploads, so releasing it frees nothing the parent's routine reads. And on Metal
-   only, where the binding budget exists: the routine linked. *)
+   bound; the regression is [n] of them, or one sequence per kind), holding at most twice the bytes
+   uploaded; - a computed node reuses spare capacity in a parameter arena with no new pool or bytes;
+   - the routine computes the sum of all of them, and every node reads back what was uploaded
+   (distinct per node and per element, so an overlap or a wrong offset shows); - pool-mates outlive
+   a released child: a context compiled from the uploads' context gets arenas of its own for ITS
+   uploads, so releasing it frees nothing the parent's routine reads. And on Metal only, where the
+   binding budget exists: the routine linked. *)
 
 open Base
 open Ocannl
@@ -565,9 +565,9 @@ struct
             List.exists nodes ~f:(fun t -> Ir.Tnode.equal_kind kind (Ir.Tnode.kind t.Tensor.value))))
       ()
 
-  (* gh-ocannl-2694: a [None]-intent upload reuses spare capacity in an existing [On_device] arena
-     with no new pool and no extra bytes. *)
-  let case_cross_intent_reuse () =
+  (* gh-ocannl-2694: a computed node reuses spare capacity in an existing parameter arena with no
+     new pool and no extra bytes. *)
+  let case_cross_kind_reuse () =
     let module AC = Ir.Alloc_census in
     let zeros =
       Ir.Ndarray.init_array ~debug:"svpc_reuse" Ir.Ops.single ~dims:[| len |] ~padding:None
@@ -582,7 +582,8 @@ struct
             ())
     in
     let plain =
-      NTDSL.term ~label:[ "svpc_reuse_none" ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] ()
+      NTDSL.term ~label:[ "svpc_reuse_computed" ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ]
+        ()
     in
     let ctx =
       List.foldi on_dev ~init:(Context.auto ()) ~f:(fun k ctx t ->
@@ -592,21 +593,21 @@ struct
     let ctx = Transfer.put ctx plain.Tensor.value (values 53) in
     let after_reuse = AC.snapshot () in
     Stdio.eprintf
-      "cross-intent spare slot: %d -> %d pools, %d -> %d bytes (not part of the golden)\n%!"
+      "cross-kind spare slot: %d -> %d pools, %d -> %d bytes (not part of the golden)\n%!"
       (mid.live_working_pools - before_reuse.live_working_pools)
       (after_reuse.live_working_pools - before_reuse.live_working_pools)
       (mid.live_working_bytes - before_reuse.live_working_bytes)
       (after_reuse.live_working_bytes - before_reuse.live_working_bytes);
-    p "a None-intent upload reuses spare capacity in an On_device arena"
+    p "a computed node reuses spare capacity in a parameter arena"
       (after_reuse.live_working_pools = mid.live_working_pools
       && after_reuse.live_working_bytes = mid.live_working_bytes);
-    p "the cross-intent upload reads back its own values"
+    p "the cross-kind upload reads back its own values"
       (Array.equal Float.equal (Context.get_values ctx plain.Tensor.value) (values 53));
-    p_alli "earlier On_device uploads stay intact after cross-intent reuse" on_dev ~f:(fun k t ->
+    p_alli "earlier parameter uploads stay intact after cross-kind reuse" on_dev ~f:(fun k t ->
         Array.equal Float.equal (Context.get_values ctx t.Tensor.value) (values (50 + k)));
     Context.release ctx;
     releases_everything ~before:before_reuse
-      "releasing cross-intent reuse context leaves no working pools or context owners"
+      "releasing cross-kind reuse context leaves no working pools or context owners"
 
   let () =
     List.iter
@@ -620,7 +621,7 @@ struct
         ("trimmed tail", case_trimmed_tail);
         ("reused tail ledger", case_reused_tail_ledger);
         ("mixed kind packing", case_mixed_kind_packing);
-        ("cross intent reuse", case_cross_intent_reuse);
+        ("cross kind reuse", case_cross_kind_reuse);
       ]
       ~f:(fun (label, run) -> Verdict.case label run)
 end

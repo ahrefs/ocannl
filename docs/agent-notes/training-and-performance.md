@@ -130,7 +130,10 @@ files.
 - Resumable checkpoints (gh-ocannl-96, `lib/checkpoint.ml`): the device state is derived, never
   labeled — `Checkpoint.carried_state` is the routine interface's read-before-write set intersected
   with its written set, unioned over `routine.segments` (their traced stores are slices of the
-  routine's one store, so the flags are routine-wide). The host progress rides in the
+  routine's one store, so the flags are routine-wide). Discovery grants no host read. Request
+  `Observe` on the producer of each hand-written moment for `Checkpoint.save`, as `Train.sgd_one`
+  does for momentum. The unseeded moment in `resume_checkpoint` pins both paths.
+  The host progress rides in the
   `Persistence` header's `metadata` field, published in the same atomic write; restore refuses a
   state set differing from the recorded one, and a program whose `Tensor.random_seeds` differ from
   the recorded ones (gh-ocannl-1727). Every seed the session created, not the current singleton: a

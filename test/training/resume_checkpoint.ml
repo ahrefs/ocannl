@@ -258,6 +258,45 @@ let raises_failure ?(also = "") ~substring f =
       eprintf "(refusal, not part of the golden) %s\n" msg;
       String.is_substring msg ~substring && String.is_substring msg ~substring:also
 
+(* The moment is read by the parameter step, so it is not among the outputs [Train.to_routine]
+   observes automatically. An upload would mask a missing request. *)
+let custom_moment path ~observe =
+  Tensor.unsafe_reinitialize ();
+  let weight = TDSL.param ~values:[| 2.; -4. |] "weight" ~output_dims:[ 2 ] () in
+  let label = if observe then "saved_moment" else "private_moment" in
+  let moment = Tensor.zero_valid_term ~zero_valid:true ~label:[ label ] ~output_dims:[ 2 ] () in
+  let update =
+    [%cd
+      ~~(moment "step";
+         moment =: (!.0.5 *. moment) + weight;
+         weight =- moment)]
+  in
+  let tn = moment.Tensor.value in
+  let requests = if observe then [ (tn, Tn.Observe) ] else [] in
+  let ctx = Train.init_params (Context.auto ()) IDX.empty weight in
+  let ctx, routine = Train.to_routine ctx ~requests IDX.empty update in
+  let state = Checkpoint.training_state ~routines:[ routine ] weight in
+  let ctx = Context.run ctx routine in
+  Verdict.p (label ^ " is discovered as carried state") (Set.mem state tn);
+  let save () = Checkpoint.save ~ctx ~progress:(start ()) state path in
+  if observe then (
+    save ();
+    let ctx = Context.run ctx routine in
+    Verdict.p "the second step changes the observed moment"
+      (Array.equal Float.equal (Context.get_values ctx tn) [| 1.; -2. |]);
+    let ctx, _ = Checkpoint.restore ~ctx state path in
+    Verdict.p "restore recovers the observed moment from the first step"
+      (Array.equal Float.equal (Context.get_values ctx tn) [| 2.; -4. |]);
+    Context.release ctx)
+  else (
+    Verdict.p "save refuses the unobserved moment by name and gives the Observe remedy"
+      (match save () with
+      | () -> false
+      | exception Utils.User_error msg ->
+          String.is_substring msg ~substring:label
+          && String.is_substring msg ~substring:(Tn.requests_phrase [ Observe ]));
+    Context.release ctx)
+
 let parent () =
   let open Verdict.Claims in
   let path = Stdlib.Filename.temp_file "ocannl-resume-" ".ckpt" in
@@ -272,6 +311,8 @@ let parent () =
       List.iter [ path; plain_path; seeded_path; malformed_path ] ~f:(fun p ->
           try Stdlib.Sys.remove p with Sys_error _ -> ()))
     ~f:(fun () ->
+      custom_moment path ~observe:false;
+      custom_moment path ~observe:true;
       (* The uninterrupted run. *)
       let prog = build () in
       let backend = Context.backend_name prog.ctx in

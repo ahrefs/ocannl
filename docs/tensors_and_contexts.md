@@ -503,8 +503,10 @@ the uninterrupted run would have. Two kinds of state are involved:
 - **Device state**: `Checkpoint.training_state ~routines loss` is the loss's `params` plus every
   node the compiled routines carry from one run to the next — the optimizer's moments (an SGD
   momentum buffer), accumulators. It is read off the lowered routines (a node the routine both
-  writes and reads before writing), so it needs no labels or registration: an update reading its
-  own state without the clearing `=:` prefix declares that state persistent.
+  writes and reads before writing), so discovery needs no labels or registration.
+  Saving also requires host access. For each moment in a hand-written optimizer, pass
+  `~requests:[ (moment.Tensor.value, Observe) ]` to the producing compile or attach the request
+  with `Ir.Assignments.with_requests`. Library SGD already requests observation of momentum.
 - **Host-side progress**: a `Checkpoint.progress` record of the step and epoch counters, the
   position in the data, an optional `Stdlib.Random.State.t` (say, the generator shuffling the
   data), and free-form `extra` key-value pairs.

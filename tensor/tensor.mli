@@ -496,8 +496,8 @@ val rewind : ?reason:string -> checkpoint -> unit
     - every object open at the checkpoint gets its fields back -- the shapes' rows, paddings and
       neutral elements (rewritten in place by later operations), the capture references' bindings
       and solutions (a reference made before the checkpoint and solved after it is unsolved again),
-      the open nodes' precision links, memory-mode intents, ownership and observability (a
-      [Tensor.param] over an open initializer included);
+      the open nodes' precision links, kinds, bounds and code names (a [Tensor.param] over an open
+      initializer included);
     - the solver's environment, constraints, active steps, inference sets and rank graph, the
       graph-root maps (with the handout markers of the restored roots reset) and the random seed are
       the checkpoint's; code handed out to callers since stays handed out;
