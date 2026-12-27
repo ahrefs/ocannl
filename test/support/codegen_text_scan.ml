@@ -2203,14 +2203,16 @@ let record_field_fragments scope structure =
   iterator#structure structure;
   Map.of_alist_reduce (module String) !found ~f:( @ )
 
-(** The values bound at structure level, nested modules flattened, with their right-hand sides. *)
+(** The names bound to whole right-hand sides at structure level, with nested modules flattened.
+    Each alias of the whole value can name the same helper at a call site. *)
 let top_level_values_with_rhs structure =
   let rec items_of structure =
     List.concat_map structure ~f:(fun item ->
         match item.pstr_desc with
         | Pstr_value (_, bindings) ->
-            List.filter_map bindings ~f:(fun vb ->
-                Option.map (bound_name vb.pvb_pat) ~f:(fun name -> (name, vb.pvb_expr)))
+            List.concat_map bindings ~f:(fun vb ->
+                List.map (Lexical_scope.pattern_whole_names vb.pvb_pat) ~f:(fun name ->
+                    (name, vb.pvb_expr)))
         | Pstr_module { pmb_expr; _ } -> items_of_module pmb_expr
         | Pstr_recmodule mbs -> List.concat_map mbs ~f:(fun mb -> items_of_module mb.pmb_expr)
         | _ -> [])

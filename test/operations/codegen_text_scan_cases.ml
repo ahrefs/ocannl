@@ -199,6 +199,12 @@ let markers ~metal =
   else { load = "wmma::load_matrix_sync("; store = store_spelling () }
 
 let has_barrier src = String.is_substring src ~substring:"__syncthreads()"
+let (has_return as has_return_alias) = fun src -> String.is_substring src ~substring:"return"
+
+module Predicate = struct type t = string -> bool end
+let Predicate.((has_open_marker : t)) = fun src -> String.is_substring src ~substring:"open marker"
+let (tuple_helper, _) = ((fun src -> String.is_substring src ~substring:"tuple marker"), ())
+
 let stores src m = String.is_substring src ~substring:m.store
 
 let resident src m =
@@ -237,10 +243,14 @@ let render_helper (h : Scan.helper) =
             (List.map texts ~f:(fun t -> render_destination t.Scan.destination)))
     (render_destination h.Scan.helper_source.Scan.destination)
 
-(* In the module's order; [markers] and [lines] test no text and are not helpers. *)
+(* In binding order, with both names of the alias. [tuple_helper] binds only part of its RHS;
+   [markers] and [lines] test no text. *)
 let helper_frontier_expected =
   [
     {|Kit.has_barrier ["__syncthreads()"] source 0|};
+    {|Kit.has_return ["return"] source 0|};
+    {|Kit.has_return_alias ["return"] source 0|};
+    {|Kit.has_open_marker ["open marker"] source 0|};
     {|Kit.stores ["simdgroup_store("] +partial(computed) source 0|};
     {|Kit.resident ["simdgroup_load(" "simdgroup_store(" "wmma::load_matrix_sync("] +partial(computed) source 0|};
     {|Kit.resident_alias ["simdgroup_load(" "simdgroup_store(" "wmma::load_matrix_sync("] +partial(computed) source 0|};
@@ -3076,8 +3086,8 @@ let () =
   let helper_frontier = List.map helpers ~f:render_helper in
   if List.equal String.equal helper_frontier helper_frontier_expected then
     printf
-      "ok: helpers -- a support module's helpers are derived with the fragments each spells, and \
-       nothing else\n"
+      "ok: helpers -- the support helper list includes both alias names and the pattern-local open \
+       with their fragments, and excludes the tuple binding\n"
   else
     fail "helpers: expected [%s], found [%s]"
       (String.concat ~sep:"; " helper_frontier_expected)
