@@ -4366,9 +4366,10 @@ files.
   rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
   without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
 - **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
-  `autotune.ml`, `autotune_calibration.ml`, `autotune_menu.ml`, `autotune_placement.ml`,
-  `autotune_ranking.ml`, `autotune_replay.ml`, `autotune_seeded.ml`, `autotune_settings.ml`,
-  `autotune_sites.ml`, `autotune_spec.ml`, `autotune_timing.ml`, `autotune_types.ml`,
+  `autotune.ml`, `autotune_calibration.ml`, `autotune_menu.ml`, `autotune_model.ml`,
+  `autotune_placement.ml`, `autotune_ranking.ml`, `autotune_replay.ml`, `autotune_search_state.ml`,
+  `autotune_seeded.ml`, `autotune_settings.ml`, `autotune_sites.ml`, `autotune_spec.ml`,
+  `autotune_timing.ml`, `autotune_transform.ml`, `autotune_types.ml`,
   `seeded_memo.ml`, `sketch_sites.ml`, `sketch_geometry.ml`, `sketch_builders.ml` and
   `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
@@ -4385,3 +4386,8 @@ files.
   `autotune_placement.ml` ranks placement flips and compares lowerings of the same computation.
   `autotune_replay.ml` owns fission, segment keys, search seeding and replay validation.
   `autotune_seeded.ml` chooses the seeded default and the model incumbent.
+  `autotune_model.ml` runs the placement pre-search and schedule selection shared by
+  `model_default` and `model_pick`, and lists candidates for `model_explain`.
+  `autotune_search_state.ml` holds the driver-free search state and enumerates seeds.
+  `autotune_transform.ml` builds candidate transforms and converts between search specs and
+  saved schedules.
