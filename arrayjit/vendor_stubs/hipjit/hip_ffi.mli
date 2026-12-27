@@ -1,9 +1,12 @@
-(** The one piece of [hipjit.hip_ffi], [hipjit]'s ctypes-generated [Hip_ffi], that its [hip.mli]
-    names: the type [Hip.Module.function_attribute] re-exports with a manifest. [hipjit.hip_ffi]
-    installs no interface file to copy, so this is the stub's only hand-written interface. It is not
-    free to drift: wherever [hipjit.hip_ffi] is installed, [hip_ffi_agreement.ml] (generated in this
-    directory from this file) checks that the installed [Hip_ffi] satisfies this signature, on
-    [runtest-hip_ffi] and on every build. *)
+(** The runtime handle and the type [Hip.Module.function_attribute] re-exports from the
+    ctypes-generated [Hip_ffi]. [hipjit.hip_ffi] installs no interface file to copy, so this is the
+    stub's only hand-written interface. It is not free to drift: wherever [hipjit.hip_ffi] is
+    installed, [hip_ffi_agreement.ml] (generated in this directory from this file) checks that the
+    installed [Hip_ffi] satisfies this signature, on [runtest-hip_ffi] and on every build. *)
+
+module C : sig
+  val library : Hipjit_loader.t
+end
 
 module Bindings_types : sig
   type hip_function_attribute =

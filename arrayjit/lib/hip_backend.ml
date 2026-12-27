@@ -42,7 +42,7 @@ module Device_config = struct
   type dev = {
     dev : H.Device.t;
     primary_context : H.Context.t;
-    timing_phase_probe : (timing_phase_probe option Lazy.t[@sexp.opaque]);
+    timing_phase_probe : ((timing_phase_probe, string) Result.t option Lazy.t[@sexp.opaque]);
     timing_phase_lock : (Stdlib.Mutex.t[@sexp.opaque]);
     graph_execs : (H.Graph.exec Backend_impl.Weak_registry.t[@sexp.opaque]);
   }
@@ -867,6 +867,7 @@ end = struct
      platform. *)
   module Mapped_phase_memory = struct
     open Ctypes
+    module Runtime = Hipjit_loader.Foreign (Hip_ffi.C)
 
     exception Unavailable of string
 
@@ -876,13 +877,19 @@ end = struct
 
     let allocate workgroups =
       let malloc =
-        Foreign.foreign "hipHostMalloc" (ptr (ptr void) @-> size_t @-> uint @-> returning int)
+        Runtime.foreign "hipHostMalloc" (ptr (ptr void) @-> size_t @-> uint @-> returning int)
       in
       let device_pointer =
-        Foreign.foreign "hipHostGetDevicePointer"
+        Runtime.foreign "hipHostGetDevicePointer"
           (ptr (ptr void) @-> ptr void @-> uint @-> returning int)
       in
-      let free = Foreign.foreign "hipHostFree" (ptr void @-> returning int) in
+      (* The loader resolves each binding on its first call. Check the release path before acquiring
+         memory, as its first call might otherwise be at process exit. *)
+      let free_name = "hipHostFree" in
+      (match Hipjit_loader.missing_symbols Hip_ffi.C.library [ free_name ] with
+      | [] -> ()
+      | _ -> raise (Unavailable ("undefined symbol: " ^ free_name)));
+      let free = Runtime.foreign free_name (ptr void @-> returning int) in
       let host = allocate (ptr void) null and device = allocate (ptr void) null in
       let bytes_int = workgroups * sizeof uint32_t in
       let artifact = Resource_fault_injection.Host_registration { bytes = bytes_int } in
@@ -942,23 +949,27 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     }
 
   let make_timing_phase_probe ~arch ~period primary_context =
-    Option.bind period ~f:(fun workgroups ->
-        set_ctx primary_context;
-        match compile_timing_phase_probe ~arch ~workgroups with
-        | probe -> Some probe
+    Option.map period ~f:(fun workgroups ->
+        match
+          set_ctx primary_context;
+          compile_timing_phase_probe ~arch ~workgroups
+        with
+        | probe -> Ok probe
         | exception
-            (( Mapped_phase_memory.Unavailable _ | Dl.DL_error _ | H.Hip_error _
-             | Hiprtc.Hiprtc_error _ ) as exn) ->
+            (( Mapped_phase_memory.Unavailable _ | Failure _ | Hipjit_loader.Library_not_found _
+             | H.Hip_error _ | Hiprtc.Hiprtc_error _ ) as exn) ->
             (* The probe is optional and hasn't submitted anything. Cache its absence for this
                runner so a private compilation or pinned memory failure leaves timing usable. *)
-            Stdio.eprintf "hip: timing queue probe unavailable: %s\n%!" (Exn.to_string exn);
-            None)
+            let reason = Exn.to_string exn in
+            Stdio.eprintf "hip: timing queue probe unavailable: %s\n%!" reason;
+            Error reason)
 
   let align_timing_queue (device : device) ~await =
     Stdlib.Mutex.protect device.dev.timing_phase_lock (fun () ->
         match Lazy.force device.dev.timing_phase_probe with
         | None -> None
-        | Some ({ workgroups; kernel; host_ids; device_address; _ } as probe) ->
+        | Some (Error reason) -> Some (Error reason)
+        | Some (Ok ({ workgroups; kernel; host_ids; device_address; _ } as probe)) ->
             set_ctx device.dev.primary_context;
             let launch count address =
               H.Stream.launch_kernel kernel ~grid_dim_x:count ~block_dim_x:64 ~shared_mem_bytes:0
@@ -988,7 +999,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                      retain queue-phase bias\n\
                      %!"
                     (get_name device)));
-            Some { Hip_timing_phase.ids; padding })
+            Some (Ok { Hip_timing_phase.ids; padding }))
 
   (* gh-ocannl-1445: a graph-captured routine's instantiated graphs, by capture key, in FIFO order
      for eviction (see [sequence_segments]). Destroyed when each release unit of the routine's
@@ -1126,8 +1137,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                             ~finally:(fun () ->
                               H.Stream.destroy device.runner;
                               if Lazy.is_val device.dev.timing_phase_probe then
-                                Option.iter (Lazy.force device.dev.timing_phase_probe)
-                                  ~f:(fun probe -> probe.release_host_ids ())));
+                                Option.iter
+                                  (Lazy.force device.dev.timing_phase_probe)
+                                  ~f:(Result.iter ~f:(fun probe -> probe.release_host_ids ()))));
                     }))
               : Utils.exit_teardown_outcome list))
 
@@ -2609,9 +2621,19 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         | st -> Printf.sprintf "%s:%d:%.0f" library.path st.Unix.st_size st.Unix.st_mtime
         | exception Unix.Unix_error _ -> library.path )
     in
+    (* Alignment can hold the phase lock while waiting for the metadata deadline. Only force the
+       shared probe here, after leaving that deadline. Either status distinguishes these timings
+       from older keys that recorded just the hardware period. *)
+    let phase_probe =
+      Stdlib.Mutex.protect device.dev.timing_phase_lock (fun () ->
+          Option.map (Lazy.force device.dev.timing_phase_probe) ~f:(fun probe ->
+              field "timing_phase_probe"
+                (Sexp.Atom (if Result.is_ok probe then "ready" else "unavailable"))))
+    in
     let observed =
       List.filter_opt
         [
+          phase_probe;
           entries "driver" (H.Provenance.driver ());
           (* Cached by the guarded call that produced [identity]: no driver query. *)
           observe (fun () ->

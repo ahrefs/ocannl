@@ -1569,9 +1569,9 @@ type timing_call = {
       (** Wall from the depth decision to the record: the timed loop, a discarded window included.
       *)
   timing_phase : Ir.Hip_timing_phase.probe_event option;
-      (** The HIP queue-phase probe decoded before warmup when alignment ran on this runner
-          (gh-ocannl-2533); [None] when no phase probe is active. Published at call return so
-          observers stay outside [setup_ms] and the aligned queue window. *)
+      (** The pre-warmup HIP queue reading or the reason preparation was unavailable. [None] when no
+          probe is needed. Published at call return so observers stay outside [setup_ms] and the
+          aligned queue window. *)
 }
 (** Everything one timing call did, reported once as it returns (gh-ocannl-1263): replaces the
     separate seams that fired at the depth decision, at each probe, at a retry and at the window,
@@ -1613,8 +1613,8 @@ type timing_call_raised = {
           boundary goes on to classify (or, for {!Autotune.Timing_stopped} and
           {!Autotune.Timing_hopeless}, to read as an unranked window). *)
   raised_timing_phase : Ir.Hip_timing_phase.probe_event option;
-      (** The HIP queue-phase probe decoded before warmup when alignment completed before the call
-          raised (gh-ocannl-2533); [None] when no probe ran or alignment itself failed. *)
+      (** The same outcome as [timing_phase] if preparation returned before the call raised. [None]
+          when no probe was needed or preparation never returned. *)
 }
 (** A tagged {!Autotune.time_routine} call that raised after its pre-dispatch validation began
     (gh-ocannl-2246): exactly the calls whose validation fired {!Autotune.on_candidate_preflight}

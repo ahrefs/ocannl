@@ -2428,7 +2428,7 @@ let () =
   let record event = events := event :: !events in
   let sample_probe =
     let ids = [||] in
-    { Ir.Hip_timing_phase.ids; padding = Some 16 }
+    Ok { Ir.Hip_timing_phase.ids; padding = Some 16 }
   in
   let module Driver : module type of Autotune.Context_driver = struct
     include Autotune.Context_driver
@@ -2465,7 +2465,9 @@ let () =
     && List.count trace ~f:(Poly.equal `Align) = 1);
   p "time_routine publishes timing_phase at call return after warmup and timed batches"
     (Option.equal
-       (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
+       (Result.equal
+          (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
+          String.equal)
        !observed_call_phase (Some sample_probe)
     && Poly.equal (List.last trace) (Some `Observe));
 
@@ -2496,7 +2498,9 @@ let () =
   p "time_routine carries completed timing_phase on timing_call_raised when a tagged call raises"
     (!stopped
     && Option.equal
-         (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
+         (Result.equal
+            (fun a b -> Option.equal Int.equal a.Ir.Hip_timing_phase.padding b.padding)
+            String.equal)
          !observed_raised_phase (Some sample_probe));
 
   (* Both timing-call and raised-call observers contain ordinary failures and preserve Sys.Break. *)
