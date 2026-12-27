@@ -98,6 +98,10 @@
 #            parents, so the same change and the same record) never prints: a missing record
 #            is the merge's own failure, which `--override` does not pass; a waiver is the way
 #            through. A merge owing nothing reads no record and needs no network.
+#            Linux shell instructions render only the selected head and the existing
+#            allowlisted --all-harnesses, --harness MEMBER and --dune ALIAS operands; they
+#            perform no checkout or publication. Run them in a clean detached Linux worktree
+#            at that head and publish the pointer from that worktree only after the slot exits 0.
 #   INTEGRATION LOOP  when a merge's verdict is CROSS-CUTTING with a complete, non-empty narrow
 #            first tier selected (`cross-cutting/list/0`, so the first tier runs in this build),
 #            `runtest` and canonical `@test/training/train-NAME` needs may be admitted by a live
@@ -1143,6 +1147,10 @@ show_linux_leg() {
   [ -n "${linux_leg_args:-}" ] || return 0
   printf '%s: linux-shell leg: fleet-worker.sh execution leg --request <id> --rev %s --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh %s\n' \
     "$me" "$head" "$linux_leg_args"
+  printf '%s: linux-shell standalone: in a clean, detached Linux worktree at %s, run:\n' "$me" "$head"
+  printf '  fleet-worker.sh execution slot --cpu -- tools/linux-shell-leg.sh %s\n' "$linux_leg_args"
+  printf '%s: linux-shell standalone: after the run exits 0, publish from the same worktree:\n' "$me"
+  printf '%s\n' '  (receipt=$(cat "$(tools/owed-run.sh linux-shell-pointer)") && [ -n "$receipt" ] && tools/owed-run.sh record "$receipt")'
 }
 
 show_traced_compile() {
