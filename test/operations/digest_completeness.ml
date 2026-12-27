@@ -229,9 +229,9 @@ let () =
   let enumerate_seeds = "Search_state_parts.enumerate_seeds" in
   let binding_tags ~file name =
     if
-      String.equal name enumerate_seeds
+      String.equal name "enumerate_seeds"
       && String.equal (Test_scan.Scan_floors.directory_of file) "arrayjit/lib"
-      && String.equal (Stdlib.Filename.basename file) "autotune.ml"
+      && String.equal (Stdlib.Filename.basename file) "autotune_search_state.ml"
     then [ enumerate_seeds ]
     else []
   in

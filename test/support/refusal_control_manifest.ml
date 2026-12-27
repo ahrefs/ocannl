@@ -678,7 +678,7 @@ let raw_entries =
         "[scanner-refusal:64b56bcb2b373a99c284d784f57d5856] device_description.ml";
         "[scanner-refusal:bacc7fdb555dfeb5c3bf7b66923dd697] autotune_ranking.ml";
         "[scanner-refusal:645332cfaba5297303c188230bdb3e5d] autotune_ranking.ml";
-        "[scanner-refusal:5b607200e0f288f4ff77ae577cd20d7e] arrayjit/lib/autotune.ml";
+        "[scanner-refusal:21a35d3f6cdbfd8355d118651ecc2fd4] arrayjit/lib/autotune.ml";
         "[scanner-refusal:b958dc85b361a7f3ee08485ad396b64e] autotune_seeded.ml";
         "[scanner-refusal:55fef3f03be9d57247e704275e759c02] autotune_ranking.ml";
         "[scanner-refusal:cabfbf0ca35a6bd413475c234f5cbd49] mma_peak_leg";

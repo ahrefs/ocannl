@@ -29,7 +29,7 @@
    section below states the forms it reads). The codegen-stage modules are thereby covered by the
    first rule. The same two files may reference the Reporting accessor, with no sanctioned route
    from the forbidden roots. The graph reads the driver, ranking, calibration, sites, placement,
-   replay and the seeded default as one structure so that a call from [tune] through
+   replay, search state and the seeded default as one structure so that a call from [tune] through
    [emit_calibration] into ranking cannot hide a forbidden read. The graph matches top-level
    bindings and modules by name (including the final component of qualified references). Shadowing
    can add edges. It does not resolve aliases or trace calls through other compilation units.
@@ -1517,12 +1517,14 @@ let () =
         core "autotune_sites.ml";
         core "autotune_placement.ml";
         core "autotune_replay.ml";
+        core "autotune_search_state.ml";
       ]
   in
   let inputs = Option.both (Option.both autotune ranking) (Option.both seeded helpers) in
   p
     "the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml, autotune_calibration.ml, \
-     autotune_sites.ml, autotune_placement.ml, autotune_replay.ml and autotune_seeded.ml"
+     autotune_sites.ml, autotune_placement.ml, autotune_replay.ml, autotune_search_state.ml and \
+     autotune_seeded.ml"
     (Option.is_some inputs);
   Option.iter inputs ~f:(fun ((driver, ranking), (seeded, helpers)) ->
       let driver = read driver and ranking = read ranking and seeded = read seeded in
