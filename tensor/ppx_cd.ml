@@ -1044,31 +1044,26 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
   in
   (* FIXME: might be better to treat missing operands as zeros or errors rather than eliding the
      code, only lhs should decide whether to elide the code. *)
-  (* Tuple scrutinees evaluate every operand once, in the same right-to-left order as the
-     function arguments in [Option.map2] and [Option.map3]. *)
   let write_if_present =
+    let open Ast_builder.Default in
     match (setup_rs, rhs_vars) with
     | [ r ], [ v ] ->
-        [%expr
-          Stdlib.Option.map
-            (fun [%p Ast_builder.Default.pvar ~loc v] -> [%e write])
-            [%e r.array_opt]]
-    | [ r1; r2 ], [ v1; v2 ] ->
-        [%expr
-          match ([%e r1.array_opt], [%e r2.array_opt]) with
-          | Some [%p Ast_builder.Default.pvar ~loc v1], Some [%p Ast_builder.Default.pvar ~loc v2]
-            ->
-              Some [%e write]
-          | _ -> None]
-    | [ r1; r2; r3 ], [ v1; v2; v3 ] ->
-        [%expr
-          match ([%e r1.array_opt], [%e r2.array_opt], [%e r3.array_opt]) with
-          | ( Some [%p Ast_builder.Default.pvar ~loc v1],
-              Some [%p Ast_builder.Default.pvar ~loc v2],
-              Some [%p Ast_builder.Default.pvar ~loc v3] ) ->
-              Some [%e write]
-          | _ -> None]
-    | _ -> assert false (* One setup per operand, and an operation has one to three. *)
+        [%expr Stdlib.Option.map (fun [%p pvar ~loc v] -> [%e write]) [%e r.array_opt]]
+    | (_ :: _ :: _ as operands), vars ->
+        let bindings =
+          List.mapi operands ~f:(fun i operand ->
+              (fresh_ident ("__cd_operand" ^ Int.to_string (i + 1)), operand.array_opt))
+        in
+        let options = pexp_tuple ~loc (List.map bindings ~f:(fun (name, _) -> evar ~loc name)) in
+        let present = ppat_tuple ~loc (List.map vars ~f:(fun v -> [%pat? Some [%p pvar ~loc v]])) in
+        let body = [%expr match [%e options] with [%p present] -> Some [%e write] | _ -> None] in
+        (* [Option.map2] and [Option.map3] evaluated all arguments right to left. Put the rightmost
+           operand's binding outermost, since matching a tuple can use a different order. *)
+        List.fold_left bindings ~init:body ~f:(fun body (name, operand) ->
+            [%expr
+              let [%p pvar ~loc name] = [%e operand] in
+              [%e body]])
+    | _ -> assert false (* An assignment always has at least one operand. *)
   in
   let body_for_lhs =
     [%expr

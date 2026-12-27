@@ -134,18 +134,19 @@ let _projected t1 t2 t3 =
                                    ~some:(fun leaf ->
                                             Ir.Assignments.Leaf leaf)
                                    (();
-                                    (match ((Stdlib.Option.map
-                                               (fun tn ->
-                                                  Ir.Assignments.Node tn)
-                                               (Stdlib.Option.map
-                                                  (fun d -> d.Tensor.grad)
-                                                  t1.Tensor.diff)),
-                                             (Stdlib.Option.map
-                                                (fun tn ->
-                                                   Ir.Assignments.Node tn)
-                                                (Stdlib.Option.map
-                                                   (fun d -> d.Tensor.grad)
-                                                   t2.Tensor.diff)))
+                                    (let __cd_operand2 =
+                                       Stdlib.Option.map
+                                         (fun tn -> Ir.Assignments.Node tn)
+                                         (Stdlib.Option.map
+                                            (fun d -> d.Tensor.grad)
+                                            t2.Tensor.diff) in
+                                     let __cd_operand1 =
+                                       Stdlib.Option.map
+                                         (fun tn -> Ir.Assignments.Node tn)
+                                         (Stdlib.Option.map
+                                            (fun d -> d.Tensor.grad)
+                                            t1.Tensor.diff) in
+                                     match (__cd_operand1, __cd_operand2)
                                      with
                                      | (Some rhs1, Some rhs2) ->
                                          Some
@@ -214,24 +215,26 @@ let _projected t1 t2 t3 =
                                       ~some:(fun leaf ->
                                                Ir.Assignments.Leaf leaf)
                                       (();
-                                       (match ((Stdlib.Option.map
-                                                  (fun tn ->
-                                                     Ir.Assignments.Node tn)
-                                                  (Stdlib.Option.map
-                                                     (fun d -> d.Tensor.grad)
-                                                     t1.Tensor.diff)),
-                                                (Stdlib.Option.map
-                                                   (fun tn ->
-                                                      Ir.Assignments.Node tn)
-                                                   (Stdlib.Option.map
-                                                      (fun d -> d.Tensor.grad)
-                                                      t2.Tensor.diff)),
-                                                (Stdlib.Option.map
-                                                   (fun tn ->
-                                                      Ir.Assignments.Node tn)
-                                                   (Stdlib.Option.map
-                                                      (fun d -> d.Tensor.grad)
-                                                      t3.Tensor.diff)))
+                                       (let __cd_operand3 =
+                                          Stdlib.Option.map
+                                            (fun tn -> Ir.Assignments.Node tn)
+                                            (Stdlib.Option.map
+                                               (fun d -> d.Tensor.grad)
+                                               t3.Tensor.diff) in
+                                        let __cd_operand2 =
+                                          Stdlib.Option.map
+                                            (fun tn -> Ir.Assignments.Node tn)
+                                            (Stdlib.Option.map
+                                               (fun d -> d.Tensor.grad)
+                                               t2.Tensor.diff) in
+                                        let __cd_operand1 =
+                                          Stdlib.Option.map
+                                            (fun tn -> Ir.Assignments.Node tn)
+                                            (Stdlib.Option.map
+                                               (fun d -> d.Tensor.grad)
+                                               t1.Tensor.diff) in
+                                        match (__cd_operand1, __cd_operand2,
+                                                __cd_operand3)
                                         with
                                         | (Some rhs1, Some rhs2, Some rhs3)
                                             ->

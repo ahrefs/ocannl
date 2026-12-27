@@ -82,12 +82,12 @@ let run_if_value_proj cond =
                       (Stdlib.Option.fold ~none:Ir.Assignments.Noop
                          ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
                          (();
-                          (match ((Some
-                                     (Ir.Assignments.Node
-                                        (__cd_rhs1.Tensor.value))),
-                                   (Some
-                                      (Ir.Assignments.Node (t2.Tensor.value))))
-                           with
+                          (let __cd_operand2 =
+                             Some (Ir.Assignments.Node (t2.Tensor.value)) in
+                           let __cd_operand1 =
+                             Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)) in
+                           match (__cd_operand1, __cd_operand2) with
                            | (Some rhs1, Some rhs2) ->
                                Some
                                  (Ir.Assignments.Accum_op
@@ -626,12 +626,12 @@ let run_proj_callback_lhs_no_capture () =
                       (Stdlib.Option.fold ~none:Ir.Assignments.Noop
                          ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
                          (();
-                          (match ((Some
-                                     (Ir.Assignments.Node
-                                        (__cd_rhs1.Tensor.value))),
-                                   (Some
-                                      (Ir.Assignments.Node (b.Tensor.value))))
-                           with
+                          (let __cd_operand2 =
+                             Some (Ir.Assignments.Node (b.Tensor.value)) in
+                           let __cd_operand1 =
+                             Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)) in
+                           match (__cd_operand1, __cd_operand2) with
                            | (Some rhs1, Some rhs2) ->
                                Some
                                  (Ir.Assignments.Accum_op
@@ -1166,3 +1166,120 @@ let () =
               (Float.equal nr_extra 30.0);
             p "projection callback evaluates non-ident ~projections once (1)"
               (Int.equal nr_calls 1)))))))))))
+let () =
+  Tensor.unsafe_reinitialize ();
+  (let a = mk_val 2.0
+   and b = mk_val 3.0
+   and c = mk_val 5.0 in
+   let evaluated = ref [] in
+   let pick operand = evaluated := (operand :: (!evaluated)); true in
+   let binary =
+     let open! NTDSL.O in
+       fun ~t ~t1 ~t2 ~projections ->
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs ->
+                 Ir.Assignments.sequence
+                   [Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          (let __cd_operand2 =
+                             Some
+                               (Ir.Assignments.Node
+                                  (if pick 2
+                                   then t2.Tensor.value
+                                   else t1.Tensor.value)) in
+                           let __cd_operand1 =
+                             Some
+                               (Ir.Assignments.Node
+                                  (if pick 1
+                                   then t1.Tensor.value
+                                   else t2.Tensor.value)) in
+                           match (__cd_operand1, __cd_operand2) with
+                           | (Some rhs1, Some rhs2) ->
+                               Some
+                                 (Ir.Assignments.Accum_op
+                                    {
+                                      initialize_neutral = false;
+                                      accum = Ir.Ops.Arg2;
+                                      lhs;
+                                      rhs =
+                                        (Binop
+                                           { op = Ir.Ops.Add; rhs1; rhs2 });
+                                      projections =
+                                        (projections.Tensor.projections);
+                                      projections_debug =
+                                        (projections.Tensor.projections_debug)
+                                    })
+                           | _ -> None)))]) (Some (t.Tensor.value)))
+           ~default:Ir.Assignments.empty_comp in
+   let ternary =
+     let open! NTDSL.O in
+       fun ~t ~t1 ~t2 ~t3 ~projections ->
+         Stdlib.Option.value
+           (Stdlib.Option.map
+              (fun lhs ->
+                 Ir.Assignments.sequence
+                   [Ir.Assignments.to_comp
+                      (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                         ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          (let __cd_operand3 =
+                             Some
+                               (Ir.Assignments.Node
+                                  (if pick 3
+                                   then t3.Tensor.value
+                                   else t1.Tensor.value)) in
+                           let __cd_operand2 =
+                             Some
+                               (Ir.Assignments.Node
+                                  (if pick 2
+                                   then t2.Tensor.value
+                                   else t3.Tensor.value)) in
+                           let __cd_operand1 =
+                             Some
+                               (Ir.Assignments.Node
+                                  (if pick 1
+                                   then t1.Tensor.value
+                                   else t2.Tensor.value)) in
+                           match (__cd_operand1, __cd_operand2,
+                                   __cd_operand3)
+                           with
+                           | (Some rhs1, Some rhs2, Some rhs3) ->
+                               Some
+                                 (Ir.Assignments.Accum_op
+                                    {
+                                      initialize_neutral = false;
+                                      accum = Ir.Ops.Arg2;
+                                      lhs;
+                                      rhs =
+                                        (Ternop
+                                           {
+                                             op = Ir.Ops.FMA;
+                                             rhs1;
+                                             rhs2;
+                                             rhs3
+                                           });
+                                      projections =
+                                        (projections.Tensor.projections);
+                                      projections_debug =
+                                        (projections.Tensor.projections_debug)
+                                    })
+                           | _ -> None)))]) (Some (t.Tensor.value)))
+           ~default:Ir.Assignments.empty_comp in
+   let binary_grad ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ =
+     Ir.Assignments.empty_comp in
+   let ternary_grad ~t:_ ~g:_ ~t1:_ ~t2:_ ~t3:_ ~projections:_ =
+     Ir.Assignments.empty_comp in
+   ignore
+     (Tensor.binop ~op_asn:binary ~grad_asn:binary_grad
+        ~grad_spec:Tensor.Prohibit_grad a b ());
+   p "binary projection operands evaluate once from right to left"
+     (Poly.equal (List.rev (!evaluated)) [2; 1]);
+   evaluated := [];
+   ignore
+     (Tensor.ternop ~op_asn:ternary ~grad_asn:ternary_grad
+        ~grad_spec:Tensor.Prohibit_grad a b c ());
+   p "ternary projection operands evaluate once from right to left"
+     (Poly.equal (List.rev (!evaluated)) [3; 2; 1]))

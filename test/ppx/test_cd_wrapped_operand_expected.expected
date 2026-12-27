@@ -41,3 +41,5 @@ projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0): true
 projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0): true
 projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0): true
 projection callback evaluates non-ident ~projections once (1): true
+binary projection operands evaluate once from right to left: true
+ternary projection operands evaluate once from right to left: true
