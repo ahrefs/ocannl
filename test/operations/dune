@@ -8931,7 +8931,8 @@
  (modules
   exit_stream_teardown
   exit_stream_teardown_child
-  exit_stream_teardown_marker)
+  exit_stream_teardown_marker
+  exit_graph_cuda)
  (libraries
   base
   ocannl
@@ -8944,7 +8945,12 @@
   gc_witness
   interrupt_sweep
   ll_test
-  arrayjit.context)
+  arrayjit.context
+  (select
+   exit_graph_cuda.ml
+   from
+   (cudajit.cuda -> exit_graph_cuda.real.ml)
+   (-> exit_graph_cuda.missing.ml)))
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

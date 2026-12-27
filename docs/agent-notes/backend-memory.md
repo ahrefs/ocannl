@@ -479,13 +479,16 @@ files.
   not re-enter `finalize` or `Context.add_release_hook` on any context sharing the same release-hook
   group (including a surviving upload fork). An exec whose destruction raised parks in the cache's
   `undestroyed` list, never back in the replay table, where a sibling fork's same-key recapture
-  would shadow it (gh-ocannl-2727); `live_graph_execs` counts both. Every cache still alive at exit
-  is destroyed by the backend's `at_exit` teardown, on HIP before the stream. The caches are held
-  through `Backend_impl.Weak_registry`, so a routine dropped without a release is still collected,
-  its graphs by cudajit's and hipjit's own finalizers. `live_graph_execs` in the backend's global
-  debug info (`Context.global_debug_info`) counts what the caches hold;
-  `test/operations/graph_exec_release` pins the release, `exit_stream_teardown`'s `device_graph`
-  arm the exit.
+  would shadow it (gh-ocannl-2727); `live_graph_execs` counts both.
+  CUDA and HIP also register each exec on its device immediately after instantiation, before
+  template destruction can raise. Both registries use `Backend_impl.Weak_registry` so normal GC
+  and binding finalizers can reclaim dropped routines and graphs. At exit, for each idle device,
+  the backend attempts every live cache, then every surviving exec (destruction is idempotent),
+  then the stream. A launch can keep an exec alive across collection of its cache.
+  `Context.global_debug_info`'s `live_graph_execs` counts only cache contents.
+  `test/operations/graph_exec_release` pins release. `exit_stream_teardown` covers cached graphs,
+  collected caches and interrupted template cleanup (gh-ocannl-3073, gh-ocannl-3100), using
+  ROCm's leak report and, for the two uncached cases, successful CUDA driver calls.
 
 - HIP scratch (private segment) is budgeted **per work-item, independent of launch geometry**, and
   a kernel over budget aborts the HSA queue instead of failing cleanly (gh-ocannl-533). The
