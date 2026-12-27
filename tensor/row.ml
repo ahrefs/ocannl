@@ -9044,7 +9044,8 @@ let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env) tot
     in
     (* solve_dim_ineq propagates the same fixed-index minimum up to a reader. All its copies close
        in this pass, so each must see the same draws. Do not coalesce separate sites, minima without
-       sites, or a draw minimum with one on its result. *)
+       sites, or a draw minimum with one on its result. The draw and its result can be indexed
+       independently, even with the same spec and axis kind. *)
     let draw_axis w = List.exists touching ~f:(fun (vars, _) -> Set.mem vars w) in
     let free w =
       match find_dim env.dim_env w with
@@ -9068,11 +9069,13 @@ let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env) tot
     | true, Some (_ :: _ :: _ as ranges) when can_extend ->
         let ranges = List.map ranges ~f:(fun (lo, hi, _) -> (lo, hi)) in
         let lo, hi =
-          List.fold ranges ~init:(d_min, Int.max_value) ~f:(fun (lo, hi) (l, h) ->
+          List.fold ranges ~init:(Int.min_value, Int.max_value) ~f:(fun (lo, hi) (l, h) ->
               (Int.max lo l, Int.min hi h))
         in
-        if lo <= hi then hi
-        else if List.exists ranges ~f:(fun (l, _) -> l <= 1) then d_min
+        (* Only blame disagreement between individually feasible draws. The total's own check
+           explains a short capacity or an impossible factor, and a unit may broadcast. *)
+        if lo <= hi then Int.max d_min hi
+        else if List.exists ranges ~f:(fun (l, h) -> l > h || l <= 1) then d_min
         else
           let windows =
             List.dedup_and_sort ranges ~compare:[%compare: int * int]

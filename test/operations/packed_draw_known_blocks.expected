@@ -100,9 +100,13 @@ index 5 (shared [8] sibling last) draws 8 finite distinct values: true
 coupled draws keep [6] and [2; 6] and read the last cell of each: true
 first draw has 6 finite distinct values: true
 second draw has 12 finite distinct values: true
-two independent three-block draws read cell 5 of both [12] operands: true
+two independent draws read cell 5 of both [8] operands: true
+first independent draw has 8 finite distinct values: true
+second independent draw has 8 finite distinct values: true
+two independent draws read cell 5 of both [12] operands: true
 first independent draw has 12 finite distinct values: true
 second independent draw has 12 finite distinct values: true
+index 13 exceeds the common two-block capacity: true
 two and three blocks at index 5 name the minimum, both ranges and remedy: true
 index 0 (stated 1 block) reads cell 0 of [4] and gives a singleton: true
 index 0 (stated 1 block) draws 4 finite distinct values: true

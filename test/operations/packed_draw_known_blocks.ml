@@ -173,31 +173,50 @@ let check_coupled_draws () =
   check_finite_distinct "first draw has 6 finite distinct values" ctx u 6;
   check_finite_distinct "second draw has 12 finite distinct values" ctx w 12
 
-let joint_draws blocks =
+let joint_draws ~index left right =
   Tensor.unsafe_reinitialize ();
-  let _, u, _ = make_graph ~source:`Stated ~blocks ~batch_dims:[] ~input_dims:[] () in
-  let _, w, _ = make_graph ~source:`Stated ~blocks:3 ~batch_dims:[] ~input_dims:[] () in
-  (u, w, indexed 5 (TDSL.pointmul (stretch u) (stretch w) ()))
+  let draw blocks =
+    let _, u, _ = make_graph ~source:`Stated ~blocks ~batch_dims:[] ~input_dims:[] () in
+    u
+  in
+  let u = draw left in
+  let w = draw right in
+  (u, w, indexed index (TDSL.pointmul (stretch u) (stretch w) ()))
 
 let check_joint_draws () =
-  Verdict.case "independent draws at index 5" (fun () ->
-      let u, w, result = joint_draws 3 in
+  List.iter [ 2; 3 ] ~f:(fun blocks ->
+      let n = blocks * 4 in
+      Verdict.case (Printf.sprintf "independent draws at index 5 with %d blocks" blocks)
+      @@ fun () ->
+      let u, w, result = joint_draws ~index:5 blocks blocks in
       let ctx = Train.forward_once ~requests:(observe u @ observe w) (Context.cpu ()) result in
       let cells t = Context.get_values ctx t.Tensor.value in
       let us, ws, out = (cells u, cells w, cells result) in
-      p "two independent three-block draws read cell 5 of both [12] operands"
-        (shape_matches u.Tensor.shape ~b:[] ~i:[] ~o:[ 12 ]
-        && shape_matches w.Tensor.shape ~b:[] ~i:[] ~o:[ 12 ]
+      pf "two independent draws read cell 5 of both [%d] operands" n
+        (shape_matches u.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
+        && shape_matches w.Tensor.shape ~b:[] ~i:[] ~o:[ n ]
         && shape_matches result.Tensor.shape ~b:[] ~i:[] ~o:[ 1 ]
-        && Array.length us = 12
-        && Array.length ws = 12
+        && Array.length us = n
+        && Array.length ws = n
         && Array.length out = 1
         && Float.equal out.(0) Stdlib.Int32.(float_of_bits (bits_of_float (us.(5) *. ws.(5)))));
-      check_finite_distinct "first independent draw has 12 finite distinct values" ctx u 12;
-      check_finite_distinct "second independent draw has 12 finite distinct values" ctx w 12);
+      check_finite_distinct
+        (Printf.sprintf "first independent draw has %d finite distinct values" n)
+        ctx u n;
+      check_finite_distinct
+        (Printf.sprintf "second independent draw has %d finite distinct values" n)
+        ctx w n);
+  p "index 13 exceeds the common two-block capacity"
+    (match
+       let _, _, result = joint_draws ~index:13 2 2 in
+       Train.forward_once (Context.cpu ()) result
+     with
+    | exception Row.Shape_error (msg, _) ->
+        String.is_substring msg ~substring:"no total in 5..8 is a multiple of 14"
+    | _ -> false);
   p "two and three blocks at index 5 name the minimum, both ranges and remedy"
     (match
-       let _, _, result = joint_draws 2 in
+       let _, _, result = joint_draws ~index:5 2 3 in
        Train.forward_once (Context.cpu ()) result
      with
     | exception Row.Shape_error (msg, _) ->

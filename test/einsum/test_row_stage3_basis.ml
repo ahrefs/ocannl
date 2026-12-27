@@ -1213,45 +1213,67 @@ let () =
   let axis v = closed_row ~dims:[ Var v ] () in
   let shape r = Row.Shape_row (r, origin) in
   let total r lo hi = Row.Rows_constr { r; constr = range_constr lo hi; origin } in
-  let solve first minima totals rest =
+  let solve ?(held = []) first minima totals rest =
     let a, b = if first then (minima, totals) else (totals, minima) in
     let cs, env = Row.solve_inequalities ~stage:Stage1 a Row.empty_env in
     let cs, env = Row.solve_inequalities ~stage:Stage1 (b @ cs) env in
     let cs, env = Row.solve_inequalities ~stage:Stage5 (rest @ cs) env in
-    Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env
+    match held with
+    | [] -> Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] cs env
+    | _ ->
+        (* Keep the competing equation pending until the early Stage 7 decision. *)
+        let cs, env = Row.solve_closing_stages ~stages:[ Stage6a; Stage6b ] cs env in
+        Row.solve_inequalities ~stage:Stage7 (held @ cs) env
   in
   List.iter [ true; false ] ~f:(fun first ->
       let order = if first then "index first" else "range first" in
-      let joint label left lo hi right_lo right_hi expected =
+      let joint ?(late = false) label left lo hi right_lo right_hi expected =
         let x = Row.get_var () and y = Row.get_var () and v = Row.get_var () in
         List.iter [ x; y ] ~f:Row.add_resolve_at_use_dim;
         let rx = closed_row ~dims:(left @ [ Row.Var x ]) () in
-        let totals = [ total (One_row rx) lo hi; total (One_row (axis y)) right_lo right_hi ] in
+        (* An impossible factor would already fail in Stage 1. Submit that total at the Stage 7
+           boundary to check the indexed diagnostic itself. *)
+        let left_total = total (One_row rx) lo hi
+        and right_total = total (One_row (axis y)) right_lo right_hi in
+        let held, totals =
+          if late then ([ left_total ], [ right_total ]) else ([], [ left_total; right_total ])
+        in
         let check =
           match
-            solve first
+            solve ~held first
               [ bound v 6 ]
               totals
               [ link v x; link v y; shape rx; shape (axis y); shape (axis v) ]
           with
-          | [], env ->
-              Option.exists expected ~f:(fun n ->
-                  List.equal String.equal (List.map [ x; y; v ] ~f:(dim_str env)) [ n; n; n ])
-          | exception Row.Shape_error (msg, _) ->
-              Option.is_none expected
-              && String.is_substring msg ~substring:"at least 6"
-              && String.is_substring msg ~substring:"5..8"
-              && String.is_substring msg ~substring:"9..12"
-              && String.is_substring msg ~substring:"Specify compatible draw sizes"
+          | [], env -> (
+              match expected with
+              | `Size n ->
+                  List.equal String.equal (List.map [ x; y; v ] ~f:(dim_str env)) [ n; n; n ]
+              | _ -> false)
+          | exception Row.Shape_error (msg, _) -> (
+              match expected with
+              | `Disjoint ->
+                  String.is_substring msg ~substring:"at least 6"
+                  && String.is_substring msg ~substring:"5..8"
+                  && String.is_substring msg ~substring:"9..12"
+                  && String.is_substring msg ~substring:"Specify compatible draw sizes"
+              | `Ordinary substring -> String.is_substring msg ~substring
+              | `Size _ -> false)
           | _ -> false
         in
         pf "%s, %s" label order check
       in
-      joint "independent 9..12 draws take 12" [] 9 12 9 12 (Some "12(default)");
+      joint "independent 5..8 draws take 8" [] 5 8 5 8 (`Size "8(default)");
+      joint "independent 9..12 draws take 12" [] 9 12 9 12 (`Size "12(default)");
       joint "19..22 over [2; x] intersects 9..12 at 10..11 and takes 11"
         [ dim_default 2 ]
-        19 22 9 12 (Some "11(default)");
-      joint "incompatible draws explain the minimum, ranges and remedy" [] 5 8 9 12 None;
+        19 22 9 12 (`Size "11(default)");
+      joint "incompatible draws explain the minimum, ranges and remedy" [] 5 8 9 12 `Disjoint;
+      joint "a possible unit broadcast leaves capacity checking to the draw" [] 1 4 5 8
+        (`Ordinary "no total in 1..4 is a multiple of 6");
+      joint ~late:true "an impossible factor leaves divisibility checking to the draw"
+        [ dim_default 7 ]
+        9 12 5 8 (`Ordinary "no total in 9..12 is a multiple of 7");
       let direct lo hi =
         let x = Row.get_var () and b = Row.get_row_var () and i = Row.get_row_var () in
         Row.add_resolve_at_use_dim x;
@@ -1291,7 +1313,7 @@ let () =
         (String.equal (dim_str env x) "6(default)"
         && String.equal (row_dims_str env b) "[2(default)]"
         && String.equal (row_dims_str env i) "[]");
-      let reader ?(branch = false) label demand expected =
+      let reader ?(branch = false) ?(held = fun _ -> []) label demand expected =
         let x = Row.get_var ()
         and v = Row.get_var ()
         and m = Row.get_var ()
@@ -1299,7 +1321,7 @@ let () =
         Row.add_resolve_at_use_dim x;
         let sites : Row.fixed_index_site list = [ { spec = "5 => 0"; kind = `Output } ] in
         let cs, env =
-          solve first (bound ~sites v 6 :: demand w)
+          solve ~held:(held w) first (bound ~sites v 6 :: demand w)
             [ total (One_row (axis x)) 5 8 ]
             ([ link v x; link m (if branch then x else v); link w m ]
             @ List.map [ x; v; m; w ] ~f:(fun d -> shape (axis d)))
@@ -1318,6 +1340,11 @@ let () =
         (fun w ->
           [ Row.Dim_ineq { res = dim_default 7; opnd = Var w; from_ = Sexp.List []; origin } ])
         "7(default)";
+      reader
+        ~held:(fun w -> [ Row.Dim_eq { d1 = Var w; d2 = dim_default 6; origin } ])
+        "with a pending equation on its far end keeps 6"
+        (fun _ -> [])
+        "6(default)";
       reader "with a separate minimum keeps 6"
         (fun w -> [ bound ~sites:[ { spec = "|5 => 0"; kind = `Output } ] w 6 ])
         "6(default)");

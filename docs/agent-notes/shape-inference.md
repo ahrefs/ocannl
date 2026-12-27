@@ -1205,7 +1205,9 @@ files.
   An extra reader may follow the choice if the entire bound component has
   no competing minimum, use-site bound, parameter, held relation or other
   total. A minimum propagated to a reader must have the same single index
-  site and size and see the same operand draws. Two independent three-block
+  site and size and see the same operand draws. Keep the old minimum when
+  both the draw axis and its result have minima, since separate reads can
+  share the same spec and axis kind. Two independent three-block
   draws at index 5 give 12 each, as does a draw read through both
   `s ++ "5 => 0"` and `(s *. 2) ++ "i => 0"` with `s = stretch u`.
   A direct `u ++ "5 => 0"` may also use the range when batch and input are
