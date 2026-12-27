@@ -4,6 +4,7 @@
 # change reaches -- ran on the PR's head.
 # Usage:
 #   tools/owed-run.sh record [RUN|last] [--print]  # publish a finished tools/test-run.sh run
+#   tools/owed-run.sh preflight run --expect-backend cc DUNE_ARGS...
 #   tools/owed-run.sh add LINE                     # publish a line `record --print` printed
 #   tools/owed-run.sh waive --head SHA --reason TEXT  # publish a waiver for exactly that head
 #   tools/owed-run.sh check HEAD NEED...           # the merge build's reader (NEED: runtest | train |
@@ -41,6 +42,12 @@
 #     `targets`, a comma-separated canonical list of `harnesses`, `member:<MEMBER>` and/or
 #     `@<DIR>/runtest-<NAME>`.
 # Refused otherwise, nothing published.
+# `preflight` reads only the literal argv after `tools/test-run.sh` in a proposed fleet
+# request, in the spaced `run --expect-backend cc` form followed by the Dune allowlist below.
+# It prints the eligible coverage (exit 0), or a diagnostic (exit 1, or 2 for a missing command).
+# It runs nothing, writes nothing, and reads no targets file, environment prefix or wrapper
+# command. It checks command eligibility only. Alias availability, backend selection, receipt
+# binding, checkout state and the test result are determined when the run takes place.
 # `leg-record` (invoked by `tools/owed-run-report.sh`, gh-ocannl-2359, gh-ocannl-2468,
 # gh-ocannl-2504) reads `FLEET_LEG_RECEIPT_DIR` (supplied by the fleet from
 # `FLEET_LEG_RECEIPT_LINK`) and never falls back to `tools/test-run.sh paths run last` or the
@@ -128,6 +135,7 @@
 # `post-merge` runs it after each merge, so the refs do not accumulate. Every delete push carries
 # `--force-with-lease=refs/owed-runs/<head>:<oid>` against the remote ref OID observed when the
 # inventory was read. A concurrent deletion or replacement can fail that ref's lease (exit 2).
+# The push failure names the prune form. Repeat that form to re-read the ref leases.
 # A replacement survives, and the non-atomic push can still delete refs with valid leases.
 # A fresh prune inventories the refs again and skips absent ones. An
 # unmerged head's record is kept; this form does not query open PR heads (and needs no `gh`)
@@ -429,6 +437,7 @@ valid_slow_alias() {
 cmd_cover() {
   local w full=0 train=0 slow=0 names= slow_names= sub= jwant=0
   cover=
+  directory_slow=
   # No token may carry a quote, an escape, an expansion or a newline: `cmd` is printf %q output, never eval'd.
   case $1 in *[\'\"\\\$\`]* | *$'\n'*) return 1 ;; esac
   set -f
@@ -468,6 +477,11 @@ cmd_cover() {
           slow-?*)
             valid_slow_alias "$w" || return 1
             slow_names="$slow_names $w" ;;
+          slow)
+            if valid_slow_alias "$w-NAME"; then
+              directory_slow=$w
+            fi
+            return 1 ;;
           *) return 1 ;;
         esac ;;
       *) return 1 ;;
@@ -649,6 +663,11 @@ publish() {
   done
 }
 
+# Callers supply their observed master tip and handle Git's three outcomes in context.
+head_on_master() {
+  git -C "$root" merge-base --is-ancestor "$1" "$2"
+}
+
 on_record_master() {
   local h=$1 master rc max_attempts=$((PUSH_RETRIES + 1)) attempt=1 delay=$PUSH_BACKOFF err step
   while :; do
@@ -672,7 +691,7 @@ on_record_master() {
       fi
     fi
     if [ "$rc" = 0 ]; then
-      git -C "$root" merge-base --is-ancestor "$h" "$master"
+      head_on_master "$h" "$master"
       rc=$?
       [ "$rc" -le 1 ] || die "record: could not compare $h with master on $OWED_RUN_URL"
       return "$rc"
@@ -1203,7 +1222,7 @@ list_records() {
     esac
     if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
       anc_rc=0
-      git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+      head_on_master "$h" "$tip" || anc_rc=$?
       case $anc_rc in
         0) class=on-master ;;
         1) ;;
@@ -1216,7 +1235,7 @@ list_records() {
   LC_ALL=C sort "$_owed_scratch/rows"
 }
 
-# queue_prune_del HEAD / push_prune_dels: shared leased-delete helpers for positional/master-reachable
+# queue_prune_del HEAD / push_prune_dels FORM: shared leased-delete helpers for positional/master-reachable
 # prune and prune_superseded (gh-ocannl-3068). Every delete is leased against the OID read by
 # load_remote_owed_refs so a concurrently replaced record survives and the push exits 2.
 queue_prune_del() {
@@ -1231,7 +1250,7 @@ queue_prune_del() {
 push_prune_dels() {
   [ ${#prune_dels[@]} -gt 0 ] || return 0
   bounded push git -C "$root" push --quiet "${prune_leases[@]}" "$OWED_RUN_URL" "${prune_dels[@]}" ||
-    die "prune: the delete push to $OWED_RUN_URL failed"
+    die "prune: the delete push to $OWED_RUN_URL failed ($1)"
 }
 
 prune_superseded() {
@@ -1388,7 +1407,7 @@ prune_superseded() {
     die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
   fi
   anc_rc=0
-  git -C "$root" merge-base --is-ancestor "$pr_merge" "$tip" || anc_rc=$?
+  head_on_master "$pr_merge" "$tip" || anc_rc=$?
   if [ "$anc_rc" = 1 ]; then
     die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
   elif [ "$anc_rc" != 0 ]; then
@@ -1405,7 +1424,7 @@ prune_superseded() {
       fi
       if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
         anc_rc=0
-        git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+        head_on_master "$h" "$tip" || anc_rc=$?
         if [ "$anc_rc" = 0 ]; then
           echo "$me: kept refs/owed-runs/$h: ${h:0:8} is on master at ${tip:0:8}"
           continue
@@ -1431,7 +1450,11 @@ prune_superseded() {
     echo "$me: dry-run: would prune ${#prune_dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
     return 0
   fi
-  push_prune_dels
+  if [ -n "$superseded_by" ]; then
+    push_prune_dels "prune --superseded-by $superseded_by"
+  else
+    push_prune_dels "prune --pr $pr_num"
+  fi
   echo "$me: pruned ${#prune_dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
 }
 
@@ -1453,6 +1476,23 @@ case $verb in
   linux-shell-pointer)
     [ $# -le 1 ] || die "linux-shell-pointer: at most one WORKTREE"
     linux_shell_last_pointer "${1:-$root}" || die "linux-shell-pointer: cannot determine receipt pointer (set HOME or OCANNL_TOOL_TEST_RUNS)" ;;
+  preflight)
+    [ $# -ge 3 ] || die "preflight: expected run --expect-backend cc DUNE_ARGS..."
+    if [ "$1" != run ] || [ "$2" != --expect-backend ] || [ "$3" != cc ]; then
+      printf '%s\n' "$me: preflight: use the spaced 'run --expect-backend cc DUNE_ARGS...' form" >&2
+      exit 1
+    fi
+    shift 3
+    [ $# -gt 0 ] || die "preflight: expected DUNE_ARGS after run --expect-backend cc"
+    if ! cmd_cover "$(printf '%q ' "$@")"; then
+      if [ -n "$directory_slow" ]; then
+        printf "%s\n" "$me: preflight: $directory_slow is ineligible. Use @slow or explicit ${directory_slow}-NAME aliases." >&2
+      else
+        printf '%s\n' "$me: preflight: ineligible Dune arguments. See the FULL, TRAIN and SLOW forms in tools/owed-run.sh --help." >&2
+      fi
+      exit 1
+    fi
+    printf '%s\n' "$cover" ;;
   cmd-cover)
     [ $# = 1 ] || die "cmd-cover: expected one CMD"
     cmd_cover "$1" || exit 1
@@ -1680,7 +1720,7 @@ EOF
           esac
           if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
             anc_rc=0
-            git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+            head_on_master "$h" "$tip" || anc_rc=$?
             if [ "$anc_rc" = 0 ]; then
               queue_prune_del "$h"
               continue
@@ -1699,10 +1739,10 @@ EOF
         fi
         echo "$me: dry-run: would prune ${#prune_dels[@]} record(s) of merged heads on $OWED_RUN_URL"
       elif [ ${#prune_dels[@]} -gt 0 ]; then
-        push_prune_dels
+        push_prune_dels 'prune [HEAD...]'
         echo "$me: pruned ${#prune_dels[@]} record(s) of merged heads on $OWED_RUN_URL"
       fi
     fi ;;
   -h | --help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: tools/owed-run.sh record|add|waive|check|list|prune|url ... (--help)" ;;
+  *) die "usage: tools/owed-run.sh preflight|record|add|waive|check|list|prune|url ... (--help)" ;;
 esac

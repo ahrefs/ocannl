@@ -62,7 +62,12 @@ AGENTS.md's dependency-pin guidance.
   qualifies (`--plan` prints `unadmitted` for `runtest`/`train-`), request the full suite as a cc
   execution leg on a CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc
   runtest -j 4`, or `build @runtest @train` / `build @test/training/train-<name>... -j 1` when
-  `train-` aliases are reached; training targets take the two-hour default cap) on the final head. A fleet leg publishes
+  `train-` aliases are reached; training targets take the two-hour default cap) on the final head.
+  Before requesting the leg, pass the exact arguments after `tools/test-run.sh` to
+  `tools/owed-run.sh preflight run --expect-backend cc ...`. It runs nothing and prints the
+  coverage the publisher can credit for those arguments. Use `@slow` or explicit
+  `@<dir>/slow-<name>` aliases for slow coverage.
+  A fleet leg publishes
   the record on the execution box; verify with `tools/owed-run.sh check <head sha> <need>...` (for
   a local run or unpublished leg, see build-and-test.md#the-owed-run-record) and cite the run in
   the PR body.

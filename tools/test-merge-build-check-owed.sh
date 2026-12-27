@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Owed-run admission, record publication, transport, slow needs and pruning.
+# The GraphQL fixture creates an executable regular file at an absent path under private
+# harness scratch. Git points its fixture GitHub URL at a disposable local repository.
 # affected-reads: .github/fleet-leg tools/owed-run-report.sh --only '#owed-record'
 # Usage: tools/test-merge-build-check-owed.sh [--keep] [--only REGEX] [--list-legs]
 . "$(cd "$(dirname "$0")" && pwd)/test-merge-build-check-common.sh"
@@ -1154,6 +1156,37 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
   fi
 fi
 
+if harness_leg 'preflight checks fleet test-run argv before scheduling #owed-run-preflight'; then
+  R=$APART
+  owed "$OWED_EMPTY" preflight run --expect-backend cc build @runtest @train @test/operations/slow -j 4
+  if [ "$orc" = 1 ] &&
+     grep -qFx 'owed-run: preflight: @test/operations/slow is ineligible. Use @slow or explicit @test/operations/slow-NAME aliases.' "$TMP/owed-out"; then
+    report 0 'preflight rejects a directory slow target and spells both alternatives'
+  else
+    report 1 'preflight rejects a directory slow target and spells both alternatives' "exit=$orc; $(cat "$TMP/owed-out")"
+  fi
+  for slow_coverage in slow @test/operations/slow-autotune_arm_containment; do
+    slow_target=$slow_coverage
+    [ "$slow_coverage" != slow ] || slow_target=@slow
+    owed "$OWED_EMPTY" preflight run --expect-backend cc build @runtest @train "$slow_target" -j 4
+    if [ "$orc" = 0 ] && [ "$(cat "$TMP/owed-out")" = "runtest train $slow_coverage" ]; then
+      report 0 "preflight accepts $slow_target with full and training coverage"
+    else
+      report 1 "preflight accepts $slow_target with full and training coverage" "exit=$orc; $(cat "$TMP/owed-out")"
+    fi
+  done
+  owed "$OWED_EMPTY" preflight run --expect-backend cc 'build @runtest'
+  argv_rc=$orc
+  owed "$OWED_EMPTY" preflight run --expect-backend=cc build @runtest
+  backend_rc=$orc
+  owed "$OWED_EMPTY" preflight run --expect-backend cc --targets-file targets build
+  if [ "$argv_rc/$backend_rc/$orc" = 1/1/1 ]; then
+    report 0 'preflight refuses a joined argv element, an unbound backend form and a targets file'
+  else
+    report 1 'preflight refuses a joined argv element, an unbound backend form and a targets file' "exits=$argv_rc/$backend_rc/$orc"
+  fi
+fi
+
 if harness_leg 'list classifies remote records and fails closed without changing refs #owed-run #owed-run-list'; then
   R=$APART
   list_remote=$TMP/owed-list.git
@@ -1252,6 +1285,91 @@ LOOKUP
     report 1 'list checks master after a PR merges during lookup' "exit=$orc; $(cat "$TMP/owed-out")"
   fi
 fi
+
+owed_list_graphql() {
+  local jq_bin remote url fake_bin master earlier head status output
+  if ! jq_bin=$(type -P jq); then
+    skip 'offline GraphQL timeline decoder' 'no jq on PATH for the fake gh filter'
+    return
+  fi
+  R=$APART
+  remote=$TMP/owed-graphql.git
+  url=https://github.com/fixture/owed-run.git
+  fake_bin=$TMP/owed-graphql-bin
+  master=$(git -C "$R" rev-parse 'HEAD^1')
+  earlier=$APART_HEAD
+  head=$(git -C "$R" rev-parse HEAD)
+  if ! git init -q --bare "$remote" ||
+     ! git -C "$R" push -q "$remote" "$master:refs/heads/master" ||
+     ! plant "$remote" "$earlier" "$earlier^{tree}" "$earlier" 'GraphQL fixture record' ||
+     ! mkdir "$fake_bin"; then
+    harness_abandon 'could not set up the GraphQL fixture repository'
+    return
+  fi
+  cat >"$fake_bin/gh" <<'FAKEGH'
+#!/bin/sh
+set -eu
+[ "$1/$2/$3/$4" = api/graphql/--hostname/github.com ] || exit 2
+shift 4
+pr= cursor= filter=
+while [ $# -gt 0 ]; do
+  case "$1:$2" in
+    -f:owner=fixture | -f:repo=owed-run | -f:query=*) ;;
+    -F:pr=101) pr=101 ;;
+    -f:endCursor=*) cursor=${2#endCursor=} ;;
+    --jq:*) filter=$2 ;;
+    *) exit 2 ;;
+  esac
+  shift 2
+done
+[ -n "$filter" ] || exit 2
+first_page='{"hasNextPage":true,"endCursor":"timeline+/="}'
+last_page='{"hasNextPage":false,"endCursor":null}'
+pr_fields="\"number\":101,\"state\":\"MERGED\",\"headRefOid\":\"$FIXTURE_HEAD\""
+case "$pr:$cursor" in
+  :)
+    listing="{\"pageInfo\":$last_page,\"nodes\":[{$pr_fields,\"timelineItems\":{\"timelinePage\":$first_page,\"nodes\":[]}}]}"
+    repository="{\"pullRequests\":$listing}" ;;
+  101:)
+    repository="{\"pullRequest\":{$pr_fields,\"timelineItems\":{\"pageInfo\":$first_page,\"nodes\":[]}}}" ;;
+  '101:timeline+/=')
+    pr_fields="\"number\":101,\"state\":\"MERGED\",\"headRefOid\":\"$FIXTURE_LAST_HEAD\""
+    event="{\"__typename\":\"PullRequestCommit\",\"commit\":{\"oid\":\"$FIXTURE_EARLIER\"}}"
+    repository="{\"pullRequest\":{$pr_fields,\"timelineItems\":{\"pageInfo\":$last_page,\"nodes\":[$event]}}}" ;;
+  *) printf 'unexpected PR or cursor: %s\n' "$pr:$cursor" >&2; exit 2 ;;
+esac
+exec "$FIXTURE_JQ" -r "$filter" <<JSON
+{"data":{"repository":$repository}}
+JSON
+FAKEGH
+  if ! chmod +x "$fake_bin/gh"; then
+    harness_abandon 'could not make the GraphQL fixture executable'
+    return
+  fi
+  graphql_list() {
+    status=0
+    output=$(cd "$R" &&
+      PATH=$fake_bin:$TMP/gitbin:$SYS_PATH GIT_ALLOW_PROTOCOL=file \
+        GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$remote.insteadOf" GIT_CONFIG_VALUE_0=$url \
+        OCANNL_TOOL_OWED_RUN_URL=$url FIXTURE_JQ=$jq_bin FIXTURE_HEAD=$head \
+        FIXTURE_LAST_HEAD=$1 FIXTURE_EARLIER=$earlier \
+        "$BASH" tools/owed-run.sh list 2>&1) || status=$?
+  }
+  graphql_list "$head"
+  if [ "$status" = 0 ] && grep -qF "$(printf 'superseded\t%s\t#101/earlier\t' "$earlier")" <<<"$output"; then
+    report 0 'GraphQL list passes the timeline cursor and classifies a commit from the second page'
+  else
+    report 1 'GraphQL list passes the timeline cursor and classifies a commit from the second page' "exit=$status; $output"
+  fi
+  graphql_list "$master"
+  if [ "$status" = 2 ] && grep -qFx 'inconsistent header across timeline pages for PR #101' <<<"$output" &&
+     ! grep -qE '^(on-master|open-pr|superseded|unattached)[[:space:]]' <<<"$output"; then
+    report 0 'GraphQL list refuses a changed PR header before printing any classification'
+  else
+    report 1 'GraphQL list refuses a changed PR header before printing any classification' "exit=$status; $output"
+  fi
+}
+harness_leg_run 'list decodes GraphQL timeline pages offline #owed-run-graphql' owed_list_graphql
 
 if harness_leg 'prune --superseded-by, --pr and --dry-run remove superseded heads while keeping master, merged and open-PR heads #owed-run #owed-run-prune'; then
   # Build a dedicated repository with master, a merged PR whose branch was force-pushed twice
@@ -1675,16 +1793,32 @@ done
 exec "$GIT" "\$@"
 LEASEGIT
   chmod +x "$sp_lease_bin/git"
-  lease_rc=0
-  (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
-    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --pr 101) >"$TMP/owed-out" 2>&1 || lease_rc=$?
-  lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_tip1" | awk '{ print $1 }')
-  [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] ||
-    bad_fc+=" [lease:rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")]"
+  lease_ref=refs/owed-runs/$sp_tip1
+  lease_before=$(git -C "$sp_work" ls-remote "$sp_remote" "$lease_ref" | awk '{ print $1 }')
+  for lease_form in "--superseded-by $sp_pr101_head" '--pr 101'; do
+    lease_flag=${lease_form%% *}
+    lease_arg=${lease_form#* }
+    lease_label="failed delete push names the ${lease_flag#--} prune form"
+    # Give each invocation the same stale lease when the fake push replaces this ref.
+    if [ -z "$lease_before" ] || ! git -C "$sp_work" push -q -f "$sp_remote" "$lease_before:$lease_ref"; then
+      report 1 "$lease_label" 'could not seed the remote lease fixture'
+      continue
+    fi
+    lease_rc=0
+    (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+      OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune "$lease_flag" "$lease_arg") >"$TMP/owed-out" 2>&1 || lease_rc=$?
+    lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "$lease_ref" | awk '{ print $1 }')
+    if [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] &&
+       grep -qFx "owed-run: prune: the delete push to $sp_remote failed (prune $lease_form)" "$TMP/owed-out"; then
+      report 0 "$lease_label"
+    else
+      report 1 "$lease_label" "rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")"
+    fi
+  done
   if [ -z "$bad_fc" ]; then
-    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates'
+    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs and shallow clones'
   else
-    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates' "$bad_fc"
+    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs and shallow clones' "$bad_fc"
   fi
 
   # 6. Stacked PR rules (scope decision on ahrefs/ocannl#2884):
@@ -1815,6 +1949,11 @@ POSLEASEGIT
     PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
     "$BASH" tools/owed-run.sh prune "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || pos_lease_rc=$?
   pos_lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_pr101_head" | awk '{ print $1 }')
+  if grep -qFx "owed-run: prune: the delete push to $sp_remote failed (prune [HEAD...])" "$TMP/owed-out"; then
+    report 0 'failed delete push names the positional prune form'
+  else
+    report 1 'failed delete push names the positional prune form' "$(cat "$TMP/owed-out")"
+  fi
   if [ "$pos_lease_rc" = 2 ] && [ "$pos_lease_oid" = "$sp_pos_new" ]; then
     report 0 'positional prune rejects a concurrently updated record with --force-with-lease'
   else
