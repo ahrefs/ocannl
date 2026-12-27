@@ -337,10 +337,18 @@ described below. Leave explicit dimensions off that declaration. A name on a ten
 built elsewhere, such as `part_rhs1`, asserts its slot without adding a shape constraint.
 
 **One projection per operand.** When an assignment uses the enclosing `projections`
-implicitly, each operand needs a single slot. Within an application or binary einsum,
-all parts that name a slot must agree. Operators, unmarked helpers and scalar factors
-do not contribute a slot, so `2 *. t1` and `t1 *. t1` both use RHS1. Alternatives in
-`if`, `match` and `function` must agree even when one alternative has an unknown slot.
+implicitly, each operand needs a single slot. For a recognised binary einsum operator,
+`%cd` compares its two operands. For ordinary calls with one or two unlabelled arguments
+(including infix operators), it checks the function and its arguments. All slots it finds
+must agree. Operators, unmarked helpers and scalar factors contribute no named slot,
+so `2 *. t1` and `t1 *. t1` both use RHS1. Alternatives in `if`, `match` and `function`
+must agree even when one alternative has an unknown slot.
+
+**Limit of the check.** Within an operand, ordinary calls with labelled arguments or
+three or more arguments, and type constraints such as `(t2 : Tensor.t)`, hide the slots
+inside them. For example, `t1 *. (t2 : Tensor.t)` silently uses RHS1. This can give a
+wrong value when the two projections differ. Keep such computations separate or supply
+the projections explicitly.
 
 For example, `g2 =+ g * (-1 *. t1 /. (t2 **. 2))` asks for one projection for the
 parenthesized expression. It combines RHS1 and RHS2, which can index different cells

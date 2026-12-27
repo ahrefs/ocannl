@@ -628,7 +628,12 @@ let agreed_slot slots =
 
 (* Alternatives must agree even on an unknown slot. In an application, operators, helpers and
    scalars contribute no projection. Filter before flattening so an existing conflict (e.g. a branch
-   choosing between t1 and an unknown tensor) survives intact. *)
+   choosing between t1 and an unknown tensor) survives intact.
+
+   This checks only the parts [transl] visits: the operands of recognised binary einsum operators
+   and the head and arguments of ordinary calls with one or two unlabelled arguments. A labelled
+   call, a call with more arguments or a type constraint reaching the fallback is opaque (Undet),
+   even when a name inside it would identify a slot. *)
 let application_slot slots =
   match
     List.filter slots ~f:(function

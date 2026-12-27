@@ -91,3 +91,7 @@ let%cd inner_conflict cond x ~t ~t1 ~projections = v =: (if cond then t1 else x)
    altogether, even when the operand combines both inputs. *)
 let%cd same_slot f ~t ~t1 ~projections = v =: f (2 *. t1 *. t1)
 let%cd explicit_slots ~t ~t1 ~t2 ~projections = v =: (t1 *. t2) ~projections
+
+(* Known limit: the constraint hides t2, leaving RHS1 as the only visible slot. This can be wrong
+   under broadcasting. Revisit this expansion if transl starts inspecting constraints. *)
+let%cd opaque_constraint ~t ~t1 ~t2 ~projections = v =: t1 *. (t2 : Tensor.t)
