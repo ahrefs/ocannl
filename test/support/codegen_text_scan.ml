@@ -936,9 +936,9 @@ type text_test = {
   text : expression;  (** The fragment argument. *)
   tested : expression option;  (** The haystack, when the call takes one positionally. *)
   inherent : bool;
-      (** The generated-source assertions {!Test_utils.Generated.val-assert_emits} and
-          {!Test_utils.Generated.val-assert_omits} take the routine name and a claim. The helper
-          reads the source itself. *)
+      (** True for {!Test_utils.Generated.val-assert_emits} and
+          {!Test_utils.Generated.val-assert_omits}. They read their own source, so [tested] is
+          [None] and the positional argument supplies the claim. *)
 }
 
 let text_test scope expr =

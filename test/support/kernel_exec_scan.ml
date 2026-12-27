@@ -27,11 +27,11 @@
       [build], [build_exn] or a record writing [llc]. Statement evidence comes from constructors or
       {!statement_builders} (including their [Ll_test] exports), also through [if], lists built by
       [::] and [@] joined by [Low_level.unflat_lines], and the combiner of [List.reduce_exn].
-      Recursive statement-tree rewrites stay outside the rule, including zero or barrier insertions
-      in [model_default_fallback] and [schedule_pipelined_matmul]. The scan follows syntax within a
-      module, without types or argument substitution. A support value must itself reach the compile.
-      [cpu_channel_vectors] leg 4 hands a prefill to a local [run] that forwards it to
-      [Context.compile], so only the text census sees that test.
+      Mapping input code, matching a statement or forwarding a parameter supplies no construction
+      evidence. Recursive rewrites are excluded, including zero or barrier insertions in
+      [model_default_fallback] and [schedule_pipelined_matmul]. The scan uses module-local syntax
+      without types or argument substitution. A support value must reach the compile itself.
+      [cpu_channel_vectors] leg 4 forwards a prefill through [run], so only the text census sees it.
     - {b through a harness}: it calls a value of a support module that does one of the above,
       directly or through further values -- [Ll_test.execute] reaches [Ll_test.link]'s seam call,
       and [Bench_harness.time_shipped_kernels] compiles each shipped kernel alone through it. A
