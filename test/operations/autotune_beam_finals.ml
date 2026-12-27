@@ -277,7 +277,12 @@ let search ?(refuse_best_finals = false) ?(lucky = false) ~settings ~tag () =
 
 let () =
   let off, best, runner_up, _ = search ~settings:[ (margin_key, "0") ] ~tag:"off" () in
-  let on, best_on, runner_up_on, _ = search ~settings:[] ~tag:"on" () in
+  let calls = ref [] in
+  let on, best_on, runner_up_on, _ =
+    Autotune.with_timing_call_observer
+      (fun (c : Autotune.timing_call) -> calls := (c.call_label, c.decision.phase) :: !calls)
+      (fun () -> search ~settings:[] ~tag:"on" ())
+  in
   let refused, _, _, _ = search ~refuse_best_finals:true ~settings:[] ~tag:"refused" () in
   let lucky_off, best_lucky, _, slower =
     search ~lucky:true ~settings:[ (margin_key, "0") ] ~tag:"lucky off" ()
@@ -305,6 +310,14 @@ let () =
     "on: the search's own windows are the finals-off search's, then the palindrome of the two \
      contenders, runner-up first"
     (List.equal String.equal on.measured (off.measured @ [ runner_up; best; best; runner_up ]));
+  let best_stages =
+    List.rev !calls
+    |> List.filter_map ~f:(fun (label, stage) ->
+        if Option.equal String.equal label (Some best) then Some stage else None)
+  in
+  p "on: the same candidate label identifies the seed and both finals windows"
+    (List.equal (Option.equal String.equal) best_stages
+       [ Some "seeds"; Some "finals"; Some "finals" ]);
   p "on: the finals crown the true best, swapping the head"
     (String.equal (crown on) best
     && Poly.equal on.report.Autotune.finals_outcome Autotune.Finals_swapped);

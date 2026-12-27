@@ -1544,6 +1544,9 @@ type timed_window = {
     every timed dispatch put together, so a whole-call mean is diluted by construction. *)
 
 type timing_call = {
+  call_label : string option;
+      (** The candidate label, [baseline], or the routine name when no label was supplied. [None]
+          for a synthetic calibration without a routine. *)
   decision : batch_decision;  (** The depth decision and the admission verdict. *)
   tagged : bool;
       (** Whether the call ran with [~tag_failures:true] — a search's baseline or candidate, whose
@@ -1604,6 +1607,8 @@ type timing_call_raised = {
   raised_label : string;
       (** {!Autotune.time_routine}'s [label]: the candidate's label in a search, [baseline] for its
           baseline. *)
+  raised_search_phase : string option;
+      (** The search stage, as in {!batch_decision}'s [phase], independent of the failure tag. *)
   raised_phase : Ir.Schedule_outcome.phase option;
       (** The phase tag the exception left under ({!Ir.Schedule_outcome.tag}'s): [Launch] for a
           dispatch, [Sync] for a wait, [Preflight] for the validation; [None] for one raised outside

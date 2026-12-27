@@ -1948,6 +1948,7 @@ module Make (D : Driver) = struct
       own_ms := Some (Option.value_map !own_ms ~default:per_launch ~f:(Float.max per_launch));
       wall
     in
+    let call_label () = Option.value_or_thunk label ~default:(fun () -> D.routine_name routine) in
     (* gh-ocannl-2246: set as a tagged call enters its pre-dispatch validation -- where
        [on_candidate_preflight] fires -- so from here on a raise reaches the domain's
        {!install_timing_call_raised_observer} observers: exactly the tagged calls that began their
@@ -1959,8 +1960,7 @@ module Make (D : Driver) = struct
       | result -> result
       | exception exn when !preflighted ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          report_timing_call_raised
-            ~label:(Option.value label ~default:(D.routine_name routine))
+          report_timing_call_raised ~label:(call_label ()) ~search_phase:phase
             ~timing_phase:!timing_phase exn;
           Stdlib.Printexc.raise_with_backtrace exn backtrace
     in
@@ -2020,17 +2020,18 @@ module Make (D : Driver) = struct
             ~queue_depth_cap:(queue_depth_cap_for_backend (D.backend_facts cctx))
             ~batch
         in
+        let label = call_label () in
         let call =
           {
             call with
+            call_label = Some label;
             decision = { call.decision with phase };
             tagged = tag_failures;
             timing_phase = !timing_phase;
           }
         in
         if log_enabled () then
-          logf "%s: timing queue phase %s"
-            (Option.value label ~default:(D.routine_name routine))
+          logf "%s: timing queue phase %s" label
             (match call.timing_phase with
             | None -> "not needed"
             | Some (Error reason) -> "unavailable: " ^ reason
