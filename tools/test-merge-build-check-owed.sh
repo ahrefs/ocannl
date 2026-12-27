@@ -1154,6 +1154,37 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
   fi
 fi
 
+if harness_leg 'preflight checks fleet test-run argv before scheduling #owed-run-preflight'; then
+  R=$APART
+  owed "$OWED_EMPTY" preflight run --expect-backend cc build @runtest @train @test/operations/slow -j 4
+  if [ "$orc" = 1 ] &&
+     grep -qFx 'owed-run: preflight: @test/operations/slow is ineligible. Use @slow or explicit @test/operations/slow-NAME aliases.' "$TMP/owed-out"; then
+    report 0 'preflight rejects a directory slow target and spells both alternatives'
+  else
+    report 1 'preflight rejects a directory slow target and spells both alternatives' "exit=$orc; $(cat "$TMP/owed-out")"
+  fi
+  for slow_coverage in slow @test/operations/slow-autotune_arm_containment; do
+    slow_target=$slow_coverage
+    [ "$slow_coverage" != slow ] || slow_target=@slow
+    owed "$OWED_EMPTY" preflight run --expect-backend cc build @runtest @train "$slow_target" -j 4
+    if [ "$orc" = 0 ] && [ "$(cat "$TMP/owed-out")" = "runtest train $slow_coverage" ]; then
+      report 0 "preflight accepts $slow_target with full and training coverage"
+    else
+      report 1 "preflight accepts $slow_target with full and training coverage" "exit=$orc; $(cat "$TMP/owed-out")"
+    fi
+  done
+  owed "$OWED_EMPTY" preflight run --expect-backend cc 'build @runtest'
+  argv_rc=$orc
+  owed "$OWED_EMPTY" preflight run --expect-backend=cc build @runtest
+  backend_rc=$orc
+  owed "$OWED_EMPTY" preflight run --expect-backend cc --targets-file targets build
+  if [ "$argv_rc/$backend_rc/$orc" = 1/1/1 ]; then
+    report 0 'preflight refuses a joined argv element, an unbound backend form and a targets file'
+  else
+    report 1 'preflight refuses a joined argv element, an unbound backend form and a targets file' "exits=$argv_rc/$backend_rc/$orc"
+  fi
+fi
+
 if harness_leg 'list classifies remote records and fails closed without changing refs #owed-run #owed-run-list'; then
   R=$APART
   list_remote=$TMP/owed-list.git

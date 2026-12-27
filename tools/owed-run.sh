@@ -4,6 +4,7 @@
 # change reaches -- ran on the PR's head.
 # Usage:
 #   tools/owed-run.sh record [RUN|last] [--print]  # publish a finished tools/test-run.sh run
+#   tools/owed-run.sh preflight run --expect-backend cc DUNE_ARGS...
 #   tools/owed-run.sh add LINE                     # publish a line `record --print` printed
 #   tools/owed-run.sh waive --head SHA --reason TEXT  # publish a waiver for exactly that head
 #   tools/owed-run.sh check HEAD NEED...           # the merge build's reader (NEED: runtest | train |
@@ -41,6 +42,12 @@
 #     `targets`, a comma-separated canonical list of `harnesses`, `member:<MEMBER>` and/or
 #     `@<DIR>/runtest-<NAME>`.
 # Refused otherwise, nothing published.
+# `preflight` reads only the literal argv after `tools/test-run.sh` in a proposed fleet
+# request, in the spaced `run --expect-backend cc` form followed by the Dune allowlist below.
+# It prints the eligible coverage (exit 0), or a diagnostic (exit 1, or 2 for a missing command).
+# It runs nothing, writes nothing, and reads no targets file, environment prefix or wrapper
+# command. It checks command eligibility only. Alias availability, backend selection, receipt
+# binding, checkout state and the test result are determined when the run takes place.
 # `leg-record` (invoked by `tools/owed-run-report.sh`, gh-ocannl-2359, gh-ocannl-2468,
 # gh-ocannl-2504) reads `FLEET_LEG_RECEIPT_DIR` (supplied by the fleet from
 # `FLEET_LEG_RECEIPT_LINK`) and never falls back to `tools/test-run.sh paths run last` or the
@@ -429,6 +436,7 @@ valid_slow_alias() {
 cmd_cover() {
   local w full=0 train=0 slow=0 names= slow_names= sub= jwant=0
   cover=
+  directory_slow=
   # No token may carry a quote, an escape, an expansion or a newline: `cmd` is printf %q output, never eval'd.
   case $1 in *[\'\"\\\$\`]* | *$'\n'*) return 1 ;; esac
   set -f
@@ -468,6 +476,11 @@ cmd_cover() {
           slow-?*)
             valid_slow_alias "$w" || return 1
             slow_names="$slow_names $w" ;;
+          slow)
+            if valid_slow_alias "$w-NAME"; then
+              directory_slow=$w
+            fi
+            return 1 ;;
           *) return 1 ;;
         esac ;;
       *) return 1 ;;
@@ -1453,6 +1466,23 @@ case $verb in
   linux-shell-pointer)
     [ $# -le 1 ] || die "linux-shell-pointer: at most one WORKTREE"
     linux_shell_last_pointer "${1:-$root}" || die "linux-shell-pointer: cannot determine receipt pointer (set HOME or OCANNL_TOOL_TEST_RUNS)" ;;
+  preflight)
+    [ $# -ge 3 ] || die "preflight: expected run --expect-backend cc DUNE_ARGS..."
+    if [ "$1" != run ] || [ "$2" != --expect-backend ] || [ "$3" != cc ]; then
+      printf '%s\n' "$me: preflight: use the spaced 'run --expect-backend cc DUNE_ARGS...' form" >&2
+      exit 1
+    fi
+    shift 3
+    [ $# -gt 0 ] || die "preflight: expected DUNE_ARGS after run --expect-backend cc"
+    if ! cmd_cover "$(printf '%q ' "$@")"; then
+      if [ -n "$directory_slow" ]; then
+        printf "%s\n" "$me: preflight: $directory_slow is ineligible. Use @slow or explicit ${directory_slow}-NAME aliases." >&2
+      else
+        printf '%s\n' "$me: preflight: ineligible Dune arguments. See the FULL, TRAIN and SLOW forms in tools/owed-run.sh --help." >&2
+      fi
+      exit 1
+    fi
+    printf '%s\n' "$cover" ;;
   cmd-cover)
     [ $# = 1 ] || die "cmd-cover: expected one CMD"
     cmd_cover "$1" || exit 1
@@ -1704,5 +1734,5 @@ EOF
       fi
     fi ;;
   -h | --help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "usage: tools/owed-run.sh record|add|waive|check|list|prune|url ... (--help)" ;;
+  *) die "usage: tools/owed-run.sh preflight|record|add|waive|check|list|prune|url ... (--help)" ;;
 esac
