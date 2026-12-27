@@ -306,11 +306,11 @@ leg4() {
   lacks "prints no record's lines" 'backend: cc'
   not_asked "never calls the runner"
   local verb
-  for verb in fresh bisect repeat start; do
+  for verb in bisect repeat start plan; do
     hook ./tools/leg-run-report.sh "$runner" "$verb" build @x
     status "$runner $verb" 0
     has "reports nothing for $verb" \
-      "leg-run-report: only a run or prepush main run leaves one record bound to the leg, not $runner $verb: nothing reported"
+      "leg-run-report: only a run, fresh or prepush main run leaves one record bound to the leg, not $runner $verb: nothing reported"
     not_asked "never calls the runner for $verb"
   done
   hook ./tools/leg-run-report.sh env -u OCANNL_BACKEND "$runner" run build @x

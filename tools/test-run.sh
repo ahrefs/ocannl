@@ -5605,15 +5605,16 @@ case $sub in
     # meanwhile is refused, not raced; Codex review round 1 on PR #832), under
     # a run directory that is never published and is removed at the end, and
     # its --cap bounds the build as a run's would.
-    # Save the fleet leg invocation identity (so owed-run.sh can tell an
-    # ineligible run of this leg from a stale or missing receipt) and, for an
-    # explicit spaced `run --expect-backend cc` request, the raw Dune request
-    # before option and targets-file expansion.
+    # The report binds the main run by invocation identity. Only `run`
+    # registers an owed receipt, with the raw Dune request captured before
+    # expansion for explicit spaced `run --expect-backend cc` requests.
     fleet_leg_record=
     fleet_leg_receipt_link=
     fleet_leg_cmd=
-    if [ "$sub" = run ] && [ -n "${FLEET_LEG_RUN_RECORD:-}" ]; then
-      fleet_leg_record=$FLEET_LEG_RUN_RECORD
+    case $sub in
+      run | fresh) fleet_leg_record=${FLEET_LEG_RUN_RECORD:-} ;;
+    esac
+    if [ "$sub" = run ] && [ -n "$fleet_leg_record" ]; then
       fleet_leg_receipt_link=${FLEET_LEG_RECEIPT_LINK:-}
       if [ "${1-}" = --expect-backend ] && [ "${2-}" = cc ] && [ $# -ge 3 ]; then
         fleet_leg_cmd=$(printf '%q ' "${@:3}")
@@ -5749,11 +5750,13 @@ case $sub in
     trap 'fwd_sig TERM' TERM
     trap 'fwd_sig HUP' HUP
     new_run "$@"
+    # The binding creates regular metadata files at absent paths inside this
+    # newly allocated run directory, before any reader can discover it as last.
     if [ -n "$fleet_leg_record" ]; then
       { printf '%s\n' "$fleet_leg_record" >"$run_dir/fleet-leg-run-record" &&
         if [ -n "$fleet_leg_cmd" ]; then
           printf '%s\n' "$fleet_leg_cmd" >"$run_dir/fleet-leg-command"
-        elif [ "$expect" = cc ]; then
+        elif [ "$sub" = run ] && [ "$expect" = cc ]; then
           printf '%s\n' 'non-canonical-cc-invocation' >"$run_dir/fleet-leg-ineligible"
         fi; } ||
         { rm -rf "$run_dir"; die "cannot record the fleet leg in $run_dir"; }

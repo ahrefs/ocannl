@@ -6836,7 +6836,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `tools/test-run.sh run` writes `FLEET_LEG_RUN_RECORD` into the receipt, registers the finished
   receipt directory through `FLEET_LEG_RECEIPT_LINK` (saving `fleet-leg-command` only for an
   explicit spaced `run --expect-backend cc` request), and unsets the `FLEET_LEG_*` receipt
-  variables for child processes. `tools/owed-run.sh leg-record` reads `FLEET_LEG_RECEIPT_DIR`
+  variables for child processes. A fleet `fresh` run binds `fleet-leg-run-record` for reporting
+  and clears the same child environment. Its run record carries no owed metadata or receipt link.
+  `tools/owed-run.sh leg-record` reads `FLEET_LEG_RECEIPT_DIR`
   (never falling back to `paths run last` or the worktree's `linux-shell` pointer, gh-ocannl-2504),
   so wrappers setting a private `OCANNL_TOOL_TEST_RUNS` publish automatically while legs that
   registered no receipt (such as `dune`, benchmarks, or `repeat`/`fresh`) log `recorded nothing (no
@@ -7716,10 +7718,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   wires three hooks: `slot-plan tools/leg-slot-plan.sh` runs `tools/test-run.sh plan` for
   `tools/test-run.sh run` legs declaring neither `--cpu` nor `--gpu` and prints `cpu` last only
   for a clean `slot: --cpu` plan (else `gpu`, fail-closed); `run-report tools/leg-run-report.sh`
-  returns the `(not part of the golden)` stderr lines and tail of a `tools/test-run.sh run` or
-  foreground `prepush` main run after binding `$record/fleet-leg-run-record` byte-for-byte against
+  returns the `(not part of the golden)` stderr lines and tail of a `tools/test-run.sh run`,
+  `fresh` or foreground `prepush` main run after binding `$record/fleet-leg-run-record` byte-for-byte against
   `FLEET_LEG_RUN_RECORD` (path only, without requiring the run file on disk, and withholding when
-  unset/empty on control runs or older callers); and `fail-lines tools/leg-fail-lines.sh "$@"`
+  unset/empty on control runs or older callers). For `fresh`, the report reads the bound
+  record's digest verdict through `status` so NOT RUN retains exit 2 even if Dune exited 0.
+  The `fail-lines tools/leg-fail-lines.sh "$@"` hook
   serves `tools/test-run.sh run` legs only (no `FLEET_LEG_RUN_RECORD`, other verbs query nothing),
   printing the last record's path, head and unbound marker first, stopping when the head is not
   `HEAD`, and otherwise returning its `FAIL:` and `: false` lines. A
