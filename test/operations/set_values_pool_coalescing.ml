@@ -8,19 +8,19 @@
    [hardware_limits.max_bound_pools]) could not link at all: [bench_gpt]'s training step failed with
    "routine needs 20 distinct pools". They are now bump-packed into the context lifecycle's upload
    arenas, whose capacities double; since BE-26 every slab of a backend has one storage mode, so
-   uploads with different [Tnode.memory_mode_intent] share the same arenas, including spare room in
-   an existing arena (gh-ocannl-2694).
+   uploads of different node kinds share the same arenas, including spare room in an existing arena
+   (gh-ocannl-2694).
 
    [n] nodes of one size are uploaded one [set_values] at a time, then one routine reads all of them
-   (both uniform [On_device] parameters and mixed [None] / [On_device] / [Never_virtual] intents).
-   The claims, on every backend: - the uploads took at most [1 + ceil(log2 n)] working pools (the
-   doubling policy's bound; the regression is [n] of them, or one sequence per intent), holding at
-   most twice the bytes uploaded; - a [None]-intent upload reuses spare capacity in an [On_device]
-   arena with no new pool or bytes; - the routine computes the sum of all of them, and every node
-   reads back what was uploaded (distinct per node and per element, so an overlap or a wrong offset
-   shows); - pool-mates outlive a released child: a context compiled from the uploads' context gets
-   arenas of its own for ITS uploads, so releasing it frees nothing the parent's routine reads. And
-   on Metal only, where the binding budget exists: the routine linked. *)
+   (both uniform parameters and mixed computed, parameter and mutable host nodes). The claims, on
+   every backend: - the uploads took at most [1 + ceil(log2 n)] working pools (the doubling policy's
+   bound; the regression is [n] of them, or one sequence per intent), holding at most twice the
+   bytes uploaded; - a [None]-intent upload reuses spare capacity in an [On_device] arena with no
+   new pool or bytes; - the routine computes the sum of all of them, and every node reads back what
+   was uploaded (distinct per node and per element, so an overlap or a wrong offset shows); -
+   pool-mates outlive a released child: a context compiled from the uploads' context gets arenas of
+   its own for ITS uploads, so releasing it frees nothing the parent's routine reads. And on Metal
+   only, where the binding budget exists: the routine linked. *)
 
 open Base
 open Ocannl
@@ -549,33 +549,20 @@ struct
     releases_everything ~before
       "releasing every leaf leaves no working pools or context owners (reused tail)"
 
-  (* gh-ocannl-2694: upload arenas are not split by [Tnode.memory_mode_intent]. Mixing [None], [Some
-     On_device] and [Some Never_virtual] uploads shares [run_packing]'s geometric pool bound, Metal
-     binding budget, exact-sum premise, and readback checks. *)
-  let case_mixed_intent_packing () =
-    run_packing ~prefix:"mixed-intent" ~routine_prefix:"svpc_mixed" ~with_child_check:false
+  (* gh-ocannl-2694: arena sharing and the Metal binding budget span node kinds. *)
+  let case_mixed_kind_packing () =
+    run_packing ~prefix:"mixed-kind" ~routine_prefix:"svpc_mixed" ~with_child_check:false
       ~mk_node:(fun ~zeros k ->
         let l = Printf.sprintf "svpc_mix_%d" k in
         match k % 3 with
         | 0 -> NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] ()
         | 1 -> TDSL.wrap_param ~l ~o:[ len ] (zeros ~f:(fun _ -> 0.)) ()
-        | _ ->
-            let t = NTDSL.term ~label:[ l ] ~batch_dims:[] ~input_dims:[] ~output_dims:[ len ] () in
-            Ir.Tnode.update_memory_mode t.Tensor.value Ir.Tnode.Never_virtual (Site "99:test-setup");
-            t)
+        | _ -> NTDSL.init ~mutable_:true ~l ~prec:Ir.Ops.single ~o:[ len ] ~f:(fun _ -> 0.) ())
       ~check_nodes:(fun nodes ->
-        let mode_of t = Option.map (Ir.Tnode.declared_mode t.Tensor.value) ~f:fst in
-        let has_none = List.exists nodes ~f:(fun t -> Option.is_none (mode_of t)) in
-        let has_on_device =
-          List.exists nodes ~f:(fun t ->
-              match mode_of t with Some Ir.Tnode.On_device -> true | _ -> false)
-        in
-        let has_never_virtual =
-          List.exists nodes ~f:(fun t ->
-              match mode_of t with Some Ir.Tnode.Never_virtual -> true | _ -> false)
-        in
-        p "mixed-intent uploads span None, On_device and Never_virtual"
-          (has_none && has_on_device && has_never_virtual))
+        p_all "uploads include computed nodes, parameters and mutable host data"
+          [ Ir.Tnode.Computed; Parameter; Host_data { mutable_ = true } ]
+          ~f:(fun kind ->
+            List.exists nodes ~f:(fun t -> Ir.Tnode.equal_kind kind (Ir.Tnode.kind t.Tensor.value))))
       ()
 
   (* gh-ocannl-2694: a [None]-intent upload reuses spare capacity in an existing [On_device] arena
@@ -632,7 +619,7 @@ struct
         ("same node siblings", case_same_node_siblings);
         ("trimmed tail", case_trimmed_tail);
         ("reused tail ledger", case_reused_tail_ledger);
-        ("mixed intent packing", case_mixed_intent_packing);
+        ("mixed kind packing", case_mixed_kind_packing);
         ("cross intent reuse", case_cross_intent_reuse);
       ]
       ~f:(fun (label, run) -> Verdict.case label run)

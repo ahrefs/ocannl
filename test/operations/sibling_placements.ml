@@ -2,10 +2,8 @@
    the SAME context must be hermetic, each resolving placements in its own lineage. The same shared
    node [x] is compiled by two sibling routines: lineage A consumes it once (virtualizable), lineage
    B consumes it at two visits of the same cell (over the visit cap, so B must keep it non-virtual).
-   Under the retired global [Tnode.memory_mode_intent] settlement this divergence was impossible:
-   whichever sibling compiled first pinned the mode for the other. Both siblings also execute,
-   pinning that the divergent placements produce correct values, and the tnode's declared intent
-   stays untouched throughout. *)
+   Both siblings execute, pinning that the divergent placements produce correct values and the node
+   kind stays unchanged. *)
 
 open Base
 module Idx = Ir.Indexing
@@ -138,7 +136,7 @@ let () =
   let ctx_b = Context.run ctx_b routine_b in
   p "lineage A virtualized x" (Tn.Placements.known_virtual (Context.placements ctx_a) x);
   p "lineage B kept x non-virtual" (Tn.Placements.known_non_virtual (Context.placements ctx_b) x);
-  p "x declared intent untouched" (Option.is_none x.Tn.memory_mode_intent);
+  p "x remains a computed node" (Tn.equal_kind (Tn.kind x) Computed);
   let show name values =
     Stdio.printf "%s:" name;
     Array.iter values ~f:(fun v -> Stdio.printf " %.1f" v);
@@ -283,15 +281,11 @@ let () =
     && is_incompat_nv (Tn.Placements.propose o_ord2 p_nv_order2 Tn.Virtual prov_b));
   p "Y1a: proposing Local for an observable node returns Observable_cannot_be_local"
     (is_obs_local (Tn.Placements.propose observed p_obs_loc Tn.Local prov_a));
-  (* Idempotence of imported proposals/constraints after legacy intent strengthening
-     (tnode.mli:568): repeating the already-recorded proposal/constraint succeeds and preserves
-     original provenance. *)
+  (* Repeating imported proposals and constraints must retain the original provenance. *)
   let p_imp_virt = mk ~dims:[| n |] "y1_imp_virt" in
   let p_imp_nv = mk ~dims:[| n |] "y1_imp_nv" in
   let o_imp = Tn.Placements.update Tn.Placements.empty p_imp_virt Tn.Virtual prov_a in
   let o_imp = Tn.Placements.update o_imp p_imp_nv Tn.Never_virtual prov_a in
-  Tn.update_memory_mode p_imp_virt Tn.On_device prov_b;
-  Tn.update_memory_mode p_imp_nv Tn.Virtual prov_b;
   let o_imp_v = ok_exn (Tn.Placements.propose o_imp p_imp_virt Tn.Virtual prov_b) in
   let o_imp_vnv = ok_exn (Tn.Placements.propose_never_virtual o_imp_v p_imp_nv prov_b) in
   Utils.with_stated_config
@@ -302,8 +296,8 @@ let () =
         Tn.Placements.seal o_imp_vnv ~nodes ~writers:nodes ~provenance:prov_b
       in
       p
-        "Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent \
-         and preserves original provenance"
+        "Y1a: repeating imported Virtual or Never_virtual is idempotent and preserves original \
+         provenance"
         ((match Tn.Placements.decided s_imp p_imp_virt with
            | Some (Tn.Virtual, got) -> Tn.equal_provenance got prov_a
            | _ -> false)

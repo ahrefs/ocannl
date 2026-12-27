@@ -64,25 +64,6 @@ let admit ?(requests = []) ?(locals = []) ?(never_virtual = []) (ctx : LL.optimi
     in
     { ctx with placements = resolved_placements (resolve_comp ctx comp) }
 
-(** Declares [tn] materialized and observable: the executed legs seed and read back exactly these
-    nodes, and observability is also what forbids the buffer-aliasing planner from handing their
-    bytes to another node. Both are declared intent, settled before optimization, so neither
-    perturbs a structural pin — see {!virtualize} for what "declared intent" reaches. *)
-let materialize tn =
-  Tn.update_memory_mode tn Tn.On_device (Site "99:test-setup");
-  Tn.set_observable tn
-
-(** Declares [tn] virtual — the standing of the scope-local scalars a virtualizer-emitted
-    [Local_scope] owns.
-
-    This and {!materialize} write the tnode's DECLARED INTENT ([Tn.update_memory_mode], the
-    [memory_mode_intent] field), not a lineage decision. Placement decisions live on the
-    [optimize_ctx]'s placements table, and [Tn.Placements.get] falls back to the declared intent for
-    a node the lineage has not decided — which is the whole reason a test can hand [optimize] a node
-    that is ALREADY virtual (or already materialized) before the analyses run, and the reason the
-    passes read it back as such. *)
-let virtualize tn = Tn.update_memory_mode tn Tn.Virtual (Site "99:test-setup")
-
 (** {1 Index and statement builders} *)
 
 let sym () = Idx.get_symbol ()
@@ -149,9 +130,8 @@ let set_from_vec ?(debug = "") ~length ~vec_unop tn idcs (arg : LL.scalar_arg) :
     {!Ir.Low_level.Scan_loop} (gh-ocannl-696): a loop with declared loop-carried scalar state. A
     carried scalar is a pair of scope ids over one VIRTUAL node -- the state's name and precision,
     never a buffer -- read as [prev] and written as [next] inside the body, rotated [prev := next]
-    after every iteration. The builders below mint the pair from a node the test declares
-    {!virtualize}d, so a case cannot spell the two ids over different nodes or forget the
-    declaration. *)
+    after every iteration. The builders below mint both ids from the same state node. The producer
+    requests virtual placement. *)
 
 (** [carry ~init tn] is one carried scalar over the state node [tn], starting at [init] (a scalar
     that may read tensor nodes but no carried state). *)

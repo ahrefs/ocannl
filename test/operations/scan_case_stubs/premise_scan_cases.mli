@@ -1,6 +1,6 @@
 (* Type context for the migration protocol snippet; models only the runtime API it calls. *)
 type node
-type request = Materialize
+type request = Materialize | Observe | Require_virtual
 
 module Ll_test : sig
   val operand : b:int list -> o:int list -> i:int list -> (int array -> float) -> int array -> float
@@ -13,7 +13,6 @@ module Ll_test : sig
 
   val exact_partials : sig_bits:int -> float list -> bool
   val execute : name:string -> unit -> seed:unit list -> read:unit list -> float array list
-  val virtualize : node -> unit
 end
 
 module type Additive = sig
@@ -102,7 +101,6 @@ module Train : sig
   val forward : Tensor.t -> unit
   val forward_once : Context.t -> Tensor.t -> Context.t
   val update_once : ?output_cd_file:bool -> Context.t -> Tensor.t -> Context.t
-  val set_materialized : node -> unit
 end
 
 module Other_train : module type of Train

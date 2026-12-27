@@ -43,16 +43,6 @@
 open Base
 include Ll_builders
 
-(** Materialize a slice and its parent before compilation, setting the slice to [copy_prec]. Choose
-    [copy_prec] different from the parent's known precision to force a copy, and use exact small
-    values so conversion preserves the oracle. No precision cell is forced here: settling the parent
-    before setting all sibling slices can settle those slices too. This prevents inlining or
-    aliasing from hiding a reader scheduled before its producer. *)
-let materialize_copying_slice ~copy_prec ~(array : Tn.t) ~(sliced : Tn.t) =
-  Tn.update_prec array copy_prec;
-  materialize sliced;
-  materialize array
-
 (** {1 Discriminating producer values}
 
     A producer that writes a constant makes an executed leg blind to WHICH iteration supplied a cell
@@ -1138,16 +1128,17 @@ let optimize_and_execute ?ctx ?bindings ?launch ?fresh_zero ?requests ?locals ?n
   let o = optimize ?requests ?locals ?never_virtual ?materialized ~name llc in
   (o, execute ?ctx ?bindings ?launch ?fresh_zero ~name o ~seed ~read)
 
-(** [execute_fp8 ~name ~raw ~out ~initial ?sched code] optimizes [code] against [raw]'s traced
-    store, optionally applies [sched], links and runs on the selected backend with raw E5M2 bytes
-    seeded into [out] through [Ir.Ndarray.Fp8_nd] (bypassing host-codec canonicalization), and
-    returns [(opt, bytes)]. *)
-let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
+(** [execute_fp8 ~requests ~name ~raw ~out ~initial ?sched code] optimizes [code] against [raw]'s
+    traced store, optionally applies [sched], links and runs on the selected backend with raw E5M2
+    bytes seeded into [out] through [Ir.Ndarray.Fp8_nd] (bypassing host-codec canonicalization), and
+    returns [(opt, bytes)]. The producer must grant observation before the seed upload can authorize
+    [out] independently. *)
+let execute_fp8 ~requests ~name ~raw ~out ~initial ?(sched = []) code =
   let seed =
     Bigarray.Array1.of_array Bigarray.Char Bigarray.C_layout (Array.map initial ~f:Char.of_int_exn)
     |> Bigarray.genarray_of_array1
   in
-  let opt = optimize_scoped ~name ~raw code in
+  let opt = optimize_scoped ~name ~requests ~raw code in
   let opt = if List.is_empty sched then opt else Ir.Schedule.apply sched opt in
   let ctx, routine = link ~name opt in
   let current = ref ctx in
@@ -1155,6 +1146,8 @@ let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
     Context_test.owning
       (fun () -> !current)
       (fun () ->
+        if not (Tn.Placements.is_observed_lineage (Context.placements ctx) out) then
+          invalid_arg "Ll_test.execute_fp8: the producing compile must observe out";
         current := Context.from_host !current out (Ir.Ndarray.Fp8_nd seed);
         current := Context.run !current routine;
         Context.to_host !current out)

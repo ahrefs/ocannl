@@ -68,7 +68,10 @@ let () =
       let expected_wide = [| 0x7c; 0x7d; 0x3e; 0x49 |] in
       let expected_per_step = [| 0x7c; 0x7d; 0x3e; 0x48 |] in
       let out_ref, _, _, entry_ref = build_entry ~first_id:25461 ~label:"ref" in
-      let _, reference = run_fp8 ~name:"pgf8_ref" ~raw:entry_ref ~out:out_ref ~initial entry_ref in
+      let _, reference =
+        run_fp8 ~name:"pgf8_ref" ~raw:entry_ref ~out:out_ref ~requests:(Ll_test.stored out_ref)
+          ~initial entry_ref
+      in
       let widths = LL.serial_accum_widths ~serialized:(fun _ _ -> false) ~tn:out_ref entry_ref in
       Stdio.eprintf "privatize_guarded_fp8 ref: [%s] (not part of the golden)\n%!"
         (fmt_bytes reference);
@@ -78,7 +81,8 @@ let () =
       (* Scalar wide Privatize tile ([tile_dims = [|1|]]). *)
       let out_s, _i_s, d_s, entry_s = build_entry ~first_id:25462 ~label:"scalar" in
       let opt_s, got_s =
-        run_fp8 ~name:"pgf8_scalar" ~raw:entry_s ~out:out_s ~initial
+        run_fp8 ~name:"pgf8_scalar" ~raw:entry_s ~out:out_s ~requests:(Ll_test.stored out_s)
+          ~initial
           ~sched:[ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_s ~over:d_s ]
           entry_s
       in
@@ -90,7 +94,8 @@ let () =
       (* Multi-cell wide Privatize tile via [Swap; Privatize]. *)
       let out_m, i_m, d_m, entry_m = build_entry ~first_id:25463 ~label:"multicell" in
       let opt_m, got_m =
-        run_fp8 ~name:"pgf8_multicell" ~raw:entry_m ~out:out_m ~initial
+        run_fp8 ~name:"pgf8_multicell" ~raw:entry_m ~out:out_m ~requests:(Ll_test.stored out_m)
+          ~initial
           ~sched:
             [
               Sched.Swap { outer = i_m; inner = d_m };
@@ -107,7 +112,8 @@ let () =
          admits padded [d = 2, 3], so [Pad]'s [d < 2] mask is load-bearing too. *)
       let out_p, i_p, d_p, entry_p = build_entry ~first_id:25464 ~label:"pad_mixed" in
       let opt_p, got_p =
-        run_fp8 ~name:"pgf8_pad_mixed" ~raw:entry_p ~out:out_p ~initial
+        run_fp8 ~name:"pgf8_pad_mixed" ~raw:entry_p ~out:out_p ~requests:(Ll_test.stored out_p)
+          ~initial
           ~sched:
             [
               Sched.Swap { outer = i_p; inner = d_p };
@@ -125,7 +131,8 @@ let () =
          step ([0x48] on cell 3). *)
       let out_st, i_st, d_st, entry_st = build_entry ~first_id:25465 ~label:"storage" in
       let _opt_st, got_st =
-        run_fp8 ~name:"pgf8_storage" ~raw:entry_st ~out:out_st ~initial
+        run_fp8 ~name:"pgf8_storage" ~raw:entry_st ~out:out_st ~requests:(Ll_test.stored out_st)
+          ~initial
           ~sched:
             [
               Sched.Swap { outer = i_st; inner = d_st };
@@ -152,7 +159,8 @@ let () =
              (if_ ss_guard (set_at out_ss ss_cell (add_own (get out_ss [| ss_cell |]) (c 0.5)))))
       in
       let opt_ss, got_ss =
-        run_fp8 ~name:"pgf8_scalar_storage" ~raw:ss_entry ~out:out_ss ~initial:[| 0x48 |]
+        run_fp8 ~name:"pgf8_scalar_storage" ~raw:ss_entry ~out:out_ss
+          ~requests:(Ll_test.stored out_ss) ~initial:[| 0x48 |]
           ~sched:[ Sched.Privatize { target = out_ss; over = sd; acc_prec = fp8 } ]
           ss_entry
       in
@@ -178,7 +186,8 @@ let () =
                 (set_at out_su (iter su_i) (add_own (get out_su [| iter su_i |]) (c 0.5)))))
       in
       let _, got_su =
-        run_fp8 ~name:"pgf8_scalar_untouched" ~raw:su_entry ~out:out_su ~initial:[| 0x7c; 0x7d |]
+        run_fp8 ~name:"pgf8_scalar_untouched" ~raw:su_entry ~out:out_su
+          ~requests:(Ll_test.stored out_su) ~initial:[| 0x7c; 0x7d |]
           ~sched:[ Sched.Privatize { target = out_su; over = su_d; acc_prec = fp8 } ]
           su_entry
       in
@@ -202,7 +211,8 @@ let () =
       in
       let f32_initial = [| 0x7c; 0x7d |] in
       let opt_f32g, got_f32g =
-        run_fp8 ~name:"pgf8_f32_guard" ~raw:f32_entry ~out:out_f32g ~initial:f32_initial
+        run_fp8 ~name:"pgf8_f32_guard" ~raw:f32_entry ~out:out_f32g
+          ~requests:(Ll_test.stored out_f32g) ~initial:f32_initial
           ~sched:[ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_f32g ~over:fk ]
           f32_entry
       in
@@ -231,12 +241,13 @@ let () =
       let sh_initial = [| 0x7d; 0x3c; 0x48; 0x7c |] in
       let out_sh_ref, _, _, sh_entry_ref = build_shifted ~first_id:25478 ~label:"ref" in
       let _, sh_ref =
-        run_fp8 ~name:"pgf8_shifted_ref" ~raw:sh_entry_ref ~out:out_sh_ref ~initial:sh_initial
-          sh_entry_ref
+        run_fp8 ~name:"pgf8_shifted_ref" ~raw:sh_entry_ref ~out:out_sh_ref
+          ~requests:(Ll_test.stored out_sh_ref) ~initial:sh_initial sh_entry_ref
       in
       let out_sh_s, _si_s, sd_s, sh_entry_s = build_shifted ~first_id:25479 ~label:"scalar" in
       let opt_sh_s, got_sh_s =
-        run_fp8 ~name:"pgf8_shifted_scalar" ~raw:sh_entry_s ~out:out_sh_s ~initial:sh_initial
+        run_fp8 ~name:"pgf8_shifted_scalar" ~raw:sh_entry_s ~out:out_sh_s
+          ~requests:(Ll_test.stored out_sh_s) ~initial:sh_initial
           ~sched:[ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_sh_s ~over:sd_s ]
           sh_entry_s
       in
@@ -246,7 +257,8 @@ let () =
         sh_ref ~f:Int.equal;
       let out_sh_m, si_m, sd_m, sh_entry_m = build_shifted ~first_id:25480 ~label:"multicell" in
       let opt_sh_m, got_sh_m =
-        run_fp8 ~name:"pgf8_shifted_multicell" ~raw:sh_entry_m ~out:out_sh_m ~initial:sh_initial
+        run_fp8 ~name:"pgf8_shifted_multicell" ~raw:sh_entry_m ~out:out_sh_m
+          ~requests:(Ll_test.stored out_sh_m) ~initial:sh_initial
           ~sched:
             [
               Sched.Swap { outer = si_m; inner = sd_m };
@@ -357,10 +369,12 @@ let () =
       let update = set_at out cell (add_own (get out [| cell |]) (c 0.5)) in
       let entry = loop_n i 5 (loop_n d 2 (if_ guard update)) in
       let initial = [| 0x3c; 0x3c; 0x3c; 0x7d; 0x7c |] in
-      let _, reference = run_fp8 ~name:"pgf8_split_ref" ~raw:entry ~out ~initial entry in
+      let _, reference =
+        run_fp8 ~name:"pgf8_split_ref" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial entry
+      in
       let sp, _i_o, i_i = Sched.split ~axis:i ~factor:3 ~outer:LL.Serial ~inner:LL.Serial in
       let opt, got =
-        run_fp8 ~name:"pgf8_split_priv" ~raw:entry ~out ~initial
+        run_fp8 ~name:"pgf8_split_priv" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
           ~sched:
             [
               Sched.Pad { axis = i; to_multiple_of = 3 };
@@ -393,9 +407,12 @@ let () =
       let update = set_at out cell (add_own (get out [| cell |]) (c 0.5)) in
       let entry = loop_n i 2 (loop_n d 2 update) in
       let initial = [| 0x3c; 0x3c; 0x7c; 0x7d |] in
-      let _, reference = run_fp8 ~name:"pgf8_subbound_ref" ~raw:entry ~out ~initial entry in
+      let _, reference =
+        run_fp8 ~name:"pgf8_subbound_ref" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
+          entry
+      in
       let opt, got =
-        run_fp8 ~name:"pgf8_subbound_priv" ~raw:entry ~out ~initial
+        run_fp8 ~name:"pgf8_subbound_priv" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
           ~sched:
             [
               Sched.Pad { axis = i; to_multiple_of = 4 };
@@ -427,7 +444,7 @@ let () =
       let initial = [| 0x7c; 0x7d; 0x48 |] in
       let want_wide = [| 0x7c; 0x7d; 0x49 |] in
       let _, got_unroll =
-        run_fp8 ~name:"pgf8_priv_unroll" ~raw:entry ~out ~initial
+        run_fp8 ~name:"pgf8_priv_unroll" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
           ~sched:
             [
               Sched.privatize ~accum_prec:backend_accum_prec ~target:out ~over:d;
@@ -437,7 +454,7 @@ let () =
       in
       let s0 = sym () and s1 = sym () in
       let _, got_part =
-        run_fp8 ~name:"pgf8_priv_part" ~raw:entry ~out ~initial
+        run_fp8 ~name:"pgf8_priv_part" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
           ~sched:
             [
               Sched.privatize ~accum_prec:backend_accum_prec ~target:out ~over:d;
@@ -515,9 +532,12 @@ let () =
         loop_n i 4 (loop_n d 2 (set_at out cell (add_own (get out [| cell |]) (c 0.5))))
       in
       let initial = [| 0x3c; 0x3c; 0x48; 0x48 |] in
-      let _, reference = run_fp8 ~name:"pgf8_unguarded_ref" ~raw:entry ~out ~initial entry in
+      let _, reference =
+        run_fp8 ~name:"pgf8_unguarded_ref" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
+          entry
+      in
       let opt, got =
-        run_fp8 ~name:"pgf8_unguarded_priv" ~raw:entry ~out ~initial
+        run_fp8 ~name:"pgf8_unguarded_priv" ~raw:entry ~out ~requests:(Ll_test.stored out) ~initial
           ~sched:
             [
               Sched.Swap { outer = i; inner = d };

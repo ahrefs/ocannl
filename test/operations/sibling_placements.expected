@@ -15,7 +15,7 @@ sibling_b (post-compile): seal_node and seal decide what the policy says, and se
 sibling_b (post-compile): source placement entries and peek answers are untouched: true
 lineage A virtualized x: true
 lineage B kept x non-virtual: true
-x declared intent untouched: true
+x remains a computed node: true
 out1 (= 4*src): 4.0 8.0 12.0 16.0
 out2 (= 2*src + 2*src[0]): 4.0 6.0 8.0 10.0
 Y1a: seal preserves proposed nodes even when absent from nodes set: true
@@ -30,7 +30,7 @@ Y1a: failed propose leaves its open_ argument usable for follow-on proposals and
 Y1a: Never_virtual -> Virtual, Current_virtual -> Never_virtual, and fixed-intent violations return Incompatible_constraint: true
 Y1a: Never_virtual constraint persists across concrete revisions in both orderings (propose_never_virtual -> Local -> Virtual and Local -> propose_never_virtual -> Virtual): true
 Y1a: proposing Local for an observable node returns Observable_cannot_be_local: true
-Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent and preserves original provenance: true
+Y1a: repeating imported Virtual or Never_virtual is idempotent and preserves original provenance: true
 Y1a: decided_exn raises Invalid_argument on absent node: true
 Y1b: update returns the updated value and leaves its argument as it was: true
 Y1b: a committed Local is refused a promotion naming who placed it, a proposed one is not: true

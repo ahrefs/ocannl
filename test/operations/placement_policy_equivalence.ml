@@ -24,12 +24,12 @@ let prov_a = Tn.Site "99:test-setup"
 let prov_b = Tn.Site "991:test-setup"
 let mk = Ll_test.node_factory ~first_id:80000 ~dims:[| 4 |] ()
 
-(* Compare each constructor to a separate node carrying the old writer's declaration. [PPC.expected]
-   alone would miss a mistaken role that moves get and seal together. *)
+(* Check kind declarations independently: the policy oracle consumes [get], so a wrong declaration
+   could otherwise move the oracle and the implementation together. *)
 let () =
   let module P = Tn.Placements in
   let minted role = Tn.Minted { role; by = prov_a } in
-  let legacy : (Tn.kind * Tn.memory_mode * Tn.provenance) list =
+  let declarations : (Tn.kind * Tn.memory_mode * Tn.provenance) list =
     [
       (Literal_constant { persistent = false }, Effectively_constant, Site "24:literal-constant");
       (Literal_constant { persistent = true }, Effectively_constant, Site "24:literal-constant");
@@ -43,43 +43,49 @@ let () =
       (minted Minted_packed_constant, Effectively_constant, prov_a);
     ]
   in
-  let check tn request =
-    let transition =
-      try
-        Option.iter request ~f:(fun mode -> Tn.update_memory_mode tn mode prov_b);
-        `Accepted
-      with
-      | Invalid_argument _ -> `Incompatible
-      | Utils.User_error _ -> `Refused
+  let check tn mode by obs hard =
+    let requests =
+      (if obs then [ (tn, Tn.Observe) ] else [])
+      @ Option.to_list (Option.map hard ~f:(fun r -> (tn, r)))
     in
-    let nodes = Set.singleton (module Tn) tn in
-    let sealed = P.seal P.empty ~nodes ~writers:nodes ~provenance:prov_b in
-    let proposal d = Result.is_ok (P.propose P.empty tn d prov_b) in
-    ( transition,
-      P.get P.empty tn,
-      P.seal_node P.empty tn,
-      P.decided sealed tn,
-      proposal Virtual,
-      proposal Local,
-      proposal On_device )
+    Poly.equal (P.get P.empty tn) (Some (mode, by))
+    &&
+    match (mode, hard, obs, P.apply_requests P.empty ~requests ()) with
+    | ( (Tn.Local | On_device | Never_virtual),
+        Some Require_virtual,
+        _,
+        Error (P.Incompatible_constraint _) )
+    | Virtual, Some Materialize, _, Error (P.Incompatible_constraint _)
+    | Local, None, true, Error (P.Observable_cannot_be_local _) ->
+        true
+    | (Local | On_device | Never_virtual), Some Require_virtual, _, _
+    | Virtual, Some Materialize, _, _
+    | Local, None, true, _
+    | _, _, _, Error _ ->
+        false
+    | _, _, _, Ok plc ->
+        let nodes = Set.singleton (module Tn) tn in
+        let sealed = P.seal plc ~nodes ~writers:nodes ~provenance:prov_a in
+        Bool.equal (P.is_observed_open plc tn) obs
+        && (match hard with
+          | None -> true
+          | Some Require_virtual -> Tn.equal_decision (P.seal_node plc tn) Virtual
+          | Some Materialize -> Tn.equal_decision (P.seal_node plc tn) On_device
+          | _ -> false)
+        && PPC.check_node ~label:"kind" ~threshold:256 ~plc ~sealed tn
   in
   let cases =
-    List.cartesian_product legacy
+    List.cartesian_product declarations
       (List.cartesian_product [ 4; 4096 ]
-         (List.cartesian_product [ true; false ] [ None; Some Tn.On_device; Some Tn.Virtual ]))
+         (List.cartesian_product [ true; false ]
+            [ None; Some Tn.Materialize; Some Tn.Require_virtual ]))
   in
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "256") ]
     (fun () ->
-      p_all "kinds match the legacy writers through requests, proposals and both seals" cases
-        ~f:(fun ((kind, mode, by), (size, (obs, request))) ->
-          let dims = [| size |] in
-          let a = mk ~kind ~dims "kind" and b = mk ~dims "legacy" in
-          Tn.update_memory_mode b mode by;
-          if obs then (
-            Tn.set_observable a;
-            Tn.set_observable b);
-          Option.is_none a.memory_mode_intent && Poly.equal (check a request) (check b request)));
+      p_all "kind declarations, request refusals and both seals agree with policy" cases
+        ~f:(fun ((kind, mode, by), (size, (obs, hard))) ->
+          check (mk ~kind ~dims:[| size |] "kind") mode by obs hard));
   let raw = mk "fixed_raw" in
   p "a raw node is born fixed"
     (match Tn.promote_to_parameter raw with
@@ -287,14 +293,6 @@ let () =
   let _n_tbl_nv_l_u =
     add_node ~label:"m_tnv_l_u" ~dims:[| 4096 |] ~obs:false ~table:Tn.Never_virtual ()
   in
-  (* Table Never_virtual recorded before declared intent is later strengthened to On_device: legacy
-     Placements.get gives an entry precedence over tn.memory_mode_intent, so the resolver must still
-     resolve through the table Never_virtual arm (Local at threshold=256) with refined table
-     provenance. *)
-  let n_tbl_nv_then_dev =
-    add_node ~label:"m_tnv_then_dev" ~dims:[| 4 |] ~obs:false ~table:Tn.Never_virtual ()
-  in
-  Tn.update_memory_mode n_tbl_nv_then_dev Tn.On_device prov_a;
   let _n_virt_u = add_node ~label:"m_virt_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Virtual () in
   let _n_virt_o = add_node ~label:"m_virt_o" ~dims:[| 4 |] ~obs:true ~intent:Tn.Virtual () in
   let _n_loc_u = add_node ~label:"m_loc_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Local () in
@@ -312,11 +310,7 @@ let () =
         && Tn.equal_decision (Tn.Placements.seal_node plc n_const_o) Tn.Virtual);
       p "matrix: Effectively_constant + Never_virtual (and table On_device) resolves On_device"
         (Tn.equal_decision (Tn.Placements.seal_node plc n_const_nv) Tn.On_device
-        && Tn.equal_decision (Tn.Placements.seal_node plc n_const_dev) Tn.On_device);
-      p
-        "matrix: legacy table Never_virtual keeps precedence over later On_device intent (resolves \
-         Local)"
-        (Tn.equal_decision (Tn.Placements.seal_node plc n_tbl_nv_then_dev) Tn.Local));
+        && Tn.equal_decision (Tn.Placements.seal_node plc n_const_dev) Tn.On_device));
   (* Disabled stack threshold (= 0): large Never_virtual resolves Local. *)
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "0") ]
@@ -378,21 +372,20 @@ let () =
       let orders = [ [ true; false ]; [ false; true ]; [ true; true ] ] in
       p_all "direct open_: both kernels resolve the proposal On_device whichever holds the node"
         orders ~f:(verify o c_small Tn.On_device);
-      (* A constraint recorded before the declaration was strengthened keeps its precedence over it;
-         one proposed after yields to it. The origin decides storage, so it cannot follow the order
-         of the segments. *)
+      (* The same node can belong to two routines with independent storage needs. *)
       let split = mk ~dims:[| 4 |] "m_nv_origins" in
       let recorded = Tn.Placements.update Tn.Placements.empty split Tn.Never_virtual prov_a in
-      Tn.update_memory_mode split Tn.On_device prov_a;
       let proposed =
-        match Tn.Placements.propose_never_virtual Tn.Placements.empty split prov_b with
+        match
+          Tn.Placements.apply_requests Tn.Placements.empty ~requests:[ (split, Materialize) ] ()
+        with
         | Ok o -> o
         | Error _ -> failwith "unexpected refusal"
       in
-      p "premise: a recorded Never_virtual and a proposed one place the same node differently"
+      p "premise: Never_virtual and Materialize place the same small node differently"
         (Tn.equal_decision (Tn.Placements.seal_node recorded split) Tn.Local
         && Tn.equal_decision (Tn.Placements.seal_node proposed split) Tn.On_device);
-      p_all "each routine preserves its own constraint origin in both kernel orders" orders
+      p_all "each routine preserves its own placement in both kernel orders" orders
         ~f:(fun holders ->
           verify recorded split Tn.Local holders && verify proposed split Tn.On_device holders));
 
