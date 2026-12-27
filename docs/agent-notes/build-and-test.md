@@ -8955,7 +8955,8 @@ box.
 - `autotune_replay.ml`: `autotune_log_seeding`.
 - `autotune_seeded.ml`: `model_default_geometry_lattice`, `model_default_schedule`.
 - `autotune_timing.ml`: `autotune_log`, `autotune_progress`.
-- `c_syntax.ml`: `cc_grid_private_bytes_cap`, `schedule_log_declines`.
+- `c_syntax.ml`: `schedule_log_declines`.
+- `grid_policy.ml`: `cc_grid_private_bytes_cap`.
 - `context.ml`: `debug_fill_fresh_outputs`.
 - `cc_backend.ml`: `cc_kernel_cache_mib`.
 - `cc_identity.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`,

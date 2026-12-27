@@ -19,12 +19,13 @@ let cc_modules =
 let modules =
   [
     "c_syntax.ml";
-    (* The modules split out of [c_syntax.ml]: they read no key today, and one read there would be
-       as invisible to the digest as one read in [c_syntax.ml]. *)
+    (* A key read in a module split out of [c_syntax.ml], such as [grid_policy.ml], is just as
+       invisible to the digest as one read in [c_syntax.ml]. *)
     "c_identifiers.ml";
     "codegen_probes.ml";
     "source_tokens.ml";
     "vector_spelling.ml";
+    "grid_policy.ml";
     "parallel_grid.ml";
   ]
   @ cc_modules

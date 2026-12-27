@@ -12,6 +12,7 @@ c_identifiers.ml
 codegen_probes.ml
 source_tokens.ml
 vector_spelling.ml
+grid_policy.ml
 parallel_grid.ml
 cc_toolchain.ml
 cc_pool.ml
