@@ -6588,15 +6588,19 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   dependency cone or toolchain.
 - **Windows shell-smoke-only dispatch** (gh-ocannl-3018): for changes confined to the Windows
   shell plumbing exercised on hosted Git Bash (`tools/test-run.sh`, `tools/opam-env.sh`,
-  `tools/dune-quiet.sh`, `tools/windows-opam-cache.sh`, `tools/test-windows-opam-cache.sh`,
-  `scripts/windows-curl-dlls.sh`) that need one look on GitHub's Windows runner without paying
+  `tools/dune-quiet.sh`, `tools/windows-opam-cache.sh`, `tools/test-windows-opam-cache.sh`)
+  that need one look on GitHub's Windows runner without paying
   the ~1 h 43 min `windows_only` full suite, dispatch
   `gh workflow run ci.yml --repo lukstafi/ocannl-staging --ref <branch> -f windows_smoke_only=true -f expected_sha=<full head SHA>`.
-  It runs a single `windows-latest` job (`main`, default 5.5.x compiler) executing only checkout,
-  `Verify dispatch commit`, opam/cache setup, `Check mingw64 curl DLL compatibility (Windows)`,
-  `Check Windows opam cache round trip (Git Bash)`, and `Smoke tools/test-run.sh (Git Bash)`,
-  skipping the host-capability probe, every OCaml build (`@check`, `@runtest`, `@train`), `train`,
-  every other OS, every side job, and failure triage. It requires `expected_sha` and is mutually
+  It runs a single `windows-latest` job (`main`, default 5.5.x compiler) with checkout,
+  `Verify dispatch commit`, compiler setup, `Check Windows opam cache round trip (Git Bash)`,
+  and `Smoke tools/test-run.sh (Git Bash)`. The smoke caches only the switch's `dune.exe`
+  (gh-ocannl-3112), keyed by runner image, architecture, actual compiler version and pinned
+  Dune version. A miss installs that Dune with opam. The smoke requires a successful version
+  probe. The nightly and `windows_only` use the full archive, check the mingw64 curl DLLs,
+  and require a successful unpack or dependency install before the smoke can run.
+  The smoke dispatch skips the host-capability probe, OCaml test and build aliases, `train`,
+  other operating systems, side jobs, and failure triage. It requires `expected_sha` and is mutually
   exclusive with `windows_only`, `per_pr_only`, and any non-default `ocaml_compiler` (refused
   combinations still enter `run` and go red in `Verify dispatch commit`).
   `windows_only` is still owed whenever a change builds or runs OCaml on Windows (library code,
