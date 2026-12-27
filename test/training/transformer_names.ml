@@ -231,14 +231,40 @@ let () =
 
   (* === Autoregressive generation === Generate names token-by-token, sampling from the model's
      output distribution. Uses the CDF-based sampling pattern from bigram_mlp.ml. *)
-  let set_one_hot_seq context =
+  let infer context ~counter =
     let flat = Array.create ~len:(1 * eff_seq_len * vocab_size) 0. in
     for t = 0 to eff_seq_len - 1 do
       let base = t * vocab_size in
       flat.(base + context.(t)) <- 1.
     done;
-    ignore (Context.set_values ctx infer_input.value flat : Context.t)
+    ignore (Context.set_values ctx infer_input.value flat : Context.t);
+    counter_ref := counter;
+    ignore (Context.run ctx infer_routine : Context.t);
+    Context.get_values ctx infer_logits.value
   in
+  let probabilities logits t =
+    let row = Array.sub logits ~pos:(t * vocab_size) ~len:vocab_size in
+    let max_logit = Array.fold row ~init:Float.neg_infinity ~f:Float.max in
+    let exp_logits = Array.map row ~f:(fun l -> Float.exp (l -. max_logit)) in
+    let sum_exp = Array.fold exp_logits ~init:0. ~f:( +. ) in
+    Array.map exp_logits ~f:(fun e -> e /. sum_exp)
+  in
+
+  (* Sample syntax alone cannot distinguish trained weights from fresh ones. Teacher-force the first
+     training batch through the inference routine, scoring letters and EOS but no padding. Require
+     at least one bit per token of improvement over uniform predictions. *)
+  let nll = ref 0. and tokens = ref 0 in
+  for i = 0 to batch_size - 1 do
+    let logits = infer train_inputs.(i) ~counter:0 in
+    Array.iteri train_targets.(i) ~f:(fun t target ->
+        if target <> pad_idx then (
+          nll := !nll -. Float.log (probabilities logits t).(target);
+          Int.incr tokens))
+  done;
+  let mean = !nll /. Float.of_int !tokens in
+  eprintf "Inference cross-entropy %.6f over %d tokens (not part of the golden)\n%!" mean !tokens;
+  Verdict.p "inference cross-entropy beats uniform by at least one bit per non-padding token"
+    Float.(mean >= 0. && mean <= log (of_int vocab_size /. 2.));
 
   let gen_name index =
     let min_margin = ref 1. in
@@ -254,21 +280,11 @@ let () =
         done;
         Buffer.contents name)
       else begin
-        set_one_hot_seq context;
-        (* Each name owns an interval, independent of where the previous name drew EOS. *)
-        counter_ref := ((index + 7) * eff_seq_len) + pos;
-        let _ctx = Context.run ctx infer_routine in
+        (* Interval 7 starts the third set of draws measured in staging#3157. An early EOS in one
+           interval cannot shift the next name's draws. *)
+        let logits = infer context ~counter:(((index + 7) * eff_seq_len) + pos) in
         let dice_value = (ctx, dice).@[0] in
-
-        (* Compute softmax probabilities at position (pos-1) in the output (the model predicts token
-           at position pos given input up to pos-1). *)
-        let logits =
-          Array.init vocab_size ~f:(fun v -> (ctx, infer_logits).@{[| 0; pos - 1; v |]})
-        in
-        let max_logit = Array.fold logits ~init:Float.neg_infinity ~f:Float.max in
-        let exp_logits = Array.map logits ~f:(fun l -> Float.exp (l -. max_logit)) in
-        let sum_exp = Array.fold exp_logits ~init:0. ~f:( +. ) in
-        let probs = Array.map exp_logits ~f:(fun e -> e /. sum_exp) in
+        let probs = probabilities logits (pos - 1) in
 
         (* The two endpoints of the selected bin are the closest possible decision boundaries. *)
         let max_i = vocab_size - 1 in

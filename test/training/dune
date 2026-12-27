@@ -522,14 +522,9 @@
 ; on device (batches via @| batch_n — no per-step host transfers), and the loss accumulates on
 ; device so the loop syncs once per epoch.
 ;
-; The three sampled names at the end of the run are the human-legible canary that the model learned
-; name structure -- the loss thresholds are their quantitative proxy, not their replacement -- and
-; they are exact by construction, so ONE golden serves every backend: all five agree byte for byte
-; across three vendors' hardware and both CPU schedulers, the trajectory being a fixed sequence of
-; batches at a fixed learning-rate schedule and the autotune seeds preserving reduction order. The
-; static-index snapshot in `Backends.Add_device` is what makes that true of the asynchronous
-; scheduler too (`test/operations/async_launch_bindings` pins it): a dispatch launches on the index
-; bound for it, so `multidev_cc` runs the same sweep of batches as `cc`. Re-record with
+; A close draw can change the sampled text across backends. The shared golden checks the inference
+; routine on known next tokens and the format of its samples. The names and their distances to CDF
+; boundaries go to stderr (build-and-test.md, "Aliases and goldens"). Re-record with
 ; `OCANNL_BACKEND=<b> dune build @test/training/train-transformer_names` and `dune promote`; on a
 ; backend-uniform golden, confirm which backend actually ran from the run's stderr rather than from
 ; the diff passing, since a wrong backend would pass against the same golden.
