@@ -63,7 +63,7 @@ This placement dependence is a deliberate decision, not an omission: rounding ev
 
 Consequences to plan for, all of them only where compute or accumulator precision is wider than storage:
 
-- Anything that changes a node's placement can move a narrow model's results. That covers `Train.set_materialized`, `Context.decide_materialized`, `memory_budget`, the `virtualize_*` limits, and materializing a node in order to inspect it.
+- Anything that changes a node's placement can move a narrow model's results. That covers `~requests:[ (tn, Materialize) ]`, `Context.decide_materialized`, `memory_budget`, the `virtualize_*` limits, and materializing a node in order to inspect it.
 - `Train.tune_placements` chooses among placements by timing, so the arm that wins decides the values, and a flip accepted by `tune_inline_flips` does too. The `reproducible` profile keeps `tune_inline_flips` at 0 for this reason, and does not search.
 
 To decide a value yourself:

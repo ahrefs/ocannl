@@ -468,7 +468,7 @@ let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
   | Some (`Never_virtual, prov) ->
       let cap = if LL.is_cap_provenance prov then "/cap" else "" in
       let resolved =
-        if Tn.Placements.is_effective_observable_open opt_plc tn then "On_device"
+        if Tn.Placements.is_observed_open opt_plc tn then "On_device"
         else
           let seeded_plc =
             match Tn.Placements.propose_never_virtual plc tn prov with Ok p -> p | Error _ -> plc

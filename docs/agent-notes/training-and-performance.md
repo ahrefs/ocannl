@@ -130,7 +130,10 @@ files.
 - Resumable checkpoints (gh-ocannl-96, `lib/checkpoint.ml`): the device state is derived, never
   labeled — `Checkpoint.carried_state` is the routine interface's read-before-write set intersected
   with its written set, unioned over `routine.segments` (their traced stores are slices of the
-  routine's one store, so the flags are routine-wide). The host progress rides in the
+  routine's one store, so the flags are routine-wide). Discovery grants no host read. Request
+  `Observe` on the producer of each hand-written moment for `Checkpoint.save`, as `Train.sgd_one`
+  does for momentum. The unseeded moment in `resume_checkpoint` pins both paths.
+  The host progress rides in the
   `Persistence` header's `metadata` field, published in the same atomic write; restore refuses a
   state set differing from the recorded one, and a program whose `Tensor.random_seeds` differ from
   the recorded ones (gh-ocannl-1727). Every seed the session created, not the current singleton: a
@@ -151,7 +154,7 @@ files.
   and `Train.run_once`. `routine.Context.context` is the same value, so both spellings work; prefer
   chaining the returned context.
   Doc-check `note_training_context`: `let compile ctx bindings comp = let open Ocannl.Nn_blocks.DSL_modules in let ctx, routine = Ocannl.Train.to_routine ctx bindings comp in ctx, routine.Context.context`.
-- Metal training recipe: `Train.every_non_literal_materialized loss` (kernel fission then cuts
+- Metal training recipe: `~requests:(Train.materialize_non_literals ~comp loss)` (kernel fission then cuts
   every cross-nest edge) + `Autotune.tune ~rounds:0 ~timing_ctx:scratch`. `~rounds:0` keeps
   .expected files schedule-invariant (preset seeds preserve reduction order); `?timing_ctx` on a
   scratch lineage is MANDATORY for training comps fed via `set_values` — timing on all-zero

@@ -720,14 +720,6 @@ let config_key_registry : config_key_group list =
            what it resolves to -- and the resolved values are what the codegen tag records";
         keys = plain [ "cc_backend_probe_cache" ];
       };
-    Execution_neutral_keys
-      {
-        why =
-          "host-side observation authorization boundary: gates only host read-back and ordinary \
-           copy refusals; placement resolution, lowering, and emitted kernels are identical \
-           whether on or off";
-        keys = [ with_default "strict_observation_requests" Flag "false" ];
-      };
   ]
 
 let group_view = function

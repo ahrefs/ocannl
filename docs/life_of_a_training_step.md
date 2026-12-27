@@ -421,21 +421,19 @@ specialize_proc:   decide_placements  (virtual? local? on-device? — per compil
 The analysis/specialization split (gh-555) is what makes search affordable: the expensive
 decision-independent analysis is computed once per routine (and memoized in a process-global
 cache keyed by a structural digest), while placement decisions replay cheaply per candidate.
-The **default state of a computed tensor node is `Virtual`** — no bytes anywhere, consumers
-recompute the defining expression inline. More precisely: nodes start *undecided*; a node
-the routine only reads resolves `On_device` (it must be an input buffer), explicit intent
-(parameters, `Train.set_materialized` — which `Train.grad_update` applies to the loss's
-value, which is why our loss has storage) wins outright, and it is
-the written-and-still-undecided nodes that default to `Virtual` at cleanup. Materialization
-of those must be earned (visit-count and recompute-cost caps) or forced by user intent. Observability —
-a declared intent to read the node's values, `Tnode.set_observable` — deliberately does
-*not* force materialization: a virtual node stays observable by recomputation. It only
-steers placement away from `Local`, the sole unobservable class (routine-scoped scratch
-whose computation is not tracked): an observable node resolves `On_device` where an
-unobservable one would default to `Local`, and an observable node still *undecided* at a
-forcing point materializes only because nothing was stored to recompute it from. What
-actually breaks observation is a recomputation that transitively depends on a `Local` node
-with no materialized node shielding the dependency. Both halves are implemented:
+
+Computed nodes start undecided. An input that the routine only reads needs a device
+buffer. A parameter's kind requires device storage, and `Train.grad_update` requests
+both `Materialize` and `Observe` for the loss. A written intermediate can be inlined
+unless a constraint or a cost limit requires storage.
+
+An ordinary host read of a computed result requires an `Observe` request on the producing
+compile unless an upload or authorized copy already granted access. `Observe` protects
+the result from buffer reuse and routine-local scratch placement. A virtual result can
+still be recomputed. That recomputation can fail if it depends on a `Local` node with
+no stored intermediate shielding the dependency. For a snapshot, ask the producer for
+`~requests:[ (tn, Materialize); (tn, Observe) ]`.
+
 `Context.to_host` / `get_values` recompute a virtual node through a throwaway routine compiled
 from the reading context (gh-ocannl-777), and `Context.observability` answers up front, without
 compiling, whether a read can be served — and if not, why: the path to the `Local` node, the

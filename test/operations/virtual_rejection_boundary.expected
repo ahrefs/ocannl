@@ -292,9 +292,10 @@ constexpr_guarded_setter_flag1: the candidate is a scalar constexpr: true
 constexpr_guarded_setter_flag1: rejected at store time as 142:guarded-computation: true
 constexpr_guarded_setter_flag1: executed values are the reference: true
 constexpr_guarded_setter_flag1: the two placements agree: true
-declared_store_x is virtual in this compilation lineage (decision 1006:request-virtual), but its computation could not be stored for inlining (rejection 10:escaping-index-symbol: store-time inlining check failed). Mark declared_store_x as materialized (e.g. via Train.set_materialized) before compiling the routine that computes it.
+declared_store_x is virtual in this compilation lineage (decision 1006:request-virtual), but its computation could not be stored for inlining (rejection 10:escaping-index-symbol: store-time inlining check failed). Pass ~requests:[ (tn, Materialize) ] to the original producing compile, replacing any Require_virtual request for this node.
 declared store: names the virtual decision and store-time reason: true
-committed_store_x is virtual in this compilation lineage (decision 40:scalar-constexpr), but its computation could not be stored for inlining (rejection 10:escaping-index-symbol: store-time inlining check failed). Mark committed_store_x as materialized (e.g. via Train.set_materialized) before compiling the routine that computes it.
+declared store: replacing Require_virtual with Materialize gives a device buffer: true
+committed_store_x is virtual in this compilation lineage (decision 40:scalar-constexpr), but its computation could not be stored for inlining (rejection 10:escaping-index-symbol: store-time inlining check failed). Pass ~requests:[ (tn, Materialize) ] to the original producing compile, replacing any Require_virtual request for this node.
 committed store: names the virtual decision and store-time reason: true
 escaping_gather_read_width1: rejected at store time as 9:sibling-escaping-read-index: true
 escaping_gather_read_width1: executed values are the reference: true

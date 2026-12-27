@@ -47,7 +47,7 @@ let reset = Rewrite_kit.Minted.reset_all
 let retained () = List.map tier ~f:(fun r -> (r.name, r.retained ()))
 let max_rounds = 8
 
-let apply ?(intent_root = Online_softmax_core.default_intent_root ?is_alias_parent:None)
+let apply ?(intent_root = Online_softmax_core.intent_root_of_placements Tnode.Placements.empty)
     ?(target = conservative_target) (llc : Low_level.t) : Low_level.t =
   match List.filter tier ~f:(fun r -> r.enabled ()) with
   | [] -> llc

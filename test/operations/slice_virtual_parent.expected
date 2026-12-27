@@ -71,12 +71,12 @@ the reader requires its missing parent: true
 a later producer supplies the inherited view: true
 fresh admission would refuse the write through a copy: true
 as-written admission keeps the lowering's original redirect: true
-raw-compiled parent seals Virtual without Train.set_virtual: true
+raw-compiled parent seals Virtual without an explicit request: true
 Train.to_routine slice over Virtual parent takes copy fallback and leaves parent Virtual: true
-copying slice reads Stored under strict mode with exact values: true
+copying slice reads Stored with exact values: true
 parent_inline: parent request forces copy fallback with exact output: true
 parent_inline: writing through a view forced to copy is refused: true
 parent_req_virtual: parent request forces copy fallback with exact output: true
 parent_req_virtual: writing through a view forced to copy is refused: true
 confirmed view redirects Train.forward's Materialize+Observe to backing parent: true
-redirected Observe authorizes strict readback of backing parent while view stays Slice_view: true
+redirected Observe authorizes readback of backing parent while view stays Slice_view: true

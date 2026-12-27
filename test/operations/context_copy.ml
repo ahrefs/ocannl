@@ -193,8 +193,8 @@ let scenario_copy_chain () =
     (dead (fun () -> Context.get_values result tn));
   Context.release ctx_a
 
-let scenario_strict_copy_authorization () =
-  printf "=== 7. Strict copy authorization, grant propagation, and sentinel negative control ===\n";
+let scenario_copy_authorization () =
+  printf "=== 7. Copy authorization, grant propagation, and sentinel negative control ===\n";
   Tensor.unsafe_reinitialize ();
   let%op t = [ 1.; 2.; 3. ] + [ 10.; 20.; 30. ] in
   let fwd = Tensor.consume_forward_code t in
@@ -209,100 +209,76 @@ let scenario_strict_copy_authorization () =
      multidev_cc): an unauthorized Materialize-only computed source MUST raise before touching an
      independently rooted destination holding sentinel values, leaving the destination unchanged. *)
   let check_decisive ~tag ~make_src ~make_dst =
-    Utils.with_stated_config
-      [ ("strict_observation_requests", "true") ]
-      (fun () ->
-        let src_c, src_r =
-          Context.compile ~name:("cc_unauth_src_" ^ tag) (make_src ()) fwd IDX.empty
-            ~requests:[ (tn, Tn.Materialize) ]
-        in
-        let src = Context.run src_c src_r in
-        let dst_c, dst_r =
-          Context.compile ~name:("cc_sent_dst_" ^ tag) (make_dst ()) sentinel_comp IDX.empty
-            ~requests:[ (tn, Tn.Materialize); (tn, Tn.Observe) ]
-        in
-        let dst = Context.run dst_c dst_r in
-        Verdict.p_all2
-          (tag ^ ": premise: destination holds distinct sentinel values")
-          (Context.get_values dst tn) sentinel_vals ~f:Float.equal;
-        let refused =
-          match Context.copy ~src ~dst tn with
-          | _ -> false
-          | exception Utils.User_error msg ->
-              String.is_substring msg ~substring:"strict_observation_requests"
-        in
-        Verdict.p
-          (tag ^ ": strict copy from unauthorized Materialize-only source is refused")
-          refused;
-        Verdict.p_all2
-          (tag ^ ": destination sentinel bytes are untouched after refused copy")
-          (Context.get_values dst tn) sentinel_vals ~f:Float.equal)
+    let src_c, src_r =
+      Context.compile ~name:("cc_unauth_src_" ^ tag) (make_src ()) fwd IDX.empty
+        ~requests:[ (tn, Tn.Materialize) ]
+    in
+    let src = Context.run src_c src_r in
+    let dst_c, dst_r =
+      Context.compile ~name:("cc_sent_dst_" ^ tag) (make_dst ()) sentinel_comp IDX.empty
+        ~requests:[ (tn, Tn.Materialize); (tn, Tn.Observe) ]
+    in
+    let dst = Context.run dst_c dst_r in
+    Verdict.p_all2
+      (tag ^ ": premise: destination holds distinct sentinel values")
+      (Context.get_values dst tn) sentinel_vals ~f:Float.equal;
+    let refused dst =
+      match Context.copy ~src ~dst tn with
+      | _ -> false
+      | exception Utils.User_error msg ->
+          String.is_substring msg ~substring:(Tn.requests_phrase [ Observe ])
+    in
+    Verdict.p (tag ^ ": copy from unauthorized Materialize-only source is refused") (refused dst);
+    let fresh = make_dst () in
+    (* A failed copy could allocate in a derived context and never return it. *)
+    let before = Ir.Alloc_census.snapshot () in
+    let refused_fresh = refused fresh in
+    let after = Ir.Alloc_census.snapshot () in
+    Verdict.p
+      (tag ^ ": unauthorized copy refuses before destination allocation")
+      (refused_fresh && before.working_pools_allocated = after.working_pools_allocated);
+    Verdict.p_all2
+      (tag ^ ": destination sentinel bytes are untouched after refused copy")
+      (Context.get_values dst tn) sentinel_vals ~f:Float.equal
   in
   check_decisive ~tag:"auto_same" ~make_src:Context.auto ~make_dst:Context.auto;
   check_decisive ~tag:"cross_cc_multi" ~make_src:Context.cpu ~make_dst:(fun () ->
       Context.cpu ~threads:2 ());
   (* 7b. Authorized transfers propagate grant to dst on fresh, overwrite (keeping lifecycle_depth),
-     and cross-backend; BI.Copy merge fill grants nothing; permissive switch-off copy does NOT
-     manufacture a grant. *)
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      let src_c, src_r =
-        Context.compile ~name:"cc_auth_src" (Context.auto ()) fwd IDX.empty
-          ~requests:[ (tn, Tn.Materialize); (tn, Tn.Observe) ]
-      in
-      let src = Context.run src_c src_r in
-      (* Fresh same-backend copy propagates grant. *)
-      let fresh = Context.copy ~src ~dst:(Context.auto ()) tn in
-      Verdict.p "strict authorized fresh copy grants destination readback"
-        ((match Context.observability fresh tn with Context.Stored -> true | _ -> false)
-        && Array.equal Float.equal (Context.get_values fresh tn) [| 11.; 22.; 33. |]);
-      (* Overwrite into an unauthorized existing destination propagates grant & keeps depth. *)
-      let unauth_dst_c, unauth_dst_r =
-        Context.compile ~name:"cc_unauth_dst" (Context.auto ()) sentinel_comp IDX.empty
-          ~requests:[ (tn, Tn.Materialize) ]
-      in
-      let unauth_dst = Context.run unauth_dst_c unauth_dst_r in
-      let depth_before = Context.lifecycle_depth unauth_dst in
-      Verdict.p "premise: unauthorized destination starts Not_observed"
-        (match Context.observability unauth_dst tn with Context.Not_observed -> true | _ -> false);
-      let overwritten = Context.copy ~src ~dst:unauth_dst tn in
-      Verdict.p "strict authorized overwrite propagates grant and preserves lifecycle depth"
-        (Context.lifecycle_depth overwritten = depth_before
-        && (match Context.observability overwritten tn with Context.Stored -> true | _ -> false)
-        && Array.equal Float.equal (Context.get_values overwritten tn) [| 11.; 22.; 33. |]);
-      (* Cross-backend copy propagates grant. *)
-      let cross_dst = Context.copy ~src ~dst:(Context.cpu ~threads:2 ()) tn in
-      Verdict.p "strict authorized cross-backend copy grants destination readback"
-        ((match Context.observability cross_dst tn with Context.Stored -> true | _ -> false)
-        && Array.equal Float.equal (Context.get_values cross_dst tn) [| 11.; 22.; 33. |]);
-      (* Merge-buffer fill (BI.Copy) grants nothing on dst. *)
-      let merge_dst = Context.copy ~into_merge_buffer:Copy ~src ~dst:unauth_dst tn in
-      Verdict.p "strict BI.Copy merge fill does not authorize destination node"
-        (match Context.observability merge_dst tn with Context.Not_observed -> true | _ -> false));
-  (* Permissive switch-off copy from an unauthorized source must NOT manufacture a grant when strict
-     mode is later turned on. *)
-  let unauth_src_c, unauth_src_r =
-    Context.compile ~name:"cc_perm_src" (Context.cpu ()) fwd IDX.empty
+     and cross-backend. BI.Copy merge fill grants nothing. *)
+  let src_c, src_r =
+    Context.compile ~name:"cc_auth_src" (Context.auto ()) fwd IDX.empty
+      ~requests:[ (tn, Tn.Materialize); (tn, Tn.Observe) ]
+  in
+  let src = Context.run src_c src_r in
+  (* Fresh same-backend copy propagates grant. *)
+  let fresh = Context.copy ~src ~dst:(Context.auto ()) tn in
+  Verdict.p "authorized fresh copy grants destination readback"
+    ((match Context.observability fresh tn with Context.Stored -> true | _ -> false)
+    && Array.equal Float.equal (Context.get_values fresh tn) [| 11.; 22.; 33. |]);
+  (* Overwrite into an unauthorized existing destination propagates grant & keeps depth. *)
+  let unauth_dst_c, unauth_dst_r =
+    Context.compile ~name:"cc_unauth_dst" (Context.auto ()) sentinel_comp IDX.empty
       ~requests:[ (tn, Tn.Materialize) ]
   in
-  let unauth_src = Context.run unauth_src_c unauth_src_r in
-  let perm_dst_same, perm_dst_cross =
-    Utils.with_stated_config
-      [ ("strict_observation_requests", "false") ]
-      (fun () ->
-        ( Context.copy ~src:unauth_src ~dst:(Context.cpu ()) tn,
-          Context.copy ~src:unauth_src ~dst:(Context.cpu ~threads:2 ()) tn ))
-  in
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      Verdict.p "permissive switch-off copy (same or cross-backend) manufactures no strict grant"
-        (match
-           (Context.observability perm_dst_same tn, Context.observability perm_dst_cross tn)
-         with
-        | Context.Not_observed, Context.Not_observed -> true
-        | _ -> false))
+  let unauth_dst = Context.run unauth_dst_c unauth_dst_r in
+  let depth_before = Context.lifecycle_depth unauth_dst in
+  Verdict.p "premise: unauthorized destination starts Not_observed"
+    (match Context.observability unauth_dst tn with Context.Not_observed -> true | _ -> false);
+  let overwritten = Context.copy ~src ~dst:unauth_dst tn in
+  Verdict.p "authorized overwrite propagates grant and preserves lifecycle depth"
+    (Context.lifecycle_depth overwritten = depth_before
+    && (match Context.observability overwritten tn with Context.Stored -> true | _ -> false)
+    && Array.equal Float.equal (Context.get_values overwritten tn) [| 11.; 22.; 33. |]);
+  (* Cross-backend copy propagates grant. *)
+  let cross_dst = Context.copy ~src ~dst:(Context.cpu ~threads:2 ()) tn in
+  Verdict.p "authorized cross-backend copy grants destination readback"
+    ((match Context.observability cross_dst tn with Context.Stored -> true | _ -> false)
+    && Array.equal Float.equal (Context.get_values cross_dst tn) [| 11.; 22.; 33. |]);
+  (* Merge-buffer fill (BI.Copy) grants nothing on dst. *)
+  let merge_dst = Context.copy ~into_merge_buffer:Copy ~src ~dst:unauth_dst tn in
+  Verdict.p "BI.Copy merge fill does not authorize destination node"
+    (match Context.observability merge_dst tn with Context.Not_observed -> true | _ -> false)
 
 let () =
   scenario_on_device ();
@@ -310,4 +286,4 @@ let () =
   scenario_cross_backend ();
   scenario_merge_buffer ();
   scenario_copy_chain ();
-  scenario_strict_copy_authorization ()
+  scenario_copy_authorization ()

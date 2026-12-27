@@ -12,8 +12,8 @@ sink: barrier nested in an If blocks sinking: true
 sink: top-level Tile_mma blocks sinking: true
 sink: Tile_mma nested in a For_loop blocks sinking: true
 sink: never-reaccessed zero stays in place: true
-gate-off: read h1: ok
-gate-off: read h4: ok
+gate-off: h1 has dedicated unobserved storage: true
+gate-off: h4 has dedicated unobserved storage: true
 gate-off: read out: ok
 gate-on: read h1: raises buffer-aliased
 gate-on: h1 is classified aliased up front: true
@@ -29,9 +29,11 @@ score: (premise) the lowering has nodes whose placement is undecided: true
 score: (premise) the planner lays the footprint out: true
 score: the caller's placements and alias candidates are as they were: true
 score: asked again, it answers the same: true
-buffer_alias_slice_reference: copying slice is separate from the later writer's storage: true
+buffer_alias_slice_observed: copying slice is separate from the later writer's storage: true
 slice: dedicated storage is classified stored: true
 slice: host read returns the selected row: true
+buffer_alias_slice_reference: copying slice is separate from the later writer's storage: true
+slice: dedicated storage still requires observation: true
 buffer_alias_slice: copying slice shares the later writer's storage: true
 slice: reused storage is classified aliased at the slice: true
 slice: host read refuses the overwritten buffer: true
@@ -78,6 +80,6 @@ buffer_alias_shield_no_alias: the shield is stored: true
 buffer_alias_shield_no_alias: the forward output matches the materialized run: true
 buffer_alias_shield_no_alias: the virtual tap is recomputable: true
 buffer_alias_shield_no_alias: the host replay matches the materialized read-time tap: true
-strict+aliasing: Materialize-only aliased early reports Unobservable_aliased, not Not_observed: true
-strict+aliasing: Observe on early disables aliasing and authorizes strict Stored readback: true
-strict+aliasing: both arms produce exact output: true
+aliasing: Materialize-only aliased early reports Unobservable_aliased, not Not_observed: true
+aliasing: Observe on early disables aliasing and authorizes strict Stored readback: true
+aliasing: both arms produce exact output: true

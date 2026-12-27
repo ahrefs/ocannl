@@ -33,9 +33,9 @@ re-optimizing with ~materialized:[ v ] leaves v non-virtual: true
 materialized v reads back its exact computed values: true
 materialized out reads back its exact computed values: true
 an empty ~read list succeeds: true
-strict: host-seeded detached Virtual buffer transfers on active backend: true
-strict: host-seeded detached Virtual buffer transfers to cc: true
+host-seeded detached Virtual buffer transfers on active backend: true
+host-seeded detached Virtual buffer transfers to cc: true
 premise: unauthorized detached Virtual buffer exists in context: true
-strict: unauthorized detached Virtual buffer copy is refused (active) before dst allocation: true
-strict: unauthorized detached Virtual buffer copy is refused (cc) before dst allocation: true
-strict: unauthorized detached Virtual buffer copy is refused (multidev_cc) before dst allocation: true
+unauthorized detached Virtual buffer copy is refused (active) before dst allocation: true
+unauthorized detached Virtual buffer copy is refused (cc) before dst allocation: true
+unauthorized detached Virtual buffer copy is refused (multidev_cc) before dst allocation: true

@@ -103,7 +103,7 @@ files.
   whose fetch an earlier routine consumed (`verify_prior_context` exempts `Host_inits` members);
   and `Stage ~hoisted:true` reaches small constants (`Schedule.hoistable_constant`). Eligibility
   is `Tn.known_host_constant` — the persistent literal kind, not the `Effectively_constant` intent, so
-  an explicitly `Train.set_materialized` literal still converts — and any literal-constant write
+  a literal with an explicit `Materialize` request still converts — and any literal-constant write
   form is droppable under that contract: unrolled fixed-index `Set`s (`Constant_fill`), loop-borne
   `Set`s (broadcast `Constant`), and whole-node `Zero_out` (`Constant 0.`). The `Broadcast` init-data form (gh-ocannl-641) fills
   the final inferred shape at link time, so `limit_constant_fill_size=0` also reaches scalar

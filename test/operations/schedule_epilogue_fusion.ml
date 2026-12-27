@@ -304,7 +304,7 @@ let () =
 
   (* Observed accumulator under [Fuse_epilogue { shared = true }]: the [Observe] request keeps
      [prod] settled [On_device] (never moved into workgroup-shared [Local] memory), so [prod]
-     remains readable under [strict_observation_requests=true] while the epilogue still fuses. *)
+     remains readable while the epilogue still fuses. *)
   let _, _, prod3_o, mc3_o = make_graph () in
   let has_epilogue_sibling_o = ref false in
   let is_shared3_o = ref false in
@@ -346,15 +346,12 @@ let () =
     !has_epilogue_sibling_o;
   p_close "staged fused shared + Observe: output values match two-kernel" got3_o want ~tol:(fun _ ->
       1e-2);
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      p "staged fused shared + Observe: accumulator is Stored under strict mode"
-        (match Context.observability ctx_o prod3_o.Tensor.value with
-        | Context.Stored -> true
-        | _ -> false);
-      p_close "staged fused shared + Observe: accumulator reads back exact matmul product"
-        (Context.get_values ctx_o prod3_o.Tensor.value) prod_ref ~tol:(fun _ -> 1e-2));
+  p "staged fused shared + Observe: accumulator is Stored"
+    (match Context.observability ctx_o prod3_o.Tensor.value with
+    | Context.Stored -> true
+    | _ -> false);
+  p_close "staged fused shared + Observe: accumulator reads back exact matmul product"
+    (Context.get_values ctx_o prod3_o.Tensor.value) prod_ref ~tol:(fun _ -> 1e-2);
 
   (* --- Autotune seeding: every matmul sketch gets a fused-epilogue twin on this graph, and the
      tuned routine (whichever candidate wins) matches the two-kernel reference. --- *)

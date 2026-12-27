@@ -40,27 +40,16 @@ end
 val run : Context.t -> Context.routine -> unit
 (** Runs [routine] in [ctx], discarding the resulting context. *)
 
-(** {2 Memory-mode intent} *)
+(** {2 Placement requests}
 
-val set_materialized : Ir.Tnode.t -> unit
-(** Declares the node materialized: device-resident, persisting across routine runs and readable on
-    demand via the context. On a backend whose compute or accumulator precision is wider than a
-    narrow float node's storage precision, materializing the node rounds its stored value and can
-    change a narrow model's results (see
-    [docs/precision_inference.md#storage-compute-and-placement]). *)
-
-val set_virtual : Ir.Tnode.t -> unit
-(** Declares the node virtual: recomputed at every read site, never stored. *)
-
-val every_non_literal_materialized : Tensor.t -> unit
-(** Materializes every non-literal embedded tensor node of [t] (so its value is inspectable on
-    demand via the context). *)
+    [Materialize] requests device storage. This rounds the value to storage precision on backends
+    with wider compute or accumulator precision. Add [Observe] to read the stored value through its
+    context (see [docs/precision_inference.md#storage-compute-and-placement]). *)
 
 val materialize_non_literals :
   ?comp:Ir.Assignments.comp -> Tensor.t -> (Ir.Tnode.t * Ir.Tnode.request) list
-(** Pure request-returning counterpart of {!every_non_literal_materialized}: returns
-    [(tn, Ir.Tnode.Materialize)] for every embedded node of [t] with unspecified mode that is not a
-    constant literal and not marked [Require_virtual] in [comp]. *)
+(** Returns [(tn, Ir.Tnode.Materialize)] for every embedded node of [t] with unspecified mode that
+    is not a constant literal and not marked [Require_virtual] in [comp]. *)
 
 (** {2 Forward, backprop and the optimizer} *)
 

@@ -78,8 +78,8 @@ let pointwise ~elements ~node kind =
   let code =
     loop_n ~axis:LL.Grid group (elements / block) (loop_n ~axis:LL.Workgroup lane block body)
   in
-  List.iter materialized ~f:materialize;
-  let segment = optimize ~name code in
+  let requests = List.concat_map materialized ~f:stored in
+  let segment = optimize ~requests ~name code in
   let fixture density () =
     let take i =
       let one_per_simd = i % 32 = ((i / 32 * 13) + 7) % 32 in
@@ -144,8 +144,8 @@ let causal_mask ~elements ~node =
     loop_n ~axis:LL.Grid group (elements / block)
       (loop_n ~axis:LL.Workgroup lane block (set_at output idx expr))
   in
-  List.iter [ mask; score; output ] ~f:materialize;
-  let segment = optimize ~name code in
+  let requests = List.concat_map [ mask; score; output ] ~f:stored in
+  let segment = optimize ~requests ~name code in
   let seq = if elements >= 512 * 512 && elements % (512 * 512) = 0 then 512 else 16 in
   let fixture () =
     let masks =
@@ -175,7 +175,6 @@ let reg_arm ~elements ~node =
   let idx = aff [ (block, group); (1, lane) ] 0 in
   let at tn = get tn [| idx |] in
   let local_v = LL.get_scope (node "ra_loc") in
-  virtualize local_v.tn;
   let decl_local = declare_local local_v in
   let init_local =
     LL.Set_local (local_v, binop_own Ops.Add (binop_own Ops.Mul (at flag) (c 0.5)) (c 1.))
@@ -186,8 +185,8 @@ let reg_arm ~elements ~node =
   let code =
     loop_n ~axis:LL.Grid group (elements / block) (loop_n ~axis:LL.Workgroup lane block body)
   in
-  List.iter [ flag; output ] ~f:materialize;
-  let segment = optimize ~name code in
+  let requests = inlined local_v.tn @ List.concat_map [ flag; output ] ~f:stored in
+  let segment = optimize ~requests ~name code in
   let fixture density () =
     let take i =
       let one_per_simd = i % 32 = ((i / 32 * 13) + 7) % 32 in
@@ -241,8 +240,8 @@ let serial_relu_accum () =
       ( LL.Zero_out output,
         loop_n ~axis:LL.Serial o outer_n (loop_n ~axis:LL.Serial c channels accum) )
   in
-  List.iter [ flag; payload; output ] ~f:materialize;
-  let segment = optimize ~name code in
+  let requests = List.concat_map [ flag; payload; output ] ~f:stored in
+  let segment = optimize ~requests ~name code in
   let dyadic i = Float.of_int ((i % 7) - 3) *. 0.125 in
   let payloads = Array.init total ~f:dyadic in
   let fixture density () =

@@ -1145,8 +1145,8 @@ type 'plc optimize_ctx_over = {
   placements : 'plc;
       (** Per-compilation-lineage memory-mode resolution
           (docs/design/context-scoped-memory-modes.md): the pipeline's placement decisions (Virtual
-          / Local / On_device) land here, seeded by and never written back to the tnodes' declared
-          intent ({!Tnode.field-memory_mode_intent}).
+          / Local / On_device) land here. The node kind supplies the default
+          ({!Tnode.declared_mode}).
 
           Persistent since ahrefs/ocannl#1000 Slice 4 (row Y1b): a pass, a schedule transform and
           kernel fission each return the state holding what they decided and leave the one they were

@@ -4008,11 +4008,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - Deriving a premise for a `%op` test in `premise_ratchet`'s protocol (gh-ocannl-2272,
   gh-ocannl-2334): the executed reference is `Context.get_values` of a `Context.run` result, or of
   a `Train.forward_once`/`update_once` result read at that call's own tensor's `.value` or at a
-  node a `Train.set_materialized node;` statement before the call named alike -- a gradient, say.
-  Any other read of a `_once` context grants nothing: `run_once` materializes only its tensor, where
-  `to_routine` also materializes the outputs `Asgns.guess_materialized` names, so another node may
-  be Virtual and a read of it recomputed by a throwaway routine (gh-ocannl-777) rather than read from
-  the run. A padded window's or a transposed convolution's cell is a `reduction_cells` cell over
+  node named by a bare `Materialize` in the producer's literal `~requests` list. For example,
+  pass `~requests:[ (grad, Materialize); (grad, Observe) ]` for a gradient. The scanner
+  requires the same bindings and a closed list. `Observe` alone still permits recomputation.
+  For other nodes, the scanner cannot assume a stored reference. An observed virtual
+  result can be recomputed by a throwaway routine (gh-ocannl-777).
+  A padded window's or a transposed convolution's cell is a `reduction_cells` cell over
   every tap or pair, its operand read through `Exact_sums.with_zero` (`test/support/exact_sums.ml`,
   one zero cell appended), the coordinate function sending a margin tap or a pair that misses the
   cell there; `Exact_sums.check_sums` compares, and `Exact_sums.exact_sum` builds the products,
@@ -7420,7 +7421,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   schedule gives `bias_conv1.grad`'s reduction one GPU thread, and per cell that thread replays
   the virtual `relu.grad` as a masked scan over every 14x14 max-pool output position, about 46M
   serial iterations a step (`cifar_conv`'s 32x32 input was not dumped). Materializing every node
-  (`Train.every_non_literal_materialized`) cut `mnist_conv` to 40 ms a step with the same losses.
+  (today, pass `Train.materialize_non_literals` requests) cut `mnist_conv` to 40 ms a step with the same losses.
   A `sample` of such a process sits in `IOSurfaceSharedEvent waitUntilSignaledValue:timeoutMS:`
   with `ioreg -r -d 1 -c IOAccelerator` reading Device Utilization near 100 %, but a kernel that
   never ends looks the same (backend-dialects-and-idents.md, gh-ocannl-2082), and utilization is

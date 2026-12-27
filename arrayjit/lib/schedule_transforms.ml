@@ -5366,7 +5366,7 @@ let apply_tensorize ~i ~j ~k ~lane ~simd_width ~tile (opt : Low_level.optimized)
 let settled_on_device plc tn =
   match Tn.Placements.get plc tn with
   | Some (Tn.On_device, _) -> true
-  | Some (Tn.Never_virtual, _) | None -> Tn.Placements.is_effective_observable_open plc tn
+  | Some (Tn.Never_virtual, _) | None -> Tn.Placements.is_observed_open plc tn
   | Some ((Tn.Virtual | Tn.Local | Tn.Effectively_constant), _) -> false
 
 let refuse_fuse_epilogue msg = refuse ("Schedule.Fuse_epilogue: " ^ msg)

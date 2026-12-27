@@ -338,6 +338,10 @@ val copy : ?into_merge_buffer:Ir.Backend_intf.merge_buffer_use -> src:t -> dst:t
     transfer copies the buffer, including a host seed. Use {!to_host} to read the node's value
     according to its placement.
 
+    An ordinary copy requires the same source authorization as a host read (see [Not_observed]). It
+    raises [Utils.User_error] before allocating or transferring if authorization is absent.
+    Successful ordinary copies authorize the destination node. Merge-buffer fills grant nothing.
+
     An ordinary copy into a confirmed slice view in [dst] raises [Utils.User_error]. Transfer the
     parent instead. A merge-buffer fill writes separate storage and is unaffected.
 
@@ -366,8 +370,9 @@ val copy : ?into_merge_buffer:Ir.Backend_intf.merge_buffer_use -> src:t -> dst:t
     through a temporary host buffer. There is no cache: every call performs a fresh transfer, which
     is {b expensive on non-unified-memory backends} — prefer batching over polling.
 
-    Which nodes are observable is determined by the compilation lineage's placement resolution
-    ({!placements}; the tnode's {!Ir.Tnode.t.memory_mode_intent} only records declared intent):
+    A computed result needs an [Observe] request on its producing compile for ordinary host reads
+    unless authorized by a host upload or copy (see [Not_observed]). Placement in this lineage
+    ({!placements}) determines how authorized reads obtain the value:
     - [On_device] (materialized) nodes have a context buffer; {!to_host}/{!get_values} read it
       directly.
     - [Virtual] nodes have no buffer anywhere, but they remain observable: their defining
@@ -381,12 +386,12 @@ val copy : ?into_merge_buffer:Ir.Backend_intf.merge_buffer_use -> src:t -> dst:t
       tracked, and they are stored (to whatever degree the optimizer decides on) only within a
       single routine invocation. This is a deliberate opt-out from the observability guarantee that
       licenses backend optimizations (e.g. stack allocation). The mode is only ever assigned by the
-      compiler, to nodes never read outside their defining routine; to prevent it, request
-      materialization (e.g. [Train.set_materialized]) before the first routine using the node is
-      compiled. Host access to a node this lineage placed [Local] {b raises} ({!Utils.User_error})
-      in both directions (gh-ocannl-599): the routines never read the buffer a host write would
-      allocate, and never write one for a host read, so a permitted transfer would report the
-      uploaded copy back as if it were a computed value. *)
+      compiler, to nodes never read outside their defining routine; to prevent it, request [Observe]
+      for reads or [Materialize] for uploads on the producing compile. Host access to a node this
+      lineage placed [Local] {b raises} ({!Utils.User_error}) in both directions (gh-ocannl-599):
+      the routines never read the buffer a host write would allocate, and never write one for a host
+      read, so a permitted transfer would report the uploaded copy back as if it were a computed
+      value. *)
 
 val mem : t -> Ir.Tnode.t -> bool
 (** Whether the node has a device buffer allocated in this context. *)
@@ -427,11 +432,10 @@ type observability =
           of this context's lineage (e.g. the context does not descend from the compile that
           computes it). *)
   | Not_observed
-      (** Under [strict_observation_requests=true], a computed node that would otherwise be
-          {!Stored} or {!Recomputable} but lacks explicit observation authorization (neither an
-          intrinsic kind, nor a host upload / authorized copy into this context, nor a
-          {!Ir.Tnode.Observe} request on its producing compile). Evaluated strictly after all
-          structural and availability refusals. *)
+      (** A computed node that would otherwise be {!Stored} or {!Recomputable} but lacks explicit
+          observation authorization (neither an intrinsic kind, nor a host upload / authorized copy
+          into this context, nor a {!Ir.Tnode.Observe} request on its producing compile). Evaluated
+          strictly after all structural and availability refusals. *)
 
 val slice_alias : t -> Ir.Tnode.t -> (Ir.Tnode.t * Ir.Indexing.static_symbol) option
 (** The parent and batch index of a confirmed view in this lineage. Checks node validity without
@@ -550,7 +554,8 @@ val get_value : t -> Ir.Tnode.t -> int array -> float
 
 val set_value : t -> Ir.Tnode.t -> int array -> float -> t
 (** Sets a single value at the given index, preserving the other elements. Returns a context in
-    which the node is marked initialized. Refuses what {!from_host} refuses. *)
+    which the node is marked initialized. Reads with {!to_host} first, so both its authorization and
+    structural checks and the upload checks of {!from_host} apply. *)
 
 val points_1d : ?from_axis:int -> xdim:int -> t -> Ir.Tnode.t -> float array
 (** Like {!get_values} but extracts a 1d slice of points for plotting. *)
@@ -901,13 +906,11 @@ val inherits_computation : t -> Ir.Tnode.t -> bool
 
 val decide_materialized : t -> Ir.Tnode.t list -> t
 (** A child context whose compilation lineage additionally decides [On_device] placement for the
-    given nodes: subsequent compiles from the returned context materialize them. This is the
-    functional, context-scoped counterpart of strengthening tnode-level intent
-    ([Train.set_materialized]) — the nodes' declared intent is untouched and the argument context
-    (with its other descendants) is unaffected, so a default-placement sibling and a materialize-all
-    sibling can coexist (e.g. the placement-A/B arms of [Train.tune_placements]). Nodes the lineage
-    or intent already constrains away from plain materialization ([Virtual], [Local], or constant)
-    are skipped. *)
+    given nodes: subsequent compiles from the returned context materialize them. This grants no
+    observation. The argument context (with its other descendants) is unaffected, so a
+    default-placement sibling and a materialize-all sibling can coexist (e.g. the placement-A/B arms
+    of [Train.tune_placements]). Nodes the lineage or intent already constrains away from plain
+    materialization ([Virtual], [Local], or constant) are skipped. *)
 
 val decide_inline : t -> Ir.Tnode.t list -> t
 (** A child context whose compilation lineage additionally prefers the given nodes inline (gh-555):
@@ -1080,8 +1083,8 @@ val save_accumulation_history : t -> unit -> unit
 val snapshot_for_autotune : t -> Ir.Tnode.t -> Ir.Ndarray.t
 (** Reads [tn]'s current buffer for autotuner timing-state save/restore (gh-ocannl-1621): preserves
     all liveness, poison, alias, local and structural {!val-observability} checks while remaining
-    independent of [strict_observation_requests], so tuning a routine that writes an existing
-    unobserved computed buffer neither fails nor drifts. *)
+    independent of host-read authorization, so tuning a routine that writes an existing unobserved
+    computed buffer neither fails nor drifts. *)
 
 val restore_for_autotune : t -> Ir.Tnode.t -> Ir.Ndarray.t -> t
 (** Restores a buffer previously captured by {!snapshot_for_autotune}: preserves all {!from_host}
@@ -1092,8 +1095,8 @@ val read_for_diagnostics : t -> Ir.Tnode.t -> float array
 (** Reads [tn]'s current values as a flat host float array for diagnostic tools that enumerate a
     shipped routine's outputs ([bench_gpt_diag], [bench_conv_diag], [Bench_seed_parity]): shares
     {!snapshot_for_autotune}'s [raw_observability] implementation (preserving all liveness, poison,
-    alias, local and structural checks without consulting [strict_observation_requests] or node
-    roles), decides no placement, and grants no host-read authorization. *)
+    alias, local and structural checks without consulting host-read authorization or node roles),
+    decides no placement, and grants no host-read authorization. *)
 
 val check_runnable : t -> routine -> unit
 (** {!run}'s pre-dispatch validation on its own — poisoned lineage, uninitialized inputs,

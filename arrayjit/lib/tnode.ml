@@ -21,6 +21,10 @@ let request_to_string = function
   | Footprint -> "footprint"
   | Require_virtual -> "require_virtual"
 
+let requests_phrase requests =
+  let pairs = List.map requests ~f:(fun r -> "(tn, " ^ Sexp.to_string (sexp_of_request r) ^ ")") in
+  "~requests:[ " ^ String.concat ~sep:"; " pairs ^ " ]"
+
 module Search_request = struct
   type t = Materialize | Inline | Footprint [@@deriving sexp, compare, equal]
 
@@ -380,8 +384,6 @@ type t = {
   label : Label.t;
   delayed_prec_unsafe : Prec_cell.t;
   mutable bounds : bounds_state;
-  mutable memory_mode_intent : (memory_mode * provenance) option;
-  mutable observable : bool;
   kind_cell : Kind_cell.t;
   zero_valid : (bool[@sexp_drop_if not]);
   slice_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
@@ -564,12 +566,6 @@ let most_local_materialized_mode tn =
   then On_device
   else Local
 
-(* Note (context-scoped memory modes): [memory_mode_intent] holds only declared intent, side-effect
-   free to read. Settlement lives in [Placements], per compilation lineage. *)
-
-let is_observable tn = tn.observable
-let set_observable tn = tn.observable <- true
-let unsafe_clear_observable tn = tn.observable <- false
 let is_slice tn = Option.is_some tn.slice_of
 let slice_of tn = tn.slice_of
 let kind tn = Kind_cell.get tn.kind_cell
@@ -592,8 +588,7 @@ let mode_of_kind : kind -> (memory_mode * provenance) option = function
       in
       Some (mode, by)
 
-let declared_mode tn =
-  match tn.memory_mode_intent with Some _ as mode -> mode | None -> mode_of_kind (kind tn)
+let declared_mode tn = mode_of_kind (kind tn)
 
 (* The memory-mode predicates, stated once over a decision: a node's declared intent below, a
    lineage's settled placement in [Placements]. *)
@@ -621,8 +616,6 @@ let known_non_virtual tn = decision_non_virtual (declared_mode tn)
 let known_virtual tn = decision_virtual (declared_mode tn)
 let mode_is_unspecified tn = decision_unspecified (declared_mode tn)
 
-(* Pure memory-mode lattice transition shared between [update_memory_mode] and
-   [Placements.update]. *)
 let transition_memory_mode ~debug_name:name current mode provenance =
   match (current, mode) with
   | None, _ -> (mode, provenance)
@@ -631,7 +624,7 @@ let transition_memory_mode ~debug_name:name current mode provenance =
       raise
       @@ Utils.User_error
            [%string
-             "Tnode.update_memory_mode: update %{provenance_to_string prov2} -> \
+             "Tnode.Placements.update: update %{provenance_to_string prov2} -> \
               %{provenance_to_string provenance} for %{name}: cannot be virtual"]
   | Some ((Virtual, _) as cur), Effectively_constant -> cur
   | Some (Never_virtual, _), Effectively_constant | Some (Effectively_constant, _), Never_virtual ->
@@ -646,26 +639,17 @@ let transition_memory_mode ~debug_name:name current mode provenance =
       raise
       @@ Utils.User_error
            [%string
-             "Tnode.update_memory_mode: update %{provenance_to_string prov2} -> \
+             "Tnode.Placements.update: update %{provenance_to_string prov2} -> \
               %{provenance_to_string provenance} for %{name} is already virtual"]
   | Some ((_, _) as cur), Never_virtual -> cur
   | Some (_, prov2), _ ->
       invalid_arg
         [%string
-          "Tnode.update_memory_mode: update %{provenance_to_string prov2} -> \
-           %{provenance_to_string provenance} inconsistent for %{name}"]
-
-let update_memory_mode tn mode provenance =
-  tn.memory_mode_intent <-
-    Some (transition_memory_mode ~debug_name:(debug_name tn) (declared_mode tn) mode provenance)
+          "Tnode.Placements.update: update %{provenance_to_string prov2} -> %{provenance_to_string \
+           provenance} inconsistent for %{name}"]
 
 let promote_to_parameter tn =
-  let mode, by = parameter_mode in
-  (* Judge the old declaration before changing either fact. In particular, retain an earlier device
-     site and supersede a Never_virtual request. *)
-  let next = transition_memory_mode ~debug_name:(debug_name tn) (declared_mode tn) mode by in
-  Kind_cell.promote_to_parameter ~name:(fun () -> debug_name tn) tn.kind_cell;
-  tn.memory_mode_intent <- Some next
+  Kind_cell.promote_to_parameter ~name:(fun () -> debug_name tn) tn.kind_cell
 
 let update_prec ?only_if tn prec =
   try Prec_cell.update_prec ?only_if ~name:(fun () -> debug_name tn) tn.delayed_prec_unsafe prec
@@ -697,8 +681,6 @@ type open_snapshot = {
   snap_node : t;
   snap_prec : Prec_cell.snapshot;
   snap_bounds : bounds_state;
-  snap_memory_mode_intent : (memory_mode * provenance) option;
-  snap_observable : bool;
   snap_kind : kind;
   snap_code_name : string option;
 }
@@ -719,8 +701,6 @@ let snapshot_open
        label = _;
        delayed_prec_unsafe;
        bounds;
-       memory_mode_intent;
-       observable;
        kind_cell;
        zero_valid = _;
        slice_of = _;
@@ -730,8 +710,6 @@ let snapshot_open
     snap_node = tn;
     snap_prec = Prec_cell.snapshot delayed_prec_unsafe;
     snap_bounds = bounds;
-    snap_memory_mode_intent = memory_mode_intent;
-    snap_observable = observable;
     snap_kind = Kind_cell.get kind_cell;
     snap_code_name = code_name;
   }
@@ -739,39 +717,18 @@ let snapshot_open
 let open_snapshot_node s = s.snap_node
 let open_snapshot_settled s = Prec_cell.settling_began_since s.snap_prec
 
-let restore_open
-    {
-      snap_node = tn;
-      snap_prec;
-      snap_bounds;
-      snap_memory_mode_intent;
-      snap_observable;
-      snap_kind;
-      snap_code_name;
-    } =
+let restore_open { snap_node = tn; snap_prec; snap_bounds; snap_kind; snap_code_name } =
   Kind_cell.restore ~name:(fun () -> debug_name tn) tn.kind_cell snap_kind;
   Prec_cell.restore snap_prec;
   tn.bounds <- snap_bounds;
-  tn.memory_mode_intent <- snap_memory_mode_intent;
-  tn.observable <- snap_observable;
   tn.code_name <- snap_code_name
 
-let open_snapshot_differences
-    {
-      snap_node = tn;
-      snap_prec;
-      snap_bounds;
-      snap_memory_mode_intent;
-      snap_observable;
-      snap_kind;
-      snap_code_name;
-    } =
+let open_snapshot_differences { snap_node = tn; snap_prec; snap_bounds; snap_kind; snap_code_name }
+    =
   List.filter_map
     [
       ("precision", not (Prec_cell.snapshot_changed snap_prec));
       ("bounds", phys_equal tn.bounds snap_bounds);
-      ("memory_mode_intent", phys_equal tn.memory_mode_intent snap_memory_mode_intent);
-      ("observable", Bool.equal tn.observable snap_observable);
       ("kind", equal_kind (kind tn) snap_kind);
       ("code_name", phys_equal tn.code_name snap_code_name);
     ]
@@ -1139,8 +1096,6 @@ module Placements = struct
     Option.exists (Request_map.find o.requests tn) ~f:(fun nr -> nr.observe)
 
   let is_observed_open (o : open_) tn = is_observed_lineage o tn || is_observed_requested o tn
-  let is_effective_observable_open (o : open_) tn = is_observed_open o tn || is_observable tn
-  let is_effective_observable_sealed (s : sealed) tn = is_observed s tn || is_observable tn
 
   let soft_preference_of (o : open_) tn =
     match Option.bind (Request_map.find o.requests tn) ~f:(fun nr -> nr.soft) with
@@ -1213,7 +1168,7 @@ module Placements = struct
         if already_satisfied then Ok o
         else
           match proposed with
-          | `Decision (Local : decision) when is_effective_observable_open o tn ->
+          | `Decision (Local : decision) when is_observed_open o tn ->
               Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
           | _ -> (
               let intent_violation =
@@ -1377,7 +1332,7 @@ module Placements = struct
 
   (* Sole internal default-policy resolver shared by [seal] and [seal_node]. *)
   let resolve_node (o : open_) (tn : tn) : decision * (provenance -> provenance) =
-    let obs = is_effective_observable_open o tn in
+    let obs = is_observed_open o tn in
     let resolve_never_virtual prior : decision * (provenance -> provenance) =
       let d : decision = if obs then On_device else most_local_decision tn in
       (d, fun seal_prov -> Refined (prior, seal_prov))
@@ -1496,7 +1451,7 @@ module Placements = struct
 
   let update (o : open_) (tn : tn) mode provenance : open_ =
     (match mode with
-    | Local when is_effective_observable_open o tn ->
+    | Local when is_observed_open o tn ->
         invalid_arg
           (Stdlib.Format.asprintf
              "Tnode.Placements.update: cannot place observable node %a Local (by %s)" Debug_name.pp
@@ -1806,8 +1761,6 @@ let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~fro
     namespace;
     uid;
     label;
-    memory_mode_intent = None;
-    observable = false;
     kind_cell = Kind_cell.make ~frontend kind;
     zero_valid;
     slice_of;

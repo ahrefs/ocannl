@@ -15,13 +15,9 @@ type root =
 
 type intent_root_fn = Tnode.t -> (Tnode.t * root) option
 
-val default_intent_root : ?is_alias_parent:(Tnode.t -> bool) -> intent_root_fn
-(** Placement-free observation guard reading declared intent, [is_alias_parent], and legacy
-    {!Tnode.is_observable}. *)
-
 val intent_root_of_placements : Tnode.Placements.open_ -> intent_root_fn
 (** Placement-aware observation guard reading declared intent, current-compile [Materialize]
-    requests, slice backing parents, and effective observability (never visit-cap/lineage search
+    requests, slice backing parents, and observation requests (never visit-cap/lineage search
     decisions). *)
 
 val is_unobserved : intent_root:intent_root_fn -> Tnode.t -> bool

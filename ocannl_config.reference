@@ -1225,16 +1225,6 @@
 # failures remain fatal unless classified, and public user schedules retain their exception behavior.
 #strict_failure_classification=true
 
-# If true, host read-back (`Context.to_host`, `to_host_all`, `get_values`, `get_value`, `observability`)
-# and ordinary buffer copies (`Context.copy ~into_merge_buffer:No`) require explicit observation
-# authorization for computed nodes: an intrinsic kind (`Parameter`, `Host_data`, `Literal_constant`,
-# packed constant), an explicit host upload or authorized copy into the source context, or a
-# `Tnode.Observe` request carried by the producing compile (ahrefs/ocannl#1000 Slice 9). Legacy
-# `Tnode.set_observable` continues to protect placement and aliasing independent of this flag, but
-# does not authorize strict host reads or copies. Execution-neutral: placement resolution, cache keys
-# and generated kernels are identical with this flag on or off.
-#strict_observation_requests=false
-
 # The analytic-cost-model pre-filter of `Autotune.tune`'s sketch seeding (gh-ocannl-491): per
 # candidate family (the whole-routine sketches; each fission segment's sketches), candidates are
 # ranked by the roofline model and only the best `autotune_keep_fraction` of the model-scored

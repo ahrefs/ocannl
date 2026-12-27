@@ -40,15 +40,14 @@
    using the context and routine from the same Context.compile (three positional arguments), or
    rerunning that routine on the returned context. The read must name the [.value] or
    [.Tensor.value] of the same tensor binding passed to the _once call or to Train.forward directly
-   in the compile's assignments slot. Those calls materialize that tensor. Otherwise an explicit
-   [Train.set_materialized node] statement must precede the _once call or compile in its scope, or
-   that call itself must have a labelled [~requests] literal list (a :: spine ending in [])
-   containing [(node, Materialize)]. Only that bare constructor counts. Variables, computed tails,
-   helpers, optional forwarding and Observe confer nothing. The declaration and read must name the
-   same node expression (printed AST: identifiers, field projections and one-argument applications
-   of identifiers), with each name resolving to the same binding. All Train paths also accept
-   Ocannl. For opaque routine construction (the staged compile of an as-written lowering, or of a
-   copy of one), a read can check storage at runtime: match Context.observability ctx node with
+   in the compile's assignments slot. Those calls materialize that tensor. Otherwise the producing
+   call itself must have a labelled [~requests] literal list (a :: spine ending in []) containing
+   [(node, Materialize)]. Only that bare constructor counts. Variables, computed tails, helpers,
+   optional forwarding and Observe confer nothing. The request and read must name the same node
+   expression (printed AST: identifiers, field projections and one-argument applications of
+   identifiers), with each name resolving to the same binding. All Train paths also accept Ocannl.
+   For opaque routine construction (the staged compile of an as-written lowering, or of a copy of
+   one), a read can check storage at runtime: match Context.observability ctx node with
    Context.Stored -> Context.get_values ctx node, with the same two identifiers and a nonreturning
    wildcard fallback. A Virtual node can be recomputed on read (gh-ocannl-777), so an unchecked read
    confers nothing. Local wrappers, tuples/fst/snd, lazy/force preserve that provenance. Compile,
@@ -62,16 +61,15 @@
    function wrappers can still derive facts from their bodies. Aliases of standard modules and names
    imported by unknown opens are not resolved. Helper module/value aliases ARE scoped. Only the
    listed arguments are read; dimensions, claim labels, routine bodies and lowering transforms are
-   opaque. An explicit declaration is evidence of placement intent. The scan does not infer which
-   nodes arbitrary assignments write or whether a context has an earlier placement decision.
+   opaque. An explicit request is evidence of placement intent. The scan does not infer which nodes
+   arbitrary assignments write or whether a context has an earlier placement decision.
 
-   Mutations after construction/read (beyond the set_materialized statement above, never undone) and
-   aliases through mutable storage are not tracked. This is source provenance, not a proof of
-   operation identity or reachability. Branches and quotation AST payloads are traversed; functor
-   results, first-class module contents, dynamically obtained callees, external/generated code,
-   arbitrary collections, other arithmetic and other comparisons confer no coverage. Fully applied
-   exact_partials outside p_all remain debt, as do the helper's mathematical unit tests. Unknown
-   forms never confer coverage. *)
+   Mutations after construction/read and aliases through mutable storage are not tracked. This is
+   source provenance, not a proof of operation identity or reachability. Branches and quotation AST
+   payloads are traversed; functor results, first-class module contents, dynamically obtained
+   callees, external/generated code, arbitrary collections, other arithmetic and other comparisons
+   confer no coverage. Fully applied exact_partials outside p_all remain debt, as do the helper's
+   mathematical unit tests. Unknown forms never confer coverage. *)
 open Base
 open Ppxlib
 
@@ -88,7 +86,7 @@ type value =
   | Compiled_context of compilation
   | Compiled of compilation
   | Ran of compilation option
-  (* A set_materialized marker: the binding frame of each identifier of its node expression. *)
+  (* A Materialize request records the binding frame of each identifier of its node expression. *)
   | Materialized of value Map.M(String).t list
   | Sums of string list
   | Compared of string list
@@ -215,7 +213,7 @@ let node_frames env e =
   Option.bind (node_names e) ~f:(fun names -> Option.all (List.map names ~f:(binding_frame env)))
 
 (* The space keeps a marker's key apart from every identifier. *)
-let marker_key e = "set_materialized " ^ Stdlib.Format.asprintf "%a" Pprintast.expression e
+let marker_key e = "materialized " ^ Stdlib.Format.asprintf "%a" Pprintast.expression e
 
 let mark env node =
   match node_frames env node with
@@ -241,16 +239,6 @@ let requested env args =
   in
   Option.value_map (label args "requests") ~default:env ~f:(literal env)
 
-(* The scope after a statement [Train.set_materialized node], with that node's marker in it. *)
-let materialize env statement =
-  match statement.pexp_desc with
-  | Pexp_apply (f, [ (Nolabel, node) ])
-    when named env f [ "Train.set_materialized"; "Ocannl.Train.set_materialized" ] ->
-      mark env node
-  | _ -> env
-
-(* Placement is decided at compilation. A materialization statement after compile cannot establish
-   that the routine has a buffer for the read. *)
 let executed_read ~tensor ~at_compile ~at_read node =
   let own_value =
     match (tensor, node.pexp_desc) with
@@ -351,7 +339,7 @@ let rec value fuel env e =
         List.fold2_exn bs facts ~init:env ~f:(fun env b fact -> bind env b.pvb_pat fact)
       in
       value fuel inner body
-  | Pexp_sequence (first, last) -> value fuel (materialize env first) last
+  | Pexp_sequence (_, last) -> value fuel env last
   | Pexp_tuple es -> Tuple (List.map es ~f:v)
   | Pexp_array es -> Rows (List.map es ~f:v)
   | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> Rows []
@@ -573,12 +561,7 @@ let scan support structure =
                   | _ -> ())
               | _ -> ())
         | _ -> ());
-        match e.pexp_desc with
-        | Pexp_sequence (first, rest) ->
-            ignore (self#expression env first : expression);
-            ignore (self#expression (materialize env first) rest : expression);
-            e
-        | _ -> super#expression env e
+        super#expression env e
     end
   in
   ignore (walker#structure (initial support) structure : structure);

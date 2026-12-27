@@ -1245,6 +1245,12 @@ let trace_node_facts ~static_indices llc :
   in
   (traced_store, frozen_reverse, !merge_node_ref)
 
+let materialize_remedy =
+  Printf.sprintf
+    "Pass %s to the original producing compile, replacing any Require_virtual request for this \
+     node."
+    (Tn.requests_phrase [ Materialize ])
+
 (* Review round 2 of the gh-610/611 PR: the refusal of a cross-routine merge splice, shared by the
    consumption-time check ([inline_computation]) and the store that a capture walk's merge-tainted
    read refuses on a node that cannot fall back to materialization (gh-ocannl-1514). *)
@@ -1252,9 +1258,8 @@ let cross_routine_merge_splice_rejection (tn : Tn.t) : string =
   Stdlib.Format.asprintf
     "the deferred computation of %a was stored by an earlier routine of this compilation lineage \
      and reads a merge buffer: merge-buffer contents are transient to the routine receiving the \
-     transfer, so the computation cannot be consumed across routines. Mark %a as materialized \
-     (e.g. via Train.set_materialized) in the routine that computes it."
-    Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
+     transfer, so the computation cannot be consumed across routines. %s"
+    Tn.Debug_name.pp (Tn.debug_name tn) materialize_remedy
 
 (* gh-ocannl-1620: whether [tn] is routine-local scratch ([Local] is only ever an earlier routine's
    finalization decision, never declared intent or a mid-optimization placement). *)
@@ -1272,9 +1277,9 @@ let inherited_local_read_rejection (tn : Tn.t) : string =
      lineage: its buffer does not persist, so a later routine can read it only where its own \
      earlier writes cover every cell read, and this routine reads it (directly, or through a \
      deferred computation that reads it) without such writes. Write %a in this routine before the \
-     read, or mark it as materialized (e.g. via Train.set_materialized) in the routine that \
-     computes it."
+     read, or request a materialized buffer with %s on the original producing compile."
     Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
+    (Tn.requests_phrase [ Materialize ])
 
 (* gh-ocannl-793: an inlined read of a virtual node for which neither this routine nor an earlier
    routine of the lineage stored a computation. The decider never virtualizes a read-before-write
@@ -1296,9 +1301,8 @@ let missing_computation_rejection (plc : Tn.Placements.open_) ~written_here (tn 
   [%string
     "the node %{name} is placed virtual (%{Tn.debug_memory_mode (Tn.Placements.get plc tn)}), but \
      neither this routine nor an earlier routine of its compilation lineage stored a computation \
-     to inline at its reads. %{cause} Mark %{name} as materialized (e.g. via \
-     Train.set_materialized) before its first compilation, or drop the placement that made it \
-     virtual."]
+     to inline at its reads. %{cause} Drop the placement that made it virtual or request \
+     persistent storage. %{materialize_remedy}"]
 
 (* Why [instantiate_computations] can refuse a read site, for the two refusals below: they relay its
    code and cannot dispatch on it. *)
@@ -1313,9 +1317,8 @@ let inherited_uninlinable_rejection (tn : Tn.t) ~(code : string) : string =
   Stdlib.Format.asprintf
     "the deferred computation of %a, stored by an earlier routine of this compilation lineage, \
      could not be inlined at a read site of this routine (rejection %s: %s): no routine writes the \
-     node's buffer, so the read cannot fall back to a materialized access. Mark %a as materialized \
-     (e.g. via Train.set_materialized) in the routine that computes it."
-    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes Tn.Debug_name.pp (Tn.debug_name tn)
+     node's buffer, so the read cannot fall back to a materialized access. %s"
+    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes materialize_remedy
 
 (* gh-ocannl-1897: the same refusal for a node DECLARED virtual, which has no materialization to
    decline to either -- before, it surfaced as the placement table's "already virtual" collision. *)
@@ -1323,9 +1326,9 @@ let declared_uninlinable_rejection (tn : Tn.t) ~(code : string) : string =
   Stdlib.Format.asprintf
     "%a is declared virtual, but its computation could not be inlined at a read site of this \
      routine (rejection %s: %s), and a node declared virtual has no buffer to read instead. \
-     Initialize every cell the routine reads (e.g. with an =: assignment covering the node), or \
-     mark %a as materialized (e.g. via Train.set_materialized)."
-    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes Tn.Debug_name.pp (Tn.debug_name tn)
+     Initialize every cell the routine reads (e.g. with an =: assignment covering the node). Or \
+     request a stored result. %s"
+    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes materialize_remedy
 
 (* Storage refuses before any read site is considered. A virtual decision may be declared intent or
    an earlier routine's commitment; retain its provenance and give only the materialization remedy,
@@ -1334,17 +1337,14 @@ let virtual_unstorable_rejection (tn : Tn.t) ~(decided_by : Tn.provenance) ~(cod
     =
   Stdlib.Format.asprintf
     "%a is virtual in this compilation lineage (decision %s), but its computation could not be \
-     stored for inlining (rejection %s: store-time inlining check failed). Mark %a as materialized \
-     (e.g. via Train.set_materialized) before compiling the routine that computes it."
+     stored for inlining (rejection %s: store-time inlining check failed). %s"
     Tn.Debug_name.pp (Tn.debug_name tn)
     (Tn.provenance_to_string decided_by)
-    code Tn.Debug_name.pp (Tn.debug_name tn)
+    code materialize_remedy
 
 let virtual_replay_remedy (tn : Tn.t) ~(placement : string) : string =
-  Stdlib.Format.asprintf
-    "%a is virtual (%s) and has no buffer. Materialize %a (e.g. via Train.set_materialized) in the \
-     routine that computes it."
-    Tn.Debug_name.pp (Tn.debug_name tn) placement Tn.Debug_name.pp (Tn.debug_name tn)
+  Stdlib.Format.asprintf "%a is virtual (%s) and has no buffer. %s" Tn.Debug_name.pp
+    (Tn.debug_name tn) placement materialize_remedy
 
 let cyclic_virtual_replay_rejection (tn : Tn.t) ~(placement : string) : string =
   Stdlib.Format.asprintf
@@ -3282,7 +3282,7 @@ let replay_reads_local ?static_indices ?decide_where plc computations ~self comp
           (replay_free_locals ?static_indices ?decide_where plc computations ~self components))
 
 let observable_replay_reads_local ?static_indices ?decide_where plc computations self components =
-  Tn.Placements.is_effective_observable_open plc self
+  Tn.Placements.is_observed_open plc self
   && (not (Tn.Placements.known_virtual plc self))
   && replay_reads_local ?static_indices ?decide_where plc computations ~self components
 
@@ -3296,7 +3296,7 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
   let readers =
     Map.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced readers ->
         if
-          Tn.Placements.is_effective_observable_open plc tn
+          Tn.Placements.is_observed_open plc tn
           && stores tn
           && (traced.has_assignment || traced.zeroed_out)
           && (not (Tn.Placements.known_non_virtual plc tn))
@@ -3320,7 +3320,7 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
   let incompatible_virtuals =
     Map.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
         if
-          Tn.Placements.is_effective_observable_open plc tn
+          Tn.Placements.is_observed_open plc tn
           && stores tn
           && (traced.has_assignment || traced.zeroed_out)
         then
@@ -3371,12 +3371,11 @@ let virtualized_gather_table_rejection (tn : Tn.t) ~(decided_by : string) : stri
     "the program reads %a as a dynamic-gather table (Get_dynamic), but %a is virtual in this \
      routine (%s). A dynamically-indexed read cannot be served by inlining -- the gathered row is \
      only known at runtime, so there is no computation to replay at the read site -- while a \
-     virtual node has no buffer to load from, so the two readings cannot both hold. Materialize %a \
-     (e.g. via Train.set_materialized, or Ll_test's ~materialized for hand-built IR) instead of \
-     declaring it virtual; a table whose placement is merely undecided is materialized for you by \
-     this arm."
+     virtual node has no buffer to load from, so the two readings cannot both hold. %s For \
+     hand-built IR, Ll_test's ~materialized also works in place of a virtual request. An undecided \
+     table is materialized automatically."
     Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn) decided_by
-    Tn.Debug_name.pp (Tn.debug_name tn)
+    materialize_remedy
 
 (* gh-ocannl-616: footprint-scoped scratch nodes live in their own namespace, like the schedule's
    tiles, so their session ids are independent of tensor-land ids — and so a test can tell them from
@@ -4571,9 +4570,8 @@ and virtual_walk_read env (pos : walk_pos) ~in_scope_locals ~footprint_ok (r : r
                 "the deferred computation of %a, stored by an earlier routine of this compilation \
                  lineage, is read as a dynamic-gather table in this routine: dynamically-indexed \
                  reads cannot be served by inlining, and no routine writes a persistent buffer for \
-                 the node. Mark %a as materialized (e.g. via Train.set_materialized) in the \
-                 routine that computes it."
-                Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)));
+                 the node. %s"
+                Tn.Debug_name.pp (Tn.debug_name tn) materialize_remedy));
       (* gh-ocannl-734: the LOCAL table's materialization, which the paragraph above always asserted
          but never performed. Leaving it undecided here let the node stay a virtualization
          candidate: its setter then reached [cleanup_virtual_llc]'s [Set] arm first, was committed
@@ -4899,7 +4897,7 @@ let input_scope_ids (llc : t) : Set.M(Scope_id).t =
 let is_standalone_observed_zero (plc : Tn.Placements.open_) (traced : traced_array) : bool =
   Option.is_none (Tn.Placements.get plc traced.tn)
   && (not (Tn.known_constant traced.tn))
-  && Tn.Placements.is_effective_observable_open plc traced.tn
+  && Tn.Placements.is_observed_open plc traced.tn
   && traced.zeroed_out && (not traced.has_assignment) && not traced.read_by_other
 
 let cleanup_virtual_llc ?retractable_observable_scopes ~traced_store
@@ -5017,21 +5015,19 @@ let cleanup_virtual_llc ?retractable_observable_scopes ~traced_store
     match r with
     | Read_constant _ | Read_constant_bits _ | Read_merge_buffer _ -> r
     | Read_get (a, indices) ->
-        (* #296: keep [update_memory_mode] rather than [assert (Tn.known_non_virtual a)]. A [Get]
-           surviving into cleaned code reads a materialized array, but its target's mode is not
-           guaranteed finalized before this point: cleanup is itself the phase that commits
-           surviving reads to [Never_virtual] (a node read here but only written under a virtualized
-           setter is decided right now), so this update is the commitment point, not a redundant
-           re-assertion. Mirrors the [Get_dynamic] arm just below. Provenance 17. *)
+        (* #296: keep the placement update here. A [Get] surviving into cleaned code reads a
+           materialized array, but its target's mode is not guaranteed finalized before this point:
+           cleanup is itself the phase that commits surviving reads to [Never_virtual] (a node read
+           here but only written under a virtualized setter is decided right now), so this update is
+           the commitment point, not a redundant re-assertion. Mirrors the [Get_dynamic] arm just
+           below. Provenance 17. *)
         if Tn.Placements.known_virtual !plc a then
           raise
             (Utils.User_error
                (Stdlib.Format.asprintf
                   "a buffer read of %a survived inlining, but the node is virtual (%s) and has no \
-                   buffer. Mark %a as materialized (e.g. via Train.set_materialized) in the \
-                   routine that computes it."
-                  Tn.Debug_name.pp (Tn.debug_name a) (Tn.Placements.debug !plc a) Tn.Debug_name.pp
-                  (Tn.debug_name a)));
+                   buffer. %s"
+                  Tn.Debug_name.pp (Tn.debug_name a) (Tn.Placements.debug !plc a) materialize_remedy));
         place a Never_virtual Surviving_read;
         assert (
           Indexing.Index_vec.for_all indices ~f:(function
@@ -6935,7 +6931,7 @@ let observable_replay_buffers (ctx : Tn.Placements.sealed optimize_ctx_over) =
   in
   Map.iter_keys computations ~f:(fun tn ->
       if
-        Tn.Placements.is_effective_observable_open placements tn
+        Tn.Placements.is_observed_open placements tn
         && not (Tn.Placements.known_non_virtual placements tn)
       then visit tn);
   buffers
@@ -6954,7 +6950,7 @@ let alias_eligible (routine : sealed_routine) =
            (parameter initialization is the ubiquitous case) -- its lifetime extends past this
            routine, so it must keep dedicated bytes. *)
         && node.read_by_other
-        && (not (Tn.Placements.is_effective_observable_sealed ctx.placements tn))
+        && (not (Tn.Placements.is_observed ctx.placements tn))
         && (not (Host_inits.mem tn))
         && (not (Option.exists routine.merge_node ~f:(Tn.equal tn)))
         && not (Hash_set.mem (Lazy.force replay_buffers) tn)
@@ -10385,7 +10381,7 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
       (not
          (Map.exists env.traced_store ~f:(fun t ->
               t.has_assignment
-              && Tn.Placements.is_effective_observable_open env.optim_ctx.placements t.tn
+              && Tn.Placements.is_observed_open env.optim_ctx.placements t.tn
               && Tn.Placements.known_virtual env.optim_ctx.placements t.tn)))
   in
   let traced_store =
@@ -10589,7 +10585,7 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
       (fanin_cap_on
       || Hashtbl.exists env.footprint_scoped ~f:Option.is_some
          && Map.exists env.traced_store ~f:(fun traced ->
-             Tn.Placements.is_effective_observable_open env.optim_ctx.placements traced.tn
+             Tn.Placements.is_observed_open env.optim_ctx.placements traced.tn
              && guard_eligible traced))
   then (env.traced_store, env.optim_ctx)
   else
@@ -10772,13 +10768,11 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
                   in
                   if guard_eligible traced then
                     if
-                      Tn.Placements.is_effective_observable_open env.optim_ctx.placements tn
+                      Tn.Placements.is_observed_open env.optim_ctx.placements tn
                       && List.exists s ~f:(fun loads ->
                           Set.exists loads ~f:(fun p ->
                               footprint_has_cap p
-                              && not
-                                   (Tn.Placements.is_effective_observable_open
-                                      env.optim_ctx.placements p)))
+                              && not (Tn.Placements.is_observed_open env.optim_ctx.placements p)))
                     then
                       (* A virtual reader would retract the footprint to a buffer lacking host
                          observation intent. Backend finalization may make it local or alias its
@@ -10964,7 +10958,7 @@ let visit_counts_query static_indices llc ~traced_store ~reads_covered
              Uncovered state (e.g. an accumulation without an init) is placed on device
              independently of visits by [decide_per_node_caps]. *)
           if
-            Tn.Placements.is_effective_observable_open ctx.placements tn
+            Tn.Placements.is_observed_open ctx.placements tn
             || Tn.Placements.known_non_virtual ctx.placements tn
             || (not (Tn.Placements.known_virtual ctx.placements tn))
                &&
@@ -11226,10 +11220,9 @@ let reconcile_traced_store (plc : Tn.Placements.open_) (traced_store : traced_st
                             "an inlined cross-routine computation reads the merge buffer of %a, \
                              which is not this routine's declared merge node: merge-buffer \
                              contents are transient to the routine receiving the transfer, so a \
-                             computation reading them must not be deferred across routines. Mark \
-                             the node computed from the merge buffer as materialized (e.g. via \
-                             Train.set_materialized) in the routine that reads the transfer."
-                            Tn.Debug_name.pp (Tn.debug_name source))));
+                             computation reading them must not be deferred across routines. Store \
+                             the node computed from the merge buffer in the receiving routine. %s"
+                            Tn.Debug_name.pp (Tn.debug_name source) materialize_remedy)));
                 uses_merge := true)
           | Get (tn, _) | Get_dynamic { tn; _ } -> read ~live tn
           | _ -> ());
@@ -11307,13 +11300,12 @@ let reconcile_traced_store (plc : Tn.Placements.open_) (traced_store : traced_st
    were already dissolved by cleanup), the node is padded (its init includes padding-region loops),
    or any write to the node is not a literal-constant store. Eligibility is the HOST-CONSTANT
    contract, [Tn.known_host_constant] — values declared forever equal to the registered host-init
-   data — not the [Effectively_constant] intent: an explicitly materialized literal
-   ([Train.set_materialized] flips the intent to [On_device]) keeps its persistent literal kind
-   (review of gh-ocannl-633, P2). The same contract is what makes any literal-constant write form
-   droppable regardless of its indexing — every write such a node carries comes from its own fetch
-   lowering and stores the registered values — which covers all three forms the lowering emits:
-   unrolled fixed-index [Set]s ([Constant_fill]), loop-borne [Set]s (a broadcast [Constant]), and
-   whole-node [Zero_out] ([Constant 0.]).
+   data. An explicit [Materialize] request leaves a literal's persistent kind intact (review of
+   gh-ocannl-633, P2). The same contract is what makes any literal-constant write form droppable
+   regardless of its indexing — every write such a node carries comes from its own fetch lowering
+   and stores the registered values — which covers all three forms the lowering emits: unrolled
+   fixed-index [Set]s ([Constant_fill]), loop-borne [Set]s (a broadcast [Constant]), and whole-node
+   [Zero_out] ([Constant 0.]).
 
    Only constants the routine also READS convert: in-routine reads are what motivate materializing
    an operand beside its init, and every gh-633 face has them. A write-only constant — a literal
@@ -11588,9 +11580,9 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
                      (Printf.sprintf
                         "Uint4x32_to_prec_uniform_lane in %s renders at %s (%d lanes), but its \
                          lane operand has fixed modulus %s > %d (first invalid lane is %d). If \
-                         this is an inlined uniform draw, try materializing the draw with \
-                         Train.set_materialized before compiling."
-                        (where_str ~tn ~scope) (Ops.prec_string prec) lanes k_str lanes lanes))
+                         this is an inlined uniform draw, try storing the draw. %s"
+                        (where_str ~tn ~scope) (Ops.prec_string prec) lanes k_str lanes lanes
+                        materialize_remedy))
             | None -> ())
         | _ -> ())
   in
@@ -12640,7 +12632,7 @@ let recompute_price_key ~static_indices self world =
                 ( tn.Tn.uid,
                   Tn.Placements.get placements tn,
                   Tn.bounds_candidate tn,
-                  Tn.Placements.is_effective_observable_open placements tn,
+                  Tn.Placements.is_observed_open placements tn,
                   Tn.known_host_constant tn,
                   Host_inits.mem tn )))
       in

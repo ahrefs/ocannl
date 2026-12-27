@@ -6,7 +6,7 @@
    virtualization arms. Hand-built IR reaches it through [Ll_test], a supported input class for the
    analysis probes -- and used to die inside cleanup with
 
-   Tnode.update_memory_mode: update 152:cleanup-dropped-set -> 17:surviving-read for <table> is
+   Tnode.Placements.update: update 152:cleanup-dropped-set -> 17:surviving-read for <table> is
    already virtual
 
    because [virtual_llc]'s [Get_dynamic] arm asserted, in a comment, that a local table materializes
@@ -122,8 +122,8 @@ let () =
             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tbl3))));
   p "the refusal names the gather reading" (says "Get_dynamic");
   p "the refusal names the virtualization decision" (says "is virtual in this routine");
-  p "the refusal says what to do instead" (says "set_materialized");
+  p "the refusal says what to do instead" (says (Tn.requests_phrase [ Materialize ]));
   (* And it is not the old message, which named a provenance transition instead. *)
-  p "the refusal is not the raw provenance collision" (not (says "update_memory_mode"));
+  p "the refusal is not the raw provenance collision" (not (says "Tnode.Placements.update:"));
   Stdlib.prerr_endline
     ("gh-734 rejection (not part of the golden): " ^ Option.value rejection ~default:"<none>")

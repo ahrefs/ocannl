@@ -217,7 +217,7 @@ files.
   (`@^^ "o<+k => o"`, `++` alike) fail projection solving before any of this — pre-existing
   gh-515 — so overlap coverage goes through binary `@^+` with a zero kernel.
 - Silent numeric divergence recipe: build a minimal numpy oracle reading the same safetensors,
-  probe stage-by-stage (`Train.set_materialized` intermediates BEFORE `forward_once`, then
+  probe stage-by-stage (pass `~requests:[ (tn, Materialize); (tn, Observe) ]` to `forward_once`, then
   `Context.get_values`), shrink to a tiny `NTDSL.init` repro, and read `build_files/*.cd` —
   use-before-def is visible at the .cd level.
 
@@ -298,7 +298,7 @@ files.
 - Three queries over assignments (gh-ocannl-2205). `collect_value_reads` is the
   source-value dependencies: operand `Node`s, `Rev_sides`' `lhs`, and every `Fetch.Slice`'s parent,
   whether the slice copies or aliases (merge buffers and an accumulation's prior `lhs` value are
-  out; it forces nothing). `guess_materialized` is what `Train.set_materialized` loops materialize,
+  out; it forces nothing). `guess_materialized` names outputs that `Train.to_routine` requests stored,
   slice parents included unless declared virtual (gh-ocannl-2921) or read again by the sequence (the
   historical recursive `Seq` subtraction is unchanged). Its private subtraction term misses
   non-virtual slice parents and is not a reads
@@ -306,16 +306,14 @@ files.
   `collect_value_reads`; one wanting every mentioned node (autotune's `program_nodes`, the splice's
   `mentioned`, `frontend_gate`, parameter program order) uses `collect_mentioned`, the union of
   value reads and writes, merge buffers aside. For ordinary slice-ordering fixtures, explicitly
-  materializing the slice and its parent and forcing a copy (`Ll_test.materialize_copying_slice`
-  with a different `copy_prec` sets up both) prevents inlining from masking a misorder. A precision
-  mismatch alone can leave the copy inlined into its later consumer.
+  request storage for the slice and its parent, then force a copy with different precisions.
+  A precision mismatch alone can leave the copy inlined into its later consumer.
   `forward_fragment_order` and `consume_forward_code_reason` pin the two behaviours,
-  `value_reads_query` the query contract. The helper consolidates the existing setup in
-  `forward_fragment_order`; `build_order_programs`' initializer slices are parameters, which
-  already have `On_device` intent. Both existing cases reject a swapped order even without the
-  helper. `slice_materialization_order` uses ordinary, otherwise unmaterialized slices to pin the
-  missing distinction: swapping its producer and reader fails with the helper, but retaining the
-  precision mismatch alone allows inlining to mask the misorder. See
+  `value_reads_query` the query contract. The initializer slices in `build_order_programs`
+  are parameters, so their kind already requires device storage.
+  `slice_materialization_order` uses ordinary slices. Swapping its producer and reader
+  fails with explicit storage requests, while a precision mismatch alone allows inlining
+  to mask the misorder. See
   [the p1 PR](https://github.com/lukstafi/ocannl-staging/pull/2038) for control runs.
 
 - `Tensor.ndarray`, `TDSL.ndarray`, `NTDSL.ndarray` and `Tensor.term_init` accept `?prec` at

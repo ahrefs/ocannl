@@ -106,7 +106,7 @@ let () =
   let _, d_fp8_ok =
     Context_test.census_delta (fun () ->
         Ll_test.execute_fp8 ~name:"hcc_fp8_ok" ~raw:fp8_code ~out:fp8_out
-          ~initial:[| 0x3c; 0x40; 0x42; 0x44 |] fp8_code)
+          ~requests:(Ll_test.stored fp8_out) ~initial:[| 0x3c; 0x40; 0x42; 0x44 |] fp8_code)
   in
   let r_fp8_raise, d_fp8_raise =
     Context_test.census_delta_exn (fun () ->
@@ -114,7 +114,7 @@ let () =
           (fun pt -> if FI.equal_point pt FI.From_host_before_copy then raise Probe_abort)
           ~f:(fun () ->
             Ll_test.execute_fp8 ~name:"hcc_fp8_raise" ~raw:fp8_code ~out:fp8_out
-              ~initial:[| 0x3c; 0x40; 0x42; 0x44 |] fp8_code))
+              ~requests:(Ll_test.stored fp8_out) ~initial:[| 0x3c; 0x40; 0x42; 0x44 |] fp8_code))
   in
 
   let msrc = node "hcc_msrc" and mout = node "hcc_mout" in

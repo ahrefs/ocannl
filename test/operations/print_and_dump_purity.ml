@@ -9,9 +9,9 @@
    and staged-callback preservation). 3. Compiling identical twin programs with dumps on vs off
    yields the same [Tn.debug_name]s, [Tn.code_name]s, settled precisions, and executed outputs. 4.
    [Tensor.print ~with_low_level:true] on a tensor holding an unmarked slice renders its copy loop
-   while leaving the input lineage, the computed parent's [memory_mode_intent], [Tn.code_name], and
-   [Tn.debug_name] untouched; compiling afterwards marks the alias and computes the same values as
-   an unprinted twin (and exact host reference); only an explicit placement renders the alias. *)
+   while leaving the input lineage, the computed parent's kind, [Tn.code_name], and [Tn.debug_name]
+   untouched; compiling afterwards marks the alias and computes the same values as an unprinted twin
+   (and exact host reference); only an explicit placement renders the alias. *)
 
 open Base
 open Ocannl
@@ -24,6 +24,7 @@ module LL = Ir.Low_level
 module Ops = Ir.Ops
 module Tn = Ir.Tnode
 
+let undeclared tn = Tn.equal_kind (Tn.kind tn) Computed && Option.is_none (Tn.declared_mode tn)
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 
 (* The display name, read as the claims below compare it. *)
@@ -476,8 +477,6 @@ let () =
   let build_slice_fixture ~suffix =
     let batch_n, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
     let raw_in = make_input ("pdp_raw_in_" ^ suffix) [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch:2 ~out:3 in
-    (* Computed parent starts with unspecified memory_mode_intent, unlike a data-backed parent whose
-       intent is already On_device. *)
     let%op parent = raw_in + raw_in in
     let%op bv = parent @| batch_n in
     let%op out = bv *. 2 in
@@ -500,8 +499,7 @@ let () =
   let tracked = [ raw_in.Tensor.value; parent.Tensor.value; bv.Tensor.value; out.Tensor.value ] in
   p "precondition: slice is_slice but not yet aliased"
     (Tn.is_slice bv.value && Option.is_none (Context.slice_alias root bv.value));
-  p "precondition: computed parent starts with memory_mode_intent = None"
-    (Option.is_none parent.value.Tn.memory_mode_intent);
+  p "precondition: computed parent starts with no declared placement" (undeclared parent.value);
   p_none "precondition: no node has a code_name before printing" tracked ~f:(fun tn ->
       Option.is_some tn.Tn.code_name);
   let saved_fwd_asgns = out.Tensor.forward.Asgns.asgns in
@@ -517,8 +515,8 @@ let () =
     && has_slice_copy_assignment printed_ll);
   p "Tensor.print ~with_low_level:true leaves the lineage alias None on the unmarked slice"
     (Option.is_none (Context.slice_alias root bv.value));
-  p "Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent None"
-    (Option.is_none parent.value.Tn.memory_mode_intent);
+  p "Tensor.print ~with_low_level:true leaves the computed parent undeclared"
+    (undeclared parent.value);
   p_none "Tensor.print ~with_low_level:true registers no code_name" tracked ~f:(fun tn ->
       Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_low_level:true leaves debug_name at label_name" tracked ~f:(fun tn ->
@@ -544,8 +542,8 @@ let () =
   let tracked2 =
     [ raw_in2.Tensor.value; parent2.Tensor.value; bv2.Tensor.value; out2.Tensor.value ]
   in
-  p "precondition: combined fixture parent starts with memory_mode_intent = None"
-    (Option.is_none parent2.value.Tn.memory_mode_intent);
+  p "precondition: combined fixture parent starts with no declared placement"
+    (undeclared parent2.value);
   let (), printed_both =
     Utils.with_stated_config
       [ ("cd_ident_style", "name_only"); ("ll_ident_style", "name_only") ]
@@ -556,9 +554,8 @@ let () =
   p "Tensor.print ~with_code:true ~with_low_level:true prints both bodies"
     (String.is_substring printed_both ~substring:"Current forward body:"
     && String.is_substring printed_both ~substring:"Current forward low-level body:");
-  p "Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent None"
-    (Option.is_none (Context.slice_alias root bv2.value)
-    && Option.is_none parent2.value.Tn.memory_mode_intent);
+  p "Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent undeclared"
+    (Option.is_none (Context.slice_alias root bv2.value) && undeclared parent2.value);
   p_none "Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only"
     tracked2 ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_code:true ~with_low_level:true leaves debug_name at label_name" tracked2
@@ -661,8 +658,8 @@ let () =
       (Option.value_exn out_d.Tensor.diff).Tensor.grad;
     ]
   in
-  p "precondition: gradient fixture parent starts with memory_mode_intent = None"
-    (Option.is_none parent_d.value.Tn.memory_mode_intent);
+  p "precondition: gradient fixture parent starts with no declared placement"
+    (undeclared parent_d.value);
   let (), printed_bwd =
     Utils.with_stated_config
       [ ("cd_ident_style", "name_only"); ("ll_ident_style", "name_only") ]
@@ -673,9 +670,8 @@ let () =
   p "Tensor.print with gradients renders both forward and backprop low-level bodies"
     (String.is_substring printed_bwd ~substring:"Current forward low-level body:"
     && String.is_substring printed_bwd ~substring:"Current backprop low-level body:");
-  p "Tensor.print with gradients leaves slice unmarked and parent memory_mode_intent None"
-    (Option.is_none (Context.slice_alias root bv_d.value)
-    && Option.is_none parent_d.value.Tn.memory_mode_intent);
+  p "Tensor.print with gradients leaves slice unmarked and parent undeclared"
+    (Option.is_none (Context.slice_alias root bv_d.value) && undeclared parent_d.value);
   p_none "Tensor.print with gradients registers no code_name on any value or grad node" diff_nodes
     ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print with gradients leaves debug_name at label_name on every value and grad node"

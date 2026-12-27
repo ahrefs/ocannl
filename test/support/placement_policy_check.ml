@@ -32,7 +32,7 @@ let expected ~threshold (plc : Tn.Placements.open_) (tn : Tn.t) : Tn.decision * 
     threshold = 0
     || Tn.num_elems tn * Ir.Ops.prec_in_bytes (Lazy.force tn.storage_prec) <= threshold
   in
-  match (Tn.Placements.get plc tn, Tn.Placements.is_effective_observable_open plc tn) with
+  match (Tn.Placements.get plc tn, Tn.Placements.is_observed_open plc tn) with
   | Some (Virtual, prov), _ -> (Virtual, prov)
   | Some (Local, prov), _ -> (Local, prov)
   | Some (On_device, prov), _ -> (On_device, prov)
@@ -94,7 +94,7 @@ let check_node ~label ~threshold ~(plc : Tn.Placements.open_) ~(sealed : Tn.Plac
        %!"
       label Tn.Debug_name.output (Tn.debug_name tn)
       (Sexp.to_string (sexp_of_legacy_state (legacy_state_of plc tn)))
-      (Tn.Placements.is_effective_observable_open plc tn)
+      (Tn.Placements.is_observed_open plc tn)
       (Sexp.to_string (Tn.sexp_of_decision sn))
       (Sexp.to_string (Tn.sexp_of_decision sealed_dec))
       (Sexp.to_string (Tn.sexp_of_decision want))

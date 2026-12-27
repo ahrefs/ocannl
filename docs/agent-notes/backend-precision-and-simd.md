@@ -81,7 +81,7 @@ files.
   with or without `~top_down_prec:false` (checked: a 64-cell `~prec:double` source emits `dst[i] =
   double_to_fp8(src[i])` over a `double *` source). And a virtualized source inlines its cells as
   literals, at which point the conversion is a constant expression the BACKEND COMPILER folds on the
-  host, so a device-side defect cannot show — `Train.set_materialized` the source. Both failure
+  host, so a device-side defect cannot show — request `Materialize` for the source. Both failure
   modes look identical from the outside: the test passes on every backend, which is what one wants
   to see. The only reliable checks are to read the emitted kernel (`dst[i] = single_to_fp8(src[i])`,
   source declared `float *`) and to run the mutation — with HIP's guard forced off the leg must

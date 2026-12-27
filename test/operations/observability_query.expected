@@ -7,7 +7,7 @@ h itself is unobservable: true
 the stored output and an input are stored: true
 the reason names h's placement provenance: true
 u: <unobservable: reads Local h>
-  node u is virtual, and recomputing it reads h, which this lineage placed Local (provenance 39:inline-reduction-cap -> 1000:routine-settlement): routine-scoped scratch, kept by no routine, so u cannot be observed (dependency path u -> h). Materialize h -- e.g. Train.set_materialized or Context.decide_materialized -- before the first routine using it is compiled, or materialize u itself.
+  node u is virtual, and recomputing it reads h, which this lineage placed Local (provenance 39:inline-reduction-cap -> 1000:routine-settlement): routine-scoped scratch, kept by no routine, so u cannot be observed (dependency path u -> h). Pass ~requests:[ (tn, Materialize) ] for h and ~requests:[ (tn, Observe) ] for u to their producing compiles, or pass ~requests:[ (tn, Materialize); (tn, Observe) ] for u itself.
 an ndarray literal outside every routine is host-initialized: true
 a tensor no routine of the lineage computes is not computed: true
 v read from a context not descending from its compile is not computed: true
@@ -21,37 +21,37 @@ w3: <not-in-context: needs oq_w3>
   node oq_w3 is materialized (placed On_device) but has no buffer in this context: read it from a context its computing routine ran in
 e is virtual: true
 e depends on the launch index k: true
+launch: storage alone does not authorize a read: true
+launch: an observed snapshot preserves the launch value: true
 a slice view is read through its parent: true
 a released context is refused: true
-strict: Unobservable_local (root) keeps precedence over Not_observed: true
-strict: Unobservable_local (path) keeps precedence over Not_observed: true
-strict: Launch_bound keeps precedence over Not_observed: true
-strict: Slice_view keeps precedence over Not_observed: true
-strict: Needs_context keeps precedence over Not_observed: true
-strict: Not_computed keeps precedence over Not_observed: true
-strict: Host_init remains readable under strict mode: true
-strict: unrequested Recomputable v becomes Not_observed: true
-strict: unrequested Stored m (Materialize alone) becomes Not_observed: true
-strict: observability_tag for Not_observed is <not-observed>: true
-strict: explain_observability names the node and producing-compile Observe remedy: true
-strict: to_host refuses Not_observed stored node: true
-strict: to_host refuses Not_observed recomputable node: true
-strict: to_host_all refuses when any node is Not_observed: true
+Unobservable_local (root) keeps precedence over Not_observed: true
+Unobservable_local (path) keeps precedence over Not_observed: true
+Launch_bound keeps precedence over Not_observed: true
+Slice_view keeps precedence over Not_observed: true
+Needs_context keeps precedence over Not_observed: true
+Not_computed keeps precedence over Not_observed: true
+Host_init remains readable: true
+unrequested Recomputable v becomes Not_observed: true
+unrequested Stored m (Materialize alone) becomes Not_observed: true
+observability_tag for Not_observed is <not-observed>: true
+explain_observability names the node and producing-compile Observe remedy: true
+to_host refuses Not_observed stored node: true
+to_host refuses Not_observed recomputable node: true
+to_host_all refuses when any node is Not_observed: true
 [4]: *._m shape 0:4  <not-observed>
-strict: Tensor.print renders <not-observed> non-throwing: true
-strict: sibling isolation in both compile orders: true
-strict: legacy Tnode.set_observable before or after compile does not authorize reads: true
-strict: read-only compile with Observe does not retroactively authorize sy: true
-strict: empty Noop compile with Observe does not retroactively authorize sy: true
-strict: a dead-loop write with Observe does not authorize an existing unobserved buffer: true
-strict: snapshot_for_autotune reads and restore_for_autotune restores without granting readback: true
-strict: read_for_diagnostics reads an unobserved buffer without granting readback: true
+Tensor.print renders <not-observed> non-throwing: true
+sibling isolation in both compile orders: true
+read-only compile with Observe does not retroactively authorize sy: true
+empty Noop compile with Observe does not retroactively authorize sy: true
+a dead-loop write with Observe does not authorize an existing unobserved buffer: true
+snapshot_for_autotune reads and restore_for_autotune restores without granting readback: true
+read_for_diagnostics reads an unobserved buffer without granting readback: true
 premise: padded conv input intermediate has non-empty physical padding and is Not_observed: true
-strict: read_for_diagnostics returns unpadded logical values without granting readback: true
-strict: replaying read_for_diagnostics values through Context.set_values preserves interior: true
-strict: surviving kernel output tw_y is Stored and reads back expected values: true
-strict: a writer dropped by kernels_transform + Scheduled.cut does not authorize existing unobserved tw_x: true
-strict_observation_requests is execution-neutral for authorized programs: true
+read_for_diagnostics returns unpadded logical values without granting readback: true
+replaying read_for_diagnostics values through Context.set_values preserves interior: true
+surviving kernel output tw_y is Stored and reads back expected values: true
+a writer dropped by kernels_transform + Scheduled.cut does not authorize existing unobserved tw_x: true
 the replay reads self's source: true
 a sibling setter's read and launch symbol are not the replay's: true
 self's own launch symbol is free: true
@@ -60,15 +60,17 @@ a dead loop replays nothing: true
 cc: the merge reader mv is virtual: true
 cc: the consumer read the transferred values: true
 cc: mv, whose stored computation reads a merge buffer, is unobservable: true
-cc: strict mode preserves Unobservable_merge precedence over Not_observed: true
 cc mv: <unobservable: mv reads a merge buffer>
-  node mv is virtual, and recomputing it replays a read of a merge buffer (in the stored computation of mv, dependency path mv): merge-buffer contents are transient to the routine receiving the transfer, so mv cannot be observed by recomputation. Materialize mv to observe it.
+  node mv is virtual, and recomputing it replays a read of a merge buffer (in the stored computation of mv, dependency path mv): merge-buffer contents are transient to the routine receiving the transfer, so mv cannot be observed by recomputation. Pass ~requests:[ (tn, Materialize); (tn, Observe) ] to its producing compile.
+cc: storage alone does not authorize the merge reader: true
+cc: an observed snapshot preserves the transferred values: true
 multidev_cc: the merge reader mv is virtual: true
 multidev_cc: the consumer read the transferred values: true
 multidev_cc: mv, whose stored computation reads a merge buffer, is unobservable: true
-multidev_cc: strict mode preserves Unobservable_merge precedence over Not_observed: true
 multidev_cc mv: <unobservable: mv reads a merge buffer>
-  node mv is virtual, and recomputing it replays a read of a merge buffer (in the stored computation of mv, dependency path mv): merge-buffer contents are transient to the routine receiving the transfer, so mv cannot be observed by recomputation. Materialize mv to observe it.
+  node mv is virtual, and recomputing it replays a read of a merge buffer (in the stored computation of mv, dependency path mv): merge-buffer contents are transient to the routine receiving the transfer, so mv cannot be observed by recomputation. Pass ~requests:[ (tn, Materialize); (tn, Observe) ] to its producing compile.
+multidev_cc: storage alone does not authorize the merge reader: true
+multidev_cc: an observed snapshot preserves the transferred values: true
 the hand-built v is virtual: true
 before the replacement, v's query answers: true
 a stored computation reading an undecided node is an internal error: true

@@ -308,10 +308,10 @@ let aliased_read_error ~what tn =
        (Stdlib.Format.asprintf
           "%s: tensor node %a was buffer-aliased by the liveness memory planner (config \
            buffer_aliasing): its buffer is shared with other nodes and its values are not \
-           preserved past its last read within the routine that computes it. Mark it as observable \
-           or materialized-and-read (e.g. via Tnode.set_observable) before compiling that routine, \
-           or disable buffer_aliasing."
-          what Tnode.Debug_name.pp (Tnode.debug_name tn))
+           preserved past its last read within the routine that computes it. Pass %s to its \
+           producing compile."
+          what Tnode.Debug_name.pp (Tnode.debug_name tn)
+          (Tnode.requests_phrase [ Observe ]))
 
 (* Dynamic backstop for merge-buffer verification: runs as the first work of a consumer's schedule
    and checks the node most recently scheduled into the stream's merge buffer. The primary check is
@@ -478,11 +478,11 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
 
      First fit, among arenas that this value may extend. Every slab of a backend has one storage
      mode (BE-26) and upload arenas are working pools owned by the upload lineage, so arenas are not
-     split by [memory_mode_intent] (gh-ocannl-2694). The first arena this value holds a tenant of is
-     sized exactly to its node, so a lone upload costs what it always did; each later one targets
-     the capacity the arenas held by this value hold so far, rounded up to the node's alignment so
-     that the padding between tenants cannot eat the room the doubling promised. Sibling-only arenas
-     do not count (gh-ocannl-1204): [k] forks each uploading one node take [k] exact pools, not a
+     split by placement (gh-ocannl-2694). The first arena this value holds a tenant of is sized
+     exactly to its node, so a lone upload costs what it always did; each later one targets the
+     capacity the arenas held by this value hold so far, rounded up to the node's alignment so that
+     the padding between tenants cannot eat the room the doubling promised. Sibling-only arenas do
+     not count (gh-ocannl-1204): [k] forks each uploading one node take [k] exact pools, not a
      doubling series. When memory allows, capacities double: [n] consecutive uploads take O(log n)
      pools, and the unused room is bounded by the capacity already filled. A node over the per-pool
      cap gets an exact pool of its own. If a speculative arena does not fit, try an exact pool.

@@ -358,8 +358,7 @@ let flip_twin_identity ~static_indices ~lineage ~inherited ~enablement ~disablem
         | None ->
             any_inherited := true;
             "")
-      ^ (if Ir.Tnode.Placements.is_effective_observable_open octx.LL.placements n then ";obs"
-         else "")
+      ^ (if Ir.Tnode.Placements.is_observed_open octx.LL.placements n then ";obs" else "")
       ^ (if Set.mem enablement n then ";en" else "")
       ^ (if Set.mem disablement n then ";dis" else "")
       ^ (match Ir.Tnode.bounds_candidate n with

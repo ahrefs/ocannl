@@ -1,5 +1,5 @@
-(** Tensor nodes: identity, precision lifecycle, declared placement intent, value-bounds tracking,
-    and per-lineage placement tables. *)
+(** Tensor nodes: identity, precision lifecycle, kind-derived placement defaults, value-bounds
+    tracking, and per-lineage placement tables. *)
 
 open Base
 
@@ -21,6 +21,9 @@ type request =
 [@@deriving sexp, compare, equal]
 
 val request_to_string : request -> string
+
+val requests_phrase : request list -> string
+(** OCaml argument for a diagnostic about a single node, written as [tn]. *)
 
 (** The three-valued searchable subset of {!type-request} used by flip candidates, placement search,
     and persisted placement entries so [Observe] and [Require_virtual] are excluded by type. *)
@@ -46,8 +49,8 @@ type memory_mode =
   | Virtual
       (** The tensor node's computations are inlined on a per-scalar basis. The node has no buffer
           in any context; its defining computation is tracked (in [Low_level.optimize_ctx]), so it
-          remains observable: its value can be recomputed on demand, by later routines and by host
-          reads ([Context.to_host], gh-ocannl-777). Observability is inductive, not intrinsic:
+          can be recomputed on demand by later routines and by authorized host reads
+          ([Context.to_host], gh-ocannl-777). Observability is inductive, not intrinsic:
           recomputation requires the nodes the tracked computation reads to be observable
           themselves, so a [Virtual] node that depends -- directly or transitively through other
           [Virtual] nodes, with no materialized node between -- on a [Local] node inherits its
@@ -57,17 +60,17 @@ type memory_mode =
       (** Routine-scoped scratch: the tensor node exists only for the duration of a single call to a
           compiled function, stored to whatever degree the optimizer decides on (e.g. a stack
           array), and is not persisted across calls. It is not materialized (owns no context buffer)
-          and is not available for merging across devices. Unlike [Virtual] -- which stays
-          observable via recomputation -- [Local] is {b unobservable}, and the sole source of
-          unobservability: its computation is not tracked, and compiling a later routine that reads
-          it raises a [User_error] directing to mark it as materialized before its first use. This
-          mode is only ever assigned by the compiler (never requested), reserving the freedom to
-          optimize placement of nodes whose lifetime is confined to one routine. *)
+          and is not available for merging across devices. [Local] is {b unobservable}. Its
+          computation is not tracked, and compiling a later routine that reads it raises a
+          [User_error] directing the caller to request storage from its producer. This mode is only
+          ever assigned by the compiler (never requested), reserving the freedom to optimize
+          placement of nodes whose lifetime is confined to one routine. *)
   | On_device
       (** The tensor node is stored on the devices that compute with it and persisted across
           function calls. It is available for merging across devices (for devices that support
-          merging / P2P). CPU-side access (printing, persistence, inspection) is on-demand via
-          context-mediated device-to-host transfers; no host copy is stored on the node. *)
+          merging / P2P). Authorized CPU-side access (printing, persistence, inspection) is
+          on-demand via context-mediated device-to-host transfers; no host copy is stored on the
+          node. *)
 [@@deriving sexp_of, equal]
 
 (** Why a memory mode was requested or decided (gh-ocannl-609).
@@ -346,18 +349,6 @@ type t = private {
           {!update_infer_prec}, which guard it and count each write. *)
   mutable bounds : bounds_state;
       (** Scalar value bounds summary; see {!bounds_state} for the lifecycle. *)
-  mutable memory_mode_intent : (memory_mode * provenance) option;
-      (** Result of later requests on the initial kind. Use {!declared_mode} for their combined
-          effect, including a node nobody has requested yet. *)
-  mutable observable : bool;
-      (** Declared host-observation intent (docs/design/context-scoped-memory-modes.md category 2):
-          someone intends to read this node's values (printing, persistence, inspection).
-          Monotone-upward once compilation begins ({!set_observable}; {!unsafe_clear_observable} is
-          the pre-compilation escape hatch for fixtures) and side-effect free to read. Observation
-          does {b not} require materialization -- a [Virtual] resolution stays observable via
-          recomputation -- so the only constraint this imposes on placement is: do not resolve the
-          node into the [Local]-dependent unobservable class ({!Placements.seal} resolves
-          [Never_virtual] to [On_device] rather than [Local] for observable nodes). *)
   kind_cell : Kind_cell.t;
       (** Fixed at construction except for promotion of an open frontend initializer. *)
   zero_valid : bool;
@@ -462,18 +453,6 @@ val most_local_materialized_mode : t -> memory_mode
 (** The mode [Never_virtual] resolves to when defaulted: [Local] if the node fits the stack
     threshold, [On_device] otherwise. *)
 
-val is_observable : t -> bool
-
-val set_observable : t -> unit
-(** Declares host-observation intent (see {!field-observable}). Monotone once compilation begins. *)
-
-val unsafe_clear_observable : t -> unit
-(** Withdraws declared host-observation intent before any compilation has read [tn]. Observation
-    intent is monotone-upward once compilation begins ({!set_observable}); clearing it after a
-    lineage has compiled violates that lineage's observability assumptions. Intended for test
-    fixtures that opt out of [Tensor.param]'s default gradient observation intent before compiling.
-*)
-
 val is_slice : t -> bool
 (** Whether [tn] is an [\@|] sub-tensor slice (see {!field-slice_of}) -- set eagerly at
     construction, independent of alias eligibility. *)
@@ -482,11 +461,11 @@ val slice_of : t -> (t * Indexing.static_symbol) option
 val kind : t -> kind
 
 val declared_mode : t -> (memory_mode * provenance) option
-(** Construction mode refined by subsequent requests, independent of a lineage. *)
+(** The default mode and provenance derived from the current {!val-kind}, independent of any
+    compile. *)
 
 val promote_to_parameter : t -> unit
-(** For [Tensor.param] on an open initializer. Preserves an earlier device declaration. Raises
-    [Invalid_argument] for a fixed kind. *)
+(** For [Tensor.param] on an open initializer. Raises [Invalid_argument] for a fixed kind. *)
 
 val seal_kind : t -> unit
 (** Called by the frontend at successful shape closure. *)
@@ -501,7 +480,6 @@ val is_zero_valid : t -> bool
 val known_non_virtual : t -> bool
 val known_virtual : t -> bool
 val mode_is_unspecified : t -> bool
-val update_memory_mode : t -> memory_mode -> provenance -> unit
 val update_prec : ?only_if:(Ops.prec -> bool) -> t -> Ops.prec -> unit
 val update_infer_prec : ?only_if:(Ops.prec -> bool) -> t -> Ops.prec Utils.Lazy.t -> unit
 val follow_prec : ?only_if:(Ops.prec -> bool) -> t -> Ops.prec Utils.Lazy.t -> unit
@@ -512,12 +490,10 @@ val get_specified_prec : t -> Ops.prec option
 
 (** {2 Checkpoint snapshots of open nodes (gh-ocannl-903)}
 
-    A checkpoint records every mutable field of each node the open work allocated, and a rewind puts
-    them back: the precision links, memory-mode intents, ownership and observability a later
-    construction (or [Tensor.param] over an open initializer) wrote. The lazies are not snapshotted:
-    [dims] and [padding] are forced only through shape inference's committed-state reads, which a
-    rewind's validity check watches, and [storage_prec] is the precision cell's, whose settling
-    {!open_snapshot_settled} reports. *)
+    A rewind restores the precision links, kind (including promotion by [Tensor.param]), bounds and
+    code name of each open node. The lazies are not snapshotted: [dims] and [padding] are forced
+    only through shape inference's committed-state reads, which a rewind's validity check watches,
+    and [storage_prec] is the precision cell's, whose settling {!open_snapshot_settled} reports. *)
 
 type open_snapshot
 
@@ -603,23 +579,20 @@ with type node := t
 
 (** {2 Per-context placement resolution}
 
-    The context-scoped side of the memory-mode split (docs/design/context-scoped-memory-modes.md):
-    {!declared_mode} combines the node's kind with subsequent requests. Decisions are recorded here,
-    per compilation lineage. A persistent {!Placements.open_} rides [Low_level.optimize_ctx]: a pass
+    {!declared_mode} comes from the node kind. Requests and decisions are recorded here, per
+    compilation lineage. A persistent {!Placements.open_} rides [Low_level.optimize_ctx]: a pass
     takes it and returns the updated one, so sibling compiles from the same context are hermetic (a
     candidate compile cannot poison another's placement resolution), while child contexts inherit
     the lineage's decisions ({!Placements.commit}).
 
-    Lookups fall back to the tnode's intent when the lineage has not yet decided; updates apply the
-    same lattice as {!update_memory_mode} but never write the tnode. Intent strengthened after a
-    lineage compiled does not invalidate that lineage. *)
+    Lookups fall back to the node kind when the lineage has not yet decided. *)
 module Placements : sig
   (** {3 Two-phase persistent placements (docs/design/gh-ocannl-1000.md §2.1)}
 
       {!sealed} holds the immutable decisions a lineage's compiled routines depend on; {!open_}
       holds a compile's revisable proposals over an inherited {!sealed} lineage, confining
       [Never_virtual] constraints to {!open_}. {!seal} and {!seal_node} share a single internal
-      default-policy resolver reading {!declared_mode} and {!field-observable}. *)
+      default-policy resolver reading {!declared_mode} and {!is_observed_open}. *)
 
   type node
   type sealed [@@deriving sexp_of]
@@ -679,7 +652,7 @@ module Placements : sig
   val peek : open_ -> node -> decision option
   (** Concrete decision already present in {!open_} (inherited or proposed). Returns [None] for
       unresolved [Never_virtual] constraints and undecided nodes; never defaults and never reads
-      {!field-memory_mode_intent}. *)
+      {!declared_mode}. *)
 
   val propose : open_ -> node -> decision -> provenance -> (open_, refusal) Result.t
   (** Proposes a concrete placement for [node] in the current compile. Idempotent on an equal
@@ -729,22 +702,13 @@ module Placements : sig
   (** Raises [Invalid_argument] naming the node when [node] has no entry in {!sealed}. *)
 
   val is_observed : sealed -> node -> bool
-  (** Whether [node] has an explicit producing-compile [Observe] grant in {!sealed} (excludes legacy
-      {!is_observable}). *)
+  (** Whether [node] has a producing-compile [Observe] grant in {!sealed}. *)
 
   val is_observed_lineage : open_ -> node -> bool
   (** Whether [node] is explicitly observed in {!open_}'s inherited sealed lineage. *)
 
   val is_observed_open : open_ -> node -> bool
   (** Whether [node] is explicitly observed in {!open_}'s inherited lineage or current requests. *)
-
-  val is_effective_observable_open : open_ -> node -> bool
-  (** Compiler-side observability protection during migration: {!is_observed_open} or legacy
-      {!is_observable}. Independent of [strict_observation_requests]. *)
-
-  val is_effective_observable_sealed : sealed -> node -> bool
-  (** Compiler-side observability protection on {!sealed}: {!is_observed} or legacy
-      {!is_observable}. Independent of [strict_observation_requests]. *)
 
   val is_inline_preferred : open_ -> node -> bool
   val is_footprint_preferred : open_ -> node -> bool
@@ -791,11 +755,10 @@ module Placements : sig
   (** The same entries with the same provenances. *)
 
   val update : open_ -> node -> memory_mode -> provenance -> open_
-  (** The passes' operation: the strict lattice of {!update_memory_mode} applied to {!get}, with its
-      exceptions, messages and provenances, so a concrete placement is never revised. {!propose}
-      reports what this raises, and does revise ([Local -> On_device]). A [Never_virtual] entry
-      stays a constraint on {!propose} after a concrete placement. Raises [Invalid_argument] where
-      the state would become [Effectively_constant], which is declared intent only. *)
+  (** Applies a strict lattice transition to {!get}, so a concrete placement is never revised.
+      {!propose} reports what this raises, and does revise ([Local -> On_device]). A [Never_virtual]
+      entry stays a constraint on {!propose} after a concrete placement. Raises [Invalid_argument]
+      where the state would become [Effectively_constant], which is declared intent only. *)
 
   val commit : open_ -> open_
   (** Makes every concrete proposal an inherited decision, final for whatever compiles next in the

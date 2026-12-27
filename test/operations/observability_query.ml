@@ -128,6 +128,23 @@ let () =
         same_path path [ e ]
         && List.equal Ir.Indexing.equal_symbol syms [ k.Ir.Indexing.static_symbol ]
     | _ -> false);
+  let launch requests =
+    let%op indexed = !@k + 0.5 in
+    let%op result = indexed *. 2 in
+    let ctx =
+      Train.forward_once ~bindings
+        ~launch_values:[ (k, 3) ]
+        ~requests:(List.map requests ~f:(fun r -> (indexed.value, r)))
+        (Context.cpu ()) result
+    in
+    (ctx, indexed)
+  in
+  let stored, hidden = launch [ Materialize ] in
+  p "launch: storage alone does not authorize a read"
+    (match obs stored hidden with Not_observed -> true | _ -> false);
+  let stored, visible = launch [ Materialize; Observe ] in
+  p "launch: an observed snapshot preserves the launch value"
+    (Array.equal Float.equal (Context.get_values stored visible.value) [| 3.5 |]);
   let i, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
   let base =
     TDSL.ndarray [| 1.; 2.; 3.; 4. |] ~label:[ "oq_base" ] ~batch_dims:[ 2 ] ~output_dims:[ 2 ] ()
@@ -148,145 +165,111 @@ let () =
        ignore (Context.observability rctx out.value);
        false
      with Utils.User_error _ -> true);
-  (* --- strict_observation_requests=true: Not_observed, structural precedence, sibling isolation,
-     legacy mark non-authorization, read-only/noop non-authorization, and execution neutrality
-     --- *)
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      let ctx = run ~name:"oq_unobserved" [ (m.value, Materialize) ] in
-      (* Existing contexts: structural/availability verdicts MUST take precedence over
-         Not_observed. *)
-      p "strict: Unobservable_local (root) keeps precedence over Not_observed"
-        (match obs ctx h with Unobservable_local path -> same_path path [ h ] | _ -> false);
-      p "strict: Unobservable_local (path) keeps precedence over Not_observed"
-        (match obs ctx u with Unobservable_local path -> same_path path [ u; h ] | _ -> false);
-      p "strict: Launch_bound keeps precedence over Not_observed"
-        (match obs lctx e with Launch_bound (path, _) -> same_path path [ e ] | _ -> false);
-      p "strict: Slice_view keeps precedence over Not_observed"
-        (match obs sctx s with Slice_view parent -> Tn.equal parent base.value | _ -> false);
-      p "strict: Needs_context keeps precedence over Not_observed"
-        (match obs dctx w3 with Needs_context [ l ] -> Tn.equal l w3.value | _ -> false);
-      p "strict: Not_computed keeps precedence over Not_observed"
-        (match obs ctx fresh with Not_computed -> true | _ -> false);
-      p "strict: Host_init remains readable under strict mode"
-        (match obs ctx lit with Host_init -> true | _ -> false);
-      (* Unrequested Stored and Recomputable nodes become Not_observed. *)
-      p "strict: unrequested Recomputable v becomes Not_observed"
-        (match obs ctx v with Not_observed -> true | _ -> false);
-      p "strict: unrequested Stored m (Materialize alone) becomes Not_observed"
-        (match obs ctx m with Not_observed -> true | _ -> false);
-      p "strict: observability_tag for Not_observed is <not-observed>"
-        (Option.equal String.equal (Context.observability_tag (obs ctx m)) (Some "<not-observed>"));
-      let not_obs_msg =
-        Option.value_exn ~here:[%here] (Context.explain_observability ctx m.value (obs ctx m))
-      in
-      p "strict: explain_observability names the node and producing-compile Observe remedy"
-        (String.is_substring not_obs_msg
-           ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name m.value))
-        && String.is_substring not_obs_msg ~substring:"Tnode.Observe");
-      let refuses f =
-        match f () with
-        | _ -> false
-        | exception Utils.User_error msg -> String.is_substring msg ~substring:"Tnode.Observe"
-      in
-      p "strict: to_host refuses Not_observed stored node"
-        (refuses (fun () -> Context.to_host ctx m.value));
-      p "strict: to_host refuses Not_observed recomputable node"
-        (refuses (fun () -> Context.to_host ctx v.value));
-      p "strict: to_host_all refuses when any node is Not_observed"
-        (refuses (fun () -> Context.to_host_all ctx [ out.value; m.value ]));
-      p "strict: Tensor.print renders <not-observed> non-throwing"
-        (try
-           Tensor.print ~ctx ~with_code:false ~with_grad:false `Inline m;
-           true
-         with _ -> false);
-      (* Sibling compilation in both orders: neither contaminates the other. *)
-      let sx = TDSL.ndarray [| 2.; 5. |] ~label:[ "oq_sx" ] ~output_dims:[ 2 ] () in
-      let%op sy = (sx *. 3) + 1 in
-      let comp = Tensor.consume_forward_code sy in
-      let base_root = Context.cpu () in
-      (* Order A: observed sibling first, then unobserved sibling. *)
-      let obs_a, r_obs_a =
-        Context.compile ~name:"oq_sib_obs_a" base_root comp IDX.empty
-          ~requests:[ (sy.value, Tn.Materialize); (sy.value, Tn.Observe) ]
-      in
-      let obs_a = Context.run obs_a r_obs_a in
-      let unobs_a, r_unobs_a =
-        Context.compile ~name:"oq_sib_unobs_a" base_root comp IDX.empty
-          ~requests:[ (sy.value, Tn.Materialize) ]
-      in
-      let unobs_a = Context.run unobs_a r_unobs_a in
-      (* Order B: unobserved sibling first, then observed sibling. *)
-      let base_root_b = Context.cpu () in
-      let unobs_b, r_unobs_b =
-        Context.compile ~name:"oq_sib_unobs_b" base_root_b comp IDX.empty
-          ~requests:[ (sy.value, Tn.Materialize) ]
-      in
-      let unobs_b = Context.run unobs_b r_unobs_b in
-      let obs_b, r_obs_b =
-        Context.compile ~name:"oq_sib_obs_b" base_root_b comp IDX.empty
-          ~requests:[ (sy.value, Tn.Materialize); (sy.value, Tn.Observe) ]
-      in
-      let obs_b = Context.run obs_b r_obs_b in
-      p "strict: sibling isolation in both compile orders"
-        ((match (obs obs_a sy, obs unobs_a sy, obs unobs_b sy, obs obs_b sy) with
-           | Stored, Not_observed, Not_observed, Stored -> true
-           | _ -> false)
-        && Array.equal Float.equal (Context.get_values obs_a sy.value) [| 7.; 16. |]
-        && Array.equal Float.equal (Context.get_values obs_b sy.value) [| 7.; 16. |]);
-      (* Legacy Tnode.set_observable (before or after compile) NEVER authorizes strict reads. *)
-      let lx = TDSL.ndarray [| 4.; 9. |] ~label:[ "oq_lx" ] ~output_dims:[ 2 ] () in
-      let%op ly_pre = lx + 2 in
-      let%op ly_post = lx + 3 in
-      Tn.set_observable ly_pre.value;
-      let c_pre, r_pre =
-        Context.compile ~name:"oq_legacy_pre" (Context.cpu ())
-          (Tensor.consume_forward_code ly_pre)
-          IDX.empty
-          ~requests:[ (ly_pre.value, Tn.Materialize) ]
-      in
-      let c_pre = Context.run c_pre r_pre in
-      let c_post, r_post =
-        Context.compile ~name:"oq_legacy_post" (Context.cpu ())
-          (Tensor.consume_forward_code ly_post)
-          IDX.empty
-          ~requests:[ (ly_post.value, Tn.Materialize) ]
-      in
-      let c_post = Context.run c_post r_post in
-      Tn.set_observable ly_post.value;
-      p "strict: legacy Tnode.set_observable before or after compile does not authorize reads"
-        (match (obs c_pre ly_pre, obs c_post ly_post) with
-        | Not_observed, Not_observed -> true
-        | _ -> false);
-      (* A later read-only or empty Noop compile carrying (tn, Observe) cannot retroactively
-         authorize an unobserved computed node. *)
-      let%op reader_out = sy *. 2 in
-      let ro_ctx, r_ro =
-        Context.compile ~name:"oq_ro_obs" unobs_a
-          (Tensor.consume_forward_code reader_out)
-          IDX.empty
-          ~requests:
-            [
-              (sy.value, Tn.Observe);
-              (reader_out.value, Tn.Materialize);
-              (reader_out.value, Tn.Observe);
-            ]
-      in
-      let ro_ctx = Context.run ro_ctx r_ro in
-      let noop_ctx, r_noop =
-        Context.compile ~name:"oq_noop_obs" unobs_a
-          (Ir.Assignments.with_requests [ (sy.value, Tn.Observe) ] Ir.Assignments.empty_comp)
-          IDX.empty
-      in
-      let noop_ctx = Context.run noop_ctx r_noop in
-      p "strict: read-only compile with Observe does not retroactively authorize sy"
-        ((match obs ro_ctx sy with Not_observed -> true | _ -> false)
-        && Array.equal Float.equal (Context.get_values ro_ctx reader_out.value) [| 14.; 32. |]);
-      p "strict: empty Noop compile with Observe does not retroactively authorize sy"
-        (match obs noop_ctx sy with Not_observed -> true | _ -> false));
-  (* --- Local review fixes: dead-loop write grants nothing; autotune snapshot/restore stays
-     independent of strict_observation_requests without manufacturing grants --- *)
+  (* Structural refusals precede authorization. Only a producing writer can grant observation. *)
+  (let ctx = run ~name:"oq_unobserved" [ (m.value, Materialize) ] in
+   (* Existing contexts: structural/availability verdicts MUST take precedence over Not_observed. *)
+   p "Unobservable_local (root) keeps precedence over Not_observed"
+     (match obs ctx h with Unobservable_local path -> same_path path [ h ] | _ -> false);
+   p "Unobservable_local (path) keeps precedence over Not_observed"
+     (match obs ctx u with Unobservable_local path -> same_path path [ u; h ] | _ -> false);
+   p "Launch_bound keeps precedence over Not_observed"
+     (match obs lctx e with Launch_bound (path, _) -> same_path path [ e ] | _ -> false);
+   p "Slice_view keeps precedence over Not_observed"
+     (match obs sctx s with Slice_view parent -> Tn.equal parent base.value | _ -> false);
+   p "Needs_context keeps precedence over Not_observed"
+     (match obs dctx w3 with Needs_context [ l ] -> Tn.equal l w3.value | _ -> false);
+   p "Not_computed keeps precedence over Not_observed"
+     (match obs ctx fresh with Not_computed -> true | _ -> false);
+   p "Host_init remains readable" (match obs ctx lit with Host_init -> true | _ -> false);
+   (* Unrequested Stored and Recomputable nodes become Not_observed. *)
+   p "unrequested Recomputable v becomes Not_observed"
+     (match obs ctx v with Not_observed -> true | _ -> false);
+   p "unrequested Stored m (Materialize alone) becomes Not_observed"
+     (match obs ctx m with Not_observed -> true | _ -> false);
+   p "observability_tag for Not_observed is <not-observed>"
+     (Option.equal String.equal (Context.observability_tag (obs ctx m)) (Some "<not-observed>"));
+   let not_obs_msg =
+     Option.value_exn ~here:[%here] (Context.explain_observability ctx m.value (obs ctx m))
+   in
+   p "explain_observability names the node and producing-compile Observe remedy"
+     (String.is_substring not_obs_msg
+        ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name m.value))
+     && String.is_substring not_obs_msg ~substring:(Tn.requests_phrase [ Observe ]));
+   let refuses f =
+     match f () with
+     | _ -> false
+     | exception Utils.User_error msg ->
+         String.is_substring msg ~substring:(Tn.requests_phrase [ Observe ])
+   in
+   p "to_host refuses Not_observed stored node" (refuses (fun () -> Context.to_host ctx m.value));
+   p "to_host refuses Not_observed recomputable node"
+     (refuses (fun () -> Context.to_host ctx v.value));
+   p "to_host_all refuses when any node is Not_observed"
+     (refuses (fun () -> Context.to_host_all ctx [ out.value; m.value ]));
+   p "Tensor.print renders <not-observed> non-throwing"
+     (try
+        Tensor.print ~ctx ~with_code:false ~with_grad:false `Inline m;
+        true
+      with _ -> false);
+   (* Sibling compilation in both orders: neither contaminates the other. *)
+   let sx = TDSL.ndarray [| 2.; 5. |] ~label:[ "oq_sx" ] ~output_dims:[ 2 ] () in
+   let%op sy = (sx *. 3) + 1 in
+   let comp = Tensor.consume_forward_code sy in
+   let base_root = Context.cpu () in
+   (* Order A: observed sibling first, then unobserved sibling. *)
+   let obs_a, r_obs_a =
+     Context.compile ~name:"oq_sib_obs_a" base_root comp IDX.empty
+       ~requests:[ (sy.value, Tn.Materialize); (sy.value, Tn.Observe) ]
+   in
+   let obs_a = Context.run obs_a r_obs_a in
+   let unobs_a, r_unobs_a =
+     Context.compile ~name:"oq_sib_unobs_a" base_root comp IDX.empty
+       ~requests:[ (sy.value, Tn.Materialize) ]
+   in
+   let unobs_a = Context.run unobs_a r_unobs_a in
+   (* Order B: unobserved sibling first, then observed sibling. *)
+   let base_root_b = Context.cpu () in
+   let unobs_b, r_unobs_b =
+     Context.compile ~name:"oq_sib_unobs_b" base_root_b comp IDX.empty
+       ~requests:[ (sy.value, Tn.Materialize) ]
+   in
+   let unobs_b = Context.run unobs_b r_unobs_b in
+   let obs_b, r_obs_b =
+     Context.compile ~name:"oq_sib_obs_b" base_root_b comp IDX.empty
+       ~requests:[ (sy.value, Tn.Materialize); (sy.value, Tn.Observe) ]
+   in
+   let obs_b = Context.run obs_b r_obs_b in
+   p "sibling isolation in both compile orders"
+     ((match (obs obs_a sy, obs unobs_a sy, obs unobs_b sy, obs obs_b sy) with
+        | Stored, Not_observed, Not_observed, Stored -> true
+        | _ -> false)
+     && Array.equal Float.equal (Context.get_values obs_a sy.value) [| 7.; 16. |]
+     && Array.equal Float.equal (Context.get_values obs_b sy.value) [| 7.; 16. |]);
+   (* A later read-only or empty Noop compile carrying (tn, Observe) cannot retroactively authorize
+      an unobserved computed node. *)
+   let%op reader_out = sy *. 2 in
+   let ro_ctx, r_ro =
+     Context.compile ~name:"oq_ro_obs" unobs_a
+       (Tensor.consume_forward_code reader_out)
+       IDX.empty
+       ~requests:
+         [
+           (sy.value, Tn.Observe); (reader_out.value, Tn.Materialize); (reader_out.value, Tn.Observe);
+         ]
+   in
+   let ro_ctx = Context.run ro_ctx r_ro in
+   let noop_ctx, r_noop =
+     Context.compile ~name:"oq_noop_obs" unobs_a
+       (Ir.Assignments.with_requests [ (sy.value, Tn.Observe) ] Ir.Assignments.empty_comp)
+       IDX.empty
+   in
+   let noop_ctx = Context.run noop_ctx r_noop in
+   p "read-only compile with Observe does not retroactively authorize sy"
+     ((match obs ro_ctx sy with Not_observed -> true | _ -> false)
+     && Array.equal Float.equal (Context.get_values ro_ctx reader_out.value) [| 14.; 32. |]);
+   p "empty Noop compile with Observe does not retroactively authorize sy"
+     (match obs noop_ctx sy with Not_observed -> true | _ -> false));
+  (* Neither a dead-loop write nor an autotuner restore grants observation. *)
   let open Ll_test in
   let dl_mk = node_factory ~first_id:9200 ~dims:[| 4 |] () in
   let dl_src = dl_mk "dl_src" and dl_buf = dl_mk "dl_buf" in
@@ -315,22 +298,17 @@ let () =
   in
   let dl_after, dl_dead_r = link ~ctx:dl_ctx ~name:"oq_dl_dead" dl_dead_opt in
   let dl_after = Context.run dl_after dl_dead_r in
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      p "strict: a dead-loop write with Observe does not authorize an existing unobserved buffer"
-        (match Context.observability dl_after dl_buf with Not_observed -> true | _ -> false);
-      let snap = Context.snapshot_for_autotune dl_ctx dl_buf in
-      let restored = Context.restore_for_autotune dl_ctx dl_buf snap in
-      p
-        "strict: snapshot_for_autotune reads and restore_for_autotune restores without granting \
-         readback"
-        (Array.equal Float.equal (Ir.Ndarray.retrieve_flat_values snap) [| 6.; 7.; 8.; 9. |]
-        && match Context.observability restored dl_buf with Not_observed -> true | _ -> false);
-      let diag_vals = Context.read_for_diagnostics dl_ctx dl_buf in
-      p "strict: read_for_diagnostics reads an unobserved buffer without granting readback"
-        (Array.equal Float.equal diag_vals [| 6.; 7.; 8.; 9. |]
-        && match Context.observability dl_ctx dl_buf with Not_observed -> true | _ -> false));
+  (p "a dead-loop write with Observe does not authorize an existing unobserved buffer"
+     (match Context.observability dl_after dl_buf with Not_observed -> true | _ -> false);
+   let snap = Context.snapshot_for_autotune dl_ctx dl_buf in
+   let restored = Context.restore_for_autotune dl_ctx dl_buf snap in
+   p "snapshot_for_autotune reads and restore_for_autotune restores without granting readback"
+     (Array.equal Float.equal (Ir.Ndarray.retrieve_flat_values snap) [| 6.; 7.; 8.; 9. |]
+     && match Context.observability restored dl_buf with Not_observed -> true | _ -> false);
+   let diag_vals = Context.read_for_diagnostics dl_ctx dl_buf in
+   p "read_for_diagnostics reads an unobserved buffer without granting readback"
+     (Array.equal Float.equal diag_vals [| 6.; 7.; 8.; 9. |]
+     && match Context.observability dl_ctx dl_buf with Not_observed -> true | _ -> false));
   (* Padded-intermediate diagnostic readback and replay control: [read_for_diagnostics] must strip
      physical padding margins just like [get_values], so feeding its result back through
      [Context.set_values] (as [Bench_seed_parity.replayed_reference] does) preserves every logical
@@ -367,29 +345,18 @@ let () =
   let replay_ctx, replay_r =
     Context.compile ~name:"oq_pad_replay" pad_ctx pad_copy_comp IDX.empty
   in
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      p "premise: padded conv input intermediate has non-empty physical padding and is Not_observed"
-        (Option.is_some (Tn.get_padding pad_mid.value)
-        &&
-        match Context.observability pad_ctx pad_mid.value with
-        | Not_observed -> true
-        | _ -> false);
-      let diag_pad = Context.read_for_diagnostics pad_ctx pad_mid.value in
-      p "strict: read_for_diagnostics returns unpadded logical values without granting readback"
-        (Array.equal Float.equal diag_pad want_pad
-        &&
-        match Context.observability pad_ctx pad_mid.value with
-        | Not_observed -> true
-        | _ -> false);
-      let replay_ctx = Context.set_values replay_ctx pad_mid.value (Array.create ~len:9 (-999.)) in
-      let replay_ctx = Context.set_values replay_ctx pad_mid.value diag_pad in
-      let replay_ctx = Context.run replay_ctx replay_r in
-      p
-        "strict: replaying read_for_diagnostics values through Context.set_values preserves \
-         interior"
-        (Array.equal Float.equal (Context.get_values replay_ctx pad_copy.value) want_replay));
+  (p "premise: padded conv input intermediate has non-empty physical padding and is Not_observed"
+     (Option.is_some (Tn.get_padding pad_mid.value)
+     && match Context.observability pad_ctx pad_mid.value with Not_observed -> true | _ -> false);
+   let diag_pad = Context.read_for_diagnostics pad_ctx pad_mid.value in
+   p "read_for_diagnostics returns unpadded logical values without granting readback"
+     (Array.equal Float.equal diag_pad want_pad
+     && match Context.observability pad_ctx pad_mid.value with Not_observed -> true | _ -> false);
+   let replay_ctx = Context.set_values replay_ctx pad_mid.value (Array.create ~len:9 (-999.)) in
+   let replay_ctx = Context.set_values replay_ctx pad_mid.value diag_pad in
+   let replay_ctx = Context.run replay_ctx replay_r in
+   p "replaying read_for_diagnostics values through Context.set_values preserves interior"
+     (Array.equal Float.equal (Context.get_values replay_ctx pad_copy.value) want_replay));
   (* A scheduled transform that drops a writer kernel via [Scheduled.cut] must not grant [Observe]
      to an existing unobserved buffer from pre-transform [lowered.llc] writes. *)
   let tw_x_in = TDSL.ndarray [| 2.; 3. |] ~label:[ "oq_tw_in" ] ~output_dims:[ 2 ] () in
@@ -426,44 +393,13 @@ let () =
       ~requests:[ (tw_x.value, Tn.Observe); (tw_y.value, Tn.Materialize); (tw_y.value, Tn.Observe) ]
   in
   let tw_after = Context.run tw_after tw_cut_r in
-  Utils.with_stated_config
-    [ ("strict_observation_requests", "true") ]
-    (fun () ->
-      p "strict: surviving kernel output tw_y is Stored and reads back expected values"
-        ((match obs tw_after tw_y with Stored -> true | _ -> false)
-        && Array.equal Float.equal (Context.get_values tw_after tw_y.value) [| 10.; 15. |]);
-      p
-        "strict: a writer dropped by kernels_transform + Scheduled.cut does not authorize existing \
-         unobserved tw_x"
-        (match obs tw_after tw_x with Not_observed -> true | _ -> false));
-  (* --- Execution neutrality of strict_observation_requests --- *)
-  let module SC = Ir.Schedule_cache in
-  let nx = TDSL.ndarray [| 1.5; 2.5 |] ~label:[ "oq_nx" ] ~output_dims:[ 2 ] () in
-  let%op ny = (nx *. 4) + 1 in
-  let ncomp =
-    Ir.Assignments.with_requests
-      [ (ny.value, Tn.Materialize); (ny.value, Tn.Observe) ]
-      (Tensor.consume_forward_code ny)
-  in
-  let compile_with strict =
-    Utils.with_stated_config
-      [ ("strict_observation_requests", Bool.to_string strict) ]
-      (fun () ->
-        let root = Context.cpu () in
-        let l = Context.lower ~name:("oq_neutral_" ^ Bool.to_string strict) root ncomp IDX.empty in
-        let opt = Context.lowered l in
-        let ctx, r = Context.link (Context.compile_lowered root l) in
-        let ctx = Context.run ctx r in
-        ( SC.digest (SC.canonicalize_source ~lineage:(Context.placements root) opt),
-          SC.digest (SC.canonicalize opt),
-          Sexp.to_string (Tn.Placements.sexp_of_open_ (Context.placements ctx)),
-          Context.get_values ctx ny.value ))
-  in
-  let s_off, c_off, p_off, v_off = compile_with false in
-  let s_on, c_on, p_on, v_on = compile_with true in
-  p "strict_observation_requests is execution-neutral for authorized programs"
-    (String.equal s_off s_on && String.equal c_off c_on && String.equal p_off p_on
-    && Array.equal Float.equal v_off v_on)
+  p "surviving kernel output tw_y is Stored and reads back expected values"
+    ((match obs tw_after tw_y with Stored -> true | _ -> false)
+    && Array.equal Float.equal (Context.get_values tw_after tw_y.value) [| 10.; 15. |]);
+  p
+    "a writer dropped by kernels_transform + Scheduled.cut does not authorize existing unobserved \
+     tw_x"
+    (match obs tw_after tw_x with Not_observed -> true | _ -> false)
 
 (* --- The replay filter, on hand-built code --- *)
 let () =
@@ -500,26 +436,34 @@ let () =
    runs on one cc device and on a multidev_cc pair. *)
 let () =
   let merge_leg ~tag make_ctx =
-    let%op mt = [ 1.; 2. ] + [ 10.; 20. ] in
-    let%op mv = [ 0.; 0. ] + [ 0.; 0. ] in
-    let%op mo = [ 0.; 0. ] + [ 0.; 0. ] in
-    let src = Train.forward_once (make_ctx ()) mt in
-    let dst = Train.forward_once (make_ctx ()) mt in
-    let dst = Context.copy ~into_merge_buffer:Copy ~src ~dst mt.Tensor.value in
-    let consumer =
-      [%cd
-        mv =: mt.merge;
-        mo =: mv + mv]
+    let run suffix requests =
+      let%op mt = [ 1.; 2. ] + [ 10.; 20. ] in
+      let%op mv = [ 0.; 0. ] + [ 0.; 0. ] in
+      let%op mo = [ 0.; 0. ] + [ 0.; 0. ] in
+      let src = Train.forward_once (make_ctx ()) mt in
+      let dst = Train.forward_once (make_ctx ()) mt in
+      let dst = Context.copy ~into_merge_buffer:Copy ~src ~dst mt.Tensor.value in
+      let consumer =
+        [%cd
+          mv =: mt.merge;
+          mo =: mv + mv]
+      in
+      let consumer =
+        {
+          consumer with
+          asgns = Ir.Assignments.Block_comment ("oq_merge_" ^ tag ^ suffix, consumer.asgns);
+        }
+      in
+      let ctx, routine =
+        Context.compile
+          ~requests:
+            ((mo.value, Materialize) :: (mo.value, Observe)
+            :: List.map requests ~f:(fun r -> (mv.value, r)))
+          dst consumer IDX.empty
+      in
+      (Context.run ctx routine, mv, mo)
     in
-    let consumer =
-      { consumer with asgns = Ir.Assignments.Block_comment ("oq_merge_" ^ tag, consumer.asgns) }
-    in
-    let ctx, routine =
-      Context.compile
-        ~requests:[ (mo.value, Materialize); (mo.value, Observe) ]
-        dst consumer IDX.empty
-    in
-    let ctx = Context.run ctx routine in
+    let ctx, mv, mo = run "" [] in
     p (tag ^ ": the merge reader mv is virtual") (is_mode Tn.Virtual ctx mv);
     p
       (tag ^ ": the consumer read the transferred values")
@@ -527,13 +471,15 @@ let () =
     p
       (tag ^ ": mv, whose stored computation reads a merge buffer, is unobservable")
       (match obs ctx mv with Unobservable_merge path -> same_path path [ mv ] | _ -> false);
-    Utils.with_stated_config
-      [ ("strict_observation_requests", "true") ]
-      (fun () ->
-        p
-          (tag ^ ": strict mode preserves Unobservable_merge precedence over Not_observed")
-          (match obs ctx mv with Unobservable_merge path -> same_path path [ mv ] | _ -> false));
-    show ctx (tag ^ " mv") mv
+    show ctx (tag ^ " mv") mv;
+    let stored, hidden, _ = run "_stored" [ Materialize ] in
+    p
+      (tag ^ ": storage alone does not authorize the merge reader")
+      (match obs stored hidden with Not_observed -> true | _ -> false);
+    let stored, visible, _ = run "_observed" [ Materialize; Observe ] in
+    p
+      (tag ^ ": an observed snapshot preserves the transferred values")
+      (Array.equal Float.equal (Context.get_values stored visible.value) [| 11.; 22. |])
   in
   merge_leg ~tag:"cc" (fun () -> Context.cpu ());
   merge_leg ~tag:"multidev_cc" (fun () -> Context.cpu ~threads:2 ())

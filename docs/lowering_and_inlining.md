@@ -589,9 +589,9 @@ This is deliberate: **at the arrayjit level, the recompute-vs-materialize semant
 computation is not fixed** — a placement decision selects which reading executes, and both are
 legal. Users control the choice with two knobs:
 
-- **Memory-mode intent**: declaring the node materialized (`Tnode.update_memory_mode`, or
-  `Train.set_materialized` at the framework level) pins the snapshot reading — the value is
-  computed and stored where the deferring routine runs.
+- **Producer requests**. Passing `~requests:[ (tn, Materialize) ]` to the producing compile
+  pins the snapshot reading. Add `(tn, Observe)` for host readback. With only `Observe`, a
+  virtual node can be recomputed on demand from the current inputs.
 - **Routine boundaries**: routine execution is manual, so the schedule decides what a deferred
   read observes — keep leaf writes out of the window between the deferring routine and the
   consuming read (or place them there on purpose, for incremental-update flows that *want* the
@@ -690,8 +690,8 @@ behavior is **retained**, not changed:
   151/152) is accepted: such a node has no surviving materialized reader after inlining, so dropping
   its write is correct. (The deeper question of whether a not-yet-decided node could ever have its
   *needed* computation discarded was explicitly out of scope for this audit.)
-- The `Get` arm's `TODO(#296)` was resolved by keeping `update_memory_mode … Never_virtual 17` rather
-  than converting it to an `assert`: a `Get` can reach cleanup before its target's mode is finalized,
+- The `Get` arm's `TODO(#296)` was resolved by retaining the `Never_virtual` update at site 17.
+  A `Get` can reach cleanup before its target's mode is finalized,
   because cleanup is itself the phase that commits surviving reads. Converting to an assert is not
   guaranteed safe, so the conservative `update` is retained.
 - The `Declare_local` arm (`Non_virtual 19`) and the `Get_dynamic` arms in pre-rewrite passes are

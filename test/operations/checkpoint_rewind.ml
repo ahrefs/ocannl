@@ -2,11 +2,11 @@
    snapshots the open frontier, [Tensor.rewind] puts it back and discards what the window created.
 
    The oracles are independent of the snapshot code: what a test can see of the tensors it holds
-   (their rows, precision cells, memory-mode intents, ownership and root status), whether a capture
-   reference made before the checkpoint takes a new solution, whether the window's tensors are
-   refused, and -- the behavioural one -- whether the same valid suffix closes to the same dims as
-   in a control session that never took the detour (and, for one fixed scenario, computes the same
-   values as a FRESH process). Each restore category is then omitted in turn
+   (their rows, precision cells, node kinds, ownership and root status), whether a capture reference
+   made before the checkpoint takes a new solution, whether the window's tensors are refused, and --
+   the behavioural one -- whether the same valid suffix closes to the same dims as in a control
+   session that never took the detour (and, for one fixed scenario, computes the same values as a
+   FRESH process). Each restore category is then omitted in turn
    ([Tensor.For_testing.rewind_omitting]): one of those oracles must fail, or the category is
    restoring nothing the oracles see. For a step's projections, which only a closure writes, the
    oracle is the dims they iterate, after a closure that fails having published some
@@ -77,14 +77,7 @@ let build_prefix rng =
   { x; y; r; r_sym; sym; held = [ x; w; y ] @ extra }
 
 (* What the test sees of a tensor it holds, without forcing anything. *)
-type seen = {
-  rows : string;
-  prec : Tn.delayed_prec;
-  intent : (Tn.memory_mode * Tn.provenance) option;
-  kind : Tn.kind;
-  observable : bool;
-  roots : bool * bool;
-}
+type seen = { rows : string; prec : Tn.delayed_prec; kind : Tn.kind; roots : bool * bool }
 
 let see (t : Tensor.t) =
   let sh = t.shape in
@@ -93,16 +86,12 @@ let see (t : Tensor.t) =
       String.concat ~sep:" | "
         (List.map [ sh.batch; sh.input; sh.output ] ~f:(fun r -> Sexp.to_string (Row.sexp_of_t r)));
     prec = Tn.Prec_cell.get t.value.delayed_prec_unsafe;
-    intent = Tn.declared_mode t.value;
     kind = Tn.kind t.value;
-    observable = t.value.observable;
     roots = (Tensor.is_fwd_root t, Tensor.is_bprop_root t);
   }
 
 let same_seen a b =
-  String.equal a.rows b.rows && phys_equal a.prec b.prec && Poly.equal a.intent b.intent
-  && Tn.equal_kind a.kind b.kind
-  && Bool.equal a.observable b.observable
+  String.equal a.rows b.rows && phys_equal a.prec b.prec && Tn.equal_kind a.kind b.kind
   && Poly.equal a.roots b.roots
 
 (* The window: writes to every kind of frontier object, then optionally fails. Returns the tensors
@@ -118,7 +107,6 @@ let detour pre ~m ~fail =
      Shape.set_dim pre.r 5;
      (* A role claim on the symbol (Row's pending roles) and a symbolic solution. *)
      Shape.set_sym_dim pre.r_sym pre.sym;
-     Train.set_materialized pre.y.value;
      (* Mutate the computed [pre.y], not the [term_init] literal [pre.x]: under a small
         [limit_constant_fill_size], [pre.x]'s precision is fixed by its host data at creation. *)
      Tn.update_prec pre.y.value Ir.Ops.half;
@@ -637,12 +625,10 @@ let kind_lifetime () =
   in
   let ck = Tensor.checkpoint () in
   let old_kind = Tn.kind tn and old_mode = Tn.declared_mode tn in
-  Train.set_materialized tn;
-  let materialized = Tn.declared_mode tn in
   let param = Tensor.param ~t:reuse "ck_kind" () in
   p "parameter promotion keeps the node and drops literal constancy"
     (phys_equal tn param.value
-    && Poly.equal (Tn.declared_mode tn) materialized
+    && Ir.Schedule.settled_on_device Tn.Placements.empty tn
     && Tn.equal_kind (Tn.kind tn) Parameter
     && not (Tn.known_host_constant tn));
   Tensor.rewind ck;
@@ -655,11 +641,10 @@ let kind_lifetime () =
          ~substrings:[ "gh-ocannl-2021" ]);
   let open_value = NTDSL.term ~output_dims:[ 1 ] () in
   let v = open_value.value in
-  Tn.update_memory_mode v Never_virtual (Site "99:test-setup");
   let stale = Tn.snapshot_open v in
   Tn.promote_to_parameter v;
   Tn.promote_to_parameter v;
-  p "open promotion supersedes a constraint and is idempotent"
+  p "open promotion settles on device and is idempotent"
     (Ir.Schedule.settled_on_device Tn.Placements.empty v && Tn.equal_kind (Tn.kind v) Parameter);
   Shape.finish_inference ();
   let fixed f = match f () with () -> false | exception Invalid_argument _ -> true in

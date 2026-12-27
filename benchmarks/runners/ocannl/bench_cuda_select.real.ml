@@ -69,8 +69,8 @@ let pointwise ~elements ~node kind =
   let code =
     loop_n ~axis:LL.Grid group (elements / block) (loop_n ~axis:LL.Workgroup lane block body)
   in
-  List.iter materialized ~f:materialize;
-  let segment = optimize ~name code in
+  let requests = List.concat_map materialized ~f:stored in
+  let segment = optimize ~requests ~name code in
   let fixture ~dense () =
     let take i =
       let one_per_warp = i % 32 = ((i / 32 * 13) + 7) % 32 in

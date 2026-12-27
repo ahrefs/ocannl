@@ -15,11 +15,11 @@ saliency grad placement: Virt/151:cleanup-dropped-zero-out; in context: false; o
 saliency grad (expect 6*sal = 24 30): 24.00 30.00
 saliency grad equals 6*sal: true
 === 5. Strict observation on virtual grads, inert param backprop, and zero-first ===
-strict raw split: virtual param grad is Recomputable: true
-strict raw split: virtual param grad reads back exact sxin: true
+raw split: virtual param grad is Recomputable: true
+raw split: virtual param grad reads back exact sxin: true
 zero-first: gradient after 1 of 2 accum steps equals 0.5 * zxin: true
 zero-first: scalar gradient after 1 of 2 accum steps equals 0.5 * zxs: true
-zero-first: vector and scalar gradients are Stored under strict mode: true
+zero-first: vector and scalar gradients are Stored: true
 zero-first: accumulated gradient after 2 steps equals zxin: true
 zero-first: scalar accumulated gradient after 2 steps equals zxs: true
 zero-first window 2: reset clears nonzero vector gradient to 0: true
@@ -27,5 +27,5 @@ zero-first window 2: reset clears nonzero scalar gradient to 0: true
 zero-first window 2: step 1 equals fresh 0.5 * zxin (not stale sum): true
 zero-first window 2: scalar step 1 equals fresh 0.5 * zxs (not stale sum): true
 zero-first: explicit Require_virtual keeps standalone scalar gradient Virtual: true
-strict backprop-only: inert parameter grad carries Observe from assemble_backprop: true
-strict backprop-only: parameter grad equals bxin: true
+backprop-only: inert parameter grad carries Observe from assemble_backprop: true
+backprop-only: parameter grad equals bxin: true

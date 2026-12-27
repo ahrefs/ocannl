@@ -55,9 +55,8 @@ a rebound Train module confers nothing: true
 a literal Materialize request on update_once establishes stored gradient data: true
 Observe alone cannot establish stored gradient data: true
 a computed request tail confers nothing: true
-a gradient materialized before update_once is an executed reference: true
 a gradient not materialized first confers nothing: true
-a gradient materialized only after the run confers nothing: true
+a later update request confers nothing: true
 another node's materialization confers nothing: true
 a materialized node whose name was rebound since confers nothing: true
 a local wrapper reading its own forward_once tensor is an executed reference: true

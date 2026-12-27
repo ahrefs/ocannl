@@ -430,7 +430,7 @@ let siblings ~copy_first =
   in
   p
     (label "slice resolution leaves the shared parent undeclared")
-    (Option.is_none parent.memory_mode_intent);
+    (Tn.equal_kind (Tn.kind parent) Computed && Option.is_none (Tn.declared_mode parent));
   p
     (label "only the view inherits the parent and batch index")
     (Option.exists (Context.slice_alias a slice) ~f:(fun (p, i) ->
@@ -584,12 +584,11 @@ let () =
         (Option.is_some (Context.slice_alias child view.Tensor.value)))
 
 (* Slice request isolation and backing-storage redirection (ahrefs/ocannl#1000 Slice 9): 1.
-   Raw-compiled parent sealed Virtual WITHOUT Train.set_virtual -> Train.to_routine on slice takes
-   copy fallback, leaves parent Virtual, guesses no parent Materialize, and slice reads Stored under
-   strict_observation_requests=true. 2. Parent requested Inline or Require_virtual forces copy
-   fallback; a data-backed view writer becoming a copy is still refused. 3. Confirmed alias view
-   redirects Observe/Materialize to backing parent, authorizing strict readback of the backing
-   parent without allocating a slice buffer. *)
+   Raw-compiled parent sealed Virtual passes through Train.to_routine on a slice using copy
+   fallback, leaves parent Virtual, guesses no parent Materialize, and slice reads Stored. 2. Parent
+   requested Inline or Require_virtual forces copy fallback; a data-backed view writer becoming a
+   copy is still refused. 3. Confirmed alias view redirects Observe/Materialize to backing parent,
+   authorizing readback of the backing parent without allocating a slice buffer. *)
 let () =
   case "slice request isolation and redirection" (fun () ->
       Tensor.unsafe_reinitialize ();
@@ -603,13 +602,13 @@ let () =
       let slice_comp =
         { slice_comp with asgns = Asgns.Block_comment ("sri_slice", slice_comp.asgns) }
       in
-      (* 1. Compile producer raw (no set_virtual) -> parent seals Virtual. *)
+      (* The raw producer leaves the parent free to inline. *)
       let ctx, prod_r =
         Context.compile ~name:"sri_raw_prod" (Context.auto ()) prod_comp IDX.empty
           ~requests:[ (consumed.Tensor.value, Tn.Materialize); (consumed.Tensor.value, Tn.Observe) ]
       in
       let ctx = Context.run ctx prod_r in
-      p "raw-compiled parent seals Virtual without Train.set_virtual"
+      p "raw-compiled parent seals Virtual without an explicit request"
         (Tn.Placements.known_virtual (Context.placements ctx) parent.Tensor.value);
       let ctx, slice_r = Train.to_routine ctx bindings slice_comp in
       set_binding_if_present slice_r idx 2;
@@ -619,16 +618,13 @@ let () =
         && Context.mem ctx slice.Tensor.value
         && Tn.Placements.known_virtual (Context.placements ctx) parent.Tensor.value
         && not (Context.mem ctx parent.Tensor.value));
-      Utils.with_stated_config
-        [ ("strict_observation_requests", "true") ]
-        (fun () ->
-          p "copying slice reads Stored under strict mode with exact values"
-            ((match Context.observability ctx slice.Tensor.value with
-               | Context.Stored -> true
-               | _ -> false)
-            && Array.equal Float.equal
-                 (Context.get_values ctx slice.Tensor.value)
-                 (expected_row ~offset:0. 2)));
+      p "copying slice reads Stored with exact values"
+        ((match Context.observability ctx slice.Tensor.value with
+           | Context.Stored -> true
+           | _ -> false)
+        && Array.equal Float.equal
+             (Context.get_values ctx slice.Tensor.value)
+             (expected_row ~offset:0. 2));
       (* 2. Parent requested Inline or Require_virtual forces copy fallback, and writer is
          refused. *)
       let check_parent_req ~tag req =
@@ -687,18 +683,13 @@ let () =
         (Option.is_some (Context.slice_alias ctx view.Tensor.value)
         && (not (Context.mem ctx view.Tensor.value))
         && Context.mem ctx parent.Tensor.value);
-      Utils.with_stated_config
-        [ ("strict_observation_requests", "true") ]
-        (fun () ->
-          p
-            "redirected Observe authorizes strict readback of backing parent while view stays \
-             Slice_view"
-            ((match Context.observability ctx view.Tensor.value with
-               | Context.Slice_view ptn -> Tn.equal ptn parent.Tensor.value
-               | _ -> false)
-            && (match Context.observability ctx parent.Tensor.value with
-              | Context.Stored -> true
-              | _ -> false)
-            && Array.equal Float.equal
-                 (Context.get_values ctx parent.Tensor.value)
-                 (Array.concat (List.init batches ~f:(expected_row ~offset:0.))))))
+      p "redirected Observe authorizes readback of backing parent while view stays Slice_view"
+        ((match Context.observability ctx view.Tensor.value with
+           | Context.Slice_view ptn -> Tn.equal ptn parent.Tensor.value
+           | _ -> false)
+        && (match Context.observability ctx parent.Tensor.value with
+          | Context.Stored -> true
+          | _ -> false)
+        && Array.equal Float.equal
+             (Context.get_values ctx parent.Tensor.value)
+             (Array.concat (List.init batches ~f:(expected_row ~offset:0.)))))

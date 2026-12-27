@@ -26,8 +26,7 @@ let check_products label products want =
   p_all2 label want (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
 let run () =
   let t = build () in
-  Train.set_materialized t.Tensor.value;
-  let ctx, routine = Context.compile (Context.auto ()) program () in
+  let ctx, routine = Context.compile ~requests:[(t.Tensor.value, Materialize); (t.Tensor.value, Observe)] (Context.auto ()) program () in
   let ctx = Context.run ctx routine in
   let got = Context.get_values ctx t.Tensor.value in
   Context.release ctx;
@@ -112,8 +111,7 @@ let run_cases =
       {ocaml|
 let () =
   let t = build () in
-  Train.set_materialized t.Tensor.value;
-  let ctx, routine = Context.compile (Context.auto ()) program () in
+  let ctx, routine = Context.compile ~requests:[(t.Tensor.value, Materialize); (t.Tensor.value, Observe)] (Context.auto ()) program () in
   let ctx = Context.run ctx routine in
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},
@@ -141,8 +139,7 @@ let () =
       {ocaml|
 let () =
   let t = build () in
-  Ll_test.virtualize t.Tensor.value;
-  let ctx, routine = Context.compile (Context.auto ()) program () in
+  let ctx, routine = Context.compile ~requests:[(t.Tensor.value, Require_virtual); (t.Tensor.value, Observe)] (Context.auto ()) program () in
   let ctx = Context.run ctx routine in
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},
@@ -152,7 +149,7 @@ let () =
 let () =
   let t = build () in
   let ctx, routine = Context.compile (Context.auto ()) program () in
-  Train.set_materialized t.Tensor.value;
+  let _ = Context.compile ~requests:[(t.Tensor.value, Materialize); (t.Tensor.value, Observe)] (Context.auto ()) program () in
   let ctx = Context.run ctx routine in
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},
@@ -161,8 +158,7 @@ let () =
       {ocaml|
 let () =
   let t = build () in
-  Train.set_materialized t.Tensor.value;
-  let ctx, routine = Context.compile (Context.auto ()) program () in
+  let ctx, routine = Context.compile ~requests:[(t.Tensor.value, Materialize); (t.Tensor.value, Observe)] (Context.auto ()) program () in
   let ctx = Context.run ctx routine in
   let t = build () in
   check_reference (Context.get_values ctx t.Tensor.value)
@@ -194,7 +190,7 @@ let () =
   let t = build () in
   let ctx = Context.auto () in
   let lowering = Context.lower ctx program () in
-  Train.set_materialized t.Tensor.value;
+  let _ = Context.compile ~requests:[(t.Tensor.value, Materialize); (t.Tensor.value, Observe)] (Context.auto ()) program () in
   let ctx, routine = Context.link (Context.compile_lowered ctx (Context.rebase_lowering ~base:(Context.lowered lowering) lowering)) in
   let ctx = Context.run ctx routine in
   check_reference (Context.get_values ctx t.Tensor.value)
@@ -515,7 +511,6 @@ let () =
         (before ^ "  let ctx = Train.update_once " ^ requests ^ " (Context.auto ()) t in\n" ^ after
        ^ "  p_all2 \"reference\" (Context.get_values ctx (grad_of t))")
   in
-  let gradient = gradient_call ~requests:"" in
   let requested requests =
     Scan.uncovered (gradient_call ~requests:("~requests:" ^ requests) ~before:"" ~after:"")
   in
@@ -523,19 +518,22 @@ let () =
     (requested "[ (grad_of t, Observe); (grad_of t, Materialize) ]" = 0);
   p "Observe alone cannot establish stored gradient data" (requested "[ (grad_of t, Observe) ]" = 1);
   p "a computed request tail confers nothing" (requested "((grad_of t, Materialize) :: rest)" = 1);
-  p "a gradient materialized before update_once is an executed reference"
-    (Scan.uncovered (gradient ~before:"  Train.set_materialized (grad_of t);\n" ~after:"") = 0);
   p "a gradient not materialized first confers nothing"
-    (Scan.uncovered (gradient ~before:"" ~after:"") = 1);
-  p "a gradient materialized only after the run confers nothing"
-    (Scan.uncovered (gradient ~before:"" ~after:"  Train.set_materialized (grad_of t);\n") = 1);
+    (Scan.uncovered (gradient_call ~requests:"" ~before:"" ~after:"") = 1);
+  p "a later update request confers nothing"
+    (Scan.uncovered
+       (gradient_call ~requests:"" ~before:""
+          ~after:"  let _ = Train.update_once ~requests:[(grad_of t, Materialize)] ctx t in\n")
+    = 1);
   p "another node's materialization confers nothing"
     (Scan.uncovered
-       (gradient ~before:"  let u = build () in\n  Train.set_materialized (grad_of u);\n" ~after:"")
+       (gradient_call ~before:"  let u = build () in\n"
+          ~requests:"~requests:[(grad_of u, Materialize)]" ~after:"")
     = 1);
   p "a materialized node whose name was rebound since confers nothing"
     (Scan.uncovered
-       (gradient ~before:"  Train.set_materialized (grad_of t);\n  let t = build () in\n" ~after:"")
+       (gradient_call ~requests:"~requests:[(grad_of t, Materialize)]" ~before:""
+          ~after:"  let t = build () in\n")
     = 1);
   let values_wrapper =
     once_variant

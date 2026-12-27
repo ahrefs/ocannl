@@ -1,3 +1,8 @@
+private_moment is discovered as carried state: true
+save refuses the unobserved moment by name and gives the Observe remedy: true
+saved_moment is discovered as carried state: true
+the second step changes the observed moment: true
+restore recovers the observed moment from the first step: true
 the GPU training step spans multiple kernel segments: true
 the training state carries a momentum buffer for every parameter beyond the parameters: true
 the interrupted run stops mid-epoch: true

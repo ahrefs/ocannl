@@ -1836,7 +1836,7 @@ let () =
    [Prefix_scan] has no [optimize_ctx]: (a) a split [Train.forward_once] followed by
    [Train.update_once] on [cummax_of] needs [P]'s deferred virtual definition for [einmax1]'s
    backward equality gate; (b) an inherited computation reading [P] (placed [On_device] or [Local]
-   by an earlier routine while [P.memory_mode_intent = None]) needs [P]'s write to survive in the
+   by an earlier routine while [Tn.declared_mode P = None]) needs [P]'s write to survive in the
    rewritten routine. *)
 
 let () =

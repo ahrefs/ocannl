@@ -407,10 +407,12 @@ let () =
     let _, reference =
       execute_fp8
         ~name:("ncgr_guarded_fp8_" ^ label ^ "_reference")
-        ~raw:source ~out ~initial source
+        ~raw:source ~out ~requests:(Ll_test.stored out) ~initial source
     in
     let _, actual =
-      execute_fp8 ~name:("ncgr_guarded_fp8_" ^ label ^ "_sunk") ~raw:source ~out ~initial sunk
+      execute_fp8
+        ~name:("ncgr_guarded_fp8_" ^ label ^ "_sunk")
+        ~raw:source ~out ~requests:(Ll_test.stored out) ~initial sunk
     in
     let fmt_bytes bs =
       Array.to_list bs |> List.map ~f:(Printf.sprintf "0x%02x") |> String.concat ~sep:" "
@@ -493,7 +495,7 @@ let () =
          segments (8.0 + 1.0 = 9.0 ties to even 8.0), while single-rounding across all 4 steps
          produces [10.0 (0x49)], and untouched [0x7c]/[0x7d] stay intact. *)
       let run_fp8 ~name ~raw ~out ~initial ?sched code =
-        snd (execute_fp8 ~name ~raw ~out ~initial ?sched code)
+        snd (execute_fp8 ~name ~raw ~out ~requests:(Ll_test.stored out) ~initial ?sched code)
       in
       let d = sym () and i = sym () in
       let out = node_factory ~prec:Ir.Ops.fp8 ~first_id:24795 ~dims:[| 3 |] () "ncgr_fp8_wide" in

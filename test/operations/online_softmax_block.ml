@@ -1523,7 +1523,9 @@ let () =
     let folded = Ir.Rewrites.apply raw in
     let protected =
       Ir.Rewrites.apply
-        ~intent_root:(Ir.Online_softmax_core.default_intent_root ~is_alias_parent:(Tn.equal tn))
+        ~intent_root:(fun node ->
+          if Tn.equal tn node then Some (node, Ir.Online_softmax_core.Slice_parent)
+          else Ir.Online_softmax_core.intent_root_of_placements Tn.Placements.empty node)
         raw
     in
     p
