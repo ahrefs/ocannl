@@ -430,7 +430,7 @@ let siblings ~copy_first =
   in
   p
     (label "slice resolution leaves the shared parent undeclared")
-    (Option.is_none parent.memory_mode_intent);
+    (Tn.equal_kind (Tn.kind parent) Computed && Option.is_none (Tn.declared_mode parent));
   p
     (label "only the view inherits the parent and batch index")
     (Option.exists (Context.slice_alias a slice) ~f:(fun (p, i) ->
@@ -602,13 +602,13 @@ let () =
       let slice_comp =
         { slice_comp with asgns = Asgns.Block_comment ("sri_slice", slice_comp.asgns) }
       in
-      (* 1. Compile producer raw (no set_virtual) -> parent seals Virtual. *)
+      (* The raw producer leaves the parent free to inline. *)
       let ctx, prod_r =
         Context.compile ~name:"sri_raw_prod" (Context.auto ()) prod_comp IDX.empty
           ~requests:[ (consumed.Tensor.value, Tn.Materialize); (consumed.Tensor.value, Tn.Observe) ]
       in
       let ctx = Context.run ctx prod_r in
-      p "raw-compiled parent seals Virtual without Train.set_virtual"
+      p "raw-compiled parent seals Virtual without an explicit request"
         (Tn.Placements.known_virtual (Context.placements ctx) parent.Tensor.value);
       let ctx, slice_r = Train.to_routine ctx bindings slice_comp in
       set_binding_if_present slice_r idx 2;

@@ -280,27 +280,26 @@ let () =
     (compile ~compiler ~include_dirs
        (prelude
       ^ "let read_tn (tn : tnode) =\n\
-        \  tn.id >= 0 && tn.uid >= 0 && tn.observable && Ir.Tnode.known_host_constant tn\n\
-        \  && tn.zero_valid && Option.is_none tn.memory_mode_intent\n\
+        \  tn.id >= 0 && tn.uid >= 0 && Ir.Tnode.known_host_constant tn\n\
+        \  && tn.zero_valid\n\
         \  && Option.is_none tn.slice_of && Option.is_none tn.code_name\n\
-         let match_tn (tn : tnode) = match tn with { observable; bounds = _; kind_cell = _; _ } -> \
-         observable\n\
+         let match_tn (tn : tnode) = match tn with { zero_valid; bounds = _; kind_cell = _; _ } -> \
+         zero_valid\n\
          let mutate_tn (tn : tnode) =\n\
         \  Ir.Tnode.register_before_accessibility_snapshot (fun () -> ())\n"));
-  List.iter
-    [
-      "bounds";
-      "memory_mode_intent";
-      "observable";
-      "kind_cell";
-      "zero_valid";
-      "slice_of";
-      "code_name";
-    ] ~f:(fun field ->
+  List.iter [ "bounds"; "kind_cell"; "zero_valid"; "slice_of"; "code_name" ] ~f:(fun field ->
       rejected
         (Printf.sprintf "assigning a tensor node's %s is rejected as a private-type write" field)
         (Printf.sprintf "let write (tn : tnode) = tn.%s <- tn.%s\n" field field)
         (private_write field));
+  List.iter
+    [ ("memory mode intent", "None"); ("observable", "true") ]
+    ~f:(fun (label, rhs) ->
+      let field = String.tr label ~target:' ' ~replacement:'_' in
+      rejected ~anywhere:true
+        ("a tensor node has no " ^ label ^ " field to write")
+        (Printf.sprintf "let write (tn : tnode) = tn.Ir.Tnode.%s <- %s\n" field rhs)
+        [ "Unbound"; "record"; "field"; "Ir"; "Tnode"; field ]);
   rejected ~anywhere:true "writing an element of a tensor node's dimensions is rejected"
     "let write (tn : tnode) = (Lazy.force tn.dims).(0) <- 9\n" [ "Indexing"; "Dims"; "t" ];
   rejected "a record update of a tensor node is rejected as a private-type construction"
@@ -311,7 +310,7 @@ let () =
     \    precision_from_data = false; layout_at_creation = false;\n\
     \    id = 0; namespace = \"ocannl\"; uid = 0; label = tn.label;\n\
     \    delayed_prec_unsafe = tn.delayed_prec_unsafe; bounds = Ir.Tnode.Bounds_unknown;\n\
-    \    memory_mode_intent = None; observable = false; kind_cell = tn.kind_cell;\n\
+    \    kind_cell = tn.kind_cell;\n\
     \    zero_valid = false; slice_of = None;\n\
     \    code_name = None }\n"
     private_construction;

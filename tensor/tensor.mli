@@ -287,12 +287,11 @@ val term :
 
     With [~grad_spec:Require_grad] the term is a differentiable leaf that is not a parameter: it
     stays out of {!field:params} (nothing initializes it; its value is its data or its forward
-    code), and its gradient carries observation intent ({!Ir.Tnode.set_observable}), as a
-    parameter's does -- the host and later routines are its only readers, so it can be read with
+    code). The producing computations request [Observe] for its gradient and for its value, which a
+    recomputed gradient may read. Like a parameter gradient, it can be read with
     [Context.get_values] or stepped through the optimizers' [?params] without a materialization
-    hint. Its value carries the intent too, since a recomputed gradient reads it. A leaf whose value
-    comes from [fetch_op] is re-established by every forward run, so an optimized input should be
-    data-backed ([init_data]) or a parameter. *)
+    request. A leaf whose value comes from [fetch_op] is re-established by every forward run, so an
+    optimized input should be data-backed ([init_data]) or a parameter. *)
 
 val term_with_batch_alignment :
   batch_alignment:[ `Prefix | `Suffix ] ->

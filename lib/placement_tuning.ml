@@ -484,9 +484,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
     | _ -> ()
   in
   let embedded = embedded_nodes_for_comp ~comp loss in
-  (* [decide_materialized] skips the nodes constrained away from materialization (constants,
-     declared-virtual), mirroring [every_non_literal_materialized]'s guards at the decision
-     level. *)
+  (* Constants and nodes already constrained to virtual placement are skipped. *)
   let minted = ref [] in
   let decided from c =
     if not (Context.same_release_unit c from) then minted := c :: !minted;

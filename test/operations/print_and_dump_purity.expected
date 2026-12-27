@@ -26,17 +26,17 @@ dumps on vs off: virtualized unused node stays updatable in both runs: true
 dumps on vs off: identical computed values: true
 dumps on vs off: computed values match exact host reference: true
 precondition: slice is_slice but not yet aliased: true
-precondition: computed parent starts with memory_mode_intent = None: true
+precondition: computed parent starts with no declared placement: true
 precondition: no node has a code_name before printing: true
 Tensor.print ~with_low_level:true before compile shows the copy loop into the unmarked slice: true
 Tensor.print ~with_low_level:true leaves the lineage alias None on the unmarked slice: true
-Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent None: true
+Tensor.print ~with_low_level:true leaves the computed parent undeclared: true
 Tensor.print ~with_low_level:true registers no code_name: true
 Tensor.print ~with_low_level:true leaves debug_name at label_name: true
 Tensor.print ~with_low_level:true on a closed fixture leaves the next Indexing symbol unchanged: true
-precondition: combined fixture parent starts with memory_mode_intent = None: true
+precondition: combined fixture parent starts with no declared placement: true
 Tensor.print ~with_code:true ~with_low_level:true prints both bodies: true
-Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent None: true
+Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent undeclared: true
 Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only: true
 Tensor.print ~with_code:true ~with_low_level:true leaves debug_name at label_name: true
 after compiling the printed graph, the slice is marked as an alias of parent: true
@@ -47,8 +47,8 @@ printed-then-compiled routine matches exact host reference at batch 0: true
 printed-then-compiled routine matches exact host reference at batch 1: true
 Asgns.to_low_level_doc on already-marked slice lowers Fetch.Slice to Noop and reads parent: true
 Tensor.print ~with_low_level:true without a placement still reads the slice after compile: true
-precondition: gradient fixture parent starts with memory_mode_intent = None: true
+precondition: gradient fixture parent starts with no declared placement: true
 Tensor.print with gradients renders both forward and backprop low-level bodies: true
-Tensor.print with gradients leaves slice unmarked and parent memory_mode_intent None: true
+Tensor.print with gradients leaves slice unmarked and parent undeclared: true
 Tensor.print with gradients registers no code_name on any value or grad node: true
 Tensor.print with gradients leaves debug_name at label_name on every value and grad node: true

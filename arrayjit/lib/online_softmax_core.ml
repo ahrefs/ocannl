@@ -11,13 +11,6 @@ type root = Declared of Tn.provenance | Slice_parent | Observable | Reader of in
 type intent_root_fn = Tn.t -> (Tn.t * root) option
 
 (* This runs before optimization. A placement chosen for a lineage cannot protect a definition. *)
-let default_intent_root ?(is_alias_parent = Fn.const false) (tn : Tn.t) =
-  match Tn.declared_mode tn with
-  | Some (_, provenance) when Tn.known_non_virtual tn -> Some (tn, Declared provenance)
-  | _ when is_alias_parent tn -> Some (tn, Slice_parent)
-  | _ when Tn.is_observable tn -> Some (tn, Observable)
-  | _ -> None
-
 let intent_root_of_placements (plc : Tn.Placements.open_) (tn : Tn.t) =
   match Tn.declared_mode tn with
   | Some (_, provenance) when Tn.known_non_virtual tn -> Some (tn, Declared provenance)
@@ -35,7 +28,7 @@ let report_refusal ~rewrite (tn, root) =
       match root with
       | Declared provenance -> "declared memory mode at " ^ Tn.provenance_to_string provenance
       | Slice_parent -> "slice backing storage"
-      | Observable -> "observable flag"
+      | Observable -> "observation request"
       | Reader pos -> Printf.sprintf "raw reader at statement %d" pos
     in
     Stdio.eprintf "online_softmax: %s declined for %a [%s] (%s)\n%!" rewrite Tn.Debug_name.output

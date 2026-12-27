@@ -37,8 +37,6 @@ let run ctx routine = ignore (Context.run ctx routine)
    old hosted-array-based save/restore helpers were removed with the hosted memory mode
    (gh-ocannl-333). *)
 
-let set_materialized (a : Tn.t) = Tn.update_memory_mode a On_device (Site "28:set-materialized")
-
 let forward t =
   let fwd = Tensor.consume_forward_code t in
   let comment = Stdlib.Format.asprintf "%a fwd" Tn.pp_label_name t.value in
@@ -587,12 +585,6 @@ module Outlier_detector = struct
     t.count <- count;
     t.index <- index
 end
-
-let set_virtual (a : Tn.t) = Tn.update_memory_mode a Virtual (Site "29:set-virtual")
-
-let every_non_literal_materialized =
-  Tensor.iter_embedded ~f:(fun a ->
-      if Tn.mode_is_unspecified a && not (Tn.known_constant a) then set_materialized a)
 
 let materialize_non_literals ?comp t =
   let req_virt =

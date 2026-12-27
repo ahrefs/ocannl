@@ -210,7 +210,7 @@ let retained () =
 
 (* {1 The pass} *)
 
-let rewrite ?(intent_root = default_intent_root ?is_alias_parent:None) ?(auto_block = 0)
+let rewrite ?(intent_root = intent_root_of_placements Tnode.Placements.empty) ?(auto_block = 0)
     (llc : LL.t) : LL.t =
   let r = routine_of llc in
   let normalizers = List.filter_map (List.range 0 (Array.length r.stmts)) ~f:(find_normalizer r) in

@@ -2088,9 +2088,9 @@ let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = [
     t ?label:(Some label) ?node_label:None ?top_down_prec:(Some true) ?batch_dims:(Some [])
       ?batch_axes:None ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
-  (* Parameterization writes the value node (memory mode, ownership), the gradient and the shape's
-     terminal constraints: a tensor whose inference is closed cannot become a parameter
-     (gh-ocannl-1301), since a closed tensor's committed state does not change. *)
+  (* Parameterization changes the value node kind, the gradient and the shape's terminal
+     constraints: a tensor whose inference is closed cannot become a parameter (gh-ocannl-1301),
+     since a closed tensor's committed state does not change. *)
   check_not_discarded ~what:("Tensor.param " ^ name) t;
   if t.shape.Shape.closed then
     raise

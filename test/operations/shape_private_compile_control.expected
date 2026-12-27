@@ -36,12 +36,12 @@ a node's precision cell offers no raw setter: true
 deserializing a shape is no longer offered: true
 reading and pattern-matching a tensor node's fields compiles: true
 assigning a tensor node's bounds is rejected as a private-type write: true
-assigning a tensor node's memory_mode_intent is rejected as a private-type write: true
-assigning a tensor node's observable is rejected as a private-type write: true
 assigning a tensor node's kind_cell is rejected as a private-type write: true
 assigning a tensor node's zero_valid is rejected as a private-type write: true
 assigning a tensor node's slice_of is rejected as a private-type write: true
 assigning a tensor node's code_name is rejected as a private-type write: true
+a tensor node has no memory mode intent field to write: true
+a tensor node has no observable field to write: true
 writing an element of a tensor node's dimensions is rejected: true
 a record update of a tensor node is rejected as a private-type construction: true
 a record literal of a tensor node is rejected as a private-type construction: true
