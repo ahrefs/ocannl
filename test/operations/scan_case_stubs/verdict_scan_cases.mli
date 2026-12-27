@@ -1,11 +1,11 @@
-(** The stand-in names the [{ocaml|...|ocaml}] snippets of [verdict_scan_cases.ml] call, for
+(** A model of the names the [{ocaml|...|ocaml}] snippets of [verdict_scan_cases.ml] call, for
     [tools/typecheck-scan-cases.sh], which compiles this interface first and opens it at the top of
     every snippet. The snippets exercise a reader of printed claims, so what matters is that each
     one is a program a compiler accepts; the types here are the least that make the intended reading
     of each call well-typed. *)
 
-(** Printing functions, as the arms spell them: [Stdio]'s are the real formats, while a bare
-    [printf] is the census arms' stand-in, applied to any arguments. *)
+(** Printing functions, as the arms spell them: [Stdio]'s take format strings, while a bare [printf]
+    is the census arms' stand-in, applied to any arguments. *)
 module Stdio : sig
   val printf : ('a, out_channel, unit) format -> 'a
   val eprintf : ('a, out_channel, unit) format -> 'a

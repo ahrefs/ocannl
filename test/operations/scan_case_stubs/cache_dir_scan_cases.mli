@@ -1,4 +1,4 @@
-(** The stand-in names the [{ocaml|...|ocaml}] snippets of [cache_dir_scan_cases.ml] call, for
+(** A model of the names the [{ocaml|...|ocaml}] snippets of [cache_dir_scan_cases.ml] call, for
     [tools/typecheck-scan-cases.sh], which compiles this interface first and opens it at the top of
     every snippet -- so an arm may rebind any of these names ([module Autotune = Other]), as it may
     over the real library. *)

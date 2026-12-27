@@ -1180,6 +1180,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   arm that feeds a non-program on purpose (what the parser makes of `F(X).x`), or one whose fix is
   a follow-up, is listed in the stub as `[@@@known_rejection ("case", "error text")]` and must stay
   rejected with that text; a library a snippet opens is `-I` its directory of `.cmi` files.
+  Most stubs model just enough names for the cases. A stub claiming a real interface puts that
+  subset in a module type and includes it. The compile-only `scan_case_mirror` library matches
+  the production modules together against that same type (`tuner_silenced_stream_scan.mli`,
+  gh-ocannl-2998). Run `dune build @check` for this check even when `affected` lists no alias
+  for it. The bare `ocamlc` harness checks the snippets against the stub independently.
   `--stubbed` runs every table with a stub, and `tools/test-typecheck-scan-cases.sh` (a toolchain
   harness) holds them clean, so a new arm on a stubbed table is checked by the harness tier. Doing
   this for `cache_dir_scan_cases` (gh-ocannl-1248) found five arms no compiler accepts, one of

@@ -502,38 +502,125 @@ let () =
     = 1);
   p "a rebound Train module confers nothing"
     (Scan.uncovered (read ("module Train = Other_train\n" ^ once_protocol)) = 1);
-  let gradient_call ~requests ~before ~after =
-    once_variant
-      ~pattern:
-        "  let ctx = Train.forward_once (Context.auto ()) t in\n\
-        \  p_all2 \"reference\" (Context.get_values ctx t.Tensor.value)"
-      ~with_:
-        (before ^ "  let ctx = Train.update_once " ^ requests ^ " (Context.auto ()) t in\n" ^ after
-       ^ "  p_all2 \"reference\" (Context.get_values ctx (grad_of t))")
-  in
-  let requested requests =
-    Scan.uncovered (gradient_call ~requests:("~requests:" ^ requests) ~before:"" ~after:"")
+  let gradient_case source =
+    let sites = read source in
+    List.length sites = 1 && Scan.uncovered sites = 0
   in
   p "a literal Materialize request on update_once establishes stored gradient data"
-    (requested "[ (grad_of t, Observe); (grad_of t, Materialize) ]" = 0);
-  p "Observe alone cannot establish stored gradient data" (requested "[ (grad_of t, Observe) ]" = 1);
-  p "a computed request tail confers nothing" (requested "((grad_of t, Materialize) :: rest)" = 1);
-  p "a gradient not materialized first confers nothing"
-    (Scan.uncovered (gradient_call ~requests:"" ~before:"" ~after:"") = 1);
+    (gradient_case
+       {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let ctx = Train.update_once ~requests:[ (grad_of t, Observe); (grad_of t, Materialize) ]
+      (Context.auto ()) t in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml});
+  p "Observe alone cannot establish stored gradient data"
+    (Scan.uncovered
+       (read
+          {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let ctx = Train.update_once ~requests:[ (grad_of t, Observe) ]
+      (Context.auto ()) t in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml})
+    = 1);
+  p "a computed request tail confers nothing"
+    (Scan.uncovered
+       (read
+          {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let rest = [] in
+  let ctx = Train.update_once ~requests:((grad_of t, Materialize) :: rest)
+      (Context.auto ()) t in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml})
+    = 1);
+  let unrequested =
+    {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let ctx = Train.update_once (Context.auto ()) t in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml}
+  in
+  p "a gradient not materialized first confers nothing" (Scan.uncovered (read unrequested) = 1);
   p "a later update request confers nothing"
     (Scan.uncovered
-       (gradient_call ~requests:"" ~before:""
-          ~after:"  let _ = Train.update_once ~requests:[(grad_of t, Materialize)] ctx t in\n")
+       (read
+          {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let ctx = Train.update_once (Context.auto ()) t in
+  let _ = Train.update_once ~requests:[ (grad_of t, Materialize) ] ctx t in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml})
     = 1);
   p "another node's materialization confers nothing"
     (Scan.uncovered
-       (gradient_call ~before:"  let u = build () in\n"
-          ~requests:"~requests:[(grad_of u, Materialize)]" ~after:"")
+       (read
+          {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let u = build () in
+  let ctx = Train.update_once ~requests:[ (grad_of u, Materialize) ] (Context.auto ()) t in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml})
     = 1);
   p "a materialized node whose name was rebound since confers nothing"
     (Scan.uncovered
-       (gradient_call ~requests:"~requests:[(grad_of t, Materialize)]" ~before:""
-          ~after:"  let t = build () in\n")
+       (read
+          {ocaml|
+let a = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 1.)
+let b = Ll_test.operand ~b:[] ~o:[2] ~i:[2] (fun _ -> 2.)
+let products = Ll_test.matmul_products ~m:2 ~n:2 ~k:2 a b
+let () = p_all "exact" products ~f:(Ll_test.exact_partials ~sig_bits:24)
+let grad_of t = (Option.value_exn t.Tensor.diff).Tensor.grad
+let () =
+  let t = build () in
+  let ctx = Train.update_once ~requests:[ (grad_of t, Materialize) ] (Context.auto ()) t in
+  let t = build () in
+  p_all2 "reference" (Context.get_values ctx (grad_of t))
+    (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id))) ~f:Float.equal
+|ocaml})
     = 1);
   let values_wrapper =
     once_variant

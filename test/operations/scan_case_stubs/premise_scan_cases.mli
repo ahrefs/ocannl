@@ -100,7 +100,9 @@ val build : unit -> Tensor.t
 module Train : sig
   val forward : Tensor.t -> unit
   val forward_once : Context.t -> Tensor.t -> Context.t
-  val update_once : ?output_cd_file:bool -> Context.t -> Tensor.t -> Context.t
+
+  val update_once :
+    ?output_cd_file:bool -> ?requests:(node * request) list -> Context.t -> Tensor.t -> Context.t
 end
 
 module Other_train : module type of Train

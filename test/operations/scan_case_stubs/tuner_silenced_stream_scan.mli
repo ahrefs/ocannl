@@ -1,50 +1,71 @@
-(** The stand-in names the [{ocaml|...|ocaml}] snippets of [tuner_silenced_stream_scan.ml] call, for
-    [tools/typecheck-scan-cases.sh], which compiles this interface first and opens it at the top of
-    every snippet. Signatures mirror [arrayjit/lib/autotune.mli], [arrayjit/lib/context.mli], and
-    [test/support/scripted_search.ml] verbatim. *)
+(** [Scan_case_mirror] checks the [Mirror] subset against the production modules at [@check].
+    [Scripted_search] and the free names below it model only what the snippets need. *)
 
-type comp
-type routine
+module type Mirror = sig
+  module Ir : sig
+    module Assignments : sig
+      type comp
+    end
 
-module Ir : sig
-  module Indexing : sig
-    type unit_bindings = Empty
+    module Backend_intf : sig
+      type timing_identity
+    end
+
+    module Indexing : sig
+      type static_symbol
+      type 'a bindings = Empty | Bind of static_symbol * (int -> 'a) bindings
+      type unit_bindings = (unit -> unit) bindings
+    end
+  end
+
+  module Context : sig
+    type t
+    type routine
+
+    val cpu : ?threads:int -> unit -> t
+    val release : t -> unit
+  end
+
+  module Autotune : sig
+    type timing_mode
+    type abandon_rule
+    type report
+
+    module Seam : sig
+      type 'a t
+
+      val get : 'a t -> 'a
+      val set : 'a t -> 'a -> unit
+      val with_value : 'a t -> 'a -> (unit -> 'b) -> 'b
+    end
+
+    val on_batch_wall : (depth:int -> ordinal:int -> float -> float) Seam.t
+
+    val tune :
+      ?name:string ->
+      ?search:bool ->
+      ?beam_width:int ->
+      ?rounds:int ->
+      ?repeats:int ->
+      ?timing:timing_mode ->
+      ?seed_block_sizes:int list ->
+      ?cache_dir:string ->
+      ?keep_fraction:float ->
+      ?max_split_reduce_sites:int ->
+      ?timing_ctx:Context.t ->
+      ?timing_identity:Ir.Backend_intf.timing_identity option Lazy.t ->
+      ?abandon:abandon_rule ->
+      ?log:bool ->
+      ?progress:bool ->
+      ?report:(report -> unit) ->
+      Context.t ->
+      Ir.Assignments.comp ->
+      Ir.Indexing.unit_bindings ->
+      Context.t * Context.routine
   end
 end
 
-module Context : sig
-  type t
-
-  val cpu : ?threads:int -> unit -> t
-  val release : t -> unit
-end
-
-module Autotune : sig
-  module Seam : sig
-    type 'a t
-
-    val get : 'a t -> 'a
-    val set : 'a t -> 'a -> unit
-    val with_value : 'a t -> 'a -> (unit -> 'b) -> 'b
-  end
-
-  val on_batch_wall : (depth:int -> ordinal:int -> float -> float) Seam.t
-
-  val tune :
-    ?name:string ->
-    ?search:bool ->
-    ?beam_width:int ->
-    ?rounds:int ->
-    ?repeats:int ->
-    ?cache_dir:string ->
-    ?keep_fraction:float ->
-    ?log:bool ->
-    ?progress:bool ->
-    Context.t ->
-    comp ->
-    Ir.Indexing.unit_bindings ->
-    Context.t * routine
-end
+include Mirror
 
 module Scripted_search : sig
   type window
@@ -69,11 +90,11 @@ module Scripted_search : sig
     ?progress:bool ->
     tag:string ->
     measure:(window -> float) ->
-    comp ->
+    Ir.Assignments.comp ->
     observed
 end
 
-val comp : comp
+val comp : Ir.Assignments.comp
 val ctx : Context.t
 val measure : Scripted_search.window -> float
 val helper : log:bool -> progress:bool -> int
