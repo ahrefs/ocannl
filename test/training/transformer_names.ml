@@ -193,7 +193,6 @@ let () =
   step_ref := 0;
   let batch_ref = IDX.find_exn sgd_step.Context.bindings batch_n in
   let counter_ref = IDX.find_exn infer_routine.Context.bindings counter_n in
-  counter_ref := 0;
 
   (* === Training loop === Random baseline: ln(28) ≈ 3.33 per token, epoch sum ≈ 3.33 * n_batches.
      We keep first/middle trajectory checks and judge convergence on the last-ten window. *)
@@ -241,7 +240,8 @@ let () =
     ignore (Context.set_values ctx infer_input.value flat : Context.t)
   in
 
-  let gen_name () =
+  let gen_name index =
+    let min_margin = ref 1. in
     let context = Array.create ~len:eff_seq_len pad_idx in
     context.(0) <- bos_idx;
     let rec aux pos =
@@ -255,7 +255,8 @@ let () =
         Buffer.contents name)
       else begin
         set_one_hot_seq context;
-        Int.incr counter_ref;
+        (* Each name owns an interval, independent of where the previous name drew EOS. *)
+        counter_ref := ((index + 7) * eff_seq_len) + pos;
         let _ctx = Context.run ctx infer_routine in
         let dice_value = (ctx, dice).@[0] in
 
@@ -269,15 +270,17 @@ let () =
         let sum_exp = Array.fold exp_logits ~init:0. ~f:( +. ) in
         let probs = Array.map exp_logits ~f:(fun e -> e /. sum_exp) in
 
-        (* CDF-based sampling *)
+        (* The two endpoints of the selected bin are the closest possible decision boundaries. *)
         let max_i = vocab_size - 1 in
-        let rec sample i acc =
-          if i >= max_i then i
-          else
-            let new_acc = acc +. probs.(i) in
-            if Float.(new_acc > dice_value) then i else sample (i + 1) new_acc
+        let rec sample i lower =
+          let upper = if i = max_i then 1. else lower +. probs.(i) in
+          if i = max_i || Float.(upper > dice_value) then (i, lower, upper)
+          else sample (i + 1) upper
         in
-        let sampled_idx = sample 0 0. in
+        let sampled_idx, lower, upper = sample 0 0. in
+        (min_margin := Float.(min !min_margin (min (dice_value - lower) (upper - dice_value))));
+        eprintf "sample %d token %d bin %d draw %.12g CDF [%.12g, %.12g] (not part of the golden)\n"
+          index pos sampled_idx dice_value lower upper;
         let sampled_char = List.nth_exn Dataprep.Names.letters_with_dot sampled_idx in
 
         if Char.equal sampled_char '.' && pos > 1 then begin
@@ -295,9 +298,19 @@ let () =
         end
       end
     in
-    aux 1
+    let name = aux 1 in
+    eprintf "sample %d minimum CDF margin %.12g (not part of the golden)\n%!" index !min_margin;
+    name
   in
 
-  (* Generate very few names because different hardware backends diverge quickly. *)
-  let names = Array.init 3 ~f:(fun _ -> gen_name ()) in
-  Array.iter names ~f:print_endline
+  (* A small shift in a CDF boundary can change a token and all its successors. Keep the three names
+     beside their margins on stderr and pin the alphabet and lengths in the golden. *)
+  let names = List.init 3 ~f:gen_name in
+  List.iteri names ~f:(fun i name ->
+      eprintf "sample %d name %s (not part of the golden)\n%!" i name);
+  Verdict.p_all "all sampled names are nonempty" names ~min:3 ~f:(fun name ->
+      not (String.is_empty name));
+  Verdict.p_all "all sampled names contain only letters" names ~min:3
+    ~f:(String.for_all ~f:Char.is_alpha);
+  Verdict.p_all "all sampled names fit after the start token" names ~min:3 ~f:(fun name ->
+      String.length name < eff_seq_len)

@@ -409,34 +409,22 @@ let build_attention_asgns ~(bwd : bwd_mode) () =
         let d_stmts =
           match bwd with
           | Valid_d ->
-              let neg1 = mk ~dims:[| 1 |] "lnur_neg1" in
-              let two = mk ~dims:[| 1 |] "lnur_two" in
-              let neg_e = mk ~dims:[| seq; seq |] "lnur_neg_e" in
-              let l2 = mk ~dims:[| seq |] "lnur_l2" in
+              let neg1 = mk "lnur_neg1" in
+              let neg_l = mk ~dims:[| seq |] "lnur_neg_l" in
               let u = mk ~dims:[| seq; seq |] "lnur_u" in
-              let r_ne = sym () and t_ne = sym () in
-              let r_l2 = sym () in
+              let r_neg = sym () in
               let r_u = sym () and t_u = sym () in
               [
-                fetch_const neg1 (-1.) [| 1 |];
-                fetch_const two 2. [| 1 |];
-                accum_leaf ~accum:Ops.Arg2 ~lhs:neg_e
-                  ~rhs:(Binop { op = Ops.Mul; rhs1 = Node neg1; rhs2 = Node e })
-                  ~components:[| [ (seq, r_ne) ]; [ (seq, t_ne) ] |]
-                  ~lhs_dims:[| seq; seq |]
-                  ~rhs_dims:[| [| 1 |]; [| seq; seq |] |]
-                  ~project_lhs:[| iter r_ne; iter t_ne |]
-                  ~project_rhs:[| [| fixed 0 |]; [| iter r_ne; iter t_ne |] |]
-                  "bwd_neg_e";
-                accum_leaf ~accum:Ops.Arg2 ~lhs:l2
-                  ~rhs:(Binop { op = Ops.ToPowOf; rhs1 = Node l; rhs2 = Node two })
-                  ~components:[| [ (seq, r_l2) ] |]
-                  ~lhs_dims:[| seq |] ~rhs_dims:[| [| seq |]; [| 1 |] |]
-                  ~project_lhs:[| iter r_l2 |]
-                  ~project_rhs:[| [| iter r_l2 |]; [| fixed 0 |] |]
-                  "bwd_l2";
+                fetch_const neg1 (-1.) [||];
+                accum_leaf ~accum:Ops.Arg2 ~lhs:neg_l
+                  ~rhs:(Binop { op = Ops.Mul; rhs1 = Node neg1; rhs2 = Node l })
+                  ~components:[| [ (seq, r_neg) ] |]
+                  ~lhs_dims:[| seq |] ~rhs_dims:[| [||]; [| seq |] |]
+                  ~project_lhs:[| iter r_neg |]
+                  ~project_rhs:[| [||]; [| iter r_neg |] |]
+                  "bwd_neg_l";
                 accum_leaf ~accum:Ops.Arg2 ~lhs:u
-                  ~rhs:(Binop { op = Ops.Div; rhs1 = Node neg_e; rhs2 = Node l2 })
+                  ~rhs:(Binop { op = Ops.Div; rhs1 = Node prob; rhs2 = Node neg_l })
                   ~components:[| [ (seq, r_u) ]; [ (seq, t_u) ] |]
                   ~lhs_dims:[| seq; seq |]
                   ~rhs_dims:[| [| seq; seq |]; [| seq |] |]
