@@ -582,3 +582,76 @@ let () =
                  && not (String.is_substring msg ~substring:"same blocks")));
           pf "%s: separate bits fill nine distinct cells" name (run `Separate);
           pf "%s: three shared blocks fill nine distinct cells" name (run `Fits)))
+
+let closed_counters ?stated ~separate ~reverse (n1, prec1) (n2, prec2) =
+  Tensor.unsafe_reinitialize ();
+  let bits ?output_dims () =
+    let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
+    TDSL.threefry4x32 ~spec:Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
+  in
+  let shared = bits ?output_dims:stated () in
+  let second_bits = if separate then bits () else shared in
+  let draw bits label n prec =
+    let u =
+      TDSL.uint4x32_to_prec_uniform bits ~label:[ label ] ~batch_dims:[ n ] ~input_dims:[]
+        ~output_dims:[] ()
+    in
+    Ir.Tnode.update_prec u.Tensor.value prec;
+    u
+  in
+  let first () = draw shared "first_draw" n1 prec1 in
+  let second () = draw second_bits "second_draw" n2 prec2 in
+  let u, v =
+    if reverse then
+      let v = second () in
+      (first (), v)
+    else
+      let u = first () in
+      (u, second ())
+  in
+  Shape.finish_inference ();
+  [ dims u; dims v; dims shared; dims second_bits ]
+
+let () =
+  let refused f = match f () with exception Row.Shape_error (msg, _) -> Some msg | _ -> None in
+  let single = Ir.Ops.single and double = Ir.Ops.double in
+  let show_names = Utils.registered_int ~arg_name:"max_shape_error_origins" > 0 in
+  List.iter [ false; true ] ~f:(fun reverse ->
+      let name = if reverse then "second draw first" else "first draw first" in
+      Verdict.case name @@ fun () ->
+      let run = closed_counters ~reverse in
+      let check first second count1 count2 label =
+        let msg = refused (fun () -> run ~separate:false first second) in
+        let has substring = Option.exists msg ~f:(String.is_substring ~substring) in
+        let demand draw blocks =
+          if show_names then has (draw ^ " needs " ^ blocks ^ ".")
+          else has ("needs " ^ blocks ^ ".") && not (has draw)
+        in
+        pf "%s: %s are refused" name label (Option.is_some msg);
+        pf "%s: %s identify both block demands and the remedies" name label
+          (has "same blocks" && has "shared counter" && demand "first_draw" count1
+         && demand "second_draw" count2
+          && has "Use separate bits or match the block counts"
+          && has "same size and precision")
+      in
+      check (4, single) (9, single) "1 block" "3 blocks" "four and nine singles";
+      check (9, single) (9, double) "3 blocks" "5 blocks" "nine singles and nine doubles";
+      pf "%s: nine and twelve singles share three blocks" name
+        (List.equal (List.equal Int.equal)
+           (run ~separate:false (9, single) (12, single))
+           [ [ 9 ]; [ 12 ]; [ 3 ]; [ 3 ] ]);
+      pf "%s: separate bits keep both stated draw sizes" name
+        (List.equal (List.equal Int.equal)
+           (run ~separate:true (4, single) (9, single))
+           [ [ 4 ]; [ 9 ]; [ 1 ]; [ 3 ] ]);
+      pf "%s: a stated block count keeps the range diagnostic" name
+        (Option.equal String.equal
+           (refused (fun () -> run ~stated:[ 1 ] ~separate:false (4, single) (9, single)))
+           (Some "Total_elems range constraint: no total in 1..4 is a multiple of 9")));
+  let mismatch =
+    refused (fun () ->
+        let d1 = Row.get_default_dim ~d:4 () and d2 = Row.get_default_dim ~d:9 () in
+        Row.solve_inequalities ~stage:Stage2 [ Dim_eq { d1; d2; origin = [] } ] Row.empty_env)
+  in
+  p "an ordinary dimension equation keeps the mismatch diagnostic"
+    (Option.equal String.equal mismatch (Some "solved dimensions for axis: mismatch"))

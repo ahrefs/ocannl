@@ -16863,7 +16863,14 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules row_closure_guess)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.context
+  arrayjit.utils
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

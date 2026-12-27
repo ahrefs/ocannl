@@ -389,6 +389,12 @@ type constraint_origin = {
 }
 [@@deriving sexp_of, compare, equal]
 
+type counter_source = {
+  rows : row_var list option;
+  closed_draw_eqs : (dim * constraint_origin list) list;
+}
+[@@deriving sexp_of]
+
 type row_var_set = Set.M(Row_var).t [@@deriving sexp_of]
 
 let row_var_set_empty : row_var_set = Set.empty (module Row_var)
@@ -515,7 +521,7 @@ module Bounds_env : sig
     pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
-    counter_sources : row_var list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
+    counter_sources : counter_source Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     draw_counters : (dim_var * int Utils.safe_lazy) Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
     packed_draw_rows : row_var_set; [@sexp_drop_if Set.is_empty]
     packed_draw_results : row_var_set; [@sexp_drop_if Set.is_empty]
@@ -543,6 +549,7 @@ module Bounds_env : sig
   val set_param_dims : environment -> param_provenance Map.M(Dim_var).t -> environment
   val set_param_rows : environment -> param_provenance Map.M(Row_var).t -> environment
   val add_counter_source : environment -> dim_var -> row_var list -> environment
+  val add_closed_draw_eq : environment -> dim_var -> dim -> constraint_origin list -> environment
   val add_draw_counter : environment -> row_var -> dim_var -> int Utils.safe_lazy -> environment
   val add_packed_draw_rows : environment -> row_var_set -> environment
   val add_packed_draw_results : environment -> row_var list -> environment
@@ -776,7 +783,7 @@ end = struct
     pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
-    counter_sources : row_var list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
+    counter_sources : counter_source Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     draw_counters : (dim_var * int Utils.safe_lazy) Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
     packed_draw_rows : row_var_set; [@sexp_drop_if Set.is_empty]
     packed_draw_results : row_var_set; [@sexp_drop_if Set.is_empty]
@@ -925,8 +932,20 @@ end = struct
   let set_param_dims env param_dims = { env with param_dims }
   let set_param_rows env param_rows = { env with param_rows }
 
+  let update_counter_source env key ~f =
+    {
+      env with
+      counter_sources =
+        Map.update env.counter_sources key ~f:(fun source ->
+            f (Option.value source ~default:{ rows = None; closed_draw_eqs = [] }));
+    }
+
   let add_counter_source env key rows =
-    { env with counter_sources = Map.set env.counter_sources ~key ~data:rows }
+    update_counter_source env key ~f:(fun source -> { source with rows = Some rows })
+
+  let add_closed_draw_eq env key blocks origin =
+    update_counter_source env key ~f:(fun source ->
+        { source with closed_draw_eqs = (blocks, origin) :: source.closed_draw_eqs })
 
   let add_draw_counter env key counter coeff =
     { env with draw_counters = Map.set env.draw_counters ~key ~data:(counter, coeff) }
@@ -3075,6 +3094,11 @@ let total_elems_to_string = function
 let packed_range ~coeff ~blocks ~denom =
   Range_elems { lo = (coeff * (blocks - 1) / denom) + 1; hi = coeff * blocks / denom }
 
+let format_block_count n = Int.to_string n ^ if n = 1 then " block" else " blocks"
+
+let match_draw_block_counts =
+  "Use separate bits or match the block counts (for example, use the same size and precision)."
+
 (* Only a full window identifies the draw's cell demand: division may already have consumed axes.
    Never force a coefficient for a diagnostic. *)
 let explain_draw_range ~partial draw numerator cells message =
@@ -3084,15 +3108,14 @@ let explain_draw_range ~partial draw numerator cells message =
          && Utils.safe_force coeff > 0
          && equal_total_elems numerator
               (packed_range ~coeff:(Utils.safe_force coeff) ~blocks ~denom:1) ->
-      let count n = Int.to_string n ^ if n = 1 then " block" else " blocks" in
-      let settled = count blocks in
-      let needed = count (1 + ((cells - 1) / Utils.safe_force coeff)) in
+      let settled = format_block_count blocks in
+      let needed = format_block_count (1 + ((cells - 1) / Utils.safe_force coeff)) in
       let cell = if cells = 1 then "cell" else "cells" in
       let minimum = if partial then "at least " else "" in
       [%string
         "Two draws take their bits from the same blocks. The shared counter is fixed at \
-         %{settled}. This draw needs %{minimum}%{cells#Int} %{cell} (%{needed}). Use separate bits \
-         or match the block counts (for example, use the same size and precision). (%{message})"]
+         %{settled}. This draw needs %{minimum}%{cells#Int} %{cell} (%{needed}). \
+         %{match_draw_block_counts} (%{message})"]
   | _ -> message
 
 let draw_peer env vars =
@@ -3100,7 +3123,8 @@ let draw_peer env vars =
   | None -> None
   | Some (counter, coeff) -> (
       match Map.find env.counter_sources counter with
-      | Some rows when not (List.exists vars ~f:(List.mem rows ~equal:equal_row_var)) ->
+      | Some { rows = Some rows; _ }
+        when not (List.exists vars ~f:(List.mem rows ~equal:equal_row_var)) ->
           Option.map (get_dim_val env counter) ~f:(fun blocks -> (blocks, coeff))
       | _ -> None)
 
@@ -4422,10 +4446,9 @@ let%track5_sexp apply_row_constraint ?draw ?(candidate = fun env v -> find_row e
         let coeff : int = Utils.safe_force coeff in
         match solve_strided_var ~coeff_val:coeff ~denom ~round_up d with
         | Some v ->
-            Settled
-              (Env_result.make
-                 [ Dim_eq { d1 = Var var; d2 = get_default_dim ~d:v (); origin } ]
-                 env)
+            let d2 = get_default_dim ~d:v () in
+            let env = if round_up && denom = 1 then add_closed_draw_eq env var d2 origin else env in
+            Settled (Env_result.make [ Dim_eq { d1 = Var var; d2; origin } ] env)
         | None ->
             raise
             @@ Shape_error
@@ -10189,6 +10212,33 @@ let remember_counter_source ~before env source emitted =
         if packed then add_counter_source env counter (snd (constraint_vars source)) else env
     | _ -> env)
 
+let closed_draw_pair_message env counter required message =
+  match (Map.find env.counter_sources counter, get_dim_from_env env counter, required) with
+  | Some source, Some (Dim { d = have; _ } as settled), Dim { d = need; _ } when have <> need ->
+      (* The closed-total arm mints a fresh RHS, and the var-to-dim solve stores it as is. Match
+         these witnesses so an ordinary equation for the same size cannot name a draw. *)
+      let origins dim =
+        List.find_map source.closed_draw_eqs ~f:(fun (rhs, origin) ->
+            Option.some_if (phys_equal dim rhs) origin)
+      in
+      let demand fallback origin blocks =
+        let name =
+          match origin with
+          | first :: _ when Lazy.force max_origins > 0 -> "Draw " ^ first.lhs_name
+          | _ -> fallback
+        in
+        [%string "%{name} needs %{format_block_count blocks}."]
+      in
+      Option.map
+        (Option.both (origins settled) (origins required))
+        ~f:(fun (have_origin, need_origin) ->
+          let first = demand "One draw" have_origin have in
+          let second = demand "The other draw" need_origin need in
+          [%string
+            "Two draws take their bits from the same blocks. Their shared counter cannot satisfy \
+             both demands. %{first} %{second} %{match_draw_block_counts} (%{message})"])
+  | _ -> None
+
 let%debug4_sexp rec solve_inequalities ~(stage : stage)
     ?(discardable_vars : dim_var_set = dim_var_set_empty)
     ?(emptiable_vars : dim_var_set = dim_var_set_empty)
@@ -10380,6 +10430,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
         (* Add the failing constraint to the error trace *)
         let s =
           match ineq with
+          | Dim_eq { d1 = Var counter; d2; _ } ->
+              Option.value (closed_draw_pair_message env counter d2 s) ~default:s
           | Dim_eq { d1; d2; _ } when is_stage5_up stage ->
               Option.value (unsized_window_pair_message env (d1, d2)) ~default:s
           | _ -> s
