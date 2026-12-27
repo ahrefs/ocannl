@@ -41,8 +41,8 @@ files.
   within one routine and never observed is placed `Local`, routine-scoped scratch whose values never
   reach a context buffer. Host access to a node this lineage placed `Local` raises in BOTH
   directions (gh-ocannl-599; `test/operations/local_host_access.ml`), so the mistake fails loudly
-  rather than reporting the uploaded copy back as a computed value. Read back only nodes you
-  declared `On_device`, and mark them `Tn.set_observable` so the aliasing planner cannot hand their
+  rather than reporting the uploaded copy back as a computed value. To read a stored result
+  pass `~requests:[ (tn, Materialize); (tn, Observe) ]` so the aliasing planner cannot hand its
   bytes to another node. (b) Producer/consumer indices that run past a node's dims are
   invisible while the node is virtual (the access is inlined away) and become real out-of-bounds
   traffic the moment the case executes or the materialized arm runs — size hand-built arrays for the
@@ -303,8 +303,8 @@ files.
   and REJECTS it over a materialized X (`scope_target_rejection` in `low_level.ml`, raised from
   `cleanup_virtual_llc`) instead of the silent normalization to a plain `Get` it used to do. The
   trap that makes this bite: a node with NO SETTER is decided non-virtual, so a hand-built scope
-  over a freshly created node is a scope over a materialized node — declare it virtual
-  (`Ll_test.virtualize`). Two shapes were green-by-collapse before the rejection: `accum_width.ml`'s
+  over a freshly created node is a scope over a materialized node — request virtual placement
+  with `Ll_test.inlined tn`. Two shapes were green-by-collapse before the rejection: `accum_width.ml`'s
   gh-639 legs ran kernels literally spelling `acc[0] = acc[0]` (the identity copy reproduced the
   expected value), and `affine_extraction.ml`'s sibling-operand probe lost scope B's write while its
   own comment claimed the scopes survived `specialize_proc`.
@@ -722,7 +722,7 @@ files.
   `Get_dynamic` arm therefore commits an undecided table `Never_virtual 17` right there, exactly as
   the sibling lane-extract gather does for its packed-uniform counter (`Never_virtual 146`), and a
   table that is already `Virtual` gets a `User_error` naming the node, both readings and
-  `set_materialized`. Both `Get_dynamic` arms (`virtual_llc`'s and `cleanup_virtual_llc`'s) carry
+  `~requests:[ (tn, Materialize) ]`. Both `Get_dynamic` arms (`virtual_llc`'s and `cleanup_virtual_llc`'s) carry
   that check, so neither can answer a hand-built gather with a bare provenance collision. Only
   hand-built IR reaches this: `Assignments` lowering emits no `Get_dynamic`, and the pipeline's own
   comes from `rewrite_one_hot_reductions`, downstream of both arms.
@@ -873,13 +873,13 @@ files.
   flips does not accumulate them); (c) the scratch's traced entry and its
   `Never_virtual 153` placement are minted in the virtualizer, ahead of `reconcile_traced_store`,
   which would otherwise read the scratch's write-then-read as a fresh node's read-before-write and
-  demand it from a prior context — and that placement is the node's declared INTENT
-  (`Tn.update_memory_mode`), not a lineage-table entry (gh-ocannl-1481): every autotune candidate
+  demand it from a prior context. The scratch's `Minted_scratch` kind carries the constraint
+  (gh-ocannl-1481) because every autotune candidate
   compiles the base lowering's code over its own compile's fresh `optimize_ctx`
   (`Context.rebase_lowering`), whose lowering minted a different scratch, so a
   table entry left the base's scratch with no placement there and the materialization query of the
   time asserted. `Placements.seal_node`, which replaced it, would call such a node `Virtual`.
-  Any node a lowering mints for its own code takes its placement as intent for the same reason
+  Any node a lowering mints for its own code carries its default placement in its kind
   (`Online_softmax` does); (d) `flip_candidates` is ONE record per node (gh-ocannl-1017):
   `fc_default` (the reading the policy chose) and `fc_alternatives` (the mutually exclusive
   readings a search may take — `` `Materialize``/`` `Inline`` for a footprint-scoped node, only
@@ -1332,7 +1332,7 @@ files.
   feeding the value through a scope local — hits the same code from the validity walk's
   `Scan_loop` arm. The inline filter's own `Scan_loop` arm is a backstop raising 148, never a drop:
   dropping a value-producing scan returned the pre-scan value (Codex P1, staging#660 round 5). Reads inside the body inline as usual; the state
-  node of a carried pair must be declared virtual (`Ll_test.virtualize`; the validator names it
+  node of a carried pair must be declared virtual (use `Minted_virtual`, as in `scan_loop.ml`; the validator names it
   otherwise) and cleanup commits it `Virtual 16` like a scope local's node. The contract itself —
   one node DECLARED virtual per pair, never accessed as a tensor buffer, ids pairwise distinct,
   rebound by no `Declare_local`/`Local_scope` inside the scan and referenced nowhere outside it, inits free of carried state and of

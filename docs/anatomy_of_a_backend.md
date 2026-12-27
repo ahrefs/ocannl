@@ -88,7 +88,7 @@ type memory_mode =
  (with `Materialized` gone, the two constraints admitted the same resolutions). (The `sharing` type
  and the cross-stream sharing algorithm were removed earlier, in the streams cleanup.)
 
- `Tnode.update_memory_mode` verifies consistency of the updates of these modes. Currently, these properties are either set explicitly (directly or indirectly) by the user, or determined by the `Low_level` analysis and optimization process. Moreover, the `Tensor` module can influence whether the mode is constant (`Tensor.number`, `Tensor.ndarray`) or non-constant (`Tensor.param`).
+ `Tnode.Placements` resolves each compile's requests together with defaults from the node kind and constraints from `Low_level`. For example, `Tensor.param` gives a node the parameter kind, which requires device storage. A compile can request `Materialize` for a computed intermediate. Reading its stored result also requires `Observe` on its producer.
 
 A backend can make more refined distinctions, for example a `Local` node in CUDA could optionally be shared across threads of a block.
 

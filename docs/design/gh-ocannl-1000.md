@@ -828,11 +828,10 @@ type, seal, and digest contracts are validated before churning ~300 test files.
     - **10e:** `test/operations/[t-z]*.ml` (42 marked files, 203 marked sites, including
       `zero_out_local_decl.ml` via `with_scratch_proposals` and `Ll_test`).
 11. **Slice 11: enable strict `Not_observed` unconditionally and delete legacy intent surface.**
-    - *Goal:* Remove the `strict_observation_requests` switch (always on) and delete
-      `memory_mode_intent`, `observable`, `Tnode.update_memory_mode`, `Tnode.set_observable`,
-      `Tnode.unsafe_clear_observable`, `Train.set_materialized`, `Train.set_virtual`, and
-      `Train.every_non_literal_materialized` (replaced by a pure request-list helper if benchmarks
-      still want one).
+    - Landed. Ordinary computed reads and ordinary copies require producer observation or
+      authorization in the source context. Explicit uploads and authorized ordinary copies
+      extend the destination context's grant set. Kinds determine defaults, and nodes carry
+      no mutable placement or observation. `Train.materialize_non_literals` returns requests.
 12. **Follow-up (outside Y1/Y5): inner rewrite-placement loop (`#1000` / `#998`).**
     - Deferred until Y1+Y5 land, with a dedicated termination argument (finite lattice + pattern
       consumption) and profitability measurement.

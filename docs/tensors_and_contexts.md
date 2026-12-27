@@ -751,21 +751,27 @@ When setting `default_param_init`, use `NTDSL` helpers: initialization is a one-
 
 ## Memory Management
 
-OCANNL manages tensor memory through memory modes:
+Attach placement and observation requests to the computation that produces the value.
+For example, compile a graph with an intermediate tensor whose value you want to inspect.
 
 ```ocaml
-(* Make a tensor's value persisted on-device and inspectable on demand via the context.
-   After gh-ocannl-333 there is no separate "hosted" mode; CPU access is a context-mediated
-   device-to-host transfer (Context.to_host / Context.get_values). *)
-Train.set_materialized tensor.value
-
-(* Set as virtual (inlined during compilation) *)
-Train.set_virtual tensor.value
+let tn = tensor.Tensor.value in
+let ctx, routine =
+  Context.compile ~requests:[ (tn, Materialize); (tn, Observe) ] ctx comp bindings
+in
+let ctx = Context.run ctx routine in
+Context.get_values ctx tn
 ```
 
-The `Train` module functions often set appropriate memory modes automatically:
-- `forward` and `forward_once` set the result as hosted
-- `init_params` sets parameter values as hosted by default
+`Materialize` stores a snapshot on device. `Observe` authorizes a host read when the
+compiled routine writes the result. On its own, `Observe` allows a virtual result to be
+recomputed from the current inputs. Use `Require_virtual` to require inlining when legal.
+It conflicts with `Materialize`.
+
+`Train.forward` and `Train.forward_once` request storage and observation for the output.
+Parameters, host data and literals have intrinsic authorization. Explicit uploads and
+ordinary copies from authorized sources grant access in the destination context.
+A diagnostic read or a merge-buffer transfer grants no access.
 
 For advanced memory control, see [lowering_and_inlining.md](lowering_and_inlining.md).
 

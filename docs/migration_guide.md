@@ -362,7 +362,6 @@ let train_with_schedule get_batch model input_tensor target_tensor steps =
   
   (* Dynamic learning rate that decreases over time *)
   let%op learning_rate = 0.1 *. (1.0 - (!@step_n /. !..steps)) in
-  Train.set_materialized learning_rate.value;
   
   (* Compile with dynamic learning rate *)
   let update = Train.grad_update loss in
@@ -370,7 +369,8 @@ let train_with_schedule get_batch model input_tensor target_tensor steps =
   let ctx = Train.init_params ctx bindings loss in
   (* Value access is context-mediated (gh-ocannl-333): read/write through the post-compile
      context that [to_routine] returns (also available as [routine.Context.context]). *)
-  let ctx, routine = Train.to_routine ctx bindings 
+  let ctx, routine = Train.to_routine ctx bindings
+    ~requests:[ (learning_rate.value, Materialize); (learning_rate.value, Observe) ]
     (Asgns.sequence [update; sgd]) in
   
   (* Get reference to step counter *)
@@ -470,17 +470,14 @@ def inference(model, test_input):
 
 **OCANNL:**
 ```ocaml
-let inference ctx model =
-  (* Define inference computation - use %cd to avoid initialization *)
-  let%cd output = model { test_input } in
-  Train.set_materialized output.value;
-  
-  (* Compile inference routine; value access goes through the returned context. *)
-  let ctx, routine = Context.compile ctx output IDX.empty in
+let inference ctx model test_input =
+  let%op output = model test_input in
+  (* Train.forward requests a readable, stored result for output. *)
+  let ctx, routine = Context.compile ctx (Train.forward output) IDX.empty in
   
   fun input_data ->
     (* Run inference: write the input on-device, run, read the output back on demand. *)
-    ignore (Context.set_values ctx test_input.value input_data : Context.t);
+    let ctx = Context.set_values ctx test_input.value input_data in
     let ctx = Context.run ctx routine in
     (* Flattened (unpadded) values via an on-demand device-to-host transfer (gh-ocannl-333): *)
     Context.get_values ctx output.value
@@ -541,13 +538,17 @@ def backward(tensors, grad_tensors=None, retain_graph=None):
 **OCANNL** (simplified from train.ml):
 ```ocaml doc-adapted=lib/train.ml
 let grad_update ?(setup_for_parallel = false) loss =
-  set_materialized loss.Tensor.value;
-  (* This just builds a computation graph, doesn't execute *)
-  [%cd
-    loss.forward;           (* Run forward pass *)
-    loss.zero_grads;        (* Zero all parameter gradients *)
-    loss.grad =: 1;         (* Set output gradient to 1 *)
-    loss.backprop]          (* Run backpropagation *)
+  let requests =
+    [ (loss.Tensor.value, Ir.Tnode.Materialize); (loss.Tensor.value, Ir.Tnode.Observe) ]
+  in
+  let comp =
+    [%cd
+      loss.forward;           (* Run forward pass *)
+      loss.zero_grads;        (* Zero all parameter gradients *)
+      loss.grad =: 1;         (* Set output gradient to 1 *)
+      loss.backprop]          (* Run backpropagation *)
+  in
+  Ir.Assignments.with_requests requests comp
 ```
 
 Key difference: PyTorch executes immediately, OCANNL returns a computation description to compile.

@@ -130,8 +130,8 @@ let set_from_vec ?(debug = "") ~length ~vec_unop tn idcs (arg : LL.scalar_arg) :
     {!Ir.Low_level.Scan_loop} (gh-ocannl-696): a loop with declared loop-carried scalar state. A
     carried scalar is a pair of scope ids over one VIRTUAL node -- the state's name and precision,
     never a buffer -- read as [prev] and written as [next] inside the body, rotated [prev := next]
-    after every iteration. The builders below mint both ids from the same state node. The producer
-    requests virtual placement. *)
+    after every iteration. The builders below mint both ids from the same state node. The state node
+    has role [Minted_virtual]. *)
 
 (** [carry ~init tn] is one carried scalar over the state node [tn], starting at [init] (a scalar
     that may read tensor nodes but no carried state). *)
