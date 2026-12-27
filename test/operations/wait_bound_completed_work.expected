@@ -1,0 +1,2 @@
+the zero bound expires after the routine completes: true
+the next wait raises Device_wedged naming the marked device: true

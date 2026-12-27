@@ -22756,6 +22756,21 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name wait_bound_completed_work)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules wait_bound_completed_work)
+ (libraries
+  base
+  arrayjit.context
+  arrayjit.ir
+  arrayjit.verdict
+  wait_wedge_fixture
+  unix))
+
 ; gh-ocannl-2134: a timing wait that outlives its host-side bound is a typed wait_bound decline that
 ; ends the search (injected through a wrapped driver, on any backend); a GPU leg runs the healthy
 ; control through the device's own bounded wait.
@@ -22822,6 +22837,7 @@
   mtime
   mtime.clock.os
   arrayjit.verdict
+  wait_wedge_fixture
   ll_test
   arrayjit.context)
  (preprocess
