@@ -7013,8 +7013,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   hosts still owe `linux:member:<MEMBER>` (collapsed to `linux:harnesses` when the entire manifest
   is reached, a census ask fails on a matched script, or a base-added member is absent from the PR
   head) and `linux:@<DIR>/runtest-<NAME>` for every reached sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
-  print the exact `fleet-worker.sh execution leg ... --cpu --wait-window -- tools/linux-shell-leg.sh`
-  command alongside `ship-pr-merge-plan:`. `tools/linux-shell-leg.sh` refuses non-Linux hosts,
+  print the fleet command alongside `ship-pr-merge-plan:`. The plans and merge refusal also show
+  `fleet-worker.sh execution slot --cpu -- tools/linux-shell-leg.sh` with the same targets for a
+  clean, detached Linux worktree at the named PR head. After the slot exits 0, publish from that
+  worktree with the printed command. It requires a nonempty receipt pointer before invoking
+  `tools/owed-run.sh record "$receipt"` because an empty argument selects the last ordinary test run.
+  `tools/linux-shell-leg.sh` refuses non-Linux hosts,
   requires `dune` (and `ocamlc` for `--all-harnesses` or toolchain members), runs the requested
   `--dune` aliases through `tools/test-run.sh run --expect-backend cc build` and `--harness`
   (`tools/test-harnesses.sh --member`) or `--all-harnesses`, rejects any harness member with 0

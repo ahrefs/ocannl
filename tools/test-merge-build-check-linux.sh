@@ -12,6 +12,18 @@ seed_members() {
   commit_on base && git -C "$R" branch -f side HEAD
 }
 
+# Compare only the two literal command forms emitted by merge-build-check. Target operands
+# have already passed the production allowlist, so compare the suffixes without evaluating them.
+standalone_matches_fleet() {
+  local fleet_args standalone_args
+  fleet_args=$(sed -n "s|^merge-build-check: linux-shell leg: fleet-worker\.sh execution leg --request <id> --rev $1 --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg\.sh ||p" "$TMP/out")
+  standalone_args=$(sed -n 's|^  fleet-worker\.sh execution slot --cpu -- tools/linux-shell-leg\.sh ||p' "$TMP/out")
+  [ -n "$fleet_args" ] && [ "$standalone_args" = "$fleet_args" ] &&
+    grep -qxF "merge-build-check: linux-shell standalone: in a clean, detached Linux worktree at $1, run:" "$TMP/out" &&
+    grep -qxF 'merge-build-check: linux-shell standalone: after the run exits 0, publish from the same worktree:' "$TMP/out" &&
+    grep -qxF '  (receipt=$(cat "$(tools/owed-run.sh linux-shell-pointer)") && [ -n "$receipt" ] && tools/owed-run.sh record "$receipt")' "$TMP/out"
+}
+
 # Scoped owed Linux shell leg (gh-ocannl-2414): on non-Linux hosts, a head-side change to a
 # `*.sh` reached by the harness census or a sweep-driver rule owes a Linux shell-leg record;
 # Linux satisfies it by itself; non-shell edits and unreached/non-sweep scripts owe nothing new.
@@ -39,20 +51,23 @@ linux_shell_leg() {
   if [ "$rc" = 0 ] &&
      has 'owed-run needs: linux:member:tools/test-one.sh (record does not admit; owed-run.sh exit 1)' &&
      has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $head_sha --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --harness tools/test-one.sh" &&
+     standalone_matches_fleet "$head_sha" &&
      grep -qxF 'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh' "$TMP/out"; then
-    report 0 'Darwin --plan-merge names the owed Linux harness leg and its fleet-leg command'
-  else report 1 'Darwin --plan-merge names the owed Linux harness leg and its fleet-leg command' "exit $rc; $(cat "$TMP/out")"; fi
+    report 0 'Darwin --plan-merge names the owed Linux harness leg in both command forms'
+  else report 1 'Darwin --plan-merge names the owed Linux harness leg in both command forms' "exit $rc; $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin"
   if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
      has 'tests tier: OWED -- the change touches shell source(s) reached by the harness census or sweep driver on non-Linux (Darwin)' &&
      has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $head_sha" &&
+     standalone_matches_fleet "$head_sha" &&
      has "no owed-run record for ${head_sha:0:8} admits the merged tree $tree"; then
     report 0 'Darwin merge build refuses a census-reached shell change without a Linux record'
   else report 1 'Darwin merge build refuses a census-reached shell change without a Linux record' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   # 2. Same merge on Linux satisfies the leg by itself without any record.
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$linux_bin" --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+     ! has 'linux-shell leg:' && ! has 'linux-shell standalone:'; then
     report 0 'Linux --plan-merge owes nothing new for the same shell change'
   else report 1 'Linux --plan-merge owes nothing new for the same shell change' "exit $rc; $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$linux_bin"
@@ -263,7 +278,7 @@ owed-run: v2 linux-shell head=$head_sha writer=record exit=0 clean=yes os=Linux 
   if [ "$rc" = 0 ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
      ! has 'linux:@test/operations/runtest-sweep_harness' &&
-     ! has 'linux-shell leg:' &&
+     ! has 'linux-shell leg:' && ! has 'linux-shell standalone:' &&
      has 'harness tier: tools/sub/a.sh is named as a dependency by @test/operations/runtest-sweep_harness, which the tests tier runs'; then
     report 0 'Linux --plan-merge satisfies a cross-cutting sweep-driver alias locally and owes only runtest'
   else report 1 'Linux --plan-merge satisfies a cross-cutting sweep-driver alias locally and owes only runtest' "exit $rc; $(cat "$TMP/out")"; fi
@@ -452,7 +467,8 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
       report 1 "negative control: mutating SHELL_GLOBS back to *.sh for tools/*.$ext" 'mutation matched nothing'
     else
       OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
-      if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+      if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+         ! has 'linux-shell leg:' && ! has 'linux-shell standalone:'; then
         report 0 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for census-reached tools/*.$ext"
       else report 1 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for census-reached tools/*.$ext" "exit $rc; $(cat "$TMP/out")"; fi
     fi
@@ -461,7 +477,8 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
     # Unreached non-sweep tools/*.pl / tools/*.py owes nothing new on Darwin.
     : >"$TMP/reach"
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
-    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+       ! has 'linux-shell leg:' && ! has 'linux-shell standalone:'; then
       report 0 "an unreached non-sweep tools/*.$ext owes no Linux leg on Darwin"
     else report 1 "an unreached non-sweep tools/*.$ext owes no Linux leg on Darwin" "exit $rc; $(cat "$TMP/out")"; fi
 
@@ -485,7 +502,8 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
     else report 1 "Linux --plan-merge satisfies sweep-driver-reached tools/*.$ext locally and covers harnesses" "exit $rc; $(cat "$TMP/out")"; fi
     sed "s/^SHELL_GLOBS=.*/SHELL_GLOBS=('*.sh')/" "$mut_bak" >"$R/tools/merge-build-check.sh"
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_LIST=$ext_list FAKE_NAMED=$ext_named run "$darwin_bin" --plan-merge
-    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+       ! has 'linux-shell leg:' && ! has 'linux-shell standalone:'; then
       report 0 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for sweep-driver-reached tools/*.$ext"
     else report 1 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for sweep-driver-reached tools/*.$ext" "exit $rc; $(cat "$TMP/out")"; fi
     cp "$mut_bak" "$R/tools/merge-build-check.sh"
@@ -515,7 +533,8 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
     git -C "$R" checkout -q side && last "other/outside.$ext" && commit_on side && merge_side
     printf '%s\ttools/test-one.sh\n' "other/outside.$ext" >"$TMP/reach"
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
-    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+       ! has 'linux-shell leg:' && ! has 'linux-shell standalone:'; then
       report 0 "an outside-tools *.$ext reaching a harness owes no Linux leg on Darwin"
     else report 1 "an outside-tools *.$ext reaching a harness owes no Linux leg on Darwin" "exit $rc; $(cat "$TMP/out")"; fi
   done
@@ -586,9 +605,10 @@ full_harness_owed_leg() {
   FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan
   if [ "$rc" = 0 ] &&
      has 'harness tier: OWED (linux:harnesses) -- the 1 path(s) the head side changed reach every member of the harness manifest, so it does not run here' &&
-     has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses"; then
-    report 0 'bare --plan on a whole-manifest change names linux:harnesses and its --all-harnesses command'
-  else report 1 'bare --plan on a whole-manifest change names linux:harnesses and its --all-harnesses command' "exit $rc; $(cat "$TMP/out")"; fi
+     has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses" &&
+     standalone_matches_fleet "$fh_head"; then
+    report 0 'bare --plan on a whole-manifest change names linux:harnesses in both command forms'
+  else report 1 'bare --plan on a whole-manifest change names linux:harnesses in both command forms' "exit $rc; $(cat "$TMP/out")"; fi
 
   # The manifest comparison can succeed. Fail the coverage sort only after Git
   # confirms the base did not change the manifest.
@@ -665,10 +685,11 @@ build --root . -j 4 @test/operations/runtest-x" ] &&
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$darwin_bin" --plan-merge
   if [ "$rc" = 0 ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out" &&
-     [ "$(grep -cF -- '--all-harnesses' "$TMP/out")" = 1 ] &&
+     [ "$(grep -c '^merge-build-check: linux-shell leg: .* --all-harnesses' "$TMP/out")" = 1 ] &&
+     standalone_matches_fleet "$fh_head" &&
      ! grep -qF -- '--all-harnesses --all-harnesses' "$TMP/out"; then
-    report 0 'Darwin --plan-merge emits a single linux:harnesses need and single --all-harnesses flag'
-  else report 1 'Darwin --plan-merge emits a single linux:harnesses need and single --all-harnesses flag' "exit $rc; $(cat "$TMP/out")"; fi
+    report 0 'Darwin --plan-merge emits one linux:harnesses need and one --all-harnesses flag per command'
+  else report 1 'Darwin --plan-merge emits one linux:harnesses need and one --all-harnesses flag per command' "exit $rc; $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$darwin_bin"
   if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
      [ "$(cat "$TMP/record")" = "$COMPILE
@@ -738,6 +759,7 @@ owed-run: v2 linux-shell head=$fh_ns_head writer=record exit=0 clean=yes os=Linu
   if [ "$rc" = 0 ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses linux:@test/operations/runtest-sweep_harness' "$TMP/out" &&
      has '-- tools/linux-shell-leg.sh --all-harnesses --dune @test/operations/runtest-sweep_harness' &&
+     standalone_matches_fleet "$fh_mix_head" &&
      ! has '--harness'; then
     report 0 'Darwin mixed union upgrades linux:member:* to linux:harnesses and preserves --dune without --harness'
   else report 1 'Darwin mixed union upgrades linux:member:* to linux:harnesses and preserves --dune without --harness' "exit $rc; $(cat "$TMP/out")"; fi
@@ -834,7 +856,8 @@ owed-run: v2 linux-shell head=$fh_unr_head writer=record exit=0 clean=yes os=Lin
   FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan
   if [ "$rc" = 0 ] &&
      has 'harness tier: PENDING -- no harness reaches tools/sub/unreached.sh: whole unless an alias the tests tier runs names each as a dependency, in which case the full harness tier is OWED (linux:harnesses) instead of running here' &&
-     has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_unr_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses"; then
+     has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_unr_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses" &&
+     standalone_matches_fleet "$fh_unr_head"; then
     report 0 'bare --plan on a pending whole-manifest change preserves PENDING and prints conditional linux:harnesses and command'
   else report 1 'bare --plan on a pending whole-manifest change preserves PENDING and prints conditional linux:harnesses and command' "exit $rc; $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$fh_unr_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin"
@@ -986,9 +1009,10 @@ owed-run: v2 linux-shell head=$cs_head writer=leg:rog-nv-linux exit=0 clean=yes 
      has "harness tier: $SWEEP_P is named as a dependency by $ALIAS_A, which the tests tier runs" &&
      has 'harness tier: SELECTED -- scoped to what the 2 path(s) the head side changed reach beyond the aliases the tests tier runs:' &&
      has "merge-build-check:   tools/test-one.sh --only '^1:'" &&
+     standalone_matches_fleet "$cs_head" &&
      grep -qxF "ship-pr-merge-plan: admitted runtest linux:member:tools/test-one.sh linux:$ALIAS_A linux:$ALIAS_B" "$TMP/out"; then
-    report 0 '#2438 shape: Darwin --plan-merge scopes harness tier with --only selector and retains linux:* needs'
-  else report 1 '#2438 shape: Darwin --plan-merge scopes harness tier with --only selector and retains linux:* needs' \
+    report 0 '#2438 shape: Darwin --plan-merge scopes the harness tier and both commands retain all linux:* targets'
+  else report 1 '#2438 shape: Darwin --plan-merge scopes the harness tier and both commands retain all linux:* targets' \
     "exit $rc; $(cat "$TMP/out")"; fi
 
   # Full merge build on Darwin runs both sweep-driver aliases and only the scoped harness tier.
