@@ -1,3 +1,5 @@
 a doc comment leaves the generated eager keys byte-identical: true
+adding an ir module leaves the generated eager keys byte-identical: true
 live reads add exactly one distinct key per generator input: true
 omitting a source argument is refused by the module census: true
+adding a utils module without its source is refused by the module census: true
