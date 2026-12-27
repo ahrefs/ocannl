@@ -65,6 +65,39 @@ if harness_leg 'what cannot be read runs the whole harness tier #select'; then
   else report 1 '--all runs the whole harness tier on a merge that would skip it' "exit $rc; $(cat "$TMP/out")"; fi
 fi
 
+if harness_leg 'failed head-path sort keeps the whole harness and traced-compile tiers #select'; then
+  mkdir -p "$TMP/head-sort-bin"
+  cat >"$TMP/head-sort-bin/sort" <<'SHIM'
+#!/bin/sh
+# The fixture's head changed m.txt and x.ml. Returning just m.txt would narrow both tiers.
+cat >/dev/null
+if [ "$FAKE_SORT_OUTPUT" = partial ]; then printf '%s\n' m.txt; fi
+exit 2
+SHIM
+  chmod +x "$TMP/head-sort-bin/sort"
+  R=$APART
+  sort_reason='could not sort the paths the head side changed (sort -u exit 2)'
+  for host in linux darwin; do
+    case $host in
+      linux) want_rc=0 want_plan='ship-pr-merge-plan: nothing-owed' ;;
+      darwin) want_rc=1 want_plan="tests tier unreadable: $sort_reason, so non-Linux cannot verify whether a shell source changed" ;;
+    esac
+    for output in empty partial; do
+      FAKE_SORT_OUTPUT=$output run "$TMP/head-sort-bin:$TMP/${host}bin:$TMP/dunebin" --plan-merge
+      if [ "$rc" = "$want_rc" ] && has "$want_plan" &&
+         has "harness tier: SELECTED -- $sort_reason, so the whole harness tier runs" &&
+         has "traced-compile tier: SELECTED -- $sort_reason, so the traced-compile tier runs" &&
+         { [ "$host" = linux ] || ! has 'ship-pr-merge-plan:'; }; then
+        report 0 "$host keeps both tiers after a failed head-path sort with $output output"
+      else report 1 "$host keeps both tiers after a failed head-path sort with $output output" "exit $rc; $(cat "$TMP/out")"; fi
+    done
+  done
+  FAKE_SORT_OUTPUT=empty run "$TMP/head-sort-bin:$TMP/linuxbin" --plan --all
+  if [ "$rc" = 0 ] && has 'harness tier: SELECTED -- --all' && has "traced-compile tier: SELECTED -- $sort_reason"; then
+    report 0 '--all keeps its harness selection reason when the head-path sort fails'
+  else report 1 '--all keeps its harness selection reason when the head-path sort fails' "exit $rc; $(cat "$TMP/out")"; fi
+fi
+
 if harness_leg 'tensor and arrayjit interface changes select the traced-compile tier, and other paths do not #select'; then
   traced_fixture() { # NAME: repo with sample paths under tensor/, arrayjit/, lib/, test/, docs/
     fixture "$1"

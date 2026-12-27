@@ -108,6 +108,22 @@ if harness_leg 'merged_plan prints ship-pr-merge-plan verdicts and omits them on
     R=$APART run "$TMP/dunebin" --plan-merge
   plan_verdict_ok '--plan-merge with an admitting record prints admitted with every need' \
     'ship-pr-merge-plan: admitted runtest @test/training/train-a'
+  mkdir -p "$TMP/train-sort-bin"
+  train_real_sort=$(type -P sort)
+  cat >"$TMP/train-sort-bin/sort" <<SHIM
+#!/bin/sh
+case \$* in
+  *'/train-names') printf '%s\n' '@test/training/train-a'; exit 2 ;;
+esac
+exec "$train_real_sort" "\$@"
+SHIM
+  chmod +x "$TMP/train-sort-bin/sort"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_TRAIN_N=1 FAKE_TRAIN_NAMES=$TMP/plan-train \
+    R=$APART run "$TMP/train-sort-bin:$TMP/dunebin" --plan-merge
+  if [ "$rc" = 1 ] && has 'tests tier unreadable: could not sort prepush train- names' &&
+     ! has 'ship-pr-merge-plan:'; then
+    report 0 'a failed train-name sort refuses the plan even with a valid alias and matching count'
+  else report 1 'a failed train-name sort refuses the plan even with a valid alias and matching count' "exit $rc; $(cat "$TMP/out")"; fi
   plan_waivers=$TMP/plan-waivers.git
   git init -q --bare "$plan_waivers"
   R=$APART owed "$plan_waivers" waive --head "$APART_HEAD" --reason 'waived for plan verdict fixture'
