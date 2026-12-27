@@ -567,11 +567,10 @@ let judge2 c contract (name, reference, x, y, v) =
       name x y v want;
   ok
 
-(* f64 (gh-ocannl-1730), the four functions #1684 found departing at f32 on a GPU: [sqrt] and
-   [rsqrt] over the special values, the subnormals (smallest, an odd and an even exponent, the
-   largest) and the edges of the normal range, held to 1 and 2 ulps of the host's f64 (the reference
-   itself rounds [1 / sqrt x] twice, as the backends' [1.0 / sqrt(x)] does); and [pow] and [fmod]
-   over the f32 grid widened by subnormal operands -- an exact remainder and a remainder that is the
+(* f64 (gh-ocannl-1730): [tanh], [sqrt] and [rsqrt] over special values, subnormals (smallest, an
+   odd and an even exponent, the largest) and the edges of the normal range. The [rsqrt] reference
+   rounds [1 / sqrt x] twice, as the backends' [1.0 / sqrt(x)] does. [pow] and [fmod] run over the
+   f32 grid widened by subnormal operands -- an exact remainder and a remainder that is the
    dividend, a subnormal modulus, and powers of a subnormal base that underflow to zero, overflow to
    infinity or stay exact. *)
 let f64_case =
@@ -581,7 +580,13 @@ let f64_case =
     cuda_intrinsics = false;
     round = Fn.id;
     ulp = spacing ~mant:52 ~emin:(-1022);
-    bound = (fun name _ -> if String.equal name "sqrt" then 1. else 2.);
+    bound =
+      (fun name _ ->
+        match name with
+        | "sqrt" -> 1.
+        (* CUDA differs from the host by up to one ulp on this grid under either math policy. *)
+        | "tanh" -> 1.
+        | _ -> 2.);
     inputs =
       specials
       @ [
@@ -611,7 +616,8 @@ let f64_case =
   }
 
 let f64_ops =
-  List.filter ops ~f:(fun (_, name, _, _) -> List.mem [ "sqrt"; "rsqrt" ] name ~equal:String.equal)
+  List.filter ops ~f:(fun (op, _, _, _) ->
+      match op with Tanh_approx | Sqrt | Recip_sqrt -> true | _ -> false)
 
 let f64_binops =
   List.map binops ~f:(fun (op, name, reference, xs, ys) ->
@@ -757,15 +763,26 @@ let () =
       in
       f64_claim
         (Printf.sprintf
-           "f64 %s of +-0, +-inf and NaN: NaN where f64 gives NaN, otherwise the signed zero or \
-            infinity f64 gives (skipped on Metal, which has no f64)"
-           f64_names) (unary_part ~special:true) ~f:(fun ((name, _, x, _) as r) ->
-          judge c (stated c name x) r);
+           "f64 %s of +-0, +-inf and NaN: NaN where f64 gives NaN, otherwise the exact result with \
+            the same sign (skipped on Metal, which has no f64)"
+           f64_names)
+        (unary_part ~special:true) ~f:(judge c (Ulps 0.));
+      (if not is_metal then
+         let max_error =
+           List.fold (unary_part ~special:false ()) ~init:0.
+             ~f:(fun worst (name, reference, x, got) ->
+               if String.equal name "tanh" then
+                 let want = reference x in
+                 Float.max worst (Float.abs (got -. want) /. c.ulp want)
+               else worst)
+         in
+         Stdio.eprintf "(not part of the golden) %s f64 tanh maximum finite error: %g ulps\n"
+           backend_name max_error);
       f64_claim
         (Printf.sprintf
            "f64 %s of finite nonzero inputs, subnormals among them: within the stated ulps of the \
-            host's f64 (1 for sqrt, 2 for rsqrt) with subnormals kept (skipped on Metal, which has \
-            no f64)"
+            host's f64 (1 for tanh, 1 for sqrt, 2 for rsqrt) with subnormals kept (skipped on \
+            Metal, which has no f64)"
            f64_names) (unary_part ~special:false) ~f:(fun ((name, _, x, _) as r) ->
           judge c (stated c name x) r);
       let f64_binary = lazy (run_binary ~binops:f64_binops c ~first_id:21200) in
