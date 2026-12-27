@@ -182,6 +182,7 @@
   codegen_probes
   source_tokens
   vector_spelling
+  grid_policy
   parallel_grid
   c_syntax
   vendor_idents_cuda

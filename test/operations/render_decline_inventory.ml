@@ -84,6 +84,7 @@ let renderer_files =
     "codegen_probes.ml";
     "source_tokens.ml";
     "vector_spelling.ml";
+    "grid_policy.ml";
     "parallel_grid.ml";
   ]
 

@@ -252,13 +252,13 @@ let decided_choice (children : (Family_decision.t * family_child) list) : family
    renderer's parse rather than being swallowed into [None] (gh-ocannl-2920). *)
 let cpu_grid_rendering_disabled =
   lazy
-    (match Ir.C_syntax.explicit_parallel_grid () with
+    (match Ir.Grid_policy.explicit_parallel_grid () with
     | Some `None ->
         Some
           "cc_parallel_grid=none: Grid loops render serially, the shape would time under a Grid \
            label"
     | Some (`Dispatch | `Openmp) | None -> (
-        match Ir.C_syntax.explicit_parallel_chunks () with
+        match Ir.Grid_policy.explicit_parallel_chunks () with
         | Some 1 ->
             Some
               "cc_parallel_chunks=1: a single chunk renders serially, the shape would time under a \
@@ -1007,7 +1007,7 @@ let matmul_cpu_mma_whole_child (ctx : matmul_tree_ctx) ~lanes ~lanes_fit ~tb_in_
                      matmul_fragment_bytes site ~bm ~bn:site.m_nj
                    else 0
                  in
-                 let cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+                 let cap = Lazy.force Ir.Grid_policy.per_chunk_private_bytes_cap in
                  if bytes > cap then
                    Sspace.Refuted
                      (Printf.sprintf
@@ -1177,7 +1177,7 @@ let matmul_cpu_mma_packed (ctx : matmul_tree_ctx) ~prec ~lanes ~lanes_fit ~leaf 
     Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2" p.sk_bm
       (blocks_of site.m_ni p.sk_bm)
   in
-  let chunk_cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+  let chunk_cap = Lazy.force Ir.Grid_policy.per_chunk_private_bytes_cap in
   let over_chunk_cap = cpu_pack_over_chunk_cap site ~prec_bytes ~chunk_cap in
   (* One packing shape's geometries: the shared menu judged per shape. The shape level sits ABOVE
      the geometries, matching the flat enumeration's variant-major emission order. *)
@@ -1392,7 +1392,7 @@ let matmul_cpu_mma_child (ctx : matmul_tree_ctx) ~d_prec : family_child =
         ((if p.sk_bm = 0 then site.m_ni else p.sk_bm), if p.sk_bn = 0 then site.m_nj else p.sk_bn))
   in
   let leaf (p : sketch_params) =
-    let floor = Ir.C_syntax.grid_min_updates () in
+    let floor = Ir.Grid_policy.grid_min_updates () in
     let updates =
       cpu_mma_grid_updates_bound
         ?epilogue_cell_updates:(Lazy.force ctx.mt_epilogue_cell_updates)
@@ -1753,7 +1753,7 @@ let conv_cpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
              there. The aligned-merged shape has a different Grid body. *)
           let panel = { base with sk_bm = bm } in
           let bytes = cpu_conv_panel_chunk_bytes site panel in
-          let cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+          let cap = Lazy.force Ir.Grid_policy.per_chunk_private_bytes_cap in
           if bytes > cap then
             Sspace.Refuted
               (Printf.sprintf

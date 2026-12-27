@@ -544,7 +544,7 @@ module type C_syntax_config = sig
         {!Ir.C_syntax.Result_type_probes.with_probes} (gh-ocannl-2117);
         {!Ir.C_syntax.Pure_C_config}'s default is [C_probes], so a C++ dialect must say so. *)
 
-    val select_blend_policy : unit -> Backend_intf.select_blend_policy
+    val select_blend_policy : unit -> Device_description.select_blend_policy
     (** The effective backend policy for speculating value select arms. *)
 
     val select_blend_syntax : Ops.prec -> select_blend option
@@ -778,19 +778,19 @@ module type C_syntax_config = sig
     val workgroup_allocation_alignment : int
     (** The granule, in bytes, the device's allocator rounds each [shared_decl_prefix] array up to
         (gh-ocannl-1330), published as
-        {!Backend_intf.codegen_capabilities.workgroup_allocation_alignment} for the schedule-level
-        estimate to round each allocation by. Metal: 4 (measured). Default 1. *)
+        {!Device_description.codegen_capabilities.workgroup_allocation_alignment} for the
+        schedule-level estimate to round each allocation by. Metal: 4 (measured). Default 1. *)
 
     val workgroup_start_alignment : int
     (** Upper bound on a shared array's start alignment in bytes, published as
-        {!Backend_intf.codegen_capabilities.workgroup_start_alignment}. HIP: 16. Default 1. *)
+        {!Device_description.codegen_capabilities.workgroup_start_alignment}. HIP: 16. Default 1. *)
 
     val workgroup_reporting_granule : int
     (** The granule, in bytes, the driver rounds a compiled kernel's reported static
         workgroup-shared total ({!Compiled_kernels.record.static_workgroup_bytes}) up to
         (gh-ocannl-2426), published as
-        {!Backend_intf.codegen_capabilities.workgroup_reporting_granule}. Metal: 16 (measured); CUDA
-        and HIP: 1 (measured). Default 1. *)
+        {!Device_description.codegen_capabilities.workgroup_reporting_granule}. Metal: 16
+        (measured); CUDA and HIP: 1 (measured). Default 1. *)
   end
 
   include Hardware
@@ -926,46 +926,47 @@ module type C_syntax_config = sig
       a_prec:Ops.prec ->
       b_prec:Ops.prec ->
       d_prec:Ops.prec ->
-      scope:Backend_intf.mma_emission_scope ->
+      scope:Device_description.mma_emission_scope ->
       ta:bool ->
       tb:bool ->
-      a:Backend_intf.mma_operand_place ->
-      b:Backend_intf.mma_operand_place ->
-      Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+      a:Device_description.mma_operand_place ->
+      b:Device_description.mma_operand_place ->
+      Device_description.mma_operand_load * Device_description.mma_operand_load
     (** How an accepted {!mma_syntax} call loads its [a] and its [b] operand. Shared-swizzled
         operands can also use byte gathers, so layout alone cannot establish [ldmatrix] emission:
         derive it from the rule the emission itself applies. Read twice, so the two cannot drift: by
         the rendering census ([Mma_intrinsics_ldmatrix] when either is an [Ldmatrix]) and, published
-        as {!Backend_intf.codegen_capabilities.mma_operand_loads}, by the cost model's load
+        as {!Device_description.codegen_capabilities.mma_operand_loads}, by the cost model's load
         tie-break (gh-ocannl-1254). Backends without mma arms inherit
-        {!Backend_intf.gathered_operands}. *)
+        {!Device_description.gathered_operands}. *)
 
     val mma_operand_fragments :
       a_prec:Ops.prec ->
       b_prec:Ops.prec ->
       d_prec:Ops.prec ->
-      scope:Backend_intf.mma_emission_scope ->
-      Backend_intf.mma_fragments option
+      scope:Device_description.mma_emission_scope ->
+      Device_description.mma_fragments option
     (** How an accepted call for these storage precisions, in this emission scope, loads its operand
-        fragments ({!Backend_intf.mma_fragments}); published as
-        {!Backend_intf.codegen_capabilities.mma_operand_fragments} (gh-ocannl-1254). State it beside
-        the loops the hook emits. Default [None]: undescribed, so the cost model counts no loads. *)
+        fragments ({!Device_description.mma_fragments}); published as
+        {!Device_description.codegen_capabilities.mma_operand_fragments} (gh-ocannl-1254). State it
+        beside the loops the hook emits. Default [None]: undescribed, so the cost model counts no
+        loads. *)
 
     val mma_arm :
       a_prec:Ops.prec ->
       b_prec:Ops.prec ->
       d_prec:Ops.prec ->
-      scope:Backend_intf.mma_emission_scope ->
-      Backend_intf.mma_arm option
+      scope:Device_description.mma_emission_scope ->
+      Device_description.mma_arm option
     (** The arm {!mma_syntax} ([Mma_per_statement]) or {!mma_fragment_syntax} ([Mma_fragment_scope])
         selects for these storage precisions under the current numerics policy (gh-ocannl-1153),
-        published as {!Backend_intf.codegen_capabilities.mma_arm} and so into the schedule cache's
-        identity. Derive it from the very combination table and floors those hooks dispatch on — a
-        second copy would let a code change to the hooks' arm choice leave the identity alone. Where
-        several arms compete for a triple (CUDA), resolve them once and have the hooks match on the
-        result ([Cuda_mma.resolve_arm], gh-ocannl-1232) rather than restate a dispatch order here.
-        [None] for a combination neither hook has an arm for, and everywhere on a backend without
-        them. *)
+        published as {!Device_description.codegen_capabilities.mma_arm} and so into the schedule
+        cache's identity. Derive it from the very combination table and floors those hooks dispatch
+        on — a second copy would let a code change to the hooks' arm choice leave the identity
+        alone. Where several arms compete for a triple (CUDA), resolve them once and have the hooks
+        match on the result ([Cuda_mma.resolve_arm], gh-ocannl-1232) rather than restate a dispatch
+        order here. [None] for a combination neither hook has an arm for, and everywhere on a
+        backend without them. *)
 
     val mma_fragment_syntax :
       (d_prec:Ops.prec ->
