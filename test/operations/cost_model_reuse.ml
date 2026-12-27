@@ -37,7 +37,6 @@ let node = Ll_test.node_factory ~first_id:125300 ~dims:[| 1 |] ()
 let dy = node ~dims:[| nk; nm |] "cmr_dy"
 let x = node ~dims:[| nk; nn |] "cmr_x"
 let dw = node ~dims:[| nm; nn |] "cmr_dw"
-let () = List.iter [ dy; x; dw ] ~f:Ll_test.materialize
 let it = Ll_test.iter
 
 (* [dw[o,i] += dy[k,o] * x[k,i]], loops (o, i, k): the contraction innermost, as the matmul
@@ -75,7 +74,12 @@ let resident = 8192
 
 (* The within-capacity tier: a cache 10x faster than DRAM, as the HIP boxes measured. *)
 let cache = 10. *. peak_memory_bandwidth
-let base = Ll_test.optimize ~name:"cmr_wgrad" (wgrad ())
+
+let base =
+  Ll_test.optimize
+    ~requests:(List.concat_map [ dy; x; dw ] ~f:Ll_test.stored)
+    ~name:"cmr_wgrad" (wgrad ())
+
 let scheduled sched = Sched.apply sched base
 let untiled = scheduled (Sched.default_gpu ~limits base)
 
@@ -235,7 +239,6 @@ let () =
      [resident / 256] blocks resident, not [resident / 32]. Hand-annotated, nothing scheduled. *)
   let z = node ~dims:[| 256 |] "cmr_z" and w = node ~dims:[| 256 |] "cmr_w" in
   let dwb = node ~dims:[| 128; 32 |] "cmr_dwb" in
-  List.iter [ z; w; dwb ] ~f:Ll_test.materialize;
   let g = Ll_test.sym () and t = Ll_test.sym () and g' = Ll_test.sym () and t' = Ll_test.sym () in
   let k = Ll_test.sym () in
   let wide =
@@ -555,7 +558,9 @@ let () =
 let () =
   let interchanged =
     let o = Ll_test.sym () and i = Ll_test.sym () and k = Ll_test.sym () in
-    Ll_test.optimize ~name:"cmr_wgrad_io"
+    Ll_test.optimize
+      ~requests:(List.concat_map [ dy; x; dw ] ~f:Ll_test.stored)
+      ~name:"cmr_wgrad_io"
       (Ll_test.loop_n i nn
          (Ll_test.loop_n o nm
             (Ll_test.loop_n k nk
@@ -600,10 +605,11 @@ let () =
     (eq4 (req ~cache_capacity_bytes:65_536 interchanged) (nest, bytes dy * nn, bytes x, bytes dw));
   (* A read every loop indexes streams: nothing is re-read however small the cache. *)
   let src = node ~dims:[| nm; nn |] "cmr_src" and dst = node ~dims:[| nm; nn |] "cmr_dst" in
-  List.iter [ src; dst ] ~f:Ll_test.materialize;
   let streaming =
     let o = Ll_test.sym () and i = Ll_test.sym () in
-    Ll_test.optimize ~name:"cmr_stream"
+    Ll_test.optimize
+      ~requests:(Ll_test.stored src @ Ll_test.stored dst)
+      ~name:"cmr_stream"
       (Ll_test.loop_n o nm
          (Ll_test.loop_n i nn (Ll_test.set dst [| it o; it i |] (Ll_test.get src [| it o; it i |]))))
   in
@@ -681,10 +687,11 @@ let () =
     let cdy = node ~dims:[| ck; rows |] (Printf.sprintf "cmr_cc%d_dy" rows) in
     let cx = node ~dims:[| ck; cn |] (Printf.sprintf "cmr_cc%d_x" rows) in
     let cdw = node ~dims:[| rows; cn |] (Printf.sprintf "cmr_cc%d_dw" rows) in
-    List.iter [ cdy; cx; cdw ] ~f:Ll_test.materialize;
     let o = Ll_test.sym () and i = Ll_test.sym () and k = Ll_test.sym () in
     let raw =
-      Ll_test.optimize ~name:(Printf.sprintf "cmr_cc%d" rows)
+      Ll_test.optimize
+        ~requests:(List.concat_map [ cdy; cx; cdw ] ~f:Ll_test.stored)
+        ~name:(Printf.sprintf "cmr_cc%d" rows)
         (Ll_test.loop_n o rows
            (Ll_test.loop_n i cn
               (Ll_test.loop_n k ck

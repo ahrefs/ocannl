@@ -31,9 +31,7 @@ let compile_grid_kernel () =
   let grid_extent = 2 in
   let n = 256 in
   let tile = mk ~dims:[| n |] "ccgcr_tile" in
-  Ir.Tnode.update_memory_mode tile Ir.Tnode.Local (Site "99:test-setup");
   let out = mk ~dims:[| grid_extent; n |] "ccgcr_out" in
-  materialize out;
   let g = sym () and x = sym () and y = sym () in
   let rev_y = aff [ (-1, y) ] (n - 1) in
   let llc =
@@ -42,7 +40,10 @@ let compile_grid_kernel () =
          (loop_n x n (set tile [| iter x |] (tag g x)))
          (loop_n y n (set out [| iter g; iter y |] (get tile [| rev_y |]))))
   in
-  let opt = optimize ~materialized:[ out ] ~name:"ccgcr_grid" llc in
+  let opt =
+    optimize ~locals:[ tile ] ~requests:(Ll_test.stored out) ~materialized:[ out ]
+      ~name:"ccgcr_grid" llc
+  in
   let ctx, routine = link ~ctx:(Context.cpu ()) ~name:"ccgcr_grid" opt in
   let summary = routine.Context.grid in
   Context.release ctx;

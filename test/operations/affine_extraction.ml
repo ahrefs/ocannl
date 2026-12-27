@@ -233,7 +233,6 @@ let () =
      gh-ocannl-681, which is what turned the omission into an error rather than a quiet collapse. *)
   let scope_node label =
     let tn = fresh_tn label [| 4 |] in
-    Tn.update_memory_mode tn Tn.Virtual (Site "99:test-setup");
     LL.get_scope tn
   in
   let la = scope_node "LA" and lb = scope_node "LB" in
@@ -318,10 +317,14 @@ let () =
      codegen — a write inside a scope body is out of contract (gh-ocannl-584) and
      [Low_level.validate_scope_bodies] rejects it there, which is why the probe stops at the
      analysis and decision levels the query actually has to survive. *)
-  let materialize tn = Tn.update_memory_mode tn Tn.On_device (Site "99:test-setup") in
-  materialize x;
-  materialize y2;
-  let opt = LL.specialize_proc (LL.empty_optimize_ctx ()) (LL.analyze_proc [] sibling) in
+  let opt =
+    LL.specialize_proc
+      (B.admit
+         ~requests:
+           (B.inlined la.tn @ B.inlined lb.tn @ [ (x, Tn.Materialize); (y2, Tn.Materialize) ])
+         (LL.empty_optimize_ctx ()))
+      (LL.analyze_proc [] sibling)
+  in
   (match Base.Map.find opt.LL.traced_store x with
   | None -> Verdict.fail "decide_placements: X not traced -- the fact this leg checks is missing"
   | Some traced ->
@@ -337,11 +340,7 @@ let () =
    shape, a scope body under a gate, and a dead loop. *)
 let () =
   Stdio.printf "\n=== scalar gates and statement effects (gh-ocannl-1016) ===\n";
-  let scope_node label =
-    let tn = fresh_tn label [| 1 |] in
-    B.virtualize tn;
-    tn
-  in
+  let scope_node label = fresh_tn label [| 1 |] in
   let p_ = fresh_tn "P" [| 4 |] and q_ = fresh_tn "Q" [| 4 |] and h_ = fresh_tn "H" [| 4 |] in
   let r_ = fresh_tn "R" [| 4 |] and m_ = fresh_tn "M" [| 4 |] in
   let lc = LL.get_scope (scope_node "LC") and ls = LL.get_scope (scope_node "LS") in
@@ -606,7 +605,10 @@ let () =
             (B.get p_ [| B.iter i13 |])))
   in
   LL.validate_scope_bodies scan_in_arm;
-  LL.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual Tn.Placements.empty) scan_in_arm;
+  let ctx =
+    B.admit ~requests:(B.inlined cr_arm.prev.tn @ B.inlined ls_scan.tn) (LL.empty_optimize_ctx ())
+  in
+  LL.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual ctx.placements) scan_in_arm;
   let _, arm_effs = LL.affine_relations scan_in_arm in
   let arm_local_reads =
     List.filter_map arm_effs ~f:(fun (e : Tn.t Aff.statement_effect) ->

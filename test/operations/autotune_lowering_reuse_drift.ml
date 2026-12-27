@@ -277,9 +277,6 @@ let%op cross_emb = table * Nn_blocks.one_hot_of_ids ~num_classes:vocab ids
 let%op cross_out = cross_emb ++ "b|o => o"
 
 let () =
-  List.iter [ bias; zero_a; zero_b; step_0; step_1; step_2; result; cross_out ] ~f:(fun t ->
-      Train.set_materialized t.Tensor.value);
-  Ir.Tnode.set_observable result.Tensor.value;
   let forward = Train.forward cross_out in
   let zero (t : Tensor.t) =
     Ir.Assignments.(
@@ -295,7 +292,20 @@ let () =
       step_2 =: step_1 + 1;
       result =: step_2 + bias]
   in
-  let comp = Ir.Assignments.sequence [ forward; zero zero_a; zero zero_b; tail ] in
+  let comp =
+    Ir.Assignments.sequence [ forward; zero zero_a; zero zero_b; tail ]
+    |> Ir.Assignments.with_requests
+         [
+           (bias.Tensor.value, Ir.Tnode.Materialize);
+           (zero_a.Tensor.value, Ir.Tnode.Materialize);
+           (zero_b.Tensor.value, Ir.Tnode.Materialize);
+           (step_0.Tensor.value, Ir.Tnode.Materialize);
+           (step_1.Tensor.value, Ir.Tnode.Materialize);
+           (step_2.Tensor.value, Ir.Tnode.Materialize);
+           (result.Tensor.value, Ir.Tnode.Materialize);
+           (result.Tensor.value, Ir.Tnode.Observe);
+         ]
+  in
   let bias_value i = Float.of_int (i % 5) /. 4. in
   let expected = Array.mapi reference ~f:(fun i v -> v +. (2. *. bias_value i) +. 1.) in
   let seeded () =

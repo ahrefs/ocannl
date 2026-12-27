@@ -21,16 +21,14 @@ let named name (comp : Ir.Assignments.comp) =
 let half_twin master =
   let t = Operation.cast ~grad_spec:Tensor.Prohibit_grad master () in
   Tn.update_prec t.Tensor.value Ir.Ops.half;
-  Train.set_virtual t.Tensor.value;
-  t
+  Tensor.with_forward_requests [ (t.Tensor.value, Ir.Tnode.Require_virtual) ] t
 
 let constant ~label ~dims values =
   let m =
     NTDSL.ndarray ~prec:Ir.Ops.single values ~label:[ label ] ~output_dims:dims ~top_down_prec:false
       ()
   in
-  Train.set_materialized m.Tensor.value;
-  m
+  Tensor.with_forward_requests [ (m.Tensor.value, Ir.Tnode.Materialize) ] m
 
 let bits_equal a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 
@@ -105,7 +103,6 @@ let () =
     let t = half_twin m in
     let out = Operation.cast ~grad_spec:Tensor.Prohibit_grad t () in
     Tn.update_prec out.Tensor.value Ir.Ops.single;
-    Train.set_materialized out.Tensor.value;
     (m, out)
   in
   let _, direct_out = make () in
@@ -212,7 +209,6 @@ let () =
     let t = half_twin m in
     let out = Operation.cast ~grad_spec:Tensor.Prohibit_grad t () in
     Tn.update_prec out.Tensor.value Ir.Ops.single;
-    Train.set_materialized out.Tensor.value;
     let digest = ref "" and refusal = ref None in
     let ctx = Context.auto () in
     (try

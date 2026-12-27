@@ -41,7 +41,6 @@ let () =
   let r_ref =
     let r = make_r () in
     let ctx = Context.auto () in
-    Ocannl.Train.set_materialized r.value;
     let ctx = Ocannl.Train.forward_once ctx r in
     Context.get_values ctx r.value
   in
@@ -57,10 +56,16 @@ let () =
   let subject ~leg ~materialize_r =
     let r, xv, y, z, w = build () in
     let ctx = Context.auto () in
-    if materialize_r then Ocannl.Train.set_materialized r.value;
-    Ocannl.Train.set_materialized y.value;
-    Ocannl.Train.set_materialized z.value;
-    let ctx = Ocannl.Train.forward_once ctx w in
+    let requests =
+      [
+        (y.Tensor.value, Ir.Tnode.Materialize);
+        (y.Tensor.value, Ir.Tnode.Observe);
+        (z.Tensor.value, Ir.Tnode.Materialize);
+        (z.Tensor.value, Ir.Tnode.Observe);
+      ]
+      @ if materialize_r then [ (r.Tensor.value, Ir.Tnode.Materialize) ] else []
+    in
+    let ctx = Ocannl.Train.forward_once ~requests ctx w in
     let yv = Context.get_values ctx y.value and zv = Context.get_values ctx z.value in
     pf "%s: the uniform node is 2x9x1 (a trailing unit axis beside the flattened run)" leg
       (Array.equal Int.equal (Ir.Tnode.dims_array r.value) [| 2; 9; 1 |]);

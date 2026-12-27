@@ -148,6 +148,10 @@ let () =
   p "sink: never-reaccessed zero stays in place"
     (match result with LL.Zero_out a1 :: _ -> Tn.equal a1 a | _ -> false)
 
+(* An Observe request would itself exclude the node from reuse. Compare the same unobserved buffers
+   under both planners and allow a permissive read only to probe the alias guard. *)
+let inspect_unobserved f = Utils.with_stated_config [ ("strict_observation_requests", "false") ] f
+
 (* A chain of materialized unobservable intermediates: h1 dies once h2 is computed, so h1/h3 (and
    h2/h4) can share bytes under the planner. The links are matmuls, not elementwise maps, on
    purpose: an elementwise chain gets merged into ONE parallel kernel by the GPU backends' aligned
@@ -178,9 +182,15 @@ let chain_phase ~label () =
   let%op h3 = relu (a_mat * h2) in
   let%op h4 = relu (a_mat * h3) in
   let%op out = h4 ++ "i=>0" in
-  List.iter [ h1; h2; h3; h4 ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  Tn.set_observable out.Tensor.value;
-  let ctx = Train.forward_once ctx out in
+  let requests =
+    [
+      (h1.Tensor.value, Ir.Tnode.Materialize);
+      (h2.Tensor.value, Ir.Tnode.Materialize);
+      (h3.Tensor.value, Ir.Tnode.Materialize);
+      (h4.Tensor.value, Ir.Tnode.Materialize);
+    ]
+  in
+  let ctx = Train.forward_once ~requests ctx out in
   let mem_delta = Context.get_used_memory ctx - mem0 in
   let read name (t : Tensor.t) =
     match Context.get_values ctx t.Tensor.value with
@@ -193,8 +203,9 @@ let chain_phase ~label () =
           | Unobservable_aliased [ v ] -> Tn.equal v t.Tensor.value
           | _ -> false)
   in
-  read "h1" h1;
-  read "h4" h4;
+  inspect_unobserved (fun () ->
+      read "h1" h1;
+      read "h4" h4);
   read "out" out;
   let out_v = Context.get_values ctx out.Tensor.value in
   (out_v.(0), mem_delta)
@@ -285,14 +296,14 @@ let () =
   let%op s2 = s1 + 2 in
   let%op s3 = s2 + 3 in
   let%op s4 = s3 + 4 in
-  Tn.set_observable s4.Tensor.value;
   (* Constrained, not placed: where each lives is the default's to say. *)
-  List.iter [ s1; s2; s3 ] ~f:(fun t ->
-      Tn.update_memory_mode t.Tensor.value Tn.Never_virtual (Site "2641:test-setup"));
-  let ctx = Context.auto () in
-  let lowered =
-    Context.lowered (Context.lower ~name:"score_footprint_chain" ctx (Train.forward s4) IDX.empty)
+  let comp =
+    Train.forward s4
+    |> Ll_test.with_scratch_proposals
+         ~never_virtual:[ s1.Tensor.value; s2.Tensor.value; s3.Tensor.value ]
   in
+  let ctx = Context.auto () in
+  let lowered = Context.lowered (Context.lower ~name:"score_footprint_chain" ctx comp IDX.empty) in
   let octx = lowered.Ir.Low_level.optimize_ctx in
   let nodes = Map.keys lowered.Ir.Low_level.traced_store in
   let state () =
@@ -339,17 +350,20 @@ let () =
         ()
     in
     let%op slice_parent = slice_data + 1 in
-    Train.set_virtual slice_parent.Tensor.value;
     let%op copied = slice_parent @| batch in
     let%op slice_reader = copied + 10 in
     let%op slice_late = slice_reader + 20 in
     let%op slice_out = slice_late + 40 in
-    List.iter [ copied; slice_reader; slice_late ] ~f:(fun t ->
-        Train.set_materialized t.Tensor.value);
-    Tn.set_observable slice_out.Tensor.value;
     let ctx, routine =
-      Context.compile ~name ~kernels_transform:cut_producers (Context.auto ())
-        (Train.forward slice_out) bindings
+      Context.compile
+        ~requests:
+          [
+            (slice_parent.Tensor.value, Ir.Tnode.Require_virtual);
+            (copied.Tensor.value, Ir.Tnode.Materialize);
+            (slice_reader.Tensor.value, Ir.Tnode.Materialize);
+            (slice_late.Tensor.value, Ir.Tnode.Materialize);
+          ]
+        ~name ~kernels_transform:cut_producers (Context.auto ()) (Train.forward slice_out) bindings
     in
     IDX.find_exn routine.Context.bindings batch := 1;
     let ctx = Context.run ctx routine in
@@ -373,11 +387,12 @@ let () =
         (match Context.get_values ctx slice with
         | _ -> false
         | exception Utils.User_error msg -> String.is_substring msg ~substring:"buffer-aliased"))
-    else (
-      p "slice: dedicated storage is classified stored"
-        (match Context.observability ctx slice with Stored -> true | _ -> false);
-      p "slice: host read returns the selected row"
-        (exact (Context.get_values ctx slice) (expected 1.)));
+    else
+      inspect_unobserved (fun () ->
+          p "slice: dedicated storage is classified stored"
+            (match Context.observability ctx slice with Stored -> true | _ -> false);
+          p "slice: host read returns the selected row"
+            (exact (Context.get_values ctx slice) (expected 1.)));
     Context.get_values ctx slice_out.Tensor.value
   in
   let reference = run ~name:"buffer_alias_slice_reference" ~aliasing:false in
@@ -393,8 +408,6 @@ let () =
     Unix.putenv "OCANNL_BUFFER_ALIASING" (Bool.to_string aliasing);
     let early = mk "early" and tap = mk "tap" and middle = mk "middle" in
     let late = mk "late" and last = mk "last" and out = mk "out" in
-    Tn.set_observable tap;
-    materialize out;
     let bindings, launch =
       match launch_offset with
       | None -> (Idx.Empty, None)
@@ -423,7 +436,11 @@ let () =
         ]
     in
     let materialized = [ early; middle; late; last ] @ if stored then [ tap ] else [] in
-    let lowered = optimize ~name ~materialized ~static_indices:(Idx.bound_symbols bindings) llc in
+    let lowered =
+      optimize
+        ~requests:((tap, Tn.Observe) :: Ll_test.stored out)
+        ~name ~materialized ~static_indices:(Idx.bound_symbols bindings) llc
+    in
     let ctx, routine =
       Context.link
         (Context.compile_lowered ~kernels_transform:cut_producers (Context.auto ())
@@ -498,8 +515,6 @@ let () =
     let early = mk "early" and dep = mk "dep" and tap = mk "tap" in
     let forward = mk "forward" and late = mk "late" and out = mk "out" in
     let tap_at_read = mk "tap_at_read" in
-    Tn.set_observable tap;
-    materialize out;
     let at tn i = get tn [| iter i |] in
     let plus tn bias i = add (at tn i) (c bias) in
     let set tn value i = set_at tn (iter i) (value i) in
@@ -530,7 +545,13 @@ let () =
     let materialized =
       [ early; forward; late ] @ if stored then [ dep; tap; tap_at_read ] else []
     in
-    let lowered = optimize ~name ~materialized llc in
+    let lowered =
+      optimize
+        ~requests:
+          (((tap, Tn.Observe) :: Ll_test.stored out)
+          @ if stored then [ (tap_at_read, Tn.Observe) ] else [])
+        ~name ~materialized llc
+    in
     let placements = lowered.LL.optimize_ctx.placements in
     let reads self source =
       p_exists
@@ -574,13 +595,15 @@ let () =
       let ctx, early, dep, tap, out, _ = run_case ~name ~aliasing ~shield ~stored:false in
       p
         (name ^ ": the upstream buffer has the expected aliasing")
-        (match Context.observability ctx early with
+        (match inspect_unobserved (fun () -> Context.observability ctx early) with
         | Unobservable_aliased [ v ] -> shield && aliasing && Tn.equal v early
         | Stored -> not (shield && aliasing)
         | _ -> false);
       if shield then
         p (name ^ ": the shield is stored")
-          (match Context.observability ctx dep with Stored -> true | _ -> false);
+          (match inspect_unobserved (fun () -> Context.observability ctx dep) with
+          | Stored -> true
+          | _ -> false);
       p
         (name ^ ": the forward output matches the materialized run")
         (exact (Context.get_values ctx out) ref_out);

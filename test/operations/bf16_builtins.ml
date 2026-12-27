@@ -19,15 +19,6 @@ module Tn = Ir.Tnode
 
 let bf16 t =
   Tn.update_prec t.Tensor.value Ir.Ops.bfloat16;
-  (* Materializing keeps the result in its own bfloat16 node, so the op is emitted at bfloat16
-     rather than being inlined into a single-precision temporary. *)
-  Train.set_materialized t.Tensor.value;
-  t
-
-(* Precision without materialization: the builtin's result stays virtual and is inlined into
-   whatever consumes it. *)
-let bf16_virtual t =
-  Tn.update_prec t.Tensor.value Ir.Ops.bfloat16;
   t
 
 let show ctx label t =
@@ -47,8 +38,6 @@ let () =
   let ctx = Context.auto () in
   let x = Tensor.term_init ~prec:Ir.Ops.bfloat16 [| 4.; 16.; 0.25; 1. |] ~label:[ "x" ] () in
   let y = Tensor.term_init ~prec:Ir.Ops.bfloat16 [| 2.; 0.5; 8.; 3. |] ~label:[ "y" ] () in
-  Train.set_materialized x.Tensor.value;
-  Train.set_materialized y.Tensor.value;
   (* [sqrt] -- the layer_norm site. *)
   let%op sqrt_x = sqrt x in
   (* [fmax] / [fmin] -- the softmax max-reduction site, and its dual. *)
@@ -82,7 +71,7 @@ let () =
   let%op zeroed = x - x in
   let%op exp_inline = exp zeroed in
   let%op inlined_exp = y *. exp_inline in
-  List.iter [ sqrt_inline; zeroed; exp_inline ] ~f:(fun t -> ignore (bf16_virtual t));
+  List.iter [ sqrt_inline; zeroed; exp_inline ] ~f:(fun t -> ignore (bf16 t));
   let exact = [ ("sqrt", bf16 sqrt_x); ("max", bf16 max_x); ("max sum", bf16 max_xy) ] in
   let exact =
     exact
@@ -110,7 +99,13 @@ let () =
     List.fold
       (List.map exact ~f:snd @ List.map ranged ~f:(fun (_, t, _, _) -> t))
       ~init:ctx
-      ~f:(fun ctx t -> Train.forward_once ctx t)
+      ~f:(fun ctx t ->
+        (* Each root is stored. Only x and y get extra storage cuts, leaving the inner sqrt and exp
+           eligible for inlining. *)
+        Train.forward_once
+          ~requests:
+            [ (x.Tensor.value, Ir.Tnode.Materialize); (y.Tensor.value, Ir.Tnode.Materialize) ]
+          ctx t)
   in
   List.iter exact ~f:(fun (label, t) -> show ctx label t);
   List.iter ranged ~f:(fun (label, t, lo, hi) -> finite ctx label t ~lo ~hi)

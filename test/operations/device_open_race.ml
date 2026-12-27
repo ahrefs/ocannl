@@ -89,13 +89,16 @@ let run_logged_kernel ~ctx ~first_id ~name =
   let n = 4 in
   let mk = Ll_test.node_factory ~first_id ~dims:[| n |] () in
   let a = mk (name ^ "_src") and x = mk name in
-  List.iter [ a; x ] ~f:Ll_test.materialize;
   let i = Ll_test.sym () in
   let at = Ll_test.iter i in
   let llc =
     Ll_test.loop_n i n (Ll_test.set_at x at (Ll_test.add (Ll_test.get a [| at |]) (Ll_test.c 1.)))
   in
-  let o = Ll_test.optimize ~materialized:[ a; x ] ~name llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(Ll_test.stored a @ Ll_test.stored x)
+      ~materialized:[ a; x ] ~name llc
+  in
   let av = Array.init n ~f:Float.of_int in
   let expected = Array.init n ~f:(fun idx -> Float.of_int (idx + 1)) in
   let got =

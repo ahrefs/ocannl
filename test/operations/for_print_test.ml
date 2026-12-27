@@ -27,7 +27,7 @@ let () =
   p "not in context before print" (not (Context.mem ctx t.Tensor.value));
   Train.printf ~with_grad:false ~with_code:false ctx t;
   let%op y = t *. 2 in
-  let ctx = Train.forward_once ctx y in
+  let ctx = Train.forward_once ~requests:[ (t.Tensor.value, Ir.Tnode.Observe) ] ctx y in
   p "t is virtual in the lineage that computed y"
     (match Ir.Tnode.Placements.get (Context.placements ctx) t.value with
     | Some (Ir.Tnode.Virtual, _) -> true

@@ -121,8 +121,10 @@ let run_scatter_then_copy ~materialize_dst =
   let src = mk ~dims:[| 3; 2 |] "src" in
   let dst = mk ~dims:[| 6 |] "dst" in
   let out = mk ~dims:[| 6 |] "out" in
-  Tn.update_memory_mode out Tn.On_device (Site "99:test-setup");
-  if materialize_dst then Tn.update_memory_mode dst Tn.On_device (Site "99:test-setup");
+  let requests =
+    [ (out, Tn.Materialize); (out, Tn.Observe) ]
+    @ if materialize_dst then [ (dst, Tn.Materialize) ] else []
+  in
   let scatter = scatter_asgn ~dst ~src (scatter_proj oh wh ~n1:3 ~n2:2 ~c1:2 ~c2:1 ~lhs_dim:6) in
   let copy = copy_asgn ~dst:out ~src:dst (copy_proj t ~n:6) in
   let asgns = Asgns.Seq (scatter, copy) in
@@ -130,7 +132,7 @@ let run_scatter_then_copy ~materialize_dst =
   let comp = Asgns.comp ~embedded:(Set.of_list (module Tn) [ dst; out ]) asgns in
   let ctx = Context.auto () in
   let ctx = Context.set_values ctx src [| 10.; 11.; 12.; 13.; 14.; 15. |] in
-  let ctx, routine = Context.compile ~name:"affine_scatter_copy" ctx comp Idx.Empty in
+  let ctx, routine = Context.compile ~requests ~name:"affine_scatter_copy" ctx comp Idx.Empty in
   let ctx = Context.run ctx routine in
   (* The virtualization decision is recorded in the compilation lineage's placements, not on the
      tnode (context-scoped memory modes). *)
@@ -168,15 +170,17 @@ let run_triangular ~materialize_dst =
   let src = mk ~dims:[| 3; 2 |] "tsrc" in
   let dst = mk ~dims:[| 3; 4 |] "tdst" in
   let out = mk ~dims:[| 3; 4 |] "tout" in
-  Tn.update_memory_mode out Tn.On_device (Site "99:test-setup");
-  if materialize_dst then Tn.update_memory_mode dst Tn.On_device (Site "99:test-setup");
+  let requests =
+    [ (out, Tn.Materialize); (out, Tn.Observe) ]
+    @ if materialize_dst then [ (dst, Tn.Materialize) ] else []
+  in
   let scatter = scatter_asgn ~dst ~src (tri_scatter_proj s1 s2) in
   let copy = copy_asgn ~dst:out ~src:dst (tri_copy_proj a b) in
   let asgns = Asgns.Seq (scatter, copy) in
   let comp = Asgns.comp ~embedded:(Set.of_list (module Tn) [ dst; out ]) asgns in
   let ctx = Context.auto () in
   let ctx = Context.set_values ctx src [| 0.; 1.; 2.; 3.; 4.; 5. |] in
-  let ctx, routine = Context.compile ~name:"tri_scatter_copy" ctx comp Idx.Empty in
+  let ctx, routine = Context.compile ~requests ~name:"tri_scatter_copy" ctx comp Idx.Empty in
   (* Prefill the materialized [dst] off its zero init and the scattered values: a fresh device
      buffer is already zero, so a dropped zero-init would match anyway (gh-ocannl-1625). *)
   let ctx =

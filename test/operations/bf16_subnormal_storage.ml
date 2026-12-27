@@ -106,11 +106,14 @@ let run () =
     ]
   in
   let outs = List.map legs ~f:(fun (_, t, _) -> t) in
-  List.iter (in_bf :: in_f :: outs) ~f:Ll_test.materialize;
   let body =
     List.fold legs ~init:LL.Noop ~f:(fun acc (_, t, v) -> Ll_test.seq acc (Ll_test.set t i v))
   in
-  let o = Ll_test.optimize ~name:"bsn" (Ll_test.loop_n s n body) in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map (in_bf :: in_f :: outs) ~f:Ll_test.stored)
+      ~name:"bsn" (Ll_test.loop_n s n body)
+  in
   let vs = Array.of_list inputs in
   let got =
     Ll_test.execute ~name:"bsn" o

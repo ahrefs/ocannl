@@ -78,17 +78,24 @@ let chain ~materialized () =
   let w3 = matrix ~label:"w3" ~modulus:3 ~offset:(-1.) ~stride:0.5 in
   let layer k (w : Tensor.t) (y : Tensor.t) =
     let%op h = w * y in
-    if List.mem materialized k ~equal:Int.equal then Train.set_materialized h.Tensor.value;
+    let h =
+      if List.mem materialized k ~equal:Int.equal then
+        Tensor.with_forward_requests [ (h.Tensor.value, Ir.Tnode.Materialize) ] h
+      else h
+    in
     let%op y = relu h in
     (y, h)
   in
   let%op x = qa + qb in
-  Train.set_materialized x.Tensor.value;
   let y1, _ = layer 1 w1 x in
-  Train.set_materialized y1.Tensor.value;
   let y2, _ = layer 2 w2 y1 in
-  Train.set_materialized y2.Tensor.value;
   Train.forward (fst (layer 3 w3 y2))
+  |> Ir.Assignments.with_requests
+       [
+         (x.Tensor.value, Ir.Tnode.Materialize);
+         (y1.Tensor.value, Ir.Tnode.Materialize);
+         (y2.Tensor.value, Ir.Tnode.Materialize);
+       ]
 
 (* The segmentation the tuner enumerates its per-segment seeds under -- its fission settings and
    aggressive presets -- with each segment's structural and placement-aware pre-schedule digests. *)

@@ -213,8 +213,11 @@ let guard_spelling = if on_cc then "? (" else " ? "
 
 (* Executes [llc] writing [out], every node materialized and the inputs seeded. *)
 let execute_leg ~name ~seed ~out llc =
-  List.iter (out :: List.map seed ~f:fst) ~f:materialize;
-  let _o, got = optimize_and_execute ~name llc ~seed ~read:[ out ] in
+  let _o, got =
+    optimize_and_execute
+      ~requests:(List.concat_map (out :: List.map seed ~f:fst) ~f:Ll_test.stored)
+      ~name llc ~seed ~read:[ out ]
+  in
   List.hd_exn got
 
 (* The kernel statement lines a census of [source]'s selects reads: each line matching [patterns],
@@ -807,7 +810,6 @@ let () =
   let name = "bs_register_gate" in
   let mask = mk_single "mask" and grad = mk_single "grad" and out = mk_single "out" in
   let local = mk_single ~dims:[||] "register_grad" in
-  virtualize local;
   let id = LL.get_scope local in
   let i = sym () in
   let idx = [| iter i |] in
@@ -822,8 +824,11 @@ let () =
          (LL.Declare_local { id; needs_init = false })
          (seq (LL.Set_local (id, get grad idx)) (set out idx (gate (LL.Get_local id)))))
   in
-  List.iter [ mask; grad; out ] ~f:materialize;
-  let optimized = optimize_scoped ~name ~raw scoped in
+  let optimized =
+    optimize_scoped
+      ~requests:(List.concat_map [ mask; grad; out ] ~f:Ll_test.stored @ Ll_test.inlined local)
+      ~name ~raw scoped
+  in
   let got =
     List.hd_exn (execute ~name optimized ~seed:[ (mask, masks); (grad, grads) ] ~read:[ out ])
   in
@@ -1079,13 +1084,18 @@ let run_pool ~name =
   in
   let%op y = Nn_blocks.max_pool2d () (relu x) in
   let%op loss = (y *. w) ++ "... | ... => 0" in
-  Train.set_materialized (grad_of x);
   (* The pool's gradient a buffer argument, as in a network too big to keep it routine-local: the
      max-pool gate's arm is then a load the compiler cannot speculate, so the short-circuiting
      spelling would branch on it. *)
-  Train.set_materialized (grad_of y);
   let ctx, routine =
-    Context.compile ~name (Context.auto ()) (Train.grad_update loss) Ir.Indexing.Empty
+    Context.compile
+      ~requests:
+        [
+          (grad_of x, Ir.Tnode.Materialize);
+          (grad_of x, Ir.Tnode.Observe);
+          (grad_of y, Ir.Tnode.Materialize);
+        ]
+      ~name (Context.auto ()) (Train.grad_update loss) Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in
   Context.get_values ctx (grad_of x)

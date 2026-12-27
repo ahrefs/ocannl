@@ -74,7 +74,7 @@ let inferred limit =
 let padded limit value =
   let tag = Printf.sprintf "padded_%d_%d" limit (Int.of_float value) in
   let x = NTDSL.ndarray [| value |] ~output_dims:[ 4 ] () in
-  Train.set_materialized x.value;
+  let x = Tensor.with_forward_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ] x in
   let kernel = NTDSL.ndarray [| 1.; 2.; 3. |] ~output_dims:[ 3 ] () in
   let%op conv = x +* "i=+k; k => i" kernel in
   let discriminant = NTDSL.ndarray [| 1.; 2.; 4.; 8. |] ~output_dims:[ 4 ] () in
@@ -170,7 +170,7 @@ let allocation_witness ?(data = "scalar") ~name ~numel (x : Tensor.t) y ~check_l
 let allocation_witness_rank1 () =
   let numel = 1 lsl 16 in
   let x = NTDSL.ndarray [| 3. |] ~output_dims:[ numel ] () in
-  Train.set_materialized x.value;
+  let x = Tensor.with_forward_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ] x in
   let kernel = NTDSL.ndarray [| 1.; 2.; 3. |] ~output_dims:[ 3 ] () in
   let%op y = x +* "i=+k; k => i" kernel in
   Context.release
@@ -191,7 +191,7 @@ let hwc_layout (x : Tensor.t) = function
 let allocation_witness_rank3 () =
   let h = 512 and w = 128 in
   let x = NTDSL.ndarray [| 3. |] ~output_dims:[ h; w; 1 ] () in
-  Train.set_materialized x.value;
+  let x = Tensor.with_forward_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ] x in
   let kernel = NTDSL.ndarray (Array.init 9 ~f:Float.of_int) ~output_dims:[ 3; 3 ] () in
   let%op y = x +* "oh=+kh, ow=+kw, c; kh, kw => oh, ow, c" kernel in
   Context.release
@@ -216,7 +216,7 @@ let allocation_witness_multi_value () =
   let x = NTDSL.ndarray values ~output_dims:[ h; w; 1 ] () in
   p "multi-value literal within the limit initializes through its values"
     (fetches x.value x.forward.asgns);
-  Train.set_materialized x.value;
+  let x = Tensor.with_forward_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ] x in
   let kernel = NTDSL.ndarray (Array.init 9 ~f:Float.of_int) ~output_dims:[ 3; 3 ] () in
   let%op y = x +* "oh=+kh, ow=+kw, c; kh, kw => oh, ow, c" kernel in
   let ctx =

@@ -27,8 +27,11 @@ let x () =
     ~grad_spec:Tensor.Prohibit_grad ()
 
 let run ?(name = "fsf") ctx comp (y : Tensor.t) =
-  Train.set_materialized y.value;
-  let c, r = Context.compile ~name ctx comp Train.IDX.empty in
+  let c, r =
+    Context.compile
+      ~requests:[ (y.Tensor.value, Ir.Tnode.Materialize); (y.Tensor.value, Ir.Tnode.Observe) ]
+      ~name ctx comp Train.IDX.empty
+  in
   let c = track (Context.run (track c) r) in
   (c, Context.get_values c y.value)
 
@@ -95,7 +98,6 @@ let drawn ~seed variant mode =
       let { rs; owner; reader } = build ~seed variant in
       let owner_routine = ref None in
       let run_owner () =
-        Train.set_materialized owner.value;
         let c, r =
           Context.compile ~name:"fsf_owner"
             (track (Context.auto ()))
@@ -117,7 +119,6 @@ let drawn ~seed variant mode =
           { owner_values; values }
       | To_routine ->
           let _, owner_values = run_owner () in
-          Train.set_materialized reader.value;
           let c, r =
             Train.to_routine (track (Context.auto ())) Train.IDX.empty (Train.forward reader)
           in
@@ -134,9 +135,12 @@ let drawn ~seed variant mode =
           ignore (Sys.opaque_identity owner : Tensor.t);
           { owner_values = None; values }
       | Embedded_both ->
-          Train.set_materialized owner.value;
           let comp =
             Asgns.sequence [ Tensor.embed_forward_code owner; Tensor.embed_forward_code reader ]
+            |> Ir.Assignments.with_requests
+                 [
+                   (owner.Tensor.value, Ir.Tnode.Materialize); (owner.Tensor.value, Ir.Tnode.Observe);
+                 ]
           in
           let c, values = run (track (Context.auto ())) comp reader in
           { owner_values = Some (Context.get_values c owner.value); values }

@@ -21,7 +21,6 @@
    reruns in the same _build directory stay self-contained. Timings never appear: only names. *)
 
 open Base
-open Ocannl
 open Ocannl.Operation.DSL_modules
 module Asgns = Ir.Assignments
 module Cal = Ir.Cost_model.Calibration
@@ -48,8 +47,11 @@ let () =
   let a = TDSL.ndarray av ~label:[ "gh669_a" ] ~output_dims:[ dim; dim ] () in
   let b = TDSL.ndarray bv ~label:[ "gh669_b" ] ~output_dims:[ dim; dim ] () in
   let%op c = a + b in
-  Train.set_materialized c.Tensor.value;
-  let nameless = Tensor.consume_forward_code c in
+  let nameless =
+    Tensor.consume_forward_code c
+    |> Ir.Assignments.with_requests
+         [ (c.Tensor.value, Ir.Tnode.Materialize); (c.Tensor.value, Ir.Tnode.Observe) ]
+  in
   (* The precondition the whole test rests on: this comp has no name of its own. *)
   p "the comp carries no derivable name"
     (match Asgns.get_name_exn nameless.Asgns.asgns with
@@ -95,11 +97,14 @@ let () =
   let a2 = TDSL.ndarray av ~label:[ "gh669_a2" ] ~output_dims:[ dim; dim ] () in
   let b2 = TDSL.ndarray bv ~label:[ "gh669_b2" ] ~output_dims:[ dim; dim ] () in
   let%op e = a2 + b2 in
-  Train.set_materialized e.Tensor.value;
   let block_name = "gh669_block_comment_name" in
   let passed_name = "gh669_passed_name" in
   let block_named =
-    let comp = Tensor.consume_forward_code e in
+    let comp =
+      Tensor.consume_forward_code e
+      |> Ir.Assignments.with_requests
+           [ (e.Tensor.value, Ir.Tnode.Materialize); (e.Tensor.value, Ir.Tnode.Observe) ]
+    in
     { comp with Asgns.asgns = Asgns.Block_comment (block_name, comp.Asgns.asgns) }
   in
   p "the second comp does carry a derivable name"
@@ -123,10 +128,12 @@ let () =
   let a3 = TDSL.ndarray av ~label:[ "gh669_a3" ] ~output_dims:[ dim; dim ] () in
   let b3 = TDSL.ndarray bv ~label:[ "gh669_b3" ] ~output_dims:[ dim; dim ] () in
   let%op f = a3 + b3 in
-  Train.set_materialized f.Tensor.value;
   let derived_name = "gh1754_derived_name" in
   let derived =
-    let comp = Tensor.consume_forward_code f in
+    let comp =
+      Tensor.consume_forward_code f
+      |> Ir.Assignments.with_requests [ (f.Tensor.value, Ir.Tnode.Materialize) ]
+    in
     { comp with Asgns.asgns = Asgns.Block_comment (derived_name, comp.Asgns.asgns) }
   in
   let dreport = ref None in

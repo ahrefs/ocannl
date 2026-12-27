@@ -86,9 +86,7 @@ let frame_program ~first_id ~name ?(graph = false) ?(multi = false) n =
   let outputs = if multi then 2 * n else n in
   let mk_output = node_factory ~first_id ~dims:[| outputs |] () in
   let out = mk_output "clr_out" in
-  materialize out;
   let frame = node_factory ~first_id:(first_id + 2) ~dims:[| n |] () "clr_frame" in
-  Tn.update_memory_mode frame Tn.Local (Site "99:test-setup");
   let x = sym () and y = sym () and block = sym () in
   let offset = if multi then aff [ (n, block); (1, y) ] 0 else iter y in
   let fill_drain =
@@ -97,25 +95,27 @@ let frame_program ~first_id ~name ?(graph = false) ?(multi = false) n =
       (loop_n y n (set out [| offset |] (get frame [| aff [ (-1, y) ] (n - 1) |])))
   in
   let fill_drain = if multi then loop_n ~axis:Grid block 2 fill_drain else fill_drain in
-  if not graph then (optimize ~materialized:[ out ] ~name fill_drain, out)
+  if not graph then
+    ( optimize ~locals:[ frame ] ~requests:(Ll_test.stored out) ~materialized:[ out ] ~name
+        fill_drain,
+      out )
   else
     let next = mk_output "clr_next" in
-    materialize next;
     let z = sym () in
     let llc =
       seq fill_drain (loop_n z outputs (set next [| iter z |] (add (c 1.) (get out [| iter z |]))))
     in
-    (optimize ~materialized:[ out; next ] ~name llc, next)
+    ( optimize ~locals:[ frame ]
+        ~requests:(Ll_test.stored out @ Ll_test.stored next)
+        ~materialized:[ out; next ] ~name llc,
+      next )
 
 (* s11d_ref has three simultaneously live arrays. Different values keep overlapping slices visible,
    and [c_frame] reads its declaration's zero on each invocation. *)
 let serial_frame_program ?index ~first_id ~name ~graph n =
   let mk = node_factory ~first_id ~dims:[| n |] () in
   let a = mk "serial_a" and b = mk "serial_b" and c_frame = mk "serial_c" in
-  List.iter [ a; b; c_frame ] ~f:(fun tn ->
-      Tn.update_memory_mode tn Tn.Local (Site "99:test-setup"));
   let out = mk "serial_out" in
-  materialize out;
   let x = sym () and y = sym () in
   let value = tick x and forward = [| iter x |] and reverse = [| aff [ (-1, y) ] (n - 1) |] in
   let fill =
@@ -130,17 +130,20 @@ let serial_frame_program ?index ~first_id ~name ~graph n =
       (set out [| iter y |] (add (get a reverse) (add (get b reverse) (get c_frame reverse))))
   in
   let frame = seq (zero c_frame) (seq fill drain) in
-  if not graph then (optimize ~materialized:[ out ] ~name frame, out)
+  if not graph then
+    ( optimize ~locals:[ a; b; c_frame ] ~requests:(Ll_test.stored out) ~materialized:[ out ] ~name
+        frame,
+      out )
   else
     let next = mk "serial_next" in
-    materialize next;
     let z = sym () in
     let offset =
       match index with None -> c 1. | Some (s : Idx.static_symbol) -> tick s.static_symbol
     in
     let consume = loop_n z n (set next [| iter z |] (add (get out [| iter z |]) offset)) in
-    ( optimize ~materialized:[ out; next ] ~static_indices:(Option.to_list index) ~name
-        (seq frame consume),
+    ( optimize ~locals:[ a; b; c_frame ]
+        ~requests:(Ll_test.stored out @ Ll_test.stored next)
+        ~materialized:[ out; next ] ~static_indices:(Option.to_list index) ~name (seq frame consume),
       next )
 
 (* The graph routine's two segments: the frame's fill and drain, then the consumer. A recorded
@@ -196,7 +199,6 @@ let () =
             if d <= 0 then None
             else
               let tn = (node_factory ~first_id:(1773900 + (10 * i)) ~dims:[| d |] ()) "clr_hold" in
-              materialize tn;
               Some tn)
       in
       (* One loop per node, each minting its own symbol: a routine binds a symbol once. *)
@@ -206,7 +208,11 @@ let () =
             loop_n x 1 (set tn [| iter x |] (c 1.)))
         |> List.reduce_exn ~f:seq
       in
-      let _held = link ~name:"clr_hold" (optimize ~materialized:nodes ~name:"clr_hold" llc) in
+      let _held =
+        link ~name:"clr_hold"
+          (optimize ~requests:(List.concat_map nodes ~f:stored) ~materialized:nodes ~name:"clr_hold"
+             llc)
+      in
       Stdio.printf "held\n%!";
       Unix.sleepf (Float.of_string seconds);
       Stdlib.exit 0

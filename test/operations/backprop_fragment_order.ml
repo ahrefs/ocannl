@@ -27,8 +27,11 @@ let () =
   let%op k = wk *. l in
   let%op loss = (q ++ "... => 0" + (k ++ "... => 0")) *. (s ++ "... => 0") in
   let grad = (Option.value_exn w.Tensor.diff).Tensor.grad in
-  Train.set_materialized grad;
-  let ctx = Train.update_once (Context.auto ()) loss in
+  let ctx =
+    Train.update_once
+      ~requests:[ (grad, Ir.Tnode.Materialize); (grad, Ir.Tnode.Observe) ]
+      (Context.auto ()) loss
+  in
   let got = Context.get_values ctx grad in
   (* loss = (sum (wq *. l) + sum (wk *. l)) * S with S = sum (l *. l) treated as a constant
      (prohibited gradient), l_i = w_i * c_i: dloss/dw_i = (wq_i + wk_i) * c_i * S. *)

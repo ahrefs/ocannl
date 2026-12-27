@@ -35,10 +35,6 @@ let w = node "ol_split__part2"
 let outputs = [ y; z; w ]
 let materialized = x :: outputs
 
-let () =
-  List.iter materialized ~f:Ll_test.materialize;
-  Tn.update_memory_mode scratch Tn.Local (Site "99:test-setup")
-
 let llc =
   let open Ll_test in
   let at s = [| iter s |] in
@@ -70,7 +66,11 @@ let llc =
 let inputs = Array.init n ~f:(fun i -> Float.of_int ((i * 7 % n) + 1) *. 0.125)
 
 let compile_and_run ~name =
-  let o = Ll_test.optimize ~materialized ~name llc in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+      ~locals:[ scratch ] ~materialized ~name llc
+  in
   let local = Ll_test.known_local o scratch in
   (local, Ll_test.execute ~name o ~seed:[ (x, inputs) ] ~read:outputs)
 

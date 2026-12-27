@@ -61,12 +61,14 @@ let () =
         | other -> failwith ("unknown test-window scope " ^ other)
       in
       let node = Ll_test.node_factory ~first_id:9950 ~dims:[| 1 |] () "gh996_scope_counter" in
-      Ll_test.materialize node;
       let idx = Ll_test.fixed 0 in
       let bump =
         Ll_test.set_at node idx (Ll_test.add (Ll_test.get node [| idx |]) (Ll_test.c 1.))
       in
-      let o = Ll_test.optimize ~materialized:[ node ] ~name:"gh996_scope_counter" bump in
+      let o =
+        Ll_test.optimize ~requests:(Ll_test.stored node) ~materialized:[ node ]
+          ~name:"gh996_scope_counter" bump
+      in
       let ctx, routine = Ll_test.link ~name:"gh996_scope_counter" o in
       let ctx = Context.set_values ctx node [| 0. |] in
       let stalled = String.equal scope "cleared" in
@@ -1860,13 +1862,15 @@ let () =
 let counter_node = Ll_test.node_factory ~first_id:9900 ~dims:[| 1 |] () "gh755_counter"
 
 let counter_routine ?(name = "gh755_counter") () =
-  Ll_test.materialize counter_node;
   let idx = Ll_test.fixed 0 in
   let bump =
     Ll_test.set_at counter_node idx
       (Ll_test.add (Ll_test.get counter_node [| idx |]) (Ll_test.c 1.))
   in
-  let o = Ll_test.optimize ~materialized:[ counter_node ] ~name bump in
+  let o =
+    Ll_test.optimize ~requests:(Ll_test.stored counter_node) ~materialized:[ counter_node ] ~name
+      bump
+  in
   let ctx, routine = Ll_test.link ~name o in
   (o, ctx, routine)
 

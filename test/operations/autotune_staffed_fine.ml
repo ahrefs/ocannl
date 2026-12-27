@@ -95,11 +95,17 @@ let workload () =
       ~output_dims:[ k; m ]
   in
   let%op x = x0 +* "b|ik;kl=>b|il" v in
-  Train.set_materialized x.Tensor.value;
   let%op z = x +* "b|ik;kj=>b|ij" w in
-  Train.set_materialized z.Tensor.value;
   let%op r = z @^^ "b|ij => b|i" in
-  let comp = Train.forward r in
+  let comp =
+    Train.forward r
+    |> Ir.Assignments.with_requests
+         [
+           (x.Tensor.value, Ir.Tnode.Materialize);
+           (z.Tensor.value, Ir.Tnode.Materialize);
+           (z.Tensor.value, Ir.Tnode.Observe);
+         ]
+  in
   (z, r, { comp with Ir.Assignments.asgns = Ir.Assignments.Block_comment ("sf_head", comp.asgns) })
 
 (* The structural leg (gh-ocannl-1626): per-PR CI runs cc, where every claim below is skipped. Its

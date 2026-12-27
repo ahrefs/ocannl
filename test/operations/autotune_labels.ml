@@ -305,9 +305,8 @@ let chain () =
     TDSL.ndarray (init ~modulus:5 ~offset:(-2.) ~stride:1.) ~label:[ "b" ] ~output_dims:[ n; n ] ()
   in
   let%op d = a + b in
-  Train.set_materialized d.Tensor.value;
   let%op e = d *. (d ++ "ij=>ji") in
-  Train.forward e
+  Train.forward e |> Ir.Assignments.with_requests [ (d.Tensor.value, Ir.Tnode.Materialize) ]
 
 let is_saved label =
   List.exists [ "W_saved["; "F_saved["; "F_split_saved[" ] ~f:(fun prefix ->

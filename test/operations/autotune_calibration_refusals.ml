@@ -37,7 +37,6 @@ let av =
 let run_search ~tag ~scope ~script =
   let a = TDSL.ndarray av ~label:[ tag ^ "_a" ] ~output_dims:[ rows_dim; cols_dim ] () in
   let%op y = a ++ "ij => i" in
-  Train.set_materialized y.Tensor.value;
   let comp = Train.forward y in
   let ctx = Context.cpu () in
   let report = ref None in

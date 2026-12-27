@@ -43,7 +43,7 @@ let make_chain () =
       ~label:[ "rf_b" ] ~output_dims:[ n; n ] ()
   in
   let%op mid = a + b in
-  Train.set_materialized mid.Tensor.value;
+  let mid = Tensor.with_forward_requests [ (mid.Tensor.value, Ir.Tnode.Materialize) ] mid in
   let%op out = mid ++ "ij => ji" in
   (out, Train.forward out)
 

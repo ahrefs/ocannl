@@ -31,12 +31,11 @@ let input () =
 let carry () =
   Tensor.unsafe_reinitialize ();
   let x = input () in
-  Ocannl.Train.set_materialized x.Tensor.value;
   let comp = [%cd { acc } =: (!.0.5 *. acc) + x] in
   let acc =
     Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn -> Test_utils.Node_lookup.has_head tn "acc")
   in
-  (comp, acc)
+  (Asgns.with_requests [ (x.Tensor.value, Tn.Materialize) ] comp, acc)
 
 (* Two runs of acc <- acc / 2 + x from [scale * seed]: scale * seed / 4 + 3x / 2, in dyadic
    arithmetic over small integers. *)
@@ -111,16 +110,15 @@ let () =
   let x = input () in
   let%op mid = x + x in
   let%op out = mid + x in
-  Ocannl.Train.set_materialized x.Tensor.value;
-  Ocannl.Train.set_materialized out.Tensor.value;
-  let forward = Ocannl.Train.forward out in
+  let forward =
+    Ocannl.Train.forward out |> Asgns.with_requests [ (x.Tensor.value, Tn.Materialize) ]
+  in
   let site = Tn.Site "991:test-setup" in
   let mid = mid.Tensor.value in
   let nodes = Ll_test.node_factory ~first_id:1_000_400 ~dims:[| dims |] () in
   let tile_a = nodes "cst_tile_a" and tile_b = nodes "cst_tile_b" in
   (* Local by its own declaration, as some of a schedule's nodes are: no placement names it. *)
-  let declared = nodes "cst_declared" in
-  Tn.update_memory_mode declared Tn.Local site;
+  let declared = nodes ~kind:(Minted { role = Minted_local; by = site }) "cst_declared" in
   let hold tn (seg : LL.optimized) =
     {
       seg with
@@ -163,8 +161,9 @@ let () =
   in
   (* Every kernel declares such a node and the hardware gate counts it, though no code names it: a
      cache key has to say where it lives. *)
-  let declared_on_device = nodes "cst_declared_dev" in
-  Tn.update_memory_mode declared_on_device Tn.On_device site;
+  let declared_on_device =
+    nodes ~kind:(Minted { role = Minted_device; by = site }) "cst_declared_dev"
+  in
   let keys = ref None in
   let whole =
     candidate "cst_whole" ~f:(fun o ->
@@ -362,9 +361,11 @@ let () =
       let%op h1 = x + x in
       let%op h2 = h1 + x in
       let%op out = h2 + x in
-      Ocannl.Train.set_materialized h1.Tensor.value;
-      Ocannl.Train.set_materialized h2.Tensor.value;
-      let chain_fwd = Ocannl.Train.forward out in
+      let chain_fwd =
+        Ocannl.Train.forward out
+        |> Asgns.with_requests
+             [ (h1.Tensor.value, Tn.Materialize); (h2.Tensor.value, Tn.Materialize) ]
+      in
       let chain_rec =
         Context.lowered (Context.lower ~name:"cst_alias_shared" (Context.auto ()) chain_fwd empty)
       in
@@ -418,7 +419,7 @@ let () =
   (* A lowering that fails -- [persistent_state]'s accumulator forced virtual, which has no buffer
      to carry its state in -- is reported at the lowering phase, whichever entry lowered it. *)
   let comp, acc = carry () in
-  Ocannl.Train.set_virtual acc;
+  let comp = Asgns.with_requests (Ll_test.inlined acc) comp in
   let module SO = Ir.Schedule_outcome in
   let failed_at outcome =
     match outcome () with

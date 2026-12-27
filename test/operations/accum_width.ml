@@ -168,8 +168,6 @@ let fp8_sum ~name ~first_id () =
   let f8node = Ll_test.node_factory ~prec:fp8 ~first_id ~dims:[| fp8_fixture.terms |] () in
   let f8acc = f8node ~dims:[| 1 |] (name ^ "_acc") in
   let f8xs = f8node (name ^ "_xs") in
-  Ll_test.materialize f8acc;
-  Ll_test.materialize f8xs;
   let f8i = Ll_test.sym () in
   let f8upd =
     Ll_test.set f8acc
@@ -180,7 +178,9 @@ let fp8_sum ~name ~first_id () =
            (Ll_test.get f8xs [| Ll_test.iter f8i |], fp8) ))
   in
   let f8o =
-    Ll_test.optimize ~materialized:[ f8acc; f8xs ] ~name
+    Ll_test.optimize
+      ~requests:(Ll_test.stored f8acc @ Ll_test.stored f8xs)
+      ~materialized:[ f8acc; f8xs ] ~name
       (Ll_test.loop_n f8i fp8_fixture.terms f8upd)
   in
   let f8vals =
@@ -218,8 +218,6 @@ let f16_sum ~name ~first_id () =
   let hnode = Ll_test.node_factory ~prec:half ~first_id ~dims:[| f16_fixture.terms |] () in
   let hacc = hnode ~dims:[| 1 |] (name ^ "_acc") in
   let hxs = hnode (name ^ "_xs") in
-  Ll_test.materialize hacc;
-  Ll_test.materialize hxs;
   let hi = Ll_test.sym () in
   let hupd =
     Ll_test.set hacc
@@ -230,7 +228,10 @@ let f16_sum ~name ~first_id () =
            (Ll_test.get hxs [| Ll_test.iter hi |], half) ))
   in
   let ho =
-    Ll_test.optimize ~materialized:[ hacc; hxs ] ~name (Ll_test.loop_n hi f16_fixture.terms hupd)
+    Ll_test.optimize
+      ~requests:(Ll_test.stored hacc @ Ll_test.stored hxs)
+      ~materialized:[ hacc; hxs ] ~name
+      (Ll_test.loop_n hi f16_fixture.terms hupd)
   in
   let hvals =
     Ll_test.execute ~name ho
@@ -344,8 +345,11 @@ let () =
              ~f:(fun _ -> 0.0)
              ()
          in
-         Train.set_materialized outw.Tensor.value;
-         let comp = named name [%cd outw =+ id xw ~logic:"is => i"] in
+         let comp =
+           named name [%cd outw =+ id xw ~logic:"is => i"]
+           |> Ir.Assignments.with_requests
+                [ (outw.Tensor.value, Ir.Tnode.Materialize); (outw.Tensor.value, Ir.Tnode.Observe) ]
+         in
          let transform opt =
            match schedule with None -> opt | Some sched -> Sched.apply (sched opt) opt
          in
@@ -710,8 +714,11 @@ let default_bf16_block () =
         ~f:(fun _ -> 0.0)
         ()
     in
-    Train.set_materialized outw.Tensor.value;
-    let comp = named name [%cd outw =+ id xw ~logic:"irs => i"] in
+    let comp =
+      named name [%cd outw =+ id xw ~logic:"irs => i"]
+      |> Ir.Assignments.with_requests
+           [ (outw.Tensor.value, Ir.Tnode.Materialize); (outw.Tensor.value, Ir.Tnode.Observe) ]
+    in
     let transform opt =
       match schedule with None -> opt | Some sched -> Sched.apply (sched opt) opt
     in
@@ -746,8 +753,11 @@ let default_bf16_block () =
       in
       let ax1 = NTDSL.init ~l:"aw_ax1" ~prec:Ir.Ops.bfloat16 ~o:[ 1 ] ~f:(fun _ -> 1.0) () in
       let ax2 = NTDSL.init ~l:"aw_ax2" ~prec:Ir.Ops.bfloat16 ~o:[ 1 ] ~f:(fun _ -> 1.0) () in
-      Train.set_materialized s_acc.Tensor.value;
-      let adj_comp = Asgns.sequence [ [%cd s_acc =+ ax1]; [%cd s_acc =+ ax2] ] in
+      let adj_comp =
+        Asgns.sequence [ [%cd s_acc =+ ax1]; [%cd s_acc =+ ax2] ]
+        |> Ir.Assignments.with_requests
+             [ (s_acc.Tensor.value, Ir.Tnode.Materialize); (s_acc.Tensor.value, Ir.Tnode.Observe) ]
+      in
       let ctx = Context.auto () in
       let ctx, routine = Context.compile ctx (named "aw_adjacent" adj_comp) Ir.Indexing.Empty in
       let ctx = Context.run ctx routine in
@@ -767,8 +777,6 @@ let default_bf16_block () =
     (fun label ->
       let gacc = node ~dims:[| 1 |] "aw_gacc" in
       let gxs = node "aw_gxs" in
-      Ll_test.materialize gacc;
-      Ll_test.materialize gxs;
       let gi = Ll_test.sym () in
       let guard = LL.Binop (Ir.Ops.Cmplt, (Ll_test.embed gi, iprec), (LL.Constant 5.0, iprec)) in
       let upd =
@@ -780,7 +788,11 @@ let default_bf16_block () =
                (Ll_test.get gxs [| Ll_test.iter gi |], bf16) ))
       in
       let gllc = Ll_test.loop_n gi 8 (LL.If { cond = (guard, iprec); body = upd }) in
-      let go = Ll_test.optimize ~materialized:[ gacc; gxs ] ~name:"aw_guarded" gllc in
+      let go =
+        Ll_test.optimize
+          ~requests:(Ll_test.stored gacc @ Ll_test.stored gxs)
+          ~materialized:[ gacc; gxs ] ~name:"aw_guarded" gllc
+      in
       let gvals =
         Ll_test.execute ~name:"aw_guarded" go
           ~seed:[ (gacc, [| 256.0 |]); (gxs, Array.create ~len:8 1.0) ]
@@ -812,8 +824,6 @@ let default_bf16_block () =
      accumulator (256 +1x5 narrows once to 260)" (fun label ->
       let wacc = node ~dims:[| 1 |] "aw_wacc" in
       let wxs = node "aw_wxs" in
-      Ll_test.materialize wacc;
-      Ll_test.materialize wxs;
       let wi = Ll_test.sym () in
       let wid = LL.get_scope wacc in
       let w_guard = LL.Binop (Ir.Ops.Cmplt, (Ll_test.embed wi, iprec), (LL.Constant 5.0, iprec)) in
@@ -862,7 +872,9 @@ let default_bf16_block () =
                   (Ll_test.get wacc [| Ll_test.fixed 0 |], bf16) )))
       in
       let wo =
-        Ll_test.optimize_scoped ~materialized:[ wacc; wxs ] ~name:"aw_whereg" ~raw:w_raw w_llc
+        Ll_test.optimize_scoped
+          ~requests:(Ll_test.stored wacc @ Ll_test.stored wxs)
+          ~materialized:[ wacc; wxs ] ~name:"aw_whereg" ~raw:w_raw w_llc
       in
       let wvals =
         Ll_test.execute ~name:"aw_whereg" wo
@@ -879,7 +891,6 @@ let default_bf16_block () =
     "a non-reduction recurrence through a pre-existing scope keeps its per-iteration narrowing \
      (256 -0.5 -0.5 stays 256 at bf16)" (fun label ->
       let gacc2 = node ~dims:[| 1 |] "aw_rec" in
-      Ll_test.materialize gacc2;
       let ri = Ll_test.sym () in
       let rid = LL.get_scope gacc2 in
       let rec_scope_body =
@@ -915,7 +926,8 @@ let default_bf16_block () =
                   (LL.Constant 0.5, bf16) )))
       in
       let ro =
-        Ll_test.optimize_scoped ~materialized:[ gacc2 ] ~name:"aw_recurrence" ~raw:rec_raw rec_llc
+        Ll_test.optimize_scoped ~requests:(Ll_test.stored gacc2) ~materialized:[ gacc2 ]
+          ~name:"aw_recurrence" ~raw:rec_raw rec_llc
       in
       let rvals =
         Ll_test.execute ~name:"aw_recurrence" ro ~seed:[ (gacc2, [| 256.0 |]) ] ~read:[ gacc2 ]
@@ -929,7 +941,6 @@ let default_bf16_block () =
     "a mixed-operator scope is not a reduction and keeps its per-iteration narrowing (256 +1 *1 \
      stays 256 at bf16)" (fun label ->
       let macc = node ~dims:[| 1 |] "aw_mix" in
-      Ll_test.materialize macc;
       let mi = Ll_test.sym () in
       let mid = LL.get_scope macc in
       let mix_scope_body =
@@ -976,7 +987,8 @@ let default_bf16_block () =
                       (LL.Constant 1.0, bf16) )) ))
       in
       let mo =
-        Ll_test.optimize_scoped ~materialized:[ macc ] ~name:"aw_mixed" ~raw:mix_raw mix_llc
+        Ll_test.optimize_scoped ~requests:(Ll_test.stored macc) ~materialized:[ macc ]
+          ~name:"aw_mixed" ~raw:mix_raw mix_llc
       in
       let mvals =
         Ll_test.execute ~name:"aw_mixed" mo ~seed:[ (macc, [| 256.0 |]) ] ~read:[ macc ]
@@ -1000,7 +1012,6 @@ let default_bf16_block () =
       let ia = node ~dims:[| 1 |] "aw_ia" in
       let ib = node ~dims:[| 1 |] "aw_ib" in
       let im = node ~dims:[| 1 |] "aw_im" in
-      List.iter [ iacc; ia; ib; im ] ~f:Ll_test.materialize;
       let iid = LL.get_scope iacc in
       let i_body =
         LL.Seq
@@ -1050,8 +1061,9 @@ let default_bf16_block () =
                    (Ll_test.get im [| Ll_test.fixed 0 |], bf16) )) )
       in
       let io =
-        Ll_test.optimize_scoped ~materialized:[ iacc; ia; ib; im ] ~name:"aw_init_round" ~raw:i_raw
-          i_llc
+        Ll_test.optimize_scoped
+          ~requests:(List.concat_map [ iacc; ia; ib; im ] ~f:Ll_test.stored)
+          ~materialized:[ iacc; ia; ib; im ] ~name:"aw_init_round" ~raw:i_raw i_llc
       in
       let ivals =
         Ll_test.execute ~name:"aw_init_round" io
@@ -1075,8 +1087,11 @@ let default_bf16_block () =
         ~f:(fun _ -> 0.0)
         ()
     in
-    Train.set_materialized outw.Tensor.value;
-    let comp = named name [%cd outw =+ id xw ~logic:"is => i"] in
+    let comp =
+      named name [%cd outw =+ id xw ~logic:"is => i"]
+      |> Ir.Assignments.with_requests
+           [ (outw.Tensor.value, Ir.Tnode.Materialize); (outw.Tensor.value, Ir.Tnode.Observe) ]
+    in
     let transform opt =
       match schedule with None -> opt | Some sched -> Sched.apply (sched opt) opt
     in
@@ -1452,12 +1467,9 @@ let () =
   let cell = [| Ll_test.fixed 0 |] in
   let leg ?(siblings = 1) ?(other = false) ?(local = false) ?(staged = false) ~label ~update () =
     let acc = node label in
-    Ll_test.materialize acc;
     let other_node = node (label ^ "_other") in
-    Ll_test.materialize other_node;
     let k = Ll_test.sym () in
     let loc_node = node (label ^ "_loc") in
-    Ll_test.virtualize loc_node;
     let loc = LL.get_scope loc_node in
     (* The local-computation leg's update is a recognized reduction whose contribution reads the
        scope local, so the per-update gate alone would widen it: only the sibling statements
@@ -1486,9 +1498,15 @@ let () =
     in
     let serial =
       exec ~name:(label ^ "_serial")
-        (Ll_test.optimize ~materialized:[ acc; other_node ] ~name:(label ^ "_serial") (raw ()))
+        (Ll_test.optimize
+           ~requests:(Ll_test.stored acc @ Ll_test.stored other_node @ Ll_test.inlined loc_node)
+           ~materialized:[ acc; other_node ] ~name:(label ^ "_serial") (raw ()))
     in
-    let o = Ll_test.optimize ~materialized:[ acc; other_node ] ~name:(label ^ "_priv") (raw ()) in
+    let o =
+      Ll_test.optimize
+        ~requests:(Ll_test.stored acc @ Ll_test.stored other_node @ Ll_test.inlined loc_node)
+        ~materialized:[ acc; other_node ] ~name:(label ^ "_priv") (raw ())
+    in
     let priv =
       exec ~name:(label ^ "_priv")
         (Sched.apply
@@ -1540,9 +1558,7 @@ let () =
          is not the transform's to know. *)
       let hw_refused =
         let acc = node "aw_pg_hw" in
-        Ll_test.materialize acc;
         let xs = Ll_test.node_factory ~prec:bf16 ~first_id:9990 ~dims:[| 4 |] () "aw_pg_hw_x" in
-        Ll_test.materialize xs;
         let k = Ll_test.sym () and w = Ll_test.sym () in
         let raw =
           Ll_test.loop_n k 2
@@ -1550,7 +1566,11 @@ let () =
                (Ll_test.set acc cell
                   (bin Ir.Ops.Add (Ll_test.get acc cell) (Ll_test.get xs [| Ll_test.iter w |]))))
         in
-        let o = Ll_test.optimize ~materialized:[ acc; xs ] ~name:"aw_pg_hw" raw in
+        let o =
+          Ll_test.optimize
+            ~requests:(Ll_test.stored acc @ Ll_test.stored xs)
+            ~materialized:[ acc; xs ] ~name:"aw_pg_hw" raw
+        in
         Result.is_error
           (Result.try_with (fun () ->
                Sched.apply
@@ -1567,8 +1587,6 @@ let () =
          serial rendering keeps both per-step (256 + 1 + 1 stays 256 for each). *)
       let two_targets =
         let a = node "aw_pg_two_a" and b = node "aw_pg_two_b" in
-        Ll_test.materialize a;
-        Ll_test.materialize b;
         let k = Ll_test.sym () in
         let raw () =
           Ll_test.loop_n k 2
@@ -1585,10 +1603,16 @@ let () =
         in
         let serial =
           exec ~name:"aw_pg_two_serial"
-            (Ll_test.optimize ~materialized:[ a; b ] ~name:"aw_pg_two_serial" (raw ()))
+            (Ll_test.optimize
+               ~requests:(Ll_test.stored a @ Ll_test.stored b)
+               ~materialized:[ a; b ] ~name:"aw_pg_two_serial" (raw ()))
         in
         let priv =
-          let o = Ll_test.optimize ~materialized:[ a; b ] ~name:"aw_pg_two_priv" (raw ()) in
+          let o =
+            Ll_test.optimize
+              ~requests:(Ll_test.stored a @ Ll_test.stored b)
+              ~materialized:[ a; b ] ~name:"aw_pg_two_priv" (raw ())
+          in
           let pz target =
             Sched.privatize ~accum_prec:codegen_capabilities.Ir.Backend_intf.accum_prec ~target
               ~over:k
@@ -1609,7 +1633,6 @@ let () =
          precision with the serial rendering (256 + 1 + 1 stays 256). *)
       let beside_scatter =
         let acc = node "aw_pg_scat" in
-        Ll_test.materialize acc;
         let partials =
           Tn.create ~namespace:"tile" (Tn.Specified bf16) ~id:9995
             ~label:(Tn.Label.of_string "aw_pg_scat_part")
@@ -1617,7 +1640,6 @@ let () =
             ~padding:(lazy None)
             ()
         in
-        Ll_test.materialize partials;
         let k = Ll_test.sym () in
         (* [Set_dynamic] is post-optimize IR (only the one-hot rewrite produces it), so the scatter
            twin reaches the backend through [optimize_scoped]: [raw] spells the same nodes with a
@@ -1641,8 +1663,9 @@ let () =
                ])
         in
         let scoped name =
-          Ll_test.optimize_scoped ~materialized:[ acc; partials ] ~name ~raw:(body ~scatter:false)
-            (body ~scatter:true)
+          Ll_test.optimize_scoped
+            ~requests:(Ll_test.stored acc @ Ll_test.stored partials)
+            ~materialized:[ acc; partials ] ~name ~raw:(body ~scatter:false) (body ~scatter:true)
         in
         let exec ~name o =
           (List.hd_exn
@@ -1758,7 +1781,6 @@ let () =
     (fun () ->
       (* [k { i { acc[i] += 1 } }]. *)
       (let acc = node "aw_pi_acc" in
-       Ll_test.materialize acc;
        let k = Ll_test.sym () and i = Ll_test.sym () in
        let raw () =
          Ll_test.loop_n k 2
@@ -1768,7 +1790,8 @@ let () =
                  (bin Ir.Ops.Add (Ll_test.get acc [| it i |]) (LL.Constant 1.0))))
        in
        let as_built ~name =
-         Ll_test.optimize_scoped ~materialized:[ acc ] ~name ~raw:(raw ()) (raw ())
+         Ll_test.optimize_scoped ~requests:(Ll_test.stored acc) ~materialized:[ acc ] ~name
+           ~raw:(raw ()) (raw ())
        in
        let serial = exec ~name:"aw_pi_serial" ~acc (as_built ~name:"aw_pi_serial") in
        let o = as_built ~name:"aw_pi_priv" in
@@ -1796,8 +1819,6 @@ let () =
           over the same nodes with the first build's loop symbols. *)
        let build ~name =
          let acc = node (name ^ "_acc") and x = node ~dims:[| 2; 2 |] (name ^ "_x") in
-         Ll_test.materialize acc;
-         Ll_test.materialize x;
          let i = Ll_test.sym () and k = Ll_test.sym () in
          let raw =
            Ll_test.loop_n i 2
@@ -1823,7 +1844,13 @@ let () =
                };
            ]
          in
-         (Ll_test.optimize ~materialized:[ acc; x ] ~name raw, staging, acc, x, k)
+         ( Ll_test.optimize
+             ~requests:(Ll_test.stored acc @ Ll_test.stored x)
+             ~materialized:[ acc; x ] ~name raw,
+           staging,
+           acc,
+           x,
+           k )
        in
        let leg ~name ~split =
          let o, staging, acc, x, k = build ~name in
@@ -1856,7 +1883,6 @@ let () =
          reduction (local Codex review, before the PR): the width is judged for the write the update
          descends from, and only one update may share the tile. *)
       (let acc = node "aw_psib_acc" in
-       Ll_test.materialize acc;
        let o = Ll_test.sym () and k1 = Ll_test.sym () and k2 = Ll_test.sym () in
        let cell = [| Ll_test.fixed 0 |] in
        let add k =
@@ -1866,10 +1892,10 @@ let () =
        let raw = Ll_test.loop_n o 2 (LL.unflat_lines [ add k1; add k2 ]) in
        let serial =
          exec ~name:"aw_psib_serial" ~acc
-           (Ll_test.optimize ~materialized:[ acc ] ~name:"aw_psib_serial" raw)
+           (Ll_test.optimize ~requests:(Ll_test.stored acc) ~materialized:[ acc ]
+              ~name:"aw_psib_serial" raw)
        in
        let acc2 = node "aw_psib2_acc" in
-       Ll_test.materialize acc2;
        let o = Ll_test.sym () and k1 = Ll_test.sym () and k2 = Ll_test.sym () in
        let add k =
          Ll_test.loop_n k 2
@@ -1879,7 +1905,8 @@ let () =
        let scheduled =
          Sched.apply
            [ pz ~target:acc2 ~over:o ]
-           (Ll_test.optimize ~materialized:[ acc2 ] ~name:"aw_psib_priv" raw2)
+           (Ll_test.optimize ~requests:(Ll_test.stored acc2) ~materialized:[ acc2 ]
+              ~name:"aw_psib_priv" raw2)
        in
        let priv = exec ~name:"aw_psib_priv" ~acc:acc2 scheduled in
        Stdio.eprintf
@@ -1893,7 +1920,6 @@ let () =
          && only_prec bf16 scheduled.LL.llc));
       (let build ~name =
          let acc = node (name ^ "_acc") in
-         Ll_test.materialize acc;
          let k0 = Ll_test.sym () and i = Ll_test.sym () and k = Ll_test.sym () in
          let c0 = [| Ll_test.fixed 0 |] in
          let raw =
@@ -1911,7 +1937,7 @@ let () =
                        (bin Ir.Ops.Add (Ll_test.get acc [| it i |]) (LL.Constant 1.0))));
              ]
          in
-         (Ll_test.optimize ~materialized:[ acc ] ~name raw, acc, i, k)
+         (Ll_test.optimize ~requests:(Ll_test.stored acc) ~materialized:[ acc ] ~name raw, acc, i, k)
        in
        let o, acc, _, _ = build ~name:"aw_punrel_serial" in
        let serial = exec ~name:"aw_punrel_serial" ~acc o in
@@ -1935,8 +1961,6 @@ let () =
        let bits =
          Ll_test.node_factory ~prec:Ir.Ops.uint4x32 ~first_id:11530 ~dims:[| 2 |] () "aw_pr_bits"
        in
-       Ll_test.materialize acc;
-       Ll_test.materialize bits;
        let build ~rng =
          let k = Ll_test.sym () in
          let contrib =
@@ -1959,7 +1983,11 @@ let () =
        in
        let tile ~rng =
          let k, raw = build ~rng in
-         let o = Ll_test.optimize ~materialized:[ acc; bits ] ~name:"aw_pr" raw in
+         let o =
+           Ll_test.optimize
+             ~requests:(Ll_test.stored acc @ Ll_test.stored bits)
+             ~materialized:[ acc; bits ] ~name:"aw_pr" raw
+         in
          tile_precs (Sched.apply [ pz ~target:acc ~over:k ] o).LL.llc
        in
        p claim_priv_rng

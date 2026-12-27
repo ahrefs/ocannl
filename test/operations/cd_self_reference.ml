@@ -16,10 +16,16 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Tn = Ir.Tnode
 
-(* The declaration's scope is the extension point, so the declared node is found as the routine's
-   one output. *)
+(* Each inline declaration is the sole zero-valid writer. The assignment may also fetch a right-hand
+   tensor, which must stay out of the routine's outputs. *)
 let run_twice ~name comp =
-  let ctx, routine = Context.compile ~name (Context.auto ()) comp Ir.Indexing.Empty in
+  let requests =
+    let output =
+      Set.find_exn (Ir.Assignments.collect_written comp.Ir.Assignments.asgns) ~f:Tn.is_zero_valid
+    in
+    [ (output, Tn.Materialize); (output, Tn.Observe) ]
+  in
+  let ctx, routine = Context.compile ~requests ~name (Context.auto ()) comp Ir.Indexing.Empty in
   let declared = Set.choose_exn routine.outputs in
   let ctx = Context.run ctx routine in
   let first = Array.to_list (Context.get_values ctx declared) in

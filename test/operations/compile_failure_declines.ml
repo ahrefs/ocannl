@@ -37,10 +37,9 @@ let describe = function
    routine names apart. *)
 let compile_staged ~id ~name staged =
   let tn = (Ll_test.node_factory ~first_id:id ~dims:[| 1 |] ()) "cfd_out" in
-  Ll_test.materialize tn;
   let cell = [| Ll_test.fixed 0 |] in
   let o =
-    Ll_test.optimize_scoped ~materialized:[ tn ] ~name
+    Ll_test.optimize_scoped ~requests:(Ll_test.stored tn) ~materialized:[ tn ] ~name
       ~raw:(Ll_test.set tn cell (Ir.Low_level.Constant 1.0))
       (Ir.Low_level.Staged_compilation (fun () -> staged))
   in

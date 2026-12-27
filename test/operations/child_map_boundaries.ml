@@ -44,8 +44,6 @@ let () =
   and out = mk "cse_mma_out"
   and tmp = mk ~dims:[| 1 |] "cse_mma_tmp"
   and outer_tmp = mk ~dims:[| 1 |] "cse_mma_outer" in
-  Ll.virtualize tmp;
-  Ll.virtualize outer_tmp;
   let i = Ll.sym () and lane = Ll.sym () in
   let dup id = Ll.scope ~id tmp (Ll.add (Ll.get a [| Ll.iter i |]) (Ll.c 1.)) in
   let sc1 = dup (LL.get_scope tmp) and sc2 = dup (LL.get_scope tmp) in
@@ -97,7 +95,6 @@ let () =
   and tbl = mk "cse_dyn_tbl"
   and out = mk "cse_dyn_out"
   and outer_tmp = mk ~dims:[| 1 |] "cse_dyn_outer" in
-  Ll.virtualize outer_tmp;
   let i = Ll.sym () in
   let outer_id = LL.get_scope outer_tmp in
   let scatter_stmt =
@@ -154,10 +151,6 @@ let () =
   and g = mk ~dims:[| positions |] "cse_oh_g"
   and idx = mk ~dims:[| positions |] "cse_oh_idx"
   and tbl = mk ~dims:[| classes |] "cse_oh_tbl" in
-  Ll.materialize labels;
-  Ll.materialize g;
-  Ll.materialize tbl;
-  Ll.virtualize idx;
   let i = Ll.sym () and j = Ll.sym () and i' = Ll.sym () and k = Ll.sym () in
   (* The index is a reduction, so its inlined computation is a loop: a scope that cannot collapse
      into an expression. *)
@@ -178,7 +171,11 @@ let () =
                      (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed k) (Ll.get idx [| Ll.iter i' |]))
                      (Ll.get g [| Ll.iter i' |]))))))
   in
-  let o = Ll.optimize ~name:"cmb_cse_one_hot" raw in
+  let o =
+    Ll.optimize
+      ~requests:(List.concat_map [ labels; g; tbl ] ~f:Ll_test.stored @ Ll_test.inlined idx)
+      ~name:"cmb_cse_one_hot" raw
+  in
   let scatters = ref [] in
   Ll.walk o.LL.llc ~on_stmt:(function
     | LL.Set_dynamic { dyn_value; llsc; _ } -> scatters := (dyn_value, llsc) :: !scatters
@@ -245,10 +242,6 @@ let () =
   and g2 = mk ~dims:[| positions |] "cse_oh2_g"
   and idx2 = mk ~dims:[| positions |] "cse_oh2_idx"
   and tbl2 = mk ~dims:[| classes |] "cse_oh2_tbl" in
-  Ll.materialize labels2;
-  Ll.materialize g2;
-  Ll.materialize tbl2;
-  Ll.virtualize idx2;
   let i2 = Ll.sym () and j2 = Ll.sym () and i2' = Ll.sym () and k2 = Ll.sym () in
   let raw2 =
     Ll.seq
@@ -270,7 +263,11 @@ let () =
                         (Ll.add (Ll.get idx2 [| Ll.iter i2' |]) (Ll.c 1.)))
                      (Ll.get g2 [| Ll.iter i2' |]))))))
   in
-  let o2 = Ll.optimize ~name:"cmb_cse_one_hot_compound" raw2 in
+  let o2 =
+    Ll.optimize
+      ~requests:(List.concat_map [ labels2; g2; tbl2 ] ~f:Ll_test.stored @ Ll_test.inlined idx2)
+      ~name:"cmb_cse_one_hot_compound" raw2
+  in
   let idx2_scopes = scopes_of idx2 o2.LL.llc in
   let compound_eq = ref false in
   Ll.walk o2.LL.llc ~on_stmt:(function
@@ -324,10 +321,6 @@ let () =
   and idx_bf = mk_bf ~dims:[| bf_pos |] "cse_oh_bf_idx"
   and g_bf = mk ~dims:[| bf_pos |] "cse_oh_bf_g"
   and tbl_bf = mk ~dims:[| classes |] "cse_oh_bf_tbl" in
-  Ll.materialize labels_bf;
-  Ll.materialize g_bf;
-  Ll.materialize tbl_bf;
-  Ll.virtualize idx_bf;
   let ib = Ll.sym () and jb = Ll.sym () and ib' = Ll.sym () and kb = Ll.sym () in
   let raw_bf =
     Ll.seq
@@ -348,7 +341,12 @@ let () =
                      (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed kb) (Ll.get idx_bf [| Ll.iter ib' |]))
                      (Ll.get g_bf [| Ll.iter ib' |]))))))
   in
-  let o_bf = Ll.optimize ~name:"cmb_cse_one_hot_bf16" raw_bf in
+  let o_bf =
+    Ll.optimize
+      ~requests:
+        (List.concat_map [ labels_bf; g_bf; tbl_bf ] ~f:Ll_test.stored @ Ll_test.inlined idx_bf)
+      ~name:"cmb_cse_one_hot_bf16" raw_bf
+  in
   let bf_scopes = scopes_of idx_bf o_bf.LL.llc in
   p "(b2) bf16 index reduction scope is not read directly by any If condition"
     (match bf_scopes with
@@ -381,10 +379,6 @@ let () =
   and idx_bf2 = mk_bf ~dims:[| bf2_pos |] "cse_oh_bf2_idx"
   and g_bf2 = mk ~dims:[| bf2_pos |] "cse_oh_bf2_g"
   and tbl_bf2 = mk ~dims:[| wide_classes |] "cse_oh_bf2_tbl" in
-  Ll.materialize labels_bf2;
-  Ll.materialize g_bf2;
-  Ll.materialize tbl_bf2;
-  Ll.virtualize idx_bf2;
   let ib2 = Ll.sym () and jb2 = Ll.sym () and ib2' = Ll.sym () and kb2 = Ll.sym () in
   let raw_bf2 =
     Ll.seq
@@ -406,7 +400,12 @@ let () =
                         (Ll.get idx_bf2 [| Ll.iter ib2' |]))
                      (Ll.get g_bf2 [| Ll.iter ib2' |]))))))
   in
-  let o_bf2 = Ll.optimize ~name:"cmb_cse_one_hot_bf16_hi" raw_bf2 in
+  let o_bf2 =
+    Ll.optimize
+      ~requests:
+        (List.concat_map [ labels_bf2; g_bf2; tbl_bf2 ] ~f:Ll_test.stored @ Ll_test.inlined idx_bf2)
+      ~name:"cmb_cse_one_hot_bf16_hi" raw_bf2
+  in
   let bf2_scopes = scopes_of idx_bf2 o_bf2.LL.llc in
   let labels_bf2_rows = [| [ 256.; 2.; -1. ]; [ 256.; 1.; 2. ] |] in
   let labels_bf2_v = Array.concat_map labels_bf2_rows ~f:Array.of_list
@@ -437,11 +436,6 @@ let () =
   and impure_side = mk ~dims:[| positions |] "cse_oh_impure_side"
   and impure_idx = mk ~dims:[| positions |] "cse_oh_impure_idx"
   and impure_tbl = mk ~dims:[| classes |] "cse_oh_impure_tbl" in
-  Ll.materialize plain_ids;
-  Ll.materialize plain_tbl;
-  Ll.materialize impure_side;
-  Ll.materialize impure_tbl;
-  Ll.virtualize impure_idx;
   let pi = Ll.sym () and pk = Ll.sym () in
   let plain_raw =
     Ll.loop_n pi positions
@@ -482,8 +476,6 @@ let () =
      scopes so the two indices stay structurally equal ([a_stmt_write], gh-ocannl-1244). *)
   let ung_idx = mk ~dims:[| positions |] "cse_oh_ung_idx"
   and ung_tbl = mk ~dims:[| classes |] "cse_oh_ung_tbl" in
-  Ll.virtualize ung_idx;
-  Ll.materialize ung_tbl;
   let ui = Ll.sym () in
   let ung_id = LL.get_scope ung_idx in
   let ung_scope =
@@ -526,7 +518,6 @@ let () =
   and a = mk "stl_a"
   and b = mk "stl_b"
   and acc_tn = mk ~dims:[| 1 |] "stl_acc" in
-  Ll.virtualize acc_tn;
   let outer_s = Ll.sym () and inner_s = Ll.sym () and tile_s = Ll.sym () and lane = Ll.sym () in
   let scope_id = LL.get_scope acc_tn in
   let scope_body =
@@ -632,7 +623,6 @@ let () =
 let () =
   let make_hosted label value =
     let tn = mk ~kind:(Host_data { mutable_ = false }) label in
-    Ll.materialize tn;
     let nd = Ir.Ndarray.create_array ~debug:label Ops.single ~dims:[| n |] ~padding:None in
     Ir.Ndarray.set_flat_values nd (Array.create ~len:n value);
     Ir.Host_inits.register tn (lazy nd);
@@ -640,7 +630,6 @@ let () =
   in
   let hc_scan = make_hosted "cmb_hc_scan" 5. and hc_for = make_hosted "cmb_hc_for" 3. in
   let out = mk "cmb_hc_out" in
-  Ll.materialize out;
   let t_scan = Ll.sym () and t_for = Ll.sym () and i = Ll.sym () in
   let prog =
     LL.unflat_lines
@@ -654,7 +643,11 @@ let () =
                 (Ll.tick i)));
       ]
   in
-  let opt = Ll.optimize ~name:"cmb_hosted_scan" prog in
+  let opt =
+    Ll.optimize
+      ~requests:(List.concat_map [ hc_scan; hc_for; out ] ~f:Ll_test.stored)
+      ~name:"cmb_hosted_scan" prog
+  in
   let scans = ref [] in
   Ll.walk opt.LL.llc ~on_stmt:(function
     | LL.Scan_loop { index; body; _ } -> scans := (index, body) :: !scans

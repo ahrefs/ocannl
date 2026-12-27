@@ -145,7 +145,6 @@ let () =
   let%op h = w * x in
   let%op s = h ++ "i->o => o" in
   let%op y = h - s in
-  Train.set_materialized y.Tensor.value;
   let segments, still_scratch, src, got, want =
     scheduled_and_serial ~tuner_presets:false ~name:"scratch_stats" ~scratch:[ s.Tensor.value ]
       ~result:y.Tensor.value (Train.forward y)
@@ -162,10 +161,9 @@ let () =
   let xa = matrix ~q ~label:"xa" ~modulus:11 ~offset:0. ~stride:0.125 in
   let xb = matrix ~q ~label:"xb" ~modulus:7 ~offset:(-3.) ~stride:1. in
   let%op x = xa + xb in
-  Train.set_materialized x.Tensor.value;
+  let x = Tensor.with_forward_requests [ (x.Tensor.value, Ir.Tnode.Materialize) ] x in
   let%op s = x ++ "i->o => o" in
   let%op y = x - s in
-  Train.set_materialized y.Tensor.value;
   let segments, still_scratch, src, got, want =
     scheduled_and_serial ~tuner_presets:true ~name:"scratch_rowstats" ~scratch:[ s.Tensor.value ]
       ~result:y.Tensor.value (Train.forward y)
@@ -186,20 +184,28 @@ let () =
   let w3 = matrix ~q ~label:"w3" ~modulus:3 ~offset:(-1.) ~stride:0.5 in
   let layer ~materialize (w : Tensor.t) (y : Tensor.t) =
     let%op h = w * y in
-    if materialize then Train.set_materialized h.Tensor.value;
+    let h =
+      if materialize then Tensor.with_forward_requests [ (h.Tensor.value, Ir.Tnode.Materialize) ] h
+      else h
+    in
     let%op y = relu h in
-    Train.set_materialized y.Tensor.value;
     (y, h)
   in
   let%op x = qa + qb in
-  Train.set_materialized x.Tensor.value;
   let y1, h1 = layer ~materialize:false w1 x in
   let y2, h2 = layer ~materialize:false w2 y1 in
   let y3, h3 = layer ~materialize:true w3 y2 in
   let segments, still_scratch, src, got, want =
     scheduled_and_serial ~tuner_presets:true ~name:"scratch_chain"
       ~scratch:[ h1.Tensor.value; h2.Tensor.value ]
-      ~result:y3.Tensor.value (Train.forward y3)
+      ~result:y3.Tensor.value
+      (Train.forward y3
+      |> Ir.Assignments.with_requests
+           [
+             (x.Tensor.value, Ir.Tnode.Materialize);
+             (y1.Tensor.value, Ir.Tnode.Materialize);
+             (y2.Tensor.value, Ir.Tnode.Materialize);
+           ])
   in
   p_all "chain: every product's accumulation nest is Grid-typed"
     [ h1.Tensor.value; h2.Tensor.value; h3.Tensor.value ]
@@ -215,7 +221,6 @@ let () =
   let xa = matrix ~q ~label:"xa" ~modulus:17 ~offset:(-8.) ~stride:0.25 in
   let%op h = wa * xa in
   let%op y = relu (h ++ "i->o => o->i") in
-  Train.set_materialized y.Tensor.value;
   let segments, still_scratch, src, got, want =
     scheduled_and_serial ~tuner_presets:true ~name:"scratch_transposed" ~scratch:[ h.Tensor.value ]
       ~result:y.Tensor.value (Train.forward y)
@@ -238,7 +243,7 @@ let () =
   let node = Ll_test.node_factory ~first_id:13430 ~dims:[| n; n |] () in
   let a = node "sa" and x = node "sx" and m = node ~dims:[| 1 |] "sm" in
   let s = node ~dims:[| n |] "ss" in
-  List.iter [ a; x; m ] ~f:Ll_test.materialize;
+  let materialized = [ a; x; m ] in
   let i = Ll_test.sym () and j = Ll_test.sym () and i2 = Ll_test.sym () and j2 = Ll_test.sym () in
   let open Ll_test in
   let program =
@@ -252,7 +257,11 @@ let () =
                   (set s [| iter i2 |] (add (get s [| iter i2 |]) (get x [| iter i2; iter j2 |]))))
                (set m [| fixed 0 |] (add (get m [| fixed 0 |]) (get s [| iter i2 |]))))))
   in
-  let o = optimize ~materialized:[ a; x; m ] ~name:"scratch_solo" program in
+  let o =
+    optimize
+      ~requests:(List.concat_map materialized ~f:stored)
+      ~materialized ~name:"scratch_solo" program
+  in
   p "solo: the accumulated node is scratch"
     (not
        (Tn.equal_decision (Tn.Placements.seal_node o.LL.optimize_ctx.LL.placements s) Tn.On_device));

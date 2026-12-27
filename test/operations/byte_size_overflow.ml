@@ -38,8 +38,8 @@ let make_node ?(prec = Ops.single) ~name dims =
   ignore (Lazy.force tn.Tn.dims);
   tn
 
-let optimize_pure ?(materialized = []) ~name llc =
-  let ctx = LL.empty_optimize_ctx () in
+let optimize_pure ?locals ?(materialized = []) ~name llc =
+  let ctx = admit ?locals (LL.empty_optimize_ctx ()) in
   let ctx = LL.decide_materialized ~provenance:(Tn.Site "99:test-setup") ctx materialized in
   LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name [] llc
 
@@ -68,7 +68,6 @@ let () =
   Stdio.printf "=== Backends: size_in_bytes_of, plan_arena_offsets, plan_pool_segments ===\n";
   with_large_models true (fun () ->
       let huge = make_node ~prec:Ops.single ~name:"bk_huge_node" [| half_m |] in
-      materialize huge;
       let opt_huge = optimize_pure ~materialized:[ huge ] ~name:"bk_huge" (zero huge) in
       expect_user_error ~what:"Backends.score_footprint refuses byte-overflow node"
         ~substrings:[ "bk_huge_node"; "byte size"; "overflows int" ] (fun () ->
@@ -76,7 +75,6 @@ let () =
             ~static_indices:[] opt_huge);
 
       let znode = make_node ~prec:Ops.double ~name:"bk_zero_peer" [| m; 0 |] in
-      materialize znode;
       let opt_zero = optimize_pure ~materialized:[ znode ] ~name:"bk_zero" (zero znode) in
       let fp =
         Backends.score_footprint ~facts:BI.cc_facts ~limits:BI.no_hardware_limits ~static_indices:[]
@@ -87,8 +85,6 @@ let () =
 
       let bk_seg1 = make_node ~prec:Ops.byte ~name:"bk_seg1" [| half_m + 16 |] in
       let bk_seg2 = make_node ~prec:Ops.byte ~name:"bk_seg2" [| half_m + 16 |] in
-      materialize bk_seg1;
-      materialize bk_seg2;
       let opt_segs =
         optimize_pure ~materialized:[ bk_seg1; bk_seg2 ] ~name:"bk_segs"
           (seq (zero bk_seg1) (zero bk_seg2))
@@ -328,8 +324,7 @@ let () =
       (* The stack-only renderer skips heap planning. Only the poison calculation checks the shared
          bytes, since the element count fits. *)
       let poison = make_node ~prec:Ops.single ~name:"cs_poison" [| half_m + 16 |] in
-      Tn.update_memory_mode poison Tn.Local (Site "99:test-setup");
-      let proc = optimize_pure ~name:"poison_overflow" (zero poison) in
+      let proc = optimize_pure ~locals:[ poison ] ~name:"poison_overflow" (zero poison) in
       let proc = { proc with LL.workgroup_shared = Set.singleton (module Tn) poison } in
       expect_user_error ~what:"wrap_main refuses shared poison byte overflow"
         ~substrings:[ "cs_poison"; "byte size"; "overflows int" ] (fun () ->
@@ -757,11 +752,8 @@ let () =
       let loc1 = make_node ~prec:Ops.byte ~name:"sched_loc1" [| over_half |] in
       let loc2 = make_node ~prec:Ops.byte ~name:"sched_loc2" [| over_half |] in
       let priv_out = make_node ~prec:Ops.byte ~name:"sched_priv_out" [| 1 |] in
-      Tn.update_memory_mode loc1 Tn.Local (Site "99:test-setup");
-      Tn.update_memory_mode loc2 Tn.Local (Site "99:test-setup");
-      materialize priv_out;
       let opt_priv_sum =
-        optimize_pure ~materialized:[ priv_out ] ~name:"sched_priv_sum"
+        optimize_pure ~locals:[ loc1; loc2 ] ~materialized:[ priv_out ] ~name:"sched_priv_sum"
           (seq (zero loc1)
              (seq (zero loc2)
                 (set priv_out
@@ -771,7 +763,8 @@ let () =
       let check_priv_sum_refused ~what f =
         match f () with
         | _ ->
-            Stdio.eprintf "UNEXPECTED ACCEPT (%s)\n" what;
+            Stdlib.Format.eprintf "UNEXPECTED ACCEPT (%s for %a and %a)\n" what Tn.Debug_name.pp
+              (Tn.debug_name loc1) Tn.Debug_name.pp (Tn.debug_name loc2);
             p (what ^ ": refused with User_error naming node") false
         | exception Utils.User_error msg ->
             let ok =
@@ -796,8 +789,9 @@ let () =
 
       (* thread_private_bytes: zero-extent Local node returns 0. *)
       let loc_zero = make_node ~prec:Ops.double ~name:"sched_loc_zero" [| m; 0 |] in
-      Tn.update_memory_mode loc_zero Tn.Local (Site "99:test-setup");
-      let opt_priv_zero = optimize_pure ~name:"sched_priv_zero" (zero loc_zero) in
+      let opt_priv_zero =
+        optimize_pure ~locals:[ loc_zero ] ~name:"sched_priv_zero" (zero loc_zero)
+      in
       p "thread_private_bytes: zero-extent with max_int peer returns 0"
         (Sched.thread_private_bytes opt_priv_zero = 0));
 

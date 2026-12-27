@@ -74,7 +74,6 @@ let compile_and_run ~name ~scale ~bias () =
   let s = TDSL.number (Float.of_int scale) in
   let b = TDSL.number (Float.of_int bias) in
   let%op y = (s *. x) + b in
-  Train.set_materialized y.value;
   let comp = Train.forward y in
   let (ctx, compiled), cost =
     Ir.Compile_cost.with_census (fun () -> Context.compile ~name ctx comp Ir.Indexing.Empty)

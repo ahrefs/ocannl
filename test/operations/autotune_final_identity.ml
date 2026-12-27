@@ -36,9 +36,7 @@ let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 let cache_dir = "autotune_cache_final_identity"
 let pin_dir = "autotune_cache_final_identity_pin"
 let placement_dir = "autotune_cache_final_identity_placement"
-let site = Tn.Site "1000:test-setup"
 let n = 32
-let scratch (t : Tensor.t) = Tn.update_memory_mode t.value Tn.Local site
 
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
@@ -52,26 +50,41 @@ type program = { comp : Asgns.comp; promoted : Tn.t; output : Tensor.t }
 let crossed ?(observed = false) () =
   let a = input "afi_a" in
   let%op s = a *. 2 in
+  let%op tap = s + 0 in
   let%op d = a + 1 in
-  let%op e = (d *. (d ++ "ij=>ji")) + s in
-  scratch s;
-  Train.set_materialized d.Tensor.value;
-  if observed then Tn.set_observable s.Tensor.value;
-  { comp = named "afi_crossed" (Train.forward e); promoted = s.Tensor.value; output = e }
+  let%op e = (d *. (d ++ "ij=>ji")) + tap in
+  (* Observing Local directly is illegal. This virtual reader protects the promoted buffer exactly
+     when a cut makes the reader replayable. *)
+  let comp =
+    Train.forward e |> named "afi_crossed"
+    |> Asgns.with_requests
+         ([ (d.Tensor.value, Tn.Materialize); (tap.Tensor.value, Tn.Require_virtual) ]
+         @ if observed then [ (tap.Tensor.value, Tn.Observe) ] else [])
+    |> Test_utils.with_scratch_proposals ~locals:[ s.Tensor.value ]
+  in
+  { comp; promoted = s.Tensor.value; output = e }
 
 (* Two scratch nodes and an observable virtual one that reads both: it can be replayed, and then
    keeps the buffers it reads from the planner, only once both are on the device. *)
 let partly_cut ~observed () =
   let a = input "afi_a" in
   let%op mid = a + 1 in
+  let%op tap = mid + 0 in
   let%op other = a + 3 in
-  let%op view = mid + other in
+  let%op view = tap + other in
   let%op out = view *. 2 in
-  List.iter [ mid; other ] ~f:scratch;
-  Tn.update_memory_mode view.Tensor.value Tn.Virtual site;
-  Tn.set_observable view.Tensor.value;
-  if observed then Tn.set_observable mid.Tensor.value;
-  { comp = named "afi_partly_cut" (Train.forward out); promoted = mid.Tensor.value; output = out }
+  let comp =
+    Train.forward out |> named "afi_partly_cut"
+    |> Asgns.with_requests
+         ([
+            (view.Tensor.value, Tn.Require_virtual);
+            (view.Tensor.value, Tn.Observe);
+            (tap.Tensor.value, Tn.Require_virtual);
+          ]
+         @ if observed then [ (tap.Tensor.value, Tn.Observe) ] else [])
+    |> Test_utils.with_scratch_proposals ~locals:[ mid.Tensor.value; other.Tensor.value ]
+  in
+  { comp; promoted = mid.Tensor.value; output = out }
 
 let lowered { comp; _ } =
   let captured = ref None in
@@ -220,7 +233,7 @@ let () =
 (* One schedule, one key, two programs. *)
 let () =
   Scripted_search.clear_cache_dir cache_dir;
-  p "observing the scratch node does not enter the key"
+  p "observing a virtual read of scratch does not enter the key"
     (String.equal
        (key ~aliasing:true (crossed ()))
        (key ~aliasing:true (crossed ~observed:true ())));
@@ -363,8 +376,13 @@ let accumulating () =
   let a = input "afi_ma" in
   let%op d = a + 1 in
   let%op c = (d ++ "ij=>ji") * d in
-  Train.set_materialized d.Tensor.value;
-  { comp = named "afi_accumulating" (Train.forward c); promoted = d.Tensor.value; output = c }
+  {
+    comp =
+      named "afi_accumulating"
+        (Train.forward c |> Asgns.with_requests [ (d.Tensor.value, Tn.Materialize) ]);
+    promoted = d.Tensor.value;
+    output = c;
+  }
 
 let () =
   Scripted_search.clear_cache_dir cache_dir;

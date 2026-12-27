@@ -145,7 +145,6 @@ let node dims label =
       ~padding:(lazy None)
       ()
   in
-  Tn.update_memory_mode n Tn.On_device (Site "99:test-setup");
   n
 
 let execute_case ?make_projection ?(reverse = false) name ~n ~m ~dims ~indices ~address ~elide =
@@ -203,6 +202,8 @@ let execute_case ?make_projection ?(reverse = false) name ~n ~m ~dims ~indices ~
     let comp = A.comp ~embedded:(Set.singleton (module Tn) dst) asgns in
     let ctx, routine =
       Context.compile
+        ~requests:
+          [ (src, Ir.Tnode.Materialize); (dst, Ir.Tnode.Materialize); (dst, Ir.Tnode.Observe) ]
         ~name:(name ^ if explicit_init then "_reference" else "_candidate")
         ctx comp Idx.Empty
     in
@@ -366,6 +367,10 @@ let () =
     let comp = A.comp ~embedded:(Set.of_array (module Tn) dsts) asgns in
     let ctx, routine =
       Context.compile
+        ~requests:
+          ((src, Tn.Materialize)
+          :: List.concat_map (Array.to_list dsts) ~f:(fun dst ->
+              [ (dst, Tn.Materialize); (dst, Tn.Observe) ]))
         ~name:(name ^ if explicit_init then "_reference" else "_candidate")
         ctx comp Idx.Empty
     in

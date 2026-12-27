@@ -31,9 +31,11 @@ let () =
   (* Materializing keeps each result in its own bfloat16 node, so the ops above are emitted at
      bfloat16 rather than being inlined into a single-precision temporary. Materializing [a] and [b]
      as well keeps [Train.printf_tree] independent of [limit_constant_fill_size]. *)
-  List.iter (a :: b :: intermediates) ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  Train.set_materialized combined.value;
-  let ctx = Train.forward_once ctx combined in
+  let requests =
+    List.map (a :: b :: intermediates) ~f:(fun t -> (t.Tensor.value, Tn.Materialize))
+    @ List.map (Set.to_list combined.forward.embedded_nodes) ~f:(fun node -> (node, Tn.Observe))
+  in
+  let ctx = Train.forward_once ~requests ctx combined in
   (* dot = 16, relu (16 - 20) = 0, recip 16 = 0.0625, sat01 16 = 1, not 16 = 0. *)
   Train.printf_tree ctx combined;
   (* The bfloat16 uniform builtins must yield bfloat16 *values*: on the GPU backends they used to
@@ -42,7 +44,6 @@ let () =
      where a materialized-vs-virtual parity check cannot (both paths share the builtin). *)
   let u = TDSL.uniform () ~output_dims:[ 8 ] () in
   Tn.update_prec u.value Ir.Ops.bfloat16;
-  Train.set_materialized u.value;
   let ctx = Train.forward_once ctx u in
   let values = Context.get_values ctx u.value in
   Stdio.printf "\n";
@@ -57,7 +58,6 @@ let () =
   Tn.update_prec virtual_u.value Ir.Ops.bfloat16;
   let%op virtual_values = virtual_u *. 1. in
   Tn.update_prec virtual_values.value Ir.Ops.bfloat16;
-  Train.set_materialized virtual_values.value;
   let ctx = Train.forward_once ctx virtual_values in
   let values = Context.get_values ctx virtual_values.value in
   Verdict.p_all

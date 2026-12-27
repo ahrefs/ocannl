@@ -34,9 +34,11 @@ let build () =
   let c1, w1 = layer c in
   let c2, w2 = layer c1 in
   let%op g = (c2 - b) **. 2 in
-  List.iter [ a; b; w1; w2 ] ~f:(fun p ->
-      Option.iter p.Tensor.diff ~f:(fun diff -> Train.set_materialized diff.Tensor.grad));
-  (g, w1, w2)
+  let requests =
+    List.filter_map [ a; b; w1; w2 ] ~f:(fun p ->
+        Option.map p.Tensor.diff ~f:(fun diff -> (diff.Tensor.grad, Ir.Tnode.Materialize)))
+  in
+  (g, w1, w2, requests)
 
 let digits id = String.length (Int.to_string id)
 
@@ -49,7 +51,7 @@ let () =
      build, never compiled. *)
   let offset, gap =
     let start = Tensor.get_next_id () in
-    let _, w1, w2 = build () in
+    let _, w1, w2, _ = build () in
     (w1.value.id - start, w2.value.id - w1.value.id)
   in
   let routine = "fbk_step" in
@@ -57,11 +59,11 @@ let () =
     Option.iter first_w_at ~f:(fun id ->
         (* [bump_next_id k] makes the next id at least [k + 1]. *)
         Tensor.bump_next_id (id - offset - 1));
-    let g, w1, w2 = build () in
+    let g, w1, w2, requests = build () in
     Test_utils.Generated.arm routine;
     let ctx = Train.init_params ctx Train.IDX.empty g in
     let _ctx, _routine =
-      Context.compile ~name:routine ctx (Train.grad_update g) Ir.Indexing.Empty
+      Context.compile ~requests ~name:routine ctx (Train.grad_update g) Ir.Indexing.Empty
     in
     ((w1.value.id, w2.value.id), Test_utils.Generated.read routine)
   in

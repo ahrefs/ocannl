@@ -324,9 +324,9 @@ let () =
     in
     let v2 = TDSL.ndarray v2v ~label:[ "ms_v2" ^ label ] ~output_dims:[ red2 ] () in
     let%op y1 = m1 * v1 in
-    Train.set_materialized y1.Tensor.value;
+    let y1 = Tensor.with_forward_requests [ (y1.Tensor.value, Ir.Tnode.Materialize) ] y1 in
     let%op y2 = m2 * v2 in
-    Train.set_materialized y2.Tensor.value;
+    let y2 = Tensor.with_forward_requests [ (y2.Tensor.value, Ir.Tnode.Materialize) ] y2 in
     let%op z = y1 + y2 in
     z
   in
@@ -491,8 +491,12 @@ let make_bias_grad label =
   let%op loss = y ++ "bhwo => 0" in
   (* In the benchmarks an SGD step consumes the parameter gradient; here nothing does, so pin it
      materialized — the accumulation must exist as an on-device rmw for the site to be a site. *)
-  Train.set_materialized (Option.value_exn ~here:[%here] bias.Tensor.diff).grad;
-  (bias, loss)
+  let update =
+    Train.grad_update loss
+    |> Ir.Assignments.with_requests
+         [ ((Option.value_exn ~here:[%here] bias.Tensor.diff).grad, Ir.Tnode.Materialize) ]
+  in
+  (bias, loss, update)
 
 let cg_grad ctx bias = Context.get_values ctx (Option.value_exn ~here:[%here] bias.Tensor.diff).grad
 
@@ -501,7 +505,7 @@ let cg_grad ctx bias = Context.get_values ctx (Option.value_exn ~here:[%here] bi
 let cg_site sites = List.filter sites ~f:(fun s -> s.Autotune.sr_out = cg_o)
 
 let () =
-  let _bias_p, loss_p = make_bias_grad "probe" in
+  let _bias_p, loss_p, update_p = make_bias_grad "probe" in
   let pctx = Context.auto () in
   let pctx = Train.init_params pctx Train.IDX.empty loss_p in
   let capture = ref None in
@@ -510,9 +514,7 @@ let () =
       ~lowered_transform:(fun opt ->
         capture := Some opt;
         [ opt ])
-      pctx
-      (named "asr_cg_probe" (Train.grad_update loss_p))
-      Ir.Indexing.Empty
+      pctx (named "asr_cg_probe" update_p) Ir.Indexing.Empty
   in
   let base_opt = Option.value_exn ~here:[%here] !capture in
   let sites = Autotune.split_reduce_sites base_opt in
@@ -521,16 +523,14 @@ let () =
   p "the site carries an enabling interchange"
     (match cg_site sites with [ s ] -> not (List.is_empty s.Autotune.sr_swaps) | _ -> false);
 
-  let bias0, loss0 = make_bias_grad "ref" in
+  let bias0, loss0, update0 = make_bias_grad "ref" in
   let rctx = Context.auto () in
   let rctx = Train.init_params rctx Train.IDX.empty loss0 in
-  let rctx, rroutine =
-    Context.compile rctx (named "asr_cg_serial" (Train.grad_update loss0)) Ir.Indexing.Empty
-  in
+  let rctx, rroutine = Context.compile rctx (named "asr_cg_serial" update0) Ir.Indexing.Empty in
   let rctx = run_twice rctx rroutine in
   let want = nonzero "asr_cg_serial" (cg_grad rctx bias0) in
 
-  let bias1, loss1 = make_bias_grad "tuned" in
+  let bias1, loss1, update1 = make_bias_grad "tuned" in
   let report = ref None in
   let ctx = Context.auto () in
   let ctx = Train.init_params ctx Train.IDX.empty loss1 in
@@ -551,9 +551,7 @@ let () =
       ~report:(fun r ->
         print_decline_census ~tag:"asr_cg_tuned" r;
         report := Some r)
-      ctx
-      (named "asr_cg_tuned" (Train.grad_update loss1))
-      Ir.Indexing.Empty
+      ctx (named "asr_cg_tuned" update1) Ir.Indexing.Empty
   in
   let ctx = run_twice ctx routine in
   let got = cg_grad ctx bias1 in
@@ -605,14 +603,14 @@ let make_ranked label =
   in
   let vs = TDSL.ndarray mvv ~label:[ "rk_vs" ^ label ] ~output_dims:[ red_d ] () in
   let%op yb = mb * vb in
-  Train.set_materialized yb.Tensor.value;
+  let yb = Tensor.with_forward_requests [ (yb.Tensor.value, Ir.Tnode.Materialize) ] yb in
   let%op ys = ms * vs in
-  Train.set_materialized ys.Tensor.value;
+  let ys = Tensor.with_forward_requests [ (ys.Tensor.value, Ir.Tnode.Materialize) ] ys in
   (* The scalar total of the large intermediate: red 512 over out 1 — the old ranking's #1.
      Materialized so its accumulation exists as an on-device rmw site; the short (red 8) total of
      [ys] stays below [sr_red_min] and contributes no site. *)
   let%op tb = yb ++ "o => 0" in
-  Train.set_materialized tb.Tensor.value;
+  let tb = Tensor.with_forward_requests [ (tb.Tensor.value, Ir.Tnode.Materialize) ] tb in
   let%op z = tb + (ys ++ "o => 0") in
   z
 

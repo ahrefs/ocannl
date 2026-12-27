@@ -44,8 +44,6 @@ let () =
   let%op y = w * x in
   let%op loss = y ++ "...|...->... => 0" in
   let%op learning_rate = 0.0078125 in
-  Train.set_materialized w.Tensor.value;
-  Train.set_materialized learning_rate.Tensor.value;
   let comp =
     Ir.Assignments.sequence
       [ Train.grad_update loss; Train.sgd_update ~learning_rate ~momentum:0.5 loss ]

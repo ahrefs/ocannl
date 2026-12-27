@@ -563,8 +563,9 @@ let () =
      only the declaration does. Control: settling a routine without recording what its nodes declare
      fails every claim after the premise. *)
   let mk = Ll_test.node_factory ~first_id:9450 ~dims:[| 4; 4 |] () in
-  let scratch = mk "fcb_declared" and first = mk "fcb_first" and second = mk "fcb_second" in
-  Tn.update_memory_mode scratch Tn.Local (Tn.Site "49:test-setup");
+  let scratch = mk ~kind:(Minted { role = Minted_local; by = Site "49:test-setup" }) "fcb_declared"
+  and first = mk "fcb_first"
+  and second = mk "fcb_second" in
   let fill tn v =
     let i = Ll_test.sym () and j = Ll_test.sym () in
     Ll_test.loop_n i 4

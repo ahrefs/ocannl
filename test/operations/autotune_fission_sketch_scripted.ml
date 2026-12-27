@@ -124,9 +124,11 @@ let () =
   let a = TDSL.ndarray av ~label:[ "fss_a" ] ~output_dims:[ n; n ] () in
   let b = TDSL.ndarray bv ~label:[ "fss_b" ] ~output_dims:[ n; n ] () in
   let%op d = a + b in
-  Train.set_materialized d.Tensor.value;
   let%op e = d *. (d ++ "ij=>ji") in
-  let chain_comp = named "fss_chain" (Train.forward e) in
+  let chain_comp =
+    named "fss_chain" (Train.forward e)
+    |> Ir.Assignments.with_requests [ (d.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let chain_measure (w : Scripted_search.window) =
     if String.is_prefix w.label ~prefix:"F_preset[" then 1.0 +. (0.01 *. Float.of_int w.ordinal)
     else if String.equal w.label "baseline" then 4.0
@@ -283,13 +285,13 @@ let () =
   let qb = TDSL.ndarray qbv ~label:[ "fss_qb" ] ~input_dims:[ q ] ~output_dims:[ q ] () in
   let qc = TDSL.ndarray qcv ~label:[ "fss_qc" ] ~input_dims:[ q ] ~output_dims:[ q ] () in
   let%op qd0 = qa + qb in
-  Train.set_materialized qd0.Tensor.value;
+  let qd0 = Tensor.with_forward_requests [ (qd0.Tensor.value, Ir.Tnode.Materialize) ] qd0 in
   let%op qe0 = qd0 * qc in
   let got_fs_serial =
     serial_values ~tag:"fss_fs_serial" (named "fss_fs_serial" (Train.forward qe0)) qe0
   in
   let%op qd1 = qa + qb in
-  Train.set_materialized qd1.Tensor.value;
+  let qd1 = Tensor.with_forward_requests [ (qd1.Tensor.value, Ir.Tnode.Materialize) ] qd1 in
   let%op qe1 = qd1 * qc in
   (* Decreasing times over admitted MMA sketches make the last admitted MMA sketch fastest, so
      neither a keep-first bug nor a declined-MMA fallback can satisfy the crown claim. *)
@@ -356,7 +358,7 @@ let () =
       ~output (named tag comp)
   in
   let%op qd3 = qa + qb in
-  Train.set_materialized qd3.Tensor.value;
+  let qd3 = Tensor.with_forward_requests [ (qd3.Tensor.value, Ir.Tnode.Materialize) ] qd3 in
   let%op qf3 = qc16 * qd3 in
   let report_b, _, _, _, _ = tune_ms "fss_ms_b" (Train.forward qf3) qf3 in
   let qg_ab, ms_comp = Fissioned_chain.chain_with_output () in

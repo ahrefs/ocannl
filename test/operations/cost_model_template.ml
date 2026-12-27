@@ -169,7 +169,6 @@ let () =
      reduction body survives the simplifier as a scope, which C_syntax renders under the condition
      (gh-ocannl-2145): select + 5 adds per read, A's row and K's cell read, a guards-taken bound. *)
   let w = mk "W" and kk = mk "K" and a4 = mk "A4" and lv = mk ~dims:[||] "lv" in
-  virtualize lv;
   let scope_with ?(id = LL.get_scope lv) body =
     LL.Local_scope
       { id; body; orig_indices = Idx.Index_vec.singleton (iter i); mint = LL.Inlined_computation }
@@ -270,7 +269,8 @@ let () =
 let () =
   Stdio.printf "== guard-emitting shapes: price = emitted read ==\n";
   let case ?expected ~name ~self ~reader ~materialized llc =
-    let o = optimize ~materialized ~name llc in
+    let requests = (reader, Tn.Observe) :: List.concat_map materialized ~f:stored in
+    let o = optimize ~requests ~materialized ~name llc in
     price_replay ~name ~self ~materialized llc;
     let priced = Cost_model_fixtures.recompute_cost o.LL.optimize_ctx self in
     let emitted = emitted_read o ~reader ~self in
@@ -285,8 +285,6 @@ let () =
             Tn.Search_request.equal fa.fa_flip Materialize
             && fa.fa_modeled
             && Option.exists priced ~f:(fun r -> fa.fa_recompute_cost = r.CM.rc_flops)));
-    List.iter materialized ~f:materialize;
-    Tn.set_observable reader;
     let seed =
       List.mapi materialized ~f:(fun k tn ->
           ( tn,
@@ -301,7 +299,7 @@ let () =
     let mat =
       execute
         ~name:("cmt_guard_mat_" ^ Test_utils.Node_lookup.stable_name self)
-        (optimize ~materialized:(self :: materialized) ~name:(name ^ " materialized") llc)
+        (optimize ~requests ~materialized:(self :: materialized) ~name:(name ^ " materialized") llc)
         ~seed ~read:[ reader ]
     in
     p (name ^ ": executed virtual and materialized values agree") (same virt mat);
@@ -509,7 +507,6 @@ let () =
 let () =
   Stdio.printf "== recompute_cost through optimize ==\n";
   let x0 = mk "x0" and w1 = mk "w1" and x1 = mk "x1" and x2 = mk "x2" and out = mk "out" in
-  List.iter [ x0; w1; out ] ~f:materialize;
   let i = sym () and j = sym () and l = sym () in
   let llc =
     seq
@@ -518,7 +515,9 @@ let () =
          (loop_n j 4 (set x2 [| iter j |] (LL.Unop (Ops.Sin, (get x1 [| iter j |], single)))))
          (loop_n l 4 (set out [| iter l |] (mul (get x2 [| iter l |]) (get x2 [| iter l |])))))
   in
-  let o = optimize ~name:"cmt_chain" llc in
+  let o =
+    optimize ~requests:(List.concat_map [ x0; w1; out ] ~f:Ll_test.stored) ~name:"cmt_chain" llc
+  in
   p "chain: both links virtual" (known_virtual o x1 && known_virtual o x2);
   let cost = Cost_model_fixtures.recompute_cost o.LL.optimize_ctx in
   let c1 = cost x1 and c2 = cost x2 in
@@ -566,7 +565,6 @@ let () =
 let () =
   Stdio.printf "== ordering witness: proxy vs model ==\n";
   let pp = mk "p" and q = mk "q" and r = mk "r" and a = mk "a" and b = mk "b" and out = mk "out2" in
-  List.iter [ pp; q; r; out ] ~f:materialize;
   let i = sym () and j = sym () and l = sym () in
   let llc =
     seq
@@ -582,7 +580,9 @@ let () =
                 e (e (e (e (get pp [| iter j |])))))))
          (loop_n l 4 (set out [| iter l |] (add (get a [| iter l |]) (get b [| iter l |])))))
   in
-  let o = optimize ~name:"cmt_witness" llc in
+  let o =
+    optimize ~requests:(List.concat_map [ pp; q; r; out ] ~f:Ll_test.stored) ~name:"cmt_witness" llc
+  in
   let proxy tn =
     let tr = Map.find_exn o.LL.traced_store tn in
     tr.LL.inline_reduction_extent * tr.LL.inline_fanin

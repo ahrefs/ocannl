@@ -158,8 +158,12 @@ let fixture ?(materialize = true) ?(fp16_wide = false) ?scratch_triple tag build
     ~f:(fun () ->
       Tensor.unsafe_reinitialize ();
       let z, y = build () in
-      if materialize then Train.set_materialized z.Tensor.value;
-      let fwd = named ("cwb_" ^ tag) (Train.forward y) in
+      let fwd =
+        named ("cwb_" ^ tag)
+          (Train.forward y
+          |> Ir.Assignments.with_requests
+               (if materialize then [ (z.Tensor.value, Ir.Tnode.Materialize) ] else []))
+      in
       let ctx = Context.auto () in
       let limits = Context.hardware_limits ctx in
       let capabilities = Context.codegen_capabilities ctx in

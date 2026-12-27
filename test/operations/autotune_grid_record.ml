@@ -690,7 +690,6 @@ let () =
       (without_launch_floor (fun () ->
            let mk name =
              let prod = rect_matmul ~tag:name ~m:40 ~k:40 ~n:40 in
-             Train.set_materialized prod.Tensor.value;
              let bias =
                TDSL.ndarray
                  (Array.init 40 ~f:(fun j -> Float.of_int (j % 5) -. 2.))
@@ -698,7 +697,9 @@ let () =
                  ~output_dims:[ 40 ] ()
              in
              let%op out = relu (prod + bias) in
-             (out, Train.forward out)
+             ( out,
+               Train.forward out
+               |> Ir.Assignments.with_requests [ (prod.Tensor.value, Ir.Tnode.Materialize) ] )
            in
            let _, probe_comp = mk "agr_fsk_probe" in
            let lowering = Ll_test.captured_lowering ~name:"agr_fsk_probe" probe_comp in
@@ -802,7 +803,6 @@ let () =
          (fun () ->
            let mk name =
              let prod = rect_matmul ~tag:name ~m:128 ~k:20 ~n:64 in
-             Train.set_materialized prod.Tensor.value;
              let bias =
                TDSL.ndarray
                  (Array.init 64 ~f:(fun j -> Float.of_int (j % 5) -. 2.))
@@ -810,7 +810,9 @@ let () =
                  ~output_dims:[ 64 ] ()
              in
              let%op out = relu (prod + bias) in
-             (out, Train.forward out)
+             ( out,
+               Train.forward out
+               |> Ir.Assignments.with_requests [ (prod.Tensor.value, Ir.Tnode.Materialize) ] )
            in
            let _, probe_comp = mk "agr_straddle_probe" in
            let lowering = Ll_test.captured_lowering ~name:"agr_straddle_probe" probe_comp in
@@ -908,7 +910,11 @@ let () =
      Build a unique-symbol raw program so [optimize] settles placements and traced-store entries,
      then swap in the post-partition shared-symbol [llc] and compile via [Ll_test.link]. *)
   let compile_multi_grid ~name ~locals ~materialized ~raw ~scoped =
-    let opt = Ll_test.optimize ~materialized ~name raw in
+    let opt =
+      Ll_test.optimize
+        ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+        ~never_virtual:locals ~materialized ~name raw
+    in
     let optimize_ctx =
       Ll_test.place_all ~provenance:(Site "99:test-setup") opt.Ir.Low_level.optimize_ctx locals
         Ir.Tnode.Local
@@ -923,9 +929,6 @@ let () =
     (fun label ->
       let tmp = nf ~dims:[| 1 |] "r1_tmp" in
       let out1 = nf "r1_out1" and out2 = nf "r1_out2" in
-      materialize out1;
-      materialize out2;
-      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and g2 = sym () in
       let body1 s =
         seq (set_at tmp (fixed 0) (tick s)) (set_at out1 (iter s) (get tmp [| fixed 0 |]))
@@ -956,9 +959,6 @@ let () =
     (fun label ->
       let tmp = nf ~dims:[| 1 |] "r2_tmp" in
       let out1 = nf "r2_out1" and out2 = nf "r2_out2" in
-      materialize out1;
-      materialize out2;
-      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and g2 = sym () in
       let body1 s =
         seq (set_at tmp (fixed 0) (tick s)) (set_at out1 (iter s) (get tmp [| fixed 0 |]))
@@ -989,9 +989,6 @@ let () =
      and preserves serial values" (fun label ->
       let tmp = nf ~dims:[| 1 |] "r3_tmp" in
       let out1 = nf "r3_out1" and out2 = nf "r3_out2" in
-      materialize out1;
-      materialize out2;
-      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and g2 = sym () in
       let body1 s =
         seq (set_at tmp (fixed 0) (tick s)) (set_at out1 (iter s) (get tmp [| fixed 0 |]))
@@ -1025,10 +1022,6 @@ let () =
     (fun label ->
       let tmp = nf ~dims:[| 1 |] "r4_tmp" in
       let out1 = nf "r4_out1" and out2 = nf "r4_out2" and out3 = nf "r4_out3" in
-      materialize out1;
-      materialize out2;
-      materialize out3;
-      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and g2 = sym () and g_other = sym () in
       let body1 s =
         seq (set_at tmp (fixed 0) (tick s)) (set_at out1 (iter s) (get tmp [| fixed 0 |]))
@@ -1068,10 +1061,6 @@ let () =
     (fun label ->
       let t1 = nf ~dims:[| 4 |] "r5_t1" and t2 = nf ~dims:[| 8 |] "r5_t2" in
       let out1 = nf "r5_out1" and out2 = nf "r5_out2" in
-      materialize out1;
-      materialize out2;
-      Ir.Tnode.update_memory_mode t1 Ir.Tnode.Never_virtual (Site "99:test-setup");
-      Ir.Tnode.update_memory_mode t2 Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and g2 = sym () and u1 = sym () and u2 = sym () and u3 = sym () in
       let fill tn n s u base = loop_n u n (set_at tn (iter u) (add (ramp base s) (embed u))) in
       let body1 s u = seq (fill t1 4 s u 1.) (set_at out1 (iter s) (get t1 [| fixed 3 |])) in
@@ -1112,9 +1101,6 @@ let () =
     (fun label ->
       let tmp = nf ~dims:[| 1 |] "r6_tmp" in
       let out1 = nf "r6_out1" and out2 = nf "r6_out2" in
-      materialize out1;
-      materialize out2;
-      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and g2 = sym () in
       let body1 s =
         seq (set_at tmp (fixed 0) (tick s)) (set_at out1 (iter s) (get tmp [| fixed 0 |]))
@@ -1151,8 +1137,6 @@ let () =
       let check_partial ~name ~read_idx ~expected mk_init =
         let tmp = nf ~dims:[| 4 |] (name ^ "_tmp") in
         let out = nf (name ^ "_out") in
-        materialize out;
-        Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
         let g = sym () and lane = sym () in
         let body =
           seq
@@ -1195,9 +1179,6 @@ let () =
         let tmp = nf ~dims:[| 4 |] (name ^ "_tmp") in
         let out = nf (name ^ "_out") in
         let aux = nf (name ^ "_aux") in
-        materialize out;
-        materialize aux;
-        Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
         let g = sym () and lane = sym () and u = sym () in
         let full_write = loop_n u 4 (set_at tmp (iter u) (add (ramp 1. g) (embed u))) in
         let prog = loop_n ~axis:Grid g 4 (mk_body ~tmp ~out ~aux ~g ~lane ~full_write) in
@@ -1243,8 +1224,6 @@ let () =
     (fun label ->
       let tmp = nf ~dims:[| 4 |] "r9_tmp" in
       let out = nf "r9_out" in
-      materialize out;
-      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
       let g = sym () and lane = sym () and u = sym () in
       let body =
         seq
@@ -1460,7 +1439,6 @@ let judge_fused_grid ~select ~m ~n ~k =
   let tag = Printf.sprintf "agr_fused_%dx%dx%d" m n k in
   let comp name =
     let prod = rect_matmul ~tag:name ~m ~n ~k in
-    Train.set_materialized prod.Tensor.value;
     let bias =
       TDSL.ndarray
         (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
@@ -1468,7 +1446,7 @@ let judge_fused_grid ~select ~m ~n ~k =
         ~output_dims:[ n ] ()
     in
     let%op out = relu (prod + bias) in
-    Train.forward out
+    Train.forward out |> Ir.Assignments.with_requests [ (prod.Tensor.value, Ir.Tnode.Materialize) ]
   in
   let lowering = Ll_test.captured_lowering ~name:tag (comp tag) in
   let limits = Context.hardware_limits (Context.auto ()) in
@@ -1576,7 +1554,6 @@ let () =
         let%op c = a +* "ik;kj=>ij" b in
         c
     in
-    Train.set_materialized prod.Tensor.value;
     let bias =
       TDSL.ndarray
         (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
@@ -1584,7 +1561,7 @@ let () =
         ~output_dims:[ n ] ()
     in
     let%op out = relu (prod + bias) in
-    Train.forward out
+    Train.forward out |> Ir.Assignments.with_requests [ (prod.Tensor.value, Ir.Tnode.Materialize) ]
   in
   let unfused_rect_comp ~m ~n ~k name = Train.forward (rect_matmul ~tag:name ~m ~n ~k) in
   let multi_k_fused_comp ~m ~ko ~k ~n name =
@@ -1605,7 +1582,6 @@ let () =
         ~output_dims:[ ko; k; n ] ()
     in
     let%op prod = a +* "iqk;qkj=>ij" b in
-    Train.set_materialized prod.Tensor.value;
     let bias =
       TDSL.ndarray
         (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
@@ -1613,7 +1589,10 @@ let () =
         ~output_dims:[ n ] ()
     in
     let%op out = relu (prod + bias) in
-    ([ prod.Tensor.value; out.Tensor.value ], Train.forward out)
+    ( [ prod.Tensor.value; out.Tensor.value ],
+      Train.forward out
+      |> Ir.Assignments.with_requests
+           [ (prod.Tensor.value, Ir.Tnode.Materialize); (prod.Tensor.value, Ir.Tnode.Observe) ] )
   in
   let exact_refused_and_tight ~expected_floor = function
     | ( false,
@@ -1647,7 +1626,6 @@ let () =
         ~output_dims:[ k; n ] ()
     in
     let%op prod = a +* "ik;kj=>ij" b in
-    Train.set_materialized prod.Tensor.value;
     let bias =
       TDSL.ndarray
         (Array.init n ~f:(fun j -> Float.of_int (j % 3) -. 1.))
@@ -1655,7 +1633,7 @@ let () =
         ~output_dims:[ n ] ()
     in
     let%op out = relu (prod + bias) in
-    Train.forward out
+    Train.forward out |> Ir.Assignments.with_requests [ (prod.Tensor.value, Ir.Tnode.Materialize) ]
   in
   let default_floor = Cs.default_grid_min_updates in
   (* 1. Exact gh-ocannl-2352 probe: 64^3 fused hoisted-grid 16x0x16 at floor 40,000 (28,672 updates
@@ -1853,9 +1831,7 @@ let () =
        let d = nf ~dims:[| 32; 32 |] "rk_guard_d" in
        let a = nf ~dims:[| 32; 4; 16 |] "rk_guard_a" in
        let b = nf ~dims:[| 4; 16; 32 |] "rk_guard_b" in
-       Ll_test.materialize d;
-       Ll_test.materialize a;
-       Ll_test.materialize b;
+       let requests = List.concat_map [ d; a; b ] ~f:Ll_test.stored in
        let i = Ll_test.sym ()
        and j = Ll_test.sym ()
        and q = Ll_test.sym ()
@@ -1879,7 +1855,9 @@ let () =
            (Ll_test.loop_n i 32
               (Ll_test.loop_n j 32 (Ll_test.loop_n q 4 (Ll_test.loop_n k 16 body))))
        in
-       let opt = Ll_test.optimize ~materialized:[ d; a; b ] ~name:"agr_rk_guarded_probe" raw in
+       let opt =
+         Ll_test.optimize ~requests ~materialized:[ d; a; b ] ~name:"agr_rk_guarded_probe" raw
+       in
        let site = Option.value_exn (Autotune.detect_matmul opt.llc) in
        let limits = Context.hardware_limits (Context.auto ()) in
        let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits opt in
@@ -1893,7 +1871,7 @@ let () =
                (fun () ->
                  let proposed = List.mem (seeds ()) p ~equal:equal_params in
                  let name = Printf.sprintf "agr_rk_guarded_%s_%d" phase idx in
-                 let opt_i = Ll_test.optimize ~materialized:[ d; a; b ] ~name raw in
+                 let opt_i = Ll_test.optimize ~requests ~materialized:[ d; a; b ] ~name raw in
                  let scheduled =
                    Ir.Schedule.apply
                      (Ir.Schedule.or_raise_transform
@@ -2003,9 +1981,7 @@ let () =
        let d = nf ~dims:[| 2; 32; 16 |] "rk_outer_d" in
        let a = nf ~dims:[| 2; 32; 16 |] "rk_outer_a" in
        let b_w = nf ~dims:[| 2; 16; 16 |] "rk_outer_b" in
-       Ll_test.materialize d;
-       Ll_test.materialize a;
-       Ll_test.materialize b_w;
+       let requests = List.concat_map [ d; a; b_w ] ~f:Ll_test.stored in
        let b = Ll_test.sym ()
        and i = Ll_test.sym ()
        and j = Ll_test.sym ()
@@ -2027,7 +2003,9 @@ let () =
                  (Ll_test.lt (Ll_test.embed b) (Ll_test.ic 1))
                  (Ll_test.loop_n i 32 (Ll_test.loop_n j 16 (Ll_test.loop_n k 16 body)))))
        in
-       let opt = Ll_test.optimize ~materialized:[ d; a; b_w ] ~name:"agr_rk_outer_probe" raw in
+       let opt =
+         Ll_test.optimize ~requests ~materialized:[ d; a; b_w ] ~name:"agr_rk_outer_probe" raw
+       in
        let site = Option.value_exn (Autotune.detect_matmul opt.llc) in
        let limits = Context.hardware_limits (Context.auto ()) in
        let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits opt in

@@ -41,7 +41,6 @@ let () =
                 p "the leaf holds its stated precision" (is leaf_prec a && is leaf_prec b);
               let%op t = a * b in
               Tn.update_prec t.Tensor.value result_prec;
-              Train.set_materialized t.Tensor.value;
               let ctx = Train.forward_once (Context.auto ()) t in
               p "the leaf keeps its stated precision" (is leaf_prec a && is leaf_prec b);
               p "the result has its own" (is result_prec t);

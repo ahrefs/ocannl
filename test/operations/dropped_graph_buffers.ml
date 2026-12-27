@@ -159,7 +159,6 @@ let[@inline never] forward_once_forked i =
   let root = Context.auto () in
   let ctx = Train.forward_once root t in
   let y = fork_node "dgb_fork" in
-  Ll_test.materialize y;
   let chain = Context.set_values ctx y fork_seed in
   let fork = Context.set_values ctx y fork_seed in
   let bytes = Ir.Ndarray.size_in_bytes (host_init w) in

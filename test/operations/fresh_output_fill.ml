@@ -37,7 +37,6 @@ let child_flag = "--fresh-output-fill-child"
 let node = L.node_factory ~first_id:1873000 ~dims:[| 4 |] ()
 let x = node "fof_x"
 let y = node "fof_y"
-let () = List.iter [ x; y ] ~f:L.materialize
 let xv = [| 10.; 20.; 30.; 40. |]
 
 (* [y[i] = x[i] + 1] over the first two cells only: [y] is written first and never read, and its
@@ -45,7 +44,9 @@ let xv = [| 10.; 20.; 30.; 40. |]
    from. *)
 let partial_write () =
   let i = L.sym () in
-  L.optimize ~name:"fof_partial"
+  L.optimize
+    ~requests:(Ll_test.stored x @ Ll_test.stored y)
+    ~name:"fof_partial"
     (L.loop ~upto:1 i (L.set_at y (L.iter i) (L.add (L.get x [| L.iter i |]) (L.c 1.))))
 
 let covered = [| 11.; 21. |]
@@ -62,10 +63,9 @@ let run_seeded (ctx, routine) seed =
 
 (* Embedded state incremented cell by cell: read first, in the routine's own computation. *)
 let bump_routine state ~name =
-  L.materialize state;
   let i = L.sym () in
   let bump =
-    L.optimize ~name
+    L.optimize ~requests:(Ll_test.stored state) ~name
       (L.loop ~upto:3 i (L.set_at state (L.iter i) (L.add (L.get state [| L.iter i |]) (L.c 1.))))
   in
   let comp = { Asgns.empty_comp with embedded_nodes = Set.singleton (module Tn) state } in
@@ -105,7 +105,10 @@ let part1 () =
   p_all2 "a second run does not fill over the values the buffer holds" (uncovered got)
     [| L.sentinel; L.sentinel |] ~f:Float.equal;
   let i = L.sym () in
-  let whole = L.optimize ~name:"fof_whole" (L.loop ~upto:3 i (L.set_at y (L.iter i) (L.embed i))) in
+  let whole =
+    L.optimize ~requests:(Ll_test.stored y) ~name:"fof_whole"
+      (L.loop ~upto:3 i (L.set_at y (L.iter i) (L.embed i)))
+  in
   let ctx, first = L.link ~ctx:(Context.auto ()) ~name:"fof_whole" whole in
   let ctx, second = L.link ~ctx ~name:"fof_partial" o in
   let ctx = Context.set_values ctx x xv in
@@ -114,14 +117,14 @@ let part1 () =
     ~f:Float.equal;
   (* Host-initialized: the node holds a value the routine did not put there. *)
   let hosted = node "fof_hosted" in
-  L.materialize hosted;
   let hosted_values = [| 1.; 2.; 3.; 4. |] in
   let nd = Ir.Ndarray.create_array ~debug:"fof_hosted" Ops.single ~dims:[| 4 |] ~padding:None in
   Ir.Ndarray.set_flat_values nd hosted_values;
   Ir.Host_inits.register hosted (lazy nd);
   let i = L.sym () in
   let over =
-    L.optimize ~name:"fof_hosted" (L.loop ~upto:1 i (L.set_at hosted (L.iter i) (L.c 9.)))
+    L.optimize ~requests:(Ll_test.stored hosted) ~name:"fof_hosted"
+      (L.loop ~upto:1 i (L.set_at hosted (L.iter i) (L.c 9.)))
   in
   let ctx, routine = L.link ~ctx:(Context.auto ()) ~name:"fof_hosted" over in
   p "a host-initialized node is not written first" (not (Set.mem routine.written_first hosted));
@@ -206,7 +209,14 @@ let accumulation_openers () =
 (* The declaration through [%cd]: the field goes to the node, not to [term]. *)
 let declared_inline () =
   let run_ctr ~name comp =
-    let ctx, routine = Context.compile ~name (Context.auto ()) comp Ir.Indexing.Empty in
+    let requests =
+      let output =
+        Set.find_exn (Asgns.collect_written comp.Asgns.asgns) ~f:(fun tn ->
+            Tn.equal_kind (Tn.kind tn) Tn.Computed)
+      in
+      [ (output, Tn.Materialize); (output, Tn.Observe) ]
+    in
+    let ctx, routine = Context.compile ~requests ~name (Context.auto ()) comp Ir.Indexing.Empty in
     let ctr = Set.choose_exn routine.outputs in
     (routine, ctr, Context.get_values (Context.run ctx routine) ctr)
   in
@@ -237,13 +247,15 @@ let padded () =
       ()
   in
   let margin = node "fof_margin" in
-  List.iter [ pad; margin ] ~f:L.materialize;
   let i = L.sym () in
   let write =
-    L.optimize ~name:"fof_pad_write" (L.loop ~upto:1 i (L.set_at pad (L.aff [ (1, i) ] 1) (L.c 5.)))
+    L.optimize ~requests:(Ll_test.stored pad) ~name:"fof_pad_write"
+      (L.loop ~upto:1 i (L.set_at pad (L.aff [ (1, i) ] 1) (L.c 5.)))
   in
   let read =
-    L.optimize ~name:"fof_pad_read"
+    L.optimize
+      ~requests:(Ll_test.stored pad @ Ll_test.stored margin)
+      ~name:"fof_pad_read"
       (L.seq
          (L.set_at margin (L.fixed 0) (L.get pad [| L.fixed 0 |]))
          (L.set_at margin (L.fixed 1) (L.get pad [| L.fixed 3 |])))
@@ -258,8 +270,7 @@ let padded () =
 let precision_leg ~first_id prec =
   let name = "fof_prec_" ^ Ops.prec_string prec in
   let tn = (L.node_factory ~prec ~first_id ~dims:[| 2 |] ()) name in
-  L.materialize tn;
-  let o = L.optimize ~name (L.set_at tn (L.fixed 0) (L.c 1.)) in
+  let o = L.optimize ~requests:(Ll_test.stored tn) ~name (L.set_at tn (L.fixed 0) (L.c 1.)) in
   let ctx, routine = L.link ~ctx:(Context.auto ()) ~name o in
   let got = Context.get_values (Context.run ctx routine) tn in
   (got.(0), got.(1), Ops.debug_fill_value prec)
@@ -341,7 +352,6 @@ let part2 () =
   (* Non-injective, so its init is owed for the accumulation and for nothing else. *)
   let ra = NTDSL.init ~l:"fof_ra" ~prec:Ops.single ~o:[ m; k ] ~f:a_init () in
   let%op r = ra ++ "ab => a" in
-  Train.set_materialized r.Tensor.value;
   let ctx, routine = Context.compile (Context.auto ()) (Train.forward r) Ir.Indexing.Empty in
   p "the reduction's output is written first" (Set.mem routine.written_first r.Tensor.value);
   p_all2 "an unseeded reduction from the fill is the closed form"
@@ -400,9 +410,15 @@ let chain ~label =
   let%op h2 = a2 * h1 in
   let%op h3 = a3 * h2 in
   let%op out = h3 ++ "i=>0" in
-  List.iter [ h1; h2; h3 ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
-  Tn.set_observable out.Tensor.value;
-  (h1, h3, out)
+  ( h1,
+    h3,
+    Tensor.with_forward_requests
+      [
+        (h1.Tensor.value, Ir.Tnode.Materialize);
+        (h2.Tensor.value, Ir.Tnode.Materialize);
+        (h3.Tensor.value, Ir.Tnode.Materialize);
+      ]
+      out )
 
 let chain_closed_form () =
   let n, m1, m3 = chain_dims in
@@ -423,7 +439,11 @@ let aliased () =
   in
   let keep = NTDSL.term ~label:[ "fof_keep" ] ~output_dims:[ 2 ] ?fetch_op:None () in
   let h1, h3, out = chain ~label:"fof_good_" in
-  let comp = Asgns.sequence [ Train.forward out; [%cd keep =+ 1] ] in
+  let comp =
+    Asgns.sequence [ Train.forward out; [%cd keep =+ 1] ]
+    |> Ir.Assignments.with_requests
+         [ (keep.Tensor.value, Ir.Tnode.Materialize); (keep.Tensor.value, Ir.Tnode.Observe) ]
+  in
   let ctx, routine =
     Context.compile ~kernels_transform:segments (Context.auto ()) comp Ir.Indexing.Empty
   in

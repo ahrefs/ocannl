@@ -50,14 +50,10 @@ let nonzero name (a : float array) =
 
 let make_node = L.node_factory ~first_id:678000 ~dims:[| 8 |] ()
 
-let make_shared ~dims label =
-  let tn = make_node ~dims label in
-  Tn.update_memory_mode tn Tn.Local (Site "991:test-setup");
-  tn
-
 (* Compile and execute a hand-built [LL.optimized] with optional workgroup_shared tiles, seeding
    inputs and reading back [out]. *)
-let exec_handbuilt ~name ~shared ~inputs ~out ?(prefill = true) (llc : LL.t) : float array =
+let exec_handbuilt ?(inlined = []) ~name ~shared ~inputs ~out ?(prefill = true) (llc : LL.t) :
+    float array =
   let reg ~read_only store tn =
     Map.set store ~key:tn ~data:{ (LL.default_traced_array tn) with read_only }
   in
@@ -70,7 +66,12 @@ let exec_handbuilt ~name ~shared ~inputs ~out ?(prefill = true) (llc : LL.t) : f
   let opt =
     {
       LL.traced_store;
-      optimize_ctx = LL.empty_optimize_ctx ();
+      optimize_ctx =
+        L.admit
+          ~requests:
+            (List.concat_map (out :: List.map inputs ~f:fst) ~f:L.stored
+            @ List.concat_map inlined ~f:L.inlined)
+          ~locals:shared (LL.empty_optimize_ctx ());
       llc;
       merge_node = None;
       workgroup_shared = Set.of_list (module Tn) shared;
@@ -275,11 +276,8 @@ let () =
    let x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 3) + 1)) in
    let x = make_node ~dims:[| n |] "dl_x" in
    let out = make_node ~dims:[| n |] "dl_out" in
-   L.materialize x;
-   L.materialize out;
-   let tile = make_shared ~dims:[| n |] "dl_tile" in
+   let tile = make_node ~dims:[| n |] "dl_tile" in
    let loc_tn = make_node ~dims:[| 1 |] "dl_loc" in
-   L.virtualize loc_tn;
    let loc_id = LL.get_scope loc_tn in
    let w = L.sym () in
    let shifted =
@@ -311,7 +309,9 @@ let () =
           ])
    in
    let got =
-     exec_handbuilt ~name:"s678_declare_local" ~shared:[ tile ] ~inputs:[ (x, x_vals) ] ~out llc
+     exec_handbuilt ~inlined:[ loc_tn ] ~name:"s678_declare_local" ~shared:[ tile ]
+       ~inputs:[ (x, x_vals) ]
+       ~out llc
    in
    let want = Array.init n ~f:(fun i -> 100. +. Float.of_int i +. x_vals.((i + 3) % n)) in
    p_all2 "thread-private Declare_local survives across Workgroup_barrier" got want ~f:Float.equal);
@@ -320,10 +320,8 @@ let () =
   let run_scan_leg ~direction ~name =
     let nw = 4 and nt = 4 in
     let out = make_node ~dims:[| nw |] (name ^ "_out") in
-    L.materialize out;
-    let tile = make_shared ~dims:[| nw |] (name ^ "_tile") in
+    let tile = make_node ~dims:[| nw |] (name ^ "_tile") in
     let acc_tn = make_node ~dims:[| 1 |] (name ^ "_acc") in
-    L.virtualize acc_tn;
     let cr = L.carry ~init:(L.c 0.) acc_tn in
     let w = L.sym () and t = L.sym () in
     let next_w =
@@ -354,7 +352,7 @@ let () =
                 L.set_at out (L.iter w) (L.next cr);
               ]))
     in
-    let got = exec_handbuilt ~name ~shared:[ tile ] ~inputs:[] ~out llc in
+    let got = exec_handbuilt ~inlined:[ acc_tn ] ~name ~shared:[ tile ] ~inputs:[] ~out llc in
     (* Host oracle: step-by-step lockstep simulation over all nw threads. *)
     let acc = Array.create ~len:nw 0. in
     let steps =
@@ -385,9 +383,7 @@ let () =
    let build_sibling ~with_barrier ~name =
      let x = make_node ~dims:[| n |] (name ^ "_x") in
      let out = make_node ~dims:[| n |] (name ^ "_out") in
-     L.materialize x;
-     L.materialize out;
-     let tile = make_shared ~dims:[| n |] (name ^ "_tile") in
+     let tile = make_node ~dims:[| n |] (name ^ "_tile") in
      let w1 = L.sym () and w2 = L.sym () in
      let shifted =
        LL.Binop
@@ -433,8 +429,7 @@ let () =
   (let g0 = 2 and g1 = 2 and wg = 4 in
    let build_grid_align ~swap_zero ~name =
      let out = make_node ~dims:[| g1; g0; wg |] (name ^ "_out") in
-     L.materialize out;
-     let tile = make_shared ~dims:[| wg |] (name ^ "_tile") in
+     let tile = make_node ~dims:[| wg |] (name ^ "_tile") in
      let z1 = L.sym () and z0 = L.sym () and zw = L.sym () in
      let a1 = L.sym () and a0 = L.sym () and aw = L.sym () in
      let zero_nest =
@@ -500,8 +495,7 @@ let () =
     with Invalid_argument msg -> String.is_substring msg ~substring:"validate_parallel"
   in
   let out1 = make_node ~dims:[| 4 |] "vg_out1" in
-  L.materialize out1;
-  let tile1 = make_shared ~dims:[| 4 |] "vg_tile1" in
+  let tile1 = make_node ~dims:[| 4 |] "vg_tile1" in
   let w1 = L.sym () in
   let guarded_barrier =
     L.loop_n ~axis:LL.Workgroup w1 4
@@ -516,8 +510,7 @@ let () =
     (expect_validate_rejected ~name:"s678_vg_if" ~shared:[ tile1 ] ~out:out1 guarded_barrier);
 
   let out2 = make_node ~dims:[| 8 |] "vg_out2" in
-  L.materialize out2;
-  let tile2 = make_shared ~dims:[| 8 |] "vg_tile2" in
+  let tile2 = make_node ~dims:[| 8 |] "vg_tile2" in
   let wa = L.sym () and wb = L.sym () in
   let mismatched_wg =
     LL.unflat_lines
@@ -535,11 +528,8 @@ let () =
    let x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 7) + 3)) in
    let x = make_node ~dims:[| n |] "wr_ord_x" in
    let out = make_node ~dims:[| n |] "wr_ord_out" in
-   L.materialize x;
-   L.materialize out;
-   let tile = make_shared ~dims:[| n |] "wr_ord_tile" in
+   let tile = make_node ~dims:[| n |] "wr_ord_tile" in
    let loc_tn = make_node ~dims:[| 1 |] "wr_ord_loc" in
-   L.virtualize loc_tn;
    let loc_id = LL.get_scope loc_tn in
    let w1 = L.sym () and w2 = L.sym () in
    let llc =
@@ -563,7 +553,11 @@ let () =
    let opt_bad =
      let ri = L.sym () in
      let raw = L.loop_n ri n (L.set_at out (L.iter ri) (L.c 0.)) in
-     let o = L.optimize_scoped ~materialized:[ x; out ] ~name:"s678_wr_ord_local_bad" ~raw llc in
+     let o =
+       L.optimize_scoped ~locals:[ tile ]
+         ~requests:(Ll_test.stored x @ Ll_test.stored out @ Ll_test.inlined loc_tn)
+         ~materialized:[ x; out ] ~name:"s678_wr_ord_local_bad" ~raw llc
+     in
      { o with LL.workgroup_shared = Set.singleton (module Tn) tile }
    in
    p "ordinary outer Set_local in Workgroup_reduce is refused by parallel_violation"
@@ -592,7 +586,7 @@ let () =
    (* Valid ordinary [Workgroup_reduce] (non-collective, accumulating per-lane into a zeroed shared
       tile across barriers): if misclassified as a lane all-reduce (looping 0..n-1 in every lane),
       each cell receives [n * x[w]] instead of [x[w]]. *)
-   let tile_ord = make_shared ~dims:[| n |] "wr_ord_tile2" in
+   let tile_ord = make_node ~dims:[| n |] "wr_ord_tile2" in
    let w0b = L.sym () and w1b = L.sym () and w2b = L.sym () in
    let llc_ord =
      LL.unflat_lines
@@ -621,9 +615,7 @@ let () =
    let x_vals = Array.init n ~f:(fun i -> Float.of_int ((i % 7) + 1)) in
    let x = make_node ~dims:[| n |] "wr_cell_x" in
    let out = make_node ~dims:[| 1 |] "wr_cell_out" in
-   L.materialize x;
-   L.materialize out;
-   let acc_tile = make_shared ~dims:[| 1 |] "wr_cell_acc" in
+   let acc_tile = make_node ~dims:[| 1 |] "wr_cell_acc" in
    let w_init = L.sym () and w_red = L.sym () and w_pub = L.sym () in
    let llc =
      LL.unflat_lines
@@ -659,13 +651,10 @@ let () =
    let x_vals = Array.init n ~f:(fun _ -> src_val) in
    let x = make_node ~dims:[| n |] "bf16_nar_x" in
    let out = make_node ~dims:[| n |] "bf16_nar_out" in
-   L.materialize x;
-   L.materialize out;
-   let tile = make_shared ~dims:[| n |] "bf16_nar_tile" in
+   let tile = make_node ~dims:[| n |] "bf16_nar_tile" in
    let acc_tn =
      L.node_factory ~first_id:678900 ~prec:Ir.Ops.bfloat16 ~dims:[| 1 |] () "bf16_nar_acc"
    in
-   L.virtualize acc_tn;
    let acc_id = LL.get_scope acc_tn in
    let w = L.sym () in
    let llc =
@@ -689,7 +678,9 @@ let () =
           ])
    in
    let got =
-     exec_handbuilt ~name:"s678_bf16_narrow_init" ~shared:[ tile ] ~inputs:[ (x, x_vals) ] ~out llc
+     exec_handbuilt ~inlined:[ acc_tn ] ~name:"s678_bf16_narrow_init" ~shared:[ tile ]
+       ~inputs:[ (x, x_vals) ]
+       ~out llc
    in
    let want = Array.create ~len:n 3.0 in
    p_all2 "promoted bf16 accumulator preserves narrowing-init rounding across barrier" got want
@@ -700,9 +691,7 @@ let () =
    let x_vals = Array.init nw ~f:(fun i -> Float.of_int ((i * 3) + 5)) in
    let x = make_node ~dims:[| nw |] "cond_b_x" in
    let out = make_node ~dims:[| ng; nw |] "cond_b_out" in
-   L.materialize x;
-   L.materialize out;
-   let tile = make_shared ~dims:[| nw |] "cond_b_tile" in
+   let tile = make_node ~dims:[| nw |] "cond_b_tile" in
    let g1 = L.sym () and w1 = L.sym () in
    let g2 = L.sym () and w2 = L.sym () in
    let g3 = L.sym () and w3 = L.sym () in
@@ -767,9 +756,7 @@ let () =
    let x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 2) + 1)) in
    let x = make_node ~dims:[| n |] "memset" in
    let out = make_node ~dims:[| n |] "memset_out" in
-   L.materialize x;
-   L.materialize out;
-   let tile = make_shared ~dims:[| n |] "memset_tile" in
+   let tile = make_node ~dims:[| n |] "memset_tile" in
    let w = L.sym () in
    let llc =
      L.loop_n ~axis:LL.Workgroup w n
@@ -797,11 +784,8 @@ let () =
           let build_and_run tag =
             let x = make_node ~dims:[| n |] (tag ^ "_x") in
             let out = make_node ~dims:[| n |] (tag ^ "_out") in
-            L.materialize x;
-            L.materialize out;
-            let tile = make_shared ~dims:[| n |] (tag ^ "_tile") in
+            let tile = make_node ~dims:[| n |] (tag ^ "_tile") in
             let loc_tn = make_node ~dims:[| 1 |] (tag ^ "_loc") in
-            L.virtualize loc_tn;
             let loc_id = LL.get_scope loc_tn in
             let w = L.sym () in
             let llc =
@@ -816,7 +800,9 @@ let () =
                        (L.add (LL.Get_local loc_id) (L.get tile [| L.iter w |]));
                    ])
             in
-            exec_handbuilt ~name:"s678_cache_hit" ~shared:[ tile ] ~inputs:[ (x, x_vals) ] ~out llc
+            exec_handbuilt ~inlined:[ loc_tn ] ~name:"s678_cache_hit" ~shared:[ tile ]
+              ~inputs:[ (x, x_vals) ]
+              ~out llc
           in
           let got1, cost1 = Ir.Compile_cost.with_census (fun () -> build_and_run "kc1") in
           let got2, cost2 = Ir.Compile_cost.with_census (fun () -> build_and_run "kc2") in
@@ -835,9 +821,7 @@ let () =
   let mvals = Array.init n ~f:(fun i -> Float.of_int ((i * 6) + 11)) in
   let msrc = make_node ~dims:[| n |] "mg_src" in
   let out = make_node ~dims:[| n |] "mg_out" in
-  L.materialize msrc;
-  L.materialize out;
-  let tile = make_shared ~dims:[| n |] "mg_tile" in
+  let tile = make_node ~dims:[| n |] "mg_tile" in
   let w = L.sym () in
   let shifted =
     LL.Binop
@@ -871,7 +855,8 @@ let () =
   let opt =
     {
       LL.traced_store;
-      optimize_ctx = LL.empty_optimize_ctx ();
+      optimize_ctx =
+        L.admit ~requests:(L.stored msrc @ L.stored out) ~locals:[ tile ] (LL.empty_optimize_ctx ());
       llc;
       merge_node = Some msrc;
       workgroup_shared = Set.singleton (module Tn) tile;

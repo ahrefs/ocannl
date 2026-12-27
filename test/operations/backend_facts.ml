@@ -168,7 +168,6 @@ let () =
   in
   let y = TDSL.O.where mask (sum [ 1; 2; 3 ]) (sum [ 4; 5; 6; 7; 8 ]) in
   let root = TDSL.O.einsum1 "i=>0" y in
-  Ocannl.Train.set_materialized root.Tensor.value;
   let comp = Ocannl.Train.forward root in
   (* The frontend gate, which finishes shape inference, as a compile would. *)
   ignore (Context.lowered_for_decisions (Context.auto ()) comp Ir.Indexing.Empty : LL.optimized);

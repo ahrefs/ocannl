@@ -362,7 +362,6 @@ let () =
      C2[i] = where(K4[i], { lv := A16[i] * 2 }, 0) counts 2 ops per cell with no flag, and A16's
      read inside the body is certain. *)
   let lv = fresh_tn "lv" [||] in
-  Ll_test.virtualize lv;
   let hoisted body =
     LL.Local_scope
       {

@@ -140,9 +140,11 @@ let () =
   let a = TDSL.ndarray av ~label:[ "a" ] ~output_dims:[ n; n ] () in
   let b = TDSL.ndarray bv ~label:[ "b" ] ~output_dims:[ n; n ] () in
   let%op d = a + b in
-  Train.set_materialized d.Tensor.value;
   let%op e = d *. (d ++ "ij=>ji") in
-  let chain_comp = named "af_chain" (Train.forward e) in
+  let chain_comp =
+    named "af_chain" (Train.forward e)
+    |> Ir.Assignments.with_requests [ (d.Tensor.value, Ir.Tnode.Materialize) ]
+  in
 
   (* --- fission_scheduled + the plural transforms seam, directly --- *)
   let seg_kinds = ref [] in
@@ -554,9 +556,11 @@ let () =
   let qb = TDSL.ndarray qbv ~label:[ "qb" ] ~input_dims:[ q ] ~output_dims:[ q ] () in
   let qc = TDSL.ndarray qcv ~label:[ "qc" ] ~input_dims:[ q ] ~output_dims:[ q ] () in
   let%op qd0 = qa + qb in
-  Train.set_materialized qd0.Tensor.value;
   let%op qe0 = qd0 * qc in
-  let fs_serial_comp = named "af_fs_serial" (Train.forward qe0) in
+  let fs_serial_comp =
+    named "af_fs_serial" (Train.forward qe0)
+    |> Ir.Assignments.with_requests [ (qd0.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let qsctx = Context.auto () in
   (* The per-segment claim's subject is the fissioned matmul segment's site, [qd0 * qc]; its
      capability is a property of that site's nodes, whatever the fission pipeline makes of the whole
@@ -568,9 +572,11 @@ let () =
   let qsctx = Context.run qsctx qsroutine in
   let got_fs_serial = Context.get_values qsctx qe0.Tensor.value in
   let%op qd1 = qa + qb in
-  Train.set_materialized qd1.Tensor.value;
   let%op qe1 = qd1 * qc in
-  let fs_comp = named "af_fs_tuned" (Train.forward qe1) in
+  let fs_comp =
+    named "af_fs_tuned" (Train.forward qe1)
+    |> Ir.Assignments.with_requests [ (qd1.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let fs_report = ref None in
   let fsctx = Context.auto () in
   let fsctx, fsroutine =
@@ -635,26 +641,30 @@ let () =
         Stdlib.exit 1
   in
   let%op qd2 = qa + qb in
-  Train.set_materialized qd2.Tensor.value;
+  let qd2 = Tensor.with_forward_requests [ (qd2.Tensor.value, Ir.Tnode.Materialize) ] qd2 in
   let%op qe2 = qd2 * qc in
   let report_a, _ = tune_candidates "af_ms_a" (Train.forward qe2) qe2 in
   let%op qd3 = qa + qb in
-  Train.set_materialized qd3.Tensor.value;
+  let qd3 = Tensor.with_forward_requests [ (qd3.Tensor.value, Ir.Tnode.Materialize) ] qd3 in
   let%op qf3 = qc16 * qd3 in
   let report_b, _ = tune_candidates "af_ms_b" (Train.forward qf3) qf3 in
   let%op qd4 = qa + qb in
-  Train.set_materialized qd4.Tensor.value;
   let%op qe4 = qd4 * qc in
-  Train.set_materialized qe4.Tensor.value;
   let%op qg4 = qc16 * qe4 in
-  let ms_comp = Train.forward qg4 in
+  let ms_comp =
+    Train.forward qg4
+    |> Ir.Assignments.with_requests
+         [ (qd4.Tensor.value, Ir.Tnode.Materialize); (qe4.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let report_ab, got_ms = tune_candidates "af_ms_ab" ms_comp qg4 in
   let%op qd5 = qa + qb in
-  Train.set_materialized qd5.Tensor.value;
   let%op qe5 = qd5 * qc in
-  Train.set_materialized qe5.Tensor.value;
   let%op qg5 = qc16 * qe5 in
-  let ms_serial_comp = named "af_ms_serial" (Train.forward qg5) in
+  let ms_serial_comp =
+    named "af_ms_serial" (Train.forward qg5)
+    |> Ir.Assignments.with_requests
+         [ (qd5.Tensor.value, Ir.Tnode.Materialize); (qe5.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   let msctx = Context.auto () in
   let msctx, msroutine =
     Context.compile ~lowered_transform:(fun opt -> [ opt ]) msctx ms_serial_comp Ir.Indexing.Empty

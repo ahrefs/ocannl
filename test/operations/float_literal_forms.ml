@@ -132,12 +132,11 @@ let leg ~prec ~name ~oracle ~stored =
   let n = List.length stored in
   let node = Ll_test.node_factory ~prec ~first_id:9600 ~dims:[| n |] () in
   let out = node "flit_out" in
-  Ll_test.materialize out;
   let llc =
     List.foldi stored ~init:LL.Noop ~f:(fun i acc { value; _ } ->
         Ll_test.seq acc (Ll_test.set out [| Ll_test.fixed i |] (Ll_test.c value)))
   in
-  let o = Ll_test.optimize ~name llc in
+  let o = Ll_test.optimize ~requests:(Ll_test.stored out) ~name llc in
   let got = List.hd_exn (Ll_test.execute ~name o ~seed:[ (out, Ll_test.blank n) ] ~read:[ out ]) in
   let want = Array.of_list_map stored ~f:(fun { value; _ } -> oracle value) in
   (stored, got, want)

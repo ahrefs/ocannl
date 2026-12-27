@@ -624,9 +624,11 @@ let () =
       ()
   in
   let mk_seg ~on_device ~local llc =
-    List.iter on_device ~f:Ll_test.materialize;
-    List.iter local ~f:(fun tn -> Tn.update_memory_mode tn Tn.Local (Tn.Site "99:test-setup"));
-    let base = Ll_test.optimize ~name:"seg_writer_key" LL.Noop in
+    let base =
+      Ll_test.optimize
+        ~requests:(List.concat_map on_device ~f:Ll_test.stored)
+        ~locals:local ~name:"seg_writer_key" LL.Noop
+    in
     { base with llc }
   in
   let idx0 = [| Ll_test.fixed 0 |] in

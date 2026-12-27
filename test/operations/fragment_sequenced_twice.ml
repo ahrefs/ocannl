@@ -32,11 +32,14 @@ let probe prefix =
   in
   let%op t = w *. w in
   let%op loss = t *. 3. in
-  Train.set_materialized (LC.grad_of w);
   (w, loss)
 
 let w_grad_after w comp =
-  let ctx, routine = Train.to_routine (Context.auto ()) IDX.empty comp in
+  let ctx, routine =
+    Train.to_routine
+      ~requests:[ (LC.grad_of w, Ir.Tnode.Materialize); (LC.grad_of w, Ir.Tnode.Observe) ]
+      (Context.auto ()) IDX.empty comp
+  in
   Context.get_values (Context.run ctx routine) (LC.grad_of w)
 
 let () =

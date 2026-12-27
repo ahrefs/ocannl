@@ -44,7 +44,6 @@ let trajectory spatial momentum =
   let name = if spatial then "2d" else "1d" in
   let first = values observations 0. in
   let x = NTDSL.init ~mutable_:true ~l:"input" ~prec:Ir.Ops.single ~b ~o ~f:(fun _ -> 0.) () in
-  Train.set_materialized x.Tensor.value;
   let layer = make ~label:[ name ] ~epsilon ?momentum () in
   let eval_o = if spatial then [ 1; 1; channels ] else [ channels ] in
   let eval_x =
@@ -52,20 +51,33 @@ let trajectory spatial momentum =
       ~f:(fun _ -> 0.)
       ()
   in
-  Train.set_materialized eval_x.Tensor.value;
   (* Fresh inference must resolve without a training graph. This layer later trains on a larger
      batch, and larger spatial dimensions in 2d. Only the channel axes belong to its state. *)
   let inference = layer ~train_step:None eval_x in
-  Train.set_materialized inference.Tensor.value;
   let ctx = Train.init_params (Context.cpu ()) IDX.empty inference in
   let ctx, testing =
-    Context.compile ~name:"bn_inference" ctx (Tensor.consume_forward_code inference) IDX.empty
+    Context.compile
+      ~requests:
+        [
+          (eval_x.Tensor.value, Ir.Tnode.Materialize);
+          (inference.Tensor.value, Ir.Tnode.Materialize);
+          (inference.Tensor.value, Ir.Tnode.Observe);
+        ]
+      ~name:"bn_inference" ctx
+      (Tensor.consume_forward_code inference)
+      IDX.empty
   in
   (* Batch norm reads only whether a training step is given: any tensor serves as the payload. *)
   let y = layer ~train_step:(Some x) x in
-  Train.set_materialized y.Tensor.value;
   let ctx, training =
-    Context.compile ~name:"bn_training" ctx (Tensor.consume_forward_code y) IDX.empty
+    Context.compile
+      ~requests:
+        [
+          (x.Tensor.value, Ir.Tnode.Materialize);
+          (y.Tensor.value, Ir.Tnode.Materialize);
+          (y.Tensor.value, Ir.Tnode.Observe);
+        ]
+      ~name:"bn_training" ctx (Tensor.consume_forward_code y) IDX.empty
   in
   p
     (name ^ ": four state tensors, two trainable")
@@ -128,8 +140,10 @@ let gradient spatial =
   let y = layer ~train_step:(Some x) x in
   let%op loss = (y *. w) ++ "... | ... => | ->0" in
   let dx = (Option.value_exn x.Tensor.diff).grad in
-  Train.set_materialized dx;
-  let update = Train.grad_update loss in
+  let update =
+    Train.grad_update loss
+    |> Ir.Assignments.with_requests [ (dx, Ir.Tnode.Materialize); (dx, Ir.Tnode.Observe) ]
+  in
   let ctx = Train.init_params (Context.cpu ()) IDX.empty loss in
   let ctx, routine = Context.compile ctx update IDX.empty in
   let ctx = Context.run ctx routine in
@@ -166,13 +180,11 @@ let precision_policy spatial =
   p "precision policy has two non-trainable state parameters" (Set.length states = 2);
   p_all "precision policy assigns half to every running statistic" (Set.to_list states) ~f:(fun p ->
       Ir.Ops.equal_prec (Lazy.force p.Tensor.value.storage_prec) Ir.Ops.half);
-  Train.set_materialized y.value;
   let ctx = Train.forward_once (Context.cpu ()) y in
   let mean, variance = moments data in
   p_close "policy batch-norm forward matches host oracle within 0.01"
     (Context.get_values ctx y.value) (normalize data mean variance) ~tol:(fun _ -> 0.01);
   let inference = layer ~train_step:None x in
-  Train.set_materialized inference.value;
   let ctx = Train.forward_once ctx inference in
   p_close "policy batch-norm inference uses reduced-precision running statistics"
     (Context.get_values ctx inference.value)

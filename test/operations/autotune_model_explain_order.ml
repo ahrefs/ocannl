@@ -6,7 +6,6 @@
    malformed value belongs in its own test executable. *)
 
 open Base
-open Ocannl
 open Ocannl.Operation.DSL_modules
 module Asgns = Ir.Assignments
 open Verdict.Claims
@@ -22,10 +21,12 @@ let () =
   let a = TDSL.ndarray av ~label:[ "ameo_a" ] ~output_dims:[ n; n ] () in
   let b = TDSL.ndarray bv ~label:[ "ameo_b" ] ~output_dims:[ n; n ] () in
   let%op c = a + b in
-  Train.set_materialized c.Tensor.value;
   (* A real computation with no [Block_comment] wrapper, so lowering without [~name] would raise
      [Invalid_argument] from [Assignments.get_name_exn] if it ran before envelope validation. *)
-  let nameless = Tensor.consume_forward_code c in
+  let nameless =
+    Tensor.consume_forward_code c
+    |> Ir.Assignments.with_requests [ (c.Tensor.value, Ir.Tnode.Materialize) ]
+  in
   p "setup: computation carries no derivable name"
     (match Asgns.get_name_exn nameless.Asgns.asgns with
     | _ -> false

@@ -43,15 +43,7 @@ let run ~name ~local ~first_id =
   and scratch = make ~prec:Ops.bfloat16 2 [| count |] "scratch"
   and dst = make 3 [| 2; count |] "scratch_dst" in
   let materialized = [ src; indices; dst ] in
-  List.iter materialized ~f:materialize;
-  let materialized =
-    if local then (
-      Tn.update_memory_mode scratch Tn.Local (Site "99:test-setup");
-      materialized)
-    else (
-      materialize scratch;
-      scratch :: materialized)
-  in
+  let materialized = if local then materialized else scratch :: materialized in
   let i = sym () and j = sym () and k = sym () in
   let which s = (get indices [| iter s |], Ops.int32) in
   let value = get src [| iter i |] in
@@ -97,7 +89,12 @@ let run ~name ~local ~first_id =
         debug = "scatter into bf16 scratch";
       }
   in
-  let optimized = optimize_scoped ~name ~materialized ~raw (body scatter) in
+  let optimized =
+    optimize_scoped
+      ~requests:(List.concat_map materialized ~f:Ll_test.stored)
+      ~locals:(if local then [ scratch ] else [])
+      ~name ~materialized ~raw (body scatter)
+  in
   Ll_test.execute_then ~name optimized
     ~seed:[ (src, values); (indices, ids) ]
     ~read:[ dst ]

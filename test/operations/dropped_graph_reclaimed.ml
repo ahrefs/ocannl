@@ -37,7 +37,6 @@ let unpropagated msg tn =
 let[@inline never] evaluated prefix =
   let w = leaf (prefix ^ "_w") in
   let%op t = w *. w in
-  Train.set_materialized (LC.grad_of w);
   let ctx = Train.forward_once (Context.auto ()) t in
   (w, t, ctx)
 
@@ -233,14 +232,22 @@ let () =
       Gc_witness.settle ();
       p "leg B: the held t is still a backprop root after collections" (Tensor.is_bprop_root t);
       let%op loss = t *. 3. in
-      let ctx = Train.update_once ctx loss in
+      let ctx =
+        Train.update_once
+          ~requests:[ (LC.grad_of w, Ir.Tnode.Materialize); (LC.grad_of w, Ir.Tnode.Observe) ]
+          ctx loss
+      in
       LC.exact "leg B: w.grad = 6 w" (Context.get_values ctx (LC.grad_of w)) [| 6.; 12.; 18. |]);
   case "an ownership-preserving copy keeps the root" (fun () ->
       let w, copy, ctx = copy_kept () in
       Gc_witness.settle ();
       p "copy: the copy is still a backprop root after collections" (Tensor.is_bprop_root copy);
       let%op loss = copy *. 3. in
-      let ctx = Train.update_once ctx loss in
+      let ctx =
+        Train.update_once
+          ~requests:[ (LC.grad_of w, Ir.Tnode.Materialize); (LC.grad_of w, Ir.Tnode.Observe) ]
+          ctx loss
+      in
       LC.exact "copy: w.grad = 6 w through the copy"
         (Context.get_values ctx (LC.grad_of w))
         [| 6.; 12.; 18. |]);
@@ -283,7 +290,11 @@ let () =
       in
       p "consumer: consuming the child's forward code is still refused" refused;
       let%op l = w *. w in
-      let ctx = Train.update_once ctx l in
+      let ctx =
+        Train.update_once
+          ~requests:[ (LC.grad_of w, Ir.Tnode.Materialize); (LC.grad_of w, Ir.Tnode.Observe) ]
+          ctx l
+      in
       LC.exact "consumer: the next loss over the leaf zeroes its gradient: w.grad = 2 w"
         (Context.get_values ctx (LC.grad_of w))
         [| 2.; 4.; 6. |]);

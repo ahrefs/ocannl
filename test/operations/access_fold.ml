@@ -114,7 +114,6 @@ let () =
        (fun (x, a) (y, b) -> String.equal x y && Tn.equal a b)
        (List.rev (F.fold ~policy ~hooks ~init:[] dynamic))
        [ ("r", a); ("r", out); ("r", b); ("w", out) ]);
-  virtualize st;
   let cr = carry ~init:(at a) st in
   let scan_code =
     scan ~upto:3 i ~carried:[ cr ] (seq (set_next cr (add (prev cr) (embed i))) (put (next cr)))
@@ -171,7 +170,6 @@ let () =
 let () =
   let c_ = mk "c" and d_ = mk "d" and e_ = mk "e" in
   let st2 = mk "state2" in
-  virtualize st2;
   let i = sym () and j = sym () and k = sym () in
   let cr = carry ~init:(at b) st2 in
   let nest =
@@ -694,7 +692,6 @@ let () =
 let () =
   let c_ = mk "buf_c" and d_ = mk "buf_d" and e_ = mk "buf_e" and f_ = mk "buf_f" in
   let st_buf = mk "buf_state" in
-  virtualize st_buf;
   let span_keys code =
     Option.map (LL.buffer_access_spans ~stmt_serial:true [ code ]) ~f:(fun tbl ->
         Hashtbl.keys tbl |> Set.of_list (module Tn))
@@ -778,7 +775,6 @@ let () =
   let i = sym () and j = sym () and k = sym () and lane = sym () in
   let c_ = mk "cls_c" and d_ = mk "cls_d" in
   let st_cls = mk "cls_state" in
-  virtualize st_cls;
   let cr = carry ~init:(at a) st_cls in
   let idcs_i = [| iter i |] in
   let set_vec =
@@ -1018,8 +1014,6 @@ let () =
   let i = sym () and j = sym () and k = sym () and m = sym () in
   let rd tn = get tn [| fixed 0 |] in
   let st1 = mk "d1_st1" and st2 = mk "d1_st2" in
-  virtualize st1;
-  virtualize st2;
   let cr1 = carry ~init:(rd n_a) st1 and cr2 = carry ~init:(rd n_b) st2 in
   let sc_id = LL.get_scope n_d in
   (* One sample per constructor, from the shared exhaustive inventories, so a new constructor forces

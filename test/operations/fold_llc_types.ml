@@ -287,7 +287,6 @@ let case_fp_algebra_half_rng_and_eval () =
       and y = fresh_node ~prec:Ops.half "flt_fpa_y"
       and out_opt = fresh_node ~prec:Ops.half "flt_fpa_opt"
       and out_raw = fresh_node ~prec:Ops.half "flt_fpa_raw" in
-      List.iter [ x; y; out_opt; out_raw ] ~f:materialize;
       let s1 = sym () and s2 = sym () in
       let build_fpa s out =
         let at = [| iter s |] in
@@ -298,10 +297,16 @@ let case_fp_algebra_half_rng_and_eval () =
       in
       let finite_math_only = { LL.Fp_licence.exact with finite_math = true } in
       let code_opt = Ir.Fp_algebra.rewrite finite_math_only (build_fpa s1 out_opt) in
-      let o_opt = optimize ~name:"flt_h_fpa_draw0_opt" code_opt in
+      let o_opt =
+        optimize
+          ~requests:(List.concat_map [ x; y; out_opt ] ~f:Ll_test.stored)
+          ~name:"flt_h_fpa_draw0_opt" code_opt
+      in
       check_half_pin "half Fp_algebra finite_math draw * 0 keeps RNG pin" ~target:out_opt o_opt;
       let o_raw =
-        optimize_scoped ~name:"flt_h_fpa_draw0_raw"
+        optimize_scoped
+          ~requests:(List.concat_map [ x; y; out_raw ] ~f:Ll_test.stored)
+          ~name:"flt_h_fpa_draw0_raw"
           ~raw:(raw_carrier ~out:out_raw [ x; y ])
           (build_fpa s2 out_raw)
       in
@@ -822,7 +827,7 @@ let run_literal_truth_twin ~label ~prec ~value ~out ~raw_carrier ~program ~taken
   let simplified = LL.simplify_llc [] (build value) in
   let run suffix code =
     let name = label ^ suffix in
-    let o = optimize_scoped ~name ~raw:raw_carrier code in
+    let o = optimize_scoped ~requests:(Ll_test.stored out) ~name ~raw:raw_carrier code in
     execute ~name o ~seed:[ (out, blank dim) ] ~read:[ out ] |> List.hd_exn
   in
   let reference = run "_raw" raw in
@@ -838,7 +843,6 @@ let case_literal_truth () =
     let i = sym () in
     let at = [| iter i |] in
     let out = fresh_node ~prec:Ops.single name in
-    materialize out;
     let lo = tick i and hi = add (tick i) (c 4.) in
     let store = set out at in
     let raw_carrier = loop_n i dim (store lo) in
@@ -894,14 +898,13 @@ let case_literal_truth () =
       let name = "flt_double_ops" in
       let n = List.length guards in
       let out = fresh_node ~dims:[| n |] ~prec:Ops.single name in
-      materialize out;
       let i = sym () in
       let raw = loop_n i n (set out [| iter i |] (tick i)) in
       let code =
         List.mapi guards ~f:(fun k guard -> if_at Ops.double guard (set out [| fixed k |] (c 1.)))
         |> List.reduce_exn ~f:seq
       in
-      let o = optimize_scoped ~name ~raw code in
+      let o = optimize_scoped ~requests:(Ll_test.stored out) ~name ~raw code in
       let got = execute ~name o ~seed:[ (out, blank n) ] ~read:[ out ] |> List.hd_exn in
       let expected =
         List.map guards ~f:(fun guard ->
@@ -916,9 +919,11 @@ let case_literal_truth () =
   in_leg ~leg:metal_leg "Metal still refuses double storage" (fun label ->
       let name = "flt_double_store" in
       let out = fresh_node ~prec:Ops.double name in
-      materialize out;
       let i = sym () in
-      let o = optimize ~name (loop_n i dim (set out [| iter i |] (embed i))) in
+      let o =
+        optimize ~requests:(Ll_test.stored out) ~name
+          (loop_n i dim (set out [| iter i |] (embed i)))
+      in
       p label
         (match run ~name o ~seed:[] with
         | exception Utils.User_error msg ->
@@ -969,7 +974,6 @@ let case_literal_truth () =
       let n = List.length cases in
       let name = "flt_int_if_" ^ ps in
       let out = fresh_node ~dims:[| n |] ~prec:Ops.single name in
-      materialize out;
       let i = sym () in
       let lo k = c (Float.of_int (k + 1)) in
       let hi k = c (Float.of_int (k + 1 + n)) in
@@ -982,7 +986,9 @@ let case_literal_truth () =
       let run suffix code =
         let run_name = name ^ suffix in
         let o =
-          optimize_scoped ~name:run_name ~raw:(loop_n i n (set out [| iter i |] (tick i))) code
+          optimize_scoped ~requests:(Ll_test.stored out) ~name:run_name
+            ~raw:(loop_n i n (set out [| iter i |] (tick i)))
+            code
         in
         execute ~name:run_name o ~seed:[ (out, blank n) ] ~read:[ out ] |> List.hd_exn
       in
@@ -1021,7 +1027,6 @@ let case_where_literal_condition () =
     let i = sym () in
     let at = [| iter i |] in
     let out = fresh_node ~prec:Ops.single name in
-    materialize out;
     let lo = tick i and hi = add (tick i) (c 4.) in
     run_literal_truth_twin ~label:name ~prec ~value ~out
       ~raw_carrier:(loop_n i dim (set out at lo))
@@ -1182,7 +1187,6 @@ let case_where_literal_condition () =
      store folds [Where(0.5, 1 < 2, 2 < 1)] to [Constant 1.] in one pass, while an enclosing [Div]
      keeps the selected comparison unfolded so C integer division is preserved. *)
   let cmp_sel_out = fresh_node ~prec:Ops.single "flt_where_cmp_sel" in
-  materialize cmp_sel_out;
   let cmp_sel_raw =
     loop_n i dim
       (set cmp_sel_out at
@@ -1191,7 +1195,11 @@ let case_where_literal_condition () =
   let cmp_sel_simp = LL.simplify_llc [] cmp_sel_raw in
   let run_cmp_sel suffix code =
     let name = "flt_where_cmp_sel" ^ suffix in
-    let o = optimize_scoped ~name ~raw:(loop_n i dim (set cmp_sel_out at (c 0.))) code in
+    let o =
+      optimize_scoped ~requests:(Ll_test.stored cmp_sel_out) ~name
+        ~raw:(loop_n i dim (set cmp_sel_out at (c 0.)))
+        code
+    in
     execute ~name o ~seed:[ (cmp_sel_out, blank dim) ] ~read:[ cmp_sel_out ] |> List.hd_exn
   in
   let cmp_sel_ref = run_cmp_sel "_raw" cmp_sel_raw in
@@ -1319,7 +1327,6 @@ let case_guard_narrowing () =
   let check name prec offset ~pins =
     let i = sym () in
     let out = fresh_node ~dims:[| 2 |] ~prec:Ops.single name in
-    materialize out;
     let guard = cmp_at prec Ops.Cmpeq (embed_idx (aff [ (1, i) ] offset)) (ic offset) in
     let guarded body = loop_n i 2 (if_at prec guard body) in
     let store = set out [| iter i |] (tick i) in
@@ -1327,7 +1334,7 @@ let case_guard_narrowing () =
     let simplified = LL.simplify_llc [] raw in
     let run suffix code =
       let name = name ^ suffix in
-      let o = optimize_scoped ~name ~raw code in
+      let o = optimize_scoped ~requests:(Ll_test.stored out) ~name ~raw code in
       execute ~name o ~seed:[ (out, blank 2) ] ~read:[ out ] |> List.hd_exn
     in
     let reference = run "_raw" raw in
@@ -1468,7 +1475,6 @@ let case_arg1_arg2_projections () =
           and y = fresh_node ~prec:Ops.half (pfx ^ "_y")
           and v = fresh_node ~prec:Ops.half (pfx ^ "_v")
           and out = fresh_node ~prec:Ops.half (pfx ^ "_out") in
-          List.iter [ x; y; out ] ~f:materialize;
           let s1 = sym () and s2 = sym () in
           let llc_a =
             loop_n s1 dim
@@ -1484,7 +1490,11 @@ let case_arg1_arg2_projections () =
         in
         let x, y, v, out, llc_a, llc_b = build tag in
         let ctx = LL.empty_optimize_ctx () in
-        let o_a, o_a_next = optimize_chain ctx ~name:(tag ^ "_a") llc_a in
+        let o_a, o_a_next =
+          optimize_chain
+            ~requests:(Ll_test.stored x @ Ll_test.stored y)
+            ctx ~name:(tag ^ "_a") llc_a
+        in
         p (label ^ ": routine A defers v") (known_virtual o_a v);
         p
           (label ^ ": stored template retains mentions_rng_conversion")
@@ -1492,17 +1502,22 @@ let case_arg1_arg2_projections () =
              (template_count o_a.LL.optimize_ctx v ~f:LL.mentions_rng_conversion)
              ~default:0
           > 0);
-        let o_b = optimize_in o_a_next ~name:(tag ^ "_b") llc_b in
+        let o_b = optimize_in ~requests:(Ll_test.stored out) o_a_next ~name:(tag ^ "_b") llc_b in
         check_half_pin label ~target:out o_b;
         let got =
           execute ~name:(tag ^ "_b") o_b ~seed:[ (x, sx); (y, sy); (out, blank dim) ] ~read:[ out ]
           |> List.hd_exn
         in
         let xm, ym, vm, outm, llc_am, llc_bm = build (tag ^ "m") in
-        materialize vm;
         let ctx_m = LL.empty_optimize_ctx () in
-        let o_am, o_am_next = optimize_chain ctx_m ~name:(tag ^ "m_a") llc_am in
-        let o_bm = optimize_in o_am_next ~name:(tag ^ "m_b") llc_bm in
+        let o_am, o_am_next =
+          optimize_chain
+            ~requests:(List.concat_map [ xm; ym; vm ] ~f:Ll_test.stored)
+            ctx_m ~name:(tag ^ "m_a") llc_am
+        in
+        let o_bm =
+          optimize_in ~requests:(Ll_test.stored outm) o_am_next ~name:(tag ^ "m_b") llc_bm
+        in
         let after_am = run ~name:(tag ^ "m_a") o_am ~seed:[ (xm, sx); (ym, sy) ] in
         let got_m =
           execute ~ctx:after_am ~name:(tag ^ "m_b") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
@@ -1521,7 +1536,6 @@ let case_arg1_arg2_projections () =
       and y = fresh_node ~prec:Ops.half "flt_dead_y"
       and dead_seed = fresh_node ~prec:Ops.uint4x32 "flt_dead_seed"
       and out = fresh_node ~prec:Ops.half "flt_dead_out" in
-      List.iter [ x; y; out ] ~f:materialize;
       let s = sym () in
       let at = [| iter s |] in
       let dead_draw = LL.Unop (Ops.Uint4x32_to_prec_uniform1, (get dead_seed at, Ops.uint4x32)) in
@@ -1531,7 +1545,11 @@ let case_arg1_arg2_projections () =
              (cancel (get x at) (get y at)
                 (LL.Binop (Ops.Arg1, (get y at, Ops.half), (dead_draw, Ops.uint4x32)))))
       in
-      let o_dead = optimize ~name:"flt_h_arg1_dead_seed" llc_dead in
+      let o_dead =
+        optimize
+          ~requests:(List.concat_map [ x; y; out ] ~f:Ll_test.stored)
+          ~name:"flt_h_arg1_dead_seed" llc_dead
+      in
       p "half Arg1 with dead buffer draw: dead_seed absent from inputs"
         (not (Set.mem (inputs o_dead) dead_seed));
       check_half_pin "half Arg1 with dead buffer draw" ~target:out o_dead;

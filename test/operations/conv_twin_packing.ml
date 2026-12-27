@@ -23,8 +23,11 @@ let product ~materialized ~raw ~round_a ~round_b =
     else
       let c = Operation.cast ~grad_spec:Tensor.Prohibit_grad t () in
       Ir.Tnode.update_prec c.Tensor.value Ir.Ops.half;
-      (if materialized then Train.set_materialized else Train.set_virtual) c.Tensor.value;
-      c
+      Tensor.with_forward_requests
+        [
+          (c.Tensor.value, if materialized then Ir.Tnode.Materialize else Ir.Tnode.Require_virtual);
+        ]
+        c
   in
   let a = twin round_a x and b = twin round_b k in
   let%op y = a +* "...|oh<+kh, ic; |kh, ic -> oc => ...|oh, oc" b in

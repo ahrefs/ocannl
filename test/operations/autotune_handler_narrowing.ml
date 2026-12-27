@@ -54,7 +54,6 @@ let () =
   in
   let a = TDSL.ndarray av ~label:[ "narrowing_a" ] ~output_dims:[ rows_dim; cols_dim ] () in
   let%op y = a ++ "ij => i" in
-  Train.set_materialized y.Tensor.value;
   let comp = Train.forward y in
   let ctx = Context.cpu () in
   let report = ref None in
@@ -98,8 +97,7 @@ let () =
             (set out di
                (add (get out di) (mul (get a [| iter i; iter k |]) (get b [| iter k; iter j |]))))))
   in
-  materialize d;
-  let base = optimize ~name:"narrowing_split_reduce" (nest d) in
+  let base = optimize ~requests:(Ll_test.stored d) ~name:"narrowing_split_reduce" (nest d) in
   p "split-reduce: the reduction over k is a site"
     (not (List.is_empty (Autotune.split_reduce_sites base)));
   (* A node whose dims raise when forced stands in for a Ctrl-C delivered while they are read: the

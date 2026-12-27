@@ -99,9 +99,7 @@ let () =
 let overflowing_unit () =
   let node = Ll_test.node_factory ~first_id:7300 ~dims:[| 8 |] () in
   let x = node "amc_x" in
-  Ll_test.materialize x;
   let outs = List.init 12 ~f:(fun k -> node (Printf.sprintf "amc_out%d" k)) in
-  List.iter outs ~f:Ll_test.materialize;
   let body =
     List.foldi outs ~init:LL.Noop ~f:(fun k acc out ->
         let s = Ll_test.sym () in
@@ -112,7 +110,11 @@ let overflowing_unit () =
                  [| Ll_test.iter s |]
                  (Ll_test.add (Ll_test.get x [| Ll_test.iter s |]) (Ll_test.c (Float.of_int k)))) ))
   in
-  let o = Ll_test.optimize ~materialized:(x :: outs) ~name:"amc_overflow" body in
+  let o =
+    Ll_test.optimize
+      ~requests:(List.concat_map (x :: outs) ~f:Ll_test.stored)
+      ~materialized:(x :: outs) ~name:"amc_overflow" body
+  in
   let canon = SC.canonicalize ~static_indices:[] ~with_placements:false o in
   (SC.base_registry canon, o)
 

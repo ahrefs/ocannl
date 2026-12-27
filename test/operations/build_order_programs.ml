@@ -399,22 +399,31 @@ let () =
       let shared = NTDSL.pointmul data (NTDSL.number 2.) () in
       let first = TDSL.param "init_slice_owner" ~param_init:(NTDSL.slice index shared) () in
       let second = TDSL.param "init_slice_reader" ~param_init:(NTDSL.slice index shared) () in
-      List.iter [ first; second ] ~f:(fun t ->
-          Ll_test.materialize_copying_slice ~copy_prec:Ir.Ops.half ~array:t.Tensor.value
-            ~sliced:shared.value);
+      List.iter [ first; second ] ~f:(fun t -> Ir.Tnode.update_prec t.Tensor.value Ir.Ops.half);
       let%op out = second + first in
       let base = Context.auto () in
       let ctx, routine =
-        Context.compile ~name:"bop_init_slices" base (Tensor.init_params out) bindings
+        Context.compile
+          ~requests:
+            [
+              (first.Tensor.value, Ir.Tnode.Materialize);
+              (first.Tensor.value, Ir.Tnode.Observe);
+              (second.Tensor.value, Ir.Tnode.Materialize);
+              (second.Tensor.value, Ir.Tnode.Observe);
+              (shared.Tensor.value, Ir.Tnode.Materialize);
+              (shared.Tensor.value, Ir.Tnode.Observe);
+            ]
+          ~name:"bop_init_slices" base (Tensor.init_params out) bindings
       in
       IDX.find_exn routine.bindings index := 1;
       let init_ctx = Context.run ctx routine in
       p_all "slice initializer regression exercises copies" [ first; second ] ~f:(fun t ->
           not (Ir.Assignments.slice_alias_eligible ~array:t.Tensor.value ~sliced:shared.value));
-      Train.set_materialized out.value;
       let ctx, forward =
-        Context.compile ~name:"bop_init_slices_value" init_ctx (Tensor.consume_forward_code out)
-          bindings
+        Context.compile
+          ~requests:
+            [ (out.Tensor.value, Ir.Tnode.Materialize); (out.Tensor.value, Ir.Tnode.Observe) ]
+          ~name:"bop_init_slices_value" init_ctx (Tensor.consume_forward_code out) bindings
       in
       IDX.find_exn forward.bindings index := 1;
       let ctx = Context.run ctx forward in
@@ -450,14 +459,18 @@ let companion_digest ~rev ?(depth = 2) ?(swizzle = LL.Swizzle_elem) () =
       let first = mk "first" in
       (first, mk "second")
   in
-  List.iter [ first; second ] ~f:materialize;
   let s = sym () and t = sym () in
   let llc =
     seq
       (loop_n s 4 (set_at first (iter s) (tick s)))
       (loop_n t 4 (set_at second (iter t) (add (get first [| iter t |]) (c 1.))))
   in
-  let o = optimize ~name:(if rev then "bop_companions_rev" else "bop_companions") llc in
+  let o =
+    optimize
+      ~requests:(stored first @ stored second)
+      ~name:(if rev then "bop_companions_rev" else "bop_companions")
+      llc
+  in
   let both = Set.of_list (module Tn) [ first; second ] in
   let map_of data = Map.of_alist_exn (module Tn) [ (first, data); (second, data) ] in
   let marked =
