@@ -970,7 +970,7 @@ pr_lookup() {
           -f query="$q" --jq "$jq_expr" >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err"
         return $?
       fi
-      local fields next_cursor='' page_args=() cursor_expr pr_arg='' header_expr=''
+      local fields next_cursor='' page_args=() cursor_expr pr_expr pr_arg='' header_expr=''
       fields='
             nodes {
               __typename
@@ -992,7 +992,7 @@ pr_lookup() {
             }
           }'
         cursor_expr='.data.repository.pullRequest.timelineItems'
-        jq_expr='.data.repository.pullRequest'
+        pr_expr='.data.repository.pullRequest'
         header_expr='("pr \($pr.number) \($pr.state) \($pr.headRefOid | sha)"),'
       else
         q='query($owner:String!, $repo:String!, $endCursor:String) {
@@ -1010,7 +1010,7 @@ pr_lookup() {
             }
           }'
         cursor_expr='.data.repository.pullRequests'
-        jq_expr='.data.repository.pullRequests.nodes[]'
+        pr_expr='.data.repository.pullRequests.nodes[]'
       fi
       # Limit output to the requested refs, but validate every page before accepting it.
       local wanted
@@ -1023,7 +1023,7 @@ pr_lookup() {
             then . else error("malformed PR connection") end;
           (('"$cursor_expr"') | connection(.pageInfo).pageInfo |
             if .hasNextPage then "cursor " + .endCursor else "done" end),
-          (['"$wanted"'] as $wanted | ('"$jq_expr"') as $pr
+          (['"$wanted"'] as $wanted | ('"$pr_expr"') as $pr
           | if ($pr.number | type) != "number" or
                ($pr.state != "OPEN" and $pr.state != "MERGED" and $pr.state != "CLOSED")
             then error("malformed PR header") else . end
@@ -1041,6 +1041,7 @@ pr_lookup() {
                 (select(.timelinePage.hasNextPage == true) | "more \($pr.number)")))'
       : >"$_owed_scratch/lookup.out"
       local page_header previous_cursor pr_header='' page_pr
+      # Bound each request independently: the full inventory can take longer than FETCH_CAP.
       while :; do
         page_args=(-f "owner=$pr_lookup_owner" -f "repo=$pr_lookup_repo")
         [ -z "${pr_arg:-}" ] || page_args+=(-F "pr=$pr_arg")
@@ -1164,12 +1165,6 @@ list_records() {
   shallow=$(git -C "$root" rev-parse --is-shallow-repository) ||
     die "list: could not determine whether $root is a shallow clone"
   [ "$shallow" = false ] || die "list: cannot verify master ancestry in a shallow clone"
-  remote_ref refs/heads/master || die "list: could not read master from $OWED_RUN_URL"
-  tip=$remote_sha
-  is_sha "$tip" || die "list: $OWED_RUN_URL has no master"
-  # Fetch the observed tip by OID so a move of the branch cannot change the comparison.
-  fetch_objects "$tip" || die "list: could not fetch master at $tip from $OWED_RUN_URL"
-
   pr_lookup_init list
   : >"$_owed_scratch/matches"
   : >"$_owed_scratch/more"
@@ -1188,6 +1183,13 @@ list_records() {
   fi
   LC_ALL=C sort -k1,1 -k2,2n -k3,3n "$_owed_scratch/matches" >"$_owed_scratch/ranked" ||
     die "list: could not sort PR matches"
+
+  # A PR can merge during the inventory walk. Give master precedence at the later tip.
+  remote_ref refs/heads/master || die "list: could not read master from $OWED_RUN_URL"
+  tip=$remote_sha
+  is_sha "$tip" || die "list: $OWED_RUN_URL has no master"
+  # Fetch the observed tip by OID so a move of the branch cannot change the comparison.
+  fetch_objects "$tip" || die "list: could not fetch master at $tip from $OWED_RUN_URL"
 
   : >"$_owed_scratch/rows"
   while read -r oid h; do
