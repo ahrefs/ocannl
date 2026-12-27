@@ -515,6 +515,8 @@ module Bounds_env : sig
     pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
+    counter_sources : row_var list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
+    draw_counters : (dim_var * int Utils.safe_lazy) Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
     packed_draw_rows : row_var_set; [@sexp_drop_if Set.is_empty]
     packed_draw_results : row_var_set; [@sexp_drop_if Set.is_empty]
   }
@@ -540,6 +542,8 @@ module Bounds_env : sig
 
   val set_param_dims : environment -> param_provenance Map.M(Dim_var).t -> environment
   val set_param_rows : environment -> param_provenance Map.M(Row_var).t -> environment
+  val add_counter_source : environment -> dim_var -> row_var list -> environment
+  val add_draw_counter : environment -> row_var -> dim_var -> int Utils.safe_lazy -> environment
   val add_packed_draw_rows : environment -> row_var_set -> environment
   val add_packed_draw_results : environment -> row_var list -> environment
 
@@ -772,6 +776,8 @@ end = struct
     pending_rows : row_var_set; [@sexp_drop_if fun _ -> true]
     param_dims : param_provenance Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
     param_rows : param_provenance Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
+    counter_sources : row_var list Map.M(Dim_var).t; [@sexp_drop_if fun _ -> true]
+    draw_counters : (dim_var * int Utils.safe_lazy) Map.M(Row_var).t; [@sexp_drop_if fun _ -> true]
     packed_draw_rows : row_var_set; [@sexp_drop_if Set.is_empty]
     packed_draw_results : row_var_set; [@sexp_drop_if Set.is_empty]
   }
@@ -853,6 +859,8 @@ end = struct
       pending_rows = row_var_set_empty;
       param_dims = Map.empty (module Dim_var);
       param_rows = Map.empty (module Row_var);
+      counter_sources = Map.empty (module Dim_var);
+      draw_counters = Map.empty (module Row_var);
       packed_draw_rows = row_var_set_empty;
       packed_draw_results = row_var_set_empty;
     }
@@ -916,6 +924,12 @@ end = struct
 
   let set_param_dims env param_dims = { env with param_dims }
   let set_param_rows env param_rows = { env with param_rows }
+
+  let add_counter_source env key rows =
+    { env with counter_sources = Map.set env.counter_sources ~key ~data:rows }
+
+  let add_draw_counter env key counter coeff =
+    { env with draw_counters = Map.set env.draw_counters ~key ~data:(counter, coeff) }
 
   let add_packed_draw_rows env vars =
     if Set.is_empty vars then env
@@ -3058,7 +3072,39 @@ let total_elems_to_string = function
       in
       if round_up then s ^ " (round-up)" else s
 
-let total_elems_divide t d =
+let packed_range ~coeff ~blocks ~denom =
+  Range_elems { lo = (coeff * (blocks - 1) / denom) + 1; hi = coeff * blocks / denom }
+
+(* Only a full window identifies the draw's cell demand: division may already have consumed axes.
+   Never force a coefficient for a diagnostic. *)
+let explain_draw_range ~partial draw numerator cells message =
+  match (draw, numerator) with
+  | Some (blocks, coeff), Range_elems _
+    when Utils.is_safe_val coeff
+         && Utils.safe_force coeff > 0
+         && equal_total_elems numerator
+              (packed_range ~coeff:(Utils.safe_force coeff) ~blocks ~denom:1) ->
+      let count n = Int.to_string n ^ if n = 1 then " block" else " blocks" in
+      let settled = count blocks in
+      let needed = count (1 + ((cells - 1) / Utils.safe_force coeff)) in
+      let cell = if cells = 1 then "cell" else "cells" in
+      let minimum = if partial then "at least " else "" in
+      [%string
+        "Two draws take their bits from the same blocks. The shared counter is fixed at \
+         %{settled}. This draw needs %{minimum}%{cells#Int} %{cell} (%{needed}). Use separate bits \
+         or match the block counts (for example, use the same size and precision). (%{message})"]
+  | _ -> message
+
+let draw_peer env vars =
+  match List.find_map vars ~f:(Map.find env.draw_counters) with
+  | None -> None
+  | Some (counter, coeff) -> (
+      match Map.find env.counter_sources counter with
+      | Some rows when not (List.exists vars ~f:(List.mem rows ~equal:equal_row_var)) ->
+          Option.map (get_dim_val env counter) ~f:(fun blocks -> (blocks, coeff))
+      | _ -> None)
+
+let total_elems_divide ?draw ?(partial = false) t d =
   if d <= 0 then raise @@ Shape_error ([%string "Division by non-positive number: %{d#Int}"], [])
   else
     match t with
@@ -3072,9 +3118,10 @@ let total_elems_divide t d =
         if lo' > hi' then
           raise
           @@ Shape_error
-               ( [%string
-                   "Total_elems range constraint: no total in %{lo#Int}..%{hi#Int} is a multiple \
-                    of %{d#Int}"],
+               ( explain_draw_range ~partial draw t d
+                   [%string
+                     "Total_elems range constraint: no total in %{lo#Int}..%{hi#Int} is a multiple \
+                      of %{d#Int}"],
                  [] )
         else Range_elems { lo = lo'; hi = hi' }
     | Strided_var sv -> Strided_var { sv with denom = sv.denom * d }
@@ -3630,8 +3677,8 @@ let fail_if_total_elems_over_sym (dims : dim list) =
     (second) equals the exact dim at its position (first) (gh-ocannl-2633). A caller that stores or
     closes [v] with the reduced constraint equates the pairs ({!flank_equations}), or a flank that
     disagrees with the dim it consumes is never compared with it. *)
-let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dims : dim list) :
-    row_constraint * (dim * dim) list =
+let reduce_row_constraint ?draw (constr : row_constraint) ~(beg_dims : dim list) ~(dims : dim list)
+    : row_constraint * (dim * dim) list =
   match constr with
   | Unconstrained -> (Unconstrained, [])
   | Total_elems { numerator; divided_by; keep_axis } ->
@@ -3646,7 +3693,8 @@ let reduce_row_constraint (constr : row_constraint) ~(beg_dims : dim list) ~(dim
       let keep_axis = keep_axis && List.is_empty beg_dims && List.is_empty dims in
       (* The consumed variables join [divided_by] even when they are already there: it is a
          multiset, so for [n / w] over [w, ..r..] the rest holds [n / (w * w)] (gh-ocannl-2034). *)
-      let numerator = total_elems_divide numerator d in
+      let draw = if List.is_empty vars && List.is_empty divided_by then draw else None in
+      let numerator = total_elems_divide ?draw ~partial:true numerator d in
       if total_elems_known_zero numerator then
         raise
         @@ Shape_error
@@ -3816,8 +3864,9 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr :
           (* The solved variable determines the total only up to the slack window [coeff*(var-1) <
              total*denom <= coeff*var]; an otherwise-unconstrained total defaults to [hi] (all
              blocks fully consumed) at late stages. *)
-          let lo = (coeff_val * (dim - 1) / denom) + 1 and hi = tot / denom in
-          subst_total_elems_divided_by (Range_elems { lo; hi }) divided_by ~keep_axis
+          subst_total_elems_divided_by
+            (packed_range ~coeff:coeff_val ~blocks:dim ~denom)
+            divided_by ~keep_axis
         else if tot % denom = 0 then
           subst_total_elems_divided_by (Num_elems (tot / denom)) divided_by ~keep_axis
         else
@@ -3854,8 +3903,9 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr :
           let new_num = coeff_val * d in
           let res =
             if round_up then
-              let lo = (coeff_val * (d - 1) / denom) + 1 and hi = new_num / denom in
-              subst_total_elems_divided_by (Range_elems { lo; hi }) divided_by ~keep_axis
+              subst_total_elems_divided_by
+                (packed_range ~coeff:coeff_val ~blocks:d ~denom)
+                divided_by ~keep_axis
             else if new_num % denom = 0 then
               subst_total_elems_divided_by (Num_elems (new_num / denom)) divided_by ~keep_axis
             else
@@ -4268,8 +4318,8 @@ type row_constraint_outcome = Settled of Env_result.t | Pending of constraint_ l
    {!subst_row_constraint} (for both the incoming and stored sides), and [apply_rows_constraint]
    bounds the single-axis [Exact] peel structurally via [Substituted_row.group] ([Subst_three] ->
    [Subst_two] -> [Subst_one]). *)
-let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row_env v) stage origin
-    (r_subst : Substituted_row.t) (constr : row_constraint) env : Env_result.t =
+let%track5_sexp apply_row_constraint ?draw ?(candidate = fun env v -> find_row env.row_env v) stage
+    origin (r_subst : Substituted_row.t) (constr : row_constraint) env : Env_result.t =
   if is_unconstrained constr then Env_result.make [] env
   else
     (* Mark variables in Total_elems to prevent premature guessing *)
@@ -4277,7 +4327,7 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
     let r_subst, constr = normalize_evicted_row_constraint stage env r_subst constr in
     let r : row = (r_subst :> row) in
     let reduce constr ~beg_dims ~dims =
-      try reduce_row_constraint constr ~beg_dims ~dims
+      try reduce_row_constraint ?draw constr ~beg_dims ~dims
       with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r ] :: trace)
     in
     let constr, env, row_state =
@@ -4394,7 +4444,9 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
             | Some (d, vars) -> (d, vars)
             | None -> raise Given_up
           in
-          let numerator = total_elems_divide numerator d in
+          let range = numerator in
+          let draw = if List.is_empty vars && List.is_empty divided_by then draw else None in
+          let numerator = total_elems_divide ?draw numerator d in
           if total_elems_known_zero numerator then
             raise
             @@ Shape_error
@@ -4432,7 +4484,9 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
                 let size = if hi < 1 then "big" else "small" in
                 raise
                 @@ Shape_error
-                     ( "apply_row_constraint: Total_elems slack window failed, shape is too " ^ size,
+                     ( explain_draw_range ~partial:false draw range d
+                         ("apply_row_constraint: Total_elems slack window failed, shape is too "
+                        ^ size),
                        [ Row_mismatch [ r ] ] )
           | Num_elems n, [ v ], [] | Num_elems n, [], [ v ] ->
               Settled (Env_result.make [ single_factor_quotient ~site:46 ~origin v n ] env)
@@ -5955,7 +6009,8 @@ let%debug5_sexp record_row_solution ~(stage : stage) origin ~(rows : row list) (
                 split (List.length flat - r)
             | _ -> emit glb);
         let extras, env =
-          Env_result.to_pair (apply_row_constraint stage origin value_subst constr env)
+          Env_result.to_pair
+            (apply_row_constraint ?draw:(draw_peer env [ v ]) stage origin value_subst constr env)
         in
         ineqs := extras @ !ineqs;
         let _bound_elim_ineqs : constraint_ list = !ineqs in
@@ -7651,7 +7706,8 @@ let normalize_packed_constr env constr =
    operands whose sole result is the counter can do so freely. When the block count has already
    solved into a [Range_elems] slack window, keep any agreed concrete word and let
    [apply_row_constraint] validate its product against the window, rather than falling back to a cut
-   empty candidate that could broadcast (gh-ocannl-3077). *)
+   empty candidate that could broadcast. This also holds when another draw fixed the shared counter
+   (gh-ocannl-3077, gh-ocannl-3103). *)
 let packed_can_fill ~held_totals env v constr (glb : row) =
   let constr = normalize_packed_constr env constr in
   match constr with
@@ -8164,7 +8220,7 @@ let outcome_of_elimination v res =
    stored non-[Var]/non-[Affine] GLB; [unify_dim] mints no variables and either raises [Shape_error]
    or solves at least one variable, so recursion depth is bounded by the count of unsolved dimension
    variables in [env]. *)
-let%track5_sexp rec eliminate_row_constraint ?(owner = `Rows_constr) ~held_caps ~deferred_dims
+let%track5_sexp rec eliminate_row_constraint ?draw ?(owner = `Rows_constr) ~held_caps ~deferred_dims
     ~no_glb_default stage origin ~(glb : (row * closing_cut) option) (r_subst : Substituted_row.t)
     (constr : row_constraint) env : Env_result.t * elimination_outcome =
   (* A stored [Strided_var] over a composite counter stays symbolic in [row_env] when a part solves
@@ -8180,7 +8236,8 @@ let%track5_sexp rec eliminate_row_constraint ?(owner = `Rows_constr) ~held_caps 
      unchanged deferrals until the old [depth > 4] guard stopped it (gh-ocannl-2678). *)
   let keep_constr () =
     Env_result.bind
-      (apply_row_constraint ~candidate:(sizing_entry ~held_caps) stage origin r_subst constr env)
+      (apply_row_constraint ?draw ~candidate:(sizing_entry ~held_caps) stage origin r_subst constr
+         env)
       ~f:(fun ineqs env ->
         Env_result.fold_concat_map env ineqs ~f:(fun env -> function
           | Rows_constr
@@ -8223,7 +8280,7 @@ let%track5_sexp rec eliminate_row_constraint ?(owner = `Rows_constr) ~held_caps 
         close_row_var_empty ~origin v prov
       in
       (* Note: the reduced constraint applies to just the row variable. *)
-      match reduce_row_constraint constr ~beg_dims ~dims with
+      match reduce_row_constraint ?draw constr ~beg_dims ~dims with
       | exception Given_up ->
           (* The row's composite axes must resolve before reducing its total. This also precedes the
              composite-numerator hold below (gh-ocannl-2159): do not guess numerator parts while the
@@ -8541,12 +8598,13 @@ let%track5_sexp rec eliminate_row_constraint ?(owner = `Rows_constr) ~held_caps 
             :: flank_equations ~origin flank_pairs)
       | Unconstrained, _ -> deferred [])
 
-let%track5_sexp eliminate_rows_constraint ~held_caps ~packed_groups ~deferred_dims ~no_glb_default
-    stage origin ~glb (rows : Substituted_row.group) (constr : row_constraint) env : Env_result.t =
+let%track5_sexp eliminate_rows_constraint ?draw ~held_caps ~packed_groups ~deferred_dims
+    ~no_glb_default stage origin ~glb (rows : Substituted_row.group) (constr : row_constraint) env :
+    Env_result.t =
   match Substituted_row.group_to_row_or_vars rows with
   | Either.First single_row -> (
       let res, outcome =
-        eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin ~glb
+        eliminate_row_constraint ?draw ~held_caps ~deferred_dims ~no_glb_default stage origin ~glb
           single_row constr env
       in
       match outcome with
@@ -8682,8 +8740,8 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~packed_groups ~deferred_di
                   | Either.Second _ -> assert false
                 in
                 let res, outcome =
-                  eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin
-                    ~glb single_row constr env
+                  eliminate_row_constraint ?draw ~held_caps ~deferred_dims ~no_glb_default stage
+                    origin ~glb single_row constr env
                 in
                 match outcome with
                 | Waiting_for_glb _ ->
@@ -9807,14 +9865,38 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~held_bounds ~pac
       let substituted_rows, constr =
         normalize_evicted_rows_constraint stage env (Substituted_row.subst_group env rows) constr
       in
+      (* Keep the normalized counter before a dimension solution replaces the total by a range. The
+         row variables survive even on origin-free retries. *)
+      let env =
+        match constr with
+        | Total_elems
+            {
+              numerator = Strided_var { var; coeff; round_up = true; denom = 1 };
+              divided_by = [];
+              _;
+            }
+          when is_stage2_up stage ->
+            List.fold (Substituted_row.group_to_list substituted_rows) ~init:env ~f:(fun env r ->
+                match (r :> row).bcast with
+                | Row_var v -> add_draw_counter env v var coeff
+                | Broadcastable -> env)
+        | _ -> env
+      in
       List.iter (Substituted_row.group_to_list substituted_rows) ~f:(fun r ->
           validate_valid_windows_in_row (r :> row));
       (match constr with Exact dims -> List.iter dims ~f:validate_valid_windows | _ -> ());
       Env_result.to_pair
         (if is_stage3_up stage then
-           eliminate_rows_constraint ~held_caps ~packed_groups ~deferred_dims ~no_glb_default stage
-             origin ~glb:None substituted_rows constr env
+           let draw =
+             if is_range_total constr && not (Map.is_empty env.counter_sources) then
+               draw_peer env (snd (constraint_vars ineq))
+             else None
+           in
+           eliminate_rows_constraint ?draw ~held_caps ~packed_groups ~deferred_dims ~no_glb_default
+             stage origin ~glb:None substituted_rows constr env
          else
+           (* The shared-counter explanation concerns use-site closing. Early fixed shapes can
+              instead conflict directly on the two counter equations. *)
            apply_rows_constraint ~candidate:(sizing_entry ~held_caps) ~stage origin substituted_rows
              constr env)
   | Terminal_dim (is_param, d, origin) ->
@@ -10066,6 +10148,37 @@ let share_concat_emptiability ~stage ineqs env =
     in
     propagate env
 
+(* The draw that supplies a block equation may close before a peer's opposite bounds. A stated count
+   generates no such equation. Remember the source rows so a draw never names itself as its own peer
+   (gh-ocannl-3103). *)
+let remember_counter_source ~before env source emitted =
+  List.fold emitted ~init:env ~f:(fun env -> function
+    | Dim_eq { d1 = Var counter; d2 = Dim _; _ } ->
+        let from_draw constr =
+          Option.exists (packed_draw_counter constr) ~f:(fun v ->
+              match get_dim_from_env env v with
+              | None -> equal_dim_var v counter
+              | Some (Var alias) -> equal_dim_var alias counter
+              | Some _ -> false)
+        in
+        let from_row r =
+          match r.bcast with
+          | Row_var v -> (
+              match find_row before.row_env v with
+              | Some (Bounds_row { constr; _ }) -> from_draw constr
+              | _ -> false)
+          | Broadcastable -> false
+        in
+        let packed =
+          match source with
+          | Rows_constr { constr; _ } -> from_draw constr
+          | Row_eq { r1; r2; _ } -> from_row r1 || from_row r2
+          | Shape_row (r, _) | Terminal_row (_, r, _) -> from_row r
+          | _ -> false
+        in
+        if packed then add_counter_source env counter (snd (constraint_vars source)) else env
+    | _ -> env)
+
 let%debug4_sexp rec solve_inequalities ~(stage : stage)
     ?(discardable_vars : dim_var_set = dim_var_set_empty)
     ?(emptiable_vars : dim_var_set = dim_var_set_empty)
@@ -10240,9 +10353,13 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           check_held_sizes ~sizes ineqs env
       | _ -> ());
       try
+        let before = env in
         let more_ineqs, env =
           process_constraint ~stage ~held_caps ~held_bounds ~packed_groups ~deferred_dims
             ~held_totals ~has_pending_total_row ~no_glb_default ~replayed_sum env ineq
+        in
+        let env =
+          if is_stage2_up stage then remember_counter_source ~before env ineq more_ineqs else env
         in
         if is_stage2_up stage then remember_caps more_ineqs;
         (* A packed parameter can take the full mixed bound at Stage 3. *)
