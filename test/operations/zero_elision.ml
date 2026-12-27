@@ -537,3 +537,26 @@ let () =
              (Ll_test.loop_n s 4
                 (Ll_test.set out cell
                    (Ll_test.add_own (Ll_test.get out cell) (Ll_test.get src cell)))))))
+
+let () =
+  let large_models = Utils.settings.large_models in
+  Utils.settings.large_models <- false;
+  Exn.protect
+    ~finally:(fun () -> Utils.settings.large_models <- large_models)
+    ~f:(fun () ->
+      let open Ll_test in
+      let node = node_factory ~first_id:12660 ~dims:[| 4 |] () in
+      let out = node "ze_index_sum" in
+      let try_seed ~from_ =
+        let r = sym () and s = sym () and i = sym () in
+        let at = [| iter i |] in
+        let body = loop_n i 4 (set out at (add (get out at) (add (tag r s) (tick i)))) in
+        let nest = loop ~from_ ~upto:(from_ + 1) r (loop ~from_ ~upto:(from_ + 1) s body) in
+        LL.seed_first_write ~tn:out nest
+      in
+      let half_max = Int.of_int32_exn Int32.max_value / 2 in
+      (* The initial sum fits int32; only the last iteration crosses its upper bound. *)
+      claim "a later iteration can overflow the signed index sum, so the zero stays"
+        (Option.is_none (try_seed ~from_:half_max));
+      claim "a nearby reduction whose whole sum fits the signed index can seed its accumulator"
+        (Option.is_some (try_seed ~from_:(half_max - 1))))
