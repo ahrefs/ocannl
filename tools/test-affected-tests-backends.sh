@@ -64,6 +64,9 @@ if harness_leg 'generated target edits'; then
   sed '/target payload[.]js/s/(run %{exe:emit.exe})/(echo x)/' "$TMP/owner-rules" >"$repo/owners/dune"
   affected HEAD
   expect 'a changed user rule for .js reaches its reader alone' 0 @owners/runtest-read_js
+  sed '/target payload[.]ml-gen/s/(run %{exe:emit.exe})/(echo x)/' "$TMP/owner-rules" >"$repo/owners/dune"
+  affected HEAD
+  expect 'a changed user rule for .ml-gen reaches its reader alone' 0 @owners/runtest-read_ml
 fi
 
 if harness_leg 'GPU-gated reach'; then

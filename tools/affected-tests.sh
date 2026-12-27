@@ -475,7 +475,11 @@
 #     probe reads `HEAD^1:f` (gh-ocannl-2564); both probes load) reaches what
 #     dune says changed: a rule of its directory that differs
 #     between the probes. A changed twin lists its aliases. A changed
-#     compiler product reaches its stanza as a whole. A literal user target
+#     compiler product reaches its stanza as a whole. A library alias module
+#     (.ml-gen) listed by dune describe workspace follows that library's
+#     whole or split classification below and still reaches rules reading
+#     that file directly. This adds no filename inference
+#     for unlisted artifacts or executable wrappers. A literal user target
 #     (except .pp.ml/.pp.mli, still checked for a module owner) or any other
 #     changed target is read like a changed path, by the aliases' rules, a
 #     generated module's, a stub's, and the link and preprocessing rules of
@@ -4299,6 +4303,7 @@ my %by_modkey;   # "DIR\0Module" -> [stanza indices]
 my %lib_by_uid;  # local library uid -> stanza index
 my %lib_by_name; # public or local library name -> stanza index
 my %generated;   # generated module file -> [stanza indices owning it]
+my %alias_module;   # exact .ml-gen implementation -> library stanza index
 my @requires;
 for my $e (@{$ws->[0]}) {
   my ($kind, $v) = pair($e, "dune describe workspace");
@@ -4330,11 +4335,13 @@ for my $e (@{$ws->[0]}) {
   }
   for my $m (items(field($v, "modules"))) {
     my $name = atom(field($m, "name"), "module name");
-    next if $name =~ /__$/;   # alias modules dune generates
-    $st[$i]{units}{lcfirst $name} = 1;
+    $st[$i]{units}{lcfirst $name} = 1 unless $name =~ /__$/;
     for my $key ("impl", "intf") {
       for my $p (items(field($m, $key))) {
         my $rel = atom($p, $key) =~ s{^\Q$ctx\E/}{}r;
+        # LIB__ is evidence of ownership, not another source unit to rank.
+        $alias_module{$rel} = $i if $kind eq "library" && $key eq "impl" && $rel =~ /\.ml-gen$/;
+        next if $name =~ /__$/;
         my ($d) = dir_of($rel);
         # A module file with no source of that name is generated (ocamllex,
         # menhir, a (select) copy, a rule's output): its rule says from what.
@@ -5472,6 +5479,9 @@ if (@scoped) {
           next if !$stubs && @ix && !grep { !$split{$_} } @ix;
           $whole{$_} = 1 for @ix;
           push @why, "a changed rule for $t, which no library here makes" if !@ix && $new_side;
+        } elsif (defined(my $i = $alias_module{$t})) {
+          $whole{$i} = 1 unless $split{$i};
+          push @paths, $t;  # Direct readers of the alias module.
         } elsif ($tb =~ /^(.+?)(?:__)?\.ml(?:-gen)?$/ && $split_lib->($td, $1)) {
           # The alias module dune writes for a wrapped library (`LIB__.ml-gen`, or
           # `LIB.ml-gen` when no module is named after it) names its modules.
