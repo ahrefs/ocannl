@@ -1723,19 +1723,25 @@ POSLEASEGIT
       "rc=$pos_lease_rc oid=$pos_lease_oid expected=$sp_pos_new out=$(cat "$TMP/owed-out")"
   fi
 
-  # The same race with a concurrent deletion can warn once. A fresh prune sees no ref to delete.
+  # A stale lease must leave the other delete in the same push eligible.
+  sp_owed add "$(run_line "$sp_pr101_c1" 'runtest -j 4')"
+  pos_delete_seed_rc=$orc
   pos_delete_rc=0
   (cd "$sp_work" && LC_ALL=C SP_POS_REPLACEMENT= \
     PATH=$sp_pos_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
-    "$BASH" tools/owed-run.sh prune "$sp_pr101_head") >"$TMP/owed-out" 2>&1 || pos_delete_rc=$?
+    "$BASH" tools/owed-run.sh prune "$sp_pr101_head" "$sp_pr101_c1") >"$TMP/owed-out" 2>&1 || pos_delete_rc=$?
   pos_delete_out=$(cat "$TMP/owed-out")
+  pos_other_ref_rc=0
+  git -C "$sp_work" ls-remote --exit-code "$sp_remote" "refs/owed-runs/$sp_pr101_c1" \
+    >/dev/null || pos_other_ref_rc=$?
   sp_owed prune "$sp_pr101_head"
-  if [ "$pos_delete_rc" = 2 ] && grep -qF 'stale info' <<<"$pos_delete_out" &&
+  if [ "$pos_delete_seed_rc" = 0 ] && [ "$pos_delete_rc" = 2 ] && [ "$pos_other_ref_rc" = 2 ] &&
+     grep -qF 'stale info' <<<"$pos_delete_out" &&
      [ "$orc" = 0 ] && grep -qF "no refs/owed-runs/$sp_pr101_head" "$TMP/owed-out"; then
-    report 0 'a concurrent deletion rejects the lease and a fresh prune skips the absent ref'
+    report 0 'a concurrent deletion rejects one lease, permits other deletes, and leaves no ref to retry'
   else
-    report 1 'a concurrent deletion rejects the lease and a fresh prune skips the absent ref' \
-      "race=$pos_delete_rc ($pos_delete_out); retry=$orc ($(cat "$TMP/owed-out"))"
+    report 1 'a concurrent deletion rejects one lease, permits other deletes, and leaves no ref to retry' \
+      "seed=$pos_delete_seed_rc; race=$pos_delete_rc ($pos_delete_out); other ref lookup=$pos_other_ref_rc; retry=$orc ($(cat "$TMP/owed-out"))"
   fi
 fi
 

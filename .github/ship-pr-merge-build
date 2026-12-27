@@ -106,11 +106,9 @@
 # scratch checkout of the merge commit, bounded at 300 s, without changing merge's exit status on
 # warning). Plain prune deletes Git owed-run refs for heads reachable from master, including
 # earlier heads carried in by the merge. The PR-number form handles superseded heads on that PR's
-# GitHub timeline, since the commit-to-PR lookup can lag the merge. Both forms lease every delete
-# against the observed ref OID. Absent refs are skipped at inventory time. Concurrent deletion or
-# replacement can reject a lease, leaving any replacement in place. The hook runs both commands
-# even if the first fails and exits with the last failure. On failure ship-pr prints a command to
-# rerun in a full checkout of the merge commit, where both forms take a fresh inventory.
+# GitHub timeline, since the commit-to-PR lookup can lag the merge. The hook runs both commands
+# even if the first fails and exits with the last failure. See the prune header in
+# tools/owed-run.sh for leased deletes and docs/agent-notes/build-and-test.md for recovery.
 #
 # Trust. The command is this repository's own code, trusted as a developer's build is: the
 # scratch repository is a place to build, not a sandbox. It runs from whatever environment
