@@ -927,3 +927,159 @@ let () =
   let got_nok = interpret_read ~seed:[ (out_nok, [| -1.; -1. |]) ] out_nok o_nok in
   p "control: ienv_narrow_from_cond in-range narrowed program writes cell 0 only"
     (Array.equal Float.equal got_nok [| 1.; -1. |])
+
+(* These loops exercise the compiler's decisions only. The overflowing nests are never run. *)
+let () =
+  let m = Int.max_value in
+  let scatter ~name ~upto =
+    let a = nodes ~dims:[| 8 |] (name ^ "_a") and out = nodes ~dims:[| 8 |] (name ^ "_out") in
+    let i = sym () and j = sym () and k = sym () in
+    (* Solving for the unit-coefficient symbol leaves the outer producer loop to replay. *)
+    let producer = loop ~upto i (loop_n j 2 (set a [| aff [ (2, i); (1, j) ] 0 |] (tag i j))) in
+    let consumer = loop_n k 8 (set out [| iter k |] (get a [| iter k |])) in
+    with_virtualize_settings
+      {
+        (virtualize_settings_snapshot ()) with
+        max_inline_reduction = 2;
+        max_visits = Int.max_value;
+        footprint_materialization = false;
+      }
+      (fun () -> (optimize ~requests:(stored out) ~name (seq (seq (zero a) producer) consumer), a))
+  in
+  let has_replay_cap (opt, a) =
+    Option.equal Ir.Tnode.equal_provenance (rejection_code opt a)
+      (Some Ir.Tnode.Inline_reduction_cap)
+  in
+  claim "an in-range injective scatter is priced above the replay cap"
+    (has_replay_cap (scatter ~name:"crf_scatter_in_range" ~upto:3));
+  claim "an overflowing scatter width falls through the replay cap"
+    (not (has_replay_cap (scatter ~name:"crf_scatter_overflow" ~upto:m)));
+
+  let i = sym () and j = sym () in
+  let coverage ~upto =
+    let range s = if Idx.equal_symbol s i then Some (0, 3) else Some (0, upto) in
+    Ir.Affine.covers_box ~range
+      (Ir.Affine.view ~dims:(Idx.Dims.of_array [| 4 |])
+         (Idx.Index_vec.singleton (aff [ (1, i); (4, j) ] 0)))
+  in
+  claim "a radix product that wraps to four does not cover an axis of four"
+    (not (coverage ~upto:(1 lsl 61)));
+  claim "the four-cell radix in range covers the axis" (coverage ~upto:0);
+  let single_radix ~size ~upto =
+    Ir.Affine.covers_box
+      ~range:(fun _ -> Some (0, upto))
+      (Ir.Affine.view ~dims:(Idx.Dims.of_array [| size |]) (Idx.Index_vec.singleton (iter i)))
+  in
+  (* This raw affine view gives the axis the wrapped size to expose the addition on its own. The
+     checked multiplication by one can still represent that value. *)
+  claim "a wrapped exclusive end cannot prove coverage of a synthetic axis of its wrapped size"
+    (not (single_radix ~size:Int.min_value ~upto:m));
+  claim "the largest representable single radix covers its axis"
+    (single_radix ~size:m ~upto:(m - 1))
+
+let () =
+  let m = Int.max_value in
+  let out = nodes "crf_launch" in
+  let opt = optimize ~requests:(stored out) ~name:"crf_launch" (set out [| fixed 0 |] (c 1.)) in
+  let check ~upto =
+    let i = sym () in
+    let llc = loop ~axis:LL.Workgroup ~upto i (set out [| fixed 0 |] (tick i)) in
+    let limits =
+      { Ir.Backend_intf.no_hardware_limits with max_threads_per_workgroup = Some 1024 }
+    in
+    match
+      Sched.check_hardware_limits_classified ~name:"crf_launch" ~limits
+        ~capabilities:Ir.Backend_intf.no_codegen_capabilities { opt with LL.llc }
+    with
+    | () -> None
+    | exception
+        Ir.Schedule_outcome.Cause_at
+          ( Hardware_limits,
+            Resource_exceeded { resource = Workgroup_threads; requested; limit = Some 1024; _ } ) ->
+        Some requested
+  in
+  claim "a Workgroup width of max_int plus one is refused at the thread limit"
+    (eq_opt (check ~upto:m) (Some m));
+  claim "a Workgroup width of 1024 is accepted at the thread limit"
+    (Option.is_none (check ~upto:1023));
+
+  let nest ~axis uppers =
+    List.fold_right uppers ~init:LL.Noop ~f:(fun upto body -> loop ~axis ~upto (sym ()) body)
+  in
+  let grid_product u v =
+    let llc = nest ~axis:LL.Grid [ u; v; 0; 0 ] in
+    (LL.launch_dims llc).grid.(2)
+  in
+  claim "the folded Grid extent saturates on overflow" (grid_product ((1 lsl 61) - 1) 3 = m);
+  claim "the folded Grid extent multiplies in-range widths" (grid_product 7 3 = 32);
+  let grid_stride u v =
+    let llc = nest ~axis:LL.Grid [ 1; u; v; 0; 0 ] in
+    fst (LL.grid_fold (LL.hardware_axes llc) ~slot:4)
+  in
+  claim "the Grid fold stride saturates on overflow" (grid_stride ((1 lsl 61) - 1) 3 = m);
+  claim "the Grid fold stride multiplies in-range widths" (grid_stride 7 3 = 32);
+  let block_product u v =
+    LL.launch_block_threads (LL.launch_dims (nest ~axis:LL.Workgroup [ u; v ]))
+  in
+  claim "the Workgroup thread product saturates on overflow" (block_product ((1 lsl 61) - 1) 3 = m);
+  claim "the Workgroup thread product multiplies in-range widths" (block_product 7 3 = 32);
+
+  let guards ~upto =
+    let i = sym () in
+    let make upto index = loop ~axis:LL.Workgroup ~upto index LL.Noop in
+    let llc =
+      LL.guard_annotated_extents ~should_guard:(fun _ -> true) (seq (make 7 i) (make upto (sym ())))
+    in
+    match llc with
+    | LL.Seq (LL.For_loop { body = LL.If _; _ }, LL.For_loop { body = LL.Noop; _ }) -> true
+    | _ -> false
+  in
+  claim "the largest upper bound never becomes a negative launch guard" (guards ~upto:m);
+  claim "only the narrower in-range Workgroup gets a launch guard" (guards ~upto:15)
+
+let () =
+  let acc = nodes ~dims:[| 4 |] "crf_first_guard" in
+  let nest ~from_ =
+    let r = sym () and s = sym () and i = sym () in
+    let at = [| iter i |] in
+    loop ~from_ ~upto:(from_ + 1) r
+      (loop ~from_ ~upto:(from_ + 1) s
+         (loop_n i 4 (set acc at (add (get acc at) (add (tag r s) (tick i))))))
+  in
+  claim "overflow of the first-iteration sum keeps the original zero"
+    (Option.is_none (LL.seed_first_write ~tn:acc (nest ~from_:(Int.max_value - 1))));
+  let small = nest ~from_:1 in
+  let seeded = LL.seed_first_write ~tn:acc small in
+  claim "an equal-sized reduction with in-range lower bounds admits the first-iteration guard"
+    (Option.is_some seeded);
+  let run stmt =
+    let memory = interp_memory [ (acc, [| -1.; -2.; -3.; -4. |]) ] in
+    interpret memory stmt;
+    Hashtbl.find_exn memory acc
+  in
+  let reference = run (seq (zero acc) small) in
+  claim "the in-range first-write guard matches the explicitly zeroed accumulator"
+    (Array.equal Float.equal reference [| 74.; 78.; 82.; 86. |]
+    && Option.exists seeded ~f:(fun stmt -> Array.equal Float.equal (run stmt) reference));
+
+  let local = LL.get_scope acc in
+  let reduce ~upto =
+    let i = sym () in
+    loop ~axis:LL.Workgroup_reduce ~upto i (LL.Set_local (local, add (LL.Get_local local) (tick i)))
+  in
+  let sites ~upto = LL.lane_all_reduce_sites ~reassociable:(fun _ -> true) (reduce ~upto) in
+  (* The one candidate must yield an empty result when its width is unrepresentable. *)
+  claim "a Workgroup reduction with an overflowing width has no lane-all-reduce site"
+    (match sites ~upto:Int.max_value with [] -> true | _ -> false);
+  claim "an in-range Workgroup reduction has its lane-all-reduce site"
+    (match sites ~upto:31 with [ { LL.lar_extent = 32; _ } ] -> true | _ -> false);
+  let unlicensed ~upto =
+    LL.outer_local_write_in_hardware_loop
+      ~reassociable:(fun _ -> true)
+      ~active_loop:(fun ~index:_ ~axis ~from_:_ ~to_:_ ~body:_ -> Some axis)
+      (seq (LL.Set_local (local, c 0.)) (reduce ~upto))
+  in
+  claim "a Workgroup reduction with an overflowing width cannot license an outer local write"
+    (Option.is_some (unlicensed ~upto:Int.max_value));
+  claim "an in-range Workgroup reduction licenses its outer local write"
+    (Option.is_none (unlicensed ~upto:31))

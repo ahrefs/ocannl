@@ -2113,3 +2113,33 @@ let () =
   p_all "every phase-table entry is exercised by a row" phase_table ~f:(fun (site, _) ->
       Hash_set.mem exercised site);
   Stdio.printf "%!"
+
+(* Ask the capture check directly through placement: executing this many repetitions is unnecessary,
+   and the inline preference lets the capture check speak before the cost caps. *)
+let () =
+  let m = Int.max_value in
+  let node = node_factory ~first_id:300_970_000 ~dims:[| 4 |] () in
+  let repetition ~name ~upto =
+    let a = node (name ^ "_a") and out = node (name ^ "_out") in
+    let r = sym () and i = sym () and j = sym () in
+    let at = [| iter i |] in
+    let producer = loop ~upto r (loop_n i 4 (set a at (add (get a at) (tick i)))) in
+    let consumer = loop_n j 4 (set out [| iter j |] (get a [| iter j |])) in
+    let ctx =
+      Ir.Low_level.decide_search
+        (Ir.Low_level.empty_optimize_ctx ())
+        [ (a, Ir.Tnode.Search_request.Inline) ]
+    in
+    let opt = optimize_in ~requests:(stored out) ctx ~name (seq (zero a) (seq producer consumer)) in
+    (opt, a)
+  in
+  let opt, a = repetition ~name:"crf_repetition_overflow" ~upto:m in
+  Verdict.claim "an overflowing enclosing repetition is refused at capture"
+    (Option.equal Ir.Tnode.equal_provenance (rejection_code opt a)
+       (Some (Ir.Tnode.Site "147:enclosing-repetition-loop")));
+  let opt, a = repetition ~name:"crf_repetition_twice" ~upto:1 in
+  Verdict.claim "an in-range enclosing repetition is refused at capture"
+    (Option.equal Ir.Tnode.equal_provenance (rejection_code opt a)
+       (Some (Ir.Tnode.Site "147:enclosing-repetition-loop")));
+  let opt, a = repetition ~name:"crf_repetition_once" ~upto:0 in
+  Verdict.claim "a singleton enclosing loop can be inlined" (known_virtual opt a)

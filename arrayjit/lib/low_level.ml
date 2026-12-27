@@ -1887,9 +1887,8 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
        (gh-ocannl-2149), keeping every repetition. Only widths above 1 matter: replaying a
        single-iteration loop once is exact. *)
     List.iter enclosing ~f:(fun (s, (from_, to_)) ->
-        let width = to_ - from_ + 1 in
         if
-          width > 1
+          to_ > from_
           && not
                (Option.exists !at_idcs
                   ~f:(Indexing.Index_vec.exists ~f:(axis_index_mentions_symbol s)))
@@ -6595,6 +6594,10 @@ type hardware_axis_info = {
   ha_extent : int;
 }
 
+(* Launch geometry feeds the device limit checks. An unrepresentable size must stay larger than
+   their limits instead of wrapping back into the accepted range. *)
+let launch_size_product a b = Option.value (Indexing.Checked.Int.mul a b) ~default:Int.max_value
+
 let hardware_axes (llc : t) : hardware_axis_info list =
   List.rev
     (fold_statement_positions ~init:[] llc ~statement:(fun _ acc stmt ->
@@ -6610,7 +6613,7 @@ let hardware_axes (llc : t) : hardware_axis_info list =
                      ha_axis = axis;
                      ha_slot = hardware_depth kind body;
                      ha_from_ = from_;
-                     ha_extent = to_ - from_ + 1;
+                     ha_extent = Option.value (checked_loop_width from_ to_) ~default:Int.max_value;
                    }
                    :: acc)
            | _ -> acc
@@ -6633,17 +6636,18 @@ let launch_dims (llc : t) : launch_dims =
       | `Grid -> if a.ha_slot < 2 then grid.(a.ha_slot) <- max grid.(a.ha_slot) a.ha_extent
       | `Workgroup -> if a.ha_slot < 3 then block.(a.ha_slot) <- max block.(a.ha_slot) a.ha_extent);
   for s = 2 to max_grid_slot do
-    grid.(2) <- grid.(2) * slot_max_extent axes `Grid s
+    grid.(2) <- launch_size_product grid.(2) (slot_max_extent axes `Grid s)
   done;
   { grid; block }
 
-let launch_block_threads (launch : launch_dims) : int = Array.fold launch.block ~init:1 ~f:( * )
+let launch_block_threads (launch : launch_dims) : int =
+  Array.fold launch.block ~init:1 ~f:launch_size_product
 
 let grid_fold (axes : hardware_axis_info list) ~(slot : int) : int * int option =
   assert (slot >= 2);
   let stride = ref 1 in
   for s = 2 to slot - 1 do
-    stride := !stride * slot_max_extent axes `Grid s
+    stride := launch_size_product !stride (slot_max_extent axes `Grid s)
   done;
   let has_higher =
     List.exists axes ~f:(fun a ->
@@ -6683,18 +6687,19 @@ let guard_annotated_extents ~(should_guard : [ `Grid | `Workgroup ] -> bool) (ll
     | For_loop ({ axis; index; to_; body; _ } as fc) -> (
         let body = walk body in
         match hardware_kind_of_axis axis with
-        | Some kind when should_guard kind ->
+        | Some kind when should_guard kind -> (
             let slot = hardware_depth kind body in
             let m = slot_max_extent axes kind slot in
-            if to_ + 1 < m then
-              let cond =
-                Binop
-                  ( Ops.Cmplt,
-                    (Embed_index (Indexing.Iterator index), iprec),
-                    (Constant (Float.of_int (to_ + 1)), iprec) )
-              in
-              For_loop { fc with body = If { cond = (cond, iprec); body } }
-            else For_loop { fc with body }
+            match Indexing.Checked.Int.add to_ 1 with
+            | Some end_ when end_ < m ->
+                let cond =
+                  Binop
+                    ( Ops.Cmplt,
+                      (Embed_index (Indexing.Iterator index), iprec),
+                      (Constant (Float.of_int end_), iprec) )
+                in
+                For_loop { fc with body = If { cond = (cond, iprec); body } }
+            | _ -> For_loop { fc with body })
         | _ -> For_loop { fc with body })
     (* A tile's fallback loops are fresh serial symbols, never annotated. *)
     | Tile_mma _ -> llc
@@ -8428,34 +8433,33 @@ let workgroup_reduce_sites ~(reassociable : Tn.t -> bool) (llc : t) : workgroup_
   let rec walk ~uniform ~warp_uniform llc =
     match llc with
     | For_loop { index; from_; to_; axis; body; _ } -> (
-        let extent = to_ - from_ + 1 in
-        (* The loop's own launch guard ([guard_annotated_extents]) is vacuous with respect to its
-           iteration space; both renderers strip the same shape via [strip_launch_guard]. *)
-        let stmts = strip_launch_guard ~index ~extent body in
-        let site wr_form =
-          sites :=
-            {
-              wr_index = index;
-              wr_from = from_;
-              wr_extent = extent;
-              wr_form;
-              wr_uniform = uniform;
-              wr_warp_uniform = warp_uniform;
-            }
-            :: !sites
-        in
-        let lane_local =
+        let site =
           match axis with
-          | Workgroup_reduce -> lane_all_reduce_local_stmts ~reassociable stmts
+          | Workgroup_reduce ->
+              Option.bind (checked_loop_width from_ to_) ~f:(fun extent ->
+                  (* The loop's own launch guard is vacuous with respect to its iteration space. *)
+                  let stmts = strip_launch_guard ~index ~extent body in
+                  let form =
+                    match lane_all_reduce_local_stmts ~reassociable stmts with
+                    | Some id -> Some (Wr_scope_local id)
+                    | None ->
+                        Option.map (warp_reduce_cell_statement ~index stmts) ~f:(fun tn ->
+                            Wr_cell tn)
+                  in
+                  Option.map form ~f:(fun wr_form ->
+                      {
+                        wr_index = index;
+                        wr_from = from_;
+                        wr_extent = extent;
+                        wr_form;
+                        wr_uniform = uniform;
+                        wr_warp_uniform = warp_uniform;
+                      }))
           | _ -> None
         in
-        let cell =
-          match axis with Workgroup_reduce -> warp_reduce_cell_statement ~index stmts | _ -> None
-        in
-        match (lane_local, cell) with
-        | Some id, _ -> site (Wr_scope_local id)
-        | None, Some tn -> site (Wr_cell tn)
-        | None, None ->
+        match site with
+        | Some site -> sites := site :: !sites
+        | None ->
             let lanes_diverge =
               Option.equal Poly.equal (hardware_kind_of_axis axis) (Some `Workgroup)
             in
@@ -8783,9 +8787,8 @@ let outer_local_write_in_hardware_loop ~(reassociable : Tn.t -> bool)
                             let licensed_id =
                               match effective_axis with
                               | Workgroup_reduce ->
-                                  lane_all_reduce_local ~reassociable ~index
-                                    ~extent:(to_ - from_ + 1)
-                                    body
+                                  Option.bind (checked_loop_width from_ to_) ~f:(fun extent ->
+                                      lane_all_reduce_local ~reassociable ~index ~extent body)
                               | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
                             in
                             Some (index, effective_axis, licensed_id)
@@ -9224,17 +9227,28 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
       (* The first iteration of the loops [syms] repeat a cell over: each at its lower bound, i.e.
          their sum at the sum of the bounds, since none can be below its own. *)
       let first_of syms =
-        let from_ s =
-          Option.value_map ~default:0 ~f:fst (Affine.Loop_chain.find write.Affine.a_loops s)
+        (* [pays] has found every binder. The unit coefficients make each emitted partial sum
+           monotone, so its extrema are at the all-lower and all-upper corners. *)
+        let bounds =
+          List.map syms ~f:(fun s -> (s, Option.value_exn (Affine.Loop_chain.find write.a_loops s)))
         in
-        Binop
-          ( Ops.Cmple,
-            ( Embed_index (Indexing.affine ~symbols:(List.map syms ~f:(fun s -> (1, s))) ~offset:0),
-              iprec ),
-            (Embed_index (Indexing.Fixed_idx (List.sum (module Int) syms ~f:from_)), iprec) )
+        let sum = Indexing.affine ~symbols:(List.map syms ~f:(fun s -> (1, s))) ~offset:0 in
+        let fits corner =
+          let env = List.map bounds ~f:(fun (s, bounds) -> (s, Int64.of_int (corner bounds))) in
+          Option.is_some (eval_axis_index ~prec:iprec ~env sum)
+        in
+        if fits fst && fits snd then
+          Option.map
+            (Indexing.Checked.Int.sum (List.map bounds ~f:(fun (_, (lo, _)) -> lo)))
+            ~f:(fun first ->
+              Binop
+                ( Ops.Cmple,
+                  (Embed_index sum, iprec),
+                  (Embed_index (Indexing.Fixed_idx first), iprec) ))
+        else None
       in
-      let guarded syms ((_, p) as read : scalar_arg) : scalar_arg =
-        (Ternop (Ops.Where, (first_of syms, iprec), (Constant 0., p), read), p)
+      let guarded first ((_, p) as read : scalar_arg) : scalar_arg =
+        (Ternop (Ops.Where, (first, iprec), (Constant 0., p), read), p)
       in
       (* The guard's cost model: a guard over the loops [syms] is evaluated on every one of their
          iterations for every cell, [cells * trips] evaluations, while what it saves is one pass
@@ -9259,7 +9273,10 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
         in
         match (trips, cells) with Some trips, Some cells -> trips <= cells | _ -> false
       in
-      let guarded_rewrite syms = if pays syms then rewrite ~seed:(guarded syms) else None in
+      let first_guard syms = if pays syms then first_of syms else None in
+      let guarded_rewrite syms =
+        Option.bind (first_guard syms) ~f:(fun first -> rewrite ~seed:(guarded first))
+      in
       let writes_tn llc =
         List.exists (affine_accesses llc) ~f:(fun a -> a.Affine.a_write && Tn.equal a.a_tn tn)
       in
@@ -9304,7 +9321,7 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
                 peel_accum_nest ~loop_ranges:bounds ~dominating_guards:guards ~free_of:[ index ]
                   body
               with
-              | Some (tn', idcs, `Update llsc, debug, rebuild) when Tn.equal tn tn' ->
+              | Some (tn', idcs, `Update llsc, debug, rebuild) when Tn.equal tn tn' -> (
                   if not (accum_update_widens ~tn ~idcs llsc) then `Pinned
                   else
                     let inside =
@@ -9316,27 +9333,31 @@ let seed_first_write ~(tn : Tn.t) (stmt : t) : t option =
                       List.filter repeated ~f:(fun s ->
                           not (List.mem inside s ~equal:Indexing.equal_symbol))
                     in
-                    if not (pays outer) then `Unprofitable
-                    else
-                      let p = Lazy.force tn.Tn.storage_prec in
-                      let opening =
-                        if List.is_empty outer then Constant 0.
-                        else fst (guarded outer (Get (tn, idcs), p))
-                      in
-                      let id = get_scope tn in
-                      let update = Set_local (id, subst_accum_read ~tn ~idcs ~id llsc) in
-                      let body =
-                        Seq (Set_local (id, opening), For_loop { r with body = rebuild update })
-                      in
-                      `Scoped
-                        (Set
-                           {
-                             tn;
-                             idcs;
-                             llsc =
-                               Local_scope { id; body; orig_indices = idcs; mint = Schedule_minted };
-                             debug;
-                           })
+                    let opening =
+                      if not (pays outer) then None
+                      else if List.is_empty outer then Some (Constant 0.)
+                      else
+                        Option.map (first_of outer) ~f:(fun first ->
+                            fst (guarded first (Get (tn, idcs), Lazy.force tn.Tn.storage_prec)))
+                    in
+                    match opening with
+                    | None -> `Unprofitable
+                    | Some opening ->
+                        let id = get_scope tn in
+                        let update = Set_local (id, subst_accum_read ~tn ~idcs ~id llsc) in
+                        let body =
+                          Seq (Set_local (id, opening), For_loop { r with body = rebuild update })
+                        in
+                        `Scoped
+                          (Set
+                             {
+                               tn;
+                               idcs;
+                               llsc =
+                                 Local_scope
+                                   { id; body; orig_indices = idcs; mint = Schedule_minted };
+                               debug;
+                             }))
               | _ -> `Refused)
         | Scan_loop ({ index; from_; to_; body; _ } as r) ->
             under
@@ -10124,14 +10145,20 @@ let affine_replay_cap_query ~static_indices ~live_accesses (accesses : Tn.t Affi
     List.compare Affine.compare_path_comp a.a_path b.a_path < 0
   in
   let price ~cap ~reads tn (write : _ Affine.access) =
-    let range s =
-      match Affine.Loop_chain.find write.a_loops s with Some (lo, hi) -> hi - lo + 1 | None -> 1
+    let loops = Affine.Loop_chain.to_alist write.a_loops in
+    let widths =
+      Option.all
+        (List.map loops ~f:(fun (s, (lo, hi)) ->
+             Option.map (checked_loop_width lo hi) ~f:(fun width -> (s, width))))
     in
-    Indexing.Index_vec.affine_injective ~symbol_range:range write.a_map
+    Option.exists widths ~f:(fun widths ->
+        let symbol_range s =
+          List.Assoc.find widths s ~equal:Indexing.equal_symbol |> Option.value ~default:1
+        in
+        Indexing.Index_vec.affine_injective ~symbol_range write.a_map)
     &&
     let body =
-      List.fold_right
-        (Affine.Loop_chain.to_alist write.a_loops)
+      List.fold_right loops
         ~init:(Set { tn; idcs = write.a_map; llsc = Constant 1.; debug = "" })
         ~f:(fun (index, (from_, to_)) body -> For_loop { index; from_; to_; body; axis = Serial })
     in

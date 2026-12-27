@@ -692,7 +692,7 @@ let covers_box ~range (coords : coord array) : bool =
       used := s :: !used;
       true)
   in
-  let extent_of s = match range s with Some (0, hi) -> Some (hi + 1) | _ -> None in
+  let extent_of s = match range s with Some (0, hi) -> Idx.Checked.Int.add hi 1 | _ -> None in
   Array.for_all coords ~f:(function
     | Unknown _ -> false
     | Known { size; terms; offset; _ } ->
@@ -701,9 +701,11 @@ let covers_box ~range (coords : coord array) : bool =
         let sorted = List.sort terms ~compare:(fun (c1, _) (c2, _) -> Int.compare c1 c2) in
         let rec radix r = function
           | [] -> r = size
-          | (c, s) :: tl -> (
+          | (c, s) :: tl ->
               c = r && fresh s
-              && match extent_of s with Some e -> radix (r * e) tl | None -> false)
+              &&
+              let next = Option.bind (extent_of s) ~f:(Idx.Checked.Int.mul r) in
+              Option.exists next ~f:(fun r -> radix r tl)
         in
         radix 1 sorted)
 
