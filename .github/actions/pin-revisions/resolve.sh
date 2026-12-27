@@ -61,7 +61,10 @@ definition_packages=()
 project_packages=
 while IFS= read -r package; do
   name=${package%%.*}
-  if printf '%s\n' "$package_names" | grep -qxF -- "$name"; then
+  # A here-string, not a pipe: `grep -q` exits at its match, and under pipefail
+  # a `printf` still writing the later names dies of SIGPIPE, which read as "not
+  # a project package" (gh-ocannl-3122).
+  if grep -qxF -- "$name" <<<"$package_names"; then
     project_packages="$project_packages $name"
   else
     definition_packages+=("$package")
