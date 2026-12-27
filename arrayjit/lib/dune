@@ -142,6 +142,7 @@
   ll_queries
   ll_accum
   ll_parallel
+  ll_scope
   low_level
   lowered_nests
   rewrite_kit
