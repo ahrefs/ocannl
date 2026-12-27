@@ -562,19 +562,19 @@ let () =
           let refused source =
             match run source with exception Row.Shape_error (msg, _) -> Some msg | _ -> None
           in
-          let check source blocks =
+          let check source blocks clause =
             let msg = refused source in
-            pf "%s: %s cannot serve nine cells" name blocks (Option.is_some msg);
             let has substring = Option.exists msg ~f:(String.is_substring ~substring) in
+            pf "%s: %s cannot serve nine cells" name blocks (has clause);
             pf "%s: names the shared %s, demand and remedies" name blocks
-              (has "same blocks" && has "shared counter" && has blocks && has "9 cells"
+              (has "same blocks" && has "shared counter" && has blocks && has "9 cells (3 blocks)"
              && has "separate bits" && has "match the block counts" && has "same size and precision"
               )
           in
-          check `Shared "1 block";
+          check `Shared "1 block" "no total in 1..4 is a multiple of 9";
           (* Equal sizes alone do not suffice: nine doubles take five blocks. With all rows open an
              extra axis can fit them. *)
-          if not all_rows_open then check `Double "5 blocks";
+          if not all_rows_open then check `Double "5 blocks" "slack window failed";
           pf "%s: stated count keeps the range diagnostic" name
             (Option.exists (refused `Stated) ~f:(fun msg ->
                  String.is_prefix msg

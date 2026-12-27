@@ -3077,30 +3077,34 @@ let packed_range ~coeff ~blocks ~denom =
 
 (* Only a full window identifies the draw's cell demand: division may already have consumed axes.
    Never force a coefficient for a diagnostic. *)
-let explain_draw_range draw numerator cells message =
+let explain_draw_range ~partial draw numerator cells message =
   match (draw, numerator) with
   | Some (blocks, coeff), Range_elems _
     when Utils.is_safe_val coeff
+         && Utils.safe_force coeff > 0
          && equal_total_elems numerator
               (packed_range ~coeff:(Utils.safe_force coeff) ~blocks ~denom:1) ->
-      let noun = if blocks = 1 then "block" else "blocks" in
+      let count n = Int.to_string n ^ if n = 1 then " block" else " blocks" in
+      let settled = count blocks in
+      let needed = count (1 + ((cells - 1) / Utils.safe_force coeff)) in
       let cell = if cells = 1 then "cell" else "cells" in
+      let minimum = if partial then "at least " else "" in
       [%string
         "Two draws take their bits from the same blocks. The shared counter is fixed at \
-         %{blocks#Int} %{noun}. This draw needs %{cells#Int} %{cell}. Use separate bits or match \
-         the block counts (for example, use the same size and precision). (%{message})"]
+         %{settled}. This draw needs %{minimum}%{cells#Int} %{cell} (%{needed}). Use separate bits \
+         or match the block counts (for example, use the same size and precision). (%{message})"]
   | _ -> message
 
-let draw_peer env v =
-  match Map.find env.draw_counters v with
+let draw_peer env vars =
+  match List.find_map vars ~f:(Map.find env.draw_counters) with
   | None -> None
   | Some (counter, coeff) -> (
       match Map.find env.counter_sources counter with
-      | Some rows when not (List.mem rows v ~equal:equal_row_var) ->
+      | Some rows when not (List.exists vars ~f:(List.mem rows ~equal:equal_row_var)) ->
           Option.map (get_dim_val env counter) ~f:(fun blocks -> (blocks, coeff))
       | _ -> None)
 
-let total_elems_divide ?draw t d =
+let total_elems_divide ?draw ?(partial = false) t d =
   if d <= 0 then raise @@ Shape_error ([%string "Division by non-positive number: %{d#Int}"], [])
   else
     match t with
@@ -3114,7 +3118,7 @@ let total_elems_divide ?draw t d =
         if lo' > hi' then
           raise
           @@ Shape_error
-               ( explain_draw_range draw t d
+               ( explain_draw_range ~partial draw t d
                    [%string
                      "Total_elems range constraint: no total in %{lo#Int}..%{hi#Int} is a multiple \
                       of %{d#Int}"],
@@ -3690,7 +3694,7 @@ let reduce_row_constraint ?draw (constr : row_constraint) ~(beg_dims : dim list)
       (* The consumed variables join [divided_by] even when they are already there: it is a
          multiset, so for [n / w] over [w, ..r..] the rest holds [n / (w * w)] (gh-ocannl-2034). *)
       let draw = if List.is_empty vars && List.is_empty divided_by then draw else None in
-      let numerator = total_elems_divide ?draw numerator d in
+      let numerator = total_elems_divide ?draw ~partial:true numerator d in
       if total_elems_known_zero numerator then
         raise
         @@ Shape_error
@@ -4323,7 +4327,7 @@ let%track5_sexp apply_row_constraint ?draw ?(candidate = fun env v -> find_row e
     let r_subst, constr = normalize_evicted_row_constraint stage env r_subst constr in
     let r : row = (r_subst :> row) in
     let reduce constr ~beg_dims ~dims =
-      try reduce_row_constraint constr ~beg_dims ~dims
+      try reduce_row_constraint ?draw constr ~beg_dims ~dims
       with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r ] :: trace)
     in
     let constr, env, row_state =
@@ -4480,7 +4484,7 @@ let%track5_sexp apply_row_constraint ?draw ?(candidate = fun env v -> find_row e
                 let size = if hi < 1 then "big" else "small" in
                 raise
                 @@ Shape_error
-                     ( explain_draw_range draw range d
+                     ( explain_draw_range ~partial:false draw range d
                          ("apply_row_constraint: Total_elems slack window failed, shape is too "
                         ^ size),
                        [ Row_mismatch [ r ] ] )
@@ -6006,7 +6010,7 @@ let%debug5_sexp record_row_solution ~(stage : stage) origin ~(rows : row list) (
             | _ -> emit glb);
         let extras, env =
           Env_result.to_pair
-            (apply_row_constraint ?draw:(draw_peer env v) stage origin value_subst constr env)
+            (apply_row_constraint ?draw:(draw_peer env [ v ]) stage origin value_subst constr env)
         in
         ineqs := extras @ !ineqs;
         let _bound_elim_ineqs : constraint_ list = !ineqs in
@@ -9885,13 +9889,14 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~held_bounds ~pac
         (if is_stage3_up stage then
            let draw =
              if is_range_total constr && not (Map.is_empty env.counter_sources) then
-               List.find_map (row_group_to_list rows) ~f:(fun r ->
-                   match r.bcast with Row_var v -> draw_peer env v | _ -> None)
+               draw_peer env (snd (constraint_vars ineq))
              else None
            in
            eliminate_rows_constraint ?draw ~held_caps ~packed_groups ~deferred_dims ~no_glb_default
              stage origin ~glb:None substituted_rows constr env
          else
+           (* The shared-counter explanation concerns use-site closing. Early fixed shapes can
+              instead conflict directly on the two counter equations. *)
            apply_rows_constraint ~candidate:(sizing_entry ~held_caps) ~stage origin substituted_rows
              constr env)
   | Terminal_dim (is_param, d, origin) ->
