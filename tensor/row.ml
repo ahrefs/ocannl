@@ -9032,14 +9032,12 @@ let indexed_totals ?(closes_empty = fun _ -> false) env totals =
 
 (* A range sizes only an operand of the indexed axis. A result outside the operand chain may follow
    it, but any independent demand on that branch vetoes the guess. *)
-let indexed_extent ?held env totals v d_min =
-  if List.is_empty totals then d_min
+let indexed_extent ?held env ?(operands_of = opnd_closure dim_param_ops env) totals v d_min =
+  let component = if List.is_empty totals then dim_var_set_empty else bound_component env [ v ] in
+  let touching = List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem component)) in
+  if List.is_empty touching then d_min
   else
-    let operands = opnd_closure dim_param_ops env v in
-    let component = bound_component env [ v ] in
-    let touching =
-      List.filter totals ~f:(fun (vars, _) -> Set.exists vars ~f:(Set.mem component))
-    in
+    let operands = operands_of v in
     let can_extend = Option.exists held ~f:(fun held -> Set.are_disjoint component held) in
     let supplied_by operands =
       List.for_all touching ~f:(fun (vars, _) -> Set.is_subset vars ~of_:operands)
@@ -9059,9 +9057,7 @@ let indexed_extent ?held env totals v d_min =
              match (constr, find_dim env.dim_env v) with
              | ( At_least_dim { d_min = n; sites = [ a ] },
                  Some (Bounds_dim { constr = At_least_dim { sites = [ b ]; _ }; _ }) ) ->
-                 n = d_min
-                 && compare_fixed_index_site a b = 0
-                 && supplied_by (opnd_closure dim_param_ops env w)
+                 n = d_min && compare_fixed_index_site a b = 0 && supplied_by (operands_of w)
              | _ -> false)
       | _ -> false
     in
@@ -9625,6 +9621,12 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
         | _ -> [])
       |> bound_component env
     in
+    (* A propagated minimum can make every reader inspect every other reader. They all see this same
+       environment until we submit the fixed equations. *)
+    let closures = Hashtbl.create (module Dim_var) in
+    let operands_of v =
+      Hashtbl.find_or_add closures v ~default:(fun () -> opnd_closure dim_param_ops env v)
+    in
     let dependencies = lazy (indexed_dependencies env ineqs) in
     let totals =
       lazy
@@ -9640,7 +9642,10 @@ let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list
               let d =
                 match Lazy.force totals with
                 | [] -> d_min
-                | totals -> indexed_extent ~held:(fst (Lazy.force dependencies)) env totals v d_min
+                | totals ->
+                    indexed_extent
+                      ~held:(fst (Lazy.force dependencies))
+                      env ~operands_of totals v d_min
               in
               if d <= 1 then None
               else Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d (); origin })
