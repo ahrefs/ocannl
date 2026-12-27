@@ -165,21 +165,31 @@ let test_conv2d_stride_without_padding_backprop () =
   printf "\nTesting backprop for conv2d with stride=2 and use_padding=false...\n%!";
   Tensor.unsafe_reinitialize ();
 
-  (* Create a 9x9 input with 1 channel - sized for stride=2, kernel=3 without padding. For
-     no-padding conv: (input - kernel) must be divisible by stride. (9 - 3) = 6, 6 % 2 = 0 ✓ Output
-     size: (9 - 3) / 2 + 1 = 4, so 4x4 output. *)
-  let input = TDSL.range_of_shape ~output_dims:[ 9; 9; 1 ] () in
+  let input_size = 9 and stride = 2 and kernel_size = 3 and out_channels = 4 in
+  let output_size = ((input_size - kernel_size) / stride) + 1 in
+  let input = TDSL.range_of_shape ~output_dims:[ input_size; input_size; 1 ] () in
 
-  (* Apply conv2d with kernel_size=3, stride=2, use_padding=false, out_channels=4 *)
   let%op output =
-    conv2d ~label:[ "test_conv" ] ~kernel_size:3 ~stride:2 ~use_padding:false ~out_channels:4 ()
-      input
+    conv2d ~label:[ "test_conv" ] ~kernel_size ~stride ~use_padding:false ~out_channels () input
   in
   (* Sum to scalar for backprop *)
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  ignore (Train.update_once ~output_cd_file:false ctx loss);
+  let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).grad in
+  let param_grad name =
+    Test_utils.Node_lookup.find_by_component_exn (Set.to_list output.params)
+      ~tnode:(fun t -> t.Tensor.value)
+      name
+    |> grad_of
+  in
+  let bias_grad = param_grad "bias" and kernel_grad = param_grad "kernel" in
+  let loss_grad = grad_of loss in
+  let requests =
+    List.concat_map [ loss_grad; input.value; bias_grad; kernel_grad ] ~f:(fun node ->
+        [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+  in
+  let ctx = Train.update_once ~requests ~output_cd_file:false ctx loss in
 
   printf "Input shape: 9x9x1\n%!";
   printf "Kernel size: 3x3\n%!";
@@ -187,8 +197,35 @@ let test_conv2d_stride_without_padding_backprop () =
   printf "use_padding: false\n%!";
   printf "out_channels: 4\n%!";
   printf "Expected output shape: 4x4 ((9-3)/2 + 1)\n%!";
-  printf "Backprop completed successfully!\n%!";
-  Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx loss
+  eprintf "Unpadded convolution loss %.9g (not part of the golden)\n%!"
+    (Context.get_value ctx loss.value [| 0 |]);
+  printf "Loss gradient: %s\n%!" (Float.to_string (Context.get_value ctx loss_grad [| 0 |]));
+
+  let input_values = Context.get_values ctx input.value in
+  (* Each output contributes 1 to its bias and the corresponding input cell to its kernel gradient.
+     Kernel storage orders output channels before the input axes kh, kw and ic. *)
+  let expected_at_offset kh kw =
+    let total = ref 0. in
+    for oh = 0 to output_size - 1 do
+      for ow = 0 to output_size - 1 do
+        let row = (stride * oh) + kh and col = (stride * ow) + kw in
+        total := !total +. input_values.((row * input_size) + col)
+      done
+    done;
+    !total
+  in
+  let expected_channel =
+    List.init kernel_size ~f:(fun kh -> Array.init kernel_size ~f:(expected_at_offset kh))
+    |> Array.concat
+  in
+  let expected_kernel = Array.concat (List.init out_channels ~f:(fun _ -> expected_channel)) in
+  let expected_bias = Array.create ~len:out_channels (Float.of_int (output_size * output_size)) in
+  Verdict.p_all2 "unpadded convolution bias gradient counts every output position"
+    (Context.get_values ctx bias_grad)
+    expected_bias ~f:Float.equal;
+  Verdict.p_all2 "unpadded convolution kernel gradient sums strided input cells"
+    (Context.get_values ctx kernel_grad)
+    expected_kernel ~f:Float.equal
 
 let () =
   test_conv2d_padding_preserves_dims ();

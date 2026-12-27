@@ -78,6 +78,11 @@ let test_tropical_kernel_forward () =
   Train.printf ~here:[%here] ~with_code:false ~with_grad:false ctx output;
   printf "\n%!"
 
+let check_values ctx label node expected =
+  (* An unrun context has no result to compare. Report it under the same value claim. *)
+  let actual = if Context.is_initialized ctx node then Context.get_values ctx node else [||] in
+  Verdict.p_all2 label actual expected ~f:Float.equal
+
 (** Test tropical conv with learnable kernel - backprop.
 
     This is the key test: verifies that gradients flow correctly to both input and kernel.
@@ -118,19 +123,15 @@ let test_tropical_kernel_backprop_zero_kernel () =
   let%op output = tropical_conv2d () input kernel in
   let%op loss = output ++ "...|... => |->0" in
 
-  let ctx = Context.auto () in
+  let initial_ctx = Context.auto () in
   let input_grad = (Option.value_exn ~here:[%here] input.diff).grad in
   let kernel_grad = (Option.value_exn ~here:[%here] kernel.diff).grad in
-  ignore
-    (Train.update_once
-       ~requests:
-         [
-           (input_grad, Materialize);
-           (input_grad, Observe);
-           (kernel_grad, Materialize);
-           (kernel_grad, Observe);
-         ]
-       ~output_cd_file:false ctx loss);
+  let loss_grad = (Option.value_exn ~here:[%here] loss.diff).grad in
+  let requests =
+    List.concat_map [ loss_grad; input.value; input_grad; kernel.value; kernel_grad ]
+      ~f:(fun node -> [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+  in
+  let ctx = Train.update_once ~requests ~output_cd_file:false initial_ctx loss in
 
   printf "Input shape: 4x4x1\n%!";
   printf "Kernel shape: 2x2 (all zeros)\n%!";
@@ -144,6 +145,11 @@ let test_tropical_kernel_backprop_zero_kernel () =
   Train.printf ~here:[%here] ~with_code:false ctx loss;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx input;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx kernel;
+  check_values ctx "zero kernel loss is 30" loss.value [| 30. |];
+  check_values ctx "zero kernel input gradient selects each window maximum" input_grad
+    [| 1.; 0.; 0.; 0.; 0.; 0.; 0.; 1.; 0.; 1.; 0.; 0.; 0.; 0.; 1.; 0. |];
+  check_values ctx "zero kernel gradient counts one win per position" kernel_grad
+    [| 1.; 1.; 1.; 1. |];
   printf "\n%!"
 
 (** Test tropical conv backprop with non-zero kernel that affects argmax.
@@ -186,16 +192,12 @@ let test_tropical_kernel_backprop_nonzero_kernel () =
   let ctx = Context.auto () in
   let input_grad = (Option.value_exn ~here:[%here] input.diff).grad in
   let kernel_grad = (Option.value_exn ~here:[%here] kernel.diff).grad in
-  ignore
-    (Train.update_once
-       ~requests:
-         [
-           (input_grad, Materialize);
-           (input_grad, Observe);
-           (kernel_grad, Materialize);
-           (kernel_grad, Observe);
-         ]
-       ~output_cd_file:false ctx loss);
+  let loss_grad = (Option.value_exn ~here:[%here] loss.diff).grad in
+  let requests =
+    List.concat_map [ loss_grad; input.value; input_grad; kernel.value; kernel_grad ]
+      ~f:(fun node -> [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+  in
+  let ctx = Train.update_once ~requests ~output_cd_file:false ctx loss in
 
   printf "Input shape: 4x4x1 (all 1s)\n%!";
   printf "Kernel shape: 2x2 ([[0,0],[0,10]])\n%!";
@@ -211,6 +213,11 @@ let test_tropical_kernel_backprop_nonzero_kernel () =
   Train.printf ~here:[%here] ~with_code:false ctx loss;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx input;
   Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx kernel;
+  check_values ctx "nonzero kernel loss is 44" loss.value [| 44. |];
+  check_values ctx "nonzero kernel input gradient selects bottom right of each window" input_grad
+    [| 0.; 0.; 0.; 0.; 0.; 1.; 0.; 1.; 0.; 0.; 0.; 0.; 0.; 1.; 0.; 1. |];
+  check_values ctx "nonzero kernel gradient counts four wins at bottom right" kernel_grad
+    [| 0.; 0.; 0.; 4. |];
   printf "\n%!"
 
 let () =
