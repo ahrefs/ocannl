@@ -4340,19 +4340,20 @@ module Make (D : Driver) = struct
     Option.map (fst st.pool.best_so_far) ~f:(fun c -> c.digest_after)
 
   let budget_allows (env : search_env) (st : search_state) ~what ~floor =
-    budget_allows_state ~cfg:env.cfg ~inst:env.inst st.control st.timings ~what ~floor
+    Search_state_parts.budget_allows_state ~cfg:env.cfg ~inst:env.inst st.control st.timings ~what
+      ~floor
 
   let budget_floor (env : search_env) spec =
     is_budget_floor ~default_candidate_label:env.default_candidate_label spec
 
   let budget_stop (env : search_env) (st : search_state) spec =
-    budget_stop_state ~cfg:env.cfg ~inst:env.inst
+    Search_state_parts.budget_stop_state ~cfg:env.cfg ~inst:env.inst
       ~default_candidate_label:env.default_candidate_label st.control st.timings spec
 
   let progress_phase_begin (env : search_env) (st : search_state) phase total =
-    progress_phase_begin_state ~inst:env.inst ~digests:st.digests ~timings:st.timings
-      ~control:st.control ~best_digest:(best_so_far_digest st) ~best_ms:(snd st.pool.best_so_far)
-      phase total
+    Search_state_parts.progress_phase_begin_state ~inst:env.inst ~digests:st.digests
+      ~timings:st.timings ~control:st.control ~best_digest:(best_so_far_digest st)
+      ~best_ms:(snd st.pool.best_so_far) phase total
 
   let check_abandon (env : search_env) (st : search_state) =
     check_abandon_state ~abandon:env.abandon ~cfg:env.cfg st.control st.timings
