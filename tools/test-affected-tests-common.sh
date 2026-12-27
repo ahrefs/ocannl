@@ -322,6 +322,33 @@ harness_leg() { # NAME
 }
 
 out=$TMP/out err=$TMP/err
+# Isolate the extra tests from the shared fixture's alias counts and ranking.
+generated_targets() {
+  mkdir -p "$repo/owners" || exit 2
+  cat >"$repo/owners/dune" <<'DUNE'
+(library (name common) (modules common))
+(test (name foo) (modules foo) (libraries common))
+(test (name foo_bar) (modules foo_bar) (libraries common))
+(executable (name make_data) (modules make_data))
+(rule (target foo_bar_data) (action (with-stdout-to %{target} (run %{exe:make_data.exe}))))
+(executable (name emit) (modules emit))
+(rule (target payload.js) (action (with-stdout-to %{target} (run %{exe:emit.exe}))))
+(rule (target payload.ml-gen) (action (with-stdout-to %{target} (run %{exe:emit.exe}))))
+(rule (target payload.o) (action (with-stdout-to %{target} (run %{exe:emit.exe}))))
+(test (name read_obj) (modules read_obj) (deps payload.o))
+(test (name read_js) (modules read_js) (deps payload.js))
+(test (name read_ml) (modules read_ml) (deps payload.ml-gen))
+(library (name native) (modules native) (foreign_stubs (language c) (names native_c)))
+(test (name read_stub) (modules read_stub) (libraries native) (deps native_c.o))
+DUNE
+  for f in common foo make_data emit read_js read_ml read_obj native read_stub; do
+    : >"$repo/owners/$f.ml"
+  done
+  printf 'let on_gpu = false\nlet () = if on_gpu then print_endline "gpu"\n' >"$repo/owners/foo_bar.ml"
+  : >"$repo/owners/native_c.c"
+  for f in foo foo_bar read_js read_ml read_obj read_stub; do : >"$repo/owners/$f.expected"; done
+}
+
 affected() { # ARGS... -> $out, $err, $rc
   rc=0
   (cd "$TMP" && harness_dune_colour "$repo/tools/affected-tests.sh" "$@") >"$out" 2>"$err" || rc=$?

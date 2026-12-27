@@ -10,6 +10,48 @@
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 unset OCANNL_TOOL_AFFECTED_PROBE
 
+if harness_leg 'generated targets with probe'; then
+  generated_targets
+  affected --files owners/foo_bar.ml
+  expect 'the probe keeps sibling test outputs separate' 0 @owners/runtest-foo_bar
+  affected --files owners/make_data.ml
+  expect 'the probe ignores an unconsumed underscore target' 0
+  affected --gpu-gated --files owners/common.ml
+  expect 'only the longer test has GPU evidence among both users' 0 @owners/runtest-foo_bar
+  affected --files owners/emit.ml
+  expect 'the probe follows .js, .ml-gen and user-made .o inputs' 0 @owners/runtest-read_js @owners/runtest-read_ml @owners/runtest-read_obj
+  cat >>"$repo/owners/dune" <<'DUNE'
+(executable (name make_marker) (modules make_marker))
+(rule
+ ; ocannl-backend: cuda -- GPU-only producer
+ (target marked.data)
+ (action (with-stdout-to %{target} (run %{exe:make_marker.exe}))))
+(test (name marked) (modules marked) (deps marked.data))
+(test (name globbed) (modules globbed) (deps (glob_files foo_bar_*)))
+DUNE
+  for f in marked globbed make_marker; do : >"$repo/owners/$f.ml"; done
+  affected --gpu-gated --files owners/make_marker.ml
+  expect 'a producer marker belongs to the test whose output rule reads it' 0 @owners/runtest-marked
+  affected --files owners/make_data.ml
+  expect 'a glob reaches the producer through its actual consumer' 0 @owners/runtest-globbed
+  affected --files t4/pre.ml
+  expect 'the probe follows the diff of UNIT_actual.ml only for its variant' 0 @t4/runtest-t_gate-pre
+fi
+
+if harness_leg 'generated target edits'; then
+  generated_targets
+  cp "$repo/owners/dune" "$TMP/owner-rules" || exit 2
+  printf '(rule (target foo_bar.log) (action (with-stdout-to %%{target} (echo x))))\n' >>"$repo/owners/dune"
+  git_q add owners && git_q commit -qm 'generated test targets' || exit 2
+  cp "$TMP/owner-rules" "$repo/owners/dune" || exit 2
+  affected HEAD
+  expect 'a removed target belongs to the longer test in the old listing' 0 @owners/runtest-foo_bar
+  git_q commit -qam 'remove log' || exit 2
+  sed '/target payload[.]js/s/(run %{exe:emit.exe})/(echo x)/' "$TMP/owner-rules" >"$repo/owners/dune"
+  affected HEAD
+  expect 'a changed user rule for .js reaches its reader alone' 0 @owners/runtest-read_js
+fi
+
 if harness_leg 'GPU-gated reach'; then
   repo=$TMP/gpu-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/tests"
@@ -192,7 +234,12 @@ DUNE
  test
  (name declared)
  (modules declared)
+ (deps table.data)
  (libraries gpu_core other_core))
+(rule
+ ; ocannl-backend: none -- this pin describes the table writer alone
+ (target table.data)
+ (action (with-stdout-to %{target} (echo x))))
 (test
  (name undeclared)
  (modules undeclared)
