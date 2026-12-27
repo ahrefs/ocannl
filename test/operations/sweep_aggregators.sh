@@ -247,12 +247,12 @@ unver_only_out=$("$streaks" --min-streak 2 \
 unver_only_rc=$?
 set -e
 [ "$unit_only_rc" -eq 1 ]
-grep -qxF 'result: ALERT -- 1 streak(s) reached 2 consecutive sweeps' <<<"$unit_only_out"
+grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 1 streak(s) reached 2 consecutive sweeps' <<<"$unit_only_out"
 grep -qxF 'STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/metal (1 of 1 bypassed, 0 checked)' \
   <<<"$unit_only_out"
 absent 'UNVERIFIED' <<<"$unit_only_out"
 [ "$unver_only_rc" -eq 1 ]
-grep -qxF 'result: ALERT -- 1 streak(s) reached 2 consecutive sweeps' <<<"$unver_only_out"
+grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 1 streak(s) reached 2 consecutive sweeps' <<<"$unver_only_out"
 grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): verdict_skip_probe.exe: timing bound (median < 2x) (m4-max/cc 1 of 1, m4-max/metal 1 of 1)' \
   <<<"$unver_only_out"
 absent 'unit at 100% bypass' <<<"$unver_only_out"
@@ -263,13 +263,13 @@ absent 'unit at 100% bypass' <<<"$unver_only_out"
   --bypass-report "$tmp/streaks/bypass-hit-1.txt" \
   --bypass-report "$tmp/streaks/bypass-rounded-100.txt" \
   --bypass-report "$tmp/streaks/bypass-hit-2.txt" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 # - Intervening CLEAR breaks both unit-100% and UNVERIFIED streaks.
 "$streaks" --min-streak 2 \
   --bypass-report "$tmp/streaks/bypass-hit-1.txt" \
   --bypass-report "$tmp/streaks/bypass-clear.txt" \
   --bypass-report "$tmp/streaks/bypass-hit-2.txt" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 # - Intervening no-hatched-reached is inconclusive: preserves streak without incrementing.
 set +e
 bypass_gap=$("$streaks" --min-streak 2 \
@@ -288,7 +288,7 @@ grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): verdict_ski
   --bypass-report "$tmp/streaks/bypass-hit-1.txt" \
   --bypass-report "$tmp/streaks/bypass-hit-2.txt" \
   --bypass-report "$tmp/streaks/bypass-none.txt" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 # - Skip resets & partial rules:
 #   PASS breaks box streak; partial(CLEAR on box) ALSO breaks box streak because a completed box evaluated it.
 set +e
@@ -326,13 +326,13 @@ cp "$tmp/streaks/skip-partial-both.txt" "$tmp/streaks/skip-partial-both-2.txt"
 "$streaks" --min-streak 2 \
   --skip-report "$tmp/streaks/skip-partial-both.txt" \
   --skip-report "$tmp/streaks/skip-partial-both-2.txt" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 #   Trailing partial(POTENTIAL) on both dimensions does not alert.
 "$streaks" --min-streak 2 \
   --skip-report "$tmp/streaks/skip-fail-1.txt" \
   --skip-report "$tmp/streaks/skip-fail-2.txt" \
   --skip-report "$tmp/streaks/skip-partial-both.txt" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 #   Legacy pre-environment skip report accepted; backend dimension still participates.
 set +e
 legacy_out=$("$streaks" --min-streak 2 \
@@ -438,7 +438,7 @@ set -e
 grep -q '^sweep-streaks: malformed historical bypass report ' "$tmp/streaks/hist-err.err"
 grep -qxF 'bypass reports: 1' "$tmp/streaks/hist-err.out"
 grep -qxF 'malformed historical reports: 1' "$tmp/streaks/hist-err.out"
-grep -qxF 'result: CLEAR WITH WARNINGS -- no streak reached 3 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
+grep -qxF 'result: CLEAR WITH WARNINGS FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
   "$tmp/streaks/hist-err.out"
 grep -q '^WARNING: malformed history .*20261124T050000Z-bypass-rates.txt (line 1: unexpected line before units)$' \
   "$tmp/streaks/hist-err.out"
@@ -583,7 +583,7 @@ grep -qxF "$(printf 'evaluated\tcheck.exe\tsame claim\t2')" "$tmp/streaks/tsv/sk
 "$streaks" --min-streak 2 \
   --skip-report "$tmp/streaks/tsv/skip-eval-1.tsv" \
   --skip-report "$tmp/streaks/tsv/skip-eval-2.tsv" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 
 hatch_paren_checked=$'OCANNL_TOOL_VERDICT_CHECKED\tqueued window contended\tfixture.exe\ttiming bound (median < 2x)'
 hatched_records "$tmp/streaks/b-cc-paren-checked.records" "$hatch_paren_checked"
@@ -637,7 +637,7 @@ tsv_unreached_out=$("$streaks" --min-streak 2 \
 tsv_unreached_rc=$?
 set -e
 [ "$tsv_unreached_rc" -eq 1 ]
-grep -qxF 'result: ALERT -- 1 streak(s) reached 2 consecutive sweeps' <<<"$tsv_unreached_out"
+grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 1 streak(s) reached 2 consecutive sweeps' <<<"$tsv_unreached_out"
 grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): verdict_skip_probe.exe: timing bound (median < 2x) (m4-max/cc 1 of 1, m4-max/metal 1 of 1)' \
   <<<"$tsv_unreached_out"
 # Negative control: the legacy .txt reports for the same 3 runs clear on
@@ -646,13 +646,13 @@ grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): verdict_ski
   --bypass-report "$tmp/streaks/tsv/bypass-unver-1.txt" \
   --bypass-report "$tmp/streaks/tsv/bypass-unreached.txt" \
   --bypass-report "$tmp/streaks/tsv/bypass-unver-2.txt" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 # 2) 0%-bypass checked night (b=0, c=1 for that claim) clears the streak.
 "$streaks" --min-streak 2 \
   --bypass-report "$tmp/streaks/tsv/bypass-unver-1.tsv" \
   --bypass-report "$tmp/streaks/tsv/bypass-zero-checked.tsv" \
   --bypass-report "$tmp/streaks/tsv/bypass-unver-2.tsv" \
-  | grep -qxF 'result: CLEAR -- no streak reached 2 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps'
 
 # All 4 streak dimensions and skip partial/reset rules via TSV summaries.
 set +e
@@ -727,7 +727,7 @@ for i in 1 2; do
 done
 parts_insufficient=$("$streaks" --skip-report "$part_dir/insufficient-1.tsv" \
   --skip-report "$part_dir/insufficient-2.tsv" 2>"$part_dir/insufficient.err")
-grep -qxF 'result: CLEAR -- no streak reached 3 consecutive sweeps' <<<"$parts_insufficient"
+grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 3 consecutive sweeps' <<<"$parts_insufficient"
 [ ! -s "$part_dir/insufficient.err" ]
 
 for i in 3 2; do
@@ -749,6 +749,38 @@ parts_three=$("$streaks" --logs-dir "$part_dir") || part_rc=$?
 [ "$part_rc" -eq 1 ]
 grep -qxF 'result: ALERT -- 4 streak(s) reached 3 consecutive sweeps' <<<"$parts_three"
 
+# A later part of the same commit can write only one kind of report. Its
+# verdict must say which history it judged even when the other kind had a streak.
+skip_only_dir=$tmp/streaks/skip-only-part
+bypass_only_dir=$tmp/streaks/bypass-only-part
+mkdir "$skip_only_dir" "$bypass_only_dir"
+cp "$part_dir/"*-bypass-rates.tsv "$skip_only_dir/"
+cp "$part_dir/"*-skip-coverage.tsv "$bypass_only_dir/"
+{ cat "$tmp/streaks/tsv/skip-zero.tsv"; printf 'commit\t%040x\n' 3; } \
+  >"$skip_only_dir/20261226T000004Z-skip-coverage.tsv"
+{ cat "$tmp/streaks/tsv/bypass-zero.tsv"; printf 'commit\t%040x\n' 3; } \
+  >"$bypass_only_dir/20261226T000004Z-bypass-rates.tsv"
+
+skip_only=$("$streaks" --skip-logs-dir "$skip_only_dir" --up-to 20261226T000004Z)
+if ! grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 3 consecutive sweeps' <<<"$skip_only"; then
+  printf 'FAIL: expected a skip-only verdict, got\n%s\n' "$skip_only" >&2
+  exit 1
+fi
+grep -qxF 'bypass reports: 0' <<<"$skip_only"
+absent '^STREAK:' <<<"$skip_only"
+bypass_only=$("$streaks" --bypass-logs-dir "$bypass_only_dir" --up-to 20261226T000004Z)
+grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps' <<<"$bypass_only"
+grep -qxF 'skip reports: 0' <<<"$bypass_only"
+absent '^STREAK:' <<<"$bypass_only"
+
+# The selected skip directory can contain no skip report.
+part_rc=0
+parts_no_skip=$("$streaks" --skip-logs-dir "$tmp/streaks/empty-dir" \
+  --bypass-logs-dir "$skip_only_dir" --up-to 20261226T000003Z) || part_rc=$?
+[ "$part_rc" -eq 1 ]
+grep -qxF 'skip reports: 0' <<<"$parts_no_skip"
+grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 2 streak(s) reached 3 consecutive sweeps' <<<"$parts_no_skip"
+
 # A checked claim clears regardless of part order. The checked unit and hit
 # unit differ here, so the unit streak survives the claim clearing.
 checked_part=$part_dir/bypass-checked.tsv
@@ -764,7 +796,7 @@ for order in before after; do
   parts_checked=$("$streaks" --min-streak 2 --bypass-report "$first_hit" "${current_parts[@]}") ||
     part_rc=$?
   [ "$part_rc" -eq 1 ]
-  grep -qxF 'result: ALERT -- 1 streak(s) reached 2 consecutive sweeps' <<<"$parts_checked"
+  grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 1 streak(s) reached 2 consecutive sweeps' <<<"$parts_checked"
   grep -qxF 'STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/metal (2 of 2 bypassed, 0 checked)' \
     <<<"$parts_checked"
 done
@@ -865,7 +897,7 @@ set -e
 [ "$mp_rc" -eq 1 ]
 grep -qxF 'bypass reports: 2' "$tmp/streaks/mixed-preceding.out"
 grep -qxF 'malformed historical reports: 1' "$tmp/streaks/mixed-preceding.out"
-grep -qxF 'result: ALERT -- 2 streak(s) reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
+grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 2 streak(s) reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
   "$tmp/streaks/mixed-preceding.out"
 grep -qxF 'STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/metal (2 of 2 bypassed, 0 checked)' \
   "$tmp/streaks/mixed-preceding.out"
@@ -908,7 +940,7 @@ set +e
 mt_rc=$?
 set -e
 [ "$mt_rc" -eq 3 ]
-grep -qxF 'result: CLEAR WITH WARNINGS -- no streak reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
+grep -qxF 'result: CLEAR WITH WARNINGS FOR BYPASS REPORTS ONLY -- no streak reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
   "$tmp/streaks/mixed-trailing.out"
 absent '^STREAK:' "$tmp/streaks/mixed-trailing.out"
 grep -q '^WARNING: malformed history .*20261126T050000Z-bypass-rates.tsv (' "$tmp/streaks/mixed-trailing.out"
@@ -931,6 +963,8 @@ set -e
 grep -qxF 'skip reports: 0' "$tmp/streaks/mixed-family.out"
 grep -qxF 'bypass reports: 2' "$tmp/streaks/mixed-family.out"
 grep -qxF 'malformed historical reports: 1' "$tmp/streaks/mixed-family.out"
+grep -qxF 'result: ALERT FOR BYPASS REPORTS ONLY -- 2 streak(s) reached 2 consecutive sweeps (1 malformed historical report(s) treated as inconclusive)' \
+  "$tmp/streaks/mixed-family.out"
 grep -q '^STREAK: unit at 100% bypass (2 consecutive sweeps): ' "$tmp/streaks/mixed-family.out"
 grep -q "^WARNING: malformed history .*/20261124T050000Z-skip-coverage\\.tsv (line 3: unknown summary record 'bad\\\\x0d\\\\xfftag')\$" \
   "$tmp/streaks/mixed-family.out"
@@ -991,7 +1025,7 @@ sed 's/^evaluated-total	.*/evaluated-total	1	1/' "$tmp/streaks/tsv/skip-fail-1.t
   --run cc m4-max "$tmp/streaks/tsv/eval-cc-1.records" \
   >"$tmp/streaks/tsv/skip-one-backend-eval.txt"
 "$streaks" --skip-report "$tmp/streaks/tsv/skip-one-backend-eval.tsv" \
-  | grep -qxF 'result: CLEAR -- no streak reached 3 consecutive sweeps'
+  | grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 3 consecutive sweeps'
 sed 's/^dimension	backend	insufficient	NOT_AGGREGATED	1	2	0$/dimension	backend	insufficient	NOT_AGGREGATED	0	2	0/' \
   "$tmp/streaks/tsv/skip-one-backend-eval.tsv" >"$tmp/streaks/tsv/bad-skip-zero-run-eval.tsv"
 for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bad-skip-zero-run-eval bypass-hit-1; do
