@@ -939,9 +939,15 @@ harness_leg_run '56: no slot where the fleet cannot give one safely #slot' leg_5
 # batch-backends.sh's BATCH_CONFIG_DIRS (the test directories copy theirs from
 # test/config), so a new directory with a backend of its own fails here until
 # the runner reads it too.
-# BATCH_CONFIG_DIRS as batch-backends.sh declares it, which legs 57 and 58 read.
-slot_dirs=$(sed -n 's/^BATCH_CONFIG_DIRS="\(.*\)"$/\1/p' "$HERE/batch-backends.sh")
+if [ -z "$subject_rev" ]; then
+  slot_dirs=$(sed -n 's/^BATCH_CONFIG_DIRS="\(.*\)"$/\1/p' "$HERE/batch-backends.sh")
+fi
 leg_57() {
+if [ -n "$subject_rev" ]; then
+  skip "batch: the backend-bearing configurations are the ones the backends are read from" \
+    "--subject-rev stages batch-backends.sh without the tracked backend configurations"
+  return
+fi
 slot_detail=
 [ -n "$slot_dirs" ] || slot_detail="BATCH_CONFIG_DIRS not found in batch-backends.sh"
 if [ -z "$slot_detail" ] && git -C "$HERE/.." rev-parse --git-dir >/dev/null 2>&1; then
@@ -970,6 +976,11 @@ harness_leg_run '57: backend-bearing configurations are the ones read #slot' leg
 # width and a GPU token, silently. Pinned against the stanzas and the readers'
 # own sources instead.
 leg_58() {
+if [ -n "$subject_rev" ]; then
+  skip "batch: the readers batch-backends.sh builds are test/config's, answering --read=backend and Slot_kind in its grammar" \
+    "--subject-rev stages batch-backends.sh without the checkout's backend readers"
+  return
+fi
 slot_detail=
 slot_src=$HERE/batch-backends.sh
 slot_built=$(sed -n 's|.*"\$dune" build \(\./test/config/[A-Za-z0-9_.]* \./test/config/[A-Za-z0-9_.]*\) .*|\1|p' "$slot_src")
@@ -1749,7 +1760,21 @@ harness_leg_run '77: plan reports the probe and the per-test cap #device' leg_77
 # immediately; their recorded cap proves the budget without waiting four hours.
 leg_106() {
   local OCANNL_TOOL_TEST_CAP= d= probe tag argv want source sweep_calls sweep_argv_calls fn
-  . "$HERE/per-test-cap.sh"
+  local SLOW_RUN_CAP_DEFAULT TRAIN_RUN_CAP_DEFAULT
+  local cap_helper=$subject_root/tools/per-test-cap.sh
+  local cap_label="slow and training run caps and their sources"
+  if [ -z "$subject_rev" ]; then
+    cap_helper=$HERE/per-test-cap.sh
+  elif [ ! -r "$cap_helper" ]; then
+    skip "$cap_label" "revision $subject_commit does not stage tools/per-test-cap.sh"
+    return
+  fi
+  . "$cap_helper"
+  if [ -n "$subject_rev" ] &&
+    { [ -z "${SLOW_RUN_CAP_DEFAULT+x}" ] || [ -z "${TRAIN_RUN_CAP_DEFAULT+x}" ]; }; then
+    skip "$cap_label" "revision $subject_commit does not define both the slow and training cap defaults"
+    return
+  fi
   for probe in "ordinary|plan build @cheap|3600" \
                "slow|plan build @slow|$SLOW_RUN_CAP_DEFAULT" \
                "member|plan build @@test/training/slow-fixture_conv|$SLOW_RUN_CAP_DEFAULT" \
@@ -1823,7 +1848,10 @@ leg_106() {
   # passes one, its subcommand first -- a bare target list would read as no `build` at all. The
   # completion pass, extracted too, gets its watcher exactly when the dune line it emits does not
   # name `@slow`: the classifier's argv and the emitted command stay one.
-  if [ -z "$d" ]; then
+  if [ -n "$subject_rev" ]; then
+    skip "sweep: the cap classifier agrees with the emitted dune commands" \
+      "--subject-rev stages per-test-cap.sh without the checkout's sweep.sh"
+  elif [ -z "$d" ]; then
     : >"$TMP/sweep-test-cap.sh"
     for fn in test_cap_start_cmd suite_completion_cmd; do
       sed -n "/^$fn() {/,/^}/p" "$SWEEP_SRC" >"$TMP/sweep-fn.sh"
@@ -1833,7 +1861,7 @@ leg_106() {
       esac
     done
   fi
-  if [ -z "$d" ]; then
+  if [ -z "$subject_rev" ] && [ -z "$d" ]; then
     (
       TEST_CAP=1500
       box_jobs_cpu_backend() { [ "$1" = cc ]; }
@@ -1867,16 +1895,16 @@ leg_106() {
       done
     ) >"$TMP/sweep-test-cap.out" 2>&1 || d=$(cat "$TMP/sweep-test-cap.out")
   fi
-  if [ -z "$d" ]; then
+  if [ -z "$subject_rev" ] && [ -z "$d" ]; then
     sweep_calls=$(grep -c 'test_cap_start_cmd "[^"]*" "[^"]*" ' "$SWEEP_SRC")
     sweep_argv_calls=$(grep -cE 'test_cap_start_cmd "[^"]*" "[^"]*" (build|runtest) ' "$SWEEP_SRC")
     [ "$sweep_calls" -gt 0 ] && [ "$sweep_calls" = "$sweep_argv_calls" ] ||
       d="sweep: $sweep_argv_calls of $sweep_calls test_cap_start_cmd call sites pass a dune subcommand first"
   fi
   if [ -z "$d" ]; then
-    report 0 "slow targets get four hours and training targets two before launch; plan states the cap source; explicit caps win"
+    report 0 "slow and training targets get their default caps before launch; plan states the cap source; explicit caps win"
   else
-    report 1 "slow targets get four hours and training targets two before launch; plan states the cap source; explicit caps win" "$d"
+    report 1 "slow and training targets get their default caps before launch; plan states the cap source; explicit caps win" "$d"
   fi
 }
 harness_leg_run '106: slow and training run caps and their sources #device' leg_106

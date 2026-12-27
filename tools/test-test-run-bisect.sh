@@ -86,6 +86,13 @@ shared_through renamed_dune
 # scrub cut out, which must hand dune both credentials: an observer that cannot
 # see them proves nothing about the scrub.
 leg_79() {
+local cred_helper=$subject_root/tools/credential-env.sh
+if [ -z "$subject_rev" ]; then
+  cred_helper=$HERE/credential-env.sh
+elif [ ! -r "$cred_helper" ]; then
+  skip "credentials: the runner and its scrub helper" "revision $subject_commit does not stage tools/credential-env.sh"
+  return
+fi
 cred_label="credentials: dune runs without GH_TOKEN and FOO_API_KEY, a plain variable and OCANNL_TOOL_* still pass"
 cred_nc_label="negative control: with the scrub cut out, dune sees both credentials"
 cred_trace_label="credentials: the run's real dune trace names neither GH_TOKEN nor FOO_API_KEY, and does name the plain variable"
@@ -219,7 +226,6 @@ cred_nl='
 cred_env_only=$TMP/cred-env-only
 mkdir -p "$cred_env_only"
 ln -s "$(command -v env)" "$cred_env_only/env"
-cred_helper=$HERE/credential-env.sh
 for cred_shell in /bin/sh "$(command -v bash)" "$(command -v dash 2>/dev/null)"; do
   [ -n "$cred_shell" ] || continue
   cred_rc=0
@@ -284,6 +290,10 @@ report "$([ -z "$cred_text_ok_detail" ] && echo 0 || echo 1)" "$cred_text_ok_lab
 # with the scrub cut out as the negative control.
 cred_quiet_label="credentials: tools/dune-quiet.sh, run directly, starts dune without them"
 cred_quiet_nc_label="negative control: dune-quiet.sh without its scrub hands dune both credentials"
+if [ -n "$subject_rev" ]; then
+  skip "$cred_quiet_label" "--subject-rev stages credential-env.sh without the checkout's dune-quiet.sh"
+  skip "$cred_quiet_nc_label" "--subject-rev stages credential-env.sh without the checkout's dune-quiet.sh"
+else
 mkdir -p "$TMP/cred-quiet" "$TMP/cred-quiet-cut"
 cp "$HERE/dune-quiet.sh" "$HERE/credential-env.sh" "$TMP/cred-quiet/"
 cp "$HERE/credential-env.sh" "$TMP/cred-quiet-cut/"
@@ -313,6 +323,7 @@ if [ "$cred_rc" = 0 ] && cred_has GH_TOKEN "$TMP/cred-quiet-cut.names" &&
   report 0 "$cred_quiet_nc_label"
 else
   report 1 "$cred_quiet_nc_label" "exit $cred_rc; see $TMP/cred-quiet-cut.out"
+fi
 fi
 # The trace itself, which is what the issue found tokens in. A host with no
 # dune skips it (the toolchain-free CI job); a dune that writes no trace there
