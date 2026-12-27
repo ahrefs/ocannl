@@ -287,6 +287,12 @@ ok: executing -- a transform installing a statement constructor
 ok: executing -- a local helper returns the statement installed by the transform
 ok: executing -- a successful try body returns a hand-built segment
 ok: executing -- a local identity shadows an opened statement builder
+ok: executing -- a transform joining a list containing a fresh barrier
+ok: executing -- joining the original lines builds no statements
+ok: executing -- a transform using a statement builder exported by Ll_test
+ok: executing -- a transform sequencing copies in a reduction
+ok: executing -- a reduction selecting an original statement constructs nothing
+ok: executing -- a conditional returns a fresh statement on one branch
 ok: executing -- a driver only forwarding a transform
 ok: executing -- a transform applying only a schedule
 ok: executing -- wrapping and inspecting the existing segment

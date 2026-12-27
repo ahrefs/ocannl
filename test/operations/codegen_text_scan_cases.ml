@@ -2366,6 +2366,36 @@ let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [{o with LL.llc =
 let zero x = x
 let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [{o with LL.llc = zero o.llc}])|},
       "none" );
+    ( "a transform joining a list containing a fresh barrier",
+      {|module LL = Ir.Low_level
+let replace o =
+  let stmts = LL.flat_lines [o.LL.llc] @ (LL.Workgroup_barrier :: tail) in
+  { o with LL.llc = LL.unflat_lines stmts }
+let run ctx = Context.compile ctx ~lowered_transform:(fun o -> [replace o])|},
+      "hand-built transform" );
+    ( "joining the original lines builds no statements",
+      {|module LL = Ir.Low_level
+let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [{o with LL.llc = LL.unflat_lines (LL.flat_lines [o.llc])}])|},
+      "none" );
+    ( "a transform using a statement builder exported by Ll_test",
+      {|module L = Ll_test
+let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [{o with LL.llc = L.loop_n i n o.llc}])|},
+      "hand-built transform" );
+    ( "a transform sequencing copies in a reduction",
+      {|module LL = Ir.Low_level
+let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [{o with LL.llc = List.reduce_exn copies ~f:(fun a b -> LL.Seq (a,b))}])|},
+      "hand-built transform" );
+    ( "a reduction selecting an original statement constructs nothing",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [{o with LL.llc = List.reduce_exn copies ~f:(fun a _ -> a)}])|},
+      "none" );
+    ( "a conditional returns a fresh statement on one branch",
+      {|let run ctx = Context.compile ctx ~lowered_transform:(fun o ->
+  [{o with LL.llc = if keep then o.llc else LL.Zero_out dst}])|},
+      "hand-built transform" );
     ( "a driver only forwarding a transform",
       {|let compile ?lowered_transform ctx =
   Autotune.Context_driver.compile_lowered_outcome ctx ?lowered_transform|},

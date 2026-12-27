@@ -22,12 +22,16 @@
       the seam.
     - {b a hand-built transform} (gh-ocannl-2669): a [lowered_transform] or [kernels_transform]
       argument to a Context or Context_driver compile returns a segment of its own. The closed
-      reading follows whole-value local bindings, functions, branches, lists, options, results,
-      [map], [Scheduled.whole] and pipelines to [Low_level.Scheduled.cut], [build], [build_exn] or a
-      record writing [llc] directly from a statement constructor or {!statement_builders}. Mapping
-      the incoming code, matching a statement and forwarding a parameter are insufficient. This is
-      syntax, without type information, interprocedural argument substitution, recursive unfolding
-      or tracking builders across modules. A support value must itself reach the compile.
+      reading follows whole-value local bindings, functions, segment-returning branches, lists,
+      options, results, [map], [Scheduled.whole] and pipelines to [Low_level.Scheduled.cut],
+      [build], [build_exn] or a record writing [llc]. Statement evidence comes from constructors or
+      {!statement_builders} (including their [Ll_test] exports), also through [if], lists built by
+      [::] and [@] joined by [Low_level.unflat_lines], and the combiner of [List.reduce_exn].
+      Mapping the incoming code, matching a statement and forwarding a parameter are insufficient.
+      This is syntax, without type information, recursive unfolding or general tracking of builders
+      across modules. A support value must itself reach the compile. We do not substitute arguments
+      across functions: [cpu_channel_vectors] leg 4 hands a prefill to a local [run] that forwards
+      its parameter to [Context.compile], so only the text census sees that test.
     - {b through a harness}: it calls a value of a support module that does one of the above,
       directly or through further values -- [Ll_test.execute] reaches [Ll_test.link]'s seam call,
       and [Bench_harness.time_shipped_kernels] compiles each shipped kernel alone through it. A
@@ -440,7 +444,7 @@ let statement_builders =
     "tile_mma";
     "if_idx";
   ]
-  |> List.map ~f:(fun name -> [ "Ll_builders"; name ])
+  |> List.concat_map ~f:(fun name -> [ [ "Ll_builders"; name ]; [ "Ll_test"; name ] ])
 
 let transform_compiles =
   List.filter compile_entries ~f:(fun path ->
@@ -1414,6 +1418,14 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         let segment es =
           if List.exists es ~f:(fun e -> Poly.equal (builds e) Segment) then Segment else Neither
         in
+        (* Lists and alternatives share their element/result type. A single built element suffices,
+           even when the other elements come from the original program. *)
+        let rec built = function
+          | [] -> Neither
+          | x :: xs -> ( match builds x with Neither -> built xs | evidence -> evidence)
+        in
+        (* Statement matches commonly rebuild the input tree recursively (hardware_axes_parity).
+           Follow case arms only for whole segments, never to infer a fresh statement. *)
         let cases env cs =
           if
             List.exists cs ~f:(fun c ->
@@ -1456,11 +1468,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Pexp_match (_, cs) -> cases env cs
         | Pexp_try (body, cs) -> (
             match builds body with Neither -> cases env cs | built -> built)
-        | Pexp_ifthenelse (_, yes, no) -> segment (yes :: Option.to_list no)
+        | Pexp_ifthenelse (_, yes, no) -> built (yes :: Option.to_list no)
         | Pexp_construct ({ txt; _ }, payload) -> (
             match (Longident.last_exn txt, payload) with
             | ("Ok" | "Some"), Some x -> builds x
-            | "::", Some { pexp_desc = Pexp_tuple xs; _ } -> segment xs
+            | "::", Some { pexp_desc = Pexp_tuple xs; _ } -> built xs
             | ( ( "Noop" | "Comment" | "Staged_compilation" | "Seq" | "For_loop" | "Scan_loop"
                 | "Zero_out" | "Set" | "Set_dynamic" | "Set_from_vec" | "Set_local"
                 | "Declare_local" | "Workgroup_barrier" | "If" | "Tile_mma" ),
@@ -1480,6 +1492,10 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as fn), args) -> (
             let matches = self_obj#value_matches_entries ~kind:Library env txt in
             if matches statement_builders then Statement
+            else if matches [ [ "Low_level"; "unflat_lines" ] ] then built (List.map args ~f:snd)
+            else if matches [ [ "List"; "reduce_exn" ] ] then
+              built
+                (List.filter_map args ~f:(function Asttypes.Labelled "f", f -> Some f | _ -> None))
             else if
               matches
                 [
@@ -1490,6 +1506,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             then Segment
             else
               match Longident.last_exn txt with
+              | "@" -> built (List.map args ~f:snd)
               | "map" | "whole" | "|>" | "@@" -> segment (List.map args ~f:snd)
               | _ -> builds fn)
         | Pexp_apply (fn, _) -> builds fn
