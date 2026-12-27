@@ -94,34 +94,84 @@ let test_conv2d_stride_with_padding () =
 
 (** Test backpropagation for conv2d with stride=2 and use_padding=true.
 
-    This tests that shape inference works correctly during backpropagation for strided convolutions
-    with padding. *)
+    The first and last windows in each axis cover padding. *)
 let test_conv2d_stride_with_padding_backprop () =
   printf "\nTesting backprop for conv2d with stride=2 and use_padding=true...\n%!";
   Tensor.unsafe_reinitialize ();
 
-  (* Create a 6x6 input with 1 channel *)
-  let input = TDSL.range_of_shape ~output_dims:[ 6; 6; 1 ] () in
+  let input_size = 6 and stride = 2 and kernel_size = 5 and out_channels = 4 in
+  let output_size = input_size / stride in
+  let input = TDSL.range_of_shape ~output_dims:[ input_size; input_size; 1 ] () in
 
-  (* Apply conv2d with kernel_size=3, stride=2, use_padding=true, out_channels=4 *)
   let%op output =
-    conv2d ~label:[ "test_conv" ] ~kernel_size:3 ~stride:2 ~use_padding:true ~out_channels:4 ()
-      input
+    conv2d ~label:[ "test_conv" ] ~kernel_size ~stride ~use_padding:true ~out_channels () input
   in
   (* Sum to scalar for backprop *)
   let%op loss = output ++ "...|... => |->0" in
 
   let ctx = Context.auto () in
-  let loss_grad = (Option.value_exn ~here:[%here] loss.Tensor.diff).Tensor.grad in
-  let ctx = Train.update_once ~requests:[ (loss_grad, Observe) ] ctx loss in
+  let param name =
+    Test_utils.Node_lookup.find_by_component_exn (Set.to_list output.params)
+      ~tnode:(fun t -> t.Tensor.value)
+      name
+  in
+  let bias = param "bias" and kernel = param "kernel" in
+  let grad t = (Option.value_exn ~here:[%here] t.Tensor.diff).grad in
+  let bias_grad = grad bias and kernel_grad = grad kernel in
+  let requests =
+    List.concat_map [ loss.value; bias.value; kernel.value; bias_grad; kernel_grad ] ~f:(fun node ->
+        [ (node, Ir.Tnode.Materialize); (node, Ir.Tnode.Observe) ])
+  in
+  let ctx = Train.update_once ~requests ~output_cd_file:false ctx loss in
 
   printf "Input shape: 6x6x1\n%!";
-  printf "Kernel size: 3x3\n%!";
+  printf "Kernel size: 5x5\n%!";
   printf "Stride: 2\n%!";
   printf "use_padding: true\n%!";
   printf "out_channels: 4\n%!";
-  printf "Backprop completed successfully!\n%!";
-  Train.printf ~here:[%here] ~with_code:false ~with_grad:true ctx loss
+  (* Center each window on its strided output position. Outside the image the input contributes
+     zero. Kernel storage orders output channels before kh, kw and the single input channel. *)
+  let margin = (kernel_size - 1) / 2 in
+  let expected_at_offset kh kw =
+    let total = ref 0 in
+    for oh = 0 to output_size - 1 do
+      for ow = 0 to output_size - 1 do
+        let row = (stride * oh) + kh - margin and col = (stride * ow) + kw - margin in
+        if 0 <= row && row < input_size && 0 <= col && col < input_size then
+          total := !total + (row * input_size) + col
+      done
+    done;
+    Float.of_int !total
+  in
+  let expected_channel =
+    List.init kernel_size ~f:(fun kh -> Array.init kernel_size ~f:(expected_at_offset kh))
+    |> Array.concat
+  in
+  let expected_kernel = Array.concat (List.init out_channels ~f:(fun _ -> expected_channel)) in
+  let expected_bias = Array.create ~len:out_channels (Float.of_int (output_size * output_size)) in
+  Verdict.p_all2 "padded convolution bias gradient counts every output position"
+    (Context.get_values ctx bias_grad)
+    expected_bias ~f:Float.equal;
+  Verdict.p_all2 "padded convolution kernel gradient sums in-image strided input cells"
+    (Context.get_values ctx kernel_grad)
+    expected_kernel ~f:Float.equal;
+
+  (* Sum the same convolution by kernel tap, using the host oracle's input sums and the sampled
+     parameters. Scale the tolerance by the sum of magnitudes to cover single-precision rounding
+     over 25 taps per output and 36 outputs, including when the loss nearly cancels. *)
+  let add_terms acc node expected =
+    Array.fold2_exn (Context.get_values ctx node) expected ~init:acc
+      ~f:(fun (sum, magnitude) weight count ->
+        let term = weight *. count in
+        (sum +. term, magnitude +. Float.abs term))
+  in
+  let bias_terms = add_terms (0., 0.) bias.value expected_bias in
+  let expected_loss, magnitude = add_terms bias_terms kernel.value expected_kernel in
+  let actual_loss = Context.get_value ctx loss.value [| 0 |] in
+  eprintf "Padded convolution loss %.9g, oracle %.9g (not part of the golden)\n%!" actual_loss
+    expected_loss;
+  Verdict.p_close "padded convolution loss agrees with the host oracle" [| actual_loss |]
+    [| expected_loss |] ~tol:(fun _ -> 1e-5 *. magnitude)
 
 (** Test conv2d with stride=2 and use_padding=false.
 

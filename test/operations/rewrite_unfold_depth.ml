@@ -945,18 +945,23 @@ let () =
         Online_softmax.rewrite ~intent_root:(intent_root dia_ctx) ~auto_block:leaf_block dia_llc)
   in
   let dia_scalars = B.count_scalar dia_rewritten ~f:(fun _ -> true) in
-  let dia_opt, dia_vals =
-    B.optimize_and_execute ~requests:(B.stored o_tn) ~name:"rud_dia25_fold" dia_rewritten ~seed:[]
-      ~read:[ o_tn ]
+  let dia_folded =
+    scans_of dia_rewritten = 1 && (not (Set.is_empty (tiles dia_rewritten))) && dia_scalars < 5000
   in
-  let dia_out = List.hd_exn dia_vals in
-  report "leg 5b 25-stage score diamond, fold" dia_out;
   p "25-stage score diamond: block fold fires with linear IR size (< 5000 scalar nodes) and tiles"
-    (scans_of dia_rewritten = 1 && (not (Set.is_empty (tiles dia_rewritten))) && dia_scalars < 5000);
-  p "25-stage score diamond: zero [seq, seq] buffers written after fold"
-    (Set.is_empty (square_buffers ~extent:leaf_seq dia_opt.LL.llc));
-  p_close "25-stage score diamond: fold output matches base composed within 1e-5" dia_out
-    base_fwd.values ~tol:(close_tol ~tol:1e-5);
+    dia_folded;
+  (* Without the fold, virtualizing the diamond can duplicate its predecessors at every link. *)
+  if dia_folded then (
+    let dia_opt, dia_vals =
+      B.optimize_and_execute ~requests:(B.stored o_tn) ~name:"rud_dia25_fold" dia_rewritten ~seed:[]
+        ~read:[ o_tn ]
+    in
+    let dia_out = List.hd_exn dia_vals in
+    report "leg 5b 25-stage score diamond, fold" dia_out;
+    p "25-stage score diamond: zero [seq, seq] buffers written after fold"
+      (Set.is_empty (square_buffers ~extent:leaf_seq dia_opt.LL.llc));
+    p_close "25-stage score diamond: fold output matches base composed within 1e-5" dia_out
+      base_fwd.values ~tol:(close_tol ~tol:1e-5));
   (* 5b: 20-step gradient chain where each link reads its predecessor twice: [g_k += 0.5 * prev +
      0.5 * prev]. Sequential [Set_local] updates keep emitted IR linear (whereas substituting into
      both reads would produce > 2^20 scalar nodes) and preserve gradients. *)
@@ -1015,16 +1020,17 @@ let () =
         Online_softmax.rewrite ~intent_root:(intent_root base.raw_ctx) dbl_llc)
   in
   let scalar_nodes = B.count_scalar dbl_rewritten ~f:(fun _ -> true) in
-  p "20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes)"
-    (rowdot_writes dbl_rewritten = 1 && scalar_nodes < 5000);
-  let grad_read = List.map base.grad_tns ~f:snd in
-  let _, dbl_fused_vals =
-    B.optimize_and_execute
-      ~requests:(List.concat_map grad_read ~f:B.stored)
-      ~name:"rud_dbl_fused" dbl_rewritten ~seed:[] ~read:grad_read
-  in
-  let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
-  grads_agree ~what:"20-link doubling grad" (named dbl_fused_vals) base.grads;
+  let dbl_fused = rowdot_writes dbl_rewritten = 1 && scalar_nodes < 5000 in
+  p "20-link doubling gradient chain: fuses with linear IR size (< 5000 scalar nodes)" dbl_fused;
+  (if dbl_fused then
+     let grad_read = List.map base.grad_tns ~f:snd in
+     let _, dbl_fused_vals =
+       B.optimize_and_execute
+         ~requests:(List.concat_map grad_read ~f:B.stored)
+         ~name:"rud_dbl_fused" dbl_rewritten ~seed:[] ~read:grad_read
+     in
+     let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
+     grads_agree ~what:"20-link doubling grad" (named dbl_fused_vals) base.grads);
   (* 5c: Narrowing f16 intermediate in a deep score chain: [pair] checks unfolded producer
      precisions and declines backward fusion rather than bypassing the f16 store rounding. *)
   let comp9 = run_attn_bwd ~name:"rud_leg5_c9" ~extra_score_ops:8 ~on:false ~bwd:false () in
