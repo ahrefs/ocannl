@@ -1,9 +1,13 @@
 open Base
-open Sketch_families
+
+(* Config_key_scan follows bare names through includes. Keep calls such as [sketch_seed_params]
+   visible on the search path even when no seeded plan is built. The interface hides both
+   includes. *)
+include Sketch_families
 open Autotune_types
 open Autotune_timing
 open Autotune_sites
-open Autotune_ranking
+include Autotune_ranking
 open Autotune_spec
 module Sched = Ir.Schedule
 module LL = Ir.Low_level

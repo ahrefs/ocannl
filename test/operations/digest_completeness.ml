@@ -204,14 +204,12 @@ let () =
           lowered code the canonical digest names, so it cannot reach the digest"
          (listing miscl));
   (* 4. gh-ocannl-1331: the search-shaping keys are read within [Autotune.tune]'s reach, and the
-     classes that left its trajectory identity are not. The reach is static -- the literal reads in
-     [tune]'s body and in every top-level value of the library it names, transitively
-     ([Config_key_scan.library_reach]) -- so it errs on the side of reading MORE: a key it does not
-     find is one no path from [tune] can read, and keying the trajectory by it re-searches for
-     nothing (gh-ocannl-572: over-keying is a defect too). The converse claim is the control that
-     the reach discriminates at all: the [model_default_*] keys are read in the same module, by
-     [Autotune.model_default], which [tune] never names. The two cache-model keys the seeded plan
-     reads are the exception, with their reason ([reached_unread_exemptions]). *)
+     classes that left its trajectory identity are not. [Config_key_scan.library_reach] follows
+     literal reads through top-level definitions, including bare calls through [include] but not
+     [open]. The converse claim checks that the reach discriminates: [tune] reaches
+     [Autotune_seeded] for the seeded plan but never names the definitions reading
+     [model_default_schedule] and [model_default_geometry_lattice]. The model keys the plan does
+     read have their reasons in [reached_unread_exemptions]. *)
   let library_modules =
     List.concat_map library_roots ~f:(fun root ->
         List.filter_map source_files ~f:(fun path ->
