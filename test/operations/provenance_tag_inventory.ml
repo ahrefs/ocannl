@@ -57,7 +57,7 @@ let own_files =
 let phases =
   [
     ("Store", ("arrayjit/lib/ll_capture.ml", "check_and_store_virtual"));
-    ("Consumption", ("arrayjit/lib/low_level.ml", "instantiate_computations"));
+    ("Consumption", ("arrayjit/lib/ll_replay.ml", "instantiate_computations"));
   ]
 
 (* The number collisions that predate the inventory (gh-ocannl-1081), pinned rather than renumbered:

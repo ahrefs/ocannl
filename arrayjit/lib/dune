@@ -151,6 +151,7 @@
   ll_routine
   ll_tracing
   ll_capture
+  ll_replay
   low_level
   lowered_nests
   rewrite_kit

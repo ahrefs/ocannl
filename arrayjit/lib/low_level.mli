@@ -75,25 +75,10 @@ include module type of struct
   end
   with module For_low_level := Ll_tracing.For_low_level
 
-type replay_facts = {
-  replay_reads : Set.M(Tnode).t;
-      (** Every tensor node one replay may load, [self] excluded — all operands, not the cost
-          collector's wider arm ({!resolve_charge} of {!read_charge_of_proc} answers a cost
-          question). *)
-  replay_merge_reads : bool;
-      (** The replay reads a merge buffer (the inliner's own taint predicate, or a merge read in
-          [self]'s setters). *)
-  replay_free_symbols : Set.M(Indexing.Symbol).t;
-      (** Index symbols no loop of the replayed code binds: static (launch) indices of the routine
-          that stored the computation. *)
-}
-
-val replay_facts : ?placements:Tnode.Placements.open_ -> self:Tnode.t -> t -> replay_facts
-(** gh-ocannl-777: what one replay of a stored computation of [self] reads, for
-    [Context.observability]. Only the statements the inliner's instantiation keeps are visited —
-    loops (a dead one replays nothing), [self]'s own setters, scope-local assignments — so the
-    sibling setters a shared-loop body carries cannot contribute a read or a symbol. With placement
-    information, a scope cleanup retracts contributes its buffer target and original indices. *)
+include module type of struct
+    include Ll_replay
+  end
+  with module For_low_level := Ll_replay.For_low_level
 
 module Canonical_render = Canonical_render
 
