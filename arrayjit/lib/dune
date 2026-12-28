@@ -150,6 +150,7 @@
   ll_narrow
   ll_routine
   ll_tracing
+  ll_capture
   low_level
   lowered_nests
   rewrite_kit

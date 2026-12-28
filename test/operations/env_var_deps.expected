@@ -40,6 +40,7 @@ Per-module tracing gates, and the library whose preprocessor_deps declares each:
   OCANNL_LOG_LEVEL_HIP_BACKEND   arrayjit/lib/dune, library hip_backend (arrayjit/lib/hip_backend.ml)
   OCANNL_LOG_LEVEL_INDEXING      arrayjit/lib/dune, library ir (arrayjit/lib/indexing.ml)
   OCANNL_LOG_LEVEL_LOW_LEVEL     arrayjit/lib/dune, library ir (arrayjit/lib/low_level.ml)
+  OCANNL_LOG_LEVEL_LOW_LEVEL     arrayjit/lib/dune, library ir (arrayjit/lib/ll_capture.ml)
   OCANNL_LOG_LEVEL_METAL_BACKEND arrayjit/vendor_stubs/metal/typecheck/dune, library metal_backend_stub_check (arrayjit/vendor_stubs/metal/typecheck/metal_backend.ml)
   OCANNL_LOG_LEVEL_METAL_BACKEND arrayjit/lib/dune, library metal_backend (arrayjit/lib/metal_backend.ml)
   OCANNL_LOG_LEVEL_NDARRAY       arrayjit/lib/dune, library ir (arrayjit/lib/ndarray.ml)

@@ -100,7 +100,7 @@ Site -- arrayjit/lib/tnode.ml, request_virtual_prov:
   1006:request-virtual
 Site -- arrayjit/lib/winograd.ml, provenance:
   505:winograd-transform
-Site via Non_virtual -- arrayjit/lib/low_level.ml, check_and_store_virtual:
+Site via Non_virtual -- arrayjit/lib/ll_capture.ml, check_and_store_virtual:
   4:lhs-idcs-differ
   5:index-not-groundable
   7:sibling-escaping-write-index
@@ -148,17 +148,18 @@ Test tags, spelled `N:test-<reason>` and outside the library's number space:
   1000:test-spelling
   1615:test-mutant
 The phase table in test/operations/virtual_rejection_boundary.ml is held to those functions:
-  Store -- arrayjit/lib/low_level.ml, check_and_store_virtual
+  Store -- arrayjit/lib/ll_capture.ml, check_and_store_virtual
   Consumption -- arrayjit/lib/low_level.ml, instantiate_computations
 Files citing a library tag -- as the tag, `Non_virtual N`, `provenance N` -- the checklist for a change to one:
 CHANGES.md -- 9 19
 arrayjit/lib/assignments.ml -- 27
 arrayjit/lib/context.ml -- 777
+arrayjit/lib/ll_capture.ml -- 4 5 7 8 9 10 11 12 13 19 51 52 141 142 143 144 147 148 154 155 156 164 165
 arrayjit/lib/ll_ir.mli -- 148
 arrayjit/lib/ll_one_hot.ml -- 2816
 arrayjit/lib/ll_routine.ml -- 31 1000
 arrayjit/lib/ll_routine.mli -- 9 13
-arrayjit/lib/low_level.ml -- 4 5 7 8 9 10 11 12 13 14 17 18 19 35 37 40 41 51 52 140 141 142 143 144 145 146 147 148 149 151 152 153 154 155 156 157 158 159 162 163 164 165 166 1011 2444
+arrayjit/lib/low_level.ml -- 4 9 12 13 14 17 18 19 35 37 40 41 140 142 145 146 148 149 151 152 153 157 158 159 162 163 166 1011 2444
 arrayjit/lib/online_softmax.mli -- 148 483 1002
 arrayjit/lib/online_softmax_backward.ml -- 1002
 arrayjit/lib/online_softmax_core.ml -- 483 1005
