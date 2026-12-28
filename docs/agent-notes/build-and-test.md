@@ -4356,7 +4356,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - **Run each alias in the backend's `.slow.targets` in its own backend-pinned batch**
   (gh-ocannl-2343, gh-ocannl-2777). Pass each alias as a separate `build` operand in a
   separate `tools/test-run.sh run --expect-backend <backend>` invocation. Combined slow batches
-  exceeded 900 s on HIP and CUDA. The inventory report's `slow HIP batches on minix-amd-linux`
+  exceeded 900 s on HIP and CUDA. Run the widened oracle shards one at a time on every GPU
+  backend to avoid contention. On `rog-nv-linux` CUDA, shard 0 took 644 s in a combined batch
+  versus 357 s alone (gh-ocannl-2879). The shards share Dune's training lock within a build.
+  Each shard has a 900 s bound. Prefer `minix-amd-linux` for HIP because individual shards
+  took 295–425 s there on unified memory and up to 834 s on discrete HIP on `tuf-amd-linux`.
+  The inventory report's `slow HIP batches on minix-amd-linux`
   section gives estimates for the widened oracle shards, the scope generator and the two scratch
   tests (`slow-hip_scratch_budget` and `slow-hip_scratch_tune_survives`) on unified memory.
   Budget test action time plus build and slot acquisition.

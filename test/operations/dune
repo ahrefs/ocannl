@@ -22631,7 +22631,9 @@
 ; The full widened census is partitioned by folded base-four descriptor ordinal (gh-ocannl-2186).
 ; No thinning: the aggregate retains every program. Each shard keeps the replay, both optimizer
 ; arms, the compiled anchors and the same coverage floors, under the per-test training lock.
-; Its own 600s bound includes anchors; --check-shards audits the full widened census cheaply.
+; Each shard gets 900 s including anchors. On tuf-amd-linux the slowest readings were
+; 846 s on cc and 834 s on discrete HIP (gh-ocannl-2879).
+; --check-shards audits the full widened census cheaply.
 ; The shards have no golden: their censuses differ from the default run by construction. Verdict
 ; claims and FINDING stderr lines judge them. The daily sweep's cc-oracle-widen unit still builds
 ; the aggregate alias below, so its coverage remains the complete widened grammar.
