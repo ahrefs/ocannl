@@ -214,9 +214,25 @@ let constrained_tuple a b = [%op { w = add ((a, b) : Tensor.t * Tensor.t) }]
 let nested_constraints a b c = [%op { w = ((((fma : _) : _) (((a, b, c) : _) : _) : _) : _) }]
 
 module Extended_tuple = struct
-  [%%extend_dsls let f a b = add (a, b)]
+  [%%extend_dsls
+  let f a b = add (a, b)
+
+  (* These closures return tensors. Keep the constrained calls under the DSL's [O]. *)
+  let returned a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+    (add a b : Tensor.t)
+
+  let returned_head a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+    (add : _) (a, b)]
 
   let _ = (DSL_modules.TDSL.O.f, DSL_modules.NTDSL.O.f)
+
+  let _check a b : Tensor.t list =
+    let open DSL_modules in
+    [
+      TDSL.O.returned a b; NTDSL.O.returned a b; TDSL.O.returned_head a b; NTDSL.O.returned_head a b;
+    ]
 end
 
 let _ = (constrained_head, constrained_call, constrained_tuple, nested_constraints)

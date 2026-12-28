@@ -1306,9 +1306,11 @@ let qualify_ident ~module_name fn =
    constrained tuple stays a single application argument so [loop_grouping] translates its elements
    and OCaml checks its type before the curried call. *)
 let qualify_primitive_application ~target ~is_primitive expr =
+  (* An extension can return a closure whose body needs a tensor. A constraint on its call or head
+     has always left that call to [O], even in tail position. *)
   let rec peel e =
-    match e.pexp_desc with
-    | Pexp_constraint (inner, typ) ->
+    match (target, e.pexp_desc) with
+    | `Initializer, Pexp_constraint (inner, typ) ->
         let bare, restore = peel inner in
         (bare, fun inner -> { e with pexp_desc = Pexp_constraint (restore inner, typ) })
     | _ -> (e, Fn.id)

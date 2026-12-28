@@ -231,7 +231,8 @@ val qualify_primitive_application :
   is_primitive:(string -> bool) ->
   expression ->
   expression option
-(** Qualify constrained or tupled primitive calls before translation obscures the source head. *)
+(** Qualify constrained initializer calls and tupled primitive calls before translation obscures the
+    source head. Extensions leave constraints on a head or call to [O]. *)
 
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->

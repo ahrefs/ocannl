@@ -467,7 +467,51 @@ module Extended_tuple =
                     (fun () -> TDSL.add a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:217"
+                    ~name:"%op function at ./test_initializer_heads.ml:218"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and returned =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    (add
+                       ?node_label:(Some
+                                      (Ir.Tnode.Label.concat
+                                         [Ir.Tnode.Label.of_list [];
+                                         (a.Tensor.value).Ir.Tnode.label;
+                                         (b.Tensor.value).Ir.Tnode.label])) a
+                       b : Tensor.t) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:221"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and returned_head =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    ((add : _)
+                       ?node_label:(Some
+                                      (Ir.Tnode.Label.concat
+                                         [Ir.Tnode.Label.of_list [];
+                                         (a.Tensor.value).Ir.Tnode.label;
+                                         (b.Tensor.value).Ir.Tnode.label])))
+                      a b in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:225"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -479,11 +523,20 @@ module Extended_tuple =
               struct
                 open
                   struct
-                    module Ocannl_ext_callees = struct let ext_0 = f end
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = f
+                        and ext_1 = returned
+                        and ext_2 = returned_head
+                      end
                   end
                 include TDSL.O
                 let f ?label ?node_label a b =
                   Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                and returned ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                and returned_head ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
               end
           end
         module NTDSL =
@@ -494,19 +547,58 @@ module Extended_tuple =
                 fun a b ->
                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                     (fun () -> NTDSL.add a b)
+            and returned =
+              let open! NTDSL.O in
+                fun a b ->
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    (add
+                       ?node_label:(Some
+                                      (Ir.Tnode.Label.concat
+                                         [Ir.Tnode.Label.of_list [];
+                                         (a.Tensor.value).Ir.Tnode.label;
+                                         (b.Tensor.value).Ir.Tnode.label])) a
+                       b : Tensor.t)
+            and returned_head =
+              let open! NTDSL.O in
+                fun a b ->
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    ((add : _)
+                       ?node_label:(Some
+                                      (Ir.Tnode.Label.concat
+                                         [Ir.Tnode.Label.of_list [];
+                                         (a.Tensor.value).Ir.Tnode.label;
+                                         (b.Tensor.value).Ir.Tnode.label])))
+                      a b
             module O =
               struct
                 open
                   struct
-                    module Ocannl_ext_callees = struct let ext_0 = f end
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = f
+                        and ext_1 = returned
+                        and ext_2 = returned_head
+                      end
                   end
                 include NTDSL.O
                 let f ?label ?node_label a b =
                   Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                and returned ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                and returned_head ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
               end
           end
       end
     let _ = (DSL_modules.TDSL.O.f, DSL_modules.NTDSL.O.f)
+    let _check a b : Tensor.t list=
+      let open DSL_modules in
+        [TDSL.O.returned a b;
+        NTDSL.O.returned a b;
+        TDSL.O.returned_head a b;
+        NTDSL.O.returned_head a b]
   end
 let _ =
   (constrained_head, constrained_call, constrained_tuple, nested_constraints)
