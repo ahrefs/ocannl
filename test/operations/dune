@@ -5784,6 +5784,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name cd_implicit_slot_remedies)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules cd_implicit_slot_remedies)
+ (libraries ocannl arrayjit.verdict arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-2056: a %cd inline declaration reading itself, { x } =: x + 1, compiles and executes.
 
 (test

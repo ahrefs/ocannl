@@ -337,18 +337,37 @@ described below. Leave explicit dimensions off that declaration. A name on a ten
 built elsewhere, such as `part_rhs1`, asserts its slot without adding a shape constraint.
 
 **One projection per operand.** When an assignment uses the enclosing `projections`
-implicitly, each operand needs a single slot. For a recognised binary einsum operator,
-`%cd` compares its two operands. For ordinary calls with one or two unlabelled arguments
-(including infix operators), it checks the function and its arguments. All slots it finds
-must agree. Operators, unmarked helpers and scalar factors contribute no named slot,
-so `2 *. t1` and `t1 *. t1` both use RHS1. Alternatives in `if`, `match` and `function`
-must agree even when one alternative has an unknown slot.
+implicitly, each operand needs a single slot. All named slots within an application
+must agree. The check looks through type constraints and calls of any arity, including
+labelled arguments. For example, `t1 *. (t2 : Tensor.t)` combines RHS1 and RHS2 and is
+refused. Alternatives in `if`, `match` and `function` must agree even on unknown slots.
 
-**Limit of the check.** Within an operand, ordinary calls with labelled arguments or
-three or more arguments, and type constraints such as `(t2 : Tensor.t)`, hide the slots
-inside them. For example, `t1 *. (t2 : Tensor.t)` silently uses RHS1. This can give a
-wrong value when the two projections differ. Keep such computations separate or supply
-the projections explicitly.
+A helper's name and scalar factors supply no named slot. The check reads `f @@ x`
+and `x |> f` like `f x`. Both `f (2 *. t1)` and
+`p_t *. t1` use RHS1. **You assert that this projection fits the result**, even when
+the role of another argument such as `p_t` is unknown. This works when `p_t` is a
+constant. Without a named part, `2 *. x` is as unknown as `x` alone. For a scalar
+float use `2 *. !.c`. Ordinary OCaml arguments such as `~label:["d"]` stay untouched.
+
+**Einsum operands.** A recognized einsum operator or a named einsum with a positional
+spec can inherit a slot only when a literal keeps the same ordered axes for every
+operand naming a slot. The check uses the last component of the function name,
+so `NTDSL.einsum1 "ij => ij" t1 ()` and `t1 ++ "ij => ij"` both keep RHS1.
+The same comparison applies when an operand arrives later through partial application,
+`@@` or `|>`. A computed spec, `t1 ++ "ij => ji"` or `t1 +* "ij; jk => ik" t1` needs a separate
+assignment to a slot-named intermediate or explicit projections. The check compares
+parsed labels, axis kinds and row variables. It cannot establish identity through
+placeholders, fixed indices, affine or concatenated axes.
+
+A call with `~spec` or `?spec` and an operand naming a slot always needs a slot-named
+intermediate or explicit `~projections`. This includes partial applications and identity
+specs such as `NTDSL.cast ~spec:"ij => ij" t1 ()`. The check does not interpret labelled
+specs or assume which arguments they describe.
+
+**Limit of the check.** The axis check covers only specs written in the call. An
+operation can change axes without a visible spec, for example a matrix product, a
+helper or an alias. The extension cannot detect that change. It does not look inside
+containers of OCaml data or `[%oc ...]`. An unrecognized expression has an unknown role.
 
 For example, `g2 =+ g * (-1 *. t1 /. (t2 **. 2))` asks for one projection for the
 parenthesized expression. It combines RHS1 and RHS2, which can index different cells
