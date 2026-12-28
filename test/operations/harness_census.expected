@@ -608,6 +608,12 @@ tools/test-refusal-manifest-sync.sh	tools/promote.sh
 tools/test-refusal-manifest-sync.sh	tools/refusal-manifest-sync.sh
 tools/test-refusal-manifest-sync.sh	tools/test-refusal-manifest-sync.sh
 tools/test-refusal-manifest-sync.sh	tools/test-run.sh
+tools/test-row-solver-diff.sh	scripts/harness-support.sh
+tools/test-row-solver-diff.sh	tools/credential-env.sh
+tools/test-row-solver-diff.sh	tools/opam-env.sh
+tools/test-row-solver-diff.sh	tools/row-solver-diff.sh
+tools/test-row-solver-diff.sh	tools/row_solver_diff.py
+tools/test-row-solver-diff.sh	tools/test-row-solver-diff.sh
 tools/test-row-trace-compact.sh	scripts/harness-support.sh
 tools/test-row-trace-compact.sh	tools/opam-env.sh
 tools/test-row-trace-compact.sh	tools/row-trace-compact.py

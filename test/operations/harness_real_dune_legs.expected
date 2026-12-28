@@ -50,6 +50,7 @@ tools/test-promote.sh
 tools/test-promotion-record.sh
 tools/test-real-dune-registrations.sh
 tools/test-refusal-manifest-sync.sh
+tools/test-row-solver-diff.sh
 tools/test-row-trace-compact.sh
 tools/test-test-harnesses.sh
 tools/test-test-run-bisect.sh	121: bisect rejects backend-disabled targets #bisect
