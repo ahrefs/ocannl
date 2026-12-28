@@ -517,7 +517,7 @@
 #     gh-ocannl-3061) ranks by the added, removed and visibility-changed
 #     module names when both sides have explicit identifier lists for
 #     modules, literal or absent private_modules and identical literal or absent libraries.
-#     Unchanged private helpers still contribute references through their
+#     Private helpers still contribute references through their
 #     named definitions for such a delta. Otherwise keep both sides' modules.
 #     Changed ordered-set expressions, variables, flags or preprocessing keep
 #     it whole, as does an unresolved generated module (including
@@ -6372,10 +6372,10 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
       my (%priv, %seen);
       my @q = @{$st[$i]{to}};
       while (defined(my $j = shift @q)) {
-        # Changed modules name their own definitions. A literal membership
-        # delta lets us skip just those modules below: unchanged helpers can
-        # still forward an edit to another library. Also keep comment-only
-        # helpers that forward substantive or For_testing reach.
+        # With a known membership delta, even a facade edited to export a
+        # new module can forward another library's edit through its existing
+        # definitions. Also keep comment-only helpers that forward substantive
+        # or For_testing reach.
         next if $seen{$j}++ || $st[$j]{kind} ne "library" || !is_private($j)
           || ($mod_hit{$j} && !$st[$j]{membership_delta}
               && ($code_hit{$j} || $for_testing_only_hit{$j} || !($code_reached{$j} || $for_testing_only_reached{$j})));
@@ -6396,7 +6396,6 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
         for my $j (sort keys %priv) {
           for my $m (sort keys %{$st[$j]{mods} // {}}) {
             next unless $tok{$m};
-            next if $st[$j]{membership_delta} && $mod_hit{$j}{$m};
             for my $f (@{$st[$j]{mods}{$m}}) {
               my $chunks = def_chunks($f);
               for my $k (0 .. $#$chunks) {

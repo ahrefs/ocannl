@@ -467,6 +467,13 @@ if harness_leg 'private membership'; then
   mid_modules 'spare mid8'
   affected --referenced-only HEAD
   expect 'a pure reorder also preserves private helper references' 0 "${readers[@]}"
+  mid_modules 'mid8 spare added8'
+  printf 'module Added8 = Added8\n' >>"$repo/p8/mid/mid8.ml"
+  affected HEAD
+  expect 'exporting the new module keeps the plain caller linked' 0 "${readers[@]}" @p8/t/runtest-p8_plain
+  reach_control 'an edited facade still forwards references through its existing definitions' \
+    'next unless $tok{$m};' 'next unless $tok{$m}; next if $st[$j]{membership_delta} && $mod_hit{$j}{$m};' \
+    --referenced-only HEAD -- "${readers[@]}" --
 fi
 
 affected_close

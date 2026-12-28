@@ -5019,7 +5019,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     every config-reading alias through `ocannl_ambient_env`. For a split with explicit literal
     `modules` lists on both sides, literal or absent `private_modules` and unchanged literal or
     absent `libraries`, only added, removed and visibility-changed names count toward ranking.
-    Unchanged private helper modules still forward references to edits in other libraries.
+    Private helper modules still forward references to edits in other libraries.
     A reorder keeps every linker. A literal
     `libraries` change retains both sides' modules. Changed ordered sets and unresolved generated
     modules keep the library whole.
