@@ -912,20 +912,22 @@ let _operands =
         (fun () -> __ocannl_body ~x ~label)
 let _mixed =
   let open! TDSL.O in
-    let __ocannl_body ~label x =
-      let open Int in
-        where
-          ?node_label:(Some
-                         (Ir.Tnode.Label.concat
-                            [Ir.Tnode.Label.of_list ["_mixed"];
-                            (label.Tensor.value).Ir.Tnode.label;
-                            (x.Tensor.value).Ir.Tnode.label]))
-          (relu ?label:None label) x (TDSL.O.(!..) (1 + 1)) in
+    let __ocannl_body ~label ~y x =
+      where
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_mixed"];
+                          (label.Tensor.value).Ir.Tnode.label;
+                          (y.Tensor.value).Ir.Tnode.label;
+                          (x.Tensor.value).Ir.Tnode.label]))
+        (let open Int in
+           relu ?label:None (mul ?label:None label (TDSL.O.(!..) (1 + 1))))
+        (let open Float in div ?label:None y (TDSL.O.(!.) (1.0 + 1.0))) x in
     let __ocannl_scheme =
-      Tensor.Scheme.For_ppx.deferred ~name:"_mixed" ~arity:2
+      Tensor.Scheme.For_ppx.deferred ~name:"_mixed" ~arity:3
         (function
-         | label::x::[] -> __ocannl_body ~label x
+         | label::y::x::[] -> __ocannl_body ~label ~y x
          | _ -> assert false) in
-    fun ~label x ->
-      Tensor.Scheme.For_ppx.apply __ocannl_scheme [label; x]
-        (fun () -> __ocannl_body ~label x)
+    fun ~label ~y x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [label; y; x]
+        (fun () -> __ocannl_body ~label ~y x)

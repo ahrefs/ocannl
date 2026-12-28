@@ -13,7 +13,9 @@ open Ppx_shared
    annotated [(x : Tensor.t option)] -- labelled, optional ([?(x : Tensor.t option)]) or not -- an
    option-valued tensor (gh-ocannl-1792), whose presence patterns get one scheme each; - an
    unannotated labelled [~x] (no default) is a tensor only with evidence: it occurs directly as an
-   operand of a tensor operation below, and its name is never rebound in the body; - other optional
+   operand of a tensor operation below, and its name is never rebound in the body. Uses inside [!.],
+   [!..], [!%], a [**.] exponent or an [int_to_float_conversions] argument supply no evidence, nor
+   does arithmetic shadowed by an [Int] or [Float] open (see [scalar_under_open]); - other optional
    and defaulted parameters, and any other pattern, are not. A function with any other parameter
    stays unschemed, its expansion unchanged. A wrong classification -- an unlabelled non-tensor
    parameter, a shadowed operator -- is a compile error, which [[@@ocannl.no_scheme]] escapes; an
@@ -89,14 +91,14 @@ let is_ident name (e : expression) =
 (* The integer-to-float conversions, spelled exactly: their argument is an integer. *)
 let int_to_float_conversions = [ "Float.of_int"; "float_of_int"; "Int.to_float" ]
 
-(* Only the arithmetic spellings shared with Int or Float (Base or Stdlib) lose their evidential
-   value under the corresponding open. Even [let open Int in ...] can still call [relu] on a tensor.
-   Unknown opens can supply tensor operators themselves. *)
+(* Read bare [Int] and [Float] as Base's numeric opens, as in [Int.(n + 1)]. The PPX cannot resolve
+   modules. Discounting Stdlib-only names too would hide DSL calls such as [mul y x] under [open
+   Base] and [let open Int]. Other opens can supply tensor operators themselves. *)
 let scalar_under_open opened op =
   match (opened, op) with
-  | Some (Lident ("Int" | "Float")), ("+" | "-" | "*" | "add" | "sub" | "mul" | "div" | "neg")
-  | ( Some (Lident "Float"),
-      ("exp" | "log" | "exp2" | "log2" | "sin" | "cos" | "sqrt" | "tanh" | "fma") ) ->
+  | Some (Lident ("Int" | "Float")), ("+" | "-" | "*" | "neg")
+  | Some (Lident "Float"), ("add" | "sub" | "exp" | "log" | "log2" | "sin" | "cos" | "sqrt" | "tanh")
+    ->
       true
   | _ -> false
 

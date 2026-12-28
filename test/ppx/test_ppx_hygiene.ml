@@ -384,7 +384,5 @@ end
 (* [x] occurs inside the embedding too. Both it and [label] still belong to the scheme. *)
 let%op _operands ~x ~label = !..(List.length x.Tensor.children) + (Extra.(add x label) **. 2)
 
-(* Numeric opens still leave DSL operations such as [relu] in scope. *)
-let%op _mixed ~label x =
-  let open Int in
-  where (relu label) x !..(1 + 1)
+(* Base.Int and Base.Float leave the DSL's [mul] and [div] in scope. *)
+let%op _mixed ~label ~y x = where Int.(relu (mul label !..(1 + 1))) Float.(div y !.(1.0 + 1.0)) x
