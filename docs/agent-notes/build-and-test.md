@@ -5006,16 +5006,21 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     module. These are lexical mentions, so a shadowed name can enlarge the tier. This traversal
     stops at file boundaries and leaves backend-default markers on direct edits.
     A changed line inside a `type` touches the type's name, the constructors and
-    fields that line names, and what ppx derivers make of the name; an attribute line, the whole
-    module. What made the cut blunt before gh-ocannl-1651: a helper library counted whole, so a
+    fields that line names and what ppx derivers make of the name. An attribute line counts
+    the whole module. A single type's own head and field and constructor declarations do
+    not propagate a change to sibling fields. Uses in that type still count, even when
+    both types changed. Calls implicit in generated deriver code are outside this reading.
+    What made the cut blunt before gh-ocannl-1651: a helper library counted whole, so a
     test calling one `Ll_test` function named every module any of its ~90 definitions or comments
     named; and a re-export counted bare, so `module Lazy = Utils.Lazy` in `hip_backend.ml` made
     every `Lazy.force` a mention of Utils. Three readings narrowed it further (gh-ocannl-1765).
     A change to `optimize_proc`, which every compile runs and no test names, still reaches tests
     by linking -- the reason the default keeps link-only aliases. `utils.ml` as a whole reaches
-    every config-reading alias through `ocannl_ambient_env`. For a split with explicit literal `modules` lists on both sides,
-    literal or absent `private_modules` and unchanged literal or absent `libraries`, only added, removed and
-    visibility-changed names count toward ranking. A reorder keeps every linker. A literal
+    every config-reading alias through `ocannl_ambient_env`. For a split with explicit literal
+    `modules` lists on both sides, literal or absent `private_modules` and unchanged literal or
+    absent `libraries`, only added, removed and visibility-changed names count toward ranking.
+    Unchanged private helper modules still forward references to edits in other libraries.
+    A reorder keeps every linker. A literal
     `libraries` change retains both sides' modules. Changed ordered sets and unresolved generated
     modules keep the library whole.
     Read current counts from `tools/test-run.sh affected` rather than

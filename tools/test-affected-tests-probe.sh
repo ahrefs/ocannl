@@ -439,4 +439,34 @@ if harness_leg 'probe library split'; then
   fi
 fi
 
+if harness_leg 'private membership'; then
+  # A private library can forward an edit even when its module list
+  # changes in the same diff. Keep the link rules in a separate directory.
+  mkdir -p "$repo/p8/base" "$repo/p8/mid" "$repo/p8/t" || exit 2
+  printf '(library (name base8) (modules base8))\n' >"$repo/p8/base/dune"
+  printf 'let used = 1\n' >"$repo/p8/base/base8.ml"
+  mid_modules() {
+    printf '(library (name mid8) (modules %s) (libraries base8))\n' "$1" >"$repo/p8/mid/dune"
+  }
+  mid_modules 'mid8 spare'
+  printf 'let read () = Base8.used\nlet indirect () = read ()\nlet plain () = 0\n' >"$repo/p8/mid/mid8.ml"
+  for m in spare added8; do : >"$repo/p8/mid/$m.ml"; done
+  for t in read indirect plain; do
+    printf '(test (name p8_%s) (modules p8_%s) (libraries mid8))\n' "$t" "$t" >>"$repo/p8/t/dune"
+    printf 'let () = ignore (Mid8.%s ())\n' "$t" >"$repo/p8/t/p8_$t.ml"
+    : >"$repo/p8/t/p8_$t.expected"
+  done
+  git_q add -A p8 && git_q commit -qm private-helper || exit 2
+  printf 'let used = 2\n' >"$repo/p8/base/base8.ml"
+  readers=(@p8/t/runtest-p8_read @p8/t/runtest-p8_indirect)
+  affected --referenced-only HEAD
+  expect 'a private helper forwards the source edit' 0 "${readers[@]}"
+  mid_modules 'mid8 spare added8'
+  reach_control 'adding a private helper module preserves the unchanged helpers' \
+    '$mod_hit{$j} && !$st[$j]{membership_delta}' '$mod_hit{$j}' --referenced-only HEAD -- "${readers[@]}" --
+  mid_modules 'spare mid8'
+  affected --referenced-only HEAD
+  expect 'a pure reorder also preserves private helper references' 0 "${readers[@]}"
+fi
+
 affected_close

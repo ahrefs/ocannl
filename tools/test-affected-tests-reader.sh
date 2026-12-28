@@ -965,6 +965,31 @@ ML
   reach_control 'an item attribute does not break the group of dependent types' \
     '&& !$attached &&' '&&' --referenced-only HEAD -- "${callers[@]}" -- "${all_chain[@]}"
 
+  # Only the right-hand 'mode' is a use. Editing size alone does not
+  # reach placement, but it must not mask a simultaneous change to mode.
+  for t in int bool; do
+    cat >"$repo/chain/chain.ml" <<ML
+type mode = A | B
+type carrier = {
+  mode : mode;
+  placement : int;
+  size : $t;
+}
+let via_one r = r.placement
+let via_two () = 0
+let via_next () = 0
+ML
+    if [ "$t" = int ]; then git_q commit -qam carrier || exit 2; fi
+  done
+  affected --referenced-only HEAD
+  expect 'the changed field and type head do not reach a sibling through declarations' 0
+  sed 's/A | B/A | C/' "$repo/chain/chain.ml" >"$TMP/changed"
+  cp "$TMP/changed" "$repo/chain/chain.ml"
+  reach_control 'a directly edited type still forwards a change to a type it uses' \
+    'my ($by) = grep { $c->{tok}{$_} } @def_front;' \
+    'next if $c->{types} && @{$c->{types}} == 1 && $path_defs{$p}{$c->{types}[0]}; my ($by) = grep { $c->{tok}{$_} } @def_front;' \
+    --referenced-only HEAD -- @chain/runtest-t_one --
+
   # A bogus head in a multi-line comment must not take the next body line.
   for n in 1 2; do
     printf 'module Worker = struct\n(*\nmodule Phantom = struct\n  *)\n  let value = %s\nend\nlet via_one () = Worker.value\n' "$n" >"$repo/chain/chain.ml"
