@@ -223,6 +223,17 @@ val dsl_o_op : loc:location -> dsl_name:string -> string -> expression
 val power_head : loc:location -> dsl_name:string -> expression
 (** The active DSL's [O.( **. )] head, applied in base-then-exponent order. *)
 
+val tuple_arity : expression -> int option
+(** Arity of a tuple through any type constraints. *)
+
+val qualify_primitive_application :
+  target:[ `Initializer | `Extension of string ] ->
+  is_primitive:(string -> bool) ->
+  expression ->
+  expression option
+(** Qualify constrained initializer calls and tupled primitive calls before translation obscures the
+    source head. Extensions leave constraints on a head or call to [O]. *)
+
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->
   ?is_primitive:(string -> bool) ->

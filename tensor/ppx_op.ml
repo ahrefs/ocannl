@@ -243,14 +243,6 @@ let concat_rhses_position fn args =
       |> fun positions -> List.nth positions 1
   | _ -> None
 
-(* Only tuple grouping looks through these constraints. Numeric and array/list annotations still
-   belong to [translate]'s axis-annotation arms, before its general constraint arm. *)
-let rec tuple_arity expr =
-  match expr.pexp_desc with
-  | Pexp_constraint (inner, _) -> tuple_arity inner
-  | Pexp_tuple elems -> Some (List.length elems)
-  | _ -> None
-
 let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_label ~late ?label
     expr =
   let loc = expr.pexp_loc in
@@ -441,7 +433,12 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
             | _ ->
                 (* An initializer is no schemed application, and [make_p] reads its applied function
                    to qualify it: not wrapped. *)
-                let vbs, e = loop first_value in
+                let source =
+                  qualify_primitive_application ~target:`Initializer ~is_primitive:is_op_primitive
+                    first_value
+                  |> Option.value ~default:first_value
+                in
+                let vbs, e = loop source in
                 (vbs, Some (strip_at_site e))
           in
           let name = { loc = first_label.loc; txt = tensor_name } in
