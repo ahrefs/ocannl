@@ -5078,8 +5078,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     boundary keep the ordinary reach.
     The source lexer recognizes ASCII quoted expressions and items (`{%ext|…|}` and
     `{%%ext tag|…|tag}`, gh-ocannl-2513). It marks even blank lines in their payloads as code
-    and keeps quote contents inside OCaml comments inert. The lexer records quoted continuation
-    lines separately so payload text can contribute names without splitting a definition.
+    and keeps quote contents inside OCaml comments inert. Ordinary and brace-delimited strings share a
+    continuation table so payload text can contribute names without splitting a definition
+    (gh-ocannl-2517).
     The `comment-only library reach and merge plan` harness leg pins a blank payload insertion's
     named reader and a nearby comment edit's compile-and-scans fallback. The `helper definitions`
     leg pins a named helper's reference after a payload line that resembles a binding.

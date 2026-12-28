@@ -229,8 +229,11 @@
 # their own head, field and constructor declarations for a single type.
 # For_testing members have their own rules below. Only ranking follows
 # these edges, never default markers.
-# As for helper chunks, ordinary multiline string contents can look like
-# column-zero declarations (gh-ocannl-2517).
+# In both changed files and private helpers, lines starting inside ordinary
+# or recognized brace-delimited strings contribute tokens but never start
+# definitions, even on the closing line. This uses the byte lexer's string
+# boundaries (backslash escapes the next byte), not OCaml escape validation.
+# A missing closer makes the reading uncertain and counts the whole module.
 #
 # For_testing submodule scope (gh-ocannl-2752). Evaluated per changed library
 # `.ml` or `.mli` edited in place in a Git diff (matching Git blob IDs, with
@@ -6114,8 +6117,8 @@ sub code_of {   # OCaml text with every comment blanked, newlines kept; strings 
     if ($lex) {
       my $end_line = $line + ($piece =~ tr/\n//);
       # Record layout separately because payload tokens can name generated code.
-      if ($quoted && !$depth) { $lex->{continued}{$_} = 1 for $line + 1 .. $end_line }
-      if (!$depth && ($quoted || $piece =~ /^"/)) { $lex->{in_str}{$_} = 1 for $line + 1 .. $end_line }
+      $lex->{uncertain} = 1 if $piece eq '"';   # unmatched opener fell through to the single-byte arm
+      if (!$depth && ($quoted || $piece =~ /^"/)) { $lex->{continued}{$_} = 1 for $line + 1 .. $end_line }
       $line = $end_line;
     }
     $piece = $piece =~ s/[^\n]/S/gr =~ s/\n/\nS/gr if $mark && !$depth && $piece =~ /^["'{]./s;
@@ -6135,7 +6138,7 @@ sub tokens_of_outside_ft {
       my @raw = split /\n/, $s, -1;
       my @code = split /\n/, code_of($s, 1, \%lex), -1;
       my $ft = !$lex{uncertain}
-        ? for_testing_info(\@raw, \@code, $lex{continued}, $lex{in_str}, ($f =~ /\.mli\z/ ? 1 : 0))
+        ? for_testing_info(\@raw, \@code, $lex{continued}, ($f =~ /\.mli\z/ ? 1 : 0))
         : undef;
       if ($ft) {
         my $out = join("\n", @raw[0 .. $ft->{hdr} - 2], @raw[$ft->{end} .. $#raw]);
@@ -6158,7 +6161,8 @@ sub def_chunks {   # FILE -> [{ names => [NAME...] or undef (always counted), to
     if (open my $fh, "<", $f) { local $/; $s = <$fh> // "" }
     my %lex;
     my $code = code_of($s, 0, \%lex);
-    chunks_of_code($code, $lex{continued}, scope => file_scope($code, $f));
+    $lex{uncertain} ? [{ names => undef, tok => tokens_of($f) }]
+                    : chunks_of_code($code, $lex{continued}, scope => file_scope($code, $f));
   };
 }
 sub chunks_of_code {
@@ -6485,11 +6489,11 @@ sub ft_binding_is_lazy {
   return 1 if $rhs =~ /^\s*(?:[A-Z][\w']*\s*\.\s*)*[a-z_][\w']*\s*$/;
   return 0;
 }
-sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { hdr, end, indent, depth_before, members, member_at } | undef
-  my ($lines, $code_lines, $continued, $in_str, $is_mli) = @_;
+sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IS_MLI) -> { hdr, end, indent, depth_before, members, member_at } | undef
+  my ($lines, $code_lines, $continued, $is_mli) = @_;
   my @ft_hdrs;
   for my $k (1 .. @$lines) {
-    next if ($continued && $continued->{$k}) || ($in_str && $in_str->{$k});
+    next if $continued && $continued->{$k};
     my $cl = $code_lines->[$k - 1] // "";
     push @ft_hdrs, $k if $cl =~ /^module\s+(?:rec\s+|type\s+)?For_testing(?![A-Za-z0-9_'])/;
   }
@@ -6524,7 +6528,7 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
   # Uniform horizontal indentation of depth-1 member heads inside For_testing.
   my $indent;
   for my $k ($hdr + 1 .. $end_line - 1) {
-    next if $depth_before[$k] > 1 || ($continued && $continued->{$k}) || ($in_str && $in_str->{$k});
+    next if $depth_before[$k] > 1 || ($continued && $continued->{$k});
     my $cl = $code_lines->[$k - 1] // "";
     next unless $cl =~ /\S/;
     return undef unless $cl =~ /^([ \t]+)/;
@@ -6539,7 +6543,7 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
   for my $k ($hdr + 1 .. $end_line - 1) {
     my $cl = $code_lines->[$k - 1] // "";
     my $raw = $lines->[$k - 1] // "";
-    my $at_depth1 = $depth_before[$k] == 1 && !($continued && $continued->{$k}) && !($in_str && $in_str->{$k});
+    my $at_depth1 = $depth_before[$k] == 1 && !($continued && $continued->{$k});
     if ($at_depth1 && $cl =~ /\S/) {
       my $rest_cl = substr($cl, length($indent));
       if ($rest_cl =~ /^and(?![A-Za-z0-9_'])/ && $cur) {
@@ -6680,7 +6684,7 @@ if (-f "$tmp/ml-diff") {
     my $is_mli = $p =~ /\.mli\z/ ? 1 : 0;
     my %ft = map {
       ($_ => !$lex{$_}{uncertain}
-        ? for_testing_info($side{$_}, $code{$_}, $lex{$_}{continued}, $lex{$_}{in_str}, $is_mli)
+        ? for_testing_info($side{$_}, $code{$_}, $lex{$_}{continued}, $is_mli)
         : undef)
     } qw(old new);
     $path_ft_snap{$p} = {
@@ -6761,7 +6765,7 @@ sub disk_ft_snap {
   my @code = split /\n/, code_of($raw, 1, \%lex), -1;
   my @raw_code = split /\n/, code_of($raw, 0), -1;
   my $ft = !$lex{uncertain}
-    ? for_testing_info(\@raw, \@code, $lex{continued}, $lex{in_str}, ($f =~ /\.mli\z/ ? 1 : 0))
+    ? for_testing_info(\@raw, \@code, $lex{continued}, ($f =~ /\.mli\z/ ? 1 : 0))
     : undef;
   return $disk_ft_cache{$f} = { code => \@code, raw_code => \@raw_code, ft => $ft, uncertain => $lex{uncertain} ? 1 : 0 };
 }

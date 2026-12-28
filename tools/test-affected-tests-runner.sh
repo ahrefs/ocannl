@@ -1462,7 +1462,7 @@ DUNE
 
   # Mutant control 1: disabling For_testing descent restores the exact cross-cutting ftlib + train- list.
   reach_control 'descending into For_testing is what avoids CROSS-CUTTING and train- reach' \
-    'for_testing_info($side{$_}, $code{$_}, $lex{$_}{continued}, $lex{$_}{in_str}, $is_mli)' 'undef' HEAD -- \
+    'for_testing_info($side{$_}, $code{$_}, $lex{$_}{continued}, $is_mli)' 'undef' HEAD -- \
     "${alpha_callers[@]}" -- "${all_ftlib_aliases[@]}"
 
   # Mutant control 2: requiring For_testing alongside the member name keeps t_same_ident out.

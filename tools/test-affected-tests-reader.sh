@@ -950,6 +950,32 @@ ML
   reach_control 'a wildcard in a reached group can run an initializer' \
     '/ && $1 ne "_") {' '/) {' --referenced-only HEAD -- "${all_chain[@]}" -- "${callers[@]}"
 
+  # The reference follows a column-zero binding inside the string. Both the
+  # caller walk and a hunk in the payload must find via_one (gh-ocannl-2517).
+  cat >"$repo/chain/chain.ml" <<'ML'
+let private_helper () = 1
+let quote = '"'
+(* a quote '"' in a comment *)
+let via_one () =
+  ignore "escaped \" and continued \
+let fake = 0";
+  private_helper ()
+let via_two () = via_one ()
+let via_next () = 0
+ML
+  git_q commit -qam multiline || exit 2
+  sed 's/= 1$/= 2/' "$repo/chain/chain.ml" >"$TMP/changed"
+  cp "$TMP/changed" "$repo/chain/chain.ml"
+  affected --referenced-only HEAD
+  expect 'an ordinary string leaves the subsequent call in via_one' 0 "${callers[@]}"
+  git_q show HEAD:chain/chain.ml >"$TMP/original"
+  sed 's/fake = 0/fake = 3/' "$TMP/original" >"$repo/chain/chain.ml"
+  affected --referenced-only HEAD
+  expect 'an edit to a binding inside an ordinary string belongs to via_one' 0 "${callers[@]}"
+  printf 'let unfinished = "\n' >>"$repo/chain/chain.ml"
+  affected --referenced-only HEAD
+  expect 'an unclosed ordinary string keeps the whole module' 0 "${all_chain[@]}"
+
   for t in int bool; do
     cat >"$repo/chain/chain.ml" <<ML
 type source = $t
@@ -1143,6 +1169,10 @@ let plain () =
 let fake = 0
   *) text|};
   ignore Core.H.used
+let names_core () =
+  ignore "literal
+let pretend = 0";
+  ignore Core.H.used
 ML
   git_q commit -qm quoted-helper -- t8/hlp.ml || exit 2
   perl -pi -e 's/^let used = 1$/let used = 3/' "$repo/lib/helper.ml"
@@ -1151,7 +1181,18 @@ ML
     report 0 'a payload line resembling a binding leaves the subsequent reference in the named helper definition'
   else report 1 'a payload line resembling a binding leaves the subsequent reference in the named helper definition' \
     "exit $rc; $(grep -F 't_hplain' "$err")"; fi
-  git_q reset -q --hard HEAD~1 || exit 2
+  if [ "$rc" = 0 ] && grep -qxF '@t8/runtest-t_hnamed' "$out"; then
+    report 0 'an ordinary string leaves the subsequent reference in the named helper definition'
+  else report 1 'an ordinary string leaves the subsequent reference in the named helper definition' \
+    "exit $rc; $(grep -F 't_hnamed' "$err")"; fi
+  printf 'let indirect () = ()\nlet unfinished = "\n' >>"$repo/t8/hlp.ml"
+  git_q commit -qm unfinished-helper -- t8/hlp.ml || exit 2
+  affected --referenced-only HEAD
+  if [ "$rc" = 0 ] && grep -qxF '@t8/runtest-t_hindirect' "$out"; then
+    report 0 'an unclosed ordinary string counts even uncalled helper definitions'
+  else report 1 'an unclosed ordinary string counts even uncalled helper definitions' \
+    "exit $rc; $(grep -F 't_hindirect' "$err")"; fi
+  git_q reset -q --hard HEAD~2 || exit 2
   # A comment-only edit in a private helper library must not hide a substantive
   # reference to a library that helper links (gh-ocannl-2733).
   perl -pi -e 's/^let used = 1$/let used = 3/' "$repo/lib/helper.ml"
