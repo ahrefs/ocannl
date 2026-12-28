@@ -25,7 +25,8 @@ standalone_matches_fleet() {
   standalone_args=$(sed -n 's|^  fleet-worker\.sh execution slot --cpu -- tools/linux-shell-leg\.sh ||p' "$TMP/out")
   [ -n "$fleet_args" ] && [ "$standalone_args" = "$fleet_args" ] &&
     grep -qxF "merge-build-check: linux-shell standalone: in a clean, detached Linux worktree at $1, run:" "$TMP/out" &&
-    grep -qxF "$publish_heading" "$TMP/out"
+    grep -qxF "$publish_heading" "$TMP/out" &&
+    grep -qxF '  (receipt=$(cat "$(tools/owed-run.sh linux-shell-pointer)") && [ -n "$receipt" ] && tools/owed-run.sh record "$receipt")' "$TMP/out"
 }
 
 check_standalone_publish() {
@@ -477,6 +478,14 @@ SHIM
       else report 1 "Linux merge $mode refuses unread sweep-driver paths ($failure)" \
         "exit $rc; tiers=$(tiers); record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
     done
+    FAIL_DIFF_ARGS=$diff_args FAIL_DIFF_FROM=$diff_from FAIL_DIFF_TO=$diff_to \
+      FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$diff_bin:$darwin_bin" --plan-merge
+    if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list" "$TMP/record.tiers" &&
+       has 'the paths each side changed could not be read, so non-Linux cannot verify whether a shell source changed' &&
+       ! has 'ship-pr-merge-plan:'; then
+      report 0 "Darwin merge plan refuses unread shell scope ($failure)"
+    else report 1 "Darwin merge plan refuses unread shell scope ($failure)" \
+      "exit $rc; tiers=$(tiers); $(cat "$TMP/out")"; fi
   done
 
   # 13. Quoted paths on Darwin: decoded via git diff -z so non-shell edits owe nothing, clean shell

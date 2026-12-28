@@ -159,7 +159,8 @@
 #            A list that cannot be read at all (prepush refusing for another reason, a failed
 #            or unanswered ask of either list, a list both cross-cutting and incomplete, of
 #            which no first tier can be asked, a HEAD with no two sides) fails the tier: nothing
-#            here guesses what to run.
+#            here guesses what to run. The tier also fails if the side paths cannot be read or
+#            decoded, because the scripts needed to determine sweep-driver reach are unknown.
 #   harness  always asked: the shell harnesses the PR's change reaches, of every group, the
 #            members four at once (SHELL_JOBS, gh-ocannl-2002): what the scheduled `Formatting`
 #            job's harness batch and the `Shell harnesses` jobs read. The change is the paths
@@ -214,8 +215,9 @@
 # line of `affected --harnesses` it does not recognize, a path reading as an option, a failed
 # `affected`), an unmarked script no member reaches and no alias run here names (one an alias outside the
 # effective list names, a non-sweep alias on an OWED list, a glob or source-tree read), or a scoped
-# run refused before any member started (exit 2) -- runs the whole tier, every group, never less. A script is
-# asked alone because a reach the other paths make up for would hide one nothing maps. Coverage
+# run refused before any member started (exit 2) -- selects the whole harness tier, every group,
+# when the tests tier passes. A script is asked alone because a reach the other paths make up
+# for would hide one nothing maps. Coverage
 # is no claim that the alias drives every path through the script: it is the dune file's own
 # statement that the alias's rule depends on it, and the tests tier ran that alias green.
 # The shared-red comparison (ship-pr's build of the base alone) stays like with like: that build
