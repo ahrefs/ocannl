@@ -308,7 +308,9 @@ files.
   or registering bindings. Escapes stay opaque. Both einsum operators and direct named
   einsums need matching parsed axes for each named operand. Qualified calls use the same
   slot check, even though only unqualified names trigger spec substitution. The final
-  `()` outside `O` supplies no operand. Propagate `Reindexed` through
+  `()` outside `O` supplies no operand. A `~spec` or `?spec` label on any function instead
+  stays unknown through partial application until a named operand makes it `Reindexed`,
+  even for an identity spec. Only a spec written in the call is checked. Propagate `Reindexed` through
   enclosing calls and branches. Defer refusal until projection selection so
   explicit `~projections` and `raw_accum` still work. Generated per-slot
   temporaries (`__cd_lhs`/`__cd_rhs1..3`/`__cd_tensor`) use `make_fresh_ident` (collecting AST

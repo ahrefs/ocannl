@@ -94,6 +94,7 @@ type projections_slot =
   | Nonslot
   | Undet
   | Unknown_argument
+  | Labelled_spec
   | Reindexed
   | Conflicting_slots of projections_slot list
 
@@ -107,7 +108,7 @@ let rec equal_projections_slot a b =
   | Scalar, Scalar
   | Nonslot, Nonslot
   | Reindexed, Reindexed
-  | (Undet | Unknown_argument), (Undet | Unknown_argument) ->
+  | (Undet | Unknown_argument | Labelled_spec), (Undet | Unknown_argument | Labelled_spec) ->
       true
   | Conflicting_slots a, Conflicting_slots b -> List.equal equal_projections_slot a b
   | _ -> false
@@ -121,7 +122,7 @@ let rec slot_to_string = function
   | Scalar -> "scalar"
   | Nonslot -> "nonslot"
   | Reindexed -> "einsum"
-  | Undet | Unknown_argument -> "?"
+  | Undet | Unknown_argument | Labelled_spec -> "?"
   | Conflicting_slots slots -> String.concat ~sep:"/" (List.map slots ~f:slot_to_string)
 
 (** Generate a slot permutation suffix for projections_debug when slots are permuted. Returns empty
@@ -364,7 +365,7 @@ let project_p_slot debug loc (setup : array_setup) =
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: not a valid accumulation/assignment slot filler at %s" debug
-  | Undet | Unknown_argument ->
+  | Undet | Unknown_argument | Labelled_spec ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
@@ -385,7 +386,7 @@ let project_p_dims debug loc (setup : array_setup) =
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: not a valid accumulation/assignment slot filler at %s" debug
-  | Undet | Unknown_argument ->
+  | Undet | Unknown_argument | Labelled_spec ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
@@ -494,7 +495,8 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
       | RHS1 -> "__cd_rhs1"
       | RHS2 -> "__cd_rhs2"
       | RHS3 -> "__cd_rhs3"
-      | Prod | Scalar | Nonslot | Undet | Unknown_argument | Reindexed | Conflicting_slots _ ->
+      | Prod | Scalar | Nonslot | Undet | Unknown_argument | Labelled_spec | Reindexed
+      | Conflicting_slots _ ->
           "__cd_tensor"
     in
     let name = fresh_ident base in
@@ -640,6 +642,9 @@ let agreed_slot slots =
   in
   match distinct with
   | _ when List.mem distinct Reindexed ~equal:equal_projections_slot -> Reindexed
+  | [ (Undet | Unknown_argument) ]
+    when List.exists flat ~f:(function Labelled_spec -> true | _ -> false) ->
+      Labelled_spec
   | [ Undet ] when List.exists flat ~f:(function Unknown_argument -> true | _ -> false) ->
       Unknown_argument
   | [ single ] -> single
@@ -654,12 +659,17 @@ let agreed_slot slots =
    justified by a sibling's slot either. *)
 let application_slot ~head args =
   let slots = head :: args in
-  match
+  let named =
     List.filter slots ~f:(function
       | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ | Reindexed -> true
-      | Scalar | Nonslot | Undet | Unknown_argument -> false)
-  with
-  | [] ->
+      | Scalar | Nonslot | Undet | Unknown_argument | Labelled_spec -> false)
+  in
+  match (head, named) with
+  (* A labelled spec has no known mapping from arguments to axes. Until an operand names a slot, it
+     is an unknown result that may still be applied, as in [(cast ~spec) t1 ()]. *)
+  | Labelled_spec, [] -> Labelled_spec
+  | Labelled_spec, _ -> Reindexed
+  | _, [] ->
       (* [(f x) y] has the same arguments as [f x y]. Only the helper itself can be ignored when a
          partial application becomes the next call's head. *)
       let unknown =
@@ -670,7 +680,7 @@ let application_slot ~head args =
       if unknown then Unknown_argument
       else if List.mem slots Scalar ~equal:equal_projections_slot then Scalar
       else Undet
-  | named -> agreed_slot named
+  | _, named -> agreed_slot named
 
 (* AxisKey includes kind, position and anchoring end. The map omits the row variables at the splits.
    Placeholders and computed indices do not establish a shared axis identity. *)
@@ -698,7 +708,7 @@ let einsum_slot spec slots =
               match List.zip operands slots with
               | Ok pairs
                 when List.for_all pairs ~f:(function
-                       | _, (Undet | Unknown_argument | Nonslot) -> true
+                       | _, (Undet | Unknown_argument | Labelled_spec | Nonslot) -> true
                        | _, Scalar when not (equal_projections_slot slot Scalar) -> true
                        | axes, _ -> same_axes axes result) ->
                   slot
@@ -772,7 +782,14 @@ let rec as_written_slot ~identifier ~bound expr =
   | _ -> (
       match expr.pexp_desc with
       | Pexp_apply (fn, args) ->
-          call_slot expr ~head:(read fn) (List.map args ~f:(fun (_, a) -> read a))
+          let specs, args =
+            List.partition_tf args ~f:(function
+              | (Labelled "spec" | Optional "spec"), _ -> true
+              | _ -> false)
+          in
+          let slots = List.map args ~f:(fun (_, a) -> read a) in
+          if List.is_empty specs then call_slot expr ~head:(read fn) slots
+          else application_slot ~head:Labelled_spec (read fn :: slots)
       | Pexp_constraint (x, _) | Pexp_open (_, x) | Pexp_letmodule (_, _, x) -> read x
       | Pexp_function (params, _, body) -> (
           let bound =

@@ -150,3 +150,11 @@ let%cd qualified_identity ~t ~t1 ~projections = v =: NTDSL.einsum1 "ij => ij" t1
 let%cd apply_helper f ~t ~projections = v =: f @@ 2
 let%cd pipe_helper c f ~t ~projections = v =: (!.c |> f)
 let%cd pipe_unknown x f ~t ~projections = v =: 2 *. (x |> f)
+
+(* A labelled spec supplies no correspondence between argument positions and axes. *)
+let%cd labelled_unary ~t ~t1 ~projections = v =: NTDSL.cast ~spec:"ij => ji" t1 ()
+let%cd labelled_binary ~t ~t1 ~projections = v =: NTDSL.pointmul ~spec:"ij; jk => ik" t1 t1 ()
+let%cd labelled_partial spec ~t ~t1 ~projections = v =: (NTDSL.cast ?spec) t1 ()
+let%cd labelled_identity f ~t ~t1 ~projections = v =: f ~spec:"ij => ij" t1
+let%cd labelled_unknown f x ~t ~projections = v =: f ~spec:"ij => ji" x
+let%cd labelled_explicit ~t ~t1 ~projections = v =: (NTDSL.cast ~spec:"ij => ji" t1 ()) ~projections

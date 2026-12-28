@@ -349,8 +349,8 @@ the role of another argument such as `p_t` is unknown. This works when `p_t` is 
 constant. Without a named part, `2 *. x` is as unknown as `x` alone. For a scalar
 float use `2 *. !.c`. Ordinary OCaml arguments such as `~label:["d"]` stay untouched.
 
-**Einsum operands.** A recognized einsum operator or direct named einsum call
-can inherit a slot only when a literal spec keeps the same ordered axes for every
+**Einsum operands.** A recognized einsum operator or a named einsum with a positional
+spec can inherit a slot only when a literal keeps the same ordered axes for every
 operand naming a slot. The check uses the last component of the function name,
 so `NTDSL.einsum1 "ij => ij" t1 ()` and `t1 ++ "ij => ij"` both keep RHS1.
 A computed spec, `t1 ++ "ij => ji"` or `t1 +* "ij; jk => ik" t1` needs a separate
@@ -358,9 +358,15 @@ assignment to a slot-named intermediate or explicit projections. The check compa
 parsed labels, axis kinds and row variables. It cannot establish identity through
 placeholders, fixed indices, affine or concatenated axes.
 
-**Limit of the check.** The extension cannot inspect a helper's implementation or
-follow an alias to discover a hidden einsum. It does not look inside containers
-of OCaml data or `[%oc ...]`. An unrecognized expression has an unknown role.
+A call with `~spec` or `?spec` and an operand naming a slot always needs a slot-named
+intermediate or explicit `~projections`. This includes partial applications and identity
+specs such as `NTDSL.cast ~spec:"ij => ij" t1 ()`. The check does not interpret labelled
+specs or assume which arguments they describe.
+
+**Limit of the check.** The axis check covers only specs written in the call. An
+operation can change axes without a visible spec, for example a matrix product, a
+helper or an alias. The extension cannot detect that change. It does not look inside
+containers of OCaml data or `[%oc ...]`. An unrecognized expression has an unknown role.
 
 For example, `g2 =+ g * (-1 *. t1 /. (t2 **. 2))` asks for one projection for the
 parenthesized expression. It combines RHS1 and RHS2, which can index different cells
