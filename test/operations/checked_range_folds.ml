@@ -1208,3 +1208,168 @@ let () =
   claim "Fuse_epilogue refuses an overflowing Workgroup cover" (width_refused fuse (store m));
   claim "Fuse_epilogue accepts an exact Workgroup cover"
     (Result.is_ok (Sched.apply_classified [ fuse ] (store 1)))
+
+(* gh-ocannl-3150. Widen only loop bounds, never a node. None of these schedules runs. *)
+let width_error op = function
+  | Error (Ir.Schedule_outcome.Illegal_schedule { detail; _ }) ->
+      String.equal detail ("Schedule." ^ op ^ ": trip count exceeds the integer range")
+  | _ -> false
+
+let bound_error expected = function
+  | Error (Ir.Schedule_outcome.Illegal_schedule { check; _ }) -> String.equal check expected
+  | _ -> false
+
+let has_width index n = function
+  | Error _ -> false
+  | Ok (opt : LL.optimized) ->
+      List.exists (loop_sites opt.llc) ~f:(fun site ->
+          Idx.equal_symbol site.ls_index index
+          &&
+          match site.ls_stmt with
+          | LL.For_loop { from_; to_; _ } -> eq_opt (LL.loop_trip_count from_ to_) (Some n)
+          | _ -> false)
+
+let () =
+  let out = nodes "crf_schedule" and i = sym () and j = sym () in
+  let store = set_at out (fixed 0) (c 1.) in
+  let opt = optimize ~requests:(stored out) ~name:"crf_schedule" store in
+  let apply op llc = Sched.apply_classified [ op ] { opt with LL.llc } in
+  let m = Int.max_value and rounded = (1 lsl 54) + 2 in
+  let pad factor upto =
+    apply (Sched.Pad { axis = i; to_multiple_of = factor }) (loop ~upto i store)
+  in
+  claim "Pad refuses an overflowing input" (width_error "Pad" (pad 2 m));
+  claim "Pad refuses an overflowing round-up" (width_error "Pad" (pad 2 (m - 1)));
+  claim "Pad leaves the largest exact multiple intact" (has_width i m (pad 3 (m - 1)));
+  claim "Pad refuses a rounded bound" (bound_error "pad_remainder_bound" (pad 2 rounded));
+  claim "Pad rounds five up to six" (has_width i 6 (pad 2 4));
+  claim "Pad keeps a dead loop dead" (has_width i 0 (pad 2 (-4)));
+  let coalesce, merged = Sched.coalesce ~outer:i ~inner:j in
+  let pair a b = apply coalesce (loop ~upto:a i (loop ~upto:b j store)) in
+  let wide = (1 lsl 32) - 1 in
+  claim "Coalesce refuses an overflowing outer width" (width_error "Coalesce" (pair m 0));
+  claim "Coalesce refuses an overflowing inner width" (width_error "Coalesce" (pair 0 m));
+  claim "Coalesce refuses a product wrapping to zero" (width_error "Coalesce" (pair wide wide));
+  claim "Coalesce multiplies short widths" (has_width merged 6 (pair 1 2));
+  claim "Coalesce keeps two dead loops dead" (has_width merged 0 (pair (-4) (-4)));
+  let reduce blocks upto =
+    let op, _, inner, _ = Sched.split_reduce ~axis:i ~target:out ~num_blocks:blocks in
+    (inner, apply op (loop ~upto i (set_at out (fixed 0) (add (get out [| fixed 0 |]) (tick i)))))
+  in
+  let chunk n (inner, result) = has_width inner n result in
+  claim "Split_reduce refuses an overflowing input" (width_error "Split_reduce" (snd (reduce 2 m)));
+  claim "Split_reduce refuses an overflowing block product"
+    (width_error "Split_reduce" (snd (reduce 2 (m - 1))));
+  claim "Split_reduce divides the largest exact width" (chunk (m / 3) (reduce 3 (m - 1)));
+  claim "Split_reduce refuses a rounded bound"
+    (bound_error "split_reduce_remainder_bound" (snd (reduce 2 rounded)));
+  claim "Split_reduce gives two blocks of three for five" (chunk 3 (reduce 2 4));
+  claim "Split_reduce keeps the reduction dead" (chunk 0 (reduce 2 (-4)));
+  (* This bound survives float conversion but exceeds the narrow index range. *)
+  let large = Utils.settings.large_models in
+  Exn.protect
+    ~finally:(fun () -> Utils.settings.large_models <- large)
+    ~f:(fun () ->
+      Utils.settings.large_models <- false;
+      let upto = 1 lsl 31 in
+      claim "Pad refuses a bound outside int32" (bound_error "pad_remainder_bound" (pad 2 upto));
+      claim "Split_reduce refuses a bound outside int32"
+        (bound_error "split_reduce_remainder_bound" (snd (reduce 2 upto))))
+
+let () =
+  let out = nodes ~dims:[| 5 |] "crf_grid" and i = sym () in
+  let grid upto = loop ~axis:LL.Grid ~upto i (set_at out (iter i) (tick i)) in
+  let opt = optimize ~requests:(stored out) ~name:"crf_grid" (grid 4) in
+  let module Grid = Ir.C_syntax.C_syntax (struct
+    include Ir.C_syntax.Pure_C_config (struct
+      let procs = [| opt.LL.llc |]
+      let full_printf_support = true
+    end)
+
+    let parallel_grid_syntax = `Openmp
+    let parallel_grid_chunks = 2
+  end) in
+  (* Logging serializes Grid loops. Keep the pool path active under a logged corpus run. *)
+  let settings = Utils.settings in
+  let logging = settings.debug_log_from_routines in
+  let renders name upto grain =
+    let _, text, _ =
+      Exn.protect
+        ~finally:(fun () -> settings.debug_log_from_routines <- logging)
+        ~f:(fun () ->
+          settings.debug_log_from_routines <- false;
+          Grid.compile_proc ~name [] (sealed { opt with LL.llc = grid upto }))
+    in
+    String.is_substring (Grid.doc_to_string text)
+      ~substring:(Printf.sprintf "Grid rendering: 2 chunks of up to %d." grain)
+  in
+  claim "cc pool chunks cover the largest exact Grid"
+    (renders "crf_grid_max" (Int.max_value - 1) (1 lsl 61));
+  claim "cc pool chunks cover five iterations" (renders "crf_grid_small" 4 3)
+
+(* Only the rewriter can mint the two tile roles Fold_mma recognizes. Build a small softmax(Q K^T)
+   V, then change just the query bound on the resulting scan nest. *)
+let () =
+  let matrix = nodes ~dims:[| 8; 4 |] and square = nodes ~dims:[| 8; 8 |] in
+  let q = matrix "q" and k = matrix "k" and v = matrix "v" and out = matrix "o" in
+  let scores = square "scores"
+  and shifted = square "shifted"
+  and e = square "exp"
+  and p = square "prob" in
+  let max = nodes ~dims:[| 8 |] "max" and sum = nodes ~dims:[| 8 |] "sum" in
+  let rows f =
+    let i = sym () in
+    loop_n i 8 (f (iter i))
+  in
+  let cols f =
+    let j = sym () in
+    loop_n j 4 (f (iter j))
+  in
+  let cells f = rows (fun i -> rows (fun j -> f [| i |] [| i; j |])) in
+  let raw =
+    LL.unflat_lines
+      [
+        zero scores;
+        rows (fun i ->
+            rows (fun j ->
+                cols (fun d ->
+                    let ij = [| i; j |] in
+                    set scores ij (add (get scores ij) (mul (get q [| i; d |]) (get k [| j; d |]))))));
+        rows (fun i -> set_at max i (c Float.neg_infinity));
+        cells (fun i ij -> set max i (binop Ops.Max (get max i) (get scores ij)));
+        cells (fun i ij -> set shifted ij (binop Ops.Sub (get scores ij) (get max i)));
+        cells (fun _ ij -> set e ij (LL.apply_op (Ops.Unop Ops.Exp) [| get shifted ij |]));
+        zero sum;
+        cells (fun i ij -> set sum i (add (get sum i) (get e ij)));
+        cells (fun i ij -> set p ij (binop Ops.Div (get e ij) (get sum i)));
+        zero out;
+        rows (fun i ->
+            cols (fun d ->
+                rows (fun j ->
+                    let id = [| i; d |] in
+                    set out id (add (get out id) (mul (get p [| i; j |]) (get v [| j; d |]))))));
+      ]
+  in
+  let folded =
+    Exn.protect
+      ~finally:(fun () -> Ir.Online_softmax.set_block None)
+      ~f:(fun () ->
+        Ir.Online_softmax.set_block (Some 4);
+        Ir.Online_softmax.rewrite raw)
+  in
+  let opt = optimize ~requests:(stored out) ~name:"crf_fold" folded in
+  let query = Option.value_exn (find_loop_with_extent ~n:8 opt.llc) in
+  let op, _, block = Sched.fold_mma ~query ~width:4 in
+  let fold to_ =
+    let llc =
+      LL.unflat_lines
+        (List.map (LL.flat_lines [ opt.llc ]) ~f:(function
+          | LL.For_loop fc when Idx.equal_symbol fc.index query ->
+              loop ~axis:fc.axis ~from_:fc.from_ ~upto:to_ query fc.body
+          | stmt -> stmt))
+    in
+    Sched.apply_classified [ op ] { opt with llc }
+  in
+  claim "Fold_mma groups eight queries into two blocks" (has_width block 2 (fold 7));
+  claim "Fold_mma refuses an overflowing query count" (width_error "Fold_mma" (fold Int.max_value));
+  claim "Fold_mma keeps a dead query loop dead" (has_width block 0 (fold (-5)))

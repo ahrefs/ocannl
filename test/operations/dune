@@ -319,6 +319,7 @@
   (alias runtest-cache_key_agreement-outranked)
   (alias runtest-cc_backend_trace_name)
   (alias runtest-cc_routine_log_dir_refusal)
+  (alias runtest-checked_range_folds)
   (alias runtest-compile_stages)
   (alias runtest-declared_temporaries-logged)
   (alias runtest-device_open_race)
@@ -5906,8 +5907,8 @@
   (env_var OCANNL_BACKEND))
  (modules checked_range_folds)
  (action
-  (run %{test} --ocannl_large_models=true))
- (libraries base stdio arrayjit.ir arrayjit.verdict ll_test))
+  (run %{test} --ocannl_large_models=true --ocannl_cc_grid_min_updates=0))
+ (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
 
 ; gh-ocannl-903: explicit checkpoints over the open inference session -- a seeded soak of open
 ; prefixes rewound after failing and succeeding constructions, restore-omission negative controls

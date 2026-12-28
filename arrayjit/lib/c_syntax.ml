@@ -4575,8 +4575,9 @@ module C_syntax (Raw : C_syntax_config) = struct
        by [collect_parallel_grid]. *)
     let extent = to_ + 1 in
     let target = min B.parallel_grid_chunks extent in
-    let grain = (extent + target - 1) / target in
-    let nchunks = (extent + grain - 1) / grain in
+    (* Both divisors and the extent are positive. Even an exact [max_int] can be chunked. *)
+    let grain = ((extent - 1) / target) + 1 in
+    let nchunks = ((extent - 1) / grain) + 1 in
     render_loop ctx loop
       (Render_parallel_grid { chunks = nchunks })
       (fun () ->

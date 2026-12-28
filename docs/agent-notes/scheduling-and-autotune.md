@@ -667,7 +667,8 @@ files.
   use a Grid width for chunking. Each folded decode stride divides the full fold. Autotune
   checks all segments before pricing any of them because transaction pricing can enumerate
   lanes. Grid `.x` still has no driver-specific cap. An exact `Int.max_value` passes the
-  representability check but can overflow the ceiling divisions in cc's `parallel_grid_loop`.
+  representability check. For a positive extent `n`, cc's `parallel_grid_loop` computes both
+  grain and chunk count as `(n - 1) / d + 1`, so neither ceiling division needs headroom.
 
 - **One predicate for the launch caps, consulted by the gate AND by seeding** (gh-ocannl-709).
   Those five rows live in `Schedule.launch_geometry_excess : limits:hardware_limits ->
@@ -2384,11 +2385,13 @@ files.
   `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
   so tests can inject either a typed refusal (`Error`) or an untyped bug (`invalid_arg`)
   (`schedule_refusal_classification`, `schedule_result_refusal_order`).
-- **Launch checks see only the loops left by scheduling** (gh-ocannl-3136). `Pad` and
-  `Split_reduce` still use unchecked zero-based widths and round-ups, and their remainder
-  guards can round a large integer bound. `Coalesce` still multiplies the two widths
-  unchecked. Overflow in these transforms can turn a live loop into an empty one before
-  the gate or renderer sees it.
+- **Launch checks see only the loops left by scheduling** (gh-ocannl-3136, gh-ocannl-3150).
+  `Split`, `Pad`, `Coalesce`, `Split_reduce` and `Fold_mma` check the input trip counts before
+  rewriting. Dead loops have width zero. `Coalesce` checks the product, and `Pad` and
+  `Split_reduce` check the rounded extent. Like `Split`, both require a remainder bound to
+  survive conversion to a float constant and then to the index precision. In `Split_reduce`
+  the plan records the chunk and optional guard before the rewrite mints the partials tile.
+  `checked_range_folds` exercises the transforms and renders cc pool chunks in memory.
 - **Materializing `Unroll` drops a dead loop before inspecting its body** (gh-ocannl-2031).
   Compare `to_ < from_` before computing the trip count: subtraction can wrap, and even a
   zero-copy accumulation must not mint an accumulator load/store. The pure-IR cases in
