@@ -353,7 +353,8 @@ float use `2 *. !.c`. Ordinary OCaml arguments such as `~label:["d"]` stay untou
 spec can inherit a slot only when a literal keeps the same ordered axes for every
 operand naming a slot. The check uses the last component of the function name,
 so `NTDSL.einsum1 "ij => ij" t1 ()` and `t1 ++ "ij => ij"` both keep RHS1.
-A computed spec, `t1 ++ "ij => ji"` or `t1 +* "ij; jk => ik" t1` needs a separate
+The same comparison applies when an operand arrives later through partial application,
+`@@` or `|>`. A computed spec, `t1 ++ "ij => ji"` or `t1 +* "ij; jk => ik" t1` needs a separate
 assignment to a slot-named intermediate or explicit projections. The check compares
 parsed labels, axis kinds and row variables. It cannot establish identity through
 placeholders, fixed indices, affine or concatenated axes.

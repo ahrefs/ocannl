@@ -307,7 +307,9 @@ files.
   through constraints and arbitrary calls without translating OCaml data such as label lists
   or registering bindings. Escapes stay opaque. Both einsum operators and direct named
   einsums need matching parsed axes for each named operand. Qualified calls use the same
-  slot check, even though only unqualified names trigger spec substitution. The final
+  slot check, even though only unqualified names trigger spec substitution. For a partial
+  positional call, keep the spec and supplied slots until the remaining operands arrive
+  (also via `@@` and `|>`). The final
   `()` outside `O` supplies no operand. A `~spec` or `?spec` label on any function instead
   stays unknown through partial application until a named operand makes it `Reindexed`,
   even for an identity spec. Only a spec written in the call is checked. Propagate `Reindexed` through

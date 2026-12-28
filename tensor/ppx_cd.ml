@@ -95,6 +95,11 @@ type projections_slot =
   | Undet
   | Unknown_argument
   | Labelled_spec
+  | Partial_einsum of {
+      spec : einsum_spec;
+      supplied : projections_slot list;
+      labelled : projections_slot list;
+    }
   | Reindexed
   | Conflicting_slots of projections_slot list
 
@@ -107,7 +112,7 @@ let rec equal_projections_slot a b =
   | Prod, Prod
   | Scalar, Scalar
   | Nonslot, Nonslot
-  | Reindexed, Reindexed
+  | (Reindexed | Partial_einsum _), (Reindexed | Partial_einsum _)
   | (Undet | Unknown_argument | Labelled_spec), (Undet | Unknown_argument | Labelled_spec) ->
       true
   | Conflicting_slots a, Conflicting_slots b -> List.equal equal_projections_slot a b
@@ -121,7 +126,7 @@ let rec slot_to_string = function
   | Prod -> "pspace"
   | Scalar -> "scalar"
   | Nonslot -> "nonslot"
-  | Reindexed -> "einsum"
+  | Reindexed | Partial_einsum _ -> "einsum"
   | Undet | Unknown_argument | Labelled_spec -> "?"
   | Conflicting_slots slots -> String.concat ~sep:"/" (List.map slots ~f:slot_to_string)
 
@@ -371,7 +376,7 @@ let project_p_slot debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
-  | Reindexed -> reindexed_error ~loc debug
+  | Reindexed | Partial_einsum _ -> reindexed_error ~loc debug
   | Conflicting_slots slots -> conflicting_slots_error ~loc debug slots
 
 let project_p_dims debug loc (setup : array_setup) =
@@ -392,7 +397,7 @@ let project_p_dims debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
-  | Reindexed -> reindexed_error ~loc debug
+  | Reindexed | Partial_einsum _ -> reindexed_error ~loc debug
   | Conflicting_slots slots -> conflicting_slots_error ~loc debug slots
 
 let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
@@ -496,7 +501,7 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
       | RHS2 -> "__cd_rhs2"
       | RHS3 -> "__cd_rhs3"
       | Prod | Scalar | Nonslot | Undet | Unknown_argument | Labelled_spec | Reindexed
-      | Conflicting_slots _ ->
+      | Partial_einsum _ | Conflicting_slots _ ->
           "__cd_tensor"
     in
     let name = fresh_ident base in
@@ -661,7 +666,7 @@ let application_slot ~head args =
   let slots = head :: args in
   let named =
     List.filter slots ~f:(function
-      | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ | Reindexed -> true
+      | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ | Reindexed | Partial_einsum _ -> true
       | Scalar | Nonslot | Undet | Unknown_argument | Labelled_spec -> false)
   in
   match (head, named) with
@@ -695,7 +700,7 @@ let same_axes (a : Einsum_parser.parsed_axis_labels) (b : Einsum_parser.parsed_a
   && Option.equal String.equal a.bcast_output b.bcast_output
   && Map.equal same_label a.labels b.labels
 
-let einsum_slot spec slots =
+let einsum_slot ?(partial = Reindexed) spec slots =
   match application_slot ~head:Nonslot slots with
   | (Conflicting_slots _ | Reindexed) as error -> error
   | slot -> (
@@ -706,6 +711,7 @@ let einsum_slot spec slots =
           | exception Einsum_parser.Parse_error _ -> Reindexed
           | operands, result -> (
               match List.zip operands slots with
+              | Unequal_lengths when List.length slots < List.length operands -> partial
               | Ok pairs
                 when List.for_all pairs ~f:(function
                        | _, (Undet | Unknown_argument | Labelled_spec | Nonslot) -> true
@@ -722,37 +728,57 @@ let rec call_name fn =
   | Pexp_constraint (fn, _) | Pexp_open (_, fn) -> call_name fn
   | _ -> None
 
+(* A positional spec can precede its operands across several calls. Only a direct application
+   (including [@@] and [|>]) can complete it. In any other context it still cannot justify a
+   slot. *)
+let named_einsum_slot spec supplied labelled =
+  let partial = Partial_einsum { spec; supplied; labelled } in
+  match einsum_slot ~partial spec supplied with
+  | Partial_einsum _ -> partial
+  | result -> application_slot ~head:Nonslot (result :: labelled)
+
+let apply_slot ~head operands labelled =
+  match head with
+  | Partial_einsum prev ->
+      named_einsum_slot prev.spec (prev.supplied @ operands) (prev.labelled @ labelled)
+  | _ -> application_slot ~head (operands @ labelled)
+
 let call_slot expr ~head slots =
   match expr.pexp_desc with
   | Pexp_apply (fn, args) -> (
+      let parts () =
+        List.partition_map (List.zip_exn args slots) ~f:(function
+          | (Nolabel, arg), slot -> First (arg, slot)
+          | _, slot -> Second slot)
+      in
+      (* Outside [O] the final unit runs the operation and has no spec side. *)
+      let operands args =
+        match List.rev args with
+        | ([%expr ()], _) :: rest -> List.rev_map rest ~f:snd
+        | _ -> List.map args ~f:snd
+      in
       match (call_name fn, slots) with
-      | Some "@@", [ f; x ] | Some "|>", [ x; f ] -> application_slot ~head:f [ x ]
+      | Some "@@", [ f; x ] | Some "|>", [ x; f ] -> apply_slot ~head:f [ x ] []
       | Some name, _
         when List.mem Einsum_parser.named_spec_functions name ~equal:String.equal
              && not (List.mem Einsum_parser.concat_spec_functions name ~equal:String.equal) -> (
-          let positional, labelled =
-            List.partition_map (List.zip_exn args slots) ~f:(function
-              | (Nolabel, arg), slot -> First (arg, slot)
-              | _, slot -> Second slot)
-          in
+          let positional, labelled = parts () in
           match positional with
           | [] -> application_slot ~head labelled
-          | (spec, _) :: operands ->
+          | (spec, _) :: args ->
               let spec =
                 match spec.pexp_desc with
                 | Pexp_constant (Pconst_string (spec_str, _, _)) ->
                     Spec_literal { spec_str; spec_loc = spec.pexp_loc; captures = None }
                 | _ -> Spec_ident spec
               in
-              (* Outside [O] the final unit runs the operation and has no spec side. *)
-              let operands =
-                match List.rev operands with
-                | ([%expr ()], _) :: rest -> List.rev_map rest ~f:snd
-                | _ -> List.map operands ~f:snd
-              in
-              let result = einsum_slot spec operands in
-              application_slot ~head (result :: labelled))
-      | _ -> application_slot ~head slots)
+              named_einsum_slot spec (operands args) labelled)
+      | _ -> (
+          match head with
+          | Partial_einsum _ ->
+              let positional, labelled = parts () in
+              apply_slot ~head (operands positional) labelled
+          | _ -> application_slot ~head slots))
   | _ -> assert false
 
 (* Do not translate held-back arguments, even speculatively: translation can register bindings and

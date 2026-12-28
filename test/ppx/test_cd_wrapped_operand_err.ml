@@ -158,3 +158,11 @@ let%cd labelled_partial spec ~t ~t1 ~projections = v =: (NTDSL.cast ?spec) t1 ()
 let%cd labelled_identity f ~t ~t1 ~projections = v =: f ~spec:"ij => ij" t1
 let%cd labelled_unknown f x ~t ~projections = v =: f ~spec:"ij => ji" x
 let%cd labelled_explicit ~t ~t1 ~projections = v =: (NTDSL.cast ~spec:"ij => ji" t1 ()) ~projections
+
+(* The spec precedes its last operand in all three application spellings. *)
+let%cd pipe_identity ~t ~t1 ~projections = v =: (t1 |> NTDSL.O.einsum1 "ij => ij")
+let%cd pipe_transpose ~t ~t1 ~projections = v =: (t1 |> NTDSL.O.einsum1 "ij => ji")
+let%cd apply_identity ~t ~t1 ~projections = v =: NTDSL.O.einsum1 "ij => ij" @@ t1
+let%cd curried_identity ~t ~t1 ~projections = v =: (NTDSL.einsum1 "ij => ij") t1 ()
+let%cd pipe_binary x ~t ~t1 ~projections = v =: (x |> NTDSL.O.einsum "ij; j => ij" t1)
+let%cd pipe_contract ~t ~t1 ~projections = v =: (t1 |> NTDSL.O.einsum "ij; jk => ik" t1)
