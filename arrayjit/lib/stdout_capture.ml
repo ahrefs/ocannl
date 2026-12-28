@@ -361,57 +361,33 @@ let capture_stdout_logs arg =
       let reader_domain = set_up (fun () -> Domain.spawn reader_domain_logic) in
       Stdlib.Domain.DLS.set current_capture_window (Some window);
 
-      let result =
-        try arg ()
-        with exn ->
-          (* Ensure cleanup even if arg() fails *)
-          Stdlib.flush Stdlib.stdout;
-          flush_c_streams ();
-          (* Flush to pipe_write_fd *)
-          Unix.close pipe_write_fd;
-          (* Signal EOF to reader domain *)
-          (* Restore stdout before waiting for the reader domain so that the write end of the pipe is
-           effectively closed (both the explicit [pipe_write_fd] descriptor above _and_ the
-           descriptor 1 obtained via [dup2] earlier). Otherwise the reader domain would never see an
-           EOF and [Domain.join] would block indefinitely. *)
-          Unix.dup2 original_stdout_fd Unix.stdout;
-          (* Restore stdout *)
-          Unix.close original_stdout_fd;
-
-          (* Now that all write descriptors for the pipe are closed, we can wait for the reader
-             domain to finish. *)
-          (try Domain.join reader_domain
-           with e ->
-             Stdio.eprintf "Exception while joining reader domain (arg failed): %s\n%!"
-               (Exn.to_string e));
-
-          process_captured_logs ();
-          Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
+      let teardown ~arg_failed =
+        Stdlib.flush Stdlib.stdout;
+        flush_c_streams ();
+        (* Both the explicit writer and fd 1 must stop referring to the pipe before the join, or the
+           reader waits for EOF forever. *)
+        Unix.close pipe_write_fd;
+        Unix.dup2 original_stdout_fd Unix.stdout;
+        Unix.close original_stdout_fd;
+        (* A reader failure must surface after success, but must not replace an exception from
+           [arg]. A join error without a recorded reader failure is diagnostic only. *)
+        (try Domain.join reader_domain
+         with e ->
+           Stdio.eprintf "Exception while joining reader domain (arg %s): %s\n%!"
+             (if arg_failed then "failed" else "succeeded")
+             (Exn.to_string e);
+           if (not arg_failed) && Atomic.get reader_domain_failed then
+             Stdlib.Printexc.raise_with_backtrace e (Stdlib.Printexc.get_raw_backtrace ()));
+        process_captured_logs ()
       in
-
-      (* Normal path: arg() completed successfully *)
-      Stdlib.flush Stdlib.stdout;
-      flush_c_streams ();
-      (* Flush to pipe_write_fd *)
-      Unix.close pipe_write_fd;
-
-      (* Signal EOF to reader domain *)
-
-      (* Restore stdout before waiting for the reader domain so that the write end of the pipe is
-         effectively closed and the reader can finish properly. *)
-      Unix.dup2 original_stdout_fd Unix.stdout;
-      (* Restore stdout *)
-      Unix.close original_stdout_fd;
-
-      (try Domain.join reader_domain
-       with e ->
-         Stdio.eprintf "Exception while joining reader domain (arg succeeded): %s\n%!"
-           (Exn.to_string e);
-         if Atomic.get reader_domain_failed then
-           Stdlib.Printexc.raise_with_backtrace e (Stdlib.Printexc.get_raw_backtrace ()));
-
-      process_captured_logs ();
-      result)
+      match arg () with
+      | result ->
+          teardown ~arg_failed:false;
+          result
+      | exception exn ->
+          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+          teardown ~arg_failed:true;
+          Stdlib.Printexc.raise_with_backtrace exn backtrace)
 
 let routine_log_window ~to_stream_files ~capture ~drain launch =
   if Option.is_some (Stdlib.Domain.DLS.get current_capture_window) then launch ()
