@@ -70,5 +70,5 @@ dev-repo: "git+https://github.com/lukstafi/ocannl.git"
 x-maintenance-intent: ["(latest)"]
 pin-depends: [
   ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#cbaed607b574b7a990c6620fe6ca2ed743068588"]
-  ["dataprep.dev" "git+https://github.com/lukstafi/ocaml-dataprep.git#0.1.0"]
+  ["dataprep.dev" "git+https://github.com/lukstafi/ocaml-dataprep.git#519017066e4899d90d936fe125d31acc284e1492"]
 ]
