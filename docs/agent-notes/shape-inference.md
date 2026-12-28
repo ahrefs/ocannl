@@ -1160,8 +1160,9 @@ files.
   the same Stage 2 pass (gh-ocannl-3132). The solver keeps each equation's
   right-hand side and origins for the refusal. When both the stored count and
   the failing equation came from closed packed totals, the message names both
-  demands. It names a draw from its packed-total origin, even when a consumer's
-  equation comes first. If that origin was dropped, its count still appears.
+  demands. It names a draw when exactly one retained origin is a packed-total
+  origin, even when a consumer's equation comes first. With zero or several
+  packed-total origins, the count appears with an unnamed draw (gh-ocannl-3143).
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and

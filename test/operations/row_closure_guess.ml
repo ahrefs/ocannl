@@ -583,34 +583,49 @@ let () =
           pf "%s: separate bits fill nine distinct cells" name (run `Separate);
           pf "%s: three shared blocks fill nine distinct cells" name (run `Fits)))
 
+let packed_bits ?output_dims () =
+  let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
+  TDSL.threefry4x32 ~spec:Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
+
+let labeled_draw bits label ?batch_dims prec =
+  let u =
+    TDSL.uint4x32_to_prec_uniform bits ~label:[ label ] ?batch_dims ~input_dims:[] ~output_dims:[]
+      ()
+  in
+  Ir.Tnode.update_prec u.Tensor.value prec;
+  u
+
+let draw_pair ~reverse first second =
+  if reverse then
+    let v = second () in
+    (first (), v)
+  else
+    let u = first () in
+    (u, second ())
+
 let closed_counters ?stated ~separate ~reverse (n1, prec1) (n2, prec2) =
   Tensor.unsafe_reinitialize ();
-  let bits ?output_dims () =
-    let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
-    TDSL.threefry4x32 ~spec:Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
-  in
-  let shared = bits ?output_dims:stated () in
-  let second_bits = if separate then bits () else shared in
-  let draw bits label n prec =
-    let u =
-      TDSL.uint4x32_to_prec_uniform bits ~label:[ label ] ~batch_dims:[ n ] ~input_dims:[]
-        ~output_dims:[] ()
-    in
-    Ir.Tnode.update_prec u.Tensor.value prec;
-    u
-  in
-  let first () = draw shared "first_draw" n1 prec1 in
-  let second () = draw second_bits "second_draw" n2 prec2 in
+  let shared = packed_bits ?output_dims:stated () in
+  let second_bits = if separate then packed_bits () else shared in
   let u, v =
-    if reverse then
-      let v = second () in
-      (first (), v)
-    else
-      let u = first () in
-      (u, second ())
+    draw_pair ~reverse
+      (fun () -> labeled_draw shared "first_draw" ~batch_dims:[ n1 ] prec1)
+      (fun () -> labeled_draw second_bits "second_draw" ~batch_dims:[ n2 ] prec2)
   in
   Shape.finish_inference ();
   [ dims u; dims v; dims shared; dims second_bits ]
+
+let einsum_sized_draw ~reverse =
+  Tensor.unsafe_reinitialize ();
+  let bits = packed_bits () in
+  let _, v =
+    draw_pair ~reverse
+      (fun () -> labeled_draw bits "first_draw" ~batch_dims:[ 4 ] Ir.Ops.single)
+      (fun () -> labeled_draw bits "second_draw" Ir.Ops.single)
+  in
+  let table = batch_table `Suffix [ 9 ] in
+  let%op _sized = v +* "a|; a| => |" table in
+  Shape.finish_inference ()
 
 let packed_total counter r origin : Row.constraint_ =
   let coeff = Utils.safe_lazy "four cells per block" (fun () -> 4) in
@@ -632,25 +647,36 @@ let known_batch n : Row.t =
     prov = Row.empty_provenance;
   }
 
+let draw_origin lhs_name : Row.constraint_origin =
+  {
+    lhs_name;
+    lhs_kind = `Batch;
+    rhs_name = "bits";
+    rhs_kind = `Output;
+    operation = Some Row.packed_draw_total_operation;
+  }
+
+(* Linked open draws sized at use did not reach this state in the ordinary programs tried. Give
+   Stage 2 the mixed origins directly, with the peer first so a first-match lookup would misname the
+   three-block demand. *)
+let closed_with_ambiguous_origin ~reverse =
+  Tensor.unsafe_reinitialize ();
+  let counter = Row.get_var () in
+  let first_origin = draw_origin "first_draw" in
+  let first = packed_total counter (known_batch 4) [ first_origin ] in
+  let second = packed_total counter (known_batch 9) [ first_origin; draw_origin "second_draw" ] in
+  Row.solve_inequalities ~stage:Stage2
+    (if reverse then [ second; first ] else [ first; second ])
+    Row.empty_env
+
 (* Give Stage 1 the row equality of an einsum operand. It closes the open batch and contributes the
    consumer's origin ahead of the packed total's own origin. *)
 let batch_closed_by_consumer ~reverse =
   Tensor.unsafe_reinitialize ();
   let counter = Row.get_var () in
   let inferred = { (known_batch 9) with dims = []; bcast = Row_var (Row.get_row_var ()) } in
-  let draw_origin lhs_name : Row.constraint_origin list =
-    [
-      {
-        lhs_name;
-        lhs_kind = `Batch;
-        rhs_name = "bits";
-        rhs_kind = `Output;
-        operation = Some Row.packed_draw_total_operation;
-      };
-    ]
-  in
-  let first = packed_total counter (known_batch 4) (draw_origin "first_draw") in
-  let second = packed_total counter inferred (draw_origin "second_draw") in
+  let first = packed_total counter (known_batch 4) [ draw_origin "first_draw" ] in
+  let second = packed_total counter inferred [ draw_origin "second_draw" ] in
   let consumer =
     Row.Row_eq
       {
@@ -679,22 +705,25 @@ let () =
   let refused f = match f () with exception Row.Shape_error (msg, _) -> Some msg | _ -> None in
   let single = Ir.Ops.single and double = Ir.Ops.double in
   let origin_cap = Utils.registered_int ~arg_name:"max_shape_error_origins" in
+  let has msg substring = Option.exists msg ~f:(String.is_substring ~substring) in
+  let unnamed_demand msg blocks =
+    let suffix = " needs " ^ blocks ^ "." in
+    has msg ("One draw" ^ suffix) || has msg ("The other draw" ^ suffix)
+  in
+  let demand ?(need_origin = 1) msg draw blocks =
+    if need_origin <= origin_cap then has msg ("Draw " ^ draw ^ " needs " ^ blocks ^ ".")
+    else unnamed_demand msg blocks && not (has msg draw)
+  in
   List.iter [ false; true ] ~f:(fun reverse ->
       let name = if reverse then "second draw first" else "first draw first" in
       Verdict.case name @@ fun () ->
       let run = closed_counters ~reverse in
       let check ?(consumer = false) msg count1 count2 label =
-        let has substring = Option.exists msg ~f:(String.is_substring ~substring) in
-        let demand ?(need_origin = 1) draw blocks =
-          if need_origin <= origin_cap then has (draw ^ " needs " ^ blocks ^ ".")
-          else
-            let suffix = " needs " ^ blocks ^ "." in
-            (has ("One draw" ^ suffix) || has ("The other draw" ^ suffix)) && not (has draw)
-        in
+        let has = has msg in
         pf "%s: %s are refused" name label (Option.is_some msg);
         pf "%s: %s identify both block demands and the remedies" name label
-          (has "same blocks" && has "shared counter" && demand "first_draw" count1
-          && demand ~need_origin:(if consumer then 2 else 1) "second_draw" count2
+          (has "same blocks" && has "shared counter" && demand msg "first_draw" count1
+          && demand ~need_origin:(if consumer then 2 else 1) msg "second_draw" count2
           && (not (has "Draw a|; a| => |"))
           && has "Use separate bits or match the block counts"
           && has "same size and precision")
@@ -704,6 +733,31 @@ let () =
       check ~consumer:true
         (refused (fun () -> batch_closed_by_consumer ~reverse))
         "1 block" "3 blocks" "four singles and an einsum-sized draw";
+      let ambiguous = refused (fun () -> closed_with_ambiguous_origin ~reverse) in
+      pf "%s: ambiguous draw is unnamed and retains its three-block demand" name
+        (unnamed_demand ambiguous "3 blocks"
+        && (not (has ambiguous "Draw first_draw needs 3 blocks."))
+        && not (has ambiguous "Draw second_draw needs 3 blocks."));
+      pf "%s: the unambiguous one-block demand keeps its available name" name
+        (demand ambiguous "first_draw" "1 block");
+      let rendered =
+        match einsum_sized_draw ~reverse with
+        | exception Row.Shape_error (msg, trace) -> Some (Shape.error_to_string_hum msg trace)
+        | () -> None
+      in
+      let header =
+        Option.map rendered ~f:(fun text ->
+            match String.lsplit2 text ~on:'\n' with Some (header, _) -> header | None -> text)
+      in
+      check header "1 block" "3 blocks" "rendered einsum-sized draw and four singles";
+      pf "%s: rendered draw error has no internal ids" name
+        (Option.exists rendered ~f:(fun text ->
+             not
+               (String.foldi text ~init:false ~f:(fun i found ch ->
+                    found
+                    || (Char.equal ch '$' || Char.equal ch '#')
+                       && i + 1 < String.length text
+                       && Char.is_digit text.[i + 1]))));
       check (closed (9, single) (9, double)) "3 blocks" "5 blocks" "nine singles and nine doubles";
       pf "%s: nine and twelve singles share three blocks" name
         (List.equal (List.equal Int.equal)
