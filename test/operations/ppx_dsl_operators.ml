@@ -329,9 +329,9 @@ let swapped_mapped_operators = [ "**."; "@|" ]
 
 (* Names in Ppx_op.tensor_operand_ops that Make_DSL.O does not bind: the shared [%cd] pointwise
    spellings, whose operands are tensors when a user's [%extend_dsls] extension of [O] binds them.
-   The evidence reads the spelling before OCaml resolves it, so a local OCaml function of the same
-   name ([mul3] over integers in [op_binary_names]) also has its labelled operands read as tensors:
-   a known false positive, kept to leave classification unchanged (ahrefs/ocannl#2758). *)
+   Outside scalar arguments the evidence reads these spellings before OCaml resolves them, so a
+   local OCaml function of the same name ([mul3] over integers in [op_binary_names]) also has its
+   labelled operands read as tensors: a known false positive (ahrefs/ocannl#2758). *)
 let extra_tensor_operand_ops =
   [ (* [%cd]'s [Min]. *) "@-"; (* [%cd]'s [Max]. *) "@^"; (* [%cd]'s [Mul3]. *) "mul3" ]
 
@@ -342,7 +342,8 @@ let extra_tensor_operand_ops =
    unless added to tensor_operand_ops or recorded here deliberately. *)
 let unlisted_all_tensor_o_ops =
   [
-    (* A comparison spelling: local opens such as [Int.(n < 0)] reuse it over an integer. *)
+    (* Comparison spellings are also scalar under opens such as [Base.(n < 0)]. Only the arithmetic
+       names shared with [Int] and [Float] are discounted under those opens. *)
     "<";
     (* A comparison spelling, as for [<]. *)
     "<=";
@@ -384,7 +385,7 @@ let unlisted_all_tensor_o_ops =
     "uniform_at";
     (* An RNG helper, as for [threefry4x32]. *)
     "uniform_at1";
-    (* The negation spelling: [Int.(- n)] reuses it over an integer. *)
+    (* The negation spelling: [Base.(- n)] reuses it over an integer. *)
     "~-";
   ]
 

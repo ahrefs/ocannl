@@ -31,3 +31,4 @@
 %op block tensor component temporary avoids ~label:__op_component1: true
 %op concat component temporary avoids tensor param __op_component1 in result label: true
 %op concat-with-captures component temporary avoids tensor param __op_component1 in result label: true
+%op embeds Int.(n + 1) with a labelled integer (7 + 4 = 11): true
