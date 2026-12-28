@@ -36,6 +36,13 @@ let () =
       let oversized axis n = if Idx.equal_symbol axis s then Int.max_value else n in
       let padded = if_idx (lt (embed s) (ic 1)) update in
       p (name ^ " padded tile retains m, n and k") (small_tile (apply (nest (fun _ n -> n) padded)));
+      let one_more axis n = if Idx.equal_symbol axis s then n + 1 else n in
+      p
+        (name ^ " padded width must fit the operand")
+        (match apply (nest one_more padded) with
+        | Error (Ir.Schedule_outcome.Illegal_schedule { detail; _ }) ->
+            String.is_suffix detail ~suffix:"as a plain covering iterator"
+        | _ -> false);
       List.iter
         [ ("plain", update); ("padded", padded) ]
         ~f:(fun (kind, body) ->
