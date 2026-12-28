@@ -15,23 +15,25 @@ let closed_row ?(beg_dims = []) ?(dims = []) () : Row.t =
 let total_elems n : Row.row_constraint =
   Total_elems { numerator = Num_elems n; divided_by = []; keep_axis = false }
 
+(* A partial packed answer still tells us which axes the solver fixed. *)
 let row_dims_str env v =
   match Row.get_row_from_env env v with
   | Some { beg_dims; dims; bcast = Broadcastable; _ } ->
-      let pp = function
-        | Row.Dim { d; basis; _ } -> Some (Printf.sprintf "%d(%s)" d basis)
-        | _ -> None
+      let axes =
+        List.map (beg_dims @ dims) ~f:(function
+          | Row.Dim { d; basis; _ } -> Some (Printf.sprintf "%d(%s)" d basis)
+          | _ -> None)
       in
-      Option.map
-        (Option.all (List.map (beg_dims @ dims) ~f:pp))
-        ~f:(fun ds -> "[" ^ String.concat ~sep:"; " ds ^ "]")
-  | Some _ | None -> None
+      let text = List.map axes ~f:(Option.value ~default:"non-dim") in
+      (List.for_all axes ~f:Option.is_some, "[" ^ String.concat ~sep:"; " text ^ "]")
+  | Some _ -> (false, "open-row")
+  | None -> (false, "unsolved")
 
 let out_dir = Stdlib.Sys.argv.(1)
 let refusal msg = "refused " ^ String.substr_replace_all ~pattern:"\n" ~with_:" " msg
 
 let answer v pending env =
-  if List.is_empty pending then Option.value (row_dims_str env v) ~default:"pending" else "pending"
+  match (pending, row_dims_str env v) with [], (true, text) -> text | _ -> "pending"
 
 let total_constraint lo hi =
   if lo = hi then total_elems lo
@@ -395,18 +397,16 @@ let () =
             let pending, env =
               Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env
             in
-            let sibling = match sbv with None -> Some "-" | Some v -> row_dims_str env v in
-            match
-              ( pending,
-                row_dims_str env bv,
-                row_dims_str env ov,
-                row_dims_str env iv,
-                Row.get_dim_val env counter,
-                sibling )
-            with
-            | [], Some b, Some o, Some i, Some c, Some s ->
-                Printf.sprintf "b=%s o=%s i=%s c=%d s=%s" b o i c s
-            | _ -> "pending"
+            let b_ok, b = row_dims_str env bv in
+            let o_ok, o = row_dims_str env ov in
+            let i_ok, i = row_dims_str env iv in
+            let s_ok, s = match sbv with None -> (true, "-") | Some v -> row_dims_str env v in
+            let counter = Row.get_dim_val env counter in
+            let c = Option.value_map counter ~default:"?" ~f:Int.to_string in
+            let text = Printf.sprintf "b=%s o=%s i=%s c=%s s=%s" b o i c s in
+            if List.is_empty pending && b_ok && o_ok && i_ok && s_ok && Option.is_some counter then
+              text
+            else "pending " ^ text
           with Row.Shape_error (msg, _) -> refusal msg
         in
         Row.restore_globals baseline;

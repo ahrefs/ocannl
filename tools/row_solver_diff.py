@@ -4,6 +4,7 @@ For revisions predating the probe, use the launching checkout's committed driver
 Read only the driver's headerless UTF-8 TSVs. Check key arity, uniqueness, counts
 and matching keys, without interpreting labels or reconstructing the population.
 Compare printed solutions verbatim, ignoring variable IDs only in refusals.
+Each side reports all outcomes, including identical unresolved rows.
 Pending and other exceptions are unresolved. Crossing the solution boundary
 still counts as a loss or gain. Other unresolved changes are informational.
 
@@ -40,14 +41,17 @@ SETS = {
     "tensor": (1298, 3),
     "indexed": (72, 4),
 }
-KINDS = ("lost", "changed", "new", "refusal-text", "unresolved")
+KINDS = ("lost", "changed", "new", "refusal-text", "unresolved-changed")
+# Row variables and legacy Var numbers, Dim_var.to_string (preserve any
+# :name suffix) and the id field of the derived dimension variable sexp.
+VARIABLE_ID = re.compile(r"(_var |\bVar |\$|\(id )[0-9]+\b")
 
 
 def outcome(name, value):
-    if value == "pending" or value.startswith("other "):
+    if value == "pending" or value.startswith(("pending ", "other ")):
         return "unresolved", value
     if value == "refused" or value.startswith("refused "):
-        return "refused", re.sub(r"(_var|Var) [0-9]+\b", r"\1 N", value)
+        return "refused", VARIABLE_ID.sub(r"\1N", value)
     if name == "packed-multi":
         if re.fullmatch(r"b=\[.*\] o=\[.*\] i=\[.*\] c=[0-9]+ s=(-|\[.*\])", value):
             return "solved", value
@@ -105,7 +109,7 @@ def transition(old, new):
         return "new"
     if old == new == "refused":
         return "refusal-text"
-    return "unresolved"
+    return "unresolved-changed"
 
 
 def compare(folder, expected):
@@ -114,8 +118,10 @@ def compare(folder, expected):
         base, head = (read(folder / side, name) for side in ("base", "head"))
         if base.keys() != head.keys():
             raise ValueError(f"{name}: key only in base: {next(k for k in base if k not in head)}")
-        order_counts(name, "base", base)
-        order_counts(name, "head", head)
+        for side, rows in (("base", base), ("head", head)):
+            outcomes = Counter(kind for kind, _ in rows.values())
+            print(f"{name} {side}", *(f"{k}={outcomes[k]}" for k in ("solved", "refused", "unresolved")))
+            order_counts(name, side, rows)
         counts = Counter()
         for key, old in base.items():
             new = head[key]
@@ -161,7 +167,8 @@ def revision(ref):
 def generate(tree, source, folder, sha, jobs):
     git("checkout", "--quiet", "--detach", sha, cwd=tree)
     folder.mkdir()
-    run("dune", "build", "-j", str(jobs), TEMPLATE, "test/einsum/ocannl_config",
+    run("dune", "build", "--root", tree, "--build-dir", tree / "_build", "-j", str(jobs),
+        TEMPLATE, "test/einsum/ocannl_config",
         "test/config/ocannl_read_config.exe", cwd=tree)
     directory = tree / "_build/default/test/einsum"
     if not (directory / "ocannl_config").is_file():

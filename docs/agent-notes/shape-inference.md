@@ -551,21 +551,6 @@ files.
   differ, 2 no verdict). A hand-rolled base
   side once found no `ocannl_config` and ran on CUDA while the head ran cc. Cite its verdict lines
   and `--out` directory in the PR.
-  For a keyed comparison of solver outcomes, also run
-  `tools/row-solver-diff.sh --merge-base --base origin/master [--head REV] [--out NEW_DIR] -j 4`
-  in a CPU slot (gh-ocannl-3141). The head's driver runs against both revisions, falling back
-  to the launching checkout's committed driver for a historical head without one.
-  The five row populations cover bounds, reapplication, later equalities and packed rows.
-  The tensor sweep and separate indexed reads include the direct, independent and second-reader
-  cases that distinguished staging#3215 at index 5. These compare inferred shapes and refusals,
-  without executing tensors. Neither comparison proves equivalence outside its inputs or
-  checks forcing order and memo effects. Use a fresh output directory outside the checkout
-  to retain the tables. Exit 2 means no verdict (including incomplete populations).
-  Losses and changed solutions require exact totals (`--expect-lost N`, `--expect-changed N`,
-  default zero), with exit 1 on mismatch. Gains and refusal text changes are informational
-  unless pinned with `--expect-new N` or `--expect-refusal-text N`. Pending and unexpected
-  exceptions are unresolved. Moving to or from a solution counts as a gain or loss,
-  other unresolved changes are listed separately. Exit 0 means all expectations matched.
   `@test/operations/runtest-shape_program_sweep-list-known` runs the same flag in `runtest`
   (gh-ocannl-2307). The alias uses the listing's claims and exit status, so a solver fix
   that changes the known entries needs only the usual sweep golden promotion.
@@ -578,6 +563,23 @@ files.
   `Utils.safe_force` or memo/table writes (or probe whether it fires), as deleting the stage-5
   `Strided_var` force in `eliminate_row_constraint` left all three pins identical while changing
   whether `apply_row_constraint`'s GLB shortcut fires (gh-ocannl-2678, `row_elimination_arms`).
+- For a keyed comparison of solver outcomes, also run
+  `tools/row-solver-diff.sh --merge-base --base origin/master [--head REV] [--out NEW_DIR] -j 4`
+  in a CPU slot (gh-ocannl-3141). The head's driver runs against both revisions, falling back
+  to the launching checkout's committed driver for a historical head without one.
+  The five row populations cover bounds, reapplication, later equalities and packed rows.
+  The tensor sweep and separate indexed reads include the direct, independent and second-reader
+  cases that distinguished staging#3215 at index 5. These compare inferred shapes and refusals,
+  without executing tensors. Neither comparison proves equivalence outside its inputs or
+  checks forcing order and memo effects. Use a fresh output directory outside the checkout
+  to retain the tables. Exit 2 means no verdict (including incomplete populations).
+  Losses and changed solutions require exact totals (`--expect-lost N`, `--expect-changed N`,
+  default zero), with exit 1 on mismatch. Gains and refusal text changes are informational
+  unless pinned with `--expect-new N` or `--expect-refusal-text N`. Pending and unexpected
+  exceptions are unresolved. The per-side counts include identical unresolved cases.
+  Moving to or from a solution counts as a gain or loss. Other unresolved changes
+  are listed as `unresolved-changed`, including changes to partial packed answers.
+  Exit 0 means all expectations matched.
 - Parameter closure is initializer independent (gh-ocannl-2236). Keep `Terminal_row`s on unused
   parameters, retain the original full row terminal when closing a row to its GLB, carry
   `is_in_param` through dimension substitutions, and mark substituted axes.
