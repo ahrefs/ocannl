@@ -55,20 +55,28 @@ preset = "F_preset[bs=cfg cfg-thresh]"
 if arm == "32":
     stock_seed = "F_seeded[stock]"
     profile_seed = "F_seeded[profile]"
-    serial = scenario in (None, "stock-serial-ambiguous", "stock-serial-profile", "changed-seed")
+    changed_seed = scenario in ("changed-seed", "missing-timing-cell", "missing-timing-row",
+                                "failed-timing", "missing-seed-record")
+    serial = scenario in (None, "stock-serial-ambiguous", "stock-serial-profile") or changed_seed
     preset_untimed = scenario in ("stock-preset-unused", "stock-preset-needed")
     incumbent = "seeded" if scenario in ("stock-seeded-preset", "stock-preset-unused") else "default"
     if os.environ.get("BENCH_TUNE") != "1":
-        def emit(label, rank_ms):
+        def emit(label, rank_ms, txn=0):
             print(f'rank-site: explain label="{label}" rank_ms={rank_ms} admitted=true')
-            print(f'rank-site: kernels label="{label}" kernels="c={rank_ms},m=0.0,txn=0,txn64=0,txn128=0,unc=0,wg=0,thr=32"')
+            print(f'rank-site: kernels label="{label}" kernels="c={rank_ms},m=0.0,txn={txn},txn64=0,txn128=0,unc=0,wg=0,thr=32"')
         listed = stock_seed if serial or scenario == "stock-preset-unused" else "none"
-        if scenario == "changed-seed" and opts.get("model_transaction_rate") == "none":
+        txn_off = opts.get("model_transaction_rate") == "none"
+        if changed_seed and txn_off:
             listed = profile_seed
-        print(f'rank-site: seed seeded_label="{listed}"')
+        if scenario != "missing-seed-record" or not txn_off:
+            print(f'rank-site: seed seeded_label="{listed}"')
         emit(incumbent, "0.5")
         if serial:
-            emit("seeded", "0.75")
+            if changed_seed:
+                # Repricing the off plan would give 0.625 ms, distinct from the on plan.
+                emit("seeded", "0.5" if txn_off else "0.75", txn=125_000_000)
+            else:
+                emit("seeded", "0.75")
         emit("W_sketch[control]", "1.25")
         if preset_untimed:
             emit("W_sketch[second]", "1.50")
@@ -117,6 +125,10 @@ if arm == "32":
                 ("W_sketch[control]", "11111111/aaaaaaaa", "1.25")]
         if scenario == "stock-serial-ambiguous":
             rows.append((profile_seed, "55555555/eeeeeeee", "0.25"))
+        if scenario == "missing-timing-row":
+            rows = [row for row in rows if row[0] != stock_seed]
+    if scenario == "missing-timing-cell":
+        sys.exit(0)
     with open(opts["autotune_calibration_file"], "a") as tsv:
         for name, digest, ms in rows:
             print(opts["backend"], digest, "rs_stub", name, ms, "", 1, 4, 8, "false", "false",
@@ -125,7 +137,7 @@ if arm == "32":
             print(opts["backend"], "55555555/eeeeeeee", "rs_stub", profile_seed, "", "", 1, 4, 8,
                   "false", "false", "false", "refused_unbatched", "cap_unresolved", sep="\t",
                   file=tsv)
-    sys.exit()
+    sys.exit(1 if scenario == "failed-timing" else 0)
 
 assert opts["autotune_keep_fraction"] == "1"
 assert os.environ["BENCH_TUNE"] == "1"
@@ -310,15 +322,17 @@ chmod +x "$wgrad_exe"
 
 sites='wgrad:1,32,32,32 outproj:1,16,32,2,4'
 drive() { # SUBJECT RUN [ENV=VALUE ...]
-  local subject=$1 run=$2
+  local subject=$1 run=$2 output
   shift 2
   mkdir -p "$TMP/runs/$run"
   cp "$subject" "$tree/benchmarks/gh1253_cells.sh" || return 2
   got=0
-  env -i PATH="$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C \
+  # Reading the output to EOF waits for the driver's log tee to close.
+  output=$(env -i PATH="$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C \
     CALLS="$TMP/runs/$run/calls" SITES="$sites" TIME_REPEATS=2 COMPARE_AUTO_GATE=1 "$@" \
     bash "$tree/benchmarks/gh1253_cells.sh" cuda "$TMP/runs/$run/out" 5 \
-    >"$TMP/runs/$run/stdout" 2>&1 || got=$?
+    2>&1) || got=$?
+  printf '%s\n' "$output" >"$TMP/runs/$run/stdout"
 }
 
 refuses() { # SUBJECT RUN
@@ -827,11 +841,15 @@ PY
     grep -qF "unknown cell 'bogus'" "$TMP/runs/preset-fits/unknown-cell.err"
   check 'unknown-cell refusal emits no stdout' test ! -s "$TMP/runs/preset-fits/unknown-cell.out"
 
-  drive "$SRC" changed-seed COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites" \
-    STUB_MUTATION=changed-seed TXN_RATE=1e12
+  txn_mode=(COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites")
+  drive "$SRC" changed-seed "${txn_mode[@]}" STUB_MUTATION=changed-seed TXN_RATE=1e12
   changed="$TMP/runs/changed-seed"
-  check 'a different notxn seed fails the driver' test "$got" = 1
-  check 'only the transaction fit fails' grep -qxF 'gh1253_cells: 1 failed cell(s)' "$changed/stdout"
+  check 'a different notxn seed leaves the complete run successful' test "$got" = 0
+  check 'the driver summary counts no failed cells' \
+    test "$(tail -n 1 "$changed/out/driver.log")" = 'gh1253_cells: 0 failed cell(s)'
+  check 'the driver log names the site and the two different plans' \
+    grep -qxF "wgrad_1x32x32x32: no comparison with transactions off listed='F_seeded[profile]' timed='F_seeded[stock]'" \
+      "$changed/out/driver.log"
   check 'the site keeps its agreement report' test -s "$changed/out/${site}_agreement.txt"
   check 'agreement omits only the mismatching notxn seeded row and names both plans' \
     grep -qxF "notxn: seeded_plan_mismatch listed='F_seeded[profile]' timed='F_seeded[stock]' (seeded row omitted; figures cover remaining rows)" \
@@ -840,7 +858,32 @@ PY
     grep -qF 'notxn: joined=2 ' "$changed/out/${site}_agreement.txt"
   check 'agreement keeps the seeded row on matching arms' \
     grep -qF 'shipped: joined=3 ' "$changed/out/${site}_agreement.txt"
-  check 'the driver publishes no mismatched fit' test ! -s "$changed/out/${site}_txn.txt"
+  check 'the transaction analysis uses the matched listing with the transaction charge already included' \
+    grep -qxF "  wgrad_1x32x32x32: 'seeded' median_ms=0.750000 rank_ms=0.750000 admitted=true uncovered=0" \
+      "$changed/out/${site}_txn.txt"
+  check 'the transaction report identifies the skipped rate comparison' \
+    grep -qF 'transactions=as-listed requested_rate=1.000e+12 (comparison skipped)' \
+      "$changed/out/${site}_txn.txt"
+  drive "$SRC" changed-seed-no-rate "${txn_mode[@]}" STUB_MUTATION=changed-seed
+  check 'the changed seed still succeeds without TXN_RATE' test "$got" = 0
+  check 'without TXN_RATE no transaction report is written' \
+    test ! -e "$TMP/runs/changed-seed-no-rate/out/${site}_txn.txt"
+  drive "$SRC" missing-timing-cell "${txn_mode[@]}" STUB_MUTATION=missing-timing-cell TXN_RATE=1e12
+  check 'a missing timing TSV still fails the run' test "$got" = 1
+  check 'the transaction analysis refuses the missing TSV' \
+    grep -qF 'gh1600_txn_fit: [Errno 2] No such file or directory:' "$TMP/runs/missing-timing-cell/stdout"
+  drive "$SRC" missing-timing-row "${txn_mode[@]}" STUB_MUTATION=missing-timing-row TXN_RATE=1e12
+  check 'a missing timed incumbent still fails despite a different notxn seed' test "$got" = 1
+  check 'the transaction analysis refuses the missing timed incumbent' \
+    grep -qF 'gh1600_txn_fit: wgrad_1x32x32x32: seeded_plan_unmatched' "$TMP/runs/missing-timing-row/stdout"
+  drive "$SRC" failed-timing "${txn_mode[@]}" STUB_MUTATION=failed-timing TXN_RATE=1e12
+  check 'a failed timing still fails the run even if it wrote rows' test "$got" = 1
+  check 'a failed timing produces no transaction report' \
+    test ! -e "$TMP/runs/failed-timing/out/${site}_txn.txt"
+  drive "$SRC" missing-seed-record "${txn_mode[@]}" STUB_MUTATION=missing-seed-record TXN_RATE=1e12
+  check 'an absent notxn seed record still fails the run' test "$got" = 1
+  check 'an absent notxn seed record is a refusal with no transaction report' \
+    test ! -s "$TMP/runs/missing-seed-record/out/${site}_txn.txt"
 
   # gh1821_geometry_fit refuses a recorded mismatch, omits seeded with a named line when the seed
   # record is absent, and refuses duplicate seed records (exit 2, no stdout).
@@ -899,6 +942,8 @@ PY
   listed="$changed/out/${site}_notxn.out"
   timed="$changed/out/${site}_time.err"
   refuse_seed 'changed seed' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --rate 1e12
+  refuse_seed 'changed seed in both listings' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]' \
+    --census "$timed" --rate 1e12 --txn-on-listing "$listed"
   refuse_seed 'unique seed without census' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]'
   refuse_seed 'changed reference seed' "$rows,$changed/out/${site}_shipped.out,$listed" \
     "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --staged-rate 1e12 --listed-staged-rate 1e12

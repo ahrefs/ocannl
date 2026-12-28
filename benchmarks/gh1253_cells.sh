@@ -106,9 +106,11 @@
 # shipped rate (TXN_RATE=R, the backend's advisory; unset: no transaction-term check), judges the
 # rate on stock medians (from .tsv.stock when a profile timing cell appended, with the stock timing
 # censuses passed via --census for preset-digest attribution) against the measured spread (p90/p10
-# of the fastest admitted candidate). Disabling the term can change the seed. A
-# seeded_plan_mismatch fails just that fit. Regenerate old listings with the seed record
-# and use a notxn listing and stock timings for the same plan.
+# of the fastest admitted candidate). If the notxn seed record and stock timing identity name
+# different plans, the transaction report names both, skips the off comparison and checks the
+# fitted/shipped listing as scored, with its transaction charge already included. Missing or
+# unusable evidence for the fit still fails. Reports go to regular files in the fresh output
+# directory. The listings, stock TSV and timing censuses there are read-only inputs to analysis.
 # NO_COALESCED=1 for a backend that does not admit the coalesced layouts.
 # gh-ocannl-1821: and a `nostg` arm (model_staged_copy_rate none: no staged-copy term, a continuous
 # launch fill, and no coalesced layouts admitted through the copy rate) -- the fill-only reference
@@ -734,6 +736,7 @@ for site in $sites; do
       nocoal=()
       if [[ ${NO_COALESCED:-0} == 1 ]]; then nocoal=(--no-coalesced); fi
       python3 "$root/benchmarks/gh1600_txn_fit.py" --rate "$TXN_RATE" --show ${nocoal[@]+"${nocoal[@]}"} \
+        --txn-on-listing "$out/rank_${name}_${fitted_arm}.out" \
         ${txn_census[@]+"${txn_census[@]}"} \
         "$name=$stock_rows,$out/rank_${name}_notxn.out" |
         tee "$out/rank_${name}_txn.txt" || failed=$((failed + 1))
