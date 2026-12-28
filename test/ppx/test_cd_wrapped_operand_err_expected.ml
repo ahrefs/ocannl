@@ -3194,3 +3194,413 @@ let callback_case =
                               })
                          (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
            (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let qualified_unary =
+  let open! NTDSL.O in
+    fun ~t ~t1 ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = NTDSL.einsum1 "ij => ji" t1 () in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: cannot verify that the einsum at RHS1 preserves operand axes in order. Use a slot-named intermediate or pass ~projections explicitly."])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: cannot verify that the einsum at RHS1 preserves operand axes in order. Use a slot-named intermediate or pass ~projections explicitly."])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144einsum]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let qualified_binary =
+  let open! NTDSL.O in
+    fun ~t ~t1 ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = NTDSL.O.einsum "ij; jk => ik" t1 t1 in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: cannot verify that the einsum at RHS1 preserves operand axes in order. Use a slot-named intermediate or pass ~projections explicitly."])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: cannot verify that the einsum at RHS1 preserves operand axes in order. Use a slot-named intermediate or pass ~projections explicitly."])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144einsum]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let qualified_short =
+  let open! NTDSL.O in
+    fun ~t ~t1 ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = NTDSL.O.einsum1 "ij => ji" t1 in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: cannot verify that the einsum at RHS1 preserves operand axes in order. Use a slot-named intermediate or pass ~projections explicitly."])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: cannot verify that the einsum at RHS1 preserves operand axes in order. Use a slot-named intermediate or pass ~projections explicitly."])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144einsum]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let qualified_identity =
+  let open! NTDSL.O in
+    fun ~t ~t1 ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = NTDSL.einsum1 "ij => ij" t1 () in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims = [|((p.rhs_dims).(0))|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|((p.project_rhs).(0))|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (projections.Tensor.projections_debug)
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let apply_helper =
+  let open! NTDSL.O in
+    fun f ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = f @@ (NTDSL.number (Stdlib.Float.of_int 2)) in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims = [|[|1|]|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|[|(Ir.Indexing.Fixed_idx 0)|]|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144scalar]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let pipe_helper =
+  let open! NTDSL.O in
+    fun c f ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = (NTDSL.O.(!.) c) |> f in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims = [|[|1|]|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|[|(Ir.Indexing.Fixed_idx 0)|]|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144scalar]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let pipe_unknown =
+  let open! NTDSL.O in
+    fun x f ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 =
+                (NTDSL.number (Stdlib.Float.of_int 2)) *. (x |> f) in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144?]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp

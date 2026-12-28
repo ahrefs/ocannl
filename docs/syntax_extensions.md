@@ -342,22 +342,24 @@ must agree. The check looks through type constraints and calls of any arity, inc
 labelled arguments. For example, `t1 *. (t2 : Tensor.t)` combines RHS1 and RHS2 and is
 refused. Alternatives in `if`, `match` and `function` must agree even on unknown slots.
 
-A helper's name and scalar factors supply no named slot. Both `f (2 *. t1)` and
+A helper's name and scalar factors supply no named slot. The check reads `f @@ x`
+and `x |> f` like `f x`. Both `f (2 *. t1)` and
 `p_t *. t1` use RHS1. **You assert that this projection fits the result**, even when
 the role of another argument such as `p_t` is unknown. This works when `p_t` is a
 constant. Without a named part, `2 *. x` is as unknown as `x` alone. For a scalar
 float use `2 *. !.c`. Ordinary OCaml arguments such as `~label:["d"]` stay untouched.
 
-**Einsum operands.** A recognized einsum operator or direct unqualified einsum call
+**Einsum operands.** A recognized einsum operator or direct named einsum call
 can inherit a slot only when a literal spec keeps the same ordered axes for every
-operand naming a slot. For example, `t1 ++ "ij => ij"` keeps RHS1.
+operand naming a slot. The check uses the last component of the function name,
+so `NTDSL.einsum1 "ij => ij" t1 ()` and `t1 ++ "ij => ij"` both keep RHS1.
 A computed spec, `t1 ++ "ij => ji"` or `t1 +* "ij; jk => ik" t1` needs a separate
 assignment to a slot-named intermediate or explicit projections. The check compares
 parsed labels, axis kinds and row variables. It cannot establish identity through
 placeholders, fixed indices, affine or concatenated axes.
 
-**Limit of the check.** The extension cannot inspect a helper's implementation,
-including a qualified function that reorders axes. It does not look inside containers
+**Limit of the check.** The extension cannot inspect a helper's implementation or
+follow an alias to discover a hidden einsum. It does not look inside containers
 of OCaml data or `[%oc ...]`. An unrecognized expression has an unknown role.
 
 For example, `g2 =+ g * (-1 *. t1 /. (t2 **. 2))` asks for one projection for the

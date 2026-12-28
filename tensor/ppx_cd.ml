@@ -704,24 +704,46 @@ let einsum_slot spec slots =
                   slot
               | _ -> Reindexed)))
 
-(* Named einsums take their spec before the positional operands. Checking them as ordinary calls
-   would let [einsum "ij; jk => ik" t1 t1] silently inherit RHS1. *)
-let call_slot expr ~head args =
-  match (expr.pexp_desc, named_form_spec expr) with
-  | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }, _), Some spec
-    when not (List.mem Einsum_parser.concat_spec_functions name ~equal:String.equal) ->
-      let spec =
-        match spec.pexp_desc with
-        | Pexp_constant (Pconst_string (spec_str, _, _)) ->
-            Spec_literal { spec_str; spec_loc = spec.pexp_loc; captures = None }
-        | _ -> Spec_ident spec
-      in
-      let positional, labelled =
-        List.partition_map args ~f:(function Nolabel, s -> First s | _, s -> Second s)
-      in
-      let result = einsum_slot spec (List.tl_exn positional) in
-      application_slot ~head (result :: labelled)
-  | _ -> application_slot ~head (List.map args ~f:snd)
+(* Slot selection also sees qualified calls. Spec substitution remains restricted to the unqualified
+   functions recognized by [named_form_spec]. *)
+let rec call_name fn =
+  match fn.pexp_desc with
+  | Pexp_ident { txt = Lident name | Ldot (_, name); _ } -> Some name
+  | Pexp_constraint (fn, _) | Pexp_open (_, fn) -> call_name fn
+  | _ -> None
+
+let call_slot expr ~head slots =
+  match expr.pexp_desc with
+  | Pexp_apply (fn, args) -> (
+      match (call_name fn, slots) with
+      | Some "@@", [ f; x ] | Some "|>", [ x; f ] -> application_slot ~head:f [ x ]
+      | Some name, _
+        when List.mem Einsum_parser.named_spec_functions name ~equal:String.equal
+             && not (List.mem Einsum_parser.concat_spec_functions name ~equal:String.equal) -> (
+          let positional, labelled =
+            List.partition_map (List.zip_exn args slots) ~f:(function
+              | (Nolabel, arg), slot -> First (arg, slot)
+              | _, slot -> Second slot)
+          in
+          match positional with
+          | [] -> application_slot ~head labelled
+          | (spec, _) :: operands ->
+              let spec =
+                match spec.pexp_desc with
+                | Pexp_constant (Pconst_string (spec_str, _, _)) ->
+                    Spec_literal { spec_str; spec_loc = spec.pexp_loc; captures = None }
+                | _ -> Spec_ident spec
+              in
+              (* Outside [O] the final unit runs the operation and has no spec side. *)
+              let operands =
+                match List.rev operands with
+                | ([%expr ()], _) :: rest -> List.rev_map rest ~f:snd
+                | _ -> List.map operands ~f:snd
+              in
+              let result = einsum_slot spec operands in
+              application_slot ~head (result :: labelled))
+      | _ -> application_slot ~head slots)
+  | _ -> assert false
 
 (* Do not translate held-back arguments, even speculatively: translation can register bindings and
    would give plain OCaml numbers and lists tensor semantics. *)
@@ -750,7 +772,7 @@ let rec as_written_slot ~identifier ~bound expr =
   | _ -> (
       match expr.pexp_desc with
       | Pexp_apply (fn, args) ->
-          call_slot expr ~head:(read fn) (List.map args ~f:(fun (l, a) -> (l, read a)))
+          call_slot expr ~head:(read fn) (List.map args ~f:(fun (_, a) -> read a))
       | Pexp_constraint (x, _) | Pexp_open (_, x) | Pexp_letmodule (_, _, x) -> read x
       | Pexp_function (params, _, body) -> (
           let bound =
@@ -2013,7 +2035,7 @@ let translate ?ident_label (expr : expression) : result =
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
         let res3 = loop ~proj_in_scope expr3 in
-        let slot = call_slot expr ~head:res1.slot [ (Nolabel, res2.slot); (Nolabel, res3.slot) ] in
+        let slot = call_slot expr ~head:res1.slot [ res2.slot; res3.slot ] in
         let typ =
           match (res1.typ, res2.typ, res3.typ) with
           | Error, _, _ | _, Error, _ | _, _, Error -> Error
@@ -2029,7 +2051,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1] [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let slot = call_slot expr ~head:res1.slot [ (Nolabel, res2.slot) ] in
+        let slot = call_slot expr ~head:res1.slot [ res2.slot ] in
         let typ =
           match (res1.typ, res2.typ) with
           | Error, _ | _, Error -> Error

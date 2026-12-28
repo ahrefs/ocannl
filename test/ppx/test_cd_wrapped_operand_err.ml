@@ -139,3 +139,14 @@ let%cd curried f x c ~t ~projections = v =: (f x !.c : Tensor.t)
 let%cd partial_lifted f x ~t ~projections = v =: (f x) 2
 let%cd callback f ~t ~t2 ~projections = v =: f ~map:(fun t1 -> t1) t2
 let%cd callback_case f x ~t ~projections = v =: f ~map:(function Some t1 -> t1 | None -> x) x
+
+(* Qualified DSL calls expose the same spec. Only the non-O forms take a final unit. *)
+let%cd qualified_unary ~t ~t1 ~projections = v =: NTDSL.einsum1 "ij => ji" t1 ()
+let%cd qualified_binary ~t ~t1 ~projections = v =: NTDSL.O.einsum "ij; jk => ik" t1 t1
+let%cd qualified_short ~t ~t1 ~projections = v =: NTDSL.O.einsum1 "ij => ji" t1
+let%cd qualified_identity ~t ~t1 ~projections = v =: NTDSL.einsum1 "ij => ij" t1 ()
+
+(* An application operator still has a function position and an argument position. *)
+let%cd apply_helper f ~t ~projections = v =: f @@ 2
+let%cd pipe_helper c f ~t ~projections = v =: (!.c |> f)
+let%cd pipe_unknown x f ~t ~projections = v =: 2 *. (x |> f)
