@@ -955,7 +955,7 @@ ML
   cat >"$repo/chain/chain.ml" <<'ML'
 let private_helper () = 1
 let quote = '"'
-(* "a quote in a comment" *)
+(* a quote '"' in a comment *)
 let via_one () =
   ignore "escaped \" and continued \
 let fake = 0";
