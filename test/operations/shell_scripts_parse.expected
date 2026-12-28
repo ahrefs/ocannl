@@ -880,6 +880,8 @@ tools/test-affected-tests-runner.sh parses: true
 tools/test-affected-tests-sources.sh uses the shared harness contract: true
 tools/test-affected-tests-sources.sh parses: true
 tools/test-affected-tests.sh parses: true
+tools/test-build-scratch-probe.sh uses the shared harness contract: true
+tools/test-build-scratch-probe.sh parses: true
 tools/test-ci-durations.sh uses the shared harness contract: true
 tools/test-ci-durations.sh parses: true
 tools/test-ci-failed-rules.sh uses the shared harness contract: true

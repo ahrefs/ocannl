@@ -17,6 +17,7 @@ tools/test-affected-tests-reader.sh
 tools/test-affected-tests-repository.sh
 tools/test-affected-tests-runner.sh
 tools/test-affected-tests-sources.sh
+tools/test-build-scratch-probe.sh
 tools/test-ci-durations.sh
 tools/test-ci-failed-rules.sh
 tools/test-ci-shard.sh

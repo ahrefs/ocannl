@@ -7003,7 +7003,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
   if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
   and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
-  the whole manifest. When a two-parent merge (without `--all`) reaches every member of
+  the whole manifest. Linux refuses the tests tier when either side's Git path read or the
+  quoted-path fallback fails, while a failed sort still supplies the unsorted paths for
+  sweep-driver reach. When a two-parent merge (without `--all`) reaches every member of
   `tools/test-harnesses.sh --list` (gh-ocannl-2587), `tools/merge-build-check.sh` owes
   `linux:harnesses` on EVERY host OS (Linux and non-Linux alike, never admitted by the live `cc`
   integration loop) and skips running the local harness tier once admitted, upgrading any partial
@@ -8608,6 +8610,14 @@ box.
   per cell plus a header) and a bound beyond it.
 
 ## Test support and placement
+
+- Use `tools/build-scratch-probe.py --template TEST.exe --src probe.ml --out BIN` from the
+  checkout to build a scratch program with a test's libraries, flags and PPX driver
+  (gh-ocannl-3114). It builds the template to refresh its dependencies and obtains the
+  single-module native actions by target from `dune rules`, including when Dune has
+  cached the build. Choose an output outside the checkout or a Git-ignored path outside
+  `_build`. Set `OCANNL_BACKEND` when running outside the test directory because its
+  `ocannl_config` is unavailable there.
 
 - Find a tensor by name in tests through `Test_utils.Node_lookup`, never `Ir.Tnode.debug_name`
   (gh-ocannl-2846). The debug name becomes the node's code name once the emitter has minted one

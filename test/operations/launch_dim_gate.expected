@@ -17,3 +17,11 @@ a max_grid_yz of 4 accepts the fold: true
 a max_grid_yz of 3 refuses the fold as Grid_z_extent: true
 annotator: with no per-dimension cap the block keeps the requested 256 threads: true
 annotator: an .x cap of 8 clamps the block to 8, before the gate ever sees it: true
+grid x admits the last device group count: true
+grid x refuses the first count beyond the device limit: true
+grid x refuses 2^32 + 1 before narrowing to one group: true
+an unadvertised grid x cap exempts that dimension: true
+HIP admits exactly 2^32 - 1 work items on x: true
+HIP admits the last legal x grid at 1024 threads: true
+HIP refuses exactly 2^32 work items on x: true
+CUDA has no HIP work-item cap: true

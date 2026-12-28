@@ -616,12 +616,17 @@ files.
   and batch products beyond the device's `.z` cap are never seeded — one dimension of the launch
   predicate below, not a filter of its own.
   The pre-driver gate (`Schedule.check_hardware_limits_classified`)
-  covers BOTH 16-bit grid dimensions against the single `hardware_limits.max_grid_yz`: `grid.(2)`
+  covers both smaller grid dimensions against the single `hardware_limits.max_grid_yz`: `grid.(2)`
   (the fold) and `grid.(1)` (the row-block count, which overflows on m-extent alone — no batch axis
   involved). One limit field, two typed resources (`Grid_y_extent` / `Grid_z_extent`), since the
   rejection key is what an autotune search groups declines by and the fixes differ.
-  Pinned end-to-end by `test/operations/schedule_batch_grid.ml` (structure everywhere, execution
-  and emitted-source fold on GPU backends).
+  The batch fold is pinned end-to-end by `test/operations/schedule_batch_grid.ml` (structure
+  everywhere, execution and emitted-source fold on GPU backends).
+  CUDA and HIP query `max_grid_x` separately (gh-ocannl-3151). Both bindings narrow each launch
+  argument to unsigned 32 bits, so a grid of 2^32 + 1 would launch one group. HIP also requires
+  grid times block below 2^32 per axis (`hipModuleLaunchKernel`). Divide the work-item limit by
+  the block extent to compare in groups without overflowing. A block of 1024 allows 4194303
+  groups on that axis. `launch_dim_gate` tests the boundaries without launching those grids.
   A third flavor, `bgrid-in` (`sk_batch_inner`, the `batch-grid-inner` decision of the family tree's
   batch level, gh-ocannl-728), exists only on sites with INTERIOR batch loops (`m_bi`, the q/k/v projections'
   heads): the interior loops hoist above the row's in-block remainder instead of above `m_i`, so
@@ -670,13 +675,13 @@ files.
   representability check but can overflow the ceiling divisions in cc's `parallel_grid_loop`.
 
 - **One predicate for the launch caps, consulted by the gate AND by seeding** (gh-ocannl-709).
-  Those five rows live in `Schedule.launch_geometry_excess : limits:hardware_limits ->
-  launch_geometry -> launch_excess option`, not in the gate. A `launch_geometry` is the five capped
+  The dimension and per-axis work-item checks live in `Schedule.launch_geometry_excess : limits:hardware_limits ->
+  launch_geometry -> launch_excess option`, not in the gate. A `launch_geometry` is the six capped
   dimensions as `int option`s (`None` = "this caller does not predict it", which EXEMPTS the
   dimension rather than refusing on it); `launch_excess` carries the typed
   `Schedule_outcome.resource`, the requested extent, the limit, and `lx_phrase` — the verb phrase
   both callers render, so a gate `detail` and a seeding refutation witness are the same sentence
-  about the same candidate. The gate fills all five from the lowered code
+  about the same candidate. The gate fills all six from the lowered code
   (`launch_geometry_of_dims (Low_level.launch_dims llc)`); autotune's matmul family predicts them
   from the parameters (`Autotune.matmul_launch_geometry`) and refutes at the leaf. The workgroup
   thread PRODUCT is deliberately NOT a row: it is not a per-dimension geometry question, and only
@@ -730,8 +735,9 @@ files.
   other than the one being asked about. Local readings: Metal on an M4 Max reports
   `max_threads_per_threadgroup = 1024 1024 1024`, so Apple parts cannot exercise the per-dimension
   cliff either. On gfx1151/ROCm/WSL2 the HIP values read `(2147483647 65535 65535)` and
-  `(1024 1024 1024)`, i.e. `max_grid_yz = 65535` and a `max_workgroup_dims` that equals the product
-  cap — that device cannot exercise the per-dimension cliff; CUDA's `.z` of 64 is the one that
+  `(1024 1024 1024)`, i.e. `max_grid_x = 2147483647`, `max_grid_yz = 65535` and a `max_workgroup_dims` that equals the product
+  cap. On gfx1151 Linux, `bin/device_props.exe` reports `max_grid_size = 2147483647 65536 65536`,
+  so keep the HIP query. Neither reading can exercise the per-dimension workgroup cliff. CUDA's `.z` of 64 is the one that
   can.
 ## Contraction detection and strided axes
 - **Conv packs use the precision of the read, including a narrowing twin** (gh-ocannl-2078).

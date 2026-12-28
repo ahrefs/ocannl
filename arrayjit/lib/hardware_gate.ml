@@ -9,6 +9,7 @@ module Tn = Tnode
     only learn the other four one wasted compile at a time. *)
 
 type launch_geometry = {
+  lg_grid_x : int option;
   lg_grid_y : int option;
   lg_grid_z : int option;
   lg_block_x : int option;
@@ -17,10 +18,18 @@ type launch_geometry = {
 }
 
 let unknown_launch_geometry =
-  { lg_grid_y = None; lg_grid_z = None; lg_block_x = None; lg_block_y = None; lg_block_z = None }
+  {
+    lg_grid_x = None;
+    lg_grid_y = None;
+    lg_grid_z = None;
+    lg_block_x = None;
+    lg_block_y = None;
+    lg_block_z = None;
+  }
 
 let launch_geometry_of_dims (dims : Low_level.launch_dims) =
   {
+    lg_grid_x = Some dims.grid.(0);
     lg_grid_y = Some dims.grid.(1);
     lg_grid_z = Some dims.grid.(2);
     lg_block_x = Some dims.block.(0);
@@ -40,6 +49,22 @@ let launch_geometry_excess ~(limits : Device_description.hardware_limits) (geom 
   let wg f = Option.map limits.max_workgroup_dims ~f in
   let requests what requested limit =
     [%string "requests a %{what} of %{requested#Int}, exceeding the device limit of %{limit#Int}"]
+  in
+  (* Express the work-item bound in groups so even an unrepresentable product has an exact requested
+     size and limit. An unknown block extent cannot refute a prediction. *)
+  let work_items axis grid block resource =
+    let bound, phrase =
+      match (limits.max_work_items_per_dim, block) with
+      | Some items, Some threads when threads > 0 ->
+          ( Some (items / threads),
+            fun requested limit ->
+              let extent = requests (axis ^ " grid extent") requested limit in
+              [%string
+                "%{extent} groups at %{threads#Int} threads per group (%{items#Int} work items on \
+                 %{axis})"] )
+      | _ -> (None, requests axis)
+    in
+    (bound, grid, resource, phrase)
   in
   (* One row per hardware dimension, enumerated rather than hand-written per bound: an ungated
      dimension is a missing ROW, visible beside its neighbours, instead of an absence. That is how
@@ -65,6 +90,7 @@ let launch_geometry_excess ~(limits : Device_description.hardware_limits) (geom 
         geom.lg_block_z,
         Schedule_outcome.Workgroup_z_extent,
         requests ".z workgroup extent" );
+      (limits.max_grid_x, geom.lg_grid_x, Schedule_outcome.Grid_x_extent, requests ".x grid extent");
       (* [.y] is the grid slot-1 extent — the row-block count of a blocktiled matmul, which grows
          with the site's m-extent rather than with any fold: at [bm = 16] an m-extent past ~1M rows
          is already over the cap. *)
@@ -77,6 +103,9 @@ let launch_geometry_excess ~(limits : Device_description.hardware_limits) (geom 
           [%string
             "folds grid slots >= 2 to a .z extent of %{requested#Int}, exceeding the device limit \
              of %{limit#Int}"] );
+      work_items ".x" geom.lg_grid_x geom.lg_block_x Schedule_outcome.Grid_x_extent;
+      work_items ".y" geom.lg_grid_y geom.lg_block_y Schedule_outcome.Grid_y_extent;
+      work_items ".z" geom.lg_grid_z geom.lg_block_z Schedule_outcome.Grid_z_extent;
     ]
   in
   List.find_map rows ~f:(fun (cap, requested, resource, phrase) ->
@@ -112,6 +141,7 @@ let launch_geometry_of_nests (nests : (int list * int list) list) : launch_geome
     (Indexing.Checked.Int.product (List.map (List.range 2 grid_slots) ~f:(slot_max fst)))
     ~f:(fun fold ->
       {
+        lg_grid_x = Some (slot_max fst 0);
         lg_grid_y = Some (slot_max fst 1);
         lg_grid_z = Some fold;
         lg_block_x = Some (slot_max snd 0);

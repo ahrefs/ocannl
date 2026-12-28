@@ -25,12 +25,12 @@ type phase =
 [@@deriving sexp_of, compare, equal]
 
 (** What a {!Resource_exceeded} candidate asked too much of. One variant per launch dimension,
-    although the grid pair shares the single {!Backend_intf.max_grid_yz} cap and the workgroup
-    triple shares one {!Backend_intf.max_workgroup_dims} array: the dimensions are shrunk by
-    different knobs — an over-[.y] grid by coarsening the row blocking, an over-[.z] grid by keeping
-    batch loops serial, an over-[.z] workgroup by re-tiling the outermost annotated thread loop —
-    and this is the rejection key an autotune search groups declines under ({!key_of_cause}). The
-    limit is shared where it is one hardware fact; the resource is distinct because it is a
+    although the [.y]/[.z] grid pair shares the single {!Backend_intf.max_grid_yz} cap and the
+    workgroup triple shares one {!Backend_intf.max_workgroup_dims} array: the dimensions are shrunk
+    by different knobs — an over-[.y] grid by coarsening the row blocking, an over-[.z] grid by
+    keeping batch loops serial, an over-[.z] workgroup by re-tiling the outermost annotated thread
+    loop — and this is the rejection key an autotune search groups declines under ({!key_of_cause}).
+    The limit is shared where it is one hardware fact; the resource is distinct because it is a
     schedule-side dimension.
 
     {!Workgroup_x_extent} / {!Workgroup_y_extent} / {!Workgroup_z_extent} are per-dimension and
@@ -49,6 +49,7 @@ type resource =
   | Workgroup_x_extent
   | Workgroup_y_extent
   | Workgroup_z_extent
+  | Grid_x_extent
   | Grid_y_extent
   | Grid_z_extent
   | Device_memory
