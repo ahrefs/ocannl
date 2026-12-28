@@ -162,7 +162,8 @@ test/operations/cc_trig_reduction.ml [run by @test/operations/runtest-cc_trig_re
     "ocannl_cc_sinf("
     "sin("
     "sinf("
-test/operations/checked_range_folds.ml [renders generated text in memory; run by @test/operations/runtest-checked_range_folds]
+test/operations/checked_range_folds.ml [renders generated text in memory; run by @test/operations/runtest-checked_range_folds; also pins text this scan cannot name: computed fragment, opaque aggregate component]
+    sprintf "Grid rendering: 2 chunks of up to %d."
 test/operations/child_map_boundaries.ml [run by @test/operations/runtest-child_map_boundaries]
 test/operations/concat_loop_symbols.ml [renders generated text in memory; run by @test/operations/runtest-concat_loop_symbols]
 test/operations/cost_model_floor.ml [renders generated text in memory; run by @test/operations/runtest-cost_model_floor]
@@ -1362,6 +1363,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 
 == the aliases a rewrite change runs ==
 Tests naming a rewrite or its enable switch, including their Dune variants.
+@test/operations/runtest-checked_range_folds
 @test/operations/runtest-fold_llc_types
 @test/operations/runtest-fp_licence_values
 @test/operations/runtest-fp_licences

@@ -403,10 +403,31 @@ let fold_scalar_children_result ~stmt ~scalar llsc =
 let refuse ?(check = "Schedule.apply") detail =
   Error (Schedule_outcome.Illegal_schedule { check; detail })
 
-let require_extent op from_ to_ =
-  match Low_level.loop_trip_count from_ to_ with
+let require_count op = function
   | Some n -> Ok n
   | None -> refuse ("Schedule." ^ op ^ ": trip count exceeds the integer range")
+
+let require_extent op from_ to_ = require_count op (Low_level.loop_trip_count from_ to_)
+
+(* The factor is positive and the trip count nonnegative, including zero for a dead loop. The
+   ceiling fits even when rounding up to the next multiple would overflow. *)
+let rounded_extent op n factor =
+  let open Result_syntax in
+  let chunks = (n / factor) + Bool.to_int (n % factor <> 0) in
+  let+ padded = require_count op (Indexing.Checked.Int.mul chunks factor) in
+  (chunks, padded)
+
+(* [range_guard] stores the bound as a float. Rounding it upward admits padded iterations, even with
+   a 64-bit loop index. Check both conversions before minting. *)
+let remainder_precision op n =
+  let iprec = Ops.index_prec () and bound = Float.of_int n in
+  if
+    Int64.equal (Int64.of_float bound) (Int64.of_int n) && Ops.integer_constant_converts iprec bound
+  then Ok iprec
+  else
+    refuse
+      ~check:(String.lowercase op ^ "_remainder_bound")
+      ("Schedule." ^ op ^ ": remainder guard cannot represent the exact loop bound")
 
 (* Rewrites every [For_loop] whose index is [sym] (a materializing transform duplicates a loop per
    copy, and a later op must reach all the copies). Loops inside [Local_scope] bodies are IN scope
@@ -1280,20 +1301,9 @@ let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low
                not, so the guard survives interval folding — but a later transform of an enclosing
                loop can still change the environment, so we keep the uniform discipline of always
                folding rather than special-casing). *)
-            let iprec = Ops.index_prec () in
-            (* [range_guard] stores the bound as a float. Rounding it upward admits padded
-               iterations, even with a 64-bit loop index. *)
-            let bound = Float.of_int n in
-            if
-              not
-                (Int64.equal (Int64.of_float bound) (Int64.of_int n)
-                && Ops.integer_constant_converts iprec bound)
-            then
-              refuse ~check:"split_remainder_bound"
-                "Schedule.Split: remainder guard cannot represent the exact loop bound"
-            else
-              let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
-              Ok (If { cond = (cond, iprec); body })
+            let+ iprec = remainder_precision "Split" n in
+            let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
+            If { cond = (cond, iprec); body }
         in
         Ok
           (For_loop
@@ -1397,11 +1407,11 @@ let apply_pad ~axis ~to_multiple_of (llc : Low_level.t) : (Low_level.t, refusal)
           ("Schedule.Pad: loop " ^ Indexing.symbol_ident axis
          ^ " must start at 0 (lowering guarantees this)")
       else
-        let n = fc.to_ + 1 in
-        let m = (n + to_multiple_of - 1) / to_multiple_of * to_multiple_of in
+        let* n = require_extent "Pad" fc.from_ fc.to_ in
+        let* _, m = rounded_extent "Pad" n to_multiple_of in
         if m = n then Ok (for_loop fc)
         else
-          let iprec = Ops.index_prec () in
+          let* iprec = remainder_precision "Pad" n in
           let cond = range_guard ~iprec (Indexing.Iterator axis) n in
           let guard body = If { cond = (cond, iprec); body } in
           let rec mask stmt =
@@ -1453,9 +1463,11 @@ let apply_coalesce ~outer ~inner ~merged (llc : Low_level.t) : (Low_level.t, ref
           else if ofc.from_ <> 0 || ifc.from_ <> 0 then
             refuse "Schedule.Coalesce: both loops must start at 0"
           else
-            let p = ofc.to_ + 1 and q = ifc.to_ + 1 in
+            let* p = require_extent "Coalesce" ofc.from_ ofc.to_ in
+            let* q = require_extent "Coalesce" ifc.from_ ifc.to_ in
+            let* count = require_count "Coalesce" (Indexing.Checked.Int.mul p q) in
             let+ body = coalesce_body ~outer ~inner ~merged ~p ~q ifc.body in
-            For_loop { index = merged; from_ = 0; to_ = (p * q) - 1; axis = Serial; body }
+            For_loop { index = merged; from_ = 0; to_ = count - 1; axis = Serial; body }
       | _ ->
           refuse
             ("Schedule.Coalesce: loops " ^ Indexing.symbol_ident outer ^ " and "
@@ -4385,7 +4397,8 @@ type split_reduce_plan = {
   srp_stmt_idx : int;
   srp_stmt : Low_level.t;
   srp_body : Low_level.t;
-  srp_n : int;
+  srp_chunk : int;
+  srp_remainder : (int * Ops.prec) option;
   srp_prec : Ops.prec;
   srp_tgt_dims : int array;
   srp_kind : split_reduce_kind;
@@ -4668,7 +4681,14 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
        ^ " must start at 0 (lowering guarantees this)")
     else Ok ()
   in
-  let n = fc.to_ + 1 in
+  let* n = sr_refuse (require_extent "Split_reduce" fc.from_ fc.to_) in
+  let* chunk, padded = sr_refuse (rounded_extent "Split_reduce" n num_blocks) in
+  let* remainder =
+    if padded = n then Ok None
+    else
+      let+ iprec = sr_refuse (remainder_precision "Split_reduce" n) in
+      Some (n, iprec)
+  in
   (* Scan the subtree for the accumulation of [target]. *)
   let* accesses = sr_refuse (split_reduce_accesses ~target fc.body) in
   let+ kind =
@@ -4697,7 +4717,8 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
     srp_stmt_idx = stmt_idx;
     srp_stmt = stmt;
     srp_body = fc.body;
-    srp_n = n;
+    srp_chunk = chunk;
+    srp_remainder = remainder;
     srp_prec = prec;
     srp_tgt_dims = tgt_dims;
     srp_kind = kind;
@@ -4710,7 +4731,6 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
     (Low_level.optimized, refusal) Result.t =
   let open Low_level in
   let prec = plan.srp_prec in
-  let iprec = Ops.index_prec () in
   let partials =
     new_tile ~role:Minted_device ~site:partials_site (Tn.Specified prec) ~label:"partials"
       ~owner:target
@@ -4718,8 +4738,7 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
   in
   let placed ~data = place_tile ~data opt partials Tn.On_device partials_site in
   let block_it = Indexing.Iterator block_index in
-  let n = plan.srp_n in
-  let chunk = (n + num_blocks - 1) / num_blocks in
+  let chunk = plan.srp_chunk in
   let subst body =
     map_code
       ~fidx:
@@ -4729,14 +4748,15 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
   in
   (* Remainder guard, construct-then-fold exactly as for [Split]. *)
   let guard body =
-    if chunk * num_blocks = n then body
-    else
-      let cond =
-        range_guard ~iprec
-          (Indexing.affine ~symbols:[ (chunk, block_index); (1, inner_index) ] ~offset:0)
-          n
-      in
-      If { cond = (cond, iprec); body }
+    match plan.srp_remainder with
+    | None -> body
+    | Some (n, iprec) ->
+        let cond =
+          range_guard ~iprec
+            (Indexing.affine ~symbols:[ (chunk, block_index); (1, inner_index) ] ~offset:0)
+            n
+        in
+        If { cond = (cond, iprec); body }
   in
   let pass1 ~init body =
     let inner = For_loop { index = inner_index; from_ = 0; to_ = chunk - 1; body; axis = Serial } in
@@ -6767,9 +6787,10 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) :
     | _ -> fail "more than one fold over one query loop"
   in
   let q_loop = List.find_exn site.fs_rows ~f:(fun r -> Indexing.equal_symbol r.index query) in
-  let sq = q_loop.to_ + 1 in
+  let* () = if width <= 0 then fail "width must be positive" else Ok () in
+  let* sq = require_extent "Fold_mma" q_loop.from_ q_loop.to_ in
   let* () =
-    if width <= 0 || sq % width <> 0 then
+    if sq % width <> 0 then
       fail (Printf.sprintf "the query count %d is not a multiple of the width %d" sq width)
     else Ok ()
   in
