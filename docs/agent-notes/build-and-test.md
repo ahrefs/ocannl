@@ -5000,6 +5000,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     last, named on stderr, left off by `--referenced-only` (a flag of the whole call: any position
     before `--`). A hunk in a named `let%ext` or `let%ext rec` binding counts by its value
     name, including for the explicit first-tier prepush batch (gh-ocannl-1585).
+    The ranking follows an ordinary changed name through the definitions that mention it in
+    either revision of that file, to a fixpoint. `--why` shows the path back to the edit.
+    A reached unnamed item (including an effect, pattern, open or include) counts the whole
+    module. These are lexical mentions, so a shadowed name can enlarge the tier. This traversal
+    stops at file boundaries and leaves backend-default markers on direct edits.
     A changed line inside a `type` touches the type's name, the constructors and
     fields that line names, and what ppx derivers make of the name; an attribute line, the whole
     module. What made the cut blunt before gh-ocannl-1651: a helper library counted whole, so a

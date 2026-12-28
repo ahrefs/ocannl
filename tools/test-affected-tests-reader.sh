@@ -897,6 +897,96 @@ if harness_leg 'link-only'; then
   else report 1 'a file new on one side changes its module as a whole' "exit $rc; $(cat "$out")"; fi
 fi
 
+if harness_leg 'same-file callers'; then
+  mkdir -p "$repo/chain" || exit 2
+  cat >"$repo/chain/dune" <<'DUNE'
+(library (name chain) (modules chain part bare))
+(test (name t_one) (modules t_one) (libraries chain))
+(test (name t_two) (modules t_two) (libraries chain))
+(test (name t_next) (modules t_next) (libraries chain))
+DUNE
+  printf 'let exported () = 1\n' >"$repo/chain/part.ml"
+  printf 'val exported : unit -> int\n' >"$repo/chain/part.mli"
+  cp "$repo/chain/part.ml" "$repo/chain/bare.ml"
+  for t in one two next; do
+    printf 'let () = ignore (Chain.via_%s ())\n' "$t" >"$repo/chain/t_$t.ml"
+    : >"$repo/chain/t_$t.expected"
+  done
+  cat >"$repo/chain/chain.ml" <<'ML'
+let private_helper () = 1
+let via_one () = private_helper ()
+let via_two () = via_one ()
+let via_next () = (* via_one *) 0
+ML
+  git_q add chain && git_q commit -qm chain || exit 2
+  callers=(@chain/runtest-t_one @chain/runtest-t_two)
+  all_chain=("${callers[@]}" @chain/runtest-t_next)
+  sed 's/= 1$/= 2/' "$repo/chain/chain.ml" >"$TMP/changed"
+  cp "$TMP/changed" "$repo/chain/chain.ml"
+  affected HEAD --why @chain/runtest-t_two
+  expect 'all callers and the unrelated linker stay listed' 0 "${all_chain[@]}"
+  if grep -qxF 'affected: link-only: @chain/runtest-t_next' "$err" &&
+     grep -qF 'via_two <- via_one <- private_helper' "$err"; then
+    report 0 'why follows both steps back to the edited helper'
+  else report 1 'why follows both steps back to the edited helper' "$(cat "$err")"; fi
+  reach_control 'same-file callers name the edited helper indirectly' \
+    'while (@def_front) {' 'while (0) {' --referenced-only HEAD -- "${callers[@]}" --
+  reach_control 'same-file callers include the second step' \
+    'while (@def_front) {' 'if (@def_front) {' --referenced-only HEAD -- "${callers[@]}" -- @chain/runtest-t_one
+  git_q show HEAD:chain/chain.ml >"$repo/chain/chain.ml"
+  printf 'let () = ignore (via_two ())\n' >>"$repo/chain/chain.ml"
+  git_q commit -qam effect || exit 2
+  cp "$TMP/changed" "$repo/chain/chain.ml"
+  printf 'let () = ignore (via_two ())\n' >>"$repo/chain/chain.ml"
+  affected --referenced-only HEAD
+  expect 'a reached initializer widens the module' 0 "${all_chain[@]}"
+
+  git_q show HEAD:chain/chain.ml >"$TMP/effect"
+  sed '/^let () =/d' "$TMP/effect" >"$repo/chain/chain.ml"
+  printf 'let other = 0\nand _ = ignore (via_two ())\n' >>"$repo/chain/chain.ml"
+  git_q commit -qam wildcard || exit 2
+  sed 's/= 1$/= 2/' "$repo/chain/chain.ml" >"$TMP/changed"
+  cp "$TMP/changed" "$repo/chain/chain.ml"
+  reach_control 'a wildcard in a reached group can run an initializer' \
+    '/ && $1 ne "_") {' '/) {' --referenced-only HEAD -- "${all_chain[@]}" -- "${callers[@]}"
+
+  for t in int bool; do
+    cat >"$repo/chain/chain.ml" <<ML
+type source = $t
+type carrier = Unit
+[@@deriving equal]
+and dependent = source
+let via_one (_ : carrier) = ()
+let via_two (_ : dependent) = ()
+let via_next () = 0
+ML
+    if [ "$t" = int ]; then git_q commit -qam group || exit 2; fi
+  done
+  reach_control 'an item attribute does not break the group of dependent types' \
+    '&& !$attached &&' '&&' --referenced-only HEAD -- "${callers[@]}" -- "${all_chain[@]}"
+
+  # A bogus head in a multi-line comment must not take the next body line.
+  for n in 1 2; do
+    printf 'module Worker = struct\n(*\nmodule Phantom = struct\n  *)\n  let value = %s\nend\nlet via_one () = Worker.value\n' "$n" >"$repo/chain/chain.ml"
+    if [ "$n" = 1 ]; then git_q commit -qam comment || exit 2; fi
+  done
+  reach_control 'hunk attribution skips module heads inside comments' \
+    'enclosing_def($path_ft_snap{$p}{$which}{raw_code},' 'enclosing_def($side{$which},' --referenced-only HEAD -- @chain/runtest-t_one --
+
+  # Even a readable signature cannot prove that an include has no other effect.
+  printf 'let via_one () = exported ()\nlet via_two () = via_one ()\nlet via_next () = 0\n' >"$repo/chain/chain.ml"
+  git_q commit -qam facade || exit 2
+  for form in 'open Part' 'include Bare' 'include Part'; do
+    printf '%s\n' "$form" >"$repo/chain/chain.ml"
+    git_q show HEAD:chain/chain.ml >>"$repo/chain/chain.ml"
+    affected --referenced-only HEAD
+    expect "$form keeps the whole module" 0 "${all_chain[@]}"
+  done
+  reach_control 'an include cannot be ignored' \
+    'return undef;   # open, include,' 'return [] if $l =~ /^include /; return undef;   # open, include,' \
+    --referenced-only HEAD -- "${all_chain[@]}" --
+fi
+
 if harness_leg 'option order'; then
   # `--referenced-only` is read in any position before `--` (gh-ocannl-1651): after the paths of
   # `--files`, after a revision, after `--since BASE`; after `--` it is a pathspec like any word.
@@ -1329,7 +1419,7 @@ if harness_leg 'named let extension'; then
   # hunk reader's old head test shows that reader is what ranks the neighbour last.
   old_hunk_head='return [$1] if $l =~ /^let\s+(?:rec\s+)?(?:%\w+\s+)?([a-z_][\w'"'"']*)\b(?!\s*,)/'
   reach_control 'the hunk reader is what ranks a named let extension by its value' \
-    'return [$1] if code_of($l) =~ $named_let' "$old_hunk_head" --referenced-only HEAD -- \
+    'return [$1] if $l =~ $named_let' "$old_hunk_head" --referenced-only HEAD -- \
     "${local_readers[@]}" -- "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen
   # A comment between the first name and the comma must not hide the pattern:
   # the edit supplies `unused` too, so the whole module counts.
@@ -1338,7 +1428,7 @@ if harness_leg 'named let extension'; then
   sed 's/, 2)/, 3)/' "$repo/lib/helper.ml" >"$TMP/edited-helper.ml"
   cp "$TMP/edited-helper.ml" "$repo/lib/helper.ml"
   reach_control 'a commented let extension pattern counts the whole module' \
-    'code_of($l) =~ $named_let' '$l =~ $named_let' --referenced-only HEAD -- \
+    '(?![\w'"'"']|\s*,)/;' '(?![\w'"'"'])/;' --referenced-only HEAD -- \
     "${local_readers[@]}" @t2/runtest-gen-v1 @t2/runtest-scenario_x @t2/slow-gen -- "${local_readers[@]}"
 fi
 

@@ -218,6 +218,16 @@
 # and let%ext rec with an identifier extension (possibly dotted), read with
 # comments blanked so that `let%ext x (* c *), y` stays a pattern binding.
 # Other forms such as let[@inline] keep the whole-module hunk fallback.
+# Within each changed library file, follow ordinary names through identifier
+# tokens in both revisions' comment-blanked definition chunks to a fixpoint.
+# Column-zero named let (including the extensions above), val, external,
+# module, class, exception and type heads count by name. Grouped names
+# share a chunk. A reached unnamed item (open, include, effect, pattern or
+# unsupported head) or uncertain lexing counts the whole module. No scope
+# resolution or traversal into other files. For_testing members have their
+# own rules below. Only ranking follows these edges, never default markers.
+# As for helper chunks, ordinary multiline string contents can look like
+# column-zero declarations (gh-ocannl-2517).
 #
 # For_testing submodule scope (gh-ocannl-2752). Evaluated per changed library
 # `.ml` or `.mli` edited in place in a Git diff (matching Git blob IDs, with
@@ -5943,8 +5953,8 @@ my (%for_testing_only_module, %for_testing_only_pp_files, %for_testing_only_hit,
 # comments and strings included, so a name only ever errs towards "names it".
 # THE BOUNDARY, stated: this reads names, never scopes -- a token is a mention
 # wherever it stands, and a helper definition counts by its name alone, not by
-# whether the call resolves to it; it never sees what the owner reaches through
-# other library code (every compile goes through Low_level.optimize_proc, which
+# whether the call resolves to it. Changed definitions also reach callers
+# in their own file (see %rank_defs), but not through other library modules (every compile goes through Low_level.optimize_proc, which
 # no test names; gh-ocannl-1235's Register_tile miss was of this kind), nor
 # through a public library's code, nor through what a project ppx's output
 # names (its sources count whole, so ppx_cd's `Ir.Indexing` makes every %cd
@@ -6105,21 +6115,28 @@ sub def_chunks {   # FILE -> [{ names => [NAME...] or undef (always counted), to
   return $chunk_cache{$f} //= do {
     my $s = "";
     if (open my $fh, "<", $f) { local $/; $s = <$fh> // "" }
-    my (@chunks, $cur);
     my %lex;
     my $code = code_of($s, 0, \%lex);
-    my $scope = file_scope($code, $f);
+    chunks_of_code($code, $lex{continued}, file_scope($code, $f));
+  };
+}
+sub chunks_of_code {
+    my ($code, $continued, $scope) = @_;
+    my (@chunks, $cur);
     my $line = 0;
     for my $l (split /\n/, $code) {
-      my $at_boundary = !$lex{continued}{++$line};
+      my $at_boundary = !$continued->{++$line};
       if ($at_boundary && $l =~ /^and\b/ && $cur) {
-        if ($cur->{names} && $l =~ /^and\s+(?:type\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([A-Za-z_][\w']*)\b(?!\s*,)/) {
+        if ($cur->{names} && $l =~ /^and\s+(?:type\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([A-Za-z_][\w']*)(?![\w']|\s*,)/ && $1 ne "_") {
           push @{$cur->{names}}, $1;
         } else { $cur->{names} = undef }
         push @{$cur->{lines}}, $l;
         next;
       }
-      if ($at_boundary && $l =~ /^[^\s)\]}|]/ && $l !~ /^(?:end|done|in|then|else|with)\b/) {
+      # For caller ranking, an item attribute belongs to the declaration
+      # before it, including when another member of the group follows.
+      my $attached = !$scope && $cur && $l =~ /^\[\@\@(?!\@)/;
+      if ($at_boundary && !$attached && $l =~ /^[^\s)\]}|]/ && $l !~ /^(?:end|done|in|then|else|with)\b/) {
         push @chunks, $cur if $cur;
         my ($name, $type);
         $name = $1 if $l =~ $named_let && $1 ne "_";
@@ -6137,18 +6154,18 @@ sub def_chunks {   # FILE -> [{ names => [NAME...] or undef (always counted), to
       my %t;
       my $text = join("\n", @{$c->{lines}});
       $t{$1} = 1 while $text =~ /\b([A-Za-z_][A-Za-z0-9_']*)/g;
-      $t{$_} = 1 for qual_keys($text, $scope);
+      if ($scope) { $t{$_} = 1 for qual_keys($text, $scope) }
       # A type answers to its constructors and fields too: what users name. Read
       # loosely (every capitalized word after `|`, `=`, `[` or `of`, every word
       # before a `:`), which errs towards more names.
       if ($c->{type} && $c->{names}) {
+        $c->{types} = [@{$c->{names}}];   # group heads before adding fields and constructors
         push @{$c->{names}}, $text =~ /(?:[|=\[]|\bof\b)\s*`?([A-Z][\w']*)/g;
         push @{$c->{names}}, $text =~ /\b([a-z_][\w']*)\s*:(?!:)/g;
       }
-      $c = { names => $c->{names}, tok => \%t };
+      $c = { names => $c->{names}, tok => \%t, types => $c->{types} };
     }
-    \@chunks;
-  };
+    return \@chunks;
 }
 sub dnames { my ($s) = @_; map { ref $_ ? () : $_ } map { @{dfield($s->{x}, $_) // []} } qw(name names public_name public_names) }
 # Who may have held MOD in DIR, by DIR's dune file as the old side had it (gh-ocannl-2671):
@@ -6381,7 +6398,7 @@ sub def_head {   # (HEADER-LINE, CHANGED-LINE) -> [NAME...], or undef: the whole
     return type_names($t, $changed);
   }
   return undef if $l =~ /^(?:type|and)\b/;
-  return [$1] if code_of($l) =~ $named_let && $1 ne "_";   # `x (* c *), y` is a pattern
+  return [$1] if $l =~ $named_let && $1 ne "_";   # `x (* c *), y` is a pattern
   return [$1] if $l =~ /^let\s+(?:rec\s+)?\(\s*([^\s()]+)\s*\)/;   # an operator
   return [$1] if $l =~ /^(?:val|external)\s+([a-z_][\w']*)/ || $l =~ /^val\s+\(\s*([^\s()]+)\s*\)/;
   return [$1] if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
@@ -6474,7 +6491,6 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
     my $at_depth1 = $depth_before[$k] == 1 && !($continued && $continued->{$k}) && !($in_str && $in_str->{$k});
     if ($at_depth1 && $cl =~ /\S/) {
       my $rest_cl = substr($cl, length($indent));
-      my $rest_raw = index($raw, $indent) == 0 ? substr($raw, length($indent)) : $raw;
       if ($rest_cl =~ /^and(?![A-Za-z0-9_'])/ && $cur) {
         $cur->{names} = undef;
         $cur->{unsafe_group} = 1;
@@ -6485,9 +6501,9 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
       }
       if ($rest_cl =~ /^\S/ && $rest_cl !~ /^(?:\[\@|\)|;;|\||end(?![A-Za-z0-9_'])|\})/) {
         push @members, $cur if $cur;
-        my $names = def_head($rest_raw, "");
+        my $names = def_head($rest_cl, "");
         $names = undef if $names && grep { !/^[A-Za-z_][\w']*$/ } @$names;
-        my $is_type = $rest_raw =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/ ? 1 : 0;
+        my $is_type = $rest_cl =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/ ? 1 : 0;
         $cur = {
           names => $names, is_type => $is_type, unsafe_group => 0,
           head_cl => $rest_cl, code_lines => [$cl], raw_lines => [$raw], line_nums => [$k],
@@ -6619,7 +6635,7 @@ if (-f "$tmp/ml-diff") {
     $path_ft_snap{$p} = {
       map {
         ($_ => {
-          code => $code{$_},
+          code => $code{$_}, continued => $lex{$_}{continued},
           raw_code => [split /\n/, code_of($source{$_}, 0), -1],
           ft => $ft{$_},
           uncertain => $lex{$_}{uncertain} ? 1 : 0,
@@ -6649,7 +6665,7 @@ if (-f "$tmp/ml-diff") {
       for my $n ($start .. $start + $count - 1) {
         next if $inert{$which}{$n};
         $changed_code = 1;
-        my $names = enclosing_def($side{$which}, $n, $lex{$which}{continued}, $ft{$which}, $inert{$which});
+        my $names = enclosing_def($path_ft_snap{$p}{$which}{raw_code}, $n, $lex{$which}{continued}, $ft{$which}, $inert{$which});
         if (!defined $names) { %defs = (); $defs{"\0whole"} = 1; last }
         # An operator or other non-identifier: tokens hold identifiers only, so the
         # whole module counts.
@@ -6756,6 +6772,55 @@ for my $m (sort keys %mod_paths) {
   }
 }
 
+# Only ranking follows ordinary definitions. The default markers below name
+# direct edits, and the For_testing and comment proofs decide link reach.
+my %rank_defs = %path_defs;
+my %def_via;   # path -> dependent name -> first predecessor, for --why
+for my $p (sort keys %path_defs) {
+  next unless $library_module{$p} && defined $path_defs{$p};
+  my @def_front = sort grep { !/^For_testing\./ } keys %{$path_defs{$p}};
+  next unless @def_front;
+  my @snaps = @{$path_ft_snap{$p}}{qw(old new)};
+  if (grep { $_->{uncertain} } @snaps) { $rank_defs{$p} = undef; next }
+  my @chunks = map { @{chunks_of_code(join("\n", @{$_->{raw_code}}), $_->{continued})} } @snaps;
+  my %seen = %{$path_defs{$p}};
+  while (@def_front) {
+    my @next;
+    for my $c (@chunks) {
+      # A type declaration mentions itself. Do not turn a changed field
+      # into a change of every sibling field through that self-edge.
+      next if $c->{types} && @{$c->{types}} == 1 && $path_defs{$p}{$c->{types}[0]};
+      my ($by) = grep { $c->{tok}{$_} } @def_front;
+      next unless defined $by;
+      if (!$c->{names}) {
+        $def_via{$p}{"unnamed item"} = $by;
+        last;
+      }
+      my @names = @{$c->{names}};
+      if ($c->{types}) { push @names, @{type_names($_, "")} for @{$c->{types}} }
+      for my $name (@names) {
+        next if $seen{$name};
+        $seen{$name} = 1;
+        $def_via{$p}{$name} = $by;
+        push @next, $name;
+      }
+    }
+    last if $def_via{$p}{"unnamed item"};
+    @def_front = @next;
+  }
+  $rank_defs{$p} = $def_via{$p}{"unnamed item"} ? undef : \%seen;
+}
+sub def_chain {
+  my ($name, @paths) = @_;
+  for my $p (@paths) {
+    next unless $def_via{$p}{$name};
+    my @via = ($name);
+    push @via, $def_via{$p}{$via[-1]} while $def_via{$p}{$via[-1]};
+    return " (" . join(" <- ", @via) . " in $p)";
+  }
+  return "";
+}
+
 my $rank_links = 1;
 my %changed_names;   # NAME -> {changed module it answers for => undef, or {module NAME is visible through => 1}}
 my %mod_defs;        # changed module -> {definition => 1}, or undef: the whole module
@@ -6763,7 +6828,7 @@ if ($rank_links) {
   for my $m (map { keys %{$mod_hit{$_}} } grep { $st[$_]{kind} eq "library" } keys %mod_hit) {
     $changed_names{$m}{$m} = undef;
     my @p = keys %{$mod_paths{$m}};
-    $mod_defs{$m} = (grep { !$path_defs{$_} } @p) ? undef : { map { %{$path_defs{$_}} } @p };
+    $mod_defs{$m} = (grep { !$rank_defs{$_} } @p) ? undef : { map { %{$rank_defs{$_}} } @p };
   }
   $rank_links = 0 unless %changed_names;
 }
@@ -7228,18 +7293,18 @@ sub read_owner_names {
     my $defs = $mod_defs{$m};
     my @paths = sort grep { $_ ne "\0membership" } keys %{$mod_paths{$m}};
     if (@as && !$defs) {
-      return (1, "it names $m: " . join("; ", @as) . "; and $m changed as a whole",
-        [grep { !$path_defs{$_} } @paths]);
+      return (1, "it names $m: " . join("; ", @as) . "; and $m changed as a whole" . def_chain("unnamed item", @paths),
+        [grep { !$rank_defs{$_} } @paths]);
     }
     if (@as) {
       my @d = sort grep { def_named($tok, $_) } keys %$defs;
       if (@d) {
-        my @witnesses = grep { my $p = $_; grep { $path_defs{$p}{$_} } @d } @paths;
+        my @witnesses = grep { my $p = $_; grep { $rank_defs{$p}{$_} } @d } @paths;
         return (1, "it names $m: " . join("; ", @as) . "; and its changed definition(s): "
           . join("; ", map {
               /^For_testing\.(.+)$/
                 ? "`$_` (" . tok_where($o, "For_testing") . " and " . tok_where($o, $1) . ")"
-                : tok_where($o, $_)
+                : tok_where($o, $_) . def_chain($_, @witnesses)
             } @d),
           \@witnesses);
       }
