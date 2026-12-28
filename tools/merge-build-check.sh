@@ -159,7 +159,8 @@
 #            A list that cannot be read at all (prepush refusing for another reason, a failed
 #            or unanswered ask of either list, a list both cross-cutting and incomplete, of
 #            which no first tier can be asked, a HEAD with no two sides) fails the tier: nothing
-#            here guesses what to run.
+#            here guesses what to run. The tier also fails if the side paths cannot be read or
+#            decoded, because the scripts needed to determine sweep-driver reach are unknown.
 #   harness  always asked: the shell harnesses the PR's change reaches, of every group, the
 #            members four at once (SHELL_JOBS, gh-ocannl-2002): what the scheduled `Formatting`
 #            job's harness batch and the `Shell harnesses` jobs read. The change is the paths
@@ -214,8 +215,9 @@
 # line of `affected --harnesses` it does not recognize, a path reading as an option, a failed
 # `affected`), an unmarked script no member reaches and no alias run here names (one an alias outside the
 # effective list names, a non-sweep alias on an OWED list, a glob or source-tree read), or a scoped
-# run refused before any member started (exit 2) -- runs the whole tier, every group, never less. A script is
-# asked alone because a reach the other paths make up for would hide one nothing maps. Coverage
+# run refused before any member started (exit 2) -- selects the whole harness tier, every group,
+# when the tests tier passes. A script is asked alone because a reach the other paths make up
+# for would hide one nothing maps. Coverage
 # is no claim that the alias drives every path through the script: it is the dune file's own
 # statement that the alias's rule depends on it, and the tests tier ran that alias green.
 # The shared-red comparison (ship-pr's build of the base alone) stays like with like: that build
@@ -612,10 +614,12 @@ cover_tier() {
 # reached and owed as `linux:harnesses` instead of running in-build), `why`, `script_line`
 # (whether the head side changed a script, which tools/merge-build-replay.py's shell-tier set
 # replays) and, for a tier it could narrow, `scoped`, `reach` and `asked` (or `scope_why`).
+# `shell_paths_err` marks a failed side read or quoted-path fallback, when `scripts` cannot
+# establish sweep-driver reach. A failed sort retains the paths and sets only `linux_scope_err`.
 select_tiers() {
   harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   traced_compile=0 traced_why=
-  linux_harness_members=() linux_harness_all=0 linux_scope_err=
+  linux_harness_members=() linux_harness_all=0 linux_scope_err= shell_paths_err=
   local head_names= base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit= unread_why=
   if [ -z "$base" ]; then
     traced_why='HEAD is not a two-parent merge'
@@ -642,15 +646,19 @@ select_tiers() {
       # diffs for Linux shell scope and traced-compile trigger so a quoted non-matching path
       # (especially on the base side) does not falsely trigger either tier (gh-ocannl-2414,
       # gh-ocannl-3083).
-      read_linux_scripts_nul "$mb" "$base" "$head" ||
-        linux_scope_err='the paths each side changed could not be read, so non-Linux cannot verify whether a shell source changed'
+      read_linux_scripts_nul "$mb" "$base" "$head" || {
+        shell_paths_err='the paths each side changed could not be read'
+        linux_scope_err="$shell_paths_err, so non-Linux cannot verify whether a shell source changed"
+      }
       read_traced_paths_nul "$mb" "$base" "$head" || {
         traced_compile=1
         traced_why='the paths each side changed could not be read, so the traced-compile tier runs'
       }
       if [ "$all" = 1 ]; then why='--all'; else why='git quoted a path one side changed, so the whole harness tier runs'; fi
       return ;;
-    *) unread_why='the paths each side changed could not be read' ;;
+    *)
+      shell_paths_err='the paths each side changed could not be read'
+      unread_why=$shell_paths_err ;;
   esac
   while IFS= read -r p; do
     [ -n "$p" ] || continue
@@ -919,12 +927,16 @@ owed_needs() {
 # effective `$tests_dir/list` within `TESTS_MAX` (gh-ocannl-2541). When the ordinary list plus
 # missing sweep-driver aliases exceeds `TESTS_MAX`, verified sweep-driver aliases take priority and
 # the ordinary list becomes OWED (before `owed_needs` runs, so `runtest` is owed). Fails closed
-# (`tests=unread`) on unavailable sweep reach, a failed rename ask, an invalid/absent alias, or a
-# sweep-driver set exceeding `TESTS_MAX` on its own.
+# (`tests=unread`) on Linux when the side paths could not be read, and on any host on unavailable
+# sweep reach, a failed rename ask, an invalid/absent alias or an oversized sweep-driver set.
 read_sweep_aliases() {
   local s line a dir last_dir= name sorted_d af rrc=0 ordinary_n=0
   local ask_files=() sweep_aliases=() extra_sweep=()
   sweep_all=() sweep_pairs=()
+  if [ "$host_os" = Linux ] && [ -n "$shell_paths_err" ]; then
+    tests=unread tests_why="$shell_paths_err, so sweep-driver reach could not be determined"
+    return
+  fi
   [ ${#scripts[@]} -gt 0 ] || return 0
   if [ -f "$tests_dir/ask" ]; then
     ask_files+=("$tests_dir/ask")

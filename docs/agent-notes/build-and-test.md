@@ -7003,7 +7003,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
   if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
   and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
-  the whole manifest. When a two-parent merge (without `--all`) reaches every member of
+  the whole manifest. Linux refuses the tests tier when either side's Git path read or the
+  quoted-path fallback fails, while a failed sort still supplies the unsorted paths for
+  sweep-driver reach. When a two-parent merge (without `--all`) reaches every member of
   `tools/test-harnesses.sh --list` (gh-ocannl-2587), `tools/merge-build-check.sh` owes
   `linux:harnesses` on EVERY host OS (Linux and non-Linux alike, never admitted by the live `cc`
   integration loop) and skips running the local harness tier once admitted, upgrading any partial
