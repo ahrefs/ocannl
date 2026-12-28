@@ -487,7 +487,9 @@ let bounded_exit_teardown =
 include Device_deadline
 
 (* Read once here, after stderr setup, while the process has one domain. The configuration reader
-   records accesses in a table that guarded calls from other domains must not touch. *)
+   records accesses in a table that guarded calls from other domains must not touch. Config_key_scan
+   stops at the local module alias below, so it does not attribute this startup read to guarded
+   callers that only use the saved value. *)
 module Device_init_setting = struct
   let seconds =
     get_global_arg
