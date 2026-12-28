@@ -586,11 +586,11 @@ let loop_binder_violation (static_indices : Indexing.static_symbol list) (root :
     naming the symbol and the loops involved. Every flat symbol-keyed consumer -- extent tables,
     [Schedule.statement_mappings], the canonical render behind both digest caches -- relies on this,
     and misreads a violation silently: concat segments (gh-ocannl-765) and padding-margin strips
-    (gh-ocannl-1384) each broke it once. Applied by {!optimize} on the way in, ahead of the analysis
-    cache, so lowering's generators are held to it; hand-built IR must mint a fresh symbol per loop
-    too. Entry-only by design, unlike {!validate_scope_bodies}: past [optimize], schedule rewrites
-    emit sibling nests that share symbols (the staging transfer nests), and the renderer and the
-    post-optimize analyses accept that shape. *)
+    (gh-ocannl-1384) each broke it once. Applied by {!Low_level.optimize} on the way in, ahead of
+    the analysis cache, so lowering's generators are held to it; hand-built IR must mint a fresh
+    symbol per loop too. Entry-only by design, unlike {!Ll_scope.validate_scope_bodies}: past
+    [optimize], schedule rewrites emit sibling nests that share symbols (the staging transfer
+    nests), and the renderer and the post-optimize analyses accept that shape. *)
 let validate_loop_binders static_indices (llc : t) : unit =
   Option.iter (loop_binder_violation static_indices llc) ~f:(fun msg ->
       invalid_arg ("Low_level.validate_loop_binders: " ^ msg))

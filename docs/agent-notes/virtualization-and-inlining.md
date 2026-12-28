@@ -907,9 +907,10 @@ files.
 ## Stored templates and capture walks
 
 - **A stored template carries only the operands that evaluate** (gh-ocannl-625,
-  `Low_level.elide_unevaluated_operands`, applied by `check_and_store_virtual` after its legality
-  walk, so acceptance is unchanged): the arm of a `Where` whose condition is decided, and the
-  operand behind an `And` / `Or` / `Relu_gate` decided shut, become `elided_operand` (low_level.ml:
+  `Ll_interval.For_low_level.elide_unevaluated_operands`, applied by
+  `Ll_capture.For_low_level.check_and_store_virtual` after its legality walk, so acceptance is
+  unchanged): the arm of a `Where` whose condition is decided, and the operand behind an
+  `And` / `Or` / `Relu_gate` decided shut, become `Ll_precision.elided_operand` (`ll_precision.ml`:
   `Constant 0.` annotated at the constant's own `single`, descriptive in every slot, gh-ocannl-1739;
   `virtual_llc`'s decided-`Where` arm and `live_view` write the same form). Every reader of
   `optimize_ctx.computations` — the merge-taint (`computation_reads_merge`) and spliced-read
@@ -941,7 +942,7 @@ files.
   materialized reading, by `test/operations/stored_template_elision.ml`.
 - **The walk itself skips the dead arm of a decided `Where` and shut gates** (gh-ocannl-1469,
   the consumer's half of the entry above): `virtual_llc`'s scalar walk (`walk_scalar_operands`)
-  asks `Low_level.where_condition_decided` (the same every-precision test) at each operand's slot
+  asks `Ll_interval.For_low_level.where_condition_decided` (the same every-precision test) at each operand's slot
   evaluation precision and walks only the live arm of a decided `Where`, the dead one becoming
   `elided_operand` (`Constant 0.`) when `preserves_elision_types` permits it — so a routine's own
   constant-condition `Where` around an
@@ -982,7 +983,7 @@ files.
   incoming contents: every read the routine EVALUATES must be strictly covered by the routine's own
   earlier writes. The raw facts cannot say that — `trace_node_facts` and the raw coverage verdicts
   see both `Where` arms, take guards as taken, and exempt copy-position reads — so
-  `Low_level.live_view` (the raw code with dead loops dropped and every arm the emit walk decides
+  `Ll_interval.For_low_level.live_view` (the raw code with dead loops dropped and every arm the emit walk decides
   dead made `Constant 0.`; analysis only, never stored) feeds `an_live_reads` and a strict
   `an_live_coverage` (a guarded write counts only where its guards dominate the read, as for spliced
   reads). A condition that reads a buffer is never decided there: the emit walk decides it after

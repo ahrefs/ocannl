@@ -261,6 +261,7 @@ let operand_read_precisions (opt : _ optimized_over) =
    pre-scan keeps routines that read no such node off the affine pass. *)
 let refuse_uncovered_local_reads (plc : Tn.Placements.open_)
     ~(static_indices : Indexing.static_symbol list) (llc : t) : unit =
+  (* Collect reads of routine-local tensor nodes. [Ll_scope.local_reads] collects scope IDs. *)
   let local_reads code =
     let found = Hash_set.create (module Tnode) in
     let open Access_fold in

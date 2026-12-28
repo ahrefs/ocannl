@@ -53,8 +53,8 @@ val scalar_mentions_tn : merge_buffer:bool -> Tnode.t -> scalar_t -> bool
 val code_mentions_tn : merge_buffer:bool -> Tnode.t -> t -> bool
 (** The statement-body counterpart of {!scalar_mentions_tn}: any read or write of the node, a
     [Tile_mma]'s [d], [a] and [b] included, with the same [merge_buffer] choice. Blind to a
-    [Staged_compilation] callback's accesses: pair it with {!Low_level.has_staged_compilation}
-    wherever a "no" has to mean "never accessed". *)
+    [Staged_compilation] callback's accesses: pair it with {!has_staged_compilation} wherever a "no"
+    has to mean "never accessed". *)
 
 val scalar_reads_scope : id:scope_id -> scalar_t -> bool
 (** Whether the scalar reads the scope local [id], descending into nested scope bodies — the
@@ -133,7 +133,7 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
 
 type local_binders
 (** Per-local enclosing binder sets extracted from {!Affine.Local_declare} rows of
-    {!affine_relations}, shared by {!Low_level.val-parallel_violation} and [Schedule.loop_verdict]
+    {!affine_relations}, shared by {!Ll_parallel.val-parallel_violation} and [Schedule.loop_verdict]
     (gh-ocannl-1463, gh-ocannl-2872). *)
 
 val local_binders_of_effects : Tnode.t Affine.statement_effect list -> local_binders

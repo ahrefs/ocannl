@@ -601,7 +601,7 @@ let write_overlap_groups (items : ('w * read_charge) list) ~(touch : 'w -> 'w ->
   |> List.map ~f:(fun (_, g) -> List.map g ~f:snd)
 
 (* Each enclosing loop binder mapped to its full trip count, an inner binder shadowing an outer one.
-   Shared by {!trace_node_facts} and {!Low_level.check_and_store_virtual}. *)
+   Shared by {!trace_node_facts} and {!Ll_capture.For_low_level.check_and_store_virtual}. *)
 let binder_widths (ctx : Access_fold.context) =
   List.fold_right ctx.loops
     ~init:(Map.empty (module Indexing.Symbol))
@@ -615,8 +615,8 @@ let binder_widths (ctx : Access_fold.context) =
    and the merge node. Each statement is visited exactly once (the retired concrete-index tracer's
    [first_visit] pass); the per-cell visit counts and read-before-write facts the tracer sampled by
    enumerating loop iterations are answered exactly by the affine queries instead
-   ({!Low_level.read_multiplicity_query}, {!Low_level.reads_covered_query}, consumed by
-   {!Low_level.decide_placements}).
+   ({!Ll_placement.For_low_level.read_multiplicity_query}, {!Ll_placement.reads_covered_query},
+   consumed by {!Ll_placement.For_low_level.decide_placements}).
 
    gh-ocannl-1451: the traversal is {!Access_fold}'s (dead loops skipped, projection-discarded
    operands skipped, both [Where] arms and scope bodies visited, scan inits as scalars outside the
