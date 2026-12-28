@@ -53,7 +53,7 @@ DUNE
   : >"$repo/consumers/linked.expected"
   : >"$repo/consumers/scan.expected"
   : >"$repo/consumers/copied.expected"
-  printf 'open Ir\n' >"$repo/consumers/uses_ir.ml"
+  printf 'open Ir\nmodule _ = Extra\n' >"$repo/consumers/uses_ir.ml"
   : >"$repo/consumers/uses_ir.expected"
   git_q add arrayjit consumers test/support && git_q commit -qm eager-fixture || exit 2
   export OCANNL_TOOL_AFFECTED_PROBE=1

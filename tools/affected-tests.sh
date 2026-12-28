@@ -511,8 +511,10 @@
 #     literal names as dune lists them here, and a changed `(alias)` stanza's
 #     per-test alias. A library form whose only differences are its literal
 #     `modules`, `private_modules` and `libraries` (a split; gh-ocannl-1651,
-#     gh-ocannl-3061) is ranked by both sides' modules, including names that
-#     only changed visibility. Changed ordered-set expressions, variables,
+#     gh-ocannl-3061) ranks by the added, removed and visibility-changed
+#     module names when both sides have explicit identifier lists for
+#     modules, literal or absent private_modules and identical literal or absent libraries.
+#     Otherwise keep both sides' modules. Changed ordered-set expressions, variables,
 #     flags or preprocessing keep it whole, as does an unresolved generated
 #     module (including eager_config_keys in utils). A changed form of any other kind (`env`, `subdir`,
 #     `include`, `dirs`, an unknown head, an `(alias)` with an action), a
@@ -5373,7 +5375,7 @@ if (@scoped) {
     # libraries it links, by literal names (a split, a merge, a module moved
     # between libraries, with no text of a module changed; gh-ocannl-1651), is
     # reached by its modules rather than as a whole: what it links runs the same
-    # code, so its users are ranked by naming one of its modules, either side's.
+    # code, so its users are ranked by naming one of the affected modules.
     # A library new or gone on one side counts when its form holds only such
     # fields (and `name`, `public_name`, `package`, `synopsis`). Any other field
     # that differs -- flags, preprocessing, stubs, `(select)`, `(re_export)` --
@@ -5412,7 +5414,27 @@ if (@scoped) {
       return 0 if !$f1->{modules} || grep { !$membership{$_} && !/^(?:name|public_name|package|synopsis)$/ } keys %$f1;
       return !grep { !$literal->($f1->{$_}) } keys %membership;
     };
-    my (%split, %split_mods);   # stanza index -> 1; -> {Module => 1} its old side held
+    my %split;   # stanza index -> side -> parsed library form
+    my $module_delta = sub {
+      my ($old, $new) = @_;
+      return undef unless $old && $new;
+      my ($before, $after) = map { $form_fields->($_)->{libraries} } ($old, $new);
+      return undef unless $literal->($before) && canon($before // []) eq canon($after // []);
+      my %delta;
+      for my $field (qw(modules private_modules)) {
+        my @sets;
+        for my $form ($old, $new) {
+          my $names = dfield($form, $field);
+          return undef if !$names && $field eq "modules";
+          return undef if grep { ref $_ || !/^[A-Za-z][A-Za-z0-9_']*$/ } @{$names // []};
+          push @sets, { map { ucfirst($_) => 1 } @{$names // []} };
+        }
+        for my $m (keys %{$sets[0]}, keys %{$sets[1]}) {
+          $delta{$m} = 1 unless $sets[0]{$m} && $sets[1]{$m};
+        }
+      }
+      return \%delta;
+    };
     my $split_lib = sub { my ($sd, $n) = @_; scalar grep { $split{$_} && $st[$_]{dir} eq $sd && $st[$_]{units}{$n} } 0 .. $#st };
     for my $r (@changed_forms) {
       my $h = $r->{head};
@@ -5446,12 +5468,7 @@ if (@scoped) {
           my @ix = grep { $st[$_]{dir} eq $d && $st[$_]{kind} eq $kind
                           && ($kind eq "library" ? $st[$_]{units}{$n} : grep { $_ eq $n } @{$st[$_]{names}}) } 0 .. $#st;
           if (@ix && $kind eq "library" && $membership_only->($r)) {
-            $split{$_} = 1 for @ix;
-            my ($x) = grep { defined } map { $lib_forms{$r->{side}}{$_} } @{$r->{names}};
-            for my $field (qw(modules private_modules)) {
-              my $names = dfield($x, $field) // next;
-              for my $i (@ix) { $split_mods{$i}{ucfirst $_} = 1 for grep { !ref } @$names }
-            }
+            $split{$_}{$r->{side}} = $lib_forms{$r->{side}}{$n} for @ix;
             next;
           }
           if (@ix) { $whole{$_} = 1 for @ix; next }
@@ -5584,7 +5601,23 @@ if (@scoped) {
     for my $i (@by_membership) {
       $hit{$i} = $other_hit{$i} = 1;
       hit_reason($i, $f, "$f (a compared dune edit changed only its modules, visibility or libraries)");
-      for my $m (keys %{$st[$i]{mods}}, keys %{$split_mods{$i} // {}}) { $mod_hit{$i}{$m} = 1; $mod_paths{$m}{"\0membership"} = 1 }
+      my ($old, $new) = @{$split{$i}}{qw(old new)};
+      my $mods = $module_delta->($old, $new);
+      if (!defined $mods) {
+        $mods = { %{$st[$i]{mods}} };
+        for my $form (grep { defined } $old, $new) {
+          for my $field (qw(modules private_modules)) {
+            $mods->{ucfirst $_} = 1 for grep { !ref } @{dfield($form, $field) // []};
+          }
+        }
+      }
+      # A pure reorder has a known empty delta. Keep the link hit and
+      # distinguish it from an unknown owner when enabling ranking.
+      $mod_hit{$i} //= {};
+      for my $m (keys %$mods) {
+        $mod_hit{$i}{$m} = 1;
+        $mod_paths{$m}{"\0membership"} = 1;
+      }
     }
     $hit{$_} = $whole_hit{$_} = 1 for keys %whole;
     hit_reason($_, $f, "$f (a compared dune edit changed the stanza as a whole)") for keys %whole;
@@ -6825,12 +6858,13 @@ my $rank_links = 1;
 my %changed_names;   # NAME -> {changed module it answers for => undef, or {module NAME is visible through => 1}}
 my %mod_defs;        # changed module -> {definition => 1}, or undef: the whole module
 if ($rank_links) {
-  for my $m (map { keys %{$mod_hit{$_}} } grep { $st[$_]{kind} eq "library" } keys %mod_hit) {
+  my @libs = grep { $st[$_]{kind} eq "library" } keys %mod_hit;
+  for my $m (map { keys %{$mod_hit{$_}} } @libs) {
     $changed_names{$m}{$m} = undef;
     my @p = keys %{$mod_paths{$m}};
     $mod_defs{$m} = (grep { !$rank_defs{$_} } @p) ? undef : { map { %{$rank_defs{$_}} } @p };
   }
-  $rank_links = 0 unless %changed_names;
+  $rank_links = 0 unless @libs;
 }
 if ($rank_links) {
   # M -> {name some library module re-exports M under => {that module => 1}}. A
@@ -7316,6 +7350,7 @@ sub read_owner_names {
         . (@re ? " (" . join(", ", map { my $v = $changed_names{$_}{$m}; "$_ through " . join("/", sort keys %$v) } @re) . ")" : "");
     }
   }
+  return (0, "the library membership edit changes no module or visibility") unless %mod_defs;
   return (0, "its code (its sources, its project ppx's, the helper definitions it names) " . join("; ", @missed));
 }
 my %owner_names;
@@ -7997,6 +8032,7 @@ if (@link_only) {
   my $what = join("; ", map { $_ . (!$mod_defs{$_} ? "" : %{$mod_defs{$_}} ? " (" . join(", ", sort keys %{$mod_defs{$_}}) . ")"
                                     : " (no definition: only comments or blank lines changed)") }
                         sort keys %mod_defs);
+  $what = "no names changed in the library membership edit" unless %mod_defs;
   my $link_disp = $referenced_only ? "NOT printed (--referenced-only)"
     : $for_prepush && @comment_link_only && !@code_link_only ? "NOT printed (--for-prepush)"
     : $for_prepush && @comment_link_only ? sprintf("%d printed LAST, %d NOT printed (--for-prepush, comment-only)", scalar(@code_link_only), scalar(@comment_link_only))

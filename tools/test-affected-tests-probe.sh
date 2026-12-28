@@ -387,17 +387,28 @@ if harness_leg 'probe library split'; then
   printf 'let g () = ()\n' >"$repo/p7/moved.ml"
   printf 'let () = Big.f ()\n' >"$repo/p7/t/p7a.ml"
   printf 'let () = Moved.g ()\n' >"$repo/p7/t/p7b.ml"
-  printf 'let () = ()\n' >"$repo/p7/t/p7c.ml"
+  # The module source and its user predate the dune edit, so only membership
+  # can rank that user.
+  printf 'let h () = ()\n' >"$repo/p7/added.ml"
+  printf 'let () = Added.h ()\n' >"$repo/p7/t/p7c.ml"
   for t in p7a p7b p7c; do : >"$repo/p7/t/$t.expected"; done
   git_q add -A p7 && git_q commit -qm split-fixture || exit 2
   split_to() { # BIG-EXTRA [SMALL-EXTRA]
     printf '(library (name big) (modules big) (libraries small)%s)\n(library (name small) (modules moved)%s)\n' "$1" "${2:-}" >"$repo/p7/dune"
   }
   printf '(library (name big) (modules big moved added))\n' >"$repo/p7/dune"
-  printf 'let h () = ()\n' >"$repo/p7/added.ml"
   affected HEAD
   expect 'a module added to an existing library keeps all its linking dependents' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
-  git_q clean -qf -- p7/added.ml
+  reach_control 'adding a module ranks only its user' \
+    'return \%delta;' 'return {};' --referenced-only HEAD -- @p7/t/runtest-p7c --
+  printf '(library (name big) (modules big))\n' >"$repo/p7/dune"
+  affected --referenced-only HEAD
+  expect 'a removed module still ranks its user first' 0 @p7/t/runtest-p7b
+  printf '(library (name big) (modules moved big))\n' >"$repo/p7/dune"
+  affected HEAD
+  expect 'reordering a list preserves every linker' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
+  affected --referenced-only HEAD
+  expect 'reordering a list changes no names' 0
   split_to ''
   affected --referenced-only HEAD
   expect 'a library split in a dune file alone ranks first what names a module of either library' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
@@ -411,7 +422,7 @@ if harness_leg 'probe library split'; then
     @p7/t/runtest-p7a @p7/t/runtest-p7b -- @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
   printf '(library (name big) (modules big moved) (private_modules moved))\n' >"$repo/p7/dune"
   affected --referenced-only HEAD
-  expect 'hiding a module in place still reaches its users and ranks link-only last' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
+  expect 'hiding a module ranks only its user' 0 @p7/t/runtest-p7b
   split_to '' ' (private_modules (:standard))'
   affected --referenced-only HEAD
   expect 'an ordered set in private_modules keeps the library whole' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
