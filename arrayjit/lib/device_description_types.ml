@@ -273,20 +273,23 @@ type hardware_limits = {
           [Schedule.zero_expansion] clamp their block size against the [.x] entry too, and check the
           [.y]/[.z] entries a widened workgroup reaches, so the gate is a backstop rather than the
           first line of defence. *)
+  max_grid_x : int option; [@sexp.option]
+      (** Maximum number of groups on [.x]. CUDA and HIP query this device limit separately from the
+          unsigned 32-bit width of each launch argument (gh-ocannl-3151). *)
+  max_work_items_per_dim : int option; [@sexp.option]
+      (** Maximum grid extent times workgroup extent along each axis, inclusive. HIP imposes this
+          additional bound even when both arguments separately fit. *)
   max_grid_yz : int option;
       (** Upper bound on {e each} of the launch's [.y] and [.z] grid dimensions: the row-block count
           ([grid.(1)]) and the folded batch-extent product ([grid.(2)], the dimension [Grid] slots
-          [>= 2] fold onto — gh-ocannl-643, [Low_level]'s hardware-axis section comment). One field
-          rather than two because it is one hardware fact: CUDA and HIP cap [gridDim.y] and
-          [gridDim.z] at the same 65535 while [gridDim.x] is 2^31-scale (on CUDA an architectural
-          constant, unlike the queried per-device limits above; HIP queries it, conservatively as
-          the smaller of the two components). What a caller does about an excess differs per
-          dimension, and that distinction lives in the typed cause instead
-          ([Schedule_outcome.Grid_y_extent] vs. [Grid_z_extent]). [None] when the backend imposes no
-          such limit (Metal's threadgroups-per-grid dimensions are not 16-bit, and the C backends
-          render annotated loops serially). Both dimensions are checked pre-driver by
-          [Schedule.check_hardware_limits_classified]; the autotune batch-grid twins also consult
-          the [.z] reading at seeding so an over-cap candidate is never proposed. *)
+          [>= 2] fold onto — gh-ocannl-643, [Low_level]'s hardware-axis section comment). CUDA caps
+          both at 65535. HIP takes the smaller queried component (both 65536 on gfx1151 Linux). What
+          a caller does about an excess differs per dimension, and that distinction lives in the
+          typed cause instead ([Schedule_outcome.Grid_y_extent] vs. [Grid_z_extent]). [None] when
+          the backend imposes no such limit (Metal's threadgroups-per-grid dimensions are not
+          16-bit, and the C backends render annotated loops serially). Both dimensions are checked
+          pre-driver by [Schedule.check_hardware_limits_classified]; the autotune batch-grid twins
+          also consult the [.z] reading at seeding so an over-cap candidate is never proposed. *)
   mma : mma_capability option;
       (** Tile-MMA units ([simdgroup_matrix] / tensor cores); [None] when the backend has none wired
           — [Tile_mma] statements then render their scalar fallback. *)
@@ -956,6 +959,8 @@ module Limits_key = struct
     workgroup_residency : mp_residency_limits list; [@sexp.list]
     max_thread_private_bytes : int option; [@sexp.option]
     max_workgroup_dims : (int * int * int) option;
+    max_grid_x : int option; [@sexp.option]
+    max_work_items_per_dim : int option; [@sexp.option]
     max_grid_yz : int option;
     mma : mma_capability option;
     simd_vector : Vector_file.t;

@@ -2791,9 +2791,17 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               with
              | Some x, Some y, Some z -> Some (x, y, z)
              | _ -> None);
-           (* One cap for both gated dimensions (see [Backend_intf.max_grid_yz]): the smaller of the
-              queried .y and .z components, so the gate is never looser than the device on either.
-              On the AMD devices seen so far they coincide. *)
+           (* maxGridSize[0] bounds groups before hipjit narrows the argument to unsigned 32 bits.
+              Independently, hip_runtime_api.h (hipModuleLaunchKernel) requires gridDim * blockDim <
+              2^32 on each axis. *)
+           max_grid_x =
+             min_over (fun (a : H.Device.attributes) ->
+                 let x, _, _ = a.max_grid_size in
+                 x);
+           max_work_items_per_dim = Some 0xffff_ffff;
+           (* One cap for both smaller dimensions (see [Backend_intf.max_grid_yz]): the smaller of
+              the queried .y and .z components, so the gate is never looser than the device on
+              either. On the AMD devices seen so far they coincide. *)
            max_bound_pools = None;
            max_grid_yz =
              min_over (fun (a : H.Device.attributes) ->

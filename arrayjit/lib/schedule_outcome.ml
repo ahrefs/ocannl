@@ -19,6 +19,7 @@ type resource =
   | Workgroup_x_extent
   | Workgroup_y_extent
   | Workgroup_z_extent
+  | Grid_x_extent
   | Grid_y_extent
   | Grid_z_extent
   | Device_memory

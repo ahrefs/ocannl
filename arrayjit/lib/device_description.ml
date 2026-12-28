@@ -268,6 +268,8 @@ let no_hardware_limits =
     workgroup_residency = [];
     max_thread_private_bytes = None;
     max_workgroup_dims = None;
+    max_grid_x = None;
+    max_work_items_per_dim = None;
     max_grid_yz = None;
     mma = None;
     simd_vector = Vector_file.none;
@@ -452,6 +454,8 @@ let limits_key
        workgroup_residency;
        max_thread_private_bytes;
        max_workgroup_dims;
+       max_grid_x;
+       max_work_items_per_dim;
        max_grid_yz;
        mma;
        simd_vector;
@@ -496,6 +500,8 @@ let limits_key
     workgroup_residency;
     max_thread_private_bytes;
     max_workgroup_dims;
+    max_grid_x;
+    max_work_items_per_dim;
     max_grid_yz;
     mma;
     simd_vector;
