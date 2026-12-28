@@ -56,8 +56,8 @@ let own_files =
 (* Consumption is [inline_computation]'s instantiation core, which mints its codes (gh-ocannl-1011). *)
 let phases =
   [
-    ("Store", ("arrayjit/lib/low_level.ml", "check_and_store_virtual"));
-    ("Consumption", ("arrayjit/lib/low_level.ml", "instantiate_computations"));
+    ("Store", ("arrayjit/lib/ll_capture.ml", "check_and_store_virtual"));
+    ("Consumption", ("arrayjit/lib/ll_replay.ml", "instantiate_computations"));
   ]
 
 (* The number collisions that predate the inventory (gh-ocannl-1081), pinned rather than renumbered:
@@ -79,7 +79,7 @@ let records =
     ("archive/", "proposals from before work moved to GitHub issues, frozen as written");
   ]
 
-let scan ~records ~pinned root generated =
+let scan ~records ~pinned ~phases root generated =
   let inventory = Inventory.of_dune_sandbox ~workspace_root:root ~generated in
   let read (file : Inventory.file) = In_channel.read_all file.on_disk in
   let own path = List.mem own_files path ~equal:String.equal in
@@ -257,6 +257,13 @@ let () =
   Stdlib.set_binary_mode_out Stdlib.stdout true;
   Stdlib.set_binary_mode_out Stdlib.stderr true;
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; "--fixture"; root ] -> scan ~records:[] ~pinned:[] root []
-  | _ :: root :: generated -> scan ~records ~pinned root generated
+  | [ _; "--fixture"; root ] ->
+      (* The synthetic library keeps both minters in one file. Its moved-minter case still checks
+         that the inventory refuses the right function in the wrong file. *)
+      let phases =
+        List.map phases ~f:(fun (phase, (_, minter)) ->
+            (phase, ("arrayjit/lib/low_level.ml", minter)))
+      in
+      scan ~records:[] ~pinned:[] ~phases root []
+  | _ :: root :: generated -> scan ~records ~pinned ~phases root generated
   | _ -> Stdlib.exit 2
