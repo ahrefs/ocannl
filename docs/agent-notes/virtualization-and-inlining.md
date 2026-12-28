@@ -300,7 +300,7 @@ files.
   uncollapsed, inlined and through a schedule, with a worked value and a kept-or-collapsed claim.
 - The scope-TARGET contract, companion of the body contract above (gh-ocannl-681): a `Local_scope`
   over X denotes THE INLINED COMPUTATION OF X, so `LL.optimize` accepts one only while X is virtual,
-  and REJECTS it over a materialized X (`scope_target_rejection` in `low_level.ml`, raised from
+  and REJECTS it over a materialized X (`scope_target_rejection` in `ll_virtualize.ml`, raised from
   `cleanup_virtual_llc`) instead of the silent normalization to a plain `Get` it used to do. The
   trap that makes this bite: a node with NO SETTER is decided non-virtual, so a hand-built scope
   over a freshly created node is a scope over a materialized node — request virtual placement

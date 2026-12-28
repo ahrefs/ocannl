@@ -80,6 +80,11 @@ include module type of struct
   end
   with module For_low_level := Ll_replay.For_low_level
 
+include module type of struct
+    include Ll_virtualize
+  end
+  with module For_low_level := Ll_virtualize.For_low_level
+
 module Canonical_render = Canonical_render
 
 val fused_accumulation : d:Tnode.t -> di:Indexing.Index_vec.t -> scalar_t -> scalar_t option
@@ -95,10 +100,6 @@ val fuse_tile_fallback : d:Tnode.t -> t -> t
     ([C_syntax_config.compiler_contraction_off], gh-ocannl-1457). [Schedule.Tensorize] leaves the
     fallback in the form the contraction licence left it, so under a contraction-off compile the
     tile and its fallback compute the serial loop's two roundings. *)
-
-val footprint_namespace : string
-(** gh-ocannl-616: the namespace of the scratch nodes footprint-scoped materialization mints — how a
-    test tells them from the program's own nodes in an [optimized] record's traced store. *)
 
 val scatter_accum_namespace : string
 (** gh-ocannl-2444: the namespace of the widened accumulator buffers {!widen_narrow_scatters} mints
@@ -259,22 +260,6 @@ val specialize_proc :
     (gh-555): sibling calls from one [optimize_ctx] produce independent [optimized] results — the
     persistent traced store, [computations] and [placements] are shared in O(1) and updated
     functionally on the returned {!routine_over.optimize_ctx}. *)
-
-val validate_virtualization_decision_coverage :
-  ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.open_ -> t -> unit
-(** The gh-ocannl-805 seam assertion run after virtualization and before cleanup: without mutating
-    placements, verifies that every tensor-buffer read ([Get] / [Get_dynamic]) in a statement
-    cleanup will keep — including reads inside a kept inlined [Local_scope] body — names a node with
-    a placement decision, and raises [Invalid_argument] naming any undecided nodes. Mirrors
-    cleanup's keep/drop decision: reads in a virtual candidate's [Set] / [Set_from_vec] setter are
-    excluded (cleanup drops the whole setter without visiting its right-hand side), an [If] guard's
-    condition is inspected only when some statement in its body will survive (cleanup elides an
-    empty guard before visiting its condition), and bodies of scopes cleanup will retract (including
-    those in [retractable_observable_scopes]) are skipped. [Get_merge_buffer] reads the transient
-    merge buffer rather than the node's context buffer and carries no placement obligation.
-    [Scan_loop] (carried inits and body), [Set_local], [Set_dynamic] (dynamic index and value), and
-    [Tile_mma] ([fallback]) are always checked. Exposed so hand-built-IR tests can inject the
-    otherwise-unreachable negative control directly at this boundary. *)
 
 val alpha_digest : ?syms:Indexing.symbol list -> ?tn_token:(Tnode.t -> string) -> t -> string
 (** A structural digest of [llc] that two lowerings of one routine agree on (gh-ocannl-1526): tensor
