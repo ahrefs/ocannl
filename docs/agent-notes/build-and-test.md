@@ -5000,17 +5000,29 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     last, named on stderr, left off by `--referenced-only` (a flag of the whole call: any position
     before `--`). A hunk in a named `let%ext` or `let%ext rec` binding counts by its value
     name, including for the explicit first-tier prepush batch (gh-ocannl-1585).
+    The ranking follows an ordinary changed name through the definitions that mention it in
+    either revision of that file, to a fixpoint. `--why` shows the path back to the edit.
+    A reached unnamed item (including an effect, pattern, open or include) counts the whole
+    module. These are lexical mentions, so a shadowed name can enlarge the tier. This traversal
+    stops at file boundaries and leaves backend-default markers on direct edits.
     A changed line inside a `type` touches the type's name, the constructors and
-    fields that line names, and what ppx derivers make of the name; an attribute line, the whole
-    module. What made the cut blunt before gh-ocannl-1651: a helper library counted whole, so a
+    fields that line names and what ppx derivers make of the name. An attribute line counts
+    the whole module. A single type's own head and field and constructor declarations do
+    not propagate a change to sibling fields. Uses in that type still count, even when
+    both types changed. Calls implicit in generated deriver code are outside this reading.
+    What made the cut blunt before gh-ocannl-1651: a helper library counted whole, so a
     test calling one `Ll_test` function named every module any of its ~90 definitions or comments
     named; and a re-export counted bare, so `module Lazy = Utils.Lazy` in `hip_backend.ml` made
     every `Lazy.force` a mention of Utils. Three readings narrowed it further (gh-ocannl-1765).
     A change to `optimize_proc`, which every compile runs and no test names, still reaches tests
     by linking -- the reason the default keeps link-only aliases. `utils.ml` as a whole reaches
-    every config-reading alias through `ocannl_ambient_env`. A split changing only literal
-    `modules`, `private_modules` or `libraries` ranks by both sides' modules, including names
-    that only change visibility. Unresolved generated modules keep the library whole.
+    every config-reading alias through `ocannl_ambient_env`. For a split with explicit literal
+    `modules` lists on both sides, literal or absent `private_modules` and unchanged literal or
+    absent `libraries`, only added, removed and visibility-changed names count toward ranking.
+    Private helper modules still forward references to edits in other libraries.
+    A reorder keeps every linker. A literal
+    `libraries` change retains both sides' modules. Changed ordered sets and unresolved generated
+    modules keep the library whole.
     Read current counts from `tools/test-run.sh affected` rather than
     preserving a census here.
     A re-export is read through its re-exporter: `Tn` names `Tnode` where `Context.Tn` qualifies it

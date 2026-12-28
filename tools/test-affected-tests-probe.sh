@@ -387,17 +387,28 @@ if harness_leg 'probe library split'; then
   printf 'let g () = ()\n' >"$repo/p7/moved.ml"
   printf 'let () = Big.f ()\n' >"$repo/p7/t/p7a.ml"
   printf 'let () = Moved.g ()\n' >"$repo/p7/t/p7b.ml"
-  printf 'let () = ()\n' >"$repo/p7/t/p7c.ml"
+  # The module source and its user predate the dune edit, so only membership
+  # can rank that user.
+  printf 'let h () = ()\n' >"$repo/p7/added.ml"
+  printf 'let () = Added.h ()\n' >"$repo/p7/t/p7c.ml"
   for t in p7a p7b p7c; do : >"$repo/p7/t/$t.expected"; done
   git_q add -A p7 && git_q commit -qm split-fixture || exit 2
   split_to() { # BIG-EXTRA [SMALL-EXTRA]
     printf '(library (name big) (modules big) (libraries small)%s)\n(library (name small) (modules moved)%s)\n' "$1" "${2:-}" >"$repo/p7/dune"
   }
   printf '(library (name big) (modules big moved added))\n' >"$repo/p7/dune"
-  printf 'let h () = ()\n' >"$repo/p7/added.ml"
   affected HEAD
   expect 'a module added to an existing library keeps all its linking dependents' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
-  git_q clean -qf -- p7/added.ml
+  reach_control 'adding a module ranks only its user' \
+    'return \%delta;' 'return {};' --referenced-only HEAD -- @p7/t/runtest-p7c --
+  printf '(library (name big) (modules big))\n' >"$repo/p7/dune"
+  affected --referenced-only HEAD
+  expect 'a removed module still ranks its user first' 0 @p7/t/runtest-p7b
+  printf '(library (name big) (modules moved big))\n' >"$repo/p7/dune"
+  affected HEAD
+  expect 'reordering a list preserves every linker' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
+  affected --referenced-only HEAD
+  expect 'reordering a list changes no names' 0
   split_to ''
   affected --referenced-only HEAD
   expect 'a library split in a dune file alone ranks first what names a module of either library' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
@@ -411,7 +422,7 @@ if harness_leg 'probe library split'; then
     @p7/t/runtest-p7a @p7/t/runtest-p7b -- @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
   printf '(library (name big) (modules big moved) (private_modules moved))\n' >"$repo/p7/dune"
   affected --referenced-only HEAD
-  expect 'hiding a module in place still reaches its users and ranks link-only last' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
+  expect 'hiding a module ranks only its user' 0 @p7/t/runtest-p7b
   split_to '' ' (private_modules (:standard))'
   affected --referenced-only HEAD
   expect 'an ordered set in private_modules keeps the library whole' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
@@ -426,6 +437,43 @@ if harness_leg 'probe library split'; then
     if [ "$rc" = 0 ] && grep -qx @p7/t/runtest-p7c "$out"; then report_mutant 0 "$membership_label"
     else report_mutant 1 "$membership_label" "exit $rc; $(cat "$out")"; fi
   fi
+fi
+
+if harness_leg 'private membership'; then
+  # A private library can forward an edit even when its module list
+  # changes in the same diff. Keep the link rules in a separate directory.
+  mkdir -p "$repo/p8/base" "$repo/p8/mid" "$repo/p8/t" || exit 2
+  printf '(library (name base8) (modules base8))\n' >"$repo/p8/base/dune"
+  printf 'let used = 1\n' >"$repo/p8/base/base8.ml"
+  mid_modules() {
+    printf '(library (name mid8) (modules %s) (libraries base8))\n' "$1" >"$repo/p8/mid/dune"
+  }
+  mid_modules 'mid8 spare'
+  printf 'let read () = Base8.used\nlet indirect () = read ()\nlet plain () = 0\n' >"$repo/p8/mid/mid8.ml"
+  for m in spare added8; do : >"$repo/p8/mid/$m.ml"; done
+  for t in read indirect plain; do
+    printf '(test (name p8_%s) (modules p8_%s) (libraries mid8))\n' "$t" "$t" >>"$repo/p8/t/dune"
+    printf 'let () = ignore (Mid8.%s ())\n' "$t" >"$repo/p8/t/p8_$t.ml"
+    : >"$repo/p8/t/p8_$t.expected"
+  done
+  git_q add -A p8 && git_q commit -qm private-helper || exit 2
+  printf 'let used = 2\n' >"$repo/p8/base/base8.ml"
+  readers=(@p8/t/runtest-p8_read @p8/t/runtest-p8_indirect)
+  affected --referenced-only HEAD
+  expect 'a private helper forwards the source edit' 0 "${readers[@]}"
+  mid_modules 'mid8 spare added8'
+  reach_control 'adding a private helper module preserves the unchanged helpers' \
+    '$mod_hit{$j} && !$st[$j]{membership_delta}' '$mod_hit{$j}' --referenced-only HEAD -- "${readers[@]}" --
+  mid_modules 'spare mid8'
+  affected --referenced-only HEAD
+  expect 'a pure reorder also preserves private helper references' 0 "${readers[@]}"
+  mid_modules 'mid8 spare added8'
+  printf 'module Added8 = Added8\n' >>"$repo/p8/mid/mid8.ml"
+  affected HEAD
+  expect 'exporting the new module keeps the plain caller linked' 0 "${readers[@]}" @p8/t/runtest-p8_plain
+  reach_control 'an edited facade still forwards references through its existing definitions' \
+    'next unless $tok{$m};' 'next unless $tok{$m}; next if $st[$j]{membership_delta} && $mod_hit{$j}{$m};' \
+    --referenced-only HEAD -- "${readers[@]}" --
 fi
 
 affected_close
