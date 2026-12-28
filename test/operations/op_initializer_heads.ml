@@ -20,6 +20,10 @@ module Custom_power = struct
   let explicit_power source e = [%op { w = TDSL.O.( **. ) source e }]
 end
 
+module Extended = struct
+  [%%extend_dsls let f a b = add (a, b)]
+end
+
 let () =
   let source = Tensor.term_init [| 2.; -4.; 8.; -16. |] ~grad_spec:Prohibit_grad () in
   let other = Tensor.term_init [| 1.; 2.; -3.; 4. |] ~grad_spec:Prohibit_grad () in
@@ -34,6 +38,11 @@ let () =
   let e = 3.0 in
   (* Embedded constants (from [!.] and [!..]) fill the declaration as a literal would. *)
   let x = 1.5 and n = 3 in
+  let evaluations = ref 0 in
+  let count t =
+    Int.incr evaluations;
+    t
+  in
   let cases =
     [
       ("tensor initializer", [%op { w = source + other }], [| 3.; -2.; 5.; -12. |]);
@@ -60,6 +69,28 @@ let () =
       ("embedded integer initializer", [%op { w = !..n; o = [ 4 ] }], [| 3.; 3.; 3.; 3. |]);
       ("nested embedded float initializer", [%op { w = source + !.x }], [| 3.5; -2.5; 9.5; -14.5 |]);
       ("named binary initializer", [%op { w = add source other }], [| 3.; -2.; 5.; -12. |]);
+      ("constrained initializer head", [%op { w = (add : _) source other }], [| 3.; -2.; 5.; -12. |]);
+      ( "constrained initializer result",
+        [%op { w = (add source other : _) }],
+        [| 3.; -2.; 5.; -12. |] );
+      ( "constrained initializer tuple",
+        [%op { w = add (([%oc count source], other) : Tensor.t * Tensor.t) }],
+        [| 3.; -2.; 5.; -12. |] );
+      ( "nested initializer constraints",
+        [%op
+          {
+            w =
+              ((((fma : _) : _) (((source, 2.0, 3.0) : Tensor.t * Tensor.t * Tensor.t) : _)
+                 : Tensor.op_fun)
+                : _);
+          }],
+        [| 7.; -5.; 19.; -29. |] );
+      ( "uncurried TDSL extension",
+        Extended.DSL_modules.TDSL.O.f source other,
+        [| 3.; -2.; 5.; -12. |] );
+      ( "uncurried NTDSL extension",
+        Extended.DSL_modules.NTDSL.O.f source other,
+        [| 3.; -2.; 5.; -12. |] );
       ("named unary initializer", [%op { w = relu source }], [| 2.; 0.; 8.; 0. |]);
       ("named ternary initializer", [%op { w = fma source 2.0 3.0 }], [| 7.; -5.; 19.; -29. |]);
       (* The named [O] spellings [Ppx_shared.operators] renames (ahrefs/ocannl#2758): operands kept
@@ -79,6 +110,7 @@ let () =
         [| 7.; -5.; 19.; -29. |] );
     ]
   in
+  p "constrained tuple evaluates its effectful operand once" (Int.equal !evaluations 1);
   let requests =
     List.concat_map cases ~f:(fun (_, t, _) ->
         [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ])

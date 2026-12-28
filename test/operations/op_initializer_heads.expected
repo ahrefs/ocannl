@@ -1,3 +1,4 @@
+constrained tuple evaluates its effectful operand once: true
 tensor initializer computes its expected values: true
 literal initializer computes its expected values: true
 subtraction initializer computes its expected values: true
@@ -12,6 +13,12 @@ embedded float initializer computes its expected values: true
 embedded integer initializer computes its expected values: true
 nested embedded float initializer computes its expected values: true
 named binary initializer computes its expected values: true
+constrained initializer head computes its expected values: true
+constrained initializer result computes its expected values: true
+constrained initializer tuple computes its expected values: true
+nested initializer constraints computes its expected values: true
+uncurried TDSL extension computes its expected values: true
+uncurried NTDSL extension computes its expected values: true
 named unary initializer computes its expected values: true
 named ternary initializer computes its expected values: true
 named mul initializer computes its expected values: true

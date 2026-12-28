@@ -1286,21 +1286,80 @@ let dsl_o_op ~loc ~dsl_name op =
    the user wrote, which keeps its explicit qualifier. *)
 let power_head ~loc ~dsl_name = dsl_o_op ~loc ~dsl_name "**."
 
+(* Only tuple grouping looks through these constraints. Numeric and array/list annotations still
+   belong to [translate]'s axis-annotation arms, before its general constraint arm. *)
+let rec tuple_arity expr =
+  match expr.pexp_desc with
+  | Pexp_constraint (inner, _) -> tuple_arity inner
+  | Pexp_tuple elems -> Some (List.length elems)
+  | _ -> None
+
+let qualify_ident ~module_name fn =
+  match fn.pexp_desc with
+  | Pexp_ident { txt = Lident name; loc } ->
+      let op_name = Option.value ~default:name @@ Hashtbl.find operators name in
+      Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
+  | _ -> fn
+
+(* After translation a head constraint encloses the O label application, and the head of a
+   destructured tuple call is a local binder. Qualify these primitives on the source instead. A
+   constrained tuple stays a single application argument so [loop_grouping] translates its elements
+   and OCaml checks its type before the curried call. *)
+let qualify_primitive_application ~target ~is_primitive expr =
+  let rec peel e =
+    match e.pexp_desc with
+    | Pexp_constraint (inner, typ) ->
+        let bare, restore = peel inner in
+        (bare, fun inner -> { e with pexp_desc = Pexp_constraint (restore inner, typ) })
+    | _ -> (e, Fn.id)
+  in
+  let constrained e = match e.pexp_desc with Pexp_constraint _ -> true | _ -> false in
+  let app, restore_call = peel expr in
+  let loc = app.pexp_loc in
+  match app.pexp_desc with
+  | Pexp_apply (fn, args) -> (
+      let bare, restore_head = peel fn in
+      match bare.pexp_desc with
+      | Pexp_ident { txt = Lident name; _ } when is_primitive name -> (
+          let module_name = match target with `Initializer -> "NTDSL" | `Extension m -> m in
+          let head = restore_head (qualify_ident ~module_name bare) in
+          let apply head args =
+            Some (restore_call { app with pexp_desc = Pexp_apply (head, args) })
+          in
+          let tuple =
+            match args with
+            | [ (Nolabel, arg) ] -> (
+                match tuple_arity arg with
+                | Some 2 when Hashtbl.mem binary_ops name -> Some (`Binary, arg)
+                | Some 3 when Hashtbl.mem ternary_ops name -> Some (`Ternary, arg)
+                | _ -> None)
+            | _ -> None
+          in
+          match tuple with
+          | Some (_, { pexp_desc = Pexp_tuple elems; _ }) -> (
+              match target with
+              | `Initializer when not (constrained expr || constrained fn) -> None
+              | _ -> apply head (List.map elems ~f:(fun e -> (Nolabel, e))))
+          | Some (`Binary, _) -> apply [%expr fun (__a, __b) -> [%e head] __a __b] args
+          | Some (`Ternary, _) -> apply [%expr fun (__a, __b, __c) -> [%e head] __a __b __c] args
+          | None when constrained expr || constrained fn -> apply head args
+          | None -> None)
+      | _ -> None)
+  | _ -> None
+
 let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     ?(is_primitive = fun _ -> false) ?(before_translation = false) expr =
-  let qualify_if_needed fn =
-    match fn.pexp_desc with
-    | Pexp_ident { txt = Lident name; loc } ->
-        let op_name = Option.value ~default:name @@ Hashtbl.find operators name in
-        Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
-    | _ -> fn
-  in
   let rec decompose_app expr acc =
     match expr.pexp_desc with
     | Pexp_apply (fn, args) -> decompose_app fn (args @ acc)
     | _ -> (expr, acc)
   in
   let rec process_expr expr =
+    if before_translation then
+      qualify_primitive_application ~target:(`Extension module_name) ~is_primitive expr
+      |> Option.value_or_thunk ~default:(fun () -> process_other expr)
+    else process_other expr
+  and process_other expr =
     let loc = expr.pexp_loc in
     match expr.pexp_desc with
     | Pexp_apply ({ pexp_desc = Pexp_ident { txt; _ }; pexp_loc = head_loc; _ }, args)
@@ -1364,11 +1423,11 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         | _ -> expr)
     | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
-        let qualified_fn = qualify_if_needed fn in
+        let qualified_fn = qualify_ident ~module_name fn in
         let args =
           match fn with
           | { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-            when Hashtbl.mem operators name || is_primitive name ->
+            when Hashtbl.mem operators name || ((not before_translation) && is_primitive name) ->
               (* [Ppx_op.translate] supplies the O operator's absent label. Leave it unapplied on
                  the qualified operation: the initializer still needs a full [Tensor.op_fun], whose
                  label will be supplied by [param]. The extend_dsls caller reaches this helper
