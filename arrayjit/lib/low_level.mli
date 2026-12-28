@@ -85,6 +85,25 @@ include module type of struct
   end
   with module For_low_level := Ll_virtualize.For_low_level
 
+include module type of struct
+    include Ll_placement
+  end
+  with module For_low_level := Ll_placement.For_low_level
+
+include module type of struct
+    include Ll_analysis
+  end
+  with module For_low_level := Ll_analysis.For_low_level
+
+include module type of struct
+  include Ll_scatter
+end
+
+include module type of struct
+    include Ll_pricing
+  end
+  with module For_low_level := Ll_pricing.For_low_level
+
 module Canonical_render = Canonical_render
 
 val fused_accumulation : d:Tnode.t -> di:Indexing.Index_vec.t -> scalar_t -> scalar_t option
@@ -100,112 +119,6 @@ val fuse_tile_fallback : d:Tnode.t -> t -> t
     ([C_syntax_config.compiler_contraction_off], gh-ocannl-1457). [Schedule.Tensorize] leaves the
     fallback in the form the contraction licence left it, so under a contraction-off compile the
     tile and its fallback compute the serial loop's two roundings. *)
-
-val scatter_accum_namespace : string
-(** gh-ocannl-2444: the namespace of the widened accumulator buffers {!widen_narrow_scatters} mints
-    for narrow-float [Set_dynamic] add-scatters. *)
-
-(** {2 The placement provenances this module reads back}
-
-    The tags some code interrogates are {!Tnode.provenance} constructors, so both functions below
-    are exhaustive matches rather than comparisons that can silently stop matching: adding a cap
-    breaks them until its policy is stated. The one-site tags this module mints are [Site] literals
-    at their raise sites, where the surrounding comment is the explanation. *)
-
-val is_cap_provenance : Tnode.provenance -> bool
-(** Whether the tag is one of [decide_placements]' three heuristic caps: a policy prior, which the
-    decision-vector search may flip back to inlining ([`Inline]), rather than a legality rejection
-    or an observability pessimization, which it must not flip. *)
-
-val cap_provenance_setting : Tnode.provenance -> string option
-(** The configuration key whose cap forced the decision, when a cap did — the setting to raise to
-    try to keep the node virtual instead of materializing it, paying recompute instead of memory: a
-    remedy a diagnostic advising materialization cannot otherwise mention (gh-ocannl-609). Every cap
-    has a key: a policy prior nobody can change is not a prior. *)
-
-val recompute_pricer :
-  (static_indices:Indexing.static_symbol list ->
-  (Tnode.t -> (Tnode.Placements.open_ * (Indexing.Index_vec.t option * t) list, string) Result.t) ->
-  Tnode.t ->
-  int option)
-  ref
-(** gh-ocannl-637, gh-ocannl-1011: the seam through which the cost model prices {!flip_candidate}s'
-    alternatives — given the routine's static indices and, per node, the WORLD a read of it is
-    instantiated in (placements and the node's computations), the exact op count of ONE read of a
-    candidate ([None] when the model's count is only a bound, or the inliner cannot serve the read).
-    [specialize_proc] supplies the world: a node's stored computations under the placements as the
-    routine's walk left them (before cleanup commits its own reading), or, for a node a heuristic
-    cap materialized before the walk, the computations the walk itself stores when it is not
-    materialized — the walk re-run over the node's raw setter statements, with the node's own
-    decision withdrawn — with the placements that re-run returned. Every reading prices that one
-    instantiation, replayed by the inliner at a synthetic read ({!instantiate_at_synthetic_read}),
-    so the guards it emits, its binding choices and the pipeline's rewrites are in the priced code.
-    Exact for the most general in-bounds reader; what a particular reader folds away (a constant
-    substituted for an index, a sub-image collapsing a loop) or shares (sibling readers whose
-    instantiations [hoist_cross_statement_cse] merges) only lowers what executes, so the product
-    with the per-cell read multiplicity is a bound in the same sense the traced proxy's is.
-    [Cost_model] registers it at module initialization; the default prices nothing, so every
-    candidate carries the traced proxy. A pricer must be pure and consume only the candidate node's
-    world. [specialize_proc] resolves and validates each node's private world once per compile, also
-    deciding [fa_refused]. Its scalar price is memoized across specializations sharing an
-    [analysis], keyed by the resolved computations, effective placements and node facts, and current
-    static domains. Replacing the registered function invalidates its prices. The memo retains no
-    worlds. *)
-
-val post_virtualization_pipeline :
-  ?retractable_observable_scopes:Set.M(Scope_id).t ->
-  Tnode.Placements.open_ ->
-  traced_store ->
-  input_scopes:Set.M(Scope_id).t ->
-  static_indices:Indexing.static_symbol list ->
-  t ->
-  t * traced_store * Tnode.Placements.open_
-(** gh-ocannl-1011: the passes virtualized code receives in [specialize_proc], in order —
-    [cleanup_virtual_llc] (placement commitments; a scope over a node committed non-virtual after
-    the scope was minted, or listed in [retractable_observable_scopes] for a post-final-write
-    observable reader, retracts to a read), {!simplify_llc} under the static indices' interval
-    environment, the hosted-constant link-time conversion (returning the updated
-    {!type-traced_store}), {!rewrite_one_hot_reductions}, {!sink_narrow_reduction_loops},
-    {!eliminate_common_subexpressions} and {!hoist_cross_statement_cse}. One function, so the
-    routine and the flip-candidate pricer's synthetic instantiation cannot receive different
-    pipelines. Returns the placements with cleanup's own added. *)
-
-val instantiate_at_synthetic_read :
-  placements:Tnode.Placements.open_ ->
-  static_indices:Indexing.static_symbol list ->
-  Tnode.t ->
-  (Indexing.Index_vec.t option * t) list ->
-  (t, string) Result.t
-(** gh-ocannl-1011: the code ONE read of the node executes — the given computations (a stored
-    template list, newest first) instantiated by [inline_computation]'s own core at a synthetic read
-    site, wrapped as the scope a reader's statement carries ([Set_local] of it), and put through
-    {!post_virtualization_pipeline}, all on the [placements] revised to make the node virtual. The
-    read site is the most general in-bounds reader: a fresh symbol per axis, ranging over the axis,
-    except where every value-carrying computation writes the same position free of non-static
-    symbols (a fixed slice, a static index — the only position such a component can serve).
-    Side-effect free: nothing is committed, and the symbols and scope ids it mints are negative,
-    never from the counters generated code is numbered by. [Error] carries the inliner's rejection
-    code (or the pipeline's message) where the read cannot be served. *)
-
-val operand_read_precisions : _ optimized_over -> Ops.prec list
-(** Storage and rounded read precisions that a contraction in a segment of this lowering can use. *)
-
-val first_access_positions : t -> (Tnode.t, int) Base.Hashtbl.t
-(** gh-ocannl-1777: each node's first buffer access in the code, in [iter_buffer_accesses]' walk
-    order (a statement's write before its reads), numbered from 0 -- a key the program fixes, where
-    a node's uid is fixed by when it was built. Blind to [Staged_compilation] callbacks. *)
-
-val layout_order : _ optimized_over -> Tnode.t -> Tnode.t -> int
-(** gh-ocannl-2051: the order the memory layout planners receive a routine's nodes in
-    ([Backends.partition_layout_groups]): by {!first_access_positions} over the routine's raw code
-    {!field-source}, which every schedule-transform copy inherits unchanged -- so the footprint
-    scorer (over the whole routine and its segments' stores) and the allocator (over one segment, or
-    the whole routine with the segments' stores folded back, minus what a context holds) derive one
-    order, and the same program built with its nodes created in another order lays out the same.
-    Nodes the raw code never touches -- the schedule's own minted nodes (a hoisted packed-constant
-    tile), entries reached only inside a [Staged_compilation] -- come after, in uid order: the
-    compile mints the former in its own walk; nothing in the program orders the latter. Partially
-    apply it once per sort: the positions are computed at the first argument. *)
 
 val optimize :
   ?blends_value_selects:bool ->
@@ -283,34 +196,7 @@ val clear_analysis_cache : unit -> unit
     correctness: entries keyed by stale nodes cannot alias fresh ones ([Tnode.uid] is never reused).
 *)
 
-val widen_narrow_scatters :
-  accum_prec:(Ops.prec -> Ops.prec) ->
-  ?static_indices:Indexing.static_symbol list ->
-  Tnode.Placements.open_ ->
-  traced_store ->
-  t ->
-  t * traced_store
-(** gh-ocannl-2444: accumulates an eligible multi-hit [Half_prec]/[Bfloat16_prec] [Set_dynamic]
-    add-scatter into an [accum_prec] buffer (memoized weakly per target and precision in
-    {!scatter_accum_namespace}, declared [On_device] and registered in the returned
-    {!type-traced_store}), bracketed by an exact widening load and one narrowing store-back, so the
-    target rounds once. Called by {!specialize_proc} directly after {!post_virtualization_pipeline};
-    exposed for direct testing. Which statements qualify (the fail-closed allowlist) is the comment
-    at the implementation. *)
-
-val alias_eligible : sealed_routine -> Tnode.t -> bool
-(** gh-ocannl-489: whether the liveness planner may give the node bytes another node of the routine
-    uses too, by the conditions that depend on the node and the whole-routine lowering only, never
-    on the kernel sequence. A node failing it gets no live span in any schedule, so the arena keeps
-    it apart from every other node and its kernel parameter keeps [restrict]. Shared by the planner,
-    the device-memory floor ([Backends.link_floor], gh-ocannl-1554), which counts such nodes in
-    full, and the schedule cache's key ([Schedule_cache.canonicalize]).
-
-    Eligible: a node with its own buffer that the routine writes before any read and reads back in
-    another statement; neither observable nor a buffer an observable virtual result replays from
-    (gh-ocannl-2461), not host-initialized, not the merge node. Partially apply it once per routine:
-    the replay walk is shared by the queries. *)
-
+(* Keep the sealed routine in type errors at its public Low_level path. *)
 val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option
 (** Inputs are the materialized read-only and read-before-write (within the code) non-constant
     non-merge nodes. They are inputs in a broad sense, as they could be recurrent nodes or
@@ -318,21 +204,6 @@ val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t)
     component is the input merge node, if used in the code. Reads entering the code only through a
     cross-routine inlined computation count: the traced store is completed from the final optimized
     code (gh-610). *)
-
-val reads_covered_query :
-  ?guards_dominate:bool ->
-  Indexing.static_symbol list ->
-  Tnode.t Affine.access list ->
-  Tnode.t ->
-  [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ]
-(** The read-before-write fact behind the placement decisions and the routine interface: whether
-    every read of a node in [accesses] (typically {!affine_accesses}) is covered by prior writes
-    ([`Covered]), covered only thanks to the read-modify-write exemption — a read at its enclosing
-    statement's own write position ([`Covered_rmw_exempt]) — or not covered ([`Unknown], with a
-    witness). [~guards_dominate:true] lets a guarded write cover a read only where every [If] guard
-    enclosing the write also encloses the read (default [false]: any write may). Exposed so
-    hand-built IR tests can assert the verdict itself where the pipeline's later passes would mask a
-    wrong one (gh-ocannl-1244). *)
 
 include module type of struct
     include Ll_print
