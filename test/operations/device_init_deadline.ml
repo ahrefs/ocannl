@@ -338,7 +338,7 @@ let () =
           thin && (backstop_shaped || survival_shaped))
   in
   gated ~when_ ~on ~aggregation:`Environment
-    ~unless:[ ("a starved host (the throttled child's nap record too thin to read)", starved) ]
+    ~unless:[ ("a starved host (too little stall time or too few probe naps)", starved) ]
     "the backstop's 2 s are measured, not counted in naps: with the process's timers throttled so \
      every nap oversleeps by far (as on a loaded macOS VM), the full-pipe case still dies by \
      SIGALRM within 6 s of the stall's start, less what the process's own nap record shows it went \
