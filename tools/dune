@@ -219,3 +219,10 @@
  (name constructor_probe)
  (modules constructor_probe)
  (libraries base stdio constructor_probe_lib))
+
+; Compiled here for @check. row-solver-diff.sh links this source against each revision.
+
+(executable
+ (name row_solver_probe)
+ (modules row_solver_probe)
+ (libraries base ocannl stdio arrayjit.utils))

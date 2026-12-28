@@ -22,6 +22,7 @@ Python programs compiled:
   tools/merge-build-replay.py
   tools/replay-rules.py
   tools/row-trace-compact.py
+  tools/row_solver_diff.py
 
 the tools/*.pl glob meets its minimum file-count floor: true
 the tools/*.py glob meets its minimum file-count floor: true
