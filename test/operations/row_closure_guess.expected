@@ -130,6 +130,11 @@ first draw first: four and nine singles are refused: true
 first draw first: four and nine singles identify both block demands and the remedies: true
 first draw first: four singles and an einsum-sized draw are refused: true
 first draw first: four singles and an einsum-sized draw identify both block demands and the remedies: true
+first draw first: ambiguous draw is unnamed and retains its three-block demand: true
+first draw first: the unambiguous one-block demand keeps its available name: true
+first draw first: rendered einsum-sized draw and four singles are refused: true
+first draw first: rendered einsum-sized draw and four singles identify both block demands and the remedies: true
+first draw first: rendered draw error has no internal ids: true
 first draw first: nine singles and nine doubles are refused: true
 first draw first: nine singles and nine doubles identify both block demands and the remedies: true
 first draw first: nine and twelve singles share three blocks: true
@@ -139,6 +144,11 @@ second draw first: four and nine singles are refused: true
 second draw first: four and nine singles identify both block demands and the remedies: true
 second draw first: four singles and an einsum-sized draw are refused: true
 second draw first: four singles and an einsum-sized draw identify both block demands and the remedies: true
+second draw first: ambiguous draw is unnamed and retains its three-block demand: true
+second draw first: the unambiguous one-block demand keeps its available name: true
+second draw first: rendered einsum-sized draw and four singles are refused: true
+second draw first: rendered einsum-sized draw and four singles identify both block demands and the remedies: true
+second draw first: rendered draw error has no internal ids: true
 second draw first: nine singles and nine doubles are refused: true
 second draw first: nine singles and nine doubles identify both block demands and the remedies: true
 second draw first: nine and twelve singles share three blocks: true
