@@ -1,18 +1,19 @@
 (* gh-ocannl-709: seeding and the pre-driver gate read a device's launch caps from ONE static
    predicate, so a geometry search never proposes a candidate the device would refuse.
 
-   The asymmetry this closes: [Schedule.check_hardware_limits_classified] gates five launch
-   dimensions (the workgroup's [.x]/[.y]/[.z] against [max_workgroup_dims], the grid's [.y] extent
-   and folded [.z] product against [max_grid_yz]), and exactly one of the five — the [.z] fold — was
-   also pre-filtered at seeding, in the seeder's own hand-written copy of that cap. The other four a
-   search could only learn one wasted compile at a time, and the one that WAS filtered was a second
-   encoding of a limit the gate already held: two places to keep in step as backends multiply.
+   The asymmetry this closes: [Schedule.check_hardware_limits_classified] originally gated five
+   launch dimensions (the workgroup's [.x]/[.y]/[.z] against [max_workgroup_dims], the grid's [.y]
+   extent and folded [.z] product against [max_grid_yz]), and exactly one of the five — the [.z]
+   fold — was also pre-filtered at seeding, in the seeder's own hand-written copy of that cap. The
+   other four a search could only learn one wasted compile at a time, and the one that WAS filtered
+   was a second encoding of a limit the gate already held: two places to keep in step as backends
+   multiply.
 
    Now all callers consult [Schedule.launch_geometry_excess]. They differ only in where the geometry
    comes from — the gate reads it off the lowered code, the seeder predicts it from the parameters
    it is about to commit to — so this file pins three things:
 
-   - the predicate's own rows: each of the five dimensions refuses one over its cap as its own typed
+   - the predicate's own rows: each of the six dimensions refuses one over its cap as its own typed
    resource, and accepts a candidate exactly AT the cap (without that arm a predicate that refuses
    everything reads as a pass), and an unpredicted dimension is exempt rather than refused; - the
    seeder's prediction is FAITHFUL: for every GPU seed of a real batched matmul, the predicted
@@ -48,9 +49,10 @@ let accum_prec = Ll_test.backend_accum_prec
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let geometry ?grid_y ?grid_z ?block_x ?block_y ?block_z () =
+let geometry ?grid_x ?grid_y ?grid_z ?block_x ?block_y ?block_z () =
   {
-    Sched.lg_grid_y = grid_y;
+    Sched.lg_grid_x = grid_x;
+    lg_grid_y = grid_y;
     lg_grid_z = grid_z;
     lg_block_x = block_x;
     lg_block_y = block_y;
@@ -58,6 +60,8 @@ let geometry ?grid_y ?grid_z ?block_x ?block_y ?block_z () =
   }
 
 let wg_caps dims = { BI.no_hardware_limits with max_workgroup_dims = Some dims }
+let x_cap n = { BI.no_hardware_limits with max_grid_x = Some n }
+let items_cap n = { BI.no_hardware_limits with max_work_items_per_dim = Some n }
 let grid_cap n = { BI.no_hardware_limits with max_grid_yz = Some n }
 
 (* Identity of a seed for membership questions: the parameters that decide its launch geometry, as
@@ -77,7 +81,7 @@ let key (q : Autotune.sketch_params) =
     q.Autotune.sk_depth )
 
 let () =
-  (* === The predicate's five rows, each over its own cap and each at it === *)
+  (* === The predicate's rows, each over its own cap and each at it === *)
   let row ~what ~resource ~at ~over g =
     p
       (what ^ ": a geometry exactly at the cap passes the predicate")
@@ -108,6 +112,14 @@ let () =
     ~at:(wg_caps (1, 1, 128))
     ~over:(wg_caps (1024, 1024, 127))
     (geometry ~block_z:128 ());
+  row ~what:".x grid extent" ~resource:SO.Grid_x_extent ~at:(x_cap 128) ~over:(x_cap 127)
+    (geometry ~grid_x:128 ());
+  let items what resource g = row ~what ~resource ~at:(items_cap 256) ~over:(items_cap 255) g in
+  items ".x work items" SO.Grid_x_extent (geometry ~grid_x:128 ~block_x:2 ());
+  items ".y work items" SO.Grid_y_extent (geometry ~grid_y:128 ~block_y:2 ());
+  items ".z work items" SO.Grid_z_extent (geometry ~grid_z:128 ~block_z:2 ());
+  p "a missing block extent exempts its axis from the work-item cap"
+    (Option.is_none (Sched.launch_geometry_excess ~limits:(items_cap 1) (geometry ~grid_x:128 ())));
   row ~what:".y grid extent" ~resource:SO.Grid_y_extent ~at:(grid_cap 128) ~over:(grid_cap 127)
     (geometry ~grid_y:128 ());
   row ~what:".z grid fold" ~resource:SO.Grid_z_extent ~at:(grid_cap 128) ~over:(grid_cap 127)
@@ -130,7 +142,8 @@ let () =
   p "absent caps gate nothing"
     (Option.is_none
        (Sched.launch_geometry_excess ~limits:BI.no_hardware_limits
-          (geometry ~grid_y:99999 ~grid_z:99999 ~block_x:9999 ~block_y:9999 ~block_z:9999 ())));
+          (geometry ~grid_x:99999 ~grid_y:99999 ~grid_z:99999 ~block_x:9999 ~block_y:9999
+             ~block_z:9999 ())));
 
   (* === A real batched matmul site: the q/k/v rank-4 projection, two outer batch loops === *)
   let bb = 2 and hh = 4 and ss = 64 and jj = 32 and kk = 16 in
@@ -321,6 +334,11 @@ let () =
   parity ~what:"seed .y workgroup extent" ~resource:SO.Workgroup_y_extent ~seed:serial_seed
     ~at:(wg_caps (1024, 8, 1024))
     ~over:(wg_caps (1024, 7, 1024));
+  let gx = sdims.LL.grid.(0) in
+  parity ~what:"seed .x grid extent" ~resource:SO.Grid_x_extent ~seed:serial_seed ~at:(x_cap gx)
+    ~over:(x_cap (gx - 1));
+  parity ~what:"seed .y work items" ~resource:SO.Grid_y_extent ~seed:serial_seed ~at:(items_cap 16)
+    ~over:(items_cap 15);
   parity ~what:"seed .y grid extent" ~resource:SO.Grid_y_extent ~seed:serial_seed ~at:(grid_cap 2)
     ~over:(grid_cap 1);
   parity ~what:"seed .z grid fold" ~resource:SO.Grid_z_extent ~seed:twin_seed
@@ -491,7 +509,8 @@ let () =
     let le p a =
       match (p, a) with None, _ -> true | Some p, Some a -> p <= a | Some _, None -> false
     in
-    le predicted.Sched.lg_grid_y actual.Sched.lg_grid_y
+    le predicted.Sched.lg_grid_x actual.Sched.lg_grid_x
+    && le predicted.Sched.lg_grid_y actual.Sched.lg_grid_y
     && le predicted.Sched.lg_grid_z actual.Sched.lg_grid_z
     && le predicted.Sched.lg_block_x actual.Sched.lg_block_x
     && le predicted.Sched.lg_block_y actual.Sched.lg_block_y

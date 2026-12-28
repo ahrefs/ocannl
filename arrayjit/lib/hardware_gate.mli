@@ -5,17 +5,16 @@
 open Base
 
 type launch_geometry = {
+  lg_grid_x : int option;
   lg_grid_y : int option;
   lg_grid_z : int option;
   lg_block_x : int option;
   lg_block_y : int option;
   lg_block_z : int option;
 }
-(** As much of a candidate's launch geometry as its caller knows (gh-ocannl-709): the two grid
-    dimensions backends cap and the workgroup's three, [None] meaning "not predicted here" — which
-    exempts that dimension rather than refusing on it. Five fields, not six: [grid.(0)] is
-    2^31-scale on every backend that binds hardware axes, so no backend has a cap to report for it.
-    {!check_hardware_limits_classified} fills all five from the lowered code
+(** As much of a candidate's launch geometry as its caller knows (gh-ocannl-709): the three grid and
+    three workgroup dimensions. [None] exempts an unpredicted dimension.
+    {!check_hardware_limits_classified} fills all six from the lowered code
     ({!launch_geometry_of_dims}); autotune's seeding pre-filter predicts what it can from the
     parameters it is about to commit to. A prediction is a {e lower bound} — it describes the site's
     own nest, while {!Low_level.val-launch_dims} maxes over the kernel's zeroing and companion nests
@@ -60,7 +59,8 @@ val launch_geometry_excess :
     by {!check_hardware_limits_classified} (on the lowered code's geometry) and by autotune's
     seeding pre-filter (on a candidate's predicted geometry), so the two cannot disagree about what
     a device permits and a cap is never encoded twice. [None] = every predicted dimension fits. Rows
-    are tested in the order [.x]/[.y]/[.z] workgroup, [.y] grid, [.z] grid fold; a [None] cap
+    are tested in the order [.x]/[.y]/[.z] workgroup, then grid, then work items per axis (reported
+    in groups at the predicted workgroup extent). A [None] cap
     ({!field:Device_description.max_workgroup_dims} on the C backends,
     {!field:Device_description.max_grid_yz} on Metal) exempts its dimensions. The workgroup thread
     PRODUCT is deliberately not a row: it is not a per-dimension geometry question, and only the
@@ -146,13 +146,14 @@ val check_hardware_limits :
     dimension by dimension through the shared {!launch_geometry_excess} — the workgroup's
     [.x]/[.y]/[.z] extents against {!field:Device_description.max_workgroup_dims} (a separate
     hardware fact from the thread product: CUDA caps [maxThreadsDim.z] at 64 while the product cap
-    is 1024 — gh-ocannl-679), and both 16-bit-capped grid dimensions, the [.y] extent ([grid.(1)], a
+    is 1024 — gh-ocannl-679), and both smaller grid dimensions, the [.y] extent ([grid.(1)], a
     blocktiled matmul's row-block count) and the folded [.z] extent ([grid.(2)], the product of the
     Grid slots [>= 2] — gh-ocannl-643), against {!field:Device_description.max_grid_yz}. [grid.(0)]
-    is deliberately ungated: it is 2^31-scale wherever hardware axes bind. Backend [compile] calls
-    this after any [?lowered_transform] (or the default annotator, which already respects the
-    limits), turning driver-level launch failures into early, named errors. A no-op for all-[None]
-    limits. *)
+    is checked against {!field:Device_description.max_grid_x} before narrowing to a driver argument.
+    {!field:Device_description.max_work_items_per_dim} additionally bounds the product of grid and
+    workgroup extents on each axis. Backend [compile] calls this after any [?lowered_transform] (or
+    the default annotator, which already respects the limits), turning driver-level launch failures
+    into early, named errors. A no-op for all-[None] limits. *)
 
 val with_gate_capabilities :
   (Device_description.codegen_capabilities -> Device_description.codegen_capabilities) ->

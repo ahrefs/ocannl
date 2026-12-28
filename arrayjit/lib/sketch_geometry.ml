@@ -613,7 +613,8 @@ let predicted_launch_geometry ~(grid : int list) ~(block : int list) : Sched.lau
   | None ->
       {
         (Option.value_exn (Sched.launch_geometry_of_nests [ ([], block) ])) with
-        Sched.lg_grid_y = Some (Option.value (List.nth (List.rev grid) 1) ~default:1);
+        Sched.lg_grid_x = Some (Sched.slot_max [ grid ] 0);
+        lg_grid_y = Some (Sched.slot_max [ grid ] 1);
         lg_grid_z = Some Int.max_value;
       }
 

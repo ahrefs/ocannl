@@ -377,6 +377,8 @@ module Impl = struct
            (* Metal's threadgroups-per-grid dimensions are not 16-bit like CUDA/HIP's gridDim.y/z;
               no practical cap to enforce here. *)
            max_bound_pools = Some metal_max_pools;
+           max_grid_x = None;
+           max_work_items_per_dim = None;
            max_grid_yz = None;
            (* [simdgroup_matrix], available on Apple7+ (M1 and later): the device-free descriptor
               [Metal_mma.capability], whose format triples correspond to the arm table the hooks

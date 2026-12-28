@@ -156,10 +156,10 @@ let () =
         && String.is_substring msg ~substring:"128"
     | exception _ -> false);
 
-  (* The grid rows still gate after the table rewrite -- both of them, so what #397 established is
-     pinned by this file too and not only by [schedule_batch_grid.ml]'s matmul seeds. Slot
-     assignment is positional from the inside out ([.x] innermost), so the 300 goes on the OUTER of
-     two Grid loops to land on [.y]. *)
+  (* The .y and .z grid rows still gate after the table rewrite, so what #397 established is pinned
+     by this file too and not only by [schedule_batch_grid.ml]'s matmul seeds. Slot assignment is
+     positional from the inside out ([.x] innermost), so the 300 goes on the OUTER of two Grid loops
+     to land on [.y]. *)
   let grid_opt =
     let o = mk "ldg_grid" ~dims:[| 300; 4 |] in
     let gy = sym () and gx = sym () in
@@ -220,6 +220,49 @@ let () =
            max_workgroup_dims = Some (8, 1024, 1024);
          }
     = 8)
+
+(* gh-ocannl-3151. Change only the annotated loops. The empty body needs no storage proportional to
+   the launch and these dimensions never reach a device. *)
+let () =
+  let opt = block_nest () in
+  let launch grid block =
+    {
+      opt with
+      LL.llc = grid_loop ~upto:(grid - 1) (sym ()) (wg_loop ~upto:(block - 1) (sym ()) LL.Noop);
+    }
+  in
+  let cap = 0x7fff_ffff in
+  let cuda = { BI.no_hardware_limits with max_grid_x = Some cap } in
+  let hip = { cuda with max_work_items_per_dim = Some 0xffff_ffff } in
+  let refused limits grid block bound =
+    match
+      Sched.check_hardware_limits_classified ~capabilities:BI.no_codegen_capabilities ~name:"ldg_x"
+        ~limits (launch grid block)
+    with
+    | () -> false
+    | exception
+        SO.Cause_at
+          ( Hardware_limits,
+            Resource_exceeded { resource = Grid_x_extent; requested; limit = Some limit; detail } )
+      ->
+        requested = grid && limit = bound
+        && String.is_substring detail ~substring:"kernel ldg_x"
+        && String.is_substring detail ~substring:".x grid extent"
+        && String.is_substring detail ~substring:(Int.to_string grid)
+        && String.is_substring detail ~substring:(Int.to_string bound)
+  in
+  p "grid x admits the last device group count" (accepts ~limits:cuda (launch cap 1));
+  p "grid x refuses the first count beyond the device limit" (refused cuda (cap + 1) 1 cap);
+  let wraps = 0x1_0000_0001 in
+  p "grid x refuses 2^32 + 1 before narrowing to one group" (refused cuda wraps 1 cap);
+  p "an unadvertised grid x cap exempts that dimension"
+    (accepts ~limits:BI.no_hardware_limits (launch wraps 1));
+  p "HIP admits exactly 2^32 - 1 work items on x" (accepts ~limits:hip (launch (0xffff_ffff / 5) 5));
+  let edge = 1 lsl 22 in
+  p "HIP admits the last legal x grid at 1024 threads"
+    (accepts ~limits:hip (launch (edge - 1) 1024));
+  p "HIP refuses exactly 2^32 work items on x" (refused hip edge 1024 (edge - 1));
+  p "CUDA has no HIP work-item cap" (accepts ~limits:cuda (launch edge 1024))
 
 (* gh-ocannl-3136. No advertised caps, and no affine access that could make the exact max_int
    control enumerate lanes. Never emit or launch these nests. *)
