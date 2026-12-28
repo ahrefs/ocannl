@@ -12,7 +12,8 @@
 # aliases `@DIR/runtest-NAME`, `@DIR/slow-NAME`, `@DIR/train-NAME` (also with `@@`).
 # Require an alias or a targets file. Pass the options unchanged to `plan` before `build`,
 # then the aliases and any width. The planner reads targets files and resolves their aliases.
-# Other forms fall back to `gpu` without calling the planner.
+# At launch, `fresh` enforces per-test alias syntax in targets files and alias uniqueness
+# across the batch. Other argument forms fall back to `gpu` without calling the planner.
 # Read only stdout. A successful plan must have one `slot: --cpu` line and no other
 # `slot: ` lines. For `fresh`, also reject any other `slot:` line, the line prefixes reporting
 # unmerged, alias, marker, or backend refusals, and disabled-alias reports. Other planner
@@ -30,8 +31,8 @@ root=$(CDPATH='' cd -- "$here/.." && pwd) || exit 2
 . "$here/leg-hook-lib.sh" || exit 2
 
 fresh_plan_args() {
-  # Match the inline aliases accepted by test-run.sh's fresh_argv. The execution
-  # flags it supplies for a fresh build do not affect the backend question.
+  # Keep this inline alias grammar in step with per_test_alias_re in tools/test-run.sh.
+  # The execution flags fresh_argv supplies do not affect the backend question.
   local alias_re='^@@?[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/(runtest|slow|train)-[A-Za-z0-9_][A-Za-z0-9_.-]*$'
   local arg jobs= has_targets=
   local -a aliases=()
