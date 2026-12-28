@@ -26,6 +26,115 @@ let prepare_debug_log () =
     Option.iter !debug_log_file ~f:(fun (stem, scope) -> ignore (log_file_in ~scope stem : string));
     Atomic.set debug_log_prepared true)
 
+type debug_runtime_config = {
+  backend : [ `Flushing | `Db | `Printbox of [ `Text | `Html | `Markdown ] ];
+  name : string;
+  file_stem : string option;
+  filename : string option;
+  time_tagged : Minidebug_runtime.time_tagged;
+  elapsed_times : Minidebug_runtime.elapsed_times;
+  location_format : Minidebug_runtime.location_format;
+  print_scope_ids : bool;
+  verbose_scope_ids : bool;
+  hyperlink : string;
+  toc_entry : Minidebug_runtime.toc_entry_criteria;
+  highlight_terms : Re.t;
+  truncate_children : int option;
+  prune_upto : int option;
+  snapshot_every_sec : float option;
+  prev_run_file : string option;
+  diff_ignore_pattern : Re.t option;
+  max_distance_factor : int option;
+  scope_id_pairs : (int * int) list;
+}
+
+let make_runtime
+    {
+      backend;
+      name;
+      file_stem;
+      filename;
+      time_tagged;
+      elapsed_times;
+      location_format;
+      print_scope_ids;
+      verbose_scope_ids;
+      hyperlink;
+      toc_entry;
+      highlight_terms;
+      truncate_children;
+      prune_upto;
+      snapshot_every_sec;
+      prev_run_file;
+      diff_ignore_pattern;
+      max_distance_factor;
+      scope_id_pairs;
+    } =
+  (* The log a file-backed runtime writes: the database backend writes one even when the main domain
+     logs to stdout. *)
+  let log_stem = match (backend, file_stem) with `Db, None -> Some name | _, stem -> stem in
+  debug_log_file := Option.map log_stem ~f:(fun stem -> (stem, artifacts_subdir ()));
+  let runtime =
+    match (backend, filename) with
+    | `Flushing, None ->
+        Minidebug_runtime.prefixed_runtime_flushing ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
+          ~log_level:original_log_level ()
+    | `Flushing, Some filename ->
+        Minidebug_runtime.local_runtime_flushing ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
+          ~log_level:original_log_level filename
+    | `Printbox _, None ->
+        Minidebug_runtime.prefixed_runtime ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_entry
+          ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
+          ~exclude_on_path:Re.(str "env")
+          ~log_level:original_log_level ?snapshot_every_sec ()
+    | `Printbox format, Some filename ->
+        let toc_flame_graph, printbox_backend =
+          match format with
+          | `Text -> (false, `Text)
+          | `Html -> (true, `Html Minidebug_runtime.default_html_config)
+          | `Markdown -> (false, `Markdown Minidebug_runtime.default_md_config)
+        in
+        Minidebug_runtime.local_runtime ~time_tagged ~elapsed_times ~location_format
+          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_flame_graph
+          ~flame_graph_separation:50 ~toc_entry ~for_append:false ~max_inline_sexp_length:120
+          ~hyperlink ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
+          ~exclude_on_path:Re.(str "env")
+          ?prune_upto ~backend:printbox_backend ~log_level:original_log_level ?snapshot_every_sec
+          ?prev_run_file ?diff_ignore_pattern ?max_distance_factor ~scope_id_pairs filename
+    | `Db, _ ->
+        let filename = Option.value ~default:(log_file_lookup name) filename in
+        let db =
+          Minidebug_db.debug_db_file ~time_tagged ~elapsed_times ~print_scope_ids ~verbose_scope_ids
+            ~run_name:name ~log_level:original_log_level filename
+        in
+        fun () -> db
+  in
+  match log_stem with
+  | None -> runtime
+  | Some _ ->
+      (* The log is prepared before ppx_minidebug can open a file, and no earlier. The printbox
+         runtime opens its [.raw] companion when a thread first asks for it, so it is prepared at
+         that request. The database and flushing runtimes open their files only at a log level above
+         0 (the flushing one when a thread first asks for it, the database one at its first entry),
+         so they are prepared at the first request that finds the level above 0 -- the configured
+         level, at the first request, or one [set_log_level] raised since: a build with tracing
+         compiled in asks for the runtime while [Utils] initializes ([restore_settings]), and at
+         level 0 that prepares nothing, so a read-only lookup still removes nothing. [set_log_level]
+         prepares the log before raising the level from 0. *)
+      let opens_on_request = match backend with `Printbox _ -> true | `Flushing | `Db -> false in
+      fun () ->
+        (* Before the first request the runtime's level is the configured one. *)
+        if opens_on_request || original_log_level > 0 then prepare_debug_log ();
+        let rt = runtime () in
+        (if not (Atomic.get debug_log_prepared) then
+           let module D = (val rt) in
+           if !D.log_level > 0 then prepare_debug_log ());
+        rt
+
+(* Keep the reads in an initializer: the eager-key census stops at function bodies. *)
 let get_local_debug_runtime =
   let snapshot_every_sec =
     Option.join
@@ -64,15 +173,15 @@ let get_local_debug_runtime =
         @@ "ocannl_location_format setting should be one of: no_location, file_only, beg_line, \
             beg_pos, range_line, range_pos; found: " ^ s
   in
-  let backend, toc_flame_graph, printbox_backend =
+  let backend =
     match
       String.lowercase @@ String.strip @@ get_global_arg ~default:"db" ~arg_name:"debug_backend"
     with
-    | "text" -> (`Printbox, false, `Text)
-    | "html" -> (`Printbox, true, `Html Minidebug_runtime.default_html_config)
-    | "markdown" -> (`Printbox, false, `Markdown Minidebug_runtime.default_md_config)
-    | "flushing" -> (`Flushing, true, `Text)
-    | "db" -> (`Db, false, `Text)
+    | "text" -> `Printbox `Text
+    | "html" -> `Printbox `Html
+    | "markdown" -> `Printbox `Markdown
+    | "flushing" -> `Flushing
+    | "db" -> `Db
     | s ->
         invalid_arg
         @@ "ocannl_debug_backend setting should be text, html, markdown, flushing or db; found: "
@@ -88,8 +197,8 @@ let get_local_debug_runtime =
     if log_main_domain_to_stdout then None
     else Some (get_global_arg ~default:"debug" ~arg_name:"log_file_stem")
   in
-  (* Paths only: the log tree is prepared for writing when the runtime is first asked for (the end
-     of this definition), not while [Utils] initializes (gh-ocannl-2570). *)
+  (* Paths only: the log tree is prepared for writing when the runtime is first asked for, not while
+     [Utils] initializes (gh-ocannl-2570). *)
   let filename = Option.map file_stem ~f:log_file_lookup in
   let prev_run_file =
     let prefix = str_nonempty ~f:Fn.id @@ get_global_arg ~default:"" ~arg_name:"prev_run_prefix" in
@@ -159,63 +268,28 @@ let get_local_debug_runtime =
   let truncate_children = registered_int_or_unset ~arg_name:"debug_log_truncate_children" in
   let prune_upto = registered_int_or_unset ~arg_name:"debug_log_prune_upto" in
   let name = get_global_arg ~default:"debug" ~arg_name:"log_file_stem" in
-  (* The log a file-backed runtime writes: the database backend writes one even when the main domain
-     logs to stdout. *)
-  let log_stem = match (backend, file_stem) with `Db, None -> Some name | _, stem -> stem in
-  debug_log_file := Option.map log_stem ~f:(fun stem -> (stem, artifacts_subdir ()));
-  let runtime =
-    match (backend, filename) with
-    | `Flushing, None ->
-        Minidebug_runtime.prefixed_runtime_flushing ~time_tagged ~elapsed_times ~location_format
-          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
-          ~log_level:original_log_level ()
-    | `Flushing, Some filename ->
-        Minidebug_runtime.local_runtime_flushing ~time_tagged ~elapsed_times ~location_format
-          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~for_append:false
-          ~log_level:original_log_level filename
-    | `Printbox, None ->
-        Minidebug_runtime.prefixed_runtime ~time_tagged ~elapsed_times ~location_format
-          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_entry
-          ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
-          ~exclude_on_path:Re.(str "env")
-          ~log_level:original_log_level ?snapshot_every_sec ()
-    | `Printbox, Some filename ->
-        Minidebug_runtime.local_runtime ~time_tagged ~elapsed_times ~location_format
-          ~print_scope_ids ~verbose_scope_ids ~global_prefix:name ~toc_flame_graph
-          ~flame_graph_separation:50 ~toc_entry ~for_append:false ~max_inline_sexp_length:120
-          ~hyperlink ~toc_specific_hyperlink:"" ~highlight_terms ?truncate_children
-          ~exclude_on_path:Re.(str "env")
-          ?prune_upto ~backend:printbox_backend ~log_level:original_log_level ?snapshot_every_sec
-          ?prev_run_file ?diff_ignore_pattern ?max_distance_factor ~scope_id_pairs filename
-    | `Db, _ ->
-        let filename = Option.value ~default:(log_file_lookup name) filename in
-        let db =
-          Minidebug_db.debug_db_file ~time_tagged ~elapsed_times ~print_scope_ids ~verbose_scope_ids
-            ~run_name:name ~log_level:original_log_level filename
-        in
-        fun () -> db
-  in
-  match log_stem with
-  | None -> runtime
-  | Some _ ->
-      (* The log is prepared before ppx_minidebug can open a file, and no earlier. The printbox
-         runtime opens its [.raw] companion when a thread first asks for it, so it is prepared at
-         that request. The database and flushing runtimes open their files only at a log level above
-         0 (the flushing one when a thread first asks for it, the database one at its first entry),
-         so they are prepared at the first request that finds the level above 0 -- the configured
-         level, at the first request, or one [set_log_level] raised since: a build with tracing
-         compiled in asks for the runtime while [Utils] initializes ([restore_settings]), and at
-         level 0 that prepares nothing, so a read-only lookup still removes nothing. [set_log_level]
-         prepares the log before raising the level from 0. *)
-      let opens_on_request = match backend with `Printbox -> true | `Flushing | `Db -> false in
-      fun () ->
-        (* Before the first request the runtime's level is the configured one. *)
-        if opens_on_request || original_log_level > 0 then prepare_debug_log ();
-        let rt = runtime () in
-        (if not (Atomic.get debug_log_prepared) then
-           let module D = (val rt) in
-           if !D.log_level > 0 then prepare_debug_log ());
-        rt
+  make_runtime
+    {
+      backend;
+      name;
+      file_stem;
+      filename;
+      time_tagged;
+      elapsed_times;
+      location_format;
+      print_scope_ids;
+      verbose_scope_ids;
+      hyperlink;
+      toc_entry;
+      highlight_terms;
+      truncate_children;
+      prune_upto;
+      snapshot_every_sec;
+      prev_run_file;
+      diff_ignore_pattern;
+      max_distance_factor;
+      scope_id_pairs;
+    }
 
 let _get_local_debug_runtime = get_local_debug_runtime
 
