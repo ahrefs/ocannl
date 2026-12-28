@@ -7,10 +7,12 @@
 # forwards the exact arguments with boundaries preserved, and leaves the worktree clean. Leg 2:
 # `slot: --gpu`, `slot: none`, missing/duplicate `slot:` lines, and nonzero `plan` exits all print
 # `gpu` last; mutants without the `slot: --cpu` check or without the `plan_rc` check fail their
-# controls. Leg 3: other runners, other verbs (including `prepush`, `start`, `fresh`, `bisect`,
+# controls. Leg 3: other runners, other verbs (including `prepush`, `start`, `bisect`,
 # `repeat`), and `env` options print `gpu` last and never call the runner. Leg 4: leading
 # `env NAME=VALUE...` assignments reach `plan`, and a mutant that drops them fails. Leg 5:
-# .github/fleet-leg names the hook once and it is executable.
+# .github/fleet-leg names the hook once and it is executable. Leg 6: `fresh` translates its
+# per-test operands, accepts a CPU plan only without refusals or disabled aliases, and skips
+# the planner for unsupported input. Mutants show the refusal and operand checks matter.
 # affected-reads: tools/leg-slot-plan.sh tools/leg-hook-lib.sh .github/fleet-leg
 # Usage: tools/test-leg-plan.sh [--keep] [--only REGEX]
 set -u
@@ -162,7 +164,7 @@ leg3() {
   want_kind "shipped script runner" gpu
   not_asked "never calls the runner for a shipped script"
   local verb
-  for verb in prepush start fresh bisect repeat plan; do
+  for verb in prepush start bisect repeat plan; do
     hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "$runner" "$verb" build @x
     want_kind "$runner $verb" gpu
     not_asked "never calls the runner for $verb"
@@ -204,5 +206,78 @@ leg5() {
   fi
 }
 harness_leg_run '5: .github/fleet-leg names the slot-plan hook, and it is executable' leg5
+
+leg6() {
+  fixture || return
+  local alias=@test/operations/runtest-agents_md_size other=@@test/training/slow-example
+  local refusal unknown='aliases: run would refuse this batch (ALIAS REFUSED, exit 2)'
+
+  hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "./$runner" fresh --cap 60 --test-cap=10 "$alias"
+  want_kind "fresh CPU batch" cpu
+  asked_args "fresh passes options before build" plan --cap 60 --test-cap=10 build "$alias"
+  hook ./tools/leg-slot-plan.sh "$runner" fresh "$alias"
+  want_kind "fresh GPU batch" gpu
+  asked_args "fresh consults the planner for a GPU batch" plan build "$alias"
+
+  hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "$runner" fresh -j 4 "$alias" "$other"
+  want_kind "fresh with a leading width" cpu
+  asked_args "leading width goes after the aliases" plan build "$alias" "$other" -j 4
+  hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "$runner" fresh "$alias" -j 4
+  want_kind "fresh with a trailing width" cpu
+  asked_args "trailing width goes after the alias" plan build "$alias" -j 4
+  hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "$runner" fresh --targets-file '/tmp/test list' -j4
+  want_kind "fresh with a targets file and compact width" cpu
+  asked_args "targets file stays before build and compact width is translated" \
+    plan --targets-file '/tmp/test list' build -j 4
+
+  STUB_PLAN_RC=2 STUB_PLAN_OUT='slot: --cpu' hook ./tools/leg-slot-plan.sh "$runner" fresh "$alias"
+  want_kind "fresh with a failed plan" gpu
+  STUB_PLAN_OUT='command: dune build @x' hook ./tools/leg-slot-plan.sh "$runner" fresh "$alias"
+  want_kind "fresh without a slot line" gpu
+  STUB_PLAN_OUT=$'slot: --cpu\nslot: --gpu' hook ./tools/leg-slot-plan.sh "$runner" fresh "$alias"
+  want_kind "fresh with two slot lines" gpu
+  for refusal in "$unknown" 'unmerged: run would refuse this checkout (UNMERGED REFUSED, exit 2)' \
+    'markers: run would refuse this batch (MARKER REFUSED, exit 2)' \
+    'expect-backend: run would refuse this batch (BACKEND REFUSED, exit 2)' 'disabled aliases skipped: 1'; do
+    STUB_PLAN_OUT="$refusal"$'\nslot: --cpu' hook ./tools/leg-slot-plan.sh "$runner" fresh "$alias"
+    want_kind "fresh with $refusal and a CPU slot" gpu
+  done
+  STUB_PLAN_OUT="$unknown"$'\nslot: --cpu' hook ./tools/leg-slot-plan.sh "$runner" run build "$alias"
+  want_kind "run keeps its slot choice on an alias refusal" cpu
+
+  hook ./tools/leg-slot-plan.sh "$runner" fresh @test/operations/runtest
+  want_kind "fresh with an aggregate alias" gpu
+  not_asked "fresh aggregate alias never reaches plan"
+  hook ./tools/leg-slot-plan.sh "$runner" fresh "$alias" stray
+  want_kind "fresh with a stray word" gpu
+  not_asked "fresh stray word never reaches plan"
+  hook ./tools/leg-slot-plan.sh "$runner" fresh --targets-file
+  want_kind "fresh missing an option value" gpu
+  not_asked "fresh missing option value never reaches plan"
+  hook ./tools/leg-slot-plan.sh "$runner" fresh --targets-file= "$alias"
+  want_kind "fresh with an empty option value" gpu
+  not_asked "fresh empty option value never reaches plan"
+
+  hook_mutant leg-slot-plan-ignore-refusal.sh \
+    'if [ "$leg_verb" = fresh ] && grep -Eq '\''^((unmerged|aliases|markers|expect-backend): run would refuse |disabled aliases skipped: |  disabled alias skipped: )'\'' <<<"$plan_out"; then' \
+    'if false; then' || { harness_abandon "cannot write the ignore-refusal mutant"; return; }
+  STUB_PLAN_OUT="$unknown"$'\nslot: --cpu' hook ./tools/leg-slot-plan-ignore-refusal.sh "$runner" fresh "$alias"
+  want_kind "the mutant without the refusal check accepts an unknown alias" cpu
+  rm -f "$W/tools/leg-slot-plan-ignore-refusal.sh"
+
+  hook_mutant leg-slot-plan-allow-word.sh \
+    '      *) return 1 ;;' '      *) aliases+=("$arg") ;;' || \
+    { harness_abandon "cannot write the allow-word mutant"; return; }
+  hook ./tools/leg-slot-plan-allow-word.sh "$runner" fresh "$alias" stray
+  asked_args "the mutant without the operand check passes a stray word to plan" plan build "$alias" stray
+  rm -f "$W/tools/leg-slot-plan-allow-word.sh"
+
+  local dirt
+  dirt=$(git -C "$W" status --porcelain --untracked-files=all --ignore-submodules=none)
+  if [ -z "$dirt" ]; then report 0 "worktree remains clean after fresh slot plans"
+  else report 1 "worktree remains clean after fresh slot plans" "dirty: $dirt"
+  fi
+}
+harness_leg_run '6: fresh translates per-test operands and requires a plan without refusals' leg6
 
 finish

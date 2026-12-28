@@ -7723,8 +7723,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   caller's exported environment, which does not travel). Alongside `pin-flag`/`pin-env` and
   `owed-record` (`tools/owed-run-report.sh`, *The owed-run record* above), `.github/fleet-leg`
   wires three hooks: `slot-plan tools/leg-slot-plan.sh` runs `tools/test-run.sh plan` for
-  `tools/test-run.sh run` legs declaring neither `--cpu` nor `--gpu` and prints `cpu` last only
-  for a clean `slot: --cpu` plan (else `gpu`, fail-closed); `run-report tools/leg-run-report.sh`
+  `tools/test-run.sh run` and supported `fresh` legs declaring neither `--cpu` nor `--gpu`.
+  Both require a single `slot: --cpu` verdict for a CPU slot. For `fresh`, the hook translates
+  per-test operands to `plan build` and falls back to GPU when the plan reports a refusal or
+  disabled aliases. `run-report tools/leg-run-report.sh`
   returns the `(not part of the golden)` stderr lines and tail of a `tools/test-run.sh run`,
   `fresh` or foreground `prepush` main run after binding `$record/fleet-leg-run-record` byte-for-byte against
   `FLEET_LEG_RUN_RECORD` (path only, without requiring the run file on disk, and withholding when

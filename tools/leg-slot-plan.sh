@@ -4,16 +4,19 @@
 # `<this> <runner argv...>` in the clean worktree under a `--cpu` slot and takes `--cpu` for the
 # leg's runs only when this script exits 0 with `cpu` as its last nonblank stdout line.
 #
-# Boundary, fail-closed: only `tools/test-run.sh run ...` or `./tools/test-run.sh run ...` after
-# an optional leading `env NAME=VALUE...` (matching `^[A-Za-z_][A-Za-z0-9_]*=`, no `env` options)
-# is planned. Its `env` assignments are kept when running `tools/test-run.sh plan` over the
-# remaining arguments so `OCANNL_BACKEND`, `OCANNL_TOOL_TEST_RUNS`, etc. reach the planner.
-# Prints `cpu` last (exit 0) ONLY when `tools/test-run.sh plan` exits 0 and its stdout contains
-# `slot: --cpu` as its sole `^slot: ` line. Every other outcome -- another runner, another verb
-# (including `prepush`, `start`, `fresh`, `bisect`, `repeat`), an `env` option, `slot: --gpu`,
-# `slot: none ...`, multiple `slot:` lines, or any nonzero `plan` exit -- prints `gpu` last
-# (exit 0). Writes nothing to the worktree (the leg refuses a worktree that is not clean after
-# the plan).
+# Boundary, fail-closed: plan only `tools/test-run.sh` (also with `./`) with verb `run`
+# or `fresh` after optional leading `env NAME=VALUE...` (matching `^[A-Za-z_][A-Za-z0-9_]*=`,
+# no `env` options). Preserve the assignments and pass `run` arguments through unchanged.
+# For `fresh`, take leading `--cap`, `--test-cap`, `--expect-backend`, and `--targets-file`
+# options with nonempty values (two words or `=`). Then take only `-j N`, `-jN`, and per-test
+# aliases `@DIR/runtest-NAME`, `@DIR/slow-NAME`, `@DIR/train-NAME` (also with `@@`).
+# Require an alias or a targets file. Pass the options unchanged to `plan` before `build`,
+# then the aliases and any width. The planner reads targets files and resolves their aliases.
+# Other forms fall back to `gpu` without calling the planner.
+# Read only stdout. A successful plan must have one `slot: --cpu` line and no other
+# `slot: ` lines. For `fresh`, also reject any other `slot:` line, the line prefixes reporting
+# unmerged, alias, marker, or backend refusals, and disabled-alias reports. Other planner
+# output is informational. Writes nothing to the worktree.
 #
 # Exit status: 0 with `cpu` or `gpu` as the final stdout line; 2 if the checkout cannot be
 # resolved (which the leg also treats fail-closed as GPU).
@@ -26,26 +29,79 @@ root=$(CDPATH='' cd -- "$here/.." && pwd) || exit 2
 # shellcheck source=tools/leg-hook-lib.sh
 . "$here/leg-hook-lib.sh" || exit 2
 
+fresh_plan_args() {
+  # Match the inline aliases accepted by test-run.sh's fresh_argv. The execution
+  # flags it supplies for a fresh build do not affect the backend question.
+  local alias_re='^@@?[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/(runtest|slow|train)-[A-Za-z0-9_][A-Za-z0-9_.-]*$'
+  local arg jobs= has_targets=
+  local -a aliases=()
+  plan_args=()
+  while [ $# -gt 0 ]; do
+    case ${1%%=*} in
+      --cap | --test-cap | --expect-backend | --targets-file)
+        [ "${1%%=*}" != --targets-file ] || has_targets=1
+        case $1 in
+          *=*) [ -n "${1#*=}" ] || return 1; plan_args+=("$1"); shift ;;
+          *) [ -n "${2:-}" ] || return 1; plan_args+=("$1" "$2"); shift 2 ;;
+        esac ;;
+      *) break ;;
+    esac
+  done
+  while [ $# -gt 0 ]; do
+    arg=$1
+    shift
+    case $arg in
+      -j)
+        [[ ${1:-} =~ ^[1-9][0-9]*$ ]] || return 1
+        jobs=$1
+        shift ;;
+      -j*)
+        jobs=${arg#-j}
+        [[ $jobs =~ ^[1-9][0-9]*$ ]] || return 1 ;;
+      @*) [[ $arg =~ $alias_re ]] || return 1; aliases+=("$arg") ;;
+      *) return 1 ;;
+    esac
+  done
+  [ -n "$has_targets${aliases[0]:-}" ] || return 1
+  plan_args+=(build ${aliases[@]+"${aliases[@]}"})
+  [ -z "$jobs" ] || plan_args+=(-j "$jobs")
+}
+
 if ! leg_parse_runner ${1+"$@"}; then
-  echo "$me: runner is not tools/test-run.sh run ($leg_all); using gpu"
+  echo "$me: runner is not tools/test-run.sh ($leg_all); using gpu"
   echo gpu
   exit 0
 fi
-if [ "$leg_verb" != run ]; then
-  echo "$me: only tools/test-run.sh run is planned, not tools/test-run.sh ${leg_verb:-<none>}; using gpu"
-  echo gpu
-  exit 0
-fi
+slot_prefix='^slot: '
+case $leg_verb in
+  run) plan_args=(${leg_rest[@]+"${leg_rest[@]}"}) ;;
+  fresh)
+    if ! fresh_plan_args ${leg_rest[@]+"${leg_rest[@]}"}; then
+      echo "$me: unsupported tools/test-run.sh fresh arguments; using gpu"
+      echo gpu
+      exit 0
+    fi
+    slot_prefix='^slot:' ;;
+  *)
+    echo "$me: only tools/test-run.sh run and fresh are planned; using gpu"
+    echo gpu
+    exit 0 ;;
+esac
 
 cd "$root" || exit 2
 plan_rc=0
-plan_out=$(env ${leg_assigns[@]+"${leg_assigns[@]}"} "$here/test-run.sh" plan ${leg_rest[@]+"${leg_rest[@]}"}) || plan_rc=$?
+plan_out=$(env ${leg_assigns[@]+"${leg_assigns[@]}"} "$here/test-run.sh" plan ${plan_args[@]+"${plan_args[@]}"}) || plan_rc=$?
 if [ "$plan_rc" -ne 0 ]; then
   echo "$me: tools/test-run.sh plan failed (exit $plan_rc); using gpu"
   echo gpu
   exit 0
 fi
-slot_lines=$(printf '%s\n' "$plan_out" | grep '^slot: ') || slot_lines=
+if [ "$leg_verb" = fresh ] && grep -Eq '^((unmerged|aliases|markers|expect-backend): run would refuse |disabled aliases skipped: |  disabled alias skipped: )' <<<"$plan_out"; then
+  echo "$me: plan reports a refusal or disabled aliases; using gpu"
+  echo gpu
+  exit 0
+fi
+slot_lines=$(printf '%s\n' "$plan_out" | grep "$slot_prefix") || slot_lines=
 if [ "$slot_lines" = 'slot: --cpu' ]; then
   echo "$me: plan says slot: --cpu"
   echo cpu

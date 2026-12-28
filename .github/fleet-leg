@@ -20,9 +20,9 @@
 #   - `pin-flag <option>`: backend flag accepted in the runner's argv before `--`.
 #   - `pin-env <NAME>`: leading `env NAME=<backend> ... <command>` assignment accepted as a pin.
 #   - `slot-plan <worktree path>` (lukstafi/ludics#864, lukstafi/ludics#881): for a correctness leg declaring
-#     neither `--cpu` nor `--gpu`, runs `tools/test-run.sh plan` for `tools/test-run.sh run`
-#     runners in the clean worktree and prints `cpu` last only for a `slot: --cpu` plan, else
-#     `gpu` (fail-closed; leaves the worktree clean).
+#     neither `--cpu` nor `--gpu`, runs `tools/test-run.sh plan` for `run` and supported `fresh`
+#     runners in the clean worktree. It prints `cpu` last only for a `slot: --cpu` plan, and
+#     `fresh` also requires a plan without refusals or disabled aliases.
 #   - `owed-record <worktree path>` (lukstafi/ludics#1219): publishes eligible owed-run records
 #     from the execution box after a clean, successful main run. Its status leaves the leg verdict
 #     unchanged.
