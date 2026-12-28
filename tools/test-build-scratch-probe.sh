@@ -10,6 +10,9 @@ harness_args "$@"
 command -v dune >/dev/null 2>&1 || . "$script_dir/opam-env.sh" 2>/dev/null || :
 harness_require git python3 dune ocamlopt
 harness_scratch test-build-scratch-probe
+# BSD mktemp can preserve the extra separator after a trailing slash in TMPDIR.
+# Use a physical spelling for diagnostics compared against the probe's Path.
+TMP=$(cd "$TMP" && pwd -P)
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_COMMON_DIR DUNE_PROFILE
@@ -135,10 +138,12 @@ leg3() {
   cp "$bin" "$TMP/previous"
   printf 'let ok = 0\nlet wrong : int = "oops"\n' >"$src"
   rc=0
-  probe expanded.exe || rc=$?
+  probe expanded.exe "${src%/*}//${src##*/}" || rc=$?
   [ "$rc" != 0 ]
-  grep -qF "File \"$src\", line 2" "$err"
-  grep -qF 'Error:' "$err"
+  if ! grep -qF "File \"$src\", line 2" "$err" || ! grep -qF 'Error:' "$err"; then
+    cat "$err" >&2
+    harness_abandon "the compiler diagnostic did not name the probe source on line 2"
+  fi
   cmp "$bin" "$TMP/previous"
   report 0 "PPX expansion keeps original diagnostic locations and a failed compile preserves the previous program"
   printf 'external ffi : unit -> int = "missing_probe_ffi"\nlet () = print_int (ffi ())\n' >"$src"
