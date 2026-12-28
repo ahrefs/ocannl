@@ -528,6 +528,117 @@ let debug_name tn =
     ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
     ~id:tn.id ~label:tn.label ()
 
+let styled_ident ~repeating_nograd_idents ~repeating_grad_idents style arr =
+  let n = id arr in
+  match style with
+  | `Name_only -> n
+  | `Name_and_label ->
+      let label = label arr in
+      if String.is_empty label then n else [%string "%{n}_%{label}"]
+  | `Heuristic_ocannl grad_sep -> (
+      let is_grad, ident = no_grad_ident_label arr.label in
+      let opt_grad =
+        match (grad_sep, is_grad) with
+        | `Dot_grad, true -> ".grad"
+        | `Under_grad, true -> "_grad"
+        | (`Dot_grad | `Under_grad), _ -> ""
+      in
+      let n_id = if is_grad then arr.id - 1 else arr.id in
+      let np =
+        ident_prefix (arr.namespace [@label_read "minting a display identifier for the node"])
+      in
+      match ident with
+      | Some ident ->
+          if Hashtbl.mem (if is_grad then repeating_grad_idents else repeating_nograd_idents) ident
+          then [%string "%{np}%{n_id#Int}_%{ident}%{opt_grad}"]
+          else [%string "%{ident}%{opt_grad}"]
+      | None when is_grad -> [%string "%{np}%{n_id#Int}%{opt_grad}"]
+      | None -> n)
+
+let update_code_name tn ident =
+  match tn.code_name with
+  | None -> tn.code_name <- Some ident
+  | Some old_name ->
+      if
+        String.length ident > String.length old_name
+        && not (String.is_prefix ~prefix:(id tn) old_name)
+        || String.is_prefix ~prefix:(id tn) ident
+      then tn.code_name <- Some ident
+
+module Ident_minter = struct
+  type t = {
+    ident_style :
+      [ `Heuristic_ocannl of [ `Dot_grad | `Under_grad ] | `Name_and_label | `Name_only ];
+    reserved_prefixes : string list;
+    reserved : string -> bool;
+    reserve_id_namespace : bool;
+    nograd_idents : (string, Set.M(Int).t) Hashtbl.t;
+    grad_idents : (string, Set.M(Int).t) Hashtbl.t;
+  }
+
+  let create ?(blacklist = []) ?(reserved_prefixes = []) ?(reserved = fun _ -> false)
+      ?(reserve_id_namespace = false) ident_style =
+    let nograd_idents = Hashtbl.create (module String) in
+    let grad_idents = Hashtbl.create (module String) in
+    List.iter blacklist ~f:(fun b_ident ->
+        (* Consider blacklisted items as already seen with a placeholder ID like -1 to avoid
+           clashes. *)
+        Hashtbl.set nograd_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1));
+        Hashtbl.set grad_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1)));
+    { ident_style; reserved_prefixes; reserved; reserve_id_namespace; nograd_idents; grad_idents }
+
+  let visit m tn =
+    let is_grad, ident = no_grad_ident_label tn.label in
+    let idents = if is_grad then m.grad_idents else m.nograd_idents in
+    Option.iter ident ~f:(fun ident ->
+        (* A reserved prefix, or a name [reserved] holds, is seen as a repeat, like a blacklisted
+           name. When [reserve_id_namespace] is set, a label spelled like a name minted from a node
+           id is also reserved (gh-ocannl-2103). *)
+        let is_reserved =
+          m.reserved ident
+          || (m.reserve_id_namespace && in_id_ident_namespace ident)
+          || List.exists m.reserved_prefixes ~f:(fun prefix -> String.is_prefix ident ~prefix)
+        in
+        Hashtbl.update idents ident ~f:(fun old ->
+            let ids = Set.add (Option.value ~default:Utils.no_ints old) tn.uid in
+            if is_reserved then Set.add ids (-1) else ids))
+
+  let finish ?(register = false) m =
+    (* Under the [_grad] separator a gradient of ident [x] is minted [x_grad], which is also what a
+       non-gradient label [x_grad] keeps: such a label is a repeat whenever the code holds a
+       gradient of ident [x] (gh-ocannl-2103). *)
+    (match (m.reserve_id_namespace, m.ident_style) with
+    | true, `Heuristic_ocannl `Under_grad ->
+        Hashtbl.keys m.nograd_idents
+        |> List.iter ~f:(fun ident ->
+            match String.chop_suffix ident ~suffix:"_grad" with
+            | Some base when Hashtbl.mem m.grad_idents base ->
+                Hashtbl.update m.nograd_idents ident ~f:(fun old ->
+                    Set.add (Option.value ~default:Utils.no_ints old) (-1))
+            | _ -> ())
+    | false, _ | true, (`Heuristic_ocannl `Dot_grad | `Name_and_label | `Name_only) -> ());
+    let repeating_nograd_idents =
+      Hashtbl.filter m.nograd_idents ~f:(fun ids -> Set.length ids > 1)
+    in
+    let repeating_grad_idents = Hashtbl.filter m.grad_idents ~f:(fun ids -> Set.length ids > 1) in
+    let mint = styled_ident ~repeating_nograd_idents ~repeating_grad_idents m.ident_style in
+    if register then (fun tn ->
+      let ident = mint tn in
+      update_code_name tn ident;
+      ident)
+    else mint
+end
+
+let default_ident_style = "heuristic"
+
+let get_style ?(arg_name = "ll_ident_style") ?(no_dots = false) () =
+  match Utils.get_global_arg ~arg_name ~default:default_ident_style with
+  | "heuristic" -> `Heuristic_ocannl (if no_dots then `Under_grad else `Dot_grad)
+  | "name_and_label" -> `Name_and_label
+  | "name_only" -> `Name_only
+  | _ ->
+      invalid_arg @@ "Wrong " ^ arg_name ^ ", must be one of: heuristic, name_and_label, name_only"
+
 let checked_size_in_bytes_peek tn =
   Option.bind
     (checked_numel (Lazy.force tn.dims))
@@ -1540,117 +1651,6 @@ let dims_to_string ?(with_axis_numbers = false) arr =
     else "<not-in-yet>"
   in
   Ops.prec_string (Lazy.force arr.storage_prec) ^ " prec " ^ dims_s
-
-let styled_ident ~repeating_nograd_idents ~repeating_grad_idents style arr =
-  let n = id arr in
-  match style with
-  | `Name_only -> n
-  | `Name_and_label ->
-      let label = label arr in
-      if String.is_empty label then n else [%string "%{n}_%{label}"]
-  | `Heuristic_ocannl grad_sep -> (
-      let is_grad, ident = no_grad_ident_label arr.label in
-      let opt_grad =
-        match (grad_sep, is_grad) with
-        | `Dot_grad, true -> ".grad"
-        | `Under_grad, true -> "_grad"
-        | (`Dot_grad | `Under_grad), _ -> ""
-      in
-      let n_id = if is_grad then arr.id - 1 else arr.id in
-      let np =
-        ident_prefix (arr.namespace [@label_read "minting a display identifier for the node"])
-      in
-      match ident with
-      | Some ident ->
-          if Hashtbl.mem (if is_grad then repeating_grad_idents else repeating_nograd_idents) ident
-          then [%string "%{np}%{n_id#Int}_%{ident}%{opt_grad}"]
-          else [%string "%{ident}%{opt_grad}"]
-      | None when is_grad -> [%string "%{np}%{n_id#Int}%{opt_grad}"]
-      | None -> n)
-
-let update_code_name tn ident =
-  match tn.code_name with
-  | None -> tn.code_name <- Some ident
-  | Some old_name ->
-      if
-        String.length ident > String.length old_name
-        && not (String.is_prefix ~prefix:(id tn) old_name)
-        || String.is_prefix ~prefix:(id tn) ident
-      then tn.code_name <- Some ident
-
-module Ident_minter = struct
-  type t = {
-    ident_style :
-      [ `Heuristic_ocannl of [ `Dot_grad | `Under_grad ] | `Name_and_label | `Name_only ];
-    reserved_prefixes : string list;
-    reserved : string -> bool;
-    reserve_id_namespace : bool;
-    nograd_idents : (string, Set.M(Int).t) Hashtbl.t;
-    grad_idents : (string, Set.M(Int).t) Hashtbl.t;
-  }
-
-  let create ?(blacklist = []) ?(reserved_prefixes = []) ?(reserved = fun _ -> false)
-      ?(reserve_id_namespace = false) ident_style =
-    let nograd_idents = Hashtbl.create (module String) in
-    let grad_idents = Hashtbl.create (module String) in
-    List.iter blacklist ~f:(fun b_ident ->
-        (* Consider blacklisted items as already seen with a placeholder ID like -1 to avoid
-           clashes. *)
-        Hashtbl.set nograd_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1));
-        Hashtbl.set grad_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1)));
-    { ident_style; reserved_prefixes; reserved; reserve_id_namespace; nograd_idents; grad_idents }
-
-  let visit m tn =
-    let is_grad, ident = no_grad_ident_label tn.label in
-    let idents = if is_grad then m.grad_idents else m.nograd_idents in
-    Option.iter ident ~f:(fun ident ->
-        (* A reserved prefix, or a name [reserved] holds, is seen as a repeat, like a blacklisted
-           name. When [reserve_id_namespace] is set, a label spelled like a name minted from a node
-           id is also reserved (gh-ocannl-2103). *)
-        let is_reserved =
-          m.reserved ident
-          || (m.reserve_id_namespace && in_id_ident_namespace ident)
-          || List.exists m.reserved_prefixes ~f:(fun prefix -> String.is_prefix ident ~prefix)
-        in
-        Hashtbl.update idents ident ~f:(fun old ->
-            let ids = Set.add (Option.value ~default:Utils.no_ints old) tn.uid in
-            if is_reserved then Set.add ids (-1) else ids))
-
-  let finish ?(register = false) m =
-    (* Under the [_grad] separator a gradient of ident [x] is minted [x_grad], which is also what a
-       non-gradient label [x_grad] keeps: such a label is a repeat whenever the code holds a
-       gradient of ident [x] (gh-ocannl-2103). *)
-    (match (m.reserve_id_namespace, m.ident_style) with
-    | true, `Heuristic_ocannl `Under_grad ->
-        Hashtbl.keys m.nograd_idents
-        |> List.iter ~f:(fun ident ->
-            match String.chop_suffix ident ~suffix:"_grad" with
-            | Some base when Hashtbl.mem m.grad_idents base ->
-                Hashtbl.update m.nograd_idents ident ~f:(fun old ->
-                    Set.add (Option.value ~default:Utils.no_ints old) (-1))
-            | _ -> ())
-    | false, _ | true, (`Heuristic_ocannl `Dot_grad | `Name_and_label | `Name_only) -> ());
-    let repeating_nograd_idents =
-      Hashtbl.filter m.nograd_idents ~f:(fun ids -> Set.length ids > 1)
-    in
-    let repeating_grad_idents = Hashtbl.filter m.grad_idents ~f:(fun ids -> Set.length ids > 1) in
-    let mint = styled_ident ~repeating_nograd_idents ~repeating_grad_idents m.ident_style in
-    if register then (fun tn ->
-      let ident = mint tn in
-      update_code_name tn ident;
-      ident)
-    else mint
-end
-
-let default_ident_style = "heuristic"
-
-let get_style ?(arg_name = "ll_ident_style") ?(no_dots = false) () =
-  match Utils.get_global_arg ~arg_name ~default:default_ident_style with
-  | "heuristic" -> `Heuristic_ocannl (if no_dots then `Under_grad else `Dot_grad)
-  | "name_and_label" -> `Name_and_label
-  | "name_only" -> `Name_only
-  | _ ->
-      invalid_arg @@ "Wrong " ^ arg_name ^ ", must be one of: heuristic, name_and_label, name_only"
 
 let header tn =
   (* Derived from the dims and the storage precision whenever the dims are resolved, the same
