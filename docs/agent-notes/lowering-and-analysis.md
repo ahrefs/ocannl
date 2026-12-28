@@ -54,7 +54,7 @@ files.
   floors stay floors, `a_gated` over-approximates (conservative), and `Cost_model`'s upper walk
   already charges BOTH arms (`sc_split`'s sum, since gh-ocannl-637), flagged approximate because it
   reads no backend (CUDA and Metal short-circuit) (gh-ocannl-1695 pins it in `cost_model_extraction`). The inline fan-in guard's
-  collector (`Low_level.eval_reads_traversal`'s `branches` hook) charges the backend's rendering:
+  collector (`Ll_tracing.eval_reads_traversal`'s `branches` hook) charges the backend's rendering:
   the union of an admitted select's arms where `Backend_intf.charges_select_arm_union` holds, the wider
   arm elsewhere (gh-ocannl-1775; virtualization-and-inlining.md). Two traps for a test of it
   (`test/operations/branchless_select`): clang if-converts `c ? a[i] : b[i]` on base by selecting
@@ -94,9 +94,9 @@ files.
 - **A materialized constant literal's initialization is data, not code** (gh-ocannl-633): at or
   below `limit_constant_fill_size` a `Tensor.ndarray` literal carries an in-kernel `Constant_fill`
   fetch — its inlining recipe — AND registers its values in `Host_inits`. When a lineage's
-  placement materializes the node, `Low_level.hosted_constant_inits_to_link_time` (in
-  `specialize_proc`, right after `simplify_llc`) deletes the in-kernel init writes and flips the
-  traced facts to read-only input, so the node self-initializes at link time exactly like an
+  placement materializes the node, `Ll_analysis.For_low_level.hosted_constant_inits_to_link_time`
+  (called after `simplify_llc` in `Ll_pricing.post_virtualization_pipeline`) deletes the in-kernel
+  init writes and flips the traced facts to read-only input, so the node self-initializes at link time exactly like an
   above-threshold (`Reshape`-backed) literal. Consequences: schedule legality does not depend on
   operand literal size (the straight-line init writes used to fail `validate_parallel`'s coverage
   rule beside hardware-annotated loops); a fresh context can link a routine reading a constant
@@ -488,7 +488,7 @@ files.
   re-check defers the producer in one routine and writes the counter, then reads, in the next. The same placeholder must not
   reach the read-modify-write exemption (gh-ocannl-1244): a read records its statement's write map
   (`a_stmt_write`) only when the two dynamic coordinates agree — both static, or the same axis
-  with an equal runtime value (`Low_level.stmt_write_for_read`) — so a gather inside a fixed-row
+  with an equal runtime value (`Ll_queries.stmt_write_for_read`) — so a gather inside a fixed-row
   `Set`, or a static read inside a scatter, is never exempt. No placement outcome shows that verdict
   today (a gathered table is committed non-virtual at the read, and `decide_placements`
   promotes exemption-dependent writers anyway), so its tests assert `reads_covered_query` itself.
@@ -585,7 +585,7 @@ files.
   (gh-ocannl-1384), which kept every padded conv's step out of the schedule cache;
   `test/operations/padded_conv_cache` pins the walk and the tuned replay, and `Autotune.tune` now
   warns on stderr whenever an incomplete canonical form declines the cache. Since gh-ocannl-1402
-  `Low_level.validate_loop_binders` refuses it loudly at `optimize`'s entry (one binder per symbol
+  `Ll_gates.For_low_level.validate_loop_binders` refuses it loudly at `optimize`'s entry (one binder per symbol
   per routine, no free symbol; `test/operations/loop_binder_lint`), so hand-built IR mints a symbol
   per loop too. The lint is entry-only on purpose: past `optimize`, schedule rewrites emit sibling
   nests sharing symbols by design (the staging transfer nests in `schedule_transforms.ml`), so post-optimize

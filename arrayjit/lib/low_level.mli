@@ -196,7 +196,7 @@ val clear_analysis_cache : unit -> unit
     correctness: entries keyed by stale nodes cannot alias fresh ones ([Tnode.uid] is never reused).
 *)
 
-(* Keep the sealed routine in type errors at its public Low_level path. *)
+(* Redeclare [input_and_output_nodes] so its type errors name [Low_level.sealed_routine]. *)
 val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option
 (** Inputs are the materialized read-only and read-before-write (within the code) non-constant
     non-merge nodes. They are inputs in a broad sense, as they could be recurrent nodes or

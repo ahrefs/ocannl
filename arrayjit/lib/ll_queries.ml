@@ -783,7 +783,8 @@ let rec cond_mentions_index (s : scalar_t) =
   | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:cond_mentions_index s
 
 (* task-73617488: true when [expr] is an embedded loop iterator [k] in either plain or unit-affine
-   form. Shared by [match_one_hot_contribution] and [is_one_hot_selector_assignment]. *)
+   form. Shared by [Ll_one_hot.match_one_hot_cmpeq] and
+   [Ll_tracing.is_one_hot_selector_assignment]. *)
 let is_embedded_range_iterator (k : Indexing.symbol) (expr : scalar_t) : bool =
   match expr with
   | Embed_index (Indexing.Iterator k') -> Indexing.equal_symbol k k'

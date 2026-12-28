@@ -13,8 +13,8 @@ open Ll_scope.For_low_level
 open Ll_cse.For_low_level
 open Ll_zero.For_low_level
 
-(* Count occurrences of [Iterator s] in [idcs], and report whether every occurrence is a plain
-   [Iterator s] (no [Affine]/[Concat] use). Returns [(count, axis_of_last_plain_occurrence)]. *)
+(* Returns [(count, axis, only_plain)]: the number of axes mentioning [s], the last axis with a
+   plain [Iterator s] if any, and whether every mention is plain. *)
 let count_plain_iterator (s : Indexing.symbol) (idcs : Indexing.Index_vec.t) :
     int * int option * bool =
   let count = ref 0 and axis = ref None and only_plain = ref true in

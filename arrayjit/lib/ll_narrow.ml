@@ -454,8 +454,9 @@ let affine_window loops guards d di llsc leaf : t option =
    pure guard filters tuples, so where it sits below its own loops changes neither which tuples run
    nor their order. [Set_dynamic] scatters, [Tile_mma], scans, sibling statements and every other
    leaf are left alone (narrow-float [Set_dynamic] add-scatters are widened by
-   {!widen_narrow_scatters} in {!specialize_proc}). Runs after [rewrite_one_hot_reductions], whose
-   scatter match wants the vocabulary loop innermost as lowered (gh-ocannl-466). *)
+   {!Ll_scatter.widen_narrow_scatters} in {!Low_level.specialize_proc}). Runs after
+   [rewrite_one_hot_reductions], whose scatter match wants the vocabulary loop innermost as lowered
+   (gh-ocannl-466). *)
 let sink_narrow_reduction_loops (llc : t) : t =
   let only_self_reads d di =
     let rec go (s : scalar_t) =

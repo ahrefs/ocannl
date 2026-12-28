@@ -53,12 +53,7 @@ val alias_eligible : sealed_routine -> Tnode.t -> bool
     the replay walk is shared by the queries. *)
 
 val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option
-(** Inputs are the materialized read-only and read-before-write (within the code) non-constant
-    non-merge nodes. They are inputs in a broad sense, as they could be recurrent nodes or
-    parameters. Outputs are all the materialized nodes written-to by the code. The last returned
-    component is the input merge node, if used in the code. Reads entering the code only through a
-    cross-routine inlined computation count: the traced store is completed from the final optimized
-    code (gh-610). *)
+(** See {!Low_level.input_and_output_nodes}. *)
 
 val reads_covered_query :
   ?guards_dominate:bool ->
