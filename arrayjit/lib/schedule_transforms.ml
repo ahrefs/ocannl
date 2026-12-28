@@ -858,16 +858,16 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
         in
         let* jfc = nested ~of_:i j ifc.body in
         let* kfc = nested ~of_:j k jfc.body in
-        let* () =
-          result_list_iter
-            [ { ifc with body = Noop }; { jfc with body = Noop }; { kfc with body = Noop } ]
-            ~f:(fun fc ->
-              if (not (equal_axis_type fc.axis Serial)) || fc.from_ <> 0 then
-                refuse
-                  ("Schedule.Tensorize: loop " ^ Indexing.symbol_ident fc.index
-                 ^ " must be Serial starting at 0")
-              else Ok ())
+        let micro_extent (fc : floop) =
+          if (not (equal_axis_type fc.axis Serial)) || fc.from_ <> 0 then
+            refuse
+              ("Schedule.Tensorize: loop " ^ Indexing.symbol_ident fc.index
+             ^ " must be Serial starting at 0")
+          else require_extent "Tensorize" fc.from_ fc.to_
         in
+        let* m = micro_extent ifc in
+        let* n = micro_extent jfc in
+        let* k_ext = micro_extent kfc in
         let* d_tn, d_idcs, llsc =
           match skim kfc.body with
           | [ Set { tn; idcs; llsc; _ } ] -> Ok (tn, idcs, llsc)
@@ -946,9 +946,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
            with a covering dim: the intrinsic path reads the full padded extent, so out-of-range
            slots must exist and hold the additive identity. *)
         let extent_of s =
-          if Indexing.equal_symbol s i then ifc.to_ + 1
-          else if Indexing.equal_symbol s j then jfc.to_ + 1
-          else kfc.to_ + 1
+          if Indexing.equal_symbol s i then m else if Indexing.equal_symbol s j then n else k_ext
         in
         let validate_padded_operand s (tn, idcs) =
           if not (Indexing.Index_vec.exists idcs ~f:(mentions s)) then Ok ()
@@ -1054,8 +1052,8 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
             to_ = simd_width - 1;
             axis = Workgroup;
             body =
-              tile_mma_of_resolved ~i ~j ~k ~m:(ifc.to_ + 1) ~n:(jfc.to_ + 1) ~k_ext:(kfc.to_ + 1)
-                ~tile ~lane ~d:(d_tn, d_idcs) ~resolved ~fallback:(for_loop ifc);
+              tile_mma_of_resolved ~i ~j ~k ~m ~n ~k_ext ~tile ~lane ~d:(d_tn, d_idcs) ~resolved
+                ~fallback:(for_loop ifc);
           })
   in
   (llc, !out_masks)

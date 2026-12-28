@@ -20129,6 +20129,14 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ ; ocannl-backend: none -- checks the scheduled IR before rendering or execution.
+ (name tensorize_widths)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules tensorize_widths)
+ (libraries base arrayjit.ir arrayjit.verdict ll_test))
+
 ; gh-ocannl-1309: an executed claim about a tensorized routine whose item judges no mma census --
 ; parity alone also passes for a Tile_mma that declined to the scalar fallback (gh-ocannl-1283).
 ; The reader states its closed lists of recognised forms. Same arrangement as ll_test_ratchet.
