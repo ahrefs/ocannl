@@ -7,6 +7,8 @@ and link, and (chdir _build/default (progn (chdir . (run DRIVER ...)) (diff? ...
 for Dune's (pps ...) AST preprocessing. Aliases, bytecode, other preprocess/action
 forms, multiple executable modules and native Windows are outside this subset.
 Executable C stubs already present in the native link command are reused.
+Source paths with a double quote, carriage return or newline refuse because
+an OCaml line directive cannot represent them.
 
 An absent output or existing regular file is published by rename after linking.
 Symlinks, directories, FIFOs, devices, other non-regular destinations and
@@ -192,12 +194,10 @@ def build_probe(root, template, source, out, scratch):
         compile_argv.insert(-1, "-impl")
     else:
         raise Refusal(f"unsupported compile action for {target}: expected one implementation")
-    # PPX corrections and compiler intermediates belong in scratch. Keep the
-    # original source location in diagnostics and in extensions such as [%here].
-    escaped = "".join(chr(b) if 32 <= b < 127 and b not in (34, 92) else f"\\{b:03d}"
-                      for b in os.fsencode(source))
+    # PPX corrections and compiler intermediates belong in scratch. The
+    # lexer copies the bytes between the directive's quotes into the location.
     probe = scratch / "source.ml"
-    probe.write_bytes(f'# 1 "{escaped}"\n'.encode("ascii") + source.read_bytes())
+    probe.write_bytes(b'# 1 "' + os.fsencode(source) + b'"\n' + source.read_bytes())
     if implementation.name.endswith(".pp.ml"):
         original = implementation.with_name(implementation.name[:-len(".pp.ml")] + ".ml")
         probe = preprocess(dune, root, implementation, original, probe, scratch, rules_file)
@@ -229,6 +229,8 @@ def main():
     source = args.src.absolute()
     if not source.is_file():
         raise Refusal(f"source is missing or is not a regular file: {source}")
+    if any(character in str(source) for character in '"\r\n'):
+        raise Refusal(f"source path cannot be represented in an OCaml line directive: {source}")
     out = args.out.parent.resolve(strict=True) / args.out.name
     check_destination(out, root, source)
     # A sibling temporary directory keeps the final rename on the same filesystem.

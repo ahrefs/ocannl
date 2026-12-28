@@ -47,6 +47,10 @@ fixture() {
  (libraries probe_lib)
  (preprocess (pps probe_ppx)))
 (executable
+ (name custom_pp)
+ (modules custom_pp)
+ (preprocess (action (cat %{input-file}))))
+(executable
  (name foreign)
  (modules foreign)
  (foreign_stubs (language c) (names probe_ffi)))
@@ -68,6 +72,7 @@ EOF
   printf 'let value = 10\n' >probe_lib.ml
   printf 'let () = print_int value\n' >plain.ml
   printf 'let () = ()\n' >expanded.ml
+  printf 'let () = ()\n' >custom_pp.ml
   printf 'let () = ()\n' >foreign.ml
   printf '#include <caml/mlvalues.h>\nvalue probe_ffi(value u) { (void)u; return Val_int(42); }\n' >probe_ffi.c
   printf 'let = broken\n' >broken.ml
@@ -132,6 +137,7 @@ harness_leg_run_errexit '2: a library edit is visible to the next probe' leg2
 
 leg3() {
   fixture ppx
+  src="$TMP/"'próba \probe.ml'
   printf 'let () = print_int (Probe_lib.value + [%%probe_constant])\n' >"$src"
   works expanded.exe 42
   works expanded.exe 42
@@ -165,10 +171,16 @@ leg4() {
   refuses absent.exe 'cannot build template absent.exe'
   refuses broken.exe 'cannot build template broken.exe'
   refuses opaque.exe 'unsupported link action'
+  refuses custom_pp.exe 'unsupported preprocessing action'
   refuses multiple.exe 'template has several modules'
   refuses @check 'checkout-relative native Dune executable'
   refuses plain.bc 'checkout-relative native Dune executable'
   refuses plain.exe 'source is missing' "$TMP/missing"
+  for character in '"' $'\r' $'\n'; do
+    bad_source="$TMP/bad${character}source.ml"
+    cp "$src" "$bad_source"
+    refuses plain.exe 'source path cannot be represented in an OCaml line directive' "$bad_source"
+  done
   refuses plain.exe 'output inside the checkout must be Git-ignored' "$src" "$R/unignored"
   [ ! -e "$R/unignored" ]
   refuses plain.exe 'output is inside Dune' "$src" "$R/_build/unowned"
@@ -210,8 +222,9 @@ if [ "$1" = rules ]; then
     previous=$arg
   done
   case "$previous" in
-    */plain.exe) kind=link ;;
+    */expanded.exe) kind=link ;;
     */*.cmx) kind=compile ;;
+    */expanded.pp.ml) kind=preprocessing ;;
     *) kind=other ;;
   esac
   if [ "$kind" = "$PROBE_RULE_KIND" ]; then
@@ -231,16 +244,16 @@ EOF
   chmod +x "$TMP/shim/dune"
   export PATH="$TMP/shim:$PATH" PROBE_REAL_DUNE="$real_dune"
   export PROBE_RULE_KIND PROBE_RULE_MODE
-  for PROBE_RULE_KIND in link compile; do
+  for PROBE_RULE_KIND in link compile preprocessing; do
     PROBE_RULE_MODE=absent
-    refuses plain.exe "expected one $PROBE_RULE_KIND action"
+    refuses expanded.exe "expected one $PROBE_RULE_KIND action"
     grep -qF 'found 0' "$err"
     PROBE_RULE_MODE=duplicate
-    refuses plain.exe "expected one $PROBE_RULE_KIND action"
+    refuses expanded.exe "expected one $PROBE_RULE_KIND action"
     grep -qF 'found 2' "$err"
   done
   [ -z "$(git status --porcelain)" ]
 }
-harness_leg_run_errexit '5: compile and link actions must have exactly one matching target' leg5
+harness_leg_run_errexit '5: compile, link and preprocessing actions each need one matching target' leg5
 
 finish
