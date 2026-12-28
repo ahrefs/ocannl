@@ -450,13 +450,26 @@ picked 4.004584 ms instead of 3.737752 ms at wgrad b256 against 1.0112× spread.
 
   With fill width 32, the widest stable interior interval was 10^12.3 through
   10^13.5 loads/s. Its rounded log midpoint was frozen before the holdout.
-  With width unset, only 10^14.8 through the grid edge at 10^15 passed, short
-  of half a decade. Every copy rate tried (10^10–10^14 B/s) picked the fp8mm
+  With width unset, only 10^14.8 through the grid edge at 10^15 passed. The
+  grid shows 0.2 decades of that interval and leaves its upper end unknown.
+  At 10^15 the term mostly broke ties. Of 143 changes in the printed model
+  order on decided fit-median pairs, 141 separated ties and two reversed
+  strict orders.
+
+  Every copy rate tried (10^10–10^14 B/s) picked the fp8mm
   default at 9.869 ms over 7.511 ms (spread 1.0073×). Its idle bytes were zero
   throughout, so joint idle pricing could not rescue it. Idle alone lost a
   wgrad b8 pair. Barriers (10^9–10^14 thread-barriers/s) lost at wgrad b256.
   Metal disables untuned sketch seeding. Use `BENCH_PICK=1` for missing
   whole-routine picks at qkv and outproj b256, never a per-segment timing.
+  At qkv b256 the 16×32×0 and 32×32×0 simd32 bgrid leaves both scored
+  0.858993 ms in the listing. Compiled `auto` chose the slower 32×32×0.
+  Their respective medians were 0.536923 and 2.668708 ms in the fit,
+  0.573506 and 2.662125 ms in the holdout.
+
+  The separate six-point launch fit gave 2.554649e12 ops/s at 192 threads
+  per core (maximum relative residual 0.133). The ranking comparison kept
+  the shipped 2.21e12 ops/s and 320 threads per core throughout.
 
   Run `gh1253_cells.sh metal` with `RANK_ONLY=1 TIME_REPEATS=7` at the seven
   sites below. CPU work overlapped three holdout sites. All seven repeats of
