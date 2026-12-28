@@ -131,3 +131,11 @@ let%cd changed_kind ~t ~t1 ~projections = v =: t1 ++ "i|j => ij"
 let%cd computed_binary spec ~t ~t1 ~projections = v =: t1 +* spec t1
 let%cd optional f ~t ~t1 ~t2 ~projections = v =: (f ?arg:t2) t1
 let%cd constrained_unknown x ~t ~projections = v =: !.2. *. (x : Tensor.t)
+
+(* Partial application retains an earlier unknown argument. Locally bound names in untouched
+   callbacks cannot stand for the enclosing operation's tensors. *)
+let%cd partial f x c ~t ~projections = v =: ((f x) !.c : Tensor.t)
+let%cd curried f x c ~t ~projections = v =: (f x !.c : Tensor.t)
+let%cd partial_lifted f x ~t ~projections = v =: (f x) 2
+let%cd callback f ~t ~t2 ~projections = v =: f ~map:(fun t1 -> t1) t2
+let%cd callback_case f x ~t ~projections = v =: f ~map:(function Some t1 -> t1 | None -> x) x

@@ -2897,3 +2897,300 @@ let constrained_unknown =
                               })
                          (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
            (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let partial =
+  let open! NTDSL.O in
+    fun f x c ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = ((f x) (!. c) : Tensor.t) in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144?]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let curried =
+  let open! NTDSL.O in
+    fun f x c ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = (f x (!. c) : Tensor.t) in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144?]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let partial_lifted =
+  let open! NTDSL.O in
+    fun f x ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = (f x) (NTDSL.number (Stdlib.Float.of_int 2)) in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144?]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let callback =
+  let open! NTDSL.O in
+    fun f ~t ~t2 ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = f ~map:(fun t1 -> t1) t2 in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims = [|((p.rhs_dims).(1))|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|((p.project_rhs).(1))|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144rhs2]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp
+let callback_case =
+  let open! NTDSL.O in
+    fun f x ~t ~projections ->
+      Stdlib.Option.value
+        (Stdlib.Option.map
+           (fun lhs ->
+              let __cd_rhs1 = f ~map:(function | Some t1 -> t1 | None -> x) x in
+              Ir.Assignments.sequence
+                (let __cd_fwd1 =
+                   if Tensor.is_fwd_root __cd_rhs1
+                   then Tensor.embed_forward_code __cd_rhs1
+                   else Ir.Assignments.empty_comp in
+                 [__cd_fwd1;
+                 Ir.Assignments.to_comp
+                   (Stdlib.Option.fold ~none:Ir.Assignments.Noop
+                      ~some:(fun leaf -> Ir.Assignments.Leaf leaf)
+                      (();
+                       Stdlib.Option.map
+                         (fun rhs ->
+                            Ir.Assignments.Accum_op
+                              {
+                                initialize_neutral = false;
+                                accum = Ir.Ops.Arg2;
+                                lhs;
+                                rhs = (Unop { op = Ir.Ops.Identity; rhs });
+                                projections =
+                                  (lazy
+                                     (let p =
+                                        Stdlib.Lazy.force
+                                          projections.Tensor.projections in
+                                      let open Ir.Indexing in
+                                        {
+                                          components = (p.components);
+                                          extent_syms = (p.extent_syms);
+                                          lhs_dims = (p.lhs_dims);
+                                          rhs_dims =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          project_lhs = (p.project_lhs);
+                                          project_rhs =
+                                            [|([%ocaml.error
+                                                 "ppx_ocannl %cd: insufficient slot filler information at RHS1 (incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed tensor)"])|];
+                                          debug_info =
+                                            {
+                                              (p.debug_info) with
+                                              trace =
+                                                (((Stdlib.String.concat " "
+                                                     ["ppx_cd"; "=:"; "id"]),
+                                                   (Ir.Indexing.unique_debug_id
+                                                      ())) ::
+                                                ((p.debug_info).trace))
+                                            }
+                                        }));
+                                projections_debug =
+                                  (Stdlib.(^)
+                                     projections.Tensor.projections_debug
+                                     " [rhs1\226\134\144?]")
+                              })
+                         (Some (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))))]))
+           (Some (t.Tensor.value))) ~default:Ir.Assignments.empty_comp

@@ -93,6 +93,7 @@ type projections_slot =
   | Scalar
   | Nonslot
   | Undet
+  | Unknown_argument
   | Reindexed
   | Conflicting_slots of projections_slot list
 
@@ -106,7 +107,7 @@ let rec equal_projections_slot a b =
   | Scalar, Scalar
   | Nonslot, Nonslot
   | Reindexed, Reindexed
-  | Undet, Undet ->
+  | (Undet | Unknown_argument), (Undet | Unknown_argument) ->
       true
   | Conflicting_slots a, Conflicting_slots b -> List.equal equal_projections_slot a b
   | _ -> false
@@ -120,7 +121,7 @@ let rec slot_to_string = function
   | Scalar -> "scalar"
   | Nonslot -> "nonslot"
   | Reindexed -> "einsum"
-  | Undet -> "?"
+  | Undet | Unknown_argument -> "?"
   | Conflicting_slots slots -> String.concat ~sep:"/" (List.map slots ~f:slot_to_string)
 
 (** Generate a slot permutation suffix for projections_debug when slots are permuted. Returns empty
@@ -363,7 +364,7 @@ let project_p_slot debug loc (setup : array_setup) =
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: not a valid accumulation/assignment slot filler at %s" debug
-  | Undet ->
+  | Undet | Unknown_argument ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
@@ -384,7 +385,7 @@ let project_p_dims debug loc (setup : array_setup) =
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: not a valid accumulation/assignment slot filler at %s" debug
-  | Undet ->
+  | Undet | Unknown_argument ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
@@ -493,7 +494,8 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
       | RHS1 -> "__cd_rhs1"
       | RHS2 -> "__cd_rhs2"
       | RHS3 -> "__cd_rhs3"
-      | Prod | Scalar | Nonslot | Undet | Reindexed | Conflicting_slots _ -> "__cd_tensor"
+      | Prod | Scalar | Nonslot | Undet | Unknown_argument | Reindexed | Conflicting_slots _ ->
+          "__cd_tensor"
     in
     let name = fresh_ident base in
     let pat = Ast_builder.Default.pvar ~loc name in
@@ -638,6 +640,8 @@ let agreed_slot slots =
   in
   match distinct with
   | _ when List.mem distinct Reindexed ~equal:equal_projections_slot -> Reindexed
+  | [ Undet ] when List.exists flat ~f:(function Unknown_argument -> true | _ -> false) ->
+      Unknown_argument
   | [ single ] -> single
   | [] -> Undet
   | multiple -> Conflicting_slots multiple
@@ -653,10 +657,17 @@ let application_slot ~head args =
   match
     List.filter slots ~f:(function
       | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ | Reindexed -> true
-      | Scalar | Nonslot | Undet -> false)
+      | Scalar | Nonslot | Undet | Unknown_argument -> false)
   with
   | [] ->
-      if List.mem args Undet ~equal:equal_projections_slot then Undet
+      (* [(f x) y] has the same arguments as [f x y]. Only the helper itself can be ignored when a
+         partial application becomes the next call's head. *)
+      let unknown =
+        match head with
+        | Unknown_argument -> true
+        | _ -> List.mem args Undet ~equal:equal_projections_slot
+      in
+      if unknown then Unknown_argument
       else if List.mem slots Scalar ~equal:equal_projections_slot then Scalar
       else Undet
   | named -> agreed_slot named
@@ -687,7 +698,7 @@ let einsum_slot spec slots =
               match List.zip operands slots with
               | Ok pairs
                 when List.for_all pairs ~f:(function
-                       | _, (Undet | Nonslot) -> true
+                       | _, (Undet | Unknown_argument | Nonslot) -> true
                        | _, Scalar when not (equal_projections_slot slot Scalar) -> true
                        | axes, _ -> same_axes axes result) ->
                   slot
@@ -714,11 +725,16 @@ let call_slot expr ~head args =
 
 (* Do not translate held-back arguments, even speculatively: translation can register bindings and
    would give plain OCaml numbers and lists tensor semantics. *)
-let rec as_written_slot ~identifier expr =
-  let read = as_written_slot ~identifier in
-  let cases cs = agreed_slot (List.map cs ~f:(fun c -> read c.pc_rhs)) in
+let rec as_written_slot ~identifier ~bound expr =
+  let read = as_written_slot ~identifier ~bound in
+  let bind bound pat = Set.union bound (collect_pat_idents pat) in
+  let cases bound cs =
+    agreed_slot
+      (List.map cs ~f:(fun c -> as_written_slot ~identifier ~bound:(bind bound c.pc_lhs) c.pc_rhs))
+  in
   match expr with
-  | { pexp_desc = Pexp_ident _; _ } -> identifier expr
+  | { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } ->
+      if Set.mem bound name then Undet else identifier expr
   | [%expr !.[%e? _]] | [%expr !..[%e? _]] -> Scalar
   | [%expr [%e? x] **. [%e? _]]
   | [%expr [%e? x].value]
@@ -735,13 +751,19 @@ let rec as_written_slot ~identifier expr =
       match expr.pexp_desc with
       | Pexp_apply (fn, args) ->
           call_slot expr ~head:(read fn) (List.map args ~f:(fun (l, a) -> (l, read a)))
-      | Pexp_constraint (x, _)
-      | Pexp_open (_, x)
-      | Pexp_letmodule (_, _, x)
-      | Pexp_function (_, _, Pfunction_body x) ->
-          read x
+      | Pexp_constraint (x, _) | Pexp_open (_, x) | Pexp_letmodule (_, _, x) -> read x
+      | Pexp_function (params, _, body) -> (
+          let bound =
+            List.fold params ~init:bound ~f:(fun bound p ->
+                match p.pparam_desc with
+                | Pparam_val (_, _, pat) -> bind bound pat
+                | Pparam_newtype _ -> bound)
+          in
+          match body with
+          | Pfunction_body x -> as_written_slot ~identifier ~bound x
+          | Pfunction_cases (cs, _, _) -> cases bound cs)
       | Pexp_ifthenelse (_, a, Some b) -> agreed_slot [ read a; read b ]
-      | Pexp_match (_, cs) | Pexp_function (_, _, Pfunction_cases (cs, _, _)) -> cases cs
+      | Pexp_match (_, cs) -> cases bound cs
       | Pexp_constant _ | Pexp_construct _ | Pexp_variant _ | Pexp_array _ -> Nonslot
       | _ -> Undet)
 
@@ -2170,10 +2192,9 @@ let translate ?ident_label (expr : expression) : result =
         (* A named einsum form's literal spec reads identifiers as an operator's does, here and in
            the application arms above (gh-ocannl-2060). *)
         let slot =
-          as_written_slot expr ~identifier:(fun id ->
-              match id.pexp_desc with
-              | Pexp_ident { txt = Lident _; _ } -> (loop ~proj_in_scope id).slot
-              | _ -> Undet)
+          as_written_slot expr
+            ~bound:(Set.empty (module String))
+            ~identifier:(fun id -> (loop ~proj_in_scope id).slot)
         in
         { default_result with typ = Unknown; slot; expr = substitute_named_form_spec expr }
   in
