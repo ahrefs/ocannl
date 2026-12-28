@@ -265,10 +265,10 @@ let () =
      discrete RDNA wave32 HIP (gh-ocannl-2280), since gh-ocannl-2279 its ranking prices the direct
      global operand reads beside the staged copies ([seeded_ranker]'s [~price_direct_loads:true]),
      and the chain's seeded plan seeds both of its products; with that pricing reverted it seeds
-     neither (rog). Unified HIP (minix) publishes no staged-copy rate (hip_backend.ml's
-     [staged_copy_rate = None]), so its gate seeds both products under its own calibration. HIP's
-     control is [seeded_ranker] declining every sketch, which fails this claim alone on both boxes
-     (the readings: gh-ocannl-2306's comments, staging#2196). The claim above passes on one anchored
+     neither (rog). Unified HIP (minix) prices shared loads only in leaf ranking. With no copy rate,
+     reverting direct-load pricing cannot change its gate (gh-ocannl-2351). HIP's control is
+     [seeded_ranker] declining every sketch, which fails this claim alone on both boxes (the
+     readings: gh-ocannl-2306's comments, staging#2196). The claim above passes on one anchored
      segment; this one holds the count, which decides the default the GPU searches of the
      F_sketch/F_swap readers run (staging#2134). The CUDA stand-in below seeds both products under
      either score, so only a device run reads it; the stderr line names the gate resolved here. *)

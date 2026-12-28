@@ -2,13 +2,12 @@
    non-RDNA, and live HIP hosts.
 
    On a mixed integrated+discrete RDNA wave32 host, [not all_integrated] is true while
-   [all_discrete] is false. Gating [shared_load_rate] and [fill_lane_width] on [all_discrete]
-   (matching [staged_copy_rate] and [staged_idle_rate]) ensures an integrated GPU on a mixed host is
-   never scored with discrete register-reuse or lane-width rates. Because no fleet machine has both
-   an integrated and a discrete AMD GPU, the fixture claims exercise the production
-   [Ir.Hip_limits.ranking_rates] selector directly, while the HIP-gated leg verifies that a live HIP
-   host's [Context.hardware_limits] agrees with [Ir.Hip_limits.ranking_rates] on its
-   [Context.static_properties] device list. *)
+   [all_discrete] is false. Requiring a uniform memory class for [shared_load_rate] keeps either
+   class’s register-reuse fit off mixed hosts. Only discrete RDNA wave32 also publishes
+   [fill_lane_width]. Because no fleet machine has both an integrated and a discrete AMD GPU, the
+   fixture claims exercise the production [Ir.Hip_limits.ranking_rates] selector directly, while the
+   HIP-gated leg verifies that a live HIP host's [Context.hardware_limits] agrees with
+   [Ir.Hip_limits.ranking_rates] on its [Context.static_properties] device list. *)
 
 open Base
 open Verdict.Claims
@@ -31,7 +30,7 @@ let expected_unified_rdna3 =
     workgroup_capacity = Some 131072;
     copy_rate = None;
     idle_rate = None;
-    shared_rate = None;
+    shared_rate = Some 7.9e13;
     lane_width = None;
     sync_rate = None;
   }
@@ -69,8 +68,12 @@ let () =
   let unified = HL.ranking_rates ~wave:32 [| unified_rdna3 |] in
   p
     "unified RDNA3 wave32 (minix-like) selects unified base rates, transaction_rate, LDS capacity, \
-     and leaves discrete staging and register-reuse rates unset"
+     and shared_load_rate without a lane width or staging rates"
     (HL.equal_ranking_rates unified expected_unified_rdna3);
+
+  let integrated_wave64 = { unified_rdna3 with warp_size = 64 } in
+  p "unified wave64 leaves the wave32 register-reuse rate unset"
+    (Option.is_none (HL.ranking_rates ~wave:64 [| integrated_wave64 |]).shared_rate);
 
   let discrete = HL.ranking_rates ~wave:32 [| discrete_rdna3 |] in
   p

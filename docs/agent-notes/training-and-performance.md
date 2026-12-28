@@ -397,6 +397,49 @@ files.
   operand-load count orders that top pair wrongly, so pricing all of it is not the staging term
   either; pricing its device-gather part is (gh-ocannl-1495, above).
 
+- **Unified HIP after partitioned copies** (gh-ocannl-2351, gh-ocannl-2574).
+  On minix-amd-linux (gfx1151, unified memory, wave32), the exclusive calibration at
+  `a4e3ec139bca24607b41367fcf53128f9a0283aa` gave 4.164461e12 scalar ops/s over eight
+  extents. The same four desktop clients were visible at open and close (gnome-shell,
+  Xwayland, mutter-x11-frames and ibus-x11). The largest relative residual was 0.387 (limit 0.10).
+  The launch sweep gave 512 threads/MP with residual 0.172. Keep 2.8e12 and 384.
+  Issue alone at 4.2e12 left the pair counts below unchanged but changed the compiled
+  fp8mm choice.
+
+  Fit only `shared_load_rate` on integrated RDNA wave32. With the transaction rate
+  fixed at 1e11, all seven grid points from 10^13.6 through 10^14.2 shared loads/s
+  gave identical agreement counts and admitted picks. The rounded log midpoint is
+  7.9e13. One step lower lost a decided fp8mm pair against the old rates. One step
+  higher lost two correct pairs at each wgrad against the plateau. This weight ranks
+  excess loads beyond 4x4 register reuse.
+  Leave `fill_lane_width` unset. At this rate 64 lanes beat 32 at qkv b8 (91 vs 88
+  median pairs) but lost at b256 (104 vs 113). The transaction group stays wave32.
+
+  Both samples used seven repeats per site with `gh1253_cells.sh hip` in ranking-only
+  mode. The table compares old and fitted rates on the same rows, counting model ties
+  wrong for pairs separated by more than 10%. Each sample joined 136 candidates.
+  For fp8mm use the transaction-enabled listing without charging the term twice.
+  The transaction-off listing names seed `8396df18` while the stock cell timed `cdae2b28`.
+
+  | minix-amd-linux, gfx1151 unified HIP, fill_lane_width unset | Fit median | Fit fastest | Holdout median | Holdout fastest |
+  |---|---:|---:|---:|---:|
+  | wgrad b8 | 5→9/11 | 5→9/11 | 5→9/12 | 5→9/11 |
+  | wgrad b256 | 4→10/10 | 4→10/11 | 4→10/10 | 4→10/10 |
+  | qkv b8 | 66→88/127 | 66→88/127 | 66→88/128 | 66→88/128 |
+  | qkv b256 | 90→113/142 | 88→111/141 | 90→113/142 | 89→110/137 |
+  | outproj b8 | 438→455/716 | 441→459/718 | 438→456/719 | 441→459/720 |
+  | outproj b256 | 467→490/733 | 469→492/738 | 468→491/734 | 469→492/737 |
+  | fp8mm | 5→5/7 | 5→5/7 | 5→5/7 | 5→5/7 |
+
+Both outproj admitted argmins moved from 32x32x16/2x2 to 64x64x8/4x4 bgrid.
+This did not change the compiled `auto` choices, so there is no speedup claim.
+At qkv b256 the 64x64x8/4x4 bgrid coal-n leaf still ties its 32x32x8/4x4 twin
+at 1.533917 ms in the model despite running faster in both samples (median
+1.144487 vs 1.421362 ms and 1.161263 vs 1.436592 ms). Neither incurs excess
+shared loads. The copy/idle and barrier sweeps found no stable interior half-decade
+for every fitted rate. For example, 5e11 B/s copy alone fixed the qkv order but
+picked 4.004584 ms instead of 3.737752 ms at wgrad b256 against 1.0112× spread.
+
 - **CUDA joint refit after partitioned copies** (gh-ocannl-2574, 2026-12-23, rog-nv RTX 5070
   Ti Laptop, discrete, `346e40179f97216f93bcdd45467026879d954f55`). The eight-point 512²
   fitting sweep gave 8.193e12 ops/s (max relative residual 0.048) with the same 256 threads/SM.
@@ -711,10 +754,9 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
 
 - **Reading the register-reuse fit (gh-ocannl-2262).** The `kernels` line's `shl=` lists the
   excess whether or not a rate priced it, so one listing re-scores at any rate, but the lane
-  width moves the fill and needs a listing per width (`FILL_LANE_WIDTH=W`). The shared-load
-  rate and fill lane width are both `None` on unified HIP, mixed integrated+discrete HIP hosts
-  (gh-ocannl-2532, gated on `all_discrete` in `Hip_limits.ranking_rates`), and Metal, where
-  this fit is unmeasured.
+  width moves the fill and needs a listing per width (`FILL_LANE_WIDTH=W`). Unified RDNA wave32
+  HIP uses the shared-load rate alone (gh-ocannl-2351 above). Mixed integrated+discrete
+  HIP hosts and Metal keep both terms unset.
   Residuals: rog's 16-thread blocks measure 0.49-0.52 against 0.59 on `outproj`/`qkv`, and
   0.86 on `wgrad_b8`. The per-multiprocessor resident-block cap is NOT the cause (gh-ocannl-2350,
   exclusive rog RTX 5070 Ti sm_120 window, `max_blocks_per_mp = 24`, `max_threads_per_mp = 1536`):
