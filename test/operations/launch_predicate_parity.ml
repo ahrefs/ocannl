@@ -264,18 +264,24 @@ let () =
      x h = 8 onto [.z]. The [.y] leg uses the serial-batch seed and the [.z] leg the twin, because
      one [max_grid_yz] field caps both grid dimensions — on the twin, a cap below the row-block
      count would also refuse the fold, and the claim could not say which row fired. *)
-  let blocktile ~batch_grid =
+  let blocktile tile ~batch_grid =
     List.find_exn (seeds BI.no_hardware_limits) ~f:(fun q ->
         q.Autotune.sk_gpu && (not q.Autotune.sk_mma) && (not q.Autotune.sk_epilogue)
-        && q.Autotune.sk_bm = 32 && q.Autotune.sk_tm = 4 && q.Autotune.sk_bk = 8
+        && q.Autotune.sk_bm = tile && q.Autotune.sk_bn = tile && q.Autotune.sk_tm = 4
+        && q.Autotune.sk_bk = 8
         && Bool.equal q.Autotune.sk_batch_grid batch_grid)
   in
-  let serial_seed = blocktile ~batch_grid:false and twin_seed = blocktile ~batch_grid:true in
+  let serial_seed = blocktile 32 ~batch_grid:false and twin_seed = blocktile 32 ~batch_grid:true in
+  (* A one-column grid would make the rejecting cap zero, which even a constant-one prediction would
+     exceed. *)
+  let x_seed = blocktile 16 ~batch_grid:false in
   let applied q =
     Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)) opt
   in
   let sdims = LL.launch_dims (applied serial_seed).LL.llc in
   let tdims = LL.launch_dims (applied twin_seed).LL.llc in
+  let gx = (LL.launch_dims (applied x_seed).LL.llc).grid.(0) in
+  p "parity premise: the x seed spans multiple column blocks" (gx > 1);
   p
     "parity premise: the reference seed launches 8 x 8 workgroups over a .y grid of 2, its twin \
      folding 8 onto .z"
@@ -334,8 +340,7 @@ let () =
   parity ~what:"seed .y workgroup extent" ~resource:SO.Workgroup_y_extent ~seed:serial_seed
     ~at:(wg_caps (1024, 8, 1024))
     ~over:(wg_caps (1024, 7, 1024));
-  let gx = sdims.LL.grid.(0) in
-  parity ~what:"seed .x grid extent" ~resource:SO.Grid_x_extent ~seed:serial_seed ~at:(x_cap gx)
+  parity ~what:"seed .x grid extent" ~resource:SO.Grid_x_extent ~seed:x_seed ~at:(x_cap gx)
     ~over:(x_cap (gx - 1));
   parity ~what:"seed .y work items" ~resource:SO.Grid_y_extent ~seed:serial_seed ~at:(items_cap 16)
     ~over:(items_cap 15);

@@ -583,13 +583,9 @@ let matmul_batch_loops (site : matmul_site) : (Idx.symbol * int) list = site.m_b
    (the [.z] fold's), which is how the other four dimensions could only be learned one wasted
    compile at a time. *)
 
-(* CUDA/HIP cap [gridDim.y] and [gridDim.z] at 65535 ([gridDim.x] alone is 2^31-scale; Metal is
-   larger still, and advertises no cap). The authoritative per-backend cap is
-   [hardware_limits.max_grid_yz]; this constant is the conservative fallback where a backend
-   advertises none, so seeding stays deterministic across machines instead of proposing candidates
-   that only the 16-bit backends would refuse. It saturates the record ([seeding_limits]) rather
-   than a single dimension: the two grid dimensions share the one field, so a fallback applied to
-   one and not the other would be the very asymmetry this section removes. *)
+(* Seeding uses [hardware_limits.max_grid_yz] when advertised. The fallback for both dimensions is
+   CUDA's cap, at or below the HIP caps seen so far. The [.x] and per-axis work-item limits pass
+   through unchanged, including when absent. *)
 let max_grid_fold_extent = 65535
 
 (* The limits a SEED is judged against: the backend's own, with an unadvertised grid cap saturated
