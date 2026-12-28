@@ -95,6 +95,10 @@ include module type of struct
   end
   with module For_low_level := Ll_analysis.For_low_level
 
+include module type of struct
+  include Ll_scatter
+end
+
 module Canonical_render = Canonical_render
 
 val fused_accumulation : d:Tnode.t -> di:Indexing.Index_vec.t -> scalar_t -> scalar_t option
@@ -110,10 +114,6 @@ val fuse_tile_fallback : d:Tnode.t -> t -> t
     ([C_syntax_config.compiler_contraction_off], gh-ocannl-1457). [Schedule.Tensorize] leaves the
     fallback in the form the contraction licence left it, so under a contraction-off compile the
     tile and its fallback compute the serial loop's two roundings. *)
-
-val scatter_accum_namespace : string
-(** gh-ocannl-2444: the namespace of the widened accumulator buffers {!widen_narrow_scatters} mints
-    for narrow-float [Set_dynamic] add-scatters. *)
 
 val recompute_pricer :
   (static_indices:Indexing.static_symbol list ->
@@ -254,21 +254,6 @@ val clear_analysis_cache : unit -> unit
     ([Tensor.unsafe_reinitialize]) clear it to release the nodes promptly. Never needed for
     correctness: entries keyed by stale nodes cannot alias fresh ones ([Tnode.uid] is never reused).
 *)
-
-val widen_narrow_scatters :
-  accum_prec:(Ops.prec -> Ops.prec) ->
-  ?static_indices:Indexing.static_symbol list ->
-  Tnode.Placements.open_ ->
-  traced_store ->
-  t ->
-  t * traced_store
-(** gh-ocannl-2444: accumulates an eligible multi-hit [Half_prec]/[Bfloat16_prec] [Set_dynamic]
-    add-scatter into an [accum_prec] buffer (memoized weakly per target and precision in
-    {!scatter_accum_namespace}, declared [On_device] and registered in the returned
-    {!type-traced_store}), bracketed by an exact widening load and one narrowing store-back, so the
-    target rounds once. Called by {!specialize_proc} directly after {!post_virtualization_pipeline};
-    exposed for direct testing. Which statements qualify (the fail-closed allowlist) is the comment
-    at the implementation. *)
 
 (* Keep the sealed routine in type errors at its public Low_level path. *)
 val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option

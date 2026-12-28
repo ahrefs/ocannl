@@ -155,6 +155,7 @@
   ll_virtualize
   ll_placement
   ll_analysis
+  ll_scatter
   low_level
   lowered_nests
   rewrite_kit
