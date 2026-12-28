@@ -745,6 +745,7 @@ let () =
         | exception Row.Shape_error (msg, trace) -> Some (Shape.error_to_string_hum msg trace)
         | () -> None
       in
+      (* The trace can name tensors even when the header uses unnamed draws. *)
       let header =
         Option.map rendered ~f:(fun text ->
             match String.lsplit2 text ~on:'\n' with Some (header, _) -> header | None -> text)
