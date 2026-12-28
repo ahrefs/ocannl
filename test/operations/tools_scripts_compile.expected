@@ -8,6 +8,7 @@ Perl programs compiled:
   tools/sweep-streaks.pl
 Python programs compiled:
   tools/action-durations.py
+  tools/build-scratch-probe.py
   tools/ci-shard-check-gap.py
   tools/ci-shard-merge-weights.py
   tools/ci-shard-shard.py

@@ -201,6 +201,11 @@ tools/test-affected-tests-sources.sh	tools/dune-sexp.pl
 tools/test-affected-tests-sources.sh	tools/opam-env.sh
 tools/test-affected-tests-sources.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-sources.sh	tools/test-affected-tests-sources.sh
+tools/test-build-scratch-probe.sh	scripts/harness-support.sh
+tools/test-build-scratch-probe.sh	tools/build-scratch-probe.py
+tools/test-build-scratch-probe.sh	tools/dune_sexp.py
+tools/test-build-scratch-probe.sh	tools/opam-env.sh
+tools/test-build-scratch-probe.sh	tools/test-build-scratch-probe.sh
 tools/test-ci-durations.sh	scripts/harness-support.sh
 tools/test-ci-durations.sh	tools/ci-durations.sh
 tools/test-ci-durations.sh	tools/ci-timing.py

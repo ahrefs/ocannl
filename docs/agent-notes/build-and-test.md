@@ -8606,6 +8606,14 @@ box.
 
 ## Test support and placement
 
+- Use `tools/build-scratch-probe.py --template TEST.exe --src probe.ml --out BIN` from the
+  checkout to build a scratch program with a test's libraries, flags and PPX driver
+  (gh-ocannl-3114). It builds the template to refresh its dependencies and obtains the
+  single-module native actions by target from `dune rules`, including when Dune has
+  cached the build. Choose an output outside the checkout or a Git-ignored path outside
+  `_build`. Set `OCANNL_BACKEND` when running outside the test directory because its
+  `ocannl_config` is unavailable there.
+
 - Find a tensor by name in tests through `Test_utils.Node_lookup`, never `Ir.Tnode.debug_name`
   (gh-ocannl-2846). The debug name becomes the node's code name once the emitter has minted one
   (see `Tnode.debug_name` for the current contract): a label that two nodes of one routine share
