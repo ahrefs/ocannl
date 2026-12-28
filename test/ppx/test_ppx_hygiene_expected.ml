@@ -842,3 +842,92 @@ let () =
          p
            "%op concat-with-captures component temporary avoids tensor param __op_component1 in result label"
            capture_ok)))))))
+let add_size =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["add_size"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (TDSL.O.(!..) (let open Int in n + 1))
+let () =
+  Tensor.unsafe_reinitialize ();
+  (let out = add_size ~n:3 (mk_val 7.0) in
+   let ctx = Train.forward_once (Context.cpu ()) out in
+   p "%op embeds Int.(n + 1) with a labelled integer (7 + 4 = 11)"
+     (Float.equal (Context.get_value ctx out.Tensor.value [|0|]) 11.0))
+let scalar n () = n
+let float_of_int = Stdlib.float_of_int
+let _embedded =
+  let open! TDSL.O in
+    fun ~i ~s ~bits ~e x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_embedded"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        ((+) ?label:None
+           ((+) ?label:None
+              (TDSL.O.( **. ) ?label:None x (let open Stdlib in e *. e))
+              (TDSL.O.(!..) (let open Stdlib in i + i)))
+           (TDSL.O.(!.) (let open Stdlib in s *. s)))
+        ((!%) ?label:None
+           (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+              (fun () -> scalar (let open Int64 in bits + bits) ())))
+let keep _ () x = x
+let _scalars =
+  let open! TDSL.O in
+    fun ~a ~b ~c ~i ~s x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_scalars"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+           (fun () ->
+              keep
+                ((Float.of_int (let open Stdlib in a + a)),
+                  (float_of_int (let open Stdlib in b + b)),
+                  (Int.to_float (let open Stdlib in c + c)),
+                  (let open Int in i + i), (let open Float in s + s)) () x))
+        x
+module Extra = struct let add = TDSL.O.add end
+let _operands =
+  let open! TDSL.O in
+    let __ocannl_body ~x ~label =
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_operands"];
+                            (x.Tensor.value).Ir.Tnode.label;
+                            (label.Tensor.value).Ir.Tnode.label]))
+        (TDSL.O.(!..) (List.length x.Tensor.children))
+        (TDSL.O.( **. ) ?label:None
+           (let open Extra in add ?label:None x label)
+           (Stdlib.Float.of_int 2)) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"_operands" ~arity:2
+        (function
+         | x::label::[] -> __ocannl_body ~x ~label
+         | _ -> assert false) in
+    fun ~x ~label ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x; label]
+        (fun () -> __ocannl_body ~x ~label)
+let _mixed =
+  let open! TDSL.O in
+    let __ocannl_body ~label ~y x =
+      where
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_mixed"];
+                          (label.Tensor.value).Ir.Tnode.label;
+                          (y.Tensor.value).Ir.Tnode.label;
+                          (x.Tensor.value).Ir.Tnode.label]))
+        (let open Int in
+           relu ?label:None (mul ?label:None label (TDSL.O.(!..) (1 + 1))))
+        (let open Float in div ?label:None y (TDSL.O.(!.) (1.0 + 1.0))) x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"_mixed" ~arity:3
+        (function
+         | label::y::x::[] -> __ocannl_body ~label ~y x
+         | _ -> assert false) in
+    fun ~label ~y x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [label; y; x]
+        (fun () -> __ocannl_body ~label ~y x)

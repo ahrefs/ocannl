@@ -341,3 +341,48 @@ let () =
     "%op concat-with-captures component temporary avoids tensor param __op_component1 in result \
      label"
     capture_ok
+
+(* Arithmetic in an embedded integer must not add [n] to the scheme or result label. *)
+let%op add_size ~n x = x + !..Int.(n + 1)
+
+let () =
+  Tensor.unsafe_reinitialize ();
+  let out = add_size ~n:3 (mk_val 7.0) in
+  let ctx = Train.forward_once (Context.cpu ()) out in
+  p "%op embeds Int.(n + 1) with a labelled integer (7 + 4 = 11)"
+    (Float.equal (Context.get_value ctx out.Tensor.value [| 0 |]) 11.0)
+
+(* A call's arguments before [()] stay ordinary OCaml, including under the generic [!%] translation
+   which would otherwise pass [?label] to [Int64.( + )]. *)
+let scalar n () = n
+let float_of_int = Stdlib.float_of_int
+
+(* Exercise each scalar position independently of the [Int]/[Float] open exemption. *)
+let%op _embedded ~i ~s ~bits ~e x =
+  (x **. Stdlib.(e *. e))
+  + !..Stdlib.(i + i)
+  + !.Stdlib.(s *. s)
+  + !%(scalar Int64.(bits + bits) ())
+
+(* No embedding around the conversions and opens. Each false positive would read a tensor label. *)
+let keep _ () x = x
+
+let%op _scalars ~a ~b ~c ~i ~s x =
+  keep
+    ( Float.of_int Stdlib.(a + a),
+      float_of_int Stdlib.(b + b),
+      Int.to_float Stdlib.(c + c),
+      Int.(i + i),
+      Float.(s + s) )
+    () x
+  + x
+
+module Extra = struct
+  let add = TDSL.O.add
+end
+
+(* [x] occurs inside the embedding too. Both it and [label] still belong to the scheme. *)
+let%op _operands ~x ~label = !..(List.length x.Tensor.children) + (Extra.(add x label) **. 2)
+
+(* Base.Int and Base.Float leave the DSL's [mul] and [div] in scope. *)
+let%op _mixed ~label ~y x = where Int.(relu (mul label !..(1 + 1))) Float.(div y !.(1.0 + 1.0)) x

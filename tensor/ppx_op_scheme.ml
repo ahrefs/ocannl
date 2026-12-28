@@ -13,7 +13,9 @@ open Ppx_shared
    annotated [(x : Tensor.t option)] -- labelled, optional ([?(x : Tensor.t option)]) or not -- an
    option-valued tensor (gh-ocannl-1792), whose presence patterns get one scheme each; - an
    unannotated labelled [~x] (no default) is a tensor only with evidence: it occurs directly as an
-   operand of a tensor operation below, and its name is never rebound in the body; - other optional
+   operand of a tensor operation below, and its name is never rebound in the body. Uses inside [!.],
+   [!..], [!%], a [**.] exponent or an [int_to_float_conversions] argument supply no evidence, nor
+   does arithmetic shadowed by an [Int] or [Float] open (see [scalar_under_open]); - other optional
    and defaulted parameters, and any other pattern, are not. A function with any other parameter
    stays unschemed, its expansion unchanged. A wrong classification -- an unlabelled non-tensor
    parameter, a shadowed operator -- is a compile error, which [[@@ocannl.no_scheme]] escapes; an
@@ -86,22 +88,42 @@ let first_operand_ops =
 let is_ident name (e : expression) =
   match e.pexp_desc with Pexp_ident { txt = Lident n; _ } -> String.equal n name | _ -> false
 
-(* Whether [name] occurs in [body] directly as a tensor operand (outside [%oc]). *)
+(* The integer-to-float conversions, spelled exactly: their argument is an integer. *)
+let int_to_float_conversions = [ "Float.of_int"; "float_of_int"; "Int.to_float" ]
+
+(* Read bare [Int] and [Float] as Base's numeric opens, as in [Int.(n + 1)]. The PPX cannot resolve
+   modules. Discounting Stdlib-only names too would hide DSL calls such as [mul y x] under [open
+   Base] and [let open Int]. Other opens can supply tensor operators themselves. *)
+let scalar_under_open opened op =
+  match (opened, op) with
+  | Some (Lident ("Int" | "Float")), ("+" | "-" | "*" | "neg")
+  | Some (Lident "Float"), ("add" | "sub" | "exp" | "log" | "log2" | "sin" | "cos" | "sqrt" | "tanh")
+    ->
+      true
+  | _ -> false
+
+(* Evidence is local to an occurrence. Skipping a scalar argument must leave other uses of the same
+   parameter visible. *)
 let tensor_operand_evidence name body =
   let found = ref false in
   let visitor =
-    object
+    object (self)
       inherit Ast_traverse.iter as super
+      val opened = None
 
       method! expression e =
         match e.pexp_desc with
         | Pexp_extension ({ txt = "oc"; _ }, _) -> ()
-        | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident op; _ }; _ }, args) ->
-            let positional =
-              List.filter_map args ~f:(function Nolabel, a -> Some a | _ -> None)
+        | Pexp_open ({ popen_expr = { pmod_desc = Pmod_ident path; _ }; _ }, body) ->
+            {<opened = Some path.txt>}#expression body
+        | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; _ }; _ }, args) ->
+            let op = match fn with Lident op -> op | _ -> Longident.name fn in
+            let positional, labelled =
+              List.partition_map args ~f:(function Nolabel, a -> First a | _, a -> Second a)
             in
             let operands =
-              if Hash_set.mem tensor_operand_ops op then positional
+              if Hash_set.mem tensor_operand_ops op && not (scalar_under_open opened op) then
+                positional
               else if Hash_set.mem first_operand_ops op then List.take positional 1
               else []
             in
@@ -115,15 +137,20 @@ let tensor_operand_evidence name body =
                   | _ -> [ a ])
             in
             if List.exists operands ~f:(is_ident name) then found := true;
-            super#expression e
+            let nested =
+              match (op, positional) with
+              | ("!." | "!.." | "!%"), _ :: rest -> rest
+              | "**.", base :: _ :: rest -> base :: rest
+              | _, _ :: rest when List.mem int_to_float_conversions op ~equal:String.equal -> rest
+              | _ -> positional
+            in
+            List.iter nested ~f:self#expression;
+            List.iter labelled ~f:self#expression
         | _ -> super#expression e
     end
   in
   visitor#expression body;
   !found
-
-(* The integer-to-float conversions, spelled exactly: their argument is an integer. *)
-let int_to_float_conversions = [ "Float.of_int"; "float_of_int"; "Int.to_float" ]
 
 (* Why [name] cannot be a tensor, when [body] uses it directly as an integer or a float (outside
    [%oc]): a stride or dilation of a literal einsum spec, of an operator (gh-ocannl-1987) or of a
