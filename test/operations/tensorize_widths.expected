@@ -1,0 +1,10 @@
+plain tile retains m, n and k: true
+i padded tile retains m, n and k: true
+i plain refuses overflowing width: true
+i padded refuses overflowing width: true
+j padded tile retains m, n and k: true
+j plain refuses overflowing width: true
+j padded refuses overflowing width: true
+k padded tile retains m, n and k: true
+k plain refuses overflowing width: true
+k padded refuses overflowing width: true
