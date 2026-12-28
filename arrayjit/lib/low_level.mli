@@ -90,6 +90,11 @@ include module type of struct
   end
   with module For_low_level := Ll_placement.For_low_level
 
+include module type of struct
+    include Ll_analysis
+  end
+  with module For_low_level := Ll_analysis.For_low_level
+
 module Canonical_render = Canonical_render
 
 val fused_accumulation : d:Tnode.t -> di:Indexing.Index_vec.t -> scalar_t -> scalar_t option
@@ -173,9 +178,6 @@ val instantiate_at_synthetic_read :
     Side-effect free: nothing is committed, and the symbols and scope ids it mints are negative,
     never from the counters generated code is numbered by. [Error] carries the inliner's rejection
     code (or the pipeline's message) where the read cannot be served. *)
-
-val operand_read_precisions : _ optimized_over -> Ops.prec list
-(** Storage and rounded read precisions that a contraction in a segment of this lowering can use. *)
 
 val optimize :
   ?blends_value_selects:bool ->

@@ -154,6 +154,7 @@
   ll_replay
   ll_virtualize
   ll_placement
+  ll_analysis
   low_level
   lowered_nests
   rewrite_kit
