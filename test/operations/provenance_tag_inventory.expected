@@ -24,6 +24,10 @@ Site -- arrayjit/lib/context.ml, recompute_provenance:
   777:recompute-on-read
 Site -- arrayjit/lib/ll_one_hot.ml, tn:
   2816:scatter-index-carrier
+Site -- arrayjit/lib/ll_placement.ml, traced_store:
+  35:read-only-shared
+  37:read-only-input
+  159:footprint-observed-reader
 Site -- arrayjit/lib/ll_replay.ml, pin_lane_extract_counter:
   146:lane-extract-counter
 Site -- arrayjit/lib/ll_routine.ml, decide_materialized:
@@ -51,10 +55,6 @@ Site -- arrayjit/lib/low_level.ml, plc:
   1011:synthetic-read
 Site -- arrayjit/lib/low_level.ml, tn:
   2444:scatter-accum
-Site -- arrayjit/lib/low_level.ml, traced_store:
-  35:read-only-shared
-  37:read-only-input
-  159:footprint-observed-reader
 Site -- arrayjit/lib/online_softmax_backward.ml, backward_provenance:
   1002:fused-backward-row-dot
 Site -- arrayjit/lib/online_softmax_core.ml, intent_root_of_placements:
@@ -157,11 +157,12 @@ arrayjit/lib/context.ml -- 777
 arrayjit/lib/ll_capture.ml -- 4 5 7 8 9 10 11 12 13 19 51 52 141 142 143 144 147 148 154 155 156 164 165
 arrayjit/lib/ll_ir.mli -- 148
 arrayjit/lib/ll_one_hot.ml -- 2816
+arrayjit/lib/ll_placement.ml -- 35 37 40 41 159
 arrayjit/lib/ll_replay.ml -- 4 13 14 17 19 140 145 146 148 149 152 157 158 166
 arrayjit/lib/ll_routine.ml -- 31 1000
 arrayjit/lib/ll_routine.mli -- 9 13
 arrayjit/lib/ll_virtualize.ml -- 4 9 13 18 19 140 142 148 151 152 153 162 163
-arrayjit/lib/low_level.ml -- 12 35 37 40 41 159 1011 2444
+arrayjit/lib/low_level.ml -- 12 40 1011 2444
 arrayjit/lib/online_softmax.mli -- 148 483 1002
 arrayjit/lib/online_softmax_backward.ml -- 1002
 arrayjit/lib/online_softmax_core.ml -- 483 1005

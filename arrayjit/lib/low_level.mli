@@ -85,6 +85,11 @@ include module type of struct
   end
   with module For_low_level := Ll_virtualize.For_low_level
 
+include module type of struct
+    include Ll_placement
+  end
+  with module For_low_level := Ll_placement.For_low_level
+
 module Canonical_render = Canonical_render
 
 val fused_accumulation : d:Tnode.t -> di:Indexing.Index_vec.t -> scalar_t -> scalar_t option
@@ -104,24 +109,6 @@ val fuse_tile_fallback : d:Tnode.t -> t -> t
 val scatter_accum_namespace : string
 (** gh-ocannl-2444: the namespace of the widened accumulator buffers {!widen_narrow_scatters} mints
     for narrow-float [Set_dynamic] add-scatters. *)
-
-(** {2 The placement provenances this module reads back}
-
-    The tags some code interrogates are {!Tnode.provenance} constructors, so both functions below
-    are exhaustive matches rather than comparisons that can silently stop matching: adding a cap
-    breaks them until its policy is stated. The one-site tags this module mints are [Site] literals
-    at their raise sites, where the surrounding comment is the explanation. *)
-
-val is_cap_provenance : Tnode.provenance -> bool
-(** Whether the tag is one of [decide_placements]' three heuristic caps: a policy prior, which the
-    decision-vector search may flip back to inlining ([`Inline]), rather than a legality rejection
-    or an observability pessimization, which it must not flip. *)
-
-val cap_provenance_setting : Tnode.provenance -> string option
-(** The configuration key whose cap forced the decision, when a cap did — the setting to raise to
-    try to keep the node virtual instead of materializing it, paying recompute instead of memory: a
-    remedy a diagnostic advising materialization cannot otherwise mention (gh-ocannl-609). Every cap
-    has a key: a policy prior nobody can change is not a prior. *)
 
 val recompute_pricer :
   (static_indices:Indexing.static_symbol list ->
@@ -189,23 +176,6 @@ val instantiate_at_synthetic_read :
 
 val operand_read_precisions : _ optimized_over -> Ops.prec list
 (** Storage and rounded read precisions that a contraction in a segment of this lowering can use. *)
-
-val first_access_positions : t -> (Tnode.t, int) Base.Hashtbl.t
-(** gh-ocannl-1777: each node's first buffer access in the code, in [iter_buffer_accesses]' walk
-    order (a statement's write before its reads), numbered from 0 -- a key the program fixes, where
-    a node's uid is fixed by when it was built. Blind to [Staged_compilation] callbacks. *)
-
-val layout_order : _ optimized_over -> Tnode.t -> Tnode.t -> int
-(** gh-ocannl-2051: the order the memory layout planners receive a routine's nodes in
-    ([Backends.partition_layout_groups]): by {!first_access_positions} over the routine's raw code
-    {!field-source}, which every schedule-transform copy inherits unchanged -- so the footprint
-    scorer (over the whole routine and its segments' stores) and the allocator (over one segment, or
-    the whole routine with the segments' stores folded back, minus what a context holds) derive one
-    order, and the same program built with its nodes created in another order lays out the same.
-    Nodes the raw code never touches -- the schedule's own minted nodes (a hoisted packed-constant
-    tile), entries reached only inside a [Staged_compilation] -- come after, in uid order: the
-    compile mints the former in its own walk; nothing in the program orders the latter. Partially
-    apply it once per sort: the positions are computed at the first argument. *)
 
 val optimize :
   ?blends_value_selects:bool ->
@@ -298,19 +268,7 @@ val widen_narrow_scatters :
     exposed for direct testing. Which statements qualify (the fail-closed allowlist) is the comment
     at the implementation. *)
 
-val alias_eligible : sealed_routine -> Tnode.t -> bool
-(** gh-ocannl-489: whether the liveness planner may give the node bytes another node of the routine
-    uses too, by the conditions that depend on the node and the whole-routine lowering only, never
-    on the kernel sequence. A node failing it gets no live span in any schedule, so the arena keeps
-    it apart from every other node and its kernel parameter keeps [restrict]. Shared by the planner,
-    the device-memory floor ([Backends.link_floor], gh-ocannl-1554), which counts such nodes in
-    full, and the schedule cache's key ([Schedule_cache.canonicalize]).
-
-    Eligible: a node with its own buffer that the routine writes before any read and reads back in
-    another statement; neither observable nor a buffer an observable virtual result replays from
-    (gh-ocannl-2461), not host-initialized, not the merge node. Partially apply it once per routine:
-    the replay walk is shared by the queries. *)
-
+(* Keep the sealed routine in type errors at its public Low_level path. *)
 val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option
 (** Inputs are the materialized read-only and read-before-write (within the code) non-constant
     non-merge nodes. They are inputs in a broad sense, as they could be recurrent nodes or
@@ -318,21 +276,6 @@ val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t)
     component is the input merge node, if used in the code. Reads entering the code only through a
     cross-routine inlined computation count: the traced store is completed from the final optimized
     code (gh-610). *)
-
-val reads_covered_query :
-  ?guards_dominate:bool ->
-  Indexing.static_symbol list ->
-  Tnode.t Affine.access list ->
-  Tnode.t ->
-  [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ]
-(** The read-before-write fact behind the placement decisions and the routine interface: whether
-    every read of a node in [accesses] (typically {!affine_accesses}) is covered by prior writes
-    ([`Covered]), covered only thanks to the read-modify-write exemption — a read at its enclosing
-    statement's own write position ([`Covered_rmw_exempt]) — or not covered ([`Unknown], with a
-    witness). [~guards_dominate:true] lets a guarded write cover a read only where every [If] guard
-    enclosing the write also encloses the read (default [false]: any write may). Exposed so
-    hand-built IR tests can assert the verdict itself where the pipeline's later passes would mask a
-    wrong one (gh-ocannl-1244). *)
 
 include module type of struct
     include Ll_print

@@ -153,6 +153,7 @@
   ll_capture
   ll_replay
   ll_virtualize
+  ll_placement
   low_level
   lowered_nests
   rewrite_kit
