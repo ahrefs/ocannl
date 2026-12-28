@@ -277,11 +277,12 @@ let () =
          && (not (says o "survived"))
          && within 0.8 2.9 (since o "timer-set")
          && Option.is_none (diagnostic o)));
-  (* The cap only ends a child that would hang for good; how long a dying one took is read off its
-     record, so the cap sits far past any starvation a loaded box inflicts. *)
+  let full_stderr_deadline = "0.5" in
+  (* The cap bounds a hang. The child's record gives the stall's age, even if the stall began late
+     in the run. *)
   let full_stderr_case args =
     if when_ then begin
-      let ((o, _) as r) = run_child_capped ~cap:60.0 ~deadline:"0.5" args in
+      let ((o, _) as r) = run_child_capped ~cap:60.0 ~deadline:full_stderr_deadline args in
       eprintf
         "  stall's age at the reaping %s s, %s s of it scheduled, over %d probe naps (not part of \
          the golden)\n\
@@ -308,33 +309,23 @@ let () =
      backstop alarm firing while the diagnostic's write is blocked"
     (Option.value_map full_stderr ~default:false ~f:(backstop_death ~within_s:6.0));
   let full_stderr_throttled = full_stderr_case [ "full-stderr"; "cuda"; "throttled" ] in
-  (* The throttled case's timing rests on its record, so a run that left the record too thin to read
-     is bypassed, not false: under PRIO_DARWIN_BG a host loaded far past its cores may not run the
-     child at all (m4-max's 2026-11-22 sweep, load ~63, gh-ocannl-2003). The hatch is taken for
-     three shapes a correct deadline leaves on such a host, and nothing else: a child SIGKILLed at
-     the cap before its stall began (no line at all, 2026-11-22); an otherwise valid backstop death
-     -- SIGALRM, not survived, at least 1.5 s into the stall -- whose record holds fewer than
-     [min_probe_naps] naps after it (one, 2026-11-22); and a survival -- exited 0, [survived], the
-     stall began -- whose record holds fewer than [min_probe_naps] naps after it (one nap in 37 s,
-     m4-max's 2026-12-05 sweep, gh-ocannl-2588). In the survival the whole process went unscheduled
-     until after its 30 s stall had run out, and when it was run again its main thread beat the
-     watchdog to the lock, so its region returned and disarmed before the watchdog read the due
-     time. A wedged driver never returns, so there the watchdog still gets its turn: the survival
-     comes from the test's finite stall, not from a hole in the deadline. A crash, any other exit or
-     an early death still evaluates, and fails. A backstop counting naps keeps the process alive
-     longer and so leaves MORE naps, not fewer. A child hanging for good with its probe running
-     fills the cap with them, and a deadline broken under the throttle survives with its probe
-     running all through the 30 s stall: all three still evaluate. A regression that froze the probe
-     too would be read as starved here, but the unthrottled case above, which has no hatch, catches
-     it. Both shapes with a record also need [throttled true]: a throttle that did not apply is a
-     failed fixture, whatever the record. Load is no capability of the box, so this is a run-time
-     hatch beside the platform gate, never a skip (gh-ocannl-996). *)
+  let backstop_seconds = 2.0 in
+  (* Starvation can leave four records (gh-ocannl-2003, gh-ocannl-2588): capped before the stall,
+     SIGKILLed at the cap before the stall has had the deadline plus the backstop, a backstop-shaped
+     death with too few probe naps, or a survival with too few naps. A finite stall can return and
+     disarm before the watchdog is scheduled again. The last three shapes require [throttled true].
+     Use monotonic elapsed time at reaping for the capped stall: subtracting gaps from a sparse
+     record could also make a long hang look young. The backstop duration is the blocked-write wait
+     in [ocannl_deadline_die]. *)
   let starved =
     Option.value_map full_stderr_throttled ~default:false ~f:(fun (o, capped) ->
-        if capped then not (stalled o)
+        if capped then
+          (not (stalled o))
+          || says o "throttled true"
+             && Poly.equal o.status (Unix.WSIGNALED Stdlib.Sys.sigkill)
+             && Option.exists (since o "stall-began") ~f:(fun age ->
+                 Float.(0.0 <= age && age < of_string full_stderr_deadline +. backstop_seconds))
         else
-          (* The throttle applied: the hatch excuses a record too thin to read, never a fixture that
-             failed to set up. *)
           let thin =
             says o "throttled true" && stalled o && probed_naps o "stall-began" < min_probe_naps
           in
