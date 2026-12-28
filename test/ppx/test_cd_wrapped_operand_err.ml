@@ -92,6 +92,42 @@ let%cd inner_conflict cond x ~t ~t1 ~projections = v =: (if cond then t1 else x)
 let%cd same_slot f ~t ~t1 ~projections = v =: f (2 *. t1 *. t1)
 let%cd explicit_slots ~t ~t1 ~t2 ~projections = v =: (t1 *. t2) ~projections
 
-(* Known limit: the constraint hides t2, leaving RHS1 as the only visible slot. This can be wrong
-   under broadcasting. Revisit this expansion if transl starts inspecting constraints. *)
+(* These parts stay plain OCaml, but their tensor arguments still name slots. *)
 let%cd opaque_constraint ~t ~t1 ~t2 ~projections = v =: t1 *. (t2 : Tensor.t)
+let%cd labelled f ~t ~t1 ~t2 ~projections = v =: t1 *. f ~arg:t2 ()
+let%cd longer f x ~t ~t1 ~t2 ~projections = v =: f t1 x t2
+let%cd nested f cond x ~t ~t1 ~projections = v =: f ~arg:(if cond then t1 else x) t1
+let%cd constraint_only ~t ~t1 ~projections = v =: (t1 : Tensor.t)
+let%cd labelled_only ~t ~t1 ~projections = v =: relu ~label:[ "d" ] t1
+let%cd longer_only f ~t ~t1 ~projections = v =: f 1 2 t1
+let%cd plain_int f ~t ~projections = v =: f ~k:2 ()
+
+(* Unknown arguments need a named part. Neither a scalar nor an operator supplies one. *)
+let%cd unknown x ~t ~projections = v =: x
+let%cd scaled_unknown x ~t ~projections = v =: 2 *. x
+let%cd nested_unknown f x ~t ~projections = v =: 2 *. f ~k:1 (x : Tensor.t)
+let%cd escaped ~t ~t1 ~projections = v =: 2 *. [%oc t1]
+let%cd scalar c ~t ~projections = v =: 2 *. !.c
+let%cd scalar_helper f ~t ~projections = v =: f 2
+let%cd constant_factor p_t ~t ~t1 ~projections = v =: p_t *. t1
+
+(* Check both operands, including when they name the same slot. *)
+let%cd transpose ~t ~t1 ~projections = v =: t1 ++ "ij => ji"
+let%cd contract ~t ~t1 ~projections = v =: t1 +* "ij; jk => ik" t1
+let%cd second_changes ~t ~t1 ~projections = v =: t1 +* "ij; ji => ij" t1
+let%cd computed spec ~t ~t1 ~projections = v =: t1 ++ spec
+let%cd named_unary ~t ~t1 ~projections = v =: einsum1 "ij => ji" t1
+let%cd named_binary ~t ~t1 ~projections = v =: einsum "ij; jk => ik" t1 t1
+let%cd nested_reduction f ~t ~t1 ~projections = v =: f ~x:(einsum1 "ij => i" t1) t1
+let%cd changed_row ~t ~t1 ~projections = v =: t1 ++ "..a..i => ..b..i"
+let%cd preserved ~t ~t1 ~projections = v =: t1 ++ "row, col => row,col"
+let%cd preserved_binary ~t ~t1 ~projections = v =: t1 +* "ij; ij => ij" t1
+let%cd named_preserved x ~t ~t1 ~projections = v =: einsum "ij; j => ij" t1 x
+let%cd explicit_transpose ~t ~t1 ~projections = v =: (t1 ++ "ij => ji") ~projections
+
+(* An enclosing operation cannot undo a known change of axes. *)
+let%cd nested_transpose ~t ~t1 ~projections = v =: 2 *. (t1 ++ "ij => ji")
+let%cd changed_kind ~t ~t1 ~projections = v =: t1 ++ "i|j => ij"
+let%cd computed_binary spec ~t ~t1 ~projections = v =: t1 +* spec t1
+let%cd optional f ~t ~t1 ~t2 ~projections = v =: (f ?arg:t2) t1
+let%cd constrained_unknown x ~t ~projections = v =: !.2. *. (x : Tensor.t)

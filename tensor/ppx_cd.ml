@@ -93,6 +93,7 @@ type projections_slot =
   | Scalar
   | Nonslot
   | Undet
+  | Reindexed
   | Conflicting_slots of projections_slot list
 
 let rec equal_projections_slot a b =
@@ -104,6 +105,7 @@ let rec equal_projections_slot a b =
   | Prod, Prod
   | Scalar, Scalar
   | Nonslot, Nonslot
+  | Reindexed, Reindexed
   | Undet, Undet ->
       true
   | Conflicting_slots a, Conflicting_slots b -> List.equal equal_projections_slot a b
@@ -117,6 +119,7 @@ let rec slot_to_string = function
   | Prod -> "pspace"
   | Scalar -> "scalar"
   | Nonslot -> "nonslot"
+  | Reindexed -> "einsum"
   | Undet -> "?"
   | Conflicting_slots slots -> String.concat ~sep:"/" (List.map slots ~f:slot_to_string)
 
@@ -341,6 +344,13 @@ let conflicting_slots_error ~loc debug slots =
        debug
        (String.concat ~sep:", " (List.map slots ~f:slot_to_string))
 
+let reindexed_error ~loc debug =
+  Ast_builder.Default.pexp_extension ~loc
+  @@ Location.error_extensionf ~loc
+       "ppx_ocannl %%cd: cannot verify that the einsum at %s preserves operand axes in order. Use \
+        a slot-named intermediate or pass ~projections explicitly."
+       debug
+
 let project_p_slot debug loc (setup : array_setup) =
   match setup.slot with
   | LHS -> [%expr p.project_lhs]
@@ -359,6 +369,7 @@ let project_p_slot debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
+  | Reindexed -> reindexed_error ~loc debug
   | Conflicting_slots slots -> conflicting_slots_error ~loc debug slots
 
 let project_p_dims debug loc (setup : array_setup) =
@@ -379,6 +390,7 @@ let project_p_dims debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
+  | Reindexed -> reindexed_error ~loc debug
   | Conflicting_slots slots -> conflicting_slots_error ~loc debug slots
 
 let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
@@ -481,7 +493,7 @@ let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
       | RHS1 -> "__cd_rhs1"
       | RHS2 -> "__cd_rhs2"
       | RHS3 -> "__cd_rhs3"
-      | Prod | Scalar | Nonslot | Undet | Conflicting_slots _ -> "__cd_tensor"
+      | Prod | Scalar | Nonslot | Undet | Reindexed | Conflicting_slots _ -> "__cd_tensor"
     in
     let name = fresh_ident base in
     let pat = Ast_builder.Default.pvar ~loc name in
@@ -624,27 +636,114 @@ let agreed_slot slots =
         if List.mem acc s ~equal:equal_projections_slot then acc else s :: acc)
     |> List.rev
   in
-  match distinct with [ single ] -> single | [] -> Undet | multiple -> Conflicting_slots multiple
+  match distinct with
+  | _ when List.mem distinct Reindexed ~equal:equal_projections_slot -> Reindexed
+  | [ single ] -> single
+  | [] -> Undet
+  | multiple -> Conflicting_slots multiple
 
-(* Alternatives must agree even on an unknown slot. In an application, operators, helpers and
-   scalars contribute no projection. Filter before flattening so an existing conflict (e.g. a branch
-   choosing between t1 and an unknown tensor) survives intact.
-
-   This checks only the parts [transl] visits: the operands of recognised binary einsum operators
-   and the head and arguments of ordinary calls with one or two unlabelled arguments. A labelled
-   call, a call with more arguments or a type constraint reaching the fallback is opaque (Undet),
-   even when a name inside it would identify a slot. *)
-let application_slot slots =
+(* Inspect only the forms [transl] visits, constraints and calls (all arities and labels). In
+   untouched OCaml arguments, literals, constructors, lists and arrays are data, not tensor
+   expressions. Other forms, including [%oc], stay unknown. An unknown head may be an operator or
+   helper. An unknown argument needs a named part to vouch for the result's projection. Filter
+   before flattening so an inner branch conflict survives. A visible change of axes cannot be
+   justified by a sibling's slot either. *)
+let application_slot ~head args =
+  let slots = head :: args in
   match
     List.filter slots ~f:(function
-      | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ -> true
+      | LHS | RHS1 | RHS2 | RHS3 | Prod | Conflicting_slots _ | Reindexed -> true
       | Scalar | Nonslot | Undet -> false)
   with
   | [] ->
-      if List.mem slots Scalar ~equal:equal_projections_slot then Scalar
-      else if List.mem slots Undet ~equal:equal_projections_slot then Undet
-      else Nonslot
+      if List.mem args Undet ~equal:equal_projections_slot then Undet
+      else if List.mem slots Scalar ~equal:equal_projections_slot then Scalar
+      else Undet
   | named -> agreed_slot named
+
+(* AxisKey includes kind, position and anchoring end. The map omits the row variables at the splits.
+   Placeholders and computed indices do not establish a shared axis identity. *)
+let same_axes (a : Einsum_parser.parsed_axis_labels) (b : Einsum_parser.parsed_axis_labels) =
+  let same_label x y =
+    match (x, y) with
+    | Einsum_parser.Label x, Einsum_parser.Label y -> (not (String.equal x "_")) && String.equal x y
+    | _ -> false
+  in
+  Option.equal String.equal a.bcast_batch b.bcast_batch
+  && Option.equal String.equal a.bcast_input b.bcast_input
+  && Option.equal String.equal a.bcast_output b.bcast_output
+  && Map.equal same_label a.labels b.labels
+
+let einsum_slot spec slots =
+  match application_slot ~head:Nonslot slots with
+  | (Conflicting_slots _ | Reindexed) as error -> error
+  | slot -> (
+      match spec with
+      | Spec_ident _ -> Reindexed
+      | Spec_literal { spec_str; _ } -> (
+          match Einsum_parser.einsum_of_spec spec_str with
+          | exception Einsum_parser.Parse_error _ -> Reindexed
+          | operands, result -> (
+              match List.zip operands slots with
+              | Ok pairs
+                when List.for_all pairs ~f:(function
+                       | _, (Undet | Nonslot) -> true
+                       | _, Scalar when not (equal_projections_slot slot Scalar) -> true
+                       | axes, _ -> same_axes axes result) ->
+                  slot
+              | _ -> Reindexed)))
+
+(* Named einsums take their spec before the positional operands. Checking them as ordinary calls
+   would let [einsum "ij; jk => ik" t1 t1] silently inherit RHS1. *)
+let call_slot expr ~head args =
+  match (expr.pexp_desc, named_form_spec expr) with
+  | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }, _), Some spec
+    when not (List.mem Einsum_parser.concat_spec_functions name ~equal:String.equal) ->
+      let spec =
+        match spec.pexp_desc with
+        | Pexp_constant (Pconst_string (spec_str, _, _)) ->
+            Spec_literal { spec_str; spec_loc = spec.pexp_loc; captures = None }
+        | _ -> Spec_ident spec
+      in
+      let positional, labelled =
+        List.partition_map args ~f:(function Nolabel, s -> First s | _, s -> Second s)
+      in
+      let result = einsum_slot spec (List.tl_exn positional) in
+      application_slot ~head (result :: labelled)
+  | _ -> application_slot ~head (List.map args ~f:snd)
+
+(* Do not translate held-back arguments, even speculatively: translation can register bindings and
+   would give plain OCaml numbers and lists tensor semantics. *)
+let rec as_written_slot ~identifier expr =
+  let read = as_written_slot ~identifier in
+  let cases cs = agreed_slot (List.map cs ~f:(fun c -> read c.pc_rhs)) in
+  match expr with
+  | { pexp_desc = Pexp_ident _; _ } -> identifier expr
+  | [%expr !.[%e? _]] | [%expr !..[%e? _]] -> Scalar
+  | [%expr [%e? x] **. [%e? _]]
+  | [%expr [%e? x].value]
+  | [%expr [%e? x].grad]
+  | [%expr [%e? x].merge] ->
+      read x
+  | _ when Option.is_some (recognize_einsum expr) ->
+      let form = Option.value_exn (recognize_einsum expr) in
+      einsum_slot form.spec
+        (match form.operands with
+        | Einsum_unary x -> [ read x ]
+        | Einsum_binary (x, y) -> [ read x; read y ])
+  | _ -> (
+      match expr.pexp_desc with
+      | Pexp_apply (fn, args) ->
+          call_slot expr ~head:(read fn) (List.map args ~f:(fun (l, a) -> (l, read a)))
+      | Pexp_constraint (x, _)
+      | Pexp_open (_, x)
+      | Pexp_letmodule (_, _, x)
+      | Pexp_function (_, _, Pfunction_body x) ->
+          read x
+      | Pexp_ifthenelse (_, a, Some b) -> agreed_slot [ read a; read b ]
+      | Pexp_match (_, cs) | Pexp_function (_, _, Pfunction_cases (cs, _, _)) -> cases cs
+      | Pexp_constant _ | Pexp_construct _ | Pexp_variant _ | Pexp_array _ -> Nonslot
+      | _ -> Undet)
 
 let combine_branch_slot ~typ slots =
   match typ with
@@ -1661,7 +1760,7 @@ let translate ?ident_label (expr : expression) : result =
         | Einsum_binary (expr1, expr2) ->
             let res1 = loop ~proj_in_scope expr1 in
             let res2 = loop ~proj_in_scope expr2 in
-            let slot = application_slot [ res1.slot; res2.slot ] in
+            let slot = einsum_slot form.spec [ res1.slot; res2.slot ] in
             {
               vbs = reduce_vbss [ res1.vbs; res2.vbs; capture_vbs ];
               typ = Tensor;
@@ -1673,7 +1772,7 @@ let translate ?ident_label (expr : expression) : result =
             {
               vbs = reduce_vbss [ res1.vbs; capture_vbs ];
               typ = Tensor;
-              slot = res1.slot;
+              slot = einsum_slot form.spec [ res1.slot ];
               expr = einsum_application ~loc ~capture_dims form [ res1.expr ];
             })
     | [%expr [%e? expr1].grad] -> (
@@ -1892,7 +1991,7 @@ let translate ?ident_label (expr : expression) : result =
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
         let res3 = loop ~proj_in_scope expr3 in
-        let slot = application_slot [ res1.slot; res2.slot; res3.slot ] in
+        let slot = call_slot expr ~head:res1.slot [ (Nolabel, res2.slot); (Nolabel, res3.slot) ] in
         let typ =
           match (res1.typ, res2.typ, res3.typ) with
           | Error, _, _ | _, Error, _ | _, _, Error -> Error
@@ -1908,7 +2007,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1] [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let slot = application_slot [ res1.slot; res2.slot ] in
+        let slot = call_slot expr ~head:res1.slot [ (Nolabel, res2.slot) ] in
         let typ =
           match (res1.typ, res2.typ) with
           | Error, _ | _, Error -> Error
@@ -2070,7 +2169,13 @@ let translate ?ident_label (expr : expression) : result =
     | _ ->
         (* A named einsum form's literal spec reads identifiers as an operator's does, here and in
            the application arms above (gh-ocannl-2060). *)
-        { default_result with typ = Unknown; expr = substitute_named_form_spec expr }
+        let slot =
+          as_written_slot expr ~identifier:(fun id ->
+              match id.pexp_desc with
+              | Pexp_ident { txt = Lident _; _ } -> (loop ~proj_in_scope id).slot
+              | _ -> Undet)
+        in
+        { default_result with typ = Unknown; slot; expr = substitute_named_form_spec expr }
   in
   let res = transl ~proj_in_scope:false ~bad_pun_hints:(Set.empty (module String)) expr in
   match (res.typ, ident_label) with

@@ -300,12 +300,14 @@ files.
   combine with `Unknown` (needed for `Asgns.empty_comp`, `[%oc ...]` escapes and plain tensor
   identifiers). Under implicit projections, `project_p_slot`/`project_p_dims` refuse
   `Conflicting_slots` (gh-ocannl-3131). Alternatives in `if`/`match` and applied `function`
-  cases must agree, even on unknown slots. Recognised binary einsum operators and ordinary
-  calls with one or two unlabelled arguments compare named slots. The fallback returns
-  `Undet` for labelled calls, calls with more arguments and type constraints, hiding any
-  slot inside (see `opaque_constraint` in the refusal fixture). Filter out scalars and
-  unmarked parts **before** flattening conflicts so an inner branch disagreement survives.
-  Defer refusal until projection selection so
+  cases must agree, even on unknown slots. For calls, `application_slot`
+  ignores an unknown head. An unknown argument beats a scalar, but a named part vouches for
+  the result's slot (the power gradient's constant `p_t` beside `t1`, gh-ocannl-3142).
+  Filter before flattening so an inner branch conflict survives. `as_written_slot` looks
+  through constraints and arbitrary calls without translating OCaml data such as label lists
+  or registering bindings. Escapes stay opaque. Both einsum operators and direct named
+  einsums need matching parsed axes for each named operand. Propagate `Reindexed` through
+  enclosing calls and branches. Defer refusal until projection selection so
   explicit `~projections` and `raw_accum` still work. Generated per-slot
   temporaries (`__cd_lhs`/`__cd_rhs1..3`/`__cd_tensor`) use `make_fresh_ident` (collecting AST
   identifiers via `collect_idents_visitor` plus identifier-shaped tokens in string literals so
