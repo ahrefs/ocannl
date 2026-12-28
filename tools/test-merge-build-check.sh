@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the merge-build-check harness family in manifest order, one member at a time.
+# Run the merge-build-check harness family in manifest order, serially by
+# default. --jobs N runs up to N members at once.
 #
 #   tools/test-merge-build-check.sh                 # all members
 #   tools/test-merge-build-check.sh --only '#scope' # members holding matching legs
