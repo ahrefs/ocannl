@@ -40,6 +40,9 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
   --sector  the counting unit whose excess is priced (default 32: what the score counts).
   --rate    evaluate this one rate (sectors/s; `none`: no transaction term) instead of sweeping:
             the held-out check, on cells timed apart from the ones the rate was fitted on.
+  --txn-on-listing FILE  with one CELL and --rate, use this already-priced listing if the off
+            listing and stock timing records name different plans. The same seed check, timing
+            join and score rebuild apply to FILE. Its scores are used as listed.
   --show    with --rate, list every candidate's measured median and re-scored rank.
   --no-coalesced  for a backend that does not admit the coalesced layouts (no occupancy capacity):
             judge the admitted set alone -- the `coal-` rows leave the population before anything
@@ -140,6 +143,12 @@ class StockReplicates(NamedTuple):
         if uses_seeded_plan(self.plan, "seeded"):
             return self.plan
         return unique_seeded_plan(self.times)
+
+
+class SeedPlanMismatch(ValueError):
+    def __init__(self, message, check):
+        super().__init__(message)
+        self.check = check
 
 
 def stock_replicates(path, census=()):
@@ -301,7 +310,7 @@ def rescore(kernels, rate, sector, occ=None, staged=None, shared=None, idle=None
     return total
 
 
-def load_cell(spec, census=()):
+def load_cell(spec, census=(), *, require_seed=False):
     name, rest = spec.split("=", 1)
     tsv, explain = rest.split(",", 1)
     # gh-ocannl-1821: an optional third listing, the cell's `nostg` reference (--staged-rate).
@@ -312,11 +321,13 @@ def load_cell(spec, census=()):
     cands = {}
     bad = []
     seed, rows = listing(explain)
-    seed_check = check_listing_seed(seed, stock, "seeded" in rows)
+    seed_check = check_listing_seed(seed, stock, require_seed or "seeded" in rows)
     if seed_check.status != "ok":
-        raise ValueError(
-            f"{name}: seeded_plan_mismatch listed={seed_check.listed!r}"
-            f" timed={seed_check.timed!r} in {explain}")
+        message = (f"{name}: seeded_plan_mismatch listed={seed_check.listed!r}"
+                   f" timed={seed_check.timed!r} in {explain}")
+        if seed_check.status == "mismatch":
+            raise SeedPlanMismatch(message, seed_check)
+        raise ValueError(message)
     for label, (rank, pos, adm, kernels) in rows.items():
         resolved = row_replicates(label, stock, name)
         if resolved is None or kernels is None:
@@ -432,6 +443,7 @@ def main():
     ap.add_argument("--band", type=float, default=0.10)
     ap.add_argument("--sector", type=int, default=32, choices=(32, 64, 128))
     ap.add_argument("--rate")
+    ap.add_argument("--txn-on-listing")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--occupancy")
     ap.add_argument("--no-coalesced", dest="no_coalesced", action="store_true")
@@ -471,6 +483,10 @@ def main():
         print("gh1600_txn_fit: --staged-rate needs --listed-staged-rate (the rate the listing was"
               " scored at)", file=sys.stderr)
         return 2
+    if args.txn_on_listing and (len(args.cells) != 1 or args.rate is None or any(
+            value is not None for value in (args.occupancy, args.staged_rate, args.idle_rate,
+                                            args.shared_rate, args.barrier_rate))):
+        ap.error("--txn-on-listing requires one cell and --rate, with no other re-scoring options")
     try:
         census_by_cell = parse_census_args(args.cells, args.census)
     except ValueError as e:
@@ -482,10 +498,20 @@ def main():
         occ = (int(cap), int(tpm))
     cells = []
     summaries = []
+    plan_change = None
     for spec in args.cells:
-        cell_census = census_by_cell[spec.split("=", 1)[0]]
+        cell_name, cell_files = spec.split("=", 1)
+        cell_census = census_by_cell[cell_name]
         try:
-            name, cands, bad, reference = load_cell(spec, census=cell_census)
+            try:
+                name, cands, bad, reference = load_cell(spec, census=cell_census)
+            except SeedPlanMismatch as e:
+                if not args.txn_on_listing:
+                    raise
+                plan_change = e.check
+                tsv = cell_files.split(",", 1)[0]
+                name, cands, bad, reference = load_cell(
+                    f"{cell_name}={tsv},{args.txn_on_listing}", census=cell_census, require_seed=True)
         except (OSError, ValueError) as e:
             print(f"gh1600_txn_fit: {e}", file=sys.stderr)
             return 2
@@ -575,10 +601,16 @@ def main():
                       if args.idle_rate is not None and args.listed_idle_rate else None),
                 barrier=((0.0, args.listed_barrier_rate)
                          if args.barrier_rate is not None and args.listed_barrier_rate else None))
+        prefix = "off"
+        if plan_change is not None:
+            summaries.append(
+                f"{name}: no comparison with transactions off listed={plan_change.listed!r}"
+                f" timed={plan_change.timed!r}")
+            prefix = "listed"
         summaries.append(
             f"{name}: joined={len(cands)} spread={spread:.3f} uncovered_accesses={unc}"
-            f" off_agreement={base[0]:.1f}% decided={base[1]}"
-            + "".join(f" off_{s}={p!r}@{sl:.3f}" for s, (p, sl, _) in base[2].items()))
+            f" {prefix}_agreement={base[0]:.1f}% decided={base[1]}"
+            + "".join(f" {prefix}_{s}={p!r}@{sl:.3f}" for s, (p, sl, _) in base[2].items()))
         cells.append((name, cands, spread, base))
     for line in summaries:
         print(line)
@@ -600,11 +632,12 @@ def main():
             rows.append((name, agree, pick, slow, best, ok, sets, ranks, cands))
         return rows
 
+    rate = None if plan_change is not None else args.rate or None
     if args.pairs:
         # The same re-scoring the fit evaluates: every option stated as one value.
         one = lambda v: v is not None and v != "sweep"
         print_pairs(cells, args.sector, dict(
-            rate=args.rate or None, occ=occ,
+            rate=rate, occ=occ,
             staged=((args.staged_rate, args.listed_staged_rate)
                     if one(args.staged_rate) else None),
             shared=((args.shared_rate, args.listed_shared_rate)
@@ -756,9 +789,10 @@ def main():
               f" worst_slowdown={key[1]:.3f} least_agreement={-key[2]:.1f}%")
         return 0 if len(grid) > 1 or key[0] == -len(cells) else 1
     if args.rate is not None:
-        rows = judge(args.rate or None)
+        rows = judge(rate)
+        rate_label = "transactions=as-listed" if plan_change is not None else f"rate={args.rate:.3e}"
         for name, agree, pick, slow, best, ok, sets, ranks, cands in rows:
-            print(f"{name}: rate={args.rate or 0:.3e} agreement={agree:.1f}% pass={str(ok).lower()}"
+            print(f"{name}: {rate_label} agreement={agree:.1f}% pass={str(ok).lower()}"
                   + "".join(f" {s}={p!r}@{sl:.3f} fastest={b!r}" for s, (p, sl, b) in sets.items()))
             if args.show:
                 for l in sorted(cands, key=lambda l: cands[l]["median"]):
