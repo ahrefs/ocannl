@@ -307,7 +307,9 @@ files.
   through constraints and arbitrary calls without translating OCaml data such as label lists
   or registering bindings. Escapes stay opaque. Both einsum operators and direct named
   einsums need matching parsed axes for each named operand. Qualified calls use the same
-  slot check, even though only unqualified names trigger spec substitution. For a partial
+  slot check, even though only unqualified names trigger spec substitution. Applying
+  metadata first, as in `(NTDSL.einsum1 ~label) spec t1 ()`, preserves the name and
+  the earlier arguments' slots. For a partial
   positional call, keep the spec and supplied slots until the remaining operands arrive
   (also via `@@` and `|>`). The final
   `()` outside `O` supplies no operand. A `~spec` or `?spec` label on any function instead

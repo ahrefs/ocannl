@@ -720,12 +720,18 @@ let einsum_slot ?(partial = Reindexed) spec slots =
                   slot
               | _ -> Reindexed)))
 
+let is_spec_argument = function (Labelled "spec" | Optional "spec"), _ -> true | _ -> false
+
 (* Slot selection also sees qualified calls. Spec substitution remains restricted to the unqualified
    functions recognized by [named_form_spec]. *)
 let rec call_name fn =
   match fn.pexp_desc with
   | Pexp_ident { txt = Lident name | Ldot (_, name); _ } -> Some name
   | Pexp_constraint (fn, _) | Pexp_open (_, fn) -> call_name fn
+  (* In [(einsum1 ~label) spec t1] the first positional argument still supplies the spec. *)
+  | Pexp_apply (fn, args)
+    when List.for_all args ~f:(function Nolabel, _ -> false | arg -> not (is_spec_argument arg)) ->
+      call_name fn
   | _ -> None
 
 (* A positional spec can precede its operands across several calls. Only a direct application
@@ -772,6 +778,8 @@ let call_slot expr ~head slots =
                     Spec_literal { spec_str; spec_loc = spec.pexp_loc; captures = None }
                 | _ -> Spec_ident spec
               in
+              (* Earlier labelled arguments still contribute their slots. *)
+              let labelled = match head with Undet -> labelled | _ -> head :: labelled in
               named_einsum_slot spec (operands args) labelled)
       | _ -> (
           match head with
@@ -808,11 +816,7 @@ let rec as_written_slot ~identifier ~bound expr =
   | _ -> (
       match expr.pexp_desc with
       | Pexp_apply (fn, args) ->
-          let specs, args =
-            List.partition_tf args ~f:(function
-              | (Labelled "spec" | Optional "spec"), _ -> true
-              | _ -> false)
-          in
+          let specs, args = List.partition_tf args ~f:is_spec_argument in
           let slots = List.map args ~f:(fun (_, a) -> read a) in
           if List.is_empty specs then call_slot expr ~head:(read fn) slots
           else application_slot ~head:Labelled_spec (read fn :: slots)

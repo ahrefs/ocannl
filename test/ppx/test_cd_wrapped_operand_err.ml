@@ -166,3 +166,8 @@ let%cd apply_identity ~t ~t1 ~projections = v =: NTDSL.O.einsum1 "ij => ij" @@ t
 let%cd curried_identity ~t ~t1 ~projections = v =: (NTDSL.einsum1 "ij => ij") t1 ()
 let%cd pipe_binary x ~t ~t1 ~projections = v =: (x |> NTDSL.O.einsum "ij; j => ij" t1)
 let%cd pipe_contract ~t ~t1 ~projections = v =: (t1 |> NTDSL.O.einsum "ij; jk => ik" t1)
+
+(* Applying metadata first leaves the spec in the first positional argument. *)
+let%cd label_first ~t ~t1 ~projections = v =: (NTDSL.einsum1 ~label:[ "d" ]) "ij => ji" t1 ()
+let%cd label_first_id ~t ~t1 ~projections = v =: (NTDSL.einsum1 ~label:[ "d" ]) "ij => ij" t1 ()
+let%cd label_first_mixed ~t ~t1 ~t2 ~projections = v =: (einsum1 ~x:t2) "ij => ij" t1
