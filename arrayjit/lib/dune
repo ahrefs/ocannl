@@ -148,6 +148,8 @@
   ll_one_hot
   ll_gates
   ll_narrow
+  ll_routine
+  ll_tracing
   low_level
   lowered_nests
   rewrite_kit

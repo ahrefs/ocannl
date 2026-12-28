@@ -10369,13 +10369,17 @@ let closed_draw_pair_message env counter required message =
             Option.some_if (phys_equal dim rhs) origin)
       in
       let demand fallback origin blocks =
-        let draw =
-          if Lazy.force max_origins <= 0 then None
+        (* Uniqueness is relative to the retained list: [merge_origins] can trim a peer origin. *)
+        let name =
+          if Lazy.force max_origins <= 0 then fallback
           else
-            List.find origin ~f:(fun o ->
-                Option.equal String.equal o.operation (Some packed_draw_total_operation))
+            match
+              List.filter origin ~f:(fun o ->
+                  Option.equal String.equal o.operation (Some packed_draw_total_operation))
+            with
+            | [ o ] -> "Draw " ^ o.lhs_name
+            | _ -> fallback
         in
-        let name = Option.value_map draw ~default:fallback ~f:(fun o -> "Draw " ^ o.lhs_name) in
         [%string "%{name} needs %{format_block_count blocks}."]
       in
       Option.map

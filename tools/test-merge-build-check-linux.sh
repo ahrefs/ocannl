@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Scoped and whole-manifest Linux shell receipts and sweep-driver coverage.
+# The publication fixture executes only the line after the standalone publish heading
+# from the local merge-build fixture, with a stub publisher in a separate scratch directory.
+# It creates directories and regular files at absent paths in harness scratch and truncates
+# only its own regular files. It accepts no caller-supplied source or destination paths.
 # affected-reads: .github/fleet-leg tools/owed-run-report.sh --only '#linux-shell'
 # Usage: tools/test-merge-build-check-linux.sh [--keep] [--only REGEX] [--list-legs]
 . "$(cd "$(dirname "$0")" && pwd)/test-merge-build-check-common.sh"
@@ -12,16 +16,63 @@ seed_members() {
   commit_on base && git -C "$R" branch -f side HEAD
 }
 
-# Compare only the two literal command forms emitted by merge-build-check. Target operands
-# have already passed the production allowlist, so compare the suffixes without evaluating them.
+publish_heading='merge-build-check: linux-shell standalone: after the run exits 0, publish from the same worktree:'
+
+# The leg's target operands have passed the production allowlist, so compare the suffixes directly.
 standalone_matches_fleet() {
   local fleet_args standalone_args
   fleet_args=$(sed -n "s|^merge-build-check: linux-shell leg: fleet-worker\.sh execution leg --request <id> --rev $1 --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg\.sh ||p" "$TMP/out")
   standalone_args=$(sed -n 's|^  fleet-worker\.sh execution slot --cpu -- tools/linux-shell-leg\.sh ||p' "$TMP/out")
   [ -n "$fleet_args" ] && [ "$standalone_args" = "$fleet_args" ] &&
     grep -qxF "merge-build-check: linux-shell standalone: in a clean, detached Linux worktree at $1, run:" "$TMP/out" &&
-    grep -qxF 'merge-build-check: linux-shell standalone: after the run exits 0, publish from the same worktree:' "$TMP/out" &&
+    grep -qxF "$publish_heading" "$TMP/out" &&
     grep -qxF '  (receipt=$(cat "$(tools/owed-run.sh linux-shell-pointer)") && [ -n "$receipt" ] && tools/owed-run.sh record "$receipt")' "$TMP/out"
+}
+
+check_standalone_publish() {
+  local publish_cmd dir=$TMP/standalone-publish state publish_rc status expected_status calls expected receipt_dir
+  publish_cmd=$(awk -v heading="$publish_heading" '$0 == heading { if (getline > 0) print; exit }' "$TMP/out")
+  if [ -z "$publish_cmd" ]; then
+    report 1 'the plan prints a standalone publish command'
+    return
+  fi
+  receipt_dir="$dir/receipt with spaces"
+  mkdir -p "$dir/tools" "$receipt_dir"
+  cat >"$dir/tools/owed-run.sh" <<'STUB'
+#!/bin/sh
+printf '%s:%s\n' "$#" "$*" >>calls
+case $1 in
+  linux-shell-pointer)
+    [ "$POINTER_STATE" != lookup-fails ] || exit 1
+    printf '%s\n' pointer ;;
+  record) exit 0 ;;
+  *) exit 2 ;;
+esac
+STUB
+  chmod +x "$dir/tools/owed-run.sh"
+  for state in missing empty lookup-fails ready; do
+    expected='1:linux-shell-pointer'
+    expected_status=refused
+    case $state in
+      empty) : >"$dir/pointer" ;;
+      ready)
+        printf '%s\n' "$receipt_dir" >"$dir/pointer"
+        expected_status=published
+        expected="$expected
+2:record $receipt_dir" ;;
+    esac
+    : >"$dir/calls"
+    publish_rc=0
+    (cd "$dir" && POINTER_STATE=$state "$BASH" -c "$publish_cmd" </dev/null) >"$dir/out" 2>&1 || publish_rc=$?
+    status=refused
+    [ "$publish_rc" != 0 ] || status=published
+    calls=$(cat "$dir/calls")
+    if [ "$calls" = "$expected" ] && [ "$status" = "$expected_status" ]; then
+      report 0 "standalone publish command with pointer state $state"
+    else
+      report 1 "standalone publish command with pointer state $state" "exit $publish_rc; calls=$calls; $(cat "$dir/out")"
+    fi
+  done
 }
 
 # Scoped owed Linux shell leg (gh-ocannl-2414): on non-Linux hosts, a head-side change to a
@@ -55,6 +106,7 @@ linux_shell_leg() {
      grep -qxF 'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh' "$TMP/out"; then
     report 0 'Darwin --plan-merge names the owed Linux harness leg in both command forms'
   else report 1 'Darwin --plan-merge names the owed Linux harness leg in both command forms' "exit $rc; $(cat "$TMP/out")"; fi
+  check_standalone_publish
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin"
   if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
      has 'tests tier: OWED -- the change touches shell source(s) reached by the harness census or sweep driver on non-Linux (Darwin)' &&
@@ -383,6 +435,58 @@ SHIM
     report 0 'failed head-path sort retains sweep-driver reach through the base-side rename'
   else report 1 'failed head-path sort retains sweep-driver reach through the base-side rename' \
     "exit $rc; tiers=$(tiers); record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # Lose only the side diff; the ordinary reach ask still succeeds, without the rename-only alias.
+  local diff_bin=$TMP/ls-diff-bin diff_args diff_from diff_to failure mode range plan_args
+  mkdir -p "$diff_bin"
+  cat >"$diff_bin/git" <<SHIM
+#!/bin/sh
+case "\$*" in
+  *" diff \$FAIL_DIFF_ARGS \$FAIL_DIFF_FROM \$FAIL_DIFF_TO") exit 2 ;;
+esac
+exec "$GIT" "\$@"
+SHIM
+  chmod +x "$diff_bin/git"
+  range=$(range_of)
+  diff_from=${range%..*}
+  for failure in base head decoder; do
+    diff_args='-M --name-status'
+    case $failure in
+      base) diff_to=$(git -C "$R" rev-parse 'HEAD^1') ;;
+      head) diff_to=$(git -C "$R" rev-parse 'HEAD^2') ;;
+      decoder)
+        # A quote on the base side forces the NUL-delimited reader for the same rename.
+        git -C "$R" checkout -q -b quoted-base 'HEAD^1' &&
+          printf 'q\n' >"$R/\"quoted\".txt" && commit_on quoted-base &&
+          git -C "$R" merge -q --no-ff --no-edit side || {
+            harness_abandon 'could not add a quoted path to the base-side rename fixture'
+            return
+          }
+        diff_args='-z -M --name-status'
+        diff_to=$(git -C "$R" rev-parse 'HEAD^1') ;;
+    esac
+    for mode in plan build; do
+      plan_args=()
+      [ "$mode" != plan ] || plan_args=(--plan-merge)
+      FAIL_DIFF_ARGS=$diff_args FAIL_DIFF_FROM=$diff_from FAIL_DIFF_TO=$diff_to \
+        FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$diff_bin:$linux_bin" ${plan_args[@]+"${plan_args[@]}"}
+      if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list" "$TMP/record.tiers" &&
+         has 'the paths each side changed could not be read' &&
+         has 'sweep-driver reach could not be determined' &&
+         ! has 'ship-pr-merge-plan:' && ! has 'merge-build-check: passed'; then
+        report 0 "Linux merge $mode refuses unread sweep-driver paths ($failure)"
+      else report 1 "Linux merge $mode refuses unread sweep-driver paths ($failure)" \
+        "exit $rc; tiers=$(tiers); record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+    done
+    FAIL_DIFF_ARGS=$diff_args FAIL_DIFF_FROM=$diff_from FAIL_DIFF_TO=$diff_to \
+      FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$diff_bin:$darwin_bin" --plan-merge
+    if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list" "$TMP/record.tiers" &&
+       has 'the paths each side changed could not be read, so non-Linux cannot verify whether a shell source changed' &&
+       ! has 'ship-pr-merge-plan:'; then
+      report 0 "Darwin merge plan refuses unread shell scope ($failure)"
+    else report 1 "Darwin merge plan refuses unread shell scope ($failure)" \
+      "exit $rc; tiers=$(tiers); $(cat "$TMP/out")"; fi
+  done
 
   # 13. Quoted paths on Darwin: decoded via git diff -z so non-shell edits owe nothing, clean shell
   #     edits keep exact scoped reach, and quoted shell paths stay fail-closed yet satisfiable.

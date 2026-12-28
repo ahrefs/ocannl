@@ -4,6 +4,15 @@
 .y workgroup extent: one over the cap is refused as its own typed resource: true
 .z workgroup extent: a geometry exactly at the cap passes the predicate: true
 .z workgroup extent: one over the cap is refused as its own typed resource: true
+.x grid extent: a geometry exactly at the cap passes the predicate: true
+.x grid extent: one over the cap is refused as its own typed resource: true
+.x work items: a geometry exactly at the cap passes the predicate: true
+.x work items: one over the cap is refused as its own typed resource: true
+.y work items: a geometry exactly at the cap passes the predicate: true
+.y work items: one over the cap is refused as its own typed resource: true
+.z work items: a geometry exactly at the cap passes the predicate: true
+.z work items: one over the cap is refused as its own typed resource: true
+a missing block extent exempts its axis from the work-item cap: true
 .y grid extent: a geometry exactly at the cap passes the predicate: true
 .y grid extent: one over the cap is refused as its own typed resource: true
 .z grid fold: a geometry exactly at the cap passes the predicate: true
@@ -15,6 +24,7 @@ prediction: the site seeds GPU candidates of both pipelines: true
 prediction: every GPU seed launches with exactly the geometry the seeder predicted: true
 prediction: the projection site seeds bgrid-in twins of both pipelines: true
 prediction: every projection GPU seed launches with exactly the predicted geometry: true
+parity premise: the x seed spans multiple column blocks: true
 parity premise: the reference seed launches 8 x 8 workgroups over a .y grid of 2, its twin folding 8 onto .z: true
 seed .x workgroup extent: at the cap the candidate is still seeded: true
 seed .x workgroup extent: at the cap the gate accepts it: true
@@ -26,6 +36,16 @@ seed .y workgroup extent: at the cap the gate accepts it: true
 seed .y workgroup extent: over the cap it is not seeded at all: true
 seed .y workgroup extent: over the cap the gate refuses it as its own typed resource: true
 seed .y workgroup extent: seeding and the gate refuse it with the same sentence: true
+seed .x grid extent: at the cap the candidate is still seeded: true
+seed .x grid extent: at the cap the gate accepts it: true
+seed .x grid extent: over the cap it is not seeded at all: true
+seed .x grid extent: over the cap the gate refuses it as its own typed resource: true
+seed .x grid extent: seeding and the gate refuse it with the same sentence: true
+seed .y work items: at the cap the candidate is still seeded: true
+seed .y work items: at the cap the gate accepts it: true
+seed .y work items: over the cap it is not seeded at all: true
+seed .y work items: over the cap the gate refuses it as its own typed resource: true
+seed .y work items: seeding and the gate refuse it with the same sentence: true
 seed .y grid extent: at the cap the candidate is still seeded: true
 seed .y grid extent: at the cap the gate accepts it: true
 seed .y grid extent: over the cap it is not seeded at all: true

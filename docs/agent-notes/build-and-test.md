@@ -1465,7 +1465,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - The harness of `tools/affected-tests.sh` is split the same way (gh-ocannl-2994):
   `tools/test-affected-tests-NAME.sh` over `tools/test-affected-tests-common.sh`, run from one
   command by `tools/test-affected-tests.sh`, which sources `tools/test-test-run.sh` and so runs
-  the family it is named for. As one file it took 506 s on macbook-pro, 208 of them in three legs
+  the family it is named for. Pass `--jobs N` to run up to N members at once,
+  including when using `--only` or `--self-check`. Each member's combined output is
+  printed in manifest order, and selected self-check counts are collected after the members end.
+  As one file it took 506 s on macbook-pro, 208 of them in three legs
   asking the reader about this repository once per path; its eight members take 165 s at
   `--jobs 4` (none over 91 s, a shared box, not a measurement).
   `reader` holds the reader without its probe (reach, verdict trailer, ranking, `--why`, git
@@ -7000,7 +7003,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
   if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
   and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
-  the whole manifest. When a two-parent merge (without `--all`) reaches every member of
+  the whole manifest. Linux refuses the tests tier when either side's Git path read or the
+  quoted-path fallback fails, while a failed sort still supplies the unsorted paths for
+  sweep-driver reach. When a two-parent merge (without `--all`) reaches every member of
   `tools/test-harnesses.sh --list` (gh-ocannl-2587), `tools/merge-build-check.sh` owes
   `linux:harnesses` on EVERY host OS (Linux and non-Linux alike, never admitted by the live `cc`
   integration loop) and skips running the local harness tier once admitted, upgrading any partial
@@ -8606,6 +8611,14 @@ box.
 
 ## Test support and placement
 
+- Use `tools/build-scratch-probe.py --template TEST.exe --src probe.ml --out BIN` from the
+  checkout to build a scratch program with a test's libraries, flags and PPX driver
+  (gh-ocannl-3114). It builds the template to refresh its dependencies and obtains the
+  single-module native actions by target from `dune rules`, including when Dune has
+  cached the build. Choose an output outside the checkout or a Git-ignored path outside
+  `_build`. Set `OCANNL_BACKEND` when running outside the test directory because its
+  `ocannl_config` is unavailable there.
+
 - Find a tensor by name in tests through `Test_utils.Node_lookup`, never `Ir.Tnode.debug_name`
   (gh-ocannl-2846). The debug name becomes the node's code name once the emitter has minted one
   (see `Tnode.debug_name` for the current contract): a label that two nodes of one routine share
@@ -8980,7 +8993,7 @@ box.
   `cc_backend_probe_cache`, `cc_backend_simd_flags`.
 - `cuda_backend.ml`: `cuda_kernel_cache_mib`.
 - `hip_backend.ml`: `hip_kernel_cache_mib`, `hip_scratch_validation`.
-- `low_level.ml`: `inline_complex_computations`, `inline_scalar_constexprs`,
+- `ll_routine.ml`: `inline_complex_computations`, `inline_scalar_constexprs`,
   `inline_simple_computations`, `virtualize_footprint_materialization`,
   `virtualize_max_inline_fanin`, `virtualize_max_inline_reduction`, `virtualize_max_visits`.
 - `metal_backend.ml`: `metal_kernel_cache_mib`.

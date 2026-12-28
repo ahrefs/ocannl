@@ -88,7 +88,9 @@ let full =
         };
       ];
     max_thread_private_bytes = Some 4096;
+    max_work_items_per_dim = Some 0xffff_ffff;
     max_workgroup_dims = Some (1024, 1024, 64);
+    max_grid_x = Some 0x7fff_ffff;
     max_grid_yz = Some 65535;
     mma = Some BI.minimal_mma_capability;
     simd_vector = { Ir.Vector_file.bytes = 16; registers = 32 };
@@ -184,6 +186,8 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
         } );
     ("max_thread_private_bytes", fun l -> { l with max_thread_private_bytes = Some 1 });
     ("max_workgroup_dims", fun l -> { l with max_workgroup_dims = Some (1, 1, 1) });
+    ("max_grid_x", fun l -> { l with max_grid_x = Some 1 });
+    ("max_work_items_per_dim", fun l -> { l with max_work_items_per_dim = Some 1 });
     ("max_grid_yz", fun l -> { l with max_grid_yz = Some 1 });
     ("mma", fun l -> { l with mma = None });
     (* Both halves of the vector file (gh-ocannl-1399): each moves the key on its own. *)
@@ -365,6 +369,7 @@ let presets =
             };
           ];
         max_workgroup_dims = Some (1024, 1024, 64);
+        max_grid_x = Some 0x7fff_ffff;
         max_grid_yz = Some 65535;
         mma = Some BI.minimal_mma_capability;
         simdgroup_width = Some 32;

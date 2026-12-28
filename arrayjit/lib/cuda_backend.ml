@@ -2405,10 +2405,12 @@ end = struct
              (* No devices: [min_over] is [None] on all three, and an empty machine advertises no
                 cap rather than a spurious one. *)
              | _ -> None);
-           (* CUDA's gridDim.y and gridDim.z cap is 65535 on every architecture (the Compute
-              Capability tables), unlike the per-device limits queried above — a constant, not an
-              attribute. gridDim.x is 2^31-1 and needs no gate. *)
            max_bound_pools = None;
+           (* CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X (2^31-1) is tighter than cuLaunchKernel's unsigned
+              32-bit argument. Check before cudajit narrows an OCaml int to that width. *)
+           max_grid_x = min_over (fun (a : Cu.Device.attributes) -> a.max_grid_dim_x);
+           max_work_items_per_dim = None;
+           (* CUDA's Compute Capability tables give 65535 for both gridDim.y and gridDim.z. *)
            max_grid_yz = Some 65535;
            (* Tensor cores: the descriptor of the attached devices' minimum compute capability, from
               [Cuda_mma.capability], whose cutoffs are tested against the arm floors of the hooks

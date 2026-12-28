@@ -7,11 +7,11 @@
    paid a third time verifying gh-ocannl-679's per-dimension workgroup caps on hardware.
 
    BOTH surfaces are printed, because they are not redundant. What a gate compares against is a
-   device query on one backend and an architectural constant on another: HIP queries [max_grid_size]
-   for [max_grid_yz], CUDA hardcodes 65535 from the Compute Capability tables, Metal reports [None].
-   So the raw props do not tell you what the gate uses, and the derived limits do not tell you
-   whether the underlying query answered -- a query returning 0 and a healthy device that simply
-   rejects no kernel look identical from either side alone.
+   device query on one backend and an architectural constant on another. CUDA and HIP both query
+   [max_grid_x]. For [max_grid_yz], HIP queries [max_grid_size], CUDA uses 65535 from the Compute
+   Capability tables and Metal reports [None]. So the raw props do not tell you what the gate uses,
+   and the derived limits do not tell you whether the underlying query answered -- a query returning
+   0 and a healthy device that simply rejects no kernel look identical from either side alone.
 
    Nothing is compiled and no routine runs: both functions are deliberately [unit ->] so they can
    answer before any driver work, and this tool keeps that property so it stays usable on a machine
@@ -20,8 +20,8 @@
    Output is one [path = value] line per fact, so it greps, diffs between machines, and pastes into
    an issue. The lines that matter for the launch gates are [limits.max_threads_per_workgroup] (the
    workgroup's thread PRODUCT), [limits.max_workgroup_dims] (its per-dimension caps -- CUDA's third
-   entry is 64, not 1024) and [limits.max_grid_yz], each beside the raw attribute it was derived
-   from under [static.].
+   entry is 64, not 1024), [limits.max_grid_x] and [limits.max_grid_yz]. HIP additionally reports
+   [limits.max_work_items_per_dim] from the launch API contract.
 
    Usage: build it and run the executable directly rather than through [dune exec] -- the
    configuration search walks up from the invocation cwd, so [dune exec] finds no [ocannl_config]
