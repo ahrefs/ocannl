@@ -125,6 +125,7 @@
   kernel_code_cache
   kernel_outline
   ndarray
+  ndarray_print
   host_pinning
   indexing
   affine
@@ -213,6 +214,7 @@
  ; outside the library the one way to it is [Online_softmax.dprob_local], which checks the gate.
  ; Schedule exposes the checked API. Keep the unchecked transform driver internal.
  (private_modules
+  ndarray_print
   schedule_transforms
   schedule_legality
   schedule_presets_intf
