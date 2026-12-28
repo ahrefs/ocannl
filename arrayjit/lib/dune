@@ -18,6 +18,9 @@
     %{dep:dune}
     %{dep:utils.ml}
     %{dep:stdout_capture.ml}
+    %{dep:exit_teardown.ml}
+    %{dep:device_deadline.ml}
+    %{dep:host_fingerprint.ml}
     %{dep:config_keys.ml}
     %{dep:config.ml}
     %{dep:artifacts.ml}
@@ -34,6 +37,9 @@
  (modules
   utils
   stdout_capture
+  exit_teardown
+  device_deadline
+  host_fingerprint
   config_keys
   config
   artifacts
@@ -42,7 +48,14 @@
   atomic_file
   host_load
   eager_config_keys)
- (private_modules artifacts config config_keys eager_config_keys)
+ (private_modules
+  artifacts
+  config
+  config_keys
+  eager_config_keys
+  exit_teardown
+  device_deadline
+  host_fingerprint)
  ; `unix` for `Unix.environment`, which the unknown-environment-variable warning walks, and for
  ; `Atomic_file`'s exclusive open, file mtime and sub-second sleep (its pid comes from the
  ; `utils_stubs` C stub, not `Unix.getpid`). `mtime.clock.os` for the one thing `unix` has no clock
