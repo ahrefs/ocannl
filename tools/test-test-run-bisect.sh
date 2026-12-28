@@ -1091,13 +1091,15 @@ front_controls_label="the affected harness's command fails a selected --self-che
 front_family_label="the affected harness's command, which sources it, runs that harness's members and not the runner's"
 front_run() { # [argv...]: sets front_rc, front_out, front_calls
   : >"$TMP/front/calls"
+  rm -f -- "$TMP/front/tools/"*.ready
   front_rc=0
-  front_out=$(FRONT_CALLS=$TMP/front/calls bash "$TMP/front/tools/${front_command:-test-test-run.sh}" "$@" 2>&1) || front_rc=$?
+  front_out=$(TMPDIR=$TMP/front/spool FRONT_CALLS=$TMP/front/calls \
+    bash "$TMP/front/tools/${front_command:-test-test-run.sh}" "$@" <<<"runner input" 2>&1) || front_rc=$?
   front_calls=$(tr '\n' '|' <"$TMP/front/calls")
 }
 leg_105() {
 local detail= m
-mkdir -p "$TMP/front/tools"
+mkdir -p "$TMP/front/tools" "$TMP/front/spool"
 cp "$HERE/test-test-run.sh" "$TMP/front/tools/" || { harness_abandon "no $HERE/test-test-run.sh to copy"; return; }
 # The list the script asks, by the name it asks it under: read from the script,
 # never spelled here, where it would hand this member every edit of that list.
@@ -1110,8 +1112,37 @@ for m in a b; do
   cat >"$TMP/front/tools/test-test-run-$m.sh" <<'STUB'
 #!/usr/bin/env bash
 case " $* " in *' --list-legs '*) cat "$0.legs"; exit ;; esac
-[ ! -f "$0.controls" ] || cat "$0.controls" >>"$OCANNL_TOOL_AFFECTED_CONTROLS"
 printf '%s:%s\n' "${0##*/}" "$*" >>"$FRONT_CALLS"
+if [ -f "$0.block" ]; then
+  sleep 10 &
+  child=$!
+  trap 'wait "$child" 2>/dev/null; exit 143' TERM
+  printf '%s %s\n' "$$" "$child" >"$0.ready"
+  wait "$child"
+  exit 9
+fi
+if [ -f "$0.peer" ]; then
+  printf 'begin %s\n' "${0##*/}"
+  printf '%s\n' "$$" >"$0.ready"
+  peer=$(cat "$0.peer")
+  for ((poll = 0; poll < 50; poll++)); do
+    [ ! -s "$peer.ready" ] || break
+    sleep 0.1
+  done
+  read -r peer_pid rest <"$peer.ready" || exit 9
+  if [ -f "$0.after" ]; then
+    for ((poll = 0; poll < 50; poll++)); do
+      kill -0 "$peer_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    ! kill -0 "$peer_pid" 2>/dev/null || exit 9
+  fi
+  if read -r input; then exit 9; fi
+  printf 'end %s\n' "${0##*/}" >&2
+fi
+[ ! -f "$0.controls" ] || cat "$0.controls" >>"$OCANNL_TOOL_AFFECTED_CONTROLS"
+[ ! -f "$0.bulk" ] || cat "$0.bulk"
+[ ! -f "$0.signal" ] || kill -TERM "$PPID"
 exit "$(cat "$0.rc")"
 STUB
   echo 0 >"$TMP/front/tools/test-test-run-$m.sh.rc"
@@ -1153,7 +1184,8 @@ cp "$TMP/front/lister" "$TMP/front/tools/$lister"
   detail="exit $front_rc (want 2), ran: $front_calls; $front_out"
 if [ -z "$detail" ]; then report 0 "$front_manifest_label"; else report 1 "$front_manifest_label" "$detail"; fi
 # Its name in two parts: only this leg reads it (the header's declaration).
-local front_command=test-affected-tests''.sh
+local affected_command=test-affected-tests''.sh
+local front_command=$affected_command
 cp "$HERE/$front_command" "$TMP/front/tools/" || { harness_abandon "no $HERE/$front_command to copy"; return; }
 for m in c d; do
   cp "$TMP/front/tools/test-test-run-a.sh" "$TMP/front/tools/test-affected-tests-$m.sh"
@@ -1207,6 +1239,133 @@ if [ -z "$detail" ]; then
     detail="an interrupted member: exit $front_rc (want 143), ran: $front_calls"
 fi
 if [ -z "$detail" ]; then report 0 "$front_all_label"; else report 1 "$front_all_label" "$detail"; fi
+
+detail=
+front_run --only '^3:'
+local serial_out=$front_out
+front_run --jobs 1 --only '^3:'
+[ "$front_rc $front_calls $front_out" = "0 test-test-run-b.sh:--only ^3:| $serial_out" ] ||
+  detail="--jobs 1: exit $front_rc, ran: $front_calls; $front_out"
+front_run --jobs 4 --only '^3:'
+[ "$front_rc $front_calls" = "0 test-test-run-b.sh:--only ^3:|" ] ||
+  detail="parallel --only '^3:': exit $front_rc, ran: $front_calls; $front_out"
+for m in missing zero text attached members; do
+  case $m in
+    missing) front_run --jobs ;;
+    zero) front_run --jobs 0 ;;
+    text) front_run --jobs x ;;
+    attached) front_run --jobs=4 ;;
+    members) front_run --jobs 4 --members ;;
+  esac
+  [ "$front_rc $front_calls" = "2 " ] || detail="$m: exit $front_rc, ran: $front_calls; $front_out"
+done
+if [ -z "$detail" ]; then report 0 'jobs options preserve serial dispatch and refuse invalid counts'; else
+  report 1 'jobs options preserve serial dispatch and refuse invalid counts' "$detail"
+fi
+
+local a=$TMP/front/tools/test-test-run-a.sh b=$TMP/front/tools/test-test-run-b.sh
+echo 0 >"$a.rc"
+printf '%s\n' "$b" >"$a.peer"
+printf '%s\n' "$a" >"$b.peer"
+# The second member stays alive until the first's status is available.
+: >"$b.after"
+front_run --only '#x' --jobs 2
+local expected=$'\n'
+expected+=$(cat <<'EOF'
+MEMBER tools/test-test-run-a.sh
+begin test-test-run-a.sh
+end test-test-run-a.sh
+MEMBER tools/test-test-run-a.sh exit: 0
+
+MEMBER tools/test-test-run-b.sh
+begin test-test-run-b.sh
+end test-test-run-b.sh
+MEMBER tools/test-test-run-b.sh exit: 0
+
+test-test-run.sh: 2 member(s) run, 0 failed, 0 refused
+EOF
+)
+if [ "$front_rc" = 0 ] && [ "$front_out" = "$expected" ] &&
+   [ "$(sort "$TMP/front/calls")" = $'test-test-run-a.sh:--only #x\ntest-test-run-b.sh:--only #x' ]; then
+  report 0 'parallel members overlap and replay whole blocks in manifest order'
+else
+  report 1 'parallel members overlap and replay whole blocks in manifest order' "exit $front_rc, ran: $front_calls; $front_out"
+fi
+
+echo 1 >"$a.rc"
+front_run --jobs 2
+if [ "$front_rc" = 1 ] && grep -qF 'MEMBER tools/test-test-run-b.sh exit: 0' <<<"$front_out"; then
+  report 0 'parallel dispatch retains an early failure'
+else
+  report 1 'parallel dispatch retains an early failure' "exit $front_rc; $front_out"
+fi
+echo 2 >"$a.rc"
+echo 1 >"$b.rc"
+front_run --jobs 2
+if [ "$front_rc" = 2 ] && grep -qF '2 member(s) run, 1 failed, 1 refused' <<<"$front_out"; then
+  report 0 'parallel dispatch gives a refusal precedence over a failure'
+else
+  report 1 'parallel dispatch gives a refusal precedence over a failure' "exit $front_rc; $front_out"
+fi
+
+local c=$TMP/front/tools/test-affected-tests-c.sh d=$TMP/front/tools/test-affected-tests-d.sh
+front_command=$affected_command
+# More output than the consumer can buffer before it closes after the banner.
+awk 'BEGIN { for (i = 0; i < 32768; i++) printf "%0128d\n", i }' >"$c.bulk"
+TMPDIR=$TMP/front/spool FRONT_CALLS=$TMP/front/calls \
+  bash "$TMP/front/tools/$front_command" --jobs 4 2>"$TMP/front/pipe.err" | head -n 2 >/dev/null
+local pipe_rc=${PIPESTATUS[0]}
+rm -- "$c.bulk"
+if [ "$pipe_rc" = 141 ] && [ -z "$(ls -A "$TMP/front/spool")" ]; then
+  report 0 'an early output consumer leaves no parallel captures or controls'
+else
+  report 1 'an early output consumer leaves no parallel captures or controls' \
+    "exit $pipe_rc, leftovers: $(ls -A "$TMP/front/spool"); $(cat "$TMP/front/pipe.err")"
+fi
+
+# Only the last member to finish reports a positive count.
+printf '%s\n' "$d" >"$c.peer"
+printf '%s\n' "$c" >"$d.peer"
+: >"$d.after"
+echo 1 >"$d.controls"
+front_run --jobs 4 --self-check --only '#x'
+if [ "$front_rc" = 0 ] &&
+   [ "$(sort "$TMP/front/calls")" = $'test-affected-tests-c.sh:--self-check --only #x\ntest-affected-tests-d.sh:--self-check --only #x' ]; then
+  report 0 'parallel self-check accepts a control from one selected member'
+else
+  report 1 'parallel self-check accepts a control from one selected member' "exit $front_rc, ran: $front_calls; $front_out"
+fi
+echo 0 >"$d.controls"
+front_run --self-check --jobs 4 --only '#x'
+if [ "$front_rc" = 1 ] && grep -qF 'nothing was checked' <<<"$front_out"; then
+  report 0 'parallel self-check rejects a selection with no checked control'
+else
+  report 1 'parallel self-check rejects a selection with no checked control' "exit $front_rc; $front_out"
+fi
+
+local e=$TMP/front/tools/test-affected-tests-e.sh p child
+cp "$c" "$e"
+cp "$c.legs" "$e.legs"
+echo 0 >"$e.rc"
+printf '%s\n' 'printf "%s\n" tools/test-affected-tests-e.sh' >>"$TMP/front/tools/$lister"
+rm -- "$d.after"
+: >"$c.block"
+echo 143 >"$d.rc"
+for m in member runner; do
+  if [ "$m" = runner ]; then
+    echo 0 >"$d.rc"
+    : >"$d.signal"
+  fi
+  front_run --jobs 2 --self-check --only '#x'
+  if [ "$front_rc" = 143 ] && grep -qF 'interrupted (exit 143)' <<<"$front_out" &&
+     [ "$(sort "$TMP/front/calls")" = $'test-affected-tests-c.sh:--self-check --only #x\ntest-affected-tests-d.sh:--self-check --only #x' ] &&
+     read -r p child <"$c.ready" && ! kill -0 "$p" 2>/dev/null && ! kill -0 "$child" 2>/dev/null &&
+     [ -z "$(ls -A "$TMP/front/spool")" ]; then
+    report 0 "$m interruption stops parallel members and cleans captures and controls"
+  else
+    report 1 "$m interruption stops parallel members and cleans captures and controls" "exit $front_rc, ran: $front_calls; $front_out"
+  fi
+done
 }
 harness_leg_run '105: the one command runs the members holding a selected leg #harness' leg_105
 
