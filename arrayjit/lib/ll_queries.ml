@@ -59,7 +59,8 @@ let loop_trip_count_exn lo hi =
 
 (* The alpha-equivalence comparators of {!cse_equal_scalar} (documented there), over one set of
    renaming maps: a fresh call compares one pair of trees. Shared with the stored-template
-   supersession of {!check_and_store_virtual} (gh-ocannl-1653), which compares statements. *)
+   supersession of {!Ll_capture.For_low_level.check_and_store_virtual} (gh-ocannl-1653), which
+   compares statements. *)
 let alpha_comparators () =
   (* The renaming maps must be partial bijections, not just functions: alpha-equivalence requires an
      injective correspondence between bound variables. We therefore keep a reverse map alongside
@@ -722,7 +723,7 @@ let loop_ranges (llc : t) : Affine.Loop_ranges.t =
     ([Get_local]/[Set_local]) own no buffer and are skipped; [Local_scope] bodies are descended
     into, since inlined virtual computations read materialized nodes; [Get_merge_buffer] reads the
     merge buffer, not the node's context buffer. The single source of buffer-access truth for the
-    gh-ocannl-489 liveness passes ({!buffer_access_spans}, {!sink_zero_outs}). *)
+    gh-ocannl-489 liveness passes ({!buffer_access_spans}, {!Ll_zero.sink_zero_outs}). *)
 let iter_buffer_accesses ~(touch : Tn.t -> unit) ~(on_opaque : unit -> unit) (c : t) : unit =
   let open Access_fold in
   let statement _ () stmt =
@@ -774,8 +775,9 @@ let buffer_access_spans ~stmt_serial (segments : t list) : (Tn.t, int * int) Bas
 (* Whether [s] mentions an embedded index syntactically (discarded operands included, [Local_scope]
    bodies excluded — a lowering guard splices its comparison in place, never behind a scope, and the
    only pass minting [Get_local] for an expression ([hoist_cross_statement_cse]) replaces
-   [Local_scope]s, never a guard). Shared by {!speculable_select} and {!unguarded_read_violation}'s
-   [never_blends] check so both agree on which select/gate conditions never blend. *)
+   [Local_scope]s, never a guard). Shared by {!Ll_tracing.speculable_select} and
+   {!Ll_scope.unguarded_read_violation}'s [never_blends] check so both agree on which select/gate
+   conditions never blend. *)
 let rec cond_mentions_index (s : scalar_t) =
   match s with
   | Embed_index _ -> true
