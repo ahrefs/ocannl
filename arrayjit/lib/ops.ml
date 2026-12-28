@@ -575,6 +575,31 @@ let interpret_ternop op v1 v2 v3 =
   | FMA -> (v1 * v2) + v3
   | Mul3 -> v1 * v2 * v3
 
+type integer_valuation =
+  | Real_valued
+  | Follows_operands
+  | Truth
+  | Integer_only
+  | Projection
+  | Integer_table
+[@@deriving sexp_of, equal]
+
+let unop_integer_valuation = function
+  | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Recip | Recip_sqrt | Tanh_approx -> Real_valued
+  | Identity | Neg | Relu | Satur01 | Trunc -> Follows_operands
+  | Not -> Truth
+  | Uint4x32_to_prec_uniform1 -> Integer_table
+
+let binop_integer_valuation = function
+  | Add | Sub | Mul | Div | Max | Min | Relu_gate | Satur01_gate -> Follows_operands
+  | Cmplt | Cmple | Cmpeq | Cmpne | And | Or -> Truth
+  | Mod -> Integer_only
+  | Arg1 | Arg2 -> Projection
+  | ToPowOf | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane ->
+      Integer_table
+
+let ternop_integer_valuation = function Where | Mul3 -> Follows_operands | FMA -> Integer_table
+
 let is_binop_nice_infix = function
   | Arg1 | Arg2 | Relu_gate | Satur01_gate | Max | Min -> false
   | _ -> true
@@ -1036,31 +1061,6 @@ let is_homogeneous_prec_ternop = function
   | Where -> false (* Heterogeneous: condition can have different precision *)
   | FMA -> true
   | Mul3 -> true
-
-type integer_valuation =
-  | Real_valued
-  | Follows_operands
-  | Truth
-  | Integer_only
-  | Projection
-  | Integer_table
-[@@deriving sexp_of, equal]
-
-let unop_integer_valuation = function
-  | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Recip | Recip_sqrt | Tanh_approx -> Real_valued
-  | Identity | Neg | Relu | Satur01 | Trunc -> Follows_operands
-  | Not -> Truth
-  | Uint4x32_to_prec_uniform1 -> Integer_table
-
-let binop_integer_valuation = function
-  | Add | Sub | Mul | Div | Max | Min | Relu_gate | Satur01_gate -> Follows_operands
-  | Cmplt | Cmple | Cmpeq | Cmpne | And | Or -> Truth
-  | Mod -> Integer_only
-  | Arg1 | Arg2 -> Projection
-  | ToPowOf | Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane ->
-      Integer_table
-
-let ternop_integer_valuation = function Where | Mul3 -> Follows_operands | FMA -> Integer_table
 
 let () =
   (* Ensure that the functions are linked in *)
