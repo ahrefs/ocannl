@@ -440,6 +440,56 @@ shared loads. The copy/idle and barrier sweeps found no stable interior half-dec
 for every fitted rate. For example, 5e11 B/s copy alone fixed the qkv order but
 picked 4.004584 ms instead of 3.737752 ms at wgrad b256 against 1.0112× spread.
 
+- **Metal after partitioned copies** (gh-ocannl-2351, 2026-12-28, mac-studio,
+  Apple M4 Max, 40 GPU cores, unified memory, `89346153870283a8dc0955be92ecd5f434449d57`).
+  Keep shared load, fill lane width, staged copy, staged idle and barrier pricing
+  unset. The widest qualifying plateau improved on stock, but adding
+  the fill model's 32-lane simdgroup width lost two median pairs against the
+  same shared-load rate with width unset in the outproj b8 holdout. Neither
+  the admitted+coalesced argmins nor the compiled `auto` picks changed.
+
+  With fill width 32, the widest stable interior interval was 10^12.3 through
+  10^13.5 loads/s. Its rounded log midpoint was frozen before the holdout.
+  With width unset, only 10^14.8 through the grid edge at 10^15 passed. The
+  grid shows 0.2 decades of that interval and leaves its upper end unknown.
+  At 10^15 the term mostly broke ties. Of 143 changes in the printed model
+  order on decided fit-median pairs, 141 separated ties and two reversed
+  strict orders.
+
+  Every copy rate tried (10^10–10^14 B/s) picked the fp8mm
+  default at 9.869 ms over 7.511 ms (spread 1.0073×). Its idle bytes were zero
+  throughout, so joint idle pricing could not rescue it. Idle alone lost a
+  wgrad b8 pair. Barriers (10^9–10^14 thread-barriers/s) lost at wgrad b256.
+  Metal disables untuned sketch seeding. Use `BENCH_PICK=1` for missing
+  whole-routine picks at qkv and outproj b256, never a per-segment timing.
+  At qkv b256 the 16×32×0 and 32×32×0 simd32 bgrid leaves both scored
+  0.858993 ms in the listing. Compiled `auto` chose the slower 32×32×0.
+  Their respective medians were 0.536923 and 2.668708 ms in the fit,
+  0.573506 and 2.662125 ms in the holdout.
+
+  The separate six-point launch fit gave 2.554649e12 ops/s at 192 threads
+  per core (maximum relative residual 0.133). The ranking comparison kept
+  the shipped 2.21e12 ops/s and 320 threads per core throughout.
+
+  Run `gh1253_cells.sh metal` with `RANK_ONLY=1 TIME_REPEATS=7` at the seven
+  sites below. CPU work overlapped three holdout sites. All seven repeats of
+  wgrad b256 and both qkv sites were replaced before reading the holdout.
+  Count pairs more than 10% apart on the same admitted timings
+  within each sample, with model ties wrong. Each entry gives correct pairs
+  for stock → 7.9e12 shared loads/s → that rate with fill width 32, then the
+  decided count. At the same rate the 32-lane arm had to hold or improve both
+  counts everywhere against the unset width as well as stock.
+
+  | mac-studio M4 Max Metal · fill_lane_width unset → unset → 32 | Fit median | Fit fastest | Holdout median | Holdout fastest |
+  |---|---:|---:|---:|---:|
+  | wgrad b8 | 47→47→50/71 | 46→46→49/71 | 40→38→41/66 | 43→40→43/67 |
+  | wgrad b256 | 22→23→26/31 | 22→23→26/31 | 22→23→26/31 | 23→24→27/32 |
+  | qkv b8 | 388→390→399/565 | 393→401→413/583 | 446→444→462/639 | 440→444→463/631 |
+  | qkv b256 | 163→181→208/220 | 162→180→207/218 | 163→181→208/218 | 163→181→208/222 |
+  | outproj b8 | 801→822→825/1168 | 800→819→824/1181 | 802→819→817/1207 | 804→821→826/1216 |
+  | outproj b256 | 326→351→356/457 | 326→349→354/455 | 324→347→354/453 | 326→349→354/458 |
+  | fp8mm | 3→1→5/7 | 3→1→5/7 | 3→1→5/7 | 3→1→5/7 |
+
 - **CUDA joint refit after partitioned copies** (gh-ocannl-2574, 2026-12-23, rog-nv RTX 5070
   Ti Laptop, discrete, `346e40179f97216f93bcdd45467026879d954f55`). The eight-point 512²
   fitting sweep gave 8.193e12 ops/s (max relative residual 0.048) with the same 256 threads/SM.
