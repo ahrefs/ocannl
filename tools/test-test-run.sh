@@ -31,9 +31,10 @@
 # Parallel captures and any control counts are new regular files in a private
 # temporary directory. The affected wrapper collects those counts in its own
 # freshly created regular file. Those are the runner's only file destinations.
-# On HUP, INT or TERM the runner stops the active member groups and waits for
-# its member processes before replaying output and cleaning up. Members that
-# start separate process groups own those groups' cleanup.
+# On HUP, INT or TERM the runner sends TERM to the active member groups, gives
+# them up to ten seconds to exit, then sends KILL to any remaining group and
+# waits for its member processes before replay. Members that start separate
+# process groups own those groups' cleanup.
 #
 # A command of another harness split the same way sources this file: the
 # members run are the tools/NAME-*.sh of that list, NAME this command's own
@@ -165,6 +166,7 @@ else
   trap '[ "$interrupted" != 0 ] || interrupted=129' HUP
   trap '[ "$interrupted" != 0 ] || interrupted=130' INT
   trap '[ "$interrupted" != 0 ] || interrupted=143' TERM
+  trap 'exit 141' PIPE
   parallel_cleanup() {
     local rc=$1
     rm -f -- "$outputs"/*.out "$outputs"/*.controls
@@ -221,9 +223,18 @@ else
       esac
     done
     if [ -n "${stopping[0]-}" ]; then
-      # Let TERM handlers clean their fixtures, then stop any remaining group.
-      sleep 1
-      for pid in "${stopping[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || :; done
+      # Match the fleet grace that test-run.sh budgets for its supervisor
+      # to reap Dune and release the worktree lock.
+      for ((poll = 0; poll < 100; poll++)); do
+        live=()
+        for pid in "${stopping[@]}"; do
+          if kill -0 -- "-$pid" 2>/dev/null; then live+=("$pid"); fi
+        done
+        [ -n "${live[0]-}" ] || break
+        stopping=("${live[@]}")
+        sleep 0.1
+      done
+      for pid in ${live[@]+"${live[@]}"}; do kill -KILL -- "-$pid" 2>/dev/null || :; done
     fi
     for ((i = 0; i < started; i++)); do
       [ -z "${ended[i]-}" ] || continue

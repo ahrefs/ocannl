@@ -12,8 +12,8 @@
 #   tools/test-affected-tests.sh --list-legs        # every member's legs
 #
 # No Dune alias: the fixture owns its build, and a dune nested in `dune
-# runtest` is a poor bargain (its own lock, the outer run's DUNE_*). Every
-# member option is forwarded in order, with --self-check first among them.
+# runtest` is a poor bargain (its own lock, the outer run's DUNE_*). Put
+# --self-check before the other member options, which are forwarded in order.
 # tools/test-test-run.sh owns member selection, dispatch and exit statuses,
 # and runs the family its caller is named for.
 #

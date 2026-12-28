@@ -1465,9 +1465,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - The harness of `tools/affected-tests.sh` is split the same way (gh-ocannl-2994):
   `tools/test-affected-tests-NAME.sh` over `tools/test-affected-tests-common.sh`, run from one
   command by `tools/test-affected-tests.sh`, which sources `tools/test-test-run.sh` and so runs
-  the family it is named for. Pass `--jobs N` to run up to N members at once with
-  `--only` or `--self-check`; each member's combined output is printed in manifest
-  order, and selected self-check counts are collected after the members end.
+  the family it is named for. Pass `--jobs N` to run up to N members at once,
+  including when using `--only` or `--self-check`. Each member's combined output is
+  printed in manifest order, and selected self-check counts are collected after the members end.
   As one file it took 506 s on macbook-pro, 208 of them in three legs
   asking the reader about this repository once per path; its eight members take 165 s at
   `--jobs 4` (none over 91 s, a shared box, not a measurement).

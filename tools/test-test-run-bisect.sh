@@ -1091,7 +1091,7 @@ front_controls_label="the affected harness's command fails a selected --self-che
 front_family_label="the affected harness's command, which sources it, runs that harness's members and not the runner's"
 front_run() { # [argv...]: sets front_rc, front_out, front_calls
   : >"$TMP/front/calls"
-  rm -f -- "$TMP/front/tools/"*.ready
+  rm -f -- "$TMP/front/tools/"*.ready "$TMP/front/tools/"*.term-clean
   front_rc=0
   front_out=$(TMPDIR=$TMP/front/spool FRONT_CALLS=$TMP/front/calls \
     bash "$TMP/front/tools/${front_command:-test-test-run.sh}" "$@" <<<"runner input" 2>&1) || front_rc=$?
@@ -1116,7 +1116,7 @@ printf '%s:%s\n' "${0##*/}" "$*" >>"$FRONT_CALLS"
 if [ -f "$0.block" ]; then
   sleep 10 &
   child=$!
-  trap 'wait "$child" 2>/dev/null; exit 143' TERM
+  trap 'wait "$child" 2>/dev/null; sleep 2; : >"$0.term-clean"; exit 143' TERM
   printf '%s %s\n' "$$" "$child" >"$0.ready"
   wait "$child"
   exit 9
@@ -1358,6 +1358,7 @@ for m in member runner; do
   fi
   front_run --jobs 2 --self-check --only '#x'
   if [ "$front_rc" = 143 ] && grep -qF 'interrupted (exit 143)' <<<"$front_out" &&
+     grep -qxF 'MEMBER tools/test-affected-tests-c.sh exit: 143' <<<"$front_out" && [ -f "$c.term-clean" ] &&
      [ "$(sort "$TMP/front/calls")" = $'test-affected-tests-c.sh:--self-check --only #x\ntest-affected-tests-d.sh:--self-check --only #x' ] &&
      read -r p child <"$c.ready" && ! kill -0 "$p" 2>/dev/null && ! kill -0 "$child" 2>/dev/null &&
      [ -z "$(ls -A "$TMP/front/spool")" ]; then
