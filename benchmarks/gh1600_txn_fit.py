@@ -6,7 +6,7 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
                          [--idle-rate R|sweep [--listed-idle-rate L]]
                          [--shared-rate R|sweep [--listed-shared-rate L]]
                          [--barrier-rate R|sweep [--listed-barrier-rate L]] [--pairs]
-                         [--census [CELL=]TIMING_STDERR ...]
+                         [--census [CELL=]TIMING_STDERR ...] [--txn-on-listing FILE]
 
   CELL      NAME=TSV,EXPLAIN: one site's stock timing rows (config autotune_calibration_file,
             every candidate timed by gh1253_cells.sh's `time` cell; pass the `.tsv.stock` snapshot
@@ -42,7 +42,8 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
             the held-out check, on cells timed apart from the ones the rate was fitted on.
   --txn-on-listing FILE  with one CELL and --rate, use this already-priced listing if the off
             listing and stock timing records name different plans. The same seed check, timing
-            join and score rebuild apply to FILE. Its scores are used as listed.
+            join and score rebuild apply to FILE. This arm uses the listing's own rate and
+            skips evaluating --rate. Its pass checks only the coalesced criterion below.
   --show    with --rate, list every candidate's measured median and re-scored rank.
   --no-coalesced  for a backend that does not admit the coalesced layouts (no occupancy capacity):
             judge the admitted set alone -- the `coal-` rows leave the population before anything
@@ -90,8 +91,8 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
 What it re-scores: per candidate, the sum over its kernels of max(c + txn / rate, m) -- the
 runtime score with the term priced (cost_model.ml's ranking_legs_of adds the filled excess over the
 rate to the compute leg). Before anything is fitted it checks that, with no rate, the sum of
-max(c, m) reproduces the explain line's rank_ms for every candidate: a listing scored with a rate,
-or legs the kernel lines do not carry, fail here rather than fit noise (exit 2).
+max(c, m) reproduces the explain line's rank_ms for every candidate. This refuses missing score
+contributions (exit 2). A transaction charge already included in c is part of that sum.
 
 Times are per-label MEDIANS over every replicate row, not the fastest-of: the acceptance compares
 medians against a spread fixed before fitting -- the fastest admitted+coalesced candidate's p90/p10
@@ -520,8 +521,7 @@ def main():
         if bad:
             for label, rank, offline in bad[:5]:
                 print(f"gh1600_txn_fit: {name}: {label!r} rank_ms={rank:.6f} but the kernel legs"
-                      f" sum to {offline:.6f}: a listing scored with a transaction rate?",
-                      file=sys.stderr)
+                      f" sum to {offline:.6f}", file=sys.stderr)
             return 2
         if len(cands) < 2:
             print(f"gh1600_txn_fit: {name}: fewer than two candidates join", file=sys.stderr)
@@ -621,14 +621,12 @@ def main():
             agree, _, sets, ranks = evaluate(cands, rate, args.sector, args.band, occ, staged,
                                              shared, idle, barrier)
             pick, slow, best = sets.get("admitted+coalesced", (None, 1.0, None))
-            _, adm_slow, _ = sets.get("admitted", (None, 1.0, None))
-            _, base_adm_slow, _ = base[2].get("admitted", (None, 1.0, None))
-            # The issue's criterion: the argmin is present and never a COALESCED leaf slower than
-            # the spread; beside it, no agreement and no admitted-set argmin worse than the
-            # listing's own.
-            coalesced_ok = pick is not None and ("coal-" not in pick or slow <= spread)
-            ok = (coalesced_ok and agree >= base[0] - 1e-9
-                  and adm_slow <= base_adm_slow + 1e-9)
+            ok = pick is not None and ("coal-" not in pick or slow <= spread)
+            # A rate comparison needs an off score for the same timed plan.
+            if plan_change is None:
+                _, adm_slow, _ = sets.get("admitted", (None, 1.0, None))
+                _, base_adm_slow, _ = base[2].get("admitted", (None, 1.0, None))
+                ok = ok and agree >= base[0] - 1e-9 and adm_slow <= base_adm_slow + 1e-9
             rows.append((name, agree, pick, slow, best, ok, sets, ranks, cands))
         return rows
 
@@ -790,7 +788,8 @@ def main():
         return 0 if len(grid) > 1 or key[0] == -len(cells) else 1
     if args.rate is not None:
         rows = judge(rate)
-        rate_label = "transactions=as-listed" if plan_change is not None else f"rate={args.rate:.3e}"
+        rate_label = (f"transactions=as-listed requested_rate={args.rate:.3e} (comparison skipped)"
+                      if plan_change is not None else f"rate={args.rate:.3e}")
         for name, agree, pick, slow, best, ok, sets, ranks, cands in rows:
             print(f"{name}: {rate_label} agreement={agree:.1f}% pass={str(ok).lower()}"
                   + "".join(f" {s}={p!r}@{sl:.3f} fastest={b!r}" for s, (p, sl, b) in sets.items()))

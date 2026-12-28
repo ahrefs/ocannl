@@ -322,15 +322,17 @@ chmod +x "$wgrad_exe"
 
 sites='wgrad:1,32,32,32 outproj:1,16,32,2,4'
 drive() { # SUBJECT RUN [ENV=VALUE ...]
-  local subject=$1 run=$2
+  local subject=$1 run=$2 output
   shift 2
   mkdir -p "$TMP/runs/$run"
   cp "$subject" "$tree/benchmarks/gh1253_cells.sh" || return 2
   got=0
-  env -i PATH="$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C \
+  # Reading the output to EOF waits for the driver's log tee to close.
+  output=$(env -i PATH="$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C \
     CALLS="$TMP/runs/$run/calls" SITES="$sites" TIME_REPEATS=2 COMPARE_AUTO_GATE=1 "$@" \
     bash "$tree/benchmarks/gh1253_cells.sh" cuda "$TMP/runs/$run/out" 5 \
-    >"$TMP/runs/$run/stdout" 2>&1 || got=$?
+    2>&1) || got=$?
+  printf '%s\n' "$output" >"$TMP/runs/$run/stdout"
 }
 
 refuses() { # SUBJECT RUN
@@ -859,6 +861,9 @@ PY
   check 'the transaction analysis uses the matched listing with the transaction charge already included' \
     grep -qxF "  wgrad_1x32x32x32: 'seeded' median_ms=0.750000 rank_ms=0.750000 admitted=true uncovered=0" \
       "$changed/out/${site}_txn.txt"
+  check 'the transaction report identifies the skipped rate comparison' \
+    grep -qF 'transactions=as-listed requested_rate=1.000e+12 (comparison skipped)' \
+      "$changed/out/${site}_txn.txt"
   drive "$SRC" changed-seed-no-rate "${txn_mode[@]}" STUB_MUTATION=changed-seed
   check 'the changed seed still succeeds without TXN_RATE' test "$got" = 0
   check 'without TXN_RATE no transaction report is written' \
@@ -937,6 +942,8 @@ PY
   listed="$changed/out/${site}_notxn.out"
   timed="$changed/out/${site}_time.err"
   refuse_seed 'changed seed' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --rate 1e12
+  refuse_seed 'changed seed in both listings' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]' \
+    --census "$timed" --rate 1e12 --txn-on-listing "$listed"
   refuse_seed 'unique seed without census' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]'
   refuse_seed 'changed reference seed' "$rows,$changed/out/${site}_shipped.out,$listed" \
     "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --staged-rate 1e12 --listed-staged-rate 1e12
