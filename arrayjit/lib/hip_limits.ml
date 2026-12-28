@@ -107,12 +107,15 @@ let ranking_rates ~wave devices =
        The outproj argmin moves off the plain 32x32x16/2x2 leaf (2.3x/3.3x slower than the fastest)
        to 32x32x8/4x4 bgrid (1.35x/1.54x), agreement rising at every cell (mean 41% -> 82%) across
        5e11-5e12 loads/s. Within that plateau the rate is where the saturated pairs' ratios fit best
-       (mean |log error| 0.10 at 6.3e11, the minimum; 0.32 at its log-midpoint 1.6e12). Gated on
-       [discrete_rdna_wave32] ([all_discrete && rdna_wave32]) alongside [copy_rate] and [idle_rate]:
-       the unified class (minix) and mixed integrated+discrete hosts keep both unset so an
-       integrated GPU is never moved by discrete register-reuse or lane-width rates. Overridable by
+       (mean |log error| 0.10 at 6.3e11, the minimum; 0.32 at its log-midpoint 1.6e12). On unified
+       gfx1151 (minix, gh-ocannl-2351), shared loads alone improve six sites and tie at fp8mm in
+       both samples. Use the log midpoint of the stable 10^13.6 to 10^14.2 interval. Neither 32 nor
+       64 lanes wins at both qkv sizes. Mixed hosts keep both terms unset. Overridable by
        model_shared_load_rate and model_fill_lane_width. *)
-    shared_rate = (if discrete_rdna_wave32 then Some 6.3e11 else None);
+    shared_rate =
+      (if discrete_rdna_wave32 then Some 6.3e11
+       else if all_integrated && rdna_wave32 then Some 7.9e13
+       else None);
     lane_width = (if discrete_rdna_wave32 then Some wave else None);
     (* gh-ocannl-2516: explicit workgroup-barrier rate, fitted on the exclusive gh-1479 window on
        discrete RX 7700S (tuf, gfx1102; benchmarks/gh1600_txn_fit.py --barrier-rate sweep). Across
