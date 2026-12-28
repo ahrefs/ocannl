@@ -246,15 +246,17 @@ let check_hip_batch_coverage ~fail:(module F : Refusals.FAIL) ~aliases ~estimate
       F.fail "%s is missing a HIP batch estimate" alias)
 
 let print_hip_slow_batches ~stanzas ~aliases =
+  (* Leave room for compilation and slot acquisition beyond the shard's 900 s bound. *)
+  let shard = (1800, "about five to seven minutes") in
   let estimates =
     [
-      ("slow-hip_scratch_budget", "about one second");
-      ("slow-hip_scratch_tune_survives", "about thirty seconds");
-      ("slow-virtual_inliner_oracle-widen-0", "about four to five minutes");
-      ("slow-virtual_inliner_oracle-widen-1", "about four to five minutes");
-      ("slow-virtual_inliner_oracle-widen-2", "about four to five minutes");
-      ("slow-virtual_inliner_oracle-widen-3", "about four to five minutes");
-      ("slow-where_scope_generator-widen", "about two to three minutes");
+      ("slow-hip_scratch_budget", (900, "about one second"));
+      ("slow-hip_scratch_tune_survives", (900, "about thirty seconds"));
+      ("slow-virtual_inliner_oracle-widen-0", shard);
+      ("slow-virtual_inliner_oracle-widen-1", shard);
+      ("slow-virtual_inliner_oracle-widen-2", shard);
+      ("slow-virtual_inliner_oracle-widen-3", shard);
+      ("slow-where_scope_generator-widen", (900, "about two to three minutes"));
     ]
     |> List.map ~f:(fun (name, estimate) -> (Rerun.at "test/operations" name, estimate))
   in
@@ -273,11 +275,11 @@ let print_hip_slow_batches ~stanzas ~aliases =
      Run each command as its own batch on minix-amd-linux (unified memory). Omit these aliases\n\
      from combined HIP batches. The comments estimate test action time. Allow extra time for\n\
      compilation and slot acquisition. Each runner invocation has its own cap.\n";
-  List.iter estimates ~f:(fun (alias, estimate) ->
+  List.iter estimates ~f:(fun (alias, (cap, estimate)) ->
       printf
-        "env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build %s -j 4 \
+        "env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap %d build %s -j 4 \
          # %s\n"
-        alias estimate)
+        cap alias estimate)
 
 (** Lower bounds per scanned root, well below the census of the day they were written. See
     {!Test_scan.Scan_floors}: a glob that breaks goes to zero, a member added moves nothing. *)

@@ -96,6 +96,12 @@ let allowed =
       reason = "the fixed runner cap of a single HIP batch";
     };
     {
+      golden = Golden "test/operations/codegen_text_inventory.expected";
+      pattern =
+        {|^env OCANNL_BACKEND=hip tools/test-run\.sh run --expect-backend hip --cap 1800 build @test/operations/slow-virtual_inliner_oracle-widen-[0-3] -j 4 # about |};
+      reason = "the fixed HIP runner cap including setup for one widened oracle shard";
+    };
+    {
       golden = Golden "test/operations/config_usage_scan_control.expected";
       pattern = {|^FAIL: [a-z_]+\.fixture:[0-9]+:|};
       reason = "the line of the synthetic fixture a refusal names, moving only with that fixture";

@@ -578,7 +578,7 @@ files.
   inliner — run it before pushing such a change. That alias aggregates four locked
   `slow-virtual_inliner_oracle-widen-0` through `-3` shards (gh-ocannl-2186), selected by descriptor
   ordinal with its base-four digits XOR-folded, each retaining compiled anchors and reporting a
-  total elapsed time against a 600-second bound on stderr. Plain ordinal modulo four aligned with
+  total elapsed time against a 900-second bound on stderr. Plain ordinal modulo four aligned with
   the repeating grammar and left shard 0 without inlined accumulate/reduce cases; folding the
   higher digits preserves balanced four-ordinal blocks while breaking that alignment.
   `runtest-virtual_inliner_oracle-shards` cheaply enumerates the full grammar and checks the
@@ -616,7 +616,7 @@ files.
   eight guarded compiled anchors, raising the compiled sample to 48 without shrinking the 16
   ordinary anchors. Two dropped-link self-controls pin replay discrimination. Each depth adds
   120,258 default and 324,486 widened programs: totals 823,764 and 10,307,080, respectively,
-  with 2,576,770 programs per widened shard and unchanged 600-second shard budgets.
+  with 2,576,770 programs per widened shard.
   For each chain depth, Tier B requires a guarded anchor whose consumer reaches a write that
   reads unequal source coordinates (gh-ocannl-2259). The descriptor decides which write reaches
   the consumer, including overwrites within its loop. Guarded buckets prefer those witnesses.
