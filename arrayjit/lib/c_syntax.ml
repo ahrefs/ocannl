@@ -7733,6 +7733,14 @@ module C_syntax (Raw : C_syntax_config) = struct
     (params, PPrint.separate PPrint.hardline units, launch)
 end
 
+type 'kparams rendered_batch = {
+  entries : ('kparams * string * Low_level.launch_dims) array;
+  assemble : int list -> string;
+  assemble_units : int list -> max_units:int -> min_unit_bytes:int -> string list;
+  attribute : 'a. int list -> exn -> Stdlib.Printexc.raw_backtrace -> 'a;
+  key_text : int -> string;
+}
+
 (** One driver owns naming, binding order, emission order and batch source assembly. The compiler
     callback retains ownership of its artifacts and libraries; its return value is shared by every
     batch member, and its exceptions cross this boundary unchanged -- except one whose compiler
@@ -7759,32 +7767,12 @@ struct
     let module Syntax = C_syntax (Config (No_procs)) in
     Syntax.routine_name_probe ~prelude ~compile
 
-  type 'kparams rendered = {
+  type 'kparams rendered = 'kparams rendered_batch = {
     entries : ('kparams * string * Low_level.launch_dims) array;
-        (** Per kernel, in batch order: its parameters, its emitted name and its launch geometry. *)
     assemble : int list -> string;
-        (** The source of one translation unit holding the kernels at these indices, in the given
-            order: the includes, the builtins those kernels use and their definitions, conditional
-            includes applied. [assemble] of every index in order is the batch source
-            {!compile_batch} hands its compiler; [assemble [i]] is kernel [i]'s standalone source,
-            which a kernel code cache keys on (gh-ocannl-1314). *)
     assemble_units : int list -> max_units:int -> min_unit_bytes:int -> string list;
-        (** gh-ocannl-1603: the same kernels as {!assemble} as several translation units, to be
-            compiled concurrently and linked into one library: their units -- a kernel, or an
-            outlined kernel's parts and the kernel -- packed by size into at most [max_units]
-            sources of at least about [min_unit_bytes] each ([0]: no minimum), each with its own
-            prelude. One unit is [[assemble idxs]] exactly. *)
     attribute : 'a. int list -> exn -> Stdlib.Printexc.raw_backtrace -> 'a;
-        (** Re-raises a failed compile of [assemble idxs] as {!compile_batch} would: attributed to a
-            routine's name when the report points at one of those kernels' declarations. *)
     key_text : int -> string;
-        (** Kernel [i]'s standalone source as a kernel code cache keys it (gh-ocannl-1525): its
-            prelude verbatim, its definition without width-dependent wrapping and through
-            {!Kernel_code_cache.canonical_kernel} -- the names it owns (symbols, scope locals, its
-            nodes' identifiers, the emitter's {!minted_derivations} of them) renamed by first
-            occurrence and its segment index dropped, so that an unchanged kernel keys alike
-            whatever names the rest of the batch made it take. The backend adds the compiler options
-            and looks the code up by the stored symbol. *)
   }
 
   type rendered_body = {

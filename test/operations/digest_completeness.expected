@@ -18,6 +18,7 @@ affine.ml
 ll_accum.ml
 ll_scope.ml
 c_syntax.ml
+batch_compile.ml
 c_identifiers.ml
 codegen_probes.ml
 source_tokens.ml

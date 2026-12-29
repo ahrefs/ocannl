@@ -214,6 +214,7 @@
   grid_policy
   parallel_grid
   c_syntax
+  batch_compile
   vendor_idents_cuda
   vendor_idents_hip
   cuda_like_config
