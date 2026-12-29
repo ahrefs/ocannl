@@ -74,6 +74,46 @@ let late_number =
                             [Ir.Tnode.Label.of_list ["late_number"];
                             (x.Tensor.value).Ir.Tnode.label]))
         w x
+let late_constrained_call =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        ([%ocaml.error
+                           "ppx_ocannl %op: the inline declaration { w } is created once, when the function is defined, where the parameter scale is not bound. Give the function a unit parameter with scale before it -- fun ~scale () ... -- so that the declaration is created at each () application"]))
+         "w") () in
+    let __ocannl_body ~scale x =
+      ( *
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["late_constrained_call"];
+                            (scale.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
+        w x in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"late_constrained_call" ~arity:2
+        (function
+         | scale::x::[] -> __ocannl_body ~scale x
+         | _ -> assert false) in
+    fun ~scale x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [scale; x]
+        (fun () -> __ocannl_body ~scale x)
+let late_constrained_partial =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        ([%ocaml.error
+                           "ppx_ocannl %op: the inline declaration { w } is created once, when the function is defined, where the parameter scale is not bound. Give the function a unit parameter with scale before it -- fun ~scale () ... -- so that the declaration is created at each () application"]))
+         "w") () in
+    fun ~scale x ->
+      ( *
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["late_constrained_partial"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        w x
 let field_after_unit =
   let open! TDSL.O in
     fun () ->

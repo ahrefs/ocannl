@@ -80,7 +80,9 @@ files.
 - A type constraint around an inline initializer (`{ w = (a *. b : _) }`), or along its operator's
   head (`{ w = (add a : _) b }`), stays in place and the DSL operator under it is qualified
   (gh-ocannl-3167, `process_initializer` in `Ppx_shared.add_module_qualifier_to_applied_function`,
-  after translation). It reads the initializer itself only: `%op`'s `open! TDSL.O` makes the head the
+  after translation). A constrained primitive applied in one step (`(add a b : _)`) is qualified
+  earlier, on the source, so that `make_p`'s late-binding guard does not take its head for a later
+  parameter named `add`. Both read the initializer itself only: `%op`'s `open! TDSL.O` makes the head the
   DSL's there, while a constrained call under a `let`, an `open` or a function may be the user's own
   function or return a tensor, and compiles as written. Likewise a head that is no DSL operator:
   `{ w = (my_init () : _) }` calls the `my_init` in scope, so `{ w = (uniform () : _) }` finds

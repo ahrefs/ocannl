@@ -303,8 +303,14 @@ module Extended_pointwise = struct
     ]
 end
 
+(* A later binding of a constrained primitive's name is no use of it: the head is the DSL's. *)
+let%op constrained_call_late_name a b () (add : Tensor.t) = { w = (add a b : _) } + [%oc add]
+let%op constrained_head_late_name a b () (add : Tensor.t) = { w = (add : _) a b } + [%oc add]
+
 let _ =
-  ( constrained_pointmul,
+  ( constrained_call_late_name,
+    constrained_head_late_name,
+    constrained_pointmul,
     constrained_pointdiv,
     constrained_partial,
     constrained_partial_type,

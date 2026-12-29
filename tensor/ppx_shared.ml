@@ -1301,7 +1301,8 @@ let qualify_ident ~module_name fn =
       Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
   | _ -> fn
 
-(* After translation the head of a destructured tuple call is a local binder. Qualify these
+(* After translation the head of a destructured tuple call is a local binder, and the late-binding
+   guard has read a constrained call's head as any later binding of its name. Qualify these
    primitives on the source instead. A constrained tuple stays a single application argument so
    [loop_grouping] translates its elements and OCaml checks its type before the curried call. *)
 let qualify_primitive_application ~target ~is_primitive expr =
@@ -1343,6 +1344,7 @@ let qualify_primitive_application ~target ~is_primitive expr =
               | _ -> apply head (List.map elems ~f:(fun e -> (Nolabel, e))))
           | Some (`Binary, _) -> apply [%expr fun (__a, __b) -> [%e head] __a __b] args
           | Some (`Ternary, _) -> apply [%expr fun (__a, __b, __c) -> [%e head] __a __b __c] args
+          | None when constrained expr || constrained fn -> apply head args
           | None -> None)
       | _ -> None)
   | _ -> None

@@ -842,8 +842,39 @@ module Extended_pointwise =
         TDSL.O.returned_partial a b;
         NTDSL.O.returned_partial a b]
   end
+let constrained_call_late_name =
+  let open! TDSL.O in
+    fun a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.add a b : _)) "w") () in
+      let __ocannl_body (add : Tensor.t) =
+        (+) ?label:(Some ["constrained_call_late_name"]) w add in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"constrained_call_late_name"
+          ~arity:1
+          (function | add::[] -> __ocannl_body add | _ -> assert false) in
+      fun add ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [add]
+          (fun () -> __ocannl_body add)
+let constrained_head_late_name =
+  let open! TDSL.O in
+    fun a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some ((NTDSL.add : _) a b)) "w") () in
+      let __ocannl_body (add : Tensor.t) =
+        (+) ?label:(Some ["constrained_head_late_name"]) w add in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"constrained_head_late_name"
+          ~arity:1
+          (function | add::[] -> __ocannl_body add | _ -> assert false) in
+      fun add ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [add]
+          (fun () -> __ocannl_body add)
 let _ =
-  (constrained_pointmul, constrained_pointdiv, constrained_partial,
+  (constrained_call_late_name, constrained_head_late_name,
+    constrained_pointmul, constrained_pointdiv, constrained_partial,
     constrained_partial_type, constrained_nested,
     constrained_partial_ternary, constrained_neg, constrained_power,
     constrained_slice, constrained_shadowed, constrained_function_body)
