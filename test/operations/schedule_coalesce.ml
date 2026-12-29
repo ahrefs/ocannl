@@ -717,6 +717,18 @@ let writes_of tn (o : LL.optimized) =
 let flattened_index idcs =
   Ir.Indexing.Index_vec.exists idcs ~f:(function Ir.Indexing.Sub_axis -> true | _ -> false)
 
+(* Each write of [tn] with the conditions of the [If]s around it. *)
+let guarded_writes_of tn (o : LL.optimized) =
+  let guards = ref [] and writes = ref [] in
+  L.walk o.LL.llc
+    ~on_stmt:(function
+      | LL.If { cond = cond, _; _ } -> guards := cond :: !guards
+      | LL.Set { tn = tn'; idcs; _ } when Ir.Tnode.equal tn tn' ->
+          writes := (idcs, !guards) :: !writes
+      | _ -> ())
+    ~on_exit:(function LL.If _ -> guards := List.tl_exn !guards | _ -> ());
+  !writes
+
 (* A reduction [d[at] += x[k, at]] over [dims] and its tail [out[at'] = d[at'] + b[at']]. [?tail]
    replaces the tail's second operand. *)
 type reduction_site = {
@@ -857,7 +869,15 @@ let () =
     ]
   in
   p "fuse-epilogue: the padded tile's store-back is masked, by the pair's product"
-    (L.count_if (Sched.apply padded site.r_opt) > 0);
+    (let writes = guarded_writes_of site.r_d (Sched.apply padded site.r_opt) in
+     (not (List.is_empty writes))
+     && List.for_all writes ~f:(fun (idcs, guards) ->
+         flattened_index idcs
+         && List.exists guards ~f:(function
+           | LL.Binop (Ir.Ops.Cmplt, (LL.Embed_index idx, _), (LL.Constant bound, _)) ->
+               Ir.Indexing.equal_axis_index idx (Ir.Indexing.Index_vec.get idcs 1)
+               && Float.equal bound 12.
+           | _ -> false)));
   check_site ~tag:"cf" site
     [
       ("coalesced accumulation nest", [ co ]);

@@ -5461,18 +5461,14 @@ let plain_write_site ~what ~dims idcs =
             ("the " ^ what
            ^ " are at a flattened (Sub_axis) run that is not a pair of adjacent axes"))
   in
-  let+ axes =
-    result_list_map (List.range 0 rank) ~f:(fun ax ->
-        match axes.(ax) with
-        | Coordinate { idx; extent } when marker (ax - 1) -> (
-            match Indexing.Checked.Int.mul (Indexing.Dims.get dims (ax - 1)) extent with
-            | Some extent -> Ok (Coordinate { idx; extent })
-            | None ->
-                refuse_fuse_epilogue
-                  ("the " ^ what ^ " are at a flattened (Sub_axis) run whose extent overflows int"))
-        | axis -> Ok axis)
+  let+ extents =
+    match Affine.checked_axis_extents ~dims idcs with
+    | Ok extents -> Ok extents
+    | Error why -> refuse_fuse_epilogue ("the " ^ what ^ ": " ^ why)
   in
-  Array.of_list axes
+  Array.mapi axes ~f:(fun ax -> function
+    | Run_outer -> Run_outer
+    | Coordinate { idx; extent = _ } -> Coordinate { idx; extent = extents.(ax) })
 
 (* --- Generic statement scanners for [Fuse_epilogue]. [writes_tn] does not descend into
    [Local_scope] bodies, and neither do the plain-write sites (sites 2 and 3's [find_write]) nor the
