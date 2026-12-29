@@ -6,6 +6,7 @@ every operator mapping agrees bidirectionally with Make_DSL.O and Make_DSL: true
 is_op_primitive equals the shared-primitives / Make_DSL.O intersection: true
 every is_op_primitive name accepts ?label:string list in both TDSL.O and NTDSL.O: true
 every is_op_primitive name accepts ?node_label:Ir.Tnode.Label.t in both TDSL.O and NTDSL.O: true
+dsl_function_names equals the Make_DSL.O bindings no other table covers: true
 tensor_operand_ops agrees bidirectionally with all-tensor Make_DSL.O ops (modulo stated drift): true
 named_spec_functions equals Make_DSL.O bindings taking a string first positional arg: true
 every named_spec_functions binding takes a string first arg and ?spec_source:string in TDSL.O and NTDSL.O: true
@@ -29,6 +30,8 @@ control: stale unmapped_o_operators exception fails once mapped: true
 control: shared primitive added to Make_DSL.O without is_op_primitive fails: true
 control: name listed in is_op_primitive but unbound in Make_DSL.O fails: true
 control: duplicate in is_op_primitive fails: true
+control: dropping any name from dsl_function_names fails: true
+control: dsl_function_names entry unbound in Make_DSL fails: true
 control: all-tensor op added to Make_DSL.O without tensor_operand_ops fails: true
 control: unbound name added to tensor_operand_ops outside stated drift fails: true
 control: non-tensor Make_DSL.O binding listed in tensor_operand_ops fails: true

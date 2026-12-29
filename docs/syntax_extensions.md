@@ -511,6 +511,13 @@ let%op mlp_layer ~label ~hid_dim () x = relu ({ w } * x + { b; o = [ hid_dim ] }
 
 To maintain the familiar concise syntax, yet allow for configurability during initialization, the `%op` syntax substitutes the operator function applied at the root of the initialization expression by prefixing the function identifier with `NTDSL`. Only unqualified identifiers get prefixed, and `%oc` is an escape hatch to prevent prefixing even for unqualified identifiers.
 
+A name that the initializer binds itself is not prefixed: where it heads the initializer's result, it is called as written, with or without a type constraint (gh-ocannl-3200). In `{ w = (let add a b = NTDSL.sub a b in add a b) }` the result is the difference. The binders are `let`, `let rec`, function parameters, and `match` and `function` patterns, each in its usual OCaml scope: a non-recursive `let` does not bind in its own right-hand side, nor one case's pattern in the next case. "As written" includes the arguments' grouping, so `add (a, b)` passes the local `add` a pair. Two things are not covered:
+
+- An `open` inside the initializer. `%op` cannot see which names it brings in, so an unqualified function under it is still prefixed with `NTDSL`: in `{ w = (let open M in add a b) }` the call is `NTDSL.add`, whatever `M` binds. Write `M.add a b`. If the initializer also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
+- Calls that are not the initializer's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
+
+A type constraint does not stop the prefixing of a function that `TDSL.O` binds: `{ w = (uniform () : _) }` is `NTDSL.uniform ()`. The call of any other function under a constraint is left as written, because it may be your own: `{ w = (my_init () : _) }` calls the `my_init` in scope. That includes the initializers that `Nn_blocks` adds, which need their qualifier under a constraint: `{ w = (NTDSL.kaiming uniform () : _) }`.
+
 ## Using OCANNL's generalized einsum notation
 
 > **For einops users**: If you're familiar with [einops](https://einops.rocks/), see [einops_comparison.md](einops_comparison.md) for a side-by-side mapping of einops operations to OCANNL's notation.

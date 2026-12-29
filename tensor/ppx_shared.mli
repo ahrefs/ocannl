@@ -220,6 +220,10 @@ val operators : (string, string) Hashtbl.t
 val dsl_o_op : loc:location -> dsl_name:string -> string -> expression
 (** The active DSL's [O.<op>] head with a ghost location. *)
 
+val dsl_function_names : string list
+(** The other names [Operation.Make_DSL.O] and [Operation.Make_DSL] both bind: those that are
+    neither in {!operators} nor primitives of [%op]. *)
+
 val power_head : loc:location -> dsl_name:string -> expression
 (** The active DSL's [O.( **. )] head, applied in base-then-exponent order. *)
 
@@ -232,7 +236,9 @@ val qualify_primitive_application :
   expression ->
   expression option
 (** Qualify constrained initializer calls and tupled primitive calls before translation obscures the
-    source head. Extensions leave constraints on a head or call to [O]. *)
+    source head. Extensions leave constraints on a head or call to [O]. Any other initializer is
+    returned with the names it binds itself marked where they head its result, for
+    {!add_module_qualifier_to_applied_function} to leave as written. *)
 
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->
@@ -242,7 +248,8 @@ val add_module_qualifier_to_applied_function :
   expression
 (** Qualifies tail applications' functions by [module_name] (default [NTDSL]), [*] as [matmul].
     Removes absent optional labels on mapped operators and heads recognized by [is_primitive]
-    (default: none), preserving the full initializer signature after [%op] translation. A
+    (default: none), preserving the full initializer signature after [%op] translation. A head that
+    {!qualify_primitive_application} marked as the initializer's own name stays as written. A
     {!power_head} application becomes the module's [pointpow], exponent first. Type constraints
     around an initializer, or along the head of its operator application, are kept in place and seen
     through; those deeper in it, and an extension's, leave their expression to [O].

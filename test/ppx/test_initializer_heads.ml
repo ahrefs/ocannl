@@ -303,9 +303,131 @@ module Extended_pointwise = struct
     ]
 end
 
+(* Calls of a name that the initializer binds itself (gh-ocannl-3200), in the forms that do not
+   type-check when the call goes to the DSL or gets its label. The forms that do are in
+   [test_initializer_own_names]. *)
+let own_function a =
+  [%op
+    {
+      w =
+        (let my_init () = NTDSL.neg a in
+         my_init ());
+    }]
+
+let own_constrained a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         (add a b : _));
+    }]
+
+let own_constrained_head a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         ((add : _) a : _) b);
+    }]
+
+let own_constrained_let a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         add a b
+          : _);
+    }]
+
+let own_pair a b =
+  [%op
+    {
+      w =
+        (let add (a, b) = NTDSL.sub a b in
+         add (a, b));
+    }]
+
+(* The local [einsum1] takes any string: no [stride] is read from the scope. *)
+let own_named_form a =
+  [%op
+    {
+      w =
+        (let einsum1 (_ : string) a = NTDSL.neg a in
+         einsum1 "stride*o => o" a);
+    }]
+
+let own_value a b =
+  [%op
+    {
+      w =
+        (let add = NTDSL.sub a b in
+         add);
+    }]
+
+let own_parameter a b = [%op { w = (fun add -> add a b) (fun a b -> NTDSL.sub a b) }]
+let own_case a b = [%op { w = (function Some add -> add a b | None -> NTDSL.sub a b) None }]
+
+(* The first arm's [add] is not in scope in the second, whose [add] is the DSL's. *)
+let own_match a b f =
+  [%op
+    {
+      w =
+        (match f with
+        | Some add -> add a b
+        | None ->
+            fun ?label:_
+              ?node_label:_
+              ?top_down_prec:_
+              ?batch_dims:_
+              ?batch_axes:_
+              ?input_dims:_
+              ?output_dims:_
+              ?input_axes:_
+              ?output_axes:_
+              ?deduced:_
+              ()
+            -> add a b);
+    }]
+
+(* An operand gets the ordinary translation: a primitive's name takes a [?label] there. *)
+let own_operand a b =
+  [%op
+    {
+      w =
+        (let add ?label:_ a b = TDSL.O.sub a b in
+         NTDSL.neg (add a b));
+    }]
+
+(* A constrained call of a function that [TDSL.O] binds is the DSL's; of any other name, the
+   caller's. *)
+let my_init () = NTDSL.uniform ()
+let constrained_uniform () = [%op { w = (uniform () : _) }]
+let constrained_uniform_head () = [%op { w = ((uniform : _) () : Tensor.op_fun) }]
+let constrained_stretch a = [%op { w = (stretch a : _) }]
+let constrained_user_function () = [%op { w = (my_init () : _) }]
+let constrained_block_function () = [%op { w = (NTDSL.kaiming uniform () : _) }]
+
 (* A later binding of a constrained primitive's name is no use of it: the head is the DSL's. *)
 let%op constrained_call_late_name a b () (add : Tensor.t) = { w = (add a b : _) } + [%oc add]
 let%op constrained_head_late_name a b () (add : Tensor.t) = { w = (add : _) a b } + [%oc add]
+
+let _ =
+  ( own_function,
+    own_constrained,
+    own_constrained_head,
+    own_constrained_let,
+    own_pair,
+    own_named_form,
+    own_value,
+    own_parameter,
+    own_case,
+    own_match,
+    own_operand,
+    constrained_uniform,
+    constrained_uniform_head,
+    constrained_stretch,
+    constrained_user_function,
+    constrained_block_function )
 
 let _ =
   ( constrained_call_late_name,

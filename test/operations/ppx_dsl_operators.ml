@@ -163,6 +163,33 @@ let check_op_primitives ~o_names ~shared_primitives ~op_primitive_names ~is_op_p
   in
   dup_errs @ missing @ extra @ pred_mismatch
 
+let compare_sorted_formatted ~what expected actual =
+  let exp_s = sorted expected in
+  let act_s = sorted actual in
+  let dup_exp = check_no_duplicates ~what:(what ^ " (owner side)") exp_s in
+  let dup_act = check_no_duplicates ~what:(what ^ " (PPX side)") act_s in
+  let missing =
+    List.filter_map exp_s ~f:(fun x ->
+        if mem act_s x then None else Some (Printf.sprintf "%s missing %s" what x))
+  in
+  let extra =
+    List.filter_map act_s ~f:(fun x ->
+        if mem exp_s x then None else Some (Printf.sprintf "%s has extra %s" what x))
+  in
+  dup_exp @ dup_act @ missing @ extra
+
+(* [operators], [op_primitive_names] and [dsl_function_names] cover Make_DSL.O between them, and the
+   last is what the other two leave. *)
+let check_dsl_functions ~o_names ~dsl_names ~operators ~op_primitive_names ~unmapped_exceptions
+    ~dsl_function_names =
+  let covered = List.map operators ~f:fst @ op_primitive_names @ unmapped_exceptions in
+  let expected = List.filter o_names ~f:(fun name -> not (mem covered name)) in
+  compare_sorted_formatted ~what:"dsl_function_names" expected dsl_function_names
+  @ List.filter_map dsl_function_names ~f:(fun name ->
+      Option.some_if
+        (not (mem dsl_names name))
+        (Printf.sprintf "dsl_function_names lists %S, which Make_DSL does not bind" name))
+
 let check_tensor_operand_ops ~o_names ~all_tensor_o_names ~tensor_operand_op_names ~extra_exceptions
     ~unlisted_o_exceptions =
   let dup_errs =
@@ -256,21 +283,6 @@ let ir_ops_ctor_of_expr (expr : Ppxlib.expression) =
   match expr.pexp_desc with
   | Pexp_construct ({ txt = Ldot (Ldot (Lident "Ir", "Ops"), ctor); _ }, None) -> Ok ctor
   | _ -> Error (Ppxlib.Pprintast.string_of_expression expr)
-
-let compare_sorted_formatted ~what expected actual =
-  let exp_s = sorted expected in
-  let act_s = sorted actual in
-  let dup_exp = check_no_duplicates ~what:(what ^ " (Ir.Ops side)") exp_s in
-  let dup_act = check_no_duplicates ~what:(what ^ " (PPX side)") act_s in
-  let missing =
-    List.filter_map exp_s ~f:(fun x ->
-        if mem act_s x then None else Some (Printf.sprintf "%s missing %s" what x))
-  in
-  let extra =
-    List.filter_map act_s ~f:(fun x ->
-        if mem exp_s x then None else Some (Printf.sprintf "%s has extra %s" what x))
-  in
-  dup_exp @ dup_act @ missing @ extra
 
 let compare_triples ~what expected actual =
   let fmt (s, b, c) = Printf.sprintf "(%S, %b, %s)" s b c in
@@ -470,6 +482,15 @@ let () =
           match (Map.find tdsl_o_by_name name, Map.find ntdsl_o_by_name name) with
           | Some tv, Some nv -> tv.has_optional_node_label && nv.has_optional_node_label
           | _ -> false));
+  let check_functions =
+    check_dsl_functions ~o_names:tdsl_o_names ~operators ~op_primitive_names:Ppx.op_primitive_names
+      ~unmapped_exceptions:unmapped_o_operators
+  in
+  Verdict.case "Ppx_shared.dsl_function_names pinned against Make_DSL.O and Make_DSL" (fun () ->
+      let errs = check_functions ~dsl_names:tdsl_names ~dsl_function_names:Ppx.dsl_function_names in
+      report_violations ~what:"dsl_function_names" errs;
+      p_empty "dsl_function_names equals the Make_DSL.O bindings no other table covers"
+        ~over:tdsl_o_names errs);
   Verdict.case "Ppx_op.tensor_operand_ops pinned against Make_DSL.O" (fun () ->
       let errs =
         check_tensor_operand_ops ~o_names:tdsl_o_names ~all_tensor_o_names
@@ -691,6 +712,17 @@ let () =
            (check_op_primitives ~o_names:tdsl_o_names ~shared_primitives
               ~op_primitive_names:("add" :: Ppx.op_primitive_names)
               ~is_op_primitive:Ppx.is_op_primitive));
+      p_all "control: dropping any name from dsl_function_names fails" Ppx.dsl_function_names
+        ~f:(fun name ->
+          refused
+            (check_functions ~dsl_names:tdsl_names
+               ~dsl_function_names:
+                 (List.filter Ppx.dsl_function_names ~f:(Fn.non (String.equal name)))));
+      p "control: dsl_function_names entry unbound in Make_DSL fails"
+        (refused
+           (check_functions
+              ~dsl_names:(List.filter tdsl_names ~f:(Fn.non (String.equal "uniform")))
+              ~dsl_function_names:Ppx.dsl_function_names));
       p "control: all-tensor op added to Make_DSL.O without tensor_operand_ops fails"
         (refused
            (check_tensor_operand_ops ~o_names:("gelu" :: tdsl_o_names)
