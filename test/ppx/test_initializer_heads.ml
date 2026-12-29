@@ -236,3 +236,82 @@ module Extended_tuple = struct
 end
 
 let _ = (constrained_head, constrained_call, constrained_tuple, nested_constraints)
+
+(* A constraint around an initializer, or along its operator's head, stays in place and the operator
+   under it is qualified (gh-ocannl-3167). *)
+let constrained_pointmul a b = [%op { w = (a *. b : _) }]
+let constrained_pointdiv a b = [%op { w = (a /. b : _) }]
+let constrained_partial a b = [%op { w = (add a : _) b }]
+let constrained_partial_type a b = [%op { w = (div a : Tensor.t -> Tensor.op_fun) b }]
+let constrained_nested a b = [%op { w = ((((( /. ) : _) a : _) b : Tensor.op_fun) : _) }]
+let constrained_partial_ternary a b c = [%op { w = (fma a b : _) c }]
+let constrained_neg a = [%op { w = (-a : _) }]
+let constrained_power a = [%op { w = (a **. 2 : _) }]
+let constrained_slice a idx = [%op { w = (a @| idx : _) }]
+
+(* Deeper in an initializer a constrained call stays with the names in scope there: this [add] is
+   the binding's, and the body of a returned function is a tensor. *)
+let constrained_shadowed a b =
+  [%op
+    {
+      w =
+        (let add ?label:_ a b = NTDSL.sub a b in
+         (add a b : _));
+    }]
+
+let constrained_function_body a b =
+  [%op
+    {
+      w =
+        (fun ?label:_
+          ?node_label:_
+          ?top_down_prec:_
+          ?batch_dims:_
+          ?batch_axes:_
+          ?input_dims:_
+          ?output_dims:_
+          ?input_axes:_
+          ?output_axes:_
+          ?deduced:_
+          ()
+        -> (a *. b : Tensor.t));
+    }]
+
+module Extended_pointwise = struct
+  (* As in [Extended_tuple], closures that return tensors: all of these stay under the DSL's [O]. *)
+  [%%extend_dsls
+  let returned_mul a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+    (a *. b : Tensor.t)
+
+  let returned_div a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+    (a /. b : Tensor.t)
+
+  let returned_partial a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () -> (add a : _) b]
+
+  let _check a b : Tensor.t list =
+    let open DSL_modules in
+    [
+      TDSL.O.returned_mul a b;
+      NTDSL.O.returned_mul a b;
+      TDSL.O.returned_div a b;
+      NTDSL.O.returned_div a b;
+      TDSL.O.returned_partial a b;
+      NTDSL.O.returned_partial a b;
+    ]
+end
+
+let _ =
+  ( constrained_pointmul,
+    constrained_pointdiv,
+    constrained_partial,
+    constrained_partial_type,
+    constrained_nested,
+    constrained_partial_ternary,
+    constrained_neg,
+    constrained_power,
+    constrained_slice,
+    constrained_shadowed,
+    constrained_function_body )

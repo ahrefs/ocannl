@@ -24,6 +24,17 @@ module Extended = struct
   [%%extend_dsls let f a b = add (a, b)]
 end
 
+(* Closures that return a tensor: their constrained calls stay under the DSL's [O]. *)
+module Extended_returned = struct
+  [%%extend_dsls
+  let quotient a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+    (a /. b : Tensor.t)
+
+  let difference a b =
+   fun ?label:(_ : string list option) ?node_label:(_ : Ir.Tnode.Label.t option) () -> (sub a : _) b]
+end
+
 let () =
   let source = Tensor.term_init [| 2.; -4.; 8.; -16. |] ~grad_spec:Prohibit_grad () in
   let other = Tensor.term_init [| 1.; 2.; -3.; 4. |] ~grad_spec:Prohibit_grad () in
@@ -41,6 +52,11 @@ let () =
   let evaluations = ref 0 in
   let count t =
     Int.incr evaluations;
+    t
+  in
+  let order = ref [] in
+  let note name t =
+    order := name :: !order;
     t
   in
   let cases =
@@ -85,6 +101,43 @@ let () =
                 : _);
           }],
         [| 7.; -5.; 19.; -29. |] );
+      (* gh-ocannl-3167: division and subtraction tell the order of the operands. *)
+      ( "constrained pointwise product",
+        [%op { w = (source *. other : _) }],
+        [| 2.; -8.; -24.; -64. |] );
+      ( "constrained pointwise quotient",
+        [%op { w = (2.0 /. source : Tensor.op_fun) }],
+        [| 1.; -0.5; 0.25; -0.125 |] );
+      ( "constrained partial application",
+        [%op { w = (add [%oc note "first" source] : _) [%oc note "second" other] }],
+        [| 3.; -2.; 5.; -12. |] );
+      ( "constrained partial difference",
+        [%op { w = (sub source : Tensor.t -> _) other }],
+        [| 1.; -6.; 11.; -20. |] );
+      ( "nested constrained partial quotient",
+        [%op { w = (((( /. ) : _) 2.0 : _) source : _) }],
+        [| 1.; -0.5; 0.25; -0.125 |] );
+      ("constrained power", [%op { w = (source **. 2 : _) }], [| 4.; 16.; 64.; 256. |]);
+      ( "constrained call of a let-bound name",
+        [%op
+          {
+            w =
+              (let add ?label:_ a b = NTDSL.sub a b in
+               (add source other : _));
+          }],
+        [| 1.; -6.; 11.; -20. |] );
+      ( "constrained quotient a TDSL extension returns",
+        Extended_returned.DSL_modules.TDSL.O.quotient (NTDSL.number 2.0) source,
+        [| 1.; -0.5; 0.25; -0.125 |] );
+      ( "constrained quotient an NTDSL extension returns",
+        Extended_returned.DSL_modules.NTDSL.O.quotient (NTDSL.number 2.0) source,
+        [| 1.; -0.5; 0.25; -0.125 |] );
+      ( "constrained partial difference a TDSL extension returns",
+        Extended_returned.DSL_modules.TDSL.O.difference source other,
+        [| 1.; -6.; 11.; -20. |] );
+      ( "constrained partial difference an NTDSL extension returns",
+        Extended_returned.DSL_modules.NTDSL.O.difference source other,
+        [| 1.; -6.; 11.; -20. |] );
       ( "uncurried TDSL extension",
         Extended.DSL_modules.TDSL.O.f source other,
         [| 3.; -2.; 5.; -12. |] );
@@ -111,6 +164,8 @@ let () =
     ]
   in
   p "constrained tuple evaluates its effectful operand once" (Int.equal !evaluations 1);
+  p "constrained partial application evaluates each operand once, the outer one first"
+    (List.equal String.equal (List.rev !order) [ "second"; "first" ]);
   let requests =
     List.concat_map cases ~f:(fun (_, t, _) ->
         [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ])

@@ -1,4 +1,5 @@
 constrained tuple evaluates its effectful operand once: true
+constrained partial application evaluates each operand once, the outer one first: true
 tensor initializer computes its expected values: true
 literal initializer computes its expected values: true
 subtraction initializer computes its expected values: true
@@ -17,6 +18,17 @@ constrained initializer head computes its expected values: true
 constrained initializer result computes its expected values: true
 constrained initializer tuple computes its expected values: true
 nested initializer constraints computes its expected values: true
+constrained pointwise product computes its expected values: true
+constrained pointwise quotient computes its expected values: true
+constrained partial application computes its expected values: true
+constrained partial difference computes its expected values: true
+nested constrained partial quotient computes its expected values: true
+constrained power computes its expected values: true
+constrained call of a let-bound name computes its expected values: true
+constrained quotient a TDSL extension returns computes its expected values: true
+constrained quotient an NTDSL extension returns computes its expected values: true
+constrained partial difference a TDSL extension returns computes its expected values: true
+constrained partial difference an NTDSL extension returns computes its expected values: true
 uncurried TDSL extension computes its expected values: true
 uncurried NTDSL extension computes its expected values: true
 named unary initializer computes its expected values: true

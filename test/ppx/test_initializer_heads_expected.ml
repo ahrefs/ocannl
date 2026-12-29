@@ -602,3 +602,248 @@ module Extended_tuple =
   end
 let _ =
   (constrained_head, constrained_call, constrained_tuple, nested_constraints)
+let constrained_pointmul a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.pointmul a b : _)) "w") () in
+    w
+let constrained_pointdiv a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.pointdiv a b : _)) "w") () in
+    w
+let constrained_partial a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some ((NTDSL.add a : _) b)) "w") () in
+    w
+let constrained_partial_type a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some ((NTDSL.pointdiv a : Tensor.t -> Tensor.op_fun) b))
+         "w") () in
+    w
+let constrained_nested a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        ((((NTDSL.pointdiv : _) a : _) b : Tensor.op_fun) : 
+                        _)) "w") () in
+    w
+let constrained_partial_ternary a b c =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some ((NTDSL.fma a b : _) c)) "w") () in
+    w
+let constrained_neg a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.neg a : _)) "w") () in
+    w
+let constrained_power a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.pointpow (Stdlib.Float.of_int 2) a : _))
+         "w") () in
+    w
+let constrained_slice a idx =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.slice idx a : _)) "w") () in
+    w
+let constrained_shadowed a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add ?label:_ a b = NTDSL.sub a b in
+                         (add ?label:None a b : _))) "w") () in
+    w
+let constrained_function_body a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (fun ?label:_ ?node_label:_ ?top_down_prec:_
+                           ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+                           ?output_dims:_ ?input_axes:_ ?output_axes:_
+                           ?deduced:_ () ->
+                           (( *. ) ?label:None a b : Tensor.t))) "w") () in
+    w
+module Extended_pointwise =
+  struct
+    module DSL_modules =
+      struct
+        module Ir = Ir
+        module Shape = Shape
+        module Tensor = Tensor
+        module TDSL =
+          struct
+            include TDSL
+            let returned_mul =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    (( *.
+                       ) ?node_label:(Some
+                                        (Ir.Tnode.Label.concat
+                                           [Ir.Tnode.Label.of_list [];
+                                           (a.Tensor.value).Ir.Tnode.label;
+                                           (b.Tensor.value).Ir.Tnode.label]))
+                       a b : Tensor.t) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:283"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and returned_div =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    ((/.) ?node_label:(Some
+                                         (Ir.Tnode.Label.concat
+                                            [Ir.Tnode.Label.of_list [];
+                                            (a.Tensor.value).Ir.Tnode.label;
+                                            (b.Tensor.value).Ir.Tnode.label]))
+                       a b : Tensor.t) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:287"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and returned_partial =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    (add
+                       ?node_label:(Some
+                                      (Ir.Tnode.Label.concat
+                                         [Ir.Tnode.Label.of_list [];
+                                         (a.Tensor.value).Ir.Tnode.label;
+                                         (b.Tensor.value).Ir.Tnode.label])) a : 
+                      _) b in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:291"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            module O =
+              struct
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = returned_mul
+                        and ext_1 = returned_div
+                        and ext_2 = returned_partial
+                      end
+                  end
+                include TDSL.O
+                let returned_mul ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                and returned_div ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                and returned_partial ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
+              end
+          end
+        module NTDSL =
+          struct
+            include NTDSL
+            let returned_mul =
+              let open! NTDSL.O in
+                fun a b ->
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    (( *.
+                       ) ?node_label:(Some
+                                        (Ir.Tnode.Label.concat
+                                           [Ir.Tnode.Label.of_list [];
+                                           (a.Tensor.value).Ir.Tnode.label;
+                                           (b.Tensor.value).Ir.Tnode.label]))
+                       a b : Tensor.t)
+            and returned_div =
+              let open! NTDSL.O in
+                fun a b ->
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    ((/.) ?node_label:(Some
+                                         (Ir.Tnode.Label.concat
+                                            [Ir.Tnode.Label.of_list [];
+                                            (a.Tensor.value).Ir.Tnode.label;
+                                            (b.Tensor.value).Ir.Tnode.label]))
+                       a b : Tensor.t)
+            and returned_partial =
+              let open! NTDSL.O in
+                fun a b ->
+                  fun ?label:(_ : string list option)
+                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                    (add
+                       ?node_label:(Some
+                                      (Ir.Tnode.Label.concat
+                                         [Ir.Tnode.Label.of_list [];
+                                         (a.Tensor.value).Ir.Tnode.label;
+                                         (b.Tensor.value).Ir.Tnode.label])) a : 
+                      _) b
+            module O =
+              struct
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = returned_mul
+                        and ext_1 = returned_div
+                        and ext_2 = returned_partial
+                      end
+                  end
+                include NTDSL.O
+                let returned_mul ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                and returned_div ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                and returned_partial ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
+              end
+          end
+      end
+    let _check a b : Tensor.t list=
+      let open DSL_modules in
+        [TDSL.O.returned_mul a b;
+        NTDSL.O.returned_mul a b;
+        TDSL.O.returned_div a b;
+        NTDSL.O.returned_div a b;
+        TDSL.O.returned_partial a b;
+        NTDSL.O.returned_partial a b]
+  end
+let _ =
+  (constrained_pointmul, constrained_pointdiv, constrained_partial,
+    constrained_partial_type, constrained_nested,
+    constrained_partial_ternary, constrained_neg, constrained_power,
+    constrained_slice, constrained_shadowed, constrained_function_body)

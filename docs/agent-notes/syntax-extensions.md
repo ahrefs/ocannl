@@ -77,6 +77,18 @@ files.
   (`{ w = NTDSL.mul a b }`), which qualification leaves as written. Likewise `O.exp2` (added with
   them) shadows an enclosing OCaml `exp2` inside `%op`'s `open! TDSL.O`; call such a function
   qualified (`M.exp2 x`).
+- A type constraint around an inline initializer (`{ w = (a *. b : _) }`), or along its operator's
+  head (`{ w = (add a : _) b }`), stays in place and the DSL operator under it is qualified
+  (gh-ocannl-3167, `process_initializer` in `Ppx_shared.add_module_qualifier_to_applied_function`,
+  after translation). It reads the initializer itself only: `%op`'s `open! TDSL.O` makes the head the
+  DSL's there, while a constrained call under a `let`, an `open` or a function may be the user's own
+  function or return a tensor, and compiles as written. Likewise a head that is no DSL operator:
+  `{ w = (my_init () : _) }` calls the `my_init` in scope, so `{ w = (uniform () : _) }` finds
+  `O.uniform` and fails; write `(NTDSL.uniform () : _)`. A constraint on the head of `**.` or
+  `@|`, or between their operands, fails too: it types the infix order, and their named forms swap
+  the operands. Put it around the whole call. `%extend_dsls` sees through no
+  constraint, as its closures may return tensors. Pinned by `test_initializer_heads` and
+  `op_initializer_heads`.
 - Unary minus in an inline initializer qualifies to `NTDSL.neg` (gh-ocannl-2201), leaving
   its final `()` for parameter construction. Qualification drops the translated operator's
   generated `?label:None`, so the initializer retains the full `Tensor.op_fun` label argument.

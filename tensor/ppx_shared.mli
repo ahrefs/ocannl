@@ -231,8 +231,9 @@ val qualify_primitive_application :
   is_primitive:(string -> bool) ->
   expression ->
   expression option
-(** Qualify constrained initializer calls and tupled primitive calls before translation obscures the
-    source head. Extensions leave constraints on a head or call to [O]. *)
+(** Qualify tupled primitive calls before translation obscures the source head, those of an
+    initializer only where a constraint is involved. Extensions leave constraints on a head or call
+    to [O]. *)
 
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->
@@ -243,6 +244,9 @@ val add_module_qualifier_to_applied_function :
 (** Qualifies tail applications' functions by [module_name] (default [NTDSL]), [*] as [matmul].
     Removes absent optional labels on mapped operators and heads recognized by [is_primitive]
     (default: none), preserving the full initializer signature after [%op] translation. A
-    {!power_head} application becomes the module's [pointpow], exponent first. [before_translation]
-    (default [false]: [%extend_dsls] sets it) does the same for a bare [**.] one, and wraps the
-    exponent in [%oc], so that the [translate] run afterwards keeps it a float. *)
+    {!power_head} application becomes the module's [pointpow], exponent first. Type constraints
+    around an initializer, or along the head of its operator application, are kept in place and seen
+    through; those deeper in it, and an extension's, leave their expression to [O].
+    [before_translation] (default [false]: [%extend_dsls] sets it) does the same for a bare [**.]
+    one, and wraps the exponent in [%oc], so that the [translate] run afterwards keeps it a float.
+*)
