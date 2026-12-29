@@ -2290,11 +2290,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      permanently for this routine if the runtime rejects capture. *)
   let sequence_segments (context : context) ~name ~(bindings : Indexing.lowered_bindings)
       ~uses_merge_buffer (tasks : Task.t list) : (Task.t * (unit -> unit)) option =
-    let use_capture =
-      List.length tasks > 1
-      && Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-      && not (Utils.debug_log_from_routines ())
-    in
+    let use_capture = List.length tasks > 1 && Cuda_like_config.graph_capture_enabled () in
     if not use_capture then None
     else
       let device = context.device in

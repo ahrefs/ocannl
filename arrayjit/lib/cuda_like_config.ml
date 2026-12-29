@@ -7,6 +7,10 @@ let hip_extra_compile_options () =
   Compiler_options.parse_extra_options
     (Utils.get_global_arg ~default:"" ~arg_name:"hip_extra_compile_options")
 
+let graph_capture_enabled () =
+  Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
+  && not (Utils.debug_log_from_routines ())
+
 module type DIALECT = sig
   val name : string
   val backend_facts : Backend_intf.backend_facts
@@ -151,11 +155,7 @@ module Cuda = struct
      multi-segment routines and only without routine logging; runtime debug switches nvrtc to debug
      compilation. Both are effective predicates recomputed per call. *)
   let codegen_tag () =
-    (if
-       Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-       && not (Utils.debug_log_from_routines ())
-     then "graph-capture"
-     else "no-graph-capture")
+    (if graph_capture_enabled () then "graph-capture" else "no-graph-capture")
     ^ (if Utils.with_runtime_debug () then "/device-debug" else "/no-device-debug")
     (* gh-ocannl-1710: the math policy, derived from the same switches the compile passes. Only the
        precise regime adds a component, so every key crowned under fast math -- the default,
@@ -338,11 +338,7 @@ module Hip = struct
      the production builder with fixed target architectures without linking [hipjit]
      (gh-ocannl-2522). *)
   let codegen_tag ?(facts = backend_facts) ~target_archs () =
-    (if
-       Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-       && not (Utils.debug_log_from_routines ())
-     then "graph-capture"
-     else "no-graph-capture")
+    (if graph_capture_enabled () then "graph-capture" else "no-graph-capture")
     (* No fp8 component here any more (gh-ocannl-647): the float-to-fp8 guard used to be
        configurable, so the two regimes needed distinct cache entries; it is now unconditional, and
        a constant contributes nothing to a tag. Restore a component here if the guard ever becomes
