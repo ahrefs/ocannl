@@ -34,6 +34,18 @@ let reported f =
   let result, lines = Stderr_capture.lines f in
   (result, List.count lines ~f:(String.is_prefix ~prefix:"[legality_crosscheck]"))
 
+(* [f]'s result, and whether it reported [node]'s cross-nest difference. That line is kept out of
+   the log, where it would read as a new disagreement; every other line is passed on. *)
+let provoked ~node f =
+  let result, lines = Stderr_capture.lines ~echo:false (fun () -> Result.try_with f) in
+  let expected, others =
+    List.partition_tf lines ~f:(fun line ->
+        String.is_prefix line ~prefix:"[legality_crosscheck] schedule cross-nest alignment: "
+        && String.is_suffix line ~suffix:("; context: " ^ node))
+  in
+  List.iter others ~f:(Stdio.eprintf "%s\n%!");
+  (Result.ok_exn result, not (List.is_empty expected))
+
 (* The one divergence section 1 is about, by its site and witness. *)
 let containment_divergence f =
   match f () with
@@ -260,6 +272,6 @@ let () =
              (loop_n l 2 (set b [| iter k; iter l |] (get a [| aff [ (-1, k) ] 1; iter l |])));
          ])
   in
-  let chains, differences = reported (fun () -> Sched.aligned_chains o) in
+  let chains, reported = provoked ~node:"ua" (fun () -> Sched.aligned_chains o) in
   p "disjoint cells: the query accepts" (Option.is_some chains);
-  p "disjoint cells: the difference is reported" (differences > 0)
+  p "disjoint cells: the difference is reported" reported

@@ -654,9 +654,11 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
 let probing_fragment = Stdlib.Domain.DLS.new_key (fun () -> false)
 
 let probing f =
-  let previous = Stdlib.Domain.DLS.get probing_fragment in
-  Stdlib.Domain.DLS.set probing_fragment true;
-  Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set probing_fragment previous)
+  if not (Lazy.force Affine.crosscheck_enabled) then f ()
+  else
+    let previous = Stdlib.Domain.DLS.get probing_fragment in
+    Stdlib.Domain.DLS.set probing_fragment true;
+    Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set probing_fragment previous)
 
 (* gh-494 waypoint 2: the per-thread-copy scratch rule, recomputed as same-thread containment
    queries over a whole kernel's code and compared under [legality_crosscheck]. Each nest's final
