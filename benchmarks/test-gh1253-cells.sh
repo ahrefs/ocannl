@@ -9,9 +9,30 @@
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$here/../scripts/harness-support.sh"
+. "$here/../scripts/process-group.sh"
 harness_args "$@"
 harness_require python3
 harness_require git
+# Leg 16's driver, which leads a process group of its own: its pid while it, or a writer it left, runs.
+fixture=
+fixture_gone() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    group_alive "$fixture" || { fixture=; return 0; }
+    sleep .05
+  done
+  return 1
+}
+cleanup_fixture() {
+  local pid=$fixture
+  [[ -n $pid ]] || return 0
+  # TERM: the driver's cell runner has to collect the cell, which leads a session of its own. The
+  # pid alone is for a fixture that has not made its group yet.
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+  fixture_gone || kill -KILL -- "-$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  fixture=
+}
 harness_scratch test-gh1253-cells
 SRC="$here/gh1253_cells.sh"
 tree="$TMP/tree"
@@ -1800,7 +1821,7 @@ if mode == "fail":
     sys.exit(1)
 if mode == "hold":
     def stop(*_):
-        time.sleep(1)
+        time.sleep(float(os.environ["SLOW_STOP"]))
         sys.exit(1)
     signal.signal(signal.SIGTERM, stop)
     open(os.environ["CALLS"] + ".held", "w").close()
@@ -1816,37 +1837,45 @@ PY
   done
   mkdir -p "$TMP/fixtures" && : >"$TMP/fixtures/fx.safetensors"
   # [launch DRIVER RUN MODE]: exec the scratch tree's DRIVER under /bin/bash (3.2 on macOS), in a
-  # process group of its own.
+  # process group of its own; its held cell takes $slow_stop seconds to stop. Start it with `&` and
+  # put its pid in $fixture at once, for cleanup_fixture.
+  slow_stop=1
   launch() {
     local driver=$1 dir="$TMP/runs/$2" mode=$3
     local args=(cuda "$dir/out" 90)
     if [[ $driver == gh1253_flip_cells.sh ]]; then args=(--skip-box-check "${args[@]}"); fi
     exec env -i PATH="$TMP/slow:$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C CALLS="$dir/calls" \
-      SLOW_MODE="$mode" CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
+      SLOW_MODE="$mode" SLOW_STOP="$slow_stop" CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
       perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!\n"' \
       /bin/bash "$tree/benchmarks/$driver" "${args[@]}"
+  }
+  await_held() { # RUN
+    local i
+    for ((i = 0; i < 600; i++)); do
+      [[ ! -e "$TMP/runs/$1/calls.held" ]] || return 0
+      sleep .05
+    done
+    return 1
   }
   # [returned DRIVER SUBJECT RUN MODE [SIGNAL TARGET]]: run SUBJECT as DRIVER, its output to a file
   # so that nothing here waits for it to close; send SIGNAL to the TARGET (driver or group) once a
   # cell is held; and keep driver.log as it is when the driver returns, in RUN/returned.log, with
-  # the status in got.
+  # the status in got. Whatever still writes then is waited for, after the copy.
   returned() {
-    local dir="$TMP/runs/$3" signal=${5-} target=${6-} pid i
+    local dir="$TMP/runs/$3" signal=${5-} target=${6-}
     mkdir -p "$dir"
     cp "$2" "$tree/benchmarks/$1" || return 2
     launch "$1" "$3" "$4" >"$dir/stdout" 2>&1 &
-    pid=$!
+    fixture=$!
     if [[ -n $signal ]]; then
-      for ((i = 0; i < 600; i++)); do
-        [[ ! -e "$dir/calls.held" ]] || break
-        sleep .05
-      done
-      if [[ $target == group ]]; then kill "-$signal" -- "-$pid"; else kill "-$signal" "$pid"; fi
+      await_held "$3"
+      if [[ $target == group ]]; then kill "-$signal" -- "-$fixture"; else kill "-$signal" "$fixture"; fi
     fi
     got=0
-    wait "$pid" 2>/dev/null || got=$?
+    wait "$fixture" 2>/dev/null || got=$?
     # A driver behind the slow tee may have no log yet.
     cp "$dir/out/driver.log" "$dir/returned.log" 2>/dev/null || : >"$dir/returned.log"
+    fixture_gone
   }
   ends() { # DRIVER SUBJECT RUN MODE STATUS LAST_LINE [SIGNAL TARGET]
     returned "$1" "$2" "$3" "$4" ${7+"$7" "$8"}
@@ -1864,9 +1893,31 @@ PY
     mkdir -p "$TMP/runs/$2"
     cp "$here/$1" "$tree/benchmarks/$1" || return 2
     # The flip driver's box gate prints one line ahead of the log, which the caller does read.
-    { (launch "$1" "$2" ok) 2>&1; echo "$?" >"$TMP/runs/$2/status"; } |
-      { [[ $1 != gh1253_flip_cells.sh ]] || read -r _; }
-    [[ $(cat "$TMP/runs/$2/status") == 0 ]]
+    launch "$1" "$2" ok > >([[ $1 != gh1253_flip_cells.sh ]] || read -r _) 2>&1 &
+    fixture=$!
+    got=0
+    wait "$fixture" 2>/dev/null || got=$?
+    fixture_gone && [[ $got == 0 ]]
+  }
+  # A fleet slot's lock, passed on descriptor 3, is held while a cell runs. On Linux the driver is
+  # killed first, so that only its cell runner, which then has the cell to stop, can hold it;
+  # elsewhere nothing tells the runner of that death.
+  keeps_lock() { # DRIVER RUN
+    local dir="$TMP/runs/$2" slow_stop=3 held=1
+    local lock='import fcntl; fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)'
+    mkdir -p "$dir"
+    cp "$here/$1" "$tree/benchmarks/$1" || return 2
+    { python3 -c "$lock" && launch "$1" "$2" hold; } 3>"$dir/lock" >"$dir/stdout" 2>&1 &
+    fixture=$!
+    await_held "$2" || held=0
+    if [[ $(uname -s) == Linux ]]; then
+      kill -KILL "$fixture"
+      wait "$fixture" 2>/dev/null
+    fi
+    if python3 -c "$lock" 3>"$dir/lock" 2>"$dir/contender"; then held=0; fi
+    grep -q '^BlockingIOError' "$dir/contender" || held=0
+    cleanup_fixture
+    [[ $held == 1 ]]
   }
   # A command that answers the relayed TERM with 125, having sent the driver its own.
   cat >"$TMP/survivor.sh" <<'SH'
@@ -1901,13 +1952,17 @@ SH
     check "$driver: complete on an INT to its group, exit 130" \
       interrupted "$driver" "log-int-$driver" 130 INT group
     check "$driver: exit 0 when the caller stopped reading" unread "$driver" "log-unread-$driver"
+    check "$driver: a lock inherited on descriptor 3 reaches the cell" keeps_lock "$driver" "log-lock-$driver"
     teed="$TMP/teed-$driver"
-    sed 's|^driver_log .*|exec > >(tee -a "$out/driver.log") 2>\&1|' "$here/$driver" >"$teed"
+    sed -e 's|^driver_log .*|exec > >(tee -a "$out/driver.log") 2>\&1|' -e '/^bench_launch=/d' \
+      -e 's/driver_relay dune/dune/' "$here/$driver" >"$teed"
     if ends "$driver" "$teed" "log-teed-$driver" ok 0 "$when_done"; then
       report 1 "negative control: $driver behind an unawaited tee" 'the oracle accepted the mutant'
     else
-      # Refused for the missing lines alone: the driver itself ran to its end.
-      check "negative control: $driver behind an unawaited tee" test "$got" = 0
+      # Refused for the lateness alone: the driver ran to its end, and its summary came afterwards.
+      late="$TMP/runs/log-teed-$driver"
+      check "negative control: $driver behind an unawaited tee" \
+        test "$got|$(tail -n 1 "$late/returned.log")|$(tail -n 1 "$late/out/driver.log")" = "0||$when_done"
     fi
   done
 fi

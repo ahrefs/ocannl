@@ -1311,8 +1311,9 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   `exec > >(tee -a "$out/driver.log")` does not give that: nothing waits for the `tee`, and Bash
   3.2 has no pid to wait for (gh-ocannl-3169). Source `benchmarks/driver-log.sh`: the log is
   written synchronously and replayed on exit, and `driver_relay` forwards a signal to the running
-  cell and waits for its last words. With it the caller's stdout stays empty until the end, so
-  follow a live run with `tail -f OUT/driver.log`.
+  cell and waits for its last words. What the driver prints from `driver_log` on reaches
+  the caller's stdout only at the end, so follow a live run with `tail -f OUT/driver.log`. The
+  helper keeps that stdout on a free descriptor: an inherited one may be a fleet slot's lock.
 
 - Two traps in that handler, both paid for in gh-ocannl-760's review. A cancellation must be
   DEFERRED across the spawn and across the kill — between `_execute_child` and `Popen` returning

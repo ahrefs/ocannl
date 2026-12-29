@@ -6,7 +6,8 @@
 #   driver_log "$out/driver.log"      # everything printed from here on goes to that file
 #   driver_relay dune build ...       # each command that can run for long
 #
-# The file is written synchronously and replayed to the caller's stdout when the driver exits. An
+# The file is written synchronously, and replayed to the caller's stdout when the driver exits:
+# everything printed after driver_log, while what came before went to the caller directly. An
 # asynchronous `tee` can still be writing when the caller reads the log, and a signal sent to the
 # driver's group kills it with the last lines unwritten. Follow a live run with `tail -f`.
 #
@@ -23,14 +24,18 @@ driver_stopped=
 
 driver_log() { # LOG, absolute: the driver changes directory
   driver_log_file=$1
-  exec 3>&1
+  # The caller's stdout is kept on a descriptor that is free: one the driver inherited may hold a
+  # fleet slot's lock, which has to reach the cells. Bash 3.2 has no {fd}>&1 to choose it.
+  driver_stdout=3
+  while { : >&"$driver_stdout"; } 2>/dev/null; do driver_stdout=$((driver_stdout + 1)); done
+  eval "exec $driver_stdout>&1"
   exec >>"$driver_log_file" 2>&1
   # Before the EXIT trap, so that a subshell keeps each signal's default (gh-ocannl-2332).
   trap 'driver_stop 129' HUP
   trap 'driver_stop 130' INT
   trap 'driver_stop 143' TERM
   # A caller that stopped reading must not become the driver's exit status.
-  trap 'cat "$driver_log_file" >&3 || :' EXIT
+  trap 'cat "$driver_log_file" >&"$driver_stdout" || :' EXIT
 }
 
 driver_stop() { # STATUS
@@ -56,7 +61,7 @@ driver_relay() {
   local rc=0
   driver_child=starting
   # Without the caller's stdout, which a survivor would hold open.
-  "$@" 3>&- &
+  eval "\"\$@\" $driver_stdout>&- &"
   driver_child=$!
   if [[ -n $driver_stopped ]]; then kill -TERM "$driver_child" 2>/dev/null || :; fi
   wait_child "$driver_child" || rc=$?

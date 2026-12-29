@@ -12,8 +12,9 @@
 #              again before its cells).
 #   BACKEND    cuda | hip, pinned on every command line.
 #   OUT        results directory, created, and refused unless empty: OUT/driver.log is everything
-#              this script prints (complete when it returns, on an interrupt too, and replayed to
-#              stdout only then: benchmarks/driver-log.sh; `tail -f` it meanwhile),
+#              this script prints after the box gate (complete when it returns, on an interrupt
+#              too, and replayed to stdout only then: benchmarks/driver-log.sh; `tail -f` it
+#              meanwhile),
 #              OUT/<fixture>/ that fixture's bin_cells.py run (report.md,
 #              cells.jsonl, manifest.json, cells/<NNN>-<gate>/ with each cell's stdout -- the
 #              runner's result line -- and stderr, the census line included), and OUT/summary.txt
