@@ -1132,7 +1132,9 @@ sed 's/^evaluated	check.exe	same claim	1$/evaluated	check.exe	same claim	0/' "$t
 printf '%s\nevaluated\tcheck.exe\tsame claim\t1\n' "$(sed 's/^evaluated-total	1	1$/evaluated-total	2	2/' "$tmp/streaks/tsv/skip-eval-1.tsv")" \
   >"$tmp/streaks/tsv/bad-skip-eval-dup.tsv"
 sed 's/^evaluated-total	.*/evaluated-total	1	1/' "$tmp/streaks/tsv/skip-fail-1.tsv" \
-  | awk 'BEGIN { FS = "\t" } $1 != "evaluated" { print } END { printf "evaluated\tverdict_skip_probe.exe\tcommon unevaluated claim\t1\n" }' \
+  | awk 'BEGIN { FS = "\t" } $1 == "schema" { print "schema\t1"; next }
+      $1 != "evaluated" && $1 != "member" && $1 !~ /^skipped/ { print }
+      END { printf "evaluated\tverdict_skip_probe.exe\tcommon unevaluated claim\t1\n" }' \
   >"$tmp/streaks/tsv/bad-skip-eval-contradict.tsv"
 # A one-backend insufficient summary with no declared boxes and one evaluation
 # is valid, while changing only completed backends from 1 to 0 must fail closed
@@ -1143,33 +1145,79 @@ sed 's/^evaluated-total	.*/evaluated-total	1	1/' "$tmp/streaks/tsv/skip-fail-1.t
   >"$tmp/streaks/tsv/skip-one-backend-eval.txt"
 "$streaks" --skip-report "$tmp/streaks/tsv/skip-one-backend-eval.tsv" \
   | grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 3 consecutive sweeps'
-sed 's/^dimension	backend	insufficient	NOT_AGGREGATED	1	2	0$/dimension	backend	insufficient	NOT_AGGREGATED	0	2	0/' \
+sed -e 's/^dimension	backend	insufficient	NOT_AGGREGATED	1	2	0$/dimension	backend	insufficient	NOT_AGGREGATED	0	2	0/' \
+  -e 's/^member	backend	cc	completed$/member	backend	cc	missing/' \
   "$tmp/streaks/tsv/skip-one-backend-eval.tsv" >"$tmp/streaks/tsv/bad-skip-zero-run-eval.tsv"
-# The rows of schema 2 are neither optional nor free to contradict the others,
-# and a schema-1 summary has none of them.
-bad_names() { # name awk-program
-  awk -F '\t' "$2" "$tmp/streaks/tsv/skip-fail-1.tsv" >"$tmp/streaks/tsv/bad-names-$1.tsv"
-  if cmp -s "$tmp/streaks/tsv/skip-fail-1.tsv" "$tmp/streaks/tsv/bad-names-$1.tsv"; then
-    echo "FAIL: bad_names $1 changed nothing" >&2
-    exit 1
-  fi
+# Several guards read the same rows, so an exit 2 alone would not say which one
+# refused: each fixture is held to its own diagnostic.
+expect_skip_refusal() { # fixture reason
+  local file=$tmp/streaks/tsv/$1.tsv err rc=0
+  err=$("$streaks" --skip-report "$file" 2>&1 >/dev/null) || rc=$?
+  case "$rc $err" in
+    "2 sweep-streaks: malformed skip report $file"*"$2"*) ;;
+    *)
+      printf 'FAIL: refusal of %s: expected exit 2 and "%s", got exit %s and:\n%s\n' "$1" "$2" "$rc" "$err" >&2
+      exit 1
+      ;;
+  esac
 }
-bad_names no-member '$1 != "member" || $3 != "metal"'
-bad_names twice-member '{ print } $1 == "member" && $2 == "backend" && $3 == "cc"'
-bad_names missing-member '$3 == "metal" { sub(/completed$/, "missing") } { print }'
-bad_names no-total '$1 != "skipped-total"'
-bad_names short-skipped '$1 != "skipped" || $2 != "backend"'
-bad_names scope '$1 == "skipped" { sub(/\tbackend\t/, "\tenvironment\t") } { print }'
-bad_names old-schema '$1 == "schema" { print "schema\t1"; next } { print }'
-for bad_skip_tsv in bad-names-{no-member,twice-member,missing-member,no-total,short-skipped,scope,old-schema} \
-  bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bad-skip-zero-run-eval bypass-hit-1; do
-  set +e
-  bad_err=$("$streaks" --skip-report "$tmp/streaks/tsv/$bad_skip_tsv.tsv" 2>&1 >/dev/null)
-  bad_rc=$?
-  set -e
-  [ "$bad_rc" -eq 2 ]
-  grep -q '^sweep-streaks: malformed skip report ' <<<"$bad_err"
-done
+expect_skip_refusal bad-empty 'empty file'
+expect_skip_refusal bad-skip-schema 'expected schema 1 or 2 header'
+expect_skip_refusal bad-skip-count 'backend finding count mismatch (expected 1, got 0)'
+expect_skip_refusal bad-skip-nodim 'evaluated-total before environment dimension'
+expect_skip_refusal bad-skip-noeval-total 'missing evaluated-total row'
+expect_skip_refusal bad-skip-eval-sum 'evaluated count mismatch (expected 1/3, got 1/2)'
+expect_skip_refusal bad-skip-eval-zero 'evaluated count must be >= 1'
+expect_skip_refusal bad-skip-eval-dup "duplicate evaluated claim 'check.exe: same claim'"
+expect_skip_refusal bad-skip-eval-contradict 'contradicts skip finding'
+expect_skip_refusal bad-skip-zero-run-eval 'zero completed backends cannot have evaluated claims'
+expect_skip_refusal bypass-hit-1 'expected kind skip-coverage'
+# The rows of schema 2 are neither optional nor free to contradict the others,
+# and a schema-1 summary has none of them. `whole` lists findings; `part`, one
+# backend and one box of two, has only its skipped rows to say what it skipped.
+cp "$split_dir/whole-1.tsv" "$tmp/streaks/tsv/whole.tsv"
+cp "$split_dir/cc-1.tsv" "$tmp/streaks/tsv/part.tsv"
+refuse_edited() { # name whole|part awk-program reason
+  awk -F '\t' "$3" "$tmp/streaks/tsv/$2.tsv" >"$tmp/streaks/tsv/bad-$1.tsv"
+  expect_skip_refusal "bad-$1" "$4"
+}
+refuse_edited old-schema part '$1 == "schema" { print "schema\t1"; next } { print }' \
+  "unknown summary record 'member'"
+refuse_edited no-member part '$1 != "member" || $3 != "metal"' \
+  'backend member rows mismatch the dimension row'
+refuse_edited member-state part '$1 == "member" && $3 == "metal" { sub(/missing$/, "completed") } { print }' \
+  'backend member rows mismatch the dimension row'
+refuse_edited twice-member part '{ print } $1 == "member" && $3 == "cc"' "duplicate backend member 'cc'"
+refuse_edited unknown-state part '$3 == "metal" { sub(/missing$/, "absent") } { print }' \
+  'invalid member name or state'
+refuse_edited empty-member part '$3 == "metal" { sub(/metal/, "") } { print }' 'invalid member name or state'
+refuse_edited late-member whole \
+  '$1 == "member" && $3 == "cc" { held = $0; next } { print } $1 == "finding" && $2 == "backend" { print held }' \
+  "member of 'backend' outside its dimension"
+refuse_edited no-skipped-section part '$1 !~ /^skipped/' 'skipped count mismatch (expected a skipped-total row, got 0)'
+refuse_edited no-skipped-total part '$1 != "skipped-total"' 'skipped row outside its section'
+refuse_edited twice-skipped-total part '{ print } $1 == "skipped-total"' 'misplaced skipped-total row'
+refuse_edited bad-skipped-total part '$1 == "skipped-total" { print "skipped-total\tx"; next } { print }' \
+  'skipped-total row must have one integer'
+refuse_edited short-skipped part '$1 != "skipped" || $2 != "backend"' 'skipped count mismatch (expected 2, got 1)'
+refuse_edited twice-skipped part '{ print } $1 == "skipped" && $2 == "backend"' 'duplicate skipped claim'
+refuse_edited unknown-scope part '$1 == "skipped" { sub(/\tbackend\t/, "\tsweep\t") } { print }' \
+  "unknown skipped scope 'sweep'"
+refuse_edited other-scope whole '$1 == "skipped" { sub(/\tbackend\t/, "\tenvironment\t") } { print }' \
+  'backend findings mismatch the skipped rows'
+refuse_edited other-claim whole '$1 == "skipped" && $2 == "environment" { sub(/claim$/, "clause") } { print }' \
+  'environment findings mismatch the skipped rows'
+refuse_edited skipped-evaluated part \
+  '$1 == "evaluated-total" { print "evaluated-total\t1\t1"; print "evaluated\tverdict_skip_probe.exe\tcommon unevaluated claim\t1"; next } { print }' \
+  "evaluated claim 'verdict_skip_probe.exe: common unevaluated claim' contradicts skip finding"
+refuse_edited zero-run-skipped part \
+  '$1 == "dimension" { sub(/\t1\t2\t0$/, "\t0\t2\t0") } $1 == "member" { sub(/completed$/, "missing") } { print }' \
+  'zero completed backends cannot have skipped claims'
+refuse_edited late-finding whole \
+  '$1 == "finding" && $2 == "environment" { held = $0; next } { print } $1 == "skipped-total" { print held }' \
+  'finding row after skipped or evaluated section'
+refuse_edited late-dimension part '{ print } $1 == "dimension" { held = $0 } $1 == "skipped-total" { print held }' \
+  'dimension row after skipped or evaluated section'
 printf 'schema\t2\nkind\tbypass-rates\nresult\tNOT_AGGREGATED\t0\t0\n' >"$tmp/streaks/tsv/bad-bypass-schema.tsv"
 sed 's/^unit	m4-max\/cc	1	1$/unit	m4-max\/cc	2	1/' "$tmp/streaks/tsv/bypass-hit-1.tsv" \
   >"$tmp/streaks/tsv/bad-bypass-sum.tsv"
@@ -1207,8 +1255,15 @@ expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/stre
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/no-such-dir/out.tsv" --known cc
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv" --known cc
 for bad_name in '' $'m4\tmax' $'m4\nmax'; do
-  expect_rc 2 "$aggregate" --known "$bad_name"
-  expect_rc 2 "$aggregate" --known cc --known-box "$bad_name"
+  for bad_option in --known --known-box; do
+    rc=0
+    bad_err=$("$aggregate" --known cc "$bad_option" "$bad_name" 2>&1) || rc=$?
+    if [ "$rc" -ne 2 ] ||
+      [ "$bad_err" != "aggregate-skips: $bad_option needs a non-empty name without control characters" ]; then
+      printf 'FAIL: refusal of %s %q: exit %s and:\n%s\n' "$bad_option" "$bad_name" "$rc" "$bad_err" >&2
+      exit 1
+    fi
+  done
 done
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/uncreated-skip.tsv" --known cc --run cc m4-max "$tmp/hatched-legacy.records"
 [ ! -e "$tmp/streaks/tsv/uncreated-skip.tsv" ]
