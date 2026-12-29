@@ -1,4 +1,4 @@
 pin-depends: [
   ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#cbaed607b574b7a990c6620fe6ca2ed743068588"]
-  ["dataprep.dev" "git+https://github.com/lukstafi/ocaml-dataprep.git#055a6a87860b09d0c7aa912dbfdfb12c3efa1a9a"]
+  ["dataprep.dev" "git+https://github.com/lukstafi/ocaml-dataprep.git#0.1.1"]
 ]
