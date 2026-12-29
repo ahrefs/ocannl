@@ -686,7 +686,7 @@ fusion = fused
 tree leaves = flat enumeration: true
 every fused leaf follows every unfused leaf: true
 unfused leaves several warps divide, which have no fused twin: 3
-every fused leaf keeps its block to one warp: true
+no fused leaf asks for a matrix tile several warps divide: true
 unfused leaves whose fused twin is refuted on exactly-once: 0
 every unfused leaf has its fused twin, in order: true
 the fused flavor twins the unfused leaves geometry for geometry: true
@@ -697,7 +697,7 @@ fusion = fused
 tree leaves = flat enumeration: true
 every fused leaf follows every unfused leaf: true
 unfused leaves several warps divide, which have no fused twin: 0
-every fused leaf keeps its block to one warp: true
+no fused leaf asks for a matrix tile several warps divide: true
 unfused leaves whose fused twin is refuted on exactly-once: 4
 the fused flavor refutes those geometries naming gh-ocannl-1612: true
 no such twin is a fused leaf: true

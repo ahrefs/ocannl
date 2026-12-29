@@ -1,10 +1,11 @@
 the menu's multi-warp tiles are the measured ones: true
 each is a plain staged tile: true
-the fused flavor is seeded here, with one-warp tiles only: true
+the fused flavor is seeded here too: true
+no fused seed asks for several warps: true
 no untuned choice may take one: true
 every one passes the renderer's thread-separation gate, companion nest included: true
-the block is one lane loop of 32 times the warps: true
-each copies both staged tiles from every thread: true
+a workgroup launches 32 lanes of every warp: true
+the stores into both staged tiles are indexed by the warp and by the lane: true
 a warp copies consecutive rows of A, its share of the block's: true
 a warp copies consecutive reduction steps of B, its share of the block's: true
 the accumulator fragment is one warp's share: true

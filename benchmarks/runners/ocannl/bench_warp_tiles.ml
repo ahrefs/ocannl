@@ -5,11 +5,12 @@
    ([BENCH_FIXTURE], [BENCH_PRECISION=f16|bf16]). The scalar arm is the sketch that plan itself
    gives the segment. A matrix arm [mMxNxK@T] is the staged one-warp sketch of an [M x N] column
    block and [K]-deep reduction blocks, with the block divided between [T / 32] warps by an IR
-   rewrite made here ([split_block]): no shipped sketch builds one. The rewrite runs between the
-   sketch's stages and its [Tensorize]. Each warp owns one share of the accumulator, held in
-   registers across the whole reduction; it copies its part of the rows of A's staged tile and of
-   the reduction steps of B's; all warps meet at the k-block's barrier. A companion nest of the
-   segment (gelu after [ffn_w1]) divides its rows between the warps likewise.
+   rewrite made here ([split_block]), between the sketch's stages and its [Tensorize]. The search's
+   own two-warp sketches ([sk_warps = 2]) cover only the geometries that won. Each warp owns one
+   share of the accumulator, held in registers across the whole reduction; it copies its part of the
+   rows of A's staged tile and of the reduction steps of B's; all warps meet at the k-block's
+   barrier. A companion nest of the segment (gelu after [ffn_w1]) divides its rows between the warps
+   likewise.
 
    Every routine is two kernels, the accumulator's zero fill then the product, so repeated launches
    compute the same values. All arms of a site are linked against one context: same buffers.

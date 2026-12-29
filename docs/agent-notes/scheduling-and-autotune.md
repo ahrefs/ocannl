@@ -999,7 +999,8 @@ files.
     store-back), and refuted where the block pads the output's rows or columns: the pad-masked
     accumulator is one tile per workgroup, and the warps would race on it
     (`test/operations/mma_warp_tiles`). Four warps are left out for search economy; their clearest
-    gain is `w_qkv.grad` on rog. `Autotune.model_admits` refuses every several-warp leaf. Admitting
+    gain is `w_qkv.grad` on rog. The three sit before the fused flavor in the seed order, so a search
+    cut by its budget can end on them without reaching a faster fused seed. `Autotune.model_admits` refuses every several-warp leaf. Admitting
     them by default needs a property that parts rog's winners from `ffn_w1.grad` and `ffn_w2.grad`,
     and a ranking that puts the matrix tile first on the winners. No such property was found: the
     outer contraction loop the two losers have is also in `w_qkv.grad`, which wins in f16. And the

@@ -1185,8 +1185,8 @@ let () =
         let one_warp = List.filter unfused ~f:(fun u -> u.Autotune.sk_warps = 1) in
         Stdio.printf "unfused leaves several warps divide, which have no fused twin: %d\n"
           (List.length unfused - List.length one_warp);
-        Verdict.p_all "every fused leaf keeps its block to one warp" fused ~f:(fun f ->
-            f.Autotune.sk_warps = 1);
+        Verdict.p_none "no fused leaf asks for a matrix tile several warps divide" fused
+          ~f:(fun f -> f.Autotune.sk_warps > 1);
         let site =
           match fst (Autotune.family_seeding ~is_gpu ~is_cpu ~limits opt) with
           | Autotune.Seeding_matmul { site; _ } -> Some site

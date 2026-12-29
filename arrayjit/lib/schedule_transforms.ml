@@ -3176,6 +3176,27 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
                    cbody))
             body
         in
+        (* The copy loop shrinks to [steps] iterations of its own, the thread [t] making up the
+           rest: interleaved or in contiguous shares, as the two coefficients say. *)
+        let divide loop ~steps ~step_coeff ~thread_coeff =
+          let s', _ = loops.(loop) in
+          fold_copy_loop ~s'
+            ~f:(fun cbody ->
+              For_loop
+                {
+                  index = s';
+                  from_ = 0;
+                  to_ = steps - 1;
+                  axis = Serial;
+                  body =
+                    map_code
+                      ~fidx:
+                        (subst_axis_index ~sym:s'
+                           ~by:{ terms = [ (step_coeff, s'); (thread_coeff, t) ]; offset = 0 })
+                      cbody;
+                })
+            body
+        in
         match fold with
         | Restrict_copy -> restrict t body
         | Bind_copy loop -> bind loop ~f:Fn.id
@@ -3183,41 +3204,9 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
             bind loop ~f:(fun body ->
                 If { cond = (range_guard ~iprec (Indexing.Iterator t) extent, iprec); body })
         | Divide_copy { sf_loop = loop; sf_width = width; sf_steps = steps } ->
-            let s', _ = loops.(loop) in
-            fold_copy_loop ~s'
-              ~f:(fun cbody ->
-                For_loop
-                  {
-                    index = s';
-                    from_ = 0;
-                    to_ = steps - 1;
-                    axis = Serial;
-                    body =
-                      map_code
-                        ~fidx:
-                          (subst_axis_index ~sym:s'
-                             ~by:{ terms = [ (width, s'); (1, t) ]; offset = 0 })
-                        cbody;
-                  })
-              body
+            divide loop ~steps ~step_coeff:width ~thread_coeff:1
         | Share_copy { sf_loop = loop; sf_steps = steps } ->
-            let s', _ = loops.(loop) in
-            fold_copy_loop ~s'
-              ~f:(fun cbody ->
-                For_loop
-                  {
-                    index = s';
-                    from_ = 0;
-                    to_ = steps - 1;
-                    axis = Serial;
-                    body =
-                      map_code
-                        ~fidx:
-                          (subst_axis_index ~sym:s'
-                             ~by:{ terms = [ (steps, t); (1, s') ]; offset = 0 })
-                        cbody;
-                  })
-              body)
+            divide loop ~steps ~step_coeff:1 ~thread_coeff:steps)
   in
   (* The lane loop wraps the (possibly lane-restricted) load nest, including the [w == 0]
      restrictions along other in-scope workgroup axes; the barriers stay its siblings at the staging

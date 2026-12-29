@@ -83,8 +83,9 @@ let structure () =
        [ (64, 32, 2); (64, 16, 2); (32, 32, 2) ]);
   p_all "each is a plain staged tile" tiles ~f:(fun q ->
       q.sk_bk > 0 && (not q.sk_epilogue) && q.sk_depth = 1 && Option.is_none q.sk_swizzle);
-  p_exists "the fused flavor is seeded here, with one-warp tiles only" menu ~f:(fun q ->
-      q.sk_mma && q.sk_epilogue);
+  let fused = List.filter menu ~f:(fun q -> q.sk_mma && q.sk_epilogue) in
+  p_exists "the fused flavor is seeded here too" fused ~f:(fun _ -> true);
+  p_none "no fused seed asks for several warps" fused ~f:several;
   p_none "no untuned choice may take one" tiles ~f:(fun q ->
       Autotune.model_admits ~seeding:(Some ()) q || Autotune.model_admits ~seeding:None q);
   let posts = List.map tiles ~f:(fun q -> (q, Sched.apply (schedule q opt) opt)) in
@@ -92,9 +93,11 @@ let structure () =
     ~f:(fun (q, post) ->
       Option.iter (race post) ~f:(Stdio.eprintf "%s: %s\n" (label q));
       Option.is_none (race post));
-  p_all "the block is one lane loop of 32 times the warps" posts ~f:(fun (q, post) ->
+  p_all "a workgroup launches 32 lanes of every warp" posts ~f:(fun (q, post) ->
       Array.equal Int.equal (LL.launch_dims post.LL.llc).LL.block [| 32; q.sk_warps; 1 |]);
-  p_all "each copies both staged tiles from every thread" posts ~f:(fun (_, post) ->
+  (* Indexed by, not copied from every lane: half the lanes sit out the copy of a 16-deep A. *)
+  p_all "the stores into both staged tiles are indexed by the warp and by the lane" posts
+    ~f:(fun (_, post) ->
       match Ll_test.tile_store_partitions ~tiles:post.LL.workgroup_shared post.LL.llc with
       | [ _; _ ] as stores -> List.for_all stores ~f:(fun (loops, named) -> loops = 2 && named)
       | _ -> false);
@@ -301,7 +304,8 @@ let () =
              routine.Context.mma )))
   in
   let all name ~f = in_leg ~leg name (fun label -> p_all ~min:3 label (Lazy.force results) ~f) in
-  let same = Array.equal Float.equal in
+  let same_bits a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b) in
+  let same = Array.equal same_bits in
   all "every multi-warp tile renders the matrix unit, its accumulator held in registers"
     ~f:(fun (_, _, _, m) ->
       Ll_test.rendered_tensorized m
