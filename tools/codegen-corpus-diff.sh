@@ -173,16 +173,16 @@
 #
 # Scratch space: both revisions build, one after the other, in a fresh directory named on stderr,
 # under TMPDIR when it is set, else under /var/tmp, else (no such writable directory) under /tmp.
-# It is removed on exit and after INT, TERM or HUP. After a SIGKILL the directory and its `git
-# worktree` registration stay, and under /var/tmp they outlive a reboot. A directory whose
-# filesystem is in memory (`tmpfs` or `ramfs` in GNU `df -PkT`) is refused before anything is
-# built when less than 7168 MiB is usable there for a plain pass, 24576 for a logged one, their
-# sum for both. Measured on cc over the whole inventory of 162 aliases (2026-12), with a margin: a
-# plain pass fills 5.7 GiB, corpora included; a logged pass as much, and up to 15 GiB of routine
-# logs from one alias, which dune deletes as the next one starts. --targets and --out lower the
-# use, not the threshold. Usable is what df calls available less a fifth of the filesystem, since
-# systemd limits each user to four fifths of a tmpfs. The user's quota itself is not read, space
-# on disk is not checked, and a df without -T (macOS) checks nothing.
+# It is removed on exit and after INT, TERM or HUP. After a SIGKILL the directory and its worktree
+# registration stay, and under /var/tmp they outlive a reboot. A run over the whole inventory is
+# refused before anything is built when that directory's filesystem is in memory (`tmpfs` or
+# `ramfs` in GNU `df -PkT`) with less than 7168 MiB usable for a plain pass, 24576 for a logged
+# one, or their sum for both: the peaks measured on cc with a margin. A plain pass fills about 6
+# GiB; a logged one adds the routine logs of the alias running, up to 15 GiB, which dune deletes
+# as the next one starts. Usable is what df calls available less a fifth of the filesystem, since
+# systemd limits each user to four fifths of a tmpfs. Not checked: a --targets or --rewrites run,
+# whose need depends on its aliases, the user's quota itself, space on disk, and anything where df
+# has no -T (macOS).
 #
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
 # ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged or
@@ -351,9 +351,10 @@ elif [ -d /var/tmp ] && [ -w /var/tmp ]; then
 else
   scratch=/tmp
 fi
-# check_scratch: refuse a memory-backed $scratch that cannot hold the run.
+# check_scratch: refuse a memory-backed $scratch that cannot hold a run over the whole inventory.
 check_scratch() {
   local fs size avail need=0 room
+  [ -z "$targets" ] && [ "$rewrites" = 0 ] || return 0
   case " $modes " in *' plain '*) need=$((need + need_plain_mib)) ;; esac
   case " $modes " in *' logged '*) need=$((need + need_logged_mib)) ;; esac
   read -r fs size avail <<EOF
@@ -365,7 +366,7 @@ EOF
   room=$(((avail - size / 5) / 1024))
   [ "$room" -ge 0 ] || room=0
   [ "$room" -lt "$need" ] || return 0
-  die "$scratch is in memory ($fs) and too small: a run with modes: $modes needs $need MiB there, and $room MiB can be used; name a directory on disk in TMPDIR, or unset it for /var/tmp"
+  die "$scratch is in memory ($fs) and too small: the whole inventory with modes: $modes needs $need MiB there, and $room MiB can be used; name a directory on disk in TMPDIR, or unset it for /var/tmp"
 }
 modes=plain
 if [ "$logged_only" = 1 ]; then
@@ -374,10 +375,7 @@ elif [ "$logged" = 1 ]; then
   modes="plain logged"
 fi
 [ "$list" = 1 ] || check_scratch
-tmp=$(mktemp -d "$scratch/$me.XXXXXX") || die "cannot create a temporary directory in $scratch"
-[ "$list" = 1 ] || echo "$me: scratch directory: $tmp" >&2
-wt=$tmp/tree
-wt_added=0 wt_admin=
+tmp= wt= wt_added=0 wt_admin=
 git_common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "cannot find $repo's git directory"
 remove_tree() {
   [ "$wt_added" = 1 ] || return 0
@@ -392,11 +390,17 @@ remove_tree() {
 }
 cleanup() {
   remove_tree
-  rm -rf "${tmp:?}"
+  [ -z "$tmp" ] || rm -rf "${tmp:?}"
 }
+# Armed before there is anything to remove. A trapped signal waits for the command in the
+# foreground, so $tmp is assigned by the time one that arrives during mktemp is acted on.
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap cleanup EXIT
+tmp=$(mktemp -d "$scratch/$me.XXXXXX") || die "cannot create a temporary directory in $scratch"
+wt=$tmp/tree
+[ "$list" = 1 ] || echo "$me: scratch directory: $tmp" >&2
 
 nl='
 '
@@ -616,9 +620,10 @@ harvest() {
 # build ROLE SHA: build every alias of every mode at SHA, harvesting each into $out/ROLE/MODE/ALIAS.
 build() {
   local role=$1 sha=$2 mode alias bdir rc n total=0 k=0 per_mode
+  # Before the command: a signal during it is acted on as soon as it returns.
+  wt_added=1 wt_admin=
   git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
     >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-  wt_added=1
   wt_admin=$(cd "$(git -C "$wt" rev-parse --absolute-git-dir)" && pwd -P) 2>/dev/null || wt_admin=
   : >"$out/$role.status"
   for mode in $modes; do

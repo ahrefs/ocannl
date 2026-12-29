@@ -42,9 +42,10 @@
 # file-set-only changes, leg 8 the rewrite corpus, leg 16 an operator changed amid renumbering.
 # Leg 18 compares siblings directly and from their fork and checks the default refusal.
 # Leg 19 is the scratch directory: /var/tmp by default, an explicit TMPDIR otherwise, a refusal
-# naming both sizes when `df` calls the directory memory-backed and too small, and removal after a
-# signal. A stand-in answers the subject's `df -PkT` in every leg, so no verdict depends on this
-# box's filesystems and nothing is filled.
+# naming both sizes when `df` calls the directory memory-backed and too small for the whole
+# inventory, and removal after a signal at each step that makes something to remove. A stand-in
+# answers the subject's `df -PkT` in every leg, so no verdict depends on this box's filesystems
+# and nothing is filled.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 # affected-reads: tools/codegen-corpus-diff.pl
@@ -322,7 +323,7 @@ echo "stub \$(cat "$TMP/df-row") 1% /stub"
 EOF
 chmod +x "$TMP/stub-df/df"
 filesystem() { echo "$*" >"$TMP/df-row"; }
-filesystem ext4 1048576 0 0
+filesystem ext4 1048576 0 1048576
 export PATH="$TMP/stub-df:$PATH"
 
 out="$TMP/out" err="$TMP/err"
@@ -1202,9 +1203,15 @@ scratch_is() { # LABEL PARENT: the run used, and removed, a directory of its own
   esac
 }
 stated_need() { sed -n 's/.* needs \([0-9]*\) MiB there.*/\1/p' "$err"; }
+refused_empty() { # USABLE MODES [OPTION]: an empty tmpfs of which one user may fill USABLE MiB
+  local size=$(($1 * 1280))
+  filesystem tmpfs "$size" 0 "$size"
+  OCANNL_BACKEND=cc run ${3:+"$3"} base base
+  expect_rc "modes: $2 on a tmpfs with $1 MiB" 2 "modes: $2 needs $(stated_need) MiB there, and $1 MiB can be used"
+}
 leg19() {
   fixture || return
-  local need logged both gib=1048576 stub subject_tmpdir=
+  local need logged both size room stub step subject=$subject subject_tmpdir=
   if [ -d /var/tmp ] && [ -w /var/tmp ]; then
     run base base
     expect_rc "a run without TMPDIR" 0
@@ -1217,43 +1224,67 @@ leg19() {
   fi
   subject_tmpdir=$TMP/subject-tmp
   run base base
-  expect_rc "a run under an explicit TMPDIR on a full disk" 0
+  expect_rc "a run under an explicit TMPDIR on disk" 0
   scratch_is "it" "$TMP/subject-tmp"
-  # The sizes are set around the need the refusal itself states, so a new measurement moves both.
-  filesystem tmpfs $((15 * gib)) $((15 * gib)) 0
+  # An empty tmpfs one user may fill with just under what a measured run took: whatever threshold
+  # the subject states, it must refuse these. The third is rog-nv-linux's own /tmp, nearly empty.
+  refused_empty 5700 plain
+  refused_empty 20000 logged --logged-only
+  refused_empty 25700 'plain logged' --logged
+  filesystem tmpfs 15677360 52648 15624712
   OCANNL_BACKEND=cc run --logged-only base base
+  expect_rc "a logged pass on a nearly empty 15 GiB tmpfs" 2 "and 12196 MiB can be used"
   logged=$(stated_need)
   OCANNL_BACKEND=cc run --logged base base
   both=$(stated_need)
+  # The threshold itself: a tmpfs of twice the need, a fifth of it held back from what is free.
+  filesystem tmpfs 1048576 1048576 0
   run base base
   need=$(stated_need)
   case ,$need,$logged,$both, in *,,* | *,0,*) harness_abandon "a refusal states no need: '$need' '$logged' '$both'"; return ;; esac
   expect_rc "a full tmpfs" 2 \
-    "codegen-corpus-diff: $TMP/subject-tmp is in memory (tmpfs) and too small: a run with modes: plain needs $need MiB there, and 0 MiB can be used"
+    "codegen-corpus-diff: $TMP/subject-tmp is in memory (tmpfs) and too small: the whole inventory with modes: plain needs $need MiB there, and 0 MiB can be used"
   if [ "$both" = $((need + logged)) ]; then report 0 "--logged needs what its two passes need"
   else report 1 "--logged needs what its two passes need" "$both, not $need + $logged"
   fi
-  # A fifth of 10 MiB is held back from what df calls available.
-  filesystem tmpfs 10240 0 $(((need + 1) * 1024))
+  size=$((2 * need * 1024))
+  room=$((need * 1024 + size / 5))
+  filesystem tmpfs "$size" $((size - room + 1)) $((room - 1))
   run base base
-  expect_rc "a tmpfs with 1 MiB less than the need beyond the user's share" 2 "needs $need MiB there, and $((need - 1)) MiB can be used"
-  filesystem tmpfs 10240 0 $(((need + 2) * 1024))
+  expect_rc "a tmpfs 1 KiB short of the need" 2 "needs $need MiB there, and $((need - 1)) MiB can be used"
+  filesystem tmpfs "$size" $((size - room)) "$room"
   run base base
-  expect_rc "a tmpfs with room for the run" 0
-  filesystem tmpfs $((15 * gib)) $((15 * gib)) 0
+  expect_rc "a tmpfs with just the need" 0
+  filesystem tmpfs 1048576 1048576 0
   run --list base
   expect_rc "--list, which builds nothing, on a full tmpfs" 0
-  filesystem ext4 1048576 0 0
+  printf '@emit/runtest-emit\n' >"$TMP/one-target"
+  run --targets "$TMP/one-target" base base
+  expect_rc "--targets, whose need is not known, on a full tmpfs" 0
+  filesystem ext4 1048576 0 1048576
   untouched
-  # The signal is sent from inside the build, to the shell waiting for it. TERM alone: a caller may
-  # have started this harness with INT or HUP ignored, which no child can undo.
+  # Cancelled at each step that makes something to remove, by a stand-in for the program that makes
+  # it: as mktemp returns, as the worktree is added, and during a build. The signal goes to the
+  # subject's own pid. TERM alone: a caller may have started this harness with INT or HUP ignored,
+  # which no child can undo.
   stub="$TMP/stub-signal"
-  mkdir -p "$stub"
-  printf '#!/bin/sh\nkill -TERM "$PPID"\n' >"$stub/dune"
-  chmod +x "$stub/dune"
-  PATH="$stub:$PATH" run base base
-  expect_rc "a SIGTERM during a build" 143
+  mkdir -p "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit"
+  printf '#!/bin/sh\necho $$ >"%s"\nexec "%s" "$@"\n' "$TMP/subject-pid" "$subject" >"$stub/subject"
+  printf '#!/bin/sh\n"%s" "$@"\nkill -TERM "$(cat "%s")"\n' "$(command -v mktemp)" "$TMP/subject-pid" >"$stub/mktemp/mktemp"
+  printf '#!/bin/sh\n"%s" "$@" || exit\ncase " $* " in *" worktree add "*) kill -TERM "$(cat "%s")" ;; esac\n' \
+    "$(command -v git)" "$TMP/subject-pid" >"$stub/worktree/git"
+  printf '#!/bin/sh\nkill -TERM "$(cat "%s")"\n' "$TMP/subject-pid" >"$stub/dune/dune"
+  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
+  chmod +x "$stub"/subject "$stub"/*/*
+  subject=$stub/subject
+  for step in mktemp worktree dune; do
+    PATH="$stub/$step:$PATH" run base base
+    expect_rc "a SIGTERM during $step" 143
+    untouched
+  done
   scratch_is "it" "$TMP/subject-tmp"
+  PATH="$stub/nogit:$PATH" run base base
+  expect_rc "a repository whose git directory cannot be read" 2 "git directory"
   untouched
 }
 harness_leg_run '19: the scratch directory is on disk by default, refused in a small memory, and removed' leg19
