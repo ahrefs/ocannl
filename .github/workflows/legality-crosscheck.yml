@@ -1,0 +1,217 @@
+name: legality-crosscheck
+# Once a week, test/operations on cc with `legality_crosscheck` on (gh-ocannl-2962).
+# The flag compares the affine schedule-legality queries with the procedural
+# rules they replaced. Together they decide what may run in parallel, and
+# only this flag makes a disagreement visible: a query stricter than the
+# procedural rule raises, and one that accepts more without an independent
+# reason prints a `[legality_crosscheck]` line (gh-ocannl-3166). A few tests turn
+# it on for themselves; this run is what reads every other site.
+#
+# A workflow of its own, not a job of ci.yml: the nightly's readers take the
+# newest `ci` schedule run for the full matrix's verdict, so a weekly green under
+# that name would supersede a red nightly it never ran.
+#
+# Not covered: the GPU backends (no runner has one), the `slow-` and `train-`
+# aliases, and a difference printed by a test whose stderr its rule captures.
+#
+# A red blocks no merge: ship-pr's base verdict reads push runs, and this has no
+# `push` trigger. The CI-red triage routine reads it, fired by the last job.
+on:
+  # Saturday 13:17 UTC: clear of the nightly (03:00 UTC, its Windows jobs run to
+  # about 06:30) and of Tuesday morning's slow sweep, with two days before the
+  # latter to triage a red.
+  schedule:
+    - cron: "17 13 * * 6"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  crosscheck:
+    name: Operations tests with the legality cross-check
+    runs-on: ubuntu-latest
+    # One job, not shards: nobody waits for it. The nightly's OCaml-floor job
+    # runs the whole unsharded main suite, of which test/operations is about
+    # three quarters, in 52-82min on the same runners. The step's own cap (100min)
+    # expires first, since a job stopped by this ceiling concludes `cancelled`,
+    # which fires no triage; the rest is for a cold opam switch.
+    timeout-minutes: 130
+    # Both for ci.yml's reasons, given at its `run` job.
+    env:
+      DUNE_CACHE: disabled
+      OMP_WAIT_POLICY: passive
+    steps:
+    # The setup steps are ci.yml's `shape-cross-check` job's, and share its opam
+    # cache key; ci.yml's `run` job explains each.
+    - uses: actions/checkout@v7
+    - name: Update apt package index
+      # Capped and retried: ci.yml's matrix-job copy says why (gh-ocannl-1809).
+      run: |
+        mirror=$(python3 - <<'PYTHON'
+        from pathlib import Path
+        import re
+        paths = (Path("/etc/apt/sources.list.d/ubuntu.sources"), Path("/etc/apt/sources.list"),
+                 Path("/etc/apt/apt-mirrors.txt"))
+        source = "\n".join(line for p in paths if p.exists() for line in p.read_text().splitlines()
+                           if not line.lstrip().startswith("#"))
+        print(" / ".join(sorted(set(re.findall(r"https?://([^/\s]+)", source)))))
+        PYTHON
+        )
+        for attempt in 1 2; do
+          if [ "$attempt" -eq 2 ]; then
+            # Both source layouts occur on hosted images. Split mixed deb822 suites
+            # so the security pocket uses security.ubuntu.com, including over HTTPS.
+            sudo python3 - <<'PYTHON'
+        from pathlib import Path
+        import re
+
+        host = "azure.archive.ubuntu.com"
+        mirror_uri = "mirror+file:/etc/apt/apt-mirrors.txt"
+        mirror_list = Path("/etc/apt/apt-mirrors.txt")
+        azure_list = mirror_list.exists() and host in mirror_list.read_text()
+
+        def uses_azure(text):
+            return host in text or (azure_list and mirror_uri in text)
+
+        def fallback(text, security):
+            target = "security.ubuntu.com" if security else "archive.ubuntu.com"
+            text = text.replace(host, target)
+            return text.replace(mirror_uri, f"https://{target}/ubuntu") if azure_list else text
+
+        found = False
+        for path in (Path("/etc/apt/sources.list.d/ubuntu.sources"), Path("/etc/apt/sources.list")):
+            if not path.exists():
+                continue
+            source = path.read_text()
+            if not uses_azure(source):
+                continue
+            found = True
+            if path.suffix == ".sources":
+                blocks = []
+                for block in source.split("\n\n"):
+                    if not uses_azure(block):
+                        blocks.append(block)
+                        continue
+                    suites = re.search(r"^Suites: (.+)$", block, re.M)
+                    if not suites:
+                        raise SystemExit(f"::error::Cannot find Suites in {path}'s Azure source")
+                    names = suites[1].split()
+                    for security in (False, True):
+                        selected = [s for s in names if s.endswith("-security") == security]
+                        if selected:
+                            part = re.sub(r"^Suites: .+$", "Suites: " + " ".join(selected), block, flags=re.M)
+                            blocks.append(fallback(part, security))
+                source = "\n\n".join(blocks)
+            else:
+                source = "\n".join(
+                    fallback(line, bool(re.search(r"\S+-security(?:\s|$)", line)))
+                    for line in source.split("\n")
+                )
+            path.write_text(source)
+            print(f"Fallback Ubuntu sources in {path}:\n{source}", flush=True)
+        if not found:
+            raise SystemExit("::error title=apt-get update::Cannot switch mirrors: neither Ubuntu source file contains Azure or references its verified apt-mirrors.txt list")
+        PYTHON
+            mirror="archive.ubuntu.com / security.ubuntu.com"
+          fi
+          echo "apt-get update attempt $attempt of 2 using $mirror"
+          rc=0
+          sudo timeout --kill-after=15 240 apt-get update -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+            -o APT::Update::Error-Mode=any || rc=$?
+          [ "$rc" -eq 0 ] && exit 0
+          case $rc in 124|137) last="stalled past 240s (apt mirror stall)" ;; *) last="failed with exit $rc" ;; esac
+          echo "::warning title=apt-get update::attempt $attempt of 2 using $mirror $last"
+        done
+        echo "::error title=apt-get update::sudo apt-get update did not complete in 2 capped attempts; the last $last. The apt index refresh precedes the change under test: re-run the job."
+        exit 1
+    - name: Pre-install setup-ocaml's apt packages
+      uses: ./.github/actions/setup-ocaml-debs
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: 5.5.x
+        allow-prerelease-opam: false
+    - name: Route archive fetches through the opam.ocaml.org cache
+      shell: bash
+      run: opam option 'archive-mirrors="https://opam.ocaml.org/cache"'
+    - run: opam pin -n printbox-text https://github.com/c-cube/printbox.git
+    - run: opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git
+    - run: opam pin -n .
+    - name: Resolve opam dependency source revisions
+      id: pins
+      uses: ./.github/actions/pin-revisions
+    - name: Cache opam dependencies
+      id: opam-cache
+      uses: actions/cache@v6
+      with:
+        path: _opam
+        key: opam-deps-ubuntu-latest-5.5.x-${{ hashFiles('*.opam') }}-${{ steps.pins.outputs.solution-digest }}-${{ steps.pins.outputs.digest }}
+    - name: Install system dependencies
+      run: opam install . -y --deps-only --with-test --with-doc --depext-only
+    - name: Install opam dependencies
+      if: steps.opam-cache.outputs.cache-hit != 'true'
+      run: opam install . -y --deps-only --with-test --with-doc
+    - name: Prune sources from the switch before caching
+      if: steps.opam-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: rm -rf _opam/.opam-switch/sources _opam/.opam-switch/build
+    # The verdict is the runner's own status, never a pipe's. After a green run the
+    # log is searched for a printed difference, which fails no test. `--no-buffer`
+    # is what makes that search sound: buffered, dune drops the middle of an
+    # action's output past about 100 KB, which it does to several autotuning tests
+    # of every full run. The price is that tests' stderr interleaves, so the
+    # pattern is looked for anywhere in a line. It is the bracketed tag alone:
+    # legality_crosscheck_agreement prints, on purpose, the text of a raise it
+    # catches. The library only warns about an unknown key, so what keeps a rename
+    # from turning the flag off here is config_usage_scan, which reads this file.
+    - name: Run the operations tests with the legality cross-check on
+      shell: bash
+      env:
+        OCANNL_BACKEND: cc
+        OCANNL_LEGALITY_CROSSCHECK: "true"
+      run: |
+        rc=0
+        opam exec -- tools/test-run.sh run --cap 6000 --expect-backend cc build --no-buffer @test/operations/runtest || rc=$?
+        log=$(tools/test-run.sh paths run last)/log
+        echo "::group::The run's whole log"
+        cat "$log"
+        echo "::endgroup::"
+        if [ "$rc" -ne 0 ]; then
+          tools/ci-failed-rules.sh --github "$log"
+          exit "$rc"
+        fi
+        found=0
+        grep -aF '[legality_crosscheck]' "$log" || found=$?
+        case $found in
+          0) echo "::error title=legality cross-check::the affine query accepted where the procedural rule declines, with no known reason: the [legality_crosscheck] lines above (docs/agent-notes/scheduling-and-autotune.md)"
+             exit 1 ;;
+          1) echo "no [legality_crosscheck] line: the two analyses agree" ;;
+          *) echo "::error title=legality cross-check::could not search the run's log $log"
+             exit 1 ;;
+        esac
+
+  # As ci.yml's job of the same name, which says why the fire is soft and bounded.
+  # Schedule only: whoever dispatches this reads the result. First attempt only:
+  # a re-run keeps the `schedule` event, and the routine re-runs a red to classify
+  # it, which would fire it again.
+  notify-triage-routine:
+    name: Fire CI-red triage routine
+    needs: [crosscheck]
+    if: failure() && github.event_name == 'schedule' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          ROUTINE_FIRE_URL: ${{ secrets.ROUTINE_FIRE_URL }}
+          ROUTINE_FIRE_TOKEN: ${{ secrets.ROUTINE_FIRE_TOKEN }}
+        run: |
+          if [ -z "$ROUTINE_FIRE_URL" ] || [ -z "$ROUTINE_FIRE_TOKEN" ]; then
+            echo "ROUTINE_FIRE_URL/ROUTINE_FIRE_TOKEN not configured; skipping."
+            exit 0
+          fi
+          curl -sS --fail-with-body --max-time 30 -X POST "$ROUTINE_FIRE_URL" \
+            -H "Authorization: Bearer $ROUTINE_FIRE_TOKEN" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+            -H "Content-Type: application/json" \
+            -d "{\"text\": \"CI failed on master: workflow=$GITHUB_WORKFLOW event=$GITHUB_EVENT_NAME sha=$GITHUB_SHA run=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (weekly; it takes no expected_sha, so re-run its failed jobs to classify it)\"}" \
+            || echo "::warning::fire request failed (rc=$?); the routine's daily sweep does not list this workflow, so this red needs a reader."
