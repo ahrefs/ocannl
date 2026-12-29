@@ -2288,6 +2288,31 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - Lock refusals distinguish runs from queries (gh-ocannl-2207): `take_lock` and
   `hold_query_lock` publish the owner while acquiring fd 9; a query records its verb
   and diagnostic pid, so a refused launch says to wait rather than stop the last run.
+  **A launch that meets a live query waits for it** (gh-ocannl-2681): `acquire_lock`, which
+  both go through, names the query on stderr and retries each second, for
+  `OCANNL_TOOL_QUERY_WAIT` seconds in all (600; 0 never waits), then refuses with exit 2.
+  A query waits for a query the same way, so `prepush` can start beside one; past its first
+  `affected` it no longer waits, since its list would describe an older tree than the run.
+  A run is refused at once, since a second batch is usually a mistake; so is a query that
+  has died with a leftover holding the lock, at the launch or during the wait, because
+  only `recover-query` or that leftover's exit ends it. The holder is read off the owner
+  pointer, once, after a failed attempt, and a query counts as live by its recorded start
+  token, never its pid alone. So the announced wait never starts for a run. Before a
+  refusal there can be one pause of up to about 0.2 s, when the record names a query that
+  has exited: `acquire_query_lock`'s retry for its keeper's lock probe (gh-ocannl-2238,
+  leg 124), which a run in its gap behind such a record meets too. The attempt after it is
+  a single try and adds none. The accepted limit: a query
+  has the lock for a moment before its name is on record, and a launch in that gap is
+  refused with exit 2, perhaps naming an earlier holder; starting it again works. A lock file
+  around the two steps was tried and removed, since its own holder is as anonymous. If the
+  gap ever costs a round, the design to take is a shared lock for queries and an exclusive
+  one for runs.
+  A signal ends the wait with nothing launched, wherever in an
+  attempt it lands: a launch's traps set `cancelled` before `take_lock` (`repeat`'s too),
+  and every attempt's answer is read after it. `head`/`dirty` are read once the lock is held. The wait is outside
+  `--cap`, but inside `elapsed` and inside any slot or shell-tool limit around the launch.
+  Lifecycle leg 131 pins these. The lock is this script's: a `dune` run by hand, or a
+  harness building in the checkout, is excluded by dune's own `_build` lock alone.
   A run with an `exit` verdict can still have inherited lock holders; its refusal
   reports that verdict and safe `stop` recovery. Lifecycle leg 122 pins both refusal
   forms and immediate relaunch after exits 1 and 65; neither failure alone reproduced

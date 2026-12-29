@@ -14,7 +14,7 @@
 #
 # Globals read: runner_root, TMPDIR, opt_value, opt_shift.
 # Globals written: sub, pp_usage, pp_scope, pp_scans, relay_pinned, pp_argv,
-# and prepush-local state (pp_base, pp_dir, pp_harness, ...), plus the shell
+# OCANNL_TOOL_QUERY_WAIT and prepush-local state (pp_base, pp_dir, ...), plus the shell
 # EXIT trap `pp_close`.
 
 prepush_rewrite() {
@@ -117,6 +117,9 @@ prepush_rewrite() {
     esac
     [ "$pp_rc" = $((pp_incomplete * 3)) ] ||
       die "prepush: $pp_asked exited $pp_rc with the verdict '$pp_verdict' (incomplete is exit 3, and only it); nothing run"
+    # Only this first look at the tree may wait for another query: past it, a
+    # wait lets an edit land between the list and the run that stands for it.
+    export OCANNL_TOOL_QUERY_WAIT=0
   }
   pp_query
   # The harness legs the change reaches (gh-ocannl-1929) are asked of
