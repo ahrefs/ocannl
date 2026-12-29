@@ -90,15 +90,6 @@ let part ?(short = false) g ~r ~c ~what (f : LL.t) =
       serial index' (if short then own - 1 else own) (subst index (affine terms) body)
   | _ -> refused "%s: expected a serial loop from 0" what
 
-let has_barrier llc =
-  let rec go : LL.t -> bool = function
-    | Workgroup_barrier -> true
-    | Seq (a, b) -> go a || go b
-    | For_loop { body; _ } | If { body; _ } -> go body
-    | _ -> false
-  in
-  go llc
-
 (* [i], [j]: the staged micro-kernel's row and column symbols. Returns the code with the shares' own
    symbols, for [Tensorize]. *)
 let split_block ?fault g ~i ~j (llc : LL.t) =
@@ -150,11 +141,14 @@ let split_block ?fault g ~i ~j (llc : LL.t) =
   in
   let nests = LL.nonempty_stmts llc in
   let nests =
-    match fault with Some No_companion -> List.filter nests ~f:has_barrier | _ -> nests
+    match fault with
+    | Some No_companion -> List.filter nests ~f:LL.contains_explicit_barrier
+    | _ -> nests
   in
   let llc =
     LL.unflat_lines
-      (List.map nests ~f:(fun nest -> if has_barrier nest then product nest else companion nest))
+      (List.map nests ~f:(fun nest ->
+           if LL.contains_explicit_barrier nest then product nest else companion nest))
   in
   if !copies <> 2 || !kernels <> 1 then
     refused "%d staged copies and %d micro-kernels" !copies !kernels;
@@ -305,14 +299,16 @@ let accesses (site : site) =
 
 let cells tn = Array.fold (Idx.Dims.map (Lazy.force tn.Tn.dims) ~f:Fn.id) ~init:1 ~f:( * )
 
-(* Multiples of 1/64 in [-1, 1]: exact in every precision here, and every sum of products is exact
-   in a single-precision accumulator. No structure a wrong share or row could hide behind. *)
+(* Positive multiples of 1/64 up to 1: exact in every precision here, with every partial sum of
+   products exact in a single-precision accumulator (at most 1024 products of grain 2^-12). One
+   sign, because gfx11's matrix unit drops low bits of a sum over mixed signs (gh-ocannl-1432): on
+   such data its tiles owe the scalar tile's very bits. No structure a wrong share or row could hide
+   behind. *)
 let seed_inputs root inputs =
   let state = Random.State.make [| 3107 |] in
   List.fold inputs ~init:root ~f:(fun ctx tn ->
       Context.set_values ctx tn
-        (Array.init (cells tn) ~f:(fun _ ->
-             Float.of_int (Random.State.int_incl state (-64) 64) /. 64.)))
+        (Array.init (cells tn) ~f:(fun _ -> Float.of_int (Random.State.int_incl state 1 64) /. 64.)))
 
 let poison = -12345.
 
@@ -326,6 +322,8 @@ let run_and_read (ctx, routine) outputs =
 
 type agreement = { worst : float; at : string; differing : int; total : int }
 
+let same_bits a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
+
 let compare_values ~outputs ~reference values =
   let worst, at, n = Bench_seed_parity.worst_difference ~reference ~candidate:values in
   if n <> List.length outputs then refused "%d of %d outputs compared" n (List.length outputs);
@@ -334,7 +332,7 @@ let compare_values ~outputs ~reference values =
   let differing =
     List.fold reference ~init:0 ~f:(fun acc (tn, want) ->
         let got = List.Assoc.find_exn values tn ~equal:Tn.equal in
-        acc + Array.counti want ~f:(fun c w -> not (Float.equal w got.(c))))
+        acc + Array.counti want ~f:(fun c w -> not (same_bits w got.(c))))
   in
   {
     worst;
@@ -342,17 +340,6 @@ let compare_values ~outputs ~reference values =
     differing;
     total = List.sum (module Int) reference ~f:(fun (_, v) -> Array.length v);
   }
-
-(* The seed-parity bound, or one rounding step of the narrow storage where that is wider: a bf16
-   cell the two sides round apart differs by up to 2^-7 of the largest magnitude. *)
-let tolerance (site : site) =
-  let step =
-    match Lazy.force site.product.m_d.Tn.storage_prec with
-    | Ir.Ops.Bfloat16_prec _ -> 0x1p-7
-    | Half_prec _ -> 0x1p-10
-    | _ -> 0.
-  in
-  Float.max (Bench_seed_parity.default_tol ()) step
 
 let agreement_string a =
   Printf.sprintf "worst=%.3g at=%s differing=%d/%d" a.worst a.at a.differing a.total
@@ -603,9 +590,6 @@ let () =
         p "warp-tiles: arm %s arm=scalar tile=%S threads=%d" where
           (Autotune.sketch_params_label site.scalar)
           (product_threads (snd scalar));
-        (* The shipped one-warp tile's values, by reduction block: dividing a block changes no
-           bit. *)
-        let one_warp = Hashtbl.create (module Int) in
         let matrix_arm ?(suffix = "") g =
           let linked = compile_arm ~name:(arm_name g ^ suffix) [ matrix_product g e site ] in
           require_tensorized g (snd linked);
@@ -615,13 +599,7 @@ let () =
             (g.bm / g.rows) (g.bn / g.cols)
             (product_threads (snd linked))
             (agreement_string a);
-          if Float.(a.worst > tolerance site) then refused "wrong values";
-          if warps g = 1 then Hashtbl.set one_warp ~key:g.bk ~data:values
-          else
-            Option.iter (Hashtbl.find one_warp g.bk) ~f:(fun reference ->
-                let a = compare_values ~outputs ~reference values in
-                if a.differing > 0 then
-                  refused "not the one-warp tile's bits: %s" (agreement_string a));
+          if a.differing > 0 then refused "not the scalar tile's bits";
           List.iter outputs ~f:(fun tn ->
               if
                 not
@@ -650,7 +628,8 @@ let () =
             match
               compare_values ~outputs ~reference (run_and_read (compile_faulty name fault) outputs)
             with
-            | a when Float.(a.worst > tolerance site) -> rejected name (agreement_string a)
+            | a when Float.(a.worst > Bench_seed_parity.default_tol ()) ->
+                rejected name (agreement_string a)
             | a -> fail "%s control=%s accepted: %s" where name (agreement_string a)
             | exception (Refused why | Racy why) ->
                 fail "%s control=%s did not run: %s" where name why
