@@ -967,19 +967,20 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                [Grid_outermost] GEBP's B~) reads its padded slots at [bk*k_o + k_i], each one the
                zero-filled fringe slot of the source position the guard tests. *)
             let covering_affine p { Indexing.symbols; offset } =
-              List.fold symbols
-                ~init:(Some (offset, offset))
-                ~f:(fun acc (c, sym) ->
-                  let range =
-                    if Indexing.equal_symbol sym s then Option.some_if (c = 1) (0, extent_of s - 1)
-                    else Affine.Loop_ranges.find (Lazy.force enclosing_ranges) sym
-                  in
-                  match (acc, range) with
-                  | Some (lo, hi), Some (rlo, rhi) ->
-                      if c >= 0 then Some (lo + (c * rlo), hi + (c * rhi))
-                      else Some (lo + (c * rhi), hi + (c * rlo))
-                  | _ -> None)
-              |> Option.exists ~f:(fun (lo, hi) -> lo >= 0 && hi < Indexing.Dims.get dims p)
+              let is_padded = Indexing.equal_symbol s in
+              let range sym =
+                if is_padded sym then Some (0, extent_of s - 1)
+                else Affine.Loop_ranges.find (Lazy.force enclosing_ranges) sym
+              in
+              (* A dead loop's read takes no value, so any tile covers it. [affine_range] would
+                 order the empty range's bounds and see iterations there. *)
+              let is_dead (_, sym) = Option.exists (range sym) ~f:(fun (lo, hi) -> hi < lo) in
+              List.for_all symbols ~f:(fun (c, sym) -> c = 1 || not (is_padded sym))
+              && (List.exists symbols ~f:is_dead
+                 ||
+                 match Indexing.affine_range ~range (symbols, offset) with
+                 | Bounded (lo, hi) -> lo >= 0 && hi < Indexing.Dims.get dims p
+                 | Unbounded | Overflow -> false)
             in
             result_vec_iteri idcs ~f:(fun p idx ->
                 if mentions s idx then
