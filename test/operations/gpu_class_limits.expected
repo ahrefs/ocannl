@@ -1,0 +1,31 @@
+CUDA class constants, the tensor-core fields and the warp apart:
+  max_grid_yz = (65535)
+  simd_vector = ((bytes 0)(registers 0))
+  peak_flops = (15000000000000)
+  peak_memory_bandwidth = (8000000000000)
+  cache_capacity_bytes = 12884901888
+  cache_bandwidth = 1800000000000
+  issue_rate = 8200000000000
+  dram_bandwidth = 600000000000
+  mma_rate = 13800000000000
+  device_gather_rate = 41000000000
+  fill_threads = 256
+  transaction_rate = 1000000000000
+  staged_copy_rate = 1600000000000
+  shared_load_rate = 2500000000000
+  fill_lane_width = 32
+  barrier_rate = 250000000000
+  native_fp16_arithmetic = false
+  lane_scalar_recompute_cheap = true
+  lane_all_reduce_simdgroups = 4
+  online_softmax_auto_block = 0
+the CUDA class shuffles over a warp of 32: true
+the CUDA class varies with the compute capability in its tensor-core fields only: true
+the CUDA class carries Cuda_mma's descriptor for its compute capability: true
+gfx1151's scratch limit is the largest whole granule its full occupancy leaves: true
+a frame of exactly the limit is allocated as is: true
+a frame under the unrounded share is refused once rounded up to its granule: true
+a device reporting no usable occupancy refuses nothing: true
+an occupancy leaving less than one granule states no limit: true
+the declared-array budget stays 1024 bytes under the 262136-byte frame hiprtc compiles: true
+on CUDA, the published limits are Cuda_limits.class_limits on every field not queried: true

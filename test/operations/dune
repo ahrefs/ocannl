@@ -10394,6 +10394,18 @@
   arrayjit.utils
   arrayjit.verdict))
 
+; ahrefs/ocannl#2666 (row H1): the class constants of CUDA's hardware limits and HIP's scratch
+; arithmetic, read without either toolkit, plus live-CUDA agreement.
+
+(test
+ (name gpu_class_limits)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules gpu_class_limits)
+ (libraries base stdio arrayjit.ir neural_nets_lib.context arrayjit.verdict))
+
 (test
  ; gh-ocannl-1603: a split, concurrent compile of a batch's cache misses computes what the joint
  ; program computes.

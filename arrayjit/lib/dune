@@ -218,6 +218,7 @@
   vendor_idents_hip
   cuda_like_config
   cuda_mma
+  cuda_limits
   metal_mma
   hip_mma
   hip_limits

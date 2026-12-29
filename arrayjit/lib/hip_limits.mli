@@ -6,9 +6,11 @@
 type device_summary = { integrated : bool; gcn_arch_name : string; warp_size : int }
 [@@deriving sexp_of, equal]
 
-val is_rdna_wave32 : gcn_arch_name:string -> warp_size:int -> bool
-(** Whether a single HIP device is an RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 part. Shared with
-    [Hip_backend]'s [tile_mma_eligible] and [all_rdna_wave32] gates. *)
+val is_rdna_wave32 : device_summary -> bool
+(** Whether a single HIP device is an RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 part. *)
+
+val all_rdna_wave32 : device_summary array -> bool
+(** Whether a device set is non-empty and {!is_rdna_wave32} throughout. *)
 
 type ranking_rates = {
   cache_capacity : int option;
@@ -36,3 +38,21 @@ val ranking_rates : wave:int -> device_summary array -> ranking_rates
     [workgroup_capacity], while leaving [sector_rate], [copy_rate], [idle_rate], [shared_rate], and
     [lane_width] unset so an integrated GPU is never moved by discrete staging or register-reuse
     rates. *)
+
+(** {1 Private (scratch) memory (gh-ocannl-533, gh-ocannl-1313)} *)
+
+val declared_frame_limit_bytes : int
+(** The bytes of thread-private arrays a kernel may declare: the frame LLVM AMDGPU compiles, less a
+    reserve for what else the frame holds. Published as
+    {!Device_description.hardware_limits.max_thread_private_bytes}. *)
+
+val scratch_total_cap_bytes : int
+(** The scratch the runtime backs for one device. *)
+
+val scratch_allocated_per_work_item : int -> int
+(** A kernel's private bytes per work-item rounded up to the runtime's allocation granule. *)
+
+val scratch_limit_per_work_item : resident_threads:int -> int option
+(** The most {!scratch_allocated_per_work_item} may be for a launch on a device holding
+    [resident_threads] work-items at full occupancy, whatever the grid launched. [None] where the
+    device reports no usable occupancy: nothing is refused there. *)

@@ -660,6 +660,34 @@ end = struct
     |> List.iter ~f:(fun pool_id ->
         Option.iter Slab.free_pool ~f:(fun free -> free device ~pool_id))
 
+  (* Scratch validation runs on every link. Re-entering the driver there caused contention when
+     several HIP processes shared an iGPU. Cache only successful reads so a transient failure in an
+     optional timing identity lookup can be retried. *)
+  let device_attributes =
+    let cache = Hashtbl.create (module Int) in
+    let lock = Stdlib.Mutex.create () in
+    fun ~ordinal dev ->
+      match Stdlib.Mutex.protect lock (fun () -> Hashtbl.find cache ordinal) with
+      | Some attrs -> attrs
+      | None ->
+          (* Guarded callers may already own the deadline (gh-ocannl-1281). Take it before locking
+             the cache on a miss, then recheck in case another caller filled it. *)
+          Utils.with_device_init_deadline ~backend_name:name (fun () ->
+              Stdlib.Mutex.protect lock (fun () ->
+                  Hashtbl.find_or_add cache ordinal ~default:(fun () -> H.Device.get_attributes dev)))
+
+  (* The attributes of every device, in ordinal order. *)
+  let all_device_attributes () =
+    Array.init (num_devices ()) ~f:(fun ordinal ->
+        device_attributes ~ordinal (H.Device.get ~ordinal))
+
+  let device_summary (a : H.Device.attributes) =
+    {
+      Hip_limits.integrated = a.integrated;
+      gcn_arch_name = a.gcn_arch_name;
+      warp_size = a.warp_size;
+    }
+
   (* --- Cooperative tile-MMA (rocWMMA) capability, shared by [hardware_limits] and [mma_syntax].
      Requires BOTH the RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 architecture AND discoverable rocWMMA
      headers. Gating both sites matters: [hardware_limits] keeps autotune/scheduling from selecting
@@ -667,20 +695,15 @@ end = struct
      unsupported device (CDNA gfx9 wave64, a mixed fleet) or a host without rocWMMA decline to the
      scalar fallback rather than emit an uncompilable kernel. Memoized behind [lazy]: device
      enumeration and filesystem probes must not run at module init. *)
-  let tile_mma_eligible (a : H.Device.attributes) =
-    Hip_limits.is_rdna_wave32 ~gcn_arch_name:a.gcn_arch_name ~warp_size:a.warp_size
+  let tile_mma_eligible a = Hip_limits.is_rdna_wave32 (device_summary a)
 
   (* Device discovery a compile can force first: under the device-init deadline like the guarded
      entry points (gh-ocannl-1281, [Backends.With_device_init_deadline]). *)
-  let all_rdna_wave32 =
-    lazy
-      (Utils.with_device_init_deadline ~backend_name:name (fun () ->
-           let n = num_devices () in
-           n > 0
-           && Array.for_all
-                (Array.init n ~f:(fun ordinal -> H.Device.get_attributes (H.Device.get ~ordinal)))
-                ~f:tile_mma_eligible))
+  let device_summaries () =
+    Utils.with_device_init_deadline ~backend_name:name (fun () ->
+        Array.map (all_device_attributes ()) ~f:device_summary)
 
+  let all_rdna_wave32 = lazy (Hip_limits.all_rdna_wave32 (device_summaries ()))
   let mma_supported () = Lazy.force all_rdna_wave32 && Option.is_some (rocwmma_include_dir ())
 
   (* Compilation is backend-wide, not per-context. A compiled artifact may link on any device, so
@@ -688,11 +711,7 @@ end = struct
      different ordinal. Querying attributes does not switch that current target. The cache uses this
      same set and option selector. *)
   let hiprtc_target_archs () =
-    (* Device discovery on every compile: under the device-init deadline (gh-ocannl-1281). *)
-    Utils.with_device_init_deadline ~backend_name:name (fun () ->
-        Array.init (num_devices ()) ~f:(fun ordinal ->
-            (H.Device.get_attributes (H.Device.get ~ordinal)).gcn_arch_name)
-        |> Array.to_list)
+    Array.to_list (device_summaries ()) |> List.map ~f:(fun d -> d.Hip_limits.gcn_arch_name)
 
   (* The options hiprtc compiles [hip_src] with -- the source as assembled, before
      [prepend_conditional_includes]: whether it uses rocWMMA adds that header tree's include path
@@ -1142,22 +1161,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                                   ~f:(Result.iter ~f:(fun probe -> probe.release_host_ids ()))));
                     }))
               : Utils.exit_teardown_outcome list))
-
-  (* Scratch validation runs on every link. Re-entering the driver there caused contention when
-     several HIP processes shared an iGPU. Cache only successful reads so a transient failure in an
-     optional timing identity lookup can be retried. *)
-  let device_attributes =
-    let cache = Hashtbl.create (module Int) in
-    let lock = Stdlib.Mutex.create () in
-    fun ~ordinal dev ->
-      match Stdlib.Mutex.protect lock (fun () -> Hashtbl.find cache ordinal) with
-      | Some attrs -> attrs
-      | None ->
-          (* Guarded callers may already own the deadline (gh-ocannl-1281). Take it before locking
-             the cache on a miss, then recheck in case another caller filled it. *)
-          Utils.with_device_init_deadline ~backend_name:name (fun () ->
-              Stdlib.Mutex.protect lock (fun () ->
-                  Hashtbl.find_or_add cache ordinal ~default:(fun () -> H.Device.get_attributes dev)))
 
   let%track3_sexp get_device ~(ordinal : int) : device =
     let n = num_devices () in
@@ -1860,46 +1863,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   let hip_scratch_validation =
     lazy (Utils.get_global_flag ~default:true ~arg_name:"hip_scratch_validation")
 
-  (* The compile-side half (gh-ocannl-1313): LLVM AMDGPU refuses a kernel whose stack frame exceeds
-     this many bytes, and hiprtc reports it only after compiling the whole kernel, as an untyped
-     [HIPRTC_ERROR_COMPILATION] — "stack frame size (360544) exceeds limit (262136)", measured on
-     gfx1102 after 52 s; gh-ocannl-533 saw the same limit on gfx1151. Published as
-     [hardware_limits.max_thread_private_bytes], so [Schedule.check_hardware_limits_classified]
-     declines such a kernel from its declared [Local] scratch before codegen. A compiler limit, not
-     a budget model like the post-link check below, so [hip_scratch_validation] does not lift it:
-     past it there is no kernel to validate.
-
-     What is compared is the DECLARED arrays, and the frame holds more than them: 92 bytes more on
-     that kernel, and a kernel that spills registers puts its spill slots there too. So the
-     published budget keeps a reserve below the compiler's limit, for the same reason
-     [hip_scratch_budget]'s near-limit fixture sizes itself about 2 KB under it: a kernel whose
-     arrays land just under 262136 bytes would otherwise pass the gate and still die in hiprtc,
-     untyped (Codex P1 on PR #1115). A kernel whose non-array frame exceeds the reserve can still
-     reach that failure; the reserve narrows the band, it cannot close it before codegen. *)
-  let compiler_frame_limit_bytes = 262136
-  let frame_reserve_bytes = 1024
-
-  (* Total scratch the runtime backs = per-work-item size, rounded up to the allocation granule,
-     times the device's maximum resident work-items. *)
-  let scratch_granule_bytes = 64
-  let scratch_total_cap_bytes = 4 * 1024 * 1024 * 1024
-
-  let scratch_limit_per_work_item (attrs : H.Device.attributes) =
-    let resident = attrs.max_threads_per_multiprocessor * attrs.multiprocessor_count in
-    if resident <= 0 then None
-    else
-      (* Largest granule-aligned size whose full-occupancy total still fits the cap. *)
-      let granules_per_work_item = scratch_total_cap_bytes / resident / scratch_granule_bytes in
-      if granules_per_work_item <= 0 then None
-      else Some (granules_per_work_item * scratch_granule_bytes)
-
   let scratch_budget_of_device (device : device) =
     let attrs = device_attributes ~ordinal:device.ordinal device.dev.dev in
-    (attrs, scratch_limit_per_work_item attrs)
+    ( attrs,
+      Hip_limits.scratch_limit_per_work_item
+        ~resident_threads:(attrs.max_threads_per_multiprocessor * attrs.multiprocessor_count) )
 
   (* Single source of truth for the enforced post-link scratch limit of [device] (gh-ocannl-2404):
      both [thread_scratch_limit] and [validate_scratch_budget] read from here, so callers checking
-     whether a fixture is over budget move with [scratch_limit_per_work_item] and
+     whether a fixture is over budget move with [Hip_limits.scratch_limit_per_work_item] and
      [hip_scratch_validation] rather than restating them. *)
   let enforced_scratch_budget (device : device) =
     if Lazy.force hip_scratch_validation then
@@ -1914,10 +1886,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         let requested =
           H.Module.get_function_attribute func H.Module.HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
         in
-        let rounded =
-          (requested + scratch_granule_bytes - 1) / scratch_granule_bytes * scratch_granule_bytes
-        in
-        if rounded > limit then
+        if Hip_limits.scratch_allocated_per_work_item requested > limit then
           raise
           @@ Schedule_outcome.Cause_at
                ( Schedule_outcome.Backend_link,
@@ -1932,8 +1901,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                           memory per work-item, above the %{limit#Int} bytes this device can back \
                           at full occupancy (%{attrs.max_threads_per_multiprocessor#Int} \
                           work-items x %{attrs.multiprocessor_count#Int} CUs against a \
-                          %{scratch_total_cap_bytes#Int}-byte scratch allocation). Launching it \
-                          would abort the queue rather than fail cleanly (gh-ocannl-533)"];
+                          %{Hip_limits.scratch_total_cap_bytes#Int}-byte scratch allocation). \
+                          Launching it would abort the queue rather than fail cleanly \
+                          (gh-ocannl-533)"];
                    } ))
 
   (* gh-ocannl-1872: the HIP twin of the CUDA launch's back-off (gh-ocannl-1773). A launch, a
@@ -2578,10 +2548,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   let hardware_limits =
     let limits =
       lazy
-        (let attrs =
-           Array.init (num_devices ()) ~f:(fun ordinal ->
-               H.Device.get_attributes (H.Device.get ~ordinal))
-         in
+        (let attrs = all_device_attributes () in
          let min_over f = Array.map attrs ~f |> Array.min_elt ~compare:Int.compare in
          (* The lane group the shuffles assume: 32 lanes, wave64 CDNA parts included (their shuffles
             pass an explicit width of 32), so [simdgroup_width] and the rates fitted on wave32 parts
@@ -2601,15 +2568,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                  hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
                })
          in
-         let rates =
-           Hip_limits.ranking_rates ~wave
-             (Array.map attrs ~f:(fun (a : H.Device.attributes) ->
-                  {
-                    Hip_limits.integrated = a.integrated;
-                    gcn_arch_name = a.gcn_arch_name;
-                    warp_size = a.warp_size;
-                  }))
-         in
+         let rates = Hip_limits.ranking_rates ~wave (Array.map attrs ~f:device_summary) in
          {
            Backend_intf.max_threads_per_workgroup =
              min_over (fun (a : H.Device.attributes) -> a.max_threads_per_block);
@@ -2620,7 +2579,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               [shared_mem_per_multiprocessor], and unknown units (including unverified gfx10) return
               [None] per device rather than entering the CU branch. *)
            workgroup_residency = Backend_intf.hip_workgroup_residency_of_devices hip_devices;
-           max_thread_private_bytes = Some (compiler_frame_limit_bytes - frame_reserve_bytes);
+           max_thread_private_bytes = Some Hip_limits.declared_frame_limit_bytes;
            (* Per-dimension workgroup caps (gh-ocannl-679), from the same queried [max_threads_dim]
               the dump above surfaces. On the AMD parts seen so far it reads (1024, 1024, 1024) --
               equal to [max_threads_per_block], so on those devices every per-dimension violation is
@@ -2759,10 +2718,11 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      ([hip/hip_fp16.h] without an SDK include path, an incomplete rocWMMA tree), which it reports
      under this very status: [C_syntax.missing_include] reads it off the log. The gh-ocannl-1313
      frame-size refusal also arrives as [HIPRTC_ERROR_COMPILATION] and so lands here too, inside the
-     reserve band [compiler_frame_limit_bytes] leaves; it is reported as the compiler's rejection
-     rather than as a [Resource_exceeded] with numbers parsed out of a log. Rejected extra compiler
-     options can also use this status; [compile_kernels] diagnoses those before this fallback. HIP
-     driver errors stay unclassified: no HIP fault has been characterized the way CUDA's are. *)
+     reserve band [Hip_limits.declared_frame_limit_bytes] leaves; it is reported as the compiler's
+     rejection rather than as a [Resource_exceeded] with numbers parsed out of a log. Rejected extra
+     compiler options can also use this status; [compile_kernels] diagnoses those before this
+     fallback. HIP driver errors stay unclassified: no HIP fault has been characterized the way
+     CUDA's are. *)
   let classify_failure phase exn =
     match exn with
     | Hiprtc.Hiprtc_error { status; message } -> (

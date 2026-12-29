@@ -59,9 +59,9 @@ let src_value i j = Float.of_int ((i + (3 * j)) % 5) *. 0.25
 let expected_total = 2.0 *. (Float.of_int (side * side) *. 0.5)
 
 (* 62500 floats = 250,000 B per work-item: about 11 KB under the 261,112 B the HIP backend's frame
-   gate leaves for declared arrays ([compiler_frame_limit_bytes - frame_reserve_bytes]), and over
-   the scratch budget of every device with more than 17,176 resident work-items (gfx1151: 40,960, a
-   104,832 B budget). *)
+   gate leaves for declared arrays ([Hip_limits.declared_frame_limit_bytes]), and over the scratch
+   budget of every device with more than 17,176 resident work-items (gfx1151: 40,960, a 104,832 B
+   budget). *)
 let scratch_floats = 62500
 let scratch_bytes = scratch_floats * 4
 
