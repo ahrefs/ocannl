@@ -20,8 +20,8 @@ module Context_driver = struct
   let routine_segments (r : routine) = r.segments
   let routine_mma (r : routine) = r.mma
 
-  (* The name a compile given no [?name] derives ([Backends.lower_assignments]); [None] where none
-     derives, for the compile itself to refuse. *)
+  (* The name a compile given no [?name] derives ([Comp_lowering.lower_assignments]); [None] where
+     none derives, for the compile itself to refuse. *)
   let program_name (comp : program) = Ir.Assignments.derived_name comp.asgns
   let program_nodes (comp : program) = Ir.Assignments.collect_mentioned comp.asgns
   let to_host = Context.snapshot_for_autotune

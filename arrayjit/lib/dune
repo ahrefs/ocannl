@@ -461,6 +461,8 @@
  (name context)
  (public_name arrayjit.context)
  (wrapped false)
+ (preprocessor_deps
+  (env_var OCANNL_LOG_LEVEL_COMP_LOWERING))
  (libraries
   base
   printbox
@@ -485,7 +487,7 @@
    ppx_string
    ppx_variants_conv
    ppx_minidebug))
- (modules context)
+ (modules comp_lowering context)
  (modes best))
 
 (library

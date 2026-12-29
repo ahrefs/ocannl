@@ -154,9 +154,9 @@ let () =
 
 (* gh-ocannl-1775: the inline fan-in guard charges a value select as the backend renders it, read at
    the lowering seam every compile and the autotune decision surface go through
-   ([Backends.lower_assignments ~facts]). [y = where mask (a1 + a2 + a3) (b1 + ... + b5)], reduced
-   into a materialized root: short-circuiting, [y]'s fan-in is the mask and the wider arm (6, within
-   the cap of 8); blended, the mask and both arms (9), and the cap materializes it. *)
+   ([Comp_lowering.lower_assignments ~facts]). [y = where mask (a1 + a2 + a3) (b1 + ... + b5)],
+   reduced into a materialized root: short-circuiting, [y]'s fan-in is the mask and the wider arm
+   (6, within the cap of 8); blended, the mask and both arms (9), and the cap materializes it. *)
 let () =
   let open Ocannl.Operation.DSL_modules in
   let init l k =
@@ -173,7 +173,7 @@ let () =
   ignore (Context.lowered_for_decisions (Context.auto ()) comp Ir.Indexing.Empty : LL.optimized);
   let materializes facts =
     let _, (o : LL.optimized) =
-      Context.Backends.lower_assignments ~facts ~limits:BI.no_hardware_limits ~accum_prec:Fn.id
+      Comp_lowering.lower_assignments ~facts ~limits:BI.no_hardware_limits ~accum_prec:Fn.id
         (LL.empty_optimize_ctx ()) Ir.Indexing.Empty comp.Ir.Assignments.asgns
     in
     Tn.Placements.known_non_virtual o.LL.optimize_ctx.placements y.Tensor.value

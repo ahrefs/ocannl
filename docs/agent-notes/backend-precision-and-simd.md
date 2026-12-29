@@ -835,7 +835,7 @@ files.
   `Low_level.widen_narrow_scatters`: because a scatter's destination cell is data-dependent and
   cannot reside in a scalar local, the stage threads the backend's `accum_prec` beside
   the arm-union charge derived by `Backend_intf.charges_select_arm_union` (through
-  `Backends.lower_assignments` / `Assignments.lower` /
+  `Comp_lowering.lower_assignments` / `Assignments.lower` /
   `Low_level.optimize` / `Context.lowered_for_decisions`) and brackets each eligible statement in a
   weakly-memoized `On_device` buffer in `scatter_accum_namespace` (`W = T; scatter(W); T = W`),
   rounding once at the store-back and leaving narrow policies, FP8, provably single-hit scatters,

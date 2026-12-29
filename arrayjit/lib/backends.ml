@@ -402,13 +402,13 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
   let update_writer_event ?(prune = true) ?e ctx tn =
     let s = ctx.device in
     let e = Option.value_or_thunk e ~default:(fun () -> Backend.all_work s) in
-    match tn with
-    | Assignments.Node tn ->
-        if prune then prune_done_writers s;
-        Hashtbl.set s.updating_for ~key:tn ~data:e
-    | Assignments.Merge_buffer tn ->
-        (* Note: the previous event does not need to be done! *)
-        s.updating_for_merge_buffer <- Some (tn, Some e)
+    if prune then prune_done_writers s;
+    Hashtbl.set s.updating_for ~key:tn ~data:e
+
+  let update_merge_buffer_writer ctx tn =
+    let s = ctx.device in
+    (* Note: the previous event does not need to be done! *)
+    s.updating_for_merge_buffer <- Some (tn, Some (Backend.all_work s))
 
   let%track3_sexp upload_from_host ~guard (ctx : Backend.context) (tn : Tn.t) (hosted : Ndarray.t) =
     match Map.find ctx.ctx_buffers tn with
@@ -431,7 +431,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
             (Pool { device_id = ctx.device.device_id; pool_id = dst.pool_id; constant = None })
           From_host_before_copy;
         Backend.from_host ~dst:ctx ~dst_loc:dst hosted;
-        update_writer_event ctx @@ Node tn;
+        update_writer_event ctx tn;
         true
     | None -> false
 
@@ -567,7 +567,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                 (Pool { device_id = ctx.device.device_id; pool_id = dst.pool_id; constant = None })
               From_host_before_copy;
             Backend.from_host ~dst:ctx ~dst_loc:dst hosted;
-            update_writer_event ctx @@ Node tn;
+            update_writer_event ctx tn;
             (* The upload may be asynchronous. Keep the fresh allocation inside the unwind guard
                until the stream has reported its result: otherwise an error first observed here
                escapes [Context.from_host] before the updated context is returned, and no caller can
@@ -627,7 +627,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                       device_to_device tn ~into_merge_buffer ~dst_loc:(Some d_loc) ~dst
                         ~src_loc:s_loc ~src);
                     (* A transfer routine's work may run as a device task: no table scan here. *)
-                    update_writer_event ~prune:false dst @@ Node tn;
+                    update_writer_event ~prune:false dst tn;
                     [%log
                       "copying",
                       (Tn.debug_name tn : Tn.Debug_name.t),
@@ -660,7 +660,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
               wait_for_ready ~dst ~src tn;
               Backend.(
                 device_to_device tn ~into_merge_buffer ~dst_loc:None ~dst ~src_loc:s_loc ~src);
-              update_writer_event dst @@ Merge_buffer tn;
+              update_merge_buffer_writer dst tn;
               [%log
                 "copy into merge buffer",
                 (Tn.debug_name tn : Tn.Debug_name.t),
@@ -719,7 +719,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                 Backend.(
                   device_to_device tn ~into_merge_buffer:No ~dst_loc:(Some d_loc) ~dst
                     ~src_loc:s_loc ~src);
-                update_writer_event dst @@ Node tn;
+                update_writer_event dst tn;
                 [%log
                   "copying",
                   (Tn.debug_name tn : Tn.Debug_name.t),
@@ -751,69 +751,10 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     let post () =
       let e = Backend.all_work s in
       prune_done_writers s;
-      Set.iter r.outputs ~f:(fun tn -> update_writer_event ~prune:false ~e r.context @@ Node tn)
+      Set.iter r.outputs ~f:(fun tn -> update_writer_event ~prune:false ~e r.context tn)
     in
     { r with schedule = Task.(append ~work:post r.schedule) }
 end
-
-let%track6_sexp lower_resolved_assignments ~(facts : backend_facts) ~limits ~accum_prec ?name
-    bindings resolved =
-  let asgns = Assignments.resolved_code resolved in
-  (* The lineage state is a value: this compile's decisions extend it in the code returned, which
-     carries them to the child context at link time, and reach neither the incoming context nor its
-     sibling compiles (docs/design/context-scoped-memory-modes.md). *)
-  let name : string =
-    Option.value_or_thunk name ~default:(fun () -> Assignments.get_name_exn asgns)
-  in
-  let unoptim_ll_source = Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name in
-  let ll_source = Utils.output_to_build_file ~extension:".ll" name in
-  let cd_source = Utils.output_to_build_file ~extension:".cd" name in
-  ( name,
-    Assignments.lower_resolved
-      ~rewrite_target:{ online_softmax_auto_block = limits.online_softmax_auto_block }
-      ~blends_value_selects:(Backend_intf.charges_select_arm_union facts)
-      ~accum_prec ~unoptim_ll_source ~ll_source ~cd_source ~name (Indexing.bound_symbols bindings)
-      resolved )
-
-let lower_assignments ~facts ~limits ~accum_prec ctx ?name bindings code =
-  lower_resolved_assignments ~facts ~limits ~accum_prec ?name bindings
-    (Assignments.resolve_slices ctx code)
-
-(* What [comp] asks of the context its routine is linked on, read off the program alone
-   ([Raise_backend.compile_lowered] narrows it once placements are settled). [from_prior_context] is
-   an assignments-layer promise, so an empty program promises nothing. *)
-let prior_demand (comp : Assignments.comp) : prior_demand option =
-  match comp.asgns with
-  | Assignments.Noop -> None
-  | asgns ->
-      Some
-        {
-          pd_named = Assignments.context_candidates asgns;
-          pd_embedded = comp.embedded_nodes;
-          pd_mentioned = Assignments.collect_mentioned asgns;
-        }
-
-(* The first compile stage, on the frontend's side of the backend interface: a program in, a
-   lowering out, for [Backend.compile_lowered]. *)
-let lower_resolved (module B : Backend) resolved ?name bindings (comp : Assignments.comp) : lowering
-    =
-  let lw_name, lw_lowered =
-    Compile_cost.time_lower (fun () ->
-        lower_resolved_assignments
-          ~facts:(Backend_intf.effective_facts B.backend_facts)
-          ~limits:(B.hardware_limits ()) ~accum_prec:(B.codegen_capabilities ()).accum_prec ?name
-          bindings resolved)
-  in
-  {
-    lw_name;
-    lw_bindings = bindings;
-    lw_lowered;
-    lw_demand = prior_demand comp;
-    lw_as_written = false;
-  }
-
-let lower backend optim_ctx ?name bindings (comp : Assignments.comp) =
-  lower_resolved backend (Assignments.resolve_comp optim_ctx comp) ?name bindings comp
 
 (* A node the code needs from a prior context that the linked context does not hold. Structured, so
    that [Context] -- the one caller of [link] -- can name the node in its lineage's terms

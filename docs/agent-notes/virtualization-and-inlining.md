@@ -1151,7 +1151,7 @@ files.
   `setter_reads` keeps each setter's `read_charge` -- unconditional loads plus every select's arms
   and its `speculable` admission, unresolved -- and `decide_placements` resolves it
   (`resolve_charge`) with its transitive `expand` under the backend's flag; the cached analysis
-  stays backend-independent. The flag reaches it only through `Backends.lower_assignments
+  stays backend-independent. The flag reaches it only through `Comp_lowering.lower_assignments
   ~facts` -- the compile and `Context.lowered_for_decisions` alike; `Low_level.optimize`, and so
   `Ll_test`, default to the short-circuiting reading, so a hand-built test of a select decision says
   which reading it asks for. Admission is judged before inlining at the arms' annotations, while the
@@ -1166,7 +1166,7 @@ files.
 - **To time a whole program under the other select rendering, override the fact, not the
   renderer** (gh-ocannl-2326). `Backend_intf.with_select_blend ~facts ~blend` states
   the eager or short-circuit policy for one backend's record on the calling domain, and both readers take it
-  through `effective_facts`: `Backends.lower_assignments` (so the guard charges the union exactly
+  through `effective_facts`: `Comp_lowering.lower_assignments` (so the guard charges the union exactly
   where the renderer blends) and the cc/CUDA/HIP renderers. `Cuda_backend.with_select_rendering`
   wraps it for `bench_cuda_select`. An as-written segment keeps the placements it was lowered
   with, so over one segment the arms differ in rendering only. Not in the schedule cache's

@@ -378,7 +378,7 @@ val lower :
 (** Resolves slices and calls {!lower_resolved}. [blends_value_selects] is whether the backend
     charges the union of a speculable select's arms, passed on to {!Low_level.optimize}
     (gh-ocannl-1775), and [accum_prec] its accumulator-residency resolver (gh-ocannl-2444);
-    [Backends.lower_assignments] always states both. *)
+    [Comp_lowering.lower_assignments] always states both. *)
 
 val lower_resolved :
   ?rewrite_target:Rewrites.target ->

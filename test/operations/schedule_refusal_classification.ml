@@ -333,7 +333,7 @@ let () =
   let comp = Ir.Assignments.with_requests [ (array, Materialize) ] comp in
   let ctx = Context.cpu () in
   let lowering =
-    Context.Backends.lower
+    Comp_lowering.lower
       (module Backend)
       (Backend.empty_optimize_ctx ()) ~name:"default_backend" Ir.Indexing.Empty comp
   in

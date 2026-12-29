@@ -8,7 +8,7 @@
 
     What each field covers:
 
-    - [lower_s]: the assignments' lowering and its optimization ([Backends.lower_assignments]).
+    - [lower_s]: the assignments' lowering and its optimization ([Comp_lowering.lower_assignments]).
     - [floor_s]: constructing the link floor before the transform and checking it after compilation.
       A duplicate stopped by the transform pays only for construction.
     - [transform_s]: the [?lowered_transform] (a search candidate's schedule, fission and the

@@ -345,7 +345,7 @@ that generates the constraints.
 
 *Code: `arrayjit/lib/assignments.ml` (`lower`, `to_low_level`).*
 
-`Assignments.lower` (called from `Backends.lower_assignments`,
+`Assignments.lower` (called from `Comp_lowering.lower_assignments`,
 `arrayjit/lib/backends.ml`) translates the comp into `Low_level.t` — a C-like mini-language
 of nested `For_loop`s over scalar `Set`/`Get` operations (the full grammar is at the top of
 [lowering_and_inlining.md](lowering_and_inlining.md)). The recipe for each `Accum_op`:
