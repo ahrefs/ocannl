@@ -446,10 +446,17 @@ case "\$*" in
 esac
 exec "$GIT" "\$@"
 SHIM
-  chmod +x "$diff_bin/git"
+  cat >"$diff_bin/perl" <<SHIM
+#!/bin/sh
+case "\$FAIL_DIFF_ARGS \$*" in
+  "helper "*merge-build-check-linux-scripts.pl*) exit 42 ;;
+esac
+exec "$(type -P perl)" "\$@"
+SHIM
+  chmod +x "$diff_bin/git" "$diff_bin/perl"
   range=$(range_of)
   diff_from=${range%..*}
-  for failure in base head decoder; do
+  for failure in base head decoder helper; do
     diff_args='-M --name-status'
     step="could not read the paths the $failure side changed (git diff exit 2)"
     case $failure in
@@ -467,6 +474,10 @@ SHIM
         # The helper turns git's 2 into its own 1, the status the text gives.
         step='could not decode the paths git quoted (merge-build-check-linux-scripts.pl exit 1)'
         diff_to=$(git -C "$R" rev-parse 'HEAD^1') ;;
+      helper)
+        # The helper itself fails, on the quoted path above: its status is not the wrappers' 1.
+        diff_args=helper
+        step='could not decode the paths git quoted (merge-build-check-linux-scripts.pl exit 42)' ;;
     esac
     for mode in plan build; do
       plan_args=()
