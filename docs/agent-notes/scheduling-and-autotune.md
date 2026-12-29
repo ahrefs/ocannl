@@ -172,7 +172,8 @@ files.
   In two pass orders the override took step p50 from 141.5–142.6 ms to 107.4–112.2 ms
   (exact 108.7–109.8 ms). [Issue and evidence](https://github.com/ahrefs/ocannl/issues/2429).
   That was the form storing the transformed image; the one-tile form (gh-ocannl-1548) is level with
-  the direct schedule there (105.7 against 106.3 ms).
+  the direct schedule there (105.7 against 106.3 ms; the measured commit and Metal's numbers are in
+  [the rewrite tier's Winograd entry](lowering-and-analysis.md#the-algebraic-rewrite-tier)).
 - A parallel loop under a serial loop is reachable only past lane-uniform scalar work
   (gh-ocannl-1003). The presets' chain is the single-child loop path, which stops at the
   online-softmax hoist's preamble (`for t { p := P[s, t]; for e { O[s, e] += p * V[t, e] } }`);

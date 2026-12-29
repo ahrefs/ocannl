@@ -984,10 +984,12 @@ files.
   under `approximate`: cc step 1.20x slower, Metal step 0.93x but compile 1.59x, peak memory +57%
   on both (ahrefs/ocannl#1548, comments 6590711673 and 6591387951). A retry was conditional on the
   one-tile forward form beating the direct one on both cc and Metal, and it does not. Untuned
-  `cifar_resnet`, batch 64, `approximate`, 8 paired rounds: on rog-nv-linux (cc) the step is 0.75x
-  the stored form's and level with direct (0.995x, inside an identical pair's spread); on mac-studio
-  (Metal) it is level with the stored form (1.001x) and 1.04x direct; peak memory is direct's plus
-  0.5 MB on both, where storing `V` and `M` added 132 MB. staging#1639's diff holds the recognizer,
+  `cifar_resnet`, batch 64, `approximate`, 8 paired rounds, measured at
+  `4a6f11272efdc06a81b06adc2b8025e81f4aec80` against its base
+  `92ab9e79d0639231a4cfd0e3d67a3be78afe6796`: on rog-nv-linux (cc, AVX2) the step is 0.75x the
+  stored form's and level with direct (0.995x, inside an identical pair's spread); on mac-studio
+  (Metal, Apple M4 Max) it is level with the stored form (1.001x) and 1.04x direct; peak memory is
+  direct's plus 0.5 MB on both, where storing `V` and `M` added 132 MB. staging#1639's diff holds the recognizer,
   the remainder-box geometry and the error-bound test.
 - **`Prefix_scan` is the tier's triangular-mask member** (gh-ocannl-1758, key `prefix_scan`): a
   reduction whose operand is a 0/1 (or `where`-selected, or log-) mask along one axis times a

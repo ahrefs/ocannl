@@ -154,10 +154,6 @@ type member = {
   candidates : LL.t -> Tn.t list;  (** Where the rewritten code holds such nodes. *)
 }
 
-let written llc =
-  LL.affine_accesses llc
-  |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) -> Option.some_if a.a_write a.a_tn)
-
 let scan_states llc =
   let states = ref [] in
   Ll_test.walk llc ~on_stmt:(function
@@ -215,7 +211,7 @@ let members =
           in
           y);
       role = Some (fun tn -> Option.is_some (Ir.Winograd.minted_role tn));
-      candidates = written;
+      candidates = Ll_test.held_nodes;
     };
     {
       name = "prefix_scan";
@@ -232,8 +228,8 @@ let members =
 
 let retained (m : member) = List.Assoc.find_exn (Ir.Rewrites.retained ()) m.name ~equal:String.equal
 
-(* The nodes the enabled tier's rewrite of [t]'s raw code holds and marks: the raw form, since the
-   optimizer inlines a virtual state away. *)
+(* The nodes the enabled tier's rewrite of [t]'s raw code holds and marks, in either of the Winograd
+   nest's loop orders: the raw form, since the optimizer inlines a virtual state away. *)
 let minted_in (m : member) role (t : Tensor.t) =
   let open Ir.Assignments in
   let resolved =
@@ -246,9 +242,11 @@ let minted_in (m : member) role (t : Tensor.t) =
     Comp_lowering.rewrite_target ~facts:(Context.backend_facts ctx)
       ~limits:(Context.hardware_limits ctx)
   in
-  to_low_level ~placements (resolved_code resolved)
-  |> Ir.Rewrites.apply ~target ~intent_root:(Ir.Online_softmax.intent_root_of_placements placements)
-  |> m.candidates |> List.filter ~f:role
+  let raw = to_low_level ~placements (resolved_code resolved) in
+  let intent_root = Ir.Online_softmax.intent_root_of_placements placements in
+  List.concat_map [ Ir.Winograd.Tile_scratch; Registers ] ~f:(fun winograd_order ->
+      Ir.Rewrites.apply ~target:{ target with winograd_order } ~intent_root raw |> m.candidates)
+  |> List.filter ~f:role
   |> List.dedup_and_sort ~compare:Tn.compare
 
 let[@inline never] rewrite_cycle (m : member) =

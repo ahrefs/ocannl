@@ -171,15 +171,19 @@ type run = {
   opt : LL.optimized;
   d : Tn.t;
   kern : Tn.t;
-  minted_again : bool;
-      (** Whether a second lowering of the same program writes exactly the same minted nodes: the
-          memo the analysis cache relies on, keyed by the site with its loop symbols
-          alpha-normalized (every lowering mints fresh ones). *)
+  minted : (Winograd.order * Tn.t list * Tn.t list) list;
+      (** Per order, the minted nodes of two lowerings of the same program: equal by the memo the
+          analysis cache relies on, keyed by the site with its loop symbols alpha-normalized (every
+          lowering mints fresh ones). *)
 }
 
 let minted_of (o : LL.optimized) =
-  List.filter (written o.LL.llc) ~f:(fun tn -> Option.is_some (Winograd.minted_role tn))
-  |> List.dedup_and_sort ~compare:Tn.compare
+  List.filter (Ll_test.held_nodes o.LL.llc) ~f:(fun tn -> Option.is_some (Winograd.minted_role tn))
+
+(* Every role once per site, whichever order: in an array or behind scalar locals. *)
+let holds_all_roles ~sites nodes =
+  let count role = List.count nodes ~f:(has_role role) in
+  count `Kernel = sites && count `Input = sites && count `Product = sites
 
 (* Build [build ()] (returning the output, the conv node checked structurally, and that conv's
    kernel) and run its forward with the rewrite [on] or off. *)
@@ -196,9 +200,15 @@ let forward ~on build =
       (Ir.Assignments.resolved_code resolved)
   in
   let opt = optimized_of y in
-  let minted_again = List.equal Tn.equal (minted_of opt) (minted_of (optimized_of y)) in
+  let minted =
+    List.map orders ~f:(fun (_, winograd_order) ->
+        let target = { (Lazy.force target) with Ir.Rewrites.winograd_order } in
+        let lowered () = minted_of (optimized_of ~target y) in
+        let first = lowered () in
+        (winograd_order, first, lowered ()))
+  in
   Winograd.set_enabled None;
-  { values; raw; opt; d = d.Tensor.value; kern = kern.Tensor.value; minted_again }
+  { values; raw; opt; d = d.Tensor.value; kern = kern.Tensor.value; minted }
 
 let report label (got : float array) =
   eprintf "%s: %s (not part of the golden)\n%!" label
@@ -260,9 +270,11 @@ let leg1 (s : shape) =
     (direct_cells rewritten ~d:direct.d ~kern:direct.kern ~reduction = cells - even_cells);
   p (s.name ^ ": the pass changes the raw lowering") (not (LL.equal rewritten direct.raw));
   p (s.name ^ ": the pass is idempotent") (LL.equal (rewrite rewritten) rewritten);
-  p (s.name ^ ": a second lowering mints the same nodes") wino.minted_again;
-  p_none (s.name ^ ": the gate off mints nothing") (written direct.opt.LL.llc) ~f:(fun tn ->
-      Option.is_some (Winograd.minted_role tn));
+  p_all (s.name ^ ": in either order, a second lowering mints the same nodes, one per transform")
+    wino.minted ~f:(fun (_, first, second) ->
+      holds_all_roles ~sites:1 first && List.equal Tn.equal first second);
+  p_all (s.name ^ ": the gate off mints nothing") direct.minted ~f:(fun (_, first, second) ->
+      List.is_empty first && List.is_empty second);
   p
     (s.name ^ ": the gate on writes the transforms the backend's order keeps in arrays")
     (List.equal Poly.equal (roles_written wino.opt.LL.llc) (array_roles ()));
@@ -314,8 +326,7 @@ let () =
   let direct = forward ~on:false build in
   let wino = forward ~on:true build in
   p "wchain: no conv site is left" (Option.is_none (Autotune.detect_conv wino.opt.LL.llc));
-  p "wchain: each site writes transforms of its own"
-    (List.length (minted_of wino.opt) = 2 * List.length (array_roles ()));
+  p "wchain: each site writes transforms of its own" (holds_all_roles ~sites:2 (minted_of wino.opt));
   p_all2 "wchain: Winograd matches the direct form bitwise" wino.values direct.values ~f:Float.equal
 
 (* {1 Leg 1b: storage and parallelism} *)
@@ -461,20 +472,14 @@ let () =
             Context.get_values ctx (Option.value_exn ~here:[%here] p.Tensor.diff).Tensor.grad ))
     in
     let loss_value = (Context.get_values ctx loss.Tensor.value).(0) in
-    let minted =
-      List.length
-        (List.dedup_and_sort ~compare:Tn.compare
-           (List.filter (written (optimized_of loss).LL.llc) ~f:(fun tn ->
-                Option.is_some (Winograd.minted_role tn))))
-    in
+    let minted = minted_of (optimized_of loss) in
     Winograd.set_enabled None;
     (loss_value, grads, minted)
   in
   let loss_d, grads_d, minted_d = train ~on:false in
   let loss_w, grads_w, minted_w = train ~on:true in
-  p "the direct step's forward mints nothing" (minted_d = 0);
-  p "the rewritten step's forward writes both convs' transforms"
-    (minted_w = 2 * List.length (array_roles ()));
+  p "the direct step's forward mints nothing" (List.length minted_d = 0);
+  p "the rewritten step's forward writes both convs' transforms" (holds_all_roles ~sites:2 minted_w);
   eprintf "loss: direct %.9g winograd %.9g (not part of the golden)\n%!" loss_d loss_w;
   p "the loss agrees within 1e-4 relative"
     Float.(abs (loss_w - loss_d) <= close_tol ~tol:1e-4 loss_d);
@@ -541,8 +546,8 @@ let () =
   printf "--- leg 6: declines ---\n";
   let declined ~what build =
     let r = forward ~on:true build in
-    p_none (what ^ ": left in the direct form, nothing minted") (written r.opt.LL.llc) ~f:(fun tn ->
-        Option.is_some (Winograd.minted_role tn))
+    p_none (what ^ ": left in the direct form, nothing minted") (Ll_test.held_nodes r.opt.LL.llc)
+      ~f:(fun tn -> Option.is_some (Winograd.minted_role tn))
   in
   let mk ?(kh = 3) ?(kw = 3) ?(stride = 1) ?(dilation = 1) ?(prec = Ir.Ops.single) ~tag ~h ~w () ()
       =
@@ -829,4 +834,4 @@ let () =
   p "the selected backend's order is a device's exactly where it binds a hardware grid"
     (Bool.equal
        (Winograd.equal_order (Lazy.force target).winograd_order Registers)
-       (List.mem [ "cuda"; "hip"; "metal" ] backend_name ~equal:String.equal))
+       (Ll_test.host_target ()).is_gpu)
