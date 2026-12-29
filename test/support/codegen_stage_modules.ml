@@ -12,8 +12,9 @@
     [codegen_not_traced], even when that backend is not running; gh-ocannl-2440).
 
     Every other library module that reads a key is in {!other_readers}, and [digest_completeness]
-    fails on a reader that is in neither list or in both (gh-ocannl-3181). A module whose reads can
-    run on either side of lowering belongs here, unless it reads a key that is rightly [Code_borne].
+    fails on a reader that is in neither list or in both (gh-ocannl-3181). A module that does one of
+    the above and also serves lowering belongs here, unless it reads a key that is rightly
+    [Code_borne]. Searching over schedules is none of the above, though it runs after lowering.
     {b Boundary.} The readers are those [Config_key_scan.keys_by_file] finds under [arrayjit/lib],
     [context], [lib] and [tensor]; which list a module belongs in is a judgment no check makes. *)
 

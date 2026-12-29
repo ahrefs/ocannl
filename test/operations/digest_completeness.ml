@@ -361,8 +361,8 @@ let () =
         if lists <> 1 then
           eprintf
             "%s reads %s and is listed %d times: place it once in \
-             test/support/codegen_stage_modules.ml, in [modules] if a read can run after lowering, \
-             else in [other_readers]\n"
+             test/support/codegen_stage_modules.ml, in [modules] if it renders, compiles or \
+             dispatches lowered code or builds the cache identity, else in [other_readers]\n"
             basename (listing keys) lists;
         lists <> 1)
   in
