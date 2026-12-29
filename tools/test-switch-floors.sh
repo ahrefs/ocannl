@@ -100,6 +100,7 @@ leg_floor() {
 harness_leg_run '1: a floor above, at and below what the switch has' leg_floor
 
 leg_absent() {
+  local entry
   switch_has other.1.0
   declare_floors "$TMP/tree" '(depopts (binding (>= 0.9.0)))' '(conflicts (binding (< 0.9.0)))'
   check; says 'an absent optional package is no refusal' 0
@@ -107,6 +108,16 @@ leg_absent() {
   check
   says 'an absent required package is one' 1 \
     "switch planted lacks, and this tree needs: binding (>= 0.9.0); install them first: $note"
+  for entry in binding '(binding :with-test)' '(binding (< 2.0))'; do
+    declare_floors "$TMP/tree" "(depends $entry)" '(conflicts (binding (< 0.9.0)))'
+    check
+    says "required by $entry, with its floor in conflicts" 1 \
+      "switch planted lacks, and this tree needs: binding (>= 0.9.0); install them first: $note"
+  done
+  declare_floors "$TMP/tree" '(depends (binding :with-doc))' '(conflicts (binding (< 0.9.0)))'
+  check; says 'a dependency that does not apply requires nothing' 0
+  declare_floors "$TMP/tree" '(depends dune)'
+  check; says 'a dune from outside the switch is not reported absent' 0
   switch_has binding.0.8.0
   declare_floors "$TMP/tree" '(depopts (binding (>= 0.9.0)))'
   check; says 'an optional package that is there has to meet its floor' 1 "$(lag binding 0.8.0 0.9.0)"
@@ -151,6 +162,7 @@ leg_spellings() {
   lags '(depends (binding (and :with-test (>= 0.9.0))))'
   lags "(depends (binding (and (>= 0.9.0) (= :os $os))))"
   lags '(conflicts (binding (< 0.9.0)))'
+  lags '(conflicts (binding (and (< 0.9.0) :with-test)))'
   lags '(depends (binding (>= 0.1)))' '(conflicts (binding (< 0.9.0)))'
   quiet() { declare_floors "$TMP/tree" "$1"; check; says "no floor that applies: $1" 0; }
   quiet '(depends binding)'
@@ -169,6 +181,11 @@ leg_spellings() {
   unread '(binding (or (>= 0.9.0) (= 0.5)))'
   unread '(binding (and (>= 0.9.0) :unheard-of))'
   unread '(binding (<= 0.8.0))' conflicts
+  unread '(binding (and (>= 0.8.5) (< 0.9.0)))' conflicts
+  unread '(binding (and (< 0.9.0) (< 0.5)))' conflicts
+  unread '(binding (and (< 0.9.0) (<> 0.8.0)))' conflicts
+  quiet '(conflicts (binding (>= 2.0)))'
+  quiet '(conflicts (binding (and (< 0.9.0) (= :os plan9))))'
 }
 harness_leg_run '4: the spellings read, and the unread ones' leg_spellings
 

@@ -13,7 +13,9 @@
 #
 # Floors read (closed), from the `(package ...)` stanzas of TREE/dune-project:
 #   - `(depends ...)` and `(depopts ...)` entries `(NAME (>= V))`, alone or under `(and ...)`;
-#   - `(conflicts ...)` entries `(NAME (< V))`, the same floor for a package that may be absent;
+#   - `(conflicts ...)` entries `(NAME (< V))`, alone or under `(and ...)` with filters: the same
+#     floor for a package that may be absent. A conflict of two bounds or more excludes an
+#     interval, which is no floor, and is unread;
 #   - `(lang dune V)`, for a `dune` the switch holds.
 #   The highest floor of a package counts. `(< V)`, `(<= V)` and `(<> V)` in a dependency, and
 #   `(> V)` and `(>= V)` in a conflict, are no floors: a switch that is too NEW is not looked for.
@@ -21,7 +23,9 @@
 #   holds, `:with-doc` and `:with-dev-setup` do not (setup-ocaml-env.sh and fmt-check.sh name a
 #   wrong ocamlformat themselves), `(= :os NAME)` is this host's, `and`/`or` combine them, and a
 #   conjunct that does not hold makes the dependency not apply.
-#   Any other spelling is printed as unread. The packages the tree itself defines are skipped, and
+#   Any other spelling is printed as unread. A package is required when a `depends` entry that
+#   applies names it, whichever declaration its floor comes from; an unread entry requires
+#   nothing. `dune` is never reported absent: it may come from outside the switch. The packages the tree itself defines are skipped, and
 #   the generated *.opam files are not read.
 #
 # What the switch has, in this order:
@@ -83,6 +87,16 @@ sub version_cmp {
   return 0;
 }
 
+# How many version bounds a constraint holds, filters left out.
+sub bounds {
+  my ($f) = @_;
+  return 0 if !ref $f || defined filter_value($f);
+  return 1 if $f->[0] ne "and";
+  my $count = 0;
+  $count += bounds($_) for @$f[1 .. $#$f];
+  return $count;
+}
+
 sub show { my ($e) = @_; ref $e ? "(" . join(" ", map { show($_) } @$e) . ")" : $e }
 
 my $os = $^O eq "darwin" ? "macos" : $^O =~ /\A(?:msys|cygwin|MSWin32)\z/ ? "win32" : $^O;
@@ -136,15 +150,14 @@ $forms or do { chomp(my $why = $@); say_err("no version floor was compared: $why
 
 my (%floor, %required, %local, @unread);
 sub add_floor {
-  my ($name, $version, $required) = @_;
+  my ($name, $version) = @_;
   $floor{$name} = $version if !defined $floor{$name} || version_cmp($version, $floor{$name}) > 0;
-  $required{$name} = 1 if $required;
 }
 my @packages;
 for my $form (@$forms) {
   next unless ref $form && @$form && !ref $form->[0];
   push @packages, $form if $form->[0] eq "package";
-  add_floor("dune", $form->[2], 0)
+  add_floor("dune", $form->[2])
     if $form->[0] eq "lang" && @$form == 3 && !ref $form->[1] && $form->[1] eq "dune" && !ref $form->[2];
 }
 for my $package (@packages) {
@@ -157,14 +170,16 @@ for my $package (@packages) {
     next unless ref $field && @$field && !ref $field->[0] && $field->[0] =~ /\A(?:depends|depopts|conflicts)\z/;
     my ($kind, @entries) = @$field;
     for my $entry (@entries) {
-      next if !ref $entry;    # a bare name has no floor
+      if (!ref $entry) { $required{$entry} = 1 if $kind eq "depends"; next }
       my ($name, @formula) = @$entry;
       next if defined $name && !ref $name && $local{$name};
       my ($applies, @floors) = @formula == 1 && !ref $name
         ? constraint($formula[0], $kind eq "conflicts" ? "<" : ">=") : ();
+      undef $applies if $applies && $kind eq "conflicts" && @floors && bounds($formula[0]) > 1;
       if (!defined $applies) { push @unread, show($entry); next }
       next unless $applies;
-      add_floor($name, $_, $kind eq "depends") for @floors;
+      $required{$name} = 1 if $kind eq "depends";
+      add_floor($name, $_) for @floors;
     }
   }
 }
@@ -227,7 +242,7 @@ for my $name (sort keys %floor) {
   my $need = $floor{$name};
   my $dir = overriding_dir($name);
   if (defined $dir) { push @unsettled, "$name (>= $need) from OCAMLPATH $dir"; next }
-  if (!defined $have{$name}) { push @absent, "$name (>= $need)" if $required{$name}; next }
+  if (!defined $have{$name}) { push @absent, "$name (>= $need)" if $required{$name} && $name ne "dune"; next }
   my $version = $have{$name};
   my $source = $version =~ /\Av?[0-9]/ ? undef : source_of($name);
   my ($compared, $floor) = ($version, $need);
