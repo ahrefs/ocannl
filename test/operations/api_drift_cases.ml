@@ -206,7 +206,9 @@ let () =
   let library field = "(library (name lib) (public_name pkg.lib) (modules a) " ^ field ^ ")" in
   let with_flags = [ "lib/a.ml"; "lib/flags.sexp" ] in
   let sources ?(paths = with_flags) ?(flags = "(-w -69)") dune =
-    let read path = if String.equal path "lib/flags.sexp" then flags else failwith path in
+    let read path =
+      if String.equal path "lib/flags.sexp" then declarations path flags else failwith path
+    in
     Surface.sources ~read ~dunes:[ ("lib/dune", dune) ] paths
   in
   Verdict.p_all "a flag field's included file is a source of a public library"

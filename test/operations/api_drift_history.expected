@@ -25,3 +25,6 @@ compact rendering keeps attribution and the changed fragment, and counts the res
 full rendering stays the default evidence: true
 invalid context counts or missing arguments refuse with usage and exit 64: true
 invalid source refuses the real historical reader, naming the file and the commit: true
+an edit of an included file alone is reported: true
+an included file that does not parse refuses, naming the file and the commit: true
+an included symbolic link refuses when only its target changed: true

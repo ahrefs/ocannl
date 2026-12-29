@@ -164,7 +164,7 @@ let followed_includes ~read ~paths (dune_path, contents) =
   |> List.map ~f:(fun file ->
       let path = Stdlib.Filename.dirname dune_path ^ "/" ^ file in
       if List.mem paths path ~equal:String.equal then (
-        ignore (included_configuration path (read path) : declaration);
+        ignore (read path : declaration list);
         path)
       else
         failwith
@@ -319,8 +319,9 @@ let publication_inputs ?(paths = []) ~source contents =
       match String.compare a.name b.name with 0 -> String.compare a.text b.text | order -> order)
 
 (** The sources to read among [paths], the files of one commit. [dunes] are its Dune files with
-    their contents, and [read] gives the contents of a file they include. *)
-let sources ?(read = fun path -> failwith ("no contents given for " ^ path)) ?(dunes = []) paths =
+    their contents, and [read] gives the {!declarations} of a file they include: the caller reads
+    it, so that a refusal names the commit. *)
+let sources ?(read = fun path -> failwith ("no reader given for " ^ path)) ?(dunes = []) paths =
   (* Ordinary sources follow the dead-export census. A module a library declares private stays: a
      public module can [include] or alias it, and its edits must then remain evidence. *)
   List.filter paths ~f:(fun path ->

@@ -394,8 +394,9 @@ files.
   target/interface rule above.
 - An `(:include f.sexp)` in a module owner's flag field (`Api_drift.flag_fields`) is followed
   (gh-ocannl-3183): for a public library the committed file becomes a source of its own, so its
-  edits are reported even when the Dune file is unchanged. A file that is not in the commit under
-  the path as spelled (no `./` or `../`), or that reads another file in turn, refuses the report.
+  edits are reported even when the Dune file is unchanged. A file that is not a regular file of the
+  commit under the path as spelled (no symbolic link, `./` or `../`), or that reads another file in
+  turn, refuses the report.
   Before following an include in a further field, check that the field selects no module and feeds
   no generator.
 - These forms refuse the report instead of being misread, none present in the API-root Dune files
