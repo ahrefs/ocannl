@@ -362,11 +362,7 @@ end = struct
     |> List.iter ~f:(fun pool_id ->
         Option.iter Slab.free_pool ~f:(fun free -> free device ~pool_id))
 
-  let with_conditional_includes cu_src =
-    C_syntax.prepend_conditional_includes
-      ~conditional_includes:Cuda_like_config.Cuda.conditional_includes cu_src
-
-  (* The options nvrtc compiles [cu_src] -- the source with its conditional includes applied --
+  (* The options nvrtc compiles [cu_src] -- the source as assembled, conditional includes and all --
      with: the target arch its markers floor (over the device set), the include paths, the numerics
      flags, the debug flag. A function of the source, the device set and the PTX target
      ([Cuda_mma.with_ptx_target], gh-ocannl-1674) alone, so the kernel code cache keys on it
@@ -384,10 +380,6 @@ end = struct
       ~fast_math:(Cuda_like_config.cuda_fast_math ())
       ~with_device_debug:(Utils.with_runtime_debug ())
       ~with_line_info:Utils.settings.output_debug_files_in_build_directory ()
-
-  let write_source_artifact ?suffix ~name cu_src =
-    ignore
-      (C_syntax.write_source_artifact Backend_intf.cuda_facts ?suffix ~name cu_src : string option)
 
   (* The nvrtc call alone: no logging and no artifact, so a concurrent compile (gh-ocannl-1603) can
      run it on a domain of its own; [with_debug] is read by the caller, on the calling domain.
@@ -429,7 +421,7 @@ end = struct
       Stdio.Out_channel.flush oc;
       Stdio.Out_channel.close oc)
 
-  (* One nvrtc program, [cu_src] with its conditional includes applied. *)
+  (* One nvrtc program. *)
   let%diagn2_sexp compile_program ?suffix ~name ?(log_header = "") ~options cu_src =
     [%log "compiling to PTX"];
     [%log "nvrtc options", (options : string list)];
@@ -1115,14 +1107,19 @@ end = struct
     Kernel_code_cache.configured_capacity ~key:"cuda_kernel_cache_mib"
       (lazy (Utils.registered_int ~arg_name:"cuda_kernel_cache_mib"))
 
-  let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
-
-  (* Held from the cache lookups to the publication of what they missed, so two domains compiling
-     the same kernels cannot both miss and both compile them: the second finds the first's PTX.
-     nvrtc's threads overlap little (8 threads recovered 1.7x on separate programs), so serializing
-     here gives up little. *)
-  let kernel_compile_lock = Stdlib.Mutex.create ()
+  (* nvrtc's threads overlap little (8 threads recovered 1.7x on separate programs), so serializing
+     the compiles under the cache's lock gives up little. *)
+  let kernel_cache : program Batch_compile.t =
+    Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
+      {
+        facts = Backend_intf.cuda_facts;
+        empty_prefix_name = "";
+        compiler_writes_sources = false;
+        uncached_compile_locks = true;
+        always_lock = true;
+        stale_artifacts = Stale_outputs_cleared { code = ".ptx"; log = ".cu_log" };
+        at_link = false;
+      }
 
   (* {2 Concurrent programs (gh-ocannl-1603)}
 
@@ -1154,139 +1151,38 @@ end = struct
         { max_programs; min_kernels }
 
   let compile_kernels ~batch ~names bindings lowereds =
-    Compile_cost.record_reuse_capable ();
     Kernel_code_cache.record_split_capable ();
-    let r =
-      Compile.render_batch ~names bindings lowereds ~includes:(cuda_includes ())
-        ~builtins:Builtins_cuda.builtins
-        ~conditional_includes:Cuda_like_config.Cuda.conditional_includes ()
+    let b =
+      Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+          Compile.render_batch ~names bindings lowereds ~includes:(cuda_includes ())
+            ~builtins:Builtins_cuda.builtins
+            ~conditional_includes:Cuda_like_config.Cuda.conditional_includes ())
     in
-    let n = Array.length r.entries in
-    Compile_cost.record_kernels ~rendered:n ~compiled:0;
-    let all = List.init n ~f:Fn.id in
-    let kernel_names = Array.map r.entries ~f:(fun (_, name, _) -> name) in
-    (* The artifacts' name, as [Compile_driver.drive] derives it. *)
-    let name =
-      if batch then
-        String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list kernel_names))
-      else kernel_names.(0)
-    in
-    (* The routine's full source, as codegen emitted it, is its [.cu] artifact whatever was
-       compiled: the debug view of what codegen emitted (and what tests read) does not depend on
-       what the cache held. The renaming is the key's alone; nvrtc compiles the emitted text. *)
-    let full_source = with_conditional_includes (r.assemble all) in
-    Backend_intf.record_select_source ~facts:Backend_intf.cuda_facts full_source;
-    write_source_artifact ~name full_source;
-    (* Not under device debugging: PTX debug info names the source file it was compiled from, which
-       a later compile of the same routine rewrites, so reuse would point a debugger at text that is
-       not the code's. Every kernel compiles, as with the cache off. *)
-    let enabled = Kernel_code_cache.enabled kernel_cache && not (Utils.with_runtime_debug ()) in
-    (* Clears what an earlier compile of this name left, which is not this compile's; with
-       [log_header], writes the [.cu_log] an all-hit compile has no nvrtc call to write. *)
-    let clear_artifacts ?log_header () =
-      if Utils.settings.output_debug_files_in_build_directory then (
-        let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension:".ptx" name) in
-        let part_prefix = Utils.routine_artifact_name ~suffix:".part" ~extension:"" name in
-        let ours file =
-          List.exists [ ".ptx"; ".cu_log" ] ~f:(fun extension ->
-              String.equal file (Utils.routine_artifact_name ~extension name))
-          || String.is_prefix file ~prefix:part_prefix
-        in
-        (try
-           Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
-               if ours file then
-                 try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
-         with Sys_error _ -> ());
-        Option.iter log_header ~f:(fun data ->
-            Stdio.Out_channel.write_all
-              (Utils.routine_artifact_path ~extension:".cu_log" name)
-              ~data))
-    in
-    let log_header n_compiled =
-      Printf.sprintf "/* kernel code cache: compiled %d of %d kernels, reused %d */\n" n_compiled n
-        (n - n_compiled)
-    in
-    (* One program of [idxs]. A program of every kernel in batch order is the routine's own source,
-       already written as [<name>.cu]; any other program is written as [<name>.part<k>.cu] beside
-       its PTX and log, under the name nvrtc was given, so its diagnostics point at the text it
-       compiled. [.part<k>] is a spelling no routine name takes. *)
-    let compile_group ~log_header ~group ~n_groups options idxs =
-      let whole = n_groups = 1 && List.equal Int.equal idxs all in
-      let suffix = if whole then "" else ".part" ^ Int.to_string group in
-      let source = with_conditional_includes (r.assemble idxs) in
-      if not whole then write_source_artifact ~suffix ~name source;
-      (* Before the call: a program nvrtc refuses was still given these kernels. *)
-      Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
-      let ptx =
-        try
-          Compile_cost.time_device (fun () ->
-              compile_program ~suffix ~name ~log_header ~options source)
-        with exn ->
-          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          r.attribute idxs exn backtrace
-      in
-      (new_program ptx, String.length (Nvrtc.string_from_ptx ptx))
-    in
-    (* gh-ocannl-1603: the same program as [compile_group], in [Kernel_code_cache.resolve]'s three
-       stages. Here, on the calling domain: its source and artifact, its census record. On a domain
-       of its own: the nvrtc call alone, a failure raised as it is. Back here, in batch order: its
-       PTX artifacts and its program, or its failure attributed as [compile_group] attributes it --
-       here, because attribution prints the exception, and nvrtc's printer (cudajit's) uses
-       [Format.str_formatter], which is not domain-safe. The device time is the concurrent phase's
-       wall time, timed here: the census is domain-local, and a sum over the overlapping compiles
-       would overstate it. *)
-    let concurrent ~header :
-        (program, string * Nvrtc.compile_to_ptx_result) Kernel_code_cache.concurrent =
+    Backend_intf.record_select_source ~facts:Backend_intf.cuda_facts b.full_source;
+    let name = b.artifact_name in
+    (* gh-ocannl-1603: only the nvrtc call runs on a domain of its own; its artifacts are written
+       back on the calling domain. *)
+    let concurrent () : _ Batch_compile.concurrent =
       {
         split = compile_split ();
-        prepare =
-          (fun ~group ~n_groups:_ options idxs ->
-            let suffix = ".part" ^ Int.to_string group in
-            let source = with_conditional_includes (r.assemble idxs) in
-            write_source_artifact ~suffix ~name source;
-            Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
+        worker =
+          (fun { suffix; options; source; _ } ->
             let with_debug = Utils.settings.output_debug_files_in_build_directory in
-            fun () -> (suffix, nvrtc_compile ~suffix ~name ~options ~with_debug source));
-        finish =
-          (fun ~group:_ (suffix, ptx) ->
-            write_ptx_artifacts ~suffix ~name ~log_header:!header ptx;
-            (new_program ptx, String.length (Nvrtc.string_from_ptx ptx)));
-        reraise = (fun ~group:_ idxs exn backtrace -> r.attribute idxs exn backtrace);
-        phase = Compile_cost.time_device;
+            fun () -> nvrtc_compile ~suffix ~name ~options ~with_debug source);
+        collect =
+          (fun { suffix; log_header; _ } ptx ->
+            write_ptx_artifacts ~suffix ~name ~log_header ptx;
+            ptx);
       }
     in
-    if not enabled then
-      (* As before the cache: one program of every kernel, each looked up by its own name. *)
-      let log_header = log_header n in
-      Stdlib.Mutex.protect kernel_compile_lock (fun () ->
-          clear_artifacts ();
-          let program, _ =
-            compile_group ~log_header ~group:0 ~n_groups:1 (nvrtc_options full_source) all
-          in
-          (Array.map kernel_names ~f:(fun symbol -> (program, symbol)), r.entries))
-    else
-      (* Each kernel keyed by its canonical standalone source ([render_batch]'s [key_text]: the
-         names it owns renamed, its segment index dropped, gh-ocannl-1525) plus the complete nvrtc
-         option list its standalone source, conditional includes applied, compiles under. *)
-      let options =
-        Array.init n ~f:(fun i -> nvrtc_options (with_conditional_includes (r.assemble [ i ])))
-      in
-      let keys =
-        Array.init n ~f:(fun i -> Kernel_code_cache.key ~parts:(options.(i) @ [ r.key_text i ]))
-      in
-      let header = ref "" in
-      let resolved =
-        Kernel_code_cache.resolve kernel_cache ~lock:kernel_compile_lock ~keys ~options
-          ~symbols:kernel_names ~always_lock:Utils.settings.output_debug_files_in_build_directory
-          ~before_compile:(fun ~n_compiled ~n_groups ->
-            header := log_header n_compiled;
-            clear_artifacts ?log_header:(if n_groups = 0 then Some !header else None) ())
-          ~concurrent:(concurrent ~header)
-          ~compile_group:(fun ~group ~n_groups options idxs ->
-            compile_group ~log_header:!header ~group ~n_groups options idxs)
-          ()
-      in
-      (resolved, r.entries)
+    let programs =
+      Batch_compile.compile kernel_cache b ~options:(Of_source nvrtc_options) ~concurrent
+        ~start:(fun { suffix; options; source; log_header; _ } () ->
+          compile_program ~suffix ~name ~log_header ~options source)
+        ~program_of:(fun _ ptx -> (new_program ptx, String.length (Nvrtc.string_from_ptx ptx)))
+        ()
+    in
+    (programs, b.rendered.entries)
 
   let%diagn2_sexp compile ~name bindings lowered =
     let programs, entries = compile_kernels ~batch:false ~names:[| name |] bindings [| lowered |] in
