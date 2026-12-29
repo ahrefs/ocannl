@@ -1590,8 +1590,8 @@ files.
   gh-ocannl-1640). The 2x-majority rule (`window_result`) sets `dispersed`, and records `spread`
   (median raw wall over the floor). On GPU backends a dispersed window is still refused
   (`Refuse_dispersed`). On backends whose facts state `host_load_attributable` (the CPU ones)
-  `time_routine` reads `Utils.Host_load` (machine busy CPU-s from `/proc/stat` on Linux, mach ticks
-  on macOS, or `GetSystemTimes` `(kernel - idle) + user` on single-group Windows where
+  `time_routine` reads `Utils.Host_load` (machine busy CPU-s from `/proc/stat` on Linux, the
+  per-processor mach ticks on macOS, or `GetSystemTimes` `(kernel - idle) + user` on single-group Windows where
   `GetActiveProcessorGroupCount() = 1`, minus this whole process's `Unix.times` on POSIX or
   `GetProcessTimes` on Windows, over the wall) from before the calibration to after the window, and
   refuses a dispersed window only on `Cotenant` (at least a core of foreign load plus a two-tick
@@ -1601,6 +1601,20 @@ files.
   foreign load, so padding never dilutes a co-tenant); `Quiet` admits it, and `Unavailable` (no
   platform counter, a multi-group >64-CPU Windows host where `GetSystemTimes` covers one group while
   `GetProcessTimes` spans all groups, or a counter that went backwards) keeps the refusal.
+  To a search `Unavailable` therefore means: of the otherwise usable windows a dispersed one is
+  refused and a tight one admitted, and a refusal counted in `timings_contended` keeps the crown out
+  of the ordinary schedule cache, a timed winner's too (the `no signal` and `signal lost mid-search`
+  searches of `autotune_dispersion_attribution`). Three refusals do not: a finals window's, which is
+  the finals' own; any under `autotune_pin_dir`, which pins a timed crown regardless; and the
+  untuned control's, timed after the cache decision.
+  The macOS reader is `host_processor_info(PROCESSOR_CPU_LOAD_INFO)` summed, never
+  `host_statistics(HOST_CPU_LOAD_INFO)` (gh-ocannl-2676): xnu answers the latter from a cached copy
+  after 2-10 calls a second, counted machine-wide over third-party processes
+  (`rate_limit_host_statistics`, `osfmk/kern/host.c`), so a 0.27 s window read 0 or a whole second's
+  busy time and the verdict followed the window's phase. On an M4 Pro (macOS 27.2.1) under tight
+  polling the per-processor sum moved every ~1 ms, 9.5 ms at the longest, and the aggregate exactly
+  once a second. The claim `the real busy counter advances within every window of own-process spin`
+  is what turns red on a Mac should a later xnu limit this call too.
   `Host_load.supported` publishes the platform-support predicate so real-counter tests gate on host
   support rather than on `read`'s success. Config `autotune_log_host_load` (default `false`,
   `Execution_neutral`, read per timing window) writes one flushed `autotune-host-load:` line per

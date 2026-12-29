@@ -12,8 +12,8 @@
    Every leg drives the load evidence through [Autotune.host_load_reading] and the clock through an
    injected [batch] or [Autotune.on_batch_wall], never the machine: a scripted high-variance clock
    under a scripted quiet host is admitted and the executed search caches; the same clock under a
-   scripted co-tenant is refused and the search does not. One leg reads the real counters, and
-   claims only that they resolve. *)
+   scripted co-tenant is refused and the search does not. The real-counter legs claim that the
+   counters resolve and keep up with a window, and, on a host quiet enough, that a search caches. *)
 
 open Base
 open Ocannl
@@ -100,8 +100,11 @@ let () =
     (let foreign = (bar 0.25 +. bar 4.) /. 2. in
      is_quiet (classify (after ~span:0.25 ~own:2. ~foreign))
      && is_cotenant (classify (after ~span:4. ~own:2. ~foreign)));
-  p "the precise own time running ahead of the tick-sampled busy count is quiet"
-    (is_quiet (classify (after ~span:1. ~own:8. ~foreign:(-0.5))));
+  (* A tick-sampled busy count may trail the own time by its resolution, and that deficit is no
+     evidence of foreign load. A deficit of the window's whole own time would be a counter that did
+     not advance over the window; the real-counter leg below holds that it does (gh-ocannl-2676). *)
+  p "own time ahead of the busy count by the counter's resolution is quiet"
+    (is_quiet (classify (after ~span:1. ~own:8. ~foreign:(-.Host_load.counter_allowance_s))));
   p_all "a counter that went backwards, a non-finite reading or an empty span is no signal"
     [
       reading ~wall_s:11. ~busy_s:999. ~own_s:501.;
@@ -168,11 +171,11 @@ let () =
   (* The real counters (gh-ocannl-1640): on platforms with a scope-matched busy counter (Linux,
      macOS, single-group Windows), spin on one CPU until an independent CPU clock
      ([Stdlib.Sys.time]) and wall time both reach 0.35 s and both counters advance (bounded by a 2.5
-     s wall cap for slow counter refresh rates such as macOS's ~1 Hz mach counter). Verify that
-     [own_s] credits at least half of the independent CPU delta, [busy_s] advances, and the span
-     resolves to Quiet or Cotenant. If a throttled runner starves the spin ([cpu_delta < 0.25]), the
-     independent clock records a run-time bypass instead of rejecting a valid counter; a broken
-     zero-[own_s] stub still fails loudly because [Stdlib.Sys.time] is not starved. *)
+     s wall cap for a starved spin). Verify that [own_s] credits at least half of the independent
+     CPU delta, [busy_s] advances, and the span resolves to Quiet or Cotenant. If a throttled runner
+     starves the spin ([cpu_delta < 0.25]), the independent clock records a run-time bypass instead
+     of rejecting a valid counter; a broken zero-[own_s] stub still fails loudly because
+     [Stdlib.Sys.time] is not starved. *)
   let spin_real_counters ~cpu0 (before : Host_load.reading) =
     let sink = ref 0 in
     let rec loop () =
@@ -218,7 +221,52 @@ let () =
         && Float.(own_delta >= 0.5 *. cpu_delta)
         && not
              (Host_load.equal_verdict (Host_load.classify ~before ~after ()) Host_load.Unavailable)
-    | _ -> false)
+    | _ -> false);
+  (* The busy counter is fresher than a window (gh-ocannl-2676): four consecutive windows of
+     [min_span_s], each spun by this process, and in each the machine was busy for at least half of
+     what the process used. The spin reads the counter throughout, as the tuner's own polling and
+     any other process's may: on macOS that is what turns [host_statistics] into a copy refreshed
+     once a second, under which two of any four such windows read no busy time at all. The process's
+     use is an independent clock's ([Stdlib.Sys.time]), so an undercounting [own_s] cannot excuse a
+     stale [busy_s]. A window whose spin the host starved is no evidence and is left out; with fewer
+     than two others the claim is bypassed. *)
+  let fresh_windows =
+    if not Host_load.supported then []
+    else
+      List.init 4 ~f:(fun _ ->
+          let sink = ref 0 in
+          let rec spin (before : Host_load.reading) =
+            for i = 1 to 200_000 do
+              sink := !sink lxor (i * 2654435761)
+            done;
+            match Host_load.read () with
+            | Some cur when Float.(cur.wall_s -. before.wall_s < Host_load.min_span_s) ->
+                spin before
+            | after ->
+                ignore (Sys.opaque_identity !sink);
+                after
+          in
+          let cpu0 = Stdlib.Sys.time () in
+          let before = Host_load.read () in
+          let after = Option.bind before ~f:spin in
+          ( Option.map2 before after ~f:(fun before after -> after.busy_s -. before.busy_s),
+            Stdlib.Sys.time () -. cpu0 ))
+  in
+  List.iter fresh_windows ~f:(fun (busy, cpu) ->
+      Stdio.eprintf
+        "real host-load own-spin window (not part of the golden): busy_s=%s sys_cpu_s=%.4f\n%!"
+        (Option.value_map busy ~default:"none" ~f:(Printf.sprintf "%.4f"))
+        cpu);
+  (* A failed read stays in: it says nothing about starvation. *)
+  let usable_windows =
+    List.filter fresh_windows ~f:(fun (busy, cpu) ->
+        Option.is_none busy || Float.(cpu >= 0.5 *. Host_load.min_span_s))
+  in
+  gated_all ~aggregation:`Environment ~when_:Host_load.supported
+    ~on:"a platform without a busy counter"
+    ~unless:[ ("cpu_starved", List.length usable_windows < 2) ]
+    "the real busy counter advances within every window of own-process spin" usable_windows
+    ~f:(fun (busy, cpu) -> Option.exists busy ~f:(fun busy -> Float.(busy >= 0.5 *. cpu)))
 
 (* --- One timing call on a scripted clock and a scripted host. --- *)
 
@@ -486,12 +534,15 @@ let fresh_dir name =
 let executed_clock ~depth ~ordinal _wall =
   (if ordinal % 4 = 0 then 1. else 4.) *. Float.of_int depth
 
+(* Its tight counterpart: no window is dispersed. *)
+let tight_clock ~depth ~ordinal:_ _wall = Float.of_int depth
+
 (* One directory for every leg, cleared before each leg that must start cold. *)
 let cache_dir = "autotune_cache_dispersion_attribution"
 
 module Observing = Autotune.Make (Scripted_search.Driver)
 
-let search ~tag ~foreign comp =
+let search ?(clock = executed_clock) ~tag ~host comp =
   let report = ref None in
   let events = ref [] in
   let ctx = Context.cpu () in
@@ -499,9 +550,8 @@ let search ~tag ~foreign comp =
     Stderr_capture.lines (fun () ->
         SC.recording_cache_io (fun () ->
             Scripted_search.with_observed_identity (fun () ->
-                Autotune.Seam.with_value Autotune.host_load_reading (scripted_host ~foreign events)
-                  (fun () ->
-                    Autotune.Seam.with_value Autotune.on_batch_wall executed_clock (fun () ->
+                Autotune.Seam.with_value Autotune.host_load_reading (host events) (fun () ->
+                    Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
                         fst
                           (Observing.tune ~search:true ~rounds:0 ~repeats:1
                              ~timing:Autotune.Isolated ~cache_dir ~log:true
@@ -536,7 +586,9 @@ let () =
   let comp = Train.forward s in
   (* A quiet host: every window is admitted as the routine's own variance, and the search caches. *)
   fresh_dir cache_dir;
-  let r1, ios1, identity, admitted_lines = search ~tag:"quiet, cold" ~foreign:0.125 comp in
+  let r1, ios1, identity, admitted_lines =
+    search ~tag:"quiet, cold" ~host:(scripted_host ~foreign:0.125) comp
+  in
   p "quiet: the search timed candidates and refused no window"
     (Poly.equal r1.outcome Autotune.Searched && r1.candidates_timed > 0 && r1.timings_contended = 0);
   p "quiet: every admitted window was dispersed" (r1.timings_dispersed = r1.candidates_timed);
@@ -547,7 +599,7 @@ let () =
   Cache_plant.unless_unkeyed_or_refused ~identity ios1
     "quiet: the search committed a schedule entry"
     (List.exists (schedule_stores ios1) ~f:(Fn.non Cache_plant.refused));
-  let r2, ios2, id2, _ = search ~tag:"quiet, warm" ~foreign:0.125 comp in
+  let r2, ios2, id2, _ = search ~tag:"quiet, warm" ~host:(scripted_host ~foreign:0.125) comp in
   Cache_plant.unless_unkeyed_or_refused ~identity:(identity && id2) (ios1 @ ios2)
     "quiet: the second call replays it, with the stored spread"
     (Poly.equal r2.outcome Autotune.Cache_replay
@@ -556,17 +608,58 @@ let () =
      stores the store-refusal claim below judges, on any host -- the real-counter search stores only
      where every window is quiet, which a loaded suite box never sees. *)
   fresh_dir cache_dir;
-  let _, ios1b, id1b, _ = search ~tag:"quiet, cold again" ~foreign:0.125 comp in
+  let _, ios1b, id1b, _ =
+    search ~tag:"quiet, cold again" ~host:(scripted_host ~foreign:0.125) comp
+  in
   (* A co-tenant: the same windows are refused, and nothing is stored. *)
   fresh_dir cache_dir;
-  let r3, ios3, _, _ = search ~tag:"co-tenant" ~foreign:4. comp in
+  let r3, ios3, id3, _ = search ~tag:"co-tenant" ~host:(scripted_host ~foreign:4.) comp in
   p "co-tenant: the windows are refused as contention"
     (r3.timings_contended > 0
     && Autotune.contention_refusals r3 = r3.timings_contended
     && r3.candidates_timed = 0 && r3.timings_dispersed = 0);
-  (* Over the search's cache operations, its lookup at least: none of them stored a schedule. *)
-  p_none ~min:1 "co-tenant: none of the search's cache operations stores a schedule" ios3
-    ~f:(fun io -> not (List.is_empty (schedule_stores [ io ])));
+  (* Over the search's cache operations, its lookup at least: none of them stored a schedule. A
+     context without a timing identity uses no cache, so it has no operation to judge. *)
+  let stores_no_schedule ~identity label ios =
+    gated_all ~aggregation:`Environment ~when_:identity ~on:Cache_plant.unkeyed_on label ios
+      ~f:(fun io -> List.is_empty (schedule_stores [ io ]))
+  in
+  stores_no_schedule ~identity:id3
+    "co-tenant: none of the search's cache operations stores a schedule" ios3;
+  (* No signal, whatever the platform's reason: the absence of evidence is not evidence of quiet, so
+     the same dispersed windows are refused and the search ships its fallback without storing it --
+     while tight windows never needed the signal, and their search caches (gh-ocannl-2676). *)
+  let no_signal _events () = None in
+  fresh_dir cache_dir;
+  let r4, ios4, id4, _ = search ~tag:"no signal, dispersed" ~host:no_signal comp in
+  p "no signal: a search of dispersed windows refuses each as contention and times nothing"
+    (Poly.equal r4.outcome Autotune.Searched_untimed
+    && r4.timings_contended > 0
+    && Autotune.contention_refusals r4 = r4.timings_contended
+    && r4.candidates_timed = 0);
+  stores_no_schedule ~identity:id4
+    "no signal: none of that search's cache operations stores a schedule" ios4;
+  (* The signal goes away mid-search: the first windows are admitted, so the search has a timed
+     winner to ship, and the refused ones alone keep it out of the cache. *)
+  let signal_lost ~after events =
+    let host = scripted_host ~foreign:0.125 events and readings = ref 0 in
+    fun () ->
+      Int.incr readings;
+      if !readings > after then None else host ()
+  in
+  fresh_dir cache_dir;
+  let r6, ios6, id6, _ = search ~tag:"signal lost mid-search" ~host:(signal_lost ~after:7) comp in
+  p "signal lost mid-search: some windows are admitted, the rest refused, and a winner ships"
+    (Poly.equal r6.outcome Autotune.Searched && r6.candidates_timed > 0 && r6.timings_contended > 0);
+  stores_no_schedule ~identity:id6
+    "signal lost mid-search: none of its cache operations stores a schedule" ios6;
+  fresh_dir cache_dir;
+  let r5, ios5, id5, _ = search ~clock:tight_clock ~tag:"no signal, tight" ~host:no_signal comp in
+  p "no signal: a search of tight windows admits every one"
+    (Poly.equal r5.outcome Autotune.Searched && r5.candidates_timed > 0 && r5.timings_contended = 0);
+  Cache_plant.unless_unkeyed_or_refused ~identity:id5 ios5
+    "no signal: the search of tight windows commits a schedule entry"
+    (List.exists (schedule_stores ios5) ~f:(Fn.non Cache_plant.refused));
   (* Real host-load counters on a dispersed executed cc search with the verdict stream on
      (gh-ocannl-1640): every window resolves on supported platforms (Linux, macOS, single-group
      Windows), and on a quiet host the search caches and replays without mocking Host_load.read.
@@ -624,13 +717,33 @@ let () =
       r.timings_dispersed (List.length verdict_lines) (List.length ios);
     (r, ios, identity, verdict_lines)
   in
-  fresh_dir cache_dir;
-  let r_real1, ios_real1, real_identity, real_lines = real_search ~tag:"real host-load, cold" in
-  let is_resolved_line l =
-    String.is_substring l ~substring:"verdict=quiet "
-    || String.is_substring l ~substring:"verdict=cotenant "
+  (* No box of the fleet sweep is quiet while it runs the suite, so the claim is owned by a CI step
+     that builds this test alone and sets the gate (gh-ocannl-2676). Under the gate every reason not
+     to judge it fails the run: an owner that could skip too would leave the claim run nowhere.
+
+     A quiet host is the claim's premise, not the claim, so the gated run waits for one: on a hosted
+     runner something fills one core for half a second now and then, which reads as 1.0 foreign
+     cores, within the counter's noise of the bar. It repeats a cold search that met a co-tenant, at
+     most [quiet_attempts] in all, and judges the last, whatever it shows. *)
+  let quiet_host_required =
+    match Stdlib.Sys.getenv_opt "OCANNL_TOOL_QUIET_HOST" with
+    | None | Some "" -> false
+    | Some _ -> true
   in
+  let quiet_attempts = 5 in
   let is_quiet_line l = String.is_substring l ~substring:"verdict=quiet " in
+  let is_cotenant_line l = String.is_substring l ~substring:"verdict=cotenant " in
+  let rec cold_search attempt =
+    fresh_dir cache_dir;
+    let ((_, _, _, lines) as run) =
+      real_search ~tag:(Printf.sprintf "real host-load, cold %d" attempt)
+    in
+    if quiet_host_required && attempt < quiet_attempts && List.exists lines ~f:is_cotenant_line then
+      cold_search (attempt + 1)
+    else run
+  in
+  let r_real1, ios_real1, real_identity, real_lines = cold_search 1 in
+  let is_resolved_line l = is_quiet_line l || is_cotenant_line l in
   gated_all ~aggregation:`Environment ~when_:Host_load.supported
     ~on:"a platform without a busy counter"
     "real host-load: every window of the dispersed cc search resolves to quiet or cotenant"
@@ -641,10 +754,11 @@ let () =
     && List.for_all real_lines ~f:is_quiet_line
   in
   let r_real2, ios_real2, real_id2, _ =
-    if all_quiet then real_search ~tag:"real host-load, warm" else (r_real1, [], real_identity, [])
+    if quiet_host_required && all_quiet then real_search ~tag:"real host-load, warm"
+    else (r_real1, [], real_identity, [])
   in
   let real_cache_label = "real host-load: a quiet dispersed cc search caches and replays" in
-  let real_cache_skip =
+  let not_judged =
     if not Host_load.supported then Some "a platform without a busy counter"
     else if not all_quiet then Some "host co-tenant load during the real-counter search"
     else if not (real_identity && real_id2) then Some Cache_plant.unkeyed_on
@@ -652,10 +766,20 @@ let () =
       Some Cache_plant.refused_on
     else None
   in
-  gated ~aggregation:`Environment ~when_:(Option.is_none real_cache_skip)
-    ~on:(Option.value real_cache_skip ~default:"")
-    real_cache_label
-    (Poly.equal r_real1.outcome Autotune.Searched
+  gated
+    ~aggregation:
+      (`Outside_sweep
+         (Verdict.Ci_step
+            {
+              workflow = "ci.yml";
+              step = "Judge the quiet-host claim on an otherwise idle runner";
+              alias = "test/operations/runtest-autotune_dispersion_attribution";
+            }))
+    ~detail:(fun () ->
+      Option.value not_judged ~default:"every window was quiet, yet it did not cache and replay")
+    ~when_:quiet_host_required ~on:"a host the suite around it loads" real_cache_label
+    (Option.is_none not_judged
+    && Poly.equal r_real1.outcome Autotune.Searched
     && r_real1.candidates_timed > 0 && r_real1.timings_contended = 0
     && r_real1.timings_dispersed = r_real1.candidates_timed
     && List.exists (schedule_stores ios_real1) ~f:(Fn.non Cache_plant.refused)
@@ -663,6 +787,7 @@ let () =
   let ledger = Cache_plant.store_ledger () in
   Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = identity; ios = ios1 };
   Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = id1b; ios = ios1b };
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = id5; ios = ios5 };
   let real_cacheable =
     Poly.equal r_real1.outcome Autotune.Searched
     && r_real1.candidates_timed > 0 && r_real1.timings_contended = 0

@@ -1719,7 +1719,9 @@
  ; cc-vector-width: independent -- the claims are about admission and caching on a scripted clock,
  ; never about which candidates the search seeds or keeps
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_TOOL_QUIET_HOST))
  (modules autotune_dispersion_attribution)
  (libraries
   base
