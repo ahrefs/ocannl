@@ -426,6 +426,7 @@ digest_completeness.ml: [scanner-refusal:7297a8d9e0c0564a68b0318e110b1f65] candi
 digest_completeness.ml: [scanner-refusal:b0486cb243a3c4067c1d7b335fd160c6] Low_level.optimize (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:55743888dd2a4a2234ee1d3f031ea47e] meets its source-count (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 digest_completeness.ml: [scanner-refusal:5e2800ca22fd1c7629755f638e39e542] is classified code-borne (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
+digest_completeness.ml: [scanner-refusal:7942d998670585396c4b974949bb64ee] codegen-stage and other-readers (claim) is catalogued beside config_scan_lexing.expected, digest_completeness.expected: true
 limits_field_classes.ml has exactly the explicitly assigned refusal controls: true
 limits_field_classes.ml: [scanner-refusal:6dd30560f9e032ec9afc45a6fec9ce97] every field of (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:280bb27b49e792a7b0d751509c083f70] every toggle here (claim) is catalogued beside limits_field_classes.expected: true

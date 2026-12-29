@@ -8,6 +8,15 @@ Low_level.optimize reaches every key read by the IR dump: true
 Sources scanned: arrayjit/lib, benchmarks/runners/ocannl, bin, context, lib, tensor, tools
 Cache-key components (Schedule_cache.key_components): digest, backend, numerics, codegen, pool, device, timing
 Keys read at codegen, tagged [read at codegen] below, in:
+backends.ml
+compiler_options.ml
+numerics.ml
+ops.ml
+schedulers.ml
+schedule_outcome.ml
+affine.ml
+ll_accum.ml
+ll_scope.ml
 c_syntax.ml
 c_identifiers.ml
 codegen_probes.ml
@@ -74,10 +83,10 @@ keyed: backend -- it decides which backend compiles, and the backend name is tha
   backend [read at codegen]
 
 keyed: numerics -- the numerics policy is consulted at codegen and by the autotune tile-shape choice, never in the lowered code (gh-ocannl-568)
-  bf16_arithmetic
-  fp16_arithmetic
-  narrow_compute_f32
-  tf32_matmuls
+  bf16_arithmetic [read at codegen]
+  fp16_arithmetic [read at codegen]
+  narrow_compute_f32 [read at codegen]
+  tf32_matmuls [read at codegen]
 
 keyed: pool -- it decides the worker pool timings execute on, and CPU crowns do not transfer across pools (gh-ocannl-530)
   cc_pool_core_class [read at codegen]
@@ -171,7 +180,7 @@ search-shaping -- it steers the search: how wide, how long, what is proposed, wh
   autotune_staffed_singles
   model_peak_flops
   model_peak_memory_bandwidth
-  strict_failure_classification
+  strict_failure_classification [read at codegen]
 
 search-shaping -- a wall-clock budget on the search (gh-ocannl-1409): it decides how many candidates are attempted before the search crowns its incumbent, never what a crowned schedule means or how fast it runs. The crown of a search it cut is stored marked as cut (Schedule_cache.entry's budget_cut), so only a call that also has a budget replays it -- an incomplete measurement set must not become every later call's answer, the rule that keeps a contended search out of the cache
   autotune_budget_seconds
@@ -240,7 +249,7 @@ execution-neutral -- debug artifacts and where they go: the files are written be
   clean_up_build_files_on_startup
   clean_up_log_files_on_startup
   force_clean_up_artifacts_on_startup
-  log_buffer_aliasing
+  log_buffer_aliasing [read at codegen]
   log_memory_budget
   output_dlls_in_build_directory [read at codegen]
   output_prec_in_ll_files [read at codegen]
@@ -277,13 +286,13 @@ execution-neutral -- a check that can refuse or report, but never changes what i
   autotune_strict_replay
   cc_backend_post_compile_timeout [read at codegen]
   cc_backend_verify_codesign [read at codegen]
-  check_half_prec_constants_cutoff
+  check_half_prec_constants_cutoff [read at codegen]
   debug_check_forward_root_owners
   debug_check_retired_solver_vars
-  debug_check_upload_arenas
+  debug_check_upload_arenas [read at codegen]
   device_init_deadline
   hip_scratch_validation [read at codegen]
-  legality_crosscheck
+  legality_crosscheck [read at codegen]
   max_shape_error_origins
   shape_error_full_sexp
   shape_substitution_cross_check
@@ -320,13 +329,14 @@ execution-neutral -- host-side execution mechanics: where buffers sit, how many 
   exit_stream_teardown_timeout
   fixed_state_for_init
   hip_printf_fifo_size [read at codegen]
-  multidev_num_devices
+  multidev_num_devices [read at codegen]
 
 execution-neutral -- memoization of toolchain probes: it changes how long resolving a setting takes, not what it resolves to -- and the resolved values are what the codegen tag records
   cc_backend_probe_cache [read at codegen]
 
 every scanned root meets its source-count floor: true
 no config key read at codegen is classified code-borne: true
+every library module that reads a config key is on exactly one of the codegen-stage and other-readers lists: true
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
   [scanner-refusal:7ef60392fda8fd93d0262d2b3a624244] Search_state_parts.enumerate_seeds
@@ -338,6 +348,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:b0486cb243a3c4067c1d7b335fd160c6] Low_level.optimize
   [scanner-refusal:55743888dd2a4a2234ee1d3f031ea47e] meets its source-count
   [scanner-refusal:5e2800ca22fd1c7629755f638e39e542] is classified code-borne
+  [scanner-refusal:7942d998670585396c4b974949bb64ee] codegen-stage and other-readers
 Catalogue-only: direct failures no control executes (reasons in `raw_catalogue_only`):
   [scanner-refusal:8109160f59717560ff5e6f7251a6a2b2] cache-key components no
 End of synthetic controls.

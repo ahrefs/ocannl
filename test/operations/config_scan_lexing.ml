@@ -933,7 +933,8 @@ let f x = match x with (Option.(Some _) [@attr fun _ -> settings.large_models]) 
 (* End-to-end diagnostic checks for B4: - test_config_consistency names the holding lazy binding
    when a process-lifetime read is missing; - both test_config_consistency and digest_completeness
    report an unresolved submodule under a known wrapper without advising the user to add that
-   wrapper to library_wrappers. *)
+   wrapper to library_wrappers; - digest_completeness names a key's reader that no list places
+   (gh-ocannl-3181). *)
 let diagnostic_tree ~consistency_src ~digest_src =
   let filler_keys =
     List.init 20 ~f:(fun i -> Printf.sprintf "`filler_%02d`" i) |> String.concat ~sep:", "
@@ -1027,7 +1028,9 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
         (String.is_substring digest_err
            ~substring:
              "unresolved submodule Short under known library wrapper Backends in Backends.Short.f"
-        && not (String.is_substring digest_err ~substring:"unknown library wrapper Backends")));
+        && not (String.is_substring digest_err ~substring:"unknown library wrapper Backends"));
+      Verdict.p "digest_completeness names a library module that reads a key and is on neither list"
+        (String.is_substring digest_err ~substring:"target.ml reads backend and is listed 0 times"));
   Manifest.with_tree (split_tuner_lazy_tree ~consistency_src) (fun root ->
       let _, _, split_err =
         Fresh_process.run ~cwd:root ~exe:consistency_exe

@@ -710,6 +710,7 @@ let raw_entries =
         "[scanner-refusal:b0486cb243a3c4067c1d7b335fd160c6] Low_level.optimize";
         "[scanner-refusal:55743888dd2a4a2234ee1d3f031ea47e] meets its source-count";
         "[scanner-refusal:5e2800ca22fd1c7629755f638e39e542] is classified code-borne";
+        "[scanner-refusal:7942d998670585396c4b974949bb64ee] codegen-stage and other-readers";
       ] );
     ( "env_var_deps.ml",
       [

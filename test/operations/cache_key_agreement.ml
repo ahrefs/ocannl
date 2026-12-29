@@ -368,10 +368,10 @@ let emitted_exemptions =
   ]
 
 (* Statically read in a codegen-stage module, in the classes the oracle covers, and NOT traced by a
-   cold, post-init [compile_probe] (resolved once by a module-level [lazy] or read only at device
-   init). Kept separate from [emitted_exemptions] so a key listed here fails immediately if
-   [compile_probe] ever starts reading it per compile instead of silently bypassing the dynamic flip
-   oracle. *)
+   cold, post-init [compile_probe] (resolved once by a module-level [lazy], read only at device
+   init, or read behind a setting that is off by default). Kept separate from [emitted_exemptions]
+   so a key listed here fails immediately if [compile_probe] ever starts reading it per compile
+   instead of silently bypassing the dynamic flip oracle. *)
 let codegen_not_traced =
   [
     ( "cc_backend_probe_cache",
@@ -404,6 +404,18 @@ let codegen_not_traced =
     ( "hip_printf_fifo_size",
       "read once at device initialization under debug_log_from_routines; sets the device printf \
        FIFO size without altering emitted source" );
+    ( "debug_check_upload_arenas",
+      "resolved once by the module-level lazy Backends.debug_check_upload_arenas; checks upload \
+       arena ownership without altering emitted source" );
+    ( "legality_crosscheck",
+      "resolved once by the module-level lazy Affine.crosscheck_enabled; compares two legality \
+       analyses and reports a divergence without altering emitted source" );
+    ( "log_buffer_aliasing",
+      "read only once buffer_aliasing has planned live spans, and buffer_aliasing is off by \
+       default; prints the candidates to stderr without altering emitted source" );
+    ( "multidev_num_devices",
+      "resolved once by the lazy in Schedulers.Multidev's num_devices; sets how many devices open \
+       without altering emitted source" );
   ]
 
 (* [~lower_only] stops the compile once the lowered code is canonicalized, before anything is
@@ -1252,8 +1264,8 @@ let () =
   List.iter emitted_exemptions ~f:(fun (key, why) -> printf "  %s -- %s\n" key why);
   printf
     "\n\
-     Keys read in a codegen-stage module that compile_probe does not trace (resolved once or at \
-     device init):\n";
+     Keys read in a codegen-stage module that compile_probe does not trace (resolved once, at \
+     device init, or behind a setting that is off):\n";
   List.iter codegen_not_traced ~f:(fun (key, why) -> printf "  %s -- %s\n" key why);
   printf "\nKeyed keys hashed only on some backends:\n";
   List.iter keyed_flips ~f:(fun (key, flip) ->

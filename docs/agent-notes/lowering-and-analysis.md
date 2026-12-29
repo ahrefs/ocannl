@@ -320,8 +320,11 @@ files.
   unchanged kernel (execution-neutral, placement-shaping, untimed-model), and fails a changed
   kernel under an unchanged key, and cross-checks `emitted_flips`/`emitted_exemptions`/
   `codegen_not_traced` statically against `Test_scan.Codegen_stage_modules.modules` (shared with
-  `digest_completeness`, gh-ocannl-2440) -- register any new post-lowering module (a new backend, or
-  anything reading configuration after lowering) in `test/support/codegen_stage_modules.ml` so a
+  `digest_completeness`, gh-ocannl-2440) -- `digest_completeness` fails until a library module that
+  reads a key is on exactly one of that list and `other_readers` beside it (gh-ocannl-3181), and the
+  choice is yours: put a module that renders, compiles or dispatches lowered code (a new backend) or
+  builds the cache identity in `modules` of `test/support/codegen_stage_modules.ml`, and a search
+  module, which only chooses schedules, in `other_readers`. A module in `modules` is read so that a
   `Code_borne` misclassification or a missing oracle row is caught, and a new codegen-stage read,
   including a GPU-only one, owes `emitted_flips` (or `emitted_exemptions`/`codegen_not_traced`) a
   row and fails on `cc` before merge. Every compile of the probe runs under `Ir.Kernel_code_cache.with_cold_caches`

@@ -164,6 +164,7 @@ ok: unqualified_settings_reads -- attribute payload on a pattern local open read
 test_config_consistency names the holding lazy in missing process-lifetime reads: true
 test_config_consistency reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
 digest_completeness reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
+digest_completeness names a library module that reads a key and is on neither list: true
 test_config_consistency traces a process-lifetime lazy through public Autotune.tune: true
 digest_completeness reaches the seeding through the tuner's instantiation in context/: true
 digest_completeness reports the seeding unreached once that instantiation is gone: true
