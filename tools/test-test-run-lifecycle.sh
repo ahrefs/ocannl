@@ -15,7 +15,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #lifecycle (65, 97, 40-47, 74, 122, 123, 124, 124a), #source (59-63, 66, 104), #hermetic (70).
+# Groups: #lifecycle (65, 97, 40-47, 74, 122, 123, 124, 124a, 131), #source (59-63, 66, 104), #hermetic (70).
 #
 # Legs:
 #  40-47. run/start lifecycle: completion, signals (a group TERM landing inside
@@ -41,6 +41,11 @@
 #      zombies. The ancestor must adopt zombies, and each keeper's start
 #      token must disappear before the ancestor can clean up. Skipping the
 #      fixture parent's wait for the launch keeper must retain that token.
+# 131. a launch waits for a live query and names it, records the source as it
+#      is after the wait, and is refused at once for a live run, at the bound
+#      for a query, and soon after a waited-for query dies leaving a holder. A
+#      TERM ends the wait with nothing launched. A query waits for a query, but
+#      `prepush`, its list made, refuses one instead of waiting.
 #  74. fork TERM is deferred until the parent owns its child pid and the child
 #      resets its handlers; no-mask and inherited-handler controls prove both.
 #  65. a `stop`, or a signal to the launcher alone, while the backends
@@ -944,7 +949,7 @@ EOF
     report 1 'lock: affected query became ready' "$(cat "$TMP/122-query.err")"; return
   fi
   query_holder=$(cat "$life_prefix.query-ready")
-  life_capture run --cap 30 ok
+  OCANNL_TOOL_QUERY_WAIT=0 life_capture run --cap 30 ok
   if [ "$life_rc" = 2 ] && grep -qF "affected query (pid $query_holder) holds this worktree's lock; wait for it" "$TMP/lifecycle.err" &&
      ! grep -qF "$completed" "$TMP/lifecycle.err" && ! grep -q 'stop ' "$TMP/lifecycle.err"; then
     report 0 'lock: affected query refusal names the query and says wait, never stop the completed run'
@@ -1061,8 +1066,13 @@ EOF
         ;;
       *) wait "$query_pid" ;;
     esac
-    life_capture run --cap 30 ok
-    if [ "$life_rc" = 2 ] && grep -q 'query .*holds this worktree' "$TMP/lifecycle.err"; then
+    # An exited query is refused under the default wait, without waiting.
+    case $mode in
+      live | query-token | cancel-*) OCANNL_TOOL_QUERY_WAIT=0 life_capture run --cap 30 ok ;;
+      *) life_capture run --cap 30 ok ;;
+    esac
+    if [ "$life_rc" = 2 ] && grep -q 'query .*holds this worktree' "$TMP/lifecycle.err" &&
+       ! grep -q 'waiting up to' "$TMP/lifecycle.err"; then
       report 0 "query recovery: $mode retained fd 9 blocks launch"
     else report 1 "query recovery: $mode retained fd 9 blocks launch"; fi
     cp "$owner" "$TMP/123-owner"
@@ -1174,6 +1184,177 @@ EOF
   life_check 0 'verdict: pass' 'recovered query permits immediate launch'
 }
 harness_leg_run '123: exited query retained fd 9 recovery authenticates every holder #lifecycle' leg_123
+
+# A launch and a live query (gh-ocannl-2681). The query is a stand-in under the
+# real `affected` entry point, holding the lock until released; with
+# QUERY_LEFTOVER it first leaves a child that outlives it holding fd 9. A
+# waiter is known to wait by its own notice, never by a delay.
+leg_131() {
+  local out=$TMP/131.out err=$TMP/131.err query_pid= query= waiter= timer= began before n
+  wait_query() { # start a query, its holder in $query
+    rm -f "$life_prefix.query-ready" "$life_prefix.query-release" "$life_prefix.leftover"
+    life affected >"$TMP/131-query.out" 2>"$TMP/131-query.err" &
+    query_pid=$!
+    await_fixture_ready "$life_prefix.query-ready" && query=$(cat "$life_prefix.query-ready") && return 0
+    kill -KILL "$query_pid" 2>/dev/null; wait "$query_pid" 2>/dev/null
+    report 1 'query wait: the query became ready' "$(cat "$TMP/131-query.err")"
+    return 1
+  }
+  wait_notice() { # the waiter's notice names the query
+    n=0
+    while ! grep -qF "waiting up to 600 s for the affected query (pid $query)" "$err"; do
+      n=$((n + 1))
+      [ "$n" -lt 100 ] && ! life_dead "$waiter" || return 1
+      sleep .1
+    done
+  }
+  # A launch that must be refused in the foreground: were it to wait instead,
+  # its holder goes in 10 s, so it runs and fails the leg rather than hang it.
+  refused_launch() { # HOLDER_RELEASE_FILE [LAUNCH...]
+    perl -e 'sleep 10; open my $f, ">", $ARGV[0]' "$1" &
+    timer=$!
+    shift
+    [ $# -gt 0 ] || set -- run --cap 30 ok
+    life_capture "$@"
+    kill -KILL "$timer" 2>/dev/null; wait "$timer" 2>/dev/null
+  }
+  wait_done() { harness_wait_child "$waiter" life_dead "query wait: $1 returns" 300; }
+  cat >"$life_root/tools/affected-tests.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
+  case $1 in --harnesses) exit 3 ;; *) exit 0 ;; esac
+fi
+case ${1:-} in
+  --for-prepush) echo @a/runtest-x; echo 'affected: verdict=ok' >&2; exit 0 ;;
+  --harnesses)
+    # Prepush asks this between its list and its launch: a query starts here.
+    bash tools/test-run.sh affected </dev/null >/dev/null 2>&1 &
+    while [ ! -e "$LIFECYCLE_PREFIX.query-ready" ]; do sleep .05; done
+    exit 0 ;;
+esac
+exec perl -e '
+  alarm 60;
+  if ($ENV{QUERY_LEFTOVER}) {
+    my $p = fork(); die $! unless defined $p;
+    if (!$p) {
+      alarm 60;
+      open my $l, ">", "$ARGV[0].leftover.tmp" or die $!; print $l "$$\n"; close $l;
+      rename "$ARGV[0].leftover.tmp", "$ARGV[0].leftover" or die $!;
+      while (1) { select undef, undef, undef, .05 }
+    }
+    while (!-e "$ARGV[0].leftover") { select undef, undef, undef, .02 }
+  }
+  open my $f, ">", "$ARGV[0].query-ready.tmp" or die $!; print $f "$$\n"; close $f;
+  rename "$ARGV[0].query-ready.tmp", "$ARGV[0].query-ready" or die $!;
+  while (!-e "$ARGV[0].query-release") { select undef, undef, undef, .05 }
+' "$LIFECYCLE_PREFIX"
+EOF
+
+  # A launch waits, then runs. The fixture becomes a checkout only while it
+  # waits, so a recorded head says the source was read after the wait.
+  wait_query || return
+  before=$(life paths run last)
+  life run --cap 30 ok >"$out" 2>"$err" &
+  waiter=$!
+  if wait_notice && [ ! -s "$out" ] && [ "$(life paths run last)" = "$before" ]; then
+    report 0 'query wait: a launch meeting a live query waits, naming it'
+  else report 1 'query wait: a launch meeting a live query waits, naming it' "$(cat "$out" "$err")"; fi
+  if command -v git >/dev/null 2>&1; then
+    { git -C "$life_root" init -q &&
+      git -C "$life_root" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+        commit -q --allow-empty -m during-the-wait; } >/dev/null 2>&1
+  fi
+  touch "$life_prefix.query-release"
+  wait_done 'the launch'
+  if [ "$harness_child_rc" = 0 ] && grep -q 'verdict: pass' "$out"; then
+    report 0 'query wait: the launch runs once the query ends'
+  else report 1 'query wait: the launch runs once the query ends' "exit $harness_child_rc; $(cat "$out" "$err")"; fi
+  wait "$query_pid"
+  if ! command -v git >/dev/null 2>&1; then
+    skip 'query wait: the recorded source is read after the wait' 'no git on PATH'
+  elif [ "$(cat "$(life paths run last)/head" 2>/dev/null)" = "$(git -C "$life_root" rev-parse HEAD)" ]; then
+    report 0 'query wait: the recorded source is read after the wait'
+  else report 1 'query wait: the recorded source is read after the wait'; fi
+  rm -rf "$life_root/.git"
+
+  # Past the bound: the refusal and its status, as for a run.
+  wait_query || return
+  OCANNL_TOOL_QUERY_WAIT=1 refused_launch "$life_prefix.query-release"
+  if [ "$life_rc" = 2 ] && grep -q 'waiting up to 1 s' "$TMP/lifecycle.err" &&
+     grep -q 'gave up after 1 s' "$TMP/lifecycle.err" &&
+     grep -qF "affected query (pid $query) holds this worktree's lock; wait for it" "$TMP/lifecycle.err"; then
+    report 0 'query wait: past its bound the launch is refused, exit 2'
+  else report 1 'query wait: past its bound the launch is refused, exit 2' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
+
+  # A signal ends the wait: nothing launched, no run directory left.
+  before=$(ls "$life_runs" | wc -l)
+  life run --cap 30 ok >"$out" 2>"$err" &
+  waiter=$!
+  wait_notice || report 1 'query wait: the launch to cancel waits' "$(cat "$err")"
+  # The launcher itself: `life` ran it in a subshell bash may or may not have replaced.
+  n=$(ps -axo pid=,ppid=,args= | awk -v w="$waiter" '($1 == w || $2 == w) && /test-run\.sh run --cap 30 ok/ { print $1 }' | tail -n 1)
+  kill -TERM "${n:-$waiter}"
+  wait_done 'the cancelled launch'
+  if [ "$harness_child_rc" = 143 ] && grep -q 'nothing was launched' "$err" &&
+     [ "$(ls "$life_runs" | wc -l)" = "$before" ]; then
+    report 0 'query wait: a TERM ends the wait with nothing launched (exit 143)'
+  else report 1 'query wait: a TERM ends the wait with nothing launched (exit 143)' "exit $harness_child_rc; $(cat "$err")"; fi
+
+  # A second query waits as a launch does.
+  life affected >"$out" 2>"$err" &
+  waiter=$!
+  if wait_notice; then report 0 'query wait: a query waits for a query'
+  else report 1 'query wait: a query waits for a query' "$(cat "$err")"; fi
+  touch "$life_prefix.query-release"
+  wait_done 'the second query'
+  [ "$harness_child_rc" = 0 ] || report 1 'query wait: the second query runs' "exit $harness_child_rc; $(cat "$err")"
+  wait "$query_pid"
+
+  # The query dies under the waiter, a leftover still holding the lock.
+  QUERY_LEFTOVER=1 wait_query || return
+  ps_token "$(cat "$life_prefix.leftover")" >"$life_prefix.leftover-token"
+  life run --cap 30 ok >"$out" 2>"$err" &
+  waiter=$!
+  wait_notice || report 1 'query wait: the launch waits for the query to be killed' "$(cat "$err")"
+  kill -KILL "$query"
+  began=$SECONDS
+  wait_done 'the launch whose query died'
+  if [ "$harness_child_rc" = 2 ] && [ $((SECONDS - began)) -lt 30 ] && grep -q recover-query "$err" &&
+     ! life_dead "$(cat "$life_prefix.leftover")"; then
+    report 0 'query wait: a query killed under the waiter ends the wait, its leftover refused'
+  else report 1 'query wait: a query killed under the waiter ends the wait, its leftover refused' "exit $harness_child_rc after $((SECONDS - began)) s; $(cat "$err")"; fi
+  harness_kill_recorded "$life_prefix.leftover" "$life_prefix.leftover-token"
+  life_await_dead "$(cat "$life_prefix.leftover")"
+  wait "$query_pid"
+
+  # A query that begins once prepush has its list: refused, not waited for.
+  rm -f "$life_prefix.query-ready" "$life_prefix.query-release"
+  echo TESTS_MAX=9 >"$life_root/tools/merge-build-check.sh"
+  refused_launch "$life_prefix.query-release" prepush --since base
+  query=$(cat "$life_prefix.query-ready" 2>/dev/null)
+  if [ "$life_rc" = 2 ] && grep -qF "affected query (pid $query) holds this worktree's lock" "$TMP/lifecycle.err" &&
+     ! grep -q 'waiting up to' "$TMP/lifecycle.err"; then
+    report 0 'query wait: prepush does not wait once its list is made'
+  else report 1 'query wait: prepush does not wait once its list is made' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
+  touch "$life_prefix.query-release"
+  [ -z "$query" ] || life_await_dead "$query"
+  unlink "$life_root/tools/merge-build-check.sh"
+
+  # Negative control: a live run is refused at once, under the default bound.
+  rm -f "$life_prefix.ready" "$life_prefix.release"
+  life run --cap 60 hold >"$out" 2>"$err" &
+  waiter=$!
+  await_fixture_ready "$life_prefix.ready" || report 1 'query wait: the held run became ready' "$(cat "$err")"
+  refused_launch "$life_prefix.release"
+  if [ "$life_rc" = 2 ] && grep -q 'another test-run is active' "$TMP/lifecycle.err" &&
+     ! grep -q 'waiting up to' "$TMP/lifecycle.err" && ! life_dead "$waiter"; then
+    report 0 'negative control: a live run is refused, not waited for'
+  else report 1 'negative control: a live run is refused, not waited for' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
+  touch "$life_prefix.release"
+  wait_done 'the held run'
+  unlink "$life_root/tools/affected-tests.sh"
+}
+harness_leg_run '131: a launch waits for a live query and refuses a run #lifecycle' leg_131
 
 # Fixed literal seams in a subject copy pause the keeper after successful flock
 # and publish the retry yield. Unknown source shapes fail setup. No real dune,

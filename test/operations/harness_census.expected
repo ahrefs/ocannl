@@ -799,6 +799,7 @@ tools/test-test-run-lifecycle.sh	tools/fleet-worker-candidates.sh
 tools/test-test-run-lifecycle.sh	tools/gpu-tokens.sh
 tools/test-test-run-lifecycle.sh	tools/kernel-window.sh
 tools/test-test-run-lifecycle.sh	tools/lab-map.sh
+tools/test-test-run-lifecycle.sh	tools/merge-build-check.sh
 tools/test-test-run-lifecycle.sh	tools/opam-env.sh
 tools/test-test-run-lifecycle.sh	tools/per-test-cap.sh
 tools/test-test-run-lifecycle.sh	tools/prepush-rewrite.sh

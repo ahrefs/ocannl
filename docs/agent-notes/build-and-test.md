@@ -2288,6 +2288,18 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - Lock refusals distinguish runs from queries (gh-ocannl-2207): `take_lock` and
   `hold_query_lock` publish the owner while acquiring fd 9; a query records its verb
   and diagnostic pid, so a refused launch says to wait rather than stop the last run.
+  **A launch that meets a live query waits for it** (gh-ocannl-2681): `acquire_lock`, which
+  both go through, names the query on stderr and retries each second, for
+  `OCANNL_TOOL_QUERY_WAIT` seconds in all (600; 0 never waits), then refuses with exit 2.
+  A query waits for a query the same way, so `prepush` can start beside one; past its first
+  `affected` it no longer waits, since its list would describe an older tree than the run.
+  A run is refused at once, since a second batch is usually a mistake; so is a query that
+  has died with a leftover holding the lock, at the launch or during the wait, because
+  only `recover-query` or that leftover's exit ends it. A signal ends the wait with
+  nothing launched, and `head`/`dirty` are read once the lock is held. The wait is outside
+  `--cap`, but inside `elapsed` and inside any slot or shell-tool limit around the launch.
+  Lifecycle leg 131 pins these. The lock is this script's: a `dune` run by hand, or a
+  harness building in the checkout, is excluded by dune's own `_build` lock alone.
   A run with an `exit` verdict can still have inherited lock holders; its refusal
   reports that verdict and safe `stop` recovery. Lifecycle leg 122 pins both refusal
   forms and immediate relaunch after exits 1 and 65; neither failure alone reproduced

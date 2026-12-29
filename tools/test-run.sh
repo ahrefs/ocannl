@@ -490,7 +490,16 @@
 # One run at a time per worktree, enforced with an flock: a second `run`/`start`/`repeat`
 # refuses loudly, naming the run or query holding it, instead of queueing behind dune's
 # own lock -- "I lost track of a run so I started another" is exactly the spiral
-# this script exists to prevent. Wait for a query; `stop` a truly stale run.
+# this script exists to prevent. `stop` a truly stale run.
+# A live QUERY holding the lock (`affected`, `aliases`) is waited for instead
+# (gh-ocannl-2681), by a launch and by another query (`prepush` waits in its
+# first `affected` only: its list would go stale in a later wait). The query
+# is named on stderr, and after OCANNL_TOOL_QUERY_WAIT seconds (default 600; 0
+# waits for none) the launch is refused as it is for a run, exit 2. The wait is
+# outside the run's cap. A query that is gone while a leftover of it holds the
+# lock is refused at once: `recover-query`. Not covered: a dune started by hand
+# (its own `_build` lock answers), and `list`, which shows a waiting launch as
+# dead until it publishes (`status last` says `queued:`).
 # A run with a published verdict can still have descendants holding fd 9;
 # its refusal reports that verdict and says stopping that run is safe.
 # The lock, its owner pointer and the `last` pointer live under the runs
@@ -2023,6 +2032,17 @@ sub acquire_query_lock {
   # The keeper may have finished during the identity read above.
   return flock($fd, $flags);
 }
+# The live query OWNER names, as "VERB PID", else "". The three-field record a
+# query publishes before its proof has no token yet: its pid alone answers.
+sub live_query {
+  open my $o, "<", $_[0] or return "";
+  my $r = <$o> // ""; close $o; chomp $r;
+  my ($kind, $verb, $q, $qt) = split /\t/, $r;
+  return "" unless defined $q && $kind eq "query" && $q =~ /\A[1-9][0-9]*\z/;
+  my $now = census_token($q);
+  return "" unless length $now && !census_zombie($q) && (!defined $qt || $now eq $qt);
+  return "$verb $q";
+}
 sub lock_census {
   my ($lock, $bound, @skip) = @_;
   my @st = stat($lock) or return ();
@@ -2548,8 +2568,8 @@ supervisor_perl=$lock_census_perl'
   $finish->($code_of->($st));
 '
 
-# Take the per-worktree lock on fd 9, non-blocking. perl takes it and exits;
-# the lock lives on the open file DESCRIPTION, which every process of the
+# Take the per-worktree lock on fd 9 and name its owner. perl takes it and
+# exits; the lock lives on the open file DESCRIPTION, which every process of the
 # run inherits through fd 9 -- released by the kernel when the last holder
 # closes: the supervisor's exit in the common case, otherwise the exit of the
 # last descendant dune left behind, with nothing to reclaim after a crash
@@ -2563,24 +2583,70 @@ supervisor_perl=$lock_census_perl'
 # this very launcher, and a launcher stalled anywhere after acquisition is
 # reachable through `stop <run>` on the owner it published. That is why
 # new_run creates the run directory BEFORE the lock is taken: the directory
-# is the pointer's target. Exit codes: 1 lock busy, 2 pointer unwritable.
+# is the pointer's target.
+#
+# A lock held by a live QUERY is waited for (gh-ocannl-2681), up to
+# OCANNL_TOOL_QUERY_WAIT seconds in all: a query ends by itself, soon. A lock
+# held by a run is not, and neither is one whose query is gone: that holder is
+# a leftover, which no wait is known to end (see recover-query). fd 9 is closed
+# between attempts, since where the census lists openers (lock_census), a
+# waiter would read as a holder. Each pause is short because bash runs the
+# launcher's traps only between commands; a launch signalled here has launched
+# nothing, so it ends rather than deferring the signal (4).
+# Status: 0 held, 1 busy, 2 pointer unwritable, 4 cancelled.
+acquire_lock() { # <owner record>
+  local bound=${OCANNL_TOOL_QUERY_WAIT:-600} begun= left holder told= rc
+  case $bound in '' | *[!0-9]*) bound=600 ;; *) bound=$((10#$bound)) ;; esac
+  while :; do
+    exec 9>>"$LOCK" || die "cannot open lock file $LOCK"
+    # The pointer is written aside and renamed into place: a reader refused by
+    # the lock in the same instant sees the previous owner or this one, never
+    # a truncated or half-written path that would send it to `last` instead
+    # of the actual holder. The query is looked for on both sides of the
+    # attempt: one that ended during it leaves a lock worth another attempt,
+    # and one that began during it is a query all the same.
+    holder=$(perl -e "$lock_census_perl"'
+      my $before = live_query($ARGV[0]);
+      unless (acquire_query_lock(\*STDIN, $ARGV[0])) {
+        my $live = live_query($ARGV[0]) || $before or exit 1;
+        print $live;
+        exit 3;
+      }
+      my $tmp = "$ARGV[0].tmp.$$";
+      open(my $fh, ">", $tmp) or exit 2;
+      print $fh "$ARGV[1]\n" or exit 2;
+      close $fh or exit 2;
+      rename($tmp, $ARGV[0]) or do { unlink $tmp; exit 2 };
+      exit 0;
+    ' "$OWNER" "$1" <&9)
+    rc=$?
+    [ "$rc" = 3 ] || return "$rc"
+    exec 9>&-
+    # One reading of the whole-second clock, first taken with a query in sight:
+    # a second's turn between two would cost a short bound its only pause.
+    left=$SECONDS begun=${begun:-$left} left=$((bound - left + begun))
+    if [ "$left" -le 0 ]; then
+      [ -z "$told" ] || echo "test-run: gave up after ${bound} s" >&2
+      return 1
+    fi
+    if [ "$holder" != "$told" ]; then
+      echo "test-run: waiting up to $left s for the ${holder% *} query (pid ${holder##* }) that holds this worktree's lock" >&2
+      told=$holder
+    fi
+    sleep 1
+    [ -z "${cancelled:-}" ] || return 4
+  done
+}
+
 take_lock() {
-  exec 9>>"$LOCK" || die "cannot open lock file $LOCK"
-  # The pointer is written aside and renamed into place: a reader refused by
-  # the lock in the same instant sees the previous owner or this run, never
-  # a truncated or half-written path that would send it to `last` instead
-  # of the actual holder.
-  perl -e "$lock_census_perl"'
-    exit 1 unless acquire_query_lock(\*STDIN, $ARGV[0]);
-    my $tmp = "$ARGV[0].tmp.$$";
-    open(my $fh, ">", $tmp) or exit 2;
-    print $fh "$ARGV[1]\n" or exit 2;
-    close $fh or exit 2;
-    rename($tmp, $ARGV[0]) or do { unlink $tmp; exit 2 };
-    exit 0;
-  ' "$OWNER" "$run_dir" <&9
+  acquire_lock "$run_dir"
   case $? in
     0) ;;
+    4)
+      rm -rf "$run_dir"
+      echo "test-run: cancelled while waiting for a query; nothing was launched" >&2
+      case $cancelled in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
+      ;;
     2)
       rm -rf "$run_dir"
       die "cannot record the lock owner pointer at $OWNER (state directory not writable?)"
@@ -2617,6 +2683,8 @@ take_lock() {
       exit 2
       ;;
   esac
+  # After the wait above, which an edit or a commit may have crossed.
+  record_checkout || { rm -rf "$run_dir"; die "cannot record the source in $run_dir"; }
 }
 
 # The revision a run tests, as a launch-time fact (gh-ocannl-992): `head` holds
@@ -3222,7 +3290,6 @@ new_run() {
     printf '%s\n' "$PWD" >"$run_dir/wt" &&
     printf '%s\n' "$RUNS" >"$run_dir/runs" &&
     { perl -e "$proc_table_perl" chain 2>/dev/null || :; } >"$run_dir/launchers" &&
-    record_checkout &&
     { [ -z "${pp_scope:-}" ] || printf '%s\n' "$pp_scope" >"$run_dir/prepush-scope"; } &&
     { [ -z "${pp_scans:-}" ] || printf '%s\n' "$pp_scans" >"$run_dir/prepush-scans"; } &&
     if explicit_diff_command "$@"; then
@@ -4838,15 +4905,7 @@ hold_query_lock() {
   fi
   query_state_for ""
   mkdir -p "$RUNS" || die "cannot create $RUNS"
-  exec 9>>"$LOCK" || die "cannot open lock file $LOCK"
-  perl -e "$lock_census_perl"'
-    exit 3 unless acquire_query_lock(\*STDIN, $ARGV[0]);
-    my $tmp = "$ARGV[0].tmp.$$";
-    open(my $fh, ">", $tmp) or exit 2;
-    print $fh "query\t$ARGV[1]\t$ARGV[2]\n" or exit 2;
-    close $fh or exit 2;
-    rename($tmp, $ARGV[0]) or do { unlink $tmp; exit 2 };
-  ' "$OWNER" "$sub" "$$" <&9
+  acquire_lock "query"$'\t'"$sub"$'\t'"$$"
   case $? in
     0) ;;
     2) die "cannot record the query lock owner pointer at $OWNER" ;;
