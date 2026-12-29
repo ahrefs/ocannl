@@ -855,6 +855,140 @@ let number_guard_free_param =
       fun x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
           (fun () -> __ocannl_body x)
+let bits_initializer =
+  let open! TDSL.O in
+    fun ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["bits_initializer"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let bits_initializer_open =
+  let open! TDSL.O in
+    fun ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let open Int64 in
+                             [%ocaml.error
+                               "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["bits_initializer_open"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_open" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let bits_initializer_let =
+  let open! TDSL.O in
+    fun ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let b = bits in
+                           ();
+                           [%ocaml.error
+                             "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["bits_initializer_let"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_let" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let bits_initializer_if =
+  let open! TDSL.O in
+    fun ~flag ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (if flag
+                           then
+                             [%ocaml.error
+                               "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]
+                           else
+                             [%ocaml.error
+                               "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["bits_initializer_if"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_if" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let bits_initializer_match =
+  let open! TDSL.O in
+    fun ~opt ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (match opt with
+                           | Some b ->
+                               [%ocaml.error
+                                 "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]
+                           | None ->
+                               [%ocaml.error
+                                 "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["bits_initializer_match"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_match" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let bits_initializer_try =
+  let open! TDSL.O in
+    fun ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (try
+                             [%ocaml.error
+                               "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]
+                           with
+                           | _ ->
+                               [%ocaml.error
+                                 "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["bits_initializer_try"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_try" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let bits_initializer_local =
+  let open! TDSL.O in
+    fun ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let module M = Int64 in
+                             let exception E  in
+                               [%ocaml.error
+                                 "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["bits_initializer_local"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_local" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
 let binding_label_after_unit =
   let open! TDSL.O in
     [%ocaml.error

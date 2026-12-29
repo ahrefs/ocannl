@@ -287,6 +287,36 @@ let%op number_guard_free_param () x =
   let n = [%oc 3] in
   ({ w = !..(match Some 2 with Some m when n > 0 -> m | _ -> 1) } * x) + !..n
 
+(* gh-ocannl-3172: raw bits are a tensor, not an initializer, in every position the initializer
+   returns. *)
+let%op bits_initializer ~bits () x = { w = !%Int64.(bits + bits) } * x
+let%op bits_initializer_open ~bits () x = { w = Int64.(!%(bits + bits)) } * x
+
+let%op bits_initializer_let ~bits () x =
+  {
+    w =
+      (let b = bits in
+       ();
+       !%Int64.(b + b));
+  }
+  * x
+
+let%op bits_initializer_if ~flag ~bits () x = { w = (if flag then !%bits else !%1L) } * x
+
+let%op bits_initializer_match ~opt ~bits () x =
+  { w = (match opt with Some b -> !%b | None -> !%bits) } * x
+
+let%op bits_initializer_try ~bits () x = { w = (try !%bits with _ -> !%1L) } * x
+
+let%op bits_initializer_local ~bits () x =
+  {
+    w =
+      (let module M = Int64 in
+       let exception E in
+       !%M.(bits + bits));
+  }
+  * x
+
 (* gh-ocannl-2802: the result's label is fixed at [()], so a [~binding_label] after it is refused
    rather than read as an ordinary parameter. *)
 let%op binding_label_after_unit () ~binding_label x = relu x
