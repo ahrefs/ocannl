@@ -32,16 +32,27 @@
 #     --run cc m4-max /path/to/cc.verdict-records \
 #     --run metal m4-max /path/to/metal.verdict-records
 #
-# `--summary PATH` writes a compact machine-readable TSV summary (schema 1)
+# `--summary PATH` writes a compact machine-readable TSV summary (schema 2)
 # beside the human-readable report on stdout for `tools/sweep-streaks.sh`:
-#   schema<TAB>1
+#   schema<TAB>2
 #   kind<TAB>skip-coverage
 #   dimension<TAB>backend|environment<TAB>status<TAB>result<TAB>completed<TAB>known<TAB>findings_count
+#   member<TAB>backend|environment<TAB>name<TAB>completed|missing
 #   finding<TAB>backend|environment<TAB>FAIL|POTENTIAL<TAB>executable<TAB>claim
+#   skipped-total<TAB>distinct_claims
+#   skipped<TAB>backend|environment|both<TAB>executable<TAB>claim
 #   evaluated-total<TAB>distinct_claims<TAB>total_evaluations
 #   evaluated<TAB>executable<TAB>claim<TAB>count
 # `evaluated` rows record per-claim `OCANNL_TOOL_VERDICT_EVALUATED` counts across
 # all supplied per-action verdict record files (sorted by executable and claim).
+# `member` and `skipped` rows let sweep-streaks.sh judge the parts of a split
+# sweep together (gh-ocannl-3145), as this script would have judged all their runs at
+# once. A `member` row names each required backend or box; a box that ran without
+# being required (undeclared or unswept) has none. A `skipped` row names each claim that
+# every supplied run skipped, also where too few runs completed to list findings:
+# `backend` when every run's record is backend-scoped, `environment` when some
+# run's record is environment-scoped, `both` when both hold.
+# Schema 1 had neither kind of row.
 # The summary is staged in the target directory and published by atomic rename
 # only after input validation and stdout reporting succeed; failing to write it
 # exits 2.
@@ -190,6 +201,22 @@ for ((i = 0; i < ${#run_backends[@]}; i++)); do
   [ -r "$records" ] || die "cannot read $backend records $records"
 done
 
+# The summary's `member` rows of one dimension.
+member_rows() {
+  local dimension=$1 name state
+  local required=("${known[@]}") ran=("${run_backends[@]:-}")
+  if [ "$dimension" = environment ]; then
+    [ ${#known_boxes[@]} -gt 0 ] || return 0
+    required=("${known_boxes[@]}")
+    ran=("${run_boxes[@]:-}")
+  fi
+  for name in "${required[@]}"; do
+    state=missing
+    ! contains "$name" "${ran[@]}" || state=completed
+    printf 'member\t%s\t%s\t%s\n' "$dimension" "$name" "$state" || return
+  done
+}
+
 # macOS's Bash 3.2 treats an empty [@] expansion as unbound under nounset even
 # after [a=()]. Handle it before ANY expansion of run_backends or run_records.
 if [ ${#run_backends[@]} -eq 0 ]; then
@@ -214,9 +241,15 @@ if [ ${#run_backends[@]} -eq 0 ]; then
     env_status=insufficient
     [ ${#known_boxes[@]} -eq 0 ] && env_status=unavailable
     begin_summary_stage
-    printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t%d\t0\ndimension\tenvironment\t%s\tNOT_AGGREGATED\t0\t%d\t0\nevaluated-total\t0\t0\n' \
-      "${#known[@]}" "$env_status" "${#known_boxes[@]}" >"$summary_stage" ||
-      die "cannot write summary $summary_path"
+    {
+      printf 'schema\t2\nkind\tskip-coverage\ndimension\tbackend\tinsufficient\tNOT_AGGREGATED\t0\t%d\t0\n' \
+        "${#known[@]}" &&
+        member_rows backend &&
+        printf 'dimension\tenvironment\t%s\tNOT_AGGREGATED\t0\t%d\t0\n' \
+          "$env_status" "${#known_boxes[@]}" &&
+        member_rows environment &&
+        printf 'skipped-total\t0\nevaluated-total\t0\t0\n'
+    } >"$summary_stage" || die "cannot write summary $summary_path"
     commit_summary_stage
   fi
   exit 0
@@ -235,7 +268,6 @@ done
 completed_boxes=()
 missing_boxes=()
 undeclared_boxes=()
-environment_records=()
 if [ ${#known_boxes[@]} -gt 0 ]; then
   for box in "${known_boxes[@]}"; do
     if contains "$box" "${run_boxes[@]}"; then
@@ -244,10 +276,6 @@ if [ ${#known_boxes[@]} -gt 0 ]; then
       missing_boxes+=("$box")
     fi
   done
-  # Every run is environment evidence, declared box or not: an execution on an
-  # undeclared box (tuf beside minix for hip) proves the claim is reachable.
-  # Only completeness is judged against the declaration.
-  environment_records=("${run_records[@]}")
   for box in "${run_boxes[@]}"; do
     contains "$box" "${known_boxes[@]}" && continue
     [ ${#unswept_boxes[@]} -gt 0 ] && contains "$box" "${unswept_boxes[@]}" && continue
@@ -349,21 +377,20 @@ intersect_claims() {
 # still require backend-scoped records in every run. Environment ownership,
 # however, is established by an environment record in ANY run; once owned,
 # either ordinary scope means that run did not execute the claim.
+# Every run is environment evidence, declared box or not: an execution on an
+# undeclared box (tuf beside minix for hip) proves the claim is reachable.
+# Only completeness is judged against the declaration.
 intersect_claims backend "$tmp/common-backend" "${run_records[@]}"
-if [ ${#environment_records[@]} -gt 0 ]; then
-  : >"$tmp/environment-owned-unsorted"
-  for records in "${environment_records[@]}"; do
-    extract_claims environment "$records" >>"$tmp/environment-owned-unsorted" ||
-      die "cannot extract compatible skip records from $records"
-  done
-  LC_ALL=C sort -u "$tmp/environment-owned-unsorted" >"$tmp/environment-owned" ||
-    die "cannot collect environment-owned claims"
-  intersect_claims sweep "$tmp/common-sweep" "${environment_records[@]}"
-  LC_ALL=C comm -12 "$tmp/environment-owned" "$tmp/common-sweep" \
-    >"$tmp/common-environment" || die "cannot select environment-owned skip records"
-else
-  : >"$tmp/common-environment"
-fi
+intersect_claims sweep "$tmp/common-sweep" "${run_records[@]}"
+: >"$tmp/environment-owned-unsorted"
+for records in "${run_records[@]}"; do
+  extract_claims environment "$records" >>"$tmp/environment-owned-unsorted" ||
+    die "cannot extract compatible skip records from $records"
+done
+LC_ALL=C sort -u "$tmp/environment-owned-unsorted" >"$tmp/environment-owned" ||
+  die "cannot collect environment-owned claims"
+LC_ALL=C comm -12 "$tmp/environment-owned" "$tmp/common-sweep" \
+  >"$tmp/common-environment" || die "cannot select environment-owned skip records"
 
 failed=0
 b_sum_status=
@@ -525,20 +552,33 @@ if [ -n "$summary_path" ]; then
       "$tmp/evaluated-counts"
   ) || die "cannot total evaluated claim counts"
 
+  skipped_distinct=$(wc -l <"$tmp/common-sweep" | tr -d ' ') || die "cannot count skipped claims"
+
   begin_summary_stage
   {
-    printf 'schema\t1\nkind\tskip-coverage\ndimension\tbackend\t%s\t%s\t%d\t%d\t%d\n' \
+    printf 'schema\t2\nkind\tskip-coverage\ndimension\tbackend\t%s\t%s\t%d\t%d\t%d\n' \
       "$b_sum_status" "$b_sum_result" "${#completed_backends[@]}" "${#known[@]}" "$b_sum_count" &&
+      member_rows backend &&
       if [ "$b_sum_count" -gt 0 ]; then
         awk -v v="$b_sum_result" 'BEGIN { FS = "\t" } { printf "finding\tbackend\t%s\t%s\t%s\n", v, $1, $2 }' \
           "$tmp/common-backend"
       fi &&
       printf 'dimension\tenvironment\t%s\t%s\t%d\t%d\t%d\n' \
         "$e_sum_status" "$e_sum_result" "$e_sum_completed" "$e_sum_known" "$e_sum_count" &&
+      member_rows environment &&
       if [ "$e_sum_count" -gt 0 ]; then
         awk -v v="$e_sum_result" 'BEGIN { FS = "\t" } { printf "finding\tenvironment\t%s\t%s\t%s\n", v, $1, $2 }' \
           "$tmp/common-environment"
       fi &&
+      printf 'skipped-total\t%d\n' "$skipped_distinct" &&
+      awk '
+        FILENAME == ARGV[1] { backend[$0]; next }
+        FILENAME == ARGV[2] { environment[$0]; next }
+        {
+          scope = !($0 in backend) ? "environment" : ($0 in environment) ? "both" : "backend"
+          print "skipped\t" scope "\t" $0
+        }
+      ' "$tmp/common-backend" "$tmp/common-environment" "$tmp/common-sweep" &&
       printf 'evaluated-total\t%d\t%d\n' "$eval_distinct" "$eval_total" &&
       if [ "$eval_distinct" -gt 0 ]; then
         awk 'BEGIN { FS = "\t" } { printf "evaluated\t%s\t%s\t%s\n", $1, $2, $3 }' \

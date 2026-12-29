@@ -505,7 +505,7 @@ grep -qxF 'STREAK: unit at 100% bypass (2 consecutive sweeps): m4-max/metal (2 o
 grep -qxF 'STREAK: UNVERIFIED bypassed claim (2 consecutive sweeps): autotune_timing_modes.exe: frozen claim (mode a) (m4-max/cc 1 of 1, m4-max/metal 1 of 1)' <<<"$frozen_out"
 
 # Machine-readable TSV summaries (gh-ocannl-2553): both aggregators emit
-# schema-1 TSV sidecars via --summary (including 0%-bypass checked claims in
+# TSV sidecars via --summary (including 0%-bypass checked claims in
 # bypass-rates.tsv), sweep-streaks.sh prefers .tsv over .txt without falling
 # back on corrupted .tsv, and distinguishes cached-unreached claims from
 # 0%-bypass checked ones.
@@ -544,7 +544,7 @@ rc=0
   >"$tmp/streaks/tsv/skip-pass-box.txt"
 "$aggregate" --summary "$tmp/streaks/tsv/skip-zero.tsv" \
   --known cc --known metal >"$tmp/streaks/tsv/skip-zero.txt"
-grep -qxF "$(printf 'schema\t1')" "$tmp/streaks/tsv/skip-fail-1.tsv"
+grep -qxF "$(printf 'schema\t2')" "$tmp/streaks/tsv/skip-fail-1.tsv"
 grep -qxF "$(printf 'kind\tskip-coverage')" "$tmp/streaks/tsv/skip-fail-1.tsv"
 grep -qxF "$(printf 'dimension\tbackend\tcomplete\tFAIL\t2\t2\t1')" "$tmp/streaks/tsv/skip-fail-1.tsv"
 grep -qxF "$(printf 'finding\tbackend\tFAIL\tverdict_skip_probe.exe\tcommon unevaluated claim')" "$tmp/streaks/tsv/skip-fail-1.tsv"
@@ -748,6 +748,115 @@ part_rc=0
 parts_three=$("$streaks" --logs-dir "$part_dir") || part_rc=$?
 [ "$part_rc" -eq 1 ]
 grep -qxF 'result: ALERT -- 4 streak(s) reached 3 consecutive sweeps' <<<"$parts_three"
+
+# The parts of a split sweep are judged together (gh-ocannl-3145): each part below
+# completes one of two backends on one of two boxes, so neither its backend nor
+# its box matrix is complete, and it lists no finding of its own.
+split_dir=$tmp/streaks/split
+mkdir "$split_dir"
+records_of "$verdict_probe" "$split_dir/cc-as-backend.records" cc environment-as-backend
+records_of "$verdict_probe" "$split_dir/metal-pass.records" metal execute-all
+split_part() { # name commit-number aggregate-args...
+  local out=$split_dir/$1.tsv commit=$2 part_rc=0
+  shift 2
+  "$aggregate" --summary "$out" --known cc --known metal --known-box m4-max --known-box minix \
+    "$@" >/dev/null || part_rc=$?
+  [ "$part_rc" -le 1 ]
+  printf 'commit\t%040x\n' "$commit" >>"$out"
+}
+# A summary as written before gh-ocannl-3145.
+without_names() { # name
+  awk -F '\t' '
+    $1 == "schema" { print "schema\t1"; next }
+    $1 != "member" && $1 != "skipped-total" && $1 != "skipped"
+  ' "$split_dir/$1.tsv" >"$split_dir/$1-old.tsv"
+}
+split_streaks() { # min-streak name...
+  local min=$1 name args=()
+  shift
+  for name in "$@"; do args+=(--skip-report "$split_dir/$name.tsv"); done
+  split_rc=0
+  split_out=$("$streaks" --min-streak "$min" "${args[@]}") || split_rc=$?
+}
+expect_split_alert() { # length
+  [ "$split_rc" -eq 1 ]
+  [ "$(grep '^STREAK:' <<<"$split_out")" = "STREAK: skipped on every box ($1 consecutive sweeps): verdict_skip_probe.exe: common environment-gated claim
+STREAK: skipped on every known backend ($1 consecutive sweeps): verdict_skip_probe.exe: common unevaluated claim" ]
+}
+expect_split_clear() {
+  [ "$split_rc" -eq 0 ]
+  grep -q '^result: CLEAR FOR SKIP REPORTS ONLY -- ' <<<"$split_out"
+}
+cc_skip=(--run cc m4-max "$tmp/streaks/cc-skip.records")
+metal_skip=(--run metal minix "$tmp/streaks/metal-skip.records")
+for i in 1 2 3; do
+  split_part "whole-$i" "$i" "${cc_skip[@]}" "${metal_skip[@]}"
+  split_part "cc-$i" "$i" "${cc_skip[@]}"
+  split_part "metal-$i" "$i" "${metal_skip[@]}"
+  for name in whole cc metal; do without_names "$name-$i"; done
+done
+for row in 'member\tbackend\tcc\tcompleted' 'member\tbackend\tmetal\tmissing' \
+  'member\tenvironment\tm4-max\tcompleted' 'member\tenvironment\tminix\tmissing' \
+  'skipped-total\t2' \
+  'skipped\tbackend\tverdict_skip_probe.exe\tcommon unevaluated claim' \
+  'skipped\tenvironment\tverdict_skip_probe.exe\tcommon environment-gated claim'; do
+  grep -qxF "$(printf "$row")" "$split_dir/cc-1.tsv"
+done
+absent '^finding' "$split_dir/cc-1.tsv"
+
+# A full set of parts advances the streaks as the same runs in one sweep do.
+split_streaks 3 whole-1 whole-2 whole-3
+expect_split_alert 3
+split_streaks 3 cc-1 metal-1 metal-2 cc-2 cc-3 metal-3
+expect_split_alert 3
+# With a part missing it does not, and neither does a second part over the same
+# backend and box: the names decide, not the number of parts.
+split_streaks 3 cc-1 metal-1 cc-2 metal-2 cc-3
+expect_split_clear
+cp "$split_dir/cc-3.tsv" "$split_dir/cc-3-again.tsv"
+split_streaks 3 cc-1 metal-1 cc-2 metal-2 cc-3 cc-3-again
+expect_split_clear
+# A sweep with a missing part is inconclusive: it neither adds nor clears.
+split_streaks 2 whole-1 cc-2 whole-3
+expect_split_alert 2
+# A part that evaluated the claims clears them, whichever part it is.
+split_part metal-pass-2 2 --run metal minix "$split_dir/metal-pass.records"
+split_streaks 2 whole-1 cc-2 metal-pass-2 whole-3
+expect_split_clear
+split_streaks 2 whole-1 metal-pass-2 cc-2 whole-3
+expect_split_clear
+# A box claim is environment-scoped in one part's record and backend-scoped in
+# the other's. One such record is enough across parts, as it is across runs.
+split_part cc-as-backend-2 2 --run cc m4-max "$split_dir/cc-as-backend.records"
+split_streaks 2 whole-1 cc-as-backend-2 metal-2
+expect_split_alert 2
+
+# Old summaries and new: an old one that judged its whole matrix counts with
+# split new parts. An old one without names is not known to supply the missing
+# part, while new parts that cover the matrix do so beside it.
+split_streaks 3 whole-1-old whole-2-old cc-3 metal-3
+expect_split_alert 3
+split_streaks 3 whole-1-old whole-2 cc-3 metal-3-old
+expect_split_clear
+split_streaks 3 whole-1-old whole-2 cc-3 metal-3-old metal-3
+expect_split_alert 3
+split_streaks 3 whole-1 whole-2 cc-3 whole-3-old
+expect_split_alert 3
+split_streaks 3 cc-1-old metal-1-old whole-2 whole-3
+expect_split_clear
+
+# Parts that disagree on what is required do not pool, even where the union of
+# what they completed covers both requirements. A part that covers its own
+# requirement counts, unless a part under the other evaluated the claim.
+split_part metal-wider-3 3 --known hip --known-box rog-nv "${metal_skip[@]}"
+split_streaks 3 whole-1 whole-2 cc-3 metal-wider-3
+expect_split_clear
+split_streaks 3 whole-1 whole-2 whole-3 metal-wider-3
+expect_split_alert 3
+split_part hip-wider-pass-3 3 --known hip --known-box rog-nv \
+  --run hip rog-nv "$split_dir/metal-pass.records"
+split_streaks 3 whole-1 whole-2 whole-3 hip-wider-pass-3
+expect_split_clear
 
 # A later part of the same commit can write only one kind of report. Its
 # verdict must say which history it judged even when the other kind had a streak.
@@ -1003,7 +1112,7 @@ grep -q '^sweep-streaks: malformed skip report .*20261125T050000Z-skip-coverage.
 
 # Fail-closed TSV summary refusals (exit 2) and aggregator --summary CLI/I/O refusals.
 printf '' >"$tmp/streaks/tsv/bad-empty.tsv"
-printf 'schema\t2\nkind\tskip-coverage\ndimension\tbackend\tcomplete\tPASS\t2\t2\t0\ndimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0\nevaluated-total\t0\t0\n' \
+printf 'schema\t99\nkind\tskip-coverage\ndimension\tbackend\tcomplete\tPASS\t2\t2\t0\ndimension\tenvironment\tunavailable\tNOT_AGGREGATED\t0\t0\t0\nevaluated-total\t0\t0\n' \
   >"$tmp/streaks/tsv/bad-skip-schema.tsv"
 grep -v '^finding	backend' "$tmp/streaks/tsv/skip-fail-1.tsv" >"$tmp/streaks/tsv/bad-skip-count.tsv"
 grep -v '^dimension	environment' "$tmp/streaks/tsv/skip-zero.tsv" >"$tmp/streaks/tsv/bad-skip-nodim.tsv"
@@ -1028,7 +1137,24 @@ sed 's/^evaluated-total	.*/evaluated-total	1	1/' "$tmp/streaks/tsv/skip-fail-1.t
   | grep -qxF 'result: CLEAR FOR SKIP REPORTS ONLY -- no streak reached 3 consecutive sweeps'
 sed 's/^dimension	backend	insufficient	NOT_AGGREGATED	1	2	0$/dimension	backend	insufficient	NOT_AGGREGATED	0	2	0/' \
   "$tmp/streaks/tsv/skip-one-backend-eval.tsv" >"$tmp/streaks/tsv/bad-skip-zero-run-eval.tsv"
-for bad_skip_tsv in bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bad-skip-zero-run-eval bypass-hit-1; do
+# The rows of schema 2 are neither optional nor free to contradict the others,
+# and a schema-1 summary has none of them.
+bad_names() { # name awk-program
+  awk -F '\t' "$2" "$tmp/streaks/tsv/skip-fail-1.tsv" >"$tmp/streaks/tsv/bad-names-$1.tsv"
+  if cmp -s "$tmp/streaks/tsv/skip-fail-1.tsv" "$tmp/streaks/tsv/bad-names-$1.tsv"; then
+    echo "FAIL: bad_names $1 changed nothing" >&2
+    exit 1
+  fi
+}
+bad_names no-member '$1 != "member" || $3 != "metal"'
+bad_names twice-member '{ print } $1 == "member" && $2 == "backend" && $3 == "cc"'
+bad_names missing-member '$3 == "metal" { sub(/completed$/, "missing") } { print }'
+bad_names no-total '$1 != "skipped-total"'
+bad_names short-skipped '$1 != "skipped" || $2 != "backend"'
+bad_names scope '$1 == "skipped" { sub(/\tbackend\t/, "\tenvironment\t") } { print }'
+bad_names old-schema '$1 == "schema" { print "schema\t1"; next } { print }'
+for bad_skip_tsv in bad-names-{no-member,twice-member,missing-member,no-total,short-skipped,scope,old-schema} \
+  bad-empty bad-skip-schema bad-skip-count bad-skip-nodim bad-skip-noeval-total bad-skip-eval-sum bad-skip-eval-zero bad-skip-eval-dup bad-skip-eval-contradict bad-skip-zero-run-eval bypass-hit-1; do
   set +e
   bad_err=$("$streaks" --skip-report "$tmp/streaks/tsv/$bad_skip_tsv.tsv" 2>&1 >/dev/null)
   bad_rc=$?

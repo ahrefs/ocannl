@@ -730,6 +730,9 @@ streak_r1_skip=$(sed -n 's/^skip coverage: .* -- //p' <<<"$streak_r1" | tail -1)
 streak_r1_bypass=$(sed -n 's/^bypass rates: .* -- //p' <<<"$streak_r1" | tail -1)
 [ -f "${streak_r1_skip%.txt}.tsv" ]
 [ -f "${streak_r1_bypass%.txt}.tsv" ]
+# What a later part of this sweep needs to complete it (gh-ocannl-3145).
+grep -qxF "$(printf 'member\tbackend\tmetal\tcompleted')" "${streak_r1_skip%.txt}.tsv"
+grep -qxF "$(printf 'member\tbackend\thip\tmissing')" "${streak_r1_skip%.txt}.tsv"
 streak_r1_sha=$(sed -n 's/^sweep [^ ]*  ref=\([^ ]*\) .*/\1/p' <<<"$streak_r1")
 for summary in "$streak_r1_skip" "$streak_r1_bypass"; do
   grep -qxF "$(printf 'commit\t%s' "$streak_r1_sha")" "${summary%.txt}.tsv"

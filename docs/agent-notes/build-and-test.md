@@ -8360,9 +8360,11 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   gap persisting across several sweeps is coverage that silently stopped. Both
   `tools/aggregate-skips.sh` and `tools/aggregate-bypasses.sh` accept `--summary PATH` (sharing
   `tools/sweep-summary.sh` for atomic same-directory staging and publication) to emit a compact
-  schema-1 TSV summary beside each human-readable report (`logs/<stamp>-skip-coverage.tsv` and
-  `logs/<stamp>-bypass-rates.tsv`); `skip-coverage.tsv` records dimension verdicts, findings, and
-  per-claim `EVALUATED` counts across supplied runs, while `bypass-rates.tsv` records every reached
+  TSV summary beside each human-readable report (`logs/<stamp>-skip-coverage.tsv` and
+  `logs/<stamp>-bypass-rates.tsv`); `skip-coverage.tsv` records dimension verdicts, findings,
+  per-claim `EVALUATED` counts across supplied runs and, since schema 2 (gh-ocannl-3145), the
+  required backends and boxes by name and every claim all supplied runs skipped, from which the parts
+  of a split sweep are judged as one, while `bypass-rates.tsv` records every reached
   hatched claim per unit including 0%-bypass checked claims (`bypassed == 0`, `checked > 0`), which
   the human `.txt` report omits from its `  bypassed` detail lines. The sweep appends a final
   `commit` row with the full pinned SHA to both TSV summaries. `tools/sweep-streaks.sh`
