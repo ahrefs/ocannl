@@ -116,13 +116,6 @@ val block_subst :
     {!Empty_block}, and the loop widths of those symbols. [on_concat] says whether a concatenated
     index is resolved to the active segment or refused; the string names the caller in a refusal. *)
 
-val segment_width : Indexing.projections -> Indexing.symbol -> int option
-(** The width of the component segment this symbol iterates. *)
-
-val block_selector : arity:int -> Indexing.projections -> Indexing.symbol array option
-(** The operand each segment of a single LHS concatenation selects, when there is one per operand
-    and every operand agrees with its position. *)
-
 val with_product_loops :
   static_indices:Indexing.static_symbol list ->
   projections:Indexing.projections ->

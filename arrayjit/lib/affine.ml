@@ -972,6 +972,35 @@ let product_blocks ?max (components : Idx.component array) =
                 (List.concat_map blocks ~f:(fun block ->
                      List.map comp ~f:(fun (_, s) -> s :: block)))))
 
+let segment_width (projections : Idx.projections) sym =
+  Array.find_map projections.components
+    ~f:(List.find_map ~f:(fun (d, s) -> Option.some_if (Idx.equal_symbol s sym) d))
+
+(* The segments of the LHS [Concat], when it is the only one and has one segment per operand. *)
+let operand_segments ~arity (projections : Idx.projections) =
+  match
+    Array.filter_map projections.project_lhs ~f:(function
+      | Idx.Concat syms -> Some syms
+      | _ -> None)
+  with
+  | [| syms |] when List.length syms = arity -> Some (Array.of_list syms)
+  | _ -> None
+
+(* Which operand each segment of a single LHS [Concat] selects, when there is one per operand: the
+   operand at the segment's position (Shape refuses operands out of order). An operand that names no
+   segment is a width-1 one, whose axis indexes at [Fixed_idx 0]. Any other operand -- naming
+   another segment, or none where its position's segment is wider -- makes the positions
+   meaningless, and every operand takes part, so that blocks are told apart by what they can
+   substitute and two viable operands are refused as ambiguous. *)
+let block_selector ~arity (projections : Idx.projections) =
+  Option.filter (operand_segments ~arity projections) ~f:(fun syms ->
+      let selects i idcs =
+        let names s = Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
+        (names syms.(i) || Option.equal Int.equal (segment_width projections syms.(i)) (Some 1))
+        && not (Array.existsi syms ~f:(fun j s -> j <> i && names s))
+      in
+      Array.for_alli projections.project_rhs ~f:selects)
+
 (** Prove coverage of the actual row-major cell addresses, rather than counting symbols. A complete
     concat component is one dense coordinate (its segments run sequentially); singleton components
     are independent bounded coordinates. Reusing a coordinate coalesces its coefficients, preserving
@@ -1086,16 +1115,9 @@ let is_surjective (proj : Idx.projections) =
         let signature block =
           Array.to_list block |> List.filteri ~f:(fun i _ -> Hashtbl.mem choices i)
         in
-        let selector =
-          match
-            Array.filter_map proj.project_lhs ~f:(function
-              | Idx.Concat syms -> Some syms
-              | _ -> None)
-          with
-          | [| syms |] when List.length syms = Array.length proj.project_rhs ->
-              Some (Array.of_list syms)
-          | _ -> None
-        in
+        (* The position rule without [block_selector]'s check of the operands: where they differ
+           this proof declines more, and an accepted proof removes an initialization. *)
+        let selector = operand_segments ~arity:(Array.length proj.project_rhs) proj in
         let available block =
           let active s = Array.mem block s ~equal:Idx.equal_symbol in
           let bound s = (not (Map.mem !owner s)) || active s in

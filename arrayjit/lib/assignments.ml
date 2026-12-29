@@ -1011,7 +1011,7 @@ let%track4_sexp loop_accum ~placements ~static_indices ~initialize_neutral ~accu
    writes cannot be attributed to it alone ([attributed] below), which keeps the read-add-write form
    (and, when initializing, its init). *)
 let rev_target_projections ~placements ~(projections : Indexing.projections) ~lhses =
-  let selector = block_selector ~arity:(Array.length lhses) projections in
+  let selector = Affine.block_selector ~arity:(Array.length lhses) projections in
   Array.mapi projections.project_rhs ~f:(fun i project_lhs ->
       Option.bind lhses.(i) ~f:(fun target ->
           let target_dims = projections.rhs_dims.(i) in
@@ -1048,7 +1048,9 @@ let rev_target_projections ~placements ~(projections : Indexing.projections) ~lh
                 let project_lhs =
                   if Array.exists project_lhs ~f:(Indexing.axis_index_mentions_symbol selected) then
                     Some project_lhs
-                  else if Option.equal Int.equal (segment_width projections selected) (Some 1) then
+                  else if
+                    Option.equal Int.equal (Affine.segment_width projections selected) (Some 1)
+                  then
                     Array.findi project_lhs ~f:(fun ax idx ->
                         match idx with Indexing.Fixed_idx 0 -> target_dims.(ax) = 1 | _ -> false)
                     |> Option.map ~f:(fun (ax, _) ->

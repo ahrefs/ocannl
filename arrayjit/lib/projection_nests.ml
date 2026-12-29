@@ -408,32 +408,6 @@ let block_subst ~(iter_sizes : int Map.M(Indexing.Symbol).t) ~all_prod_iters ~on
   in
   (subst_index, fresh_sizes)
 
-let segment_width (projections : Indexing.projections) sym =
-  Array.find_map projections.components
-    ~f:(List.find_map ~f:(fun (d, s) -> Option.some_if (Indexing.equal_symbol s sym) d))
-
-(* Which operand each segment of a single LHS [Concat] selects, when there is one per operand: the
-   operand at the segment's position (Shape refuses operands out of order). An operand that names no
-   segment is a width-1 one, whose axis indexes at [Fixed_idx 0]. Any other operand -- naming
-   another segment, or none where its position's segment is wider -- makes the positions
-   meaningless, and every operand takes part, so that blocks are told apart by what they can
-   substitute and two viable operands are refused as ambiguous. *)
-let block_selector ~arity (projections : Indexing.projections) =
-  match
-    Array.filter_map projections.project_lhs ~f:(function
-      | Indexing.Concat syms -> Some syms
-      | _ -> None)
-  with
-  | [| syms |] when List.length syms = arity ->
-      let syms = Array.of_list syms in
-      let selects i idcs =
-        let names s = Array.exists idcs ~f:(Indexing.axis_index_mentions_symbol s) in
-        (names syms.(i) || Option.equal Int.equal (segment_width projections syms.(i)) (Some 1))
-        && not (Array.existsi syms ~f:(fun j s -> j <> i && names s))
-      in
-      Option.some_if (Array.for_alli projections.project_rhs ~f:selects) syms
-  | _ -> None
-
 (* The block a refusal names, for a user who knows the spec rather than the product space: the
    segment it descended into of each concatenated component, counted within the first slot whose
    index lists that component's segments -- the result's, else an operand's -- so that the count
@@ -516,7 +490,7 @@ let%track4_sexp with_product_loops ~static_indices ~(projections : Indexing.proj
             role Tn.Debug_name.pp (Tn.debug_name lhs)
             (String.concat ~sep:", " unguardable));
   let iter_sizes = Indexing.iterator_sizes projections in
-  let selector = block_selector ~arity projections in
+  let selector = Affine.block_selector ~arity projections in
   let basecase block_iters rev_iters =
     let block_iters = Array.of_list_rev block_iters in
     let subst_index, fresh_sizes =
