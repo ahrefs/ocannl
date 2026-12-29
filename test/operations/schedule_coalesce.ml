@@ -23,9 +23,10 @@
    schedule cache's structural round trip, and every seed executed against the serial reference on
    every backend (serially via barrier fission on cc).
 
-   - The v1 boundary at seeding: a companion nest over the uncoalesced axes (an elementwise tail of
-   the projection) cannot share the merged chain's geometry, so the branch offers nothing there
-   while the ordinary family still does.
+   - The projection's elementwise tail (gh-ocannl-1306): it fuses into the coalesced store-back, by
+   hand at both plain-write sites and through every fused seed the branch then offers, which are the
+   only ones there: the tail as a nest of its own cannot share the merged chain's geometry. What the
+   relocation cannot express stays refused, and the untuned paths take none of the new seeds.
 
    - A fission segment's site, the form the real step searches: its [Zero_out] lands in a segment of
    its own, and the unzeroed site coalesces by its own [Coalesce] alone.
@@ -680,67 +681,399 @@ let () =
 
 (* {1 Composition: a coalesced pair under [Fuse_epilogue]}
 
-   The one caller of the shared per-axis decomposition ([Indexing.terms_of_index]) that refuses a
-   flattened component rather than carrying it (gh-ocannl-1293): relocating the elementwise tail
-   [out[h', e'] = d[h', e'] + 1] into the store-back of the coalesced [d[Sub_axis; f]] substitutes
-   the site's per-axis index for each tail symbol, and a flattened site has none. Read as the empty
-   sum at offset 0 instead, the [Sub_axis] was a per-axis coordinate to the exact-radix cover check,
-   which then refused the site as an incomplete cover -- the right outcome for the wrong reason, and
-   nothing in the decomposition's type said a sub-axis needs an answer of its own. The claims name
-   the reason, at both sites the relocation knows: the plain accumulation nest and the [Privatize]
-   tile store-back. The uncoalesced nest is the control: the same tail fuses there. *)
+   The elementwise tail [out[h', e'] = d[h', e'] + b[h', e']] of a coalesced reduction moves into
+   the store-back of [d[Sub_axis; f]]: its own pair is coalesced to match and the merged iterator
+   replaced by the site's flattened index (gh-ocannl-1306). Every output cell differs from every
+   other, so a tail landing on a wrong cell shows. Both plain-write sites are executed -- the
+   accumulation nest and the [Privatize] tile store-back -- against the unfused coalesced schedule
+   and the uncoalesced program, then a padded tile, whose mask bounds the merged column by the
+   pair's product, and a site with two pairs.
 
-let () =
-  let hh = 3 and ee = 4 and kk = 5 in
-  let mk = L.node_factory ~first_id:129300 ~dims:[||] () in
-  let x = mk ~dims:[| kk; hh; ee |] "cf_x" and d = mk ~dims:[| hh; ee |] "cf_d" in
-  let out = mk ~dims:[| hh; ee |] "cf_out" in
-  let h = L.sym () and e = L.sym () and k = L.sym () in
-  let at = [| L.iter h; L.iter e |] in
-  let h' = L.sym () and e' = L.sym () in
-  let at' = [| L.iter h'; L.iter e' |] in
+   What the relocation cannot express stays refused, by name, never taken for an ordinary per-axis
+   site (gh-ocannl-1293). Each refused tail is fusable beside the uncoalesced reduction, so the
+   refusal is the flattening's. *)
+
+let fuse d = Sched.Fuse_epilogue { target = d; shared = false }
+
+let fusion_refusal ~what ~target o =
+  match Sched.fuse_epilogue_result ~target o with
+  | Ok _ ->
+      Stdio.eprintf "fuse-epilogue %s: fused (not part of the golden)\n" what;
+      None
+  | Error why ->
+      Stdio.eprintf "fuse-epilogue %s: %s (not part of the golden)\n" what why;
+      Some why
+
+let refused_for ~what ~target ~substring o =
+  Option.exists (fusion_refusal ~what ~target o) ~f:(String.is_substring ~substring)
+
+let writes_of tn (o : LL.optimized) =
+  let writes = ref [] in
+  L.walk o.LL.llc ~on_stmt:(function
+    | LL.Set { tn = tn'; idcs; _ } when Ir.Tnode.equal tn tn' -> writes := idcs :: !writes
+    | _ -> ());
+  !writes
+
+let flattened_index idcs =
+  Ir.Indexing.Index_vec.exists idcs ~f:(function Ir.Indexing.Sub_axis -> true | _ -> false)
+
+(* Each write of [tn] with the conditions of the [If]s around it. *)
+let guarded_writes_of tn (o : LL.optimized) =
+  let guards = ref [] and writes = ref [] in
+  L.walk o.LL.llc
+    ~on_stmt:(function
+      | LL.If { cond = cond, _; _ } -> guards := cond :: !guards
+      | LL.Set { tn = tn'; idcs; _ } when Ir.Tnode.equal tn tn' ->
+          writes := (idcs, !guards) :: !writes
+      | _ -> ())
+    ~on_exit:(function LL.If _ -> guards := List.tl_exn !guards | _ -> ());
+  !writes
+
+(* A reduction [d[at] += x[k, at]] over [dims] and its tail [out[at'] = d[at'] + b[at']]. [?tail]
+   replaces the tail's second operand. *)
+type reduction_site = {
+  r_opt : LL.optimized;
+  r_d : Ir.Tnode.t;
+  r_out : Ir.Tnode.t;
+  r_syms : Ir.Indexing.symbol list;
+  r_k : Ir.Indexing.symbol;
+  r_tail_syms : Ir.Indexing.symbol list;
+  r_seed : (Ir.Tnode.t * float array) list;
+  r_x : Ir.Tnode.t;
+  r_b : Ir.Tnode.t;
+  r_extent : int;  (** Of [r_k]. *)
+}
+
+let reduction_site ~first_id ~name ~dims ?tail () =
+  let kk = 5 in
+  let mk = L.node_factory ~first_id ~dims:[||] () in
+  let x_dims = Array.append [| kk |] dims in
+  let x = mk ~dims:x_dims (name ^ "_x") and d = mk ~dims (name ^ "_d") in
+  let b = mk ~dims (name ^ "_b") and out = mk ~dims (name ^ "_out") in
+  let n = Array.fold dims ~init:1 ~f:( * ) in
+  let syms = List.init (Array.length dims) ~f:(fun _ -> L.sym ()) in
+  let tail_syms = List.init (Array.length dims) ~f:(fun _ -> L.sym ()) in
+  let k = L.sym () in
+  let at = Array.of_list_map syms ~f:L.iter in
+  let at' = Array.of_list_map tail_syms ~f:L.iter in
+  let nest syms body =
+    List.fold2_exn (List.rev syms)
+      (List.rev (Array.to_list dims))
+      ~init:body
+      ~f:(fun body s n -> L.loop_n s n body)
+  in
+  let operand, extra =
+    match tail with
+    | None -> (L.get b at', [])
+    | Some f -> f ~mk:(fun dims -> mk ~dims (name ^ "_c")) ~syms:tail_syms
+  in
   let llc =
     L.seq
       (L.seq (L.zero d)
-         (L.loop_n h hh
-            (L.loop_n e ee
-               (L.loop_n k kk
-                  (L.set d at (L.add (L.get d at) (L.get x [| L.iter k; L.iter h; L.iter e |])))))))
-      (L.loop_n h' hh (L.loop_n e' ee (L.set out at' (L.add (L.get d at') (L.c 1.)))))
+         (nest syms
+            (L.loop_n k kk
+               (L.set d at (L.add (L.get d at) (L.get x (Array.append [| L.iter k |] at)))))))
+      (nest tail_syms (L.set out at' (L.add (L.get d at') operand)))
   in
-  let o =
+  let r_opt =
     L.optimize
-      ~requests:[ (x, Materialize); (d, Materialize); (out, Materialize) ]
-      ~name:"cf_plain" llc
+      ~requests:
+        (List.concat_map
+           (d :: out :: x :: (if Option.is_none tail then [ b ] else extra))
+           ~f:Ll_test.stored)
+      ~name llc
   in
-  let fuse = Sched.Fuse_epilogue { target = d; shared = false } in
-  let flattened = "flattened (Sub_axis)" in
-  p "fuse-epilogue: the uncoalesced reduction's tail fuses"
-    (Option.is_none (Sched.fuse_epilogue_witness ~target:d o)
-    && Result.is_ok (Result.try_with (fun () -> Sched.apply [ fuse ] o)));
-  let co, _ = Sched.coalesce ~outer:h ~inner:e in
-  let oc = Sched.apply [ co ] o in
-  (* The refusal's own words, echoed to stderr so a failing claim shows what the relocation said. *)
-  let refusal what f =
-    let why = match f () with _ -> None | exception Invalid_argument msg -> Some msg in
-    Stdio.eprintf "fuse-epilogue %s: %s (not part of the golden)\n" what
-      (Option.value why ~default:"<no refusal>");
-    why
+  let x_f = L.cycle_flat ~dims:x_dims ~modulus:13 ~offset:(-6.) ~stride:0.5 in
+  (* The reduction stays below 64 in magnitude, so the operand's steps of 128 separate every cell of
+     the output. *)
+  let b_f c = Float.of_int (128 * (c + 1)) in
+  {
+    r_opt;
+    r_d = d;
+    r_out = out;
+    r_syms = syms;
+    r_k = k;
+    r_tail_syms = tail_syms;
+    r_seed =
+      [
+        (x, Array.init (kk * n) ~f:x_f);
+        (b, Array.init n ~f:b_f);
+        (d, Array.create ~len:n (-7777.));
+        (out, Array.create ~len:n (-9999.));
+      ];
+    r_x = x;
+    r_b = b;
+    r_extent = kk;
+  }
+
+let run_site ~name site o = List.hd_exn (L.execute ~name o ~seed:site.r_seed ~read:[ site.r_out ])
+
+(* The premise and the reference of one site, then each fused schedule against its unfused one. *)
+let check_site ~tag site schedules =
+  let dims = Ir.Tnode.dims_array site.r_d and kk = site.r_extent in
+  let products =
+    L.reduction_cells ~out:dims
+      ~over:[| kk + 1 |]
+      (fun o r ->
+        if r.(0) < kk then
+          seeded site.r_seed site.r_x ~dims:(Array.append [| kk |] dims) (Array.append r o)
+        else seeded site.r_seed site.r_b ~dims o)
   in
-  let names_flattened = function
-    | Some why -> String.is_substring why ~substring:flattened
-    | None -> false
-  in
-  p "fuse-epilogue: the relocation declines the coalesced accumulation nest's flattened site"
-    (names_flattened (refusal "nest" (fun () -> Sched.apply [ fuse ] oc)));
-  p "fuse-epilogue: the witness names the flattened site as the reason"
-    (names_flattened (Sched.fuse_epilogue_witness ~target:d oc));
+  p_all
+    (tag ^ ": every partial sum of every output cell is exact in f32")
+    products
+    ~f:(Ll_test.exact_partials ~any_sign:true ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single));
+  let want = run_site ~name:(tag ^ "_plain") site site.r_opt in
+  check_products tag products want;
   p
-    "fuse-epilogue: the relocation declines the coalesced Privatize tile store-back's flattened \
-     site"
-    (names_flattened
-       (refusal "privatized" (fun () ->
-            Sched.apply [ co; Sched.privatize ~accum_prec ~target:d ~over:k; fuse ] o)))
+    (tag ^ ": no two output cells are equal")
+    (not (List.contains_dup (Array.to_list want) ~compare:Float.compare));
+  List.iteri schedules ~f:(fun i (what, sched) ->
+      let label s = Printf.sprintf "%s: the %s's %s" tag what s in
+      let unfused = Sched.apply sched site.r_opt in
+      match Sched.apply_classified (sched @ [ fuse site.r_d ]) site.r_opt with
+      | Error why -> p (label ("tail fuses: " ^ Ir.Schedule_outcome.detail_of_cause why)) false
+      | Ok fused ->
+          p_none (label "fusion leaves no loop of the tail's own nest") site.r_tail_syms
+            ~f:(fun s -> L.binds_loop s fused.LL.llc);
+          p_all ~min:1
+            (label "relocated write stays flattened")
+            (writes_of site.r_out fused) ~f:flattened_index;
+          let name s = Printf.sprintf "%s_%s_%d" tag s i in
+          p_all2
+            (label "unfused schedule computes the uncoalesced program's values")
+            (run_site ~name:(name "unfused") site unfused)
+            want ~f:Float.equal;
+          p_all2
+            (label "fused schedule computes the uncoalesced program's values")
+            (run_site ~name:(name "fused") site fused)
+            want ~f:Float.equal)
+
+let () =
+  let site = reduction_site ~first_id:129300 ~name:"cf" ~dims:[| 3; 4 |] () in
+  let h, e = match site.r_syms with [ h; e ] -> (h, e) | _ -> assert false in
+  let co, m = Sched.coalesce ~outer:h ~inner:e in
+  let priv = Sched.privatize ~accum_prec ~target:site.r_d ~over:site.r_k in
+  p "fuse-epilogue: the uncoalesced reduction's tail fuses"
+    (Option.is_none (Sched.fuse_epilogue_witness ~target:site.r_d site.r_opt));
+  (* The merged extent 12 under blocks of 8: the pad's mask is [column < 12], and the last block
+     over-covers the pair. *)
+  let split, _, tile = Sched.split ~axis:m ~factor:8 ~outer:LL.Serial ~inner:LL.Serial in
+  let padded =
+    [
+      co;
+      Sched.Pad { axis = m; to_multiple_of = 8 };
+      split;
+      Sched.Swap { outer = tile; inner = site.r_k };
+      priv;
+    ]
+  in
+  p_all ~min:1 "fuse-epilogue: the padded tile's store-back is masked, by the pair's product"
+    (guarded_writes_of site.r_d (Sched.apply padded site.r_opt))
+    ~f:(fun (idcs, guards) ->
+      flattened_index idcs
+      && List.exists guards ~f:(function
+        | LL.Binop (Ir.Ops.Cmplt, (LL.Embed_index idx, _), (LL.Constant bound, _)) ->
+            Ir.Indexing.equal_axis_index idx (Ir.Indexing.Index_vec.get idcs 1)
+            && Float.equal bound 12.
+        | _ -> false));
+  check_site ~tag:"cf" site
+    [
+      ("coalesced accumulation nest", [ co ]);
+      ("coalesced Privatize store-back", [ co; priv ]);
+      ("padded coalesced tile", padded);
+    ]
+
+let () =
+  let site = reduction_site ~first_id:130600 ~name:"cf2" ~dims:[| 2; 3; 2; 4 |] () in
+  match site.r_syms with
+  | [ a; b; c; d ] ->
+      let co1, _ = Sched.coalesce ~outer:a ~inner:b in
+      let co2, _ = Sched.coalesce ~outer:c ~inner:d in
+      check_site ~tag:"cf2" site [ ("site with two coalesced pairs", [ co1; co2 ]) ]
+  | _ -> assert false
+
+(* The tails a flattened site refuses, each fusing beside the uncoalesced reduction. *)
+let () =
+  let hh = 3 and ee = 4 in
+  let operand dims idcs ~mk ~syms =
+    let h, e = match syms with [ h; e ] -> (h, e) | _ -> assert false in
+    let tn = mk dims in
+    (L.get tn (idcs h e), [ tn ])
+  in
+  let one_alone = "does not read" and wrong_dims = "not the loop extents" in
+  let cases =
+    [
+      ("a per-head operand", one_alone, operand [| hh |] (fun h _ -> [| L.iter h |]));
+      ("a per-column operand", one_alone, operand [| ee |] (fun _ e -> [| L.iter e |]));
+      ( "an operand holding the pair swapped",
+        one_alone,
+        operand [| ee; hh |] (fun h e -> [| L.iter e; L.iter h |]) );
+      ( "an operand holding the pair apart",
+        one_alone,
+        operand [| hh; 2; ee |] (fun h e -> [| L.iter h; L.fixed 1; L.iter e |]) );
+      ( "an operand reading the pair strided",
+        one_alone,
+        operand [| hh; 2 * ee |] (fun h e -> [| L.iter h; L.aff [ (2, e) ] 0 |]) );
+      ( "an operand reading the pair at an offset",
+        one_alone,
+        operand [| hh; ee + 1 |] (fun h e -> [| L.iter h; L.aff [ (1, e) ] 1 |]) );
+      ( "an operand padded on the inner axis",
+        wrong_dims,
+        operand [| hh; ee + 1 |] (fun h e -> [| L.iter h; L.iter e |]) );
+      ( "an operand reading the pair after a flattened run",
+        "right after a flattened (Sub_axis) run",
+        operand [| 2; hh; ee |] (fun h e -> [| Ir.Indexing.Sub_axis; L.iter h; L.iter e |]) );
+      ( "the head used as a value",
+        "an index expression",
+        fun ~mk:_ ~syms -> (L.embed (List.hd_exn syms), []) );
+    ]
+  in
+  List.iteri cases ~f:(fun i (what, substring, tail) ->
+      let site =
+        reduction_site
+          ~first_id:(130700 + (10 * i))
+          ~name:(Printf.sprintf "cfr%d" i) ~dims:[| hh; ee |] ~tail ()
+      in
+      let h, e = match site.r_syms with [ h; e ] -> (h, e) | _ -> assert false in
+      let co, _ = Sched.coalesce ~outer:h ~inner:e in
+      let target = site.r_d in
+      p
+        (Printf.sprintf "tail refusal: %s fuses beside the uncoalesced reduction" what)
+        (Option.is_none (fusion_refusal ~what:(what ^ ", uncoalesced") ~target site.r_opt));
+      let o = Sched.apply [ co ] site.r_opt in
+      p
+        (Printf.sprintf "tail refusal: %s is refused at the coalesced one, by its access" what)
+        (refused_for ~what ~target ~substring o
+        && refused_for ~what ~target ~substring:"flatten like the store-back" o));
+  (* A tail whose own nest was coalesced no longer ranges over the output's axes. *)
+  let site = reduction_site ~first_id:130900 ~name:"cfr_both" ~dims:[| hh; ee |] () in
+  let coalesce syms =
+    match syms with [ h; e ] -> fst (Sched.coalesce ~outer:h ~inner:e) | _ -> assert false
+  in
+  p "tail refusal: a tail already coalesced itself is refused, by its depth"
+    (refused_for ~what:"coalesced tail" ~target:site.r_d ~substring:"nest's depth"
+       (Sched.apply [ coalesce site.r_syms; coalesce site.r_tail_syms ] site.r_opt))
+
+(* The sites a tail is refused at. Each program is written flattened: the record comes from a plain
+   twin over the same nodes, and the site's own statement replaces the reduction. The pair at the
+   head of the table is the control the others differ from. *)
+let () =
+  let site_case ~first_id ~name ~dims ?(tweak = fun ~frag:_ o -> o) store =
+    let mk = L.node_factory ~first_id ~dims () in
+    let d = mk (name ^ "_d") and out = mk (name ^ "_out") in
+    let n = Array.fold dims ~init:1 ~f:( * ) in
+    let x = mk ~dims:[| 2 * n |] (name ^ "_x") and frag = mk ~dims:[| n |] (name ^ "_frag") in
+    let nest body =
+      let syms = List.init (Array.length dims) ~f:(fun _ -> L.sym ()) in
+      List.fold2_exn (List.rev syms)
+        (List.rev (Array.to_list dims))
+        ~init:(body (Array.of_list_map syms ~f:L.iter))
+        ~f:(fun body s n -> L.loop_n s n body)
+    in
+    let tail () = nest (fun at -> L.set out at (L.add (L.get d at) (L.c 1.))) in
+    let twin =
+      L.seq
+        (L.seq
+           (nest (fun at ->
+                L.set d at (L.add (L.get x [| L.fixed 0 |]) (L.get frag [| L.fixed 0 |]))))
+           (L.set frag [| L.fixed 0 |] (L.c 0.)))
+        (tail ())
+    in
+    let o =
+      L.optimize
+        ~requests:(List.concat_map [ d; out; x; frag ] ~f:Ll_test.stored)
+        ~name:(name ^ "_twin") twin
+    in
+    (tweak ~frag { o with LL.llc = L.seq (store ~d ~x ~frag) (tail ()) }, d)
+  in
+  let sub = Ir.Indexing.Sub_axis in
+  let plain ?bound ~extent idcs ~d ~x ~frag:_ =
+    let m = L.sym () in
+    let store = L.set d (idcs m) (L.get x [| L.iter m |]) in
+    L.loop_n m extent
+      (match bound with None -> store | Some n -> L.if_idx (L.lt (L.embed m) (L.ic n)) store)
+  in
+  let pair m = [| sub; L.iter m |] in
+  let as_fragment ~frag o =
+    { o with LL.simdgroup_fragments = Set.add o.LL.simdgroup_fragments frag }
+  in
+  let fragment idcs ~d ~x:_ ~frag =
+    let m = L.sym () and lane = L.sym () in
+    L.loop ~axis:LL.Workgroup ~upto:0 lane
+      (L.loop_n m 12 (L.set d (idcs m) (L.get frag [| L.iter m |])))
+  in
+  let whole_k ~batch ~d ~x ~frag:_ =
+    let lane = L.sym () in
+    let i = L.sym () and j = L.sym () and k = L.sym () in
+    let at = [| batch; L.fixed 0; L.fixed 0; L.fixed 0 |] in
+    let cell = [| L.fixed 0; L.fixed 0; L.iter i; L.iter j |] in
+    let fallback =
+      L.loop_n i 2
+        (L.loop_n j 2 (L.loop_n k 2 (L.set d cell (L.add (L.get d cell) (L.get x [| L.iter k |])))))
+    in
+    L.loop ~axis:LL.Workgroup ~upto:0 lane
+      (L.tile_mma ~lane ~d:(d, at) ~a:(x, [| L.fixed 0 |]) ~b:(x, [| L.fixed 0 |]) fallback)
+  in
+  let accepted =
+    [
+      ("a flattened pair", [| 3; 4 |], None, plain ~extent:12 pair);
+      ( "a pair over-covered under a mask at its product",
+        [| 3; 4 |],
+        None,
+        plain ~extent:16 ~bound:12 pair );
+      ("an unflattened fragment", [| 12 |], Some as_fragment, fragment (fun m -> [| L.iter m |]));
+      ("an unflattened whole-K block", [| 1; 1; 2; 2 |], None, whole_k ~batch:(L.fixed 0));
+    ]
+  and refused =
+    let uncovered = "do not cover the output space bijectively" in
+    let not_a_pair = "not a pair of adjacent axes" and plain_only = "only a plain write site" in
+    [
+      ( "a run of three axes",
+        [| 2; 3; 4 |],
+        None,
+        not_a_pair,
+        plain ~extent:24 (fun m -> [| sub; sub; L.iter m |]) );
+      ( "a trailing run",
+        [| 12; 1 |],
+        None,
+        not_a_pair,
+        plain ~extent:12 (fun m -> [| L.iter m; sub |]) );
+      ( "a Concat after a run",
+        [| 3; 4 |],
+        None,
+        uncovered,
+        plain ~extent:12 (fun m -> [| sub; Ir.Indexing.Concat [ m ] |]) );
+      ("a pair the loop covers in part", [| 3; 4 |], None, uncovered, plain ~extent:8 pair);
+      ("a pair over-covered without a mask", [| 3; 4 |], None, uncovered, plain ~extent:16 pair);
+      ( "a pair masked at the inner axis's dim",
+        [| 3; 4 |],
+        None,
+        "guarded writes of the reduction output",
+        plain ~extent:16 ~bound:4 pair );
+      ( "a loop shared by the pair and another axis",
+        [| 12; 3; 4 |],
+        None,
+        "more than one axis",
+        plain ~extent:12 (fun m -> [| L.iter m; sub; L.iter m |]) );
+      ("a flattened fragment", [| 3; 4 |], Some as_fragment, plain_only, fragment pair);
+      ("a flattened whole-K block", [| 1; 1; 2; 2 |], None, plain_only, whole_k ~batch:sub);
+    ]
+  in
+  List.iteri accepted ~f:(fun i (what, dims, tweak, store) ->
+      let o, target =
+        site_case ~first_id:(131000 + (10 * i)) ~name:(Printf.sprintf "cfa%d" i) ~dims ?tweak store
+      in
+      p
+        (Printf.sprintf "site: %s takes the tail" what)
+        (Option.is_none (fusion_refusal ~what ~target o)));
+  List.iteri refused ~f:(fun i (what, dims, tweak, substring, store) ->
+      let o, target =
+        site_case ~first_id:(131100 + (10 * i)) ~name:(Printf.sprintf "cfs%d" i) ~dims ?tweak store
+      in
+      p
+        (Printf.sprintf "site: %s is refused, by name" what)
+        (refused_for ~what ~target ~substring o))
 
 (* {1 The real projection site} *)
 
@@ -894,26 +1227,256 @@ let () =
           Stdio.eprintf "coalesced seed FAILED: %s\n" (Exn.to_string exn);
           false)
 
-(* {1 The v1 boundary: a companion over the uncoalesced axes} *)
+(* {1 The projection's elementwise tail (gh-ocannl-1306)}
+
+   [relu (z + b)] over the materialized projection [z], [b] a per-column bias of the pair's own
+   layout. Left a nest of its own, the tail cannot follow the merged chain, so the branch offers its
+   fused twins alone; each must construct, validate, absorb the tail, survive the cache's round trip
+   and execute to the serial reference bitwise. The seeds are the ones a search enumerates
+   ([Autotune.search_seeding]), executed under the device's own limits. *)
+
+let is_columns q = Poly.equal q.Autotune.sk_coalesce (Some Autotune.Coalesce_columns)
+
+let columns_seeds ?(capabilities = Ir.Backend_intf.no_codegen_capabilities)
+    ?(limits = Ir.Backend_intf.no_hardware_limits) opt =
+  (Autotune.search_seeding ~capabilities ~is_gpu:true ~is_cpu:false ~limits ~static_indices:[] opt)
+    .Autotune.ss_whole |> List.filter ~f:is_columns
+
+let family_seeds opt =
+  Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits:Ir.Backend_intf.no_hardware_limits
+    opt
+
+type tailed = {
+  t_y : Tensor.t;
+  t_fwd : string -> Asgns.comp;  (** Under a routine name of its own per compile. *)
+  t_x : Ir.Tnode.t;
+  t_z : Ir.Tnode.t;
+  t_want : float array Lazy.t;
+      (** The serial run's [y], held to its premise; for a per-column bias only. *)
+}
+
+let tailed ~tag ~bb ~ss ~hh ~ee ~kk ?(per_head = false) ?(consumer = false) () =
+  let cycle dims = Ll_test.cycle ~dims in
+  let x_f =
+    L.operand ~b:[] ~o:[ bb; ss; kk ] ~i:[]
+      (cycle [| bb; ss; kk |] ~modulus:13 ~offset:0. ~stride:0.25)
+  and w_f =
+    L.operand ~b:[] ~o:[ hh; ee; kk ] ~i:[]
+      (cycle [| hh; ee; kk |] ~modulus:11 ~offset:(-5.) ~stride:0.5)
+  in
+  let b_dims = if per_head then [ hh ] else [ hh; ee ] in
+  (* The modulus exceeds the columns, so every column has a bias of its own. *)
+  let b_f =
+    L.operand ~b:[] ~o:b_dims ~i:[]
+      (cycle (Array.of_list b_dims) ~modulus:131 ~offset:(-8.) ~stride:0.125)
+  in
+  let operands tag =
+    ( NTDSL.init ~l:(tag ^ "_x") ~prec:Ir.Ops.single ~o:[ bb; ss; kk ] ~f:x_f (),
+      NTDSL.init ~l:(tag ^ "_w") ~prec:Ir.Ops.single ~o:[ hh; ee; kk ] ~f:w_f (),
+      NTDSL.init ~l:(tag ^ "_b") ~prec:Ir.Ops.single ~o:b_dims ~f:b_f () )
+  in
+  let xv, wv, bv = operands tag in
+  let materialized t = Tensor.with_forward_requests [ (t.Tensor.value, Materialize) ] t in
+  let%op z = xv +* "bsk;hjk=>bshj" wv in
+  let z = materialized z in
+  let y =
+    if per_head then
+      let%op y = relu (z +++ "bshj; h => bshj" bv) in
+      y
+    else
+      let%op y = relu (z + bv) in
+      y
+  in
+  let y = materialized y in
+  let result =
+    if consumer then
+      let%op v = y *. 2 in
+      materialized v
+    else y
+  in
+  let forward = Train.forward result in
+  let t_fwd run = named (tag ^ "_" ^ run) forward in
+  let t_want =
+    lazy
+      (let products =
+         L.reduction_cells ~out:[| bb; ss; hh; ee |]
+           ~over:[| kk + 1 |]
+           (fun o r ->
+             if r.(0) < kk then x_f [| o.(0); o.(1); r.(0) |] *. w_f [| o.(2); o.(3); r.(0) |]
+             else b_f [| o.(2); o.(3) |])
+       in
+       p_all
+         (tag ^ ": every partial sum of every pre-activation cell is exact in f32")
+         products
+         ~f:
+           (Ll_test.exact_partials ~any_sign:true ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single));
+       let pre =
+         let xv, wv, bv = operands (tag ^ "_pre") in
+         let%op pre = xv +* "bsk;hjk=>bshj" wv + bv in
+         pre
+       in
+       check_products tag products (run_with (named (tag ^ "_pre") (Train.forward pre)) pre Fn.id);
+       let want = run_with (t_fwd "ref") y Fn.id in
+       p_all2
+         (tag ^ ": the reference is the relu of the premise's host sums")
+         want
+         (Array.of_list
+            (List.map products ~f:(fun terms ->
+                 Float.max 0. (List.sum (module Float) terms ~f:Fn.id))))
+         ~f:Float.equal;
+       p
+         (tag ^ ": the relu discriminates: the reference has positive and zero cells")
+         (Array.exists want ~f:(fun v -> Float.(v > 0.))
+         && Array.exists want ~f:(fun v -> Float.(v = 0.)));
+       want)
+  in
+  { t_y = y; t_fwd; t_x = xv.Tensor.value; t_z = z.Tensor.value; t_want }
+
+let columns_schedule opt q =
+  Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)
+
+(* Every seed of [seeds], built on [opt]: valid, with the tail's writes inside the contraction's
+   nest, at the flattened site. *)
+let check_tail_structure ~tag ~t opt seeds =
+  let y = t.t_y.Tensor.value in
+  let writes_y stmt =
+    let found = ref false in
+    L.walk stmt ~on_stmt:(function
+      | LL.Set { tn; _ } when Ir.Tnode.equal tn y -> found := true
+      | _ -> ());
+    !found
+  and reads_operand stmt =
+    let found = ref false in
+    L.walk stmt ~on_scalar:(function
+      | LL.Get (tn, _) when Ir.Tnode.equal tn t.t_x -> found := true
+      | _ -> ());
+    !found
+  in
+  let tops_writing (o : LL.optimized) = List.filter (LL.flat_lines [ o.LL.llc ]) ~f:writes_y in
+  p_all ~min:1 (tag ^ ": before the fusion the tail is a nest without the contraction")
+    (tops_writing opt) ~f:(fun stmt -> not (reads_operand stmt));
+  p_all ~min:1 (tag ^ ": every columns seed is a fused scalar blocktile") seeds ~f:(fun q ->
+      blocktile q && q.Autotune.sk_epilogue);
+  p_all ~min:1 (tag ^ ": every columns seed validates and absorbs the tail at its flattened site")
+    seeds ~f:(fun q ->
+      match Sched.apply (columns_schedule opt q) opt with
+      | o -> (
+          let writes = writes_of t.t_y.Tensor.value o in
+          match LL.validate_parallel (L.sealed o).LL.optimize_ctx.placements o.LL.llc with
+          | () ->
+              (not (List.is_empty writes))
+              && List.for_all (tops_writing o) ~f:reads_operand
+              && List.for_all writes ~f:flattened_index
+          | exception exn ->
+              Stdio.eprintf "%s: %s: validate_parallel FAILED: %s\n" tag
+                (Autotune.sketch_params_label q) (Exn.to_string exn);
+              false)
+      | exception exn ->
+          Stdio.eprintf "%s: %s: schedule FAILED: %s\n" tag (Autotune.sketch_params_label q)
+            (Exn.to_string exn);
+          false)
+
+let device_columns_seeds opt =
+  let ctx = Context.auto () in
+  columns_seeds
+    ~capabilities:(Context.codegen_capabilities ctx)
+    ~limits:(Context.hardware_limits ctx) opt
+
+let tail_leg ~tag ~bb ~ss ~hh ~ee ~kk =
+  let t = tailed ~tag ~bb ~ss ~hh ~ee ~kk () in
+  let want = Lazy.force t.t_want in
+  let opt = capture (t.t_fwd "fwd") in
+  let seeds = columns_seeds opt in
+  check_tail_structure ~tag ~t opt seeds;
+  p_exists (tag ^ ": some fused seed's column tile is wider than one head") seeds ~f:(fun q ->
+      q.Autotune.sk_bn > ee);
+  let canon = SC.canonicalize opt in
+  p_all ~min:1 (tag ^ ": every fused seed survives the cache's structural round trip") seeds
+    ~f:(fun q ->
+      let sched = columns_schedule opt q in
+      let saved, _ = Sched.or_raise_transform (SC.to_saved (SC.base_registry canon) sched) in
+      let replayed, _ = Sched.or_raise_transform (SC.of_saved canon saved) in
+      let digest s = SC.digest (SC.canonicalize (Sched.apply s opt)) in
+      String.equal (digest sched) (digest replayed));
+  let prefix = Option.value_exn (Autotune.coalesce_prefix ~layout:Coalesce_columns opt) in
+  p
+    (tag ^ ": the coalesced schedule with its tail unfused computes the serial reference bitwise")
+    (Array.equal Float.equal want
+       (run_with (t.t_fwd "unfused") t.t_y (fun o -> Sched.apply prefix o)));
+  let device = device_columns_seeds opt in
+  Stdio.eprintf "%s: backend %s, %d fused columns seed(s): %s (not part of the golden)\n" tag
+    backend_name (List.length device)
+    (String.concat ~sep:", " (List.map device ~f:Autotune.sketch_params_label));
+  p_all ~min:1
+    (tag ^ ": every fused seed executes to the serial reference bitwise")
+    (List.mapi device ~f:(fun i q -> (Printf.sprintf "seed_%d" i, q)))
+    ~f:(fun (run, q) ->
+      match run_with (t.t_fwd run) t.t_y (fun o -> Sched.apply (columns_schedule o q) o) with
+      | got -> Array.equal Float.equal got want
+      | exception exn ->
+          Stdio.eprintf "%s: fused seed %s FAILED: %s\n" tag (Autotune.sketch_params_label q)
+            (Exn.to_string exn);
+          false);
+  (t, opt)
 
 let () =
-  let cand =
-    let xv = x () and wv = w () in
-    let%op z = xv +* "bsk;hjk=>bshj" wv in
-    let z = Tensor.with_forward_requests [ (z.Tensor.value, Materialize) ] z in
-    let%op y = relu z in
-    y
-  in
-  let opt = capture (named "co_companion" (Train.forward cand)) in
+  let _, opt = tail_leg ~tag:"cot" ~bb:2 ~ss:64 ~hh:4 ~ee:32 ~kk:16 in
+  (* The untuned paths take none of the new leaves, whichever incumbent they start from. *)
   let limits = Ir.Backend_intf.no_hardware_limits in
-  p "companion: the site's own pair still coalesces"
-    (Option.is_some (Autotune.coalesce_prefix ~layout:Coalesce_columns opt));
-  let family = Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt in
-  p_exists "companion: the ordinary family still covers the tail" family ~f:blocktile;
-  p_empty
-    "companion: the elementwise tail cannot share the merged chain, so the branch offers nothing"
-    ~over:family
-    (Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits opt)
+  let is_new q = is_columns q && q.Autotune.sk_epilogue in
+  p_none ~min:1 "tail: the untuned candidates hold no fused columns seed"
+    (match Autotune.seeded_candidates_judged ~limits ~min_reduction:1 ~rank_coalesced:true opt with
+    | Ok seeds -> seeds
+    | Error why ->
+        Stdio.eprintf "tail: untuned candidates refused: %s\n" why;
+        [])
+    ~f:is_new;
+  List.iter
+    [ ("a seeded incumbent", Some ()); ("no seeding", None) ]
+    ~f:(fun (what, seeding) ->
+      let judged = ref [] in
+      let admit q =
+        let admitted = Autotune.model_admits ~coalesced:true ~seeding q in
+        judged := (q, admitted) :: !judged;
+        admitted
+      in
+      ignore
+        (Autotune.model_family_search ~admit ~coalesced:true
+           ~capabilities:Ir.Backend_intf.no_codegen_capabilities ~is_gpu:true ~is_cpu:false ~limits
+           ~static_indices:[] ~peak_flops:None ~peak_memory_bandwidth:None
+           ~score:(fun _ -> None)
+           ~incumbent:Float.infinity opt);
+      let fresh, rest = List.partition_tf !judged ~f:(fun (q, _) -> is_new q) in
+      p_none ~min:1
+        (Printf.sprintf "tail: under %s, the model's walk admits no fused columns seed" what)
+        fresh ~f:snd;
+      p_exists
+        (Printf.sprintf "tail: under %s, the model's walk admits the family's leaves" what)
+        rest ~f:snd)
+
+(* Rows, columns and reduction all pad: the store-back's mask bounds the merged column by 30. *)
+let () = ignore (tail_leg ~tag:"cot_odd" ~bb:2 ~ss:20 ~hh:3 ~ee:10 ~kk:12)
+
+(* What still leaves the branch empty beside a tail: an operand reading one symbol of the pair, for
+   which the tail does not fuse, and a companion of the uncoalesced axes, which cannot follow the
+   merged chain though the tail beside it fuses. *)
+let () =
+  let tags = [ ("cot_head", true, false); ("cot_consumer", false, true) ] in
+  List.iter tags ~f:(fun (tag, per_head, consumer) ->
+      let t = tailed ~tag ~bb:2 ~ss:64 ~hh:4 ~ee:32 ~kk:16 ~per_head ~consumer () in
+      let opt = capture (t.t_fwd "fwd") in
+      let prefix = Autotune.coalesce_prefix ~layout:Coalesce_columns opt in
+      p (tag ^ ": the site's own pair still coalesces") (Option.is_some prefix);
+      let prepared = Sched.apply (Option.value prefix ~default:[]) opt in
+      let why = Sched.fuse_epilogue_witness ~target:t.t_z prepared in
+      Stdio.eprintf "%s: %s (not part of the golden)\n" tag (Option.value why ~default:"fuses");
+      p
+        (Printf.sprintf "%s: the tail %s at the coalesced site" tag
+           (if per_head then "does not fuse" else "fuses"))
+        (Bool.equal per_head (Option.is_some why));
+      let family = family_seeds opt in
+      p_exists (tag ^ ": the ordinary family still covers the tail") family ~f:blocktile;
+      p_empty (tag ^ ": the columns branch offers nothing") ~over:family (columns_seeds opt))
 
 (* {1 A fission segment's site}
 
@@ -1011,6 +1574,43 @@ let () =
               (L.execute
                  ~name:("co_folded_seed_" ^ Int.to_string i)
                  o ~seed ~read:[ cand.Tensor.value ])
+          in
+          Array.equal Float.equal got want))
+
+(* The same segment with the projection's tail in it, the form a step's search meets
+   (gh-ocannl-1306): the zero nest, the site and the tail are one kernel. *)
+let () =
+  let t = tailed ~tag:"cot_folded" ~bb:2 ~ss:20 ~hh:3 ~ee:10 ~kk:12 () in
+  let want = Lazy.force t.t_want in
+  let opt = capture (t.t_fwd "fwd") in
+  let limits = Ir.Backend_intf.no_hardware_limits in
+  let segments =
+    Sched.fission_scheduled ~fold_zeros:true
+      ~keep_mapping:(Sched.mapping_probe (Sched.default_gpu ~limits))
+      ~preset:(Sched.default_gpu ~limits) ~zero_sched:(Sched.zero_expansion ~limits)
+      ~static_indices:[] opt
+  in
+  let y = t.t_y.Tensor.value in
+  let segment =
+    List.find_map segments ~f:(fun (kind, pre, _, _) ->
+        match (kind, Autotune.coalesce_prefix ~layout:Coalesce_columns pre) with
+        | `Normal, Some [ Sched.Coalesce _; Sched.Coalesce _ ]
+          when not (List.is_empty (writes_of y pre)) ->
+            Some pre
+        | _ -> None)
+  in
+  p "cot_folded: one segment holds the zero nest, the site and the tail" (Option.is_some segment);
+  Option.iter segment ~f:(fun pre ->
+      check_tail_structure ~tag:"cot_folded" ~t pre (columns_seeds pre);
+      let seed = [ (y, Array.create ~len:(Array.length want) (-999.)) ] in
+      p_alli ~min:1 "cot_folded: every fused seed executes to the serial reference bitwise"
+        (device_columns_seeds pre) ~f:(fun i q ->
+          let got =
+            List.hd_exn
+              (L.execute
+                 ~name:("cot_folded_seed_" ^ Int.to_string i)
+                 (Sched.apply (columns_schedule pre q) pre)
+                 ~seed ~read:[ y ])
           in
           Array.equal Float.equal got want))
 
@@ -1552,12 +2152,11 @@ let () = tensorized_leg ~tag:"ckt_f16" ~prec:Ir.Ops.half
 
 (* {1 Fused contraction seeds (gh-ocannl-1459)}
 
-   [Fuse_epilogue] relocates a tail per axis of the reduction's store-back site, and declines a
-   flattened one; the contraction layout leaves the output's indices alone, so its seeds' fused
-   twins relocate a bias-plus-relu tail like the uncoalesced family's. On a dividing site and on one
-   whose rows, columns and merged K all pad, every fused contraction twin must apply and validate,
-   drop the tail statement its unfused sibling keeps, and (on GPU) execute to the untuned reference
-   bitwise; the tensorized twins, gated on the device's capability, must also render tensorized.
+   The contraction layout leaves the output's indices alone, so its seeds' fused twins relocate a
+   bias-plus-relu tail like the uncoalesced family's. On a dividing site and on one whose rows,
+   columns and merged K all pad, every fused contraction twin must apply and validate, drop the tail
+   statement its unfused sibling keeps, and (on GPU) execute to the untuned reference bitwise; the
+   tensorized twins, gated on the device's capability, must also render tensorized.
 
    Inputs are small integers: the weight in {-1, 0, 1}, so the pre-activations take both signs and
    the relu discriminates. Each leg derives from the init functions that every sum is exact in any

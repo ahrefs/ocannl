@@ -171,7 +171,7 @@ let checked_extent_product ~(dims : Idx.Dims.t) lo hi : int option =
   go lo 1
 
 (* Single owner of [Sub_axis] run grouping and checked group extents, shared by {!view} (which falls
-   back to per-physical-axis [Unknown] on [None]) and {!axis_extents} (which refuses loudly on
+   back to per-physical-axis [Unknown] on [None]) and {!checked_axis_extents} (an [Error] on
    [None]). Calls [f ~lo ~hi ~idx ~extent] for every non-[Sub_axis] component ending a run [lo ..
    hi], and returns the index of the first trailing [Sub_axis] (or [Index_vec.length idcs] when
    none). *)
@@ -243,21 +243,28 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : Idx.Dims.t) (idcs : Id
    last axis (a component after a [Sub_axis] run ranges over the run's whole extent product), the
    axis's own dim everywhere else. Refuses loudly if a flattened run's extent product overflows
    [int] rather than silently returning the final physical dimension as a guard bound. *)
-let axis_extents ~(dims : Idx.Dims.t) (idcs : Idx.Index_vec.t) : int array =
+let checked_axis_extents ~(dims : Idx.Dims.t) (idcs : Idx.Index_vec.t) :
+    (int array, string) Result.t =
   let out = Idx.Dims.to_array dims in
+  let overflow = ref None in
   if Idx.Index_vec.length idcs = Idx.Dims.length dims then
     ignore
       (iter_flattened_groups ~dims idcs ~f:(fun ~lo ~hi ~idx:_ ~extent ->
            match extent with
            | Some prod -> out.(hi) <- prod
-           | None ->
-               invalid_arg
-                 (Printf.sprintf
-                    "Affine.axis_extents: flattened extent over axes %d..%d of dims %s overflows \
-                     int"
-                    lo hi (Idx.Dims.to_string dims)))
+           | None -> if Option.is_none !overflow then overflow := Some (lo, hi))
         : int);
-  out
+  match !overflow with
+  | None -> Ok out
+  | Some (lo, hi) ->
+      Error
+        (Printf.sprintf "flattened extent over axes %d..%d of dims %s overflows int" lo hi
+           (Idx.Dims.to_string dims))
+
+let axis_extents ~dims idcs =
+  match checked_axis_extents ~dims idcs with
+  | Ok extents -> extents
+  | Error why -> invalid_arg ("Affine.axis_extents: " ^ why)
 
 (* Group boundaries of a view: the cumulative axis counts at which its coordinates end. *)
 let ends_of (v : coord array) : Set.M(Int).t =

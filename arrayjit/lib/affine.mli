@@ -71,7 +71,13 @@ val axis_extents : dims:Indexing.Dims.t -> Indexing.Index_vec.t -> int array
     {!view}: a component after a [Sub_axis] run is a flattened index over the run's whole extent
     product, so an edge guard or an output mask on it compares against that product, never against
     its own axis's dim (gh-ocannl-1165). Every other axis — the run's own, ordinary components —
-    keeps its dim; a map of another rank is answered with [dims]. *)
+    keeps its dim; a map of another rank is answered with [dims]. A product that overflows [int]
+    raises [Invalid_argument]. *)
+
+val checked_axis_extents :
+  dims:Indexing.Dims.t -> Indexing.Index_vec.t -> (int array, string) Result.t
+(** {!axis_extents}, with the overflow as an [Error] saying which axes: for a caller that owes a
+    typed refusal (gh-ocannl-1306). *)
 
 val common_layout :
   dims:Indexing.Dims.t ->

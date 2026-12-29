@@ -783,7 +783,8 @@ module Make (D : Driver) : sig
       checked against timings (gh-ocannl-1278); they are appended regardless where {!model_default}
       ranks them ({!model_ranks_coalesced}, gh-ocannl-1600), so its pick is a listed row -- on each
       segment's candidates too, labeled as the segment's leaves are. Each is marked admitted exactly
-      when its uncoalesced form would be.
+      when its uncoalesced form would be, except the columns layout's fused twins, which
+      {!model_default} never picks (gh-ocannl-1306).
 
       [target] (default: the context's) is the target the candidates are ranked for, the lowering
       included ({!model_target}, gh-ocannl-1780). *)

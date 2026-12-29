@@ -31,7 +31,7 @@ test/operations/reduction_forms.ml: 1 uncovered, 0 covered
 test/operations/scan_companion_coverage.ml: 1 uncovered, 0 covered
 test/operations/schedule_batch_grid.ml: 3 uncovered, 0 covered
 test/operations/schedule_batched_mma.ml: 1 uncovered, 0 covered
-test/operations/schedule_coalesce.ml: 0 uncovered, 9 covered
+test/operations/schedule_coalesce.ml: 0 uncovered, 11 covered
 test/operations/schedule_contraction_nest.ml: 3 uncovered, 1 covered
 test/operations/schedule_ldmatrix_matmul.ml: 2 uncovered, 0 covered
 test/operations/schedule_mma_matmul.ml: 5 uncovered, 0 covered

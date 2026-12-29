@@ -1001,8 +1001,9 @@ type entry = {
    33: gh-ocannl-2576 -- narrow discrete GPU blocktiles lose low-gain nopad siblings
    34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before the link
    35: gh-ocannl-2578 -- fallback Stage copies divide the smallest-stride source loop first
+   36: gh-ocannl-1306 -- the coalesced columns layout gains its fused-epilogue twins
 *)
-let entry_version = 35
+let entry_version = 36
 
 let sanitize name =
   String.map name ~f:(fun c ->

@@ -50,8 +50,21 @@ val companion_geometry :
 val companion_coverage_unsupported : tensorized:bool -> string -> ('a, Ir.Schedule.refusal) Result.t
 val matmul_site_chain : matmul_site -> (Ir.Indexing.symbol * int) list
 
+val matmul_coverage_view :
+  ?fused_opt:Ir.Low_level.optimized ->
+  coalesced:coalesce_layout option ->
+  fused:bool ->
+  opt:Ir.Low_level.optimized ->
+  matmul_site ->
+  (Ir.Low_level.optimized * Ir.Indexing.symbol list, string) Result.t
+
 val matmul_coverage_witness :
-  opt:Ir.Low_level.optimized -> fused:bool -> matmul_site -> string option
+  ?fused_opt:Ir.Low_level.optimized ->
+  ?coalesced:coalesce_layout ->
+  opt:Ir.Low_level.optimized ->
+  fused:bool ->
+  matmul_site ->
+  string option
 
 val cpu_companion_writes :
   site_syms:(Ir.Indexing.symbol * int) list ->
