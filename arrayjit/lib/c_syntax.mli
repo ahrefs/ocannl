@@ -184,6 +184,12 @@ val legality_facts : (module C_syntax_config) -> Backend_intf.legality_facts
 val codegen_capabilities : (module C_syntax_config) -> Backend_intf.codegen_capabilities
 (** The codegen capabilities a backend's config publishes, derived from its own hooks. *)
 
+val write_source_artifact :
+  Backend_intf.backend_facts -> ?suffix:string -> name:string -> string -> string option
+(** Writes a routine's rendered source as its [build_files/] artifact, under the backend's
+    [source_extension], when [output_debug_files_in_build_directory] is on: the path written, or
+    [None]. *)
+
 val default_binop_syntax :
   Ops.prec -> Ops.binop -> PPrint.document -> PPrint.document -> PPrint.document
 (** The C-family layout of a binop's {!Ops.binop_c_syntax} spelling, shared by every backend. *)
@@ -298,6 +304,13 @@ module Compile_driver
          val procs : Low_level.t array
        end)
       -> C_syntax_config) : sig
+  val codegen_capabilities : unit -> Backend_intf.codegen_capabilities
+  (** {!val-codegen_capabilities} of the backend's config over no kernels. *)
+
+  val routine_name_probe :
+    prelude:string -> compile:(string -> (unit, string) Result.t) -> routine_name_probe
+  (** {!C_syntax.routine_name_probe} of the backend's config over no kernels. *)
+
   type 'kparams rendered = {
     entries : ('kparams * string * Low_level.launch_dims) array;
         (** Per kernel, in batch order: its parameters, its emitted name and its launch geometry. *)

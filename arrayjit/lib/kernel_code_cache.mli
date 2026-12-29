@@ -23,8 +23,14 @@ type 'v t
 
 val check_capacity_mib : key:string -> int -> int
 (** Validates a [*_kernel_cache_mib] setting: returns [mib] when non-negative, or raises
-    {!Utils.Invalid_config_value} naming [key]. Shared by every backend's cache capacity lazy and
-    any caller inspecting the key so negative values never bypass {!Utils.Invalid_config_value}. *)
+    {!Utils.Invalid_config_value} naming [key]. Shared by every backend's cache capacity and any
+    caller inspecting the key so negative values never bypass {!Utils.Invalid_config_value}. *)
+
+val configured_capacity : key:string -> int Lazy.t -> unit -> int
+(** [configured_capacity ~key mib] is, for {!create}, the capacity in bytes a [*_kernel_cache_mib]
+    setting states: [mib], the setting's process-lifetime read, forced at the first call and checked
+    ({!check_capacity_mib}). Forced under a lock: several domains may make that first call at once,
+    and a bare [Lazy.force] would raise [Lazy.Undefined] in all but one (gh-ocannl-2764). *)
 
 val create : capacity_bytes:(unit -> int) -> 'v t
 (** [capacity_bytes] is read on every {!publish} and {!find}, so a configuration read lazily by the

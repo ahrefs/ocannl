@@ -386,12 +386,8 @@ end = struct
       ~with_line_info:Utils.settings.output_debug_files_in_build_directory ()
 
   let write_source_artifact ?suffix ~name cu_src =
-    if Utils.settings.output_debug_files_in_build_directory then (
-      let build_file =
-        Utils.open_build_file ?suffix ~extension:Backend_intf.cuda_facts.source_extension name
-      in
-      Stdio.Out_channel.output_string build_file.oc cu_src;
-      build_file.finalize ())
+    ignore
+      (C_syntax.write_source_artifact Backend_intf.cuda_facts ?suffix ~name cu_src : string option)
 
   (* The nvrtc call alone: no logging and no artifact, so a concurrent compile (gh-ocannl-1603) can
      run it on a domain of its own; [with_debug] is read by the caller, on the calling domain.
@@ -1045,11 +1041,9 @@ end = struct
 
   let backend_facts = Backend_intf.cuda_facts
 
-  let codegen_capabilities () =
-    let module Config = Cuda_syntax_config (struct
-      let procs = [||]
-    end) in
-    C_syntax.codegen_capabilities (module Config)
+  module Compile = C_syntax.Compile_driver (Cuda_syntax_config)
+
+  let codegen_capabilities = Compile.codegen_capabilities
 
   let cuda_includes () =
     Cuda_like_config.Cuda.header_prelude
@@ -1061,10 +1055,6 @@ end = struct
      prelude with the conditional includes ahead of it, compiled by nvrtc under the options a kernel
      of that source compiles with. *)
   let routine_name_probe () =
-    let module Syntax = C_syntax.C_syntax (Cuda_syntax_config (struct
-      let procs = [||]
-    end))
-    in
     let prelude =
       String.concat ~sep:"\n" (List.map Cuda_like_config.Cuda.conditional_includes ~f:snd)
       ^ "\n" ^ cuda_includes ()
@@ -1077,9 +1067,7 @@ end = struct
       | _ -> Ok ()
       | exception Nvrtc.Nvrtc_error { message; _ } -> Error message
     in
-    Syntax.routine_name_probe ~prelude ~compile
-
-  module Compile = C_syntax.Compile_driver (Cuda_syntax_config)
+    Compile.routine_name_probe ~prelude ~compile
 
   let next_program_id = Atomic.make 0
 
@@ -1124,13 +1112,11 @@ end = struct
      program of all its kernels, as before. Parameters, bindings and launch geometry always come
      from the current rendering. *)
   let kernel_cache_capacity_bytes =
-    lazy
-      (Kernel_code_cache.check_capacity_mib ~key:"cuda_kernel_cache_mib"
-         (Utils.registered_int ~arg_name:"cuda_kernel_cache_mib")
-      * 1024 * 1024)
+    Kernel_code_cache.configured_capacity ~key:"cuda_kernel_cache_mib"
+      (lazy (Utils.registered_int ~arg_name:"cuda_kernel_cache_mib"))
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)
+    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
 
   (* Held from the cache lookups to the publication of what they missed, so two domains compiling
      the same kernels cannot both miss and both compile them: the second finds the first's PTX.

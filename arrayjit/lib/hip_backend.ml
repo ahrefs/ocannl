@@ -745,12 +745,8 @@ end = struct
       ~conditional_includes:Cuda_like_config.Hip.conditional_includes hip_src
 
   let write_source_artifact ?suffix ~name hip_src =
-    if Utils.settings.output_debug_files_in_build_directory then (
-      let build_file =
-        Utils.open_build_file ?suffix ~extension:Backend_intf.hip_facts.source_extension name
-      in
-      Stdio.Out_channel.output_string build_file.oc hip_src;
-      build_file.finalize ())
+    ignore
+      (C_syntax.write_source_artifact Backend_intf.hip_facts ?suffix ~name hip_src : string option)
 
   (* One hiprtc program. [log_header] opens the [.hip_log] artifact: the kernel cache's account of
      which kernels this program compiled. *)
@@ -1539,11 +1535,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 
   let backend_facts = Backend_intf.hip_facts
 
-  let codegen_capabilities () =
-    let module Config = Hip_syntax_config (struct
-      let procs = [||]
-    end) in
-    C_syntax.codegen_capabilities (module Config)
+  module Compile = C_syntax.Compile_driver (Hip_syntax_config)
+
+  let codegen_capabilities = Compile.codegen_capabilities
 
   (* Non-tensorized kernels use [Cuda_like_config.Hip.header_prelude] alone. For the tensorized leg,
      the alias makes [hiprtc_options] choose the rocWMMA include path and language mode
@@ -1556,16 +1550,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     else Cuda_like_config.Hip.header_prelude
 
   let routine_name_probe ~with_rocwmma () =
-    let module Syntax = C_syntax.C_syntax (Hip_syntax_config (struct
-      let procs = [||]
-    end))
-    in
     let compile source =
       match hip_to_code ~name:"vendor_idents_probe" source with
       | _ -> Ok ()
       | exception Hiprtc.Hiprtc_error { message; _ } -> Error message
     in
-    Syntax.routine_name_probe ~prelude:(probe_prelude ~with_rocwmma) ~compile
+    Compile.routine_name_probe ~prelude:(probe_prelude ~with_rocwmma) ~compile
 
   (* gh-ocannl-1026: the header files hiprtc reads for a kernel, as the compiler itself resolved
      them, digested by content: SDK and rocWMMA headers are upgraded in place, independently of the
@@ -1648,8 +1638,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           in
           (observed, unavailable))
 
-  module Compile = C_syntax.Compile_driver (Hip_syntax_config)
-
   let next_program_id = Atomic.make 0
   let new_program code = { program_id = Atomic.fetch_and_add next_program_id 1; code }
 
@@ -1682,13 +1670,11 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      always come from the current rendering, and every kernel still goes through [link_proc]'s
      checks. *)
   let kernel_cache_capacity_bytes =
-    lazy
-      (Kernel_code_cache.check_capacity_mib ~key:"hip_kernel_cache_mib"
-         (Utils.registered_int ~arg_name:"hip_kernel_cache_mib")
-      * 1024 * 1024)
+    Kernel_code_cache.configured_capacity ~key:"hip_kernel_cache_mib"
+      (lazy (Utils.registered_int ~arg_name:"hip_kernel_cache_mib"))
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)
+    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
 
   (* Held from the cache lookups to the publication of what they missed, so two domains compiling
      the same kernels cannot both miss and both compile them: the second finds the first's code.

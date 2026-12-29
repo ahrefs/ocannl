@@ -69,6 +69,37 @@ let () =
   K.publish c ~entries:[ ("e1", ref "program E") ] ~bytes:1;
   capacity := 250;
   p "and retains nothing published while disabled" (Option.is_none (K.find c "e1"));
+  (* The capacity a backend's [*_kernel_cache_mib] setting states. The setting's suspension is held
+     open, by the domain forcing it first, until the second domain is about to ask. *)
+  let reads = Stdlib.Atomic.make 0 and asking = Stdlib.Atomic.make false in
+  let resolved =
+    K.configured_capacity ~key:"cc_kernel_cache_mib"
+      (lazy
+        (Stdlib.Atomic.incr reads;
+         while not (Stdlib.Atomic.get asking) do
+           Stdlib.Domain.cpu_relax ()
+         done;
+         Unix.sleepf 0.02;
+         3))
+  in
+  p "a configured capacity reads nothing before it is asked for" (Stdlib.Atomic.get reads = 0);
+  let other =
+    Stdlib.Domain.spawn (fun () ->
+        while Stdlib.Atomic.get reads = 0 do
+          Stdlib.Domain.cpu_relax ()
+        done;
+        Stdlib.Atomic.set asking true;
+        resolved ())
+  in
+  let here = resolved () in
+  let there = Stdlib.Domain.join other in
+  p "two domains asking at once read the setting once and agree, in bytes"
+    (here = 3 * 1024 * 1024 && there = here && resolved () = here && Stdlib.Atomic.get reads = 1);
+  p "a negative setting is refused under its key"
+    (match K.configured_capacity ~key:"cc_kernel_cache_mib" (lazy (-1)) () with
+    | (_ : int) -> false
+    | exception Utils.Invalid_config_value { key; value; _ } ->
+        String.equal key "cc_kernel_cache_mib" && String.equal value "-1");
   (* The per-kernel renaming the GPU caches key on. *)
   let canon ?kernel_name ?keep ?bound ?free text =
     K.canonical_kernel ?kernel_name ?keep ?bound ~derivations:Ir.C_syntax.minted_derivations ?free

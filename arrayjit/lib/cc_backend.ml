@@ -328,13 +328,9 @@ struct
     | _, Some (widen, narrow) -> narrow (call Ops.single (widen v))
 end
 
-let codegen_capabilities () =
-  let module Config = CC_syntax_config (struct
-    let procs = [||]
-  end) in
-  C_syntax.codegen_capabilities (module Config)
-
 module Compile = C_syntax.Compile_driver (CC_syntax_config)
+
+let codegen_capabilities = Compile.codegen_capabilities
 
 (* {2 The kernel code cache (gh-ocannl-1525)}
 
@@ -351,13 +347,11 @@ module Compile = C_syntax.Compile_driver (CC_syntax_config)
    as before. Bypassed under device debugging, as on the GPUs. A library the cache holds stays
    loaded while it does; under OpenMP a library is never unloaded anyway. *)
 let kernel_cache_capacity_bytes =
-  lazy
-    (Kernel_code_cache.check_capacity_mib ~key:"cc_kernel_cache_mib"
-       (Utils.registered_int ~arg_name:"cc_kernel_cache_mib")
-    * 1024 * 1024)
+  Kernel_code_cache.configured_capacity ~key:"cc_kernel_cache_mib"
+    (lazy (Utils.registered_int ~arg_name:"cc_kernel_cache_mib"))
 
 let kernel_cache : (Cc_compile.library * string) Kernel_code_cache.t =
-  Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)
+  Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
 
 let kernel_cache_stats () = Kernel_code_cache.stats kernel_cache
 
@@ -366,10 +360,7 @@ let kernel_cache_stats () = Kernel_code_cache.stats kernel_cache
 let kernel_compile_lock = Stdlib.Mutex.create ()
 
 let write_source_artifact ~name source =
-  if Utils.settings.output_debug_files_in_build_directory then (
-    let build_file = Utils.open_build_file ~extension:Backend_intf.cc_facts.source_extension name in
-    Out_channel.output_string build_file.oc source;
-    build_file.finalize ())
+  ignore (C_syntax.write_source_artifact Backend_intf.cc_facts ~name source : string option)
 
 let compile_kernels ~batch ~names bindings (lowereds : Low_level.sealed_routine array) :
     procedure array =
