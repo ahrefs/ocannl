@@ -23,8 +23,10 @@ let rebinds name body =
 (* Where a name that is bound too late for the inline declarations was written: as a parameter of
    the function directly under [%op] when it has no [()], or of a function below -- after the [()],
    or nested; or by a binder of the body below the lift point, named by the construct ([let], a
-   [match] or [function] case, a [for] loop; gh-ocannl-2058). *)
-type late_kind = No_unit | Under_function | Body_binder of string
+   [match] or [function] case, a [for] loop; gh-ocannl-2058). [Before_unit] is the one that is not
+   too late: a parameter before the [()], in scope where the declarations are created. It is listed
+   because it shadows the DSL's [O], which is opened around the function. *)
+type late_kind = Before_unit | No_unit | Under_function | Body_binder of string
 
 let params_idents params =
   List.concat_map params ~f:(fun param ->
@@ -36,7 +38,7 @@ let params_idents params =
    the function is defined. A field of it that names a parameter bound later than that would be
    OCaml's "Unbound value" at the parameter's use, or a silent capture of an outer value of the same
    name (gh-ocannl-1987); and so would a name bound in the body (gh-ocannl-2058). [late]: those
-   names, innermost first. *)
+   names, and the [Before_unit] ones, innermost first. *)
 let guard_late ~late ~decl (e : expression) =
   let found = ref None in
   let bind_pattern bound pat = Set.union bound (collect_pat_idents pat) in
@@ -59,8 +61,9 @@ let guard_late ~late ~decl (e : expression) =
           match desc with
           | Pexp_ident { txt = Lident n; loc } when not (Set.mem bound n) ->
               found :=
-                Option.map (List.Assoc.find late ~equal:String.equal n) ~f:(fun kind ->
-                    (n, kind, loc))
+                Option.bind (List.Assoc.find late ~equal:String.equal n) ~f:(function
+                  | Before_unit -> None
+                  | kind -> Some (n, kind, loc))
           | Pexp_let (rec_flag, bindings, body) ->
               let bound = self#visit_bindings bound rec_flag bindings in
               {<bound>}#expression body
@@ -147,7 +150,7 @@ let guard_late ~late ~decl (e : expression) =
   in
   if not (List.is_empty late) then visitor#expression e;
   match !found with
-  | None -> e
+  | None | Some (_, Before_unit, _) -> e
   | Some (n, No_unit, loc) ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc

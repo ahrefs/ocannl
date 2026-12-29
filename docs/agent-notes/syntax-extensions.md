@@ -86,8 +86,9 @@ files.
   DSL's there, while a constrained call under a `let`, an `open` or a function may be the user's own
   function or return a tensor, and is not qualified. A head that is no primitive is the DSL's when
   `Make_DSL.O` binds it (`Ppx_shared.dsl_function_names`, which `ppx_dsl_operators` pins as what
-  the operator tables leave of `O`): `open! TDSL.O` shadows any other function of that name, so
-  `{ w = (uniform () : _) }` is qualified (gh-ocannl-3200). Any other head is left as written:
+  the operator tables leave of `O`): `open! TDSL.O` shadows an outer function of that name, so
+  `{ w = (uniform () : _) }` is qualified (gh-ocannl-3200). A parameter before `()` shadows the
+  open in turn (`Ppx_op_late.Before_unit`) and is left alone. Any other head is left as written:
   `{ w = (my_init () : _) }` calls the `my_init` in scope. The PPX cannot tell an extension's
   function from it, so `(kaiming uniform () : _)` still fails; write `NTDSL.kaiming`. A constraint on the head of `**.` or
   `@|`, or between their operands, fails too: it types the infix order, and their named forms swap
@@ -100,7 +101,8 @@ files.
   heads the initializer's result, as `[%oc add]` with an attribute: the escape makes `translate` leave the
   call alone (no `?label:None`, no uncurried tuple, no `pointpow` for a local `**.`), and the
   attribute makes the qualifier skip it. Marking after `translate` would be too late for the last two.
-  The binders are a closed list: `let`, `let rec`, parameters, `match` and `function` patterns. An
+  The binders are a closed list: `let`, `let rec`, binding operators, parameters, `match`,
+  `function` and `try` patterns. Under the user's own `[%oc ...]` only the attribute is added. An
   `open` binds nothing the PPX knows, so a name under it is still qualified; the user-facing rule is
   in `docs/syntax_extensions.md`. Operands and right-hand sides are not marked, as they are never
   qualified. `%extend_dsls` does not mark: its tail call of a local `add` still goes to the DSL.

@@ -886,6 +886,38 @@ let own_named_form a =
                         (let einsum1 (_ : string) a = NTDSL.neg a in
                          einsum1 "stride*o => o" a)) "w") () in
     w
+let own_bits a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let (!%) a = NTDSL.neg a in !% a)) "w") () in
+    w
+let own_try a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         try add a b with | _ -> add b a)) "w") () in
+    w
+let own_local_module a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         let module M = NTDSL.O in add a (M.relu b))) "w") () in
+    w
+let own_binding_operator a b =
+  let ( let* ) x f = f x in
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         let* sub = add
+                          in sub a b)) "w") () in
+    w
 let own_value a b =
   let open! TDSL.O in
     let w =
@@ -993,7 +1025,8 @@ let constrained_head_late_name =
           (fun () -> __ocannl_body add)
 let _ =
   (own_function, own_constrained, own_constrained_head, own_constrained_let,
-    own_pair, own_named_form, own_value, own_parameter, own_case, own_match,
+    own_pair, own_named_form, own_bits, own_try, own_local_module,
+    own_binding_operator, own_value, own_parameter, own_case, own_match,
     own_operand, constrained_uniform, constrained_uniform_head,
     constrained_stretch, constrained_user_function,
     constrained_block_function)

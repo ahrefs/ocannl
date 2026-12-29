@@ -1282,8 +1282,8 @@ let operators =
     ]
 
 (* The functions [Operation.Make_DSL.O] binds, beside its primitives, under the name of the
-   [Operation.Make_DSL] operation they apply. [%op]'s [open! TDSL.O] shadows any other function of
-   such a name, so an initializer's unqualified call of one can only be the DSL's. Pinned like
+   [Operation.Make_DSL] operation they apply. [%op]'s [open! TDSL.O] shadows any function of such a
+   name but one bound under it, so another unqualified call of one is the DSL's. Pinned like
    [operators]. *)
 let dsl_function_names =
   [
@@ -1342,26 +1342,27 @@ let qualify_ident ~module_name fn =
    the DSL's (gh-ocannl-3200). This is read on the source, before [translate] adds a label to the
    head, uncurries its tuple or replaces the head of [**.]: [[%oc]] prevents all three. The
    attribute outlives it and keeps the head from being qualified, or read as a named einsum form.
-   Calls elsewhere, in an operand or in a binding's right-hand side, are never qualified and get the
+   Under the user's own [[%oc]] the attribute is enough: nothing there is translated. Calls
+   elsewhere, in an operand or in a binding's right-hand side, are never qualified and get the
    ordinary translation.
 
-   The binders are [let], [let rec], function parameters, and [match] and [function] patterns, each
-   in its own scope. The names an [open] brings in are unknown here. A name bound outside the [open]
-   stays marked under it, so that OCaml picks between the two. *)
+   The binders are [let], [let rec], binding operators, function parameters, and [match], [function]
+   and [try] patterns, each in its own scope. The names an [open] brings in are unknown here. A name
+   bound outside the [open] stays marked under it, so that OCaml picks between the two. *)
 let mark_own_names expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
-  let rec mark own e =
+  let rec mark ~escaped own e =
     let desc =
       match e.pexp_desc with
       | Pexp_apply
           (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (label, fn) ])
         when not (Set.mem own "|>") ->
-          Pexp_apply (pipe, [ arg; (label, mark own fn) ])
-      | Pexp_apply (fn, args) -> Pexp_apply (mark own fn, args)
-      | Pexp_constraint (inner, typ) -> Pexp_constraint (mark own inner, typ)
+          Pexp_apply (pipe, [ arg; (label, mark ~escaped own fn) ])
+      | Pexp_apply (fn, args) -> Pexp_apply (mark ~escaped own fn, args)
+      | Pexp_constraint (inner, typ) -> Pexp_constraint (mark ~escaped own inner, typ)
       | Pexp_let (recflag, bindings, body) ->
           let own = bind own (List.map bindings ~f:(fun vb -> vb.pvb_pat)) in
-          Pexp_let (recflag, bindings, mark own body)
+          Pexp_let (recflag, bindings, mark ~escaped own body)
       | Pexp_function (params, typ, body) ->
           let own =
             bind own
@@ -1372,16 +1373,27 @@ let mark_own_names expr =
           in
           let body =
             match body with
-            | Pfunction_body body -> Pfunction_body (mark own body)
+            | Pfunction_body body -> Pfunction_body (mark ~escaped own body)
             | Pfunction_cases (cases, loc, attrs) ->
-                Pfunction_cases (mark_cases own cases, loc, attrs)
+                Pfunction_cases (mark_cases ~escaped own cases, loc, attrs)
           in
           Pexp_function (params, typ, body)
-      | Pexp_match (scrutinee, cases) -> Pexp_match (scrutinee, mark_cases own cases)
+      | Pexp_match (scrutinee, cases) -> Pexp_match (scrutinee, mark_cases ~escaped own cases)
       | Pexp_ifthenelse (cond, then_, else_) ->
-          Pexp_ifthenelse (cond, mark own then_, Option.map else_ ~f:(mark own))
-      | Pexp_sequence (first, body) -> Pexp_sequence (first, mark own body)
-      | Pexp_open (decl, body) -> Pexp_open (decl, mark own body)
+          Pexp_ifthenelse (cond, mark ~escaped own then_, Option.map else_ ~f:(mark ~escaped own))
+      | Pexp_sequence (first, body) -> Pexp_sequence (first, mark ~escaped own body)
+      | Pexp_open (decl, body) -> Pexp_open (decl, mark ~escaped own body)
+      | Pexp_letmodule (name, module_expr, body) ->
+          Pexp_letmodule (name, module_expr, mark ~escaped own body)
+      | Pexp_letop { let_; ands; body } ->
+          let own = bind own (List.map (let_ :: ands) ~f:(fun binding -> binding.pbop_pat)) in
+          Pexp_letop { let_; ands; body = mark ~escaped own body }
+      | Pexp_try (body, cases) -> Pexp_try (mark ~escaped own body, mark_cases ~escaped own cases)
+      | Pexp_extension
+          (({ txt = "oc"; _ } as oc), PStr [ ({ pstr_desc = Pstr_eval (body, attrs); _ } as item) ])
+        ->
+          let body = mark ~escaped:true own body in
+          Pexp_extension (oc, PStr [ { item with pstr_desc = Pstr_eval (body, attrs) } ])
       | desc -> desc
     in
     match desc with
@@ -1390,13 +1402,14 @@ let mark_own_names expr =
         let attr =
           Ast_builder.Default.attribute ~loc ~name:{ txt = own_name_attr; loc } ~payload:(PStr [])
         in
-        [%expr [%oc [%e { e with pexp_attributes = attr :: e.pexp_attributes }]]]
+        let marked = { e with pexp_attributes = attr :: e.pexp_attributes } in
+        if escaped then marked else [%expr [%oc [%e marked]]]
     | _ -> { e with pexp_desc = desc }
-  and mark_cases own cases =
+  and mark_cases ~escaped own cases =
     List.map cases ~f:(fun case ->
-        { case with pc_rhs = mark (bind own [ case.pc_lhs ]) case.pc_rhs })
+        { case with pc_rhs = mark ~escaped (bind own [ case.pc_lhs ]) case.pc_rhs })
   in
-  mark (Set.empty (module String)) expr
+  mark ~escaped:false (Set.empty (module String)) expr
 
 let unmark_own_names =
   object
@@ -1452,13 +1465,9 @@ let qualify_primitive_application ~target ~is_primitive expr =
       | _ -> None)
   | _ -> None
 
-let qualify_primitive_application ~target ~is_primitive expr =
-  match (qualify_primitive_application ~target ~is_primitive expr, target) with
-  | None, `Initializer -> Some (mark_own_names expr)
-  | qualified, _ -> qualified
-
 let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
-    ?(is_primitive = fun _ -> false) ?(before_translation = false) expr =
+    ?(is_primitive = fun _ -> false) ?(shadows_dsl = fun _ -> false) ?(before_translation = false)
+    expr =
   let rec decompose_app expr acc =
     match expr.pexp_desc with
     | Pexp_apply (fn, args) -> decompose_app fn (args @ acc)
@@ -1596,7 +1605,8 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     match e.pexp_desc with
     | Pexp_constraint (e, _) | Pexp_apply (e, _) -> operator_head e
     | Pexp_ident { txt = Lident name; _ }
-      when Hashtbl.mem operators name || is_primitive name || Hash_set.mem dsl_functions name ->
+      when Hashtbl.mem operators name || is_primitive name
+           || (Hash_set.mem dsl_functions name && not (shadows_dsl name)) ->
         Some name
     | Pexp_ident { txt = Ldot (Ldot (Lident _, "O"), "**."); loc } when loc.loc_ghost -> Some "**."
     | _ -> None

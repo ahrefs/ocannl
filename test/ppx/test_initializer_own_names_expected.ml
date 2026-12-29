@@ -81,6 +81,32 @@ let sequence a b =
          ?param_init:(Some (let add a b = NTDSL.sub a b in ignore b; add a b))
          "w") () in
     w
+let escaped_call a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let add a b = NTDSL.sub a b in add a b)) "w") () in
+    w
+let escaped_head a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let add a b = NTDSL.sub a b in add a b)) "w") () in
+    w
+let parameter_before_unit =
+  let open! TDSL.O in
+    fun (uniform : unit -> Tensor.op_fun) () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (uniform () : _)) "w") () in
+      w
+let labelled_before_unit =
+  let open! TDSL.O in
+    fun ~stretch:(stretch : Tensor.t -> Tensor.op_fun) a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (stretch a : _)) "w") () in
+      w
 module Own_add = struct let add a b = NTDSL.sub a b end
 let name_from_open a b =
   let open! TDSL.O in
@@ -129,6 +155,14 @@ let () =
     ("power operator", (power source), [|2.;0.;8.;0.|]);
     ("pipeline", (pipeline source other), difference);
     ("sequence", (sequence source other), difference);
+    ("escaped call", (escaped_call source other), difference);
+    ("escaped head", (escaped_head source other), difference);
+    ("constrained call of a parameter before ()",
+      (parameter_before_unit (fun () -> NTDSL.sub source other) ()),
+      difference);
+    ("constrained call of a labelled parameter before ()",
+      (labelled_before_unit ~stretch:(fun a -> NTDSL.sub a other) source ()),
+      difference);
     ("name from an open", (name_from_open source other), sum);
     ("name qualified by its module", (name_through_open source other),
       difference);

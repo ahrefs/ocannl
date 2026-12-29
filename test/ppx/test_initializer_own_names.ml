@@ -103,6 +103,28 @@ let sequence a b =
          add a b);
     }]
 
+(* An escape around the call, or around its head, does not send it to the DSL either. *)
+let escaped_call a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         [%oc add a b]);
+    }]
+
+let escaped_head a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         [%oc add] a b);
+    }]
+
+(* A parameter before the [()] shadows the DSL's function of its name, which a constrained call then
+   leaves alone. *)
+let%op parameter_before_unit (uniform : unit -> Tensor.op_fun) () = { w = (uniform () : _) }
+let%op labelled_before_unit ~(stretch : Tensor.t -> Tensor.op_fun) a () = { w = (stretch a : _) }
+
 module Own_add = struct
   let add a b = NTDSL.sub a b
 end
@@ -157,6 +179,14 @@ let () =
       ("power operator", power source, [| 2.; 0.; 8.; 0. |]);
       ("pipeline", pipeline source other, difference);
       ("sequence", sequence source other, difference);
+      ("escaped call", escaped_call source other, difference);
+      ("escaped head", escaped_head source other, difference);
+      ( "constrained call of a parameter before ()",
+        parameter_before_unit (fun () -> NTDSL.sub source other) (),
+        difference );
+      ( "constrained call of a labelled parameter before ()",
+        labelled_before_unit ~stretch:(fun a -> NTDSL.sub a other) source (),
+        difference );
       ("name from an open", name_from_open source other, sum);
       ("name qualified by its module", name_through_open source other, difference);
       ("let, then an open", let_then_open source other, difference);

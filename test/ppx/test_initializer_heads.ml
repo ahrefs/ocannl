@@ -356,6 +356,41 @@ let own_named_form a =
          einsum1 "stride*o => o" a);
     }]
 
+let own_bits a =
+  [%op
+    {
+      w =
+        (let ( !% ) a = NTDSL.neg a in
+         !%a);
+    }]
+
+let own_try a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         try add a b with _ -> add b a);
+    }]
+
+let own_local_module a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         let module M = NTDSL.O in
+         add a (M.relu b));
+    }]
+
+let own_binding_operator a b =
+  let ( let* ) x f = f x in
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         let* sub = [%oc add] in
+         sub a b);
+    }]
+
 let own_value a b =
   [%op
     {
@@ -418,6 +453,10 @@ let _ =
     own_constrained_let,
     own_pair,
     own_named_form,
+    own_bits,
+    own_try,
+    own_local_module,
+    own_binding_operator,
     own_value,
     own_parameter,
     own_case,
