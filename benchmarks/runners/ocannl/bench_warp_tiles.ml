@@ -16,11 +16,12 @@
 
    [BENCH_WARP_MODE]: [list] prints the plan's product segments; [dry] (default) compiles every arm
    and checks it, controls included, timing nothing; [screen] checks, then reads every arm once per
-   round and writes the fastest 64- and 128-thread arms to [BENCH_WARP_PICKS]; [confirm] re-times in
-   a fresh process those picks and the scalar tile, two linked copies each, in mirrored complete
-   rounds. A width wins at a site where [Bench_retime.controlled_ratio] resolves below 1.
-   [BENCH_WARP_SITES] is a comma-separated subset of the sites; [BENCH_WARP_ROUNDS] the even round
-   count (default 2 to screen, 6 to confirm). *)
+   round and writes the fastest 64- and 128-thread arms to [BENCH_WARP_PICKS], replacing the file;
+   [confirm] re-times in a fresh process the picks of one screen of the same fixture and precision,
+   and the scalar tile, two linked copies each, in mirrored complete rounds. A width wins at a site
+   where [Bench_retime.controlled_ratio] resolves below 1. [BENCH_WARP_SITES] is a comma-separated
+   subset of the sites; [BENCH_WARP_ROUNDS] the even round count (default 2 to screen, 6 to
+   confirm). *)
 open Base
 open Ocannl
 module H = Bench_harness
@@ -36,6 +37,9 @@ let detail = Ir.Schedule_outcome.detail_of_cause
 let lane_width = 32
 
 exception Refused of string
+
+exception Racy of string
+(** The compiler's race check refused the kernel. *)
 
 let refused fmt = Printf.ksprintf (fun s -> raise (Refused s)) fmt
 
@@ -269,7 +273,10 @@ let compile e root ~name site products =
   | Ok ((_, routine) as linked) ->
       List.iter routine.Context.bindings ~f:(fun (_, value) -> value := 0);
       linked
-  | Error (Ir.Schedule_outcome.Classified c) -> refused "%s" (detail c.cause)
+  | Error (Ir.Schedule_outcome.Classified c) -> (
+      match c.cause with
+      | Illegal_schedule { check = "hardware_binding_race"; detail } -> raise (Racy detail)
+      | cause -> refused "%s" (detail cause))
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
 let product_threads (routine : Context.routine) =
@@ -505,7 +512,9 @@ let () =
   let picks_file () =
     Option.value_exn ~message:"BENCH_WARP_PICKS is unset" (env "BENCH_WARP_PICKS")
   in
-  let st = Safetensors.read (Stdlib.Sys.getenv "BENCH_FIXTURE") in
+  let fixture_path = Stdlib.Sys.getenv "BENCH_FIXTURE" in
+  let fixture = Stdlib.Filename.(remove_extension (basename fixture_path)) in
+  let st = Safetensors.read fixture_path in
   let { Bench_gpt_model.ctx; step_shape; bindings; batch_n; _ } =
     Bench_gpt_model.prepare ~materialize:false st
   in
@@ -544,10 +553,14 @@ let () =
         (Stdio.In_channel.read_lines (picks_file ()))
         ~f:(fun l ->
           match String.split l ~on:' ' with
-          | [ q; site; arm ] -> (q, site, arm)
+          | [ f; q; site; arm ] ->
+              if not (String.equal f fixture && String.equal q precision) then
+                failwith (Printf.sprintf "the picks are of %s %s, not %s %s" f q fixture precision);
+              (site, arm)
           | _ -> failwith ("malformed pick: " ^ l))
     else []
   in
+  if List.is_empty sites && not (String.equal mode "list") then fail "the plan has no eligible site";
   let new_picks = ref [] in
   let run_site site =
     let where = Printf.sprintf "site=%s precision=%s" site.label precision in
@@ -613,7 +626,7 @@ let () =
         in
         let try_arm ?suffix g =
           try Some (matrix_arm ?suffix g)
-          with Refused why ->
+          with Refused why | Racy why ->
             fail "%s arm=%s: %s" where (arm_name g) why;
             None
         in
@@ -623,20 +636,23 @@ let () =
           let rejected name why =
             p "warp-tiles: control %s control=%s rejected: %s" where name why
           in
+          let compile_faulty name fault =
+            compile_arm ~name:("control_" ^ name) [ matrix_product ~fault g e site ]
+          in
           let faulty name fault =
             match
-              let linked =
-                compile_arm ~name:("control_" ^ name) [ matrix_product ~fault g e site ]
-              in
-              compare_values ~outputs ~reference (run_and_read linked outputs)
+              compare_values ~outputs ~reference (run_and_read (compile_faulty name fault) outputs)
             with
             | a when Float.(a.worst > tolerance site) -> rejected name (agreement_string a)
             | a -> fail "%s control=%s accepted: %s" where name (agreement_string a)
-            | exception Refused why when match fault with Same_share -> true | _ -> false ->
-                rejected name (String.prefix why 90)
-            | exception Refused why -> fail "%s control=%s did not run: %s" where name why
+            | exception (Refused why | Racy why) ->
+                fail "%s control=%s did not run: %s" where name why
           in
-          faulty "same_share" Same_share;
+          (* The race check itself must refuse this one: it is never launched. *)
+          (match compile_faulty "same_share" Same_share with
+          | _ -> fail "%s control=same_share compiled" where
+          | exception Racy why -> rejected "same_share" (String.prefix why 90)
+          | exception Refused why -> fail "%s control=same_share refused otherwise: %s" where why);
           faulty "copy_short" Copy_short;
           if List.length outputs > 1 then faulty "no_companion" No_companion;
           Utils.force_tile_mma_decline := Some true;
@@ -661,7 +677,8 @@ let () =
           | a when a.differing = 0 ->
               p "warp-tiles: control %s control=all_barriers same bits" where
           | a -> fail "%s control=all_barriers: %s" where (agreement_string a)
-          | exception Refused why -> fail "%s control=all_barriers did not run: %s" where why
+          | exception (Refused why | Racy why) ->
+              fail "%s control=all_barriers did not run: %s" where why
         in
         let screen () =
           let arms =
@@ -688,14 +705,14 @@ let () =
                     Float.compare (median (arm_name a) column) (median (arm_name b) column))
                 |> Option.iter ~f:(fun (g, _) ->
                     new_picks :=
-                      String.concat ~sep:" " [ precision; site.label; arm_name g ] :: !new_picks))
+                      String.concat ~sep:" " [ fixture; precision; site.label; arm_name g ]
+                      :: !new_picks))
         in
         let confirm () =
           let chosen =
             List.filter (geometries site.product) ~f:(fun g ->
-                List.exists picks ~f:(fun (q, s, arm) ->
-                    String.equal q precision && String.equal s site.label
-                    && String.equal arm (arm_name g)))
+                List.exists picks ~f:(fun (s, arm) ->
+                    String.equal s site.label && String.equal arm (arm_name g)))
           in
           if List.is_empty chosen then fail "%s: no picks" where
           else
@@ -748,11 +765,11 @@ let () =
     List.iter sites ~f:(fun site ->
         let t0 = Unix.gettimeofday () in
         (try run_site site
-         with Refused why -> fail "site=%s precision=%s: %s" site.label precision why);
+         with Refused why | Racy why -> fail "site=%s precision=%s: %s" site.label precision why);
         p "warp-tiles: done site=%s precision=%s seconds=%.1f" site.label precision
           (Unix.gettimeofday () -. t0));
   if String.equal mode "screen" then
-    Stdio.Out_channel.with_file ~append:true (picks_file ()) ~f:(fun ch ->
+    Stdio.Out_channel.with_file (picks_file ()) ~f:(fun ch ->
         List.iter (List.rev !new_picks) ~f:(fun l -> Stdio.Out_channel.output_string ch (l ^ "\n")));
   p "warp-tiles: %s backend=%s precision=%s sites=%d failures=%d" mode (Context.backend_name ctx)
     precision (List.length sites) !failures;
