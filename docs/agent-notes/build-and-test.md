@@ -8032,8 +8032,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   stanza — read those first, they are the test-logic failures the noise was hiding; `all clean`
   says every red target passed alone; `unjudged (exit N): <aliases>` are the ones the cap cut
   short, never folded into `all clean`; `did not start (exit N), no stanza ran` (gh-ocannl-3176) is a
-  rerun that says nothing about any of them: its leg was refused, its box or connection gone, or its
-  device unhealthy. A `(test)` golden diff, whose site names only its
+  rerun that says nothing about any of them: its leg was refused, its device was unhealthy, or its
+  shell had no dune to run (126, 127); `start not confirmed` is one whose connection was lost before it
+  said anything, so it may have run. A `(test)` golden diff, whose site names only its
   `.expected`, reruns as the stanza its resolved `diff --git` header's `<dir>/<name>.exe.output`
   operand names, `@<dir>/runtest-<name>` (gh-ocannl-1464); an explicit rule's `.expected` site
   stays unmapped, since nothing in the log pairs it with its rule. One or two inline-expectation sites use a capped

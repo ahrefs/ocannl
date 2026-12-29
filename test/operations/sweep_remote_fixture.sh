@@ -60,10 +60,12 @@ for path_entry in $PATH; do
   remote_path=${remote_path}${remote_path:+:}$path_entry
 done
 IFS=$saved_ifs
-# A leg whose script comes on standard input (gh-ocannl-3176): its size is on record, and one case
-# loses the connection on the way.
+# A leg whose script comes on standard input (gh-ocannl-3176): its size is on record, and in one case
+# only its beginning arrives.
+leg=argument
 case $1 in
   *'=$(cat)'*)
+    leg=script
     script=$fixture_home/leg-script
     cat >"$script"
     wc -c <"$script" >>"$SWEEP_TEST_REMOTE_ROOT/script-sizes"
@@ -76,7 +78,7 @@ case $1 in
 esac
 # HOME changes only in this child environment; the controller never assigns it.
 exec env HOME="$fixture_home" TMPDIR="$fixture_home" SWEEP_TEST_REMOTE_STAGE="$stage" \
-  SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" \
+  SWEEP_TEST_REMOTE_LEG="$leg" SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" \
   /bin/sh -c "$(printf '%s\n' "$1" | sed "s#nvidia-smi#$(dirname "$0")/nvidia-smi#g")"
 DRIVER
 cat >"$remote_bin/cat" <<EOF_CAT
@@ -90,6 +92,14 @@ if [ "\$#" -eq 1 ] && [ "\$1" = /proc/sys/kernel/random/boot_id ]; then
 fi
 exec "$(command -v cat)" "\$@"
 EOF_CAT
+cat >"$remote_bin/mkdir" <<EOF_MKDIR
+#!/bin/sh
+# A box where a rerun's per-test cap cannot make its directory, as on a full filesystem.
+case \$SWEEP_TEST_REMOTE_CASE:\$SWEEP_TEST_REMOTE_LEG:\$* in
+  no-cap-dir:script:*.test-cap) echo "mkdir: cannot create directory: No space left on device" >&2; exit 1 ;;
+esac
+exec "$(command -v mkdir)" "\$@"
+EOF_MKDIR
 cat >"$remote_bin/date" <<EOF_DATE
 #!/bin/sh
 # The fixture probe and its journal share one captured clock reading, avoiding
@@ -143,6 +153,8 @@ cat >"$remote_bin/opam" <<EOF_OPAM
 #!/bin/sh
 set -eu
 case \$1 in var) exit 1 ;; esac
+# A box whose switch has no dune left by the time of the rerun.
+case \$SWEEP_TEST_REMOTE_CASE:\$* in no-dune:*' dune build -j 1 '*) exit 127 ;; esac
 # The scrubbing \`opam exec -- sh -c\` form: the fake opam plays opam's half and comes back here.
 if [ "\$1" = exec ] && [ "\$#" -ge 4 ] && [ "\$3" = sh ] && [ "\$4" = -c ]; then
   SWEEP_TEST_OPAM_SELF=\$0 exec "$fake_bin/opam" "\$@"
@@ -670,8 +682,8 @@ absent 'did not start' <<<"$local_tokens"
   "${wide_aliases# } " ]
 [ "$(sort -n "$remote_root/script-sizes" | tail -1)" -gt 131072 ]
 
-# A rerun that could not start says so, and does not read as one that failed: here the connection is
-# lost while the script is on its way, and the far side runs no part of what came. The suite's own
+# A rerun that could not start says so, and does not read as one that failed: here only the beginning
+# of the script arrives, and the far side runs no part of it. The suite's own
 # output has a clean rerun's lines for the same stanzas, as this harness prints them.
 suite_lines=
 for n in $(seq 101 130); do
@@ -691,6 +703,17 @@ absent 'serial rerun: all clean' <<<"$local_tokens"
 grep -qx 'serial rerun: did not start (exit 126), no stanza ran' "${local_log%.log}.fingerprint"
 grep -qx 'sweep: the script of this leg did not arrive whole, so none of it ran' "$local_log"
 absent 'dune build -j 1 ' "$remote_root/commands"
+# Nor does one that got as far as its first stanza and could not start dune there.
+for unstarted in no-cap-dir:126 no-dune:127; do
+  local_tokens=$(SWEEP_TEST_REMOTE_CASE=${unstarted%:*} SWEEP_TEST_OPAM_RC=1 \
+    SWEEP_TEST_OPAM_OUT="$remote_failure" remote_sweep --only rog-nv:cuda --target "$unstarted")
+  grep -q ' 1 stanzas and 0 directory fallbacks NOT rerun at -j 1 ' <<<"$local_tokens"
+  grep -qx "  rog-nv/cuda: serial rerun: did not start (exit ${unstarted#*:}), no stanza ran" \
+    <<<"$local_tokens"
+  grep -qx "  rog-nv/cuda: serial rerun: unjudged (exit ${unstarted#*:}): @test/runtest-state-probe" \
+    <<<"$local_tokens"
+  absent 'serial rerun: still red' <<<"$local_tokens"
+done
 
 # Both tokens held past the unit's wait: a `skip` naming the holders, and no suite started.
 token_holder "$rog_slots/slot.2"

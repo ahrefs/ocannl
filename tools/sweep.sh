@@ -2447,8 +2447,8 @@ serial_rerun_cmd() { # backend wt host alias...
   verdict_records_env "$wt"
   device_probe_cmd "$backend" "$wt" "$host" || :
   for a in "$@"; do
-    printf 'echo "=== serial rerun %s ==="; ' "$a"
     watched=$(test_cap_start_cmd "$backend" "$wt" build "$a") && printf '%s' "$watched"
+    printf 'echo "=== serial rerun %s ==="; ' "$a"
     printf '%s %s build -j 1 %s; ' "$(unit_dune_env "$backend")" "$(switch_dune_cmd)" "$a"
     printf 'rc=$?; '
     [ -z "$watched" ] || test_cap_stop_cmd
@@ -2528,11 +2528,12 @@ run_on_unit_host() { # host wt cmd log path_prefix [leg [gpu]]
 # was measured -- and a stanza the cap cut short is reported `unjudged`, never
 # folded into `all clean`. On a forced full-suite unit an `all clean` rerun is
 # followed by suite_completion_cmd, reported as `suite completed` or not. One that
-# began no stanza at all -- its leg refused, its box gone -- is reported as `did not start`.
+# ran no stanza at all -- its leg refused, no dune to run -- is reported as `did not start`,
+# and one that a lost connection said nothing of as `start not confirmed`: it may have run.
 serial_rerun() { # backend host wt log label [path_prefix]
   local backend=$1 host=$2 wt=$3 log=$4 label=$5 path_prefix=${6:-}
   local line cmd started rc a entry site stanza_count inline_count fallback_suffix=s completion
-  local log_lines bound started_any= did=rerun
+  local log_lines bound status ran_any= unstarted= did=rerun
   local aliases=() fallback_aliases=() inline_entries=() inline_sites=()
   local unmapped=() red=() unjudged=()
   environment_red "$log" "$backend" || return 0
@@ -2567,19 +2568,31 @@ serial_rerun() { # backend host wt log label [path_prefix]
     rc=$?
     # Read from this phase's part of the log alone: the suite may have printed such lines of its
     # own, as the sweep's harness does, and a rerun that did not start must not read as those.
-    if tail -n "+$((log_lines + 1))" "$log" | grep -F '=== serial rerun @' >/dev/null; then
-      started_any=1
-    else
-      did='NOT rerun'
-    fi
+    # A stanza ran unless its shell could not start dune: 126 and 127 judge nothing, as in run_unit.
     for a in "${aliases[@]}"; do
-      line=$(tail -n "+$((log_lines + 1))" "$log" | grep -F -- "=== serial rerun $a: exit " | tail -1)
+      line=$(tail -n "+$((log_lines + 1))" "$log" |
+        grep -F -e "=== serial rerun $a ===" -e "=== serial rerun $a: exit " | tail -1)
+      status=${line##*: exit }
       case $line in
         "") unjudged+=("$a") ;;
-        *": exit 0 ==="*) ;;
-        *) red+=("$a") ;;
+        *": exit 126 ==="* | *": exit 127 ==="*)
+          unjudged+=("$a")
+          [ "$rc" -ne 0 ] || rc=${status%% *}
+          ;;
+        *": exit 0 ==="*) ran_any=1 ;;
+        *": exit "*) ran_any=1; red+=("$a") ;;
+        *) ran_any=1; unjudged+=("$a") ;;
       esac
     done
+    if [ -z "$ran_any" ]; then
+      unstarted="did not start (exit $rc), no stanza ran"
+      did='NOT rerun'
+      # From 128 on the ssh was cut off (run_capped), and nothing says how far the leg got.
+      if [ -n "$host" ] && [ "$rc" -ge 128 ]; then
+        unstarted="start not confirmed (exit $rc), a stanza may have run"
+        did='NOT known to have been rerun'
+      fi
+    fi
   else
     rc=0
   fi
@@ -2605,9 +2618,7 @@ serial_rerun() { # backend host wt log label [path_prefix]
     elif [ ${#unjudged[@]} -eq 0 ] && [ ${#aliases[@]} -gt 0 ]; then
       printf 'serial rerun: all clean\n'
     fi
-    if [ ${#aliases[@]} -gt 0 ] && [ -z "$started_any" ]; then
-      printf 'serial rerun: did not start (exit %s), no stanza ran\n' "$rc"
-    fi
+    [ -z "$unstarted" ] || printf 'serial rerun: %s\n' "$unstarted"
     if [ ${#unjudged[@]} -gt 0 ]; then
       printf 'serial rerun: unjudged (exit %s):' "$rc"
       printf ' %s' "${unjudged[@]}"
