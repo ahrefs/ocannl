@@ -425,6 +425,22 @@ let with_checked_header ?check_metadata path ~after_open ~f =
   validate_extents ~path ~ic ~data_start header;
   f ~ic ~data_start opened header
 
+(* Runs what a reader does with a file whose header has passed: matching it against the live
+   tensors, reading its payloads and uploading them. Whatever is refused there is raised under the
+   file's name, as a damaged header is, with its constructor kept: besides the readers' own
+   refusals, the payload's and [Context.from_host]'s (integer values outside the bounds compiled
+   code relies on, say) turn on what this file holds and cannot name it. [check_metadata] runs
+   outside, since its caller writes its own messages. *)
+let naming_checkpoint path f =
+  let named reason = "checkpoint " ^ path ^ ": " ^ reason in
+  let reraise exn =
+    Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
+  in
+  try f () with
+  | Failure reason -> reraise (Failure (named reason))
+  | Invalid_argument reason -> reraise (Invalid_argument (named reason))
+  | Utils.User_error reason -> reraise (Utils.User_error (named reason))
+
 (** Ingests one tensor's payload through {!Nd.ingest_payload}: a mapping of the file where that is
     byte-equivalent, otherwise a fresh buffer decoded from the channel. The format's half of that
     question is what gets passed in. Padding is the only format-level disqualifier: a padded node's
@@ -629,13 +645,14 @@ let load ~ctx ?prefix_namespace ?mmap path =
   with_checked_header path
     ~after_open:(fun () -> use_mmap mmap)
     ~f:(fun ~ic ~data_start mmap header ->
+      naming_checkpoint path @@ fun () ->
       let reader = { ic; data_start; mmap } in
       (* Pre-check: verify no ID clashes before creating anything *)
       List.iter header.tensors ~f:(fun meta ->
           match Tn.find_namespaced ~namespace:(target_namespace meta) ~id:meta.id with
           | Some _ ->
               failwith
-                ("load: tensor with id "
+                ("tensor with id "
                 ^ Tn.ident_prefix (target_namespace meta)
                 ^ Int.to_string meta.id ^ " already exists in registry")
           | None -> ());
@@ -670,6 +687,7 @@ let restore ~ctx ?mmap ?check_metadata t_set path =
     with_checked_header ?check_metadata path
       ~after_open:(fun () -> use_mmap mmap)
       ~f:(fun ~ic ~data_start mmap header ->
+        naming_checkpoint path @@ fun () ->
         let reader = { ic; data_start; mmap } in
         (* Build lookup map *)
         let file_tensors =
@@ -677,16 +695,16 @@ let restore ~ctx ?mmap ?check_metadata t_set path =
         in
         Set.fold t_set ~init:ctx ~f:(fun ctx tn ->
             match Map.find file_tensors (node_key tn) with
-            | None -> failwith ("restore: tensor " ^ Tn.id tn ^ " not found in checkpoint")
+            | None -> failwith ("tensor " ^ Tn.id tn ^ " not found")
             | Some meta ->
                 (* Verify precision matches *)
                 let tn_prec = Lazy.force tn.Tn.storage_prec in
                 if not (Ops.equal_prec tn_prec meta.prec) then
-                  failwith ("restore: precision mismatch for tensor " ^ Tn.id tn);
+                  failwith ("precision mismatch for tensor " ^ Tn.id tn);
                 (* Verify padded dims match *)
                 let tn_dims = Lazy.force tn.Tn.dims in
                 if not (Ir.Indexing.Dims.equal_array tn_dims meta.dims) then
-                  failwith ("restore: dimension mismatch for tensor " ^ Tn.id tn);
+                  failwith ("dimension mismatch for tensor " ^ Tn.id tn);
                 (* Verify padding matches *)
                 let tn_padding = Tn.get_padding tn in
                 let padding_equal =
@@ -696,8 +714,7 @@ let restore ~ctx ?mmap ?check_metadata t_set path =
                       Array.equal Ops.equal_axis_padding p1 p2 && Float.equal v1 v2
                   | _ -> false
                 in
-                if not padding_equal then
-                  failwith ("restore: padding mismatch for tensor " ^ Tn.id tn);
+                if not padding_equal then failwith ("padding mismatch for tensor " ^ Tn.id tn);
                 (* Ingest the payload as a host buffer and upload it into the context's device
                    buffer (gh-ocannl-333). *)
                 let nd = ingest_payload reader ~debug:"restored" meta in

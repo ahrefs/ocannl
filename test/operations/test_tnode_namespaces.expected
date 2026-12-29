@@ -16,7 +16,7 @@ next_id before=0 after=0 (prefixed loads do not bump)
   n0 values=[1.0; 2.0]
   n1 values=[3.0; 4.0]
 next_id after unprefixed load=2
-Caught: load: tensor with id left__ocannl__n0 already exists in registry
+Caught: checkpoint <path>: tensor with id left__ocannl__n0 already exists in registry
 Caught: Tnode: invalid namespace not ok: must match [A-Za-z_][A-Za-z0-9_]*
 === Test 4: Embed_self_id invariance ===
 self_id default=1.0 other_ns=1.0 equal: true
