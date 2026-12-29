@@ -965,68 +965,70 @@ files.
     `model_default_schedule=true` alone, rog stays at `2.10 ms` f16 / `2.08 ms` bf16 infer and
     `7.94 ms` f16 / `6.54 ms` bf16 b8; enabling `model_default_tensorize=true` alongside it
     regresses to `4.40 / 4.24 ms` infer and `8.54 / 7.17 ms` b8. Those figures predate the matrix delivery price and selective seeding.
-- **A matrix tile of two or four warps beats the scalar tile at most sites the one-warp tile
-  lost** (gh-ocannl-3107). `benchmarks/runners/ocannl/bench_warp_tiles.ml` times 64- and 128-thread
-  matrix tiles against the scalar tile the untuned plan gives each `gpt2_mini` product. Matrix time over scalar time, for the fastest screened 64- / 128-thread tile
-  re-timed in a fresh process (six mirrored rounds, two linked copies per arm for the noise;
-  `598970949d7b2c3ba92792cbade6edb4ff891834`, one measurement window per box), is in the table
-  that ends this entry. On minix (HIP gfx1151) every cell resolves for the matrix tile. On rog
-  (CUDA sm_120) the two feed-forward gradients resolve for the scalar tile, as does bf16
-  `w_qkv.grad` at 64 threads; the 128-thread bf16 `ffn_w1+gelu` tiles are unresolved; every other
-  cell resolves for the matrix tile.
-  - **At rog's forward sites the wider block wins, not the threads alone.** In the two-round screen,
-    dividing a `32x32x32` block between two or four warps leaves them at 1.00 to 1.42 of the scalar.
-    Two warps on `64x32x32`, each with the one-warp tile's 32x32 share, read 0.63 to 0.93.
-    `w_qkv.grad` has only 32 rows; there four warps on `32x32x16` win. On minix the 64-row tile with
-    the lowest geometric mean is two warps on `64x32x16` (0.35 to 0.68).
+- **A matrix tile of two or four warps beats the scalar tile at most sites the one-warp tile lost**
+  (gh-ocannl-3107). `benchmarks/runners/ocannl/bench_warp_tiles.ml` times 64- and 128-thread matrix
+  tiles against the scalar tile the untuned plan gives each `gpt2_mini` product. The table that
+  ends this entry gives matrix time over scalar time for the fastest screened 64- / 128-thread
+  tile, re-timed in a fresh process (six mirrored rounds, two linked copies per arm for the noise;
+  `d3ed2291b3212a15ca651656314873d1f57afa8b`, one measurement window per box). An earlier run at
+  `598970949d7b2c3ba92792cbade6edb4ff891834` gave every cell the same verdict. On minix (HIP
+  gfx1151) every cell resolves for the matrix tile. On rog (CUDA sm_120) the two feed-forward
+  gradients resolve for the scalar tile, as does bf16 `w_qkv.grad` at 64 threads; the 128-thread
+  bf16 `ffn_w1+gelu` tiles are unresolved; every other cell resolves for the matrix tile.
+  - **At rog's forward sites the wider block wins, not the threads alone.** In the two-round
+    screen, dividing a `32x32x32` block between two or four warps leaves them at 1.00 to 1.42 of
+    the scalar. Two warps on `64x32x32`, each with the one-warp tile's 32x32 share, read 0.63 to
+    0.93. `w_qkv.grad` has only 32 rows; there four warps win in both formats, two only in f16. On
+    minix the 64-row tile with the lowest geometric mean is two warps on `64x32x16` (0.36 to 0.68).
   - **On minix one warp suffices to beat the scalar, at the right depth** (screen only). One-warp
-    `32x32x16` read 0.38 to 0.89; one-warp `32x32x32` up to 3.4 on the gradients. The bullet above
-    records training losing on HIP under a prototype that listed `32x32x32` first.
-    The untuned seed never takes it there: HIP publishes no matrix rate (gh-ocannl-3106), and
-    `Autotune.pure_matmul` would still refuse `ffn_w1+gelu` for its companion.
-  - **Divide the block, not the instruction.** `mma.sync` and rocWMMA are each executed by one whole
-    warp. The warp loops (`Workgroup`, slots 1 and up) sit outside the reduction, so each warp keeps
-    its share of the accumulator in registers across the k-blocks
-    (`contract_tensorized_accumulator`), copies its part of both staged tiles and meets the others at
-    the k-block barrier. A `Tile_mma` base may name a warp loop, never the lane; the emitters take
-    these tiles as they are. A cooperative `Stage` inside warp loops divides its copy: a warp loop
-    among the tile's own loops takes the rows it names, any other a contiguous share of a copy loop
-    its extent divides. The probe predates that and rewrites the staged IR before `Tensorize`; at the
-    menu's three geometries the sketch renders the same kernels, loop-index numbers aside.
+    `32x32x16` read 0.38 to 0.97; one-warp `32x32x32` up to 3.8 on the gradients. The bullet above
+    records training losing on HIP under a prototype that listed `32x32x32` first. The untuned seed
+    never takes it there: HIP publishes no matrix rate (gh-ocannl-3106), and `Autotune.pure_matmul`
+    would still refuse `ffn_w1+gelu` for its companion.
+  - **Divide the block, not the instruction.** `mma.sync` and rocWMMA are each executed by one
+    whole warp. The warp loops (`Workgroup`, slots 1 and up) sit outside the reduction, so each
+    warp keeps its share of the accumulator in registers across the k-blocks
+    (`contract_tensorized_accumulator`), copies its part of both staged tiles and meets the others
+    at the k-block barrier. A `Tile_mma` base may name a warp loop, never the lane; the emitters
+    take these tiles as they are. A cooperative `Stage` inside warp loops divides its copy: a warp
+    loop among the tile's own loops takes the rows it names, any other a contiguous share of a copy
+    loop its extent divides. The probe predates that and rewrites the staged IR before `Tensorize`;
+    at the menu's three geometries the sketch renders the same kernels, loop-index numbers aside.
   - **The search has three of them, the untuned plan none.** The curated menu lists two warps on
     `64x32x32`, `64x32x16` and `32x32x32` beside the one-warp geometries
     (`sketch_params.sk_warps`). They are unfused (`Fuse_epilogue` refuses the warps' guarded
     store-back), and refuted where the block pads the output's rows or columns: the pad-masked
     accumulator is one tile per workgroup, and the warps would race on it
     (`test/operations/mma_warp_tiles`). Four warps are left out for search economy; their clearest
-    gain is `w_qkv.grad` on rog. The three sit before the fused flavor in the seed order, so a search
-    cut by its budget can end on them without reaching a faster fused seed. `Autotune.model_admits` refuses every several-warp leaf. Admitting
-    them by default needs a property that parts rog's winners from `ffn_w1.grad` and `ffn_w2.grad`,
-    and a ranking that puts the matrix tile first on the winners. No such property was found: the
-    outer contraction loop the two losers have is also in `w_qkv.grad`, which wins in f16. And the
-    model ranks the wrong way round: on rog it scores two warps on `64x32x32` below the scalar tile
-    on both losers (0.086 against 0.096 ms) and `32x32x32` above it on `w_qkv.grad` (0.057 against
-    0.045 ms).
-  - **Values.** On positive exact inputs every matrix tile, one warp or several, has the scalar tile's
-    bits on both backends. On signed inputs HIP's values differ by up to `2.2e-3` of the output's
-    largest magnitude in bf16 (`3.2e-4` in f16), at 32 threads as at 128. That is gfx11's matrix
-    unit on sums of mixed sign (gh-ocannl-1432, backend-precision-and-simd.md), not the division:
-    the divided tiles differed by as much as the one-warp tile, in as many cells.
-  - **Not covered.** Kernels ran alone (zero fill, then product) on hermetic data, not inside a step.
-    Q, K and V share one kernel, so one cell; `w_qkv.grad` is the kernel of k and v. `Q*K^T`
+    gain is `w_qkv.grad` on rog. The three sit before the fused flavor in the seed order, so a
+    search cut by its budget can end on them without reaching a faster fused seed.
+    `Autotune.model_admits` refuses every several-warp leaf. Admitting them by default needs a
+    property that parts rog's winners from `ffn_w1.grad` and `ffn_w2.grad`, and a ranking that puts
+    the matrix tile first on the winners. No such property was found: the outer contraction loop
+    the two losers have is also in `w_qkv.grad`, which wins in f16. And the model ranks the wrong
+    way round: on rog it scores two warps on `64x32x32` below the scalar tile on both losers (0.086
+    against 0.096 ms) and `32x32x32` above it on `w_qkv.grad` (0.057 against 0.045 ms).
+  - **Values.** On positive exact inputs every matrix tile, one warp or several, has the scalar
+    tile's bits on both backends. On signed inputs HIP's values differ by up to `2.2e-3` of the
+    output's largest magnitude in bf16 (`3.2e-4` in f16), at 32 threads as at 128 (a separate run
+    at `dbb1ed295ac36e825665a2e974451891690ed88f`). That is gfx11's matrix unit on sums of mixed
+    sign (gh-ocannl-1432, backend-precision-and-simd.md), not the division: the divided tiles
+    differed by as much as the one-warp tile, in as many cells.
+  - **Not covered.** Kernels ran alone (zero fill, then product) on hermetic data, not inside a
+    step. Q, K and V share one kernel, so one cell; `w_qkv.grad` is the kernel of k and v. `Q*K^T`
     (K = 32), fp8, discrete HIP (tuf) and Metal were not timed.
 
   | site | rog f16 | rog bf16 | minix f16 | minix bf16 |
   |---|---|---|---|---|
   | infer `w_qkv` | 0.85 / 0.85 | 0.85 / 0.92 | 0.59 / 0.57 | 0.52 / 0.53 |
-  | infer `ffn_w1+gelu` | 0.83 / 0.84 | 0.90 / 0.96 | 0.66 / 0.63 | 0.60 / 0.66 |
+  | infer `ffn_w1+gelu` | 0.83 / 0.84 | 0.90 / 0.96 | 0.66 / 0.63 | 0.61 / 0.66 |
   | infer `ffn_w2` | 0.71 / 0.71 | 0.68 / 0.78 | 0.39 / 0.41 | 0.34 / 0.36 |
-  | train `w_qkv` | 0.85 / 0.85 | 0.84 / 0.92 | 0.61 / 0.59 | 0.51 / 0.55 |
-  | train `ffn_w1+gelu` | 0.82 / 0.86 | 0.87 / 0.94 | 0.65 / 0.57 | 0.59 / 0.67 |
+  | train `w_qkv` | 0.85 / 0.85 | 0.84 / 0.92 | 0.59 / 0.60 | 0.52 / 0.55 |
+  | train `ffn_w1+gelu` | 0.82 / 0.86 | 0.87 / 0.94 | 0.65 / 0.58 | 0.59 / 0.67 |
   | train `ffn_w2` | 0.65 / 0.69 | 0.63 / 0.68 | 0.42 / 0.43 | 0.35 / 0.34 |
-  | train `ffn_w2.grad` | 1.22 / 1.19 | 1.28 / 1.36 | 0.54 / 0.63 | 0.35 / 0.40 |
-  | train `ffn_w1.grad` | 1.21 / 1.18 | 1.28 / 1.35 | 0.57 / 0.64 | 0.36 / 0.40 |
-  | train `w_qkv.grad` | 0.89 / 0.84 | 1.05 / 0.87 | 0.56 / 0.53 | 0.54 / 0.51 |
+  | train `ffn_w2.grad` | 1.21 / 1.19 | 1.28 / 1.36 | 0.54 / 0.61 | 0.35 / 0.40 |
+  | train `ffn_w1.grad` | 1.22 / 1.20 | 1.28 / 1.36 | 0.57 / 0.61 | 0.36 / 0.40 |
+  | train `w_qkv.grad` | 0.90 / 0.85 | 1.06 / 0.88 | 0.57 / 0.54 | 0.54 / 0.51 |
 
 - **`model_default` segments at the search's presets, and prices a segment against the lower of
   its two presets** (gh-ocannl-1512, gh-ocannl-1687, `Autotune.model_segments`). The preset
