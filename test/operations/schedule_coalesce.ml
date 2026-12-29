@@ -868,16 +868,15 @@ let () =
       priv;
     ]
   in
-  p "fuse-epilogue: the padded tile's store-back is masked, by the pair's product"
-    (let writes = guarded_writes_of site.r_d (Sched.apply padded site.r_opt) in
-     (not (List.is_empty writes))
-     && List.for_all writes ~f:(fun (idcs, guards) ->
-         flattened_index idcs
-         && List.exists guards ~f:(function
-           | LL.Binop (Ir.Ops.Cmplt, (LL.Embed_index idx, _), (LL.Constant bound, _)) ->
-               Ir.Indexing.equal_axis_index idx (Ir.Indexing.Index_vec.get idcs 1)
-               && Float.equal bound 12.
-           | _ -> false)));
+  p_all ~min:1 "fuse-epilogue: the padded tile's store-back is masked, by the pair's product"
+    (guarded_writes_of site.r_d (Sched.apply padded site.r_opt))
+    ~f:(fun (idcs, guards) ->
+      flattened_index idcs
+      && List.exists guards ~f:(function
+        | LL.Binop (Ir.Ops.Cmplt, (LL.Embed_index idx, _), (LL.Constant bound, _)) ->
+            Ir.Indexing.equal_axis_index idx (Ir.Indexing.Index_vec.get idcs 1)
+            && Float.equal bound 12.
+        | _ -> false));
   check_site ~tag:"cf" site
     [
       ("coalesced accumulation nest", [ co ]);
