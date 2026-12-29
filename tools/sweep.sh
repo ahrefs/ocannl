@@ -1604,19 +1604,14 @@ remote_guest_id() { # host scratch-path -- leaves the boot id in the file, and i
 
 # The kind (window_kind_of: `dxg` or `native`) picks the query and the filter; everything else --
 # the bounds, the boot comparison, the publication and its fallbacks -- is the same for both.
-collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
+collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id start-state
   local kind=$1 host=$2 log=$3 remote_start=$4 label=$5 start_boot=${6:-}
-  local kernel rc bounds start_utc end_utc sidecar end_boot boot=unknown
+  local start_state=${7:-} end_state dumps evidence
+  local kernel rc bounds start_utc end_utc sidecar end_boot boot=unknown reason
   sidecar=$(window_sidecar "$log")
-  # No start instant from the box means no window to bound. Reported as a failed
-  # collection, which is what it is, rather than guessed.
-  if [ -z "$remote_start" ]; then
-    publish_window_sidecar "$sidecar" "$log" window_unavailable "$kind" - - \
-      "no clock reading from $host" ||
-      publish_window_unavailable_fallback "$kind" "$sidecar" "$log" \
-        "no clock reading from $host" "$label"
-    return 0
-  fi
+  # No start instant from the box means no window to bound. The query goes out all the same: its
+  # bounds line then does not parse, so the kernel log reads as uncollected below, while the boot id
+  # and the box's own state, which need no clock, still say whether the box went down.
   # Written to a file rather than captured in a command substitution, which runs
   # in a SUBSHELL: the UNIT_PID `run_capped` publishes would be invisible to the
   # lane, so a cancellation could neither relay TERM to this supervisor nor reap
@@ -1663,6 +1658,10 @@ collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
   if [ -n "$start_boot" ] && [ -n "$end_boot" ]; then
     if [ "$start_boot" = "$end_boot" ]; then boot=same; else boot=replaced; fi
   fi
+  # A kernel dump the box did not have when the unit began: it crashed and rebooted.
+  end_state=$(sed -n '/^box-/p' "$kernel" 2>/dev/null)
+  dumps=$(box_new_dumps "$start_state" "$end_state")
+  case $dumps in '' | unavailable) ;; *) boot=replaced ;; esac
   if [ -n "$bounds" ]; then
     start_utc=$(utc_of "${bounds%% *}")
     end_utc=$(utc_of "${bounds##* }")
@@ -1673,6 +1672,7 @@ collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
     end_utc=-
     [ "$rc" -eq 0 ] && rc=1
   fi
+  evidence=$(box_evidence "$dumps" "$start_state" "$end_state" "$boot" "$rc" <"$kernel")
   # A collection that did not happen is NOT a clean window. The ssh can time out
   # or lose the connection after a unit that ran for an hour, and an empty answer
   # filtered as kernel lines would report zero bursts -- "the bridge was fine" --
@@ -1684,17 +1684,18 @@ collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
   # from the log itself.
   if [ "$rc" -ne 0 ]; then
     rm -f "$kernel"
+    reason="kernel log unreadable on $host (exit $rc)"
+    [ -n "$remote_start" ] || reason="no clock reading from $host"
     publish_window_sidecar "$sidecar" "$log" window_unavailable "$kind" "$start_utc" "$end_utc" \
-      "kernel log unreadable on $host (exit $rc)" "$boot" ||
-      publish_window_unavailable_fallback "$kind" "$sidecar" "$log" \
-        "kernel log unreadable on $host (exit $rc)" "$label" "$boot"
+      "$reason" "$boot" "$evidence" ||
+      publish_window_unavailable_fallback "$kind" "$sidecar" "$log" "$reason" "$label" "$boot"
   else
     # Filtered HERE rather than on the far side: the filter is the part with a
     # judgement in it, so it belongs where a fixture can feed it lines directly
     # instead of behind an ssh no test can reach. The publication's status is read
     # BEFORE the cleanup below, which would otherwise replace it with its own.
     publish_window_sidecar "$sidecar" "$log" window_summary "$kind" "$start_utc" "$end_utc" "$boot" \
-      <"$kernel"
+      "$evidence" <"$kernel"
     rc=$?
     rm -f "$kernel"
     [ "$rc" -eq 0 ] ||
@@ -1713,8 +1714,8 @@ collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
 #
 # Called BEFORE sweep_fingerprint_write on each path, so the fingerprint carries the window: a replaced
 # guest is part of what distinguishes this failure from the same failure on a healthy box.
-finish_remote_window() { # machine backend host log outcome remote-start-epoch start-boot-id
-  local machine=$1 backend=$2 host=$3 log=$4 outcome=$5 remote_start=$6 start_boot=$7 kind=
+finish_remote_window() { # machine backend host log outcome remote-start-epoch start-boot-id start-state
+  local machine=$1 backend=$2 host=$3 log=$4 outcome=$5 remote_start=$6 start_boot=$7 kind= evidence
   REMOTE_GUEST_REPLACED=0
   # A local unit has no remote guest, and a unit that never ran (`skip`) has nothing to account for.
   [ -n "$host" ] || return 0
@@ -1734,7 +1735,11 @@ finish_remote_window() { # machine backend host log outcome remote-start-epoch s
     cuda | hip) kind=$(window_kind_of "$host") ;;
   esac
   if [ -n "$kind" ]; then
-    collect_kernel_window "$kind" "$host" "$log" "$remote_start" "$machine/$backend" "$start_boot"
+    collect_kernel_window "$kind" "$host" "$log" "$remote_start" "$machine/$backend" "$start_boot" \
+      "${8:-}"
+    # Said for every outcome: what a green unit shows is half of what these are recorded for.
+    evidence=$(window_box_evidence "$log")
+    [ -z "$evidence" ] || say "  $machine/$backend: $evidence"
   elif [ -n "$start_boot" ]; then
     # No sidecar for a unit with no window kind: writing one would make a CPU unit environment-red
     # through window_red and put a device verdict in its record row. The identity answer is
@@ -1771,7 +1776,7 @@ finish_remote_window() { # machine backend host log outcome remote-start-epoch s
   return 0
 }
 
-rtc_context_cmd() {
+rtc_context_cmd() { # backend wt
   local backend=$1 alias_name=
   case $backend in
     cuda) alias_name=@arrayjit/test/runtest-test_cuda_compile_options ;;
@@ -1794,6 +1799,15 @@ rtc_context_cmd() {
       loaded_rtc_cmd hiprtc
       printf 'command -v rocminfo >/dev/null 2>&1 && rocminfo 2>&1 | grep -m2 -E "gfx|Runtime Version"; '
       printf 'echo "discovery input: ROCM_PATH=${ROCM_PATH:-(unset)} HIP_PATH=${HIP_PATH:-(unset)}"; '
+      # What the backend made of them: without a complete rocWMMA tree it renders the scalar
+      # fallback, and no line above says so (gh-ocannl-1039). Read from this unit's own device
+      # probe rather than by a second query of a device that may just have failed. A probe clears
+      # its directory first; with the probe off, what lies there is an earlier unit's.
+      printf 'mma=; '
+      [ "$PROBE" = none ] ||
+        printf 'mma=$(grep -E "^limits[.]mma([.]mma_tile)? = " "%s/device-probe-hip.out" 2>/dev/null); ' \
+          "$(device_probe_dir "$2")"
+      printf 'echo "tile matrix units: ${mma:-not available}"; '
       ;;
     metal)
       printf 'command -v sw_vers >/dev/null 2>&1 && sw_vers 2>&1; '
@@ -1843,7 +1857,7 @@ collect_rtc_context() {
   local backend=$1 host=$2 wt=$3 log=$4 path_prefix=${5:-} cmd
   # `exit 0`, not a failure: the worktree is gone or unreadable, which the row
   # already records; this phase has nothing to add and nothing to complain about.
-  cmd="cd \"$wt\" || exit 0; $(rtc_context_cmd "$backend")"
+  cmd="cd \"$wt\" || exit 0; $(rtc_context_cmd "$backend" "$wt")"
   if [ -n "$host" ]; then
     # Bounded on both sides and re-taking the far-side worktree lock, for the
     # reasons the unit's own remote call documents: the unit's ssh has exited, so
@@ -2732,7 +2746,7 @@ say_token_warning() { # log label
 # after the lane has moved on to its next unit.
 run_unit() { # machine backend host
   local machine=$1 backend=$2 host=$3
-  local log started remote_home remote_probe remote_started remote_boot wt path_prefix= remote_repo
+  local log started remote_home remote_probe remote_started remote_boot remote_state wt path_prefix= remote_repo
   local remote_prep remote rc elapsed outcome unreachable=skip unguarded hung unhealthy
   local refused take_slots= take_tokens= line
   WRITTEN_FINGERPRINT=
@@ -2777,7 +2791,7 @@ run_unit() { # machine backend host
     if ! remote_probe=$(capped 60 ssh -o BatchMode=yes -o ConnectTimeout=8 \
          -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
          "$host" 'printf "%s\n%s\n%s\n" "$HOME" "$(date +%s)" \
-           "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"' 2>/dev/null) ||
+           "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; '"$(box_state_cmd)" 2>/dev/null) ||
        [ -z "$remote_probe" ]; then
       say "  $machine/$backend: $unreachable (unreachable)"
       record "$machine" "$backend" "$unreachable" 0
@@ -2792,6 +2806,8 @@ run_unit() { # machine backend host
     # -- and the window it then reports spans both boots. Read on the same round
     # trip as the clock, and compared against the same reading at collection time.
     remote_boot=$(printf '%s\n' "$remote_probe" | sed -n 3p)
+    # And the box's crash dumps and throttle counts as the unit begins (box_state_cmd).
+    remote_state=$(printf '%s\n' "$remote_probe" | sed -n '/^box-/p')
     [ -n "$remote_home" ] || {
       say "  $machine/$backend: $unreachable (unreachable)"
       record "$machine" "$backend" "$unreachable" 0
@@ -2870,7 +2886,7 @@ run_unit() { # machine backend host
       # The preparation can run for ten minutes, and a guest replaced inside it ends the unit
       # right here -- so this path collects the window exactly like the one below.
       finish_remote_window "$machine" "$backend" "$host" "$log" error \
-        "${remote_started:-}" "${remote_boot:-}"
+        "${remote_started:-}" "${remote_boot:-}" "${remote_state:-}"
       sweep_fingerprint_write "$log" "$machine/$backend"
       sweep_state_update "$machine" "$backend" error "$WRITTEN_FINGERPRINT"
       return 0
@@ -3016,7 +3032,7 @@ run_unit() { # machine backend host
   # from the clock that timestamps the log, and nothing is reconstructed from a duration measured
   # on another machine. Same helper as the preparation-failure path above, so the two cannot drift.
   finish_remote_window "$machine" "$backend" "$host" "$log" "$outcome" \
-    "${remote_started:-}" "${remote_boot:-}"
+    "${remote_started:-}" "${remote_boot:-}" "${remote_state:-}"
   # Diagnosis, strictly after the row and the elapsed time it reports: this phase
   # has its own budget, and nothing it does can reach $outcome or $elapsed. It
   # runs before the fingerprint so that what it appends to the log is carried in.

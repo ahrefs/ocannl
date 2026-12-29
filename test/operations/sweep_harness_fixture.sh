@@ -345,7 +345,11 @@ case ${SWEEP_TEST_SSH_MODE:-} in
         [ -n "${SWEEP_TEST_KERNEL_LINES:-}" ] && printf '%s\n' "$SWEEP_TEST_KERNEL_LINES"
         exit 0
         ;;
-      *'"$HOME"'*) printf '%s\n%s\n%s\n' "$HOME" "$(date +%s)" "$SWEEP_TEST_BOOT_ID"; exit 0 ;;
+      *'"$HOME"'*)
+        printf '%s\n%s\n%s\n' "$HOME" "$(date +%s)" "$SWEEP_TEST_BOOT_ID"
+        [ -n "${SWEEP_TEST_START_STATE:-}" ] && printf '%s\n' "$SWEEP_TEST_START_STATE"
+        exit 0
+        ;;
       *boot_id*) printf '%s\n' "$SWEEP_TEST_BOOT_ID"; exit 0 ;;
     esac
     ;;
@@ -701,6 +705,7 @@ run_sweep_args() {
     "SWEEP_TEST_CREDENTIALS=${SWEEP_TEST_CREDENTIALS:-}" \
     "SWEEP_TEST_SWITCH_CREDENTIALS=${SWEEP_TEST_SWITCH_CREDENTIALS:-}" \
     "SWEEP_TEST_KERNEL_LINES=${SWEEP_TEST_KERNEL_LINES:-}" \
+    "SWEEP_TEST_START_STATE=${SWEEP_TEST_START_STATE:-}" \
     "SWEEP_TEST_BOOT_ID=${SWEEP_TEST_BOOT_ID:-fixture-boot}" \
     "SWEEP_TEST_WAIT_TICKS=$wait_ticks" \
     "OCANNL_TOOL_SWEEP_LOCAL_BOX=${SWEEP_TEST_LOCAL_BOX-m4-max}" \

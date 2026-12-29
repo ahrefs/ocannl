@@ -3137,6 +3137,91 @@ grep -q '^native signature: autotune_candid\[N\]: segfault at ADDR ip ADDR sp AD
 grep -q '^native signature: Code: 41 56 55 .* <48> 89 5d 00 ' "${native_segfault_log%.log}.fingerprint"
 grep -q '^native window: no refusal$' "${native_segfault_log%.log}.fingerprint"
 
+# ---- The box's own state (gh-ocannl-1039): kernel dumps and thermal throttle counts, read at both
+# ends of the unit. The emitted text first, against a box's directories: kdump's own directory is a
+# dump, while apport's userspace report beside it (written for any crashed program), kdump's
+# bookkeeping file and a stamp that is no directory are not.
+box_dirs=$tmp/box-state
+mkdir -p "$box_dirs/crash/202610311828" "$box_dirs/cpu/cpu0/thermal_throttle" \
+  "$box_dirs/cpu/cpu12/thermal_throttle" "$box_dirs/empty"
+: >"$box_dirs/crash/_usr_bin_python3.14.1000.crash"
+: >"$box_dirs/crash/kexec_cmd"
+: >"$box_dirs/crash/202610311829"
+echo 3000000000 >"$box_dirs/cpu/cpu0/thermal_throttle/core_throttle_count"
+echo 5 >"$box_dirs/cpu/cpu12/thermal_throttle/core_throttle_count"
+echo 7 >"$box_dirs/cpu/cpu0/thermal_throttle/package_throttle_count"
+echo 8 >"$box_dirs/cpu/cpu12/thermal_throttle/package_throttle_count"
+[ "$(sh -c "$(box_state_cmd "$box_dirs/crash" "$box_dirs/cpu")")" = \
+  "$(printf 'box-crashes 202610311828\nbox-throttle 3000000005 15')" ]
+[ "$(sh -c "$(box_state_cmd "$box_dirs/empty" "$box_dirs/cpu")" | head -1)" = 'box-crashes none' ]
+# A box with neither directory answers, with status 0: the start probe's status is the unit's
+# reachability.
+box_bare=$(sh -c "$(box_state_cmd "$box_dirs/absent" "$box_dirs/absent")")
+[ "$box_bare" = "$(printf 'box-crashes unavailable\nbox-throttle unavailable unavailable')" ]
+# Both ends of the unit carry the reading.
+grep -q 'box-crashes' <<<"$(window_cmd native 1758625800)"
+
+# The evidence line. A dump both readings have is an old one, a missing reading is said to be
+# missing, and counts taken across a reboot are not subtracted.
+box_start=$(printf 'box-crashes 202610010101\nbox-throttle 5 100')
+box_end=$(printf 'box-crashes 202610010101\nbox-throttle 7 130')
+box_end_crashed=$(printf 'box-crashes 202610010101 202610311828\nbox-throttle 7 130')
+native_dmar='Oct 31 18:27:42 rog-nv-linux kernel: DMAR: DRHD: handling fault status reg 3
+Oct 31 18:27:42 rog-nv-linux kernel: DMAR: [DMA Write NO_PASID] Request device [02:00.0] fault addr 0xf7eff000 [fault reason 0x71] SM: Present bit in first-level paging entry is clear'
+[ -z "$(box_new_dumps "$box_start" "$box_end")" ]
+[ "$(box_new_dumps "$box_start" "$box_end_crashed")" = 202610311828 ]
+[ "$(box_new_dumps 'box-crashes none' "$box_end")" = 202610010101 ]
+[ -z "$(box_new_dumps "$box_start" 'box-crashes none')" ]
+[ "$(box_new_dumps '' "$box_end")" = unavailable ]
+[ "$(box_new_dumps "$box_bare" "$box_bare")" = unavailable ]
+[ "$(printf '%s\n%s\n' "$native_quiet" "$native_dmar" | box_evidence '' "$box_start" "$box_end" same 0)" = \
+  'box evidence: new kernel crash dumps: none; thermal throttle events (summed over CPUs): core 2, package 30; kernel lines: NVRM 1, DMAR 2' ]
+[ "$(box_evidence unavailable "$box_bare" "$box_bare" same 1 </dev/null)" = \
+  'box evidence: new kernel crash dumps: not available; thermal throttle events (summed over CPUs): not available; kernel lines: not available' ]
+grep -q 'summed over CPUs): not available;' \
+  <<<"$(box_evidence '' "$box_start" "$box_end" replaced 0 </dev/null)"
+grep -q 'summed over CPUs): not available;' \
+  <<<"$(box_evidence '' "$box_end" "$box_start" unknown 0 </dev/null)"
+
+# DMAR lines are shown and signed like the drivers' own, count for nothing, and two faults that
+# differ in their address alone share a signature.
+printf '%s\n%s\n' "$native_dmar" "${native_dmar/0xf7eff000/0xf7efe000}" | native_window_summary A B same \
+  >"$(window_sidecar "$tmp/native-dmar.log")"
+[ "$(window_count "$tmp/native-dmar.log")" = 0 ]
+grep -qF 'fault addr 0xf7eff000' "$(window_sidecar "$tmp/native-dmar.log")"
+[ "$(grep -c '^native signature: DMAR: \[DMA Write NO_PASID\] Request device \[02:00.0\] fault addr ADDR ' \
+  "$(window_sidecar "$tmp/native-dmar.log")")" = 1 ]
+
+# End to end. A dump that appeared inside the window is the box's failure on its own, here with the
+# boot id unchanged: the record reads `vm-replaced`, and the unit's summary names the dump.
+box_crash_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_start \
+  SWEEP_TEST_KERNEL_LINES=$box_end_crashed run_sweep_args --only cuda --target box-crash-probe)
+grep -q '^  rog-nv/cuda: the guest was REPLACED mid-unit' <<<"$box_crash_run"
+grep -q '^  rog-nv/cuda: box evidence: new kernel crash dumps: 202610311828; ' <<<"$box_crash_run"
+[ "$(awk -F '\t' '$1 == "unit" && $3 == "cuda" { print $9 "\t" $10 }' \
+  "$(sed -n 's/^run:  *//p' <<<"$box_crash_run")")" = "$(printf 'vm-replaced\tnative')" ]
+# The same unit with that dump there from the start: throttle counts, NVRM and DMAR lines are in its
+# block and on its summary, and its verdict is the clean window's.
+box_quiet_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_start \
+  SWEEP_TEST_KERNEL_LINES=$(printf '%s\n%s\n%s' "$box_end" "$native_quiet" "$native_dmar") \
+  run_sweep_args --only cuda --target box-quiet-probe)
+box_quiet_line='box evidence: new kernel crash dumps: none; thermal throttle events (summed over CPUs): core 2, package 30; kernel lines: NVRM 1, DMAR 2'
+grep -qxF "  rog-nv/cuda: $box_quiet_line" <<<"$box_quiet_run"
+absent 'REPLACED' <<<"$box_quiet_run"
+box_quiet_record=$(sed -n 's/^run:  *//p' <<<"$box_quiet_run")
+[ "$(awk -F '\t' '$1 == "unit" && $3 == "cuda" { print $9 "\t" $10 }' "$box_quiet_record")" = \
+  "$(printf '0\tnative')" ]
+box_quiet_log=$(awk -F '\t' '$1 == "unit" && $3 == "cuda" { print $6 }' "$box_quiet_record")
+grep -qxF "$box_quiet_line" "$(window_sidecar "$box_quiet_log")"
+# The counts stay out of the fingerprint, where they would move it on every run.
+absent 'box evidence' "${box_quiet_log%.log}.fingerprint"
+# A box that reports neither: said to be not available, and not a finding.
+box_bare_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_bare \
+  SWEEP_TEST_KERNEL_LINES=$box_bare run_sweep_args --only cuda --target box-bare-probe)
+grep -qxF '  rog-nv/cuda: box evidence: new kernel crash dumps: not available; thermal throttle events (summed over CPUs): not available; kernel lines: NVRM 0, DMAR 0' \
+  <<<"$box_bare_run"
+absent 'REPLACED' <<<"$box_bare_run"
+
 # The ROCr abort a refused SDMA queue ends in lands in the unit's LOG, and makes the unit
 # environment-red there too -- the half that survives a window that could not be read. Driven
 # through the local GPU unit's log with a failing fake, since this arm reads the log (a CPU

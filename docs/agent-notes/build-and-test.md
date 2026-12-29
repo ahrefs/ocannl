@@ -7915,11 +7915,13 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   rerun's `still red` / `all clean` stays the judge. **Which lines count is the unit's transport's**
   (gh-ocannl-1034): the destination the sweep reached the box through names its boot
   (`box_jobs_dest_transport`), so a `-wsl` unit reads the **dxg** window below and a `-linux` one
-  the **native** window — the GPU drivers' own lines (`amdgpu`, `kfd`, `NVRM:`), counting KFD's
+  the **native** window — the GPU drivers' own lines (`amdgpu`, `kfd`, `NVRM:`) and Intel's IOMMU
+  reports (`DMAR:`), counting KFD's
   `DQM create queue type <n> failed` (one per refused queue; `No more SDMA queue to allocate` is its
   reason and counts only where no DQM line was logged) and `NVRM: Xid` events, with pids normalised
-  out of the signatures. Other driver lines — rog-nv's `NVRM: VM: invalid mmap context` burst from a
-  driver upgrade's last minutes — and userspace x86_64 `segfault at` / `traps:` lines with their
+  out of the signatures. Other driver lines — rog-nv's `NVRM: VM: invalid mmap context` burst in a
+  reboot's last seconds, `NVRM: API mismatch` between a driver upgrade and its reboot (neither ever
+  in a sweep unit's window: gh-ocannl-1039 has the count) — and userspace x86_64 `segfault at` / `traps:` lines with their
   immediately following `Code:` opcode dump (gh-ocannl-2460) are shown in the uncounted display tier
   (count stays 0, volatile PID/ASLR/CPU fields normalised in signatures; standalone `Code:` lines
   such as `i915` warnings stay excluded). The two sets are kept apart, never
@@ -7927,7 +7929,14 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   native boot collected the dxg window, whose quiet-window fall-through lands on the restricted
   `dmesg`, so every native GPU unit recorded `unavailable` while its SDMA refusals went unread. The
   native query therefore judges the journal on the CURRENT boot's kernel entries (`-b -n 1`) rather
-  than the window's, and then answers for the window whatever it holds. The userspace half of an
+  than the window's, and then answers for the window whatever it holds. Either block carries a
+  `box evidence:` line, repeated on the unit's summary whatever its outcome (gh-ocannl-1039): the
+  kdump directories under `/var/crash` that the unit's start did not have, the thermal throttle
+  events between start and end, and the number of `NVRM:` and `DMAR:` lines. A new dump is a panic
+  inside the window and makes the unit `vm-replaced`, as a changed boot id does; the rest judges
+  nothing, and what a box cannot report (no `/var/crash`, an AMD box's absent counters, counts
+  across a reboot) reads `not available`. Apport's `*.crash` files in the same directory are
+  userspace crashes and are not read. The userspace half of an
   SDMA refusal, ROCr's `GpuAgent::ReleaseQueueMainScratch` assertion, is keyed in the unit's log by
   `ENVIRONMENT_ASSERTIONS` in `tools/environment-refusals.sh`, as glibc prints a failed assert. That
   matters because a list of names can only ever grow AFTER a miss — rog-nv's `cu_device_primary_ctx_retain` cost a remote session to
