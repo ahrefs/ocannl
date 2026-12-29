@@ -1,6 +1,6 @@
 open Base
 module Tn = Ir.Tnode
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Ndarray = Ir.Ndarray
 open Ocannl.Nn_blocks.DSL_modules
 module O = TDSL.O

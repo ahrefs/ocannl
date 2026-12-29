@@ -2,7 +2,7 @@ open Base
 module Tn = Ir.Tnode
 module Nd = Ir.Ndarray
 module Ops = Ir.Ops
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Idx = Ir.Indexing
 module Task = Ir.Task
 module Backends = Context.Backends

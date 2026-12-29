@@ -11,7 +11,7 @@
 
 open Base
 module Idx = Ir.Indexing
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Tn = Ir.Tnode
 module Ops = Ir.Ops
 

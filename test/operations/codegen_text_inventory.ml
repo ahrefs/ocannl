@@ -1615,8 +1615,17 @@ let () =
   Verdict.p_empty "every exclusion still names a file the globs hand over" ~over:handed_over stale;
   Verdict.p "every module the scanned library interfaces declare was read"
     (List.equal String.equal declared read_interfaces);
-  Verdict.p_all "every scanned library declares modules" frontier.Emitter_frontier.interfaces
+  (* [Assignments] is one module of an unwrapped library, handed over by itself: its interface holds
+     the values and declares no members. Exempt by that name alone, since any other interface
+     declaring none is one that was not read; the claim below holds that this one was. *)
+  Verdict.p_all "every scanned library declares modules"
+    (List.filter frontier.Emitter_frontier.interfaces ~f:(fun i ->
+         not (String.equal i.Emitter_frontier.library "Assignments")))
     ~f:(fun i -> not (List.is_empty i.Emitter_frontier.declared));
+  Verdict.p_all "the emitters of Assignments are on the frontier"
+    [ "Assignments.to_doc"; "Assignments.to_low_level_doc" ] ~f:(fun origin ->
+      List.exists frontier.Emitter_frontier.emitters ~f:(fun e ->
+          List.mem e.Emitter_frontier.origins origin ~equal:String.equal));
   Verdict.p_empty "no source hides a route to generated text behind an open" ~over:source_files
     !rejected;
   Verdict.p_none

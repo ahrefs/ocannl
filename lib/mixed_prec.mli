@@ -139,7 +139,7 @@ val scaled_grad_update :
   ?accum_loss:Tensor.t ->
   Loss_scaler.t ->
   Tensor.t ->
-  Tensor.t * Ir.Assignments.comp
+  Tensor.t * Assignments.comp
 (** [scaled_grad_update scaler loss] is {!Train.grad_update} seeded with the scaler's scale,
     followed by the {!Train.grad_checksum} reduction, as one computation; returns the checksum flag
     tensor alongside. Parameter gradients are materialized here because the optimizer half
@@ -159,7 +159,7 @@ val scaled_sgd_update :
   ?weight_decay:float ->
   ?nesterov:bool ->
   Tensor.t ->
-  Ir.Assignments.comp
+  Assignments.comp
 (** {!Train.sgd_update} with the scaler's reciprocal as [grad_unscale]: gradients are unscaled in
     place before the optimizer math, so the momentum buffer and any later gradient reader see true
     gradient magnitudes. *)
@@ -207,7 +207,7 @@ val gated_scaled_update :
   ?weight_decay:float ->
   ?nesterov:bool ->
   Tensor.t ->
-  Tensor.t * Ir.Assignments.comp
+  Tensor.t * Assignments.comp
 (** [gated_scaled_update scaler ~learning_rate ... loss] builds the whole dynamically-scaled
     training step as ONE computation: scaled backprop, gradient checksum, the on-device gate, and
     the gated+unscaled SGD step. Returns [(window_checksum, comp)]; compile [comp] once and drive it

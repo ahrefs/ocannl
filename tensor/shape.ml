@@ -698,7 +698,7 @@ type terminal_fetch_op =
   | Embed_dim of Idx.variable_ref
 [@@deriving equal, sexp_of]
 
-type terminal_type = Data of Ir.Assignments.init_data | Fetch of terminal_fetch_op
+type terminal_type = Data of Assignments.init_data | Fetch of terminal_fetch_op
 [@@deriving equal, sexp_of]
 
 type ternary_type =

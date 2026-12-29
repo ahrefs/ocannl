@@ -6,6 +6,7 @@
  (public_name neural_nets_lib.context)
  (wrapped false)
  (preprocessor_deps
+  (env_var OCANNL_LOG_LEVEL_ASSIGNMENTS)
   (env_var OCANNL_LOG_LEVEL_COMP_LOWERING))
  (libraries
   base
@@ -32,5 +33,5 @@
    ppx_string
    ppx_variants_conv
    ppx_minidebug))
- (modules comp_lowering context memory_budget autotune)
+ (modules assignments comp_lowering context memory_budget autotune)
  (modes best))

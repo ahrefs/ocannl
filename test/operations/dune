@@ -5934,7 +5934,14 @@
  (modules checked_range_folds)
  (action
   (run %{test} --ocannl_large_models=true --ocannl_cc_grid_min_updates=0))
- (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test))
 
 ; gh-ocannl-903: explicit checkpoints over the open inference session -- a seeded soak of open
 ; prefixes rewound after failing and succeeding constructions, restore-omission negative controls
@@ -6167,6 +6174,7 @@
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.utils:utils.cmi}
   %{lib:arrayjit.utils:utils__.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
   %{lib:neural_nets_lib.context:context.cmi}
   %{lib:arrayjit.backends:backends.cmi}
   %{lib:arrayjit.backends:backends__.cmi}
@@ -6227,6 +6235,7 @@
   ocannl_config
   codegen_text_inventory.ml
   %{lib:arrayjit.ir:ir.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
   %{lib:neural_nets_lib.context:context.cmi}
   %{lib:arrayjit.backends:backends.cmi}
   %{lib:arrayjit.backends:backends__.cmi}
@@ -12506,7 +12515,12 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules lowered_nests_unfold_rank)
- (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+ (libraries
+  base
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.ll_builders
+  arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- pure Markdown link controls.
@@ -18873,6 +18887,7 @@
   %{lib:arrayjit.utils:utils__Datatypes.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   %{lib:arrayjit.ir:ir.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
   %{lib:neural_nets_lib.context:context.cmi}
   %{lib:arrayjit.backends:backends.cmi}
   %{lib:arrayjit.backends:backends__.cmi}
@@ -20341,7 +20356,7 @@
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
   %{lib:arrayjit.ir:ir.cmi}
-  %{lib:arrayjit.ir:ir__Assignments.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}
   %{lib:arrayjit.ir:ir__Tnode.cmi}
   %{lib:arrayjit.utils:utils.cmi}
@@ -20353,7 +20368,8 @@
    %{test}
    %{ocamlc}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
-   %{lib:arrayjit.ir:ir__Assignments.cmi}
+   %{lib:arrayjit.ir:ir.cmi}
+   %{lib:neural_nets_lib.context:assignments.cmi}
    %{lib:arrayjit.utils:utils.cmi}
    %{lib:base:base.cmi})))
 

@@ -280,19 +280,19 @@ let scatter_sum ~name ~n1 ~n2 ~c1 ~c2 ~offset ~expected =
     }
   in
   let asgn =
-    Ir.Assignments.Leaf
-      (Ir.Assignments.Accum_op
+    Assignments.Leaf
+      (Assignments.Accum_op
          {
            initialize_neutral = true;
            accum = Ir.Ops.Add;
            lhs = dst;
-           rhs = Ir.Assignments.Unop { op = Ir.Ops.Identity; rhs = Ir.Assignments.Node src };
+           rhs = Assignments.Unop { op = Ir.Ops.Identity; rhs = Assignments.Node src };
            projections = lazy proj;
            projections_debug = name;
          })
   in
   let o =
-    optimize ~requests:(stored dst) ~materialized:[ src ] ~name (Ir.Assignments.to_low_level asgn)
+    optimize ~requests:(stored dst) ~materialized:[ src ] ~name (Assignments.to_low_level asgn)
   in
   let values = Array.init (n1 * n2) ~f:(fun k -> Float.of_int (1 + (10 * (k / n2)) + (k % n2))) in
   let got = read1 ~name o ~seed:[ (src, values); (dst, [| 0. |]) ] dst in

@@ -1,6 +1,6 @@
 open Base
 module Tn = Ir.Tnode
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Idx = Ir.Indexing
 open Ocannl_tensor.Operation.DSL_modules
 

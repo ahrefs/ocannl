@@ -42,7 +42,7 @@ val compare_relief_ratio : int -> int -> int -> int -> int
 val footprint :
   ?name:string ->
   Context.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Low_level.footprint
 (** The byte footprint {!Context.compile} of this routine from this context would imply under the
@@ -55,7 +55,7 @@ val fit :
   ?max_candidates:int ->
   budget:t ->
   Context.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Context.t * plan
 (** gh-ocannl-498 rematerialization: choose which materialized intermediates to demote to

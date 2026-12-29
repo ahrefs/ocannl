@@ -325,12 +325,12 @@ let () =
   let module Backend = Context.Backends.Cc_b in
   let array = node "default_refusal" in
   let comp =
-    Ir.Assignments.(
+    Assignments.(
       to_comp
         (Leaf
            (Fetch { array; fetch_op = Range_over_offsets; dims = lazy (Ir.Tnode.dims_array array) })))
   in
-  let comp = Ir.Assignments.with_requests [ (array, Materialize) ] comp in
+  let comp = Assignments.with_requests [ (array, Materialize) ] comp in
   let ctx = Context.cpu () in
   let lowering =
     Comp_lowering.lower

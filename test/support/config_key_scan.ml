@@ -1577,7 +1577,7 @@ let scan_root_floors =
     ("arrayjit/lib", 30);
     ("benchmarks/runners/ocannl", 5);
     ("bin", 4);
-    ("context", 4);
+    ("context", 5);
     ("lib", 6);
     ("tensor", 10);
     ("tools", 2);

@@ -1,5 +1,5 @@
 open Base
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Tn = Ir.Tnode
 module Nd = Ir.Ndarray
 module Idx = Ir.Indexing

@@ -7,7 +7,7 @@ open Base
 open Ll_builders
 open Verdict.Claims
 module LN = Ir.Lowered_nests
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Online_softmax = Ir.Online_softmax
 
 let mk = node_factory ~first_id:26440 ~dims:[||] ()

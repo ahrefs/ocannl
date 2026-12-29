@@ -1,6 +1,7 @@
 open Base
 (** The code for operating on n-dimensional arrays. *)
 
+open Ir
 module Lazy = Utils.Lazy
 module Tn = Tnode
 module Nd = Ndarray

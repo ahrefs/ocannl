@@ -3,10 +3,6 @@
 
 module type Mirror = sig
   module Ir : sig
-    module Assignments : sig
-      type comp
-    end
-
     module Backend_intf : sig
       type timing_identity
     end
@@ -16,6 +12,10 @@ module type Mirror = sig
       type 'a bindings = Empty | Bind of static_symbol * (int -> 'a) bindings
       type unit_bindings = (unit -> unit) bindings
     end
+  end
+
+  module Assignments : sig
+    type comp
   end
 
   module Context : sig
@@ -59,7 +59,7 @@ module type Mirror = sig
       ?progress:bool ->
       ?report:(report -> unit) ->
       Context.t ->
-      Ir.Assignments.comp ->
+      Assignments.comp ->
       Ir.Indexing.unit_bindings ->
       Context.t * Context.routine
   end
@@ -90,11 +90,11 @@ module Scripted_search : sig
     ?progress:bool ->
     tag:string ->
     measure:(window -> float) ->
-    Ir.Assignments.comp ->
+    Assignments.comp ->
     observed
 end
 
-val comp : Ir.Assignments.comp
+val comp : Assignments.comp
 val ctx : Context.t
 val measure : Scripted_search.window -> float
 val helper : log:bool -> progress:bool -> int

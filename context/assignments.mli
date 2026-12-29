@@ -1,6 +1,7 @@
 (** Assignment computations over tensor nodes. *)
 
 open Base
+open Ir
 
 type init_data =
   | Broadcast of float

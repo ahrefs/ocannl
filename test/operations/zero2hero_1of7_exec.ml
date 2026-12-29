@@ -1,7 +1,7 @@
 open Base
 open Ocannl
 module Nd = Ir.Ndarray
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module IDX = Train.IDX
 module CDSL = Train.CDSL
 open Nn_blocks.DSL_modules

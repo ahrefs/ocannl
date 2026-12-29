@@ -568,6 +568,7 @@ let raw_entries =
         "[scanner-refusal:ebeeadb92d10e201894cb4b9fb9021bb] every exclusion still";
         "[scanner-refusal:545694a8ea6e371db823bcc7d2639f85] scanned library interfaces";
         "[scanner-refusal:327f5dea331c9591f8d59a6da296202d] scanned library declares";
+        "[scanner-refusal:2b84a384dc10d98f0567191b79b65bf0] emitters of Assignments";
         "[scanner-refusal:80b2a504ebea9c64f6fcc3c5da12164e] generated text behind";
         "[scanner-refusal:7b848f96a84cc15bb6e1027465d08502] Test_utils.Generated";
         "[scanner-refusal:968edb53fac5a4cfadb338c2a0873278] Test_utils.Generated.main_logic";

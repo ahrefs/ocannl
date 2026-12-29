@@ -3,7 +3,7 @@
 open Base
 module Idx = Ir.Indexing
 module Aff = Ir.Affine
-module A = Ir.Assignments
+module A = Assignments
 module Tn = Ir.Tnode
 module LL = Ir.Low_level
 open Verdict.Claims

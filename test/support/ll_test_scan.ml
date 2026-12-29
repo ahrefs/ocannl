@@ -182,13 +182,16 @@ class virtual scoped (surface : surface) =
       l
   end
 
+(** [Assignments] is part of the IR in a library of its own (gh-ocannl-852), so naming it counts as
+    naming [Ir] does. *)
 let root_env (surface : surface) : env =
   {
     frames = [];
     modules =
       Map.of_alist_exn
         (module String)
-        (("Ir", Ir_root) :: List.map (Map.keys surface) ~f:(fun h -> (h, Harness_module h)));
+        (("Ir", Ir_root) :: ("Assignments", Ir_root)
+        :: List.map (Map.keys surface) ~f:(fun h -> (h, Harness_module h)));
   }
 
 (** [surface sources] classifies each harness module's top-level values and exported module aliases,
@@ -334,7 +337,7 @@ let constructors source =
 (** [recursive_constructors source]: the constructors of [source]'s top-level [type t] that carry a
     [t] argument (unqualified, anywhere in the argument: [Seq of t * t],
     [Block_comment of string * t]) -- the constructors a traversal of that type recurses through.
-    DERIVED from the declaration in [arrayjit/lib/assignments.ml], not listed, so a new nesting
+    DERIVED from the declaration in [context/assignments.ml], not listed, so a new nesting
     constructor of [Assignments.t] joins the census without anyone deciding it. As for
     {!constructors}, a [t] declared in a nested module and every other top-level type are not read.
 *)

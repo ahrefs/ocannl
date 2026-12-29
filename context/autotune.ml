@@ -11,7 +11,7 @@ module Context_driver = struct
   include Context
 
   type ctx = Context.t
-  type program = Ir.Assignments.comp
+  type program = Assignments.comp
 
   let routine_name (r : routine) = r.name
   let routine_id (r : routine) = r.routine_id
@@ -22,8 +22,8 @@ module Context_driver = struct
 
   (* The name a compile given no [?name] derives ([Comp_lowering.lower_assignments]); [None] where
      none derives, for the compile itself to refuse. *)
-  let program_name (comp : program) = Ir.Assignments.derived_name comp.asgns
-  let program_nodes (comp : program) = Ir.Assignments.collect_mentioned comp.asgns
+  let program_name (comp : program) = Assignments.derived_name comp.asgns
+  let program_nodes (comp : program) = Assignments.collect_mentioned comp.asgns
   let to_host = Context.snapshot_for_autotune
   let from_host = Context.restore_for_autotune
 

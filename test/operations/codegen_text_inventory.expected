@@ -4,7 +4,7 @@ it. The rules are stated in test/support/codegen_text_scan.ml; the counts scanne
 stderr, since a tally in a golden moves on every correct addition anywhere (gh-ocannl-665).
 
 == emitters the census was taken with ==
-interfaces read: Ir, Utils
+interfaces read: Assignments, Ir, Utils
 binop_syntax [Ir.C_syntax.C_syntax_config.binop_syntax Ir.C_syntax.Pure_C_config.binop_syntax Ir.C_syntax_intf.C_syntax_config.binop_syntax Ir.Cuda_like_config.Make.binop_syntax Ir.Vector_spelling.Dialect.binop_syntax]
 blend_gate [Ir.Codegen_probes.Over_locals.blend_gate]
 blend_where [Ir.Codegen_probes.Over_locals.blend_where]
@@ -19,10 +19,10 @@ pp_indices [Ir.Indexing.Doc_helpers.pp_indices]
 pp_static_symbol [Ir.Indexing.Doc_helpers.pp_static_symbol]
 pp_symbol [Ir.Indexing.Doc_helpers.pp_symbol]
 ternop_syntax [Ir.C_syntax.C_syntax_config.ternop_syntax Ir.C_syntax.Pure_C_config.ternop_syntax Ir.C_syntax_intf.C_syntax_config.ternop_syntax Ir.Cuda_like_config.Make.ternop_syntax]
-to_doc [Ir.Assignments.to_doc Ir.Ll_print.to_doc Ir.Low_level.to_doc Ir.Ndarray.to_doc Ir.Ndarray_print.Make.to_doc]
+to_doc [Assignments.to_doc Ir.Ll_print.to_doc Ir.Low_level.to_doc Ir.Ndarray.to_doc Ir.Ndarray_print.Make.to_doc]
 to_doc_cstyle [Ir.Ll_print.to_doc_cstyle Ir.Low_level.to_doc_cstyle]
 to_doc_inline [Ir.Ndarray.to_doc_inline Ir.Ndarray_print.Make.to_doc_inline]
-to_low_level_doc [Ir.Assignments.to_low_level_doc]
+to_low_level_doc [Assignments.to_low_level_doc]
 unop_syntax [Ir.C_syntax.C_syntax_config.unop_syntax Ir.C_syntax.Pure_C_config.unop_syntax Ir.C_syntax_intf.C_syntax_config.unop_syntax Ir.Cuda_like_config.Make.unop_syntax]
 vec_acc_combine [Ir.Vector_spelling.vec_acc_combine]
 vec_acc_fma [Ir.C_syntax.C_syntax.vec_acc_fma Ir.Vector_spelling.vec_acc_fma]
@@ -1504,6 +1504,7 @@ the scan raised on no source handed over: true
 every exclusion still names a file the globs hand over: true
 every module the scanned library interfaces declare was read: true
 every scanned library declares modules: true
+the emitters of Assignments are on the frontier: true
 no source hides a route to generated text behind an open: true
 no test source reads build_files/ itself: generated code is read through Test_utils.Generated: true
 no test source reads a kernel's statements after its Main logic banner unexempted: they are read through Test_utils.Generated.main_logic: true
@@ -1528,6 +1529,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:ebeeadb92d10e201894cb4b9fb9021bb] every exclusion still
   [scanner-refusal:545694a8ea6e371db823bcc7d2639f85] scanned library interfaces
   [scanner-refusal:327f5dea331c9591f8d59a6da296202d] scanned library declares
+  [scanner-refusal:2b84a384dc10d98f0567191b79b65bf0] emitters of Assignments
   [scanner-refusal:80b2a504ebea9c64f6fcc3c5da12164e] generated text behind
   [scanner-refusal:7b848f96a84cc15bb6e1027465d08502] Test_utils.Generated
   [scanner-refusal:968edb53fac5a4cfadb338c2a0873278] Test_utils.Generated.main_logic

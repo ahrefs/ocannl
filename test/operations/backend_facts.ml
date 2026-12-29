@@ -174,7 +174,7 @@ let () =
   let materializes facts =
     let _, (o : LL.optimized) =
       Comp_lowering.lower_assignments ~facts ~limits:BI.no_hardware_limits ~accum_prec:Fn.id
-        (LL.empty_optimize_ctx ()) Ir.Indexing.Empty comp.Ir.Assignments.asgns
+        (LL.empty_optimize_ctx ()) Ir.Indexing.Empty comp.Assignments.asgns
     in
     Tn.Placements.known_non_virtual o.LL.optimize_ctx.placements y.Tensor.value
   in

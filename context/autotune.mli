@@ -3,13 +3,13 @@ include module type of struct
 end
 
 (** {!Context} as a {!Driver}: the only declarations of the autotuner interface naming [Context] or
-    [Ir.Assignments] (gh-ocannl-1754, gh-ocannl-2929; gh-ocannl-852's move carries this library with
+    [Assignments] (gh-ocannl-1754, gh-ocannl-2929; gh-ocannl-852's move carries this library with
     [Context]). *)
 module Context_driver :
   Driver
     with type ctx = Context.t
      and type routine = Context.routine
-     and type program = Ir.Assignments.comp
+     and type program = Assignments.comp
      and type lowering = Context.lowering
      and type code = Context.code
 

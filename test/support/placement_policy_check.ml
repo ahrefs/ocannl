@@ -6,7 +6,7 @@
 
 open Base
 open Verdict.Claims
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module LL = Ir.Low_level
 module Tn = Ir.Tnode
 

@@ -14,7 +14,7 @@
 open Base
 open Ll_builders
 open Verdict.Claims
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 
 let mk = node_factory ~first_id:27680 ~dims:[||] ()
 

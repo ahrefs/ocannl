@@ -37,6 +37,7 @@ rebinding or rec-declaring an exported Ir alias drops the export and shadows con
 a top-level open updates internal scope without overwriting the module's own exports: true
 nested or anonymous module bindings export nothing and qualified or opened harness aliases follow exports: true
 a qualified constructor sharing an Ir alias name stays outside the IR surface: true
+a value naming the IR only through Assignments is in the IR surface: true
 pattern local opens resolve opened aliases and IR paths without leaking: true
 type local opens resolve opened aliases and IR paths over outer shadowing: true
 class-type local opens resolve opened aliases: true

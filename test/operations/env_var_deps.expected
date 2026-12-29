@@ -28,7 +28,7 @@ Directories whose sources this scan reads:
   tools
 
 Per-module tracing gates, and the library whose preprocessor_deps declares each:
-  OCANNL_LOG_LEVEL_ASSIGNMENTS   arrayjit/lib/dune, library ir (arrayjit/lib/assignments.ml)
+  OCANNL_LOG_LEVEL_ASSIGNMENTS   context/dune, library context (context/assignments.ml)
   OCANNL_LOG_LEVEL_BACKENDS      arrayjit/lib/dune, library backends (arrayjit/lib/backends.ml)
   OCANNL_LOG_LEVEL_BACKEND_IMPL  arrayjit/lib/dune, library ir (arrayjit/lib/backend_impl.ml)
   OCANNL_LOG_LEVEL_CC_BACKEND    arrayjit/lib/dune, library backends (arrayjit/lib/cc_backend.ml)

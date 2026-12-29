@@ -7505,6 +7505,16 @@ let () =
   in_leg ~leg:sub "outside" (fun label -> p label true);
   Lazy.force run|ocaml},
       [ "policy:Test_utils.with_policy:Ir.Numerics.get" ] );
+    ( "under an open of Ir, attributes Ir's own module to Ir and leaves Assignments under its own \
+       name",
+      {ocaml|open Verdict.Claims
+open Ir
+let leg =
+  Verdict.leg ~on:"cuda"
+    ~when_:(Backend_intf.workgroup_allocation_alignment limits > 0 && Assignments.is_noop asgns)
+    ()
+let () = in_leg ~leg "opened" (fun label -> p label true)|ocaml},
+      [ "call:Assignments.is_noop"; "call:Ir.Backend_intf.workgroup_allocation_alignment" ] );
   ]
 
 let run_leg_gate_controls () =
