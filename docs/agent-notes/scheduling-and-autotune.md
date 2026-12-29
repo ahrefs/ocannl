@@ -990,9 +990,11 @@ files.
     the k-block barrier. A `Tile_mma` base may name a warp loop, never the lane; the emitters take
     these tiles as they are. A cooperative `Stage` does not divide its copy between warps, so the
     probe rewrites the staged IR before `Tensorize`.
-  - **Values.** The divided tiles have the one-warp tile's bits at every site. Against the scalar
-    tile CUDA is bit-identical on the probe's dyadic inputs, and HIP is within one storage rounding
-    step (relative `3.2e-4` f16, `2.2e-3` bf16), at 32 threads as at 128.
+  - **Values.** On positive exact inputs every matrix tile, one warp or several, has the scalar tile's
+    bits on both backends. On signed inputs CUDA's still do; HIP's differ by up to `2.2e-3` of the
+    output's largest magnitude in bf16 (`3.2e-4` in f16), at 32 threads as at 128. That is gfx11's
+    matrix unit on sums of mixed sign (gh-ocannl-1432, backend-precision-and-simd.md), not the
+    division: the divided tiles gave the one-warp tile's values there too.
   - **Not covered.** Kernels ran alone (zero fill, then product) on hermetic data, not inside a step.
     Q, K and V share one kernel, so one cell; `w_qkv.grad` is the kernel of k and v. `Q*K^T`
     (K = 32), fp8, discrete HIP (tuf) and Metal were not timed.

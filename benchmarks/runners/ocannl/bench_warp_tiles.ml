@@ -587,6 +587,11 @@ let () =
       ~f:(fun () ->
         let scalar = compile_arm ~name:"scalar" [ scalar_product e site ] in
         let reference = run_and_read scalar outputs in
+        (* Positive factors: a cell that is not positive was never written (the poison is negative)
+           or is no oracle. *)
+        List.iter reference ~f:(fun (tn, values) ->
+            if not (Array.for_all values ~f:(fun v -> Float.is_finite v && Float.(v > 0.))) then
+              refused "the scalar tile leaves cells of %s unwritten or not finite" (name_of tn));
         p "warp-tiles: arm %s arm=scalar tile=%S threads=%d" where
           (Autotune.sketch_params_label site.scalar)
           (product_threads (snd scalar));
@@ -689,9 +694,11 @@ let () =
                 List.filter arms ~f:(fun (g, _) -> warps g = w)
                 |> List.min_elt ~compare:(fun (a, _) (b, _) ->
                     Float.compare (median (arm_name a) column) (median (arm_name b) column))
-                |> Option.iter ~f:(fun (g, _) ->
+                |> function
+                | Some (g, _) ->
                     new_picks :=
-                      String.concat ~sep:" " [ device; site.digest; arm_name g ] :: !new_picks))
+                      String.concat ~sep:" " [ device; site.digest; arm_name g ] :: !new_picks
+                | None -> fail "%s: no arm of %d threads" where (lane_width * w))
         in
         let confirm () =
           (* One screened arm of each width, of this very segment: anything else is another
