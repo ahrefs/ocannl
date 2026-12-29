@@ -523,6 +523,23 @@ else
   [ -z "$dev_missing" ] || todo "dev tools missing:$dev_missing — re-run with --deps, or: opam install . --deps-only --with-dev-setup"
 fi
 
+# Installed is not enough: a package below the version floor this checkout declares fails its build
+# as a bare compile error (gh-ocannl-2611). Only reported, after any --deps install, which may have
+# repaired it. `opam exec` supplies the switch where this shell has none loaded.
+floors="$script_dir/../tools/switch-floors.pl"
+if [ -n "$wt_top" ] && [ -r "$floors" ] && command -v perl >/dev/null 2>&1; then
+  floors_rc=0
+  floors_out="$(opam exec -- perl "$floors" "$wt_top" 2>&1)" || floors_rc=$?
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    # The check exits 1 for a floor that is not met; only its own lines of that kind are `todo`.
+    case "$floors_rc:$line" in
+      1:*' this tree needs'*) todo "$line" ;;
+      *) printf '  note  %s\n' "$line" ;;
+    esac
+  done <<<"$floors_out"
+fi
+
 # ocamlformat refuses to run at any release other than the one .ocamlformat
 # pins, so an installed-but-wrong release is as unusable as none; dune-project
 # pins the same release (move the two together). Only reported: the fix is an

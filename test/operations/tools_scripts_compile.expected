@@ -6,6 +6,7 @@ Perl programs compiled:
   tools/merge-build-check-linux-scripts.pl
   tools/mutation-run.pl
   tools/sweep-streaks.pl
+  tools/switch-floors.pl
 Python programs compiled:
   tools/action-durations.py
   tools/build-scratch-probe.py

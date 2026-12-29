@@ -5124,7 +5124,12 @@ case $sub in
     case $aff_rc in
       0)
         hold_query_lock "$@"
-        select_dune ;;
+        select_dune
+        # A switch that lags the tree's version floors is named here, before dune meets it as a
+        # compile error (gh-ocannl-2611); prepush asks its list through this query. Only its exit
+        # 1 is a verdict: past any other the build judges. A fixture may stage no check.
+        [ ! -r tools/switch-floors.pl ] || perl tools/switch-floors.pl . || [ $? != 1 ] ||
+          die "affected: the active switch does not meet this tree's version floors (above); nothing asked" ;;
       3) ;;
       *) exit "$aff_rc" ;;
     esac

@@ -5448,6 +5448,29 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   recorded; remove its detached worktree with `git worktree remove "$scratch/master"` only
   when it has no changes or artifacts worth preserving.
 
+## A switch that lags the tree's version floors
+
+`tools/switch-floors.pl` compares the floors in `dune-project` with the active opam switch
+(gh-ocannl-2611), and three callers name a lag before anything meets it as a compile error: the
+merge build (on the merged tree, its `--plan-merge` and `--compile-only` included),
+`tools/test-run.sh affected` with `prepush`, both of which refuse, and `scripts/setup-ocaml-env.sh`,
+which prints it as a `todo`. The script's header lists the floor spellings it reads and what it
+takes for a package's version. When it refuses:
+
+- **Until the switch is updated**, install the version the tree needs into a scratch prefix and set
+  `OCAMLPATH` on each command, by the recipe above. A package found there is what dune links, so the
+  check accepts it and says so.
+- **Updating a shared switch is the coordinator's or the maintainer's call**: it changes every
+  worktree on the box. A released package takes `opam update && opam install 'NAME>=VERSION'`. A
+  pinned one takes the ref listed under `pin-depends` in `arrayjit.opam.template` or
+  `neural_nets_lib.opam.template`, where there is one: `opam pin add NAME.dev "git+https://...#REF"`. Repeat it for each switch of the
+  box that builds this repository, the OCaml floor's included.
+- **A PR that raises a floor** says so in its body, since each box whose switch holds the package
+  has to be updated before a merge build can pass there.
+- **"accepted without a version to compare" is not "new enough"**: a `dev` package pinned to a
+  branch or a commit states no version. When a build then fails on a name such a package should
+  have, compare its pin with `pin-depends` first.
+
 ## OCaml and dune traps
 
 - `dune build @check` type-checks; it does NOT link executables. A "rebuilt" test or benchmark exe
