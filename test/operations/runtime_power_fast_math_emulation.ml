@@ -49,7 +49,7 @@ let renamed ~as_ ?(macros = "") source =
 
 (* What the cc backend prepends, and what the CUDA and HIP backends prepend. *)
 let c_powi = source_of (List.filter is_powi B.builtins)
-let cuda_like = B.cuda_like_power_builtins
+let cuda_like = Builtins_cuda_like.power_builtins
 
 (* The negative control's defect: a value conversion where the dialect reinterprets bits. *)
 let broken_bit_casts =

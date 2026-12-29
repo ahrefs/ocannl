@@ -34,7 +34,7 @@
    On CUDA (RTX 5070 Ti), [sqrt], [rsqrt] and [fmod] are C's on the special values, f32 subnormals
    flushed as the CUDA claim allows. Its [pow] was not: [__powf] reads [pow(+-1, +-inf)] and [pow(1,
    NaN)] as NaN ([inf * log2(1)]) and [pow(-inf, 0.5)] as NaN ([log2] of a negative base), where C
-   gives 1, 1 and +inf. The shared helper ([Builtins_cc.cuda_like_power_builtins]) now answers those
+   gives 1, 1 and +inf. The shared helper ([Builtins_cuda_like.power_builtins]) now answers those
    cases itself, at every precision (half and bfloat16 widen into it); the host emulation
    [runtime_power_fast_math_emulation] pins them GPU-free. The f32 magnitude stays [__powf]'s,
    claimed against its contract ([log_scaled_pow]: 3 and 5 ulps measured at [pow(0.25, 3)] and
