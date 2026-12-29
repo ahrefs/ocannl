@@ -2,7 +2,7 @@ open Base
 module Lazy = Utils.Lazy
 module Nd = Ir.Ndarray
 module Tn = Ir.Tnode
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Idx = Ir.Indexing
 
 type ndarray = Nd.t

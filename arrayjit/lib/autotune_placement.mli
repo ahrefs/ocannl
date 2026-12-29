@@ -1,7 +1,7 @@
 open Base
 open Autotune_types
 
-(** Placement flips and comparisons between lowerings for {!Autotune}. *)
+(** Placement flips and comparisons between lowerings for {!Autotune_core}. *)
 
 val placement_enablement :
   is_gpu:bool ->
@@ -88,12 +88,12 @@ val rank_flip_candidates :
     {!effective_flip_ordering} — the prior models expressibility, and on a device where the family
     it unlocks is measured hopeless, promotion is pure opportunity cost that displaces the winning
     flip out of a small budget. [profit] defaults to [Unmeasured] (so a caller with no measurements,
-    such as {!Autotune.Make.model_default}, gets the prior). Config [tune_flip_ordering] selects the
-    default ordering. Exposed for tests. *)
+    such as {!Autotune_core.Make.model_default}, gets the prior). Config [tune_flip_ordering]
+    selects the default ordering. Exposed for tests. *)
 
 val placement_floor_withheld : Ir.Low_level.flip_candidate list -> bool
-(** Whether {!Autotune.Make.placement_surface} withholds [ps_floor_ms] over these candidates: when
-    one of them is not materialized by default ([fc_default]) and offers no [`Materialize]
+(** Whether {!Autotune_core.Make.placement_surface} withholds [ps_floor_ms] over these candidates:
+    when one of them is not materialized by default ([fc_default]) and offers no [`Materialize]
     alternative — a node an earlier routine of the lineage left virtual and this routine
     footprint-scoped, which nothing here writes (gh-ocannl-616). The all-materialized specialization
     the floor is read from keeps that node's scratch, so the floor would not lower-bound its inline
@@ -115,7 +115,7 @@ val flip_twin_identity :
   string option
 (** The rule behind {!type-placement_surface}'s [ps_twin_identity], over an already-lowered routine:
     [placement_surface] applies it to its decision lowering with the context's placements as
-    [lineage], {!Context.inherits_computation} as [inherited] and the surface's enablement classes.
+    [lineage], [Context.inherits_computation] as [inherited] and the surface's enablement classes.
     Exposed so a test can reach the two refusals no [Assignments] lowering can isolate
     (test/operations/flip_twins.ml): a neighbourhood whose statement-level local is defined in a
     separate top-level statement, or by none -- shapes only hand-built raw code has -- and the

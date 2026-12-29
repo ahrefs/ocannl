@@ -334,9 +334,9 @@ let phase1b () =
    gh-ocannl-1775: a backend with the eager blend policy renders a select [LL.speculable_select]
    admits as a blend that evaluates BOTH arms, so the guard charges the union of the arms' loads
    there; a short-circuiting backend (CUDA, Metal) evaluates one arm and is charged the wider. The
-   flag is the backend's fact in production ([Backends.lower_assignments]); here both readings are
-   optimized explicitly, and each executes on the running backend, whose values cannot depend on the
-   decision. *)
+   flag is the backend's fact in production ([Comp_lowering.lower_assignments]); here both readings
+   are optimized explicitly, and each executes on the running backend, whose values cannot depend on
+   the decision. *)
 
 let phase1c () =
   let mk = node_factory ~first_id:3150 ~dims:[| dim |] () in

@@ -22,6 +22,9 @@ repeated concat axis preserves diagonal dependence: true
 partial and complete concat coordinates cannot be mixed: true
 two diagonal RHS blocks do not cover the off-diagonal blocks: true
 four RHS blocks cover two concatenated axes: true
+operands naming each other's segments prove no coverage: true
+an operand naming no segment does not supply another position's: true
+the same positions are covered once their own operand is available: true
 runtime extent guard cannot justify full-buffer init elision: true
 every admitted bounded affine image covers its target: true
 coverage_reverse: initialization decision: true

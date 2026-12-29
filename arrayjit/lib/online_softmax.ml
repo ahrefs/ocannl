@@ -210,6 +210,16 @@ let retained () =
 
 (* {1 The pass} *)
 
+type intent_root = Online_softmax_core.root =
+  | Declared of Tnode.provenance
+  | Slice_parent
+  | Observable
+  | Reader of int
+
+type intent_root_fn = Online_softmax_core.intent_root_fn
+
+let intent_root_of_placements = intent_root_of_placements
+
 let rewrite ?(intent_root = intent_root_of_placements Tnode.Placements.empty) ?(auto_block = 0)
     (llc : LL.t) : LL.t =
   let r = routine_of llc in

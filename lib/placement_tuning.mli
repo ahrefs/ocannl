@@ -75,7 +75,7 @@ val tune_placements :
   ?on_ship:(shipped -> unit) ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Context.t * Context.routine
 (** Placement A/B autotuning: {!Autotune.tune} on [comp] under the default placements (arm A:
@@ -261,7 +261,7 @@ val tune_placements :
     each search restores the training state it found when it ends (gh-ocannl-1621), so every arm and
     flip is timed from the caller's values. [name] names both arms' compiles and the flip
     refinement's decision-surface lowerings, and lets a comp carrying no
-    {!Ir.Assignments.Block_comment} be tuned here (gh-ocannl-669). [log] and [progress] override
+    {!Assignments.Block_comment} be tuned here (gh-ocannl-669). [log] and [progress] override
     configs [autotune_log] and [autotune_progress] for the whole call, its own arm lines and every
     search it runs.
 
@@ -282,7 +282,7 @@ val placement_problem :
   ?timing_ctx:Context.t ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Schedule_cache.canonical
 (** The identity of the placement decision problem {!tune_placements} answers for [comp] from [ctx]
@@ -300,7 +300,7 @@ val placement_outcome_digest :
   ?timing_ctx:Context.t ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Schedule_cache.placement_decision ->
   string
@@ -316,7 +316,7 @@ val placement_final_identity :
   ?timing_ctx:Context.t ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Schedule_cache.placement_decision ->
   saved:Ir.Schedule_cache.saved_schedule ->

@@ -53,7 +53,7 @@ let argv = Test_scan.Scan_argv.expand Stdlib.Sys.argv
 module Ast_traverse = Ppxlib.Ast_traverse
 
 (* gh-ocannl-2929: [Autotune.Make]'s production instantiation moved out of
-   [arrayjit/lib/autotune.ml] into [arrayjit/autotune/autotune.ml], so
+   [arrayjit/lib/autotune.ml] into [context/autotune.ml], so
    [Config_key_scan.structure_with_inlined_functors] no longer inlines [Make] on [autotune.ml]
    alone. Expand a top-level [module Make (D : ...) = struct ... end] functor's body into top-level
    items so the call graph still sees [tune], [model_default], and [seeded_default]. *)

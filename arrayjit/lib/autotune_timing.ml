@@ -1694,7 +1694,7 @@ let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_re
 exception Timing_stopped
 
 (* [Printexc] names an exception by the module that defines it, and the timing trace's [raised]
-   records carry that text: the two cuts keep printing as {!Autotune}'s, which is how a caller
+   records carry that text: the two cuts keep printing as {!Autotune_core}'s, which is how a caller
    spells them. *)
 let () =
   Stdlib.Printexc.register_printer (function

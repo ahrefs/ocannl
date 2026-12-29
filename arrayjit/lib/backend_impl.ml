@@ -369,7 +369,7 @@ module type Lowered_no_device_backend = sig
   include No_device_buffer_and_copying with type buffer_ptr := buffer_ptr
 end
 
-(** The transfer/sync seam the shared {!Context.Backends} layer consumes. It speaks
+(** The transfer/sync seam the shared [Context.Backends] layer consumes. It speaks
     {!Backend_intf.buffer_loc} only -- the concrete backend pointer never crosses this boundary;
     each backend resolves [buffer_loc -> base] internally. *)
 module type No_buffer_retrieval_or_syncing = sig

@@ -932,7 +932,7 @@ files.
   per operand selects operands by position, and only if each operand names its own segment (or none,
   at width 1): `block_selector` otherwise lets substitution decide, so two viable operands are
   refused as ambiguous rather than filling a segment from the wrong one.
-- Each `Concat` index resolves by its own symbols (`Assignments.block_subst`), so slots may list a
+- Each `Concat` index resolves by its own symbols (`Projection_nests.block_subst`), so slots may list a
   component's segments in different orders and subsets: a segment an index does not list raises
   `Empty_block` for that index (`a^b^c => c^a`, `a^c => a^b^c`), but only when the index's symbols
   are one product component's -- any other unresolved `Concat` is a misclassification and stays a
@@ -974,7 +974,7 @@ files.
   `padded_operand_offset_windows` oracle's numbers are torch's); sizing them by the undilated
   kernel left dilated windows off-center, a wrong value no structural test saw (gh-ocannl-1657).
   Taps past the margins are
-  range-guarded in `Assignments` (`clamp_conds`), so any padded offset reads zero there.
+  range-guarded in `Projection_nests` (`clamp_conds`), so any padded offset reads zero there.
   `refuse_nonpositive_coefficient` refuses a stride or dilation below 1 at the same spot as the
   offset refusal. `test/einsum/padded_operand_offset_windows` is the operand-side oracle audit.
 - A one-operand window (`x @^^ "s, 2*o=+k => s, o" ["k"]`, no kernel tensor) gets its kernel's

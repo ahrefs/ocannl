@@ -19,7 +19,7 @@ module LL = Ir.Low_level
 module Tn = Ir.Tnode
 module Ops = Ir.Ops
 module Idx = Ir.Indexing
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 open Verdict.Claims
 
 let single = Ops.single

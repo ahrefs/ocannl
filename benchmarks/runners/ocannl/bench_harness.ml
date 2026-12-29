@@ -7,7 +7,7 @@ open Base
 open Ocannl
 module St = Safetensors
 module Tn = Ir.Tnode
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 
 let get_meta st k = List.Assoc.find_exn (St.metadata st) ~equal:String.equal k
 let meta_int st k = Int.of_string (get_meta st k)

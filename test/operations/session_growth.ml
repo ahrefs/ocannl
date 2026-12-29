@@ -242,7 +242,7 @@ let minted_in (m : member) role (t : Tensor.t) =
   in
   let placements = resolved_placements resolved in
   to_low_level ~placements (resolved_code resolved)
-  |> Ir.Rewrites.apply ~intent_root:(Ir.Online_softmax_core.intent_root_of_placements placements)
+  |> Ir.Rewrites.apply ~intent_root:(Ir.Online_softmax.intent_root_of_placements placements)
   |> m.candidates |> List.filter ~f:role
   |> List.dedup_and_sort ~compare:Tn.compare
 

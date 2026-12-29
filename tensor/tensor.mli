@@ -5,8 +5,8 @@ open Base
 type ndarray = Ir.Ndarray.t
 type tn = Ir.Tnode.t
 type tn_set = Set.M(Ir.Tnode).t
-type asgns = Ir.Assignments.t
-type comp = Ir.Assignments.comp
+type asgns = Assignments.t
+type comp = Assignments.comp
 
 (** Terminal fetches accepted by {!term}. Slices are built with {!Operation.slice} ([\@|]), which
     marks {!Ir.Tnode.slice_of} and relates shapes via {!Shape.Batch_slice}. *)
@@ -44,8 +44,8 @@ type diff = {
   zero_grads : comp;
       (** Prepares for backpropagation: zeroes this tensor's gradient and, transitively, the
           gradients its backprop accumulates into. Beware of the "missing zero_grads" bug. The
-          gradients are its {!Ir.Assignments.field-embedded_nodes}, so it can be compiled as a
-          routine on its own (see {!Train.zero_params_grads}). *)
+          gradients are its {!Assignments.field-embedded_nodes}, so it can be compiled as a routine
+          on its own (see {!Train.zero_params_grads}). *)
   backprop : comp;
       (** Backpropagates for the tensor and its descendants; which typically means adding partial
           gradients to the gradient tensor of the subtensors, then for sub-subtensors etc. *)
@@ -158,7 +158,7 @@ val default_grad_prec : Ir.Ops.prec ref
 
 exception Session_error of string * t option
 
-val buffer_of : is_grad:bool -> is_merge:bool -> t -> Ir.Assignments.buffer
+val buffer_of : is_grad:bool -> is_merge:bool -> t -> Assignments.buffer
 
 val raw_accum :
   initialize_neutral:bool ->
@@ -166,7 +166,7 @@ val raw_accum :
   t:t ->
   lhs_is_grad:bool ->
   shape_logic:Shape.logic ->
-  rhs:Ir.Assignments.accum_rhs ->
+  rhs:Assignments.accum_rhs ->
   asgns
 
 type grad_spec = Require_grad | Prohibit_grad | If_needed [@@deriving sexp_of]
@@ -271,8 +271,7 @@ val blockop :
     [spec_source] is the spec as written when [spec] was built from it at run time
     ({!Shape.einsum_spec}). *)
 
-val term :
-  ?init_data:Ir.Assignments.init_data -> ?fetch_op:fetch_op -> ?grad_spec:grad_spec -> op_fun
+val term : ?init_data:Assignments.init_data -> ?fetch_op:fetch_op -> ?grad_spec:grad_spec -> op_fun
 (** A terminal: a constant, a parameter, an input of the model. The semantics of shape specification
     is the same as in {!Shape.make}, and by default the shape will be inferred. At most one of
     [init_data] or [fetch_op] should be provided. If [init_data] is provided, it is used to
@@ -295,20 +294,20 @@ val term :
 
 val term_with_batch_alignment :
   batch_alignment:[ `Prefix | `Suffix ] ->
-  ?init_data:Ir.Assignments.init_data ->
+  ?init_data:Assignments.init_data ->
   ?fetch_op:fetch_op ->
   ?grad_spec:grad_spec ->
   op_fun
 (** Like {!term}, with explicit alignment for the declared batch axes. *)
 
-val zero_valid_term : zero_valid:bool -> ?init_data:Ir.Assignments.init_data -> op_fun
+val zero_valid_term : zero_valid:bool -> ?init_data:Assignments.init_data -> op_fun
 (** The non-differentiable [%cd] declaration route. [~zero_valid:true] allows the first read of a
     read-only accumulator to consume the allocation's zero. *)
 
 val init_term :
   batch_alignment:[ `Prefix | `Suffix ] ->
   mutable_:bool ->
-  init_data:Ir.Assignments.init_data ->
+  init_data:Assignments.init_data ->
   ?grad_spec:grad_spec ->
   op_fun
 (** Data terminal for [Operation.init], with explicit host mutability. *)

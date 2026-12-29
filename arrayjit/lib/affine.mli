@@ -380,6 +380,15 @@ val image_cardinality_ub :
     whether no LHS position is written twice — used with {!is_surjective} to elide initialization
     entirely. *)
 
+val segment_width : Indexing.projections -> Indexing.symbol -> int option
+(** The width of the component segment this symbol iterates. *)
+
+val block_selector : arity:int -> Indexing.projections -> Indexing.symbol array option
+(** The segment each operand supplies of a single LHS concatenation, when there is one segment per
+    operand and every operand agrees with its position; [None] when all operands take part.
+    {!is_surjective} reads the positions without checking the operands against them, so it can prove
+    coverage where this says [None], and can decline cases of its own. *)
+
 val is_surjective : Indexing.projections -> bool
 (** Proves exact dense coverage of the row-major LHS buffer from the product-component extents.
     Handles signed affine sums, shared symbols, [Sub_axis] strides and independent complete

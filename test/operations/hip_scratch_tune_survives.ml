@@ -234,7 +234,7 @@ let () =
     Train.forward total
     |> Ir.Assignments.with_requests
          [ (src.Tensor.value, Materialize); (col_sums.Tensor.value, Materialize) ]
-    |> Test_utils.with_scratch_proposals ~locals:[ mid.Tensor.value ]
+    |> Ll_test.with_scratch_proposals ~locals:[ mid.Tensor.value ]
   in
   let arm () =
     injected := None;

@@ -1,7 +1,7 @@
 open Base
 module Tn = Ir.Tnode
 module Ops = Ir.Ops
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Tensor = Ocannl_tensor.Tensor
 module Operation = Ocannl_tensor.Operation
 open Ocannl_tensor.Operation.DSL_modules

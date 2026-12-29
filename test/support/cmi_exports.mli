@@ -7,8 +7,8 @@
     {1 Recognised forms (closed)}
 
     - {b Compilation units}: every [.cmi] file handed to {!load} is indexed by its capitalised
-      compilation-unit name ([autotune.cmi] -> ["Autotune"], [context__Backends.cmi] ->
-      ["Context__Backends"]). Member units of a wrapped library not listed explicitly (as in
+      compilation-unit name ([autotune.cmi] -> ["Autotune"], [backends__Schedulers.cmi] ->
+      ["Backends__Schedulers"]). Member units of a wrapped library not listed explicitly (as in
       package-filtered [-p] builds) are looked up beside any loaded [.cmi] of the same library
       (including its [.private/] directory); any unit still absent fails closed.
     - {b Signature navigation}: follows [Sig_module], [Sig_modtype], and [Sig_value] across
@@ -26,7 +26,7 @@
 
     - [Sig_class], [Sig_class_type], [Sig_typext], abstract module types ([mtd_type = None]),
       functor-application paths ([Path.Papply]), [Path.Pextra_ty], unloaded external compilation
-      units, Dune-internal mangled root names containing ["__"] (such as ["Context__"] or
+      units, Dune-internal mangled root names containing ["__"] (such as ["Backends__"] or
       ["Autotune_core__Seeded_memo"]), and unqualified paths (fewer than two segments). Each returns
       [Error] naming the offending path and reason. *)
 

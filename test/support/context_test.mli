@@ -1,9 +1,8 @@
-(** Scoped context-ownership and census-balance helpers shared by both packages
-    (ahrefs/ocannl#2893).
+(** Scoped context-ownership and census-balance helpers (ahrefs/ocannl#2893).
 
-    Lives beside {!Ll_builders} as [arrayjit.context_test] so tests in [arrayjit/test/] (which
-    cannot link [Ll_test] because it depends on [ocannl]) and support libraries under
-    [test/support/] share one exception-safe release discipline. *)
+    Linked over the context tier alone, as [neural_nets_lib.context_test], so support libraries
+    under [test/support/] and tests that do not need [ocannl] share one exception-safe release
+    discipline. *)
 
 val release_quietly : Context.t -> unit
 (** Releases [ctx] on an unwinding path: a release failure that does not satisfy

@@ -382,8 +382,8 @@ owed-run: v2 linux-shell head=$head_sha writer=record exit=0 clean=yes os=Linux 
   # 12. Base-side rename to *.sh queries sweep-driver reach for the renamed path and preserves
   #     literal-dependency evidence emitted solely by that rename query to cover the script.
   fixture linux-shell-rename
-  mkdir -p "$R/arrayjit/lib" "$R/tensor" "$R/lib"
-  for dir in arrayjit/lib tensor lib; do
+  mkdir -p "$R/arrayjit/lib" "$R/context" "$R/tensor" "$R/lib"
+  for dir in arrayjit/lib context tensor lib; do
     printf '(preprocessor_deps (env_var OCANNL_LOG_LEVEL_UTILS))\n' >"$R/$dir/dune"
   done
   commit_on base && git -C "$R" branch -f side HEAD

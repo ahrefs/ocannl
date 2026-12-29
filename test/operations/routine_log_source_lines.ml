@@ -13,7 +13,7 @@
 
 open Base
 open Verdict.Claims
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Idx = Ir.Indexing
 module LL = Ir.Low_level
 module Ops = Ir.Ops

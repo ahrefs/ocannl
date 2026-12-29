@@ -3,7 +3,7 @@
 (** [find_accum ?f asgns] returns the first accumulation in execution order whose RHS satisfies [f],
     which defaults to accepting any RHS. *)
 let find_accum ?(f = fun _ -> true) asgns =
-  let open Ir.Assignments in
+  let open Assignments in
   find_map_leaves asgns ~f:(function
     | Accum_op { rhs; _ } as leaf when f rhs -> Some leaf
     | Accum_op _ | Set_vec_unop _ | Fetch _ -> None)

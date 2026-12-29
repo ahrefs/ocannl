@@ -826,7 +826,7 @@ let prod_project_for (p : projections) ~(dims : int array) : axis_index array =
     sub-ranges, so the axis's contribution is not a single stride times a single symbol and cannot
     be written as one term of an affine sum -- the arm this replaces gave every segment symbol the
     same stride, which is a different index map. The only caller is the [Range_over_offsets] fetch
-    in {!Assignments}, whose indices come from [Low_level.loop_over_dims] and are therefore
+    in [Assignments], whose indices come from [Low_level.loop_over_dims] and are therefore
     [Iterator]s and [Fixed_idx]es; [Concat] axes are in any case eliminated during lowering. *)
 let reflect_projection ~(dims : int array) ~(projection : Index_vec.t) =
   let module C = Checked.Int in

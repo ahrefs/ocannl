@@ -47,13 +47,13 @@ val run : Context.t -> Context.routine -> unit
     context (see [docs/precision_inference.md#storage-compute-and-placement]). *)
 
 val materialize_non_literals :
-  ?comp:Ir.Assignments.comp -> Tensor.t -> (Ir.Tnode.t * Ir.Tnode.request) list
+  ?comp:Assignments.comp -> Tensor.t -> (Ir.Tnode.t * Ir.Tnode.request) list
 (** Returns [(tn, Ir.Tnode.Materialize)] for every embedded node of [t] with unspecified mode that
     is not a constant literal and not marked [Require_virtual] in [comp]. *)
 
 (** {2 Forward, backprop and the optimizer} *)
 
-val forward : Tensor.t -> Ir.Assignments.comp
+val forward : Tensor.t -> Assignments.comp
 (** Sets the tensor's value as materialized (device-resident, inspectable on demand via the
     context), and returns the tensor's forward code with a label-derived comment. *)
 
@@ -88,7 +88,7 @@ val grad_update :
   ?accum_loss:Tensor.t ->
   ?loss_scale:Tensor.t ->
   Tensor.t ->
-  Ir.Assignments.comp
+  Assignments.comp
 (** Returns the tensor's forward, zeroing gradients, and backprop code wrapped with label-derived
     comments. Sets the tensor's value as materialized. If [setup_for_parallel] is true (false by
     default), sets the trained parameters' gradients as "non-local" (on-device). When [accum_loss]
@@ -110,11 +110,10 @@ val grad_update :
     [1/accum_steps] (folded with [loss_scale] if both are given), so after [accum_steps] runs the
     leaf gradients hold the mean of the micro-batch gradients — matching a single batch
     [accum_steps] times larger under a mean-reduced loss. Run the optimizer step once per cycle,
-    after the last micro-step. The code states the cycle
-    ({!Ir.Assignments.field-accumulation_runs}): [Context.run] refuses the routine's
-    [accum_steps + 1]-th run since the gradients' last reset (gh-ocannl-1781) -- without the
-    argument, its second -- so a forgotten {!zero_params_grads} is refused rather than summing every
-    step's gradient.
+    after the last micro-step. The code states the cycle ({!Assignments.field-accumulation_runs}):
+    [Context.run] refuses the routine's [accum_steps + 1]-th run since the gradients' last reset
+    (gh-ocannl-1781) -- without the argument, its second -- so a forgotten {!zero_params_grads} is
+    refused rather than summing every step's gradient.
 
     Two objectives sharing a tensor (content and style losses over one [Require_grad] image, two
     losses over one parameter) each carry only their own contribution to its gradient, and only the
@@ -125,7 +124,7 @@ val grad_update :
     after the reset and both runs its gradient is the sum's. *)
 
 val zero_params_grads :
-  ?params:(Tensor.t, Tensor.comparator_witness) Base.Set.t -> Tensor.t -> Ir.Assignments.comp
+  ?params:(Tensor.t, Tensor.comparator_witness) Base.Set.t -> Tensor.t -> Assignments.comp
 (** Code zeroing the leaf gradients [loss]'s backprop writes, or [?params]'s, as a standalone
     computation: the gradient-accumulation counterpart of {!grad_update}[ ~accum_steps] (which
     deliberately does not zero them), so its default is exactly the set accumulation keeps — the
@@ -137,7 +136,7 @@ val zero_params_grads :
 val grad_checksum :
   ?params:(Tensor.t, Tensor.comparator_witness) Base.Set.t ->
   Tensor.t ->
-  Tensor.t * Ir.Assignments.comp
+  Tensor.t * Assignments.comp
 (** A scalar checksum over the trained parameters' gradients ({!trainable_params}, or [?params]) of
     [loss]: returns the flag tensor and the code that resets it to 0 and accumulates the sum of
     every gradient cell into it. The sum is non-finite if and only if some gradient cell is
@@ -156,7 +155,7 @@ val sgd_one :
   ?grad_scale:Tensor.t ->
   ?update_gate:Tensor.t ->
   Tensor.t ->
-  Ir.Assignments.comp
+  Assignments.comp
 (** See: https://github.com/tinygrad/tinygrad/blob/master/tinygrad/nn/optim.py
 
     When [grad_unscale] is given (the reciprocal of {!grad_update}'s [loss_scale]), the gradient is
@@ -176,13 +175,13 @@ val sgd_one :
     the momentum buffer keep their previous values exactly. Selection, not multiplication — the
     skipped steps are the ones whose gradients hold [inf]/[nan], and [0 * inf] is [nan].
 
-    The step on [p] is marked as meant to last ({!Ir.Assignments.field-persists}, gh-ocannl-2027):
+    The step on [p] is marked as meant to last ({!Assignments.field-persists}, gh-ocannl-2027):
     [Context.compile] refuses a routine that both steps [p] and recomputes it without reading it --
     a computed node, or a view of one -- since each of its runs undoes the last step, and
     [Context.run] refuses a run of a separate routine whose forward code recomputes [p] while [p]'s
     buffer holds a step, since that run would silently undo it. A forward run once before the steps
     stays legal, and so does one building on the value (a running statistic). A hand-written [%cd]
-    step states the same with {!Ir.Assignments.persisting}. *)
+    step states the same with {!Assignments.persisting}. *)
 
 val sgd_update :
   learning_rate:Tensor.t ->
@@ -194,7 +193,7 @@ val sgd_update :
   ?update_gate:Tensor.t ->
   ?params:(Tensor.t, Tensor.comparator_witness) Base.Set.t ->
   Tensor.t ->
-  Ir.Assignments.comp
+  Assignments.comp
 (** Maps {!sgd_one} over the parameters [loss] trains ({!trainable_params}, or [?params]): a
     parameter frozen behind {!Operation.stop_gradient} takes no step — in particular no weight decay
     (gh-ocannl-673). A [~grad_spec:Require_grad] leaf (input optimization) takes a step only when
@@ -272,7 +271,7 @@ val grad_l2_norm :
   ?label:string ->
   ?params:(Tensor.t, Tensor.comparator_witness) Base.Set.t ->
   Tensor.t ->
-  Tensor.t * Ir.Assignments.comp
+  Tensor.t * Assignments.comp
 (** A scalar holding the global L2 norm over the gradients of the parameters [loss] trains
     ({!trainable_params}, or [?params]): returns the norm tensor (materialized and observable — read
     it with [Context.get_values] for logging or {!Outlier_detector} feeding) and the code that
@@ -292,7 +291,7 @@ type grad_clipping = {
   grad_scale : Tensor.t;
       (** The clipping scale, computed on device: [min(1, max_norm / grad_norm)]. Pass it as
           {!sgd_update}'s [~grad_scale] so it folds into the update. *)
-  clip_comp : Ir.Assignments.comp;
+  clip_comp : Assignments.comp;
       (** Sequence it after the gradient update and before the optimizer step (all three can be one
           routine — no host round-trip is involved). *)
 }
@@ -381,7 +380,7 @@ val to_routine :
   ?max_candidates:int ->
   ?budget_report:(Memory_budget.plan -> unit) ->
   Ir.Indexing.unit_bindings ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Context.t * Context.routine
 (** Compiles [comp] and returns the post-compile context together with the routine. [budget],
     [max_candidates] and [budget_report] are the gh-ocannl-498 rematerialization seam: [comp]'s
@@ -396,8 +395,8 @@ val to_routine :
     context's release unit adopts it ({!Context.adopt_ancestor}, gh-ocannl-1762), so the
     {!Context.release} of that context, or of [routine.context], releases it too.
 
-    The routine is named by [comp]'s code ({!Ir.Assignments.get_name_exn}); this takes no [?name],
-    so a nameless [comp] -- a bare [t.forward] rather than {!forward}[ t] -- is refused with a
+    The routine is named by [comp]'s code ({!Assignments.get_name_exn}); this takes no [?name], so a
+    nameless [comp] -- a bare [t.forward] rather than {!forward}[ t] -- is refused with a
     [Utils.User_error] before anything else, naming the fixes that apply here. *)
 
 val ranged_launch_param : Ir.Indexing.static_symbol -> string option
@@ -424,7 +423,7 @@ val run_once :
   ?budget:Memory_budget.t ->
   ?max_candidates:int ->
   ?budget_report:(Memory_budget.plan -> unit) ->
-  f:(Tensor.t -> Ir.Assignments.comp) ->
+  f:(Tensor.t -> Assignments.comp) ->
   Context.t ->
   Tensor.t ->
   Context.t
@@ -536,7 +535,7 @@ val tune_placements :
   ?on_ship:(shipped -> unit) ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Context.t * Context.routine
 (** Tunes [comp] ({!Autotune.tune}) under the default placements, again with every embedded node of
@@ -552,7 +551,7 @@ val placement_problem :
   ?timing_ctx:Context.t ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Schedule_cache.canonical
 (** The identity of the decision problem {!tune_placements} answers, which its placement-decision
@@ -563,7 +562,7 @@ val placement_outcome_digest :
   ?timing_ctx:Context.t ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Schedule_cache.placement_decision ->
   string
@@ -574,7 +573,7 @@ val placement_final_identity :
   ?timing_ctx:Context.t ->
   Context.t ->
   Tensor.t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Schedule_cache.placement_decision ->
   saved:Ir.Schedule_cache.saved_schedule ->

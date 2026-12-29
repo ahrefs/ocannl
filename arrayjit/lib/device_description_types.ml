@@ -536,7 +536,7 @@ type hardware_limits = {
       (** [Reporting] (see {!Device_description.limits_key}): advisory dense matrix-unit peak for
           FP16 operands, in FLOP/s (FMA counted as two), with its provenance (gh-ocannl-1092).
           Reporting-only: used by the benchmark report's [kernel %peak] column through
-          {!Autotune.mma_peak_leg} and [Bench_json.choose_ceiling]; never consulted by schedule
+          {!Autotune_core.mma_peak_leg} and [Bench_json.choose_ceiling]; never consulted by schedule
           construction, codegen, timing, autotune bound pruning, or untimed model ranking
           ([test/operations/limits_field_classes] enforces this). Overridable by config
           [model_peak_mma_f16]; [None] where no separate matrix-unit constant applies (e.g. Metal,

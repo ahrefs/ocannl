@@ -1,7 +1,7 @@
 (** Computational primitives for neural networks, integrating [Tensor] with [Assignments]. *)
 
 open Base
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Idx = Ir.Indexing
 module Tn = Ir.Tnode
 
@@ -10,6 +10,12 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 (* [operation.ml] has no [.mli]; each [open struct] keeps a helper no other module uses out of
    [Operation]'s implicit interface. *)
 open struct
+  (* What [%cd] generates names [Ir.Assignments]; [Assignments] is this package's, above [Ir]. *)
+  module Ir = struct
+    include Ir
+    module Assignments = Assignments
+  end
+
   let grad t = (Option.value_exn ~here:[%here] ~message:"No-gradient tensor" t.Tensor.diff).grad
 end
 
@@ -1228,7 +1234,12 @@ struct
 end
 
 module DSL_modules = struct
-  module Ir = Ir
+  (** [arrayjit]'s [Ir], with this package's [Assignments] in it. *)
+  module Ir = struct
+    include Ir
+    module Assignments = Assignments
+  end
+
   module Row = Row
   module Shape = Shape
   module Tensor = Tensor

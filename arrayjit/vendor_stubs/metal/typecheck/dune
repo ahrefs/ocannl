@@ -2,7 +2,7 @@
 ; directory up (`arrayjit/vendor_stubs/dune` describes the arrangement). One library per genuine
 ; stanza, each with its stanza's preprocessing and libraries, `metal_stub` in place of `metal` and
 ; `metal.runtime`: `metal_math_api_runtime` (its own optional library in `arrayjit/lib/dune`), the
-; `metal_backend` library over it, and the `select` arm `arrayjit.context` compiles.
+; `metal_backend` library over it, and the `select` arm `arrayjit.backends` compiles.
 ; `test/operations/vendor_stub_arms_scan` refuses a library here that the genuine stanza does not
 ; declare (gh-ocannl-2288). The IOKit C stubs are left out: their `external` declaration
 ; type-checks without them, and nothing links these libraries.
@@ -19,7 +19,7 @@
 (copy_files#
  (files ../../../lib/metal_math_api_runtime.{ml,mli}))
 
-; The vendor arm of `arrayjit.context`'s `select`, checked against the interface its fallback arm
+; The vendor arm of `arrayjit.backends`'s `select`, checked against the interface its fallback arm
 ; also satisfies.
 
 (rule
@@ -65,7 +65,7 @@
    ppx_variants_conv
    ppx_minidebug)))
 
-; The arm on its own, with `arrayjit.context`'s `ir` and the backend its `select` condition names;
+; The arm on its own, with `arrayjit.backends`'s `ir` and the backend its `select` condition names;
 ; no preprocessing, as the arm uses none (a ppx it ever takes up goes here too).
 
 (library

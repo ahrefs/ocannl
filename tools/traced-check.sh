@@ -6,7 +6,7 @@
 # Usage: tools/traced-check.sh [--build-dir DIR] [--] TARGET [TARGET...]
 #
 # Gate derivation boundary (closed allowlist):
-#   Reads only `arrayjit/lib/dune`, `tensor/dune` and `lib/dune` at the repository root (resolved
+#   Reads only `arrayjit/lib/dune`, `context/dune`, `tensor/dune` and `lib/dune` at the repository root (resolved
 #   physically via `pwd -P`), strips `;`-to-EOL line comments, collapses newlines to spaces, and
 #   extracts every `(env_var OCANNL_LOG_LEVEL_<UPPER_SNAKE>)` token matching
 #   `\(env_var[[:space:]]+OCANNL_LOG_LEVEL_[A-Z0-9_]+\)`, sorted uniquely under `LC_ALL=C`.
@@ -175,6 +175,7 @@ fi
 
 dune_files=(
   "$root/arrayjit/lib/dune"
+  "$root/context/dune"
   "$root/tensor/dune"
   "$root/lib/dune"
 )

@@ -255,9 +255,9 @@ type ternary_type =
           contractions; ["p;a;b=>out"] for select-before-reduce with [where]. *)
 [@@deriving equal, sexp_of]
 
-(** Terminal fetches accepted by {!Tensor.term}. Excludes {!Ir.Assignments.Slice}, whose only
-    frontend producer is {!Operation.slice} ([\@|]), which records {!Ir.Tnode.slice_of} and relates
-    shapes through {!Batch_slice}. *)
+(** Terminal fetches accepted by {!Tensor.term}. Excludes {!Assignments.Slice}, whose only frontend
+    producer is {!Operation.slice} ([\@|]), which records {!Ir.Tnode.slice_of} and relates shapes
+    through {!Batch_slice}. *)
 type terminal_fetch_op =
   | Constant of float
   | Constant_bits of int64
@@ -269,7 +269,7 @@ type terminal_fetch_op =
 [@@deriving equal, sexp_of]
 
 (** Extracts any available shape information from the initialization or fetch. *)
-type terminal_type = Data of Ir.Assignments.init_data | Fetch of terminal_fetch_op
+type terminal_type = Data of Assignments.init_data | Fetch of terminal_fetch_op
 [@@deriving equal, sexp_of]
 
 val make :

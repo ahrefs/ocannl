@@ -131,13 +131,13 @@ val optimize :
   t ->
   optimized
 (** [blends_value_selects] states whether the backend can eagerly blend loaded arms
-    ([Backends.lower_assignments] derives it from the policy). Where true, the inline fan-in guard
-    charges a select {!speculable_select} admits by the union of its arms, which the backend's blend
-    evaluates (gh-ocannl-1775). Default [false], the short-circuiting reading: hand-built IR
+    ([Comp_lowering.lower_assignments] derives it from the policy). Where true, the inline fan-in
+    guard charges a select {!speculable_select} admits by the union of its arms, which the backend's
+    blend evaluates (gh-ocannl-1775). Default [false], the short-circuiting reading: hand-built IR
     optimized without a backend in mind.
 
     [accum_prec] is the backend's accumulator-residency resolver
-    ({!Backend_intf.codegen_capabilities.accum_prec}; [Backends.lower_assignments] passes it):
+    ({!Backend_intf.codegen_capabilities.accum_prec}; [Comp_lowering.lower_assignments] passes it):
     consumed by {!widen_narrow_scatters} (gh-ocannl-2444) to bracket narrow-float [Set_dynamic]
     add-scatters in an [accum_prec] accumulator buffer when it strictly widens the destination's
     storage. Default [Fn.id] (no widening).

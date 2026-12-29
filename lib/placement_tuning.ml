@@ -25,7 +25,7 @@ let embedded_nodes loss =
   !embedded
 
 let embedded_nodes_for_comp ~comp loss =
-  let req_virt = Ir.Assignments.require_virtual_nodes comp in
+  let req_virt = Assignments.require_virtual_nodes comp in
   List.filter (embedded_nodes loss) ~f:(fun tn -> not (Set.mem req_virt tn))
 
 let placement_problem ?name ?timing_ctx ctx loss comp bindings =

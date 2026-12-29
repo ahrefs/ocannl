@@ -51,7 +51,17 @@ In OCANNL, we call a tensor that is prohibited from propagating gradients, does 
 
 - `%cd` assumes that any extension point will be in the scope of a module `NTDSL` that provides at least the functionality of `Operation.NTDSL`.
 - `%op` assumes that any extension point will be in the scope of a module `TDSL` that provides at least the functionality of `Operation.TDSL`.
-- Both extensions assume `Tensor` (from the `Ocannl` wrapper) is in scope.
+- Both extensions assume `Tensor` and `Shape` (from the `Ocannl` wrapper) are in scope.
+- `%cd` also assumes the `Ir` that the `DSL_modules` export, which adds `Assignments` to arrayjit's `Ir`. Opening either `DSL_modules` provides all of these names; code that binds them one by one, without an open, needs:
+
+  ```ocaml doc-check=cd_minimal_scope
+  module Tensor = Ocannl.Tensor
+  module Shape = Ocannl.Shape
+  module NTDSL = Ocannl.Operation.DSL_modules.NTDSL
+  module Ir = Ocannl.Operation.DSL_modules.Ir
+
+  let%cd accumulate a b = a =+ b
+  ```
 
 Functions inside `Operation.NTDSL` use `~grad_spec:Prohibit_grad` when calling into `Tensor`, making the resulting tensors non-differentiable. Functions inside `Operation.TDSL` use `~grad_spec:If_needed`, which will make the tensors non-differentiable when the gradient is not needed -- except for `TDSL.param`, which makes the final parameter tensor differentiable after evaluating its initializer as forward-only code. A `Prohibit_grad` operation cuts the gradient at that operation whatever its operands are: `Tensor.op` builds no gradient node and composes no backpropagation code for it, so applying an `NTDSL` operation to a differentiable operand -- `NTDSL.O.(x @^^ spec)` inside a `%op` body, as `Nn_blocks.softmax` does for its row max -- detaches the result without a copy. `Operation.stop_gradient` is the identity instance of the same mechanism.
 

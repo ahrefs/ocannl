@@ -16,14 +16,15 @@ OCANNL (OCaml Compiles Algorithms for Neural Networks Learning) is a from-scratc
 
 - `lib/`: user-facing recipes (training utilities, nn blocks, re-exports).
 - `tensor/`: core framework internals (Tensor, Shape, Operation, ppx_%op/%cd).
-- `arrayjit/`: compiler + backends (`assignments.ml`, `low_level.ml`, `indexing.ml`, `schedule.ml`, `context.ml`, and the `*_backend.ml` implementations).
+- `context/`: from assignments to running code (`assignments.ml`, `context.ml`, the tuner's instantiation); part of `neural_nets_lib`.
+- `arrayjit/`: compiler + backends (`low_level.ml`, `indexing.ml`, `schedule.ml`, and the `*_backend.ml` implementations).
 - `bin/`: runnable benchmarks and demos.
 - `test/`: tutorials and tests (ppx_expect and standalone `.expected` tests).
 - `docs/`: slides, reference docs and `docs/design/` records.
 - `archive/`: frozen proposals, not guidance.
 - `build_files/` and `log_files/`: generated artifacts when debug settings are enabled.
 
-Key reference files: `docs/syntax_extensions.md` (%op/%cd), `docs/shape_inference.md` (shape/projection inference), `arrayjit/lib/context.mli` (the context-based runtime API), `ocannl_config.reference` (every configuration key and default).
+Key reference files: `docs/syntax_extensions.md` (%op/%cd), `docs/shape_inference.md` (shape/projection inference), `context/context.mli` (the context-based runtime API), `ocannl_config.reference` (every configuration key and default).
 
 ## Build Commands
 
@@ -183,7 +184,7 @@ The mechanics, traps and authoring recipes behind every rule here are in `docs/a
 - `multidev_cc` combines cc_backend.ml with the scheduler `Multidev`: multiple worker-domain CPU devices, for debugging multi-device parallel workflows ("sync_cc"/"multicore_cc" are deprecated aliases of cc/multidev_cc)
 - `cuda`, `hip` (AMD ROCm/HIP, mirroring CUDA) and `metal`: cuda_backend.ml, hip_backend.ml, metal_backend.ml
 
-Backends are process-wide singletons: use `Backends.get_backend ()` or the Context API (`arrayjit/lib/context.mli`); `fresh_backend` is retired. Merge buffers (`.merge`) support stream-to-stream reductions in `%cd`.
+Backends are process-wide singletons: use `Backends.get_backend ()` or the Context API (`context/context.mli`); `fresh_backend` is retired. Merge buffers (`.merge`) support stream-to-stream reductions in `%cd`.
 
 ### Backend Development
 

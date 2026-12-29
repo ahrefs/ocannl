@@ -55,8 +55,8 @@ type routine = private {
   read_first_undeclared : Set.M(Ir.Tnode).t;
       (** The embedded {!outputs} in the backend's raw read set that are not
           {!Ir.Tnode.is_zero_valid} as of this compile, not opened by an accumulation from zero
-          ({!Ir.Assignments.accumulates_from_zero}), and with no registered host initialization
-          data: neither required inputs nor {!field-written_first}. The state a routine starts from
+          ({!Assignments.accumulates_from_zero}), and with no registered host initialization data:
+          neither required inputs nor {!field-written_first}. The state a routine starts from
           allocation's zero belongs to the class by default, and declares itself out of it; what
           stays is a routine that lost an init, or a correct one the conservative read set could not
           clear (a vectorized write, a read of a padded margin). So [debug_fill_fresh_outputs] fills
@@ -68,9 +68,9 @@ type routine = private {
           hazards on ordinary tensor-node accesses plus the transfer routine supplying any
           merge-buffer read. An empty set means the routine is independent of all previously
           compiled or transferred routines in its lineage. *)
-  requires : Set.M(Ir.Assignments.Fragment).t;
-      (** The computation's {!Ir.Assignments.comp.requires}: the backprop fragments its gradient
-          writes flow into without carrying them. {!run} refuses the routine unless a routine of its
+  requires : Set.M(Assignments.Fragment).t;
+      (** The computation's {!Assignments.comp.requires}: the backprop fragments its gradient writes
+          flow into without carrying them. {!run} refuses the routine unless a routine of its
           lineage owns each one (gh-ocannl-1724). *)
   mma : Ir.C_syntax.mma_summary;
       (** How this routine's [Tile_mma] statements actually rendered (gh-ocannl-626): the
@@ -176,7 +176,7 @@ val compile :
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
   ?kernels_transform:(Ir.Low_level.optimized -> Ir.Low_level.Scheduled.open_) ->
   t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   t * routine
 (** [compile] calls {!lower}, {!compile_lowered} and {!link}, admitting the program once (see
@@ -184,8 +184,8 @@ val compile :
     advances the compilation frontier used for {!routine.execution_deps}.
 
     [name] names the routine, generated source files and kernel functions. Without it,
-    {!Ir.Assignments.get_name_exn} derives the name from {!Ir.Assignments.Block_comment} labels and
-    raises if the computation contains no block comment.
+    {!Assignments.get_name_exn} derives the name from {!Assignments.Block_comment} labels and raises
+    if the computation contains no block comment.
 
     [lowered_transform] rewrites optimized code before backend compilation, for scheduling or
     hand-annotating hardware axes in tests (docs/design/axis-types-for-loops.md). Return exactly one
@@ -200,29 +200,28 @@ val compile :
     The following refusals raise {!Utils.User_error}, including through {!compile_outcome}.
 
     - {b Released context.} Compile from a live context (see {!release}).
-    - {b Duplicate fragment.} Before lowering, the lineage checks {!Ir.Assignments.comp.owned}
-      against successfully linked routines (gh-ocannl-1724). Compiling a backprop fragment twice
-      would count a gradient twice. Use {!run} to repeat a routine, or compile alternatives from a
-      common parent. The error names each fragment and its owner. A [%cd] reader embeds a forward
-      root's computation. Run its owner or compile [Train.forward] before constructing the reader.
+    - {b Duplicate fragment.} Before lowering, the lineage checks {!Assignments.comp.owned} against
+      successfully linked routines (gh-ocannl-1724). Compiling a backprop fragment twice would count
+      a gradient twice. Use {!run} to repeat a routine, or compile alternatives from a common
+      parent. The error names each fragment and its owner. A [%cd] reader embeds a forward root's
+      computation. Run its owner or compile [Train.forward] before constructing the reader.
     - {b Incompatible gradient contributions.} The first consumer constructed by [Tensor] owns the
       shared operand's zeroing and backprop. Every consumer contributes to its gradient
-      ({!Ir.Assignments.comp.accumulates}, gh-ocannl-1744). Two routines in one lineage may
-      contribute only if neither zeroes the gradient and at least one separate reset exists. Every
-      reset ({!Ir.Assignments.comp.zeroes}) must precede the first accumulation in compilation order
-      and contribute nothing. Compile all contributors before the routine propagating from the
-      gradient. The error names the gradient and routines. Compile the sum of objectives, or compile
+      ({!Assignments.comp.accumulates}, gh-ocannl-1744). Two routines in one lineage may contribute
+      only if neither zeroes the gradient and at least one separate reset exists. Every reset
+      ({!Assignments.comp.zeroes}) must precede the first accumulation in compilation order and
+      contribute nothing. Compile all contributors before the routine propagating from the gradient.
+      The error names the gradient and routines. Compile the sum of objectives, or compile
       [Train.zero_params_grads ~params] first and [Train.grad_update ~accum_steps] per objective.
       Hand-written [%cd] writes count as neither contributions nor resets. Siblings are
       alternatives. The caller still controls execution order.
-    - {b Write undone by a forward fetch.} A {!Ir.Assignments.Fetch} into a node whose forward
-      fragment the computation owns restores its value on every run (gh-ocannl-1876). Examples
-      include small [Tensor.term_init] values or literals up to [limit_constant_fill_size], ranges
-      and embedded symbols. A write in the same routine or elsewhere in its lineage, including
-      through a slice, conflicts in either compilation order. The diagnostic names the node and
-      routines. Use [Operation.init ~mutable_:true] or a parameter. Parameter initializers and
-      gradient resets do not count as forward fetches. After compilation {!from_host} enforces the
-      same rule.
+    - {b Write undone by a forward fetch.} A {!Assignments.Fetch} into a node whose forward fragment
+      the computation owns restores its value on every run (gh-ocannl-1876). Examples include small
+      [Tensor.term_init] values or literals up to [limit_constant_fill_size], ranges and embedded
+      symbols. A write in the same routine or elsewhere in its lineage, including through a slice,
+      conflicts in either compilation order. The diagnostic names the node and routines. Use
+      [Operation.init ~mutable_:true] or a parameter. Parameter initializers and gradient resets do
+      not count as forward fetches. After compilation {!from_host} enforces the same rule.
     - {b Slice without a producer.} A routine using an [\@|] slice without its defining fetch must
       inherit a view or a copy from its own lineage. Compile the slice's forward first and pass the
       returned context to the consumer. A placement preference alone supplies no value. A slice that
@@ -271,17 +270,17 @@ val run : t -> routine -> t
     Two further checks depend on run history. {!dispatch} omits these two checks.
 
     - {b Accumulation without reset.} A routine contributing to a gradient buffer without zeroing it
-      ({!Ir.Assignments.comp.accumulates} without {!Ir.Assignments.comp.zeroes}) may run only as
-      often as {!Ir.Assignments.comp.accumulation_runs} allows per reset, once by default
-      (gh-ocannl-1781). {!Utils.User_error} names the gradient and any resetting routine in the
-      lineage. A reset can be a zeroing routine or an explicit write of any value via {!from_host},
-      {!set_values} or {!copy}. Counts are per routine and concrete buffer, so independent
-      contributors can each run once. Use [Train.grad_update ~accum_steps:k] for [k] micro-steps.
+      ({!Assignments.comp.accumulates} without {!Assignments.comp.zeroes}) may run only as often as
+      {!Assignments.comp.accumulation_runs} allows per reset, once by default (gh-ocannl-1781).
+      {!Utils.User_error} names the gradient and any resetting routine in the lineage. A reset can
+      be a zeroing routine or an explicit write of any value via {!from_host}, {!set_values} or
+      {!copy}. Counts are per routine and concrete buffer, so independent contributors can each run
+      once. Use [Train.grad_update ~accum_steps:k] for [k] micro-steps.
     - {b Overwriting a persistent value.} A forward computation that re-establishes a buffer without
-      reading it ({!Ir.Assignments.forward_recomputed}) cannot undo an optimizer step
-      ({!Ir.Assignments.comp.persists}, gh-ocannl-2027) or a {!set_values} write with
-      [~persist:true] (gh-ocannl-2155). {!Utils.User_error} identifies the node and stepping routine
-      where applicable. Forward runs before the step are legal. {!compile} rejects recomputing and
+      reading it ({!Assignments.forward_recomputed}) cannot undo an optimizer step
+      ({!Assignments.comp.persists}, gh-ocannl-2027) or a {!set_values} write with [~persist:true]
+      (gh-ocannl-2155). {!Utils.User_error} identifies the node and stepping routine where
+      applicable. Forward runs before the step are legal. {!compile} rejects recomputing and
       persisting the same node in one routine. Only a non-persisting external write via
       {!from_host}, {!set_values} or {!copy} replaces the value deliberately. The check tracks
       concrete buffers, using the parent's buffer for a slice.
@@ -725,7 +724,7 @@ val lower :
   ?name:string ->
   ?requests:(Ir.Tnode.t * Ir.Tnode.request) list ->
   t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   lowering
 (** The first stage: admits the program to the context's compilation lineage -- every refusal
@@ -809,7 +808,7 @@ val lower_outcome :
   provenance:Ir.Schedule_outcome.provenance ->
   ?candidate:string ->
   t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   lowering Ir.Schedule_outcome.outcome
 (** Containment-aware form of {!lower}: a failure of the lowering itself is returned classified
@@ -833,7 +832,7 @@ val compile_outcome :
   provenance:Ir.Schedule_outcome.provenance ->
   ?candidate:string ->
   t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   (t * routine) Ir.Schedule_outcome.outcome
 (** Internal containment-aware form of {!compile}. The caller supplies the schedule provenance;
@@ -855,7 +854,7 @@ val lowered_for_decisions :
   ?limits:Ir.Backend_intf.hardware_limits ->
   ?accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
   t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Low_level.optimized
 (** The analyze-only entry point behind {!decision_surface} (gh-560), generalized over placement
@@ -879,7 +878,7 @@ val lowered_for_decisions :
 val decision_surface :
   ?name:string ->
   t ->
-  Ir.Assignments.comp ->
+  Assignments.comp ->
   Ir.Indexing.unit_bindings ->
   Ir.Low_level.flip_candidate list
 (** gh-560: the analyze-only entry point — the routine's searchable inlining decision dimensions
@@ -1217,7 +1216,7 @@ val same_backend : t -> t -> bool
 
 val lowering_as_written :
   name:string ->
-  ?program:Ir.Assignments.comp ->
+  ?program:Assignments.comp ->
   ?bindings:Ir.Indexing.unit_bindings ->
   Ir.Low_level.optimized ->
   lowering
@@ -1244,7 +1243,7 @@ module Backends = Backends
     genuinely need backend-level operations, such as [Parallel] and allocator/backend tests.
     Backend-independent interfaces should name their types through {!Ir} instead. *)
 
-module Cc_backend = Cc_backend
+module Cc_backend = Backends.Cc_backend
 (** The cc backend's own module, re-exported because the library's interface module is this one and
     a test outside [arrayjit] can otherwise not name it. What needs naming is
     {!Cc_backend.compiler_command}: the generated-kernel census

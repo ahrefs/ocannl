@@ -110,7 +110,7 @@ let scope_order_oracles =
   fun () -> Stdlib.Domain.DLS.get key
 
 (* Domain-local cells for the five codegen censuses (MMA, peel, per-level render, volatility, Grid),
-   held in one record and bracketed together by {!with_compile_census}. {!Context.compile} calls
+   held in one record and bracketed together by {!with_compile_census}. [Context.compile] calls
    {!with_compile_census} around every routine's codegen so the summaries are properties of the
    compiled routine rather than opt-in globals a timing harness must remember to collect
    (gh-ocannl-626). Each census keeps its own enable flag inside the record so the retained
@@ -2475,7 +2475,7 @@ module C_syntax (Raw : C_syntax_config) = struct
   (** [kernel_ident name] is [name] made safe to emit as a kernel function's C identifier
       (gh-ocannl-686).
 
-      Routine names come from user-facing surfaces -- an {!Assignments.Block_comment} label, the
+      Routine names come from user-facing surfaces -- an [Assignments.Block_comment] label, the
       [~name] argument of [Context.compile] and of the autotune drop-ins (gh-ocannl-669) -- and
       reached the emitted [void <name>(] unexamined. A name that happens to be a reserved word or a
       builtin therefore produced a source the backend's compiler rejects, and every backend reports

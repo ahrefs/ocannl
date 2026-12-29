@@ -376,10 +376,10 @@ matches_any_glob() {
   return 1
 }
 # Closed allowlist of interface globs selecting the traced-compile tier (gh-ocannl-3083):
-# case-sensitive, `*` crossing `/`, matching `tensor/**/*.mli` and `arrayjit/**/*.mli`.
+# case-sensitive, `*` crossing `/`, matching `tensor/**/*.mli`, `arrayjit/**/*.mli` and `context/**/*.mli`.
 # Reads paths only (no parsing of types); `.ml` files alone and `.mli` files outside these
 # roots are deliberately excluded.
-TRACED_COMPILE_GLOBS=('tensor/*.mli' 'arrayjit/*.mli')
+TRACED_COMPILE_GLOBS=('tensor/*.mli' 'arrayjit/*.mli' 'context/*.mli')
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
 # The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): the width

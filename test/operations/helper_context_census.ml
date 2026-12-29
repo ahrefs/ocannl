@@ -1,7 +1,7 @@
 (* ahrefs/ocannl#2893: per-family context census-balance claims for every [test/support/] helper
    family that creates contexts ([Scripted_search], [Ll_test], [Exact_sums], [Wait_wedge_fixture]).
-   [Context_test] is pinned separately in [arrayjit/test/test_context_test_census.ml] under [-p
-   arrayjit]. [Fissioned_chain] and [Shape_test] create no contexts.
+   [Context_test] is pinned separately in [test/operations/test_context_test_census.ml].
+   [Fissioned_chain] and [Shape_test] create no contexts.
 
    Each family asserts a two-sided balance claim ([created > 0 && created - released = 0]) over a
    non-empty set of calls covering normal returns and raising paths. The lazily shared

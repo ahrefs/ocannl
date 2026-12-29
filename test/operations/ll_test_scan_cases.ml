@@ -377,7 +377,8 @@ let () =
            end = struct\n\
            open Ll_builders\n\
            module type F = functor (LL : sig type t end) -> sig val x : LL.t end\n\
-           end in ()\n" );
+           end in ()\n\
+           let asgns_ref (c : Assignments.comp) = ignore c\n" );
       ]
   in
   p "a qualified constructor sharing an Ir alias name stays outside the IR surface"
@@ -387,6 +388,8 @@ let () =
     && (not (Scan.is_ir ctor_vs_module "Ll_test" "bare_ctor"))
     && Scan.is_ir ctor_vs_module "Ll_test" "annotated"
     && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref");
+  p "a value naming the IR only through Assignments is in the IR surface"
+    (Scan.is_ir ctor_vs_module "Ll_test" "asgns_ref");
   p "pattern local opens resolve opened aliases and IR paths without leaking"
     (Scan.is_ir ctor_vs_module "Ll_test" "is_seq"
     && Scan.is_ir ctor_vs_module "Ll_test" "nested_pat_open"
@@ -484,10 +487,10 @@ let () =
   let exe = Stdlib.Sys.argv.(1) in
   let root = Stdlib.Filename.temp_dir "ll ratchet control " "" in
   let write path data = Out_channel.write_all (Stdlib.Filename.concat root path) ~data in
-  List.iter [ "test"; "arrayjit"; "arrayjit/test"; "arrayjit/lib" ] ~f:(fun dir ->
+  List.iter [ "test"; "arrayjit"; "arrayjit/test"; "arrayjit/lib"; "context" ] ~f:(fun dir ->
       Unix.mkdir (Stdlib.Filename.concat root dir) 0o700);
   write "arrayjit/lib/ll_ir.ml" declaration;
-  write "arrayjit/lib/assignments.ml" assignments_declaration;
+  write "context/assignments.ml" assignments_declaration;
   Unix.mkdir (Stdlib.Filename.concat root "test/support") 0o700;
   write "test/support/ll_builders.ml" builders_source;
   write "test/support/ll_test.ml" harness_source;
@@ -713,12 +716,11 @@ let () =
   check "shipping scanner refuses an empty IR constructor set" ~exit:1
     ~message:"arrayjit/lib/ll_ir.ml: no IR constructors found" (run ());
   write "arrayjit/lib/ll_ir.ml" declaration;
-  write "arrayjit/lib/assignments.ml" "type t = Noop | Accum_op of { lhs : int }\n";
+  write "context/assignments.ml" "type t = Noop | Accum_op of { lhs : int }\n";
   check "an Assignments.t declaring no nesting constructor is refused, not read as an empty census"
-    ~exit:1
-    ~message:"arrayjit/lib/assignments.ml: its type t declares no constructor carrying a t"
+    ~exit:1 ~message:"context/assignments.ml: its type t declares no constructor carrying a t"
     (run ());
-  write "arrayjit/lib/assignments.ml" assignments_declaration;
+  write "context/assignments.ml" assignments_declaration;
   write "test/new.ml" "";
   write "arrayjit/test/new.ml" (record ^ record ^ record ^ "module B = Ll_builders\nlet _ = B.seq\n");
   check "new arrayjit debt requires explicit adoption" ~exit:1

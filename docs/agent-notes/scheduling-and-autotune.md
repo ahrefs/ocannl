@@ -4398,9 +4398,8 @@ files.
   `placement_surface`, the seeded and model defaults, `tune` and its deferred form) is the functor
   `Autotune.Make (D : Driver)`; everything above it is driver-independent and stays at top level.
   The production instantiation (`Context_driver` plus `include Make (Context_driver)`) lives in
-  `arrayjit/autotune/` (`arrayjit.autotune`), which re-exports `arrayjit.autotune_core`
-  (`arrayjit/lib/autotune.ml` and its helpers) -- the library gh-ocannl-852's move carries with
-  `Context`. A new context member the autotuner needs goes into `Driver` (declared once, in
+  `context/autotune.ml` (`neural_nets_lib.context`), which re-exports `arrayjit.autotune_core`
+  (`arrayjit/lib/autotune.ml` and its helpers). A new context member the autotuner needs goes into `Driver` (declared once, in
   `autotune_types.ml`) and `Context_driver`, never as a direct `Context.` call inside `Make`.
 - **What goes inside `Make` and what stays out is a contract, not layout.** Types `Make` declares
   are generative per instantiation, and its top-level effects run once per application; driver-free
@@ -4431,9 +4430,8 @@ files.
   `seeded_memo.ml`, `sketch_sites.ml`, `sketch_geometry.ml`, `sketch_builders.ml` and
   `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
-  helpers fails `dune build @check` with `Unbound module Context`. Only `arrayjit.autotune`
-  (`arrayjit/autotune/`, holding `Context_driver` and `include Make (Context_driver)`) depends on
-  `context`.
+  helpers fails `dune build @check` with `Unbound module Context`. Only `context/autotune.ml`
+  (`Context_driver` and `include Make (Context_driver)`) names `Context`.
 - **The timing instrument is `autotune_timing.ml`** (gh-ocannl-2666, row G15): calibration, window
   policy, admission, the observers, the `Seam` type, the diagnostic streams and `exclusive_search`,
   with a device present only as a `batch` function. `Autotune` includes it, so callers spell

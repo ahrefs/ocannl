@@ -3068,6 +3068,10 @@ let note = "LL.Staged_compilation"|},
       {|module Cc = Context.Cc_backend
 let () = ignore (Sys.command (Cc.compiler_command () ^ " -O0 -c probe.c -o probe.o"))|},
       "calls cc's compiler" );
+    ( "cc's compiler command through the backends library is a member",
+      {|open Backends
+let () = ignore (Sys.command (Cc_backend.compiler_command () ^ " -O0 -c probe.c -o probe.o"))|},
+      "calls cc's compiler" );
     ( "a compiler entry by its bare name under an open",
       {|open Context.Cc_backend
 let flags = kernel_compiler_flags ()|},

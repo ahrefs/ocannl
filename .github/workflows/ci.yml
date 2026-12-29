@@ -1081,7 +1081,7 @@ jobs:
     # All-modules traced build (gh-ocannl-2862) and traced-UTILS runtime tests
     # (gh-ocannl-2711): `tools/traced-check.sh` derives every
     # `(env_var OCANNL_LOG_LEVEL_*)` gate declared in `arrayjit/lib/dune`,
-    # `tensor/dune` and `lib/dune` at run time and sets all of them to 9 (above
+    # `context/dune`, `tensor/dune` and `lib/dune` at run time and sets all of them to 9 (above
     # the highest `let%track<N>`/`let%debug<N>` level in the tree, 7), building
     # in a separate `--build-dir` so `_build` stays intact for the post-check
     # harnesses and failure-artifact uploads below. `OCANNL_LOG_LEVEL_UTILS: 9`

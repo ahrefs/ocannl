@@ -5,9 +5,9 @@
     whose name starts with [_] are excluded: the author already marked them deliberately unused,
     matching OCaml warning 32. This also covers patterns and extension payloads; externals and
     inferred deriving names retain their existing census policy, including polymorphic-variant
-    parser helpers. We enumerate those declarations in [arrayjit/lib/], [tensor/] and [lib/], then
-    count references from every other OCaml source. Top-level type declarations are a second,
-    coarser census with its own section below.
+    parser helpers. We enumerate those declarations in [arrayjit/lib/], [context/], [tensor/] and
+    [lib/], then count references from every other OCaml source. Top-level type declarations are a
+    second, coarser census with its own section below.
 
     A reference is conservative: a direct qualified path ([M.v]), a path through a module alias, or
     an unqualified identifier inside the lexical range of [open M]. Alias scopes are deliberately
@@ -55,7 +55,9 @@ module Read = Config_key_scan
 
 (** The source roots owned by the implicit-export census, shared with the editorial API reader. *)
 let in_scan_root path =
-  List.mem [ "arrayjit/lib"; "tensor"; "lib" ] (Stdlib.Filename.dirname path) ~equal:String.equal
+  List.mem
+    [ "arrayjit/lib"; "context"; "tensor"; "lib" ]
+    (Stdlib.Filename.dirname path) ~equal:String.equal
 
 let implicit_implementations paths =
   let present = Set.of_list (module String) paths in

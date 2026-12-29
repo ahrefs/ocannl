@@ -210,7 +210,7 @@ let () =
            ~read:[ host_only ]));
   let virtual_context ~name tn =
     fst
-      (Context.compile ~name ~requests:(L.inlined tn) (Context.auto ()) Ir.Assignments.empty_comp
+      (Context.compile ~name ~requests:(L.inlined tn) (Context.auto ()) Assignments.empty_comp
          Ir.Indexing.Empty)
   in
   let raw_ctx = virtual_context ~name:"les_host_virtual" host_only in

@@ -1,6 +1,0 @@
-(library
- (name autotune)
- (public_name arrayjit.autotune)
- (libraries ir context autotune_core)
- (modules autotune)
- (modes best))

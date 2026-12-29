@@ -176,8 +176,7 @@ type attn_bwd = {
   grad_tns : (string * Tn.t) list;
 }
 
-let intent_root (ctx : LL.optimize_ctx) =
-  Ir.Online_softmax_core.intent_root_of_placements ctx.placements
+let intent_root (ctx : LL.optimize_ctx) = Ir.Online_softmax.intent_root_of_placements ctx.placements
 
 let training_step leaves loss =
   let open Ir.Assignments in

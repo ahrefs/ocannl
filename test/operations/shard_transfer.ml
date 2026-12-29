@@ -169,12 +169,12 @@ let () =
   let copy_code =
     Ir.Schedule.or_raise_transform
       (Backend.compile_lowered
-         (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty copy_merge))
+         (Comp_lowering.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty copy_merge))
   in
   let add_code =
     Ir.Schedule.or_raise_transform
       (Backend.compile_lowered
-         (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty add_temp))
+         (Comp_lowering.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty add_temp))
   in
   (match
      Backend.device_to_device owner_g.Tensor.value ~into_merge_buffer:Copy ~dst:ctx0 ~src:ctx1

@@ -37,7 +37,7 @@ let report_footprints ctx loss step_shape bindings =
         let limit = select pair in
         Printf.sprintf "%d %s" limit (if bytes <= limit then "fits" else "exceeds"))
   in
-  let req_virt = Ir.Assignments.require_virtual_nodes comp in
+  let req_virt = Assignments.require_virtual_nodes comp in
   let b_decisions =
     List.filter_map (Train.embedded_nodes loss) ~f:(fun tn ->
         if Set.mem req_virt tn then None else Some (tn, Ir.Tnode.Search_request.Materialize))

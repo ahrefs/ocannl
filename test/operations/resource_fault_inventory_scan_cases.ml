@@ -79,11 +79,9 @@ let resolve_module = function
            { path = "arrayjit/lib/autotune_types.ml"; content = autotune_types_ml })
   | _ -> None
 
-let autotune_res =
-  Scan.mli_exports ~source:"arrayjit/autotune/autotune.mli" ~resolve_module autotune_mli
-
+let autotune_res = Scan.mli_exports ~source:"context/autotune.mli" ~resolve_module autotune_mli
 let autotune_exports = autotune_res.exports
-let autotune_res_unresolved = Scan.mli_exports ~source:"arrayjit/autotune/autotune.mli" autotune_mli
+let autotune_res_unresolved = Scan.mli_exports ~source:"context/autotune.mli" autotune_mli
 let autotune_exports_unresolved = autotune_res_unresolved.exports
 
 let existing_files =
@@ -275,10 +273,10 @@ let () =
   (* 11. Fail-closed unresolved includes naming module and includer (gh-ocannl-2725) *)
   p "without sibling resolution, every unresolved include names its module and .mli"
     (List.exists autotune_res_unresolved.unresolved_includes ~f:(fun u ->
-         String.equal u.includer "arrayjit/autotune/autotune.mli"
+         String.equal u.includer "context/autotune.mli"
          && String.equal u.module_name "Sketch_families")
     && List.exists autotune_res_unresolved.unresolved_includes ~f:(fun u ->
-        String.equal u.includer "arrayjit/autotune/autotune.mli"
+        String.equal u.includer "context/autotune.mli"
         && String.equal u.module_name "Autotune_types"));
   let nested_missing_res =
     let resolve = function
@@ -291,7 +289,7 @@ let () =
                })
       | _ -> None
     in
-    Scan.mli_exports ~source:"arrayjit/autotune/autotune.mli" ~resolve_module:resolve
+    Scan.mli_exports ~source:"context/autotune.mli" ~resolve_module:resolve
       "include module type of struct include Inner end\n"
   in
   p "unresolved include inside an included .mli names the inner .mli and module"

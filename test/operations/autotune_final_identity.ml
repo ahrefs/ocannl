@@ -60,7 +60,7 @@ let crossed ?(observed = false) () =
     |> Asgns.with_requests
          ([ (d.Tensor.value, Tn.Materialize); (tap.Tensor.value, Tn.Require_virtual) ]
          @ if observed then [ (tap.Tensor.value, Tn.Observe) ] else [])
-    |> Test_utils.with_scratch_proposals ~locals:[ s.Tensor.value ]
+    |> Ll_test.with_scratch_proposals ~locals:[ s.Tensor.value ]
   in
   { comp; promoted = s.Tensor.value; output = e }
 
@@ -82,7 +82,7 @@ let partly_cut ~observed () =
             (tap.Tensor.value, Tn.Require_virtual);
           ]
          @ if observed then [ (tap.Tensor.value, Tn.Observe) ] else [])
-    |> Test_utils.with_scratch_proposals ~locals:[ mid.Tensor.value; other.Tensor.value ]
+    |> Ll_test.with_scratch_proposals ~locals:[ mid.Tensor.value; other.Tensor.value ]
   in
   { comp; promoted = mid.Tensor.value; output = out }
 

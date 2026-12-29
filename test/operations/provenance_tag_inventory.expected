@@ -18,10 +18,6 @@ Constructors -- arrayjit/lib/tnode.ml, provenance_to_string:
   39:inline-reduction-cap (Inline_reduction_cap)
   41:inline-fanin-cap (Inline_fanin_cap)
   161:observed-reader-reads-local (Observed_reader_reads_local)
-Site -- arrayjit/lib/assignments.ml, resolve_slice:
-  27:slice-alias-parent
-Site -- arrayjit/lib/context.ml, recompute_provenance:
-  777:recompute-on-read
 Site -- arrayjit/lib/ll_one_hot.ml, tn:
   2816:scatter-index-carrier
 Site -- arrayjit/lib/ll_placement.ml, traced_store:
@@ -100,6 +96,10 @@ Site -- arrayjit/lib/tnode.ml, request_virtual_prov:
   1006:request-virtual
 Site -- arrayjit/lib/winograd.ml, provenance:
   505:winograd-transform
+Site -- context/assignments.ml, resolve_slice:
+  27:slice-alias-parent
+Site -- context/context.ml, recompute_provenance:
+  777:recompute-on-read
 Site via Non_virtual -- arrayjit/lib/ll_capture.ml, check_and_store_virtual:
   4:lhs-idcs-differ
   5:index-not-groundable
@@ -152,8 +152,6 @@ The phase table in test/operations/virtual_rejection_boundary.ml is held to thos
   Consumption -- arrayjit/lib/ll_replay.ml, instantiate_computations
 Files citing a library tag -- as the tag, `Non_virtual N`, `provenance N` -- the checklist for a change to one:
 CHANGES.md -- 9 19
-arrayjit/lib/assignments.ml -- 27
-arrayjit/lib/context.ml -- 777
 arrayjit/lib/ll_capture.ml -- 4 5 7 8 9 10 11 12 13 19 51 52 141 142 143 144 147 148 154 155 156 164 165
 arrayjit/lib/ll_ir.mli -- 148
 arrayjit/lib/ll_one_hot.ml -- 2816
@@ -178,6 +176,8 @@ arrayjit/lib/tnode.mli -- 13 39 1000
 arrayjit/lib/winograd.ml -- 505
 arrayjit/lib/winograd.mli -- 505
 benchmarks/report-gh612-hip.md -- 41
+context/assignments.ml -- 27
+context/context.ml -- 777
 docs/agent-notes/virtualization-and-inlining.md -- 8 9 10 13 19 37 39 40 41 51 52 141 142 143 144 147 148 149 154 155 156 157 158 159 162 163 164 165 166 1000
 docs/lowering_and_inlining.md -- 4 5 7 8 9 10 11 12 13 14 16 18 19 39 41 51 52 140 141 142 143 144 145 146 147 148 149 151 152 154 155 156 157 158 1000
 test/operations/capture_pass_side_effects.expected -- 19

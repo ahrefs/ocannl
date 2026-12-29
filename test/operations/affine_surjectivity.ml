@@ -3,7 +3,7 @@
 open Base
 module Idx = Ir.Indexing
 module Aff = Ir.Affine
-module A = Ir.Assignments
+module A = Assignments
 module Tn = Ir.Tnode
 module LL = Ir.Low_level
 open Verdict.Claims
@@ -104,6 +104,24 @@ let () =
     { square with project_rhs = [| corner a c; corner a d; corner b c; corner b d |] }
   in
   p "four RHS blocks cover two concatenated axes" (Aff.is_surjective full_blocks);
+  (* The operand at a segment's position is the one that must supply it, whatever the others name:
+     falling back to any available operand, as lowering's choice of operands does here, would accept
+     both. *)
+  let one_concat = proj [| [ (2, a); (2, b) ] |] [| 4 |] [| Idx.Concat [ a; b ] |] in
+  p "operands naming each other's segments prove no coverage"
+    (not
+       (Aff.is_surjective
+          { one_concat with project_rhs = [| [| Idx.Iterator b |]; [| Idx.Fixed_idx 0 |] |] }));
+  let beside_partial =
+    proj square_components [| 4; 2 |] [| Idx.Concat [ a; b ]; Idx.Iterator c |]
+  in
+  p "an operand naming no segment does not supply another position's"
+    (not
+       (Aff.is_surjective
+          { beside_partial with project_rhs = [| corner a d; [| Idx.Fixed_idx 0 |] |] }));
+  p "the same positions are covered once their own operand is available"
+    (Aff.is_surjective
+       { beside_partial with project_rhs = [| corner a c; [| Idx.Fixed_idx 0 |] |] });
   let guarded =
     {
       (proj [| [ (3, i) ] |] [| 3 |] [| Idx.Iterator i |]) with

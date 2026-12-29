@@ -1257,7 +1257,7 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
       else (None, place optim_ctx tn Never_virtual (Site i))
 
 (* Unspecialized [Local] scratch-buffer dependency walk, matching [Context.observability]
-   ([arrayjit/lib/context.ml]), which walks every arm via [replay_facts] / [collect_replay_facts].
+   ([context/context.ml]), which walks every arm via [replay_facts] / [collect_replay_facts].
    Keeping [Local] scratch-buffer detection on this exact same walk ensures an undecided observable
    output that [Context.observability] would classify as [Unobservable_local] materializes here
    rather than staying virtual and failing a subsequent [Context.to_host] read. *)

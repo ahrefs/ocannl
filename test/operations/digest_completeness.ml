@@ -62,7 +62,7 @@ let codegen_read_floor = 15
    [Config_key_scan.library_wrappers] (gh-ocannl-2833). Floors under the two key sets the check
    holds, as above: 30 and 16 keys on 2026-10-19. *)
 let tune_entry = [ "Autotune"; "tune" ]
-let library_roots = [ "arrayjit/autotune"; "arrayjit/lib" ]
+let library_roots = [ "context"; "arrayjit/lib" ]
 let search_key_floor = 20
 let unread_class_floor = 6
 
@@ -158,9 +158,9 @@ let () =
   let listing keys = String.concat ~sep:", " (Set.to_list keys) in
   (* [codegen_stage_modules] selects by basename, so two scanned files sharing a name would make the
      selection ambiguous -- possible only since the globs replaced the enumerated list.
-     [arrayjit/autotune/autotune.ml] is the thin [Context_driver] wrapper re-exporting
+     [context/autotune.ml] is the thin [Context_driver] wrapper re-exporting
      [arrayjit/lib/autotune.ml] (gh-ocannl-2929); neither sits in [codegen_stage_modules]. *)
-  let is_autotune_wrapper path = String.is_suffix path ~suffix:"arrayjit/autotune/autotune.ml" in
+  let is_autotune_wrapper path = String.is_suffix path ~suffix:"context/autotune.ml" in
   let duplicate_basenames =
     Config_key_scan.duplicate_basenames (List.filter source_files ~f:(Fn.non is_autotune_wrapper))
   in

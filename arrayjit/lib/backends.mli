@@ -3,6 +3,15 @@
 open Base
 module Schedulers = Schedulers
 
+module Cc_backend = Cc_backend
+(** The cc backend's own module, for a client that must build with its toolchain: the library's
+    interface module is this one. *)
+
+val host_capabilities : unit -> (string * string) list
+(** What this host offers the backends, as their own probes found it, without opening any device
+    (gh-ocannl-1038): {!Cc_backend.host_capabilities}, then those of each GPU backend whose library
+    is linked. [Context.host_capabilities] documents the entries. *)
+
 val plan_pool_segments :
   cap:int ->
   what:string ->
@@ -68,11 +77,11 @@ val score_footprint :
     Scored over the routine's whole in-context node set rather than a context's allocation delta, so
     the number depends only on the code and the placements — the precondition for a deterministic
     selector ([Memory_budget.fit]). It is therefore a {e model} of the peak, not a prediction of
-    {!Context.get_used_memory}: the real allocator skips nodes a prior context already holds, and
-    the driver page-rounds pool bases. Enumeration is in program order
-    ({!Ir.Low_level.layout_order}, the allocator's order too), so the greedy coloring and the bump
-    padding are reproducible across processes and across builds that create the same program's nodes
-    in another order (gh-ocannl-2051). *)
+    [Context.get_used_memory]: the real allocator skips nodes a prior context already holds, and the
+    driver page-rounds pool bases. Enumeration is in program order ({!Ir.Low_level.layout_order},
+    the allocator's order too), so the greedy coloring and the bump padding are reproducible across
+    processes and across builds that create the same program's nodes in another order
+    (gh-ocannl-2051). *)
 
 exception Prior_context_lacks of Ir.Tnode.t
 (** Raised by a backend's [link] for a node the code needs from a prior context that the linked
@@ -144,70 +153,13 @@ val finalize :
     schedule search accumulated one unfreed pool per candidate to 12 GB while the OCaml GC ran
     normally throughout, unloading code modules (which sit behind no such table) as it went.
 
-    {!Context.release} is the front-end entry point; prefer it over calling this directly. *)
+    [Context.release] is the front-end entry point; prefer it over calling this directly. *)
 
 val maybe_sink_zeros : Ir.Low_level.optimized -> Ir.Low_level.optimized
 (** With [buffer_aliasing], sink whole-node initializations toward their first use
     ({!Ir.Low_level.sink_zero_outs}). Otherwise return the lowering unchanged. [compile_lowered]
     applies this before scheduling or [lowered_transform] on ordinary lowerings. As-written
     lowerings bypass it to preserve the supplied order. *)
-
-val lower_assignments :
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  Ir.Low_level.optimize_ctx ->
-  ?name:string ->
-  'a Ir.Indexing.bindings ->
-  Ir.Assignments.t ->
-  string * Ir.Low_level.optimized
-(** The lowering itself, as {!lower} runs it: optimizes from the given lineage state, which is a
-    value, so the compile's decisions reach only the code it returns; derives the routine name,
-    wires the debug-file callbacks, and runs [Assignments.lower]. Exposed for analyze-only consumers
-    (gh-560: {!Context.decision_surface}) that read the optimized code's decision surface without
-    backend codegen. [limits], [facts], and [accum_prec] are required so every backend-aware
-    lowering resolves device-dependent rewrites, the inline fan-in guard's charge of a value select
-    ([select_blend_policy], gh-ocannl-1775), and narrow-scatter accumulation residency
-    (gh-ocannl-2444) from the same facts as compilation. *)
-
-val prior_demand : Ir.Assignments.comp -> Ir.Backend_intf.prior_demand option
-(** What a program asks of the context its routine is linked on, read off the program alone: the
-    node sets {!Ir.Backend_intf.Backend.compile_lowered} narrows once codegen has settled
-    placements. [None] for an empty program, which promises nothing. *)
-
-val lower :
-  (module Ir.Backend_intf.Backend) ->
-  Ir.Low_level.optimize_ctx ->
-  ?name:string ->
-  Ir.Indexing.unit_bindings ->
-  Ir.Assignments.comp ->
-  Ir.Backend_intf.lowering
-(** The first compile stage, for a backend used without a {!Context}: {!lower_assignments} from the
-    backend's own facts, limits and accumulation precision, timed as lowering cost
-    ({!Ir.Compile_cost.time_lower}), together with the program's {!prior_demand} -- what
-    {!Ir.Backend_intf.Backend.compile_lowered} takes. [name] names the routine; if omitted, it is
-    derived via {!Ir.Assignments.get_name_exn}. *)
-
-val lower_resolved_assignments :
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  ?name:string ->
-  'a Ir.Indexing.bindings ->
-  Ir.Assignments.resolved ->
-  string * Ir.Low_level.optimized
-(** Like {!lower_assignments} with slices already resolved. Optimization uses the context in
-    {!Ir.Assignments.resolved}. *)
-
-val lower_resolved :
-  (module Ir.Backend_intf.Backend) ->
-  Ir.Assignments.resolved ->
-  ?name:string ->
-  Ir.Indexing.unit_bindings ->
-  Ir.Assignments.comp ->
-  Ir.Backend_intf.lowering
-(** Lower an admitted program using its resolved optimization context. Supply the same program for
-    {!prior_demand}. Direct backend clients can use {!lower} to resolve and lower together. *)
 
 val unchecked_lane_bounds_notice :
   facts:Ir.Backend_intf.backend_facts -> requested:bool -> backend:string -> string option
@@ -255,7 +207,7 @@ val accepted_names : (string * backend) list
     ask {!backend_facts}. *)
 
 val advances_to_next_backend : exn -> bool
-(** The selection policy of the unset-[backend] probe, shared by {!get_backend} and {!Context.auto}:
+(** The selection policy of the unset-[backend] probe, shared by {!get_backend} and [Context.auto]:
     [true] exactly for failures that mean "this backend is not available on this machine"
     ({!Ir.Backend_intf.Backend_unavailable}). *)
 
@@ -266,7 +218,7 @@ val get_backend : ?backend_name:string -> unit -> backend
 
     When [backend_name] is omitted and the global [backend] setting is unset or empty, probes
     [Metal], [Cuda], [Hip], [Cc] in order and returns the first available backend — the same policy
-    and process-cached answer {!Context.auto} uses. Probing asks each candidate's [num_devices ()]
+    and process-cached answer [Context.auto] uses. Probing asks each candidate's [num_devices ()]
     without opening a device or creating a context: missing backends return [0] without touching any
     driver; Metal runs device enumeration ([MTLCopyAllDevices], no command queue or shared event);
     CUDA and HIP initialize the driver API and query the device count (no primary context or
@@ -274,7 +226,7 @@ val get_backend : ?backend_name:string -> unit -> backend
     a [0]-device count) advances to the next candidate; any other failure (such as a broken driver
     initialization, a device-init timeout, or an interrupt) propagates unchanged and is not cached.
     Once a probe succeeds, its answer is kept for the process so repeated calls to {!get_backend}
-    and {!Context.auto} cannot disagree and drivers are probed once. An explicit [backend_name] or a
+    and [Context.auto] cannot disagree and drivers are probed once. An explicit [backend_name] or a
     non-empty [backend] setting bypasses the probe completely; set [backend=cc] for a deterministic
     CPU run.
 

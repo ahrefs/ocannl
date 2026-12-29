@@ -144,7 +144,7 @@
 ; `ppx_dsl_operators` reads `ocannl_tensor__Operation.cmi` beside the live PPX and `Ir.Ops` tables
 ; rather than a repo-wide glob; it is a `(test)` listed here so edits to `Make_DSL.O`, `ppx_*`,
 ; `einsum_parser` or `ops.ml` trip `@scans`.
-; `marker_backend_vocabulary` is a `(test)` with non-recursive `(glob_files ../../{arrayjit/lib,lib,tensor}/*.ml)`
+; `marker_backend_vocabulary` is a `(test)` with non-recursive `(glob_files ../../{arrayjit/lib,context,lib,tensor}/*.ml)`
 ; and explicit `../../tools/*.sh` deps rather than a `(rule)` with `glob_files_rec`, so `env_var_deps`
 ; does not derive it; it is listed here so backend-name constant or vocabulary edits in library or
 ; shell sources trip `@scans` before push.
@@ -304,6 +304,7 @@
   (alias runtest-schedule_cache_regime_race)
   (alias runtest-session_growth)
   (alias runtest-set_values_pool_coalescing)
+  (alias runtest-test_context_test_census)
   (alias runtest-wrapper_release_paths)))
 
 ; gh-ocannl-2177: env_var_deps derives the logging members from their actions, configs and own
@@ -413,6 +414,7 @@
   (alias runtest-sketch_family_tree)
   (alias runtest-stored_template_elision)
   (alias runtest-sub_reduction_localization)
+  (alias runtest-test_cc_emulated_half)
   (alias runtest-tf32_fissioned_epilogue)
   (alias runtest-tile_mma_forced_decline)
   (alias runtest-tile_mma_narrow)
@@ -609,6 +611,7 @@
   (alias runtest-sweep_owner_scan_refusal_control)
   (alias runtest-sweep_remote)
   (alias runtest-tensorized_census_ratchet)
+  (alias runtest-test_cc_emulated_half)
   (alias runtest-test_config_consistency)
   (alias runtest-test_config_consistency_drifted)
   (alias runtest-test_log_stmt_format)
@@ -682,7 +685,7 @@
   ll_test
   ir_walkers
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -701,8 +704,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   pprint)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -777,7 +779,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -796,7 +798,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils))
 
 (test
@@ -814,7 +816,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -929,7 +931,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules alloc_census_peak)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context)
+ (libraries base ocannl arrayjit.verdict ll_test neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -949,7 +951,7 @@
   lowering_fingerprint
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1019,7 +1021,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules async_launch_bindings)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1161,7 +1163,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules attention_test)
- (libraries base ocannl arrayjit.context stdio)
+ (libraries base ocannl neural_nets_lib.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -1176,8 +1178,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1220,8 +1221,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1243,8 +1243,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1259,9 +1258,8 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1325,8 +1323,7 @@
   arrayjit.verdict
   fissioned_chain
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -1345,8 +1342,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1393,8 +1389,7 @@
   fissioned_chain
   scripted_search
   test_utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
@@ -1415,8 +1410,7 @@
   arrayjit.verdict
   fissioned_chain
   scripted_search
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir)
  (preprocess
   (pps ppx_ocannl)))
@@ -1441,8 +1435,7 @@
   scripted_search
   test_utils
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -1455,10 +1448,10 @@
 (executable
  (name autotune_cache_dir_records)
  (modules autotune_cache_dir_records)
- (libraries base arrayjit.utils arrayjit.autotune arrayjit.verdict))
+ (libraries base arrayjit.utils neural_nets_lib.context arrayjit.verdict))
 
 (rule
- ; ocannl-backend: none -- links arrayjit.autotune (and so arrayjit.context) for
+ ; ocannl-backend: none -- links neural_nets_lib.context for
  ; Autotune.resolve_cache_dir alone, which reads one key and opens no device.
  (targets
   autotune_cache_dir_records.claims
@@ -1525,8 +1518,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (action
@@ -1550,8 +1542,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1575,8 +1566,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1600,8 +1590,7 @@
   fissioned_chain
   scripted_search
   test_utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1611,7 +1600,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules autotune_concat_dependencies)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.autotune))
+ (libraries base ocannl arrayjit.verdict ll_test neural_nets_lib.context))
 
 ; gh-ocannl-1352: searches run one at a time per process -- a search started in a second domain
 ; while the first domain's runs raises Autotune.Concurrent_search before doing anything, and the
@@ -1631,8 +1620,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1652,8 +1640,7 @@
   stderr_capture
   scripted_search
   arrayjit.verdict
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (action
@@ -1676,8 +1663,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1704,8 +1690,7 @@
   ll_test
   tune_counts
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   unix)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -1735,8 +1720,7 @@
   scripted_search
   test_utils
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1755,12 +1739,12 @@
   stderr_capture
   arrayjit.verdict
   test_utils
+  ll_test
   cache_plant_ctx
   scripted_search
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1778,9 +1762,8 @@
   scripted_search
   ll_test
   fissioned_chain
-  arrayjit.autotune
-  arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1821,8 +1804,7 @@
   scripted_search
   test_utils
   cache_plant_ctx
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1845,8 +1827,7 @@
   fissioned_chain
   scripted_search
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1872,8 +1853,7 @@
   stderr_capture
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (action
@@ -1901,8 +1881,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1927,8 +1906,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -1954,8 +1932,7 @@
   ll_test
   scripted_search
   lowering_fingerprint
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -1980,8 +1957,7 @@
   arrayjit.verdict
   scripted_search
   lowering_fingerprint
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2000,8 +1976,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2012,7 +1987,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules autotune_menu_cap)
- (libraries base stdio ocannl arrayjit.verdict ll_test arrayjit.autotune)
+ (libraries
+  base
+  stdio
+  ocannl
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2028,8 +2009,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2085,8 +2065,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2106,8 +2085,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2136,8 +2114,7 @@
   test_utils
   cache_plant_ctx
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2155,7 +2132,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   autotune_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -2176,8 +2153,7 @@
   stdio
   stderr_capture
   arrayjit.verdict
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (action
@@ -2200,8 +2176,7 @@
   stderr_capture
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2222,8 +2197,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2243,8 +2217,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2267,8 +2240,7 @@
   ll_test
   tune_counts
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2289,8 +2261,7 @@
   stderr_capture
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -2313,8 +2284,7 @@
   arrayjit.verdict
   fissioned_chain
   scripted_search
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -2334,8 +2304,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2373,8 +2342,7 @@
   ll_test
   scripted_search
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2392,8 +2360,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2404,7 +2371,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules autotune_scope_provenance)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.autotune)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2425,8 +2398,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2455,8 +2427,7 @@
   ll_test
   scripted_search
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2487,8 +2458,7 @@
   ll_test
   scripted_search
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2510,8 +2480,7 @@
   cache_plant_ctx
   scripted_search
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2530,8 +2499,7 @@
   mtime.clock.os
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2552,7 +2520,7 @@
   fissioned_chain
   scripted_search
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2573,8 +2541,7 @@
   arrayjit.ll_builders
   ll_test
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2596,9 +2563,8 @@
   cache_plant_ctx
   scripted_search
   ll_test
-  arrayjit.autotune
-  arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2622,8 +2588,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -2646,8 +2611,7 @@
   fissioned_chain
   scripted_search
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -2672,9 +2636,8 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.autotune
-  autotune_fixtures
-  arrayjit.context))
+  neural_nets_lib.context
+  autotune_fixtures))
 
 ; gh-ocannl-1621: every timing window of a search starts from the training state its lineage held
 ; before the search (parameter and momentum), and the search -- completed or killed -- leaves that
@@ -2695,8 +2658,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2720,7 +2682,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; Every backend has a log golden, CUDA's included, but CUDA's is DELIBERATELY a two-line skip
 ; notice, not a log: micrograd_demo_logging.ml exits early on CUDA because its routine logs print
@@ -2782,8 +2744,7 @@
   stdio
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune))
+  neural_nets_lib.context))
 
 ; gh-ocannl-802: a per-backend golden family covers the backend vocabulary derived from
 ; `Backends.all_of_backend`, and goldens copied from another backend carry a visible provenance
@@ -2793,7 +2754,7 @@
 (executable
  (name backend_golden_family_scan)
  (modules backend_golden_family_scan)
- (libraries base stdio arrayjit.context test_scan arrayjit.verdict))
+ (libraries base stdio neural_nets_lib.context test_scan arrayjit.verdict))
 
 (rule
  ; ocannl-backend: none -- links the backend closure only to enumerate its derived constant; it
@@ -2834,7 +2795,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules backprop_fragment_order)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2851,7 +2812,7 @@
   arrayjit.verdict
   lineage_claims
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2894,9 +2855,8 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.autotune
-  arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2927,7 +2887,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules batch_norm_closure)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -2942,7 +2908,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils)
  (preprocess
@@ -3239,8 +3205,7 @@
   unix
   bench_harness
   bench_retime
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict
   ll_test)
@@ -3264,7 +3229,7 @@
   ocannl
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
@@ -3315,7 +3280,7 @@
   fissioned_chain
   scripted_search
   arrayjit.ir
-  arrayjit.autotune))
+  neural_nets_lib.context))
 
 ; gh-ocannl-2519: f32-only benchmark runners (bench_conv, bench_conv_diag) must fail closed on
 ; unsupported BENCH_PRECISION and loss-scaling env vars, while still accepting f32 and cleared
@@ -3354,8 +3319,7 @@
   base
   unix
   fresh_process
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict)
  (action
@@ -3402,8 +3366,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -3468,8 +3431,7 @@
   ll_test
   fresh_process
   arrayjit.verdict
-  arrayjit.context
-  arrayjit.autotune))
+  neural_nets_lib.context))
 
 (test
  ; ocannl-backend: none -- links no backend: it feeds the benchmark harness's tune collector
@@ -3484,7 +3446,7 @@
   ocannl
   bench_harness
   arrayjit.verdict
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; How the claim-shape reader behind verdict_ratchet reads a format and a source, on input built to
@@ -3541,7 +3503,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules bf16_builtins)
- (libraries base ocannl stdio test_utils arrayjit.verdict arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  test_utils
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -3604,7 +3572,7 @@
  (modules bf16_local_scratch)
  (libraries
   base
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict
   ll_test
@@ -3617,7 +3585,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules bf16_ops)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -3637,7 +3605,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1710: the same executable under the reproducible profile: CUDA compiles with
 ; --ftz=false there, so no leg flushes on CUDA either. The golden differs from the default run's in
@@ -3786,7 +3754,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules bool_truth_consumers)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -3805,7 +3773,7 @@
   arrayjit.verdict
   test_utils
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -3881,7 +3849,7 @@
   stdio
   unix
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   test_utils))
 
 (test
@@ -3897,7 +3865,7 @@
   arrayjit.verdict
   gc_witness
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   stdio
   arrayjit.utils)
  (preprocess
@@ -3917,7 +3885,7 @@
   unix
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -3936,7 +3904,7 @@
   arrayjit.verdict
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -3956,15 +3924,14 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context
-  arrayjit.memory_budget)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
 ; gh-ocannl-2952: checked byte arithmetic outside Tnode (Backends, C_syntax, Cost_model, Schedule, Ndarray).
 
 (test
- ; ocannl-backend: none -- links arrayjit.context for pure Backends.* planner checks; creates no Context and runs no backend.
+ ; ocannl-backend: none -- links neural_nets_lib.context for pure Backends.* planner checks; creates no Context and runs no backend.
  (name byte_size_overflow)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -3974,7 +3941,7 @@
   stdio
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.verdict
   arrayjit.ll_builders))
 
@@ -3987,7 +3954,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules byte_uniform_unsigned)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context))
 
 ; The prefix that lets one `.gitignore` glob cover every autotune schedule cache directory, held
 ; over the sources that name them. Reads the same source set as env_var_deps -- the library
@@ -4095,7 +4068,7 @@
   test_scan
   test_utils
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -4151,8 +4124,7 @@
   test_utils
   cache_plant_ctx
   scripted_search
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -4205,7 +4177,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules capacity_calibration)
- (libraries base ocannl arrayjit.verdict arrayjit.context arrayjit.ir))
+ (libraries base ocannl arrayjit.verdict neural_nets_lib.context arrayjit.ir))
 
 (test
  ; ocannl-backend: none -- parses specs and closes shapes; no context or compiled routine.
@@ -4230,7 +4202,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils)
  (preprocess
@@ -4248,7 +4220,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
@@ -4271,7 +4243,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl))
@@ -4309,7 +4281,7 @@
   test_utils
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  ; The probe cache would put its directory in the private temp directory.
@@ -4333,8 +4305,7 @@
   unix
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -4434,7 +4405,7 @@
   arrayjit.utils
   arrayjit.ir
   arrayjit.verdict
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-2137: distinguish host _Float16 excess evaluation from cc's explicit operator casts.
 
@@ -4454,7 +4425,7 @@
   arrayjit.verdict
   test_utils
   ll_test
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (executable
  (name cc_kept_library)
@@ -4466,7 +4437,7 @@
   unix
   test_utils
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -4544,7 +4515,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  ; ocannl-backend: cc -- it compares two cc compiles; the command line pins the backend.
@@ -4584,7 +4555,7 @@
   ctypes
   ctypes.foreign
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.verdict
   arrayjit.utils))
 
@@ -4616,7 +4587,7 @@
   arrayjit.verdict
   ll_test
   test_utils
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -5110,7 +5081,7 @@
  (libraries
   base
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict
   ll_test))
@@ -5402,7 +5373,7 @@
   base
   ocannl
   stdio
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict
   test_utils)
@@ -5432,7 +5403,7 @@
   unix
   test_utils
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -5475,7 +5446,7 @@
   unix
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -5648,7 +5619,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -5804,7 +5775,7 @@
   ll_test
   trig_reference
   trig_reference_cases
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-678: serial barrier-fission rendering of workgroup-shared staging on cc, with parity
 ; across backends and deterministic negative controls for missing/misplaced barriers and cross-nest
@@ -5824,8 +5795,8 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.context_test)
+  neural_nets_lib.context
+  neural_nets_lib.context_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -5836,7 +5807,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cd_implicit_slot_remedies)
- (libraries ocannl arrayjit.verdict arrayjit.context)
+ (libraries ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -5849,7 +5820,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cd_self_reference)
- (libraries base stdio ocannl arrayjit.verdict arrayjit.context)
+ (libraries base stdio ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -5868,7 +5839,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -5945,7 +5916,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules check_slice_shapes)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -5963,7 +5934,14 @@
  (modules checked_range_folds)
  (action
   (run %{test} --ocannl_large_models=true --ocannl_cc_grid_min_updates=0))
- (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test))
 
 ; gh-ocannl-903: explicit checkpoints over the open inference session -- a seeded soak of open
 ; prefixes rewound after failing and succeeding constructions, restore-omission negative controls
@@ -5985,7 +5963,7 @@
   fresh_process
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6015,7 +5993,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules clamped_window_pool)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6032,7 +6016,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6043,7 +6027,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cmp_into_max_min)
- (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (libraries base ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6054,7 +6038,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules cmple_ops)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6072,8 +6056,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6113,7 +6096,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules codegen_resolution_identity)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context))
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context))
 
 ; gh-ocannl-712: what in this tree pins the TEXT of generated code, enumerated. The blast radius of
 ; a codegen change is two populations no single search finds -- goldens holding emitted kernel or IR
@@ -6191,18 +6174,20 @@
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.utils:utils.cmi}
   %{lib:arrayjit.utils:utils__.cmi}
-  %{lib:arrayjit.context:context.cmi}
-  %{lib:arrayjit.context:context__.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
+  %{lib:neural_nets_lib.context:context.cmi}
+  %{lib:arrayjit.backends:backends.cmi}
+  %{lib:arrayjit.backends:backends__.cmi}
   %{lib:arrayjit.autotune_core:autotune_core.cmi}
   %{lib:arrayjit.autotune_core:autotune_core__.cmi}
-  %{lib:arrayjit.autotune:autotune.cmi}
+  %{lib:neural_nets_lib.context:autotune.cmi}
   %{lib:neural_nets_lib:ocannl.cmi}
   %{lib:neural_nets_lib:ocannl__.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.utils.objs/byte/*.cmi)
-  (glob_files ../../arrayjit/lib/.context.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.backends.objs/byte/*.cmi)
+  (glob_files ../../context/.context.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
-  (glob_files ../../arrayjit/autotune/.autotune.objs/byte/*.cmi)
   (glob_files ../../lib/.ocannl.objs/byte/*.cmi)
   (glob_files_rec ../../test/*.expected)
   (glob_files_rec ../../test/*.ml)
@@ -6250,17 +6235,19 @@
   ocannl_config
   codegen_text_inventory.ml
   %{lib:arrayjit.ir:ir.cmi}
-  %{lib:arrayjit.context:context.cmi}
-  %{lib:arrayjit.context:context__.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
+  %{lib:neural_nets_lib.context:context.cmi}
+  %{lib:arrayjit.backends:backends.cmi}
+  %{lib:arrayjit.backends:backends__.cmi}
   %{lib:arrayjit.autotune_core:autotune_core.cmi}
   %{lib:arrayjit.autotune_core:autotune_core__.cmi}
-  %{lib:arrayjit.autotune:autotune.cmi}
+  %{lib:neural_nets_lib.context:autotune.cmi}
   %{lib:neural_nets_lib:ocannl.cmi}
   %{lib:neural_nets_lib:ocannl__.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
-  (glob_files ../../arrayjit/lib/.context.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.backends.objs/byte/*.cmi)
+  (glob_files ../../context/.context.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
-  (glob_files ../../arrayjit/autotune/.autotune.objs/byte/*.cmi)
   (glob_files ../../lib/.ocannl.objs/byte/*.cmi))
  (action
   (progn
@@ -6359,7 +6346,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here)))
 
@@ -6377,7 +6364,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils
   ll_test
@@ -6402,8 +6389,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -6420,7 +6406,7 @@
   stdio
   ll_test
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -6432,7 +6418,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules concat_mixed_grad)
- (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (libraries base ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -7025,7 +7011,12 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules consume_code_replay)
- (libraries base ocannl arrayjit.verdict arrayjit.context arrayjit.utils)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7057,7 +7048,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -7080,7 +7071,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (test
  ; ocannl-backend: cc -- `Context.cpu ()` plus Train.forward_once and get_values/set_values.
@@ -7088,7 +7079,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules context_host_access)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7099,7 +7090,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules contraction_pointwise_closing)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7110,7 +7101,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules conv_bias_shapes)
- (libraries base ocannl stdio arrayjit.context test_utils)
+ (libraries base ocannl stdio neural_nets_lib.context test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7127,8 +7118,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7150,8 +7140,7 @@
   ll_test
   cost_model_fixtures
   unix
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -7171,8 +7160,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7210,8 +7198,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7246,8 +7233,7 @@
   ocannl
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl))
  ; The real and stand-in limits supply the launch-fill advisories for these claims.
@@ -7299,8 +7285,7 @@
   arrayjit.verdict
   ll_test
   cost_model_fixtures
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -7313,7 +7298,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules cost_model_register_tile_overrides)
- (libraries base arrayjit.ir arrayjit.verdict arrayjit.autotune)
+ (libraries base arrayjit.ir arrayjit.verdict neural_nets_lib.context)
  (action
   (run
    %{test}
@@ -7329,7 +7314,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules cost_model_register_tile_overrides_swapped)
- (libraries base arrayjit.ir arrayjit.verdict arrayjit.autotune)
+ (libraries base arrayjit.ir arrayjit.verdict neural_nets_lib.context)
  (action
   (run
    %{test}
@@ -7354,8 +7339,7 @@
   ll_test
   cost_model_fixtures
   arrayjit.ir
-  arrayjit.autotune
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; Run by a rule (not a test stanza) so the backend and the model_peak_* envelope overrides are
 ; pinned on the command line: the C backends carry no advisory envelope constants, and pinning
@@ -7374,8 +7358,7 @@
   ll_test
   cost_model_fixtures
   tune_counts
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -7424,8 +7407,7 @@
   fresh_process
   ll_test
   cost_model_fixtures
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
@@ -7483,7 +7465,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7506,7 +7488,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   stdio))
 
 ; The CPU matmul family refutes its Grid shapes exactly when the configuration renders Grid loops
@@ -7526,8 +7508,7 @@
   arrayjit.verdict
   ll_test
   fresh_process
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7548,8 +7529,7 @@
   ll_test
   unix
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7571,7 +7551,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7593,7 +7573,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7611,8 +7591,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7631,7 +7610,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7650,7 +7629,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   pprint)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -7674,7 +7653,7 @@
   gc_witness
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7705,7 +7684,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7720,7 +7699,7 @@
   op_table_cases
   ll_test
   integer_rng_probe
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.builtins_cuda
   arrayjit.builtins_hip
@@ -7744,7 +7723,7 @@
  (libraries base stdio arrayjit.ir arrayjit.verdict))
 
 (test
- ; ocannl-backend: none -- links arrayjit.autotune (and so arrayjit.context) for two pure functions
+ ; ocannl-backend: none -- links neural_nets_lib.context for two pure functions
  ; of it, `Autotune.mma_format_triples` and `mma_tile_for_precisions_in_scope`; the CUDA tables under
  ; test are `Ir.Cuda_mma`, evaluated at synthetic compute capabilities. Nothing in that closure reads
  ; the backend key unless get_backend or Context.auto is called.
@@ -7752,7 +7731,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules cuda_mma_cutoffs)
- (libraries base stdio arrayjit.ir arrayjit.autotune arrayjit.verdict))
+ (libraries base stdio arrayjit.ir neural_nets_lib.context arrayjit.verdict))
 
 ; gh-ocannl-2284: the m16n8k8 per-statement uniform-f16 arm, forced on the attached CUDA device
 ; through Cuda_mma.with_resolution_ceiling, against the m16n8k16 arm and the serial rendering. The
@@ -7774,7 +7753,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7806,7 +7785,7 @@
     ->
     cuda_wmma_floor.real.ml)
    (-> cuda_wmma_floor.missing.ml))
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -7852,7 +7831,12 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules data_leaf_top_down_prec)
- (libraries base ocannl arrayjit.verdict arrayjit.context arrayjit.utils)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -7872,7 +7856,7 @@
   ocannl
   stdio
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict)
  (preprocess
@@ -7992,7 +7976,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ll_builders))
 
 (rule
@@ -8062,7 +8046,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules decoder_only_test)
- (libraries base ocannl arrayjit.context stdio)
+ (libraries base ocannl neural_nets_lib.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -8083,7 +8067,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8108,8 +8092,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8120,7 +8103,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules demo_models_smoke)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8144,7 +8133,7 @@
   mtime.clock.os
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   fresh_process
   arrayjit.verdict))
 
@@ -8188,7 +8177,7 @@
   stdio
   arrayjit.verdict
   interrupt_sweep
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8222,7 +8211,7 @@
   device_open_probe_common
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   (select
    device_open_probe_cuda.ml
    from
@@ -8262,7 +8251,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
-  (glob_files_rec ../../arrayjit/autotune/*.ml)
+  (glob_files_rec ../../context/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)
@@ -8298,7 +8287,7 @@
   unix
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8430,7 +8419,7 @@
  (package neural_nets_lib)
  (wrapped false)
  (modules doc_examples)
- (libraries base stdio ocannl arrayjit.context)
+ (libraries base stdio ocannl neural_nets_lib.context)
  ; Documentation may intentionally demonstrate shadowing and unused values.
  (flags :standard -w -a)
  (preprocess
@@ -8440,11 +8429,11 @@
  ; ocannl-backend: none -- invokes ocamlc on extracted API examples; it executes no backend.
  (name doc_examples_compile_control)
  (package neural_nets_lib)
- (deps %{lib:arrayjit.context:context.cmi})
+ (deps %{lib:neural_nets_lib.context:context.cmi})
  (modules doc_examples_compile_control)
  (libraries base stdio unix markdown_scan arrayjit.verdict fresh_process)
  (action
-  (run %{test} %{ocamlc} %{lib:arrayjit.context:context.cmi})))
+  (run %{test} %{ocamlc} %{lib:neural_nets_lib.context:context.cmi})))
 
 ; Selected Markdown examples are compiled with the real library and PPX. No snippet is run.
 
@@ -8479,7 +8468,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.autotune))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1092: per-format advisory MMA peaks, provenance, Metal scalar-ALU rule, config
 ; overrides, and live GPU dominant-kernel scoring for tensorized matmuls.
@@ -8504,8 +8493,7 @@
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune))
+  neural_nets_lib.context))
 
 (test
  (name dropout_mask_varies)
@@ -8514,7 +8502,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules dropout_mask_varies)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -8533,7 +8527,7 @@
   arrayjit.verdict
   gc_witness
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8559,7 +8553,7 @@
   arrayjit.verdict
   lineage_claims
   gc_witness
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -8605,7 +8599,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (test
  ; ocannl-backend: none -- compares the eager-key generator's output on source variants.
@@ -8651,7 +8645,7 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8715,7 +8709,7 @@
   ocannl_config
   (glob_files_rec ../../dune)
   (glob_files_rec ../../ocannl_config)
-  (glob_files_rec ../../arrayjit/autotune/*.ml)
+  (glob_files_rec ../../context/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   ; gh-ocannl-1652: the `copy_files#` copies of the GPU backends compiled against the vendor
   ; stubs. Their libraries declare the same tracing gates as the real ones, which this check
@@ -8820,7 +8814,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules epilogue_fusion_diagonal)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8863,8 +8863,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -8924,8 +8923,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9014,7 +9012,7 @@
   gc_witness
   interrupt_sweep
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   (select
    exit_graph_cuda.ml
    from
@@ -9095,7 +9093,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9116,7 +9114,7 @@
   arrayjit.utils
   test_utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9135,7 +9133,7 @@
   unix
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9175,7 +9173,7 @@
   base
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.verdict
   ll_test))
 
@@ -9193,8 +9191,7 @@
   base
   ll_test
   interrupt_sweep
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.verdict
   arrayjit.ir))
 
@@ -9212,7 +9209,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9237,8 +9234,7 @@
   ll_test
   interrupt_sweep
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9257,7 +9253,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9277,7 +9273,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  (target fixed_name_temporaries-plain.actual)
@@ -9362,8 +9358,7 @@
   ll_test
   bench_harness
   scripted_search
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -9407,8 +9402,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9452,13 +9446,11 @@
   ocannl
   stdio
   unix
-  arrayjit.memory_budget
+  neural_nets_lib.context
   arrayjit.verdict
   ll_test
   test_utils
-  arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9482,7 +9474,7 @@
   stdio
   arrayjit.verdict
   test_utils
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils))
 
@@ -9503,8 +9495,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9548,7 +9539,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9582,7 +9573,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9596,7 +9587,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules footprint_diagonal_einsum)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9617,7 +9614,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ll_builders
   arrayjit.utils)
  (preprocess
@@ -9630,7 +9627,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules for_print_test)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9768,7 +9765,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   neural_nets_lib.tensor)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -9805,7 +9802,7 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9894,7 +9891,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils))
 
 (test
@@ -9920,7 +9917,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9937,7 +9934,7 @@
   stdio
   arrayjit.verdict
   lineage_claims
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -9949,7 +9946,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules free_capture_basis)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context))
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context))
 
 (test
  ; Free nodes follow their consumers' precision (gh-ocannl-2028): structural claims, a double leg
@@ -9960,7 +9957,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules free_op_prec_follows_consumer)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -9978,7 +9975,7 @@
   test_utils
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10000,7 +9997,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10027,8 +10024,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10039,7 +10035,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules gate_layouts)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context arrayjit.ir)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  arrayjit.ir)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10055,7 +10057,7 @@
   ocannl
   tropical_routes
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; gh-ocannl-2977: opt-in process-per-arm CPU measurements. No timing run on the test aliases.
@@ -10070,7 +10072,7 @@
   ocannl
   stdio
   tropical_routes
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; gh-ocannl-734: the placement contract for a dynamic-gather table reaching optimize BEFORE cleanup
@@ -10156,7 +10158,7 @@
   ll_test
   bench_gebp
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10183,7 +10185,7 @@
  (libraries
   base
   stdio
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   arrayjit.verdict
@@ -10400,7 +10402,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules gpu_compile_programs)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10421,8 +10429,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10473,7 +10480,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -10497,8 +10504,7 @@
   arrayjit.verdict
   ll_test
   unix
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10521,7 +10527,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1295: the GPU packed path's own precision gate -- half and bf16 packs, fp8's
 ; storage/compute seam declining, 16-byte-aligned pack types -- each loop bitwise against its twin.
@@ -10541,7 +10547,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (test
  (name gpu_parallel_prefix)
@@ -10550,7 +10556,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules gpu_parallel_prefix)
- (libraries base stdio ocannl arrayjit.verdict ll_test arrayjit.context))
+ (libraries
+  base
+  stdio
+  ocannl
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context))
 
 ; gh-ocannl-2895: GPU-free test of the real-stall Metal opt-in guard shared by
 ; metal_gpu_hang_failure and metal_wait_bound_real_hang on a stand-in dispatch.
@@ -10584,7 +10596,7 @@
   ll_test
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10609,7 +10621,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10620,7 +10632,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules gpu_small_leading_axis)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context))
+ (libraries base ocannl arrayjit.verdict ll_test neural_nets_lib.context))
 
 (test
  (name gpu_twin_tiles)
@@ -10635,8 +10647,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10657,7 +10668,7 @@
   arrayjit.utils
   arrayjit.verdict
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10680,7 +10691,7 @@
   ll_test
   bench_gebp
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10795,7 +10806,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules half_ops)
- (libraries base ocannl stdio test_utils arrayjit.context)
+ (libraries base ocannl stdio test_utils neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10806,7 +10817,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules half_softmax)
- (libraries base ocannl stdio test_utils arrayjit.verdict arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  test_utils
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10872,7 +10889,7 @@
   arrayjit.verdict
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10891,7 +10908,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10910,7 +10927,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -10971,7 +10988,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -11010,7 +11027,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules hello_world_dim1x1)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11064,8 +11081,8 @@
   ocannl
   stdio
   arrayjit.ir
-  arrayjit.context
-  arrayjit.context_test
+  neural_nets_lib.context
+  neural_nets_lib.context_test
   arrayjit.verdict
   exact_sums
   ll_test
@@ -11094,7 +11111,7 @@
   test_utils
   ll_test
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -11116,7 +11133,7 @@
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   ll_test))
 
 (test
@@ -11126,7 +11143,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules hip_half_load)
- (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  ll_test
+  arrayjit.verdict
+  neural_nets_lib.context))
 
 (test
  (name hip_half_masked_gradient)
@@ -11135,7 +11158,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules hip_half_masked_gradient)
- (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  ll_test
+  arrayjit.verdict
+  neural_nets_lib.context))
 
 ; gh-ocannl-2532: HIP cost-model ranking rate selection across unified, discrete, mixed
 ; integrated+discrete, and non-RDNA device sets, plus live-HIP agreement against static_properties.
@@ -11147,7 +11176,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules hip_ranking_rates)
- (libraries base stdio arrayjit.ir arrayjit.context arrayjit.verdict))
+ (libraries base stdio arrayjit.ir neural_nets_lib.context arrayjit.verdict))
 
 ; gh-ocannl-533: the HIP scratch pre-validator. Gated behind `slow`: meaningful only on HIP, and it
 ; deliberately compiles a kernel with a ~128 KiB per-work-item stack frame. `no-infer` keeps the
@@ -11156,7 +11185,7 @@
 (executable
  (name hip_scratch_budget)
  (modules hip_scratch_budget)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11191,9 +11220,9 @@
   arrayjit.verdict
   test_utils
   scripted_search
+  ll_test
   arrayjit.ll_builders
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11280,7 +11309,7 @@
   stdio
   arrayjit.verdict
   lineage_claims
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11299,7 +11328,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -11311,7 +11340,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules hosted_constant_fill)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context)
+ (libraries base ocannl arrayjit.verdict ll_test neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11357,7 +11386,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules init_prec_follows_param)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11376,7 +11405,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11389,7 +11418,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules inline_flip_tune)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11416,12 +11451,11 @@
   unix
   fresh_process
   ll_test
-  arrayjit.context_test
+  neural_nets_lib.context_test
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11451,7 +11485,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -11463,7 +11497,13 @@
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context))
 
 ;; gh-ocannl-2081: a Max/Min reduction's neutral element, at each integer precision.
 
@@ -11481,7 +11521,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11502,7 +11542,7 @@
   integer_power_cases
   unix
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ;; gh-ocannl-1957: an interval fold reads an operator at a promoted precision as C computes it.
 
@@ -11513,7 +11553,13 @@
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11526,7 +11572,13 @@
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context))
 
 ; gh-ocannl-2721: Ll_test.interpret's Get_dynamic reading, pinned to the configured backend.
 
@@ -11558,8 +11610,7 @@
   test_utils
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune))
+  neural_nets_lib.context))
 
 (test
  (name interrupt_sweep_coverage)
@@ -11587,7 +11638,7 @@
   bench_harness
   ll_test
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; gh-ocannl-1442: the issue-rate calibration behind tools/calibrate_issue_rate.exe -- the fit's
@@ -11606,8 +11657,7 @@
   ocannl
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; The kprof cell's in-step/isolated join, flags, refusals and repeatability table (gh-ocannl-1347).
@@ -11682,7 +11732,8 @@
   ocannl_config
   (sandbox always)
   label_dispatch_scan.ml
-  (source_tree ../../arrayjit/lib))
+  (source_tree ../../arrayjit/lib)
+  (source_tree ../../context))
  (action
   (with-stdout-to
    %{target}
@@ -11772,7 +11823,7 @@
   arrayjit.verdict
   lineage_claims
   gc_witness
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -11821,7 +11872,7 @@
   fresh_process
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-2412: static twin of debug_check_lane_bounds -- refuses Mod (_, K) lane operands with
 ; fixed integer K > Ops.vec_unop_lanes of the rendered precision before rendering, on every backend
@@ -11841,7 +11892,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils))
 
@@ -11857,7 +11908,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.autotune
+  neural_nets_lib.context
   ll_test
   arrayjit.ir
   arrayjit.utils)
@@ -11877,8 +11928,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -11912,7 +11962,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules layer_norm_1d)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -11923,7 +11973,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules layer_norm_divided_mean)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -11940,7 +11990,7 @@
   stdio
   arrayjit.verdict
   neural_nets_lib.tensor
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11955,8 +12005,7 @@
   base
   ocannl
   stdio
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   arrayjit.verdict
@@ -11972,7 +12021,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules layer_norm_test)
- (libraries base ocannl arrayjit.context stdio)
+ (libraries base ocannl neural_nets_lib.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -11986,14 +12035,13 @@
   base
   ocannl
   unix
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.verdict
   stderr_capture
   test_utils
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
   stdio))
 
 ; gh-ocannl-1253: every hardware_limits field has a cache-identity class; the cache key hashes the
@@ -12021,7 +12069,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
-  (glob_files_rec ../../arrayjit/autotune/*.ml)
+  (glob_files_rec ../../context/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)
@@ -12061,7 +12109,7 @@
   stdio
   arrayjit.verdict
   lineage_claims
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -12083,7 +12131,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -12103,7 +12151,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12125,7 +12173,7 @@
   unix
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -12148,7 +12196,7 @@
   stdio
   arrayjit.verdict
   lineage_claims
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -12225,7 +12273,7 @@
  (libraries
   base
   stdio
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   arrayjit.verdict
@@ -12309,7 +12357,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -12328,14 +12376,14 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
 (executable
  (name log_index_width)
  (modules log_index_width)
- (libraries base ocannl arrayjit.context)
+ (libraries base ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12448,7 +12496,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules lowered_nest_order)
- (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  ll_test
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12461,7 +12515,12 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules lowered_nests_unfold_rank)
- (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+ (libraries
+  base
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.ll_builders
+  arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- pure Markdown link controls.
@@ -12522,6 +12581,7 @@
  (deps
   ocannl_config
   (glob_files ../../arrayjit/lib/*.ml)
+  (glob_files ../../context/*.ml)
   (glob_files ../../lib/*.ml)
   (glob_files ../../tensor/*.ml)
   ../../tools/affected-tests.sh
@@ -12536,7 +12596,7 @@
   stdio
   ppxlib
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   test_scan
   test_utils
   config_reads
@@ -12561,8 +12621,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12573,7 +12632,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules materialize_after_compile)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12597,8 +12662,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here)))
 
@@ -12672,10 +12736,9 @@
   ocannl
   stdio
   unix
-  arrayjit.memory_budget
+  neural_nets_lib.context
   arrayjit.verdict
-  arrayjit.utils
-  arrayjit.context)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12709,7 +12772,7 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12724,7 +12787,7 @@
   base
   stdio
   unix
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.verdict
   ll_test
@@ -12742,7 +12805,7 @@
  (libraries
   arrayjit.builtins_cc
   integer_rng_probe
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.builtins_metal
   arrayjit.verdict
@@ -12800,8 +12863,7 @@
    from
    (metal arrayjit.verdict -> metal_gpu_core_count.real.ml)
    (-> metal_gpu_core_count.missing.ml))
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; gh-ocannl-2083, gh-ocannl-2895: a command buffer the GPU fails raises, with Metal's text.
@@ -12825,7 +12887,7 @@
   gpu_recovery
   arrayjit.verdict
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12867,8 +12929,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (action
   (setenv
    OCANNL_CC_VECTOR_BYTES
@@ -12889,7 +12950,12 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules metal_reap_failure)
- (libraries base arrayjit.context arrayjit.ir arrayjit.verdict ll_test))
+ (libraries
+  base
+  neural_nets_lib.context
+  arrayjit.ir
+  arrayjit.verdict
+  ll_test))
 
 ; gh-ocannl-1594: routine logs reach the stream log by the sync after the routine, exactly once, and
 ; a logging Metal routine does not crash the host. Its own log-file stem, cleaned on startup, so the
@@ -12906,7 +12972,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  (target metal_routine_log_delivery.actual)
@@ -12957,7 +13023,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -12986,8 +13052,7 @@
   mtime
   mtime.clock.os
   arrayjit.verdict
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13016,7 +13081,7 @@
  (package neural_nets_lib)
  (public_name neural_nets_lib.micrograd_demo_logging)
  (modules micrograd_demo_logging)
- (libraries ocannl base arrayjit.utils arrayjit.context)
+ (libraries ocannl base arrayjit.utils neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13044,7 +13109,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  (target minted_name_labels-plain.actual)
@@ -13116,7 +13181,7 @@
   arrayjit.utils
   test_utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13131,7 +13196,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules mixed_prec_twin_shape)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13153,8 +13224,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13169,13 +13239,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules mma_format_arm_tables)
- (libraries
-  base
-  stdio
-  arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune
-  arrayjit.verdict))
+ (libraries base stdio arrayjit.ir neural_nets_lib.context arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- pure descriptor/policy judgment; no device or configuration lookup.
@@ -13203,7 +13267,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13217,12 +13281,11 @@
  (libraries
   base
   ocannl
-  arrayjit.autotune
+  neural_nets_lib.context
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.utils
-  arrayjit.context)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13233,7 +13296,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules mobile_cnn_width)
- (libraries base ocannl arrayjit.verdict arrayjit.context stdio test_utils)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  stdio
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13252,13 +13321,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules model_coalesced_admission)
- (libraries
-  base
-  stdio
-  ocannl
-  arrayjit.verdict
-  arrayjit.autotune
-  arrayjit.context)
+ (libraries base stdio ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -13269,13 +13332,7 @@
 (executable
  (name model_default_fallback)
  (modules model_default_fallback)
- (libraries
-  base
-  ocannl
-  stdio
-  arrayjit.verdict
-  arrayjit.context
-  arrayjit.autotune)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13310,13 +13367,7 @@
 (executable
  (name model_default_placements)
  (modules model_default_placements)
- (libraries
-  base
-  ocannl
-  stdio
-  arrayjit.verdict
-  arrayjit.context
-  arrayjit.autotune)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13366,8 +13417,7 @@
   ll_test
   cost_model_fixtures
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -13395,8 +13445,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13406,7 +13455,12 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules multidev_main_domain)
- (libraries base arrayjit.context arrayjit.utils arrayjit.verdict ll_test))
+ (libraries
+  base
+  neural_nets_lib.context
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test))
 
 ; Generate both ll files and actual files in one rule using no-infer
 
@@ -13456,7 +13510,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   ll_test
   exact_sums)
  (preprocess
@@ -13478,7 +13532,7 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13507,7 +13561,7 @@
   ll_test
   test_utils
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   autotune_fixtures)
  (preprocess
   (pps ppx_ocannl)))
@@ -13567,7 +13621,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   autotune_fixtures
   test_utils)
  (preprocess
@@ -13592,8 +13646,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   autotune_fixtures
   test_utils)
  (preprocess
@@ -13616,7 +13669,7 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13639,8 +13692,7 @@
  (libraries
   base
   ocannl
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   arrayjit.verdict
   ll_test
@@ -13662,7 +13714,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13690,12 +13742,11 @@
   base
   ocannl
   stdio
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.verdict
   ll_test
   test_utils
-  arrayjit.utils
-  arrayjit.context)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13715,7 +13766,7 @@
   ll_test
   unix
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -13741,7 +13792,7 @@
   arrayjit.verdict
   ll_test
   test_utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (test
  ; ocannl-backend: none -- links arrayjit.ir alone; host-side Ndarray reads, no device.
@@ -13772,7 +13823,12 @@
    --ocannl_limit_constant_fill_size=16
    --ocannl_default_prec=single))
  (modules ndarray_prec)
- (libraries base ocannl arrayjit.verdict arrayjit.context arrayjit.utils)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -13809,8 +13865,7 @@
   stdio
   arrayjit.verdict
   lineage_claims
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -13862,7 +13917,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -13879,7 +13934,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -13896,7 +13951,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils)
  (preprocess
@@ -13969,7 +14024,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -13981,7 +14036,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules one_element_reshape)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14003,7 +14058,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   ll_test
   test_utils)
  (preprocess
@@ -14026,7 +14081,7 @@
   arrayjit.ir
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   ll_test))
 
 ; gh-ocannl-483: the online-softmax attention rewrite -- executed parity of the rewritten model
@@ -14048,7 +14103,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   pprint
   test_utils)
  (preprocess
@@ -14071,7 +14126,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -14123,7 +14178,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14189,7 +14244,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules op_binary_names)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -14199,7 +14260,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules op_classification_constraints)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -14209,7 +14276,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules op_initializer_heads)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -14227,7 +14294,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14237,7 +14304,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules op_neg_initializer)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -14283,7 +14350,7 @@
   arrayjit.verdict
   gc_witness
   stderr_capture
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -14321,7 +14388,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1579, narrowed by gh-ocannl-2846: every value arrayjit/lib/tnode.mli exports that
 ; creates a node carries the frontend_unrecorded alert, which tensor/dune compiles as an error, so
@@ -14483,7 +14550,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   test_utils))
 
 (test
@@ -14515,7 +14582,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   printbox
   printbox-text)
@@ -14602,7 +14669,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules overlapping_window_grads)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14615,7 +14682,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules packed_draw_known_blocks)
- (libraries base ocannl arrayjit.context arrayjit.ir arrayjit.verdict))
+ (libraries base ocannl neural_nets_lib.context arrayjit.ir arrayjit.verdict))
 
 ; gh-ocannl-2735: the Packed_struct gate's vec_typ_of_prec probe declines on a dialect refusal
 ; (Invalid_argument, Utils.User_error) and lets any other exception propagate out of the render.
@@ -14659,8 +14726,7 @@
   scripted_search
   ll_test
   tune_counts
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14679,7 +14745,7 @@
   base
   ocannl
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   ll_test
   exact_sums
   stdio)
@@ -14695,7 +14761,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules padded_window_margin_writes)
- (libraries base ocannl arrayjit.verdict arrayjit.context ll_test exact_sums)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  ll_test
+  exact_sums)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14712,8 +14784,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14732,7 +14803,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules peel_census)
- (libraries base ocannl stdio ll_test arrayjit.verdict arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  ll_test
+  arrayjit.verdict
+  neural_nets_lib.context))
 
 (test
  (name peel_dead_level)
@@ -14760,7 +14837,7 @@
   gc_witness
   arrayjit.ir
   neural_nets_lib.tensor
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; persistence_chunked_padding pins bounded 1 MiB chunked alignment padding in Persistence.save
 ; (both header space padding and inter-payload zero padding) over gaps larger than the chunk size.
@@ -14779,7 +14856,7 @@
   gc_witness
   arrayjit.ir
   neural_nets_lib.tensor
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; persistence_header_bound pins gh-ocannl-2654 and gh-ocannl-2682: a checkpoint header is bounded
 ; by the file it sits in on read, and by the 4-byte signed length field's 2^31 - 1 limit on write;
@@ -14798,7 +14875,7 @@
   arrayjit.utils
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_string)))
 
@@ -14821,7 +14898,7 @@
   arrayjit.utils
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; persistent_state pins gh-ocannl-793 on a plain %cd accumulator: an =: whose right-hand side names
 ; its lhs persists across runs with no materialization call, and forcing it virtual is refused with
@@ -14838,7 +14915,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils)
  (preprocess
@@ -14858,7 +14935,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14880,7 +14957,7 @@
   arrayjit.verdict
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   ll_test
   placement_policy_check)
  (preprocess
@@ -14900,9 +14977,8 @@
   unix
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14948,8 +15024,7 @@
   arrayjit.verdict
   test_utils
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14965,9 +15040,8 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.utils
-  arrayjit.autotune)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15061,7 +15135,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules precision_policy_parity)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15083,7 +15163,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   pprint)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -15130,7 +15210,7 @@
   pprint
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -15224,7 +15304,7 @@
   pprint
   ll_test
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils)
  (preprocess
@@ -15243,7 +15323,7 @@
   stdio
   printbox-text
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils)
  (preprocess
@@ -15274,8 +15354,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -15336,8 +15415,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -15463,7 +15541,7 @@
   ll_test
   bounded_run
   arrayjit.verdict
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1015: every file naming one of the virtualizer's rejection codes, the checklist a change
 ; to pipeline order reads -- whether a code can fire is decided by the passes ahead of its raise
@@ -15527,8 +15605,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15548,8 +15625,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15584,13 +15660,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules quotient_broadcast_grads)
- (libraries ocannl arrayjit.context arrayjit.verdict))
+ (libraries ocannl neural_nets_lib.context arrayjit.verdict))
 
 ; gh-ocannl-2832: every registered ranking-score override refuses a malformed value with exit 64
 ; and its key name in a fresh process, before any device is opened.
 
 (test
- ; ocannl-backend: none -- links arrayjit.autotune for Autotune.ranking_config_refusal and
+ ; ocannl-backend: none -- links neural_nets_lib.context for Autotune.ranking_config_refusal and
  ; ranking_override_keys, and runs calibration tools only through malformed-override exit-64
  ; refusals before any device is opened.
  (name ranking_config_refusal)
@@ -15608,7 +15684,7 @@
   stdio
   unix
   arrayjit.utils
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.verdict
   fresh_process))
 
@@ -15626,7 +15702,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15731,7 +15807,7 @@
   arrayjit.verdict
   lineage_claims
   gc_witness
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15747,7 +15823,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -15775,7 +15851,7 @@
   test_utils
   ll_test
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15826,7 +15902,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15837,7 +15913,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules reduction_inline_guard)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.ir arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.ir
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15862,8 +15944,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -15874,7 +15955,12 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules reflect_projection_offsets)
- (libraries base ocannl arrayjit.verdict arrayjit.utils arrayjit.context)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  arrayjit.utils
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16194,7 +16280,7 @@
   stdio
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.verdict
   ll_test))
 
@@ -16255,7 +16341,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -16274,7 +16360,7 @@
   arrayjit.verdict
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16285,7 +16371,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules resnet_block)
- (libraries base ocannl arrayjit.verdict arrayjit.context test_utils)
+ (libraries base ocannl arrayjit.verdict neural_nets_lib.context test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16329,7 +16415,7 @@
   arrayjit.utils
   arrayjit.verdict
   test_utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16343,7 +16429,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules resource_fault_injection_domains)
- (libraries base ocannl stdio arrayjit.verdict test_utils arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  test_utils
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16420,7 +16512,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules rev_sides_padded_target)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16434,7 +16532,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules rev_sides_width1_store)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context)
+ (libraries base ocannl arrayjit.verdict ll_test neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16468,7 +16566,7 @@
   fresh_process
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   neural_nets_lib.tensor)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -16490,7 +16588,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -16511,7 +16609,7 @@
   arrayjit.verdict
   ll_test
   test_utils
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils))
 
 (test
@@ -16520,7 +16618,13 @@
  (deps ocannl_config)
  ; ocannl-backend: cc -- root ledger host retention, explicitly Context.cpu
  (modules root_ledger)
- (libraries base ocannl stdio arrayjit.verdict gc_witness arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  gc_witness
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16537,7 +16641,7 @@
   stdio
   arrayjit.verdict
   neural_nets_lib.tensor
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -16567,7 +16671,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (test
  (name routine_artifact_paths)
@@ -16587,7 +16691,7 @@
   fresh_process
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16605,7 +16709,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  (target routine_log_dropped_notice.actual)
@@ -16660,7 +16764,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils))
 
 (rule
@@ -16710,7 +16814,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils))
 
 (rule
@@ -16758,7 +16862,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -16808,7 +16912,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  (target routine_log_source_lines.actual)
@@ -16856,7 +16960,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (rule
  (target routine_log_stream_files.actual)
@@ -16907,7 +17011,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -16946,7 +17050,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   test_utils)
  (preprocess
@@ -17046,7 +17150,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -17144,7 +17248,7 @@
  (deps ocannl_config)
  (libraries
   arrayjit.builtins_cc
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.verdict
   integer_power_cases
@@ -17158,7 +17262,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules sat01_gradient_endpoints)
- (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (libraries base ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17169,7 +17273,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules scalar_rmw_accumulation)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17185,7 +17289,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils))
 
 (library
@@ -17194,7 +17298,7 @@
  (package neural_nets_lib)
  (modules scan_case_mirror tuner_stub)
  (modules_without_implementation tuner_stub)
- (libraries arrayjit.ir arrayjit.context arrayjit.autotune))
+ (libraries arrayjit.ir neural_nets_lib.context))
 
 (test
  ; gh-ocannl-1134: a Scan_loop nest is a companion of the GPU sketch sharing its kernel.
@@ -17211,8 +17315,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -17236,7 +17339,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   pprint
   test_utils))
@@ -17256,8 +17359,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17278,8 +17380,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17347,10 +17448,9 @@
   arrayjit.verdict
   test_utils
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   schedule_cache_cuda
   schedule_cache_hip
-  arrayjit.autotune
   ctypes
   ctypes.foreign
   sexplib
@@ -17432,7 +17532,7 @@
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here)))
 
@@ -17453,8 +17553,7 @@
   ll_test
   scripted_search
   tune_counts
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17501,8 +17600,7 @@
   arrayjit.verdict
   scripted_search
   test_utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils)
  (preprocess
@@ -17544,8 +17642,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils)
  (preprocess
@@ -17568,8 +17665,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17602,8 +17698,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17633,8 +17728,7 @@
   ll_test
   tune_counts
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17679,7 +17773,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17692,7 +17786,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules schedule_entry_scope_purity)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.autotune)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17713,8 +17813,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17732,9 +17831,8 @@
   arrayjit.verdict
   test_utils
   ll_test
-  arrayjit.context
-  arrayjit.utils
-  arrayjit.autotune)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17760,8 +17858,7 @@
   ll_test
   bench_checksum
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17785,8 +17882,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17816,7 +17912,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17848,7 +17944,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17867,7 +17963,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17889,8 +17985,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17928,7 +18023,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules schedule_partition)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17947,8 +18048,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -17964,8 +18064,7 @@
  (libraries
   base
   ll_test
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.verdict
   arrayjit.ir)
  (action
@@ -18031,7 +18130,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18044,7 +18143,12 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules schedule_result_refusal_order)
- (libraries base ll_test arrayjit.autotune arrayjit.verdict arrayjit.ir))
+ (libraries
+  base
+  ll_test
+  neural_nets_lib.context
+  arrayjit.verdict
+  arrayjit.ir))
 
 (test
  (name schedule_smem_matmul)
@@ -18061,7 +18165,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18080,7 +18184,7 @@
   ll_test
   unix
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -18100,8 +18204,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18122,7 +18225,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18156,8 +18259,7 @@
   test_utils
   fresh_process
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18257,7 +18359,7 @@
   arrayjit.verdict
   bench_out
   gc_witness
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18297,7 +18399,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules scheme_strided_residual)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18334,7 +18442,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-681: the scope-target contract -- a Local_scope over a materialized node is rejected by
 ; LL.optimize, not normalized to a plain Get. Picks its backend from the environment for the two
@@ -18382,13 +18490,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules seeded_candidates)
- (libraries
-  base
-  ocannl
-  stdio
-  arrayjit.verdict
-  arrayjit.context
-  arrayjit.autotune)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -18414,8 +18516,7 @@
   ll_test
   fresh_process
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18433,8 +18534,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; gh-ocannl-1405, gh-ocannl-2195, gh-ocannl-2362: the untuned CUDA/HIP default seeds narrow-storage
@@ -18458,8 +18558,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18472,13 +18571,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules seeded_params_capabilities)
- (libraries
-  base
-  ocannl
-  stdio
-  arrayjit.verdict
-  arrayjit.context
-  arrayjit.autotune)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18501,9 +18594,8 @@
   unix
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18524,8 +18616,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18546,8 +18637,7 @@
   stderr_capture
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl))
@@ -18569,7 +18659,7 @@
   arrayjit.verdict
   test_utils
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -18583,7 +18673,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules self_concat)
- (libraries base ocannl arrayjit.verdict ll_test ir_walkers arrayjit.context)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  ll_test
+  ir_walkers
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18594,7 +18690,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules self_contraction_occurs)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18629,7 +18725,7 @@
   ocannl
   neural_nets_lib.einsum_parser
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18667,7 +18763,7 @@
   arrayjit.verdict
   gc_witness
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18698,7 +18794,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18729,7 +18825,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -18747,7 +18843,7 @@
  (locks /ocannl_training_test)
  (deps ocannl_config)
  (modules sgd_variants)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18791,8 +18887,10 @@
   %{lib:arrayjit.utils:utils__Datatypes.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   %{lib:arrayjit.ir:ir.cmi}
-  %{lib:arrayjit.context:context.cmi}
-  %{lib:arrayjit.context:context__.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
+  %{lib:neural_nets_lib.context:context.cmi}
+  %{lib:arrayjit.backends:backends.cmi}
+  %{lib:arrayjit.backends:backends__.cmi}
   %{dep:../../tensor/row.pp.ml}
   %{dep:../../tensor/shape.pp.ml}
   %{dep:../../tensor/tensor.pp.ml}
@@ -18817,7 +18915,8 @@
    ; Under -p neural_nets_lib the local IR glob is empty and %{lib:...} locates installed IR.
    ../../arrayjit/lib/.ir.objs/byte/ir.cmi
    %{lib:arrayjit.ir:ir.cmi}
-   %{lib:arrayjit.context:context.cmi}
+   %{lib:arrayjit.backends:backends.cmi}
+   %{lib:neural_nets_lib.context:context.cmi}
    %{lib:base:base.cmi})))
 
 ;; gh-ocannl-2181: a seeded sweep of small tensor-expression DAGs through shape inference, judged
@@ -18831,7 +18930,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules shape_program_sweep)
- (libraries base ocannl stdio unix arrayjit.verdict arrayjit.context))
+ (libraries base ocannl stdio unix arrayjit.verdict neural_nets_lib.context))
 
 ; The listing's claims follow the current known cases so fixes need no second golden.
 
@@ -18892,7 +18991,7 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18914,7 +19013,7 @@
   stdio
   arrayjit.verdict
   lineage_claims
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -18935,7 +19034,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19025,7 +19124,7 @@
   test_utils
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -19049,7 +19148,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19066,7 +19165,7 @@
   stdio
   arrayjit.verdict
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils
   placement_policy_check)
  (preprocess
@@ -19113,7 +19212,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context))
+  neural_nets_lib.context))
 
 (test
  (name simplify_rng_operands)
@@ -19153,8 +19252,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19176,8 +19274,7 @@
   ll_test
   cost_model_fixtures
   scripted_search
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19194,8 +19291,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19252,7 +19348,7 @@
   arrayjit.ir
   arrayjit.ll_builders
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   ll_test))
 
 (test
@@ -19262,7 +19358,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules slice_materialization_order)
- (libraries base ocannl arrayjit.verdict ll_test arrayjit.context))
+ (libraries base ocannl arrayjit.verdict ll_test neural_nets_lib.context))
 
 (test
  (name slice_virtual_parent)
@@ -19271,7 +19367,12 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules slice_virtual_parent)
- (libraries base ocannl arrayjit.verdict arrayjit.context arrayjit.utils)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -19329,7 +19430,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules small_literal_tensor)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19392,7 +19493,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules spec_source_refusals)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -19410,7 +19511,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -19434,8 +19535,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -19471,7 +19571,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -19496,8 +19596,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -19516,8 +19615,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -19536,7 +19634,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-2193: test stanzas stay in order of test name below this file's marker comment, and
 ; every aggregate alias lists its members in order, so two branches that each add a test meet only
@@ -19580,7 +19678,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules static_properties_contract)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context))
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context))
 
 ; gh-ocannl-1296: the shared stderr capture and autotune-progress reader, including the path out of
 ; a capture whose function raised.
@@ -19617,7 +19715,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19632,7 +19730,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules stretch_resolution)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19659,8 +19763,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19681,8 +19784,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20148,7 +20250,7 @@
   ll_test
   ir_walkers
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20169,7 +20271,7 @@
   arrayjit.verdict
   ll_test
   ir_walkers
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20187,9 +20289,8 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
-  arrayjit.utils
-  arrayjit.autotune)
+  neural_nets_lib.context
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20255,7 +20356,7 @@
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
   %{lib:arrayjit.ir:ir.cmi}
-  %{lib:arrayjit.ir:ir__Assignments.cmi}
+  %{lib:neural_nets_lib.context:assignments.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}
   %{lib:arrayjit.ir:ir__Tnode.cmi}
   %{lib:arrayjit.utils:utils.cmi}
@@ -20267,7 +20368,8 @@
    %{test}
    %{ocamlc}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
-   %{lib:arrayjit.ir:ir__Assignments.cmi}
+   %{lib:arrayjit.ir:ir.cmi}
+   %{lib:neural_nets_lib.context:assignments.cmi}
    %{lib:arrayjit.utils:utils.cmi}
    %{lib:base:base.cmi})))
 
@@ -20283,13 +20385,28 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ (name test_backend_selection)
+ (package neural_nets_lib)
+ (modules test_backend_selection)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.utils
+  arrayjit.verdict))
+
+(test
  (name test_block_tensor)
  (package neural_nets_lib)
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_block_tensor)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20308,7 +20425,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20325,9 +20442,52 @@
   stdio
   arrayjit.utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2868: execute emitted cc kernels compiled with -U__FLT16_MAX__ so HAS_NATIVE_FLOAT16 is
+; 0 and HALF_T is uint16_t. cc_backend_compiler_command and cc_backend_probe_cache are
+; process-lifetime settings, so the dune rule passes them on the command line.
+
+(executable
+ (name test_cc_emulated_half)
+ (modules test_cc_emulated_half)
+ (libraries
+  neural_nets_lib.context
+  neural_nets_lib.context_test
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.verdict
+  base
+  stdio))
+
+(rule
+ ; ocannl-backend: cc -- drives Context.cpu () under -U__FLT16_MAX__ to execute emitted cc kernels
+ ; on the emulated uint16_t half path.
+ (target test_cc_emulated_half.actual)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{dep:test_cc_emulated_half.exe}
+    --ocannl_backend=cc
+    --ocannl_fp_contract=false
+    --ocannl_cc_backend_fp_contract=off
+    --ocannl_cc_fp16_arithmetic=auto
+    --ocannl_cc_backend_probe_cache=false
+    "--ocannl_cc_backend_compiler_command=%{ocaml-config:c_compiler} -U__FLT16_MAX__"))))
+
+(rule
+ (alias runtest-test_cc_emulated_half)
+ (package neural_nets_lib)
+ (action
+  (diff test_cc_emulated_half.expected test_cc_emulated_half.actual)))
 
 (test
  (name test_compose_logic)
@@ -20336,7 +20496,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_compose_logic)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20347,7 +20507,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_composite_param_init)
- (libraries base ocannl arrayjit.context)
+ (libraries base ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20369,7 +20529,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_concat_graph)
- (libraries base ocannl stdio arrayjit.context arrayjit.verdict)
+ (libraries base ocannl stdio neural_nets_lib.context arrayjit.verdict)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20380,7 +20540,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_concat_ppx)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20408,15 +20568,15 @@
   (alias runtest-env_spelling_gate)
   ocannl_config
   ../../docs/agent-notes/build-and-test.md
-  ../../arrayjit/autotune/dune
+  ../../context/dune
   ../../arrayjit/lib/dune
   ../../tensor/dune
   ../../lib/dune
-  (glob_files ../../arrayjit/autotune/*.mli)
+  (glob_files ../../context/*.mli)
   (glob_files ../../arrayjit/lib/*.mli)
   (glob_files ../../tensor/*.mli)
   (glob_files ../../lib/*.mli)
-  (glob_files_rec ../../arrayjit/autotune/*.ml)
+  (glob_files_rec ../../context/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)
@@ -20465,6 +20625,23 @@
    test_config_consistency_drifted.actual)))
 
 (test
+ ; ocannl-lifecycle: test_context_test_census -- pins context census balance for neural_nets_lib.context_test.
+ (name test_context_test_census)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules test_context_test_census)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.ll_builders
+  neural_nets_lib.context_test
+  arrayjit.verdict))
+
+(test
  ; ocannl-backend: none -- parses fabricated topology strings and decides pool uniformity on them.
  ; It IS ambient-sensitive, to OCANNL_TOOL_TEST_RESTRICT_MASK, which it declares below.
  (name test_cpu_topology)
@@ -20497,7 +20674,7 @@
    from
    (cudajit.cuda arrayjit.verdict -> test_cuda_pool_offset.real.ml)
    (-> test_cuda_pool_offset.missing.ml))
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20508,7 +20685,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_default_init_std)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20519,7 +20702,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_einsum3)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20536,7 +20719,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -20547,7 +20730,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules test_extend_dsls)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20558,7 +20741,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_fma_logic)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20575,7 +20758,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20586,7 +20769,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_fp8_roundtrip)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20597,9 +20780,41 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_gelu)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-1446 / gh-ocannl-2561: HIP's driver initialization (forced by a direct
+; Impl.hip_to_code call) and concurrent cold metadata discovery (timing_identity vs
+; align_timing_queue) under the device-init deadline. The test re-runs its own executable as the
+; child it observes.
+
+(test
+ (name test_hip_driver_init_deadline)
+ (package neural_nets_lib)
+ (modules test_hip_driver_init_deadline hip_driver_init_deadline_claims)
+ (deps
+  ocannl_config
+  test_hip_driver_init_deadline.expected
+  (env_var OCANNL_BACKEND))
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.utils
+  arrayjit.verdict
+  (select
+   test_hip_driver_init_deadline.ml
+   from
+   (hipjit.hip
+    hipjit.hiprtc
+    arrayjit.hip_backend
+    arrayjit.ir
+    neural_nets_lib.context
+    ctypes.foreign
+    ->
+    test_hip_driver_init_deadline.real.ml)
+   (-> test_hip_driver_init_deadline.missing.ml))))
 
 (test
  (name test_ident_blacklist)
@@ -20615,7 +20830,7 @@
   arrayjit.verdict
   arrayjit.utils
   test_utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20633,7 +20848,7 @@
 (executable
  (name test_log_stmt_format)
  (modules test_log_stmt_format)
- (libraries base ocannl arrayjit.context)
+ (libraries base ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20692,7 +20907,7 @@
     ->
     test_metal_guarded_gather_codegen.real.ml)
    (-> test_metal_guarded_gather_codegen.missing.ml))
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20712,7 +20927,7 @@
    from
    (metal arrayjit.verdict -> test_metal_pool_bindings.real.ml)
    (-> test_metal_pool_bindings.missing.ml))
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20734,7 +20949,7 @@
    from
    (metal test_utils arrayjit.verdict -> test_metal_pool_slot_width.real.ml)
    (-> test_metal_pool_slot_width.missing.ml))
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20753,7 +20968,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20772,7 +20987,7 @@
   ll_test
   test_utils
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20783,7 +20998,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_param_shape_error)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20819,7 +21034,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_random_histograms)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20841,7 +21056,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_safetensors)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20858,7 +21073,7 @@
   stdio
   arrayjit.verdict
   arrayjit.ll_builders
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -20884,7 +21099,7 @@
   gc_witness
   arrayjit.ir
   neural_nets_lib.tensor
-  arrayjit.context
+  neural_nets_lib.context
   unix)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -20918,7 +21133,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_threefry_precision)
- (libraries base ocannl arrayjit.utils arrayjit.context)
+ (libraries base ocannl arrayjit.utils neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20928,7 +21143,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules test_tnode_namespaces)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20939,7 +21154,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_uniform1)
- (libraries base ocannl arrayjit.verdict arrayjit.ir arrayjit.context stdio)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  arrayjit.ir
+  neural_nets_lib.context
+  stdio)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20963,7 +21184,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_uniform_odd_sizes)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -20974,7 +21195,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_uniform_vec_prec)
- (libraries base ocannl stdio arrayjit.context)
+ (libraries base ocannl stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21001,7 +21222,7 @@
   test_utils
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21109,7 +21330,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_vec_simple)
- (libraries base ocannl arrayjit.context stdio)
+ (libraries base ocannl neural_nets_lib.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21179,7 +21400,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_where_precision)
- (libraries base ocannl arrayjit.context)
+ (libraries base ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21190,7 +21411,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_where_simple)
- (libraries ocannl base stdio arrayjit.context)
+ (libraries ocannl base stdio neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -21212,7 +21433,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   unix)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -21240,7 +21461,7 @@
   ll_test
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21321,7 +21542,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules threefry4x32_demo)
- (libraries base ocannl arrayjit.verdict arrayjit.context stdio)
+ (libraries base ocannl arrayjit.verdict neural_nets_lib.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21339,7 +21560,7 @@
   ll_test
   arrayjit.ir
   arrayjit.ll_builders
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils))
 
 ; gh-ocannl-1457: a tensorized matmul's Tile_mma scalar fallback under a contraction-off compile is
@@ -21361,8 +21582,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21376,15 +21596,14 @@
  (libraries
   base
   ocannl
-  arrayjit.autotune
+  neural_nets_lib.context
   stdio
   unix
   arrayjit.verdict
   test_utils
   ll_test
   stderr_capture
-  arrayjit.utils
-  arrayjit.context)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21407,7 +21626,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21445,14 +21664,13 @@
  (libraries
   base
   ocannl
-  arrayjit.autotune
+  neural_nets_lib.context
   stdio
   unix
   arrayjit.verdict
   test_utils
   ll_test
-  arrayjit.utils
-  arrayjit.context)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21475,8 +21693,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21496,7 +21713,7 @@
   ocannl
   test_utils
   arrayjit.verdict
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir))
 
 (test
@@ -21533,7 +21750,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules to_dag_shared_branch)
- (libraries base ocannl arrayjit.context arrayjit.verdict printbox)
+ (libraries base ocannl neural_nets_lib.context arrayjit.verdict printbox)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -21544,7 +21761,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules to_routine_embedded_init)
- (libraries base ocannl arrayjit.context)
+ (libraries base ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21597,7 +21814,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules top_down_prec)
- (libraries base ocannl arrayjit.context)
+ (libraries base ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21665,7 +21882,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules transformer_test)
- (libraries base ocannl arrayjit.context stdio)
+ (libraries base ocannl neural_nets_lib.context stdio)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
@@ -21724,8 +21941,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21748,8 +21964,7 @@
   ll_test
   scripted_search
   test_utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -21775,8 +21990,7 @@
   ll_test
   fissioned_chain
   tune_counts
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21799,8 +22013,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -21821,7 +22034,7 @@
   stderr_capture
   scripted_search
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
@@ -21844,8 +22057,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -21863,8 +22075,7 @@
   arrayjit.verdict
   test_utils
   scripted_search
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -21879,8 +22090,7 @@
   stdio
   arrayjit.verdict
   ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -21923,8 +22133,7 @@
   bench_harness
   bench_json
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -21982,8 +22191,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22005,8 +22213,7 @@
   stdio
   arrayjit.verdict
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22030,8 +22237,7 @@
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -22086,7 +22292,7 @@
   test_utils
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1468: a uint4x32 counter set from a fixed index draws the same random bits whether it is
 ; inlined beneath its threefry or materialized (the simplify fold no longer re-keys the conversion on
@@ -22106,7 +22312,7 @@
   test_utils
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22145,7 +22351,7 @@
   trig_reference
   unix
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))
 
 ; gh-ocannl-1710: the same executable under the reproducible profile, which turns CUDA's fast math
 ; off (cuda_fast_math=false): there CUDA's f32 and bfloat16 functions are held to the stated ulps
@@ -22186,7 +22392,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -22206,7 +22412,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules uniform_rank_zero)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22251,7 +22457,7 @@
   stdio
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22373,7 +22579,7 @@
   arrayjit.utils
   arrayjit.verdict
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22394,7 +22600,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22405,7 +22611,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules vector_write_coverage)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22422,7 +22628,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules vendor_node_names)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22593,7 +22799,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules virtual_affine)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22612,7 +22824,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22647,7 +22859,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules virtual_extent_one)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22658,7 +22870,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules virtual_guarded_setter)
- (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22678,7 +22896,7 @@
   ll_test
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22854,7 +23072,7 @@
  (libraries
   base
   stdio
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   arrayjit.verdict
@@ -22880,7 +23098,7 @@
  (modules wait_bound_completed_work)
  (libraries
   base
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.verdict
   wait_wedge_fixture
@@ -22913,8 +23131,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  arrayjit.autotune
-  arrayjit.context)
+  neural_nets_lib.context)
  (action
   (setenv
    OCANNL_CC_VECTOR_BYTES
@@ -22954,7 +23171,7 @@
   arrayjit.verdict
   wait_wedge_fixture
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23030,7 +23247,7 @@
   scope_emission
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23053,7 +23270,7 @@
   test_utils
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23080,7 +23297,7 @@
   scope_emission
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23128,7 +23345,7 @@
   winner_fixture
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23152,8 +23369,7 @@
   gc_witness
   ll_test
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -23239,8 +23455,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23251,7 +23466,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules wrap_prec_convert)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23272,11 +23487,9 @@
   ocannl
   stdio
   unix
-  arrayjit.memory_budget
+  neural_nets_lib.context
   arrayjit.verdict
-  ll_test
-  arrayjit.context
-  arrayjit.autotune)
+  ll_test)
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv ppx_compare)))
 
@@ -23309,7 +23522,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules zero2hero_1of7_exec)
- (libraries base ocannl stdio arrayjit.ir arrayjit.context)
+ (libraries base ocannl stdio arrayjit.ir neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23334,7 +23547,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -23361,7 +23574,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules zero_out_local_decl)
- (libraries base ocannl ll_test arrayjit.verdict arrayjit.context)
+ (libraries base ocannl ll_test arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -23441,4 +23654,4 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context))
+  neural_nets_lib.context))

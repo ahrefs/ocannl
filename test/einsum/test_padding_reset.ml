@@ -78,7 +78,7 @@ let test_separate_copies () =
   let ctx = Train.init_params ctx Train.IDX.empty pooled in
   let fwd_pooled = Train.forward pooled in
   let fwd_conv = Train.forward conv_out in
-  let combined = Ir.Assignments.sequence [ fwd_pooled; fwd_conv ] in
+  let combined = Assignments.sequence [ fwd_pooled; fwd_conv ] in
   let ctx, routine =
     Context.compile
       ~requests:[ (input.value, Materialize); (input_c.value, Materialize) ]

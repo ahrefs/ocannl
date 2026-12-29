@@ -188,7 +188,7 @@ val canonicalize_source :
     ({!Ir.Low_level.routine_over.source}) rather than the decided code, with each node tagged by
     what the lineage brought to the decision ({!lineage_tag}: effective placement, cap flippability,
     and the inline / footprint preferences of [opt]'s [optimize_ctx]). [lineage] is the placements
-    of the CONTEXT the lowering was decided from ({!Context.placements}) — [opt]'s own table holds
+    of the CONTEXT the lowering was decided from ([Context.placements]) — [opt]'s own table holds
     this specialization's decisions too, which are exactly what a decision recorded against this
     identity is. Every node the raw code sets or reads is numbered, so a decision can address a node
     the default policy inlines away from the decided code; {!tn_of_ref} resolves the number back.
@@ -512,7 +512,7 @@ val entry_version : int
 
 val timing_objective_expected : string
 (** Description of the accepted [autotune_timing] modes, shared by {!configured_timing_objective}
-    and {!Autotune.timing_of_setting} in {!Utils.Invalid_config_value}. *)
+    and {!Autotune_core.timing_of_setting} in {!Utils.Invalid_config_value}. *)
 
 val parse_timing_objective : string -> [ `Isolated | `Queued ] option
 (** Parses an [autotune_timing] spelling ([isolated] / [queued], case- and space-insensitive);
@@ -554,7 +554,7 @@ type regime
     [output_debug_files_in_build_directory], [log_level], and [default_prng_variant]),
     {!Utils.set_log_level}, {!Utils.restore_settings}, {!Utils.force_tile_mma_decline},
     [Unix.putenv], mutations to [Search_shaping] / [Execution_neutral] / [Placement_shaping] /
-    [Untimed_model] keys, and bare {!Context.compile} calls. *)
+    [Untimed_model] keys, and bare [Context.compile] calls. *)
 
 type settings_guard
 (** A process-local settings generation captured at the entry of a tuning or placement operation
@@ -581,10 +581,10 @@ val resolve_regime :
 (** Resolves {!numerics_tag}, {!codegen_tag} and the timing objective ([objective], sanitized,
     defaulting to {!objective_tag}) once against [facts], [limits], [capabilities] and [backend].
     [objective] is for the caller that resolved a mode explicitly rather than from configuration
-    ({!Autotune.tune}'s [?timing]); everyone else wants the default. The backend-supplied components
-    arrive as the whole [limits] record rather than one optional argument each, so a component added
-    there reaches every call site instead of defaulting to absent at the ones that were not updated
-    (gh-ocannl-572). *)
+    ({!Autotune_core.Make.tune}'s [?timing]); everyone else wants the default. The backend-supplied
+    components arrive as the whole [limits] record rather than one optional argument each, so a
+    component added there reaches every call site instead of defaulting to absent at the ones that
+    were not updated (gh-ocannl-572). *)
 
 val regime_backend : regime -> string
 (** The backend name captured by [regime], for {!entry}'s and {!placement_entry}'s [backend] field.
@@ -811,8 +811,8 @@ val lookup_abandonment : dir:string -> key:string option -> abandonment_entry op
 type placement_flip = { node : int; flip : Tnode.Search_request.t }
 [@@deriving sexp, compare, equal]
 (** One accepted flip of the greedy inline refinement: the node by its {!canonicalize_source} index,
-    and the direction ({!Context.decide_materialized} / {!Context.decide_inline} /
-    {!Context.decide_footprint}). *)
+    and the direction ([Context.decide_materialized] / [Context.decide_inline] /
+    [Context.decide_footprint]). *)
 
 (** What shipped: arm A as the default policy decided it, arm B with every embedded node of the loss
     materialized (re-derived from the loss at replay, so the nodes need no structural address), or

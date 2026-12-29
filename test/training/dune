@@ -164,7 +164,7 @@
   arrayjit.verdict
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -182,7 +182,7 @@
   base
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
+  neural_nets_lib.context
   stdio
   printbox
   printbox-text)
@@ -204,8 +204,7 @@
   stdio
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -242,7 +241,7 @@
   arrayjit.verdict
   base
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -285,7 +284,7 @@
   base
   stdio
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -321,7 +320,7 @@
   base
   stdio
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -367,8 +366,7 @@
   stdio
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -412,7 +410,7 @@
   stdio
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -452,7 +450,7 @@
   stdio
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -490,8 +488,7 @@
   training_golden
   base
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   stdio)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -542,8 +539,7 @@
   base
   stdio
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -578,7 +574,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules tokenizer_roundtrip)
- (libraries base ocannl stdio dataprep arrayjit.verdict arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  dataprep
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -597,8 +599,7 @@
   stdio
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -618,7 +619,7 @@
   unix
   bench_out
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -637,7 +638,7 @@
   bench_out
   arrayjit.ir
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -657,7 +658,7 @@
   ocannl
   stdio
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -674,7 +675,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules mixed_prec_parity)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  neural_nets_lib.context
+  test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -700,8 +707,7 @@
   fresh_process
   stderr_capture
   arrayjit.ir
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -718,6 +724,12 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules loop_utils)
- (libraries base ocannl stdio arrayjit.verdict test_utils arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  test_utils
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))

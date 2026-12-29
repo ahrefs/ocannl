@@ -418,6 +418,7 @@ ok: executing -- a support module including the harness passes its values on
 ok: executing -- a link-free harness value is not
 ok: executing -- a comment or a string naming the routes is not
 ok: executing -- a literal source compiled with cc's compiler command is a member
+ok: executing -- cc's compiler command through the backends library is a member
 ok: executing -- a compiler entry by its bare name under an open
 ok: executing -- a test's own compiler_command, nothing opened, is not
 ok: executing -- a backend value that compiles nothing is not

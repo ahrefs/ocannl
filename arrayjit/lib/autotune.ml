@@ -4529,8 +4529,8 @@ module Make (D : Driver) = struct
     (* The tuned computation's name, for the calibration rows and log lines of every candidate
        (gh-ocannl-635). READ from [name] rather than re-derived (gh-ocannl-669): every compile below
        is passed the same [?name], and this is the same derivation they resolve it by
-       ([D.program_name], for [Context] the [get_name_exn] of [Backends.lower_assignments]), so a
-       row names the code exactly the way its generated sources and debug artifacts are named — by
+       ([D.program_name], for [Context] the [get_name_exn] of [Comp_lowering.lower_assignments]), so
+       a row names the code exactly the way its generated sources and debug artifacts are named — by
        construction now, rather than by the coincidence that no compile here passed a name. Lazy and
        total on purpose: this is a diagnostic label, while the "a comp must be named" contract
        belongs to the compiles, and deriving it eagerly would move that failure ahead of them (and

@@ -917,7 +917,7 @@ if harness_leg 'traced-compile tier runs after compile with derived gates, clean
   dune_f=dune
   seed_traced_repo() { # NAME: fixture with library dune files declaring OCANNL_LOG_LEVEL_* gates
     fixture "$1"
-    mkdir -p "$R/arrayjit/lib" "$R/tensor" "$R/lib" "$R/test/operations" "$R/docs"
+    mkdir -p "$R/arrayjit/lib" "$R/context" "$R/tensor" "$R/lib" "$R/test/operations" "$R/docs"
     cat >"$R/arrayjit/lib/$dune_f" <<'DUNE'
 (library
  (name arrayjit_utils)
@@ -926,6 +926,12 @@ if harness_leg 'traced-compile tier runs after compile with derived gates, clean
   ; (env_var OCANNL_LOG_LEVEL_COMMENTED)
   (env_var OCANNL_LOG_LEVEL_UTILS)
   (env_var OCANNL_LOG_LEVEL_LOW_LEVEL)))
+DUNE
+    cat >"$R/context/$dune_f" <<'DUNE'
+(library
+ (name context)
+ (preprocessor_deps
+  (env_var OCANNL_LOG_LEVEL_CONTEXT)))
 DUNE
     cat >"$R/tensor/$dune_f" <<'DUNE'
 (library
@@ -944,7 +950,8 @@ DUNE
     done
     git -C "$R" add -A && git -C "$R" commit -q -m 'seed library dune files' && git -C "$R" branch -f side
   }
-  want_env='OCANNL_LOG_LEVEL_LOW_LEVEL=9
+  want_env='OCANNL_LOG_LEVEL_CONTEXT=9
+OCANNL_LOG_LEVEL_LOW_LEVEL=9
 OCANNL_LOG_LEVEL_SHAPE=9
 OCANNL_LOG_LEVEL_TRAIN=9
 OCANNL_LOG_LEVEL_UTILS=9'
@@ -1114,7 +1121,7 @@ OCANNL_LOG_LEVEL_UTILS=9'
     report 0 'traced-check.sh fails closed when OCANNL_LOG_LEVEL_UTILS is absent'
   else report 1 'traced-check.sh fails closed when OCANNL_LOG_LEVEL_UTILS is absent' "exit $rc; $(cat "$TMP/out")"; fi
   # Fails closed when no gate is declared at all.
-  for df in "arrayjit/lib/$dune_f" "tensor/$dune_f" "lib/$dune_f"; do
+  for df in "arrayjit/lib/$dune_f" "context/$dune_f" "tensor/$dune_f" "lib/$dune_f"; do
     printf '; (env_var OCANNL_LOG_LEVEL_UTILS)\n(library (name empty))\n' >"$R/$df"
   done
   rc=0

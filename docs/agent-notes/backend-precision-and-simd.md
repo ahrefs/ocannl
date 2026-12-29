@@ -835,7 +835,7 @@ files.
   `Low_level.widen_narrow_scatters`: because a scatter's destination cell is data-dependent and
   cannot reside in a scalar local, the stage threads the backend's `accum_prec` beside
   the arm-union charge derived by `Backend_intf.charges_select_arm_union` (through
-  `Backends.lower_assignments` / `Assignments.lower` /
+  `Comp_lowering.lower_assignments` / `Assignments.lower` /
   `Low_level.optimize` / `Context.lowered_for_decisions`) and brackets each eligible statement in a
   weakly-memoized `On_device` buffer in `scatter_accum_namespace` (`W = T; scatter(W); T = W`),
   rounding once at the store-back and leaving narrow policies, FP8, provably single-hit scatters,
@@ -932,7 +932,7 @@ files.
   contribute no information to either query, so they decline rather than admit; a flattened
   `Sub_axis` run is a known coordinate (gh-ocannl-1162, lowering-and-analysis.md).
 - **The gh-490 runtime-extent guard is NOT constant-bounded** — worth knowing, because assuming it
-  was cost a review round: `Assignments.extent_guard` (`arrayjit/lib/assignments.ml`) emits
+  was cost a review round: `Projection_nests.extent_guard` (`arrayjit/lib/projection_nests.ml`) emits
   `Cmplt (Embed_index (Iterator index), Embed_index (Iterator sym.static_symbol))`, whose bound is a
   STATIC symbol, a kernel parameter bound at launch. (`Schedule`'s Pad guards ARE constant-bounded;
   the two shapes are easy to conflate.) A static symbol cannot select among enclosing loop

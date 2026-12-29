@@ -161,10 +161,10 @@ val with_select_blend : facts:backend_facts -> blend:bool -> (unit -> 'a) -> 'a
 (** gh-ocannl-2326, a measurement and test seam: within [f], on the calling domain, the backend
     whose facts are physically [facts] (one of the records below) lowers and renders value selects
     under [Blend_speculable] when [blend] is true and [No_blend] otherwise. The fan-in guard
-    ([Backends.lower_assignments], through {!effective_facts}) and the renderers that have a blend
-    (cc, CUDA, HIP, Metal) read the same policy. Not part of the schedule cache's identity, nor of a
-    lowering's: a timing run under it compiles with the cache bypassed, and compiles under different
-    overrides lower separately. *)
+    ([Comp_lowering.lower_assignments], through {!effective_facts}) and the renderers that have a
+    blend (cc, CUDA, HIP, Metal) read the same policy. Not part of the schedule cache's identity,
+    nor of a lowering's: a timing run under it compiles with the cache bypassed, and compiles under
+    different overrides lower separately. *)
 
 val record_select_source : facts:backend_facts -> string -> unit
 (** Record [source] emitted by the backend whose facts are physically [facts], if a matching

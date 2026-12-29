@@ -393,7 +393,9 @@ let refuse_stale_entries ~fail stale =
 (* Libraries handed over only for [Kernel_exec_scan] entry verification against compiled interfaces
    (ahrefs/ocannl#2857), kept out of [Emitter_frontier] so the emitter frontier census continues to
    read only the compiler libraries. *)
-let entry_only_libraries = [ "Context"; "Autotune_core"; "Autotune"; "Ocannl" ]
+let entry_only_libraries =
+  [ "Backends"; "Comp_lowering"; "Context"; "Memory_budget"; "Autotune_core"; "Autotune"; "Ocannl" ]
+
 let entry_libraries = "Ir" :: entry_only_libraries
 let is_cmi_of libs path = List.mem libs (Cmi_exports.library_of_cmi path) ~equal:String.equal
 
@@ -897,7 +899,7 @@ let refusal_control ~wrapper ~entry_cmis =
           [ "Context"; "Backends" ];
           [ "Autotune"; "Make"; "nonexistent_fn" ];
           [ "Autotune_core"; "Make"; "nonexistent_fn" ];
-          [ "Context__Backends"; "backend_module" ];
+          [ "Backends__Cc_backend"; "compiler_command" ];
         ]
       ~backend_selector_entries:[ [ "Backends"; "nonexistent_selector" ] ]
       ~backend_callback_entries:[ [ "Backends"; "nonexistent_callback" ] ]
@@ -925,7 +927,7 @@ let refusal_control ~wrapper ~entry_cmis =
       "Context.Backends";
       "Autotune.Make.nonexistent_fn";
       "Autotune_core.Make.nonexistent_fn";
-      "Context__Backends.backend_module";
+      "Backends__Cc_backend.compiler_command";
       "Backends.nonexistent_selector";
       "Backends.nonexistent_callback";
       "Context.nonexistent_seam";
@@ -954,28 +956,28 @@ let refusal_control ~wrapper ~entry_cmis =
       ~known_library_exports:[]
   in
   let missing_member_fails =
-    match
-      ( List.find entry_cmis ~f:(fun p -> String.equal (Stdlib.Filename.basename p) "context.cmi"),
-        List.find entry_cmis ~f:(fun p -> String.equal (Stdlib.Filename.basename p) "context__.cmi")
-      )
-    with
-    | Some ctx_cmi, Some ctx_alias_cmi ->
+    let named name =
+      List.find entry_cmis ~f:(fun p -> String.equal (Stdlib.Filename.basename p) name)
+    in
+    match (named "backends.cmi", named "backends__.cmi") with
+    | Some main_cmi, Some alias_cmi ->
         Test_scan.Refusal_control_manifest.with_tree
-          [ ("lib/context.cmi", read ctx_cmi); ("lib/context__.cmi", read ctx_alias_cmi) ]
+          [ ("lib/backends.cmi", read main_cmi); ("lib/backends__.cmi", read alias_cmi) ]
           (fun root ->
             let partial =
               Cmi_exports.load
                 [
-                  Stdlib.Filename.concat root "lib/context.cmi";
-                  Stdlib.Filename.concat root "lib/context__.cmi";
+                  Stdlib.Filename.concat root "lib/backends.cmi";
+                  Stdlib.Filename.concat root "lib/backends__.cmi";
                 ]
             in
             match
               check_kernel_exec_entries ~interfaces:partial ~compile_entries:[]
-                ~backend_selector_entries:[ [ "Backends"; "backend_module" ] ]
-                ~backend_callback_entries:[] ~seam_callees:[] ~known_library_exports:[]
+                ~backend_selector_entries:[] ~backend_callback_entries:[] ~seam_callees:[]
+                ~known_library_exports:[ ("Backends", [ "Cc_backend" ]) ]
             with
-            | [ u ] -> String.is_substring u.Cmi_exports.reason ~substring:"Context__Backends.cmi"
+            | [ u ] ->
+                String.is_substring u.Cmi_exports.reason ~substring:"Backends__Cc_backend.cmi"
             | _ -> false)
     | _ -> false
   in
@@ -1613,8 +1615,17 @@ let () =
   Verdict.p_empty "every exclusion still names a file the globs hand over" ~over:handed_over stale;
   Verdict.p "every module the scanned library interfaces declare was read"
     (List.equal String.equal declared read_interfaces);
-  Verdict.p_all "every scanned library declares modules" frontier.Emitter_frontier.interfaces
+  (* [Assignments] is one module of an unwrapped library, handed over by itself: its interface holds
+     the values and declares no members. Exempt by that name alone, since any other interface
+     declaring none is one that was not read; the claim below holds that this one was. *)
+  Verdict.p_all "every scanned library declares modules"
+    (List.filter frontier.Emitter_frontier.interfaces ~f:(fun i ->
+         not (String.equal i.Emitter_frontier.library "Assignments")))
     ~f:(fun i -> not (List.is_empty i.Emitter_frontier.declared));
+  Verdict.p_all "the emitters of Assignments are on the frontier"
+    [ "Assignments.to_doc"; "Assignments.to_low_level_doc" ] ~f:(fun origin ->
+      List.exists frontier.Emitter_frontier.emitters ~f:(fun e ->
+          List.mem e.Emitter_frontier.origins origin ~equal:String.equal));
   Verdict.p_empty "no source hides a route to generated text behind an open" ~over:source_files
     !rejected;
   Verdict.p_none

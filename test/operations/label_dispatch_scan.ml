@@ -1,13 +1,13 @@
-(* gh-ocannl-1783, narrowed by gh-ocannl-2846: the compiler under arrayjit/lib/ reads a node's
-   namespace and a backend's name only to show them or at a site whose marker says why the read
-   decides nothing -- both are public spellings a user's tensor or a backend can forge
+(* gh-ocannl-1783, narrowed by gh-ocannl-2846: the compiler under arrayjit/lib/ and context/ reads a
+   node's namespace and a backend's name only to show them or at a site whose marker says why the
+   read decides nothing -- both are public spellings a user's tensor or a backend can forge
    (gh-ocannl-1722, gh-ocannl-1723). A node's [label], [debug_name], and [code_name] are sealed by
    abstract types ({!Ir.Tnode.Label.t}, {!Ir.Tnode.Debug_name.t}). The reading, its closed list of
    accepted forms and what it deliberately does not read are in
    test/support/label_dispatch_scan.ml's header; the walker is Debug_name_scan's.
 
    Live: [label_dispatch_scan.exe <root> <generated>...] reads a dune sandbox holding the source
-   tree and scans every .ml under arrayjit/lib/. Control: [label_dispatch_scan.exe --fixture <root>]
+   tree and scans every .ml under those two. Control: [label_dispatch_scan.exe --fixture <root>]
    reads the same layout under a fixture tree, each file with a [.fixture] suffix so that no build
    or other scan reads it as a source, and ends as a negative control: its golden is the findings,
    and it must exit 1. Refusal control: [label_dispatch_scan.exe --refusal-control] routes each of
@@ -19,10 +19,11 @@ open Verdict.Claims
 module Scan = Test_scan.Label_dispatch_scan
 module Inventory = Test_scan.Source_inventory
 
-let corpus_root = "arrayjit/lib/"
+let corpus_roots = [ "arrayjit/lib/"; "context/" ]
 
 let in_corpus path =
-  String.is_prefix path ~prefix:corpus_root && String.is_suffix path ~suffix:".ml"
+  List.exists corpus_roots ~f:(fun prefix -> String.is_prefix path ~prefix)
+  && String.is_suffix path ~suffix:".ml"
 
 (* One reading, its failures told apart (gh-ocannl-1292): a source that does not parse is the
    source's to fix, and any other exception is the reader's own defect. [read] is a thunk so the
@@ -133,14 +134,14 @@ let () =
         List.exists accepted ~f:(fun (f, g) -> String.equal f file && String.equal g form)
       in
       let module D = Test_scan.Debug_name_scan in
-      p "the scan reads context's backend_name alias" (accepts "arrayjit/lib/context.ml" D.alias);
+      p "the scan reads context's backend_name alias" (accepts "context/context.ml" D.alias);
       p "the scan reads context's ~backend_name forwarding"
-        (accepts "arrayjit/lib/context.ml" D.forwarded);
+        (accepts "context/context.ml" D.forwarded);
       p "the scan reads tnode's [@label_read] markers"
         (accepts "arrayjit/lib/tnode.ml" D.label_read);
       p "the scan reads backends' [@message_only] markers"
         (accepts "arrayjit/lib/backends.ml" D.message_only);
       p "the scan reads context's composed refusal messages"
-        (accepts "arrayjit/lib/context.ml" D.composed);
+        (accepts "context/context.ml" D.composed);
       Test_scan.Refusal_control_manifest.print "label_dispatch_scan.ml"
   | _ -> Stdlib.exit 2

@@ -1,6 +1,7 @@
 (** The reading behind [test/operations/label_dispatch_scan] (gh-ocannl-1783, narrowed by
-    gh-ocannl-2846): the compiler under [arrayjit/lib/] reads a tensor node's namespace and a
-    backend's name only to show them or at a site that says why the read decides nothing.
+    gh-ocannl-2846): the compiler under [arrayjit/lib/] and [context/] reads a tensor node's
+    namespace and a backend's name only to show them or at a site that says why the read decides
+    nothing.
 
     A node's [label] ([Ir.Tnode.Label.t]) and its [debug_name] / [code_name]
     ([Ir.Tnode.Debug_name.t]) are sealed abstract types with no equality, ordering, or string
@@ -19,7 +20,7 @@
 
     {1 What it reads}
 
-    Every [.ml] under [arrayjit/lib/], parsed by ppxlib, a [[%string]]'s interpolations included.
+    Every [.ml] under those two, parsed by ppxlib, a [[%string]]'s interpolations included.
 
     - {b References}: [namespace] spelled qualified ([Tn.namespace], [Tnode.namespace]), or bare
       where no binding of the source is in scope (an [open] brought it in) -- a bare local

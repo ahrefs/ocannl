@@ -7,7 +7,7 @@
 
 open Base
 module Idx = Ir.Indexing
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Tn = Ir.Tnode
 module Ops = Ir.Ops
 open Verdict.Claims
@@ -79,12 +79,12 @@ let () =
   (* Lineage A: x consumed at one visit per cell -> virtualizable. *)
   let comp_a =
     make_comp ~name:"sibling_a" ~src ~x ~out:out1 ~repeat_cell0:false
-    |> Ir.Assignments.with_requests [ (out1, Materialize); (out1, Observe) ]
+    |> Assignments.with_requests [ (out1, Materialize); (out1, Observe) ]
   in
   (* Lineage B: x's cell 0 re-read at every iteration -> over the visit cap, kept non-virtual. *)
   let comp_b =
     make_comp ~name:"sibling_b" ~src ~x ~out:out2 ~repeat_cell0:true
-    |> Ir.Assignments.with_requests [ (out2, Materialize); (out2, Observe) ]
+    |> Assignments.with_requests [ (out2, Materialize); (out2, Observe) ]
   in
   let ctx0 = Context.auto () in
   let ctx0 = Context.set_values ctx0 src [| 1.; 2.; 3.; 4. |] in
@@ -503,7 +503,7 @@ let () =
   let y5_out = mk ~dims:[| n |] "y5_out" in
   let y5_comp =
     make_comp ~name:"y5_sib" ~src:y5_src ~x:y5_x ~out:y5_out ~repeat_cell0:false
-    |> Ir.Assignments.with_requests [ (y5_src, Materialize); (y5_out, Materialize) ]
+    |> Assignments.with_requests [ (y5_src, Materialize); (y5_out, Materialize) ]
   in
   let y5_in_ctx = LL.empty_optimize_ctx () in
   let y5_opt =

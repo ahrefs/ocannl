@@ -636,14 +636,24 @@ module Placements : sig
   module For_internal : sig
     val apply_seed_proposals :
       open_ -> (node * seed_proposal * provenance) list -> (open_, refusal) Result.t
-    (** Internal to {!Assignments.resolve_comp}: applies normalized test-only scratch seed proposals
+    (** Internal to [Assignments.resolve_comp]: applies normalized test-only scratch seed proposals
         once per open placement. Raises [Invalid_argument] when [seed_proposals] is non-empty and
         the open placement already carries seed proposals. *)
   end
 
+  val admit_computation :
+    open_ ->
+    requests:(node * request) list ->
+    seed_proposals:(node * seed_proposal * provenance) list ->
+    resolve_slices:(open_ -> open_) ->
+    open_
+  (** The admission of one computation: its requests, its seed proposals, its slice views by
+      [resolve_slices], then the storage requests on slices, redirected to the nodes that back them.
+      Raises [Utils.User_error] on a refusal. *)
+
   val set_soft_preference : open_ -> node -> soft_preference -> open_
   (** Records an exclusive [Inline]/[Footprint] preference on an open placement (used by sequential
-      lineage adapters {!Context.decide_inline}/{!Context.decide_footprint}, where a later explicit
+      lineage adapters [Context.decide_inline]/[Context.decide_footprint], where a later explicit
       decision replaces an earlier one). *)
 
   val empty : open_

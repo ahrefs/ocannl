@@ -1,19 +1,13 @@
 open Base
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Tn = Ir.Tnode
 module Nd = Ir.Ndarray
 module Idx = Ir.Indexing
 module BI = Ir.Backend_intf
 module Backends = Backends
-module Cc_backend = Cc_backend
+module Cc_backend = Backends.Cc_backend
 
-(* gh-ocannl-1038: every backend's host-side probes, in one record. Device-free by construction:
-   each arm is a function its backend exposes for exactly this, and none of them opens a driver. *)
-let host_capabilities () =
-  Cc_backend.host_capabilities ()
-  @ Cuda_backend_impl.host_capabilities ()
-  @ Hip_backend_impl.host_capabilities ()
-  @ Metal_backend_impl.host_capabilities ()
+let host_capabilities = Backends.host_capabilities
 
 module Buffer_key = struct
   module T = struct
@@ -1457,7 +1451,7 @@ let lower_admitted ?name ctx comp bindings resolved =
       {
         lw_program = comp;
         lw_admitted = Some (lineage, ctx.frontier);
-        lw_stage = Backends.lower_resolved (module Backend) resolved ?name bindings comp;
+        lw_stage = Comp_lowering.lower_resolved (module Backend) resolved ?name bindings comp;
       }
 
 (* Compile on the backend context, or the transform's refusal; only backend-independent components
@@ -1640,7 +1634,7 @@ let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Emp
         BI.lw_name = name;
         lw_bindings = bindings;
         lw_lowered = lowered;
-        lw_demand = Backends.prior_demand program;
+        lw_demand = Comp_lowering.prior_demand program;
         lw_as_written = true;
       };
   }
@@ -3683,7 +3677,7 @@ let lowered_for_decisions ?name ?(requests = []) ?(decisions = []) ?facts ?limit
     if List.is_empty decisions then optim_ctx else record_search optim_ctx decisions
   in
   let _name, (lowered : Ir.Low_level.optimized) =
-    Backends.lower_resolved_assignments
+    Comp_lowering.lower_resolved_assignments
       ~facts:(Option.value_or_thunk facts ~default:(fun () -> backend_facts ctx))
       ~limits:(Option.value_or_thunk limits ~default:(fun () -> hardware_limits ctx))
       ~accum_prec:

@@ -131,11 +131,14 @@ EOF
 fake_repo="$fixture_dir/fake-repo"
 mkdir -p "$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte" \
   "$fake_repo/_build/default/test/support/.support_demo.objs/byte" "$fake_repo/test/support" \
-  "$fake_repo/_build/default/_doc/_odocls/arrayjit" \
+  "$fake_repo/_build/default/context/.context.objs/byte" \
+  "$fake_repo/_build/default/_doc/_odocls/arrayjit" "$fake_repo/_build/default/_doc/_odocls/neural_nets_lib" \
   "$fake_switch/lib/ocaml" "$fake_switch/lib/base"
 printf '(library\n (name support_demo)\n (public_name arrayjit.support_demo))\n' >"$fake_repo/test/support/dune"
 : >"$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte/demo.odoc"
 : >"$fake_repo/_build/default/_doc/_odocls/arrayjit/demo.odocl"
+: >"$fake_repo/_build/default/context/.context.objs/byte/context_demo.odoc"
+: >"$fake_repo/_build/default/_doc/_odocls/neural_nets_lib/context_demo.odocl"
 : >"$fake_repo/_build/default/test/support/.support_demo.objs/byte/support_demo.odoc"
 : >"$fake_repo/_build/default/_doc/_odocls/arrayjit/support_demo.odocl"
 : >"$fake_switch/lib/ocaml/stdlib.cmi"
@@ -184,8 +187,8 @@ cat >"$fake_switch/dune" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "build @fmt --force") step=fmt status=${FAKE_FMT_EXIT:-0} ;;
-  "build -p arrayjit @doc") step=odoc status=${FAKE_ODOC_BUILD_EXIT:-0} ;;
-  "describe external-lib-deps -p arrayjit")
+  "build -p arrayjit,neural_nets_lib @doc") step=odoc status=${FAKE_ODOC_BUILD_EXIT:-0} ;;
+  "describe external-lib-deps -p arrayjit,neural_nets_lib")
     [ -z "${GH_TOKEN+x}${FOO_API_KEY+x}" ] || { echo "credentials reached dune" >&2; exit 3; }
     cat <<'SEXP'
 (default
@@ -322,6 +325,11 @@ scans_leg "fake odoc: public support objects cannot cover missing core objects" 
   2 "fmt odoc " "fmt-check: FAILED (exit 2): no .odoc artifacts found under _build/default/arrayjit/lib/" \
   OCANNL_TOOL_FMT_CHECK_SCANS=1
 mv "$fixture_dir/demo.odoc" "$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte/demo.odoc"
+mv "$fake_repo/_build/default/context/.context.objs" "$fixture_dir/context.objs"
+scans_leg "fake odoc: missing context objects fail before scans" \
+  2 "fmt odoc " "fmt-check: FAILED (exit 2): no .odoc artifacts found under _build/default/context/.context.objs/byte" \
+  OCANNL_TOOL_FMT_CHECK_SCANS=1
+mv "$fixture_dir/context.objs" "$fake_repo/_build/default/context/.context.objs"
 
 # Missing odoc in the switch must refuse with a named message, never silently pass.
 # Build a minimal utility bin dir excluding any system-installed `odoc` (e.g. /usr/bin/odoc).
@@ -561,9 +569,21 @@ if ! OPAMSWITCH=$switch opam exec -- odoc --version >/dev/null 2>&1; then
   finish
 fi
 
+# Each project also holds a clean unwrapped neural_nets_lib.context in context/, as the repository
+# does: the gate checks one linked file per module of it (gh-ocannl-852).
+add_context_library() { # PROJECT
+  mkdir -p "$1/context"
+  printf '(library\n (name context)\n (public_name neural_nets_lib.context)\n (wrapped false))\n' >"$1/context/dune"
+  printf 'let foo = 1\n' >"$1/context/context.ml"
+  printf 'val foo : int\n(** Clean {!Tier.bar}. *)\n' >"$1/context/context.mli"
+  printf 'let bar = 1\n' >"$1/context/tier.ml"
+  printf 'val bar : int\n(** Clean {!Context.foo}. *)\n' >"$1/context/tier.mli"
+}
+
 odoc_project="$fixture_dir/odoc-project"
 mkdir -p "$odoc_project/arrayjit/lib"
-printf '(lang dune 3.20)\n(package (name arrayjit))\n' >"$odoc_project/dune-project"
+printf '(lang dune 3.20)\n(package (name arrayjit))\n(package (name neural_nets_lib))\n' >"$odoc_project/dune-project"
+add_context_library "$odoc_project"
 grep -v '^version' "$script_dir/../.ocamlformat" >"$odoc_project/.ocamlformat"
 
 # Include `base` when installed so the real fixture exercises both stdlib and external targets.
@@ -625,7 +645,8 @@ fi
 # Alternate DUNE_BUILD_DIR with no default _build/ present at all must succeed on a clean tree.
 odoc_alt_only="$fixture_dir/odoc-alt-only"
 mkdir -p "$odoc_alt_only/arrayjit/lib"
-printf '(lang dune 3.20)\n(package (name arrayjit))\n' >"$odoc_alt_only/dune-project"
+printf '(lang dune 3.20)\n(package (name arrayjit))\n(package (name neural_nets_lib))\n' >"$odoc_alt_only/dune-project"
+add_context_library "$odoc_alt_only"
 grep -v '^version' "$script_dir/../.ocamlformat" >"$odoc_alt_only/.ocamlformat"
 printf '(library\n (name demo)\n (public_name arrayjit.demo))\n' >"$odoc_alt_only/arrayjit/lib/dune"
 cat >"$odoc_alt_only/arrayjit/lib/demo.mli" <<'EOF'
@@ -645,6 +666,19 @@ else
   report 1 "real odoc: DUNE_BUILD_DIR without default _build passes on clean tree" \
     "exited $got; see $fixture_dir/odoc-alt-clean.log"
 fi
+
+# A broken reference in a module of context/ that is not the library's namesake fails too.
+printf 'val bar : int\n(** Broken {!Context.gone}. *)\n' >"$odoc_alt_only/context/tier.mli"
+got=0
+(cd "$odoc_alt_only" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-only-build" OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") \
+  >"$fixture_dir/odoc-context.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq 'File "context/tier.mli"' "$fixture_dir/odoc-context.log"; then
+  report 0 "real odoc: planted broken reference in context/ fails"
+else
+  report 1 "real odoc: planted broken reference in context/ fails" \
+    "exited $got; see $fixture_dir/odoc-context.log"
+fi
+printf 'val bar : int\n(** Clean {!Context.foo}. *)\n' >"$odoc_alt_only/context/tier.mli"
 
 # Use the same bad reference on each side of the public-library boundary.
 support_project="$odoc_alt_only"

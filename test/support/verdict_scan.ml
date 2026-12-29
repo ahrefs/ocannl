@@ -7457,7 +7457,6 @@ let ir_submodules =
   Set.of_list
     (module String)
     [
-      "Assignments";
       "Backend_intf";
       "C_syntax";
       "Compiled_kernels";

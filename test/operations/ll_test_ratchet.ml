@@ -42,7 +42,7 @@ let scan ~exemptions root generated =
   in
   if Set.is_empty (fst constructors) then
     Verdict.fail (ir_path ^ ": no IR constructors found in t or scalar_t");
-  let assignments_path = "arrayjit/lib/assignments.ml" in
+  let assignments_path = "context/assignments.ml" in
   let recursive =
     Scan.recursive_constructors (In_channel.read_all (Stdlib.Filename.concat root assignments_path))
   in

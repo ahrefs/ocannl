@@ -1577,6 +1577,7 @@ let scan_root_floors =
     ("arrayjit/lib", 30);
     ("benchmarks/runners/ocannl", 5);
     ("bin", 4);
+    ("context", 5);
     ("lib", 6);
     ("tensor", 10);
     ("tools", 2);
@@ -1809,9 +1810,9 @@ let keys_by_file files =
 
 (** Library wrapper modules whose leading component {!val-library_reach} drops when resolving a
     qualified path into a library module (gh-ocannl-2833): Dune-generated wrappers ([Ir],
-    [Ocannl_tensor]) and main modules that re-export other modules ([Context], [Ocannl], [Utils]).
+    [Ocannl_tensor]) and main modules that re-export other modules ([Backends], [Ocannl], [Utils]).
     Pinned equal (as sorted lists, preserving duplicates) in [test_config_consistency]. *)
-let library_wrappers = [ "Context"; "Ir"; "Ocannl"; "Ocannl_tensor"; "Utils" ]
+let library_wrappers = [ "Backends"; "Ir"; "Ocannl"; "Ocannl_tensor"; "Utils" ]
 
 (* Config sets the initial log level. Utils restores the remaining fields after creating the debug
    runtime. A later assignment of the saved level has no getter of its own. *)

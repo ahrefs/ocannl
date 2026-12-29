@@ -1,13 +1,13 @@
 (** {1 The sketch families: site detection and seed construction}
 
     The structured half of the autotuner's candidate space (gh-ocannl-580), factored out of
-    {!Autotune}'s search harness: recognizing a matmul or convolution micro-kernel in a lowering,
-    the composed schedule pipelines those sites parameterize ({!sketch_params}), and the refinement
-    trees ({!Ir.Schedule_space.tree}) whose leaves {e are} the seed lists. Nothing here times,
-    compiles or caches a candidate — the construction reads the site types, the backend's facts,
-    limits and capabilities, a few configuration keys, and the {!Ir.Schedule}, {!Ir.Schedule_space},
-    {!Ir.Register_tile} and {!Ir.Cost_model} helpers, so it is reviewable, and extensible, in
-    isolation from the beam search that consumes it.
+    {!Autotune_core}'s search harness: recognizing a matmul or convolution micro-kernel in a
+    lowering, the composed schedule pipelines those sites parameterize ({!sketch_params}), and the
+    refinement trees ({!Ir.Schedule_space.tree}) whose leaves {e are} the seed lists. Nothing here
+    times, compiles or caches a candidate — the construction reads the site types, the backend's
+    facts, limits and capabilities, a few configuration keys, and the {!Ir.Schedule},
+    {!Ir.Schedule_space}, {!Ir.Register_tile} and {!Ir.Cost_model} helpers, so it is reviewable, and
+    extensible, in isolation from the beam search that consumes it.
 
     {!sketch_seed_params} composes the families (the matmul tree's leaves, else the conv seeds
     crossed with their epilogue-fusion twins) into the seed list the search actually enumerates.
@@ -2092,7 +2092,7 @@ let matmul_precedence_witness =
    detector refuses singleton kernel axes); should both claim one, matmul keeps its precedence and
    the conv child is refuted with that witness rather than seeding a second family. [None] when
    neither family has a site, as before. The search driver's entry into the family space
-   ({!Autotune.model_family_search}), unforced below the claiming family's root. *)
+   ({!Autotune_core.model_family_search}), unforced below the claiming family's root. *)
 let sketch_family_tree ?capabilities ~is_gpu ~is_cpu
     ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : family_tree option =
   let root ~matmul ~conv =

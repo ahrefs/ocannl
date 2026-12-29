@@ -9,15 +9,15 @@
    [section_heading] (docs/agent-notes/scheduling-and-autotune.md), one bullet per decline, and this
    scan relates it to the code in both directions.
 
-   Every [Cause_at (Backend_codegen, cause)] constructed anywhere in [arrayjit/lib] needs an entry,
-   keyed by what the cause names. A "literal" site names it in the cause's own record (the string of
-   an [Illegal_schedule]'s [check], an [Unsupported]'s [feature], a [Backend_rejected]'s [stage], or
-   a [Resource_exceeded]'s [resource] constructor); an "oracle" site builds the cause from the
-   oracle's own reason type, the constructor handed to a [Schedule.*_cause] function. An entry says
-   "paired (`Schedule.X`)" exactly when its site is an oracle site built from [X], and "render-only,
-   because ..." exactly when it is a literal site: a pairing is a property of how the decline is
-   built, not a claim the note can make on its own. Every entry names a decline some site raises, so
-   a removed decline cannot leave its entry behind.
+   Every [Cause_at (Backend_codegen, cause)] constructed anywhere in [arrayjit/lib] or [context]
+   needs an entry, keyed by what the cause names. A "literal" site names it in the cause's own
+   record (the string of an [Illegal_schedule]'s [check], an [Unsupported]'s [feature], a
+   [Backend_rejected]'s [stage], or a [Resource_exceeded]'s [resource] constructor); an "oracle"
+   site builds the cause from the oracle's own reason type, the constructor handed to a
+   [Schedule.*_cause] function. An entry says "paired (`Schedule.X`)" exactly when its site is an
+   oracle site built from [X], and "render-only, because ..." exactly when it is a literal site: a
+   pairing is a property of how the decline is built, not a claim the note can make on its own.
+   Every entry names a decline some site raises, so a removed decline cannot leave its entry behind.
 
    And an oracle site's constructor must be one the oracle can still produce: [X] is constructed (as
    an expression, not matched) in the body of [op_legality] or of a top-level binding of
@@ -53,18 +53,19 @@
    rebinding [Cause_at] under another name ([exception D = Cause_at], at top level or as a [let
    exception]) would raise sites under a name this list does not read, so it is refused.
 
-   The corpus is every checked-in [arrayjit/lib/**.ml], selected from [Test_scan.Source_inventory]
-   over the rule's clean sandbox (so no build output joins it), each parse classified through
-   [Test_scan.Scan_attempt]; the note is read from the same inventory. Its refusal boundary is the
-   typed [problem] list, which the controls compare by kind, together with the aggregate claims. The
-   diagnostic rendering of those constructors stays outside per-format extraction.
+   The corpus is every checked-in [arrayjit/lib/**.ml] and [context/**.ml], selected from
+   [Test_scan.Source_inventory] over the rule's clean sandbox (so no build output joins it), each
+   parse classified through [Test_scan.Scan_attempt]; the note is read from the same inventory. Its
+   refusal boundary is the typed [problem] list, which the controls compare by kind, together with
+   the aggregate claims. The diagnostic rendering of those constructors stays outside per-format
+   extraction.
 
    Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §6.1): the
    shared dimensions are now read-only once forced ([Indexing.Dims.t], gh-ocannl-3026), alongside
    sealed placements and immutable lowered indices. Two retirement conditions remain unmet:
    [C_syntax] does not consume an isolated [Schedule.Validated.t] carrying [cc]'s
    [collect_parallel_grid] decision, and eleven [Backend_codegen] [Illegal_schedule | Unsupported]
-   sites remain across [arrayjit/lib/] (nine in [C_syntax.raise_legality_violation] plus
+   sites remain across the two (nine in [C_syntax.raise_legality_violation] plus
    [C_syntax.parallel_grid_loop] and [Low_level.validate_parallel_classified]). *)
 
 open Base
@@ -751,7 +752,7 @@ let control_cases =
       [ "no-section" ] );
   ]
 
-let source_dir = "arrayjit/lib/"
+let source_dirs = [ "arrayjit/lib/"; "context/" ]
 let note_path = "docs/agent-notes/scheduling-and-autotune.md"
 
 (* Binary streams, as the sibling scans keep them: Windows' text mode would end each line "\r\n". *)
@@ -775,7 +776,8 @@ let () =
   let read (file : Test_scan.Source_inventory.file) = In_channel.read_all file.on_disk in
   let sources =
     Test_scan.Source_inventory.select inventory ~f:(fun path ->
-        String.is_prefix path ~prefix:source_dir && String.is_suffix path ~suffix:".ml")
+        List.exists source_dirs ~f:(fun prefix -> String.is_prefix path ~prefix)
+        && String.is_suffix path ~suffix:".ml")
     |> List.map ~f:(fun (file : Test_scan.Source_inventory.file) -> (file.path, read file))
   in
   let note_file =

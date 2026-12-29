@@ -638,10 +638,10 @@ let process_lifetime_field = function
    a known wrapper without top-level [include] whose next module resolves to nothing known). *)
 let library_reach_cases =
   [
-    ( "key read through known wrapper Context is credited",
+    ( "key read through known wrapper Backends is credited",
       [
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"wrapped_key\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Context.Target.f ()\n");
+        ("caller.ml", "let g () = Backends.Target.f ()\n");
       ],
       [ "Caller"; "g" ],
       [ "wrapped_key" ],
@@ -677,55 +677,59 @@ let library_reach_cases =
     ( "path through a known wrapper without top-level include whose next module is unknown is \
        reported",
       [
-        ("context.ml", "module Short = Target\n");
+        ("backends.ml", "module Short = Target\n");
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"renamed_key\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Context.Short.f ()\n");
+        ("caller.ml", "let g () = Backends.Short.f ()\n");
       ],
       [ "Caller"; "g" ],
       [],
       [
         Scan.Unresolved_submodule
-          { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] };
+          { wrapper = "Backends"; submodule = "Short"; path = [ "Backends"; "Short"; "f" ] };
       ] );
     ( "path through nested known wrappers whose next module is unknown reports the inner wrapper \
        and full path",
       [
-        ("context.ml", "module Ir = Ir\n");
+        ("backends.ml", "module Ir = Ir\n");
         ("ir.ml", "module Short = Target\n");
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"nested_key\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Context.Ir.Short.f ()\n");
+        ("caller.ml", "let g () = Backends.Ir.Short.f ()\n");
       ],
       [ "Caller"; "g" ],
       [],
       [
         Scan.Unresolved_submodule
-          { wrapper = "Ir"; submodule = "Short"; path = [ "Context"; "Ir"; "Short"; "f" ] };
+          { wrapper = "Ir"; submodule = "Short"; path = [ "Backends"; "Ir"; "Short"; "f" ] };
       ] );
     ( "path through known wrapper submodule with resolvable library suffix reports unresolved \
        submodule",
       [
-        ( "context.ml",
+        ( "backends.ml",
           "module Make () = struct\n  module Target = Target\nend\nmodule Short = Make ()\n" );
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"functor_key\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Context.Short.Target.f ()\n");
+        ("caller.ml", "let g () = Backends.Short.Target.f ()\n");
       ],
       [ "Caller"; "g" ],
       [],
       [
         Scan.Unresolved_submodule
-          { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "Target"; "f" ] };
+          {
+            wrapper = "Backends";
+            submodule = "Short";
+            path = [ "Backends"; "Short"; "Target"; "f" ];
+          };
       ] );
     ( "mixed unknown wrapper and unresolved submodule are sorted by (wrapper, path)",
       [
-        ("context.ml", "module Short = Target\n");
+        ("backends.ml", "module Short = Target\n");
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"mixed_key\" ~default:\"\"\n");
-        ("caller.ml", "let g () =\n  ignore (Z_unknown.Target.f ());\n  Context.Short.f ()\n");
+        ("caller.ml", "let g () =\n  ignore (Z_unknown.Target.f ());\n  Backends.Short.f ()\n");
       ],
       [ "Caller"; "g" ],
       [],
       [
         Scan.Unresolved_submodule
-          { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] };
+          { wrapper = "Backends"; submodule = "Short"; path = [ "Backends"; "Short"; "f" ] };
         Scan.Unknown_wrapper { wrapper = "Z_unknown"; path = [ "Z_unknown"; "Target"; "f" ] };
       ] );
     ( "path through a known wrapper with a top-level include is not falsely reported",
@@ -749,7 +753,7 @@ let library_reach_cases =
       [
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"wrapped_key\" ~default:\"\"\n");
         ( "caller.ml",
-          "let unreachable () = Unknown_wrapper.Target.f ()\nlet g () = Context.Target.f ()\n" );
+          "let unreachable () = Unknown_wrapper.Target.f ()\nlet g () = Backends.Target.f ()\n" );
       ],
       [ "Caller"; "g" ],
       [ "wrapped_key" ],
@@ -762,12 +766,12 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [],
       [] );
-    (* gh-ocannl-2929: the public tuner in [arrayjit/autotune/autotune.ml] includes [Autotune_core]
-       and instantiates [Make (Context_driver)]; [library_reach] follows the split across
-       directories while keeping uninstantiated functors opaque. *)
+    (* gh-ocannl-2929: the public tuner in [context/autotune.ml] includes [Autotune_core] and
+       instantiates [Make (Context_driver)]; [library_reach] follows the split across directories
+       while keeping uninstantiated functors opaque. *)
     ( "key read through split public tuner instantiation is credited",
       [
-        ("arrayjit/autotune/autotune.ml", "include Autotune_core\ninclude Make (Driver)\n");
+        ("context/autotune.ml", "include Autotune_core\ninclude Make (Driver)\n");
         ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
         ( "arrayjit/lib/autotune.ml",
           "module Make (D : sig end) = struct\n\
@@ -780,7 +784,7 @@ let library_reach_cases =
       [] );
     ( "uninstantiated functor in included core stays opaque",
       [
-        ("arrayjit/autotune/autotune.ml", "include Autotune_core\n");
+        ("context/autotune.ml", "include Autotune_core\n");
         ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
         ( "arrayjit/lib/autotune.ml",
           "module Make (D : sig end) = struct\n\
@@ -940,13 +944,13 @@ let diagnostic_tree ~consistency_src ~digest_src =
     ("reference", "#backend=\n");
     ( "docs/agent-notes/build-and-test.md",
       Printf.sprintf "### Process-lifetime settings\n\n- `other.ml`: %s.\n" filler_keys );
-    ("arrayjit/lib/context.ml", "module Short = Target\n");
+    ("arrayjit/lib/backends.ml", "module Short = Target\n");
     ( "arrayjit/lib/target.ml",
       "let f () = Utils.get_global_arg ~arg_name:\"backend\" ~default:\"\"\n" );
     ( "arrayjit/lib/demo.ml",
-      "let hardware_limits = lazy (ignore (Context.Short.f ()); Utils.get_global_arg \
+      "let hardware_limits = lazy (ignore (Backends.Short.f ()); Utils.get_global_arg \
        ~arg_name:\"backend\" ~default:\"\")\n" );
-    ("arrayjit/lib/autotune.ml", "let tune () = Context.Short.f ()\n");
+    ("arrayjit/lib/autotune.ml", "let tune () = Backends.Short.f ()\n");
   ]
 
 let split_tuner_lazy_tree ~consistency_src =
@@ -958,7 +962,7 @@ let split_tuner_lazy_tree ~consistency_src =
     ("reference", "#autotune_beam_width=\n");
     ( "docs/agent-notes/build-and-test.md",
       Printf.sprintf "### Process-lifetime settings\n\n- `other.ml`: %s.\n" filler_keys );
-    ("arrayjit/autotune/autotune.ml", "include Autotune_core\ninclude Make (Context_driver)\n");
+    ("context/autotune.ml", "include Autotune_core\ninclude Make (Context_driver)\n");
     ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
     ( "arrayjit/lib/autotune.ml",
       "let resolve_search_settings () = Utils.get_global_arg ~arg_name:\"autotune_beam_width\" \
@@ -968,6 +972,22 @@ let split_tuner_lazy_tree ~consistency_src =
        end\n" );
     ("lib/calibrate.ml", "let stream () = Autotune.tune ()\n");
     ("lib/demo.ml", "let calibration = lazy (Calibrate.stream ())\n");
+  ]
+
+(* The split tuner as the shipping tree has it, for [digest_completeness]: [tune] is reachable by
+   its public path only through the instantiation in [context/autotune.ml], and only when that file
+   is the [Autotune] the scan takes (gh-ocannl-852). *)
+let split_tuner_reach_tree ~digest_src ~instantiated =
+  [
+    ("digest_completeness.ml", digest_src);
+    ( "context/autotune.ml",
+      "include Autotune_core\n" ^ if instantiated then "include Make (Context_driver)\n" else "" );
+    ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
+    ( "arrayjit/lib/autotune.ml",
+      "module Make (D : sig end) = struct\n\
+       let tune () = Autotune_search_state.enumerate_seeds ()\n\
+       end\n" );
+    ("arrayjit/lib/autotune_search_state.ml", "let enumerate_seeds () = ()\n");
   ]
 
 let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
@@ -980,14 +1000,14 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
           [
             "reference";
             "docs/agent-notes/build-and-test.md";
-            "arrayjit/lib/context.ml";
+            "arrayjit/lib/backends.ml";
             "arrayjit/lib/target.ml";
             "arrayjit/lib/demo.ml";
           ]
       in
       let _, _, digest_err =
         Fresh_process.run ~cwd:root ~exe:digest_exe
-          [ "arrayjit/lib/context.ml"; "arrayjit/lib/target.ml"; "arrayjit/lib/autotune.ml" ]
+          [ "arrayjit/lib/backends.ml"; "arrayjit/lib/target.ml"; "arrayjit/lib/autotune.ml" ]
       in
       Verdict.p "test_config_consistency names the holding lazy in missing process-lifetime reads"
         (String.is_substring consistency_err
@@ -999,22 +1019,22 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
          suggesting adding it to library_wrappers"
         (String.is_substring consistency_err
            ~substring:
-             "unresolved submodule Short under known library wrapper Context in Context.Short.f"
-        && not (String.is_substring consistency_err ~substring:"unknown library wrapper Context"));
+             "unresolved submodule Short under known library wrapper Backends in Backends.Short.f"
+        && not (String.is_substring consistency_err ~substring:"unknown library wrapper Backends"));
       Verdict.p
         "digest_completeness reports an unresolved submodule under a known wrapper without \
          suggesting adding it to library_wrappers"
         (String.is_substring digest_err
            ~substring:
-             "unresolved submodule Short under known library wrapper Context in Context.Short.f"
-        && not (String.is_substring digest_err ~substring:"unknown library wrapper Context")));
+             "unresolved submodule Short under known library wrapper Backends in Backends.Short.f"
+        && not (String.is_substring digest_err ~substring:"unknown library wrapper Backends")));
   Manifest.with_tree (split_tuner_lazy_tree ~consistency_src) (fun root ->
       let _, _, split_err =
         Fresh_process.run ~cwd:root ~exe:consistency_exe
           [
             "reference";
             "docs/agent-notes/build-and-test.md";
-            "arrayjit/autotune/autotune.ml";
+            "context/autotune.ml";
             "arrayjit/lib/autotune_core.ml";
             "arrayjit/lib/autotune.ml";
             "lib/calibrate.ml";
@@ -1026,7 +1046,25 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
         (String.is_substring split_err
            ~substring:
              "process-lifetime read missing from docs/agent-notes/build-and-test.md: demo.ml: \
-              autotune_beam_width (held by demo.ml:calibration)"))
+              autotune_beam_width (held by demo.ml:calibration)"));
+  let reach_claim = "Autotune.tune reaches Search_state_parts.enumerate_seeds: " in
+  let reports ~instantiated verdict =
+    Manifest.with_tree (split_tuner_reach_tree ~digest_src ~instantiated) (fun root ->
+        let _, out, _ =
+          Fresh_process.run ~cwd:root ~exe:digest_exe
+            [
+              "context/autotune.ml";
+              "arrayjit/lib/autotune_core.ml";
+              "arrayjit/lib/autotune.ml";
+              "arrayjit/lib/autotune_search_state.ml";
+            ]
+        in
+        List.mem (String.split_lines out) (reach_claim ^ Bool.to_string verdict) ~equal:String.equal)
+  in
+  Verdict.p "digest_completeness reaches the seeding through the tuner's instantiation in context/"
+    (reports ~instantiated:true true);
+  Verdict.p "digest_completeness reports the seeding unreached once that instantiation is gone"
+    (reports ~instantiated:false false)
 
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
    cases above, which pass on input the scanners ACCEPT. Each scanner runs as a child process over
@@ -1226,7 +1264,7 @@ let () =
      let unresolved_msg =
        Scan.format_unknown_wrapper
          (Scan.Unresolved_submodule
-            { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] })
+            { wrapper = "Backends"; submodule = "Short"; path = [ "Backends"; "Short"; "f" ] })
      in
      String.is_substring unknown_msg ~substring:"Config_key_scan.library_wrappers"
      && String.is_substring unknown_msg

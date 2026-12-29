@@ -110,9 +110,9 @@ let upload_arena_violations (u : upload_arenas) : string list =
 exception Backend_unavailable of { backend : string; detail : string }
 (** Device discovery established that this backend cannot be used on this machine: its library is
     not linked in, or the driver reports no devices. This is deliberately narrow — it is the only
-    failure {!Context.auto} treats as "try the next backend" (gh-ocannl-536 landing step 5). A
-    driver that is present but fails to initialize is {e not} this: that is a real problem with a
-    real installation, and silently selecting another backend would hide it. *)
+    failure [Context.auto] treats as "try the next backend" (gh-ocannl-536 landing step 5). A driver
+    that is present but fails to initialize is {e not} this: that is a real problem with a real
+    installation, and silently selecting another backend would hide it. *)
 
 exception Device_wedged of { device : string; detail : string }
 (** gh-ocannl-2134: the device's work outlived a bounded wait ([Backend.await_within] answered
@@ -138,7 +138,7 @@ let () =
 include Device_description
 
 (** The backend slab allocator, replacing the per-tnode [Alloc_buffer] interface. The shared
-    allocator seam (see {!Context.Backends}) mints deterministic per-device [pool_id]s and calls
+    allocator seam (see [Context.Backends]) mints deterministic per-device [pool_id]s and calls
     these int-in / int-out primitives; the backend keeps the [pool_id -> 'base] table private. The
     [pool_id -> 'base] resolution (then [base + offset]) stays inside the backend. *)
 module type Slab_alloc = sig
@@ -666,7 +666,7 @@ module type With_buffer_retrieval_and_syncing = sig
   val from_host : context -> Tnode.t -> Ndarray.t -> bool
   (** [from_host ctx tn src] schedules a copy of the explicit host buffer [src] into [tn]'s
       in-context device buffer and returns true, or returns false if the node is not in context.
-      After [gh-ocannl-333] the host buffer is supplied by the caller (e.g. {!Context.set_values});
+      After [gh-ocannl-333] the host buffer is supplied by the caller (e.g. [Context.set_values]);
       it is no longer read from the tensor node. *)
 
   val overwrite_from_host : context -> Tnode.t -> Ndarray.t -> bool
@@ -682,7 +682,7 @@ module type With_buffer_retrieval_and_syncing = sig
   val to_host : context -> Tnode.t -> Ndarray.t -> bool
   (** [to_host ctx tn dst] schedules a copy of [tn]'s in-context device buffer into the explicit
       host buffer [dst] and returns true, or returns false if the node is not in context. After
-      [gh-ocannl-333] the destination buffer is supplied by the caller (e.g. {!Context.to_host}); it
+      [gh-ocannl-333] the destination buffer is supplied by the caller (e.g. [Context.to_host]); it
       is no longer the tensor node's own array. *)
 
   val device_to_device :
@@ -871,7 +871,7 @@ module type Backend = sig
     probe:bool ->
     Low_level.optimized ->
     link_floor
-  (** gh-ocannl-1554: [link_floor context ~probe lowered] is {!type-link_floor} for the lowering a
+  (** gh-ocannl-1554: [link_floor context ~probe lowered] is [type link_floor] for the lowering a
       [lowered_transform] receives, planned without codegen or link and without effect on [lowered]
       or [context]. With [~probe:true] the floor's pools — each group's bytes in one request, cut
       only at the pool cap — are also allocated through {!link}'s seam and freed before returning on

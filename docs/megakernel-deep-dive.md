@@ -74,7 +74,7 @@ Assignments.comp (high-level)
 ```
 
 Key files (as of the March 2026 tree this study read):
-- `arrayjit/lib/assignments.ml` -- `comp` type, `to_low_level`
+- `arrayjit/lib/assignments.ml` (now `context/assignments.ml`) -- `comp` type, `to_low_level`
 - `arrayjit/lib/low_level.ml` -- IR types (`t`, `scalar_t`), optimization pipeline `optimize_proc`
 - `arrayjit/lib/c_syntax.ml` -- `compile_proc` generates a single C/CUDA/Metal function per routine
 - `arrayjit/lib/cuda_backend.ml` -- kernel launch at `grid_dim_x:1, block_dim_x:1` in `link_proc`, the `kernel_prep_line` guard

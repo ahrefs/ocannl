@@ -51,7 +51,7 @@ A possible route to learning OCANNL:
 
 1. Read [the introductory slides](https://ahrefs.github.io/ocannl/docs/basics_backprop_training_codegen.html).
 2. Read: [shapes and the generalized einsum beginner-to-advanced slides](https://ahrefs.github.io/ocannl/docs/shapes_and_einsum.html).
-3. Read [Tensors and Contexts](docs/tensors_and_contexts.md) and, for the runtime API, [`Context`](arrayjit/lib/context.mli).
+3. Read [Tensors and Contexts](docs/tensors_and_contexts.md) and, for the runtime API, [`Context`](context/context.mli).
 4. Read [the migration guide](docs/migration_guide.md).
 5. Read the syntax extensions documentation [docs/syntax_extensions.md](docs/syntax_extensions.md).
 6. Read the NN building blocks file [lib/nn_blocks.ml](lib/nn_blocks.ml) and the training recipes [lib/train.ml](lib/train.ml).
@@ -60,7 +60,7 @@ A possible route to learning OCANNL:
 7. Read the introductory part of the shape inference documentation [docs/shape_inference.md](docs/shape_inference.md).
 8. For the paper-facing account, read the workshop article [docs/ocannl_workshop_article_human.md](docs/ocannl_workshop_article_human.md) (an archival artifact: it was written for the OCaml Workshop / FProPer submission and describes the project as of the 0.8 release; no conference submission is currently scheduled), the formal core technical report [ocannl-formal-core-technical-report.pdf](https://ahrefs.github.io/ocannl/docs/pdfs/ocannl-formal-core-technical-report.pdf) (LaTeX source in [docs/](docs/ocannl-formal-core-technical-report.latex)), and the constraint-generation notes [docs/shape-constraint-generation.md](docs/shape-constraint-generation.md).
 9. Skim the configuration documentation [ocannl_config.reference](ocannl_config.reference).
-10. Improve your understanding by reading or skimming the framework internals: [tensor/shape.mli](tensor/shape.mli), [tensor/tensor.mli](tensor/tensor.mli), [tensor/operation.ml](tensor/operation.ml), [arrayjit/lib/context.mli](arrayjit/lib/context.mli).
+10. Improve your understanding by reading or skimming the framework internals: [tensor/shape.mli](tensor/shape.mli), [tensor/tensor.mli](tensor/tensor.mli), [tensor/operation.ml](tensor/operation.ml), [context/context.mli](context/context.mli).
 11. Read the implementation overview:
    1. The various tests.
    2. The end-to-end compilation walkthrough [docs/life_of_a_training_step.md](docs/life_of_a_training_step.md) -- one small program traced through every stage from `%op` code to device execution; the map to the deeper documents below.
@@ -299,6 +299,11 @@ The codebase is organized to separate user-facing recipes from framework interna
   - `shape.ml/mli` - Shape inference system  
   - `operation.ml` - Tensor operations and DSL modules
   - `ppx_*.ml` - Syntax extensions implementation
+  
+- **`context/`**: From assignment programs to running code (library `neural_nets_lib.context`)
+  - `assignments.ml/mli` - Assignment computations and their lowering
+  - `context.ml/mli` - The context-based runtime API
+  - `comp_lowering.ml/mli`, `memory_budget.ml/mli`, `autotune.ml/mli` - Program lowering, memory planning, schedule search
   
 - **`arrayjit/`**: Low-level optimizing compiler with multiple backends
 

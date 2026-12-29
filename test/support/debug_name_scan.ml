@@ -5,7 +5,7 @@
     debug-name display-only invariants at compile time (pinned by [shape_private_compile_control]),
     so [debug_name_scan] has been retired. This module keeps the parameterized walker for
     {!Label_dispatch_scan}, which enforces the same anti-dispatch rule over [namespace] and
-    [backend_name] under [arrayjit/lib/].
+    [backend_name] under [arrayjit/lib/] and [context/].
 
     {1 What the walker reads}
 

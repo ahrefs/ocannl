@@ -47,22 +47,19 @@ let stored tn = [ (tn, Tn.Materialize); (tn, Tn.Observe) ]
 (** Require virtualization without asking for a host read. *)
 let inlined tn = [ (tn, Tn.Require_virtual) ]
 
-let with_scratch_proposals ?(locals = []) ?(never_virtual = []) comp =
-  let seeds mode nodes = List.map nodes ~f:(fun tn -> (tn, mode, Tn.Site "99:test-setup")) in
-  Ir.Assignments.For_tests.with_seed_proposals
-    (seeds `Local locals @ seeds `Never_virtual never_virtual)
-    comp
-
-(** Hand-built IR has no assignments to lower. Route its placement inputs through the same admission
-    as a frontend computation, retaining the incoming lineage and computations. *)
+(** Route the placement inputs of hand-built IR, which has no assignments to lower, through the
+    admission of a frontend computation, retaining the incoming lineage and computations. *)
 let admit ?(requests = []) ?(locals = []) ?(never_virtual = []) (ctx : LL.optimize_ctx) =
   if List.is_empty requests && List.is_empty locals && List.is_empty never_virtual then ctx
   else
-    let open Ir.Assignments in
-    let comp =
-      empty_comp |> with_requests requests |> with_scratch_proposals ~locals ~never_virtual
+    let seeds mode nodes = List.map nodes ~f:(fun tn -> (tn, mode, Tn.Site "99:test-setup")) in
+    let placements =
+      Tn.Placements.admit_computation ctx.placements
+        ~requests:(Tn.Request_map.to_list (Tn.Request_map.of_list requests))
+        ~seed_proposals:(seeds `Local locals @ seeds `Never_virtual never_virtual)
+        ~resolve_slices:Fn.id
     in
-    { ctx with placements = resolved_placements (resolve_comp ctx comp) }
+    { ctx with placements }
 
 (** {1 Index and statement builders} *)
 

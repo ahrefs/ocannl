@@ -1260,3 +1260,4 @@ rather than line suffixes in `test/support/verdict.ml`.
 | Tolerance comparison | Give pf_close the boolean ending | `keeps both arrays and the tolerance when correcting a pf_close label` | `20261225T213506Z-843346` (minix-amd-linux) |
 | Leg callback | Give in_legf the boolean ending | `keeps the callback when correcting an in_legf label` | `20261225T213624Z-920633` (minix-amd-linux) |
 | Open ambiguity | Drop the ambiguity flag from formatted label advice | `names the qualified remedy for a formatted claim past an open of another module` | `20261225T213738Z-941934` (minix-amd-linux) |
+| Modules of Ir | List `Assignments` among the modules an open of `Ir` brings in | `under an open of Ir, attributes Ir's own module to Ir and leaves Assignments under its own name` | `20261229T085936Z-3603859` (rog-nv-linux) |

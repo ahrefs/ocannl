@@ -10,7 +10,7 @@ module Scan = Test_scan.Resource_fault_inventory_scan
 
 let inventory_doc = "docs/resource-fault-injection-inventory.md"
 let fi_mli = "arrayjit/lib/resource_fault_injection.mli"
-let autotune_mli = "arrayjit/autotune/autotune.mli"
+let autotune_mli = "context/autotune.mli"
 let min_rows = 10
 let min_points = 15
 

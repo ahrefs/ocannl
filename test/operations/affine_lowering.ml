@@ -3,8 +3,8 @@
    AC4 -- an injective + surjective affine scatter (pool-backward [2*oh+wh] with stride = window)
    lowers to a plain setter with no neutral-init [Zero_out] and no read-modify-write accumulation.
    We build the [Accum_op] directly (the einsum grammar has no result-side affine scatter) and
-   inspect [Ir.Assignments.to_low_level]. A non-injective [i+j] scatter is the contrast: it DOES
-   emit a [Zero_out] and a read-modify-write, proving the AC4 assertion is non-vacuous.
+   inspect [Assignments.to_low_level]. A non-injective [i+j] scatter is the contrast: it DOES emit a
+   [Zero_out] and a read-modify-write, proving the AC4 assertion is non-vacuous.
 
    AC6 -- the same [2*oh+wh] scatter, consumed at a plain iterator, virtualizes (Stage B
    unit-coefficient solving) and, executed on the configured backend, matches both the materialized
@@ -13,7 +13,7 @@
 open Base
 module Idx = Ir.Indexing
 module LL = Ir.Low_level
-module Asgns = Ir.Assignments
+module Asgns = Assignments
 module Tn = Ir.Tnode
 module Ops = Ir.Ops
 

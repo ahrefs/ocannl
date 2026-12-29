@@ -42,11 +42,11 @@ let log_seeding ?coalesced ?capabilities ~where ~is_gpu ~is_cpu ~limits opt =
 (** {2 Analytic cost-model scoring (gh-ocannl-491, the selection half)}
 
     The extraction half lives in {!Ir.Cost_model}; here it is consumed for ranking candidate
-    schedules — the beam pre-filter of {!Autotune.Make.tune} and the untuned-default selection of
-    {!Autotune.Make.model_default}. The model is advisory throughout: a candidate class without
-    model coverage (opaque code, a schedule the model cannot apply, missing envelope constants) is
-    never dropped, only measured — consistent with never overriding a measured result, and keeping
-    the search independent of enumeration order. *)
+    schedules — the beam pre-filter of {!Autotune_core.Make.tune} and the untuned-default selection
+    of {!Autotune_core.Make.model_default}. The model is advisory throughout: a candidate class
+    without model coverage (opaque code, a schedule the model cannot apply, missing envelope
+    constants) is never dropped, only measured — consistent with never overriding a measured result,
+    and keeping the search independent of enumeration order. *)
 
 (* Fission can expose new sketch sites without adding a kernel: GPU zero expansion makes a covering
    initializer a per-cell companion even when the routine stays in one segment. Only an unchanged
@@ -239,14 +239,14 @@ let spec_expects_mma = function
   | _ -> false
 
 (* gh-ocannl-1512: the per-segment view [model_default] ranks and [model_explain] lists -- exactly
-   what {!Autotune.Make.tune}'s seed enumeration derives: {!sketch_segmentation} at [`Search] of
-   [base], when it splits the routine or exposes a changed lowering, as the plan and one [(key, pre,
-   post)] per keyed segment, [post] being the segment under the search's preset. The segmentation is
-   the search's, not the configured thresholds': they leave a below-threshold nest unannotated, and
-   fission coalesces adjacent unannotated segments back into one kernel, so on cc below
-   [cpu_schedule_min_parallel] that segmentation was the single kernel and the per-segment path
-   never fired. What a segment's sketches must strictly beat to enter a substitution is the lower of
-   [post]'s score and the segment under its CONFIGURED preset ({!configured_segment},
+   what {!Autotune_core.Make.tune}'s seed enumeration derives: {!sketch_segmentation} at [`Search]
+   of [base], when it splits the routine or exposes a changed lowering, as the plan and one [(key,
+   pre, post)] per keyed segment, [post] being the segment under the search's preset. The
+   segmentation is the search's, not the configured thresholds': they leave a below-threshold nest
+   unannotated, and fission coalesces adjacent unannotated segments back into one kernel, so on cc
+   below [cpu_schedule_min_parallel] that segmentation was the single kernel and the per-segment
+   path never fired. What a segment's sketches must strictly beat to enter a substitution is the
+   lower of [post]'s score and the segment under its CONFIGURED preset ({!configured_segment},
    gh-ocannl-1687): a substitution ships the configured preset on every segment it leaves unsketched
    ([model_default]'s [apply_fiss]), so a sketch that only beats the search's preset makes the
    shipped pipeline worse than leaving the segment out. [Ok None] where fission exposes no site;
@@ -543,7 +543,7 @@ let strict_replay_enabled () =
   Utils.get_global_flag ~default:false ~arg_name:"autotune_strict_replay"
 
 (* Whether a fissioned candidate's saved form replays: the code a winner's replay
-   ({!Autotune.Make.tune}'s [winner_compile]) or a cache hit would derive from it -- the saved
+   ({!Autotune_core.Make.tune}'s [winner_compile]) or a cache hit would derive from it -- the saved
    prelude decoded and applied, then the saved segmentation cut with every saved schedule
    digest-checked by position and applied -- rebuilt now, after the candidate's own link, on
    [base_opt] and [pristine] (the candidate's lowering as its transform received it). [None] when it

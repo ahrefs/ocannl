@@ -93,7 +93,7 @@
   (env_var OCANNL_LOG_LEVEL_INDEXING)
   (env_var OCANNL_LOG_LEVEL_TNODE)
   (env_var OCANNL_LOG_LEVEL_LOW_LEVEL)
-  (env_var OCANNL_LOG_LEVEL_ASSIGNMENTS)
+  (env_var OCANNL_LOG_LEVEL_PROJECTION_NESTS)
   (env_var OCANNL_LOG_LEVEL_TASK)
   (env_var OCANNL_LOG_LEVEL_BACKEND_IMPL)
   (env_var OCANNL_LOG_LEVEL_C_SYNTAX))
@@ -196,7 +196,7 @@
   schedule
   schedule_cache
   serial_workgroup
-  assignments
+  projection_nests
   task
   device_description_types
   device_description
@@ -393,8 +393,8 @@
   (pps ppx_sexp_conv)))
 
 (library
- (name context)
- (public_name arrayjit.context)
+ (name backends)
+ (public_name arrayjit.backends)
  (preprocessor_deps
   (env_var OCANNL_LOG_LEVEL_CC_BACKEND)
   (env_var OCANNL_LOG_LEVEL_SCHEDULERS)
@@ -452,17 +452,7 @@
   metal_backend_impl
   lowered_backend_missing
   schedulers
-  backends
-  context)
- (modes best))
-
-(library
- (name memory_budget)
- (public_name arrayjit.memory_budget)
- (libraries base stdio utils ir context)
- (modules memory_budget)
- (preprocess
-  (pps ppx_sexp_conv))
+  backends)
  (modes best))
 
 (library

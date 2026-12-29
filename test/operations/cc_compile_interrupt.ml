@@ -111,8 +111,8 @@ let publish_refused_frames = [ "write_all"; "open_staging" ]
 let publish_case ~case frame = case ^ ":" ^ frame
 
 let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
-  (* A frame of any of the cc backend's modules, all of them [Context]'s. *)
-  let cc_frame = String.is_substring ~substring:"Context__Cc_" in
+  (* A frame of any of the cc backend's modules, all of them [Backends]'s. *)
+  let cc_frame = String.is_substring ~substring:"Backends__Cc_" in
   let in_cached_probe_read frames =
     match before_frame "Cc_toolchain.cached_probe" frames with
     | None -> false

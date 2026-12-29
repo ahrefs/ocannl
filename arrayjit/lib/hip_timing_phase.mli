@@ -34,4 +34,4 @@ type probe_event = (reading, string) result
 (** [Ok reading] after submission, including a decoder decline, or [Error reason] when preparation
     failed and timing continued without a probe. Devices that need no probe return [None] outside
     this result. Returned by [Backend_intf.Device.align_timing_queue] and published with
-    {!Autotune.timing_call} / {!Autotune.timing_call_raised} at call exit. *)
+    {!Autotune_core.timing_call} / {!Autotune_core.timing_call_raised} at call exit. *)
