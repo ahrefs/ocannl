@@ -1301,10 +1301,10 @@ let qualify_ident ~module_name fn =
       Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
   | _ -> fn
 
-(* After translation a head constraint encloses the O label application, and the head of a
-   destructured tuple call is a local binder. Qualify these primitives on the source instead. A
-   constrained tuple stays a single application argument so [loop_grouping] translates its elements
-   and OCaml checks its type before the curried call. *)
+(* After translation the head of a destructured tuple call is a local binder, and the late-binding
+   guard has read a constrained call's head as any later binding of its name. Qualify these
+   primitives on the source instead. A constrained tuple stays a single application argument so
+   [loop_grouping] translates its elements and OCaml checks its type before the curried call. *)
 let qualify_primitive_application ~target ~is_primitive expr =
   (* An extension can return a closure whose body needs a tensor. A constraint on its call or head
      has always left that call to [O], even in tail position. *)
@@ -1356,6 +1356,9 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply (fn, args) -> decompose_app fn (args @ acc)
     | _ -> (expr, acc)
   in
+  let drop_absent_label =
+    List.filter ~f:(function Optional "label", [%expr None] -> false | _ -> true)
+  in
   let rec process_expr expr =
     if before_translation then
       qualify_primitive_application ~target:(`Extension module_name) ~is_primitive expr
@@ -1376,9 +1379,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         let labelled, operands =
           List.partition_tf args ~f:(function Nolabel, _ -> false | _ -> true)
         in
-        let labelled =
-          List.filter labelled ~f:(function Optional "label", [%expr None] -> false | _ -> true)
-        in
+        let labelled = drop_absent_label labelled in
         (* Before translation, moving the exponent out of the infix form takes it away from the arm
            that converts bare integers. Convert here and wrap the OCaml value in [%oc] for generic
            translation. A user escape already supplies that layer. After translation a bare integer
@@ -1434,9 +1435,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
                  the qualified operation: the initializer still needs a full [Tensor.op_fun], whose
                  label will be supplied by [param]. The extend_dsls caller reaches this helper
                  before translation, so has no generated label to remove. *)
-              List.filter args ~f:(function
-                | Optional "label", [%expr None] -> false
-                | _ -> true)
+              drop_absent_label args
           | _ -> args
         in
         let apply args = Ast_builder.Default.pexp_apply ~loc qualified_fn args in
@@ -1480,4 +1479,43 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_extension ({ txt = "oc"; _ }, PStr [ { pstr_desc = Pstr_eval (e, _); _ } ]) -> e
     | _ -> expr
   in
-  process_expr expr
+  (* A type constraint around an initializer, or along its operator's head, keeps its place
+     (gh-ocannl-3167). Only the initializer itself is read this way: a constrained call in the body
+     of a [let], an [open] or a function may name the user's own function, or return a tensor. So
+     may one of a head that is no DSL operator: it stays as written. *)
+  let rec operator_head e =
+    match e.pexp_desc with
+    | Pexp_constraint (e, _) | Pexp_apply (e, _) -> operator_head e
+    | Pexp_ident { txt = Lident name; _ } when Hashtbl.mem operators name || is_primitive name ->
+        Some name
+    | Pexp_ident { txt = Ldot (Ldot (Lident _, "O"), "**."); loc } when loc.loc_ghost -> Some "**."
+    | _ -> None
+  in
+  let rec constrained_head e =
+    match e.pexp_desc with
+    | Pexp_constraint _ -> true
+    | Pexp_apply (fn, _) -> constrained_head fn
+    | _ -> false
+  in
+  let rec qualify_head e =
+    match e.pexp_desc with
+    | Pexp_constraint (inner, typ) ->
+        { e with pexp_desc = Pexp_constraint (qualify_head inner, typ) }
+    | Pexp_apply (fn, args) -> (
+        let fn = qualify_head fn in
+        match drop_absent_label args with
+        | [] -> fn
+        | args -> { e with pexp_desc = Pexp_apply (fn, args) })
+    | _ -> qualify_ident ~module_name e
+  in
+  let rec process_initializer expr =
+    match (expr.pexp_desc, operator_head expr) with
+    | Pexp_constraint (inner, typ), Some _ ->
+        { expr with pexp_desc = Pexp_constraint (process_initializer inner, typ) }
+    (* The named forms of these two take their operands in the other order, while a constraint on
+       the head or between the operands is written for the infix order: it cannot stay in place. *)
+    | Pexp_apply _, Some ("**." | "@|") -> process_expr expr
+    | Pexp_apply _, Some _ when constrained_head expr -> qualify_head expr
+    | _ -> process_expr expr
+  in
+  if before_translation then process_expr expr else process_initializer expr
