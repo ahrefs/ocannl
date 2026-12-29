@@ -52,7 +52,7 @@ for path_entry in $PATH; do
 done
 IFS=$saved_ifs
 # HOME changes only in this child environment; the controller never assigns it.
-exec env HOME="$fixture_home" SWEEP_TEST_REMOTE_STAGE="$stage" \
+exec env HOME="$fixture_home" TMPDIR="$fixture_home" SWEEP_TEST_REMOTE_STAGE="$stage" \
   SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" /bin/sh -c "$1"
 DRIVER
 cat >"$remote_bin/cat" <<EOF_CAT

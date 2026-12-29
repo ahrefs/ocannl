@@ -2,7 +2,8 @@
 # The sweep's process supervisor and the quoting it is shipped with (gh-ocannl-1380), sourced by
 # tools/sweep.sh, tools/machine-verify.sh (gh-ocannl-2540) and their fixtures and live witnesses,
 # so they all drive this text rather than a copy of it. Sourcing defines `sq`, `capped_perl`,
-# `capped`, `capped_bg` and `remote_capped` and runs nothing; it needs no caller-owned variable.
+# `capped`, `capped_bg`, `remote_capped`, `remote_leg`, `leg_stop_perl` and `remote_leg_stop` and
+# runs nothing; it needs no caller-owned variable.
 # `capped_bg` replaces the calling shell, so it is valid only backgrounded (see below).
 # `$capped_perl` is a perl program, run as
 # `perl -e "$capped_perl" -- [--hold <why>] <cap> <command...>`.
@@ -255,9 +256,8 @@ capped_bg() { exec perl -e "$capped_perl" -- "$@"; }
 #
 # The supervisor exits 142 on expiry -- capped()'s code, which the outcome
 # mapping in tools/sweep.sh already reads as `timeout` -- so both sides now report a hang
-# identically. It also reaps on HUP, which is what the remote end gets when the
-# local ssh is killed by the outer run_capped, so a lost connection tears the
-# remote unit down instead of orphaning it.
+# identically. It reaps on HUP too, where one arrives; losing the ssh does not send
+# one to a leg, which has no terminal (`remote_leg` below is what ends those).
 #
 # A third argument is the sleep guard's `why` (see capped_perl): sleep_guard_why
 # gives one for a native-Ubuntu destination and nothing otherwise, so a call site
@@ -268,4 +268,117 @@ remote_capped() { # cap command [sleep-guard-why]
   else
     printf 'perl -e %s -- %s sh -c %s' "$(sq "$capped_perl")" "$1" "$(sq "$2")"
   fi
+}
+
+# ENDING A CANCELLED LEG ON ITS BOX (gh-ocannl-3173). Killing the local ssh ends nothing over there.
+# A leg has no terminal, so sshd sends it no HUP, and its supervisor, dune and tests run on. The
+# first write dune then makes to the dead connection kills dune before it can end its actions, and
+# those lead process groups of their own (dune gives each one), so they outlive the supervisor's
+# group too, holding the worktree lock, the GPU token and the sleep guard they inherited. So neither
+# a group nor a surviving parent can name them; what they were started with can.
+#
+# THE RULE: a process is ended when the environment it was started with (/proc/<pid>/environ) holds
+# the exact entry `leg_mark <token>` prints, and for no other reason.
+#   - What it matches: everything `remote_leg <token>` started, through any fork, exec, new process
+#     group, new session or reparenting. The entry's name is outside OCANNL_, since tests start
+#     children without any OCANNL_ variable (Fresh_process.strip_ocannl_env), and it is the token's
+#     own, since a sweep's suite runs the sweep's harness: a leg started inside another carries both.
+#   - What it cannot match: another wave's test, another sweep's leg, a person's shell in the same
+#     worktree. The caller makes the token unique to one lane of one run, and only `remote_leg` puts
+#     it in an environment. A reused pid: the process is held by a pidfd, its environment is read
+#     again after the pidfd is open, and every signal goes through the pidfd, which names that
+#     process alone.
+#   - What it misses: a process whose environment was cleared on the way (`env -i`), or that another
+#     user owns. Either is left running, never guessed at.
+# Linux only, as the legs are: without /proc or pidfds (Linux 5.3) it ends nothing and fails.
+#
+# A leg dispatched just before the cancellation may not have started yet when the box is asked, its
+# far shell still reading its profile. So the token is closed first: the stop makes the directory
+# ocannl-sweep-ended.<token> under TMPDIR (else /tmp) and only then looks for processes, and a leg
+# looks for that directory once it carries the token. Either it finds it and runs nothing, or it is
+# found itself. The empty directory is left to /tmp's own cleaning; a token is never used again.
+leg_mark() { # token -- the environment entry of its legs
+  printf 'SWEEP_LEG_%s=%s' "${1//[!A-Za-z0-9]/_}" "$1"
+}
+remote_leg() { # token command -- the command as a leg `remote_leg_stop <token>` can end
+  printf 'exec env %s sh -c %s' "$(sq "$(leg_mark "$1")")" \
+    "$(sq "[ ! -d \"\${TMPDIR:-/tmp}\"/$(sq "ocannl-sweep-ended.$1") ] || exit 126; $2")"
+}
+
+# `perl -e "$leg_stop_perl" <token> <mark> <grace> <kill-wait>`: TERM to each process of the leg as
+# it is found, KILL from <grace> seconds on, and a failure naming the survivors <kill-wait> later.
+# TERM first, so that dune, the slot wrapper and the supervisor end as they do at the unit's cap.
+# It returns only once each has EXITED, which its pidfd says: a process gone from /proc/<pid>/environ
+# may still be closing the descriptors that hold the lock, the token and the GPU. And only after two
+# passes in a row with none in sight, since a process can fork behind one pass and exit before its end.
+leg_stop_perl='
+  use strict;
+  use warnings;
+  use POSIX ();
+  use Time::HiRes qw(time sleep);
+  my ($token, $mark, $grace, $kill_wait) = @ARGV;
+  my ($pidfd_send_signal, $pidfd_open) = (424, 434);
+  my $slurp = sub {
+    open(my $f, "<", $_[0]) or return "";
+    local $/;
+    return <$f> // "";
+  };
+  my $ours = sub {
+    return scalar grep { $_ eq $mark } split /\0/, $slurp->("/proc/$_[0]/environ");
+  };
+  my $door = ($ENV{TMPDIR} || "/tmp") . "/ocannl-sweep-ended.$token";
+  my $refused = mkdir($door) || -d $door ? "" : "cannot make $door: $!";
+  my %live;
+  my ($ended, $clear) = (0, 0);
+  my $start = time;
+  while (1) {
+    my $now = time;
+    $clear = %live ? 0 : $clear + 1;
+    my $signal = $now - $start < $grace ? POSIX::SIGTERM() : POSIX::SIGKILL();
+    opendir(my $proc, "/proc") or die "cannot list /proc: $!\n";
+    for my $pid (grep { /\A[0-9]+\z/ && !$live{$_} } readdir $proc) {
+      next unless $ours->($pid);
+      my $fd = syscall($pidfd_open, 0 + $pid, 0);
+      if ($fd < 0) {
+        next if $!{ESRCH};
+        die "pidfd_open: $!\n";
+      }
+      if (!$ours->($pid)) {
+        POSIX::close($fd);
+        next;
+      }
+      (my $args = $slurp->("/proc/$pid/cmdline")) =~ s/\s+|\0/ /g;
+      $live{$pid} = { fd => $fd, args => substr($args, 0, 80), sent => 0 };
+      $clear = 0;
+    }
+    for my $pid (keys %live) {
+      my $p = $live{$pid};
+      my $exited = "";
+      vec($exited, $p->{fd}, 1) = 1;
+      if (select($exited, undef, undef, 0) > 0) {
+        POSIX::close($p->{fd});
+        delete $live{$pid};
+        $ended++;
+      } elsif ($p->{sent} != $signal) {
+        syscall($pidfd_send_signal, $p->{fd}, $signal, 0, 0);
+        $p->{sent} = $signal;
+      }
+    }
+    last if $clear >= 2;
+    last if %live && $now - $start >= $grace + $kill_wait;
+    sleep 0.1;
+  }
+  if (%live) {
+    print "still running after KILL:", (map { " pid $_ ($live{$_}{args})" } sort { $a <=> $b } keys %live), "\n";
+    exit 1;
+  }
+  print "processes ended: $ended\n";
+  if ($refused) {
+    print "a leg that was still starting may run: $refused\n";
+    exit 1;
+  }
+'
+remote_leg_stop() { # token grace kill-wait
+  printf 'exec perl -e %s %s %s %s %s' "$(sq "$leg_stop_perl")" "$(sq "$1")" \
+    "$(sq "$(leg_mark "$1")")" "$2" "$3"
 }

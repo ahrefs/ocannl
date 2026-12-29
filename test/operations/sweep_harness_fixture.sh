@@ -330,7 +330,7 @@ case ${SWEEP_TEST_SSH_MODE:-} in
     case $* in
       *"-- --hold '"*)
         case ${SWEEP_TEST_HOLD_DENIED:-}:$* in
-          1:* | prep:*" prep' "* | box-check:*" box-check' "*)
+          1:* | prep:*" prep'"* | box-check:*" box-check'"*)
             echo 'sweep-hold: WARNING: running WITHOUT a sleep guard, so nothing at the OS level stops a suspend under this run -- fixture-inhibit refused: Access denied' >&2
             ;;
         esac
@@ -370,6 +370,9 @@ case ${SWEEP_TEST_SSH_MODE:-} in
       # A GPU unit's token reading (gh-ocannl-1177), unread at once: the control is about the
       # preparation leg, not the reading before it.
       *'execution slot --probe'*) exit 1 ;;
+      # The request to end the cancelled lane's legs (gh-ocannl-3173), from a box that has gone
+      # silent: ssh's own failure, so the sweep must name the box rather than pass over it.
+      *pidfd_open*) exit 255 ;;
     esac
     printf '%s\n' "$$" >>"$SWEEP_TEST_WAIT_PREFIX.ssh-pids"
     : >"$SWEEP_TEST_WAIT_PREFIX.ssh-running"
