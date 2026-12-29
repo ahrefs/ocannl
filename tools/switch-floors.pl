@@ -13,20 +13,20 @@
 #
 # Floors read (closed), from the `(package ...)` stanzas of TREE/dune-project:
 #   - `(depends ...)` and `(depopts ...)` entries `(NAME (>= V))`, alone or under `(and ...)`;
-#   - `(conflicts ...)` entries `(NAME (< V))`, alone or under `(and ...)` with filters: the same
-#     floor for a package that may be absent. A conflict of two bounds or more excludes an
-#     interval, which is no floor, and is unread;
 #   - `(lang dune V)`, for a `dune` the switch holds.
-#   The highest floor of a package counts. `(< V)`, `(<= V)` and `(<> V)` in a dependency, and
-#   `(> V)` and `(>= V)` in a conflict, are no floors: a switch that is too NEW is not looked for.
+#   The highest floor of a package counts. `(< V)`, `(<= V)` and `(<> V)` are no floors: a switch
+#   that is too NEW is not looked for.
+#   No floor is taken from `(conflicts ...)`. An entry there is passed over only when it is exactly
+#   `(NAME (< V))` and V is the floor read for NAME, wherever the two stand in the file; every
+#   other entry is printed as unread.
 #   A dependency applies as a build of this repository with its tests needs it: `:with-test`
 #   holds, `:with-doc` and `:with-dev-setup` do not (setup-ocaml-env.sh and fmt-check.sh name a
 #   wrong ocamlformat themselves), `(= :os NAME)` is this host's, `and`/`or` combine them, and a
 #   conjunct that does not hold makes the dependency not apply.
 #   Any other spelling is printed as unread. A package is required when a `depends` entry that
 #   applies names it, whichever declaration its floor comes from; an unread entry requires
-#   nothing. `dune` is never reported absent: it may come from outside the switch. The packages the tree itself defines are skipped, and
-#   the generated *.opam files are not read.
+#   nothing. `dune` is never reported absent: it may come from outside the switch. Dependencies on
+#   the packages the tree itself defines are skipped, and the generated *.opam files are not read.
 #
 # What the switch has, in this order:
 #   - a package found in a directory of OCAMLPATH ahead of the switch's own is what dune will link
@@ -87,16 +87,6 @@ sub version_cmp {
   return 0;
 }
 
-# How many version bounds a constraint holds, filters left out.
-sub bounds {
-  my ($f) = @_;
-  return 0 if !ref $f || defined filter_value($f);
-  return 1 if $f->[0] ne "and";
-  my $count = 0;
-  $count += bounds($_) for @$f[1 .. $#$f];
-  return $count;
-}
-
 sub show { my ($e) = @_; ref $e ? "(" . join(" ", map { show($_) } @$e) . ")" : $e }
 
 my $os = $^O eq "darwin" ? "macos" : $^O =~ /\A(?:msys|cygwin|MSWin32)\z/ ? "win32" : $^O;
@@ -115,10 +105,10 @@ sub filter_value {
   my $true = grep { $_ } @values;
   return $op eq "and" ? ($true == @values ? 1 : 0) : ($true ? 1 : 0);
 }
-# constraint FORM FLOOR_OP: (applies, floors...) of a dependency's constraint, or () when it is
+# constraint FORM: (applies, floors...) of a dependency's constraint, or () when it is
 # spelled a way the header does not list.
 sub constraint {
-  my ($f, $floor_op) = @_;
+  my ($f) = @_;
   my $value = filter_value($f);
   return ($value) if defined $value;
   return () if !ref $f || !@$f || ref $f->[0];
@@ -126,7 +116,7 @@ sub constraint {
   if ($op eq "and") {
     my ($unread, @floors) = (0);
     for my $arg (@args) {
-      my ($applies, @more) = constraint($arg, $floor_op);
+      my ($applies, @more) = constraint($arg);
       if (!defined $applies) { $unread = 1; next }
       return (0) unless $applies;    # does not apply, whatever the other conjuncts say
       push @floors, @more;
@@ -134,8 +124,8 @@ sub constraint {
     return $unread ? () : (1, @floors);
   }
   return () if @args != 1 || ref $args[0] || $args[0] =~ /\A:/;
-  return (1, $args[0]) if $op eq $floor_op;
-  return (1) if grep { $op eq $_ } $floor_op eq ">=" ? qw(< <= <>) : qw(> >=);
+  return (1, $args[0]) if $op eq ">=";
+  return (1) if grep { $op eq $_ } qw(< <= <>);
   return ();
 }
 
@@ -148,7 +138,7 @@ $text =~ s/("(?:[^"\\]|\\.)*")|;[^\n]*/defined $1 ? $1 : ""/gse;
 my $forms = eval { parse_sexp($text, $project) };
 $forms or do { chomp(my $why = $@); say_err("no version floor was compared: $why"); exit 0 };
 
-my (%floor, %required, %local, @unread);
+my (%floor, %required, %local, @conflicts, @unread);
 sub add_floor {
   my ($name, $version) = @_;
   $floor{$name} = $version if !defined $floor{$name} || version_cmp($version, $floor{$name}) > 0;
@@ -169,19 +159,24 @@ for my $package (@packages) {
   for my $field (@$package) {
     next unless ref $field && @$field && !ref $field->[0] && $field->[0] =~ /\A(?:depends|depopts|conflicts)\z/;
     my ($kind, @entries) = @$field;
+    if ($kind eq "conflicts") { push @conflicts, @entries; next }
     for my $entry (@entries) {
       if (!ref $entry) { $required{$entry} = 1 if $kind eq "depends"; next }
       my ($name, @formula) = @$entry;
       next if defined $name && !ref $name && $local{$name};
-      my ($applies, @floors) = @formula == 1 && !ref $name
-        ? constraint($formula[0], $kind eq "conflicts" ? "<" : ">=") : ();
-      undef $applies if $applies && $kind eq "conflicts" && @floors && bounds($formula[0]) > 1;
+      my ($applies, @floors) = @formula == 1 && !ref $name ? constraint($formula[0]) : ();
       if (!defined $applies) { push @unread, show($entry); next }
       next unless $applies;
       $required{$name} = 1 if $kind eq "depends";
       add_floor($name, $_) for @floors;
     }
   }
+}
+# Read last, when every floor is known, so the order of the fields does not matter.
+for my $entry (@conflicts) {
+  my $restated = ref $entry && @$entry == 2 && !ref $entry->[0] && ref $entry->[1] ? $floor{$entry->[0]} : undef;
+  push @unread, "conflicts " . show($entry)
+    unless defined $restated && show($entry->[1]) eq "(< $restated)";
 }
 my %seen;
 @unread = grep { !$seen{$_}++ } @unread;

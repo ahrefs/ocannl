@@ -102,19 +102,19 @@ harness_leg_run '1: a floor above, at and below what the switch has' leg_floor
 leg_absent() {
   local entry
   switch_has other.1.0
-  declare_floors "$TMP/tree" '(depopts (binding (>= 0.9.0)))' '(conflicts (binding (< 0.9.0)))'
+  declare_floors "$TMP/tree" '(depopts (binding (>= 0.9.0)))'
   check; says 'an absent optional package is no refusal' 0
   declare_floors "$TMP/tree" '(depends (binding (>= 0.9.0)))'
   check
   says 'an absent required package is one' 1 \
     "switch planted lacks, and this tree needs: binding (>= 0.9.0); install them first: $note"
   for entry in binding '(binding :with-test)' '(binding (< 2.0))'; do
-    declare_floors "$TMP/tree" "(depends $entry)" '(conflicts (binding (< 0.9.0)))'
+    declare_floors "$TMP/tree" "(depends $entry)" '(depopts (binding (>= 0.9.0)))'
     check
-    says "required by $entry, with its floor in conflicts" 1 \
+    says "required by $entry, with its floor in depopts" 1 \
       "switch planted lacks, and this tree needs: binding (>= 0.9.0); install them first: $note"
   done
-  declare_floors "$TMP/tree" '(depends (binding :with-doc))' '(conflicts (binding (< 0.9.0)))'
+  declare_floors "$TMP/tree" '(depends (binding :with-doc))' '(depopts (binding (>= 0.9.0)))'
   check; says 'a dependency that does not apply requires nothing' 0
   declare_floors "$TMP/tree" '(depends dune)'
   check; says 'a dune from outside the switch is not reported absent' 0
@@ -161,9 +161,9 @@ leg_spellings() {
   lags '(depends (binding (and (>= 0.9.0) (< 2.0))))'
   lags '(depends (binding (and :with-test (>= 0.9.0))))'
   lags "(depends (binding (and (>= 0.9.0) (= :os $os))))"
-  lags '(conflicts (binding (< 0.9.0)))'
-  lags '(conflicts (binding (and (< 0.9.0) :with-test)))'
-  lags '(depends (binding (>= 0.1)))' '(conflicts (binding (< 0.9.0)))'
+  lags '(depends (binding (>= 0.1)))' '(depopts (binding (>= 0.9.0)))'
+  lags '(depopts (binding (>= 0.9.0)))' '(conflicts (binding (< 0.9.0)))'
+  lags '(conflicts (binding (< 0.9.0)))' '(depopts (binding (>= 0.9.0)))'
   quiet() { declare_floors "$TMP/tree" "$1"; check; says "no floor that applies: $1" 0; }
   quiet '(depends binding)'
   quiet '(depends (binding (< 0.5)))'
@@ -171,21 +171,27 @@ leg_spellings() {
   quiet '(depends (binding (and (= 0.9.0) :with-dev-setup)))'
   quiet '(depends (binding (or :with-doc :with-dev-setup)))'
   quiet '(depends (ours (= :version)))'
-  unread() { # ENTRY [FIELD]: reported, whatever the switch has
-    declare_floors "$TMP/tree" "(${2:-depends} $1)"
-    check; says "unread: $1 in ${2:-depends}" 0 "unread in dune-project, so not compared: $1"
+  unread() { # ENTRY: reported, whatever the switch has
+    declare_floors "$TMP/tree" "(depends $1)"
+    check; says "unread: $1" 0 "unread in dune-project, so not compared: $1"
+  }
+  unread_conflict() { # ENTRY: reported beside a floor of 0.8.0, which the switch meets
+    declare_floors "$TMP/tree" "(conflicts $1)" '(depopts (binding (>= 0.8.0)))'
+    check; says "unread in conflicts: $1" 0 "unread in dune-project, so not compared: conflicts $1"
   }
   unread '(binding (= 0.9.0))'
   unread '(binding (> 0.9.0))'
   unread '(binding (>= :version))'
   unread '(binding (or (>= 0.9.0) (= 0.5)))'
   unread '(binding (and (>= 0.9.0) :unheard-of))'
-  unread '(binding (<= 0.8.0))' conflicts
-  unread '(binding (and (>= 0.8.5) (< 0.9.0)))' conflicts
-  unread '(binding (and (< 0.9.0) (< 0.5)))' conflicts
-  unread '(binding (and (< 0.9.0) (<> 0.8.0)))' conflicts
-  quiet '(conflicts (binding (>= 2.0)))'
-  quiet '(conflicts (binding (and (< 0.9.0) (= :os plan9))))'
+  unread_conflict '(binding (and (>= 0.8) (< 0.9)))'
+  unread_conflict '(binding (and (< 0.9.0) (< 0.5)))'
+  unread_conflict '(binding (and (> 0.8) (>= 0.9)))'
+  unread_conflict '(binding (< 0.9.0))'
+  unread_conflict '(binding (<= 0.8.0))'
+  unread_conflict '(binding (and (< 0.8.0) :with-test))'
+  unread_conflict '(other (< 0.8.0))'
+  unread_conflict binding
 }
 harness_leg_run '4: the spellings read, and the unread ones' leg_spellings
 
