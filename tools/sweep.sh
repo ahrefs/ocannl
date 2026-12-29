@@ -722,14 +722,14 @@ toolchain_reading_cmd() { # before|after
     'if c=$(command -v cc); then v=$(cc --version 2>/dev/null) || v=failed; printf "cc=%s (%s)" "$(realpath "$c" 2>/dev/null || echo "$c")" "$(echo "$v" | head -n 1)"; else printf "cc=none"; fi; if [ "$(uname)" = Darwin ]; then s=$(xcrun --show-sdk-path 2>/dev/null) && s=$(realpath "$s" 2>/dev/null) || s=failed; x=$(xcodebuild -version 2>/dev/null) || x=failed; printf "; sdk=%s; xcode=%s" "$s" "$(echo "$x" | paste -s -d " " -)"; fi'
 }
 
-# A CUDA device's free and total memory as the unit's suite starts, as one log line (run_unit says it
-# on the summary): what tells a test too big for the device from a device something else was already
-# using, elite's 4 GB above all (gh-ocannl-3034). A wedged driver can hang nvidia-smi, so the query is
-# bounded on its own; `unread` where there is no answer, which stops nothing.
-device_memory_cmd() { # backend
-  [ "$(unit_backend "$1")" = cuda ] || return 0
-  printf 'printf "device-memory at start: %%s\n" "$(%s)"; ' \
-    'm=$(perl -e "alarm 20; exec @ARGV" nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader 2>/dev/null) && [ -n "$m" ] && echo "$m" | sed "s/, / free of /" | paste -s -d ";" - || echo unread'
+# A CUDA device's free and total memory as the unit begins, on stdout: what tells a test too big for
+# the device from a device something else was already using, elite's 4 GB above all (gh-ocannl-3034).
+# Bounded, since a wedged driver can hang nvidia-smi; `unread` where there is no answer. WSL keeps
+# nvidia-smi in a directory a non-login ssh has not on its PATH.
+device_memory_cmd() {
+  printf '%s' 'PATH=$PATH:/usr/lib/wsl/lib; ' \
+    'm=$(perl -e "alarm 20; exec @ARGV" nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader 2>/dev/null) && ' \
+    '[ -n "$m" ] && echo "$m" | sed "s/, / free of /" | paste -s -d ";" - || echo unread'
 }
 
 # The unit's two readings, taken from its log the moment its suite ends (run_unit) and kept: the
@@ -1425,7 +1425,6 @@ test_cmd() { # backend wt [jobs [host]]
   # before any test touches the device (device_probe_cmd): a wedged device ends the unit here, as
   # DEVICE UNHEALTHY, rather than at the first test's per-test cap.
   device_probe_cmd "$backend" "$wt" "$host" || :
-  device_memory_cmd "$backend"
   # The per-test cap beside the suite's dune (test_cap_start_cmd); the `@slow` leg below keeps only
   # the unit's cap. A --target leg is `runtest DIR`, which reaches no slow alias, so a GPU unit's
   # --target leg is always watched.
@@ -2788,7 +2787,19 @@ run_unit() { # machine backend host
   rm -f "$(gpu_tokens_sidecar "$log")"
   started=$(date +%s)
 
+  memory=
   if [ -n "$host" ]; then
+    # The device memory is read BEFORE the probe below reads the clock the unit's kernel window starts
+    # from: under WSL nvidia-smi crosses /dev/dxg itself, and a message the bridge refused it must not
+    # count as the unit's and buy it a serial rerun (as the RTC diagnostics stay past the window's end).
+    # A round trip of its own, so that a driver too wedged for the query's own bound costs this
+    # reading and not the box's reachability. Captured and short like the probe, whose comment says
+    # what that costs a cancellation.
+    if [ "$(unit_backend "$backend")" = cuda ]; then
+      memory=$(capped 30 ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$(device_memory_cmd)" \
+        2>/dev/null | head -n 1)
+      memory=${memory:-unread}
+    fi
     # The reachability probe doubles as the way the remote home is resolved, so
     # every generated path is a literal and the whole test command can be
     # single-quoted for `sh -c`. Leaving `$HOME` in it would force double quotes
@@ -3022,8 +3033,10 @@ run_unit() { # machine backend host
     *) outcome=fail ;;
   esac
   say "  $machine/$backend: $outcome (${elapsed}s; execution=$execution)"
-  memory=$(sed -n 's/^device-memory at start: //p' "$log" 2>/dev/null | head -n 1)
-  [ -z "$memory" ] || say "  $machine/$backend: device memory at start: $memory"
+  if [ -n "$memory" ]; then
+    say "  $machine/$backend: device memory at start: $memory"
+    printf 'device memory at start: %s\n' "$memory" >>"$log"
+  fi
   # A unit the per-test cap ended names its hung test in the log (test_cmd); say which.
   if [ "$outcome" = timeout ]; then
     hung=$(sed -n 's/^sweep: per-test cap: //p' "$log" 2>/dev/null | head -n 1)

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Sourced by sweep_remote.sh: execute the sweep's emitted remote shell text
-# unchanged, in cloned fixture homes. No backend or real host runs.
+# in cloned fixture homes. No backend or real host runs. The text is unchanged but for one name:
+# `nvidia-smi` becomes the fixture's own by path, since a WSL destination's PATH prefix would find
+# the real one first on a WSL host with a GPU.
 remote_root=$tmp/remote
 remote_bin=$tmp/remote-bin
 mkdir -p "$remote_root" "$remote_bin"
@@ -55,7 +57,8 @@ done
 IFS=$saved_ifs
 # HOME changes only in this child environment; the controller never assigns it.
 exec env HOME="$fixture_home" TMPDIR="$fixture_home" SWEEP_TEST_REMOTE_STAGE="$stage" \
-  SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" /bin/sh -c "$1"
+  SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" \
+  /bin/sh -c "$(printf '%s\n' "$1" | sed "s#nvidia-smi#$(dirname "$0")/nvidia-smi#g")"
 DRIVER
 cat >"$remote_bin/cat" <<EOF_CAT
 #!/bin/sh
@@ -107,7 +110,8 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 awk -F '\t' -v start="$start" -v end="$end" -v probe="$probe" \
-  '$1 >= start && $1 <= end { sub(/^[^\t]*\t/, ""); print; if (probe) exit }' "$HOME/journal"
+  '$1 >= start && $1 <= end { sub(/^[^\t]*\t/, ""); print; if (probe) exit }' \
+  "$HOME/journal" "$HOME/journal-nvidia-smi"
 EOF_JOURNAL
 cat >"$remote_bin/dmesg" <<'EOF_DMESG'
 #!/bin/sh
@@ -150,6 +154,15 @@ echo 'Name: gfx_fixture'
 EOF_ROCM
 cat >"$remote_bin/nvidia-smi" <<'EOF_NVIDIA'
 #!/bin/sh
+printf '%s\t%s\n' "$SWEEP_TEST_REMOTE_HOST" "$*" >>"$SWEEP_TEST_REMOTE_ROOT/nvidia-smi-calls"
+# A bridge refusal met by nvidia-smi itself, where the case asks for one: stamped with the clock, or
+# just inside the unit's window once the start probe has opened it.
+if [ -e "$HOME/refuse-nvidia-smi" ]; then
+  at=$(date +%s)
+  [ ! -e "$HOME/probe-epoch" ] || at=$(($(cat "$HOME/probe-epoch") + 1))
+  printf '%s\tkernel: misc dxg: dxgvmb_send_sync_msg: vmbus_sendpacket failed: fffffff5\n' "$at" \
+    >>"$HOME/journal-nvidia-smi"
+fi
 case $* in
   *memory.free,memory.total*) echo '3962 MiB, 4096 MiB' ;;
   *) echo 'fixture GPU, fixture driver, fixture compute capability' ;;
@@ -168,6 +181,7 @@ remote_reset() {
   for host in minix-amd-linux minix-amd-wsl rog-nv-linux rog-nv-wsl elite-nv-wsl; do
     mkdir -p "$remote_root/$host"
     git clone -q "$origin" "$remote_root/$host/ocannl-staging"
+    : >"$remote_root/$host/journal-nvidia-smi"
     # In-window and outside lines: the fixture query obeys the supplied bounds.
     printf '%s\t%s\n' 1 'kernel: misc dxg: dxgvmb_send_sync_msg: vmbus_sendpacket failed: fffffff5' \
       1 'kernel: amdgpu: process pid 4242 DQM create queue type 1 failed. ret -12' \
@@ -260,13 +274,15 @@ done
 # elite's cuda unit, up (gh-ocannl-3034): its suite runs in the WSL guest, at the width of the bridge,
 # and the unit says the device memory it started with, which a card of 4 GB needs beside an
 # out-of-memory failure. A box that measures nothing has no measurement prerequisites, so unlike
-# rog's its lane says nothing of a box check. The figure is asserted on rog's unit: a WSL boot's PATH
-# puts the host's own /usr/lib/wsl/lib, where there is one, before the fixture's nvidia-smi.
+# rog's its lane says nothing of a box check.
 remote_reset
 elite_unit=$(SWEEP_TEST_ELITE_STATUS=up remote_sweep --only cuda --target test/operations)
 grep -q '^  elite/cuda: incremental-pass ' <<<"$elite_unit"
-grep -q '^  elite/cuda: device memory at start: .' <<<"$elite_unit"
-grep -qx '  rog-nv/cuda: device memory at start: 3962 MiB free of 4096 MiB' <<<"$elite_unit"
+for local_unit in elite rog-nv; do
+  grep -qx "  $local_unit/cuda: device memory at start: 3962 MiB free of 4096 MiB" <<<"$elite_unit"
+done
+[ "$(grep 'memory.free,memory.total' "$remote_root/nvidia-smi-calls" | cut -f 1 | sort)" = \
+  "$(printf 'elite-nv-wsl\nrog-nv-linux')" ]
 absent '^  elite: box check' <<<"$elite_unit"
 grep -q '^  rog-nv: box check: not at ' <<<"$elite_unit"
 awk -F '\t' '$1 == "elite-nv-wsl" && $6 == "exec -- dune runtest -j 2 test/operations" && \
@@ -274,6 +290,18 @@ awk -F '\t' '$1 == "elite-nv-wsl" && $6 == "exec -- dune runtest -j 2 test/opera
   "$remote_root/commands"
 [ "$(awk -F '\t' '$1 == "unit" && $2 == "elite" {print $4 ":" $9 ":" $10 ":" $11}' \
   "$(sed -n 's/^run:  *//p' <<<"$elite_unit")")" = 'incremental-pass:1:dxg:discrete/sm_86' ]
+# The reading's own bridge refusal is not the unit's: read before the window opens, it leaves the
+# count at zero and buys an ordinary red no serial rerun.
+remote_reset
+: >"$remote_root/elite-nv-wsl/journal-template"
+: >"$remote_root/elite-nv-wsl/refuse-nvidia-smi"
+elite_unit=$(SWEEP_TEST_ELITE_STATUS=up SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$remote_failure" \
+  remote_sweep --only elite:cuda --target test/operations)
+grep -qx '  elite/cuda: device memory at start: 3962 MiB free of 4096 MiB' <<<"$elite_unit"
+grep -q 'vmbus_sendpacket failed' "$remote_root/elite-nv-wsl/journal-nvidia-smi"
+absent 'serial rerun' <<<"$elite_unit"
+[ "$(awk -F '\t' '$1 == "unit" {print $4 ":" $9 ":" $10}' \
+  "$(sed -n 's/^run:  *//p' <<<"$elite_unit")")" = 'fail:0:dxg' ]
 
 # The WMMA probe's verdict is the box's, never the unit's (gh-ocannl-1658): through the same remote
 # path, in the unit's own worktree, a stand-in at the swept ref prints the real script's verdict

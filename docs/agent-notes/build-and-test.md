@@ -7269,9 +7269,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   and the streaks of a split sweep never require it, and what it does execute is evidence. That is why
   it must stay out of the `measurement-boxes` line of `benchmarks/fixtures/DIGESTS.txt`; its lane
   runs no box check either. Every CUDA unit says the device memory it started with (`device memory at
-  start: 3962 MiB free of 4096 MiB`, from the unit's log): a test that does not fit is a finding about its
+  start: 3962 MiB free of 4096 MiB`): a test that does not fit is a finding about its
   footprint, never a skip-list entry, once that figure and the GPU-token holders rule out another user of
-  the card.
+  the card. It is read before the unit's kernel window opens, since under WSL `nvidia-smi` crosses the
+  bridge itself and a message it lost would otherwise count as the unit's.
 - **A native lane's work legs hold a logind sleep inhibitor** (gh-ocannl-1035). Every far-side leg
   that takes the worktree lock — preparation, the suite, the RTC context, the serial rerun — runs
   under the perl supervisor's `--hold <why>` on a `-linux` destination (`sleep_guard_why`), so
@@ -7356,7 +7357,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   or prints anything but holder lines for the probed box is an `unread` reading, never zero holders.
   Only remote GPU units read, so the local metal unit records `-`; a token taken and released
   between two readings is not seen.
-- **Each lane runs `benchmarks/check-box.sh --box-only` once** (gh-ocannl-1062), after its first
+- **Each lane whose box has a measurement profile (`check-box.sh --profile <box>`; elite has none) runs
+  `benchmarks/check-box.sh --box-only` once** (gh-ocannl-1062), after its first
   unit whose suite ran (`pass`, `incremental-pass` or `fail`; a `timeout` leaves it to the next
   unit, its device possibly wedged), in that unit's worktree and under its lock, against the box's
   main-checkout fixture store. The verdict is the box's measurement readiness, not coverage: it is
@@ -7632,7 +7634,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   test phase only: `test_cmd` compiles under `@check` at full width first, since the cap bounds
   GPU-holding processes, not the build. The sweep's table keys on the transport as well as the
   box and backend, read from the unit's resolved ssh destination (`-wsl` is the dxg bridge,
-  `-linux` the native boot; gh-ocannl-1029). Across the bridge only minix's hip unit is capped:
+  `-linux` the native boot; gh-ocannl-1029). Across the bridge minix's hip unit and elite's cuda unit
+  are capped, and rog's is not:
   rog-nv's CUDA crossed the same bridge and a manual run there IS capped by the device probe, but
   no measurement said what width its discrete GPU tolerated under WSL, so its WSL unit stays at
   full width. The value is measured, not guessed: on the degraded bridge dune's default

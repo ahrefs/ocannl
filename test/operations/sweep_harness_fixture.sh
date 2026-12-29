@@ -374,6 +374,8 @@ case ${SWEEP_TEST_SSH_MODE:-} in
       # A GPU unit's token reading (gh-ocannl-1177), unread at once: the control is about the
       # preparation leg, not the reading before it.
       *'execution slot --probe'*) exit 1 ;;
+      # Nor is it about a CUDA unit's memory reading, which comes before the probe (gh-ocannl-3034).
+      *memory.free,memory.total*) exit 1 ;;
       # The request to end the cancelled lane's legs (gh-ocannl-3173), from a box that has gone
       # silent: ssh's own failure, so the sweep must name the box rather than pass over it.
       *pidfd_open*) exit 255 ;;
