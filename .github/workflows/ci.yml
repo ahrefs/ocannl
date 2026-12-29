@@ -1035,6 +1035,25 @@ jobs:
         tools/ci-shard.sh weigh --wall _build/trace.csexp | sed "s|^|ci-shard-wall $SHARD |" ||
           echo "::warning::tools/ci-shard.sh weigh --wall could not read this shard's dune trace"
         echo "::endgroup::"
+    # The owner of autotune_dispersion_attribution's quiet-host claim
+    # (gh-ocannl-2676): the claim reads the machine's real load, and every
+    # sweep box is loaded by the suite around it. Here the shard's build is
+    # over and the alias has one test action, so nothing runs beside it. After
+    # the weighing, whose trace a later dune overwrites, and before the
+    # trace-level step below, which rebuilds the libraries. Under the gate the
+    # test fails instead of skipping; the record grep holds that the claim was
+    # judged at all, since a skipped claim prints a passing golden row. Not on
+    # an older `expected_sha`, whose test knows no gate.
+    - name: Judge the quiet-host claim on an otherwise idle runner
+      if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5.x' && matrix.suite == 'main' && startsWith(matrix.shard, '1/') && (!inputs.expected_sha || inputs.expected_sha == github.sha) }}
+      shell: bash
+      env:
+        OCANNL_TOOL_QUIET_HOST: 1
+        OCANNL_TOOL_VERDICT_RECORDS: ${{ runner.temp }}/quiet-host-records
+      run: |
+        mkdir -p "$OCANNL_TOOL_VERDICT_RECORDS"
+        opam exec -- dune build "@test/operations/runtest-autotune_dispersion_attribution" 2>&1 | tee -a "$RUNNER_TEMP/dune-build.log"
+        grep -rE 'OCANNL_TOOL_VERDICT_EVALUATED.*real host-load: a quiet dispersed cc search caches and replays' "$OCANNL_TOOL_VERDICT_RECORDS"
     # On the first ubuntu `main` shard only: one leg answers the question.
     # AFTER the shard's build and its weighing, not before (gh-ocannl-1575):
     # the module log level is read at preprocessing time, so this step builds

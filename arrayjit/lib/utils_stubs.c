@@ -1012,9 +1012,14 @@ CAMLprim value ocannl_set_process_affinity(value mask) {
    - Linux: the aggregate [cpu] line of /proc/stat -- user, nice, system, irq, softirq and steal;
      idle and iowait are not busy, and guest time is already inside user, so the guest columns are
      not added again -- over sysconf(_SC_CLK_TCK); own time stays NaN so OCaml reads [Unix.times].
-   - macOS: the mach host's CPU load ticks (user, system, nice) over the same tick rate; those
-     tick counters are 32-bit and wrap after weeks of uptime, which a reader sees as a counter
-     that went backwards; own time stays NaN so OCaml reads [Unix.times].
+   - macOS: the user, system and nice ticks of [host_processor_info(PROCESSOR_CPU_LOAD_INFO)] summed
+     over the processors, over the same tick rate. Not [host_statistics(HOST_CPU_LOAD_INFO)], though
+     it reports the same ticks already summed: xnu rate-limits that call for third-party programs,
+     machine-wide, answering all but a few calls a second from a cached copy, so a sub-second span
+     read either no busy time or a whole second's (gh-ocannl-2676). For the same reason a failed
+     per-processor read is no reading rather than a fallback to it. Each processor's counters are
+     32-bit and wrap after more than a year of its busy time, which a reader sees as a counter that
+     went backwards; own time stays NaN so OCaml reads [Unix.times].
    - Windows: [GetSystemTimes] (kernel time INCLUDES idle time per MSDN, so busy is
      (kernel - idle) + user when kernel >= idle) paired with [GetProcessTimes] (kernel + user over
      every thread of this process), both in 100 ns FILETIME intervals divided by 1e7. Guarded by
@@ -1089,17 +1094,25 @@ CAMLprim value ocannl_host_cpu_times(value unit) {
   }
 #elif defined(__APPLE__)
   {
-    host_cpu_load_info_data_t info;
-    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+    natural_t cpus = 0, i;
+    processor_info_array_t info = NULL;
+    mach_msg_type_number_t count = 0;
     mach_port_t host = mach_host_self();
     long hz = sysconf(_SC_CLK_TCK);
-    kern_return_t kr =
-        host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&info, &count);
+    kern_return_t kr = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpus, &info, &count);
     mach_port_deallocate(mach_task_self(), host);
-    if (kr == KERN_SUCCESS && hz > 0)
-      busy = ((double)info.cpu_ticks[CPU_STATE_USER] + (double)info.cpu_ticks[CPU_STATE_SYSTEM] +
-              (double)info.cpu_ticks[CPU_STATE_NICE]) /
-             (double)hz;
+    if (kr == KERN_SUCCESS) {
+      if (hz > 0 && cpus > 0 && count / PROCESSOR_CPU_LOAD_INFO_COUNT >= cpus) {
+        const processor_cpu_load_info_data_t *load = (const processor_cpu_load_info_data_t *)info;
+        double ticks = 0.;
+        for (i = 0; i < cpus; i++)
+          ticks += (double)load[i].cpu_ticks[CPU_STATE_USER] +
+                   (double)load[i].cpu_ticks[CPU_STATE_SYSTEM] +
+                   (double)load[i].cpu_ticks[CPU_STATE_NICE];
+        busy = ticks / (double)hz;
+      }
+      vm_deallocate(mach_task_self(), (vm_address_t)info, count * sizeof(integer_t));
+    }
   }
 #elif defined(_WIN32)
   if (GetActiveProcessorGroupCount() == 1) {

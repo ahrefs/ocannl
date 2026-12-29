@@ -13,7 +13,7 @@ a many-thread routine consuming the machine's busy time is quiet: true
 residual load of several cores is a co-tenant: true
 just under the bar is quiet and just over it a co-tenant: true
 the allowance asks a short span for more evidence than a long one: true
-the precise own time running ahead of the tick-sampled busy count is quiet: true
+own time ahead of the busy count by the counter's resolution is quiet: true
 a counter that went backwards, a non-finite reading or an empty span is no signal: true
 padding a short window does not dilute a co-tenant that ran only during it: true
 a window longer than its span, or not positive, is no signal: true
@@ -21,6 +21,7 @@ classify_detail reports quiet verdict, allowance and bar: true
 classify_detail reports padded window_s, span_s and inflated tick allowance: true
 classify_detail formats unavailable readings with none for missing fields: true
 the real counters credit own-process CPU spin and resolve to a verdict: true
+the real busy counter advances within every window of own-process spin: true
 == one timing call ==
 isolated: the scripted window is dispersed with spread 3: true
 isolated: a quiet host admits it at the floor: true
@@ -57,6 +58,10 @@ quiet: the search committed a schedule entry: true
 quiet: the second call replays it, with the stored spread: true
 co-tenant: the windows are refused as contention: true
 co-tenant: none of the search's cache operations stores a schedule: true
+no signal: a search of dispersed windows refuses each as contention and times nothing: true
+no signal: none of that search's cache operations stores a schedule: true
+no signal: a search of tight windows admits every one: true
+no signal: the search of tight windows commits a schedule entry: true
 real host-load: every window of the dispersed cc search resolves to quiet or cotenant: true
 real host-load: a quiet dispersed cc search caches and replays: true
 not every attempted schedule store was refused: true

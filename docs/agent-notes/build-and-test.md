@@ -8201,7 +8201,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   own `env:` sets one of the `(env_var …)` dependencies that stanza declares -- the gate that makes
   the step's run differ from the sweep's, so declare it there:
   `cc_backend_trace_name`'s level-3 claim, which the Ubuntu compiler-trace step executes while the
-  sweep's default configuration cannot (gh-ocannl-885). `Ci_job { workflow; job; os; target; alias }`
+  sweep's default configuration cannot (gh-ocannl-885), and `autotune_dispersion_attribution`'s
+  quiet-host claim, which no box can meet while it runs the suite (gh-ocannl-2676): its gate
+  (`OCANNL_TOOL_QUIET_HOST`) makes every reason to skip a failure, and the step greps the claim's
+  `EVALUATED` record, so an owner that stopped judging the claim is red. `Ci_job { workflow; job; os; target; alias }`
   is a whole workflow job (`jobs.<job>` of `.github/workflows/<workflow>`) running on runner `os`
   and building the directory-recursive suite alias `@<target>` (directly or via a job-level `env:`
   variable in an OS-eligible step) where `@<target>` aggregates `@<alias>` in the skipping source's

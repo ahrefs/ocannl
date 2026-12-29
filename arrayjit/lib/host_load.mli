@@ -14,7 +14,10 @@ type reading = {
   wall_s : float;  (** A monotonic clock, in seconds since an arbitrary origin. *)
   busy_s : float;
       (** Cumulative CPU-seconds every logical CPU of the machine has spent busy (not idle, not
-          waiting on I/O), summed over the CPUs. Tick-sampled on Linux, macOS, and Windows. *)
+          waiting on I/O), summed over the CPUs, in the platform's ticks. It has to advance well
+          within {!min_span_s}: a staler counter reads a span as idle or charges it with load from
+          before it, whichever side of an update the span falls on (gh-ocannl-2676, macOS's
+          rate-limited [host_statistics]). *)
   own_s : float;
       (** Cumulative CPU-seconds of this whole process -- every thread, so the cc backend's worker
           pool -- plus its reaped children (a finished compiler run) on POSIX from [Unix.times], or
@@ -24,7 +27,11 @@ type reading = {
 
 (** A span's verdict: the foreign load it measured, in core-equivalents, and whether that is a
     co-tenant; or no usable measurement (no counter on this platform, a non-finite reading, an empty
-    span, or a counter that went backwards -- macOS's 32-bit tick counters wrap). *)
+    span, or a counter that went backwards -- macOS's 32-bit tick counters wrap).
+
+    What the autotuner makes of [Unavailable]: a dispersed window stays refused as contention, a
+    tight one is admitted as under any verdict, and a search with a refused window answers its call
+    but stores no schedule. *)
 type verdict = Quiet of float | Cotenant of float | Unavailable [@@deriving sexp_of, equal]
 
 type detail = {
@@ -87,8 +94,10 @@ val classify_detail : ?window_s:float -> before:reading -> after:reading -> unit
 val classify : ?window_s:float -> before:reading -> after:reading -> unit -> verdict
 (** The foreign load over [before .. after], attributed to a window of [window_s] seconds (default
     the whole span): [(busy - own) / window_s] over the deltas. [Cotenant] when it reaches
-    [cotenant_cores +. counter_allowance_s /. window_s], [Quiet] below. Negative foreign load (the
-    tick-sampled busy counter trailing the precise own time) is [Quiet]. Pure.
+    [cotenant_cores +. counter_allowance_s /. window_s], [Quiet] below. Negative foreign load is
+    [Quiet]: a tick-sampled busy counter can trail the precise own time, and a deficit is no
+    evidence of anyone else's. That is safe only of a counter as fresh as {!reading.busy_s} asks.
+    Pure.
 
     [window_s] shorter than the span is the WORST-CASE attribution a padded span takes: a caller
     that extended a short window's span to {!min_span_s} charges every foreign CPU-second the span
