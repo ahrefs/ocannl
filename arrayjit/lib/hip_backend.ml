@@ -713,10 +713,10 @@ end = struct
   let hiprtc_target_archs () =
     Array.to_list (device_summaries ()) |> List.map ~f:(fun d -> d.Hip_limits.gcn_arch_name)
 
-  (* The options hiprtc compiles [hip_src] with -- the source as assembled, before
-     [prepend_conditional_includes]: whether it uses rocWMMA adds that header tree's include path
-     and the language level it needs. A function of the source and the device set alone, so the
-     kernel code cache keys on it (gh-ocannl-1314). *)
+  (* The options hiprtc compiles [hip_src] with: whether it uses rocWMMA -- which its conditional
+     includes, applied or not, do not change -- adds that header tree's include path and the
+     language level it needs. A function of the source and the device set alone, so the kernel code
+     cache keys on it (gh-ocannl-1314). *)
   let hiprtc_options ~target_archs ~extra_options hip_src =
     let uses_rocwmma = C_syntax.source_mentions ~marker:"rocwmma::" hip_src in
     (* hiprtc targets the architecture of the current default device when no [--offload-arch] is
@@ -1673,134 +1673,47 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     Kernel_code_cache.configured_capacity ~key:"hip_kernel_cache_mib"
       (lazy (Utils.registered_int ~arg_name:"hip_kernel_cache_mib"))
 
-  let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
-
-  (* Held from the cache lookups to the publication of what they missed, so two domains compiling
-     the same kernels cannot both miss and both compile them: the second finds the first's code.
-     hiprtc compiles one program at a time per process anyway, so serializing here costs nothing it
-     was not already paying. *)
-  let kernel_compile_lock = Stdlib.Mutex.create ()
+  (* hiprtc compiles one program at a time per process anyway, so serializing the compiles under the
+     cache's lock costs nothing it was not already paying. *)
+  let kernel_cache : program Batch_compile.t =
+    Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
+      {
+        facts = Backend_intf.hip_facts;
+        empty_prefix_name = "";
+        compiler_writes_sources = false;
+        uncached_compile_locks = true;
+        always_lock = true;
+        stale_artifacts = Stale_outputs_cleared { code = ".hsaco"; log = ".hip_log" };
+        at_link = false;
+      }
 
   let compile_kernels ~batch ~names bindings lowereds =
-    Compile_cost.record_reuse_capable ();
-    let r =
-      Compile.render_batch ~names bindings lowereds ~includes:Cuda_like_config.Hip.header_prelude
-        ~builtins:Builtins_hip.builtins
-        ~conditional_includes:Cuda_like_config.Hip.conditional_includes ()
-    in
-    let n = Array.length r.entries in
-    Compile_cost.record_kernels ~rendered:n ~compiled:0;
-    let all = List.init n ~f:Fn.id in
-    let kernel_names = Array.map r.entries ~f:(fun (_, name, _) -> name) in
-    (* The artifacts' name, as [Compile_driver.drive] derives it. *)
-    let name =
-      if batch then
-        String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list kernel_names))
-      else kernel_names.(0)
+    let b =
+      Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+          Compile.render_batch ~names bindings lowereds
+            ~includes:Cuda_like_config.Hip.header_prelude ~builtins:Builtins_hip.builtins
+            ~conditional_includes:Cuda_like_config.Hip.conditional_includes ())
     in
     ensure_initialized ();
     let target_archs = hiprtc_target_archs () in
     let extra_options = Cuda_like_config.hip_extra_compile_options () in
-    (* The routine's full source, as codegen emitted it, is its [.hip] artifact whatever was
-       compiled: the debug view of what codegen emitted (and what tests read) does not depend on
-       what the cache held. The renaming is the key's alone; hiprtc compiles the emitted text. *)
-    let full_source = r.assemble all in
-    write_source_artifact ~name (with_conditional_includes full_source);
-    (* Not under device debugging: a code object's debug info then names the source file it was
-       compiled from, which a later compile of the same routine rewrites, so reuse would point a
-       debugger at text that is not the code's. Every kernel compiles, as with the cache off. *)
-    let enabled = Kernel_code_cache.enabled kernel_cache && not (Utils.with_runtime_debug ()) in
-    (* Clears what an earlier compile of this name left, which is not this compile's; with
-       [log_header], writes the [.hip_log] an all-hit compile has no hiprtc call to write. *)
-    let clear_artifacts ?log_header () =
-      if Utils.settings.output_debug_files_in_build_directory then (
-        let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension:".hsaco" name) in
-        let part_prefix = Utils.routine_artifact_name ~suffix:".part" ~extension:"" name in
-        let ours file =
-          List.exists [ ".hsaco"; ".hip_log" ] ~f:(fun extension ->
-              String.equal file (Utils.routine_artifact_name ~extension name))
-          || String.is_prefix file ~prefix:part_prefix
-        in
-        (try
-           Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
-               if ours file then
-                 try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
-         with Sys_error _ -> ());
-        Option.iter log_header ~f:(fun data ->
-            Stdio.Out_channel.write_all
-              (Utils.routine_artifact_path ~extension:".hip_log" name)
-              ~data))
-    in
-    let log_header n_compiled =
-      Printf.sprintf "/* kernel code cache: compiled %d of %d kernels, reused %d */\n" n_compiled n
-        (n - n_compiled)
-    in
-    (* One program of [idxs]. A program of every kernel in batch order is the routine's own source,
-       already written as [<name>.hip]; any other program is written as [<name>.part<k>.hip] beside
-       its code object and log, under the name hiprtc was given, so its diagnostics and debug info
-       point at the text it compiled. [.part<k>] is a spelling no routine name takes. *)
-    let compile_group ~log_header ~group ~n_groups options idxs =
-      let whole = n_groups = 1 && List.equal Int.equal idxs all in
-      let suffix = if whole then "" else ".part" ^ Int.to_string group in
-      let source = with_conditional_includes (r.assemble idxs) in
-      if not whole then write_source_artifact ~suffix ~name source;
-      (* Before the call: a program hiprtc refuses was still given these kernels. *)
-      Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
-      let code =
-        try
-          Compile_cost.time_device (fun () ->
-              compile_program ~suffix ~name ~log_header ~options source)
-        with exn ->
-          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          let exn =
-            Option.value (diagnose_compile_options ~options ~extra_options exn) ~default:exn
-          in
-          r.attribute idxs exn backtrace
-      in
-      (new_program code, code.Hiprtc.code_length)
-    in
-    if not enabled then
-      (* As before the cache: one program of every kernel, each looked up by its own name. *)
-      let log_header = log_header n in
-      Stdlib.Mutex.protect kernel_compile_lock (fun () ->
-          clear_artifacts ();
-          let program, _ =
-            compile_group ~log_header ~group:0 ~n_groups:1
-              (hiprtc_options ~target_archs ~extra_options full_source)
-              all
-          in
-          (Array.map kernel_names ~f:(fun symbol -> (program, symbol)), r.entries))
-    else
-      (* Each kernel keyed by its canonical standalone source ([render_batch]'s [key_text]: the
-         names it owns renamed, its segment index dropped, gh-ocannl-1525) plus the complete hiprtc
-         option list its standalone source compiles under. *)
-      let options =
-        Array.init n ~f:(fun i -> hiprtc_options ~target_archs ~extra_options (r.assemble [ i ]))
-      in
-      let keys =
-        (* [header_epoch]: code compiled before the latest timing-identity lookup is not reused
-           after it. Absent until a process's first lookup, so its keys are otherwise as before. *)
-        let epoch =
+    let programs =
+      Batch_compile.compile kernel_cache b
+        ~options:(Of_source (hiprtc_options ~target_archs ~extra_options))
+        ~extra_key_parts:(fun () ->
+          (* [header_epoch]: code compiled before the latest timing-identity lookup is not reused
+             after it. Absent until a process's first lookup, so its keys are otherwise as
+             before. *)
           match Atomic.get header_epoch with
           | 0 -> []
-          | epoch -> [ "header_epoch=" ^ Int.to_string epoch ]
-        in
-        Array.init n ~f:(fun i ->
-            Kernel_code_cache.key ~parts:(options.(i) @ [ r.key_text i ] @ epoch))
-      in
-      let header = ref "" in
-      let resolved =
-        Kernel_code_cache.resolve kernel_cache ~lock:kernel_compile_lock ~keys ~options
-          ~symbols:kernel_names ~always_lock:Utils.settings.output_debug_files_in_build_directory
-          ~before_compile:(fun ~n_compiled ~n_groups ->
-            header := log_header n_compiled;
-            clear_artifacts ?log_header:(if n_groups = 0 then Some !header else None) ())
-          ~compile_group:(fun ~group ~n_groups options idxs ->
-            compile_group ~log_header:!header ~group ~n_groups options idxs)
-          ()
-      in
-      (resolved, r.entries)
+          | epoch -> [ "header_epoch=" ^ Int.to_string epoch ])
+        ~diagnose:(fun { options; _ } exn -> diagnose_compile_options ~options ~extra_options exn)
+        ~start:(fun { suffix; options; source; log_header; _ } () ->
+          compile_program ~suffix ~name:b.artifact_name ~log_header ~options source)
+        ~program_of:(fun _ code -> (new_program code, code.Hiprtc.code_length))
+        ()
+    in
+    (programs, b.rendered.entries)
 
   let%diagn2_sexp compile ~name bindings lowered =
     let programs, entries = compile_kernels ~batch:false ~names:[| name |] bindings [| lowered |] in
