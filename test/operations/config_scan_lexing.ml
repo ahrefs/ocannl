@@ -974,6 +974,22 @@ let split_tuner_lazy_tree ~consistency_src =
     ("lib/demo.ml", "let calibration = lazy (Calibrate.stream ())\n");
   ]
 
+(* The split tuner as the shipping tree has it, for [digest_completeness]: [tune] is reachable by
+   its public path only through the instantiation in [context/autotune.ml], and only when that file
+   is the [Autotune] the scan takes (gh-ocannl-852). *)
+let split_tuner_reach_tree ~digest_src ~instantiated =
+  [
+    ("digest_completeness.ml", digest_src);
+    ( "context/autotune.ml",
+      "include Autotune_core\n" ^ if instantiated then "include Make (Context_driver)\n" else "" );
+    ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
+    ( "arrayjit/lib/autotune.ml",
+      "module Make (D : sig end) = struct\n\
+       let tune () = Autotune_search_state.enumerate_seeds ()\n\
+       end\n" );
+    ("arrayjit/lib/autotune_search_state.ml", "let enumerate_seeds () = ()\n");
+  ]
+
 let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
   let module Manifest = Test_scan.Refusal_control_manifest in
   let consistency_src = Stdio.In_channel.read_all "test_config_consistency.ml" in
@@ -1030,7 +1046,25 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
         (String.is_substring split_err
            ~substring:
              "process-lifetime read missing from docs/agent-notes/build-and-test.md: demo.ml: \
-              autotune_beam_width (held by demo.ml:calibration)"))
+              autotune_beam_width (held by demo.ml:calibration)"));
+  let reach_claim = "Autotune.tune reaches Search_state_parts.enumerate_seeds: " in
+  let reports ~instantiated verdict =
+    Manifest.with_tree (split_tuner_reach_tree ~digest_src ~instantiated) (fun root ->
+        let _, out, _ =
+          Fresh_process.run ~cwd:root ~exe:digest_exe
+            [
+              "context/autotune.ml";
+              "arrayjit/lib/autotune_core.ml";
+              "arrayjit/lib/autotune.ml";
+              "arrayjit/lib/autotune_search_state.ml";
+            ]
+        in
+        List.mem (String.split_lines out) (reach_claim ^ Bool.to_string verdict) ~equal:String.equal)
+  in
+  Verdict.p "digest_completeness reaches the seeding through the tuner's instantiation in context/"
+    (reports ~instantiated:true true);
+  Verdict.p "digest_completeness reports the seeding unreached once that instantiation is gone"
+    (reports ~instantiated:false false)
 
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
    cases above, which pass on input the scanners ACCEPT. Each scanner runs as a child process over
