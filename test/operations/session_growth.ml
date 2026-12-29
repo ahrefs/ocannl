@@ -241,8 +241,13 @@ let minted_in (m : member) role (t : Tensor.t) =
       (with_requests [ (t.value, Materialize); (t.value, Observe) ] t.forward)
   in
   let placements = resolved_placements resolved in
+  let ctx = Context.auto () in
+  let target =
+    Comp_lowering.rewrite_target ~facts:(Context.backend_facts ctx)
+      ~limits:(Context.hardware_limits ctx)
+  in
   to_low_level ~placements (resolved_code resolved)
-  |> Ir.Rewrites.apply ~intent_root:(Ir.Online_softmax.intent_root_of_placements placements)
+  |> Ir.Rewrites.apply ~target ~intent_root:(Ir.Online_softmax.intent_root_of_placements placements)
   |> m.candidates |> List.filter ~f:role
   |> List.dedup_and_sort ~compare:Tn.compare
 

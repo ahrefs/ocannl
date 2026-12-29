@@ -26,17 +26,20 @@ let a_t = [| [| 1.; 1.; 1.; 0. |]; [| 0.; 1.; -1.; -1. |] |]
 
 (* {1 Minted nodes}
 
-   The transformed kernel [U], the transformed input tiles [V] and their per-position products [M]
-   are private to the rewrite and live in a namespace of their own. Each is declared
-   [Never_virtual]: inlined, [V] would be re-transformed once per output channel and [M] once per
-   inverse-transform term. Whether a node is routine scratch or a buffer is the placements' call. *)
+   The transformed kernel [U], and one tile's transformed input [V] and per-position products [M],
+   are private to the rewrite and live in a namespace of their own. [U] is [Never_virtual]: whether
+   it is routine scratch or a buffer is the placements' call. The tile nodes are never buffers
+   ([order]). *)
+
+type order = Tile_scratch | Registers [@@deriving sexp_of, equal]
 
 let provenance = Tn.Site "505:winograd-transform"
 
 (* The key is the whole site -- the matched statement's nodes and index maps, its loop domains --
    plus the role, so two statements that differ in any of those never share a buffer; the nest's
    loop symbols, which every lowering mints afresh, enter it by their position in the nest
-   (alpha-normalized). *)
+   (alpha-normalized). The storage enters it as well: the two orders shape one site's tile nodes
+   differently. *)
 module Minted = Minted.Make (struct
   let own_namespace = "winograd"
 
@@ -51,15 +54,17 @@ let roles : [ `Kernel | `Input | `Product ] Tn.Weak_table.t = Tn.Weak_table.crea
 let minted_role (tn : Tn.t) = Tn.Weak_table.find_opt roles tn
 let retained () = Minted.retained () + Tn.live_entries roles
 
-let mint ~site_key ~role ~(like : Tn.t) prec dims =
+let mint ~site_key ~role ~storage ~(like : Tn.t) prec dims =
   let role_label =
     match role with `Kernel -> "wino_u" | `Input -> "wino_v" | `Product -> "wino_m"
   in
   let tn =
     Minted.mint
-      ~kind:(Minted { role = Minted_scratch; by = provenance })
+      ~kind:(Minted { role = storage; by = provenance })
       ~like
-      ~key:(role_label ^ "|" ^ site_key)
+      ~key:
+        (String.concat ~sep:"|"
+           [ role_label; Sexp.to_string (Tn.sexp_of_minted_role storage); site_key ])
       ~label:role_label
       ~dims:(lazy dims)
       prec
@@ -94,6 +99,8 @@ type site = {
   prec : Ops.prec;
   h : conv_axis;
   w : conv_axis;
+  batch : Idx.symbol list;  (** The loops of [d] and [a] alone, outermost first. *)
+  oc : Idx.symbol;
   ic : Idx.symbol;
   rebuild : (Idx.Index_vec.t -> Idx.Index_vec.t option) -> LL.scalar_t option;
       (** The statement's right-hand side with every index map passed through the substitution: the
@@ -253,7 +260,8 @@ let find_site (stmt : LL.t) : site option =
     List.filter loop_syms ~f:(fun s -> mem in1 s && mem in2 s && not (mem out s))
   in
   let* ic = match channel ~in1:a_o ~in2:b_o ~out:d_o with [ ic ] -> Some ic | _ -> None in
-  let one_oc = List.length (channel ~in1:d_o ~in2:b_o ~out:a_o) = 1 in
+  let* oc = match channel ~in1:d_o ~in2:b_o ~out:a_o with [ oc ] -> Some oc | _ -> None in
+  let batch = channel ~in1:d_o ~in2:a_o ~out:b_o in
   let all_mentioned = List.for_all loop_syms ~f:(fun s -> is_special s || mem d_o s || mem a_o s) in
   let f32 (tn : Tn.t) = Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single in
   if
@@ -262,7 +270,7 @@ let find_site (stmt : LL.t) : site option =
     && (not (Tn.equal a b))
     && separable && all_plain di ~except:[] && all_plain bi ~except:[]
     && all_plain ai ~except:[ h.a_axis; w.a_axis ]
-    && roles_ok () && one_oc && all_mentioned && f32 d && f32 a && f32 b
+    && roles_ok () && all_mentioned && f32 d && f32 a && f32 b
   then
     let prec = Ops.single in
     let key =
@@ -285,7 +293,7 @@ let find_site (stmt : LL.t) : site option =
              canon_idx bi,
              List.map loops ~f:(fun l -> l.to_) ))
     in
-    Some { loops; extents; d; di; a; ai; b; bi; prec; h; w; ic; rebuild; key }
+    Some { loops; extents; d; di; a; ai; b; bi; prec; h; w; batch; oc; ic; rebuild; key }
   else None
 
 (* {1 Emission} *)
@@ -335,159 +343,175 @@ let lin_comb prec (terms : (float * LL.scalar_t) list) : LL.scalar_t =
 let seq_of = LL.unflat_lines
 let loop_over index n : loop = { index; from_ = 0; to_ = n - 1 }
 
-let rewrite_site (s : site) : LL.t option =
+let rewrite_site ~order (s : site) : LL.t option =
   let subst_idx =
     Option.value (Stdlib.Domain.DLS.get For_testing.subst_idx_hook) ~default:subst_idx
   in
   let p = s.prec in
   let ext sym = List.Assoc.find_exn s.extents sym ~equal:Idx.equal_symbol in
   let nth = s.h.n_o / 2 and ntw = s.w.n_o / 2 in
-  let is_o sym = Idx.equal_symbol sym s.h.o || Idx.equal_symbol sym s.w.o in
-  let is_k sym = Idx.equal_symbol sym s.h.k || Idx.equal_symbol sym s.w.k in
-  (* The loop symbols of a map, in the map's axis order: the axes a minted node keeps. Fixed and
-     static axes are constant over the nest and dropped. *)
-  let loop_axes idcs =
-    Idx.Index_vec.to_list idcs
-    |> List.filter_map ~f:(function
-      | Idx.Iterator sym when List.exists s.loops ~f:(fun l -> Idx.equal_symbol l.index sym) ->
-          Some sym
-      | Idx.Affine _ as idx ->
-          (* A conv axis of [a]: kept as its output iterator, tiled. *)
-          if Idx.axis_index_mentions_symbol s.h.o idx then Some s.h.o
-          else if Idx.axis_index_mentions_symbol s.w.o idx then Some s.w.o
-          else None
-      | _ -> None)
-  in
-  (* A tiled extent: an output iterator's axis holds tiles. *)
-  let tiled_ext sym =
-    if Idx.equal_symbol sym s.h.o then nth else if Idx.equal_symbol sym s.w.o then ntw else ext sym
-  in
-  let u_axes = List.filter (loop_axes s.bi) ~f:(fun x -> not (is_k x)) in
-  let v_axes = loop_axes s.ai in
-  let m_axes = loop_axes s.di in
-  let dims axes = Array.of_list (4 :: 4 :: List.map axes ~f:tiled_ext) in
+  let n_ic = ext s.ic and n_oc = ext s.oc in
+  let points = List.cartesian_product (List.range 0 4) (List.range 0 4) in
+  let n_points = List.length points in
   (* Every nest binds fresh symbols: a symbol bound by two sibling loops makes the routine
      uncacheable. [fresh axes] maps each original symbol of [axes] to a new one. *)
   let fresh axes = List.map axes ~f:(fun sym -> (sym, Idx.get_symbol ())) in
-  let it m sym = Idx.Iterator (List.Assoc.find_exn m sym ~equal:Idx.equal_symbol) in
-  let node_idx m ~xi ~nu axes = Idx.Index_vec.of_list (xi :: nu :: List.map axes ~f:(it m)) in
-  let in_order axes =
-    (* The original loop order, restricted to [axes]. *)
-    List.filter_map s.loops ~f:(fun l ->
-        if List.mem axes l.index ~equal:Idx.equal_symbol then Some l.index else None)
-  in
-  let loops_of fm axes =
-    List.map axes ~f:(fun sym ->
-        loop_over (List.Assoc.find_exn fm sym ~equal:Idx.equal_symbol) (tiled_ext sym))
-  in
+  let iterators = List.map ~f:(fun (o, n) -> (o, Idx.Iterator n)) in
   let fix i = Idx.Fixed_idx i in
+  let idx = Idx.Index_vec.of_list in
   let set tn idcs llsc = LL.Set { tn; idcs; llsc; debug = "" } in
   let get tn idcs = LL.Get (tn, idcs) in
-  (* 1. The kernel transform [U = G w G^T], per output and reduction channel. *)
+  let add x y = LL.Binop (Ops.Add, (x, p), (y, p)) in
+  let mul x y = LL.Binop (Ops.Mul, (x, p), (y, p)) in
+  (* 1. The kernel transform [U = G w G^T], per reduction and output channel. The output channel is
+     the minor axis: the innermost contraction loop of one order and the lanes of the other. *)
+  let u_idx ~ic ~point ~oc = idx [ ic; point; oc ] in
   let* mk_kernel =
-    let fm = fresh u_axes in
-    let sub = List.map fm ~f:(fun (o, n) -> (o, Idx.Iterator n)) in
+    let ic = Idx.get_symbol () and oc = Idx.get_symbol () in
+    let sub = iterators [ (s.ic, ic); (s.oc, oc) ] in
     let* entries =
-      List.concat_map (List.range 0 4) ~f:(fun xi ->
-          List.map (List.range 0 4) ~f:(fun nu ->
-              let* terms =
-                List.concat_map (List.range 0 3) ~f:(fun i ->
-                    List.map (List.range 0 3) ~f:(fun j ->
-                        let* idcs = subst_idx ((s.h.k, fix i) :: (s.w.k, fix j) :: sub) s.bi in
-                        Some (g.(xi).(i) *. g.(nu).(j), get s.b idcs)))
-                |> Option.all
-              in
-              Some (node_idx fm ~xi:(fix xi) ~nu:(fix nu) u_axes, lin_comb p terms)))
+      List.mapi points ~f:(fun point (xi, nu) ->
+          let* terms =
+            List.cartesian_product (List.range 0 3) (List.range 0 3)
+            |> List.map ~f:(fun (i, j) ->
+                let* idcs = subst_idx ((s.h.k, fix i) :: (s.w.k, fix j) :: sub) s.bi in
+                Some (g.(xi).(i) *. g.(nu).(j), get s.b idcs))
+            |> Option.all
+          in
+          Some
+            (u_idx ~ic:(Idx.Iterator ic) ~point:(fix point) ~oc:(Idx.Iterator oc), lin_comb p terms))
       |> Option.all
     in
-    let loops = loops_of fm (in_order u_axes) in
-    Some (fun u -> wrap loops (seq_of (List.map entries ~f:(fun (uidx, rhs) -> set u uidx rhs))))
-  in
-  (* 2. The input transform [V = B^T x B], per 4x4 tile at [(2 th, 2 tw)]. *)
-  let* mk_input =
-    let fm = fresh v_axes in
-    let sub =
-      List.filter_map fm ~f:(fun (o, n) -> if is_o o then None else Some (o, Idx.Iterator n))
-    in
-    let tile cx i =
-      Idx.affine ~symbols:[ (2, List.Assoc.find_exn fm cx.o ~equal:Idx.equal_symbol) ] ~offset:i
-    in
-    let* entries =
-      List.concat_map (List.range 0 4) ~f:(fun xi ->
-          List.map (List.range 0 4) ~f:(fun nu ->
-              let* terms =
-                List.concat_map (List.range 0 4) ~f:(fun i ->
-                    List.map (List.range 0 4) ~f:(fun j ->
-                        let* idcs = subst_idx sub s.ai in
-                        let idcs =
-                          Idx.Index_vec.mapi idcs ~f:(fun ax idx ->
-                              if ax = s.h.a_axis then tile s.h i
-                              else if ax = s.w.a_axis then tile s.w j
-                              else idx)
-                        in
-                        Some (b_t.(xi).(i) *. b_t.(nu).(j), get s.a idcs)))
-                |> Option.all
-              in
-              Some (node_idx fm ~xi:(fix xi) ~nu:(fix nu) v_axes, lin_comb p terms)))
-      |> Option.all
-    in
-    let loops = loops_of fm (in_order v_axes) in
-    Some (fun v -> wrap loops (seq_of (List.map entries ~f:(fun (vidx, rhs) -> set v vidx rhs))))
-  in
-  (* 3. The 16 per-position contractions over the reduction channel: the write loops in [d]'s axis
-     order (so the output channel, [d]'s minor axis, is the innermost write loop), the reduction
-     innermost -- the lowered shape of a product, for the matmul sketches. *)
-  let mk_product =
-    let xi = Idx.get_symbol () in
-    let nu = Idx.get_symbol () in
-    let fm = fresh (m_axes @ [ s.ic ]) in
-    let xi_i = Idx.Iterator xi and nu_i = Idx.Iterator nu in
-    let mi = node_idx fm ~xi:xi_i ~nu:nu_i m_axes in
-    let vi = node_idx fm ~xi:xi_i ~nu:nu_i v_axes in
-    let ui = node_idx fm ~xi:xi_i ~nu:nu_i u_axes in
-    let loops = loop_over xi 4 :: loop_over nu 4 :: loops_of fm (m_axes @ [ s.ic ]) in
-    fun u v m ->
-      let rhs =
-        LL.Binop (Ops.Add, (get m mi, p), (LL.Binop (Ops.Mul, (get v vi, p), (get u ui, p)), p))
-      in
-      seq_of [ LL.Zero_out m; wrap loops (set m mi rhs) ]
-  in
-  (* 4. The inverse transform [Y = A^T M A] into each 2x2 output tile, accumulated into [d] so its
-     prior contents (the zeroing ahead of the nest, or anything else) keep their meaning. *)
-  let* mk_output =
-    let fm = fresh m_axes in
-    let sub =
-      List.filter_map fm ~f:(fun (o, n) -> if is_o o then None else Some (o, Idx.Iterator n))
-    in
-    let* entries =
-      List.concat_map (List.range 0 2) ~f:(fun al ->
-          List.map (List.range 0 2) ~f:(fun be ->
-              let at cx off =
-                Idx.affine
-                  ~symbols:[ (2, List.Assoc.find_exn fm cx.o ~equal:Idx.equal_symbol) ]
-                  ~offset:off
-              in
-              let* di = subst_idx ((s.h.o, at s.h al) :: (s.w.o, at s.w be) :: sub) s.di in
-              let m_reads =
-                List.concat_map (List.range 0 4) ~f:(fun xi ->
-                    List.map (List.range 0 4) ~f:(fun nu ->
-                        ( a_t.(al).(xi) *. a_t.(be).(nu),
-                          node_idx fm ~xi:(fix xi) ~nu:(fix nu) m_axes )))
-              in
-              Some (di, m_reads)))
-      |> Option.all
-    in
-    let loops = loops_of fm m_axes in
     Some
-      (fun m ->
-        let body =
-          List.map entries ~f:(fun (di, m_reads) ->
-              let terms = List.map m_reads ~f:(fun (c, midx) -> (c, get m midx)) in
-              set s.d di (LL.Binop (Ops.Add, (get s.d di, p), (lin_comb p terms, p))))
-        in
-        wrap loops (seq_of body))
+      (fun u ->
+        wrap
+          [ loop_over ic n_ic; loop_over oc n_oc ]
+          (seq_of (List.map entries ~f:(fun (uidx, rhs) -> set u uidx rhs))))
   in
-  (* 5. Odd output extents: the last row, then the last column of the rows above it, in the direct
+  (* 2. The tile nest: each 2x2 output tile start to finish, so nothing transformed outlives its
+     tile. [at cx off] is the coordinate [2 t + off] of a tile's axis. *)
+  let batch = fresh s.batch in
+  let th = Idx.get_symbol () and tw = Idx.get_symbol () in
+  let at_h off = Idx.affine ~symbols:[ (2, th) ] ~offset:off in
+  let at_w off = Idx.affine ~symbols:[ (2, tw) ] ~offset:off in
+  let batch_loops = List.map batch ~f:(fun (sym, n) -> loop_over n (ext sym)) in
+  let tile_loops = [ loop_over th nth; loop_over tw ntw ] in
+  (* The input transform [V = B^T x B] of the 4x4 input tile at [(2 th, 2 tw)], per position. *)
+  let input_transform ic =
+    let sub = iterators ((s.ic, ic) :: batch) in
+    List.map points ~f:(fun (xi, nu) ->
+        let* terms =
+          List.map points ~f:(fun (i, j) ->
+              let* idcs = subst_idx sub s.ai in
+              let idcs =
+                Idx.Index_vec.mapi idcs ~f:(fun ax idx ->
+                    if ax = s.h.a_axis then at_h i else if ax = s.w.a_axis then at_w j else idx)
+              in
+              Some (b_t.(xi).(i) *. b_t.(nu).(j), get s.a idcs))
+          |> Option.all
+        in
+        Some (lin_comb p terms))
+    |> Option.all
+  in
+  (* The inverse transform [Y = A^T M A] into the 2x2 output tile, accumulated into [d] so its prior
+     contents (the zeroing ahead of the nest, or anything else) keep their meaning. *)
+  let output_transform oc =
+    let sub = iterators ((s.oc, oc) :: batch) in
+    let* cells =
+      List.cartesian_product (List.range 0 2) (List.range 0 2)
+      |> List.map ~f:(fun (al, be) ->
+          let* di = subst_idx ((s.h.o, at_h al) :: (s.w.o, at_w be) :: sub) s.di in
+          Some (di, List.map points ~f:(fun (xi, nu) -> a_t.(al).(xi) *. a_t.(be).(nu))))
+      |> Option.all
+    in
+    Some
+      (fun products ->
+        seq_of
+          (List.map cells ~f:(fun (di, coeffs) ->
+               set s.d di (add (get s.d di) (lin_comb p (List.zip_exn coeffs products))))))
+  in
+  let mint = mint ~site_key:s.key in
+  let* mk_tiles =
+    match order with
+    | Tile_scratch ->
+        (* Every loop inside a tile runs over channels, which a C compiler vectorizes without
+           reassociating; [ic] outside the positions keeps successive updates of a cell apart. *)
+        let v_ic = Idx.get_symbol () and ic = Idx.get_symbol () in
+        let point = Idx.get_symbol () and oc = Idx.get_symbol () and y_oc = Idx.get_symbol () in
+        let* inputs = input_transform v_ic in
+        let* output = output_transform y_oc in
+        Some
+          (fun u ->
+            let scratch ~role ~like n =
+              mint ~role ~storage:Minted_local ~like p [| n_points; n |]
+            in
+            let v = scratch ~role:`Input ~like:s.a n_ic in
+            let m = scratch ~role:`Product ~like:s.d n_oc in
+            let mi = idx [ Idx.Iterator point; Idx.Iterator oc ] in
+            wrap (batch_loops @ tile_loops)
+              (seq_of
+                 [
+                   (* Redundant for the values, but the per-position writes cover [V] only together,
+                      and cc gives a pool chunk its own copy only behind a single covering write. *)
+                   LL.Zero_out v;
+                   wrap
+                     [ loop_over v_ic n_ic ]
+                     (seq_of
+                        (List.mapi inputs ~f:(fun point rhs ->
+                             set v (idx [ fix point; Idx.Iterator v_ic ]) rhs)));
+                   LL.Zero_out m;
+                   wrap
+                     [ loop_over ic n_ic; loop_over point n_points; loop_over oc n_oc ]
+                     (set m mi
+                        (add (get m mi)
+                           (mul
+                              (get v (idx [ Idx.Iterator point; Idx.Iterator ic ]))
+                              (get u
+                                 (u_idx ~ic:(Idx.Iterator ic) ~point:(Idx.Iterator point)
+                                    ~oc:(Idx.Iterator oc))))));
+                   wrap
+                     [ loop_over y_oc n_oc ]
+                     (output
+                        (List.init n_points ~f:(fun point ->
+                             get m (idx [ fix point; Idx.Iterator y_oc ]))));
+                 ]))
+    | Registers ->
+        (* The output channel goes outside the tile loops: beside the batch it is the only loop [d]
+           is written at plainly, hence the only one the GPU annotators spread over threads. *)
+        let ic = Idx.get_symbol () and oc = Idx.get_symbol () in
+        let* inputs = input_transform ic in
+        let* output = output_transform oc in
+        Some
+          (fun u ->
+            let locals ~role ~like =
+              let tn = mint ~role ~storage:Minted_virtual ~like p [| 1 |] in
+              List.map points ~f:(fun _ -> LL.get_scope tn)
+            in
+            let v = locals ~role:`Input ~like:s.a in
+            let m = locals ~role:`Product ~like:s.d in
+            let bind id value =
+              [ LL.Declare_local { id; needs_init = false }; LL.Set_local (id, value) ]
+            in
+            let accumulate point (m, v) =
+              let u =
+                get u (u_idx ~ic:(Idx.Iterator ic) ~point:(fix point) ~oc:(Idx.Iterator oc))
+              in
+              LL.Set_local (m, add (LL.Get_local m) (mul (LL.Get_local v) u))
+            in
+            wrap
+              (batch_loops @ (loop_over oc n_oc :: tile_loops))
+              (seq_of
+                 (List.concat_map m ~f:(fun m -> bind m (LL.Constant 0.))
+                 @ [
+                     wrap
+                       [ loop_over ic n_ic ]
+                       (seq_of
+                          (List.concat (List.map2_exn v inputs ~f:bind)
+                          @ List.mapi (List.zip_exn m v) ~f:accumulate));
+                     output (List.map m ~f:(fun m -> LL.Get_local m));
+                   ])))
+  in
+  (* 3. Odd output extents: the last row, then the last column of the rows above it, in the direct
      form -- the original statement over fresh symbols and restricted ranges, disjoint strips. *)
   let strip ~h_range ~w_range =
     let fm = fresh (List.map s.loops ~f:(fun l -> l.index)) in
@@ -519,22 +543,21 @@ let rewrite_site (s : site) : LL.t option =
   in
   (* Mint transformed buffers only after every substitution has succeeded, so a declined site leaves
      no entries in the memo or [roles]. *)
-  let u = mint ~site_key:s.key ~role:`Kernel ~like:s.b p (dims u_axes) in
-  let v = mint ~site_key:s.key ~role:`Input ~like:s.a p (dims v_axes) in
-  let m = mint ~site_key:s.key ~role:`Product ~like:s.d p (dims m_axes) in
-  Some (seq_of ([ mk_kernel u; mk_input v; mk_product u v m; mk_output m ] @ strips))
+  let u = mint ~role:`Kernel ~storage:Minted_scratch ~like:s.b p [| n_ic; n_points; n_oc |] in
+  let tiles = mk_tiles u in
+  Some (seq_of ([ mk_kernel u; tiles ] @ strips))
 
 (* Only the forward accumulation is rewritten. A data-gradient rewrite (the scatter as its
    flipped-kernel gather) was implemented and measured in lukstafi/ocannl-staging#1639 and reverted:
    cc step 1.20x slower, Metal 0.93x step but 1.59x compile, +57% peak memory on both (numbers:
    ahrefs/ocannl#1548). Retry only with a fused input transform that drops the stored [V]/[M] and
    measures a win on both cc and Metal. *)
-let rewrite (llc : LL.t) : LL.t =
+let rewrite ~order (llc : LL.t) : LL.t =
   let stmts = LL.flat_lines [ llc ] in
   let changed = ref false in
   let stmts =
     List.map stmts ~f:(fun stmt ->
-        match Option.bind (find_site stmt) ~f:rewrite_site with
+        match Option.bind (find_site stmt) ~f:(rewrite_site ~order) with
         | Some rewritten ->
             changed := true;
             rewritten

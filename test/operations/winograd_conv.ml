@@ -1,38 +1,44 @@
 (* gh-ocannl-505: the Winograd F(2x2, 3x3) convolution rewrite ([Ir.Winograd]), a member of the
    algebraic-rewrite tier over raw lowered code. A 3x3 stride-1 conv's accumulation nest becomes a
-   kernel transform, an input-tile transform, 16 per-position channel contractions (ordinary
-   products, for the matmul sketches) and an inverse transform accumulated into the output; an odd
-   output extent keeps its last row and column in the direct form.
+   kernel transform and one tile nest, which takes each 2x2 output tile from the input transform
+   through 16 per-position channel contractions to the inverse transform accumulated into the output
+   (gh-ocannl-1548); an odd output extent keeps its last row and column in the direct form. The tile
+   nest has two loop orders, the backend's choice ([Winograd.order]): the legs that compile a graph
+   run the backend's own, the hand-built ones run both everywhere.
 
    Every executed leg compares the rewritten conv against the SAME conv in the direct form (the gate
    off), with the session reinitialized before each build so both mint the same nodes.
 
    Legs: 1. Exact parity on bounded integer fixtures, per shape: padded and valid convs, odd output
-   extents (the remainder strips), a non-square image, a batch of one (a fixed index, which
-   [Autotune.detect_conv] refuses and this rewrite carries through), and two chained conv sites. The
-   inputs lie in [-4, 4] and the kernel in [-3, 3], varying with every axis (batch, both spatial
-   axes, channel; each kernel tap and both channels), so a transposed kernel, a shifted tile or a
-   wrong sign changes some cell. Exactness is argued, not assumed: every coefficient of the
-   transforms is dyadic, the kernel transform scales by at most 1/4, and every partial sum of either
-   form is a multiple of 1/4 below 2^20 in magnitude (the second chained conv's inputs are the
-   first's outputs, at most 9 * 5 * 12 = 540), so both forms compute their sums exactly in f32 and
-   must agree BITWISE. Structurally per shape: with the gate off, the direct nest covers every
-   output cell and [Autotune.detect_conv] reports the 3x3 stride-1 site (except at batch one, its
-   documented singleton refusal); rewritten, the direct form covers only the remainder strips, the
-   three transformed buffers are written, no full conv site is left, and the contraction is a matmul
-   site writing the product buffer. The pass is idempotent. 2. Tolerance parity on non-dyadic
+   extents (the remainder strips), a non-square image, two batch axes, a single tile, a batch of one
+   (a fixed index, which [Autotune.detect_conv] refuses and this rewrite carries through), and two
+   chained conv sites. The inputs lie in [-4, 4] and the kernel in [-3, 3], varying with every axis
+   (batch, both spatial axes, channel; each kernel tap and both channels), so a transposed kernel, a
+   shifted tile or a wrong sign changes some cell. Exactness is argued, not assumed: every
+   coefficient of the transforms is dyadic, the kernel transform scales by at most 1/4, and every
+   partial sum of either form is a multiple of 1/4 below 2^20 in magnitude (the second chained
+   conv's inputs are the first's outputs, at most 9 * 5 * 12 = 540), so both forms compute their
+   sums exactly in f32 and must agree BITWISE. Structurally per shape: with the gate off, the direct
+   nest covers every output cell and [Autotune.detect_conv] reports the 3x3 stride-1 site (except at
+   batch one, its documented singleton refusal); rewritten, the direct form covers only the
+   remainder strips, no full conv site is left, and the statement contracting with the transformed
+   kernel is the one writing the output. The pass is idempotent. 1b. Storage and parallelism, on a
+   shape whose whole transformed input and products would not fit routine scratch: what the rewrite
+   stores of them is independent of the batch and the image, never a device buffer, and the tile
+   nest is launched in parallel, with the direct form's values. 2. Tolerance parity on non-dyadic
    inputs: two-sided per cell, at an explicitly looser tier than the conv sketches' reassociation
    (the transformed-domain arithmetic rounds differently, not just in another order); the digits go
    to stderr. 3. The kernel transform is recomputed every call: one compiled routine, run, the
    kernel's values replaced through [Context.set_values], run again -- a transform computed once (or
    cached across calls) would serve the old kernel. 4. Training: a two-conv padded network's
    parameter gradients, gate on against gate off, within tolerance (the backward stays direct; the
-   forward it reads is rewritten). 5. The tuned path: [Autotune.tune] over a rewritten conv seeds
-   matmul sketches for the contractions, and the tuned routine matches the direct form within
+   forward it reads is rewritten). 5. The tuned path: [Autotune.tune] over a rewritten conv times
+   candidates, and the tuned routine is still rewritten and matches the direct form within
    tolerance. 6. Declines: 5x5, stride 2, dilation 2, a 3x1 window and an f16 conv keep their direct
    nest and mint nothing; on hand-built raw lowerings, a conv whose batch axis also reads the window
    symbol (not separable) is left alone, and an accumulation into a destination holding nonzero
-   values keeps them (the rewrite accumulates, it does not overwrite). *)
+   values keeps them (the rewrite accumulates, it does not overwrite). 7. The order is the target's:
+   a host's for a backend-free lowering, and part of the code digest. *)
 
 (* cc-fp-contract: exact-operands -- bounded integer fixtures with dyadic transforms, every sum
    exact in f32 *)
@@ -48,6 +54,15 @@ module Idx = Ir.Indexing
 module Winograd = Ir.Winograd
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+
+(* What a compile on the selected backend tells the rewrite tier. *)
+let target =
+  lazy
+    (let ctx = Context.auto () in
+     Comp_lowering.rewrite_target ~facts:(Context.backend_facts ctx)
+       ~limits:(Context.hardware_limits ctx))
+
+let orders = [ ("tile scratch", Winograd.Tile_scratch); ("registers", Winograd.Registers) ]
 
 let named name (comp : Ir.Assignments.comp) : Ir.Assignments.comp =
   { comp with asgns = Ir.Assignments.Block_comment (name, comp.asgns) }
@@ -113,7 +128,23 @@ let written (llc : LL.t) =
 let roles_written llc =
   List.filter_map (written llc) ~f:Winograd.minted_role |> List.dedup_and_sort ~compare:Poly.compare
 
-let all_roles = List.dedup_and_sort ~compare:Poly.compare [ `Kernel; `Input; `Product ]
+(* The transforms the backend's order keeps in arrays; [Registers] holds a tile in scalar locals. *)
+let array_roles () =
+  List.dedup_and_sort ~compare:Poly.compare
+    (match (Lazy.force target).Ir.Rewrites.winograd_order with
+    | Winograd.Tile_scratch -> [ `Kernel; `Input; `Product ]
+    | Winograd.Registers -> [ `Kernel ])
+
+let has_role role tn = Option.equal Poly.equal (Winograd.minted_role tn) (Some role)
+
+(* The top-level statements that contract with a transformed kernel, as the nodes each writes. *)
+let contractions (llc : LL.t) =
+  List.filter_map (LL.flat_lines [ llc ]) ~f:(fun stmt ->
+      let reads_kernel =
+        List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
+            (not a.a_write) && has_role `Kernel a.a_tn)
+      in
+      Option.some_if reads_kernel (written stmt))
 
 (* A conv site [detect_conv] reports with a 3-wide window, stride 1 and dilation 1 on both axes:
    what the rewrite is meant to claim. *)
@@ -123,13 +154,13 @@ let eligible_conv llc =
       && List.for_all s.Autotune.c_axes ~f:(fun cx ->
           cx.Autotune.cx_nk = 3 && cx.cx_stride = 1 && cx.cx_dilation = 1))
 
-let optimized_of (t : Tensor.t) =
+let optimized_of ?(target = Lazy.force target) (t : Tensor.t) =
   let optim_ctx =
     LL.decide_search (LL.empty_optimize_ctx ())
       [ (t.Tensor.value, Ir.Tnode.Search_request.Materialize) ]
   in
-  Ir.Assignments.lower_resolved ~unoptim_ll_source:None ~ll_source:None ~cd_source:None
-    ~name:"wino_probe" []
+  Ir.Assignments.lower_resolved ~rewrite_target:target ~unoptim_ll_source:None ~ll_source:None
+    ~cd_source:None ~name:"wino_probe" []
     (Ir.Assignments.resolve_comp optim_ctx t.Tensor.forward)
 
 (* {1 Runs} *)
@@ -197,7 +228,10 @@ let single_conv ~f_x ~f_k s () =
   let y = conv ~padded:s.padded ~label:(s.name ^ "y") x k in
   (y, y, k)
 
-let x_ints = ints ~weights:[| 7; 1; 3; 5 |] ~m:9 ~off:4
+let x_ints idcs =
+  let weights = if Array.length idcs = 5 then [| 2; 7; 1; 3; 5 |] else [| 7; 1; 3; 5 |] in
+  ints ~weights ~m:9 ~off:4 idcs
+
 let k_ints = ints ~weights:[| 1; 3; 2; 5 |] ~m:7 ~off:3
 
 let leg1 (s : shape) =
@@ -216,7 +250,8 @@ let leg1 (s : shape) =
   let cells = batch * oh * ow * s.oc in
   let even_cells = batch * (oh / 2 * 2) * (ow / 2 * 2) * s.oc in
   let reduction = 9 * s.ic in
-  let rewritten = Winograd.rewrite direct.raw in
+  let rewrite = Winograd.rewrite ~order:(Lazy.force target).winograd_order in
+  let rewritten = rewrite direct.raw in
   p
     (s.name ^ ": the direct nest covers every output cell")
     (direct_cells direct.raw ~d:direct.d ~kern:direct.kern ~reduction = cells);
@@ -224,13 +259,13 @@ let leg1 (s : shape) =
     (s.name ^ ": rewritten, the direct form covers only the odd-extent remainder")
     (direct_cells rewritten ~d:direct.d ~kern:direct.kern ~reduction = cells - even_cells);
   p (s.name ^ ": the pass changes the raw lowering") (not (LL.equal rewritten direct.raw));
-  p (s.name ^ ": the pass is idempotent") (LL.equal (Winograd.rewrite rewritten) rewritten);
+  p (s.name ^ ": the pass is idempotent") (LL.equal (rewrite rewritten) rewritten);
   p (s.name ^ ": a second lowering mints the same nodes") wino.minted_again;
   p_none (s.name ^ ": the gate off mints nothing") (written direct.opt.LL.llc) ~f:(fun tn ->
       Option.is_some (Winograd.minted_role tn));
   p
-    (s.name ^ ": the gate on writes the kernel, input and product transforms")
-    (List.equal Poly.equal (roles_written wino.opt.LL.llc) all_roles);
+    (s.name ^ ": the gate on writes the transforms the backend's order keeps in arrays")
+    (List.equal Poly.equal (roles_written wino.opt.LL.llc) (array_roles ()));
   if List.mem s.b 1 ~equal:Int.equal then
     p
       (s.name ^ ": Autotune.detect_conv refuses the singleton batch, which the rewrite carries")
@@ -244,10 +279,10 @@ let leg1 (s : shape) =
       (s.name ^ ": rewritten, no conv site is left")
       (Option.is_none (Autotune.detect_conv wino.opt.LL.llc));
   p
-    (s.name ^ ": the contraction is a matmul site accumulating the product buffer")
-    (match Autotune.detect_matmul wino.opt.LL.llc with
-    | Some m -> Option.is_some (Winograd.minted_role m.Autotune.m_d)
-    | None -> false);
+    (s.name ^ ": the one statement contracting with the kernel transform writes the output")
+    (match contractions wino.opt.LL.llc with
+    | [ nodes ] -> List.mem nodes wino.d ~equal:Tn.equal
+    | _ -> false);
   p_all2
     (s.name ^ ": Winograd matches the direct form bitwise")
     wino.values direct.values ~f:Float.equal
@@ -258,6 +293,8 @@ let shapes =
     { name = "wval"; b = [ 2 ]; h = 8; w = 10; ic = 2; oc = 3; padded = false };
     { name = "wodd"; b = [ 2 ]; h = 7; w = 9; ic = 3; oc = 2; padded = false };
     { name = "wrect"; b = [ 3 ]; h = 5; w = 8; ic = 5; oc = 2; padded = true };
+    { name = "wbb"; b = [ 2; 3 ]; h = 6; w = 5; ic = 2; oc = 3; padded = true };
+    { name = "wtile"; b = [ 2 ]; h = 4; w = 4; ic = 3; oc = 2; padded = false };
     { name = "wb1"; b = [ 1 ]; h = 6; w = 4; ic = 2; oc = 3; padded = true };
   ]
 
@@ -277,13 +314,68 @@ let () =
   let direct = forward ~on:false build in
   let wino = forward ~on:true build in
   p "wchain: no conv site is left" (Option.is_none (Autotune.detect_conv wino.opt.LL.llc));
-  p "wchain: two sites' worth of transforms are written (6 distinct minted buffers)"
-    (List.length
-       (List.dedup_and_sort ~compare:Tn.compare
-          (List.filter (written wino.opt.LL.llc) ~f:(fun tn ->
-               Option.is_some (Winograd.minted_role tn))))
-    = 6);
+  p "wchain: each site writes transforms of its own"
+    (List.length (minted_of wino.opt) = 2 * List.length (array_roles ()));
   p_all2 "wchain: Winograd matches the direct form bitwise" wino.values direct.values ~f:Float.equal
+
+(* {1 Leg 1b: storage and parallelism} *)
+
+let () =
+  printf "--- leg 1b: one tile is all that is stored, and tiles run in parallel ---\n";
+  let ic = 8 and oc = 16 in
+  let launched ~on ~name ~b ~h ~w =
+    Tensor.unsafe_reinitialize ();
+    Winograd.set_enabled (Some on);
+    let y, _, _ =
+      single_conv ~f_x:x_ints ~f_k:k_ints { name; b = [ b ]; h; w; ic; oc; padded = true } ()
+    in
+    let ctx, routine = Context.compile (Context.auto ()) (named name (Train.forward y)) Idx.Empty in
+    let ctx = Context.run ctx routine in
+    let values = Context.get_values ctx y.Tensor.value in
+    Winograd.set_enabled None;
+    let segments = List.map (Ll_test.reopened routine) ~f:(fun o -> o.LL.llc) in
+    let nodes =
+      List.concat_map segments ~f:(fun llc ->
+          List.map (LL.affine_accesses llc) ~f:(fun a -> a.a_tn))
+      |> List.dedup_and_sort ~compare:Tn.compare
+    in
+    (ctx, routine, values, segments, nodes)
+  in
+  let is_tile tn = has_role `Input tn || has_role `Product tn in
+  let tile_cells nodes = List.sum (module Int) (List.filter nodes ~f:is_tile) ~f:Tn.num_elems in
+  (* [b * oc] clears the floor below which a device runs a nest serially
+     ([gpu_schedule_min_parallel], 64). *)
+  let b = 8 in
+  let _, _, direct, _, _ = launched ~on:false ~name:"wbig_direct" ~b ~h:16 ~w:16 in
+  let ctx, routine, values, segments, nodes = launched ~on:true ~name:"wbig" ~b ~h:16 ~w:16 in
+  let _, _, _, _, small = launched ~on:true ~name:"wsmall" ~b:2 ~h:8 ~w:8 in
+  (* Stored whole, the smaller would take 16 * 8 * 8 * 8 * 8 cells, 256 KiB: a device buffer. *)
+  p_none "wbig: no transformed input or product is a device buffer" nodes ~f:(fun tn ->
+      is_tile tn && not (Ll_test.linked_local ctx tn));
+  p "wbig: their storage is one tile's at most, whatever the batch and the image"
+    (tile_cells nodes <= 16 * (ic + oc) && tile_cells nodes = tile_cells small);
+  let grid = routine.Context.grid in
+  List.iter grid.loops ~f:(fun e ->
+      eprintf "wbig: grid %s (not part of the golden)\n%!"
+        (Sexp.to_string_hum (Ir.C_syntax.sexp_of_grid_entry e)));
+  let threads =
+    List.filter segments ~f:(fun llc -> not (List.is_empty (contractions llc)))
+    |> List.map ~f:(fun llc ->
+        let { LL.grid; block } = LL.launch_dims llc in
+        Array.fold (Array.append grid block) ~init:1 ~f:( * ))
+  in
+  eprintf "wbig: tile nest launches %s (not part of the golden)\n%!"
+    (String.concat ~sep:" " (List.map threads ~f:Int.to_string));
+  p "wbig: the tile nest runs in parallel, over the output channels too on a device"
+    (match (Lazy.force target).winograd_order with
+    | Tile_scratch ->
+        List.exists grid.loops ~f:(fun e ->
+            match e.Ir.C_syntax.site with
+            | Grid_pool { private_bytes } -> private_bytes = 16 * (ic + oc) * 4
+            | Grid_serial _ -> false)
+    | Registers -> List.equal Int.equal threads [ b * oc ]);
+  p_all2 "wbig: run in parallel, Winograd matches the direct form bitwise" values direct
+    ~f:Float.equal
 
 (* {1 Leg 2: tolerance parity on non-dyadic values} *)
 
@@ -304,7 +396,8 @@ let () =
         Float.max acc (Float.abs (a -. b) /. Float.max 1. (Float.abs b)))
   in
   eprintf "wreal: worst relative difference %.3g (not part of the golden)\n%!" worst;
-  p "wreal: the rewrite fired" (List.equal Poly.equal (roles_written wino.opt.LL.llc) all_roles);
+  p "wreal: the rewrite fired"
+    (List.equal Poly.equal (roles_written wino.opt.LL.llc) (array_roles ()));
   p_close "wreal: Winograd matches the direct form within 1e-4 relative" wino.values direct.values
     ~tol:(close_tol ~tol:1e-4)
 
@@ -380,7 +473,8 @@ let () =
   let loss_d, grads_d, minted_d = train ~on:false in
   let loss_w, grads_w, minted_w = train ~on:true in
   p "the direct step's forward mints nothing" (minted_d = 0);
-  p "the rewritten step's forward writes both convs' transforms (6 minted buffers)" (minted_w = 6);
+  p "the rewritten step's forward writes both convs' transforms"
+    (minted_w = 2 * List.length (array_roles ()));
   eprintf "loss: direct %.9g winograd %.9g (not part of the golden)\n%!" loss_d loss_w;
   p "the loss agrees within 1e-4 relative"
     Float.(abs (loss_w - loss_d) <= close_tol ~tol:1e-4 loss_d);
@@ -399,14 +493,14 @@ let () =
 (* {1 Leg 5: the tuned path} *)
 
 let () =
-  printf "--- leg 5: the tuner schedules the contractions ---\n";
+  printf "--- leg 5: the tuned path ---\n";
   let build () =
-    (* Eight tile columns and eight channels on each side fit 8x8x8 tiles. *)
     let x = image ~tag:"wtu" ~b:[ 2 ] ~h:16 ~w:16 ~ic:8 ~f:(reals ~weights:[| 3; 1; 4; 7 |]) in
     let k = kernel ~tag:"wtu" ~ic:8 ~oc:8 ~f:(reals ~weights:[| 2; 5; 1; 3 |]) () in
     conv ~padded:true ~label:"wtuy" x k
   in
   Tensor.unsafe_reinitialize ();
+  Winograd.set_enabled (Some false);
   let want =
     let y = build () in
     let ctx = Train.forward_once (Context.auto ()) y in
@@ -430,11 +524,14 @@ let () =
   let ctx = Context.run ctx routine in
   let got = Context.get_values ctx y.Tensor.value in
   Winograd.set_enabled None;
-  (* The transform nests can rule out whole-routine sketches on GPU. When the auto gate seeds a
-     segmented plan, the search offers the contraction's sketches as swaps inside that plan instead
-     of singles over the fission presets (gh-ocannl-3040). *)
-  p_exists "the search seeded sketches for the contractions" !reports ~f:(fun r ->
-      r.Autotune.sketch_candidates + r.fiss_sketch_candidates + r.seeded_single_candidates > 0);
+  List.iter !reports ~f:(fun r ->
+      eprintf "wtu: timed %d, sketches %d, fissioned %d, seeded %d (not part of the golden)\n%!"
+        r.Autotune.candidates_timed r.sketch_candidates r.fiss_sketch_candidates
+        r.seeded_single_candidates);
+  p_exists "the search times candidates for the rewritten conv" !reports ~f:(fun r ->
+      r.Autotune.candidates_timed > 0);
+  p_exists "the tuned routine still contracts with the transformed kernel"
+    (Ll_test.reopened routine) ~f:(fun o -> not (List.is_empty (contractions o.LL.llc)));
   p_close "the tuned Winograd conv matches the direct form within 1e-4 relative" got want
     ~tol:(close_tol ~tol:1e-4)
 
@@ -501,41 +598,31 @@ let conv_nest ?(b_to = n_b - 1) ?(oh_to = n_o - 1) ?(ow_to = n_o - 1) ?(oc_to = 
 let () =
   printf "--- leg 6b: hand-built nests ---\n";
   let module B = Ll_test in
-  let x = node 50600 [| n_b; n_o + 2; n_o + 2; n_ic |] "wax"
-  and k = node 50601 [| n_oc; 3; 3; n_ic |] "wak"
+  let k = node 50601 [| n_oc; 3; 3; n_ic |] "wak"
   and d = node 50602 [| n_b; n_o; n_o; n_oc |] "wad"
   and x5 = node 50603 [| n_b; n_o + 2; n_o + 2; n_ic; 3 |] "wax5" in
   (* Separability: the same conv, its input read at one more axis indexed by the window symbol. The
      tile transform has no value for that axis, so the nest must be left alone. *)
   let entangled = conv_nest ~x:x5 ~k ~d ~extra:(fun ~kh -> [| B.iter kh |]) () in
-  p "a conv whose input also reads the window symbol at another axis is left alone"
-    (LL.equal (Winograd.rewrite entangled) entangled);
-  (* Accumulation: a destination holding nonzero values keeps them. *)
-  let llc = conv_nest ~x ~k ~d () in
-  let rewritten = Winograd.rewrite llc in
-  p "the control, the same conv without the extra read, is rewritten" (not (LL.equal rewritten llc));
-  let n_x = n_b * (n_o + 2) * (n_o + 2) * n_ic
-  and n_k = n_oc * 9 * n_ic
-  and n_d = n_b * n_o * n_o * n_oc in
+  p_all "a conv whose input also reads the window symbol at another axis is left alone" orders
+    ~f:(fun (_, order) -> LL.equal (Winograd.rewrite ~order entangled) entangled);
+  (* Accumulation: a destination holding nonzero values keeps them, over several tiles and both
+     remainder strips. *)
+  let n_h = 5 and n_w = 7 in
+  let x_dims = [| n_b; n_h + 2; n_w + 2; n_ic |] in
+  let x = node 50604 x_dims "wox" and d = node 50605 [| n_b; n_h; n_w; n_oc |] "wod" in
+  let llc = conv_nest ~x ~k ~d ~oh_to:(n_h - 1) ~ow_to:(n_w - 1) () in
+  let filled dims ~radix ~modulus ~offset =
+    Array.init
+      (Array.fold dims ~init:1 ~f:( * ))
+      ~f:(Ll_test.cycle_flat ~radix ~dims ~modulus ~offset ~stride:1.)
+  in
   let seed =
     [
-      ( x,
-        Array.init n_x
-          ~f:
-            (Ll_test.cycle_flat ~radix:2
-               ~dims:[| n_b; n_o + 2; n_o + 2; n_ic |]
-               ~modulus:9 ~offset:(-4.) ~stride:1.) );
-      ( k,
-        Array.init n_k
-          ~f:
-            (Ll_test.cycle_flat ~radix:3 ~dims:[| n_oc; 3; 3; n_ic |] ~modulus:7 ~offset:(-3.)
-               ~stride:1.) );
+      (x, filled x_dims ~radix:2 ~modulus:9 ~offset:(-4.));
+      (k, filled [| n_oc; 3; 3; n_ic |] ~radix:3 ~modulus:7 ~offset:(-3.));
       (* The destination's prior contents: nonzero and varying, so an overwrite shows. *)
-      ( d,
-        Array.init n_d
-          ~f:
-            (Ll_test.cycle_flat ~radix:2 ~dims:[| n_b; n_o; n_o; n_oc |] ~modulus:5 ~offset:10.
-               ~stride:1.) );
+      (d, filled [| n_b; n_h; n_w; n_oc |] ~radix:2 ~modulus:5 ~offset:10.);
     ]
   in
   let run name llc =
@@ -547,9 +634,15 @@ let () =
     List.hd_exn got
   in
   let want = run "wino_acc_direct" llc in
-  let got = run "wino_acc_rewritten" rewritten in
-  p_all2 "the rewritten conv adds onto the destination's prior contents, bitwise" got want
-    ~f:Float.equal
+  List.iter orders ~f:(fun (what, order) ->
+      let rewritten = Winograd.rewrite ~order llc in
+      p
+        (what ^ ": the control, the same conv without the extra read, is rewritten")
+        (not (LL.equal rewritten llc));
+      let name = "wino_acc_" ^ String.substr_replace_all what ~pattern:" " ~with_:"_" in
+      p_all2
+        (what ^ ": the rewritten conv adds onto the destination's prior contents, bitwise")
+        (run name rewritten) want ~f:Float.equal)
 
 (* {1 Leg 6c: subst_idx decline and fault-injected rewrite_site rollback} *)
 
@@ -618,55 +711,57 @@ let () =
                                     |])
                                  (B.get k [| B.iter oc; B.iter kh; B.iter kw; B.iter ic |]))))))))))
   in
-  let check_phase_decline ~what ~should_fail =
-    Winograd.reset ();
-    Gc_witness.settle ();
-    let before = Winograd.retained () in
-    let fired = ref false in
-    let rewritten =
-      Winograd.For_testing.with_subst_idx_hook
-        (fun m idcs ->
-          if should_fail m idcs then (
-            fired := true;
-            None)
-          else Winograd.For_testing.subst_idx m idcs)
-        ~f:(fun () -> Winograd.rewrite odd_llc)
-    in
-    p
-      ("subst_idx failure in " ^ what ^ " declines cleanly without minting nodes")
-      (!fired && phys_equal rewritten odd_llc && Winograd.retained () = before)
-  in
-  check_phase_decline ~what:"kernel transform" ~should_fail:(fun m _ ->
-      match List.Assoc.find m kh ~equal:Idx.equal_symbol with
-      | Some (Idx.Fixed_idx _) -> true
-      | _ -> false);
-  check_phase_decline ~what:"input transform" ~should_fail:(fun m idcs ->
-      (not (List.Assoc.mem m oh ~equal:Idx.equal_symbol))
-      && Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol oh));
-  check_phase_decline ~what:"output transform" ~should_fail:(fun m _ ->
-      match List.Assoc.find m oh ~equal:Idx.equal_symbol with
-      | Some (Idx.Affine _) -> true
-      | _ -> false);
-  check_phase_decline ~what:"strip lhs" ~should_fail:(fun m _ ->
-      match List.Assoc.find m oh ~equal:Idx.equal_symbol with
-      | Some (Idx.Iterator _) -> true
-      | _ -> false);
-  let strip_calls = ref 0 in
-  check_phase_decline ~what:"strip rebuild rhs" ~should_fail:(fun m _ ->
-      match List.Assoc.find m oh ~equal:Idx.equal_symbol with
-      | Some (Idx.Iterator _) ->
-          Int.incr strip_calls;
-          !strip_calls = 3
-      | _ -> false);
-  Winograd.reset ();
-  Gc_witness.settle ();
-  let before_control = Winograd.retained () in
-  let control_rewritten =
-    Winograd.For_testing.with_subst_idx_hook Winograd.For_testing.subst_idx ~f:(fun () ->
-        Winograd.rewrite odd_llc)
-  in
-  p "control: passthrough hook rewrites the odd-extent conv and mints transformed buffers"
-    ((not (LL.equal control_rewritten odd_llc)) && Winograd.retained () = before_control + 6)
+  List.iter orders ~f:(fun (name, order) ->
+      let check_phase_decline ~what ~should_fail =
+        Winograd.reset ();
+        Gc_witness.settle ();
+        let before = Winograd.retained () in
+        let fired = ref false in
+        let rewritten =
+          Winograd.For_testing.with_subst_idx_hook
+            (fun m idcs ->
+              if should_fail m idcs then (
+                fired := true;
+                None)
+              else Winograd.For_testing.subst_idx m idcs)
+            ~f:(fun () -> Winograd.rewrite ~order odd_llc)
+        in
+        p
+          (name ^ ": subst_idx failure in " ^ what ^ " declines cleanly without minting nodes")
+          (!fired && phys_equal rewritten odd_llc && Winograd.retained () = before)
+      in
+      check_phase_decline ~what:"kernel transform" ~should_fail:(fun m _ ->
+          match List.Assoc.find m kh ~equal:Idx.equal_symbol with
+          | Some (Idx.Fixed_idx _) -> true
+          | _ -> false);
+      check_phase_decline ~what:"input transform" ~should_fail:(fun m idcs ->
+          (not (List.Assoc.mem m oh ~equal:Idx.equal_symbol))
+          && Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol oh));
+      check_phase_decline ~what:"output transform" ~should_fail:(fun m _ ->
+          match List.Assoc.find m oh ~equal:Idx.equal_symbol with
+          | Some (Idx.Affine _) -> true
+          | _ -> false);
+      check_phase_decline ~what:"strip lhs" ~should_fail:(fun m _ ->
+          match List.Assoc.find m oh ~equal:Idx.equal_symbol with
+          | Some (Idx.Iterator _) -> true
+          | _ -> false);
+      let strip_calls = ref 0 in
+      check_phase_decline ~what:"strip rebuild rhs" ~should_fail:(fun m _ ->
+          match List.Assoc.find m oh ~equal:Idx.equal_symbol with
+          | Some (Idx.Iterator _) ->
+              Int.incr strip_calls;
+              !strip_calls = 3
+          | _ -> false);
+      Winograd.reset ();
+      Gc_witness.settle ();
+      let before_control = Winograd.retained () in
+      let control_rewritten =
+        Winograd.For_testing.with_subst_idx_hook Winograd.For_testing.subst_idx ~f:(fun () ->
+            Winograd.rewrite ~order odd_llc)
+      in
+      p
+        (name ^ ": control: passthrough hook rewrites the odd-extent conv and mints its three nodes")
+        ((not (LL.equal control_rewritten odd_llc)) && Winograd.retained () = before_control + 6))
 
 (* {1 Leg 6d: loop extent overflow and non-positive upper-bound declines} *)
 
@@ -678,37 +773,60 @@ let () =
   and k = node 50801 [| n_oc; 3; 3; n_ic |] "wok"
   and d = node 50802 [| n_b; n_o; n_o; n_oc |] "wod" in
   let nest = conv_nest ~x ~k ~d in
-  let check_declined ~what llc =
-    Winograd.reset ();
-    Gc_witness.settle ();
-    let before = Winograd.retained () in
-    let rewritten = Winograd.rewrite llc in
-    p
-      (what ^ ": declined unchanged without minting buffers")
-      (phys_equal rewritten llc && Winograd.retained () = before)
+  List.iter orders ~f:(fun (name, order) ->
+      let check_declined ~what llc =
+        Winograd.reset ();
+        Gc_witness.settle ();
+        let before = Winograd.retained () in
+        let rewritten = Winograd.rewrite ~order llc in
+        p
+          (name ^ ", " ^ what ^ ": declined unchanged without minting buffers")
+          (phys_equal rewritten llc && Winograd.retained () = before)
+      in
+      check_declined ~what:"batch loop to_ = max_int" (nest ~b_to:m ());
+      check_declined ~what:"output channel loop to_ = max_int" (nest ~oc_to:m ());
+      check_declined ~what:"reduction channel loop to_ = max_int" (nest ~ic_to:m ());
+      check_declined ~what:"spatial output loop to_ = max_int" (nest ~oh_to:m ());
+      check_declined ~what:"batch loop to_ = -1 (empty)" (nest ~b_to:(-1) ());
+      check_declined ~what:"batch loop to_ = -2 (negative extent)" (nest ~b_to:(-2) ());
+      (* Boundary controls: [to_ = max_int - 1] (largest representable extent) and [to_ = 0] (extent
+         1) are both accepted and rewrite cleanly without wrapping loop bounds. *)
+      let check_accepted ~what ~expected_b_to llc =
+        Winograd.reset ();
+        Gc_witness.settle ();
+        let before = Winograd.retained () in
+        let rewritten = Winograd.rewrite ~order llc in
+        let b_loops =
+          B.count_stmt rewritten ~f:(function
+            | LL.For_loop { from_ = 0; to_; _ } when to_ = expected_b_to -> true
+            | _ -> false)
+        in
+        p
+          (name ^ ", " ^ what ^ ": accepted, mints 3 nodes, keeps exact batch upper bound")
+          ((not (LL.equal rewritten llc)) && Winograd.retained () = before + 6 && b_loops = 1)
+      in
+      check_accepted ~what:"control: batch loop to_ = max_int - 1" ~expected_b_to:(m - 1)
+        (nest ~b_to:(m - 1) ());
+      check_accepted ~what:"control: batch loop to_ = 0 (extent 1)" ~expected_b_to:0
+        (nest ~b_to:0 ()))
+
+(* {1 Leg 7: the target's order} *)
+
+let () =
+  printf "--- leg 7: the order is the target's ---\n";
+  Tensor.unsafe_reinitialize ();
+  Winograd.set_enabled (Some true);
+  let y, _, _ = single_conv ~f_x:x_ints ~f_k:k_ints (List.hd_exn shapes) () in
+  let digest winograd_order =
+    let target = { Ir.Rewrites.conservative_target with winograd_order } in
+    Ir.Schedule_cache.digest (Ir.Schedule_cache.canonicalize (optimized_of ~target y))
   in
-  check_declined ~what:"batch loop to_ = max_int" (nest ~b_to:m ());
-  check_declined ~what:"output channel loop to_ = max_int" (nest ~oc_to:m ());
-  check_declined ~what:"reduction channel loop to_ = max_int" (nest ~ic_to:m ());
-  check_declined ~what:"spatial output loop to_ = max_int" (nest ~oh_to:m ());
-  check_declined ~what:"batch loop to_ = -1 (empty)" (nest ~b_to:(-1) ());
-  check_declined ~what:"batch loop to_ = -2 (negative extent)" (nest ~b_to:(-2) ());
-  (* Boundary controls: [to_ = max_int - 1] (largest representable extent) and [to_ = 0] (extent 1)
-     are both accepted and rewrite cleanly without wrapping loop bounds. *)
-  let check_accepted ~what ~expected_b_to llc =
-    Winograd.reset ();
-    Gc_witness.settle ();
-    let before = Winograd.retained () in
-    let rewritten = Winograd.rewrite llc in
-    let b_loops =
-      B.count_stmt rewritten ~f:(function
-        | LL.For_loop { from_ = 0; to_; _ } when to_ = expected_b_to -> true
-        | _ -> false)
-    in
-    p
-      (what ^ ": accepted, mints 3 buffers, keeps exact batch upper bound")
-      ((not (LL.equal rewritten llc)) && Winograd.retained () = before + 6 && b_loops = 3)
-  in
-  check_accepted ~what:"control: batch loop to_ = max_int - 1" ~expected_b_to:(m - 1)
-    (nest ~b_to:(m - 1) ());
-  check_accepted ~what:"control: batch loop to_ = 0 (extent 1)" ~expected_b_to:0 (nest ~b_to:0 ())
+  let host = digest Tile_scratch and device = digest Registers in
+  Winograd.set_enabled None;
+  p "the two orders have different code digests" (not (String.equal host device));
+  p "a backend-free lowering takes the host's order"
+    (Winograd.equal_order Ir.Rewrites.conservative_target.winograd_order Tile_scratch);
+  p "the selected backend's order is a device's exactly where it binds a hardware grid"
+    (Bool.equal
+       (Winograd.equal_order (Lazy.force target).winograd_order Registers)
+       (List.mem [ "cuda"; "hip"; "metal" ] backend_name ~equal:String.equal))

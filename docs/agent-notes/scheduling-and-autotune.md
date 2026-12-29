@@ -171,6 +171,8 @@ files.
   all seven padded 3×3 forward sites packed and emitted SIMD with `--ocannl_winograd_conv=false`.
   In two pass orders the override took step p50 from 141.5–142.6 ms to 107.4–112.2 ms
   (exact 108.7–109.8 ms). [Issue and evidence](https://github.com/ahrefs/ocannl/issues/2429).
+  That was the form storing the transformed image; the one-tile form (gh-ocannl-1548) is level with
+  the direct schedule there (105.7 against 106.3 ms).
 - A parallel loop under a serial loop is reachable only past lane-uniform scalar work
   (gh-ocannl-1003). The presets' chain is the single-child loop path, which stops at the
   online-softmax hoist's preamble (`for t { p := P[s, t]; for e { O[s, e] += p * V[t, e] } }`);
@@ -1153,7 +1155,8 @@ files.
   For a per-segment proposal count across both sweeps, add `seeded_single_candidates`.
   On rog CUDA, moving scalar issue from 3.4e12 to 8.2e12 ops/s admitted the Winograd
   product into the seeded plan. All four proposals moved from `F_sketch` to `F_swap`,
-  leaving the former count at zero (gh-ocannl-3040, `winograd_conv` leg 5).
+  leaving the former count at zero (gh-ocannl-3040, `winograd_conv` leg 5; since gh-ocannl-1548
+  that product is part of a fused nest and has no sketch).
 - **A change to what the `auto` gate seeds owes a CUDA run of the singles readers**
   (gh-ocannl-2306, gh-ocannl-2382). Where the seeded plan has a segmentation of its own, a search's
   default seeded sweep times `F_swap` singles of the plan in place of the staffed `F_sketch` ones

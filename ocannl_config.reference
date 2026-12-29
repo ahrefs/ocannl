@@ -2428,11 +2428,11 @@
 
 # The Winograd F(2x2, 3x3) convolution rewrite (gh-ocannl-505), over the raw lowered code. A 2-D
 # 3x3 stride-1 convolution at single precision (offset-free, so padded convs qualify: they read a
-# physically padded input) is computed as a kernel transform G w G^T, an input transform B^T x B
-# per 4x4 tile, 16 per-position contractions over the input channels -- ordinary products the
-# matmul sketches schedule -- and an inverse transform A^T M A into each 2x2 output tile: 2.25x
-# fewer multiplies, plus the transforms and three stored intermediates (about 4x the input and
-# 4x the output). An odd output extent keeps its last row and column in the direct form. The
+# physically padded input) is computed as a kernel transform G w G^T, stored, and then one 2x2
+# output tile at a time: an input transform B^T x B of its 4x4 input tile, 16 per-position
+# contractions over the input channels and an inverse transform A^T M A. That is 2.25x fewer
+# multiplies, plus the transforms; only one tile's intermediates are held (gh-ocannl-1548). An odd
+# output extent keeps its last row and column in the direct form. The
 # transformed-domain arithmetic changes rounding beyond reassociation, so it is a numerics gate:
 # off by default, on in the `approximate` profile, pinned off in `reproducible`. Only the
 # forward convolution is rewritten; its gradients keep the direct form.

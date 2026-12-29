@@ -5,10 +5,10 @@ wpad: the pass changes the raw lowering: true
 wpad: the pass is idempotent: true
 wpad: a second lowering mints the same nodes: true
 wpad: the gate off mints nothing: true
-wpad: the gate on writes the kernel, input and product transforms: true
+wpad: the gate on writes the transforms the backend's order keeps in arrays: true
 wpad: Autotune.detect_conv reports the 3x3 stride-1 site the rewrite claims: true
 wpad: rewritten, no conv site is left: true
-wpad: the contraction is a matmul site accumulating the product buffer: true
+wpad: the one statement contracting with the kernel transform writes the output: true
 wpad: Winograd matches the direct form bitwise: true
 --- leg 1 wval: valid 8x10, batch 2, 2 -> 3 channels ---
 wval: the direct nest covers every output cell: true
@@ -17,10 +17,10 @@ wval: the pass changes the raw lowering: true
 wval: the pass is idempotent: true
 wval: a second lowering mints the same nodes: true
 wval: the gate off mints nothing: true
-wval: the gate on writes the kernel, input and product transforms: true
+wval: the gate on writes the transforms the backend's order keeps in arrays: true
 wval: Autotune.detect_conv reports the 3x3 stride-1 site the rewrite claims: true
 wval: rewritten, no conv site is left: true
-wval: the contraction is a matmul site accumulating the product buffer: true
+wval: the one statement contracting with the kernel transform writes the output: true
 wval: Winograd matches the direct form bitwise: true
 --- leg 1 wodd: valid 7x9, batch 2, 3 -> 2 channels ---
 wodd: the direct nest covers every output cell: true
@@ -29,9 +29,9 @@ wodd: the pass changes the raw lowering: true
 wodd: the pass is idempotent: true
 wodd: a second lowering mints the same nodes: true
 wodd: the gate off mints nothing: true
-wodd: the gate on writes the kernel, input and product transforms: true
+wodd: the gate on writes the transforms the backend's order keeps in arrays: true
 wodd: Autotune.detect_conv reports the 3x3 stride-1 site the rewrite claims: true
-wodd: the contraction is a matmul site accumulating the product buffer: true
+wodd: the one statement contracting with the kernel transform writes the output: true
 wodd: Winograd matches the direct form bitwise: true
 --- leg 1 wrect: padded 5x8, batch 3, 5 -> 2 channels ---
 wrect: the direct nest covers every output cell: true
@@ -40,10 +40,33 @@ wrect: the pass changes the raw lowering: true
 wrect: the pass is idempotent: true
 wrect: a second lowering mints the same nodes: true
 wrect: the gate off mints nothing: true
-wrect: the gate on writes the kernel, input and product transforms: true
+wrect: the gate on writes the transforms the backend's order keeps in arrays: true
 wrect: Autotune.detect_conv reports the 3x3 stride-1 site the rewrite claims: true
-wrect: the contraction is a matmul site accumulating the product buffer: true
+wrect: the one statement contracting with the kernel transform writes the output: true
 wrect: Winograd matches the direct form bitwise: true
+--- leg 1 wbb: padded 6x5, batch 2x3, 2 -> 3 channels ---
+wbb: the direct nest covers every output cell: true
+wbb: rewritten, the direct form covers only the odd-extent remainder: true
+wbb: the pass changes the raw lowering: true
+wbb: the pass is idempotent: true
+wbb: a second lowering mints the same nodes: true
+wbb: the gate off mints nothing: true
+wbb: the gate on writes the transforms the backend's order keeps in arrays: true
+wbb: Autotune.detect_conv reports the 3x3 stride-1 site the rewrite claims: true
+wbb: the one statement contracting with the kernel transform writes the output: true
+wbb: Winograd matches the direct form bitwise: true
+--- leg 1 wtile: valid 4x4, batch 2, 3 -> 2 channels ---
+wtile: the direct nest covers every output cell: true
+wtile: rewritten, the direct form covers only the odd-extent remainder: true
+wtile: the pass changes the raw lowering: true
+wtile: the pass is idempotent: true
+wtile: a second lowering mints the same nodes: true
+wtile: the gate off mints nothing: true
+wtile: the gate on writes the transforms the backend's order keeps in arrays: true
+wtile: Autotune.detect_conv reports the 3x3 stride-1 site the rewrite claims: true
+wtile: rewritten, no conv site is left: true
+wtile: the one statement contracting with the kernel transform writes the output: true
+wtile: Winograd matches the direct form bitwise: true
 --- leg 1 wb1: padded 6x4, batch 1, 2 -> 3 channels ---
 wb1: the direct nest covers every output cell: true
 wb1: rewritten, the direct form covers only the odd-extent remainder: true
@@ -51,15 +74,20 @@ wb1: the pass changes the raw lowering: true
 wb1: the pass is idempotent: true
 wb1: a second lowering mints the same nodes: true
 wb1: the gate off mints nothing: true
-wb1: the gate on writes the kernel, input and product transforms: true
+wb1: the gate on writes the transforms the backend's order keeps in arrays: true
 wb1: Autotune.detect_conv refuses the singleton batch, which the rewrite carries: true
 wb1: rewritten, no conv site is left: true
-wb1: the contraction is a matmul site accumulating the product buffer: true
+wb1: the one statement contracting with the kernel transform writes the output: true
 wb1: Winograd matches the direct form bitwise: true
 --- leg 1 wchain: two chained conv sites ---
 wchain: no conv site is left: true
-wchain: two sites' worth of transforms are written (6 distinct minted buffers): true
+wchain: each site writes transforms of its own: true
 wchain: Winograd matches the direct form bitwise: true
+--- leg 1b: one tile is all that is stored, and tiles run in parallel ---
+wbig: no transformed input or product is a device buffer: true
+wbig: their storage is one tile's at most, whatever the batch and the image: true
+wbig: the tile nest runs in parallel, over the output channels too on a device: true
+wbig: run in parallel, Winograd matches the direct form bitwise: true
 --- leg 2: non-dyadic inputs, within 1e-4 relative ---
 wreal: the rewrite fired: true
 wreal: Winograd matches the direct form within 1e-4 relative: true
@@ -69,7 +97,7 @@ first call: Winograd matches the direct form bitwise: true
 second call, new kernel: Winograd matches the direct form bitwise: true
 --- leg 4: training -- parameter gradients agree with the direct form ---
 the direct step's forward mints nothing: true
-the rewritten step's forward writes both convs' transforms (6 minted buffers): true
+the rewritten step's forward writes both convs' transforms: true
 the loss agrees within 1e-4 relative: true
 parameters with gradients: 4
 the same parameters carry gradients in both runs: true
@@ -81,8 +109,9 @@ kernel_wtr2.grad agrees within 1e-4 relative: true
 kernel_wtr2.grad is not identically zero: true
 bias_wtr2.grad agrees within 1e-4 relative: true
 bias_wtr2.grad is not identically zero: true
---- leg 5: the tuner schedules the contractions ---
-the search seeded sketches for the contractions: true
+--- leg 5: the tuned path ---
+the search times candidates for the rewritten conv: true
+the tuned routine still contracts with the transformed kernel: true
 the tuned Winograd conv matches the direct form within 1e-4 relative: true
 --- leg 6: declines ---
 5x5 window: left in the direct form, nothing minted: true
@@ -92,8 +121,10 @@ dilation 2: left in the direct form, nothing minted: true
 f16 kernel: left in the direct form, nothing minted: true
 --- leg 6b: hand-built nests ---
 a conv whose input also reads the window symbol at another axis is left alone: true
-the control, the same conv without the extra read, is rewritten: true
-the rewritten conv adds onto the destination's prior contents, bitwise: true
+tile scratch: the control, the same conv without the extra read, is rewritten: true
+tile scratch: the rewritten conv adds onto the destination's prior contents, bitwise: true
+registers: the control, the same conv without the extra read, is rewritten: true
+registers: the rewritten conv adds onto the destination's prior contents, bitwise: true
 --- leg 6c: subst_idx decline ---
 subst_idx: coefficient product overflow declines: true
 subst_idx: offset sum overflow declines: true
@@ -101,18 +132,36 @@ subst_idx: non-affine Sub_axis declines: true
 subst_idx: non-affine Concat declines: true
 subst_idx: non-affine image declines: true
 control: subst_idx valid affine substitution succeeds: true
-subst_idx failure in kernel transform declines cleanly without minting nodes: true
-subst_idx failure in input transform declines cleanly without minting nodes: true
-subst_idx failure in output transform declines cleanly without minting nodes: true
-subst_idx failure in strip lhs declines cleanly without minting nodes: true
-subst_idx failure in strip rebuild rhs declines cleanly without minting nodes: true
-control: passthrough hook rewrites the odd-extent conv and mints transformed buffers: true
+tile scratch: subst_idx failure in kernel transform declines cleanly without minting nodes: true
+tile scratch: subst_idx failure in input transform declines cleanly without minting nodes: true
+tile scratch: subst_idx failure in output transform declines cleanly without minting nodes: true
+tile scratch: subst_idx failure in strip lhs declines cleanly without minting nodes: true
+tile scratch: subst_idx failure in strip rebuild rhs declines cleanly without minting nodes: true
+tile scratch: control: passthrough hook rewrites the odd-extent conv and mints its three nodes: true
+registers: subst_idx failure in kernel transform declines cleanly without minting nodes: true
+registers: subst_idx failure in input transform declines cleanly without minting nodes: true
+registers: subst_idx failure in output transform declines cleanly without minting nodes: true
+registers: subst_idx failure in strip lhs declines cleanly without minting nodes: true
+registers: subst_idx failure in strip rebuild rhs declines cleanly without minting nodes: true
+registers: control: passthrough hook rewrites the odd-extent conv and mints its three nodes: true
 --- leg 6d: loop extent overflow decline ---
-batch loop to_ = max_int: declined unchanged without minting buffers: true
-output channel loop to_ = max_int: declined unchanged without minting buffers: true
-reduction channel loop to_ = max_int: declined unchanged without minting buffers: true
-spatial output loop to_ = max_int: declined unchanged without minting buffers: true
-batch loop to_ = -1 (empty): declined unchanged without minting buffers: true
-batch loop to_ = -2 (negative extent): declined unchanged without minting buffers: true
-control: batch loop to_ = max_int - 1: accepted, mints 3 buffers, keeps exact batch upper bound: true
-control: batch loop to_ = 0 (extent 1): accepted, mints 3 buffers, keeps exact batch upper bound: true
+tile scratch, batch loop to_ = max_int: declined unchanged without minting buffers: true
+tile scratch, output channel loop to_ = max_int: declined unchanged without minting buffers: true
+tile scratch, reduction channel loop to_ = max_int: declined unchanged without minting buffers: true
+tile scratch, spatial output loop to_ = max_int: declined unchanged without minting buffers: true
+tile scratch, batch loop to_ = -1 (empty): declined unchanged without minting buffers: true
+tile scratch, batch loop to_ = -2 (negative extent): declined unchanged without minting buffers: true
+tile scratch, control: batch loop to_ = max_int - 1: accepted, mints 3 nodes, keeps exact batch upper bound: true
+tile scratch, control: batch loop to_ = 0 (extent 1): accepted, mints 3 nodes, keeps exact batch upper bound: true
+registers, batch loop to_ = max_int: declined unchanged without minting buffers: true
+registers, output channel loop to_ = max_int: declined unchanged without minting buffers: true
+registers, reduction channel loop to_ = max_int: declined unchanged without minting buffers: true
+registers, spatial output loop to_ = max_int: declined unchanged without minting buffers: true
+registers, batch loop to_ = -1 (empty): declined unchanged without minting buffers: true
+registers, batch loop to_ = -2 (negative extent): declined unchanged without minting buffers: true
+registers, control: batch loop to_ = max_int - 1: accepted, mints 3 nodes, keeps exact batch upper bound: true
+registers, control: batch loop to_ = 0 (extent 1): accepted, mints 3 nodes, keeps exact batch upper bound: true
+--- leg 7: the order is the target's ---
+the two orders have different code digests: true
+a backend-free lowering takes the host's order: true
+the selected backend's order is a device's exactly where it binds a hardware grid: true

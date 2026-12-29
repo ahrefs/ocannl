@@ -23353,7 +23353,7 @@
 ; direct form, structure, declines. Picks its backend from the environment.
 
 (test
- ; cc-vector-width: independent -- the search's claims are that some sketch is seeded and that the
+ ; cc-vector-width: independent -- the search's claims are that it times candidates and that the
  ; tuned routine matches the direct form within tolerance.
  (name winograd_conv)
  (package neural_nets_lib)
