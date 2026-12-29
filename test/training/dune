@@ -392,8 +392,7 @@
 (library
  (name conv_data)
  (package neural_nets_lib)
- (modules conv_data)
- (libraries unix arrayjit.utils))
+ (modules conv_data))
 
 ; mnist_conv is a slow training run: gated behind the `slow` alias (see cifar_conv).
 

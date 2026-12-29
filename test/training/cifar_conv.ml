@@ -3,8 +3,8 @@
     Demonstrates: loading real-world RGB data, [int8] to [float] conversion, CNN training on
     3-channel images with cross-entropy loss, and held-out test evaluation.
 
-    Uses [Conv_data.load_cifar10] which downloads the binary distribution of CIFAR-10 from U Toronto
-    (the [Dataprep.Cifar10] loader is broken because it downloads the Python pickle version).
+    [Dataprep.Cifar10.load] downloads the binary distribution of CIFAR-10 from U Toronto on the
+    first call and caches it under [Dataprep.Dataset_utils.get_cache_dir "cifar-10-bin"].
 
     {2 Regression mode vs full-run mode}
 
@@ -58,9 +58,7 @@ let () =
   let out_channels2 = 16 in
   (* Full-run: 64 *)
 
-  (* --- Data Loading --- Conv_data.load_cifar10 downloads the binary distribution from U Toronto on
-     first call, caching to ~/.cache/ocaml-dataprep/datasets/cifar-10-bin/. Suppress stdout messages
-     during loading (contain machine-specific paths). *)
+  (* --- Data Loading --- Suppress Dataprep's stdout messages (contain machine-specific paths). *)
   printf "Loading CIFAR-10 dataset...\n%!";
   let load_quietly f =
     Stdlib.flush_all ();
@@ -76,7 +74,7 @@ let () =
         Unix.close old_stdout)
   in
   let (train_images_raw, train_labels_raw), (test_images_raw, test_labels_raw) =
-    load_quietly (fun () -> Conv_data.load_cifar10 ())
+    load_quietly (fun () -> Dataprep.Cifar10.load ())
   in
 
   let n_batches = num_train / batch_size in
