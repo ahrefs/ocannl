@@ -970,19 +970,21 @@ files.
   matrix tiles against the scalar tile the untuned plan gives each `gpt2_mini` product; no shipped
   sketch builds them. Matrix time over scalar time, for the fastest screened 64- / 128-thread tile
   re-timed in a fresh process (six mirrored rounds, two linked copies per arm for the noise;
-  `dbb1ed295ac36e825665a2e974451891690ed88f`, one measurement window per box), is in the table
+  `598970949d7b2c3ba92792cbade6edb4ff891834`, one measurement window per box), is in the table
   that ends this entry. On minix (HIP gfx1151) every cell resolves for the matrix tile. On rog
   (CUDA sm_120) the two feed-forward gradients resolve for the scalar tile, as does bf16
   `w_qkv.grad` at 64 threads; the 128-thread bf16 `ffn_w1+gelu` tiles are unresolved; every other
   cell resolves for the matrix tile.
   - **At rog's forward sites the wider block wins, not the threads alone.** In the two-round screen,
-    dividing a `32x32x32` block between two or four warps leaves them at 1.00 to 1.39 of the scalar.
-    Two warps on `64x32x32`, each with the one-warp tile's 32x32 share, read 0.63 to 0.91.
+    dividing a `32x32x32` block between two or four warps leaves them at 1.00 to 1.42 of the scalar.
+    Two warps on `64x32x32`, each with the one-warp tile's 32x32 share, read 0.63 to 0.93.
     `w_qkv.grad` has only 32 rows; there four warps on `32x32x16` win. On minix the 64-row tile with
-    the lowest geometric mean is two warps on `64x32x16` (0.35 to 0.67).
+    the lowest geometric mean is two warps on `64x32x16` (0.35 to 0.68).
   - **On minix one warp suffices to beat the scalar, at the right depth** (screen only). One-warp
-    `32x32x16` read 0.38 to 0.92; one-warp `32x32x32` up to 3.5 on the gradients. The bullet above
+    `32x32x16` read 0.38 to 0.89; one-warp `32x32x32` up to 3.4 on the gradients. The bullet above
     records training losing on HIP under a prototype that listed `32x32x32` first.
+    The untuned seed never takes it there: HIP publishes no matrix rate (gh-ocannl-3106), and
+    `Autotune.pure_matmul` would still refuse `ffn_w1+gelu` for its companion.
   - **Divide the block, not the instruction.** `mma.sync` and rocWMMA are each executed by one whole
     warp. The warp loops (`Workgroup`, slots 1 and up) sit outside the reduction, so each warp keeps
     its share of the accumulator in registers across the k-blocks
@@ -1001,15 +1003,15 @@ files.
 
   | site | rog f16 | rog bf16 | minix f16 | minix bf16 |
   |---|---|---|---|---|
-  | infer `w_qkv` | 0.85 / 0.85 | 0.85 / 0.92 | 0.58 / 0.56 | 0.51 / 0.53 |
-  | infer `ffn_w1+gelu` | 0.82 / 0.83 | 0.88 / 0.94 | 0.66 / 0.64 | 0.61 / 0.66 |
-  | infer `ffn_w2` | 0.71 / 0.71 | 0.67 / 0.78 | 0.40 / 0.41 | 0.35 / 0.36 |
-  | train `w_qkv` | 0.79 / 0.79 | 0.79 / 0.86 | 0.58 / 0.58 | 0.51 / 0.54 |
-  | train `ffn_w1+gelu` | 0.81 / 0.84 | 0.86 / 0.92 | 0.65 / 0.58 | 0.60 / 0.67 |
-  | train `ffn_w2` | 0.64 / 0.68 | 0.62 / 0.68 | 0.42 / 0.43 | 0.35 / 0.35 |
-  | train `ffn_w2.grad` | 1.20 / 1.18 | 1.26 / 1.32 | 0.54 / 0.63 | 0.35 / 0.40 |
-  | train `ffn_w1.grad` | 1.20 / 1.18 | 1.26 / 1.33 | 0.57 / 0.63 | 0.36 / 0.40 |
-  | train `w_qkv.grad` | 0.89 / 0.84 | 1.05 / 0.87 | 0.55 / 0.53 | 0.53 / 0.50 |
+  | infer `w_qkv` | 0.85 / 0.85 | 0.85 / 0.92 | 0.59 / 0.57 | 0.52 / 0.53 |
+  | infer `ffn_w1+gelu` | 0.83 / 0.84 | 0.90 / 0.96 | 0.66 / 0.63 | 0.60 / 0.66 |
+  | infer `ffn_w2` | 0.71 / 0.71 | 0.68 / 0.78 | 0.39 / 0.41 | 0.34 / 0.36 |
+  | train `w_qkv` | 0.85 / 0.85 | 0.84 / 0.92 | 0.61 / 0.59 | 0.51 / 0.55 |
+  | train `ffn_w1+gelu` | 0.82 / 0.86 | 0.87 / 0.94 | 0.65 / 0.57 | 0.59 / 0.67 |
+  | train `ffn_w2` | 0.65 / 0.69 | 0.63 / 0.68 | 0.42 / 0.43 | 0.35 / 0.34 |
+  | train `ffn_w2.grad` | 1.22 / 1.19 | 1.28 / 1.36 | 0.54 / 0.63 | 0.35 / 0.40 |
+  | train `ffn_w1.grad` | 1.21 / 1.18 | 1.28 / 1.35 | 0.57 / 0.64 | 0.36 / 0.40 |
+  | train `w_qkv.grad` | 0.89 / 0.84 | 1.05 / 0.87 | 0.56 / 0.53 | 0.54 / 0.51 |
 
 - **`model_default` segments at the search's presets, and prices a segment against the lower of
   its two presets** (gh-ocannl-1512, gh-ocannl-1687, `Autotune.model_segments`). The preset
