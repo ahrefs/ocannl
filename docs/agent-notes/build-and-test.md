@@ -1635,7 +1635,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   after a failure. Run it locally, slot-wrapped,
   on a harness whose legs you restructured. `HARNESS --list-legs` prints each gate (`LEG  NAME`)
   without running a leg body. Every gate also checks its leg's NAME, in every run: a name selects
-  one leg; a leading leg number (`80:`, `2-3:`, `59-63, 66:`) numbers one leg, a further leg beside
+  one leg; it has no line feed, and `--list-legs`, which prints its `LEG` lines after any naming
+  error, lists no part of one that has (gh-ocannl-3149);
+  a leading leg number (`80:`, `2-3:`, `59-63, 66:`) numbers one leg, a further leg beside
   it taking a suffix letter (`80b:`, `40-47b:`); and where the harness header declares its groups
   as `#NAME (LEGS)` (the members of `tools/test-test-run.sh`), each leg closes with a declared group that lists
   its numbers, and each listed number is carried by a leg of that group. A naming defect is an

@@ -637,7 +637,8 @@ if [ "$rc" = 1 ] && na_both \
 else report 1 'a not-applicable declaration outside a leg body or in a subshell of one, after or before a check, without a reason or twice is a FAIL, never counted' "exit $rc; $(cat "$TMP/out")"; fi
 # Leg naming (gh-ocannl-1367), on a probe whose header declares its groups:
 # #odd lists legs 1, 3 and 5, #even 2 and 4, #free none. Each case gates the
-# legs LEGS names, one per line; every gate is checked, selected or not.
+# legs LEGS names, one per line, `\n` and `\t` in a name read as a line feed
+# and a tab; every gate is checked, selected or not.
 cat >"$TMP/grouped.sh" <<'PROBE'
 #!/usr/bin/env bash
 # Grouped fixture: #odd (1, 3, 5: the odd legs), #even (2,
@@ -646,8 +647,10 @@ cat >"$TMP/grouped.sh" <<'PROBE'
 harness_args "$@"
 harness_scratch grouped
 while IFS= read -r name; do
+  printf -v name '%b' "$name"
   if harness_leg "$name"; then echo "$name" >>"$RECORD.ran"; report 0 "$name body"; fi
 done <<<"$LEGS"
+[ -z "${DIE:-}" ] || exit 3
 finish
 PROBE
 good_legs='1: one #odd
@@ -691,6 +694,43 @@ naming_case 'a listed number no leg carries fails' "$(printf '%s\n' "$good_legs"
   "leg naming: the header lists leg 5 under #odd, and no leg of #odd numbers it"
 naming_case 'the naming checks every gate, a filtered one too' "$good_legs
 3: again #odd" "leg naming: '3: again #odd' numbers leg 3, as '3: three #odd' does" --only '^1:'
+# A line feed in a name (gh-ocannl-3149) is the one defect of a leg whose
+# number and group are sound: the escaped name still claims both.
+lf_legs=${good_legs/two/'t\nwo'}
+naming_case 'a name with a line feed fails, escaped on one line' "$lf_legs" \
+  "leg naming: '2: t\nwo #even' contains a line feed"
+naming_errors() { # LABEL LEGS EXPECTED: the FAIL and LEG lines, in order [probe arguments]
+  local label=$1 legs=$2 want=$3 rc=0
+  shift 3
+  grouped "$legs" "$@" || rc=$?
+  if [ "$rc" = 1 ] && [ "$(grep -E '^(FAIL|LEG)  ' "$TMP/out")" = "$want" ]; then
+    report 0 "naming: $label"
+  else report 1 "naming: $label" "exit $rc; $(cat "$TMP/out")"; fi
+}
+naming_errors 'a line feed in a later name is reported before any leg is listed, and no part of it is' "$lf_legs" \
+  "FAIL  leg naming: '2: t\nwo #even' contains a line feed
+$(printf '%s\n' "$good_legs" | sed '2d; s/^/LEG  /')" --list-legs
+naming_errors 'a leg with a line feed in its name is a gate the header is held to' '1: o\nne #odd' \
+  "FAIL  leg naming: '1: o\nne #odd' contains a line feed
+FAIL  leg naming: the header lists leg 3 under #odd, and no leg of #odd numbers it
+FAIL  leg naming: the header lists leg 5 under #odd, and no leg of #odd numbers it
+FAIL  leg naming: the header lists leg 2 under #even, and no leg of #even numbers it
+FAIL  leg naming: the header lists leg 4 under #even, and no leg of #even numbers it"
+naming_errors 'two legs of one name with a line feed are duplicates; a literal \n is another name' "$good_legs
+fr\nee #free
+fr\\\\nee #free
+fr\nee #free" "FAIL  leg naming: 'fr\nee #free' contains a line feed
+FAIL  leg naming: 'fr\nee #free' contains a line feed
+FAIL  leg naming: two legs are named 'fr\nee #free'"
+DIE=1 grouped "$good_legs" --list-legs; rc=$?
+if [ "$rc" = 3 ] && [ "$(sed -n 's/^LEG  //p' "$TMP/out")" = "$good_legs" ]; then
+  report 0 'a listing that ends before finish still prints the gates it reached'
+else report 1 'a listing that ends before finish still prints the gates it reached' "exit $rc; $(cat "$TMP/out")"; fi
+tab_legs=${good_legs/one/'o\tne'}
+grouped "$tab_legs" --list-legs; rc=$?
+if [ "$rc" = 0 ] && [ "$(sed -n 's/^LEG  //p' "$TMP/out")" = "$(printf '%b' "$tab_legs")" ]; then
+  report 0 'naming: a name with a tab passes and is listed whole'
+else report 1 'naming: a name with a tab passes and is listed whole' "exit $rc; $(cat "$TMP/out")"; fi
 # --list-legs: every gate printed in order, no body run, the naming checked.
 grouped "$good_legs" --list-legs; rc=$?
 if [ "$rc" = 0 ] && [ "$(sed -n 's/^LEG  //p' "$TMP/out")" = "$good_legs" ] && [ ! -f "$RECORD.ran" ] \
