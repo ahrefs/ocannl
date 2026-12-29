@@ -491,41 +491,50 @@ type optop =
           At every site the relocated tail is to write each output element exactly once, from the
           completed accumulation. Each axis of the site's index must be an exact mixed radix over
           the loops enclosing the site (an axis a pad mask guards may over-cover, the guard trimming
-          it to the dimension), and no loop symbol of extent > 1 may appear in more than one axis's
-          decomposition (gh-ocannl-2834): a site sharing such a symbol across axes (a diagonal write
-          [d[i, i]] or a block-diagonal tile [d[2*b + ti, 2*b + tj]]) is refused before anything is
-          minted, since at unguarded sites it visits strictly fewer cells than [target] has (and
-          conservatively at pad-masked sites as well). Extent-1 symbols are exempt, since they
-          contribute a single iteration (value 0) and degenerate tile loops may share one
-          harmlessly. At the plain sites, relocation requires both this bijective cover and that no
-          write of [target] (including whole-node [Zero_out], a [Scan_loop] body writing [target],
-          or opaque [Staged_compilation]) follows the chosen placement site textually
-          (gh-ocannl-2915): no loop that does not index the write encloses the tail — the
-          [Privatize] store-back has none on its path, and in the accumulation nest the tail follows
-          the last writing copy of the outermost one, the serial reduction loop, provided any
-          replacement enclosing output loops match the proved bounds and axis types and the
-          replacement reduction loop is [Serial] — a later write outside that site (under another
-          binder, mismatched loop bounds or axis types, a guard, or no loop) refuses fusion. Plain
-          sites enforce the same cross-iteration enclosing-loop dependence check as the fragment and
-          whole-K sites below (gh-ocannl-2951), inspecting the descended enclosing statements at
-          placement time. At the fragment and whole-K sites the store-back must complete [target]:
-          one under an enclosing loop of extent > 1 that does not index it, or followed by another
-          write of [target] (a later segment of a [Partition]ed block loop, gh-ocannl-1670), is
-          refused, and the site is the last one: a site a later sibling writes [target] after is
-          passed over. A later segment that is itself the last writer — the edge segment of a
-          k-split, batched or not — is judged: its store-back completes [target] and takes the tail
-          (gh-ocannl-1733), unless it runs more than once or its own index covers only part of the
-          output. At every site, every enclosing loop of extent > 1 must separate the site from
-          [target]'s other writes inside it (gh-ocannl-1844, gh-ocannl-2951):
-          {!Affine.pair_conflict} proves that no such write, in another iteration of the loop,
-          touches a cell the relocated tail read — a write textually before the site runs again
-          after it in the next iteration. An undecided write (whole-node, opaque staged code, an
-          index the engine cannot separate) refuses. A routine holding an impure scope body
-          ({!Low_level.scope_purity_violation}, e.g. a tensor write inside a [Local_scope], which
-          only an as-written routine brings past [optimize]'s entry gate) is refused before any
-          write is read (gh-ocannl-2266). The store-back of [target] itself is kept. Elementwise
-          tails never reorder the reduction, so on the C backends the fused values are bitwise equal
-          to the two-kernel form. Apply after [Tensorize]/[Privatize].
+          it to the dimension; a flattened pair is one coordinate over the product of its two dims),
+          and no loop symbol of extent > 1 may appear in more than one axis's decomposition
+          (gh-ocannl-2834): a site sharing such a symbol across axes (a diagonal write [d[i, i]] or
+          a block-diagonal tile [d[2*b + ti, 2*b + tj]]) is refused before anything is minted, since
+          at unguarded sites it visits strictly fewer cells than [target] has (and conservatively at
+          pad-masked sites as well). Extent-1 symbols are exempt, since they contribute a single
+          iteration (value 0) and degenerate tile loops may share one harmlessly. At the plain
+          sites, relocation requires both this bijective cover and that no write of [target]
+          (including whole-node [Zero_out], a [Scan_loop] body writing [target], or opaque
+          [Staged_compilation]) follows the chosen placement site textually (gh-ocannl-2915): no
+          loop that does not index the write encloses the tail — the [Privatize] store-back has none
+          on its path, and in the accumulation nest the tail follows the last writing copy of the
+          outermost one, the serial reduction loop, provided any replacement enclosing output loops
+          match the proved bounds and axis types and the replacement reduction loop is [Serial] — a
+          later write outside that site (under another binder, mismatched loop bounds or axis types,
+          a guard, or no loop) refuses fusion. Plain sites enforce the same cross-iteration
+          enclosing-loop dependence check as the fragment and whole-K sites below (gh-ocannl-2951),
+          inspecting the descended enclosing statements at placement time. At the fragment and
+          whole-K sites the store-back must complete [target]: one under an enclosing loop of extent
+          > 1 that does not index it, or followed by another write of [target] (a later segment of a
+          [Partition]ed block loop, gh-ocannl-1670), is refused, and the site is the last one: a
+          site a later sibling writes [target] after is passed over. A later segment that is itself
+          the last writer — the edge segment of a k-split, batched or not — is judged: its
+          store-back completes [target] and takes the tail (gh-ocannl-1733), unless it runs more
+          than once or its own index covers only part of the output. At every site, every enclosing
+          loop of extent > 1 must separate the site from [target]'s other writes inside it
+          (gh-ocannl-1844, gh-ocannl-2951): {!Affine.pair_conflict} proves that no such write, in
+          another iteration of the loop, touches a cell the relocated tail read — a write textually
+          before the site runs again after it in the next iteration. An undecided write (whole-node,
+          opaque staged code, an index the engine cannot separate) refuses. A routine holding an
+          impure scope body ({!Low_level.scope_purity_violation}, e.g. a tensor write inside a
+          [Local_scope], which only an as-written routine brings past [optimize]'s entry gate) is
+          refused before any write is read (gh-ocannl-2266). The store-back of [target] itself is
+          kept. Elementwise tails never reorder the reduction, so on the C backends the fused values
+          are bitwise equal to the two-kernel form. Apply after [Tensorize]/[Privatize].
+
+          At a plain site the index may be flattened, as {!constructor-Coalesce} leaves it: each
+          [Sub_axis] starting a run of exactly two axes (gh-ocannl-1306). The tail still ranges over
+          [target]'s own axes, and its two loops there are merged to match, under the conditions
+          {!constructor-Coalesce} itself puts on a pair: every tail access mentioning either loop
+          reads both, as adjacent plain iterators on axes of the output's two dims. A tail reading
+          one of the pair alone (a per-head or per-column operand), an operand padded there, the
+          pair as a value, a longer or trailing run, and any flattened fragment or whole-K site are
+          refused.
 
           [shared] (GPU only, requires the fragment site): the fused tail is often [target]'s last
           consumer, so placement makes [target] routine-local — a per-thread array the fragment

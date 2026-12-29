@@ -813,13 +813,16 @@ val coalesced_seed_params :
     then contraction), the matmul family's GPU leaves enumerated over the code {!coalesce_prefix}
     produces — every refutation judged on the coalesced site — each stamped
     [sk_coalesce = Some layout]. Which leaves follows from what the layout flattens: the columns
-    layout flattens the accumulator, so it keeps the unfused scalar-blocktile leaves; the
-    contraction layout flattens only the operands, which every pipeline it seeds stages first, so it
-    admits the scalar and the STAGED tensorized leaves and both their [Fuse_epilogue] twins
-    (gh-ocannl-1459; its mma menu has no unstaged geometry, whose in-place flattened reads
-    [Tensorize] declines). Empty off GPU and where no prefix applies. [site], if supplied, must be
-    the match on the argument itself (no interchange prefix). Its winners persist as ordinary saved
-    schedules whose leading {!Ir.Schedule.optop.Coalesce} ops name their loops structurally. *)
+    layout flattens the accumulator, which [Tensorize] declines, so it keeps the scalar-blocktile
+    leaves and, where the site's elementwise tail flattens alike, their [Fuse_epilogue] twins
+    (gh-ocannl-1306); beside a tail it has only the twins, since a tail nest left on its own cannot
+    follow the merged chain; the contraction layout flattens only the operands, which every pipeline
+    it seeds stages first, so it admits the scalar and the STAGED tensorized leaves and both their
+    [Fuse_epilogue] twins (gh-ocannl-1459; its mma menu has no unstaged geometry, whose in-place
+    flattened reads [Tensorize] declines). Empty off GPU and where no prefix applies. [site], if
+    supplied, must be the match on the argument itself (no interchange prefix). Its winners persist
+    as ordinary saved schedules whose leading {!Ir.Schedule.optop.Coalesce} ops name their loops
+    structurally. *)
 
 val geometry_lattice_witness : string
 (** The exclusion witness marking the tile-size lattice branches beyond the curated geometry menus

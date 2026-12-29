@@ -23,6 +23,7 @@ let gpu_sketch_schedule ~accum_prec ~(opt : LL.optimized) (site : matmul_site)
        sk_epilogue;
        sk_batch_grid;
        sk_no_bank_pad;
+       sk_coalesce;
        _;
      } as p) : (Sched.schedule, Sched.refusal) Result.t =
   let open Result_syntax in
@@ -59,12 +60,16 @@ let gpu_sketch_schedule ~accum_prec ~(opt : LL.optimized) (site : matmul_site)
   in
   let roles = Array.of_list (matmul_chain_roles site) in
   let annotate = companion_role_ops ~roles ~annotate_role ~row_parts ~layout in
+  let* coverage_opt, skip =
+    match matmul_coverage_view ~coalesced:sk_coalesce ~fused:sk_epilogue ~opt site with
+    | Ok view -> Ok view
+    | Error why -> refuse ("Autotune sketch: no epilogue to fuse: " ^ why)
+  in
   let* cops =
     match
-      companion_geometry ~site_syms:(matmul_site_chain site)
-        ~skip:(if sk_epilogue then epilogue_tail_loop_syms ~target:site.m_d opt else [])
+      companion_geometry ~site_syms:(matmul_site_chain site) ~skip
         ~expanded_zeros:(if site.m_zeroed then [ site.m_d ] else [])
-        ~annotate opt
+        ~annotate coverage_opt
     with
     | Ok ops -> Ok ops
     | Error why -> companion_coverage_unsupported ~tensorized:false why

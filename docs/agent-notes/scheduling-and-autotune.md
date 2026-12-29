@@ -3185,14 +3185,28 @@ files.
   the uncoalesced chain. Winners persist as plain saved schedules — the `Coalesce` op names its
   loops structurally (`Base`/`Minted` refs, `Coalesce_merged` mint role) — and the menu change
   bumped `entry_version` to 13. v1 boundary of this (columns) layout, each a decline rather than
-  a wrong value: unfused GPU scalar blocktile leaves only (its OUTPUT is flattened, and both
-  `Tensorize`'s fragment geometry and `Fuse_epilogue`'s per-axis tail relocation decline a
-  `Sub_axis` accumulator index); a companion nest over the
-  uncoalesced axes (an elementwise tail) trims the merged chain and refutes the whole branch; one
-  pair per site. Seeding discards its probe's minted symbols (`Indexing.discarding_symbols`); the
+  a wrong value: GPU scalar blocktile leaves only (its OUTPUT is flattened, and `Tensorize`'s
+  fragment geometry declines a `Sub_axis` accumulator index); a companion nest over the
+  uncoalesced axes trims the merged chain and refutes the whole branch, unless it is the
+  elementwise tail a fused twin absorbs (next bullet); one pair per site. Seeding discards its probe's minted symbols (`Indexing.discarding_symbols`); the
   prefix a schedule carries keeps its own. `test/operations/schedule_coalesce`; the scalar
   pipeline's flattened operands are why `Stage`/`Privatize` read `Affine.axis_extents`
   (lowering-and-analysis.md).
+- **An elementwise tail follows the columns layout by being fused, never as a companion**
+  (gh-ocannl-1306). `Fuse_epilogue` reads a flattened pair of the store-back site as ONE coordinate
+  of extent `p * q`: the tail's own `(h', e')` pair goes through `coalesce_body`, the rewrite
+  `Sched.Coalesce` itself applies, and the site's merged index is substituted for it. So the tail's
+  operands decline exactly where the op's do (a per-head or per-column operand, the pair swapped,
+  strided or offset, a padded inner axis, the head used as a value), and the cover check and the pad
+  mask's bound are judged on the pair's extent, never on the inner axis's dim. Only a plain write
+  site takes a flattened tail, and only at a run of two axes; a fragment or whole-K site refuses.
+  Two things follow for the tuner. A site with a tail offers FUSED columns twins alone: left a nest
+  of its own, the tail keeps the `(h, e)` axes and trims the merged chain. And skipping the tail is
+  not enough for the fused twin's companion coverage, because `Sched.aligned_chains` reads the whole
+  routine, skipped nests included: `matmul_coverage_view` judges that twin on the code the fusion
+  leaves, so a second consumer over the uncoalesced axes still refutes it. The untuned model takes
+  none of these leaves (`model_admits`): no cell has been measured. `schedule_coalesce`'s `cf*` legs
+  pin the op on both sides of its boundary, its `cot*` legs the seeds.
 - **The branch has two layouts, named by `sk_coalesce : coalesce_layout option`** (gh-ocannl-1279):
   `Coalesce_columns` above (label `coal-n`), and `Coalesce_contraction` (label `coal-k`) for the
   attention out projection `d[b,s,j] += w[j,h,e] * x[b,s,h,e]`, whose contraction nest

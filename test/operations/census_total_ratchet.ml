@@ -150,6 +150,12 @@ let allowed =
          (gh-ocannl-1090), not an aggregate over the source corpus";
     };
     {
+      golden = Golden "test/operations/premise_ratchet.expected";
+      pattern = {|^test/[a-z0-9_/]+\.ml: [0-9]+ uncovered, [0-9]+ covered$|};
+      reason =
+        "one source's exactness premises, by coverage: the line moves only with the source it names";
+    };
+    {
       golden = Golden "test/operations/provenance_tag_inventory.expected";
       pattern = {|^  [0-9]+:[a-z0-9-]+\( ([A-Z][A-Za-z0-9_']*)\)?$|};
       reason = "a provenance tag as a source mints it; its digits name the tag";

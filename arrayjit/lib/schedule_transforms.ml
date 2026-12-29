@@ -365,14 +365,6 @@ let result_vec_map (v : Indexing.Index_vec.t) ~f =
   in
   go 0 []
 
-let result_vec_foldi (v : Indexing.Index_vec.t) ~init ~f =
-  let len = Indexing.Index_vec.length v in
-  let rec go i acc =
-    if i >= len then Ok acc
-    else Result.bind (f i acc (Indexing.Index_vec.get v i)) ~f:(fun acc' -> go (i + 1) acc')
-  in
-  go 0 init
-
 let result_option_iter o ~f = match o with None -> Ok () | Some x -> f x
 
 let result_option_map o ~f =
@@ -5417,14 +5409,70 @@ let settled_on_device plc tn =
 
 let refuse_fuse_epilogue msg = refuse ("Schedule.Fuse_epilogue: " ^ msg)
 
-(* A flattened site (a coalesced pair, gh-ocannl-1165) has no per-axis index for the tail's own
-   symbol of each axis, and its exact-radix cover would be judged per axis, against dims the
-   flattened component does not range over: the relocation declines it (v1), in these words,
-   wherever the site is first looked at. *)
-let refuse_fuse_epilogue_flattened () =
-  refuse_fuse_epilogue
-    "the store-back site's indices are flattened (Sub_axis): the relocated tail needs a per-axis \
-     index (v1)"
+(* A store-back site's index as the cover proof, the mask check and the tail's substitution read it:
+   one entry per axis of the output. A [Sub_axis] carries neither an index nor an extent, and the
+   component after it ranges over the whole run's extent (gh-ocannl-1306) -- so no reader can take a
+   flattened axis for an ordinary coordinate at 0 (gh-ocannl-1293), and none can judge the flattened
+   component against its own axis's dim. Built only by the two constructors below, which refuse
+   every flattening their sites do not support. *)
+type site_axis =
+  | Run_outer  (** The [Sub_axis] of a pair, flattened into the next axis's coordinate. *)
+  | Coordinate of { idx : Indexing.axis_index; extent : int }
+
+let refuse_uncovered ~what =
+  refuse_fuse_epilogue ("the " ^ what ^ " do not cover the output space bijectively")
+
+let site_axes ~what ~dims ~(flattened : int -> (site_axis, refusal) Result.t)
+    (idcs : Indexing.Index_vec.t) : (site_axis array, refusal) Result.t =
+  let open Result_syntax in
+  let rank = Indexing.Dims.length dims in
+  if Indexing.Index_vec.length idcs <> rank then refuse_uncovered ~what
+  else
+    let+ axes =
+      result_list_map (List.range 0 rank) ~f:(fun ax ->
+          match Indexing.Index_vec.get idcs ax with
+          | Indexing.Sub_axis -> flattened ax
+          | idx -> Ok (Coordinate { idx; extent = Indexing.Dims.get dims ax }))
+    in
+    Array.of_list axes
+
+(* The fragment and whole-K sites: [Tensorize] refuses a flattened accumulator, so no pipeline
+   builds one, and none is accepted. *)
+let per_axis_site ~what ~dims idcs =
+  site_axes ~what ~dims idcs ~flattened:(fun _ ->
+      refuse_fuse_epilogue
+        ("the " ^ what
+       ^ " are at flattened (Sub_axis) indices: only a plain write site takes a tail there"))
+
+(* The plain-write sites: a flattened run may span exactly two axes, the pair a [Coalesce] merges
+   and the only run [coalesce_body] can match in the tail. *)
+let plain_write_site ~what ~dims idcs =
+  let open Result_syntax in
+  let rank = Indexing.Dims.length dims in
+  let marker ax =
+    ax >= 0 && ax < rank
+    && match Indexing.Index_vec.get idcs ax with Indexing.Sub_axis -> true | _ -> false
+  in
+  let* axes =
+    site_axes ~what ~dims idcs ~flattened:(fun ax ->
+        if ax + 1 < rank && (not (marker (ax - 1))) && not (marker (ax + 1)) then Ok Run_outer
+        else
+          refuse_fuse_epilogue
+            ("the " ^ what
+           ^ " are at a flattened (Sub_axis) run that is not a pair of adjacent axes"))
+  in
+  let+ axes =
+    result_list_map (List.range 0 rank) ~f:(fun ax ->
+        match axes.(ax) with
+        | Coordinate { idx; extent } when marker (ax - 1) -> (
+            match Indexing.Checked.Int.mul (Indexing.Dims.get dims (ax - 1)) extent with
+            | Some extent -> Ok (Coordinate { idx; extent })
+            | None ->
+                refuse_fuse_epilogue
+                  ("the " ^ what ^ " are at a flattened (Sub_axis) run whose extent overflows int"))
+        | axis -> Ok axis)
+  in
+  Array.of_list axes
 
 (* --- Generic statement scanners for [Fuse_epilogue]. [writes_tn] does not descend into
    [Local_scope] bodies, and neither do the plain-write sites (sites 2 and 3's [find_write]) nor the
@@ -5585,100 +5633,103 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
 
 (* The relocated tail: substitute each tail symbol by the store-back site's index for that axis.
    Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
-   composes. *)
-let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.Index_vec.t) :
+   composes. At a flattened pair the tail's own two symbols are first merged by [Coalesce]'s rewrite
+   (gh-ocannl-1306), whose conditions are exactly when a flat index addresses the cells the pair
+   did; the inner symbol stands for the merged one, which the next axis substitutes away. *)
+let subst_tail ~dims (tail : epilogue_tail) ~(site : site_axis array) :
     (Low_level.t, refusal) Result.t =
+  let open Result_syntax in
   let stmt =
     Low_level.Set { tn = tail.out; idcs = tail.idcs; llsc = tail.llsc; debug = tail.debug }
   in
-  result_vec_foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
-      match Indexing.terms_of_index idx with
-      | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
-      | Indexing.Terms (terms, offset) ->
-          Ok (map_code ~fidx:(subst_axis_index ~sym:tail.syms.(ax) ~by:{ terms; offset }) stmt)
-      | Indexing.Concatenated -> refuse_fuse_epilogue "the store-back site's indices must be affine")
+  Array.foldi site ~init:(Ok stmt) ~f:(fun ax stmt axis ->
+      let* stmt = stmt in
+      match axis with
+      | Run_outer -> (
+          let inner = tail.syms.(ax + 1) in
+          match
+            coalesce_body ~outer:tail.syms.(ax) ~inner ~merged:inner ~p:(Indexing.Dims.get dims ax)
+              ~q:(Indexing.Dims.get dims (ax + 1))
+              stmt
+          with
+          | Ok stmt -> Ok stmt
+          | Error why ->
+              refuse_fuse_epilogue
+                ("the tail's own pair does not flatten like the store-back site's (Sub_axis): "
+                ^ Schedule_outcome.detail_of_cause why))
+      | Coordinate { idx; _ } -> (
+          match Indexing.affine_terms idx with
+          | Some (terms, offset) ->
+              Ok (map_code ~fidx:(subst_axis_index ~sym:tail.syms.(ax) ~by:{ terms; offset }) stmt)
+          | None -> refuse_fuse_epilogue "the store-back site's indices must be affine"))
 
-(* Does [idcs], with symbols ranging over [env] extents (zero-based loops), cover [dims]'s index
-   space bijectively over all enclosing iterations? Per axis: offset 0 and the (coefficient, extent)
-   pairs form an exact mixed radix — so the relocated tail writes each output element exactly once.
-   A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may over-cover: the
-   exact radix then spans the padded extent and the guard trims it to the dimension, still visiting
-   each valid element exactly once; an unguarded axis must cover the dimension exactly. Across axes:
-   no loop symbol of extent > 1 may appear in more than one axis's decomposition (gh-ocannl-2834) —
-   at unguarded sites any such sharing yields strictly fewer iterations than the output has cells,
-   and the same rule is enforced conservatively at pad-masked sites. Extent-1 symbols are exempt
-   because they contribute a single iteration (value 0) and degenerate tile loops may share one
-   harmlessly. *)
-let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.Index_vec.t) :
-    ([ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ], refusal) Result.t =
-  let open Result_syntax in
-  let rank = Indexing.Dims.length dims in
-  let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
-  (* Every component is decomposed before any is judged, so a flattened one is refused as such
-     whichever axis the cover check would have failed on first. *)
-  let* decomps =
-    result_vec_map idcs ~f:(fun idx ->
-        match Indexing.terms_of_index idx with
-        | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
-        | Indexing.Concatenated -> Ok None
-        | Indexing.Terms (terms, offset) -> Ok (Some (terms, offset)))
+(* Does [site], with symbols ranging over [env] extents (zero-based loops), cover the output's index
+   space bijectively over all enclosing iterations? Per coordinate: offset 0 and the (coefficient,
+   extent) pairs form an exact mixed radix — so the relocated tail writes each output element
+   exactly once. A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may
+   over-cover: the exact radix then spans the padded extent and the guard trims it to the dimension,
+   still visiting each valid element exactly once; an unguarded axis must cover the dimension
+   exactly. Across axes: no loop symbol of extent > 1 may appear in more than one axis's
+   decomposition (gh-ocannl-2834) — at unguarded sites any such sharing yields strictly fewer
+   iterations than the output has cells, and the same rule is enforced conservatively at pad-masked
+   sites. Extent-1 symbols are exempt because they contribute a single iteration (value 0) and
+   degenerate tile loops may share one harmlessly. *)
+let covers_bijectively ?guarded ~env (site : site_axis array) :
+    [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
+  let guarded = Option.value guarded ~default:(Array.create ~len:(Array.length site) false) in
+  let resolved =
+    Array.mapi site ~f:(fun ax axis ->
+        match axis with
+        | Run_outer -> Some []
+        | Coordinate { idx; extent } -> (
+            match Indexing.affine_terms idx with
+            | None -> None
+            | Some (terms, offset) -> (
+                if offset <> 0 then None
+                else
+                  let cses =
+                    Option.all
+                      (List.map terms ~f:(fun (c, s) ->
+                           if c <= 0 then None
+                           else
+                             Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                               ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
+                  in
+                  match cses with
+                  | None -> None
+                  | Some cses ->
+                      let sorted =
+                        List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
+                      in
+                      let rec radix expected = function
+                        | [] -> if guarded.(ax) then expected >= extent else expected = extent
+                        | (c, _, e) :: tl -> c = expected && radix (c * e) tl
+                      in
+                      if radix 1 sorted then Some cses else None)))
   in
-  if Indexing.Index_vec.length idcs <> rank then Ok `Per_axis
-  else
-    let resolved =
-      Array.mapi decomps ~f:(fun ax decomp ->
-          match decomp with
-          | None -> None
-          | Some (terms, offset) -> (
-              if offset <> 0 then None
-              else
-                let cses =
-                  Option.all
-                    (List.map terms ~f:(fun (c, s) ->
-                         if c <= 0 then None
-                         else
-                           Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
-                             ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
-                in
-                match cses with
-                | None -> None
-                | Some cses ->
-                    let sorted =
-                      List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
-                    in
-                    let rec radix expected = function
-                      | [] ->
-                          if guarded.(ax) then expected >= Indexing.Dims.get dims ax
-                          else expected = Indexing.Dims.get dims ax
-                      | (c, _, e) :: tl -> c = expected && radix (c * e) tl
-                    in
-                    if radix 1 sorted then Some cses else None))
-    in
-    match Option.all (Array.to_list resolved) with
-    | None -> Ok `Per_axis
-    | Some axes ->
-        let rec check_disjoint seen = function
-          | [] -> Ok `Ok
-          | cses :: rest -> (
-              let rec check_terms seen = function
-                | [] -> Ok seen
-                | (_, s, e) :: tl ->
-                    if e <= 1 then check_terms seen tl
-                    else if Set.mem seen s then Error (s, e)
-                    else check_terms (Set.add seen s) tl
-              in
-              match check_terms seen cses with
-              | Error (s, e) -> Ok (`Shared_symbol (s, e))
-              | Ok seen -> check_disjoint seen rest)
-        in
-        check_disjoint (Set.empty (module Indexing.Symbol)) axes
+  match Option.all (Array.to_list resolved) with
+  | None -> `Per_axis
+  | Some axes ->
+      let rec check_disjoint seen = function
+        | [] -> `Ok
+        | cses :: rest -> (
+            let rec check_terms seen = function
+              | [] -> Ok seen
+              | (_, s, e) :: tl ->
+                  if e <= 1 then check_terms seen tl
+                  else if Set.mem seen s then Error (s, e)
+                  else check_terms (Set.add seen s) tl
+            in
+            match check_terms seen cses with
+            | Error (s, e) -> `Shared_symbol (s, e)
+            | Ok seen -> check_disjoint seen rest)
+      in
+      check_disjoint (Set.empty (module Indexing.Symbol)) axes
 
-let require_bijective_cover ~dims ~what ?guarded ~env idcs =
-  let open Result_syntax in
-  let* res = covers_bijectively ~dims ?guarded ~env idcs in
-  match res with
+let require_bijective_cover ~what ?guarded ~env site =
+  match covers_bijectively ?guarded ~env site with
   | `Ok -> Ok ()
-  | `Per_axis -> refuse_fuse_epilogue ("the " ^ what ^ " do not cover the output space bijectively")
+  | `Per_axis -> refuse_uncovered ~what
   | `Shared_symbol (s, e) ->
       refuse_fuse_epilogue
         ("the " ^ what ^ " do not cover the output space bijectively: symbol "
@@ -5769,15 +5820,16 @@ let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
   go [] encl
 
 (* Which axis of a store-back a range guard trims: the pad masks compare the site's own index term
-   for one axis against that axis's unpadded dimension ([mask_cond] in
+   for one axis against that coordinate's unpadded extent ([mask_cond] in
    [contract_tensorized_accumulator] builds exactly this form). Guards in any other shape are not
    understood and keep the fusion rejected. *)
-let guard_axis ~dims ~(st_idcs : Indexing.Index_vec.t) cond : int option =
+let guard_axis ~(site : site_axis array) cond : int option =
   Option.bind (range_guard_view cond) ~f:(fun (idx, bound) ->
-      Indexing.Index_vec.findi st_idcs ~f:(fun ax site_idx ->
-          Indexing.equal_axis_index idx site_idx
-          && Float.equal bound (Float.of_int (Indexing.Dims.get dims ax)))
-      |> Option.map ~f:fst)
+      Array.find_mapi site ~f:(fun ax -> function
+        | Coordinate { idx = site_idx; extent }
+          when Indexing.equal_axis_index idx site_idx && Float.equal bound (Float.of_int extent) ->
+            Some ax
+        | Coordinate _ | Run_outer -> None))
 
 (* [env] holds every loop descended into, with its trip count, for the surplus-loop checks.
    [shifted] lists the descended loops starting above 0 (a [Partition]'s later segments,
@@ -5993,6 +6045,9 @@ let fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env (site : frag
   let open Result_syntax in
   let rank = Indexing.Dims.length dims in
   let env' = site.loops @ env in
+  let what = "fragment store-back tiles" in
+  let* st_site = per_axis_site ~what ~dims site.st_idcs in
+  let* logical_site = per_axis_site ~what ~dims site.logical in
   (* Exactly-once discipline: an enclosing loop that does not index the store-back re-executes the
      site per iteration with partial accumulations — the relocated tail must not run there (Codex P1
      on the gh-ocannl-493 re-land). Since [contract_tensorized_accumulator] contracts across the
@@ -6013,7 +6068,7 @@ let fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env (site : frag
   let guarded = Array.create ~len:rank false in
   let* () =
     result_list_iter site.guards ~f:(fun cond ->
-        match guard_axis ~dims ~st_idcs:site.st_idcs cond with
+        match guard_axis ~site:st_site cond with
         | Some ax ->
             guarded.(ax) <- true;
             Ok ()
@@ -6022,10 +6077,7 @@ let fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env (site : frag
               "the fragment store-back carries a guard that is not a per-axis range mask of the \
                output")
   in
-  let* () =
-    require_bijective_cover ~dims ~what:"fragment store-back tiles" ~guarded
-      ~env:(cover_env ~shifted env') site.logical
-  in
+  let* () = require_bijective_cover ~what ~guarded ~env:(cover_env ~shifted env') logical_site in
   (* The selected write appears on both sides of the dependence query. Replace just that nest for
      the inventory too, so a partial last group cannot appear to reach into the next tile. A
      competing write keeps its own range. *)
@@ -6043,7 +6095,7 @@ let fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env (site : frag
       ~site_loops:(List.map site.loops ~f:(fun (s, e) -> (s, 0, e - 1)))
       site.logical
   in
-  let+ tail = subst_tail tail ~site_idcs:site.st_idcs in
+  let+ tail = subst_tail ~dims tail ~site:st_site in
   site.place tail
 
 let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
@@ -6070,6 +6122,8 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
            ^ " which does not index it — the tail would read partial accumulations")
         else Ok ())
   in
+  let what = "Tile_mma tiles" in
+  let* (_ : site_axis array) = per_axis_site ~what ~dims site.d_base in
   let add_tile_symbol idx s =
     match add_symbol idx s with
     | Some idx -> Ok idx
@@ -6094,15 +6148,16 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
         let* fi, fj, site_idcs = mint_tile_site () in
         let env' = ((fi, site.m) :: (fj, site.n) :: env : (Indexing.symbol * int) list) in
         let* () =
-          require_bijective_cover ~dims ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env')
-            site_idcs
+          let* tile_site = per_axis_site ~what ~dims site_idcs in
+          require_bijective_cover ~what ~env:(cover_env ~shifted env') tile_site
         in
         check_enclosing_dependence ~target ~dims ~what:"Tile_mma block" ~encl
           ~site_loops:[ (site.lane, 0, site.width - 1); (fi, 0, site.m - 1); (fj, 0, site.n - 1) ]
           site_idcs)
   in
   let* fi, fj, site_idcs = mint_tile_site () in
-  let* tail_body = subst_tail tail ~site_idcs in
+  let* tile_site = per_axis_site ~what ~dims site_idcs in
+  let* tail_body = subst_tail ~dims tail ~site:tile_site in
   let body =
     For_loop
       {
@@ -6312,10 +6367,12 @@ let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusa
       let* split = split_path [] path in
       match split with
       | `Leaf above ->
+          let what = "store-back writes" in
+          let* site = plain_write_site ~what ~dims w_idcs in
           let guarded = Array.create ~len:rank false in
           let* () =
             result_list_iter guards ~f:(fun cond ->
-                match guard_axis ~dims ~st_idcs:w_idcs cond with
+                match guard_axis ~site cond with
                 | Some ax ->
                     guarded.(ax) <- true;
                     Ok ()
@@ -6325,8 +6382,8 @@ let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusa
           (* The relocated tail lands inside the guards, beside the store it follows, so it writes
              exactly the cells the store-back writes. *)
           let* env = env_of above in
-          let* () = require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env w_idcs in
-          let* epilogue = subst_tail tail ~site_idcs:w_idcs in
+          let* () = require_bijective_cover ~what ~guarded ~env site in
+          let* epilogue = subst_tail ~dims tail ~site in
           place_at_last_write ~what:"store-back write" ~allow_if:true
             ~at_site:(function Set { tn; _ } -> Tn.equal tn target | _ -> false)
             ~site_loops:[] ~epilogue above red_stmt
@@ -6347,8 +6404,10 @@ let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusa
                 else Ok ())
           in
           let* env = env_of (above @ rebuild) in
-          let* () = require_bijective_cover ~dims ~what:"accumulation writes" ~env w_idcs in
-          let* tail_init = subst_tail tail ~site_idcs:w_idcs in
+          let what = "accumulation writes" in
+          let* site = plain_write_site ~what ~dims w_idcs in
+          let* () = require_bijective_cover ~what ~env site in
+          let* tail_init = subst_tail ~dims tail ~site in
           let epilogue =
             List.fold_right rebuild ~init:tail_init ~f:(fun (fc : floop) body ->
                 For_loop { index = fc.index; from_ = 0; to_ = fc.to_; body; axis = Serial })

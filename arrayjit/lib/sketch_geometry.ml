@@ -401,6 +401,28 @@ let companion_coverage_unsupported ~tensorized why =
 let matmul_site_chain (site : matmul_site) =
   site.m_bo @ ((site.m_i, site.m_ni) :: site.m_bi) @ [ (site.m_j, site.m_nj) ]
 
+(* The code a GPU matmul flavor's companions are analyzed on, and the nest to leave alone in it.
+
+   A fused twin leaves its epilogue tail out of the demand, but the alignment analysis still reads
+   the tail's nest. That is harmless where the tail aligns with the site's chain. On the coalesced
+   columns layout it never does: the tail ranges over the pair the site merged, so its chain trims
+   the site's own and refutes every companion, the coalesced zero nest first (gh-ocannl-1306). There
+   the analysis reads the code the fusion makes, where the tail's accesses run inside the site's
+   nest and nothing is left to skip. [fused_opt] is that code where the caller has it. The error is
+   the recognizer's reason: no tail fuses here. *)
+let matmul_coverage_view ?fused_opt ~(coalesced : coalesce_layout option) ~(fused : bool)
+    ~(opt : LL.optimized) (site : matmul_site) : (LL.optimized * Idx.symbol list, string) Result.t =
+  match coalesced with
+  | Some Coalesce_columns when fused ->
+      let view =
+        match fused_opt with
+        | Some view -> Ok view
+        | None -> Idx.discarding_symbols (fun () -> Sched.fuse_epilogue_result ~target:site.m_d opt)
+      in
+      Result.map view ~f:(fun view -> (view, []))
+  | Some (Coalesce_columns | Coalesce_contraction) | None ->
+      Ok (opt, if fused then epilogue_tail_loop_syms ~target:site.m_d opt else [])
+
 (* The statically-decidable component of the GPU sketches' companion-coverage rule, decided once at
    tree-construction time (gh-ocannl-577). [companion_geometry]'s Ok/Error verdict never depends on
    the geometry [annotate] emits — only the lowering, the site's chain, the fused flavor's [skip]
@@ -412,18 +434,21 @@ let matmul_site_chain (site : matmul_site) =
    twin survives" regime, so the two flavors are judged separately — though not independently: the
    fused demand is a subset of the unfused one and the alignment analysis itself does not depend on
    [skip], so an unfused-Ok verdict implies the fused one ([matmul_family_tree] shares it, paying
-   the analysis twice only where the unfused flavor is refuted). The raise sites in the schedule
-   builders stay as the safety net for parameters replayed against a different lowering (fission
-   recombination). *)
-let matmul_coverage_witness ~(opt : LL.optimized) ~(fused : bool) (site : matmul_site) :
-    string option =
-  match
-    companion_geometry ~site_syms:(matmul_site_chain site)
-      ~skip:(if fused then epilogue_tail_loop_syms ~target:site.m_d opt else [])
-      ~expanded_zeros:(if site.m_zeroed then [ site.m_d ] else [])
-      ~annotate:(fun _ -> [])
-      opt
-  with
+   the analysis twice only where the unfused flavor is refuted). The coalesced columns layout is the
+   exception: its fused flavor is analyzed on other code ({!matmul_coverage_view}), so its verdict
+   is always its own. The raise sites in the schedule builders stay as the safety net for parameters
+   replayed against a different lowering (fission recombination). *)
+let matmul_coverage_witness ?fused_opt ?coalesced ~(opt : LL.optimized) ~(fused : bool)
+    (site : matmul_site) : string option =
+  let coverage =
+    Result.bind (matmul_coverage_view ?fused_opt ~coalesced ~fused ~opt site)
+      ~f:(fun (view, skip) ->
+        companion_geometry ~site_syms:(matmul_site_chain site) ~skip
+          ~expanded_zeros:(if site.m_zeroed then [ site.m_d ] else [])
+          ~annotate:(fun _ -> [])
+          view)
+  in
+  match coverage with
   | Ok _ -> None
   | Error why -> Some (Printf.sprintf "GPU matmul companion coverage (gh-521): %s" why)
 

@@ -456,7 +456,9 @@ files.
   offset 0, i.e. as `Fixed_idx 0`; it is now the `Flattened` case of the decomposition's own variant
   (gh-ocannl-1293), so each caller's match states what a flattened run means to it: no symbol of
   its own, the access renamed (`Stage`, `Privatize`, `Split_reduce`), or a refusal naming the
-  flattening (`Fuse_epilogue`'s tail relocation and cover check, `add_symbol`, hence `Tensorize`).
+  flattening (`add_symbol`, hence `Tensorize`), or the run read as one coordinate of its extent
+  (`Fuse_epilogue`'s tail relocation and cover check at a plain write site, gh-ocannl-1306, which
+  names the flattening where it refuses a run).
   No scan guards the rename itself: a fresh tile's coordinates are legitimately built from those
   same decompositions (its tile parts), and only the node being addressed tells the two apart. A
   new transform that re-addresses an existing node renames.

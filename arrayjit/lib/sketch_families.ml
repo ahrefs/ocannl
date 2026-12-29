@@ -1521,8 +1521,9 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
    are then judged under the flavor's own preconditions — the fused coverage verdict is
    flavor-indexed (gh-ocannl-577) but implied by the unfused one ([matmul_coverage_witness]), so it
    is derived from it and the alignment analysis runs twice only where the unfused flavor is
-   refuted. Both flavors' subtrees stay lazy like every other level: nothing below the root is built
-   before a consumer descends into it. *)
+   refuted (the coalesced columns layout's fused flavor is judged on its own code,
+   [matmul_coverage_view]). Both flavors' subtrees stay lazy like every other level: nothing below
+   the root is built before a consumer descends into it. *)
 (* gh-ocannl-1530: the workgroup-shared copy of the fusion target a fused GPU tensorized twin's
    [Fuse_epilogue] places ([epilogue_shared]; [Sched.apply_fuse_epilogue]): the whole target, as
    the gate charges it, unless the target is settled on device, judged on the base code's
@@ -1534,12 +1535,14 @@ let fused_shared_target ~(opt : LL.optimized) ~fused target =
 
 let matmul_family_tree ?coalesced ?capabilities ~is_gpu ~is_cpu
     ~(limits : Ir.Device_description.hardware_limits) ~(opt : LL.optimized) site : family_tree =
-  let unfused_coverage = lazy (matmul_coverage_witness ~opt ~fused:false site) in
-  let fused_coverage =
+  let unfused_coverage = lazy (matmul_coverage_witness ?coalesced ~opt ~fused:false site) in
+  let fused_coverage fused_opt =
     lazy
-      (match Lazy.force unfused_coverage with
-      | None -> None
-      | Some _ -> matmul_coverage_witness ~opt ~fused:true site)
+      (let own () = matmul_coverage_witness ~fused_opt ?coalesced ~opt ~fused:true site in
+       match coalesced with
+       | Some Coalesce_columns -> own ()
+       | Some Coalesce_contraction | None ->
+           Option.bind (Lazy.force unfused_coverage) ~f:(fun _ -> own ()))
   in
   let flavor ~fused ~coverage_witness ~epilogue_cell_updates =
     Sspace.Child
@@ -1563,7 +1566,8 @@ let matmul_family_tree ?coalesced ?capabilities ~is_gpu ~is_cpu
               if is_cpu then lazy (cpu_mma_epilogue_cell_updates site fused_opt)
               else Lazy.from_val None
             in
-            flavor ~fused:true ~coverage_witness:fused_coverage ~epilogue_cell_updates );
+            flavor ~fused:true ~coverage_witness:(fused_coverage fused_opt) ~epilogue_cell_updates
+      );
     ]
 
 let matmul_seed_params ?coalesced ?capabilities ~is_gpu ~is_cpu
@@ -2126,10 +2130,12 @@ let sketch_seed_params ?capabilities ~is_gpu ~is_cpu
    ([matmul_flavor_tree ~coalesced]); a site has at most one pair of each. GPU leaves only.
 
    What each layout admits follows from WHAT it flattens. The columns layout flattens the
-   accumulator: [Tensorize] reads the output fragment axis by axis and [Fuse_epilogue] relocates
-   its tail per axis of the store-back site, and both decline a [Sub_axis] there, so it keeps the
-   unfused scalar blocktile leaves (the residual it targets is the scalar family's tile extent
-   anyway: #915 closed the tensorized gap on CUDA tf32). The contraction layout flattens only the
+   accumulator: [Tensorize] reads the output fragment axis by axis and declines a [Sub_axis] there,
+   so it keeps the scalar blocktile leaves (the residual it targets is the scalar family's tile
+   extent anyway: #915 closed the tensorized gap on CUDA tf32), and their fused twins where the
+   tail's own pair flattens alike (gh-ocannl-1306). Beside such a tail the twins are all it has: the
+   tail left as a nest of its own cannot follow the merged chain, which refutes the unfused
+   flavor. The contraction layout flattens only the
    operands, and every pipeline it seeds stages them first, so the micro-kernel reads dense tiles
    and the accumulator is the site's own (gh-ocannl-1459): it admits the scalar leaves, the STAGED
    tensorized ones (its mma menu has no unstaged geometry, [matmul_flavor_tree]), and both their
@@ -2162,8 +2168,7 @@ let coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu
             let admitted, admits =
               match layout with
               | Coalesce_columns ->
-                  ( (fun p -> p.sk_gpu && (not p.sk_mma) && not p.sk_epilogue),
-                    "unfused GPU scalar-blocktile leaf" )
+                  ((fun p -> p.sk_gpu && not p.sk_mma), "GPU scalar-blocktile leaf")
               | Coalesce_contraction ->
                   (* The menu proposes no unstaged tensorized geometry; the filter restates the
                      boundary so a menu change cannot cross it silently. *)

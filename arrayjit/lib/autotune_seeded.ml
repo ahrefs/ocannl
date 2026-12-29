@@ -1342,13 +1342,19 @@ let model_split_prelude ~facts ~static_indices ~untuned (opt : LL.optimized) =
    The model may also rank tensorized matmuls (gh-ocannl-1663), which can reround the sum. The
    family tree still judges the backend formats and numerics policy. Convolution reorders the
    reduction and stays outside this admission. A coalesced layout competes only where the score
-   prices what distinguishes its geometry (gh-ocannl-1600). *)
+   prices what distinguishes its geometry (gh-ocannl-1600). The coalesced columns layout's fused
+   twins (gh-ocannl-1306) are the timed search's alone, with or without a seeded incumbent: nothing
+   has measured the score on them, and no untuned pick may change on their account. *)
 let model_admits ?(coalesced = false) ~seeding p =
-  Option.is_none seeding || scalar_blocktile p
-  || (coalesced && Option.is_some p.sk_coalesce && scalar_blocktile { p with sk_coalesce = None })
-  || p.sk_mma && (not p.sk_conv)
-     && (coalesced || Option.is_none p.sk_coalesce)
-     && Utils.registered_flag ~arg_name:"model_default_tensorize"
+  match p with
+  | { sk_coalesce = Some Coalesce_columns; sk_epilogue = true; _ } -> false
+  | _ ->
+      Option.is_none seeding || scalar_blocktile p
+      || coalesced && Option.is_some p.sk_coalesce
+         && scalar_blocktile { p with sk_coalesce = None }
+      || p.sk_mma && (not p.sk_conv)
+         && (coalesced || Option.is_none p.sk_coalesce)
+         && Utils.registered_flag ~arg_name:"model_default_tensorize"
 
 (* gh-ocannl-1477: the seeded plan's own sketches on a program [model_default] searches -- the whole
    routine, or one keyed segment of its per-segment substitution: each sketch the plan applied

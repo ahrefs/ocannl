@@ -46,9 +46,61 @@ contraction split-reduce: the executed reference equals the premise's host sums:
 contraction split-reduce: the coalesced, split, default-scheduled contraction computes the plain one's values bitwise: true
 contraction split-reduce: the prefill of the target differs from its result in every cell: true
 fuse-epilogue: the uncoalesced reduction's tail fuses: true
-fuse-epilogue: the relocation declines the coalesced accumulation nest's flattened site: true
-fuse-epilogue: the witness names the flattened site as the reason: true
-fuse-epilogue: the relocation declines the coalesced Privatize tile store-back's flattened site: true
+fuse-epilogue: the padded tile's store-back is masked, by the pair's product: true
+cf: every partial sum of every output cell is exact in f32: true
+cf: the executed reference equals the premise's host sums: true
+cf: no two output cells are equal: true
+cf: the coalesced accumulation nest's fusion leaves no loop of the tail's own nest: true
+cf: the coalesced accumulation nest's relocated write stays flattened: true
+cf: the coalesced accumulation nest's unfused schedule computes the uncoalesced program's values: true
+cf: the coalesced accumulation nest's fused schedule computes the uncoalesced program's values: true
+cf: the coalesced Privatize store-back's fusion leaves no loop of the tail's own nest: true
+cf: the coalesced Privatize store-back's relocated write stays flattened: true
+cf: the coalesced Privatize store-back's unfused schedule computes the uncoalesced program's values: true
+cf: the coalesced Privatize store-back's fused schedule computes the uncoalesced program's values: true
+cf: the padded coalesced tile's fusion leaves no loop of the tail's own nest: true
+cf: the padded coalesced tile's relocated write stays flattened: true
+cf: the padded coalesced tile's unfused schedule computes the uncoalesced program's values: true
+cf: the padded coalesced tile's fused schedule computes the uncoalesced program's values: true
+cf2: every partial sum of every output cell is exact in f32: true
+cf2: the executed reference equals the premise's host sums: true
+cf2: no two output cells are equal: true
+cf2: the site with two coalesced pairs's fusion leaves no loop of the tail's own nest: true
+cf2: the site with two coalesced pairs's relocated write stays flattened: true
+cf2: the site with two coalesced pairs's unfused schedule computes the uncoalesced program's values: true
+cf2: the site with two coalesced pairs's fused schedule computes the uncoalesced program's values: true
+tail refusal: a per-head operand fuses beside the uncoalesced reduction: true
+tail refusal: a per-head operand is refused at the coalesced one, by its access: true
+tail refusal: a per-column operand fuses beside the uncoalesced reduction: true
+tail refusal: a per-column operand is refused at the coalesced one, by its access: true
+tail refusal: an operand holding the pair swapped fuses beside the uncoalesced reduction: true
+tail refusal: an operand holding the pair swapped is refused at the coalesced one, by its access: true
+tail refusal: an operand holding the pair apart fuses beside the uncoalesced reduction: true
+tail refusal: an operand holding the pair apart is refused at the coalesced one, by its access: true
+tail refusal: an operand reading the pair strided fuses beside the uncoalesced reduction: true
+tail refusal: an operand reading the pair strided is refused at the coalesced one, by its access: true
+tail refusal: an operand reading the pair at an offset fuses beside the uncoalesced reduction: true
+tail refusal: an operand reading the pair at an offset is refused at the coalesced one, by its access: true
+tail refusal: an operand padded on the inner axis fuses beside the uncoalesced reduction: true
+tail refusal: an operand padded on the inner axis is refused at the coalesced one, by its access: true
+tail refusal: an operand reading the pair after a flattened run fuses beside the uncoalesced reduction: true
+tail refusal: an operand reading the pair after a flattened run is refused at the coalesced one, by its access: true
+tail refusal: the head used as a value fuses beside the uncoalesced reduction: true
+tail refusal: the head used as a value is refused at the coalesced one, by its access: true
+tail refusal: a tail already coalesced itself is refused, by its depth: true
+site: a flattened pair takes the tail: true
+site: a pair over-covered under a mask at its product takes the tail: true
+site: an unflattened fragment takes the tail: true
+site: an unflattened whole-K block takes the tail: true
+site: a run of three axes is refused, by name: true
+site: a trailing run is refused, by name: true
+site: a Concat after a run is refused, by name: true
+site: a pair the loop covers in part is refused, by name: true
+site: a pair over-covered without a mask is refused, by name: true
+site: a pair masked at the inner axis's dim is refused, by name: true
+site: a loop shared by the pair and another axis is refused, by name: true
+site: a flattened fragment is refused, by name: true
+site: a flattened whole-K block is refused, by name: true
 projection: every partial sum of every cell is exact in f32: true
 projection: the executed reference equals the premise's host sums: true
 projection: the serial reference is not all zeros: true
@@ -65,15 +117,56 @@ projection: the coalesced branch offers nothing off GPU: true
 projection: every coalesced schedule constructs, validates and launches the merged column blocks on .x: true
 projection: every coalesced schedule survives the cache's structural round trip: true
 projection: every coalesced seed executes to the serial reference bitwise: true
-companion: the site's own pair still coalesces: true
-companion: the ordinary family still covers the tail: true
-companion: the elementwise tail cannot share the merged chain, so the branch offers nothing: true
+cot: every partial sum of every pre-activation cell is exact in f32: true
+cot: the executed reference equals the premise's host sums: true
+cot: the reference is the relu of the premise's host sums: true
+cot: the relu discriminates: the reference has positive and zero cells: true
+cot: before the fusion the tail is a nest without the contraction: true
+cot: every columns seed is a fused scalar blocktile: true
+cot: every columns seed validates and absorbs the tail at its flattened site: true
+cot: some fused seed's column tile is wider than one head: true
+cot: every fused seed survives the cache's structural round trip: true
+cot: the coalesced schedule with its tail unfused computes the serial reference bitwise: true
+cot: every fused seed executes to the serial reference bitwise: true
+tail: the untuned candidates hold no fused columns seed: true
+tail: under a seeded incumbent, the model's walk admits no fused columns seed: true
+tail: under a seeded incumbent, the model's walk admits the family's leaves: true
+tail: under no seeding, the model's walk admits no fused columns seed: true
+tail: under no seeding, the model's walk admits the family's leaves: true
+cot_odd: every partial sum of every pre-activation cell is exact in f32: true
+cot_odd: the executed reference equals the premise's host sums: true
+cot_odd: the reference is the relu of the premise's host sums: true
+cot_odd: the relu discriminates: the reference has positive and zero cells: true
+cot_odd: before the fusion the tail is a nest without the contraction: true
+cot_odd: every columns seed is a fused scalar blocktile: true
+cot_odd: every columns seed validates and absorbs the tail at its flattened site: true
+cot_odd: some fused seed's column tile is wider than one head: true
+cot_odd: every fused seed survives the cache's structural round trip: true
+cot_odd: the coalesced schedule with its tail unfused computes the serial reference bitwise: true
+cot_odd: every fused seed executes to the serial reference bitwise: true
+cot_head: the site's own pair still coalesces: true
+cot_head: the tail does not fuse at the coalesced site: true
+cot_head: the ordinary family still covers the tail: true
+cot_head: the columns branch offers nothing: true
+cot_consumer: the site's own pair still coalesces: true
+cot_consumer: the tail fuses at the coalesced site: true
+cot_consumer: the ordinary family still covers the tail: true
+cot_consumer: the columns branch offers nothing: true
 fission: the routine fissions: true
 fission: the site's unzeroed segment coalesces by its own Coalesce alone, and seeds the branch: true
 folded: the segment's zero nest and site both coalesce: true
 folded: the branch seeds a column tile wider than one head: true
 folded: every coalesced schedule constructs and validates: true
 folded: every coalesced seed executes to the materialized run: true
+cot_folded: every partial sum of every pre-activation cell is exact in f32: true
+cot_folded: the executed reference equals the premise's host sums: true
+cot_folded: the reference is the relu of the premise's host sums: true
+cot_folded: the relu discriminates: the reference has positive and zero cells: true
+cot_folded: one segment holds the zero nest, the site and the tail: true
+cot_folded: before the fusion the tail is a nest without the contraction: true
+cot_folded: every columns seed is a fused scalar blocktile: true
+cot_folded: every columns seed validates and absorbs the tail at its flattened site: true
+cot_folded: every fused seed executes to the serial reference bitwise: true
 ck_proj: every partial sum of every cell is exact in f32: true
 ck_proj: the executed reference equals the premise's host sums: true
 ck_proj: no cell of the serial reference is zero: true
