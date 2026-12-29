@@ -2596,17 +2596,20 @@ supervisor_perl=$lock_census_perl'
 # acquirer holds the gate file's flock across its attempt and the pointer's
 # rename: inside the gate a held lock is the pointer's owner's, never that of
 # an acquirer about to name itself. Perl opens the gate close-on-exec and holds
-# it for the attempt alone; its alarm turns a stopped acquirer into a refusal.
+# it for the attempt alone. A gate found held is one more thing to wait for, in
+# the same loop and on the same bound: its holder has no name yet, so neither
+# the notice nor the refusal (5) gives it one.
 #
 # The pauses and attempts are short because bash runs the launcher's traps only
 # between commands. A signal ends the wait whatever the attempt it landed in
 # answered, one that took the lock or that the signal killed included: nothing
 # has launched. Only a first attempt that succeeds, with no wait, leaves the
 # signal to the launch, as before there was a wait.
-# Status: 0 held, 1 busy, 2 pointer unwritable, 4 cancelled.
+# Status: 0 held, 1 busy, 2 pointer unwritable, 4 cancelled, 5 busy with an
+# acquirer that has not named itself.
 cancelled= # the signal a launch's traps recorded
 acquire_lock() { # <owner record>
-  local bound=${OCANNL_TOOL_QUERY_WAIT:-600} begun= left holder told= rc
+  local bound=${OCANNL_TOOL_QUERY_WAIT:-600} begun= left holder who told= rc
   case $bound in '' | *[!0-9]*) bound=600 ;; *) bound=$((10#$bound)) ;; esac
   while :; do
     exec 9>>"$LOCK" || die "cannot open lock file $LOCK"
@@ -2617,9 +2620,7 @@ acquire_lock() { # <owner record>
     # that ends during it leaves a lock worth another attempt.
     holder=$(perl -e "$lock_census_perl"'
       open(my $gate, ">>", $ARGV[2]) or exit 2;
-      alarm 10;
-      flock($gate, Fcntl::LOCK_EX()) or exit 1;
-      alarm 0;
+      flock($gate, Fcntl::LOCK_EX() | Fcntl::LOCK_NB()) or exit 3;
       my $live = live_query($ARGV[0]);
       unless (acquire_query_lock(\*STDIN, $ARGV[0])) {
         exit 1 unless length $live;
@@ -2640,16 +2641,19 @@ acquire_lock() { # <owner record>
     fi
     [ "$rc" = 3 ] || return "$rc"
     exec 9>&-
-    # One reading of the whole-second clock, first taken with a query in sight:
+    # One reading of the whole-second clock, first taken with a holder in sight:
     # a second's turn between two would cost a short bound its only pause.
     left=$SECONDS begun=${begun:-$left} left=$((bound - left + begun))
     if [ "$left" -le 0 ]; then
       [ -z "$told" ] || echo "test-run: gave up after ${bound} s" >&2
+      [ -n "$holder" ] || return 5
       return 1
     fi
-    if [ "$holder" != "$told" ]; then
-      echo "test-run: waiting up to $left s for the ${holder% *} query (pid ${holder##* }) that holds this worktree's lock" >&2
-      told=$holder
+    who="launch or query that is taking"
+    [ -z "$holder" ] || who="${holder% *} query (pid ${holder##* }) that holds"
+    if [ "$who" != "$told" ]; then
+      echo "test-run: waiting up to $left s for the $who this worktree's lock" >&2
+      told=$who
     fi
     sleep 1
   done
@@ -2663,6 +2667,11 @@ take_lock() {
       rm -rf "$run_dir"
       echo "test-run: cancelled while waiting for a query; nothing was launched" >&2
       case $cancelled in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
+      ;;
+    5)
+      rm -rf "$run_dir"
+      echo "test-run: another launch or query is taking this worktree's lock; try again" >&2
+      exit 2
       ;;
     2)
       rm -rf "$run_dir"

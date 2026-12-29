@@ -47,7 +47,8 @@
 #      TERM ends the wait of a `run`, `start` or `repeat` with nothing launched,
 #      also in the attempt that takes the lock. A query waits for a query, but
 #      `prepush`, its list made, refuses one instead of waiting. A query that
-#      has the lock and has not yet named itself its owner is waited for.
+#      has the lock and has not yet named itself its owner is waited for, on
+#      the same bound, and refused without a name.
 #  74. fork TERM is deferred until the parent owns its child pid and the child
 #      resets its handlers; no-mask and inherited-handler controls prove both.
 #  65. a `stop`, or a signal to the launcher alone, while the backends
@@ -1218,7 +1219,7 @@ wait_launch() { # ARG...: a launch in the background, in $waiter
 wait_notice() { # the waiter's notice names the query
   local n
   for ((n = 0; n < 200; n++)); do
-    grep -qF "waiting up to 600 s for the affected query (pid $query)" "$wait_err" && return 0
+    grep -q "waiting up to [0-9]* s for the affected query (pid $query)" "$wait_err" && return 0
     life_dead "$waiter" && break
     sleep .05
   done
@@ -1274,7 +1275,7 @@ wait_cancelled() { # MODE
   wait_check "$ok" "a TERM ends the wait with nothing launched (exit 143): $mode"
 }
 wait_legs() {
-  local before began ok
+  local before began ok bound
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
@@ -1400,9 +1401,8 @@ EOF
   wait_cancelled run || return 1
   wait_cancelled repeat || return 1
 
-  # Literal seams in a subject copy, as leg 124's: PUBLISH_HOLD pauses an
-  # acquirer that has the lock but has not named itself its owner, and
-  # GATE_NOTE says an acquirer is about to ask for the gate.
+  # A literal seam in a subject copy, as leg 124's: PUBLISH_HOLD pauses an
+  # acquirer that has the lock but has not named itself its owner.
   if ! perl -0777 -e '
     my $s = <>;
     my $publish = q~print $fh "$ARGV[1]\n" or exit 2;~;
@@ -1414,32 +1414,37 @@ EOF
       }
       ~;
     die "publication seam missing or duplicated" unless ($s =~ s/\Q$publish\E/$hold$publish/g) == 1;
-    my $gate = q~alarm 10;~;
-    my $note = q~if ($ENV{GATE_NOTE}) { open my $n, ">", "$ENV{LIFECYCLE_PREFIX}.gate-asked" or die $!; close $n }
-      ~;
-    die "gate seam missing or duplicated" unless ($s =~ s/\Q$gate\E/$note$gate/g) == 1;
     print $s;
   ' "$SRC" >"$TMP/131-subject"; then
-    report 1 'query wait: the publication seams exist'; return 1
+    report 1 'query wait: the publication seam exists'; return 1
   fi
   cp "$TMP/131-subject" "$life_root/tools/test-run.sh"
   wait_cancelled start || return 1
   wait_cancelled group || return 1
 
   # A query that holds the lock but has not published: a launch then must not
-  # take the previous owner, a finished run, for the holder.
+  # take the previous owner, a finished run, for the holder, and the time it
+  # spends there is its one budget's. The hold outlasts 10 s, the budget of its
+  # own that the gate first had.
   life_capture run --cap 30 ok
-  rm -f "$life_prefix.publish-held" "$life_prefix.publish-release" "$life_prefix.gate-asked"
+  rm -f "$life_prefix.publish-held" "$life_prefix.publish-release"
   wait_query_clear
   PUBLISH_HOLD=1 "${wait_life[@]}" "$life_root/tools/test-run.sh" affected \
     >"$TMP/131-query.out" 2>"$TMP/131-query.err" &
   query_pid=$!
   await_fixture_ready "$life_prefix.publish-held" ||
     { report 1 'query wait: the query paused before publishing' "$(cat "$TMP/131-query.err")"; return 1; }
-  GATE_NOTE=1 wait_launch run --cap 30 ok
-  await_fixture_ready "$life_prefix.gate-asked" || { wait_check 1 'the launch reached the gate'; return 1; }
-  # Time for a launch that would decide on the unpublished holder to do so.
-  for ((ok = 0; ok < 20; ok++)); do life_dead "$waiter" && break; sleep .05; done
+  began=$SECONDS
+  wait_launch run --cap 30 ok
+  for bound in 0 1; do
+    OCANNL_TOOL_QUERY_WAIT=$bound wait_refused "$life_prefix.publish-release" run --cap 30 ok
+    if [ "$life_rc" = 2 ] && grep -q "is taking this worktree's lock; try again" "$TMP/lifecycle.err" &&
+       ! grep -q 'another test-run is active' "$TMP/lifecycle.err" &&
+       [ "$(grep -c 'gave up after 1 s' "$TMP/lifecycle.err")" = "$bound" ]; then
+      report 0 "query wait: an unpublished holder is refused unnamed at a bound of $bound s"
+    else report 1 "query wait: an unpublished holder is refused unnamed at a bound of $bound s" "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
+  done
+  while [ $((SECONDS - began)) -le 11 ] && ! life_dead "$waiter"; do sleep .1; done
   touch "$life_prefix.publish-release"
   wait_query_ready || return 1
   ok=1; wait_notice && ok=0
