@@ -497,11 +497,12 @@
 # is named on stderr, and after OCANNL_TOOL_QUERY_WAIT seconds (default 600; 0
 # waits for none) the launch is refused as it is for a run, exit 2. The wait is
 # outside the run's cap. A query that is gone while a leftover of it holds the
-# lock is refused at once: `recover-query`. Not covered: a launch that meets a
-# query in the moment between its taking the lock and its name being on record
-# is refused (exit 2; start it again), perhaps naming an earlier run; a dune
-# started by hand
-# (its own `_build` lock answers), and `list`, which shows a waiting launch as
+# lock is refused: `recover-query`. That wait never starts for a run; a refusal
+# can come about 0.2 s late when the owner record names a query that has exited,
+# whose keeper may be testing the lock. Not covered: a launch that meets a query
+# in the moment between its taking the lock and its name being on record is
+# refused (exit 2; start it again), perhaps naming an earlier holder; a dune
+# started by hand (its own `_build` lock answers); and `list`, which shows a waiting launch as
 # dead until it publishes (`status last` says `queued:`).
 # A run with a published verdict can still have descendants holding fd 9;
 # its refusal reports that verdict and says stopping that run is safe.
@@ -2595,9 +2596,12 @@ supervisor_perl=$lock_census_perl'
 # waiter would read as a holder.
 #
 # Which holder refused an attempt is read off the owner pointer, once, after
-# it. A live query keeps the lock until it exits, so one read there held it: a
-# run is never waited for. Any other owner gets one more attempt, for a query
-# that ended meanwhile, and then the refusal. ACCEPTED LIMIT: an acquirer has
+# it. A live query keeps the lock until it exits, so one read there held it: the
+# wait never starts for a run. Any other owner gets one more attempt, a single
+# try, for a query that ended meanwhile, and then the refusal. The one pause
+# before a refusal is acquire_query_lock's, up to about 0.2 s, when the record
+# names an exited query; a run in the gap below, behind such a record, meets it
+# too. ACCEPTED LIMIT: an acquirer has
 # the lock for a moment before its name is in the pointer, and a launch meeting
 # a query in that gap is refused, perhaps naming the holder before it; starting
 # the launch again works.
@@ -2622,7 +2626,7 @@ acquire_lock() { # <owner record>
       unless (acquire_query_lock(\*STDIN, $ARGV[0])) {
         my $live = live_query($ARGV[0]);
         if (length $live) { print $live; exit 3 }
-        exit 1 unless acquire_query_lock(\*STDIN, $ARGV[0]);
+        exit 1 unless flock(STDIN, Fcntl::LOCK_EX() | Fcntl::LOCK_NB());
       }
       my $tmp = "$ARGV[0].tmp.$$";
       open(my $fh, ">", $tmp) or exit 2;

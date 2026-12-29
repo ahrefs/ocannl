@@ -1280,7 +1280,7 @@ wait_cancelled() { # MODE
   wait_check "$ok" "a TERM ends the wait with nothing launched (exit 143): $mode"
 }
 wait_legs() {
-  local before began ok owner n
+  local before began ok owner n want retries
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
@@ -1420,7 +1420,8 @@ EOF
 
   # Literal seams in a subject copy, as leg 124's: PUBLISH_HOLD pauses an
   # acquirer that has the lock but has not named itself its owner, READ_HOLD one
-  # whose attempt failed, before it reads who the owner is.
+  # whose attempt failed, before it reads who the owner is. Each pause of the
+  # retry for an exited query's keeper leaves a line in `retries`.
   if ! perl -0777 -e '
     my $s = <>;
     for (["PUBLISH", q~print $fh "$ARGV[1]\n" or exit 2;~],
@@ -1436,6 +1437,11 @@ EOF
       ~;
       die "$name seam missing or duplicated" unless ($s =~ s/\Q$seam\E/$hold$seam/g) == 1;
     }
+    my $loop = q~for my $attempt (0 .. 10) {~;
+    my $yield = q~select undef, undef, undef, .02;~;
+    my $note = q~open my $n, ">>", "$ENV{LIFECYCLE_PREFIX}.retries" or die $!; print $n "\n"; close $n;
+    ~;
+    die "retry seam missing or duplicated" unless ($s =~ s/(\Q$loop\E.*?)(\Q$yield\E)/$1$note$2/gs) == 1;
     print $s;
   ' "$SRC" >"$TMP/131-subject"; then
     report 1 'query wait: the acquisition seams exist'; return 1
@@ -1456,17 +1462,34 @@ EOF
   ok=1; [ "$harness_child_rc" = 0 ] && ! grep -q 'waiting up to' "$wait_err" && ok=0
   wait_check "$ok" 'a query that ends during the attempt costs one more attempt, not a refusal'
 
-  # The gap: a holder that has not published. A run in it is refused at once,
-  # as any run; so is a query, the accepted limit, and once it has published
-  # the same launch waits.
-  rm -f "$life_prefix.publish-held" "$life_prefix.publish-release"
-  PUBLISH_HOLD=1 wait_launch run --cap 30 ok
-  await_fixture_ready "$life_prefix.publish-held" || { wait_check 1 'the run paused before publishing'; return 1; }
-  wait_refused "$life_prefix.publish-release" run --cap 30 ok
-  wait_gap_check 'a run in its gap is refused, not waited for'
-  touch "$life_prefix.publish-release"
-  wait_done 'the run in its gap'
-  [ "$harness_child_rc" = 0 ] || wait_check 1 'the run in its gap runs'
+  # The gap: a holder that has not published. A launch meeting a run in it is
+  # refused with no wait, whoever the record still names: a run, or a query that
+  # has exited, its keeper too. That one costs the keeper retry, once: a second
+  # round of it would show as more pauses than the loop's ten. A query in the gap
+  # is refused as well, the accepted limit; once it has published the same launch
+  # waits.
+  for n in run query; do
+    if [ "$n" = query ]; then
+      wait_query || return 1
+      wait_query_end
+      life_await_dead "$(cut -f5 "$owner")" ||
+        { report 1 'query wait: the exited query is retired'; return 1; }
+    fi
+    rm -f "$life_prefix.publish-held" "$life_prefix.publish-release"
+    PUBLISH_HOLD=1 wait_launch run --cap 30 ok
+    await_fixture_ready "$life_prefix.publish-held" || { wait_check 1 'the run paused before publishing'; return 1; }
+    : >"$life_prefix.retries"
+    wait_refused "$life_prefix.publish-release" run --cap 30 ok
+    wait_gap_check "a run in its gap, a finished $n on record, is refused, not waited for"
+    [ "$n" = run ] && want=0 || want=10
+    retries=$(wc -l <"$life_prefix.retries")
+    ok=1; [ "$retries" -eq "$want" ] && ok=0
+    report "$ok" "query wait: that refusal pauses for a keeper as often as one retry does: finished $n" \
+      "$((retries)) pauses, not $want"
+    touch "$life_prefix.publish-release"
+    wait_done 'the run in its gap'
+    [ "$harness_child_rc" = 0 ] || wait_check 1 'the run in its gap runs'
+  done
   rm -f "$life_prefix.publish-held" "$life_prefix.publish-release"
   wait_query_clear
   PUBLISH_HOLD=1 "${wait_life[@]}" "$life_root/tools/test-run.sh" affected \
