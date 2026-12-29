@@ -174,6 +174,7 @@
     }
   }
   __syncthreads();
+every HIP triple with an accumulator has the element types its lines are rendered at: true
 the two HIP shapes shown below are arms: f16 x f16 -> f32, and uniform f16 held at f32: true
 --- HIP f16 x f16 -> f32 statement
 { /* tile_mma 32x64x48 (rocwmma) */
@@ -258,6 +259,24 @@ the two HIP shapes shown below are arms: f16 x f16 -> f32, and uniform f16 held 
       for (int __ni = 0; __ni < 4; ++__ni) {
         rocwmma::mma_sync(frag[__mi][__ni], __mma_af, __mma_bf[__ni], frag[__mi][__ni]);
       }
+    }
+  }
+  __syncthreads();
+--- HIP f16 x f16 -> f32 scope
+{ /* rocwmma fragment 32x64 across k_o */
+  __syncthreads();
+  rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> frag[2][4];
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::load_matrix_sync(frag[__mi][__ni], __mma_dp + __mi * 16 * 112 + __ni * 16, 112, rocwmma::mem_row_major);
+    }
+  }
+  /* rocwmma fragment reduction body begins */
+  <reduction body>
+  /* rocwmma fragment reduction body ends */
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::store_matrix_sync(__mma_dp + __mi * 16 * 112 + __ni * 16, frag[__mi][__ni], 112, rocwmma::mem_row_major);
     }
   }
   __syncthreads();

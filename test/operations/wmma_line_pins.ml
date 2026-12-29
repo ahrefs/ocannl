@@ -64,25 +64,35 @@ let hip_statement ?resident types =
 
 let hip_scope types = Hip.fragment_scope_lines types ~fragment:"frag" ~ldd ~m ~n
 
-(* Every triple with a rocWMMA arm under any numerics policy, with the types it renders at. *)
-let hip_arms =
+(* Every triple with a rocWMMA accumulator under any numerics policy -- what the capability and the
+   backend's acceptance read -- with the types it renders at, which the backend needs of each. *)
+let hip_triples =
   List.concat_map N.all ~f:(fun policy ->
       N.set_policy policy;
       List.concat_map Ops.all_precs ~f:(fun a_prec ->
           List.concat_map Ops.all_precs ~f:(fun b_prec ->
               List.filter_map Ops.all_precs ~f:(fun d_prec ->
-                  Hip.element_types ~a_prec ~b_prec ~d_prec))))
+                  Option.map (Hip.mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun _ ->
+                      Hip.element_types ~a_prec ~b_prec ~d_prec)))))
+
+let hip_arms = List.filter_opt hip_triples
 
 let () =
   let types = { Hip.et_ab = "rocwmma::float16_t"; et_acc = "float"; et_d = "float" } in
   let wide = { types with et_d = "rocwmma::float16_t" } in
+  p_all "every HIP triple with an accumulator has the element types its lines are rendered at"
+    hip_triples ~f:Option.is_some;
   p "the two HIP shapes shown below are arms: f16 x f16 -> f32, and uniform f16 held at f32"
     (List.mem hip_arms types ~equal:Poly.equal && List.mem hip_arms wide ~equal:Poly.equal);
   show "HIP f16 x f16 -> f32 statement" (hip_statement types);
   show "HIP wide f16 statement" (hip_statement wide);
   show "HIP update of a resident fragment" (hip_statement ~resident:"frag" types);
-  let s = hip_scope wide in
-  show_scope "HIP wide f16 scope" ~title:s.title ~before:s.lines_before ~after:s.lines_after
+  let show_hip_scope label types =
+    let s = hip_scope types in
+    show_scope label ~title:s.title ~before:s.lines_before ~after:s.lines_after
+  in
+  show_hip_scope "HIP f16 x f16 -> f32 scope" types;
+  show_hip_scope "HIP wide f16 scope" wide
 
 let bracketed ~before ~after =
   String.equal (List.hd_exn before) "__syncthreads();"
@@ -96,9 +106,40 @@ let update_only (_, lines) =
   && mentions lines "mma_sync(frag"
   && String.equal (List.last_exn lines) "__syncthreads();"
 
+(* Which way a statement moves an element or a block between the fragment and [d]'s storage
+   ([__mma_dp], or the inline-PTX arms' row pointers [__mma_dr0]/[__mma_dr1] into it): the
+   intrinsic's name with its destination first, or an assignment's two sides. *)
+let transfers lines =
+  List.concat_map lines ~f:(String.split ~on:';')
+  |> List.filter_map ~f:(fun statement ->
+      let statement = String.strip statement in
+      let has = String.is_substring statement in
+      if has ~substring:"load_matrix_sync(frag[" && has ~substring:", __mma_dp" then Some `Load
+      else if has ~substring:"store_matrix_sync(__mma_dp" && has ~substring:", frag[" then
+        Some `Store
+      else
+        match String.substr_index statement ~pattern:" = " with
+        | None -> None
+        | Some i ->
+            let into = String.prefix statement i and from = String.drop_prefix statement (i + 3) in
+            let d_cell s = List.exists [ "__mma_dp["; "__mma_dr0["; "__mma_dr1[" ] ~f:s in
+            if
+              String.is_prefix into ~prefix:"frag["
+              && d_cell (fun substring -> String.is_substring from ~substring)
+            then Some `Load
+            else if
+              d_cell (fun prefix -> String.is_prefix into ~prefix)
+              && String.is_substring from ~substring:"frag["
+            then Some `Store
+            else None)
+
+(* The scope's opening only loads [d], its closing only stores it, in as many statements. *)
 let moves_d_both_ways ~before ~after =
-  mentions before "frag[" && mentions before "__mma_dp" && mentions after "frag["
-  && mentions after "__mma_dp"
+  let loads = transfers before and stores = transfers after in
+  (not (List.is_empty loads))
+  && List.length loads = List.length stores
+  && List.for_all loads ~f:(function `Load -> true | `Store -> false)
+  && List.for_all stores ~f:(function `Store -> true | `Load -> false)
 
 let () =
   p_all "every CUDA arm's scope loads d after a barrier, stores it back and ends on a barrier"
