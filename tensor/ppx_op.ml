@@ -430,6 +430,17 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
               when String.equal val_ident tensor_name ->
                 (no_vbs, None)
             | { pexp_desc = Pexp_extension ({ txt = "oc"; _ }, _); _ } -> (no_vbs, Some first_value)
+            | [%expr !%[%e? _]] ->
+                (* [bits] is a [Tensor.t], never the [Tensor.op_fun] an initializer must be, and
+                   [param] has no constant fill of raw bits as it has of a float. *)
+                ( no_vbs,
+                  Some
+                    (Ast_builder.Default.pexp_extension ~loc:first_value.pexp_loc
+                    @@ Location.error_extensionf ~loc:first_value.pexp_loc
+                         "ppx_ocannl %%op: !%% embeds raw bits as a tensor and cannot initialize \
+                          the inline declaration { %s }. Embed a number with !. (a float) or !.. \
+                          (an integer)"
+                         tensor_name) )
             | _ ->
                 (* An initializer is no schemed application, and [make_p] reads its applied function
                    to qualify it: not wrapped. *)
@@ -484,6 +495,11 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
          already tensors. *)
       (no_vbs, [%expr [%e dsl_o_op ~loc ~dsl_name "!."] [%e expr1]])
   | [%expr !..[%e? expr1]] -> (no_vbs, [%expr [%e dsl_o_op ~loc ~dsl_name "!.."] [%e expr1]])
+  | { pexp_desc = Pexp_apply (([%expr ( !% )] as op), [ (Nolabel, bits) ]); _ } ->
+      (* The operand is an [int64], not a tensor: translated, its [+] would take a [?label]
+         (gh-ocannl-3172). *)
+      let vbs, bits = preserve_ocaml bits in
+      (vbs, Ast_builder.Default.pexp_apply ~loc (apply_label_arg ~loc op label) [ (Nolabel, bits) ])
   | [%expr [%e? base] **. [%e? exponent]] ->
       let vbs, base = loop base in
       let exponent =

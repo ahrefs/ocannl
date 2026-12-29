@@ -352,17 +352,11 @@ let () =
   p "%op embeds Int.(n + 1) with a labelled integer (7 + 4 = 11)"
     (Float.equal (Context.get_value ctx out.Tensor.value [| 0 |]) 11.0)
 
-(* A call's arguments before [()] stay ordinary OCaml, including under the generic [!%] translation
-   which would otherwise pass [?label] to [Int64.( + )]. *)
-let scalar n () = n
 let float_of_int = Stdlib.float_of_int
 
 (* Exercise each scalar position independently of the [Int]/[Float] open exemption. *)
 let%op _embedded ~i ~s ~bits ~e x =
-  (x **. Stdlib.(e *. e))
-  + !..Stdlib.(i + i)
-  + !.Stdlib.(s *. s)
-  + !%(scalar Int64.(bits + bits) ())
+  (x **. Stdlib.(e *. e)) + !..Stdlib.(i + i) + !.Stdlib.(s *. s) + !%Int64.(bits + bits)
 
 (* No embedding around the conversions and opens. Each false positive would read a tensor label. *)
 let keep _ () x = x
@@ -386,3 +380,38 @@ let%op _operands ~x ~label = !..(List.length x.Tensor.children) + (Extra.(add x 
 
 (* Base.Int and Base.Float leave the DSL's [mul] and [div] in scope. *)
 let%op _mixed ~label ~y x = where Int.(relu (mul label !..(1 + 1))) Float.(div y !.(1.0 + 1.0)) x
+
+(* gh-ocannl-3172: the operand of [!%] is an [int64] computed in OCaml, whichever numeric modules
+   compute it. No parameter but [x] is a tensor. *)
+let%op bits_int64 ~n x = x + !%Int64.((n * n) - 1L)
+let%op bits_literal x = x + !%5L
+let%op bits_stdlib ~n x = x + !%Stdlib.(Int64.add n 2L)
+let%op bits_int32 ~n x = x + !%(Int64.of_int32 Int32.(n + n))
+let%op bits_nativeint ~n x = x + !%(Int64.of_nativeint Nativeint.(n - 3n))
+let%op bits_int ~n x = x + !%(Int64.of_int Int.(n * 3))
+let%op bits_float ~s x = x + !%(Int64.of_float Float.(s / 0.5))
+let%op bits_escaped ~n x = x + !%(Int64.succ [%oc Int64.(n + n)])
+let%op number_int ~n x = x + !..Int.((n * n) - 1)
+let%op number_float ~s x = x + !.Float.((s * s) - 0.5)
+
+let () =
+  let value f =
+    Tensor.unsafe_reinitialize ();
+    let out = f (mk_val 100.0) in
+    let ctx = Train.forward_once (Context.cpu ()) out in
+    Context.get_value ctx out.Tensor.value [| 0 |]
+  in
+  p_all "%op embeds the value that each numeric module's arithmetic computes"
+    [
+      (bits_int64 ~n:4L, 115.0);
+      (bits_literal, 105.0);
+      (bits_stdlib ~n:7L, 109.0);
+      (bits_int32 ~n:4l, 108.0);
+      (bits_nativeint ~n:14n, 111.0);
+      (bits_int ~n:4, 112.0);
+      (bits_float ~s:3.5, 107.0);
+      (bits_escaped ~n:8L, 117.0);
+      (number_int ~n:5, 124.0);
+      (number_float ~s:1.5, 101.75);
+    ]
+    ~f:(fun (f, expected) -> Float.equal (value f) expected)

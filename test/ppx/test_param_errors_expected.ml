@@ -855,6 +855,22 @@ let number_guard_free_param =
       fun x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
           (fun () -> __ocannl_body x)
+let bits_initializer =
+  let open! TDSL.O in
+    fun ~bits () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: !% embeds raw bits as a tensor and cannot initialize the inline declaration { w }. Embed a number with !. (a float) or !.. (an integer)"]))
+           "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["bits_initializer"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
 let binding_label_after_unit =
   let open! TDSL.O in
     [%ocaml.error

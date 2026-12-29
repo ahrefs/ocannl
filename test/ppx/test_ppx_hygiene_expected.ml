@@ -856,7 +856,6 @@ let () =
    let ctx = Train.forward_once (Context.cpu ()) out in
    p "%op embeds Int.(n + 1) with a labelled integer (7 + 4 = 11)"
      (Float.equal (Context.get_value ctx out.Tensor.value [|0|]) 11.0))
-let scalar n () = n
 let float_of_int = Stdlib.float_of_int
 let _embedded =
   let open! TDSL.O in
@@ -870,9 +869,7 @@ let _embedded =
               (TDSL.O.( **. ) ?label:None x (let open Stdlib in e *. e))
               (TDSL.O.(!..) (let open Stdlib in i + i)))
            (TDSL.O.(!.) (let open Stdlib in s *. s)))
-        ((!%) ?label:None
-           (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-              (fun () -> scalar (let open Int64 in bits + bits) ())))
+        ((!%) ?label:None (let open Int64 in bits + bits))
 let keep _ () x = x
 let _scalars =
   let open! TDSL.O in
@@ -931,3 +928,108 @@ let _mixed =
     fun ~label ~y x ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [label; y; x]
         (fun () -> __ocannl_body ~label ~y x)
+let bits_int64 =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_int64"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None (let open Int64 in (n * n) - 1L))
+let bits_literal =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_literal"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None 5L) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"bits_literal" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let bits_stdlib =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_stdlib"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None (let open Stdlib in Int64.add n 2L))
+let bits_int32 =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_int32"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None (Int64.of_int32 (let open Int32 in n + n)))
+let bits_nativeint =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_nativeint"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        ((!%) ?label:None (Int64.of_nativeint (let open Nativeint in n - 3n)))
+let bits_int =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_int"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None (Int64.of_int (let open Int in n * 3)))
+let bits_float =
+  let open! TDSL.O in
+    fun ~s x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_float"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None (Int64.of_float (let open Float in s / 0.5)))
+let bits_escaped =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_escaped"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None (Int64.succ (let open Int64 in n + n)))
+let number_int =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["number_int"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (TDSL.O.(!..) (let open Int in (n * n) - 1))
+let number_float =
+  let open! TDSL.O in
+    fun ~s x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["number_float"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (TDSL.O.(!.) (let open Float in (s * s) - 0.5))
+let () =
+  let value f =
+    Tensor.unsafe_reinitialize ();
+    (let out = f (mk_val 100.0) in
+     let ctx = Train.forward_once (Context.cpu ()) out in
+     Context.get_value ctx out.Tensor.value [|0|]) in
+  p_all "%op embeds the value that each numeric module's arithmetic computes"
+    [((bits_int64 ~n:4L), 115.0);
+    (bits_literal, 105.0);
+    ((bits_stdlib ~n:7L), 109.0);
+    ((bits_int32 ~n:4l), 108.0);
+    ((bits_nativeint ~n:14n), 111.0);
+    ((bits_int ~n:4), 112.0);
+    ((bits_float ~s:3.5), 107.0);
+    ((bits_escaped ~n:8L), 117.0);
+    ((number_int ~n:5), 124.0);
+    ((number_float ~s:1.5), 101.75)]
+    ~f:(fun (f, expected) -> Float.equal (value f) expected)
