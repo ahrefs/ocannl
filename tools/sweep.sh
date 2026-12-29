@@ -724,12 +724,12 @@ toolchain_reading_cmd() { # before|after
 
 # A CUDA device's free and total memory as the unit's suite starts, as one log line (run_unit says it
 # on the summary): what tells a test too big for the device from a device something else was already
-# using, elite's 4 GB above all (gh-ocannl-3034). After the device probe, since a wedged device can
-# hang nvidia-smi too. `unread` where there is no answer, which stops nothing.
+# using, elite's 4 GB above all (gh-ocannl-3034). A wedged driver can hang nvidia-smi, so the query is
+# bounded on its own; `unread` where there is no answer, which stops nothing.
 device_memory_cmd() { # backend
   [ "$(unit_backend "$1")" = cuda ] || return 0
   printf 'printf "device-memory at start: %%s\n" "$(%s)"; ' \
-    'm=$(nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader 2>/dev/null) && [ -n "$m" ] && echo "$m" | sed "s/, / free of /" | paste -s -d ";" - || echo unread'
+    'm=$(perl -e "alarm 20; exec @ARGV" nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader 2>/dev/null) && [ -n "$m" ] && echo "$m" | sed "s/, / free of /" | paste -s -d ";" - || echo unread'
 }
 
 # The unit's two readings, taken from its log the moment its suite ends (run_unit) and kept: the

@@ -260,12 +260,12 @@ done
 # elite's cuda unit, up (gh-ocannl-3034): its suite runs in the WSL guest, at the width of the bridge,
 # and the unit says the device memory it started with, which a card of 4 GB needs beside an
 # out-of-memory failure. A box that measures nothing has no measurement prerequisites, so unlike
-# rog's its lane says nothing of a box check. (On a host with its own /usr/lib/wsl/lib/nvidia-smi the
-# prefixed PATH finds that one: the figures are the box's there.)
+# rog's its lane says nothing of a box check. The figure is asserted on rog's unit: a WSL boot's PATH
+# puts the host's own /usr/lib/wsl/lib, where there is one, before the fixture's nvidia-smi.
 remote_reset
 elite_unit=$(SWEEP_TEST_ELITE_STATUS=up remote_sweep --only cuda --target test/operations)
 grep -q '^  elite/cuda: incremental-pass ' <<<"$elite_unit"
-grep -qx '  elite/cuda: device memory at start: [0-9]* MiB free of [0-9]* MiB' <<<"$elite_unit"
+grep -q '^  elite/cuda: device memory at start: .' <<<"$elite_unit"
 grep -qx '  rog-nv/cuda: device memory at start: 3962 MiB free of 4096 MiB' <<<"$elite_unit"
 absent '^  elite: box check' <<<"$elite_unit"
 grep -q '^  rog-nv: box check: not at ' <<<"$elite_unit"
