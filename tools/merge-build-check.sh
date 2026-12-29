@@ -387,12 +387,15 @@ TEST_JOBS=4
 # is most of a 30-minute bound. 200 aliases is under six minutes, and a longer list is OWED.
 TESTS_MAX=200
 
-# read_side FROM TO sets side_names (every path the diff names, both names of a rename, one per
-# line) and side_pairs (each rename as OLD<TAB>NEW, one per line). Status 1: git did not answer;
-# 3: git quoted a path, which this does not decode.
+# read_side SIDE FROM TO sets side_names (every path the diff names, both names of a rename, one per
+# line) and side_pairs (each rename as OLD<TAB>NEW, one per line). Status 1: git did not answer,
+# and side_err names SIDE and git's status; 3: git quoted a path, which this does not decode.
 read_side() {
   local out st a b
-  out=$(git -C "$root" -c core.quotePath=false diff -M --name-status "$1" "$2") || return 1
+  out=$(git -C "$root" -c core.quotePath=false diff -M --name-status "$2" "$3") || {
+    side_err="could not read the paths the $1 side changed (git diff exit $?)"
+    return 1
+  }
   side_names= side_pairs=
   while IFS=$'\t' read -r st a b; do
     [ -n "$st" ] || continue
@@ -409,10 +412,10 @@ EOF
 
 # read_linux_scripts_nul MB BASE HEAD: NUL-delimited fallback used when read_side hits a quoted
 # path (rc=3), so Linux shell scope never falsely blocks non-shell changes and stays satisfiable
-# for shell changes (gh-ocannl-2414).
+# for shell changes (gh-ocannl-2414). A failure returns the helper's own status.
 read_linux_scripts_nul() {
   local out tag p line m rc=0
-  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${SHELL_GLOBS[@]}") || return 1
+  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${SHELL_GLOBS[@]}") || return
   while IFS=$'\t' read -r tag p; do
     [ -n "$tag" ] || continue
     case $tag in
@@ -440,10 +443,10 @@ EOF
 # read_traced_paths_nul MB BASE HEAD: NUL-delimited fallback used when read_side hits a quoted
 # path (rc=3), reusing merge-build-check-linux-scripts.pl with TRACED_COMPILE_GLOBS so a quoted
 # non-interface path does not falsely trigger traced-compile while a matching path (quoted or
-# clean, including renames) selects it.
+# clean, including renames) selects it. A failure returns the helper's own status.
 read_traced_paths_nul() {
   local out tag p matched_glob=
-  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${TRACED_COMPILE_GLOBS[@]}") || return 1
+  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${TRACED_COMPILE_GLOBS[@]}") || return
   traced_compile=0
   traced_why="no path the head side changed matches ${TRACED_COMPILE_GLOBS[*]}, by either name of a rename"
   while IFS=$'\t' read -r tag p; do
@@ -614,25 +617,26 @@ cover_tier() {
 # reached and owed as `linux:harnesses` instead of running in-build), `why`, `script_line`
 # (whether the head side changed a script, which tools/merge-build-replay.py's shell-tier set
 # replays) and, for a tier it could narrow, `scoped`, `reach` and `asked` (or `scope_why`).
-# `shell_paths_err` marks a failed side read or quoted-path fallback, when `scripts` cannot
-# establish sweep-driver reach. A failed sort retains the paths and sets only `linux_scope_err`.
+# `shell_paths_err` names the failed step (merge-base search, side read or quoted-path fallback)
+# when `scripts` cannot establish sweep-driver reach. A failed sort retains the paths and sets only
+# `linux_scope_err`.
 select_tiers() {
   harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   traced_compile=0 traced_why=
   linux_harness_members=() linux_harness_all=0 linux_scope_err= shell_paths_err=
-  local head_names= base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit= unread_why=
+  local head_names= base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit= unread_why= side_err=
   if [ -z "$base" ]; then
     traced_why='HEAD is not a two-parent merge'
     [ "$all" = 0 ] || { why='--all'; return; }
     why='HEAD is not a two-parent merge, so the whole harness tier runs'
     return
   fi
-  [ -n "$mb" ] || rc=1
+  [ -n "$mb" ] || rc=1 side_err=$mb_why
   # The base side is read for its renames alone: an edit of a path the base renamed lands in the
   # merged tree under the other name.
-  [ "$rc" != 0 ] || read_side "$mb" "$base" || rc=$?
+  [ "$rc" != 0 ] || read_side base "$mb" "$base" || rc=$?
   base_pairs=${side_pairs-}
-  [ "$rc" != 0 ] || read_side "$mb" "$head" || rc=$?
+  [ "$rc" != 0 ] || read_side head "$mb" "$head" || rc=$?
   case $rc in
     0)
       head_names=$(printf '%s' "$side_names" | env LC_ALL=C sort -u) || {
@@ -647,17 +651,17 @@ select_tiers() {
       # (especially on the base side) does not falsely trigger either tier (gh-ocannl-2414,
       # gh-ocannl-3083).
       read_linux_scripts_nul "$mb" "$base" "$head" || {
-        shell_paths_err='the paths each side changed could not be read'
+        shell_paths_err="could not decode the paths git quoted (merge-build-check-linux-scripts.pl exit $?)"
         linux_scope_err="$shell_paths_err, so non-Linux cannot verify whether a shell source changed"
       }
       read_traced_paths_nul "$mb" "$base" "$head" || {
+        traced_why="could not decode the paths git quoted (merge-build-check-linux-scripts.pl exit $?), so the traced-compile tier runs"
         traced_compile=1
-        traced_why='the paths each side changed could not be read, so the traced-compile tier runs'
       }
       if [ "$all" = 1 ]; then why='--all'; else why='git quoted a path one side changed, so the whole harness tier runs'; fi
       return ;;
     *)
-      shell_paths_err='the paths each side changed could not be read'
+      shell_paths_err=$side_err
       unread_why=$shell_paths_err ;;
   esac
   while IFS= read -r p; do
@@ -747,13 +751,17 @@ EOF
 }
 
 # read_parents sets `base` and `head`, the merge's two parents, and `mb`, their merge base; each is
-# empty when it could not be read (`mb` alone: git did not answer).
+# empty when it could not be read (`mb` alone: git found none or did not answer). `mb_why` says why
+# `mb` is empty.
 read_parents() {
-  base= head= mb=
+  base= head= mb= mb_why='HEAD has no two sides with a merge base'
   base=$(git -C "$root" rev-parse --verify --quiet 'HEAD^1^{commit}') &&
     head=$(git -C "$root" rev-parse --verify --quiet 'HEAD^2^{commit}') || { base= head=; return; }
   echo "$me: HEAD merges ${head:0:8} into ${base:0:8}"
-  mb=$(git -C "$root" merge-base "$base" "$head") || mb=
+  mb=$(git -C "$root" merge-base "$base" "$head") || {
+    mb_why="could not find the merge base of the two sides (git merge-base exit $?)"
+    mb=
+  }
 }
 
 # list_ask prints the ask whose stderr goes with $tests_dir/list: the first-tier ask when a
@@ -773,7 +781,7 @@ ask_tests() {
   local rc=0 verdict
   tests= tests_verdict= tests_owed= tests_why= tests_incomplete=0
   if [ -z "$mb" ]; then
-    tests=unread tests_why='HEAD has no two sides with a merge base, so what the change reaches cannot be asked'
+    tests=unread tests_why="$mb_why, so what the change reaches cannot be asked"
     return
   fi
   "${BASH:-bash}" "$root/tools/test-run.sh" prepush --since "$mb..$head" --list \
@@ -1180,7 +1188,7 @@ show_tiers() {
   if [ -n "$mb" ]; then
     echo "$me: tests tier: the per-test aliases the head's change reaches, by tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list (always)"
   else
-    echo "$me: tests tier: UNREAD -- HEAD has no two sides with a merge base, so the tier fails"
+    echo "$me: tests tier: UNREAD -- $mb_why, so the tier fails"
   fi
   [ -z "$script_line" ] || echo "$me: harness tier: $script_line"
   show_harness
