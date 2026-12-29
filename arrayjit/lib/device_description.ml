@@ -446,7 +446,9 @@ let metal_facts =
     disables_barrier_loop_unroll = false;
   }
 
-let metal_max_groups_per_axis = 1 lsl 32
+let metal_grid_limits =
+  let groups = Some (1 lsl 32) in
+  { no_hardware_limits with max_grid_x = groups; max_grid_yz = groups }
 
 let limits_key
     ({

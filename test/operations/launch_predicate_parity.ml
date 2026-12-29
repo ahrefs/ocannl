@@ -649,9 +649,14 @@ let () =
      Metal used to leave [max_grid_x] and [max_grid_yz] out, and seeding read the missing [.y]/[.z]
      cap as CUDA's 65535. Stating the 2^32 groups a [uint3] position can index must add the seeds
      whose [.y] or [.z] grid extent is over 65535 and change nothing else, order included. *)
-  let metal_cap = Some BI.metal_max_groups_per_axis in
   let unstated = mma_limits in
-  let stated = { mma_limits with BI.max_grid_x = metal_cap; max_grid_yz = metal_cap } in
+  let stated =
+    {
+      mma_limits with
+      BI.max_grid_x = BI.metal_grid_limits.max_grid_x;
+      max_grid_yz = BI.metal_grid_limits.max_grid_yz;
+    }
+  in
   let all_seeds limits o =
     List.map
       (Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits o)
@@ -675,5 +680,5 @@ let () =
     "the Metal record states 2^32 groups as the limit of each grid axis"
     (fun label ->
       p label
-        (Option.equal Int.equal real_limits.BI.max_grid_x metal_cap
-        && Option.equal Int.equal real_limits.BI.max_grid_yz metal_cap))
+        (Option.equal Int.equal real_limits.BI.max_grid_x (Some (1 lsl 32))
+        && Option.equal Int.equal real_limits.BI.max_grid_yz (Some (1 lsl 32))))

@@ -627,7 +627,7 @@ files.
   grid times block below 2^32 per axis (`hipModuleLaunchKernel`). Divide the work-item limit by
   the block extent to compare in groups without overflowing. A block of 1024 allows 4194303
   groups on that axis. `launch_dim_gate` tests the boundaries without launching those grids.
-  Metal's limit is on all three axes 2^32 groups, `Device_description.metal_max_groups_per_axis`
+  Metal's limit is on all three axes 2^32 groups, in `Device_description.metal_grid_limits`
   (gh-ocannl-3155): what the kernel's `uint3 gid` can index, not a limit of the dispatch call.
   A third flavor, `bgrid-in` (`sk_batch_inner`, the `batch-grid-inner` decision of the family tree's
   batch level, gh-ocannl-728), exists only on sites with INTERIOR batch loops (`m_bi`, the q/k/v projections'

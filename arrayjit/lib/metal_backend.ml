@@ -379,9 +379,9 @@ module Impl = struct
               axis. [uint3 lid] needs no limit of its own: [max_workgroup_dims] bounds the group far
               below 2^32. Nor do work items per axis: no kernel reads its position in the whole grid
               of threads. *)
-           max_grid_x = Some Ir.Device_description.metal_max_groups_per_axis;
+           max_grid_x = Ir.Device_description.metal_grid_limits.max_grid_x;
            max_work_items_per_dim = None;
-           max_grid_yz = Some Ir.Device_description.metal_max_groups_per_axis;
+           max_grid_yz = Ir.Device_description.metal_grid_limits.max_grid_yz;
            (* [simdgroup_matrix], available on Apple7+ (M1 and later): the device-free descriptor
               [Metal_mma.capability], whose format triples correspond to the arm table the hooks
               consult ([Metal_mma.mma_accumulator], gh-ocannl-1246). *)

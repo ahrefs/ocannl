@@ -266,16 +266,10 @@ let () =
 
   (* gh-ocannl-3155: Metal kernels read their group as [uint3 gid], whose components take the values
      [0 .. 2^32 - 1], so 2^32 groups is the last count that gives each its own position on an axis.
-     The count is stated here from the attribute's type, not from the constant under test. That the
-     backend's record carries the constant is [launch_predicate_parity]'s claim, on Metal. *)
+     The count is stated here from the attribute's type; the caps judged are the ones the backend
+     copies into its record ([launch_predicate_parity] reads them back there, on Metal). *)
   let groups = Int64.to_int_exn 0x1_0000_0000L in
-  let metal =
-    {
-      BI.no_hardware_limits with
-      max_grid_x = Some BI.metal_max_groups_per_axis;
-      max_grid_yz = Some BI.metal_max_groups_per_axis;
-    }
-  in
+  let metal = BI.metal_grid_limits in
   (* [n] groups on the axis bound by the grid slot [slot] (from the inside out), one on the rest. *)
   let on_axis slot n =
     let inner = Fn.apply_n_times ~n:slot (fun body -> grid_loop ~upto:0 (sym ()) body) LL.Noop in
