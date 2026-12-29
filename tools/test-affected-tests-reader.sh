@@ -475,6 +475,33 @@ if harness_leg 'deleted module'; then
     report 0 'a module deleted from a library this build does not compile stays UNMAPPED, exit 3, off-build'
   else report 1 'a module deleted from a library this build does not compile stays UNMAPPED, exit 3, off-build' "exit $rc; $(tr '\n' '|' <"$err")"; fi
   git_q checkout -q -- off || exit 2
+  # gh-ocannl-852: the deletion takes the directory's dune file with it, so no stanza is left there
+  # to have lost the module. What linked the library changed its own dune file, which is mapped on
+  # its own. With the dune file still present, nothing says who lost the module: UNMAPPED.
+  mkdir -p "$repo/gone" "$repo/tgone" || exit 2
+  printf '(library (name gone) (modules gone))\n' >"$repo/gone/dune"
+  printf 'let () = ()\n' >"$repo/gone/gone.ml"
+  printf '(test (name t_gone) (modules t_gone) (libraries gone))\n' >"$repo/tgone/dune"
+  printf 'let () = ()\n' >"$repo/tgone/t_gone.ml"
+  git_q add gone tgone && git_q commit -qm 'whole-directory fixture' || exit 2
+  rm -f "$repo/gone/gone.ml" "$repo/gone/dune" || exit 2
+  printf '(test (name t_gone) (modules t_gone))\n' >"$repo/tgone/dune"
+  affected HEAD
+  if [ "$rc" = 0 ] && ! grep -q 'UNMAPPED' "$err" && grep -qx @tgone/runtest-t_gone "$out" &&
+    grep -q 'gone/gone.ml: deleted module Gone, .*gone with the whole of gone: library or executable gone' "$err"; then
+    report 0 'a module deleted with its whole library directory is mapped, and what linked it is reached'
+  else report 1 'a module deleted with its whole library directory is mapped, and what linked it is reached' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  whole_label='negative control: the old dune file of the deleted directory is what maps its modules'
+  if run_affected_mutant "$whole_label" 'my $whole = !@here &&' 'my $whole = 0 &&' HEAD; then
+    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: gone/gone.ml' "$err"; then report_mutant 0 "$whole_label"
+    else report_mutant 1 "$whole_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  fi
+  printf '; no stanza left\n' >"$repo/gone/dune"
+  affected HEAD
+  if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: gone/gone.ml' "$err"; then
+    report 0 'a module deleted from a directory whose dune file is still there and names no owner stays UNMAPPED'
+  else report 1 'a module deleted from a directory whose dune file is still there and names no owner stays UNMAPPED' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  git_q checkout -q -- gone tgone || exit 2
   # Removed from the index and still on disk: git reports the deletion, the tree holds a live
   # module no stanza owns. That is UNMAPPED, not a deletion.
   git_q rm -q --cached lib/stray.ml || exit 2
@@ -625,9 +652,9 @@ if harness_leg 'deleted module'; then
     @tgen_only/runtest-t_gencat_only
   tgen_only_label='negative control: guarding !@here with unless (@gen) keeps generator-only deletions from UNMAPPED'
   if run_affected_mutant "$tgen_only_label" \
-      '      if (!@here) {
+      '      } elsif (!@here) {
         unless (@gen) {' \
-      '      if (!@here) {
+      '      } elsif (!@here) {
         if (1) {' HEAD; then
     expect_mutant "$tgen_only_label" 3 @tgen_only/runtest-t_gencat_only
     if [ "$self_check" = 0 ] && ! grep -qF 'UNMAPPED: gen_inputs/only_in.ml' "$err"; then

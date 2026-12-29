@@ -5812,6 +5812,10 @@ for my $p (@changed) {
         $up = $up =~ m{^(.*)/[^/]+$} ? $1 : ".";
       }
       my $old = old_owners($up, $mod);
+      # The change removed the directory's own dune file with the library it built (gh-ocannl-852):
+      # a stanza that linked that library names it in its `libraries`, so it changed too, or no
+      # longer resolves, and is mapped on its own.
+      my $whole = !@here && $deleted{"$d/dune"} && !-e "$d/dune" ? old_owners($d, $mod) : undef;
       my (@cand, $which);
       if ($old && @{$old->{listed}}) {
         my %n = map { $_ => 1 } @{$old->{listed}};
@@ -5828,7 +5832,10 @@ for my $p (@changed) {
         $which = defined $old ? "every stanza there whose modules are or were not a literal list" : "every stanza there (its old dune file is unread)";
       }
       my $where = $up eq $d ? "its directory" : "$up, the nearest directory above it holding any";
-      if (!@here) {
+      if ($whole && @{$whole->{listed}}) {
+        $gone = 1;
+        push @parts, "deleted module $mod, gone with the whole of $d: library or executable " . join(", ", @{$whole->{listed}});
+      } elsif (!@here) {
         unless (@gen) {
           $unmapped = 1;
           $unmapped_mod{$p} = [$d, $mod];
