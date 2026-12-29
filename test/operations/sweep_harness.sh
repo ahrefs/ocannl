@@ -2518,7 +2518,11 @@ clock_sweep() {
     >"$tmp/clock.out" 2>"$tmp/clock.err"
 }
 clock_takes() { # offset -- the next run's stamp is that many seconds past its clock reading
-  clock_sweep
+  if ! clock_sweep; then
+    printf 'sweep_harness: the run that takes the stamp %s s past the clock failed:\n' "$1" >&2
+    replayed <"$tmp/clock.err" >&2
+    exit 1
+  fi
   [ "$(head -1 "$clock_reads")" = "$clock_start" ]
   local record
   record=$(sed -n 's/^run:  *//p' "$tmp/clock.out")
@@ -2552,16 +2556,27 @@ grep -qF "sweep: WARNING -- a previous run is stamped $clock_far, 600 s or more 
   "$tmp/clock.err"
 unlink "$clock_state/logs/$clock_far-seed.log"
 
-# The bound itself: its last second is taken, and past it the run is refused with
-# the reason.
+# The bound itself: its last second is taken. Past it, with stamps that run on
+# across the bound, the run falls back to the first free second (2: the cases
+# above hold 0 and 1) and warns.
 : >"$clock_state/logs/$(clock_utc "$((clock_start + 599))")-seed.log"
 clock_takes 600
+clock_far=$(clock_utc "$((clock_start + 601))")
+: >"$clock_state/logs/$clock_far-seed.log"
+clock_takes 2
+grep -qF "sweep: WARNING -- a previous run is stamped $clock_far, " "$tmp/clock.err"
+
+# Only a window with no free second at all refuses, with the reason.
+for seeded in $(perl -MPOSIX -e \
+  'print join(" ", map { strftime("%Y%m%dT%H%M%SZ", gmtime($ARGV[0] + $_)) } 0 .. 600)' "$clock_start"); do
+  : >"$clock_state/logs/$seeded-seed.log"
+done
 set +e
 clock_sweep
 clock_refused_rc=$?
 set -e
 [ "$clock_refused_rc" -eq 2 ]
-grep -qF "sweep: no free run stamp within 600 s of this box's clock ($(clock_utc "$clock_start")): previous runs are stamped up to $(clock_utc "$((clock_start + 600))"), so the clock was probably set back" \
+grep -qF "hold every second from this box's clock ($(clock_utc "$clock_start")) to 600 s ahead of it, and stamps up to $clock_far; the clock was probably set back" \
   "$tmp/clock.err"
 
 # The collection reads the journal ACROSS boots. `journalctl -k` is the same

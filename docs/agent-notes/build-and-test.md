@@ -7349,7 +7349,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   logs, fingerprints and record of the run it retries, or inherit its rows as its own units; and
   readers such as `sweep-streaks.sh` take stamp order for run order (gh-ocannl-2563). A stamp 600 s
   or more ahead of the clock (a clock set back) is not followed: the sweep runs at its own clock and
-  warns that it sorts before that run. Why a separate file rather than columns on
+  warns that it sorts before that run. It refuses only when every second up to that bound is taken. Why a separate file rather than columns on
   `history.tsv`: history rows are per unit and append-only, so neither the run-level exit kind nor
   today's backend→box map has a unit row to live on. `test/operations/sweep_harness.sh` pins the
   record for every shape it builds — lanes, remote skips, a lane stopped mid-lane, a post-lane

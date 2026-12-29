@@ -1031,34 +1031,40 @@ existing_stamps() { # -- every stamp a previous run left, one a line
 # Every reader that orders runs by stamp (the streak checker's report sequence
 # above all) takes stamp order for run order, so a free stamp is not enough: the
 # run takes the first second after the newest stamp there is. The clock is read
-# ONCE and the advance counts from that reading, so a second that ticks
+# ONCE and every candidate counts from that reading, so a second that ticks
 # meanwhile cannot skip one.
-# The advance stops STAMP_LEAD seconds ahead of the clock. A stamp that far ahead
+# The candidates end STAMP_LEAD seconds ahead of the clock. A stamp that far ahead
 # or further comes from a clock that was wrong then or is wrong now; following it
 # would misdate this run, and refusing would lock the sweep out until the clock
-# caught up. Such a stamp is left out of the ordering, with a warning.
+# caught up. Such a stamp is left out of the ordering, with a warning. Where the
+# stamps run on across the bound, no candidate past them is left, and the run
+# takes the first free one: only a window with none refuses.
 STAMP_LEAD=600
 stamp_clock=$(date +%s) || die "cannot read the clock"
-stamp_now=$(utc_of "$stamp_clock") || die "cannot read the clock"
-stamp_limit=$(utc_of "$((stamp_clock + STAMP_LEAD))") || die "cannot read the clock"
+stamp_window=$(perl -MPOSIX -e \
+  'print map { strftime("%Y%m%dT%H%M%SZ\n", gmtime($ARGV[0] + $_)) } 0 .. $ARGV[1]' \
+  "$stamp_clock" "$STAMP_LEAD") || die "cannot read the clock"
+stamp_now=${stamp_window%%$'\n'*}
+stamp_limit=${stamp_window##*$'\n'}
 stamps=$(existing_stamps) || die "cannot read the run stamps under $STATE"
 stamp_newest=
 stamp_beyond=
-while IFS= read -r stamp; do
-  if [[ $stamp < $stamp_limit ]]; then
-    [[ $stamp > $stamp_newest ]] && stamp_newest=$stamp
+while IFS= read -r candidate; do
+  if [[ $candidate < $stamp_limit ]]; then
+    [[ $candidate > $stamp_newest ]] && stamp_newest=$candidate
   else
-    [[ $stamp > $stamp_beyond ]] && stamp_beyond=$stamp
+    [[ $candidate > $stamp_beyond ]] && stamp_beyond=$candidate
   fi
 done <<<"$stamps"
-stamp=$stamp_now
-stamp_offset=0
-while [[ ! $stamp > $stamp_newest ]] || grep -qxF "$stamp" <<<"$stamps"; do
-  stamp_offset=$((stamp_offset + 1))
-  [ "$stamp_offset" -le "$STAMP_LEAD" ] ||
-    die "no free run stamp within $STAMP_LEAD s of this box's clock ($stamp_now): previous runs are stamped up to $stamp_beyond, so the clock was probably set back; check it, then run the sweep again"
-  stamp=$(utc_of "$((stamp_clock + stamp_offset))") || die "cannot advance the run stamp"
-done
+stamp=
+while IFS= read -r candidate; do
+  [ -n "$stamp" ] || stamp=$candidate
+  [[ $candidate > $stamp_newest ]] || continue
+  stamp=$candidate
+  break
+done < <(grep -vxF -f <(printf '%s\n' "$stamps") <<<"$stamp_window")
+[ -n "$stamp" ] ||
+  die "no free run stamp: previous runs in $STATE hold every second from this box's clock ($stamp_now) to $STAMP_LEAD s ahead of it, and stamps up to $stamp_beyond; the clock was probably set back, so check it"
 [ -z "$stamp_beyond" ] ||
   echo "sweep: WARNING -- a previous run is stamped $stamp_beyond, $STAMP_LEAD s or more ahead of this box's clock ($stamp_now): the clock was set back since, or was ahead then. This run is stamped $stamp and sorts before that one; check the clock, and if it is right, move that run's files and history rows out of $STATE" >&2
 # Resolve the ref to a commit ONCE, here, and pin every machine to that commit.
