@@ -9,14 +9,14 @@ type phase =
   | Backend_compile
   | Backend_link
   | Preflight
-      (** {!Context.check_launch_bindings}: the per-candidate part of a launch's pre-dispatch
+      (** [Context.check_launch_bindings]: the per-candidate part of a launch's pre-dispatch
           validation — out-of-range static bindings. It precedes [Ir.Task.run], so [classify_raw]
           never makes one fatal (gh-ocannl-564): nothing was dispatched, the failure is the caller's
           to fix and retry, and the lineage stays usable. Inside a [Launch]-tagged boundary it was
           instead unattributable, hence fatal, hence a condemned lineage for a one-line user
           mistake.
 
-          Deliberately NOT the lineage-wide part ({!Context.check_lineage_runnable}: poisoned
+          Deliberately NOT the lineage-wide part ([Context.check_lineage_runnable]: poisoned
           lineage, uninitialized inputs, unexecuted dependencies), which a search raises outside
           this region — it fails every candidate at once, so containing it would report a completed
           search that timed nothing (gh-ocannl-569). *)
@@ -202,8 +202,8 @@ exception
     dispatch) -- when it arrives bare. Inside [Base.Exn.Finally] it explains one of two failures;
     [Stdlib.Fun.Finally_raised] exposes only the cleanup's exception, so whether the body also
     failed is unknown. Either wrapper is classified as any other exception (gh-ocannl-2821);
-    {!Autotune.tune} refuses a whole search when its baseline compile, one candidate's footprint,
-    meets it. *)
+    {!Autotune_core.Make.tune} refuses a whole search when its baseline compile, one candidate's
+    footprint, meets it. *)
 
 val wait_bound_stage : string
 (** The stage of a {!Wait_bound_expired} rejection (gh-ocannl-2134). *)

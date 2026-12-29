@@ -3,7 +3,7 @@ open Sketch_families
 open Autotune_types
 open Autotune_spec
 
-(** Fission, seeding and candidate replay for {!Autotune}. *)
+(** Fission, seeding and candidate replay for {!Autotune_core}. *)
 
 val segment_preset :
   ?block_size:int ->
@@ -16,10 +16,10 @@ val segment_preset :
 (** The default preset a segment gets in the tuner's fission pipelines (gh-ocannl-1483):
     {!Ir.Schedule.default_gpu} on a GPU backend, {!Ir.Schedule.default_cpu} on a CPU one, nothing
     otherwise. [`Search] is the search's aggressive [min_parallel:1] thresholds — what
-    {!Autotune.Make.tune}'s candidates, their per-segment seeding, and the threshold of
-    {!Autotune.Make.model_default}'s per-segment substitution use (gh-ocannl-1512); [`Config] the
-    configured ones — with no [block_size] the untuned default pipeline's own presets, and what that
-    substitution ships on the segments it leaves unsketched. *)
+    {!Autotune_core.Make.tune}'s candidates, their per-segment seeding, and the threshold of
+    {!Autotune_core.Make.model_default}'s per-segment substitution use (gh-ocannl-1512); [`Config]
+    the configured ones — with no [block_size] the untuned default pipeline's own presets, and what
+    that substitution ships on the segments it leaves unsketched. *)
 
 val tuner_fission_result :
   ?arity_cuts:bool ->
@@ -99,9 +99,9 @@ val sketch_segmentation :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
-(** The segmentation the per-segment sketch candidates are enumerated ({!Autotune.Make.tune},
-    [arity_cuts] for its finer pass), modeled ({!Autotune.Make.model_default}) and explained
-    ({!Autotune.Make.model_explain}) under, all at [`Search] presets (gh-ocannl-1483,
+(** The segmentation the per-segment sketch candidates are enumerated ({!Autotune_core.Make.tune},
+    [arity_cuts] for its finer pass), modeled ({!Autotune_core.Make.model_default}) and explained
+    ({!Autotune_core.Make.model_explain}) under, all at [`Search] presets (gh-ocannl-1483,
     gh-ocannl-1512): the configured thresholds leave a below-threshold nest unannotated, and fission
     coalesces adjacent unannotated segments back into one kernel, so at [`Config] a small routine's
     sites are never cut apart. {!tuner_fission} with the zero fold ([fold_zeros], gh-ocannl-1175)
@@ -120,9 +120,9 @@ val search_seeding :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   search_seeding
-(** The seeds {!Autotune.Make.tune} proposes for a base lowering before its model pre-filter
+(** The seeds {!Autotune_core.Make.tune} proposes for a base lowering before its model pre-filter
     (gh-ocannl-1490): {!sketch_seed_params} then {!coalesced_seed_params}, on the whole routine and
-    on each keyed segment of {!sketch_segmentation} at [`Search] presets. {!Autotune.Make.tune}
+    on each keyed segment of {!sketch_segmentation} at [`Search] presets. {!Autotune_core.Make.tune}
     enumerates through this, so a driver taking the seeding census, or executing the seeds one by
     one, sees what a search seeds without running one. [census] is called on every lowering seeded,
     tagged as the [autotune_log_seeding] stream tags it (default: that stream, a no-op unless the
@@ -201,8 +201,8 @@ val seeded_single_seeds :
   seeded_plan ->
   Ir.Low_level.optimized ->
   segment_seeds list
-(** The seeded singles' menu before {!Autotune.Make.tune}'s model pre-filter (gh-ocannl-1664): the
-    keyed segments of the plan's own segmentation, cut on the base lowering as an [F_seeded]
+(** The seeded singles' menu before {!Autotune_core.Make.tune}'s model pre-filter (gh-ocannl-1664):
+    the keyed segments of the plan's own segmentation, cut on the base lowering as an [F_seeded]
     candidate cuts it -- the plan's split prelude applied whole-routine, then its recorded
     segmentation replayed -- each with the seeds {!val-search_seeding} proposes for a segment
     ({!sketch_seed_params} then {!coalesced_seed_params}); a segment with none is left out. Keys are

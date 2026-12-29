@@ -77,11 +77,11 @@ val score_footprint :
     Scored over the routine's whole in-context node set rather than a context's allocation delta, so
     the number depends only on the code and the placements — the precondition for a deterministic
     selector ([Memory_budget.fit]). It is therefore a {e model} of the peak, not a prediction of
-    {!Context.get_used_memory}: the real allocator skips nodes a prior context already holds, and
-    the driver page-rounds pool bases. Enumeration is in program order
-    ({!Ir.Low_level.layout_order}, the allocator's order too), so the greedy coloring and the bump
-    padding are reproducible across processes and across builds that create the same program's nodes
-    in another order (gh-ocannl-2051). *)
+    [Context.get_used_memory]: the real allocator skips nodes a prior context already holds, and the
+    driver page-rounds pool bases. Enumeration is in program order ({!Ir.Low_level.layout_order},
+    the allocator's order too), so the greedy coloring and the bump padding are reproducible across
+    processes and across builds that create the same program's nodes in another order
+    (gh-ocannl-2051). *)
 
 exception Prior_context_lacks of Ir.Tnode.t
 (** Raised by a backend's [link] for a node the code needs from a prior context that the linked
@@ -153,7 +153,7 @@ val finalize :
     schedule search accumulated one unfreed pool per candidate to 12 GB while the OCaml GC ran
     normally throughout, unloading code modules (which sit behind no such table) as it went.
 
-    {!Context.release} is the front-end entry point; prefer it over calling this directly. *)
+    [Context.release] is the front-end entry point; prefer it over calling this directly. *)
 
 val maybe_sink_zeros : Ir.Low_level.optimized -> Ir.Low_level.optimized
 (** With [buffer_aliasing], sink whole-node initializations toward their first use
@@ -207,7 +207,7 @@ val accepted_names : (string * backend) list
     ask {!backend_facts}. *)
 
 val advances_to_next_backend : exn -> bool
-(** The selection policy of the unset-[backend] probe, shared by {!get_backend} and {!Context.auto}:
+(** The selection policy of the unset-[backend] probe, shared by {!get_backend} and [Context.auto]:
     [true] exactly for failures that mean "this backend is not available on this machine"
     ({!Ir.Backend_intf.Backend_unavailable}). *)
 
@@ -218,7 +218,7 @@ val get_backend : ?backend_name:string -> unit -> backend
 
     When [backend_name] is omitted and the global [backend] setting is unset or empty, probes
     [Metal], [Cuda], [Hip], [Cc] in order and returns the first available backend — the same policy
-    and process-cached answer {!Context.auto} uses. Probing asks each candidate's [num_devices ()]
+    and process-cached answer [Context.auto] uses. Probing asks each candidate's [num_devices ()]
     without opening a device or creating a context: missing backends return [0] without touching any
     driver; Metal runs device enumeration ([MTLCopyAllDevices], no command queue or shared event);
     CUDA and HIP initialize the driver API and query the device count (no primary context or
@@ -226,7 +226,7 @@ val get_backend : ?backend_name:string -> unit -> backend
     a [0]-device count) advances to the next candidate; any other failure (such as a broken driver
     initialization, a device-init timeout, or an interrupt) propagates unchanged and is not cached.
     Once a probe succeeds, its answer is kept for the process so repeated calls to {!get_backend}
-    and {!Context.auto} cannot disagree and drivers are probed once. An explicit [backend_name] or a
+    and [Context.auto] cannot disagree and drivers are probed once. An explicit [backend_name] or a
     non-empty [backend] setting bypasses the probe completely; set [backend=cc] for a deterministic
     CPU run.
 

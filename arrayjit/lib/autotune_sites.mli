@@ -2,7 +2,7 @@ open Base
 open Autotune_types
 open Autotune_timing
 
-(** Dispatchability, privatization and split-reduce proposals for {!Autotune}. *)
+(** Dispatchability, privatization and split-reduce proposals for {!Autotune_core}. *)
 
 val privatize_extension :
   accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
@@ -35,7 +35,7 @@ val split_reduce_sites :
     accumulation's trip count) — gh-ocannl-541: the earlier [sr_red / sr_out] integer-division ratio
     zeroed every large-output site, and the in-detection cap then silently excluded (and, once
     gh-537 made more sites reachable, evicted) exactly the sites carrying the most serial work. The
-    candidate-volume cap now lives in {!Autotune.Make.tune} ([max_split_reduce_sites] / config
+    candidate-volume cap now lives in {!Autotune_core.Make.tune} ([max_split_reduce_sites] / config
     [autotune_split_reduce_max_sites]), which records evicted sites in the decline census.
 
     A candidate rejected {e only} because the accumulation cell's loops sit inside the reduction
@@ -63,7 +63,7 @@ val split_reduce_prelude : (sr_site * int) list -> Ir.Schedule.schedule
     names, as detection probed it), the {!Ir.Schedule.optop.Split_reduce}, then the [Swap]s hoisting
     the split's block loop above the cell loops [sr_block_hoist] names (gh-ocannl-1412). The
     schedule the search's [F_split] candidates and the untuned split
-    ({!Autotune.seeded_split_sites}) both apply. Exposed for tests. *)
+    ({!Autotune_core.seeded_split_sites}) both apply. Exposed for tests. *)
 
 val on_privatize_proposal :
   (target:Ir.Tnode.t -> over:Ir.Indexing.symbol -> (unit, Ir.Schedule_outcome.cause) Result.t)

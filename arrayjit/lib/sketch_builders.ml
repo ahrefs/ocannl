@@ -1235,8 +1235,8 @@ let family_schedule ~accum_prec ~p (opt : LL.optimized) : (Sched.schedule, Sched
    loop's fresh symbol and the coalesced code, or [None] where [Sched.Coalesce] declines -- the pair
    is not a perfect nest of two [Serial] loops, or some access does not read it as two adjacent
    plain iterators over unpadded axes. The op's own recognizer decides, as for the split. Shared by
-   the split-reduce sites ({!Autotune.split_reduce_sites}) and the contraction layout ([coalesced],
-   gh-ocannl-1279), so the two prepare one pair identically. *)
+   the split-reduce sites ({!Autotune_core.split_reduce_sites}) and the contraction layout
+   ([coalesced], gh-ocannl-1279), so the two prepare one pair identically. *)
 let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~inner :
     (Idx.symbol * LL.optimized) option =
   let op, merged = Sched.coalesce ~outer ~inner in

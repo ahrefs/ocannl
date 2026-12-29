@@ -1,9 +1,9 @@
 (** {1 Structured schedule candidates}
 
     Site recognition, composed matmul and convolution pipelines, and the refinement trees consumed
-    by {!Autotune}. Construction depends on the lowering, hardware limits and current configuration;
-    this module does not compile or time candidates. {!sketch_seed_params} combines the families
-    into the search's seed list. *)
+    by {!Autotune_core}. Construction depends on the lowering, hardware limits and current
+    configuration; this module does not compile or time candidates. {!sketch_seed_params} combines
+    the families into the search's seed list. *)
 
 (** {2 Recognizing sites and describing candidates} *)
 
@@ -266,9 +266,9 @@ val detect_matmul_canonical :
 
 val reduction_sink :
   accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) -> Ir.Low_level.optimized -> Ir.Schedule.schedule
-(** The interchange {!Autotune.seeded_default} gives a segment it does not seed (gh-ocannl-1348):
-    for each perfectly nested serial accumulation whose reduction loops (those absent from the
-    accumulator's index map) enclose a write loop, the adjacent-[Swap] chain of
+(** The interchange {!Autotune_core.Make.seeded_default} gives a segment it does not seed
+    (gh-ocannl-1348): for each perfectly nested serial accumulation whose reduction loops (those
+    absent from the accumulator's index map) enclose a write loop, the adjacent-[Swap] chain of
     {!detect_matmul_canonical}'s contraction sink, taking the reduction loops below the write loops
     in their original relative order, so the default preset maps the write loops and code generation
     keeps the accumulator in a register instead of reading and writing device memory every step.
@@ -621,7 +621,7 @@ val sketch_family_tree :
     is judged on the site's own shape, so the family choice is a decision with a witness: the other
     child is refuted with {!no_matmul_site_witness} or {!no_conv_site_witness}, or with the
     matmul-precedence witness should both detectors claim the site. {!sketch_seed_params} is its
-    leaves, and {!Autotune.model_family_search} walks it. *)
+    leaves, and {!Autotune_core.model_family_search} walks it. *)
 
 val no_matmul_site_witness : string
 (** The combined view's refutation of the matmul family on a lowering with no matmul site. *)
@@ -660,13 +660,13 @@ val sketch_seed_params :
     Seeding refusals are decided before a candidate exists, so the decline report and
     [schedule_log_declines] (render and compile declines) cannot hold them. The census reads them
     off the judgment the seeds come from; config [autotune_log_seeding] prints it for every lowering
-    {!Autotune.tune} and {!Autotune.model_default} seed, and one line per segment of the plan the
-    untuned seeded default chooses.
+    {!Autotune_core.Make.tune} and {!Autotune_core.Make.model_default} seed, and one line per
+    segment of the plan the untuned seeded default chooses.
 
     The census is the families' seeding. A driver's own filters and lifts after it are not seeding
-    gates and are not in it: {!Autotune.tune}'s keep-fraction model pre-filter, and
-    {!Autotune.model_default}'s numerics restriction on CUDA/HIP and its geometry-lattice lift
-    (which re-proposes branches the head line counts in [excluded=N]). *)
+    gates and are not in it: {!Autotune_core.Make.tune}'s keep-fraction model pre-filter, and
+    {!Autotune_core.Make.model_default}'s numerics restriction on CUDA/HIP and its geometry-lattice
+    lift (which re-proposes branches the head line counts in [excluded=N]). *)
 
 type family_seeding =
   | Seeding_matmul of {
@@ -716,7 +716,7 @@ type seeding_census = {
   sc_seeds : sketch_params list;  (** Exactly {!sketch_seed_params}' list. *)
   sc_coalesced : coalesced_verdict list option;
       (** The coalesced branch's verdicts, when the census was asked for them ([~coalesced:true], as
-          {!Autotune.tune}'s seeding enumerates that branch beside the families). *)
+          {!Autotune_core.Make.tune}'s seeding enumerates that branch beside the families). *)
 }
 (** What seeding makes of one lowering, refusals included: the evidence a decline report cannot
     hold, since a refused seed never becomes a candidate. *)
@@ -743,9 +743,9 @@ val seeding_census_lines : where:string -> seeding_census -> string list
     count and the leaves' distinct geometries, gh-ocannl-1459), and the lowering's conv nests.
     Before the coalesced lines, one line per distinct pad reason among the seeds, with its seed
     count: the roles {!seeding_seed_pads} names (gh-ocannl-1736). On the same prefix,
-    [autotune_log_seeding] also reports [gate] and [plan] when {!Autotune.val-seeded_plan} derives a
-    plan or retains the configured preset, and [preset-digest] when {!Autotune.tune} resolves the
-    configured preset's timing identity (gh-ocannl-2335). *)
+    [autotune_log_seeding] also reports [gate] and [plan] when {!Autotune_core.val-seeded_plan}
+    derives a plan or retains the configured preset, and [preset-digest] when
+    {!Autotune_core.Make.tune} resolves the configured preset's timing identity (gh-ocannl-2335). *)
 
 (** gh-ocannl-1736: a GEMM role a GPU tensorized seed pads. A row or column pad masks the
     accumulator's fragment transfers; a reduction pad masks nothing ([Tensorize] discharges its
@@ -808,18 +808,18 @@ val coalesced_seed_params :
   limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   sketch_params list
-(** The coalesced tuner branch, which {!Autotune.tune} seeds beside {!sketch_seed_params}'s
-    candidates, whole-routine and per fission segment: per layout (columns, then contraction), the
-    matmul family's GPU leaves enumerated over the code {!coalesce_prefix} produces — every
-    refutation judged on the coalesced site — each stamped [sk_coalesce = Some layout]. Which leaves
-    follows from what the layout flattens: the columns layout flattens the accumulator, so it keeps
-    the unfused scalar-blocktile leaves; the contraction layout flattens only the operands, which
-    every pipeline it seeds stages first, so it admits the scalar and the STAGED tensorized leaves
-    and both their [Fuse_epilogue] twins (gh-ocannl-1459; its mma menu has no unstaged geometry,
-    whose in-place flattened reads [Tensorize] declines). Empty off GPU and where no prefix applies.
-    [site], if supplied, must be the match on the argument itself (no interchange prefix). Its
-    winners persist as ordinary saved schedules whose leading {!Ir.Schedule.optop.Coalesce} ops name
-    their loops structurally. *)
+(** The coalesced tuner branch, which {!Autotune_core.Make.tune} seeds beside
+    {!sketch_seed_params}'s candidates, whole-routine and per fission segment: per layout (columns,
+    then contraction), the matmul family's GPU leaves enumerated over the code {!coalesce_prefix}
+    produces — every refutation judged on the coalesced site — each stamped
+    [sk_coalesce = Some layout]. Which leaves follows from what the layout flattens: the columns
+    layout flattens the accumulator, so it keeps the unfused scalar-blocktile leaves; the
+    contraction layout flattens only the operands, which every pipeline it seeds stages first, so it
+    admits the scalar and the STAGED tensorized leaves and both their [Fuse_epilogue] twins
+    (gh-ocannl-1459; its mma menu has no unstaged geometry, whose in-place flattened reads
+    [Tensorize] declines). Empty off GPU and where no prefix applies. [site], if supplied, must be
+    the match on the argument itself (no interchange prefix). Its winners persist as ordinary saved
+    schedules whose leading {!Ir.Schedule.optop.Coalesce} ops name their loops structurally. *)
 
 val geometry_lattice_witness : string
 (** The exclusion witness marking the tile-size lattice branches beyond the curated geometry menus
@@ -866,8 +866,8 @@ val lift_geometry_lattice :
   (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree
 (** Lift every {!Geometry_lattice} exclusion via {!Ir.Schedule_space.lift_where}, preserving the
     laziness of everything else; lifted branches remain subject to legality (the box refutations),
-    and other exclusions stay excluded. {!Autotune.model_default}'s family search applies this under
-    config [model_default_geometry_lattice]. Exposed for tests. *)
+    and other exclusions stay excluded. {!Autotune_core.Make.model_default}'s family search applies
+    this under config [model_default_geometry_lattice]. Exposed for tests. *)
 
 val cpu_pack_grid_outermost : sk_grid:bool -> sk_hoist:bool -> sk_pack_rest:bool -> bool
 (** Whether the CPU packed composition keeps its row-block loop outermost — above the
@@ -1015,7 +1015,7 @@ val with_sketch_builder_fault :
 val matmul_mma_scope : matmul_site -> bk:int -> Ir.Device_description.mma_emission_scope
 (** The accumulator lifetime of a matmul candidate: enclosing contraction loops and, for [bk > 0],
     the staged reduction blocks determine whether it spans multiple statements. Used by
-    {!Autotune}'s placement enablement analysis. *)
+    {!Autotune_core}'s placement enablement analysis. *)
 
 val coalesce_reduction_pair :
   ?static_indices:Ir.Indexing.static_symbol list ->

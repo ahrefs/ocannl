@@ -98,5 +98,5 @@ val host_capabilities : unit -> (string * string) list
     include tree ([hip_include]), the complete rocWMMA header tree tile-MMA support requires
     ([rocwmma_include]) -- each in [Utils.capability_dir]'s form, so a tree repointed, appearing, or
     upgraded in place moves it -- the hiprtc library's version, and the loaded amdgpu module's
-    version and source checksum wherever sysfs exposes them. {!Context.host_capabilities} collects
+    version and source checksum wherever sysfs exposes them. [Context.host_capabilities] collects
     it. *)

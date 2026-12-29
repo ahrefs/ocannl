@@ -4,9 +4,9 @@ module Tn = Tnode
 (** {2 The launch-geometry predicate (gh-ocannl-709)}
 
     Contract in hardware_gate.mli ([launch_geometry_excess]). Before it the pre-driver gate and
-    autotune's seeding pre-filter ({!Autotune.Sketch_families}) encoded the caps independently: the
-    gate covered five dimensions and the seeder pre-filtered exactly one of them, so a search could
-    only learn the other four one wasted compile at a time. *)
+    autotune's seeding pre-filter ({!Autotune_core.Sketch_families}) encoded the caps independently:
+    the gate covered five dimensions and the seeder pre-filtered exactly one of them, so a search
+    could only learn the other four one wasted compile at a time. *)
 
 type launch_geometry = {
   lg_grid_x : int option;

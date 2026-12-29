@@ -134,7 +134,7 @@ type comp = {
   placement_requests : (Tnode.t * Tnode.request) list;
       (** Per-computation placement and observation requests carried from frontend construction to
           compilation (ahrefs/ocannl#1000 Slice 9). Normalized by node identity through
-          {!Tnode.Request_map}. *)
+          {!Ir.Tnode.Request_map}. *)
   seed_proposals : (Tnode.t * Tnode.seed_proposal * Tnode.provenance) list;
       (** Test-only current-compile placement seeds (ahrefs/ocannl#1000 §3.5), attached via
           {!For_tests.with_seed_proposals}. *)
@@ -175,7 +175,7 @@ val persisting : Tnode.t list -> comp -> comp
 
 val with_requests : (Tnode.t * Tnode.request) list -> comp -> comp
 (** [with_requests reqs c] attaches [reqs] to [c]'s {!field-placement_requests}, normalizing through
-    {!Tnode.Request_map} (idempotent duplicates, order-independent [Footprint]-over-[Inline] on
+    {!Ir.Tnode.Request_map} (idempotent duplicates, order-independent [Footprint]-over-[Inline] on
     simultaneous soft preferences, and [Utils.User_error] on [Materialize] with [Require_virtual] on
     the same node). *)
 
@@ -203,14 +203,14 @@ val context_candidates : t -> Tnode.t_set
 (** The nodes a routine of the code can need a context buffer for: every node its leaves write, read
     or fetch, a slice view's parent included. A superset, decided from the code alone: which of them
     a context holds is a question for the routine's sealed placements
-    ({!Tnode.Placements.in_context}), asked by the compile. *)
+    ({!Ir.Tnode.Placements.in_context}), asked by the compile. *)
 
 val guess_materialized : t -> Tnode.t_set
 (** The materialization guess: nodes written and not read elsewhere in a sequence, plus every
     [Fetch.Slice]'s view. A [Fetch.Slice]'s parent is treated as a read, never added unconditionally
     as a materialized output: confirmed alias views obtain parent storage through
-    {!Tnode.Placements.propose_alias} during slice resolution, while copy-fallback slices keep the
-    parent virtual when it is not otherwise materialized (ahrefs/ocannl#1000 Slice 9). This
+    {!Ir.Tnode.Placements.propose_alias} during slice resolution, while copy-fallback slices keep
+    the parent virtual when it is not otherwise materialized (ahrefs/ocannl#1000 Slice 9). This
     preserves the historical recursive [Seq] subtraction, not a source-value dependency analysis:
     use {!collect_value_reads} for dependencies and {!collect_mentioned} for every node named by the
     code. *)
@@ -277,7 +277,7 @@ val forward_recomputed : comp -> Set.M(Tnode).t
     from a read-modify-write, a running statistic, which builds on whatever it found. Order counts:
     a read after a reset uses the new value, and a read of the old value that the node's own result
     does not reach (a delay line, [y =: s; s =: x]) does not save it. Takes the operators at their
-    word: an operand {!Ops.val-binop_conditionality} leaves unevaluated is no use of a value, and
+    word: an operand {!Ir.Ops.val-binop_conditionality} leaves unevaluated is no use of a value, and
     assignments are not simplified, so [s =: s *. 0] does use [s]. Every write counts as covering
     its node, as whether a projection does cannot be asked before shapes settle.
 
@@ -338,7 +338,7 @@ val to_low_level :
 val to_low_level_doc : ?placements:Tnode.Placements.open_ -> t -> PPrint.document
 (** Renders the same raw lowering as {!to_low_level}. During rendering, no code names are
     registered, and ephemeral loop symbols allocated for display lowering are discarded via
-    {!Indexing.discarding_symbols} after lazy shapes and projections are forced. Forces shapes
+    {!Ir.Indexing.discarding_symbols} after lazy shapes and projections are forced. Forces shapes
     (projections and dims) and any storage precisions lowering itself reads (such as operand
     precisions for ops, neutral initializations, and vector unops). *)
 
@@ -377,7 +377,7 @@ val lower :
   t ->
   Low_level.optimized
 (** Resolves slices and calls {!lower_resolved}. [blends_value_selects] is whether the backend
-    charges the union of a speculable select's arms, passed on to {!Low_level.optimize}
+    charges the union of a speculable select's arms, passed on to {!Ir.Low_level.optimize}
     (gh-ocannl-1775), and [accum_prec] its accumulator-residency resolver (gh-ocannl-2444);
     [Comp_lowering.lower_assignments] always states both. *)
 

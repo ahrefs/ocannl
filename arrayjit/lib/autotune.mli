@@ -3,7 +3,7 @@ open Base
 
     tinygrad-style beam search over {!Ir.Schedule} transforms, timed on the real device
     (docs/design/schedule-ir-optops.md; the search-harness half of the OptOps port). {!Make.tune} is
-    a drop-in replacement for {!Context.compile}: it compiles candidate schedules through the
+    a drop-in replacement for [Context.compile]: it compiles candidate schedules through the
     [?lowered_transform] seam, times each on the context's device, and returns the routine of the
     fastest one. Every candidate (and the winner replay) derives from the {e one} base lowering
     captured at the start — each candidate compile's own fresh lowering is ignored, because timing
@@ -550,7 +550,7 @@ val default_seed_label : facts:Ir.Backend_intf.backend_facts -> string option
     The autotuner reaches an execution context only through a {!Driver}: everything above this point
     is driver-independent, and {!Make} is the part of the autotuner that compiles, runs and times.
     The top-level [tune], [time_routine], [model_default] and their siblings are [Make]'s
-    instantiation over {!Context}. Types {!Make} declares are generative per instantiation; types,
+    instantiation over [Context]. Types {!Make} declares are generative per instantiation; types,
     exceptions and process-wide state declared above (reports, outcomes, {!Concurrent_search}, the
     {!Seam} hooks) are shared by every instantiation. *)
 
@@ -566,10 +566,10 @@ module Make (D : Driver) : sig
     Ir.Indexing.unit_bindings ->
     placement_surface
   (** Read and rank the decision surface from [ctx] (analyze-only — two hermetic lowerings via
-      {!Context.lowered_for_decisions}, sharing the gh-560 analysis cache; no backend codegen, no
+      [Context.lowered_for_decisions], sharing the gh-560 analysis cache; no backend codegen, no
       effect on [ctx]). [name] names the computation for those lowerings exactly as
-      {!Context.compile}'s does, and is what makes this work for a comp carrying no
-      {!Ir.Assignments.Block_comment} (gh-ocannl-669). [ordering] defaults from config
+      [Context.compile]'s does, and is what makes this work for a comp carrying no
+      [Assignments.Block_comment] (gh-ocannl-669). [ordering] defaults from config
       [tune_flip_ordering] ([profitable]). [evidence] is the completed searches [`Profitable] weighs
       the enablement prior against ({!family_profit_of_reports}, reported as [ps_profit]):
       [Train.tune_placements]' flip refinement passes the placement A/B arms' reports, while
@@ -588,8 +588,8 @@ module Make (D : Driver) : sig
     D.program ->
     Ir.Indexing.unit_bindings ->
     D.ctx * D.routine
-  (** {!Context.compile_outcome} with advisory provenance and the given [lowered_transform], falling
-      back to a plain {!Context.compile} — the ordinary default pipeline — for a classified compiler
+  (** [Context.compile_outcome] with advisory provenance and the given [lowered_transform], falling
+      back to a plain [Context.compile] — the ordinary default pipeline — for a classified compiler
       rejection, including validation in backend codegen. Fatal failures propagate without retrying.
       [on_fallback] is called with the public rendering of the cause when fallback fires.
       [fallback_if] (default: always) is consulted first, for transforms that may themselves have
@@ -599,7 +599,7 @@ module Make (D : Driver) : sig
       failure of the fallback compile itself — so a caller with a fallback of its own acts on a
       classified rejection alone, never on a fatal failure (gh-ocannl-1390). For advisory transforms
       only: a failure of the default pipeline itself propagates. [name] names the routine, exactly
-      as {!Context.compile}'s does, and reaches the fallback compile too. See {!model_default}
+      as [Context.compile]'s does, and reaches the fallback compile too. See {!model_default}
       (gh-ocannl-519). Exposed for tests. *)
 
   val model_default :
@@ -609,7 +609,7 @@ module Make (D : Driver) : sig
     D.program ->
     Ir.Indexing.unit_bindings ->
     D.ctx * D.routine
-  (** A drop-in for {!Context.compile} that raises the untuned floor (gh-ocannl-491 task 3): inside
+  (** A drop-in for [Context.compile] that raises the untuned floor (gh-ocannl-491 task 3): inside
       the compile's own transform seam, the untuned default pipeline and the sketch families
       (whole-routine, and per-fission-segment substitutions where the search's segmentation splits
       the routine, their unsketched segments on the configured presets, gh-ocannl-1512) are scored
@@ -642,14 +642,14 @@ module Make (D : Driver) : sig
       [model_default_tensorize] controls admission of the tensorized leaves (gh-ocannl-1663), and
       [reproducible] pins it off. Fatal failures propagate without retrying. Once the compile is on
       that pipeline there is nothing left to fall back to, so its failures propagate as they would
-      from {!Context.compile}, without a duplicate attempt. Unlike {!tune}, nothing is executed and
+      from [Context.compile], without a duplicate attempt. Unlike {!tune}, nothing is executed and
       no cache is involved — results depend only on the computation, backend, and envelope
       constants.
 
-      Being a drop-in for {!Context.compile} includes its [name] (gh-ocannl-669): it names the
+      Being a drop-in for [Context.compile] includes its [name] (gh-ocannl-669): it names the
       routine and every artifact of this compile — the model pick's, the fallback's, and the
       hermetic lowerings of the placement search alike — and, as there, a comp carrying no
-      {!Ir.Assignments.Block_comment} requires it. *)
+      [Assignments.Block_comment] requires it. *)
 
   val seeded_transform :
     ?min_reduction:int ->
@@ -661,7 +661,7 @@ module Make (D : Driver) : sig
     Ir.Indexing.unit_bindings ->
     Ir.Backend_intf.lowered_transform option
   (** The [lowered_transform] {!seeded_default} compiles through, for a caller that drives
-      {!Context.compile_outcome} itself (a benchmark keeping its own failure classification): [None]
+      [Context.compile_outcome] itself (a benchmark keeping its own failure classification): [None]
       where {!seeded_default} would compile the plain default (another backend, automatic scheduling
       inactive, fission off, a threshold of 0 with the reduction sink off). The transform calls
       [on_choice] with what it seeded and sank, and falls back to the default segments itself when
@@ -691,7 +691,7 @@ module Make (D : Driver) : sig
     D.program ->
     Ir.Indexing.unit_bindings ->
     D.ctx * D.routine
-  (** A drop-in for {!Context.compile} that gives the untuned GPU default operand reuse on its large
+  (** A drop-in for [Context.compile] that gives the untuned GPU default operand reuse on its large
       contractions (gh-ocannl-1324), without timing candidates: the default pipeline's own fission
       segmentation, with each segment {!seeded_params} admits scheduled by that sketch instead of
       the default preset. The default segmentation is compared with the finer [arity_cuts] one
@@ -751,8 +751,8 @@ module Make (D : Driver) : sig
     model_choice
   (** {!model_default}'s choice for one computation, decided and not compiled (gh-ocannl-1780): the
       same selection -- the placement pre-search where configured, then the in-compile selection run
-      on {!Context.lowered_for_decisions}' hermetic lowering under the placements it picked,
-      prepared as the compile prepares its own ({!Context.lowered_transform_input}) -- reported as
+      on [Context.lowered_for_decisions]' hermetic lowering under the placements it picked, prepared
+      as the compile prepares its own ([Context.lowered_transform_input]) -- reported as
       {!model_default} reports it before its compile. What it cannot see is the compile-level
       fallback, which only a backend compile triggers: where {!model_default}'s compile of the pick
       fails, it reports ["default"] and this reports the pick. The context is untouched. [target]
@@ -770,13 +770,13 @@ module Make (D : Driver) : sig
   (** What {!model_default} sees of the candidates it ranks for one computation, without choosing or
       compiling (gh-ocannl-1254, the interface gh-ocannl-1269 reads): the whole-routine candidates
       and, per segment, the per-segment ones (gh-ocannl-1438), each with whether the numerics
-      restriction admits it. The lowering is {!Context.lowered_for_decisions}', prepared as the
-      compile prepares its own ({!Context.lowered_transform_input}), so the context is untouched.
-      The placement pre-search is not listed. Candidates whose scheduled form fails to apply or
-      validate are omitted, as {!model_default} excludes them; a segment whose preset has no score
-      is listed with its unscored entries, where {!model_default} skips it. Where {!model_default}
-      ranks nothing — no envelope constants, or the default annotator off — [x_routine] is the
-      default pipeline alone and [x_segments] is empty.
+      restriction admits it. The lowering is [Context.lowered_for_decisions]', prepared as the
+      compile prepares its own ([Context.lowered_transform_input]), so the context is untouched. The
+      placement pre-search is not listed. Candidates whose scheduled form fails to apply or validate
+      are omitted, as {!model_default} excludes them; a segment whose preset has no score is listed
+      with its unscored entries, where {!model_default} skips it. Where {!model_default} ranks
+      nothing — no envelope constants, or the default annotator off — [x_routine] is the default
+      pipeline alone and [x_segments] is empty.
 
       [~coalesced:true] (default [false]) appends to [x_routine] the whole-routine leaves of the
       coalesced tuner branch ({!coalesced_seed_params}), so the score's ranking of them can be
@@ -943,12 +943,12 @@ module Make (D : Driver) : sig
 
   val tune :
     ?name:string ->
-    (* Names the computation, exactly as {!Context.compile}'s [name] names its single routine
+    (* Names the computation, exactly as [Context.compile]'s [name] names its single routine
        (gh-ocannl-669): every compile of this search -- each candidate, the baseline, the cache
        replay, the winner, the untuned fallbacks, the [autotune_log] control -- is named alike, and
        so is the [routine] column of the calibration rows this search emits. Required, as there, for
-       a comp carrying no {!Ir.Assignments.Block_comment}; omitted, the name is derived per compile
-       via {!Ir.Assignments.get_name_exn}. *)
+       a comp carrying no [Assignments.Block_comment]; omitted, the name is derived per compile via
+       [Assignments.get_name_exn]. *)
     ?search:bool ->
     (* Whether to search at all; default from config [autotune_search] (true). With [false]
        (gh-ocannl-559: the [reproducible] profile) a committed cache entry still replays -- a pinned
@@ -1037,33 +1037,32 @@ module Make (D : Driver) : sig
     D.program ->
     Ir.Indexing.unit_bindings ->
     D.ctx * D.routine
-  (** Like {!Context.compile}, but returns the empirically fastest of the searched schedule
+  (** Like [Context.compile], but returns the empirically fastest of the searched schedule
       candidates. The returned context/routine come from an ordinary sibling compile of [ctx], so
       execution-dependency tracking behaves as if the winning compile were the only one. Raises like
-      {!Context.run} would (e.g. uninitialized inputs) — tune in the same state you would run in.
+      [Context.run] would (e.g. uninitialized inputs) — tune in the same state you would run in.
 
-      "Like {!Context.compile}" includes its [name] (gh-ocannl-669) — without which a comp that
-      carries no {!Ir.Assignments.Block_comment} but that {!Context.compile} can name (as
-      [Parallel]'s collective routines are named) could be compiled but not tuned. The schedule
-      cache deliberately does not see it: a cache key is [Ir.Schedule_cache.cache_key] over the
-      canonical lowering, the backend, the numerics and codegen tags, and the worker pool — and the
-      name reaches only codegen's artifact and kernel naming, never the lowering. Two identical
+      "Like [Context.compile]" includes its [name] (gh-ocannl-669) — without which a comp that
+      carries no [Assignments.Block_comment] but that [Context.compile] can name (as [Parallel]'s
+      collective routines are named) could be compiled but not tuned. The schedule cache
+      deliberately does not see it: a cache key is [Ir.Schedule_cache.cache_key] over the canonical
+      lowering, the backend, the numerics and codegen tags, and the worker pool — and the name
+      reaches only codegen's artifact and kernel naming, never the lowering. Two identical
       computations under different names therefore share one tuned entry, which is what the cache is
       for; naming a routine neither invalidates a crown nor mints a private one.
 
-      Memory (gh-ocannl-550, gh-ocannl-1326): every candidate this searches is {!Context.release}d
-      as soon as its timing window is over — the incumbents the beam ranks included, which are kept
-      as descriptions (saved schedules), not artifacts — so at most one candidate's {e working}
-      pools are live at a time, and a step that uses over half the device can be tuned. The winner
-      is then compiled from [ctx] out of its saved schedule, the one compile this costs over keeping
-      it, and the returned routine is the only artifact left when [tune] returns. The bound holds
-      across contained failures and across dedups — a deduplicated candidate has still paid for a
-      compile and a link. A cache replay is not co-resident with a baseline either: since
-      gh-ocannl-1666 the base compile only lowers, and the baseline is compiled by the search that
-      times it.
+      Memory (gh-ocannl-550, gh-ocannl-1326): every candidate this searches is [Context.release]d as
+      soon as its timing window is over — the incumbents the beam ranks included, which are kept as
+      descriptions (saved schedules), not artifacts — so at most one candidate's {e working} pools
+      are live at a time, and a step that uses over half the device can be tuned. The winner is then
+      compiled from [ctx] out of its saved schedule, the one compile this costs over keeping it, and
+      the returned routine is the only artifact left when [tune] returns. The bound holds across
+      contained failures and across dedups — a deduplicated candidate has still paid for a compile
+      and a link. A cache replay is not co-resident with a baseline either: since gh-ocannl-1666 the
+      base compile only lowers, and the baseline is compiled by the search that times it.
 
       A device that refuses what every schedule of the base lowering must allocate — the floor of
-      {!Context.probe_link_floor} (gh-ocannl-1554) — has answered for every candidate, a replay and
+      [Context.probe_link_floor] (gh-ocannl-1554) — has answered for every candidate, a replay and
       the untuned fallback: the call reports {!Pre_search_failure} at [Backend_link] with
       [baseline_declined] and one device-memory decline as the baseline's account, and raises,
       instead of declining every candidate in turn. The floor is asked before the cache is consulted
@@ -1077,7 +1076,7 @@ module Make (D : Driver) : sig
       contiguous-block or fragmentation limit. A device that admits the floor answers nothing about
       any candidate, which is declined on its own at link.
 
-      The bound is on working pools, and that qualifier is load-bearing: {!Context.release} cannot
+      The bound is on working pools, and that qualifier is load-bearing: [Context.release] cannot
       free per-device constants, and a hoisted [Stage] candidate mints a fresh packed constant per
       application. A search that seeds those (the CPU [hoist] sketches) therefore still grows one
       constant pool per such candidate — measured on [cc] at 1 -> 109 constant pools over 181
@@ -1169,7 +1168,7 @@ module Make (D : Driver) : sig
       entry's replay. A cache hit compiles that replay once (gh-ocannl-1440): the replay that tells
       a stale entry from a sound one, and supplies the report's emission census, is released but its
       compiled code is kept, and {!compile_deferred} links it again on [ctx]
-      ({!Context.link_outcome}) -- a link, not a compile. A searched winner is still compiled again
+      ([Context.link_outcome]) -- a link, not a compile. A searched winner is still compiled again
       from its saved form, since its candidate was compiled in the search lineage.
 
       [call_budget] (gh-ocannl-1440) is this search's share of an enclosing call's wall-clock

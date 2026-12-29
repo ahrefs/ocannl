@@ -1,11 +1,11 @@
 open Autotune_types
 
-(** Analytic scoring and reporting for the tuner. {!Autotune} includes this module. *)
+(** Analytic scoring and reporting for the tuner. {!Autotune_core} includes this module. *)
 
 val envelope_legs :
   limits:Ir.Backend_intf.hardware_limits ->
   (float * [ `Config | `Backend ]) option * (float * [ `Config | `Backend ]) option
-(** The envelope constants {!Autotune.model_score} scores against —
+(** The envelope constants {!Autotune_core.model_score} scores against —
     [(peak_flops, peak_memory_bandwidth)], FLOP/s and bytes/s — each with where it came from:
     [`Config] for a [model_peak_flops] / [model_peak_memory_bandwidth] override, [`Backend] for
     [limits]' advisory class constant. [None] for a leg neither provides (the C backends carry no
@@ -22,9 +22,9 @@ val mma_peak_leg :
     [model_peak_mma_<fmt>] config override, then [limits]' per-format advisory constant (checked
     against [accum_prec] when the constant is [F32_accum_only]), then — when
     {!Ir.Backend_intf.hardware_limits.mma_uses_scalar_peak} is [true] — the scalar {!envelope_legs}
-    compute leg. Reporting-only: never consulted by {!Autotune.model_score},
-    {!Autotune.Make.model_default}, {!Autotune.Make.seeded_default}, or {!Autotune.Make.tune}
-    ([test/operations/limits_field_classes] enforces this). *)
+    compute leg. Reporting-only: never consulted by {!Autotune_core.model_score},
+    {!Autotune_core.Make.model_default}, {!Autotune_core.Make.seeded_default}, or
+    {!Autotune_core.Make.tune} ([test/operations/limits_field_classes] enforces this). *)
 
 val ranking_config_refusal : unit -> string option
 (** Why a ranking-score setting is malformed -- the first of the [model_*] overrides registered at
@@ -55,7 +55,8 @@ val ranking_capacity : limits:Ir.Backend_intf.hardware_limits -> int option * in
     ({!Ir.Cost_model.ranking_seconds_of}, gh-ocannl-1253) uses: config [model_cache_capacity]
     ([none] turns the capacity off) over the backend's advisory [cache_capacity_bytes], and its
     [max_resident_threads]. Both are [Untimed] readings of the device description: only the untimed
-    choosers and the calibration tools call this, never anything {!Autotune.Make.tune} reaches. *)
+    choosers and the calibration tools call this, never anything {!Autotune_core.Make.tune} reaches.
+*)
 
 val ranking_cache_bandwidth : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's within-capacity tier, in bytes/s: config [model_cache_bandwidth] ([none]
@@ -130,10 +131,10 @@ val ranking_ms :
   Ir.Low_level.optimized list ->
   (float * float) option
 (** [(rank, bound)] in milliseconds for scheduled kernels run in sequence: the ranking score
-    {!Autotune.Make.model_default} minimizes and {!Autotune.model_score}'s roofline lower bound,
-    under {!envelope_legs}' constants and {!ranking_capacity}, pricing at the matrix units' rate
-    only the tile-MMA work [capabilities]' hook accepts (none without them, gh-ocannl-1442). [None]
-    without model coverage. For reports ([benchmarks/runners/ocannl/bench_wgrad.ml],
+    {!Autotune_core.Make.model_default} minimizes and {!Autotune_core.model_score}'s roofline lower
+    bound, under {!envelope_legs}' constants and {!ranking_capacity}, pricing at the matrix units'
+    rate only the tile-MMA work [capabilities]' hook accepts (none without them, gh-ocannl-1442).
+    [None] without model coverage. For reports ([benchmarks/runners/ocannl/bench_wgrad.ml],
     [tools/calibrate_cache_capacity.exe]): a ranking score, not a runtime prediction. *)
 
 val ranking_legs_ms :

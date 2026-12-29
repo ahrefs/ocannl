@@ -10,15 +10,15 @@ open Autotune_types
     launch count to a wall time, so {!calibrate_and_time_with_retry_observer} drives the whole
     policy on an injected clock.
 
-    {!Autotune} includes this module, and callers use that spelling. The module names no lowered
-    code or schedule: the search that chooses what to time is [autotune.ml]'s. *)
+    {!Autotune_core} includes this module, and callers use that spelling. The module names no
+    lowered code or schedule: the search that chooses what to time is [autotune.ml]'s. *)
 
 (** {2 Progress lines (gh-ocannl-1061)}
 
     A search's cost record, for a search that may be killed before it reports: with config
     [autotune_progress=true] (default [false]), or for one call its [~progress:true],
-    {!Autotune.Make.tune} and [Train.tune_placements] write single lines to stderr, each flushed as
-    it is written, of the form
+    {!Autotune_core.Make.tune} and [Train.tune_placements] write single lines to stderr, each
+    flushed as it is written, of the form
 
     {v autotune-progress: wall_s=<s> event=<event> <key>=<value> ... v}
 
@@ -26,13 +26,13 @@ open Autotune_types
     OCaml-quoted ([%S]), so a line splits on spaces outside quotes, and a time that was never
     measured prints as [none]. The events, with the keys each carries beyond [wall_s] and [event]:
 
-    - [search_start] ({!Autotune.Make.tune}): [routine], [elapsed_s], [backend], [device], [search],
-      [beam], [rounds], [budget_s], and [call_budget_s] and [call_share_s] (gh-ocannl-1440; [none]
-      outside a budgeted [Train.tune_placements] call).
-    - [phase] ({!Autotune.Make.tune}, one per phase with a known size): [routine], [elapsed_s],
+    - [search_start] ({!Autotune_core.Make.tune}): [routine], [elapsed_s], [backend], [device],
+      [search], [beam], [rounds], [budget_s], and [call_budget_s] and [call_share_s]
+      (gh-ocannl-1440; [none] outside a budgeted [Train.tune_placements] call).
+    - [phase] ({!Autotune_core.Make.tune}, one per phase with a known size): [routine], [elapsed_s],
       [phase] ([seeds] or [round<k>]), [candidates] (the phase's total), [timed], [attempts],
       [compile_s], [timing_s], [best_ms], [best].
-    - [candidate] ({!Autotune.Make.tune}, as EVERY candidate attempt starts): [routine],
+    - [candidate] ({!Autotune_core.Make.tune}, as EVERY candidate attempt starts): [routine],
       [elapsed_s], [phase] ([seeds], [staffed] (gh-ocannl-1138's staffed sweep, config
       [autotune_staffed_singles]), [recombine], [playoff] or [round<k>]), [tried=<k>/<total>] (the
       ordinal of the attempt starting within its phase; [?] when the phase's total is not known up
@@ -41,23 +41,23 @@ open Autotune_types
       killed inside a candidate is therefore inside the one its last [candidate] line names. The
       rate is bounded by the attempts themselves, not by a clock: a time bound would leave a window
       in which the candidate being worked on is unnamed.
-    - [compiled] ({!Autotune.Make.tune}, as every compile it makes RETURNS, gh-ocannl-1314; see
+    - [compiled] ({!Autotune_core.Make.tune}, as every compile it makes RETURNS, gh-ocannl-1314; see
       {!compile_record}): [routine], [stage], [attempt], [verdict], [took_s] (this compile's wall),
       [lower_s], [floor_s], [transform_s], [codegen_s], [device_s] ([none] where the backend
       compiles at link), [link_s], [kernels], [kernels_compiled] and [kernels_reused]
       (gh-ocannl-1667). A candidate's [compiled] line follows its [candidate] line; a compile killed
       before returning writes none, so the stream's last [candidate] or [stage] line still names it.
-    - [stage] ({!Autotune.Make.tune}): [routine], [elapsed_s], [stage], [attempts], [compile_s],
-      [timing_s], written BEFORE each step outside the candidates that can block for long:
-      [base_compile], [cache_replay], [baseline_timing], [seed_enumeration] (the lowerings the seeds
-      are derived from), [winner_compile], [untuned_default_compile], [untuned_control] (under
-      [autotune_log] or a [?log] only), and from {!Autotune.Make.compile_deferred} of a cache hit
-      [cache_replay_relink] (gh-ocannl-1440). From [Train.tune_placements], [stage] alone:
+    - [stage] ({!Autotune_core.Make.tune}): [routine], [elapsed_s], [stage], [attempts],
+      [compile_s], [timing_s], written BEFORE each step outside the candidates that can block for
+      long: [base_compile], [cache_replay], [baseline_timing], [seed_enumeration] (the lowerings the
+      seeds are derived from), [winner_compile], [untuned_default_compile], [untuned_control] (under
+      [autotune_log] or a [?log] only), and from {!Autotune_core.Make.compile_deferred} of a cache
+      hit [cache_replay_relink] (gh-ocannl-1440). From [Train.tune_placements], [stage] alone:
       [placement_store] (the decision problem's lowering and replay check) and [flip_surface].
       Together with [candidate] and [arm_start] this is the rule the stream keeps: every step that
       can block is named by a line written before it, so a killed search is inside the step its last
       line names.
-    - [search_done] ({!Autotune.Make.tune}, exactly once per call, with its report): [routine],
+    - [search_done] ({!Autotune_core.Make.tune}, exactly once per call, with its report): [routine],
       [elapsed_s], [outcome] ({!outcome_name}), [timed], [contended], [timings_retried],
       [unbatched], [unreadable] ([timings_unreadable]), [dispersed] ([timings_dispersed]),
       [hopeless] ([timings_hopeless]), [retimed] ([timings_retimed]), [failed], [rounds],
@@ -68,7 +68,7 @@ open Autotune_types
       [working_bytes], [device_free] and [device_total] (gh-ocannl-1424). The first is the
       {!Ir.Alloc_census} live working-pool bytes (process-wide, counted at the shared allocator
       seam, so deterministic on every backend), the other two the driver's reading of the device
-      ({!Context.get_free_and_total_memory}; [none] where the backend has none).
+      ([Context.get_free_and_total_memory]; [none] where the backend has none).
     - [arm_start] / [arm_done] ([Train.tune_placements], around each arm's, flip's or replayed
       placement's search): [arm]; a flip's carry [flip=<k>/<budget>]; [arm_done] adds [result]
       ([ok], [failed] or [abandoned]), [best_ms] and [elapsed_s]. An abandoned flip's [best_ms] is
@@ -100,21 +100,22 @@ open Autotune_types
 
 val progress_enabled : unit -> bool
 (** Whether the progress lines are on in this domain: the [?progress] of the innermost enclosing
-    {!Autotune.Make.tune} or [Train.tune_placements] call that passed one, else config
+    {!Autotune_core.Make.tune} or [Train.tune_placements] call that passed one, else config
     [autotune_progress]. *)
 
 val log_enabled : unit -> bool
 (** Whether the [autotune:] diagnostics (and the untuned-default control they gate) are on in this
-    domain: the [?log] of the innermost enclosing {!Autotune.Make.tune} or [Train.tune_placements]
-    call that passed one, else config [autotune_log] at [true]. Its [crown] level leaves this off:
-    that level prints only each call's [autotune-crown:] line ({!crown_fields}), which a [?log]
-    override turns on ([true]) or off ([false]) together with the rest. *)
+    domain: the [?log] of the innermost enclosing {!Autotune_core.Make.tune} or
+    [Train.tune_placements] call that passed one, else config [autotune_log] at [true]. Its [crown]
+    level leaves this off: that level prints only each call's [autotune-crown:] line
+    ({!crown_fields}), which a [?log] override turns on ([true]) or off ([false]) together with the
+    rest. *)
 
 val with_streams : ?log:bool -> ?progress:bool -> (unit -> 'a) -> 'a
 (** [with_streams ?log ?progress f] runs [f] with {!log_enabled} and {!progress_enabled} overridden
     by whichever of the two is given, in the calling domain only, restoring the enclosing settings
-    on return or exception. It is how {!Autotune.Make.tune} and [Train.tune_placements] scope their
-    arguments; an omitted argument leaves the enclosing setting in place. *)
+    on return or exception. It is how {!Autotune_core.Make.tune} and [Train.tune_placements] scope
+    their arguments; an omitted argument leaves the enclosing setting in place. *)
 
 val progressf : ('a, unit, string, unit) format4 -> 'a
 (** Writes one progress line (prefix and [wall_s] added) when {!progress_enabled}; the format
@@ -190,8 +191,8 @@ val queue_calibration_max_probes : int
 (** The most batch probes one CUDA/HIP queued calibration dispatches (9): the provisional probe,
     four validations, a confirmation, its stall retry, a sampled shallower crossing, and the rescue.
     Enforced alongside {!queue_calibration_wall_ms}: once all but the last have started, only the
-    rescue may follow. Exposed so {!Autotune.Make.time_routine}'s dispatch maximum is stated against
-    it. *)
+    rescue may follow. Exposed so {!Autotune_core.Make.time_routine}'s dispatch maximum is stated
+    against it. *)
 
 val slow_singles_ratio : float
 (** How many times the batch target ({!queued_batch_ms}) a CUDA/HIP queued calibration's
@@ -249,8 +250,9 @@ val rescue_depth : observed:(int * float) list -> int option
     before it. *)
 
 exception Timing_hopeless of hopeless
-(** Raised by {!sample_window} when its [hopeless] answers, and so by {!Autotune.Make.time_routine}
-    and the calibration helpers given a [hopeless_against] reference. *)
+(** Raised by {!sample_window} when its [hopeless] answers, and so by
+    {!Autotune_core.Make.time_routine} and the calibration helpers given a [hopeless_against]
+    reference. *)
 
 val sample_window :
   ?prior:timing_sample list ->
@@ -289,17 +291,17 @@ val hopeless_min_samples : int
 (** 3: the fewest samples {!hopeless_window} cuts on. Exposed for tests. *)
 
 val seeded_hopeless_ratio : float
-(** 1.05: the ratio {!Autotune.Make.tune} cuts a seeded single's window at (gh-ocannl-1697), where
-    {!seeded_hopeless_cut} is on (it is off by default), against what that reading must undercut to
-    matter -- the running seeded composite, or the beam's bar where that is higher. A seeded single
-    is the seeded plan with one choice changed, so it reads within a few percent of its reference
-    (on the gh-ocannl-1664 measurement of [gpt2_mini_train] on HIP, a median 1.035x the running
-    best, the slowest 1.6x), and {!hopeless_ratio} would cut none of them. What bounds this cut is
-    the window's own noise rather than a stall: noise only adds time, and those windows' medians sat
-    within 2% of their minima, so a full window reading under the reference needs every one of its
-    first samples more than 5% over a later one. The stated boundary is {!hopeless_window}'s at this
-    ratio: a uniform delay of more than 5% over the first samples that then leaves. Exposed for
-    tests. *)
+(** 1.05: the ratio {!Autotune_core.Make.tune} cuts a seeded single's window at (gh-ocannl-1697),
+    where {!seeded_hopeless_cut} is on (it is off by default), against what that reading must
+    undercut to matter -- the running seeded composite, or the beam's bar where that is higher. A
+    seeded single is the seeded plan with one choice changed, so it reads within a few percent of
+    its reference (on the gh-ocannl-1664 measurement of [gpt2_mini_train] on HIP, a median 1.035x
+    the running best, the slowest 1.6x), and {!hopeless_ratio} would cut none of them. What bounds
+    this cut is the window's own noise rather than a stall: noise only adds time, and those windows'
+    medians sat within 2% of their minima, so a full window reading under the reference needs every
+    one of its first samples more than 5% over a later one. The stated boundary is
+    {!hopeless_window}'s at this ratio: a uniform delay of more than 5% over the first samples that
+    then leaves. Exposed for tests. *)
 
 val baseline_window_ms : float
 (** 3000: the sampled time at which the serial baseline's timing window may end ({!window_bounded},
@@ -328,13 +330,13 @@ val window_bounded : ?at_least_ms:float -> bound_ms:float -> timing_sample list 
     and still be ranked (gh-ocannl-1666): at least {!hopeless_min_samples} samples, which
     {!window_result} does not find dispersed, whose minimum [per_launch_ms] is finite, positive and
     at least [at_least_ms] (default 0), and whose [per_launch_ms] sum to at least [bound_ms].
-    {!Autotune.Make.tune} bounds the serial baseline's window alone, at {!baseline_window_ms}: on cc
-    a seconds-long serial step paid the sixteen-sample floor in full (56-80 s per [gpt2_mini_train]
-    placement arm). The floor is there for sub-millisecond kernels, whose min-of-3 is launch jitter;
-    a window under the bound keeps it. Noise only adds time, so a bounded reading is at least the
-    full window's: the baseline can lose a near-tie it would have won, never win one it would have
-    lost. The candidates keep the floor. [at_least_ms] gates a queued calibration's singles as
-    {!hopeless_window}'s does. Exposed for tests. *)
+    {!Autotune_core.Make.tune} bounds the serial baseline's window alone, at {!baseline_window_ms}:
+    on cc a seconds-long serial step paid the sixteen-sample floor in full (56-80 s per
+    [gpt2_mini_train] placement arm). The floor is there for sub-millisecond kernels, whose min-of-3
+    is launch jitter; a window under the bound keeps it. Noise only adds time, so a bounded reading
+    is at least the full window's: the baseline can lose a near-tie it would have won, never win one
+    it would have lost. The candidates keep the floor. [at_least_ms] gates a queued calibration's
+    singles as {!hopeless_window}'s does. Exposed for tests. *)
 
 val hopeless_window :
   ?ratio:float -> ?at_least_ms:float -> reference_ms:float -> timing_sample list -> hopeless option
@@ -343,7 +345,7 @@ val hopeless_window :
     (gh-ocannl-1527): at least {!hopeless_min_samples} samples, whose minimum [per_launch_ms] is
     finite, over [ratio] (default {!hopeless_ratio}) times the reference and at least [at_least_ms]
     (default 0), and which {!window_result} does not find dispersed. [None] for a reference that is
-    not finite and positive. {!Autotune.Make.tune} passes {!seeded_hopeless_ratio} for a seeded
+    not finite and positive. {!Autotune_core.Make.tune} passes {!seeded_hopeless_ratio} for a seeded
     single's window, whose argument is that constant's.
 
     Why it cannot flip a ranking within the noise the timing rules bound: noise only adds time, so a
@@ -354,12 +356,12 @@ val hopeless_window :
     uniformly by more than the ratio and then leaves is not detected -- the uniform delay the
     admission rule already accepts as a valid reading of a whole window.
 
-    [at_least_ms] is how {!Autotune.Make.time_routine} gates a queued calibration's synchronized
-    singles: it passes {!queued_batch_ms}, the minimum at which cc and Metal settle at depth 1,
-    where the singles are the reading. On CUDA/HIP a depth-2 probe follows and could settle deeper;
-    a single of at least the target over the ratio stays out of the running at any depth unless the
-    fixed per-batch synchronization term exceeds three quarters of it (7.5 ms, against a ~60 us
-    round trip). Exposed for tests. *)
+    [at_least_ms] is how {!Autotune_core.Make.time_routine} gates a queued calibration's
+    synchronized singles: it passes {!queued_batch_ms}, the minimum at which cc and Metal settle at
+    depth 1, where the singles are the reading. On CUDA/HIP a depth-2 probe follows and could settle
+    deeper; a single of at least the target over the ratio stays out of the running at any depth
+    unless the fixed per-batch synchronization term exceeds three quarters of it (7.5 ms, against a
+    ~60 us round trip). Exposed for tests. *)
 
 val dispersion_policy_for_backend : Ir.Backend_intf.backend_facts -> dispersion_policy
 (** [Attribute_dispersion] where the backend's facts state [host_load_attributable] (the CPU
@@ -419,7 +421,7 @@ val fit_queued_batch_depth_between_with_cap :
     policy seam for tests. *)
 
 val install_timing_call_observer : (timing_call -> unit) -> unit
-(** Adds an observer of every {!Autotune.Make.time_routine} /
+(** Adds an observer of every {!Autotune_core.Make.time_routine} /
     {!calibrate_and_time_with_retry_observer} call that returns IN THE CALLING DOMAIN, for the rest
     of the domain's life, after the observers already installed there. Trace-only (gh-ocannl-1263):
     observing changes nothing measured or ranked -- an observer that raises is reported on stderr
@@ -430,9 +432,9 @@ val install_timing_call_observer : (timing_call -> unit) -> unit
     configuration selects it. *)
 
 val install_compile_observer : (compile_record -> unit) -> unit
-(** Adds an observer of every compile a {!Autotune.Make.tune} call IN THE CALLING DOMAIN makes, as
-    {!install_timing_call_observer} does for timing calls: trace-only, per domain, observers called
-    in installation order. How the benchmarks' [BENCH_TIMING_TRACE] prints compiles. *)
+(** Adds an observer of every compile a {!Autotune_core.Make.tune} call IN THE CALLING DOMAIN makes,
+    as {!install_timing_call_observer} does for timing calls: trace-only, per domain, observers
+    called in installation order. How the benchmarks' [BENCH_TIMING_TRACE] prints compiles. *)
 
 val with_timing_call_observer : (timing_call -> unit) -> (unit -> 'a) -> 'a
 (** [with_timing_call_observer f body] runs [body] with [f] added as by
@@ -440,9 +442,9 @@ val with_timing_call_observer : (timing_call -> unit) -> (unit -> 'a) -> 'a
     scopes nest. *)
 
 val install_timing_call_raised_observer : (timing_call_raised -> unit) -> unit
-(** Adds an observer of every tagged {!Autotune.Make.time_routine} call that raises IN THE CALLING
-    DOMAIN after its pre-dispatch validation began, for the rest of the domain's life, after the
-    observers already installed there -- {!install_timing_call_observer}'s sibling for the calls
+(** Adds an observer of every tagged {!Autotune_core.Make.time_routine} call that raises IN THE
+    CALLING DOMAIN after its pre-dispatch validation began, for the rest of the domain's life, after
+    the observers already installed there -- {!install_timing_call_observer}'s sibling for the calls
     that return no record (gh-ocannl-2246). Called where the exception leaves the call, before the
     search's failure boundary classifies it; trace-only: the observer cannot catch the failure, and
     an observer that raises is reported on stderr and dropped (a process-fatal exception excepted),
@@ -456,7 +458,7 @@ val with_timing_call_raised_observer : (timing_call_raised -> unit) -> (unit -> 
     so scopes nest. *)
 
 exception Timing_stopped
-(** Raised by {!Autotune.Make.time_routine} when its [stop] answers [true] (gh-ocannl-1556). *)
+(** Raised by {!Autotune_core.Make.time_routine} when its [stop] answers [true] (gh-ocannl-1556). *)
 
 val calibrate_and_time_with_retry_observer :
   hopeless_against:float option ->
@@ -471,7 +473,7 @@ val calibrate_and_time_with_retry_observer :
   queue_depth_cap:int ->
   batch:(int -> float) ->
   timing_result
-(** {!Autotune.Make.time_routine} after its warmup — the calibration and the timed loop, the
+(** {!Autotune_core.Make.time_routine} after its warmup — the calibration and the timed loop, the
     domain's {!with_timing_call_observer} observers included — with the device reduced to
     [batch depth], which must dispatch [depth] launches back to back, synchronize once and return
     the wall in milliseconds. [queue_depth_cap] is {!queue_depth_cap_for_backend}'s value for the
@@ -480,11 +482,11 @@ val calibrate_and_time_with_retry_observer :
     injected clock and count its launches exactly (gh-ocannl-1074). [retry_contended] is
     {!retry_contended_window_for_backend}'s value for the backend being modelled; it enables one
     retry only under [Queued], never [Isolated]. [dispersion] is the policy
-    {!Autotune.Make.time_routine} picks with {!dispersion_policy_for_backend}. [on_retry] runs once
-    when a fresh contention retry starts, before any retry dispatch; [on_call] receives the call's
-    {!timing_call} record as {!Autotune.Make.time_routine}'s does, its [setup_ms] timed from this
-    call's own start and its [tagged] false. [phase] is reported as {!batch_decision}'s, and
-    [hopeless_against] ([None]: never) cuts as {!Autotune.Make.time_routine}'s does, and
+    {!Autotune_core.Make.time_routine} picks with {!dispersion_policy_for_backend}. [on_retry] runs
+    once when a fresh contention retry starts, before any retry dispatch; [on_call] receives the
+    call's {!timing_call} record as {!Autotune_core.Make.time_routine}'s does, its [setup_ms] timed
+    from this call's own start and its [tagged] false. [phase] is reported as {!batch_decision}'s,
+    and [hopeless_against] ([None]: never) cuts as {!Autotune_core.Make.time_routine}'s does, and
     [prior_depth] ([None]: none) settles as its does. *)
 
 val retry_contended_window_for_backend : Ir.Backend_intf.backend_facts -> bool
@@ -522,7 +524,7 @@ end
 val on_candidate_preflight : (string -> unit) Seam.t
 (** Fault-injection seam for the pre-dispatch containment tests (gh-ocannl-564), called with a
     routine's name inside the {!Ir.Schedule_outcome.Preflight} region of its timing run, just before
-    {!Context.check_launch_bindings}. Raising from it classifies exactly as a real per-candidate
+    [Context.check_launch_bindings]. Raising from it classifies exactly as a real per-candidate
     validation failure does: for a candidate a contained decline under
     [Unclassified_key (Preflight, _)]; for the baseline the propagating pre-search failure a
     baseline timing failure always is.
@@ -530,7 +532,7 @@ val on_candidate_preflight : (string -> unit) Seam.t
     It exists because even the per-candidate trigger — an out-of-range static binding — needs a
     candidate whose static ranges differ from its siblings' to arise naturally, which the preset
     families do not supply. The lineage-wide triggers cannot be reached through it at all any more:
-    {!Context.check_lineage_runnable} runs outside this region (gh-ocannl-569), so injecting one of
+    [Context.check_lineage_runnable] runs outside this region (gh-ocannl-569), so injecting one of
     their exceptions here exercises the containment machinery with a realistic payload but does not
     mirror where a real one is now raised. Default a no-op; no configuration selects it. *)
 
@@ -595,8 +597,8 @@ val with_contended_test_windows : (unit -> 'a) -> 'a
     as a cleared one reads as contended), while the report's refusal counts and [baseline_refusal]
     follow the scoped verdict. A test reading the two side by side relies on that split, as
     [autotune_measured_refusal] does to tell the host's refusals from the seam's. Both scopes also
-    set the flags of the {!timing_result} that {!Autotune.Make.time_routine} itself RETURNS, exactly
-    as admission does (the two applications agree): a test timing a routine directly, as
+    set the flags of the {!timing_result} that {!Autotune_core.Make.time_routine} itself RETURNS,
+    exactly as admission does (the two applications agree): a test timing a routine directly, as
     [autotune_timing_modes] does, reads the scoped verdict there, so a hatched claim over that
     reading is driven through its bypass on a host that never contends (gh-ocannl-996's bypass path,
     on cc). No configuration selects either scope, and no library or [bin/] caller enters one. *)
@@ -620,11 +622,11 @@ val host_load_reading : (unit -> Utils.Host_load.reading option) Seam.t
     calls read no host-load counter and emit no lines. *)
 
 val on_batch_wall : (depth:int -> ordinal:int -> float -> float) Seam.t
-(** The scripted clock for an executed search (gh-ocannl-1558): {!Autotune.Make.time_routine} passes
-    every batch wall it measures through it -- the warmup's excluded -- with the batch's depth and
-    the call's 0-based batch ordinal, so a test can make a real routine's windows dispersed and
-    drive the ordinary admission path end to end. Default the identity; no configuration selects
-    another. *)
+(** The scripted clock for an executed search (gh-ocannl-1558): {!Autotune_core.Make.time_routine}
+    passes every batch wall it measures through it -- the warmup's excluded -- with the batch's
+    depth and the call's 0-based batch ordinal, so a test can make a real routine's windows
+    dispersed and drive the ordinary admission path end to end. Default the identity; no
+    configuration selects another. *)
 
 val apply_measurement_seam : label:string -> digest:string -> timing_result -> timing_result
 (** Candidate-window admission and scripted measurement, shared by real searches and deterministic
@@ -636,7 +638,7 @@ val apply_measurement_seam : label:string -> digest:string -> timing_result -> t
 (** {2 One search at a time} *)
 
 exception Concurrent_search of { holder : int; caller : int }
-(** Raised by {!Autotune.Make.tune} and [Train.tune_placements] when another domain's search is
+(** Raised by {!Autotune_core.Make.tune} and [Train.tune_placements] when another domain's search is
     running (gh-ocannl-1352): searches run one at a time per process. [holder] and [caller] are the
     two domains' ids ([Domain.self ()]). The compile path a search drives keeps process-wide state
     that was never made safe for two domains at once (tensor-node registries and uid counters, the
@@ -651,9 +653,9 @@ val exclusive_search : (unit -> 'a) -> 'a
     another domain is inside [exclusive_search], and otherwise holds the search for [f]'s duration,
     releasing it on return or exception. Nested calls in the holding domain proceed, so a search
     started inside a search of the same domain (the arms of [Train.tune_placements], a [?report]
-    callback that tunes) is not refused. {!Autotune.Make.tune} runs inside it; a caller wrapping
-    several searches that must not interleave with another domain's (as [Train.tune_placements]
-    does) takes it for the whole span. *)
+    callback that tunes) is not refused. {!Autotune_core.Make.tune} runs inside it; a caller
+    wrapping several searches that must not interleave with another domain's (as
+    [Train.tune_placements] does) takes it for the whole span. *)
 
 (**/**)
 

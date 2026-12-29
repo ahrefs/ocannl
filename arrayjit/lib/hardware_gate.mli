@@ -35,8 +35,8 @@ val launch_geometry_of_nests : (int list * int list) list -> launch_geometry opt
     kind the innermost binds [.x], the next [.y], the next [.z]; the maximum is taken per slot
     across nests, and [Grid] slots [>= 2] fold the product of their per-slot maxima onto [.z]. Every
     field is [Some]; [None] when that product overflows. The default annotators' lane plans and the
-    sketch families' predictions ({!Autotune.matmul_launch_geometry} /
-    {!Autotune.conv_launch_geometry}) both read it. *)
+    sketch families' predictions ({!Autotune_core.matmul_launch_geometry} /
+    {!Autotune_core.conv_launch_geometry}) both read it. *)
 
 val slot_max : int list list -> int -> int
 (** One launch slot's size across nests: the maximum of the [k]-th innermost entry of each extent

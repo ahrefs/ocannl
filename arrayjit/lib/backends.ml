@@ -1998,7 +1998,7 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) ?user_hooks (type d
    must not depend on GPU runtimes). On platforms without the corresponding library the dune
    [select]ed [Lowered_backend_missing] stub is instantiated instead, likewise harmless at init,
    reporting zero devices on discovery and raising on use. See {!get_backend} for the process-cached
-   unset-[backend] probe policy shared with {!Context.auto}. *)
+   unset-[backend] probe policy shared with [Context.auto]. *)
 
 (* gh-ocannl-1281: a faulted GPU leaves its driver wedged, and every later process that touches the
    runtime then spins in device initialization forever (gh-ocannl-1211). The guarded class is every
