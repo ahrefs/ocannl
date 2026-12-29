@@ -3222,12 +3222,6 @@ grep -qxF '  rog-nv/cuda: box evidence: new kernel crash dumps: not available; t
   <<<"$box_bare_run"
 absent 'REPLACED' <<<"$box_bare_run"
 
-# A red hip unit's rtc-context block asks the backend whether it has the tile matrix units.
-: >"$ssh_calls"
-SWEEP_TEST_PREP_OK=1 SWEEP_TEST_SSH_MODE=window run_sweep_args --only hip --target box-tile-probe \
-  >/dev/null
-grep -q 'tile matrix units: ' "$ssh_calls"
-
 # The ROCr abort a refused SDMA queue ends in lands in the unit's LOG, and makes the unit
 # environment-red there too -- the half that survives a window that could not be read. Driven
 # through the local GPU unit's log with a failing fake, since this arm reads the log (a CPU

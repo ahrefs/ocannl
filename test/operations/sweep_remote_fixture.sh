@@ -26,6 +26,8 @@ if [ "$stage" = probe ]; then
   echo "$epoch" >"$fixture_home/probe-epoch"
   awk -F '\t' -v epoch="$epoch" 'BEGIN {OFS="\t"} {$1 += epoch; print}' \
     "$fixture_home/journal-template" >"$fixture_home/journal"
+  # A box whose clock says nothing to the start probe.
+  [ "$SWEEP_TEST_REMOTE_CASE" != clockless ] || : >"$fixture_home/probe-epoch"
 fi
 printf '%s\t%s\t%s\n' "$host" "$stage" "$(date +%s)" >>"$SWEEP_TEST_REMOTE_ROOT/transport"
 case $SWEEP_TEST_REMOTE_CASE:$stage in
@@ -59,7 +61,7 @@ cat >"$remote_bin/cat" <<EOF_CAT
 #!/bin/sh
 if [ "\$#" -eq 1 ] && [ "\$1" = /proc/sys/kernel/random/boot_id ]; then
   case \$SWEEP_TEST_REMOTE_CASE:\$SWEEP_TEST_REMOTE_STAGE in
-    replaced:identity|replaced-ok:window) echo fixture-new-boot ;;
+    replaced:identity|replaced-ok:window|clockless:window) echo fixture-new-boot ;;
     *) echo fixture-boot ;;
   esac
   exit 0
@@ -635,6 +637,40 @@ local_control=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$remote_failure" \
 local_record=$(sed -n 's/^run:  *//p' <<<"$local_control")
 [ "$(remote_row "$local_record")" = fail:0:native ]
 absent 'serial rerun' <<<"$local_control"
+
+# A box that gave no start clock has no window to bound, but its boot id still says it went down
+# (gh-ocannl-1039): the replacement outranks `unavailable`, and the unit gets its serial rerun.
+remote_reset
+local_control=$(SWEEP_TEST_REMOTE_CASE=clockless SWEEP_TEST_OPAM_RC=1 \
+  SWEEP_TEST_OPAM_OUT="$remote_failure" remote_sweep --only hip --target test/operations)
+local_record=$(sed -n 's/^run:  *//p' <<<"$local_control")
+[ "$(remote_row "$local_record")" = fail:vm-replaced:native ]
+grep -q '^  minix/hip: serial rerun: all clean$' <<<"$local_control"
+grep -q '^  minix/hip: box evidence: .*; kernel lines: not available$' <<<"$local_control"
+local_log=$(awk -F '\t' '$1 == "unit" && $2 == "minix" {print $6}' "$local_record")
+grep -qx 'collection failed: no clock reading from minix-amd-linux' "$(window_sidecar "$local_log")"
+
+# A red hip unit's rtc-context block carries the tile matrix capability its own device probe read
+# back (gh-ocannl-1039): advertised or absent as the backend prints it, and `not available` with the
+# probe off, though the last unit's answer still lies beside the reused worktree.
+remote_reset
+: >"$remote_root/minix-amd-linux/journal-template"
+printf '#!/bin/sh\ncat "%s"\n' "$tmp/mma-answer" >"$fake_bin/fake-mma-probe"
+chmod +x "$fake_bin/fake-mma-probe"
+tile_line() { # device-probe -- the unit's `tile matrix units:` line
+  local out log
+  out=$(SWEEP_TEST_DEVICE_PROBE=$1 SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$remote_failure" \
+    remote_sweep --only hip --target test/operations)
+  log=$(awk -F '\t' '$1 == "unit" && $2 == "minix" {print $6}' "$(sed -n 's/^run:  *//p' <<<"$out")")
+  grep '^tile matrix units: ' "$log"
+}
+printf 'limits.mma = ()\n' >"$tmp/mma-answer"
+[ "$(tile_line "$fake_bin/fake-mma-probe")" = 'tile matrix units: limits.mma = ()' ]
+printf 'limits.mma.mma_simd_width = 32\nlimits.mma.mma_tile = 16 16 16\n' >"$tmp/mma-answer"
+[ "$(tile_line "$fake_bin/fake-mma-probe")" = 'tile matrix units: limits.mma.mma_tile = 16 16 16' ]
+grep -q mma_tile \
+  "$remote_root/minix-amd-linux/ocannl-staging-worktrees/sweep.device-probe/device-probe-hip.out"
+[ "$(tile_line none)" = 'tile matrix units: not available' ]
 
 # The former SSH fake and broken shipping commands must lose these oracles.
 # Children isolate the remote cases and never recurse into the controls.

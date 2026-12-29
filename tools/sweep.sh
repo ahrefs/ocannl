@@ -1607,17 +1607,11 @@ remote_guest_id() { # host scratch-path -- leaves the boot id in the file, and i
 collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id start-state
   local kind=$1 host=$2 log=$3 remote_start=$4 label=$5 start_boot=${6:-}
   local start_state=${7:-} end_state dumps evidence
-  local kernel rc bounds start_utc end_utc sidecar end_boot boot=unknown
+  local kernel rc bounds start_utc end_utc sidecar end_boot boot=unknown reason
   sidecar=$(window_sidecar "$log")
-  # No start instant from the box means no window to bound. Reported as a failed
-  # collection, which is what it is, rather than guessed.
-  if [ -z "$remote_start" ]; then
-    publish_window_sidecar "$sidecar" "$log" window_unavailable "$kind" - - \
-      "no clock reading from $host" ||
-      publish_window_unavailable_fallback "$kind" "$sidecar" "$log" \
-        "no clock reading from $host" "$label"
-    return 0
-  fi
+  # No start instant from the box means no window to bound. The query goes out all the same: its
+  # bounds line then does not parse, so the kernel log reads as uncollected below, while the boot id
+  # and the box's own state, which need no clock, still say whether the box went down.
   # Written to a file rather than captured in a command substitution, which runs
   # in a SUBSHELL: the UNIT_PID `run_capped` publishes would be invisible to the
   # lane, so a cancellation could neither relay TERM to this supervisor nor reap
@@ -1690,10 +1684,11 @@ collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
   # from the log itself.
   if [ "$rc" -ne 0 ]; then
     rm -f "$kernel"
+    reason="kernel log unreadable on $host (exit $rc)"
+    [ -n "$remote_start" ] || reason="no clock reading from $host"
     publish_window_sidecar "$sidecar" "$log" window_unavailable "$kind" "$start_utc" "$end_utc" \
-      "kernel log unreadable on $host (exit $rc)" "$boot" "$evidence" ||
-      publish_window_unavailable_fallback "$kind" "$sidecar" "$log" \
-        "kernel log unreadable on $host (exit $rc)" "$label" "$boot"
+      "$reason" "$boot" "$evidence" ||
+      publish_window_unavailable_fallback "$kind" "$sidecar" "$log" "$reason" "$label" "$boot"
   else
     # Filtered HERE rather than on the far side: the filter is the part with a
     # judgement in it, so it belongs where a fixture can feed it lines directly
@@ -1806,10 +1801,12 @@ rtc_context_cmd() { # backend wt
       printf 'echo "discovery input: ROCM_PATH=${ROCM_PATH:-(unset)} HIP_PATH=${HIP_PATH:-(unset)}"; '
       # What the backend made of them: without a complete rocWMMA tree it renders the scalar
       # fallback, and no line above says so (gh-ocannl-1039). Read from this unit's own device
-      # probe (device_probe_cmd clears its directory first) rather than by a second query of a
-      # device that may just have failed.
-      printf 'mma=$(grep -E "^limits[.]mma([.]mma_tile)? = " "%s/device-probe-hip.out" 2>/dev/null); ' \
-        "$(device_probe_dir "$2")"
+      # probe rather than by a second query of a device that may just have failed. A probe clears
+      # its directory first; with the probe off, what lies there is an earlier unit's.
+      printf 'mma=; '
+      [ "$PROBE" = none ] ||
+        printf 'mma=$(grep -E "^limits[.]mma([.]mma_tile)? = " "%s/device-probe-hip.out" 2>/dev/null); ' \
+          "$(device_probe_dir "$2")"
       printf 'echo "tile matrix units: ${mma:-not available}"; '
       ;;
     metal)
