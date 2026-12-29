@@ -69,6 +69,13 @@ case $MODE in
     harness_leg_run 'delta leg #odd' delta
     harness_leg_run 'epsilon leg #even' epsilon
     [ -z "${ZETA:-}" ] || harness_leg_run 'zeta leg #odd' zeta ;;
+  bare-exit)
+    # The one leg passes a check and leaves with status 0, through each gate.
+    leaver() { report 0 'a check before the exit'; exit 0; }
+    case $GATE in
+      harness_leg) if harness_leg 'the leaver'; then leaver; fi ;;
+      *) "$GATE" 'the leaver' leaver ;;
+    esac ;;
   errexit_legs)
     # Bodies checked under errexit (harness_leg_run_errexit), in a harness that
     # itself runs under errexit: a check failing in a nested function, a body
@@ -530,6 +537,21 @@ if [ "$rc" = 9 ] && grep -qx 'aborted before finish (rc=9) inside leg: zeta leg 
    && ! grep -q 'legs passed\|leg(s) failed' "$TMP/out"; then
   report 0 'an exit inside a leg body still aborts, naming the leg'
 else report 1 'an exit inside a leg body still aborts, naming the leg' "exit $rc; $(cat "$TMP/out")"; fi
+# A bare `exit 0` in a leg hides whatever follows it, so it never ends the
+# harness green, whichever gate the leg went through (gh-ocannl-1447).
+for gate in harness_leg harness_leg_run harness_leg_run_errexit; do
+  case $gate in
+    harness_leg) want='aborted before finish (rc=1)' ;;
+    harness_leg_run) want='aborted before finish (rc=1) inside leg: the leaver' ;;
+    harness_leg_run_errexit) want='FAIL  the leaver: abandoned, its later checks did not run' ;;
+  esac
+  rc=0
+  MODE=bare-exit GATE=$gate probe || rc=$?
+  if [ "$rc" = 1 ] && grep -qx 'PASS  a check before the exit' "$TMP/out" && grep -qxF "$want" "$TMP/out" \
+     && ! grep -q 'legs passed' "$TMP/out"; then
+    report 0 "a bare exit 0 in a $gate body ends the harness red"
+  else report 1 "a bare exit 0 in a $gate body ends the harness red" "exit $rc; $(cat "$TMP/out")"; fi
+done
 # A body checked under errexit (gh-ocannl-1539): each failing shape abandons
 # its leg alone, named with why -- the failed command and the function it ran
 # in, the exit status, the report/skip/abandon text -- and every later leg runs;
