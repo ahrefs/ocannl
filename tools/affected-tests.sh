@@ -432,7 +432,8 @@
 #     (`(include_subdirs ...)`) -- the one whose `modules` was a literal
 #     list naming it in the old side's dune file, else every one there whose
 #     module set is not a literal list on either side -- and is mapped; its directory stays open to
-#     undumped actions, as for a data file. Where a stanza that may have held
+#     undumped actions, as for a data file. Deleted with its directory's dune file, it is mapped
+#     when that file listed it and no `libraries` field still names its library (gh-ocannl-852). Where a stanza that may have held
 #     it is one this build does not compile, it stays UNMAPPED. A module file
 #     with no source of its name is generated: any changed path its rule
 #     reads (a `.mll`, a `.mly`, a `(select)` choice) reaches its stanza, and
@@ -5814,8 +5815,17 @@ for my $p (@changed) {
       my $old = old_owners($up, $mod);
       # The change removed the directory's own dune file with the library it built (gh-ocannl-852):
       # a stanza that linked that library names it in its `libraries`, so it changed too, or no
-      # longer resolves, and is mapped on its own.
+      # longer resolves, and is mapped on its own. Except where its `libraries` still names it and
+      # it builds all the same, as a `(select)` condition does by taking another arm: with no live
+      # stanza of that name (the library moved), the path stays UNMAPPED.
       my $whole = !@here && $deleted{"$d/dune"} && !-e "$d/dune" ? old_owners($d, $mod) : undef;
+      if ($whole) {
+        my %lost = map { $_ => 1 } @{$whole->{listed}};
+        delete @lost{map { dnames($_) } grep { $_->{kind} eq "library" } @dstanzas};
+        my $atoms; $atoms = sub { map { ref $_ ? $atoms->(@$_) : $_ } @_ };
+        $whole = undef if grep { my $ds = $_; $ds->{kind} =~ /^(?:library|executables?|tests?)$/
+          && grep { $lost{$_} } $atoms->(@{dfield($ds->{x}, "libraries") // []}) } @dstanzas;
+      }
       my (@cand, $which);
       if ($old && @{$old->{listed}}) {
         my %n = map { $_ => 1 } @{$old->{listed}};

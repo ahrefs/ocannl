@@ -502,6 +502,23 @@ if harness_leg 'deleted module'; then
     report 0 'a module deleted from a directory whose dune file is still there and names no owner stays UNMAPPED'
   else report 1 'a module deleted from a directory whose dune file is still there and names no owner stays UNMAPPED' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   git_q checkout -q -- gone tgone || exit 2
+  # A `(select)` condition keeps naming the deleted library and takes its other arm, so that
+  # stanza's dune file does not change: nothing maps it, and the path stays UNMAPPED.
+  printf '(test (name t_gone) (modules t_gone arm) (libraries (select arm.ml from (gone -> arm.gone.ml) (-> arm.none.ml))))\n' >"$repo/tgone/dune"
+  printf 'let () = ()\n' >"$repo/tgone/arm.gone.ml"
+  printf 'let () = ()\n' >"$repo/tgone/arm.none.ml"
+  git_q add tgone && git_q commit -qm 'select on a library to delete' || exit 2
+  rm -f "$repo/gone/gone.ml" "$repo/gone/dune" || exit 2
+  affected HEAD
+  if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: gone/gone.ml' "$err"; then
+    report 0 'a module deleted with its library stays UNMAPPED while a (select) condition still names the library'
+  else report 1 'a module deleted with its library stays UNMAPPED while a (select) condition still names the library' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  select_label='negative control: the live libraries fields are what keep that path UNMAPPED'
+  if run_affected_mutant "$select_label" '$whole = undef if grep {' '$whole = undef if 0 && grep {' HEAD; then
+    if [ "$rc" = 0 ] && ! grep -q 'UNMAPPED' "$err"; then report_mutant 0 "$select_label"
+    else report_mutant 1 "$select_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  fi
+  git_q checkout -q -- gone || exit 2
   # Removed from the index and still on disk: git reports the deletion, the tree holds a live
   # module no stanza owns. That is UNMAPPED, not a deletion.
   git_q rm -q --cached lib/stray.ml || exit 2
