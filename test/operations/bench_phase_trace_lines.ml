@@ -91,8 +91,13 @@ let () =
     && List.length finals = 4);
   p_all "finals: every other line belongs to a candidate the search attempted" search
     ~f:(fun line -> List.exists o.attempts ~f:(fun l -> labeled l line));
-  p_exists "finals: a contender under a label no candidate had is marked, at visit=1" finals
-    ~f:(fun line -> visits 1 line && not (List.exists o.attempts ~f:(fun l -> labeled l line)));
+  (* The label from the search's own record of its windows: a line that lost it does not match. *)
+  let relabelled =
+    List.filter o.measured ~f:(fun l ->
+        Fissioned_chain.is_composite l && not (List.mem o.attempts l ~equal:String.equal))
+  in
+  p_all "finals: a contender under a label no candidate had is marked, at visit=1" relabelled
+    ~f:(fun l -> List.exists finals ~f:(fun line -> labeled l line && visits 1 line));
   p_exists "finals: a contender that kept its label is marked too, at visit=2" finals
     ~f:(fun line -> visits 2 line && List.exists o.attempts ~f:(fun l -> labeled l line));
   p "finals: the window the budget stopped is marked on its raised call"
