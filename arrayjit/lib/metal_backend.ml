@@ -1374,11 +1374,9 @@ module Impl = struct
 
   let backend_facts = Backend_intf.metal_facts
 
-  let codegen_capabilities () =
-    let module Config = C_syntax_config (struct
-      let procs = [||]
-    end) in
-    C_syntax.codegen_capabilities (module Config)
+  module Compile = C_syntax.Compile_driver (C_syntax_config)
+
+  let codegen_capabilities = Compile.codegen_capabilities
 
   (* Whether a failed [newLibraryWithSource:] reported a diagnostic the compiler attached to the
      source, as ["program_source:LINE:COL: error: ..."]: the compiler read the generated code and
@@ -1411,14 +1409,7 @@ module Impl = struct
   (* Writes [source] as the [<name>.metal] build artifact when debug files are on: the extension is
      the backend's stated [source_extension] fact, which test-side readers are held equal to. *)
   let write_source_artifact ?suffix ~name source =
-    if Utils.settings.output_debug_files_in_build_directory then (
-      let metal_file =
-        Utils.routine_artifact_path ?suffix ~extension:Backend_intf.metal_facts.source_extension
-          name
-      in
-      Stdio.Out_channel.write_all metal_file ~data:source;
-      Some metal_file)
-    else None
+    C_syntax.write_source_artifact Backend_intf.metal_facts ?suffix ~name source
 
   (* The [MTLCompileOptions] an option state names. *)
   let metal_compile_options option_state =
@@ -1471,22 +1462,10 @@ module Impl = struct
           in
           Schedule_outcome.Cause_at
             ( Schedule_outcome.Backend_compile,
-              Schedule_outcome.Backend_rejected
-                {
-                  backend = Device_config.name;
-                  stage = "compiler";
-                  severity = Schedule_outcome.Compiler_bug;
-                  detail =
-                    Printf.sprintf
-                      "OCANNL metal backend: generated code for %s failed to compile.\n\
-                       %s\n\
-                       metal options: %s\n\
-                       Compiler output:\n\
-                       %s"
-                      name
-                      (C_syntax.codegen_bug_claim ~artifact:source_note)
-                      options_rendered msg;
-                } )
+              C_syntax.compiler_rejection ~backend:Device_config.name ~kernel:name
+                ~artifact:source_note
+                ~invocation:("metal options: " ^ options_rendered)
+                ~compiler:"Compiler" msg )
         else if Metal_failure.compiler_service_crash msg then
           (* The compiler service crashed on this library, past Metal's own retries: a decline of
              these kernels, as at pipeline creation ([pipeline_of], gh-ocannl-1436). *)
@@ -1512,18 +1491,12 @@ module Impl = struct
       let backtrace = Stdlib.Printexc.get_callstack 16 in
       C_syntax.attribute_routine_name_failure ~report:msg ~routine_names exn backtrace
 
-  module Compile = C_syntax.Compile_driver (C_syntax_config)
-
   let conditional_includes = [ ("simdgroup_load", "#include <metal_simdgroup_matrix>") ]
 
   (* gh-ocannl-1338: the kernel-name harvest's view of this backend ([tools/vendor_idents.ml]): the
      prelude with the conditional includes ahead of it, compiled for the first device under the
      options a link compiles with. *)
   let routine_name_probe () =
-    let module Syntax = C_syntax.C_syntax (C_syntax_config (struct
-      let procs = [||]
-    end))
-    in
     let prelude =
       String.concat ~sep:"\n" (List.map conditional_includes ~f:snd) ^ "\n" ^ metal_includes ()
     in
@@ -1534,7 +1507,7 @@ module Impl = struct
       | _ -> Ok ()
       | exception Failure msg -> Error msg
     in
-    Syntax.routine_name_probe ~prelude ~compile
+    Compile.routine_name_probe ~prelude ~compile
 
   (* Metal compiles at link time, when a device is available: the rendering is retained, so the link
      can compile any subset of the kernels (gh-ocannl-1605). [artifact_name] is the name the link's
@@ -1613,13 +1586,8 @@ module Impl = struct
      shows a library's source and a reused kernel's would be another routine's text: every link then
      compiles one library of all its kernels, as before. *)
   let kernel_cache_capacity_bytes =
-    let suspended =
-      lazy
-        (Kernel_code_cache.check_capacity_mib ~key:"metal_kernel_cache_mib"
-           (Utils.registered_int ~arg_name:"metal_kernel_cache_mib")
-        * 1024 * 1024)
-    in
-    once (fun () -> Lazy.force suspended)
+    Kernel_code_cache.configured_capacity ~key:"metal_kernel_cache_mib"
+      (lazy (Utils.registered_int ~arg_name:"metal_kernel_cache_mib"))
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
     Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes

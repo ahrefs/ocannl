@@ -154,6 +154,18 @@ val codegen_bug_claim_prefix : string
 val codegen_bug_claim : artifact:String.t -> String.t
 (** The one-line codegen-bug sentence, asking for [artifact]. *)
 
+val compiler_rejection :
+  backend:string ->
+  ?kernel:string ->
+  ?status:string ->
+  artifact:string ->
+  ?invocation:string ->
+  compiler:string ->
+  string ->
+  Schedule_outcome.cause
+(** [compiler_rejection ~backend ~artifact ~compiler output] is the typed decline of a kernel whose
+    generated code [compiler] rejected with [output], at {!Schedule_outcome.compiler_stage}. *)
+
 val missing_include : String.t -> bool
 (** Whether a failed compile's report says a header could not be opened: a toolchain fault. *)
 

@@ -1180,8 +1180,8 @@ files.
   gh-ocannl-789, CUDA's by gh-ocannl-925 (sm_120: the staged k=144 leg reads 2056, and 2048 with the
   wmma arm disabled).
 - **A wmma fragment's element order is not a contract, so a converted `d` boundary reads it from
-  the fragment type itself** (gh-ocannl-925, `Cuda_backend.wmma_d_boundary_lines`; HIP's twin
-  `Hip_backend`'s `mma_d_boundary_lines`, gh-ocannl-1064). Copying `x[i]` between an f32 and an f16
+  the fragment type itself** (gh-ocannl-925, `Cuda_mma.wmma_d_boundary_lines`; HIP's twin
+  `Hip_mma.mma_d_boundary_lines`, gh-ocannl-1064). Copying `x[i]` between an f32 and an f16
   fragment assumes the two types place element `i` at the same coordinate; for `nvcuda::wmma` the
   programming guide calls the mapping unspecified and subject to change, so a copy that validates on
   one GPU proves nothing about the next. rocWMMA says the same: its `fragment` class carries "vector
@@ -1267,7 +1267,7 @@ files.
   on gfx1151 and ~6.6% on gfx1102, intrinsic to the f32 arm (a before/after split showed at most ~5
   points on one cell attributable to the gh-ocannl-1064 table boundary), while the serial legs run
   5-21% faster wide. The maintainer took the accuracy. HIP's resolution lives in
-  `Ir.Hip_mma.bf16_accum_wide`, the one predicate behind its `accum_prec` and `mma_combo`;
+  `Ir.Hip_mma.bf16_accum_wide`, the one predicate behind its `accum_prec` and `Hip_mma.element_types`;
   `Numerics.bf16_accum_wide` still answers only "is the mode `Bf16_wide`", which
   is all the seeding gate needs since HIP advertises both wide scopes. Cache identity follows the
   resolution by derivation (the next bullet); the flip first shipped with a hand-added

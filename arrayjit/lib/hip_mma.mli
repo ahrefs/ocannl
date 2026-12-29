@@ -40,7 +40,7 @@ val mma_accumulator :
 (** Per storage triple, under the current numerics policy: the precision the accumulator fragment
     resides at, and the wmma leading-dimension multiples for a/b and for d; [None]: no rocWMMA form,
     the scalar fallback renders. The accumulator and the destination storage coincide on every arm
-    but the wide-f16 and wide-bf16 ones, where the backend's [mma_d_boundary_lines] converts. *)
+    but the wide-f16 and wide-bf16 ones, where the [d] boundary converts. *)
 
 val mma_arm :
   a_prec:Ops.prec ->
@@ -98,6 +98,44 @@ val k_loop_lines :
     hooks render it: [load_matrix_sync]s of the [a] and [b] fragments of element type [ab_typ] from
     [__mma_ap] / [__mma_bp] ([col_major] for transposed storage, [ta] / [tb]) and [mma_sync] into
     the [mt x nt] accumulator array [acc]. *)
+
+type element_types = {
+  et_ab : string;  (** The [a] and [b] fragments' element type. *)
+  et_acc : string;  (** The accumulator fragment's. *)
+  et_d : string;  (** The destination's storage type. *)
+}
+(** rocWMMA's names for the element types of a storage triple's arm. *)
+
+val element_types : a_prec:Ops.prec -> b_prec:Ops.prec -> d_prec:Ops.prec -> element_types option
+(** Those of {!mma_accumulator}'s arm; [None] with no arm. *)
+
+val statement_lines :
+  element_types ->
+  resident:string option ->
+  ta:bool ->
+  tb:bool ->
+  lda:int ->
+  ldb:int ->
+  ldd:int ->
+  m:int ->
+  n:int ->
+  k:int ->
+  string * string list
+(** An accepted [m x n x k] [Tile_mma] statement as the backend's [mma_syntax] renders it: its
+    block-comment title and the lines after the pointer declarations, {!k_loop_lines} against
+    [resident] (the accumulator-fragment array of the enclosing {!fragment_scope_lines}: an
+    update-only call) or, at [None], against an array the statement declares, loads from [__mma_dp]
+    (leading dimension [ldd]) and stores back. *)
+
+type fragment_scope = { title : string; lines_before : string list; lines_after : string list }
+
+val fragment_scope_lines :
+  element_types -> fragment:string -> ldd:int -> m:int -> n:int -> fragment_scope
+(** The scope holding an [m x n] accumulator across a serial reduction (gh-ocannl-480), as the
+    backend's [mma_fragment_syntax] renders it: the block-comment title, the lines between the
+    [__mma_dp] declaration and the reduction body (the array [fragment], loaded from [__mma_dp]) and
+    those after it (stored back). Blocks move whole, or element by element where the accumulator's
+    type is not the destination's. *)
 
 val operand_fragments :
   a_prec:Ops.prec ->

@@ -69,6 +69,53 @@ let () =
   K.publish c ~entries:[ ("e1", ref "program E") ] ~bytes:1;
   capacity := 250;
   p "and retains nothing published while disabled" (Option.is_none (K.find c "e1"));
+  (* The capacity a backend's [*_kernel_cache_mib] setting states. *)
+  let read = ref false in
+  let unasked =
+    K.configured_capacity ~key:"cc_kernel_cache_mib"
+      (lazy
+        (read := true;
+         1))
+  in
+  p "a configured capacity reads nothing before it is asked for" (not !read);
+  p "and is the setting in bytes" (unasked () = 1024 * 1024 && !read);
+  (* Two domains asking at once. The setting's suspension, being forced by this domain, has another
+     domain ask, and stays open until that one has answered or half a second has passed since it was
+     about to ask. Under the lock it cannot answer yet; a bare [Lazy.force] raises at once. Every
+     wait is bounded, so a regression fails the claim rather than hanging. *)
+  let wait_until ~seconds condition =
+    let deadline = Unix.gettimeofday () +. seconds in
+    while (not (condition ())) && Float.(Unix.gettimeofday () < deadline) do
+      Unix.sleepf 0.001
+    done
+  in
+  let reads = Stdlib.Atomic.make 0 and asking = Stdlib.Atomic.make false in
+  let answer = Stdlib.Atomic.make None and other = ref None in
+  let resolved = ref (fun () -> 0) in
+  resolved :=
+    K.configured_capacity ~key:"cc_kernel_cache_mib"
+      (lazy
+        (Stdlib.Atomic.incr reads;
+         other :=
+           Some
+             (Stdlib.Domain.spawn (fun () ->
+                  Stdlib.Atomic.set asking true;
+                  let answered = Result.try_with !resolved in
+                  Stdlib.Atomic.set answer (Some answered)));
+         wait_until ~seconds:10. (fun () -> Stdlib.Atomic.get asking);
+         wait_until ~seconds:0.5 (fun () -> Option.is_some (Stdlib.Atomic.get answer));
+         3));
+  let here = !resolved () in
+  Option.iter !other ~f:Stdlib.Domain.join;
+  p "two domains asking at once read the setting once and agree"
+    (here = 3 * 1024 * 1024
+    && Stdlib.Atomic.get reads = 1
+    && match Stdlib.Atomic.get answer with Some (Ok there) -> there = here | _ -> false);
+  p "a negative setting is refused under its key"
+    (match K.configured_capacity ~key:"cc_kernel_cache_mib" (lazy (-1)) () with
+    | (_ : int) -> false
+    | exception Utils.Invalid_config_value { key; value; _ } ->
+        String.equal key "cc_kernel_cache_mib" && String.equal value "-1");
   (* The per-kernel renaming the GPU caches key on. *)
   let canon ?kernel_name ?keep ?bound ?free text =
     K.canonical_kernel ?kernel_name ?keep ?bound ~derivations:Ir.C_syntax.minted_derivations ?free

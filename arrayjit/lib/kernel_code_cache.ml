@@ -66,6 +66,11 @@ let check_capacity_mib ~key mib =
       (Utils.Invalid_config_value
          { key; value = Int.to_string mib; expected = "a non-negative integer (MiB)" })
 
+let configured_capacity ~key mib =
+  let lock = Stdlib.Mutex.create () in
+  fun () ->
+    Stdlib.Mutex.protect lock (fun () -> check_capacity_mib ~key (Lazy.force mib)) * 1024 * 1024
+
 let create ~capacity_bytes =
   let c =
     {

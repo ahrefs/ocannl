@@ -660,6 +660,34 @@ end = struct
     |> List.iter ~f:(fun pool_id ->
         Option.iter Slab.free_pool ~f:(fun free -> free device ~pool_id))
 
+  (* Scratch validation runs on every link. Re-entering the driver there caused contention when
+     several HIP processes shared an iGPU. Cache only successful reads so a transient failure in an
+     optional timing identity lookup can be retried. *)
+  let device_attributes =
+    let cache = Hashtbl.create (module Int) in
+    let lock = Stdlib.Mutex.create () in
+    fun ~ordinal dev ->
+      match Stdlib.Mutex.protect lock (fun () -> Hashtbl.find cache ordinal) with
+      | Some attrs -> attrs
+      | None ->
+          (* Guarded callers may already own the deadline (gh-ocannl-1281). Take it before locking
+             the cache on a miss, then recheck in case another caller filled it. *)
+          Utils.with_device_init_deadline ~backend_name:name (fun () ->
+              Stdlib.Mutex.protect lock (fun () ->
+                  Hashtbl.find_or_add cache ordinal ~default:(fun () -> H.Device.get_attributes dev)))
+
+  (* The attributes of every device, in ordinal order. *)
+  let all_device_attributes () =
+    Array.init (num_devices ()) ~f:(fun ordinal ->
+        device_attributes ~ordinal (H.Device.get ~ordinal))
+
+  let device_summary (a : H.Device.attributes) =
+    {
+      Hip_limits.integrated = a.integrated;
+      gcn_arch_name = a.gcn_arch_name;
+      warp_size = a.warp_size;
+    }
+
   (* --- Cooperative tile-MMA (rocWMMA) capability, shared by [hardware_limits] and [mma_syntax].
      Requires BOTH the RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 architecture AND discoverable rocWMMA
      headers. Gating both sites matters: [hardware_limits] keeps autotune/scheduling from selecting
@@ -667,20 +695,15 @@ end = struct
      unsupported device (CDNA gfx9 wave64, a mixed fleet) or a host without rocWMMA decline to the
      scalar fallback rather than emit an uncompilable kernel. Memoized behind [lazy]: device
      enumeration and filesystem probes must not run at module init. *)
-  let tile_mma_eligible (a : H.Device.attributes) =
-    Hip_limits.is_rdna_wave32 ~gcn_arch_name:a.gcn_arch_name ~warp_size:a.warp_size
+  let tile_mma_eligible a = Hip_limits.is_rdna_wave32 (device_summary a)
 
   (* Device discovery a compile can force first: under the device-init deadline like the guarded
      entry points (gh-ocannl-1281, [Backends.With_device_init_deadline]). *)
-  let all_rdna_wave32 =
-    lazy
-      (Utils.with_device_init_deadline ~backend_name:name (fun () ->
-           let n = num_devices () in
-           n > 0
-           && Array.for_all
-                (Array.init n ~f:(fun ordinal -> H.Device.get_attributes (H.Device.get ~ordinal)))
-                ~f:tile_mma_eligible))
+  let device_summaries () =
+    Utils.with_device_init_deadline ~backend_name:name (fun () ->
+        Array.map (all_device_attributes ()) ~f:device_summary)
 
+  let all_rdna_wave32 = lazy (Hip_limits.all_rdna_wave32 (device_summaries ()))
   let mma_supported () = Lazy.force all_rdna_wave32 && Option.is_some (rocwmma_include_dir ())
 
   (* Compilation is backend-wide, not per-context. A compiled artifact may link on any device, so
@@ -688,11 +711,7 @@ end = struct
      different ordinal. Querying attributes does not switch that current target. The cache uses this
      same set and option selector. *)
   let hiprtc_target_archs () =
-    (* Device discovery on every compile: under the device-init deadline (gh-ocannl-1281). *)
-    Utils.with_device_init_deadline ~backend_name:name (fun () ->
-        Array.init (num_devices ()) ~f:(fun ordinal ->
-            (H.Device.get_attributes (H.Device.get ~ordinal)).gcn_arch_name)
-        |> Array.to_list)
+    Array.to_list (device_summaries ()) |> List.map ~f:(fun d -> d.Hip_limits.gcn_arch_name)
 
   (* The options hiprtc compiles [hip_src] with -- the source as assembled, before
      [prepend_conditional_includes]: whether it uses rocWMMA adds that header tree's include path
@@ -726,12 +745,8 @@ end = struct
       ~conditional_includes:Cuda_like_config.Hip.conditional_includes hip_src
 
   let write_source_artifact ?suffix ~name hip_src =
-    if Utils.settings.output_debug_files_in_build_directory then (
-      let build_file =
-        Utils.open_build_file ?suffix ~extension:Backend_intf.hip_facts.source_extension name
-      in
-      Stdio.Out_channel.output_string build_file.oc hip_src;
-      build_file.finalize ())
+    ignore
+      (C_syntax.write_source_artifact Backend_intf.hip_facts ?suffix ~name hip_src : string option)
 
   (* One hiprtc program. [log_header] opens the [.hip_log] artifact: the kernel cache's account of
      which kernels this program compiled. *)
@@ -1143,22 +1158,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                     }))
               : Utils.exit_teardown_outcome list))
 
-  (* Scratch validation runs on every link. Re-entering the driver there caused contention when
-     several HIP processes shared an iGPU. Cache only successful reads so a transient failure in an
-     optional timing identity lookup can be retried. *)
-  let device_attributes =
-    let cache = Hashtbl.create (module Int) in
-    let lock = Stdlib.Mutex.create () in
-    fun ~ordinal dev ->
-      match Stdlib.Mutex.protect lock (fun () -> Hashtbl.find cache ordinal) with
-      | Some attrs -> attrs
-      | None ->
-          (* Guarded callers may already own the deadline (gh-ocannl-1281). Take it before locking
-             the cache on a miss, then recheck in case another caller filled it. *)
-          Utils.with_device_init_deadline ~backend_name:name (fun () ->
-              Stdlib.Mutex.protect lock (fun () ->
-                  Hashtbl.find_or_add cache ordinal ~default:(fun () -> H.Device.get_attributes dev)))
-
   let%track3_sexp get_device ~(ordinal : int) : device =
     let n = num_devices () in
     (* See the corresponding note in [Cuda_backend.get_device]. *)
@@ -1355,7 +1354,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        f32 residency, one narrowing per nest, governed by the same [narrow_compute_f32] knob.
 
        Under [Numerics.Fp16_wide] (gh-ocannl-680) f16 accumulators reside in f32 here too, and the
-       mma legs follow — not by being withheld, but by swapping arms: [mma_combo] renders the
+       mma legs follow — not by being withheld, but by swapping arms: [Hip_mma] renders the
        uniform-f16 combination against a [float] accumulator fragment, converting at the [d]
        boundary (gh-ocannl-789), so width stays schedule-uniform WITH the tensor unit rather than
        against it, and [mma_f16_wide_acc_scopes] advertises both emission scopes.
@@ -1382,23 +1381,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        and for d) are device-free in [Hip_mma], beside the descriptor they must correspond to
        (gh-ocannl-1246). *)
 
-    (* rocWMMA's element type for a precision. It need not be textually identical to the node's own
-       C type ([__half] / [__hip_bfloat16]), so the operand pointers are [reinterpret_cast] to it at
-       each call site. *)
-    let rocwmma_elt = function
-      | Ops.Single_prec _ -> "float"
-      | Ops.Half_prec _ -> "rocwmma::float16_t"
-      | Ops.Bfloat16_prec _ -> "rocwmma::bfloat16_t"
-      | prec -> invalid_arg ("Hip_backend.rocwmma_elt: " ^ Ops.prec_string prec)
-
-    (* (a/b fragment element type, accumulator fragment element type, [d] STORAGE element type) of
-       [Hip_mma.mma_accumulator]'s arm. Whether a call renders at all is [rocwmma_accepts]'. *)
-    let mma_combo ~a_prec ~b_prec ~d_prec =
-      Option.map (Hip_mma.mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun (acc_prec, _, _) ->
-          (rocwmma_elt a_prec, rocwmma_elt acc_prec, rocwmma_elt d_prec))
-
-    (* The one acceptance predicate of the three rocWMMA sites below ([Hip_mma.accepts],
-       gh-ocannl-1456), behind the device gate. A [`Fragment] operand is never an addressed one. *)
+    (* The one acceptance predicate of both rocWMMA hooks below ([Hip_mma.accepts], gh-ocannl-1456),
+       behind the device gate. A [`Fragment] operand is never an addressed one. *)
     let rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k ~d ~a:(lda, a_space, a_layout)
         ~b:(ldb, b_space, b_layout) =
       let place space layout =
@@ -1425,77 +1409,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     let mma_operand_loads = Hip_mma.operand_loads
     let mma_operand_fragments = Hip_mma.operand_fragments
 
-    (* The [d] boundary of the [mt] x [nt] accumulator-fragment array [acc]: [`Load] brings the
-       destination's 16x16 blocks at [__mma_dp] into [acc[__mi][__ni]], [`Store] writes them back.
-       Where the accumulator element type is the destination's storage type this is rocWMMA's own
-       load/store per block, exactly as before gh-ocannl-789.
-
-       Where they differ -- the wide-f16 and wide-bf16 arms, a [float] accumulator over a 16-bit
-       storage destination -- neither rocWMMA call is type-correct, so each element crosses the
-       boundary with a scalar conversion at the coordinate the ACCUMULATOR FRAGMENT TYPE ITSELF
-       names (gh-ocannl-1064, the port of CUDA's gh-ocannl-925 [wmma_d_boundary_lines]): each lane
-       [load_matrix_sync]s the row-major table [ocannl_wmma_rc16] (entry [16 * row + col] holds that
-       very number, exact in f32) into a fragment of exactly [acc]'s type, after which [x[i]] of
-       that fragment names the (row, col) that [x[i]] of every fragment of that type holds. This
-       relies only on [load_matrix_sync]'s contract and on the position being a property of the type
-       and lane, not of the data -- which [mma_sync] itself requires.
-
-       NOT the element copy through a destination-typed staging fragment that gh-ocannl-789 shipped.
-       That copy assumed the [float] and 16-bit accumulator fragments place [x[i]] at the same
-       coordinate, and rocWMMA says the opposite: its [fragment] class is documented with "vector
-       elements have no guaranteed order or locality", and the accumulator's register layout is a
-       template of the element type ([MmaDimSelector<BlockDim, DataT>] and
-       [RegisterLayout::MmaAcc<MmaDim, DataT, ...>] in [rocwmma/internal/io_layout.hpp]). The copy
-       happened to be right on gfx1151 and gfx1102 (gh-ocannl-838's k-split discriminators read the
-       wide values bitwise), which is evidence about that rocWMMA release on those devices only. The
-       table costs one cached fragment load per boundary, twice per fragment scope. *)
-    let mma_d_boundary_lines ~dir ~acc_typ ~d_typ ~acc ~ldd ~mt ~nt =
-      let nest body =
-        [
-          Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-          Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-        ]
-        @ List.map ~f:(fun l -> "    " ^ l) body
-        @ [ "  }"; "}" ]
-      in
-      if String.equal acc_typ d_typ then
-        let ptr =
-          Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" Hip_mma.tile ldd Hip_mma.tile
-        in
-        let blk = acc ^ "[__mi][__ni]" in
-        nest
-          [
-            (match dir with
-            | `Load ->
-                Printf.sprintf "rocwmma::load_matrix_sync(%s, %s, %d, rocwmma::mem_row_major);" blk
-                  ptr ldd
-            | `Store ->
-                Printf.sprintf "rocwmma::store_matrix_sync(%s, %s, %d, rocwmma::mem_row_major);" ptr
-                  blk ldd);
-          ]
-      else
-        let cell =
-          Printf.sprintf "__mma_dp[(__mi * %d + (__rc >> 4)) * %d + __ni * %d + (__rc & 15)]"
-            Hip_mma.tile ldd Hip_mma.tile
-        in
-        let elt = Printf.sprintf "%s[__mi][__ni].x[__ei]" acc in
-        [
-          "{ /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */";
-          Printf.sprintf "  %s __mma_rc;" (Hip_mma.frag_typ "accumulator" acc_typ None);
-          "  rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);";
-        ]
-        @ List.map
-            ~f:(fun l -> "  " ^ l)
-            (nest
-               [
-                 "for (int __ei = 0; __ei < (int)__mma_rc.num_elements; ++__ei) {";
-                 "  const int __rc = (int)__mma_rc.x[__ei];";
-                 (match dir with
-                 | `Load -> Printf.sprintf "  %s = (%s)%s;" elt acc_typ cell
-                 | `Store -> Printf.sprintf "  %s = (%s)%s;" cell d_typ elt);
-                 "}";
-               ])
-        @ [ "}" ]
+    (* [reinterpret_cast] bridges the node's C element type ([__half] / [__hip_bfloat16]) to the
+       rocWMMA fragment's. *)
+    let mma_ptr_decl name typ ptr =
+      PPrint.(
+        string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
+        ^^ ptr ^^ string ");")
 
     (* Tensorize-mma T3, HIP counterpart of the CUDA wmma rendering: cooperative tile-MMA emission
        for [Low_level.Tile_mma] via rocWMMA -- ROCm's header-compatible analogue of nvcuda::wmma, so
@@ -1534,90 +1453,41 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           ~a:(lda, a_space, a_layout)
           ~b:(ldb, b_space, b_layout)
         ->
-          let tile = Hip_mma.tile in
-          let combo = mma_combo ~a_prec ~b_prec ~d_prec in
-          (* Asked only where the triple has an arm, as the device gate always was. *)
-          let accepted () =
-            rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k ~d:(rocwmma_d ~ldd d_space d_layout)
-              ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout)
+          (* gh-ocannl-480 (cross-[k_o] accumulator residency): a [`Fragment] destination is the
+             accumulator array [mma_fragment_syntax] declared and loaded once; each [Tile_mma] at a
+             serial [k_o] then only updates it. The acceptance guard matches that hook's (both see
+             the same [lda]/[ldb]), so whenever the fragment scope accepts, the update does too. *)
+          let resident =
+            match d_space with
+            | `Fragment fragment -> Some fragment
+            | `Device | `Shared | `Thread -> None
           in
-          match d_space with
-          | `Fragment fragment -> (
-              let (* gh-ocannl-480 (cross-[k_o] accumulator residency): the accumulator fragment
-                     array [fragment] was declared and loaded once by [mma_fragment_syntax]. Here
-                     each [Tile_mma] at a serial [k_o] emits update-only mma steps into it -- no
-                     per-[k_o] load or store of [d]. The trailing barrier keeps the next k-block's
-                     cooperative staging from overwriting the shared tiles still being read. The
-                     acceptance guard matches [mma_fragment_syntax]'s (both see the same
-                     [lda]/[ldb]), so whenever the fragment scope accepts this branch does too. *)
-                open
-                PPrint
+          match Hip_mma.element_types ~a_prec ~b_prec ~d_prec with
+          | Some types
+            when rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k
+                   ~d:(rocwmma_d ~ldd d_space d_layout) ~a:(lda, a_space, a_layout)
+                   ~b:(ldb, b_space, b_layout) ->
+              let open PPrint in
+              let title, body_lines =
+                Hip_mma.statement_lines types ~resident ~ta ~tb ~lda ~ldb ~ldd ~m ~n ~k
               in
-              match combo with
-              | Some (ab_typ, _acc_typ, _d_typ) when accepted () ->
-                  let ptr_decl name typ ptr =
-                    string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
-                    ^^ ptr ^^ string ");"
+              Some
+                (fun ~a_ptr ~b_ptr ->
+                  let d_decl =
+                    match resident with
+                    | Some _ -> empty
+                    | None -> mma_ptr_decl "__mma_dp" types.et_d d_ptr ^^ hardline
                   in
-                  let barrier = "__syncthreads();" in
-                  let body_lines =
-                    Hip_mma.k_loop_lines ~ab_typ ~acc:fragment ~ta ~tb ~lda ~ldb ~m ~n ~k
-                    @ [ barrier ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_ap" ("const " ^ ab_typ) a_ptr
+                  let body =
+                    d_decl
+                    ^^ mma_ptr_decl "__mma_ap" ("const " ^ types.et_ab) a_ptr
                     ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ ab_typ) b_ptr
+                    ^^ mma_ptr_decl "__mma_bp" ("const " ^ types.et_ab) b_ptr
                     ^^ hardline
                     ^^ separate_map hardline string body_lines
                   in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string
-                           (Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d (rocwmma) */" m n
-                              k)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None)
-          | `Device | `Shared | `Thread -> (
-              match combo with
-              | Some (ab_typ, acc_typ, d_typ) when accepted () ->
-                  let open PPrint in
-                  let mt = m / tile and nt = n / tile in
-                  let frag = Hip_mma.frag_typ in
-                  (* [reinterpret_cast] bridges the node's C element type to the rocWMMA fragment
-                     type. *)
-                  let ptr_decl name typ ptr =
-                    string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
-                    ^^ ptr ^^ string ");"
-                  in
-                  let barrier = "__syncthreads();" in
-                  let body_lines =
-                    [
-                      barrier;
-                      Printf.sprintf "%s __mma_acc[%d][%d];" (frag "accumulator" acc_typ None) mt nt;
-                    ]
-                    @ mma_d_boundary_lines ~dir:`Load ~acc_typ ~d_typ ~acc:"__mma_acc" ~ldd ~mt ~nt
-                    @ Hip_mma.k_loop_lines ~ab_typ ~acc:"__mma_acc" ~ta ~tb ~lda ~ldb ~m ~n ~k
-                    @ mma_d_boundary_lines ~dir:`Store ~acc_typ ~d_typ ~acc:"__mma_acc" ~ldd ~mt ~nt
-                    @ [ barrier ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_dp" d_typ d_ptr ^^ hardline
-                    ^^ ptr_decl "__mma_ap" ("const " ^ ab_typ) a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ ab_typ) b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string body_lines
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string (Printf.sprintf "{ /* tile_mma %dx%dx%d (rocwmma) */" m n k)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None))
+                  group (string title ^^ nest 2 (hardline ^^ body) ^^ hardline ^^ rbrace))
+          | _ -> None)
 
     (* Cross-[k_o] accumulator residency (gh-ocannl-480): the marked local accumulator tile becomes
        a persistent rocWMMA accumulator-fragment array whose load/store bracket the whole serial
@@ -1639,40 +1509,23 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           ~b:(ldb, b_space, b_layout)
           ~body
         ->
-          let tile = Hip_mma.tile in
-          match mma_combo ~a_prec ~b_prec ~d_prec with
-          | Some (_ab_typ, acc_typ, d_typ)
+          match Hip_mma.element_types ~a_prec ~b_prec ~d_prec with
+          | Some types
             when (match d_space with `Fragment _ -> false | `Device | `Shared | `Thread -> true)
                  && rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k
                       ~d:(rocwmma_d ~ldd d_space d_layout) ~a:(lda, a_space, a_layout)
                       ~b:(ldb, b_space, b_layout) ->
               let open PPrint in
-              let mt = m / tile and nt = n / tile in
-              let frag = Hip_mma.frag_typ in
-              let ptr_decl name typ ptr =
-                string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
-                ^^ ptr ^^ string ");"
+              let { Hip_mma.title; lines_before; lines_after } =
+                Hip_mma.fragment_scope_lines types ~fragment ~ldd ~m ~n
               in
-              let barrier = "__syncthreads();" in
-              let lines_before =
-                [
-                  barrier;
-                  Printf.sprintf "%s %s[%d][%d];" (frag "accumulator" acc_typ None) fragment mt nt;
-                ]
-                @ mma_d_boundary_lines ~dir:`Load ~acc_typ ~d_typ ~acc:fragment ~ldd ~mt ~nt
-                @ [ "/* rocwmma fragment reduction body begins */" ]
-              in
-              let lines_after =
-                "/* rocwmma fragment reduction body ends */"
-                :: mma_d_boundary_lines ~dir:`Store ~acc_typ ~d_typ ~acc:fragment ~ldd ~mt ~nt
-                @ [ barrier ]
-              in
-              let d_decl = ptr_decl "__mma_dp" d_typ d_ptr in
               Some
                 (group
-                   (string (Printf.sprintf "{ /* rocwmma fragment %dx%d across k_o */" m n)
+                   (string title
                    ^^ nest 2
-                        (hardline ^^ d_decl ^^ hardline
+                        (hardline
+                        ^^ mma_ptr_decl "__mma_dp" types.et_d d_ptr
+                        ^^ hardline
                         ^^ separate_map hardline string lines_before
                         ^^ hardline ^^ body () ^^ hardline
                         ^^ separate_map hardline string lines_after)
@@ -1682,11 +1535,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 
   let backend_facts = Backend_intf.hip_facts
 
-  let codegen_capabilities () =
-    let module Config = Hip_syntax_config (struct
-      let procs = [||]
-    end) in
-    C_syntax.codegen_capabilities (module Config)
+  module Compile = C_syntax.Compile_driver (Hip_syntax_config)
+
+  let codegen_capabilities = Compile.codegen_capabilities
 
   (* Non-tensorized kernels use [Cuda_like_config.Hip.header_prelude] alone. For the tensorized leg,
      the alias makes [hiprtc_options] choose the rocWMMA include path and language mode
@@ -1699,16 +1550,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     else Cuda_like_config.Hip.header_prelude
 
   let routine_name_probe ~with_rocwmma () =
-    let module Syntax = C_syntax.C_syntax (Hip_syntax_config (struct
-      let procs = [||]
-    end))
-    in
     let compile source =
       match hip_to_code ~name:"vendor_idents_probe" source with
       | _ -> Ok ()
       | exception Hiprtc.Hiprtc_error { message; _ } -> Error message
     in
-    Syntax.routine_name_probe ~prelude:(probe_prelude ~with_rocwmma) ~compile
+    Compile.routine_name_probe ~prelude:(probe_prelude ~with_rocwmma) ~compile
 
   (* gh-ocannl-1026: the header files hiprtc reads for a kernel, as the compiler itself resolved
      them, digested by content: SDK and rocWMMA headers are upgraded in place, independently of the
@@ -1791,8 +1638,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           in
           (observed, unavailable))
 
-  module Compile = C_syntax.Compile_driver (Hip_syntax_config)
-
   let next_program_id = Atomic.make 0
   let new_program code = { program_id = Atomic.fetch_and_add next_program_id 1; code }
 
@@ -1825,13 +1670,11 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      always come from the current rendering, and every kernel still goes through [link_proc]'s
      checks. *)
   let kernel_cache_capacity_bytes =
-    lazy
-      (Kernel_code_cache.check_capacity_mib ~key:"hip_kernel_cache_mib"
-         (Utils.registered_int ~arg_name:"hip_kernel_cache_mib")
-      * 1024 * 1024)
+    Kernel_code_cache.configured_capacity ~key:"hip_kernel_cache_mib"
+      (lazy (Utils.registered_int ~arg_name:"hip_kernel_cache_mib"))
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)
+    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
 
   (* Held from the cache lookups to the publication of what they missed, so two domains compiling
      the same kernels cannot both miss and both compile them: the second finds the first's code.
@@ -2006,46 +1849,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   let hip_scratch_validation =
     lazy (Utils.get_global_flag ~default:true ~arg_name:"hip_scratch_validation")
 
-  (* The compile-side half (gh-ocannl-1313): LLVM AMDGPU refuses a kernel whose stack frame exceeds
-     this many bytes, and hiprtc reports it only after compiling the whole kernel, as an untyped
-     [HIPRTC_ERROR_COMPILATION] — "stack frame size (360544) exceeds limit (262136)", measured on
-     gfx1102 after 52 s; gh-ocannl-533 saw the same limit on gfx1151. Published as
-     [hardware_limits.max_thread_private_bytes], so [Schedule.check_hardware_limits_classified]
-     declines such a kernel from its declared [Local] scratch before codegen. A compiler limit, not
-     a budget model like the post-link check below, so [hip_scratch_validation] does not lift it:
-     past it there is no kernel to validate.
-
-     What is compared is the DECLARED arrays, and the frame holds more than them: 92 bytes more on
-     that kernel, and a kernel that spills registers puts its spill slots there too. So the
-     published budget keeps a reserve below the compiler's limit, for the same reason
-     [hip_scratch_budget]'s near-limit fixture sizes itself about 2 KB under it: a kernel whose
-     arrays land just under 262136 bytes would otherwise pass the gate and still die in hiprtc,
-     untyped (Codex P1 on PR #1115). A kernel whose non-array frame exceeds the reserve can still
-     reach that failure; the reserve narrows the band, it cannot close it before codegen. *)
-  let compiler_frame_limit_bytes = 262136
-  let frame_reserve_bytes = 1024
-
-  (* Total scratch the runtime backs = per-work-item size, rounded up to the allocation granule,
-     times the device's maximum resident work-items. *)
-  let scratch_granule_bytes = 64
-  let scratch_total_cap_bytes = 4 * 1024 * 1024 * 1024
-
-  let scratch_limit_per_work_item (attrs : H.Device.attributes) =
-    let resident = attrs.max_threads_per_multiprocessor * attrs.multiprocessor_count in
-    if resident <= 0 then None
-    else
-      (* Largest granule-aligned size whose full-occupancy total still fits the cap. *)
-      let granules_per_work_item = scratch_total_cap_bytes / resident / scratch_granule_bytes in
-      if granules_per_work_item <= 0 then None
-      else Some (granules_per_work_item * scratch_granule_bytes)
-
   let scratch_budget_of_device (device : device) =
     let attrs = device_attributes ~ordinal:device.ordinal device.dev.dev in
-    (attrs, scratch_limit_per_work_item attrs)
+    ( attrs,
+      Hip_limits.scratch_limit_per_work_item
+        ~resident_threads:(attrs.max_threads_per_multiprocessor * attrs.multiprocessor_count) )
 
   (* Single source of truth for the enforced post-link scratch limit of [device] (gh-ocannl-2404):
      both [thread_scratch_limit] and [validate_scratch_budget] read from here, so callers checking
-     whether a fixture is over budget move with [scratch_limit_per_work_item] and
+     whether a fixture is over budget move with [Hip_limits.scratch_limit_per_work_item] and
      [hip_scratch_validation] rather than restating them. *)
   let enforced_scratch_budget (device : device) =
     if Lazy.force hip_scratch_validation then
@@ -2060,10 +1872,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         let requested =
           H.Module.get_function_attribute func H.Module.HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
         in
-        let rounded =
-          (requested + scratch_granule_bytes - 1) / scratch_granule_bytes * scratch_granule_bytes
-        in
-        if rounded > limit then
+        if Hip_limits.scratch_allocated_per_work_item requested > limit then
           raise
           @@ Schedule_outcome.Cause_at
                ( Schedule_outcome.Backend_link,
@@ -2078,8 +1887,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                           memory per work-item, above the %{limit#Int} bytes this device can back \
                           at full occupancy (%{attrs.max_threads_per_multiprocessor#Int} \
                           work-items x %{attrs.multiprocessor_count#Int} CUs against a \
-                          %{scratch_total_cap_bytes#Int}-byte scratch allocation). Launching it \
-                          would abort the queue rather than fail cleanly (gh-ocannl-533)"];
+                          %{Hip_limits.scratch_total_cap_bytes#Int}-byte scratch allocation). \
+                          Launching it would abort the queue rather than fail cleanly \
+                          (gh-ocannl-533)"];
                    } ))
 
   (* gh-ocannl-1872: the HIP twin of the CUDA launch's back-off (gh-ocannl-1773). A launch, a
@@ -2290,11 +2100,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      permanently for this routine if the runtime rejects capture. *)
   let sequence_segments (context : context) ~name ~(bindings : Indexing.lowered_bindings)
       ~uses_merge_buffer (tasks : Task.t list) : (Task.t * (unit -> unit)) option =
-    let use_capture =
-      List.length tasks > 1
-      && Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-      && not (Utils.debug_log_from_routines ())
-    in
+    let use_capture = List.length tasks > 1 && Cuda_like_config.graph_capture_enabled () in
     if not use_capture then None
     else
       let device = context.device in
@@ -2728,10 +2534,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   let hardware_limits =
     let limits =
       lazy
-        (let attrs =
-           Array.init (num_devices ()) ~f:(fun ordinal ->
-               H.Device.get_attributes (H.Device.get ~ordinal))
-         in
+        (let attrs = all_device_attributes () in
          let min_over f = Array.map attrs ~f |> Array.min_elt ~compare:Int.compare in
          (* The lane group the shuffles assume: 32 lanes, wave64 CDNA parts included (their shuffles
             pass an explicit width of 32), so [simdgroup_width] and the rates fitted on wave32 parts
@@ -2751,15 +2554,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                  hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
                })
          in
-         let rates =
-           Hip_limits.ranking_rates ~wave
-             (Array.map attrs ~f:(fun (a : H.Device.attributes) ->
-                  {
-                    Hip_limits.integrated = a.integrated;
-                    gcn_arch_name = a.gcn_arch_name;
-                    warp_size = a.warp_size;
-                  }))
-         in
+         let rates = Hip_limits.ranking_rates ~wave (Array.map attrs ~f:device_summary) in
          {
            Backend_intf.max_threads_per_workgroup =
              min_over (fun (a : H.Device.attributes) -> a.max_threads_per_block);
@@ -2770,7 +2565,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               [shared_mem_per_multiprocessor], and unknown units (including unverified gfx10) return
               [None] per device rather than entering the CU branch. *)
            workgroup_residency = Backend_intf.hip_workgroup_residency_of_devices hip_devices;
-           max_thread_private_bytes = Some (compiler_frame_limit_bytes - frame_reserve_bytes);
+           max_thread_private_bytes = Some Hip_limits.declared_frame_limit_bytes;
            (* Per-dimension workgroup caps (gh-ocannl-679), from the same queried [max_threads_dim]
               the dump above surfaces. On the AMD parts seen so far it reads (1024, 1024, 1024) --
               equal to [max_threads_per_block], so on those devices every per-dimension violation is
@@ -2898,7 +2693,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   (* hiprtc's verdict on generated code, classified as CUDA's [classify_failure] classifies nvrtc's
      (ahrefs/ocannl#1387): [HIPRTC_ERROR_COMPILATION] means the compiler read our HIP C++ and
      rejected it, before anything was allocated or launched, so it is a typed decline of that kernel
-     at the cc backend's ["compiler"] stage. Left to the common policy it was [Fatal] under
+     at [Schedule_outcome.compiler_stage]. Left to the common policy it was [Fatal] under
      [strict_failure_classification] for [Candidate] and [User_schedule] provenance alike, so one
      rejected kernel ended a tuner search, or the isolated per-kernel table partway (41 of 100
      kernels on cifar_resnet).
@@ -2909,33 +2704,23 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      ([hip/hip_fp16.h] without an SDK include path, an incomplete rocWMMA tree), which it reports
      under this very status: [C_syntax.missing_include] reads it off the log. The gh-ocannl-1313
      frame-size refusal also arrives as [HIPRTC_ERROR_COMPILATION] and so lands here too, inside the
-     reserve band [compiler_frame_limit_bytes] leaves; it is reported as the compiler's rejection
-     rather than as a [Resource_exceeded] with numbers parsed out of a log. Rejected extra compiler
-     options can also use this status; [compile_kernels] diagnoses those before this fallback. HIP
-     driver errors stay unclassified: no HIP fault has been characterized the way CUDA's are. *)
+     reserve band [Hip_limits.declared_frame_limit_bytes] leaves; it is reported as the compiler's
+     rejection rather than as a [Resource_exceeded] with numbers parsed out of a log. Rejected extra
+     compiler options can also use this status; [compile_kernels] diagnoses those before this
+     fallback. HIP driver errors stay unclassified: no HIP fault has been characterized the way
+     CUDA's are. *)
   let classify_failure phase exn =
     match exn with
     | Hiprtc.Hiprtc_error { status; message } -> (
         let status = hiprtc_status_name status in
-        let claim = C_syntax.codegen_bug_claim ~artifact:"the generated .hip file" in
         match status with
         | "HIPRTC_ERROR_COMPILATION" when not (C_syntax.missing_include message) ->
             Some
               {
                 Schedule_outcome.phase;
                 cause =
-                  Schedule_outcome.Backend_rejected
-                    {
-                      backend = name;
-                      stage = "compiler";
-                      severity = Schedule_outcome.Compiler_bug;
-                      detail =
-                        [%string
-                          "OCANNL hip backend: generated code failed to compile (%{status}).\n\
-                           %{claim}\n\
-                           hiprtc output:\n\
-                           %{message}"];
-                    };
+                  C_syntax.compiler_rejection ~backend:name ~status
+                    ~artifact:"the generated .hip file" ~compiler:"hiprtc" message;
                 execution_effect = Schedule_outcome.No_device_writes;
               }
         | _ -> None)

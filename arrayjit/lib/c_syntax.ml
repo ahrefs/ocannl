@@ -650,6 +650,17 @@ let legality_facts (module Config : C_syntax_config) : Backend_intf.legality_fac
     accum_prec = Config.accum_prec;
   }
 
+let write_source_artifact (facts : Backend_intf.backend_facts) ?suffix ~name source =
+  if Utils.settings.output_debug_files_in_build_directory then (
+    let path = Utils.routine_artifact_path ?suffix ~extension:facts.source_extension name in
+    (* Closes the descriptor on a failed write too (gh-ocannl-1784). The closing flush's failure is
+       swallowed there, so flush first: a truncated artifact must raise. *)
+    Stdlib.Out_channel.with_open_text path (fun oc ->
+        Stdlib.Out_channel.output_string oc source;
+        Stdlib.Out_channel.flush oc);
+    Some path)
+  else None
+
 let codegen_capabilities (module Config : C_syntax_config) =
   {
     Backend_intf.supports_f64 = Config.supports_f64;
@@ -7734,6 +7745,20 @@ module Compile_driver
        end)
       -> C_syntax_config) =
 struct
+  (* The config is applied per call: a GPU backend's application queries its devices, which must not
+     happen when the backend module is initialized. *)
+  module No_procs = struct
+    let procs = [||]
+  end
+
+  let codegen_capabilities () =
+    let module Config = Config (No_procs) in
+    codegen_capabilities (module Config)
+
+  let routine_name_probe ~prelude ~compile =
+    let module Syntax = C_syntax (Config (No_procs)) in
+    Syntax.routine_name_probe ~prelude ~compile
+
   type 'kparams rendered = {
     entries : ('kparams * string * Low_level.launch_dims) array;
         (** Per kernel, in batch order: its parameters, its emitted name and its launch geometry. *)

@@ -33,6 +33,19 @@ let render ?(width = 110) doc =
   PPrint.ToBuffer.pretty 1.0 width buffer doc;
   Buffer.contents buffer
 
+(* Runs [f] with routine logging on or off, and restores both settings it touches. *)
+let with_routine_logging ~logged f =
+  let prev_log = Utils.settings.debug_log_from_routines in
+  let prev_level = Utils.settings.log_level in
+  Exn.protect
+    ~f:(fun () ->
+      Utils.settings.debug_log_from_routines <- logged;
+      if logged then Utils.set_log_level 2;
+      f ())
+    ~finally:(fun () ->
+      Utils.settings.debug_log_from_routines <- prev_log;
+      Utils.set_log_level prev_level)
+
 (* One representative per shared Relu_gate arm, forcing both layouts even for the shortest integer
    predicate and the longest half intrinsic. *)
 let () =
@@ -432,19 +445,11 @@ let () =
             end)
         in
         let module S = Cs.C_syntax (Cuda_proc) in
-        let prev_log = Utils.settings.debug_log_from_routines in
-        let prev_level = Utils.settings.log_level in
-        Exn.protect
-          ~f:(fun () ->
-            Utils.settings.debug_log_from_routines <- logged;
-            if logged then Utils.set_log_level 2;
+        with_routine_logging ~logged (fun () ->
             let _kparams, doc, _launch =
               S.compile_proc ~name:"truth_probe" [] (Ll_builders.sealed optimized)
             in
-            S.doc_to_string doc)
-          ~finally:(fun () ->
-            Utils.settings.debug_log_from_routines <- prev_log;
-            Utils.set_log_level prev_level))
+            S.doc_to_string doc))
   in
   p_all "C_syntax functor wraps truth ops in binop_expr at half, bfloat16 and double, not single"
     [
@@ -498,3 +503,25 @@ let () =
   p "C_syntax functor wraps truth ops emitted by debug_float under routine logging"
     (List.exists printf_lines ~f:(fun line ->
          String.is_substring line ~substring:"__float2half((float)(ha["))
+
+(* The effective graph-capture predicate, which both backends' [sequence_segments] and both
+   schedule-cache tags ask (ahrefs/ocannl#2666, row H1): the setting, except while routines log. *)
+let () =
+  let captures () = Ir.Cuda_like_config.graph_capture_enabled () in
+  p "graph capture follows its setting while routines do not log"
+    (Bool.equal
+       (with_routine_logging ~logged:false captures)
+       (Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"));
+  p "graph capture is off while routines log, whatever its setting"
+    (not (with_routine_logging ~logged:true captures));
+  p_all ~min:4 "the CUDA and HIP schedule-cache tags open with the regime the predicate names"
+    [
+      (false, fun () -> Ir.Cuda_like_config.Cuda.codegen_tag ());
+      (true, fun () -> Ir.Cuda_like_config.Cuda.codegen_tag ());
+      (false, fun () -> Ir.Cuda_like_config.Hip.codegen_tag ~target_archs:[ "gfx1102" ] ());
+      (true, fun () -> Ir.Cuda_like_config.Hip.codegen_tag ~target_archs:[ "gfx1102" ] ());
+    ]
+    ~f:(fun (logged, tag) ->
+      with_routine_logging ~logged (fun () ->
+          String.is_prefix (tag ())
+            ~prefix:(if captures () then "graph-capture" else "no-graph-capture")))

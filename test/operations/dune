@@ -419,7 +419,8 @@
   (alias runtest-tile_mma_forced_decline)
   (alias runtest-tile_mma_narrow)
   (alias runtest-where_elision_types)
-  (alias runtest-winner_fixture_replay)))
+  (alias runtest-winner_fixture_replay)
+  (alias runtest-wmma_line_pins)))
 
 ; The one member dune builds only under a condition: listed above, it would leave the whole family
 ; undefined wherever the condition is false (`No rule found for alias`), so it sits behind its own
@@ -3899,6 +3900,7 @@
  (modules build_file_descriptors)
  (libraries
   base
+  unix
   ocannl
   stdio
   arrayjit.verdict
@@ -6392,6 +6394,16 @@
   neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; ahrefs/ocannl#2666 (row H1): the compiler-rejection report's four backend forms, on every host.
+
+(test
+ ; ocannl-backend: none -- builds failure reports from strings; nothing is compiled or run.
+ (name compiler_rejection_report)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules compiler_rejection_report)
+ (libraries base arrayjit.ir neural_nets_lib.context arrayjit.verdict))
 
 (test
  (name concat_loop_symbols)
@@ -10393,6 +10405,18 @@
   arrayjit.utils
   arrayjit.verdict))
 
+; ahrefs/ocannl#2666 (row H1): the class constants of CUDA's hardware limits and HIP's scratch
+; arithmetic, read without either toolkit, plus live-CUDA agreement.
+
+(test
+ (name gpu_class_limits)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules gpu_class_limits)
+ (libraries base stdio arrayjit.ir neural_nets_lib.context arrayjit.verdict))
+
 (test
  ; gh-ocannl-1603: a split, concurrent compile of a batch's cache misses computes what the joint
  ; program computes.
@@ -11710,7 +11734,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules kernel_code_cache)
- (libraries base unix arrayjit.ir arrayjit.verdict gc_witness))
+ (libraries base unix arrayjit.ir arrayjit.utils arrayjit.verdict gc_witness))
 
 ; gh-ocannl-1783, narrowed by gh-ocannl-2846: the compiler under arrayjit/lib/ reads a node's
 ; namespace and a backend's name only to show them or at a marked site -- never to decide
@@ -23384,6 +23408,18 @@
 ; (`run: |`) skipped so a shell script contributes no keys. gh-ocannl-1852 adds a second rule over
 ; the same files and the composite actions: every apt index refresh runs under a `timeout` written
 ; directly in front of apt (the grammar it reads as shell is in the scanner's header).
+
+; ahrefs/ocannl#2666 (row H1): the wmma and rocWMMA statement and fragment-scope lines the gated CUDA
+; and HIP backends emit, built by Ir.Cuda_mma and Ir.Hip_mma and pinned with no device.
+
+(test
+ ; ocannl-backend: none -- links arrayjit.ir alone and renders lines with the pure Ir.Cuda_mma and
+ ; Ir.Hip_mma builders.
+ (name wmma_line_pins)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules wmma_line_pins)
+ (libraries base stdio arrayjit.ir arrayjit.verdict))
 
 (executable
  (name workflow_job_timeouts)

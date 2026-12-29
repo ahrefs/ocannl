@@ -3,14 +3,12 @@ open Base
 type device_summary = { integrated : bool; gcn_arch_name : string; warp_size : int }
 [@@deriving sexp_of, equal]
 
-let is_rdna_wave32 ~gcn_arch_name ~warp_size =
+let is_rdna_wave32 { gcn_arch_name; warp_size; integrated = _ } =
   (String.is_prefix gcn_arch_name ~prefix:"gfx11" || String.is_prefix gcn_arch_name ~prefix:"gfx12")
   && warp_size = 32
 
 let all_rdna_wave32 devices =
-  (not (Array.is_empty devices))
-  && Array.for_all devices ~f:(fun d ->
-      is_rdna_wave32 ~gcn_arch_name:d.gcn_arch_name ~warp_size:d.warp_size)
+  (not (Array.is_empty devices)) && Array.for_all devices ~f:is_rdna_wave32
 
 type ranking_rates = {
   cache_capacity : int option;
@@ -128,3 +126,42 @@ let ranking_rates ~wave devices =
        model_barrier_rate. *)
     sync_rate = (if discrete_rdna_wave32 then Some 2.0e10 else None);
   }
+
+(* The compile-side half (gh-ocannl-1313): LLVM AMDGPU refuses a kernel whose stack frame exceeds
+   this many bytes, and hiprtc reports it only after compiling the whole kernel, as an untyped
+   [HIPRTC_ERROR_COMPILATION] — "stack frame size (360544) exceeds limit (262136)", measured on
+   gfx1102 after 52 s; gh-ocannl-533 saw the same limit on gfx1151. Published as
+   [hardware_limits.max_thread_private_bytes], so [Schedule.check_hardware_limits_classified]
+   declines such a kernel from its declared [Local] scratch before codegen. A compiler limit, not a
+   budget model like the post-link check below, so [hip_scratch_validation] does not lift it: past
+   it there is no kernel to validate.
+
+   What is compared is the DECLARED arrays, and the frame holds more than them: 92 bytes more on
+   that kernel, and a kernel that spills registers puts its spill slots there too. So the published
+   budget keeps a reserve below the compiler's limit, for the same reason [hip_scratch_budget]'s
+   near-limit fixture sizes itself about 2 KB under it: a kernel whose arrays land just under 262136
+   bytes would otherwise pass the gate and still die in hiprtc, untyped (Codex P1 on PR #1115). A
+   kernel whose non-array frame exceeds the reserve can still reach that failure; the reserve
+   narrows the band, it cannot close it before codegen. *)
+let compiler_frame_limit_bytes = 262136
+let frame_reserve_bytes = 1024
+let declared_frame_limit_bytes = compiler_frame_limit_bytes - frame_reserve_bytes
+
+(* Total scratch the runtime backs = per-work-item size, rounded up to the allocation granule, times
+   the device's maximum resident work-items. The experiment behind both constants is described at
+   [Hip_backend]'s launchability validator (gh-ocannl-533). *)
+let scratch_granule_bytes = 64
+let scratch_total_cap_bytes = 4 * 1024 * 1024 * 1024
+
+let scratch_allocated_per_work_item bytes =
+  (bytes + scratch_granule_bytes - 1) / scratch_granule_bytes * scratch_granule_bytes
+
+let scratch_limit_per_work_item ~resident_threads =
+  if resident_threads <= 0 then None
+  else
+    (* Largest granule-aligned size whose full-occupancy total still fits the cap. *)
+    let granules_per_work_item =
+      scratch_total_cap_bytes / resident_threads / scratch_granule_bytes
+    in
+    if granules_per_work_item <= 0 then None
+    else Some (granules_per_work_item * scratch_granule_bytes)

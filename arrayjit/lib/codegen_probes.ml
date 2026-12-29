@@ -658,15 +658,38 @@ let codegen_bug_claim_prefix = "This is a bug in OCANNL. Please file an issue wi
     issue should carry). One line, so {!attribute_routine_name_failure} removes exactly it. *)
 let codegen_bug_claim ~artifact = codegen_bug_claim_prefix ^ artifact
 
+(** The cause of a kernel declined because [compiler] rejected the code [backend] generated, with
+    [output], the compiler's report. [?kernel] names the kernel, [?status] the compiler's exit or
+    result code, [?invocation] is a line saying how it was called; [artifact] is
+    {!codegen_bug_claim}'s. The caller has ruled out the failures that are not this code's
+    ({!missing_include}). *)
+let compiler_rejection ~backend ?kernel ?status ~artifact ?invocation ~compiler output =
+  let given value ~f = Option.value_map value ~default:"" ~f in
+  Schedule_outcome.Backend_rejected
+    {
+      backend;
+      stage = Schedule_outcome.compiler_stage;
+      severity = Schedule_outcome.Compiler_bug;
+      detail =
+        Printf.sprintf
+          "OCANNL %s backend: generated code%s failed to compile%s.\n%s\n%s%s output:\n%s" backend
+          (given kernel ~f:(fun name -> " for " ^ name))
+          (given status ~f:(fun status -> " (" ^ status ^ ")"))
+          (codegen_bug_claim ~artifact)
+          (given invocation ~f:(fun line -> line ^ "\n"))
+          compiler output;
+    }
+
 (** [missing_include report] is whether a failed compile's [report] says a header could not be
     opened. Every backend reports that under the same status as a rejection of the generated code
     (nvrtc's and hiprtc's [*_ERROR_COMPILATION], a non-zero cc exit, Metal's [program_source]
     diagnostic), but it is the toolchain's fault — a missing or incomplete SDK, rocWMMA or system
     header tree — and fails every kernel alike. So the backends that type a compile rejection as a
-    decline ({!Schedule_outcome.Backend_rejected} at stage ["compiler"]) leave such a failure
-    untyped: declining it would turn a broken installation into a silent "nothing compiled"
-    (ahrefs/ocannl#1387). The phrasings: clang's (cc, hiprtc, Metal) ["'x.h' file not found"], gcc's
-    ["x.h: No such file or directory"], nvrtc's ["cannot open source file \"x.h\""]. *)
+    decline ({!Schedule_outcome.Backend_rejected} at {!Schedule_outcome.compiler_stage}) leave such
+    a failure untyped: declining it would turn a broken installation into a silent "nothing
+    compiled" (ahrefs/ocannl#1387). The phrasings: clang's (cc, hiprtc, Metal)
+    ["'x.h' file not found"], gcc's ["x.h: No such file or directory"], nvrtc's
+    ["cannot open source file \"x.h\""]. *)
 let missing_include report =
   List.exists [ "file not found"; "No such file or directory"; "cannot open source file" ]
     ~f:(fun substring -> String.is_substring report ~substring)

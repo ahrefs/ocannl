@@ -99,6 +99,7 @@ test/operations/uint4x32_counter_conversion.expected [derived] beside test/opera
 test/operations/uint4x32_fixed_index_parity.expected [derived] beside test/operations/uint4x32_fixed_index_parity.ml; re-run by @test/operations/runtest-uint4x32_fixed_index_parity
 test/operations/unary_math_special_values.expected [derived] beside test/operations/unary_math_special_values.ml; re-run by @test/operations/runtest-unary_math_special_values
 test/operations/where_scope_generator.expected [derived] beside test/operations/where_scope_generator.ml; re-run by @test/operations/runtest-where_scope_generator
+test/operations/wmma_line_pins.expected [c cuda] markers c-prec-cast cuda-kernel; re-run by @test/operations/runtest-wmma_line_pins
 test/operations/zero_out_local_decl-unoptimized.ll.expected [ll] extension .ll.expected; markers ll-assign ll-end ll-loop; re-run by @test/operations/runtest-zero_out_local_decl-unoptimized
 test/operations/zero_out_local_decl.c.expected [c] extension .c.expected; markers c-align-attr c-decl-banner c-for c-logic-banner c-prec-cast c-restrict ll-end; re-run by @test/operations/runtest-zero_out_local_decl-extension when %{read:../config/ocannl_backend_extension.txt} is c (cc, multidev_cc)
 test/operations/zero_out_local_decl.cu.expected [cuda] extension .cu.expected; markers c-decl-banner c-logic-banner c-prec-cast cuda-kernel ll-end; re-run by @test/operations/runtest-zero_out_local_decl-extension when %{read:../config/ocannl_backend_extension.txt} is cu (cuda)
@@ -872,6 +873,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-vec_signed_zero
 @test/operations/runtest-where_arm_scopes
 @test/operations/runtest-where_scope_generator
+@test/operations/runtest-wmma_line_pins
 @test/operations/runtest-workgroup_memory_accounting
 @test/operations/runtest-zero_out_local_decl-extension
 @test/operations/runtest-zero_out_local_decl-unoptimized

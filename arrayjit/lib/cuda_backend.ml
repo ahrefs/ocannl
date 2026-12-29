@@ -386,12 +386,8 @@ end = struct
       ~with_line_info:Utils.settings.output_debug_files_in_build_directory ()
 
   let write_source_artifact ?suffix ~name cu_src =
-    if Utils.settings.output_debug_files_in_build_directory then (
-      let build_file =
-        Utils.open_build_file ?suffix ~extension:Backend_intf.cuda_facts.source_extension name
-      in
-      Stdio.Out_channel.output_string build_file.oc cu_src;
-      build_file.finalize ())
+    ignore
+      (C_syntax.write_source_artifact Backend_intf.cuda_facts ?suffix ~name cu_src : string option)
 
   (* The nvrtc call alone: no logging and no artifact, so a concurrent compile (gh-ocannl-1603) can
      run it on a domain of its own; [with_debug] is read by the caller, on the calling domain.
@@ -795,48 +791,8 @@ end = struct
     let mma_arm ~a_prec ~b_prec ~d_prec ~scope =
       Cuda_mma.mma_arm ~cc:(min_compute_capability ()) ~a_prec ~b_prec ~d_prec ~scope
 
-    (* The converted [d] boundary of a wmma accumulator-fragment array whose element type is not the
-       destination's storage type (gh-ocannl-925, [wc_d_cvt]): [`Load] fills [frag][__mi][__ni] from
-       the [mt] x [nt] 16x16 tiles of [__mma_dp] widened, [`Store] writes them back narrowed.
-
-       NOT the HIP/Metal element copy through a same-shaped fragment of the destination type. That
-       copy assumes the [float] and [__half] accumulator fragments place element [x[i]] at the same
-       matrix coordinate, and for [nvcuda::wmma] nothing says so: the CUDA programming guide calls
-       the mapping of matrix elements to fragment storage unspecified and subject to change across
-       architectures, and the PTX ISA leaves the [wmma] fragment layouts opaque too. An element copy
-       that happens to validate on one device is evidence about that device's compiler only. So the
-       coordinates are read from the ACCUMULATOR FRAGMENT TYPE ITSELF: each lane [load_matrix_sync]s
-       the row-major table [ocannl_wmma_rc16] (entry [16 * row + col] holds that very number, exact
-       in f32) into a fragment of exactly [frag]'s type, after which [x[i]] of that fragment names
-       the (row, col) that [x[i]] of every fragment of that type holds. What this relies on is only
-       [load_matrix_sync]'s documented contract (element (row, col) of the described matrix lands at
-       the fragment position representing (row, col)) plus the fact that the position is a property
-       of the type and lane, not of the data or of the call — which [mma_sync] itself requires,
-       being one instruction sequence however its operands were loaded. If an element were held by
-       several lanes, [`Store] would have each write the same value to the same cell. The table
-       costs one extra cached fragment load per boundary, twice per fragment scope. *)
-    let wmma_d_boundary_lines ~dir ~acc_frag ~frag ~widen ~narrow ~ldd ~mt ~nt =
-      let cell =
-        Printf.sprintf "__mma_dp[(__mi * 16 + (__rc >> 4)) * %d + __ni * 16 + (__rc & 15)]" ldd
-      in
-      let elt = Printf.sprintf "%s[__mi][__ni].x[__t]" frag in
-      [
-        "{ /* wmma converted d boundary: coordinates from ocannl_wmma_rc16 */";
-        Printf.sprintf "  %s __mma_rc;" acc_frag;
-        "  nvcuda::wmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, \
-         nvcuda::wmma::mem_row_major);";
-        Printf.sprintf "  for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-        Printf.sprintf "    for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-        "      for (int __t = 0; __t < __mma_rc.num_elements; ++__t) {";
-        "        const int __rc = (int)__mma_rc.x[__t];";
-        (match dir with
-        | `Load -> Printf.sprintf "        %s = %s(%s);" elt widen cell
-        | `Store -> Printf.sprintf "        %s = %s(%s);" cell narrow elt);
-        "      }";
-        "    }";
-        "  }";
-        "}";
-      ]
+    let mma_ptr_decl name typ ptr =
+      PPrint.(string (Printf.sprintf "%s *%s = " typ name) ^^ ptr ^^ semi)
 
     (* Operand predicates shared by [mma_syntax] and [mma_fragment_syntax], so a fragment scope
        accepts exactly the operands its nested update-only calls do. *)
@@ -940,155 +896,84 @@ end = struct
                 | `Fragment _ -> Backend_intf.Mma_fragment_scope
                 | `Device | `Shared | `Thread -> Backend_intf.Mma_per_statement)
           in
-          let loadable = mma_loadable and plain = mma_plain in
-          let a_swz = mma_ldm (a_space, a_layout) and b_swz = mma_ldm (b_space, b_layout) in
-          (* gh-ocannl-1063: an update-only call against the register fragment array the inline-PTX
-             arms' [mma_fragment_syntax] scope declared. *)
           let resident =
-            match (arm, d_space) with
-            | Some (Cuda_mma.Inline_ptx _), `Fragment frag -> Some frag
-            | _, (`Fragment _ | `Device | `Shared | `Thread) -> None
+            match d_space with `Fragment frag -> Some frag | `Device | `Shared | `Thread -> None
+          in
+          let statement ~operand_decl (title, body_lines) =
+            let open PPrint in
+            Some
+              (fun ~a_ptr ~b_ptr ->
+                let d_decl =
+                  match resident with
+                  | Some _ -> empty
+                  | None -> mma_ptr_decl "__mma_dp" (typ_of_prec d_prec) d_ptr ^^ hardline
+                in
+                let body =
+                  d_decl
+                  ^^ operand_decl "__mma_ap" a_prec a_ptr
+                  ^^ hardline
+                  ^^ operand_decl "__mma_bp" b_prec b_ptr
+                  ^^ hardline
+                  ^^ separate_map hardline string body_lines
+                in
+                group (string title ^^ nest 2 (hardline ^^ body) ^^ hardline ^^ rbrace))
           in
           match arm with
           | None -> None
           | Some (Cuda_mma.Inline_ptx inline) ->
               if
-                plain d_layout
-                && (loadable d_space || Option.is_some resident)
+                mma_plain d_layout
+                && (mma_loadable d_space || Option.is_some resident)
                 && mma16_operands_ok inline ~m ~n ~k ~a:(a_space, a_layout) ~b:(b_space, b_layout)
               then
-                (* The loops are [Cuda_mma.inline_ptx_statement_lines] (gh-ocannl-1511), where the
-                   per-lane fragment layouts, the [ldmatrix] entry points and the update-only form
-                   against a [resident] register fragment are documented. *)
-                let open PPrint in
-                let title, body_lines =
-                  Cuda_mma.inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda
-                    ~ldb ~ldd ~a_swz ~b_swz ~m ~n ~k
-                in
-                let elt_typ, _ = Cuda_mma.inline_ptx_d_storage inline in
-                let ptr_decl name typ ptr =
-                  string (Printf.sprintf "%s *%s = " typ name) ^^ ptr ^^ semi
-                in
                 (* fp8 reads its operands as bytes; the 16-bit arms at their element type. *)
-                let operand_decl name ptr =
+                let operand_decl name prec ptr =
                   match inline with
                   | Cuda_mma.Fp8_m16n8k32 ->
-                      string
-                        (Printf.sprintf "const unsigned char *%s = (const unsigned char *)(" name)
-                      ^^ ptr ^^ string ");"
+                      PPrint.(
+                        string
+                          (Printf.sprintf "const unsigned char *%s = (const unsigned char *)(" name)
+                        ^^ ptr ^^ string ");")
                   | Cuda_mma.M16n8k16 _ | Cuda_mma.M16n8k8_f16 ->
-                      ptr_decl name ("const " ^ elt_typ) ptr
+                      mma_ptr_decl name ("const " ^ typ_of_prec prec) ptr
                 in
-                let body ~a_ptr ~b_ptr =
-                  (match resident with
-                    | Some _ -> empty
-                    | None -> ptr_decl "__mma_dp" elt_typ d_ptr ^^ hardline)
-                  ^^ operand_decl "__mma_ap" a_ptr ^^ hardline ^^ operand_decl "__mma_bp" b_ptr
-                  ^^ hardline
-                  ^^ separate_map hardline string body_lines
-                in
-                Some
-                  (fun ~a_ptr ~b_ptr ->
-                    group
-                      (string title ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr) ^^ hardline ^^ rbrace))
+                statement ~operand_decl
+                  (Cuda_mma.inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda
+                     ~ldb ~ldd
+                     ~a_swz:(mma_ldm (a_space, a_layout))
+                     ~b_swz:(mma_ldm (b_space, b_layout))
+                     ~m ~n ~k)
               else None
-          | Some (Cuda_mma.Wmma kind as arm) -> (
+          | Some (Cuda_mma.Wmma kind) ->
               (* wmma fragments are opaque: [load_matrix_sync] assumes row-major (or column-major)
                  pointer+stride storage and there is no supported way to feed one from [ldmatrix]
                  destination registers. So the whole template path declines swizzled operands
                  (gh-ocannl-481 item 3, D2) — the caller then reaches for the scalar fallback. That
                  and the arm's extent, stride, space and floor conditions are
-                 [Cuda_mma.wmma_accepts], which [mma_fragment_syntax] decides by too. *)
+                 [Cuda_mma.wmma_accepts], which [mma_fragment_syntax] decides by too.
+
+                 A converted destination (gh-ocannl-925) renders only against a fragment array: the
+                 per-statement scope never resolves to such an arm (the wide-f16 statement is an
+                 inline-PTX arm's, m16n8k16 or m16n8k8), so that test only keeps a self-contained
+                 rendering from ever being minted for one. *)
               let accepts d =
                 mma_wmma_accepts kind ~m ~n ~k ~d ~a:(lda, a_space, a_layout)
                   ~b:(ldb, b_space, b_layout)
               in
-              let { Cuda_mma.wc_acc_prec = acc_prec; wc_d_cvt = d_cvt; _ } =
-                Cuda_mma.wmma_info kind
+              let accepted =
+                match d_space with
+                | `Fragment _ -> accepts (`Resident d_layout)
+                | (`Device | `Shared | `Thread) as d_space ->
+                    Option.is_none (Cuda_mma.wmma_info kind).wc_d_cvt
+                    && accepts (`Addressed (ldd, (d_space, d_layout)))
               in
-              let wc_tm, wc_tn, _ = Cuda_mma.arm_tile arm in
-              let marker = Cuda_mma.arm_marker arm in
-              let open PPrint in
-              let mt = m / wc_tm and nt = n / wc_tn in
-              let frag = Cuda_mma.wmma_frag_typ kind in
-              let ptr_decl name typ ptr =
-                string (Printf.sprintf "%s *%s = " typ name) ^^ ptr ^^ semi
-              in
-              let barrier = "__syncthreads();" in
-              let k_loop_lines ~acc =
-                Cuda_mma.wmma_k_loop_lines kind ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k
-              in
-              match d_space with
-              | `Fragment fragment when accepts (`Resident d_layout) ->
-                  (* Update-only steps against the accumulator-fragment array [fragment] declared by
-                     the enclosing [mma_fragment_syntax] scope (gh-ocannl-480): no per-statement
-                     load/store of [d]. The trailing barrier releases the staged shared tiles for
-                     the next serial iteration's cooperative loads. *)
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_ap" ("const " ^ typ_of_prec a_prec) a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ typ_of_prec b_prec) b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string (k_loop_lines ~acc:fragment @ [ barrier ])
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string
-                           (Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d (%s) */" m n k
-                              marker)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              (* A converted destination (gh-ocannl-925) renders only against the fragment array
-                 above: the per-statement scope never resolves to such an arm (the wide-f16
-                 statement is an inline-PTX arm's, m16n8k16 or m16n8k8), so the guard only keeps a
-                 self-contained rendering from ever being minted for one. *)
-              | (`Device | `Shared | `Thread) as d_space
-                when Option.is_none d_cvt && accepts (`Addressed (ldd, (d_space, d_layout))) ->
-                  let body_lines =
-                    [
-                      barrier;
-                      Printf.sprintf "%s __mma_acc[%d][%d];"
-                        (frag "accumulator" (typ_of_prec acc_prec) None)
-                        mt nt;
-                      Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-                      Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-                      Printf.sprintf
-                        "    nvcuda::wmma::load_matrix_sync(__mma_acc[__mi][__ni], __mma_dp + __mi \
-                         * %d * %d + __ni * %d, %d, nvcuda::wmma::mem_row_major);"
-                        wc_tm ldd wc_tn ldd;
-                      "  }";
-                      "}";
-                    ]
-                    @ k_loop_lines ~acc:"__mma_acc"
-                    @ [
-                        Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-                        Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-                        Printf.sprintf
-                          "    nvcuda::wmma::store_matrix_sync(__mma_dp + __mi * %d * %d + __ni * \
-                           %d, __mma_acc[__mi][__ni], %d, nvcuda::wmma::mem_row_major);"
-                          wc_tm ldd wc_tn ldd;
-                        "  }";
-                        "}";
-                        barrier;
-                      ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_dp" (typ_of_prec d_prec) d_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_ap" ("const " ^ typ_of_prec a_prec) a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ typ_of_prec b_prec) b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string body_lines
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string (Printf.sprintf "{ /* tile_mma %dx%dx%d (%s) */" m n k marker)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None))
+              if accepted then
+                statement
+                  ~operand_decl:(fun name prec ptr ->
+                    mma_ptr_decl name ("const " ^ typ_of_prec prec) ptr)
+                  (Cuda_mma.wmma_statement_lines kind ~typ_of_prec ~resident ~ta ~tb ~lda ~ldb ~ldd
+                     ~m ~n ~k)
+              else None)
 
     (* Cross-[k_o] accumulator residency (gh-ocannl-480), following the Metal emission: the marked
        local tile becomes a wmma accumulator-fragment array declared once, loaded from the backing
@@ -1119,114 +1004,46 @@ end = struct
           ~b:(ldb, b_space, b_layout)
           ~body
         ->
-          let loadable = mma_loadable and plain = mma_plain in
-          let barrier = "__syncthreads();" in
-          let d_decl =
-            PPrint.(string (Printf.sprintf "%s *__mma_dp = " (typ_of_prec d_prec)) ^^ d_ptr ^^ semi)
-          in
-          (* Bracketing barriers: sibling statements (the zeroing of [d], cooperative staging)
-             execute lane-partitioned, so the fragment loads must observe the other lanes' writes,
-             and later statements the stores. *)
-          let scope_doc ~title ~lines_before ~lines_after =
-            let open PPrint in
-            group
-              (string title
-              ^^ nest 2
-                   (hardline ^^ d_decl ^^ hardline
-                   ^^ separate_map hardline string lines_before
-                   ^^ hardline ^^ body () ^^ hardline
-                   ^^ separate_map hardline string lines_after)
-              ^^ hardline ^^ rbrace)
-          in
-          match
+          let arm =
             Cuda_mma.resolve_arm ~cc:(min_compute_capability ()) ~a_prec ~b_prec ~d_prec
               ~scope:Backend_intf.Mma_fragment_scope
-          with
-          | Some (Cuda_mma.Inline_ptx inline as arm)
-            when plain d_layout && loadable d_space
-                 && mma16_operands_ok inline ~m ~n ~k ~a:(a_space, a_layout) ~b:(b_space, b_layout)
-            ->
-              let marker = Cuda_mma.arm_marker arm in
-              let mt = m / 16 and nt = n / 8 in
-              let boundary dir =
-                Cuda_mma.inline_ptx_d_boundary_lines inline ~dir ~frag:fragment ~ldd ~mt ~nt
+          in
+          let accepted =
+            match (arm, d_space) with
+            | None, _ | _, `Fragment _ -> false
+            | Some (Cuda_mma.Inline_ptx inline), (`Device | `Shared | `Thread) ->
+                mma_plain d_layout && mma_loadable d_space
+                && mma16_operands_ok inline ~m ~n ~k ~a:(a_space, a_layout) ~b:(b_space, b_layout)
+            | Some (Cuda_mma.Wmma kind), ((`Device | `Shared | `Thread) as d_space) ->
+                mma_wmma_accepts kind ~m ~n ~k
+                  ~d:(`Addressed (ldd, (d_space, d_layout)))
+                  ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout)
+          in
+          match arm with
+          | Some arm when accepted ->
+              let { Cuda_mma.title; lines_before; lines_after } =
+                Cuda_mma.fragment_scope_lines arm ~typ_of_prec ~fragment ~ldd ~m ~n
               in
+              let open PPrint in
               Some
-                (scope_doc
-                   ~title:
-                     (Printf.sprintf "{ /* mma.sync register fragment %dx%d across k_o (%s) */" m n
-                        marker)
-                   ~lines_before:
-                     ([ barrier; Printf.sprintf "float %s[%d][%d][4];" fragment mt nt ]
-                     @ boundary `Load
-                     @ [ "/* mma.sync fragment reduction body begins */" ])
-                   ~lines_after:
-                     (("/* mma.sync fragment reduction body ends */" :: boundary `Store)
-                     @ [ barrier ]))
-          | Some (Cuda_mma.Wmma kind as arm)
-            when match d_space with
-                 | `Fragment _ -> false
-                 | (`Device | `Shared | `Thread) as d_space ->
-                     mma_wmma_accepts kind ~m ~n ~k
-                       ~d:(`Addressed (ldd, (d_space, d_layout)))
-                       ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout) ->
-              let { Cuda_mma.wc_acc_prec = acc_prec; wc_d_cvt = d_cvt; _ } =
-                Cuda_mma.wmma_info kind
-              in
-              let wc_tm, wc_tn, wc_tk = Cuda_mma.arm_tile arm in
-              let mt = m / wc_tm and nt = n / wc_tn in
-              let acc_frag =
-                Printf.sprintf "nvcuda::wmma::fragment<nvcuda::wmma::accumulator, %d, %d, %d, %s>"
-                  wc_tm wc_tn wc_tk (typ_of_prec acc_prec)
-              in
-              (* The [d] boundary: the fragment array's own loads and stores, or — for a destination
-                 whose storage type is not the accumulator's (gh-ocannl-925) — the element-wise
-                 conversion through the layout-independent coordinate table. *)
-              let boundary dir =
-                match d_cvt with
-                | Some (widen, narrow) ->
-                    wmma_d_boundary_lines ~dir ~acc_frag ~frag:fragment ~widen ~narrow ~ldd ~mt ~nt
-                | None ->
-                    [
-                      Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-                      Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-                      (match dir with
-                      | `Load ->
-                          Printf.sprintf
-                            "    nvcuda::wmma::load_matrix_sync(%s[__mi][__ni], __mma_dp + __mi * \
-                             %d * %d + __ni * %d, %d, nvcuda::wmma::mem_row_major);"
-                            fragment wc_tm ldd wc_tn ldd
-                      | `Store ->
-                          Printf.sprintf
-                            "    nvcuda::wmma::store_matrix_sync(__mma_dp + __mi * %d * %d + __ni \
-                             * %d, %s[__mi][__ni], %d, nvcuda::wmma::mem_row_major);"
-                            wc_tm ldd wc_tn fragment ldd);
-                      "  }";
-                      "}";
-                    ]
-              in
-              let lines_before =
-                [ barrier; Printf.sprintf "%s %s[%d][%d];" acc_frag fragment mt nt ]
-                @ boundary `Load
-                @ [ "/* wmma fragment reduction body begins */" ]
-              in
-              let lines_after =
-                ("/* wmma fragment reduction body ends */" :: boundary `Store) @ [ barrier ]
-              in
-              Some
-                (scope_doc
-                   ~title:(Printf.sprintf "{ /* wmma fragment %dx%d across k_o */" m n)
-                   ~lines_before ~lines_after)
+                (group
+                   (string title
+                   ^^ nest 2
+                        (hardline
+                        ^^ mma_ptr_decl "__mma_dp" (typ_of_prec d_prec) d_ptr
+                        ^^ hardline
+                        ^^ separate_map hardline string lines_before
+                        ^^ hardline ^^ body () ^^ hardline
+                        ^^ separate_map hardline string lines_after)
+                   ^^ hardline ^^ rbrace))
           | _ -> None)
   end
 
   let backend_facts = Backend_intf.cuda_facts
 
-  let codegen_capabilities () =
-    let module Config = Cuda_syntax_config (struct
-      let procs = [||]
-    end) in
-    C_syntax.codegen_capabilities (module Config)
+  module Compile = C_syntax.Compile_driver (Cuda_syntax_config)
+
+  let codegen_capabilities = Compile.codegen_capabilities
 
   let cuda_includes () =
     Cuda_like_config.Cuda.header_prelude
@@ -1238,10 +1055,6 @@ end = struct
      prelude with the conditional includes ahead of it, compiled by nvrtc under the options a kernel
      of that source compiles with. *)
   let routine_name_probe () =
-    let module Syntax = C_syntax.C_syntax (Cuda_syntax_config (struct
-      let procs = [||]
-    end))
-    in
     let prelude =
       String.concat ~sep:"\n" (List.map Cuda_like_config.Cuda.conditional_includes ~f:snd)
       ^ "\n" ^ cuda_includes ()
@@ -1254,15 +1067,14 @@ end = struct
       | _ -> Ok ()
       | exception Nvrtc.Nvrtc_error { message; _ } -> Error message
     in
-    Syntax.routine_name_probe ~prelude ~compile
-
-  module Compile = C_syntax.Compile_driver (Cuda_syntax_config)
+    Compile.routine_name_probe ~prelude ~compile
 
   let next_program_id = Atomic.make 0
 
   let new_program ptx =
     (* Every program this process compiled, with the arch its PTX targets (gh-ocannl-1674). *)
-    Cuda_mma.record_ptx_compile ~device_cc:(min_compute_capability ()) (Nvrtc.string_from_ptx ptx);
+    Cuda_mma.record_ptx_compile ~device_cc:(min_compute_capability ()) (fun () ->
+        Nvrtc.string_from_ptx ptx);
     {
       program_id = Atomic.fetch_and_add next_program_id 1;
       ptx;
@@ -1300,13 +1112,11 @@ end = struct
      program of all its kernels, as before. Parameters, bindings and launch geometry always come
      from the current rendering. *)
   let kernel_cache_capacity_bytes =
-    lazy
-      (Kernel_code_cache.check_capacity_mib ~key:"cuda_kernel_cache_mib"
-         (Utils.registered_int ~arg_name:"cuda_kernel_cache_mib")
-      * 1024 * 1024)
+    Kernel_code_cache.configured_capacity ~key:"cuda_kernel_cache_mib"
+      (lazy (Utils.registered_int ~arg_name:"cuda_kernel_cache_mib"))
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)
+    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
 
   (* Held from the cache lookups to the publication of what they missed, so two domains compiling
      the same kernels cannot both miss and both compile them: the second finds the first's PTX.
@@ -2011,11 +1821,7 @@ end = struct
      or permanently for this routine if the driver rejects capture. *)
   let sequence_segments (context : context) ~name ~(bindings : Indexing.lowered_bindings)
       ~uses_merge_buffer (tasks : Task.t list) : (Task.t * (unit -> unit)) option =
-    let use_capture =
-      List.length tasks > 1
-      && Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-      && not (Utils.debug_log_from_routines ())
-    in
+    let use_capture = List.length tasks > 1 && Cuda_like_config.graph_capture_enabled () in
     if not use_capture then None
     else
       let device = context.device in
@@ -2350,10 +2156,8 @@ end = struct
                Cu.Device.get_attributes (Cu.Device.get ~ordinal))
          in
          let min_over f = Array.map attrs ~f |> Array.min_elt ~compare:Int.compare in
-         (* The warp: the shuffles' width and the issue group the launch fill counts lanes in. *)
-         let warp = 32 in
-         let mma_peaks = Cuda_mma.mma_peaks ~cc:(min_compute_capability ()) in
          {
+           (Cuda_limits.class_limits ~cc:(min_compute_capability ())) with
            Backend_intf.max_threads_per_workgroup =
              min_over (fun (a : Cu.Device.attributes) -> a.max_threads_per_block);
            max_workgroup_memory_bytes =
@@ -2384,11 +2188,6 @@ end = struct
                      }
                  else None)
              |> List.dedup_and_sort ~compare:Backend_intf.compare_mp_residency_limits;
-           (* gh-ocannl-1341: on the RTX 5070 Ti Laptop, NVRTC 13.5 and the driver JIT accepted
-              two-block kernels through 1 MiB per thread, past the documented 512 KiB. No compiler
-              refusal to predict here. [check_linked_kernel] compares the actual frame, spills
-              included, with total memory / resident threads (175593 B there). *)
-           max_thread_private_bytes = None;
            (* Per-dimension workgroup caps (gh-ocannl-679). Queried rather than asserted from the
               Compute Capability tables (where they are (1024, 1024, 64) from cc 2.0 up) because the
               driver answers per device and the fold below shows the query costs nothing extra. The
@@ -2405,143 +2204,16 @@ end = struct
              (* No devices: [min_over] is [None] on all three, and an empty machine advertises no
                 cap rather than a spurious one. *)
              | _ -> None);
-           max_bound_pools = None;
            (* CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X (2^31-1) is tighter than cuLaunchKernel's unsigned
               32-bit argument. Check before cudajit narrows an OCaml int to that width. *)
            max_grid_x = min_over (fun (a : Cu.Device.attributes) -> a.max_grid_dim_x);
-           max_work_items_per_dim = None;
-           (* CUDA's Compute Capability tables give 65535 for both gridDim.y and gridDim.z. *)
-           max_grid_yz = Some 65535;
-           (* Tensor cores: the descriptor of the attached devices' minimum compute capability, from
-              [Cuda_mma.capability], whose cutoffs are tested against the arm floors of the hooks
-              below on both sides of each one (gh-ocannl-1214). *)
-           mma = Cuda_mma.capability ~cc:(min_compute_capability ());
-           simd_vector = Ir.Vector_file.none;
-           native_fp16_arithmetic = false;
-           simdgroup_width = Some warp;
-           (* gh-ocannl-1124: measured true on the RTX of rog-nv; see the field. *)
-           lane_scalar_recompute_cheap = true;
-           (* gh-ocannl-1168, gh-ocannl-1256: measured on the RTX of rog-nv -- heads of 64 and 128
-              on the cross-simdgroup all-reduce train 16-63% faster; see the field. *)
-           lane_all_reduce_simdgroups = 4;
-           (* gh-ocannl-1194: the tuned f32 transformer loses with the block fold on the measured
-              RTX, while the two-pass rewrite keeps the tf32 gain. Keep unmeasured CUDA devices
-              conservative too; an explicit block size still requests the fold. *)
-           online_softmax_auto_block = 0;
-           worker_pool_tag = None;
-           (* Filled fresh by the accessor below, not here: both inputs are process-mutable
-              ([Train.CDSL.enable_all_debugs] flips the debug settings at any point), and this
-              record is memoized (Codex P1 on PR #337). *)
-           codegen_tag = None;
-           (* Advisory roofline envelope (gh-ocannl-491): documented rough constants for the sm_70+
-              class. Flops: RTX-30/40 mid-range ~15 fp32 TFLOP/s — the model only ranks, so a
-              class-typical number suffices. Bandwidth is a class CEILING per the [hardware_limits]
-              contract (gh-ocannl-578): an RTX 4090 already sustains ~1 TB/s (above the previous
-              4.5e11) and HBM3e datacenter parts reach ~8 TB/s. Per-device queries (SM count x
-              clock, memory clock x bus width) remain calibration follow-up work. *)
-           peak_flops = Some 1.5e13;
-           peak_memory_bandwidth = Some 8.0e12;
-           (* gh-ocannl-1253: the ranking score's two tiers and residency, read only by the untimed
-              choosers (Untimed, outside the schedule-cache key). Residency is queried --
-              multiprocessors times resident threads per multiprocessor, minimum over devices. The
-              capacity and the cache bandwidth come from benchmarks/gh1253_cells.sh on the RTX 5070
-              Ti of rog-nv (2026-10-19, 84b727ea): the untiled weight gradient's requested rate
-              stays on a 1.8 TB/s cache plateau up to a 4.6 GB working set and is still at 1.26 TB/s
-              at 9.3 GB, falling towards the 582 GB/s DRAM rate by 18.6 GB (1.04 TB/s there, at the
-              split threshold); the fit put the capacity near 13 GB. *)
-           cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-           cache_bandwidth = Some 1.8e12;
-           (* gh-ocannl-2574: after gh-ocannl-1661 partitioned the staging copies, the seeded 512 x
-              512 sweep on rog-nv's RTX 5070 Ti Laptop (2026-12-23, 346e4017) gives 8.193e12 ops/s
-              over eight extents (max relative residual 0.048). The launch sweep still fits 256
-              threads/SM (max residual 0.195) and STREAM gives 604 GB/s. Refit copy and barrier
-              costs with issue: changing issue alone loses a decided pair at outproj b256. See
-              training-and-performance.md for the joint fit. Overridable by model_issue_rate and
-              model_dram_bandwidth. *)
-           issue_rate = Some 8.2e12;
-           dram_bandwidth = Some 6.0e11;
-           (* gh-ocannl-1663: pooled over the fp8 matmul and f16 QKV projection on rog-nv's RTX 5070
-              Ti Laptop. The rate includes delivery at the reference tile's reuse
-              (Cost_model.ranking_mma_terms). Only fp8 had positive device-gather residuals. See
-              training-and-performance.md for the fit and its limits. *)
-           mma_rate = Some 1.38e13;
-           device_gather_rate = Some 4.1e10;
            max_resident_threads =
              min_over (fun (a : Cu.Device.attributes) ->
                  a.multiprocessor_count * a.max_threads_per_multiprocessor);
-           (* gh-ocannl-1479: the launch fill -- the multiprocessor count, queried, and the threads
-              per multiprocessor at which scalar issue saturates, fitted by
-              tools/calibrate_issue_rate.exe's launch sweep on rog-nv's RTX 5070 Ti Laptop GPU (46
-              multiprocessors; 2026-10-25, ffeac5f8). The 512 x 512 calibration kernel launches
-              16384 threads, full under it, so issue_rate above needs no normalization. One device's
-              constant for the class, overridable by model_fill_threads. *)
            multiprocessors = min_over (fun (a : Cu.Device.attributes) -> a.multiprocessor_count);
-           fill_threads = Some 256;
-           (* gh-ocannl-1639: the launch fill's ILP cap stays unset (the thread-only fill). Fitted
-              rank-only on rog's RTX 5070 Ti against gh-1821's five gh-1479 cells (EXPLAIN_ONLY,
-              FILL_CHAINS=1..16, 65a02428; L=1 reproduces that window's shipped ranks exactly): no
-              cap above 1 raised any cell's pairwise agreement or moved an admitted+coalesced
-              argmin, and 16 lowered outproj b8's (84.9% -> 83.3%). The cap does fit the
-              under-filled 2x2/4x4 pairs at equal block tile -- mean |log(model/measured)| over 21
-              pairs 0.54 at L=1, 0.37 at 8, 0.31 at 12 -- but those leaves sit far from every
-              argmin, so it changes no ranking decision; set it with evidence from a site where an
-              under-filled one-accumulator candidate competes near the argmin. *)
-           fill_chains = None;
-           (* gh-ocannl-1600: the memory-transaction rate, fitted (benchmarks/gh1600_txn_fit.py) on
-              the gh-ocannl-1479 cells on rog-nv's RTX 5070 Ti (2026-10-26, 630016bd): once a lane's
-              innermost run counts as one footprint (L1 serves it), the qkv and outproj kernels
-              carry no excess, and only the weight gradient's transposed operand does; agreement
-              there rises 50.0 -> 58.3% over 7.9e11-1.6e12, everywhere else unchanged. Since the
-              count takes a block's lane groups together (after gh-ocannl-1661's partitioned copies,
-              whose sibling warps read the halves of the same sectors), no candidate at those cells
-              carries excess. At fp8mm the gh-ocannl-2574 refit keeps this rate inside the best
-              agreement plateau. Overridable by model_transaction_rate. *)
-           transaction_rate = Some 1.0e12;
            device_wavefronts =
              Backend_intf.device_wavefronts_of_warp_sizes
                (Array.to_list attrs |> List.map ~f:(fun (a : Cu.Device.attributes) -> a.warp_size));
-           (* gh-ocannl-1600: no occupancy capacity. At the gh-ocannl-1479 outproj cells on rog the
-              physical 100 KiB per SM leaves the deep-K coalesced argmin 1.23x slower, and at b8 (64
-              blocks over 46 SMs) residency does not bind at all. With the staged-copy term below it
-              still hurts (gh-ocannl-1821: outproj b256 then picks a 64x64x32 coal-k tile 1.21x
-              slower than the fastest leaf), so the coalesced layouts enter model_default through
-              the copy rate instead. Overridable by model_workgroup_bytes_per_multiprocessor. *)
-           workgroup_bytes_per_multiprocessor = None;
-           (* gh-ocannl-1821/2574: bytes/s for staged copies, including the launch tail. The auto
-              gate also prices direct reads at this rate. Joint fit on rog-nv's RTX 5070 Ti Laptop
-              (2026-12-23, 346e4017), with the barrier rate below: qkv b8 goes from 6 to 3
-              misordered pairs out of 113 on median times, with the same winning sketch. Overridable
-              by model_staged_copy_rate. *)
-           staged_copy_rate = Some 1.6e12;
-           (* gh-ocannl-2280: unset on CUDA -- guarded 64x64x8/4x4 leaves run faster on rog (L2
-              traffic dominates, gh-ocannl-1821). Overridable by model_staged_idle_rate. *)
-           staged_idle_rate = None;
-           (* gh-ocannl-2262: the register-reuse rate and the fill in warps, fitted together on the
-              gh-ocannl-1479 cells' timings on rog-nv's RTX 5070 Ti (gh-ocannl-1821's window rows,
-              re-scored by EXPLAIN_ONLY listings; benchmarks/gh1600_txn_fit.py --shared-rate). At
-              one block tile the 2x2 and 4x4 register tiles tied; measured, the 2x2/4x4 ratio is
-              1.16-1.28 at 32x32 (256 against 64 threads) and 0.50-0.53 at 16x16 (64 against 16):
-              the two terms put it at 1.24 and 0.59. No argmin of the five cells moves, agreement
-              rises at every cell (mean 81% -> 96%) across 1.3e12-3.2e12 loads/s, about half the
-              shared memory's 5.5e12 cells/s. Within that plateau the rate is where the saturated
-              pairs' ratios fit best (mean |log error| 0.08 at 2.5e12, 0.12 at its log-midpoint
-              2e12; the minimum, 0.06 at 4e12, is past the plateau). The gh-ocannl-2574 joint fit
-              retains this rate. Overridable by model_shared_load_rate and model_fill_lane_width. *)
-           shared_load_rate = Some 2.5e12;
-           fill_lane_width = Some warp;
-           (* gh-ocannl-2516/2574: thread-barriers/s. Joint fit on rog-nv's RTX 5070 Ti Laptop
-              (2026-12-23, 346e4017) cuts outproj b8's median-time ordering errors from 26 to 23 of
-              412 and preserves 198/203 correct at b256. The smaller barrier count still favours
-              64x64x64/4x4 coal-k over 64x64x8/4x4 there. Overridable by model_barrier_rate. *)
-           barrier_rate = Some 2.5e11;
-           (* gh-ocannl-1092: advisory per-format dense tensor-core peaks (reporting-only, never
-              feeds autotune ranking or bound pruning), gated by attached devices' minimum compute
-              capability via [Cuda_mma.mma_peaks]. *)
-           mma_peak_f16 = mma_peaks.f16;
-           mma_peak_bf16 = mma_peaks.bf16;
-           mma_peak_tf32 = mma_peaks.tf32;
-           mma_peak_fp8 = mma_peaks.fp8;
-           mma_uses_scalar_peak = false;
          })
     in
     (* gh-ocannl-572: the kernel source is a function of the lowered code, the device capabilities
@@ -2651,8 +2323,7 @@ end = struct
         let status = status_name Nvrtc.sexp_of_result status in
         match status with
         (* The generated CUDA C did not compile. Nothing was allocated or launched, and cudajit puts
-           nvrtc's compilation log in [message]. [stage] matches the cc backend's, so the blocker
-           census groups "our codegen does not compile" across backends.
+           nvrtc's compilation log in [message].
 
            Except for a header nvrtc could not open ("cannot open source file", a missing or
            mismatched CUDA include tree), which it reports under this same status but which fails
@@ -2663,13 +2334,14 @@ end = struct
            mismatched CUDA installation reproduces for every candidate — precisely the
            fails-identically class this classifier must let propagate. *)
         | "NVRTC_ERROR_COMPILATION" when not (C_syntax.missing_include message) ->
-            reject ~stage:"compiler" ~severity:Schedule_outcome.Compiler_bug
-              ~execution_effect:Schedule_outcome.No_device_writes
-              [%string
-                "OCANNL cuda backend: generated code failed to compile (%{status}).\n\
-                 This is a bug in OCANNL. Please file an issue with the generated .cu file.\n\
-                 nvrtc output:\n\
-                 %{message}"]
+            Some
+              {
+                Schedule_outcome.phase;
+                cause =
+                  C_syntax.compiler_rejection ~backend:name ~status
+                    ~artifact:"the generated .cu file." ~compiler:"nvrtc" message;
+                execution_effect = Schedule_outcome.No_device_writes;
+              }
         | _ -> None)
     | _ -> None
 end

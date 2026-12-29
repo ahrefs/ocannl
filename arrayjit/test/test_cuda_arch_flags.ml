@@ -139,4 +139,24 @@ let () =
              "cuda_ptx_target=%s: want %s outside any extent, got %s; inside Floor %s, inside \
               Native %s"
              value (show want) (show outside) (show inside_floor) (show inside_native)));
+  (* Outside every extent nothing is recorded and the PTX text is not even asked for; inside, each
+     program is, oldest first. *)
+  let asked = ref 0 in
+  let record target =
+    Ir.Cuda_mma.record_ptx_compile ~device_cc:80 (fun () ->
+        Int.incr asked;
+        Printf.sprintf ".target %s\n" target)
+  in
+  record "sm_70";
+  if !asked <> 0 then failwith "record_ptx_compile: the PTX text was built outside every extent";
+  let (), recorded =
+    Ir.Cuda_mma.with_ptx_target Floor (fun () ->
+        record "sm_75";
+        record "sm_80")
+  in
+  let targets = List.map recorded ~f:(fun c -> Option.value c.Ir.Cuda_mma.target ~default:"") in
+  if not (!asked = 2 && List.equal String.equal targets [ "sm_75"; "sm_80" ]) then
+    failwith
+      (Printf.sprintf "record_ptx_compile: %d texts built, recorded %s" !asked
+         (String.concat ~sep:" " targets));
   Stdio.print_endline "cuda gpu_arch_options: ok"

@@ -22,6 +22,13 @@ val hip_extra_compile_options : unit -> string list
     at the end of every hiprtc compile. Empty by default. The one reader of the key, so the compile,
     {!Hip.compiler_contraction_off}, and the HIP schedule-cache regime cannot disagree. *)
 
+val graph_capture_enabled : unit -> bool
+(** Whether a multi-segment routine's launches may be captured into a driver graph: the
+    [gpu_graph_capture] setting is on and routines are not logging (the log id is a fresh kernel
+    argument every run). The one reader of the key, asked by both backends' [sequence_segments] and
+    both {!Cuda.codegen_tag} and {!Hip.codegen_tag}, so a crown is never keyed under a dispatch
+    regime it was not timed in. Recomputed per call: both settings are mutable within a process. *)
+
 (** Shared dialect contract supplied by {!Cuda} and {!Hip} and consumed by {!Make}.
 
     Separates the per-dialect scalar and metadata knobs that {!Make} parameterizes over from the

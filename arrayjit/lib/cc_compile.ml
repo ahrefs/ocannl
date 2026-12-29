@@ -25,16 +25,12 @@ type library = {
 }
 [@@deriving sexp_of]
 
-let compile_failure_detail ~exit_code ~source_note ~command ~compiler_output =
-  Printf.sprintf
-    "OCANNL cc backend: generated code failed to compile (exit code %d).\n\
-     %s\n\
-     Compilation command: %s\n\
-     Compiler output:\n\
-     %s"
-    exit_code
-    (C_syntax.codegen_bug_claim ~artifact:source_note)
-    command compiler_output
+let compile_rejection ~exit_code ~source_note ~command ~compiler_output =
+  C_syntax.compiler_rejection ~backend:Cc_toolchain.name
+    ~status:(Printf.sprintf "exit code %d" exit_code)
+    ~artifact:source_note
+    ~invocation:("Compilation command: " ^ command)
+    ~compiler:"Compiler" compiler_output
 
 (* A compiler process a multi-unit compile starts: allocated before the start, so that the store
    recording a started process allocates nothing and cannot be interrupted. *)
@@ -454,20 +450,11 @@ module Compile_steps = struct
                 Compiler output:\n\
                 %s"
                run.exit_code run.command compiler_output);
-        let detail =
-          compile_failure_detail ~exit_code:run.exit_code ~source_note:run.source_note
-            ~command:run.command ~compiler_output
-        in
         raise
           (Schedule_outcome.Cause_at
              ( Schedule_outcome.Backend_compile,
-               Schedule_outcome.Backend_rejected
-                 {
-                   backend = Cc_toolchain.name;
-                   stage = "compiler";
-                   severity = Schedule_outcome.Compiler_bug;
-                   detail;
-                 } ))
+               compile_rejection ~exit_code:run.exit_code ~source_note:run.source_note
+                 ~command:run.command ~compiler_output ))
 
   (* All three post-compile host-boundary failures are typed, uncontainable link rejections. *)
   let reject_link ~library ?(severity = Schedule_outcome.Compiler_bug) stage detail =

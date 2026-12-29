@@ -440,27 +440,17 @@ let () =
     | `Ran _ | `Other _ -> false)
 
 (* --- 10. The two cases side by side, on the report the cc backend actually raises
-   ([Cc_backend.compile_failure_detail]) and on every host: attributed to the routine's name, the
+   ([Cc_backend.compile_rejection]) and on every host: attributed to the routine's name, the
    compiler's output is quoted without the codegen-bug claim; a body error is not attributed and
    propagates unchanged, claim included. The second half is what keeps the first from passing
    vacuously: it pins that cc's report carries the claim the attribution drops. --- *)
 let () =
   let attribute compiler_output =
-    let detail =
-      Context.Cc_backend.compile_failure_detail ~exit_code:1 ~source_note:"the generated .c file"
+    let cause =
+      Context.Cc_backend.compile_rejection ~exit_code:1 ~source_note:"the generated .c file"
         ~command:"cc k.c -o k.so" ~compiler_output
     in
-    let exn =
-      Ir.Schedule_outcome.Cause_at
-        ( Ir.Schedule_outcome.Backend_compile,
-          Ir.Schedule_outcome.Backend_rejected
-            {
-              backend = "cc";
-              stage = "compiler";
-              severity = Ir.Schedule_outcome.Compiler_bug;
-              detail;
-            } )
-    in
+    let exn = Ir.Schedule_outcome.Cause_at (Ir.Schedule_outcome.Backend_compile, cause) in
     let raised =
       try
         Ir.C_syntax.attribute_routine_name_failure
@@ -468,7 +458,7 @@ let () =
           exn (Stdlib.Printexc.get_callstack 1)
       with exn -> exn
     in
-    (detail, raised)
+    (Ir.Schedule_outcome.detail_of_cause cause, raised)
   in
   let claims text = String.is_substring text ~substring:Ir.C_syntax.codegen_bug_claim_prefix in
   let collision = "k.c:6:6: error: conflicting types for 'random'\n    6 | void random(" in
