@@ -9,14 +9,18 @@
 # chronological order and flags any trailing streak of length >= N.
 #
 # What it reads, as a fail-closed allowlist:
-# - Machine-readable verdict summaries (schema 1, preferred for new runs):
+# - Machine-readable verdict summaries (preferred for new runs):
 #   - `*-skip-coverage.tsv` produced by `tools/aggregate-skips.sh --summary`:
-#     `schema<TAB>1`, `kind<TAB>skip-coverage`, two `dimension` rows (`backend`
-#     and `environment`) with mutually consistent status/result/counts,
-#     matching `finding` rows (`FAIL` or `POTENTIAL`), an `evaluated-total` row
-#     (`distinct_claims`, `total_evaluations`), and matching `evaluated` rows
-#     recording per-claim `OCANNL_TOOL_VERDICT_EVALUATED` counts across the
-#     supplied runs (disjoint from findings).
+#     `schema<TAB>2`, `kind<TAB>skip-coverage`, two `dimension` rows (`backend`
+#     and `environment`) with mutually consistent status/result/counts, each
+#     followed by one `member` row per required backend or box (`completed` or
+#     `missing`) and the matching `finding` rows (`FAIL` or `POTENTIAL`), a
+#     `skipped-total` row and one `skipped` row per claim that every supplied run
+#     skipped, an `evaluated-total` row (`distinct_claims`,
+#     `total_evaluations`), and matching `evaluated` rows recording per-claim
+#     `OCANNL_TOOL_VERDICT_EVALUATED` counts across the supplied runs (disjoint
+#     from findings and skipped claims). `schema<TAB>1`, from before
+#     gh-ocannl-3145, has no `member`, `skipped-total` or `skipped` row.
 #   - `*-bypass-rates.tsv` produced by `tools/aggregate-bypasses.sh --summary`:
 #     `schema<TAB>1`, `kind<TAB>bypass-rates`, one `result` row, one `unit` row
 #     per declared unit, and `claim` rows for every reached hatched claim per
@@ -59,12 +63,25 @@
 # N = 3 normally spans three weekly forced sweeps. Within each report family,
 # consecutive valid summaries with the same commit are parts of one sweep.
 # Bypass counts add across parts. An observation that clears in any part
-# wins. A skip streak can advance only if at least one part judges the complete
-# dimension. The summary has no inventory for combining incomplete dimensions.
+# wins. The commit and being consecutive are the whole rule: there is no time
+# window, so two full sweeps of one commit with no other between are one sweep.
 # A report without a commit row (including legacy text) retains its own sweep
 # and its legacy rules.
 # A change of commit or an intervening report without a usable commit ends
 # the group. Report counts below still count files.
+# Skip parts are judged per dimension (gh-ocannl-3145):
+# - Schema-2 parts naming the same required backends (or boxes) pool those they
+#   completed, and are judged by the thresholds of aggregate-skips.sh over the
+#   pool: a skip streak advances when the pool covers every required member.
+# - Parts that disagree on the required members do not pool. Each required set
+#   must be covered by the parts that name it, and one covered set suffices.
+# - A schema-1 part names nothing, so it pools with none and advances a streak
+#   only if it judged the complete dimension itself.
+# - Whatever completes the dimension, a claim advances only if no part of the
+#   group cleared it: a schema-2 part with any completed run clears each claim
+#   it does not list as skipped, a schema-1 part only where it was complete or partial.
+# Parts are not compared in scope: a claim only @slow reaches is absent from a
+# part swept without --slow, which clears it as a whole sweep without --slow does.
 # 1. `skipped on every box`: `FAIL: skipped on every declared box: ...` and
 #    `FAIL: skipped on every required sweep box: ...` normalize to one box-skip
 #    dimension so streaks spanning `--unswept-box` adoption do not split.

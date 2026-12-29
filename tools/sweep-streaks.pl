@@ -168,12 +168,16 @@ sub parse_skip_tsv {
   my $commit = summary_commit($path, $lines, "skip");
   @$lines > 0 or die_malformed("malformed skip report $path: empty file");
   @$lines >= 5 or die_malformed("malformed skip report $path: truncated summary");
-  $lines->[0] eq "schema\t1"
-    or die_malformed("malformed skip report $path:1: expected schema 1 header");
+  $lines->[0] =~ /\Aschema\t([12])\z/
+    or die_malformed("malformed skip report $path:1: expected schema 1 or 2 header");
+  # Schema 2 names the required backends and boxes and lists every skipped claim.
+  my $named = $1 == 2;
   $lines->[1] eq "kind\tskip-coverage"
     or die_malformed("malformed skip report $path:2: expected kind skip-coverage");
 
-  my (%dim_seen, %dim_status, %dim_result, %dim_comp, %dim_expected, %dim_count);
+  my (%dim_seen, %dim_status, %dim_result, %dim_comp, %dim_known, %dim_expected, %dim_count);
+  my %members = (backend => {}, environment => {});
+  my ($skipped_exp, %skipped);
   my (%b_fail, %b_pot, %e_fail, %e_pot);
   my ($seen_eval_total, $eval_exp_distinct, $eval_exp_total) = (0, 0, 0);
   my ($eval_distinct, $eval_total) = (0, 0);
@@ -186,7 +190,8 @@ sub parse_skip_tsv {
     my $tag = $f[0];
 
     if ($tag eq "dimension") {
-      die_malformed("malformed skip report $path:$lno: dimension row after evaluated section") if $seen_eval_total;
+      die_malformed("malformed skip report $path:$lno: dimension row after skipped or evaluated section")
+        if $seen_eval_total || defined $skipped_exp;
       @f == 7 or die_malformed("malformed skip report $path:$lno: dimension row must have 7 fields");
       my ($dim, $status, $result, $comp_s, $known_s, $cnt_s) = @f[1..6];
       ($dim eq "backend" || $dim eq "environment")
@@ -257,14 +262,54 @@ sub parse_skip_tsv {
       $dim_status{$dim} = $status;
       $dim_result{$dim} = $result;
       $dim_comp{$dim} = $comp;
+      $dim_known{$dim} = $known;
       $dim_expected{$dim} = $cnt;
       $dim_count{$dim} = 0;
       $cur_dim = $dim;
       next;
     }
 
+    if ($named && $tag eq "member") {
+      @f == 4 or die_malformed("malformed skip report $path:$lno: member row must have 4 fields");
+      my ($dim, $name, $state) = @f[1..3];
+      defined $cur_dim && $dim eq $cur_dim && $dim_count{$dim} == 0
+        or die_malformed("malformed skip report $path:$lno: member of '$dim' outside its dimension");
+      ($name ne "" && $name !~ /[\x00-\x1f\x7f]/ && ($state eq "completed" || $state eq "missing"))
+        or die_malformed("malformed skip report $path:$lno: invalid member name or state");
+      die_malformed("malformed skip report $path:$lno: duplicate $dim member '$name'")
+        if exists $members{$dim}{$name};
+      $members{$dim}{$name} = $state eq "completed" ? 1 : 0;
+      next;
+    }
+
+    if ($named && $tag eq "skipped-total") {
+      @f == 2 && $f[1] =~ /^[0-9]+$/
+        or die_malformed("malformed skip report $path:$lno: skipped-total row must have one integer");
+      die_malformed("malformed skip report $path:$lno: misplaced skipped-total row")
+        if $seen_eval_total || defined $skipped_exp;
+      $skipped_exp = int($f[1]);
+      next;
+    }
+
+    if ($named && $tag eq "skipped") {
+      defined $skipped_exp && !$seen_eval_total
+        or die_malformed("malformed skip report $path:$lno: skipped row outside its section");
+      @f == 4 or die_malformed("malformed skip report $path:$lno: skipped row must have 4 fields");
+      my ($scope, $exe, $claim) = @f[1..3];
+      $scope =~ /\A(?:backend|environment|both)\z/
+        or die_malformed("malformed skip report $path:$lno: unknown skipped scope '$scope'");
+      ($exe ne "" && $claim ne "" && $exe !~ /[\x00-\x1f\x7f]/ && $claim !~ /[\x00-\x1f\x7f]/)
+        or die_malformed("malformed skip report $path:$lno: invalid executable or claim in skipped row");
+      my $key = "$exe: $claim";
+      die_malformed("malformed skip report $path:$lno: duplicate skipped claim '$key'")
+        if exists $skipped{$key};
+      $skipped{$key} = $scope;
+      next;
+    }
+
     if ($tag eq "finding") {
-      die_malformed("malformed skip report $path:$lno: finding row after evaluated section") if $seen_eval_total;
+      die_malformed("malformed skip report $path:$lno: finding row after skipped or evaluated section")
+        if $seen_eval_total || defined $skipped_exp;
       @f == 5 or die_malformed("malformed skip report $path:$lno: finding row must have 5 fields");
       my ($dim, $verdict, $exe, $claim) = @f[1..4];
       defined $cur_dim && $dim eq $cur_dim
@@ -329,7 +374,7 @@ sub parse_skip_tsv {
       die_malformed("malformed skip report $path:$lno: duplicate evaluated claim '$key'")
         if $eval_seen{$raw_id}++;
       die_malformed("malformed skip report $path:$lno: evaluated claim '$key' contradicts skip finding")
-        if $b_fail{$key} || $b_pot{$key} || $e_fail{$key} || $e_pot{$key};
+        if $b_fail{$key} || $b_pot{$key} || $e_fail{$key} || $e_pot{$key} || exists $skipped{$key};
       $eval_distinct++;
       $eval_total += $cnt;
       next;
@@ -349,8 +394,29 @@ sub parse_skip_tsv {
   ($eval_distinct == $eval_exp_distinct && $eval_total == $eval_exp_total)
     or die_malformed("malformed skip report $path: evaluated count mismatch (expected $eval_exp_distinct/$eval_exp_total, got $eval_distinct/$eval_total)");
 
+  if ($named) {
+    my $skipped_got = scalar(keys %skipped);
+    defined $skipped_exp && $skipped_got == $skipped_exp
+      or die_malformed("malformed skip report $path: skipped count mismatch (expected "
+        . ($skipped_exp // "a skipped-total row") . ", got $skipped_got)");
+    die_malformed("malformed skip report $path: zero completed backends cannot have skipped claims")
+      if $dim_comp{backend} == 0 && %skipped;
+    for my $dim ("backend", "environment") {
+      my $completed = grep { $_ } values %{$members{$dim}};
+      $completed == $dim_comp{$dim} && keys(%{$members{$dim}}) == $dim_known{$dim}
+        or die_malformed("malformed skip report $path: $dim member rows mismatch the dimension row");
+      next unless $dim_status{$dim} eq "complete" || $dim_status{$dim} eq "partial";
+      my %findings = $dim eq "backend" ? (%b_fail, %b_pot) : (%e_fail, %e_pot);
+      my @listed = grep { $skipped{$_} eq $dim || $skipped{$_} eq "both" } keys %skipped;
+      @listed == keys(%findings) && !grep { !$findings{$_} } @listed
+        or die_malformed("malformed skip report $path: $dim findings mismatch the skipped rows");
+    }
+  }
+
   return {
     commit   => $commit,
+    ($named ? (b_members => $members{backend}, e_members => $members{environment},
+               skipped => \%skipped) : ()),
     b_status => $dim_status{backend},
     b_fail   => \%b_fail,
     b_pot    => \%b_pot,
@@ -1008,29 +1074,52 @@ sub group_sweeps {
   return map { @$_ == 1 ? $_->[0] : $merge_parts->($_) } @groups;
 }
 
-# A clear in any judged part wins. The summary has no per-axis coverage
-# inventory, so only a part with a complete dimension can supply a FAIL.
+# Judge the parts of one sweep as aggregate-skips.sh would have judged their
+# runs together, as far as the summaries allow. Parts that name the same required
+# members pool the members they completed. Parts that disagree on the required
+# members do not pool, and neither does a summary without names: each such
+# requirement is met on its own or not at all. A clear in any part wins.
 sub merge_skip_parts {
   my ($parts) = @_;
   my %merged;
   for my $dim ("b", "e") {
     my ($status, $fail, $pot) = map { "${dim}_$_" } ("status", "fail", "pot");
-    my $retained;
-    my $complete = 0;
+    my (%statuses, %pools, $retained, %owned);
     for my $part (@$parts) {
-      my $part_status = $part->{$status} // "";
-      next unless $part_status eq "complete" || $part_status eq "partial";
-      my $findings = $part_status eq "complete" ? $part->{$fail} : $part->{$pot};
-      $complete = 1 if $part_status eq "complete";
-      $retained //= { %$findings };
-      for my $claim (keys %$retained) {
-        delete $retained->{$claim} unless exists $findings->{$claim};
+      my @skipped;
+      if (my $members = $part->{"${dim}_members"}) {
+        # Every run names a required backend, so no completed backend is no run.
+        next unless grep { $_ } values %{$part->{b_members}};
+        # A part that requires no box completes nothing, but its runs still clear.
+        if (%$members) {
+          my $pool = $pools{join("\t", sort keys %$members)} //= {};
+          $pool->{$_} ||= $members->{$_} for keys %$members;
+        }
+        # A box finding needs an environment-scoped record in one run only, so
+        # another part's record can make it one.
+        my $scopes = $part->{skipped};
+        @skipped = grep { $dim eq "e" || $scopes->{$_} ne "environment" } keys %$scopes;
+        $owned{$_} = 1 for grep { $dim eq "b" || $scopes->{$_} ne "backend" } @skipped;
+      } else {
+        my $part_status = $part->{$status} // "";
+        next unless $part_status eq "complete" || $part_status eq "partial";
+        $statuses{$part_status} = 1;
+        @skipped = keys %{$part->{$part_status eq "complete" ? $fail : $pot}};
+        $owned{$_} = 1 for @skipped;
       }
+      my %in_part = map { $_ => 1 } @skipped;
+      $retained //= { %in_part };
+      delete $retained->{$_} for grep { !$in_part{$_} } keys %$retained;
     }
-    $merged{$status} = "insufficient";
-    next unless defined $retained;
-    $merged{$status} = $complete ? "complete" : "partial";
-    $merged{$complete ? $fail : $pot} = $retained;
+    # The thresholds of aggregate-skips.sh: one backend is never a matrix.
+    for my $pool (values %pools) {
+      my $completed = grep { $_ } values %$pool;
+      my $complete = $completed == keys(%$pool) && ($dim eq "e" || $completed >= 2);
+      $statuses{$complete ? "complete" : $completed >= 2 ? "partial" : "insufficient"} = 1;
+    }
+    ($merged{$status}) = ((grep { $statuses{$_} } "complete", "partial"), "insufficient");
+    $merged{$merged{$status} eq "complete" ? $fail : $pot} =
+      { map { $_ => 1 } grep { $owned{$_} } keys %{$retained // {}} };
   }
   return \%merged;
 }
