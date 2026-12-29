@@ -68,7 +68,7 @@ on_error() {
     map_renamed_override map_stale_override contract_lock_path contract_scope \
     lane_lock_linux lane_lock_wsl res_measured res_windows res_renamed res_tuf_wsl res_local res_local_other res_between \
     res_unreadable res_garbled res_off res_absent \
-    tuf_asleep tuf_up tuf_unreachable \
+    tuf_asleep tuf_up tuf_unreachable elite_no_row elite_gated elite_up elite_unreachable elite_unit \
     tuf_unguarded tuf_unguarded_prep tuf_unguarded_box tuf_unguarded_wsl tuf_cancelled \
     guard_held guard_refused guard_stalled \
     guard_absent \
@@ -152,6 +152,7 @@ unset SWEEP_TEST_CC_REPLACED SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WA
   SWEEP_TEST_HOSTS SWEEP_TEST_DEST_ROG SWEEP_TEST_DEST_MINIX \
   SWEEP_TEST_KERNEL_LINES SWEEP_TEST_START_STATE SWEEP_TEST_BOOT_ID SWEEP_TEST_DEST_TUF SWEEP_TEST_WAKE_LAB \
   SWEEP_TEST_WAKE_LAB_CALLS SWEEP_TEST_TUF_STATUS SWEEP_TEST_HOLD_DENIED \
+  SWEEP_TEST_ELITE_STATUS SWEEP_TEST_DEST_ELITE \
   SWEEP_TEST_PREP_OK SWEEP_TEST_ENDPOINT_MAP SWEEP_TEST_LOCK_PATH_DIR SWEEP_TEST_LAB_LOCK_WAIT \
   SWEEP_TEST_FLEET_WORKER SWEEP_TEST_FLEET_CALLS SWEEP_TEST_FLEET_BOX SWEEP_TEST_REGISTRY \
   SWEEP_TEST_REGISTRY_FROM SWEEP_TEST_REMOTE_DRIVER SWEEP_TEST_REMOTE_ROOT \

@@ -1514,7 +1514,8 @@ dxg_probe() { # tag device backend subcommand [argv...]
 LAB_MAP_SRC=$(dirname "$SWEEP_SRC")/lab-map.sh
 LAB_MAP='rog rog-nv-linux rog-nv-win rog-nv-wsl rog-lan
 minix minix-amd-linux minix-amd-win minix-amd-wsl minix-lan
-tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl'
+tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl
+elite elite-nv-win elite-nv-wsl elite-lan'
 }
 
 shared_native() {

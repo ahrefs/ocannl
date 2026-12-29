@@ -93,8 +93,8 @@ box_jobs_dest_transport() { # <ssh-destination>; prints dxg, native, or nothing
 # property of the (machine, backend, transport) triple here rather than
 # something probed on the box.
 #
-# Across the bridge, only minix's hip unit is capped. rog-nv reached its CUDA
-# device through the same bridge under WSL, and one `vmbus_sendpacket` burst
+# Across the bridge, minix's hip unit and elite's cuda unit are capped, and
+# rog-nv's cuda unit is not. rog-nv reached its CUDA device through the same bridge under WSL, and one `vmbus_sendpacket` burst
 # was recorded there (2026-09-13), but nothing measured what width its discrete
 # GPU tolerated there, and halving the width of a daily unit that had been green
 # at full width is not a change to make from an analogy. A MANUAL run on a dxg
@@ -122,6 +122,10 @@ box_jobs_dest_transport() { # <ssh-destination>; prints dxg, native, or nothing
 # slot width of 4: its pool, not a budget over slots, is the bound there, and 8
 # cannot drain it.
 #
+# elite's cuda unit takes the bridge's cap, the width a manual batch gets on that box: elite boots
+# nothing but WSL, and at 2 its suite cost about 16% over its best width, with the same results at
+# every width from 1 to 8 (ahrefs/ocannl#2609).
+#
 # An unrecognised destination keeps the WSL measurement: running a native unit
 # at the bridge's width costs minutes, while running a dxg one at full width
 # costs a red unit that reads like a backend regression.
@@ -131,6 +135,7 @@ box_jobs_sweep_cap() { # <machine> <backend> [<ssh-destination>]; prints the cap
     minix:hip:*) printf '%s' "$BOX_JOBS_DXG_CAP" ;;
     tuf:hip:native) box_jobs_hazard_cap wide-sdma ;;
     rog-nv:cuda:native) box_jobs_hazard_cap nvidia ;;
+    elite:cuda:*) box_jobs_hazard_cap dxg ;;
     *) ;;
   esac
 }

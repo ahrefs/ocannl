@@ -7172,11 +7172,11 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   real wrappers reach the focused alias.
 
 - `tools/sweep.sh` is the coverage for every backend CI does not run: cc and metal locally
-  (the macOS host), cuda on rog, hip and then multidev_cc on minix, and hip again on tuf, all pinned
-  to ONE resolved commit so a mid-sweep merge cannot leave the machines testing different trees.
+  (the macOS host), cuda on rog, hip and then multidev_cc on minix, hip again on tuf and cuda again on
+  elite, all pinned to ONE resolved commit so a mid-sweep merge cannot leave the machines testing different trees.
   The two GPU boxes are dual-boot, so a remote unit's ssh destination is resolved per run from the
   site's wake-lab host table (`kind_of rog` → `linux` means `rog-nv-linux`, `wsl` means
-  `rog-nv-wsl`; `WAKE_LAB_HOSTS` moves the table, `OCANNL_TOOL_SWEEP_DEST_ROG`/`_MINIX` override
+  `rog-nv-wsl`; `WAKE_LAB_HOSTS` moves the table, `OCANNL_TOOL_SWEEP_DEST_ROG`/`_MINIX`/... override
   it for one run), and a box whose kind cannot be read refuses the run at startup rather than
   guessing: the hard-coded `-wsl` aliases filed every GPU unit as `skip (unreachable)` — a sleeping
   box's row — from the first native boot on (gh-ocannl-1030). Only a selected remote unit is
@@ -7258,6 +7258,20 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   against 1105 s, with no GPU kernel line (it had run at a placeholder `-j 2` until then). Its boot kind comes from
   the site table's `kind_of tuf` like every box's (wake-lab.sh requires one too): the lab's map lists
   a `tuf-amd-wsl` the lane never dials.
+- **cuda runs twice too, the second time on elite** (gh-ocannl-3034): CUDA through WSL's `/dev/dxg`
+  bridge, at compute capability 8.6 (`discrete/sm_86`), on 4 GB of device memory, where rog's unit is
+  native Linux at 12.0. rog stays the backend's gate; `--only cuda` selects both units, `--only
+  elite:cuda` the second. elite's lane is **gated** as tuf's is, on `wsl=UP`, since its Linux is a WSL
+  guest alone (`lab_box_up` reads the boot the lane dials): the box powers itself down when idle, and
+  the sweep never wakes it. An up Windows with no guest running is a gate too, so the caller starts and
+  holds the guest of a box that is up. The unit runs at the bridge's width
+  (`BOX_JOBS_DXG_CAP`). Off, elite leaves no hole in the sweep: it is not a declared measurement box, so the skip coverage
+  and the streaks of a split sweep never require it, and what it does execute is evidence. That is why
+  it must stay out of the `measurement-boxes` line of `benchmarks/fixtures/DIGESTS.txt`; its lane
+  runs no box check either. Every CUDA unit says the device memory it started with (`device memory at
+  start: 3962 MiB free of 4096 MiB`, from the unit's log): a test that does not fit is a finding about its
+  footprint, never a skip-list entry, once that figure and the GPU-token holders rule out another user of
+  the card.
 - **A native lane's work legs hold a logind sleep inhibitor** (gh-ocannl-1035). Every far-side leg
   that takes the worktree lock — preparation, the suite, the RTC context, the serial rerun — runs
   under the perl supervisor's `--hold <why>` on a `-linux` destination (`sleep_guard_why`), so
@@ -7458,7 +7472,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
     so the flag covers a lane's own `die` and a relayed signal alike, and a stopped lane's earlier
     units keep their real rows (minix records hip before it stops on multidev_cc). The eleventh
     field is the MEMORY model the unit exercised (`unit_memory`): `discrete/gfx1102` (tuf/hip),
-    `unified/gfx1151` (minix/hip), `discrete/sm_120` (rog-nv/cuda), `unified/apple` (metal), `-` for
+    `unified/gfx1151` (minix/hip), `discrete/sm_120` (rog-nv/cuda), `discrete/sm_86` (elite/cuda), `unified/apple` (metal), `-` for
     a CPU unit — declared, not probed, since KFD reports `local_mem_size 0` for both AMD GPUs on
     these kernels. It is how a consumer tells the two hip rows' coverage apart without knowing the
     fleet's hardware. The twelfth field is the unit's GPU-TOKEN readings (`gpu_tokens_summary
@@ -7467,7 +7481,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
     or `opened=2/2,refused=2/2` on a `skip` that waited out its token, the one `skip` row that
     carries a log.
   - `backend`: backend, machine. One per unit of the execution table whether or not this run
-    selected it (so hip has two, minix and tuf) — staleness must be aged against the box that runs a backend TODAY, or a pre-move
+    selected it (so hip has two, minix and tuf, and cuda two, rog-nv and elite) — staleness must be aged against the box that runs a backend TODAY, or a pre-move
     box's passes certify a path that has never run there.
 - `timeout(1)` is not a portable group-killing bound, and the failure is silent in both directions.
   macOS ships none at all, which is why the repo reaches for `perl -e 'alarm N; exec @ARGV'`; and
