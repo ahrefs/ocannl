@@ -33,8 +33,12 @@ val compile_source : name:string -> part:string -> string list -> library
 
 val translation_units_compiled : unit -> int
 
-val compile_failure_detail :
-  exit_code:int -> source_note:string -> command:string -> compiler_output:string -> string
+val compile_rejection :
+  exit_code:int ->
+  source_note:string ->
+  command:string ->
+  compiler_output:string ->
+  Ir.Schedule_outcome.cause
 
 type load_refusal = Load_defect | Code_signing_refusal | Library_missing
 [@@deriving sexp_of, equal]

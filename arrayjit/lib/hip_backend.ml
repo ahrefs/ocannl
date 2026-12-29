@@ -2707,7 +2707,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   (* hiprtc's verdict on generated code, classified as CUDA's [classify_failure] classifies nvrtc's
      (ahrefs/ocannl#1387): [HIPRTC_ERROR_COMPILATION] means the compiler read our HIP C++ and
      rejected it, before anything was allocated or launched, so it is a typed decline of that kernel
-     at the cc backend's ["compiler"] stage. Left to the common policy it was [Fatal] under
+     at [Schedule_outcome.compiler_stage]. Left to the common policy it was [Fatal] under
      [strict_failure_classification] for [Candidate] and [User_schedule] provenance alike, so one
      rejected kernel ended a tuner search, or the isolated per-kernel table partway (41 of 100
      kernels on cifar_resnet).
@@ -2727,25 +2727,14 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     match exn with
     | Hiprtc.Hiprtc_error { status; message } -> (
         let status = hiprtc_status_name status in
-        let claim = C_syntax.codegen_bug_claim ~artifact:"the generated .hip file" in
         match status with
         | "HIPRTC_ERROR_COMPILATION" when not (C_syntax.missing_include message) ->
             Some
               {
                 Schedule_outcome.phase;
                 cause =
-                  Schedule_outcome.Backend_rejected
-                    {
-                      backend = name;
-                      stage = "compiler";
-                      severity = Schedule_outcome.Compiler_bug;
-                      detail =
-                        [%string
-                          "OCANNL hip backend: generated code failed to compile (%{status}).\n\
-                           %{claim}\n\
-                           hiprtc output:\n\
-                           %{message}"];
-                    };
+                  C_syntax.compiler_rejection ~backend:name ~status
+                    ~artifact:"the generated .hip file" ~compiler:"hiprtc" message;
                 execution_effect = Schedule_outcome.No_device_writes;
               }
         | _ -> None)

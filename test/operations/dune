@@ -6394,6 +6394,16 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; ahrefs/ocannl#2666 (row H1): the compiler-rejection report's four backend forms, on every host.
+
+(test
+ ; ocannl-backend: none -- builds failure reports from strings; nothing is compiled or run.
+ (name compiler_rejection_report)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules compiler_rejection_report)
+ (libraries base arrayjit.ir neural_nets_lib.context arrayjit.verdict))
+
 (test
  (name concat_loop_symbols)
  (package neural_nets_lib)

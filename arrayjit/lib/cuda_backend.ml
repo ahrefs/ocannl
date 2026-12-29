@@ -2337,8 +2337,7 @@ end = struct
         let status = status_name Nvrtc.sexp_of_result status in
         match status with
         (* The generated CUDA C did not compile. Nothing was allocated or launched, and cudajit puts
-           nvrtc's compilation log in [message]. [stage] matches the cc backend's, so the blocker
-           census groups "our codegen does not compile" across backends.
+           nvrtc's compilation log in [message].
 
            Except for a header nvrtc could not open ("cannot open source file", a missing or
            mismatched CUDA include tree), which it reports under this same status but which fails
@@ -2349,13 +2348,14 @@ end = struct
            mismatched CUDA installation reproduces for every candidate — precisely the
            fails-identically class this classifier must let propagate. *)
         | "NVRTC_ERROR_COMPILATION" when not (C_syntax.missing_include message) ->
-            reject ~stage:"compiler" ~severity:Schedule_outcome.Compiler_bug
-              ~execution_effect:Schedule_outcome.No_device_writes
-              [%string
-                "OCANNL cuda backend: generated code failed to compile (%{status}).\n\
-                 This is a bug in OCANNL. Please file an issue with the generated .cu file.\n\
-                 nvrtc output:\n\
-                 %{message}"]
+            Some
+              {
+                Schedule_outcome.phase;
+                cause =
+                  C_syntax.compiler_rejection ~backend:name ~status
+                    ~artifact:"the generated .cu file." ~compiler:"nvrtc" message;
+                execution_effect = Schedule_outcome.No_device_writes;
+              }
         | _ -> None)
     | _ -> None
 end

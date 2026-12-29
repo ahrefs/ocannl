@@ -1,0 +1,3 @@
+each backend's rejection is a compiler bug at the compiler stage, under its name: true
+each backend's report ends in its compiler's output, after its own opening lines: true
+the cc backend raises the cc form: true

@@ -123,6 +123,11 @@ val key_of_cause : cause -> rejection_key
 val detail_of_cause : cause -> string
 val exception_of_cause : cause -> exn
 
+val compiler_stage : string
+(** The [stage] of a {!Backend_rejected} raised when a backend's compiler rejected the generated
+    code: one name across backends, so the blocker census groups "our codegen does not compile".
+    Built by [C_syntax.compiler_rejection]. *)
+
 val dlopen_stage : string
 (** The [stage] of a {!Backend_rejected} raised when the host's dynamic loader refuses a kernel the
     compiler built. [Compiler_bug] for an undefined symbol or a missing dependency (gh-ocannl-1077);

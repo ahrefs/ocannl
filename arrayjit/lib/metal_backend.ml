@@ -1471,22 +1471,10 @@ module Impl = struct
           in
           Schedule_outcome.Cause_at
             ( Schedule_outcome.Backend_compile,
-              Schedule_outcome.Backend_rejected
-                {
-                  backend = Device_config.name;
-                  stage = "compiler";
-                  severity = Schedule_outcome.Compiler_bug;
-                  detail =
-                    Printf.sprintf
-                      "OCANNL metal backend: generated code for %s failed to compile.\n\
-                       %s\n\
-                       metal options: %s\n\
-                       Compiler output:\n\
-                       %s"
-                      name
-                      (C_syntax.codegen_bug_claim ~artifact:source_note)
-                      options_rendered msg;
-                } )
+              C_syntax.compiler_rejection ~backend:Device_config.name ~kernel:name
+                ~artifact:source_note
+                ~invocation:("metal options: " ^ options_rendered)
+                ~compiler:"Compiler" msg )
         else if Metal_failure.compiler_service_crash msg then
           (* The compiler service crashed on this library, past Metal's own retries: a decline of
              these kernels, as at pipeline creation ([pipeline_of], gh-ocannl-1436). *)

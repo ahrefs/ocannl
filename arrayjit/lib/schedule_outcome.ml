@@ -66,6 +66,7 @@ let key_of_cause = function
   | Seed_evicted { family; _ } -> Seed_evicted_key family
   | Not_dispatched { origin; _ } -> Not_dispatched_key origin
 
+let compiler_stage = "compiler"
 let dlopen_stage = "dlopen"
 let artifact_missing_stage = "artifact_missing"
 let codesign_stage = "codesign"
