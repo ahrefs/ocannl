@@ -500,6 +500,8 @@ case $* in
     ;;
   'execution slot --gpu --wait '*' -- '*)
     [ -n "${SWEEP_TEST_REMOTE_HOST:-}" ] || { echo 'fake fleet-worker.sh: a take off a GPU box' >&2; exit 2; }
+    # What the real one starts may read its standard input, so a leg's must not depend on it.
+    cat >/dev/null
     if [ -n "${SWEEP_TEST_SLOT_UNREACHABLE:-}" ]; then
       echo 'EXECUTION SLOT UNREACHABLE mac-studio: registry unread, no slot taken'
       exit 4

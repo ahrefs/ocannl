@@ -205,7 +205,8 @@ gpu_tokens_summary() { # form sidecar
 # process group and ends it when the slot wrapper is signalled, as an ssh drop does.
 #
 # The slot's own lines go to `<dir>/slot.out` and the leg's to the log, through fds 3 and 4 that
-# the wrapper passes on (it closes none). Only the leg itself creates `<dir>/entered`, so after the
+# the wrapper passes on (it closes none). The leg's own input goes through fd 5, since what the
+# wrapper starts could read it from fd 0. Only the leg itself creates `<dir>/entered`, so after the
 # wrapper returns the text knows whether the leg ran:
 #   - it ran: its status is the leg's (the slot returns its command's), and the slot's lines --
 #     which token it held -- follow in the log as `sweep: gpu token:` lines. Only its own
@@ -224,9 +225,9 @@ gpu_token_take_cmd() { # fleet-worker wait dir capped-leg-text
   local fw=$1 wait=$2 dir=$3 capped=$4 said
   said="awk $(sq '/^EXECUTION / { sub(/ held for: .*/, " held"); print "sweep: gpu token: " substr($0, 1, 300) }') $(sq "$dir/slot.out")"
   printf 'rm -rf %s && mkdir -p %s || exit 126; ' "$(sq "$dir")" "$(sq "$dir")"
-  printf '%s execution slot --gpu --wait %s -- sh -c %s sweep-token %s %s 3>&1 4>&2 >%s 2>&1; rc=$?; ' \
+  printf '%s execution slot --gpu --wait %s -- sh -c %s sweep-token %s %s 3>&1 4>&2 5<&0 </dev/null >%s 2>&1; rc=$?; ' \
     "$(sq "$fw")" "$wait" \
-    "$(sq ': >"$1/entered" || exit 126; exec >&3 2>&4 3>&- 4>&-; shift; exec "$@"')" \
+    "$(sq ': >"$1/entered" || exit 126; exec >&3 2>&4 <&5 3>&- 4>&- 5<&-; shift; exec "$@"')" \
     "$(sq "$dir")" "$capped" "$(sq "$dir/slot.out")"
   printf '%s; ' "$said"
   printf '[ ! -e %s ] || exit $rc; ' "$(sq "$dir/entered")"
