@@ -954,6 +954,8 @@ tools/test-row-solver-diff.sh parses: true
 tools/test-row-trace-compact.sh uses the shared harness contract: true
 tools/test-row-trace-compact.sh parses: true
 tools/test-run.sh parses: true
+tools/test-switch-floors.sh uses the shared harness contract: true
+tools/test-switch-floors.sh parses: true
 tools/test-test-harnesses.sh uses the shared harness contract: true
 tools/test-test-harnesses.sh parses: true
 tools/test-test-run-bisect.sh uses the shared harness contract: true

@@ -306,6 +306,11 @@
 # on full merge builds, live output up to `passed` is unchanged for ship-pr's base-alone log
 # comparison, and `merge-build-check: tests reach: reused cached result` joins the exit summary.
 #
+# Switch: before a full build, a --compile-only one or a --plan-merge query, tools/switch-floors.pl
+# compares the version floors the merged tree's dune-project declares with the active opam switch
+# (gh-ocannl-2611). A package below its floor ends the run (exit 1, a plan with no verdict line)
+# with a line naming it, what the switch has and what the tree needs. Its header is the boundary.
+#
 # Toolchain: a non-interactive shell can lack the profile that puts the opam switch on PATH
 # (on mac-studio `zsh -c` resolves opam but not dune). When `dune` does not resolve, this sources
 # tools/opam-env.sh, first adding Homebrew's prefix when `opam` does not resolve either.
@@ -355,6 +360,7 @@ fi
 # deliberately excluded. `tools/merge-build-replay.py` parses this single-line array directly,
 # and `tools/merge-build-check-linux-scripts.pl` receives it on argv.
 SHELL_GLOBS=('*.sh' 'tools/*.pl' 'tools/*.py')
+switch_why="the active switch does not meet the merged tree's version floors (above); nothing built"
 
 # matches_any_glob PATH GLOB... sets `matched_glob` to the first pattern matching PATH.
 matches_any_glob() {
@@ -1238,6 +1244,14 @@ find_dune() {
   fi
 }
 
+# Name a switch that lags the merged tree's version floors before anything is built on it
+# (gh-ocannl-2611). $root is the merge under every mode that calls this, so a floor either side
+# raised counts. Nothing is printed on a pass but what tools/switch-floors.pl could not compare.
+# Only its exit 1 is a verdict: past any other the build judges. A fixture may stage no check.
+check_switch() {
+  [ ! -r "$self_dir/switch-floors.pl" ] || perl "$self_dir/switch-floors.pl" "$root" || [ $? != 1 ]
+}
+
 # Keep the live verdict lines stable and hold timings until the run's outcome is known.
 finish_tier() { # TIER STARTED [FAILURE]
   local tier=$1 started=$2
@@ -2047,6 +2061,7 @@ merged_plan() (
   select_tiers
   show_tiers
   find_dune
+  check_switch || die_plan "$switch_why"
   if ! read_tests; then die_plan "tests tier unreadable: $tests_why"; fi
   was_pending=$pending
   cover_tier
@@ -2139,6 +2154,7 @@ if [ "$compile_only" = 1 ]; then
   read_parents
   echo "$me: compile tier: dune build @check @test/operations/scans (--compile-only)"
   find_dune
+  check_switch || { echo "$me: $switch_why" >&2; exit 1; }
   cd "$root" || exit 1
   run_compile_tier
   pass_build
@@ -2158,6 +2174,7 @@ if [ "$plan" = 1 ]; then
 fi
 
 find_dune
+check_switch || { echo "$me: $switch_why" >&2; exit 1; }
 cd "$root" || exit 1
 started=$SECONDS
 OCANNL_TOOL_FMT_CHECK_SCANS=0 tools/fmt-check.sh </dev/null ||

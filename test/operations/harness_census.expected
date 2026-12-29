@@ -627,6 +627,29 @@ tools/test-row-trace-compact.sh	scripts/harness-support.sh
 tools/test-row-trace-compact.sh	tools/opam-env.sh
 tools/test-row-trace-compact.sh	tools/row-trace-compact.py
 tools/test-row-trace-compact.sh	tools/test-row-trace-compact.sh
+tools/test-switch-floors.sh	scripts/harness-support.sh
+tools/test-switch-floors.sh	scripts/process-group.sh
+tools/test-switch-floors.sh	scripts/setup-ocaml-env.sh
+tools/test-switch-floors.sh	tools/batch-backends.sh
+tools/test-switch-floors.sh	tools/bisect-steps.sh
+tools/test-switch-floors.sh	tools/box-jobs.sh
+tools/test-switch-floors.sh	tools/credential-env.sh
+tools/test-switch-floors.sh	tools/device-probe.sh
+tools/test-switch-floors.sh	tools/dune-golden-families.sh
+tools/test-switch-floors.sh	tools/dune-sexp.pl
+tools/test-switch-floors.sh	tools/dune-sexp.pl	declares	-
+tools/test-switch-floors.sh	tools/fleet-worker-candidates.sh
+tools/test-switch-floors.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-switch-floors.sh	tools/merge-build-check-linux-scripts.pl	declares	-
+tools/test-switch-floors.sh	tools/merge-build-check.sh
+tools/test-switch-floors.sh	tools/opam-env.sh
+tools/test-switch-floors.sh	tools/per-test-cap.sh
+tools/test-switch-floors.sh	tools/prepush-rewrite.sh
+tools/test-switch-floors.sh	tools/repeat-steps.sh
+tools/test-switch-floors.sh	tools/switch-floors.pl
+tools/test-switch-floors.sh	tools/switch-floors.pl	declares	-
+tools/test-switch-floors.sh	tools/test-run.sh
+tools/test-switch-floors.sh	tools/test-switch-floors.sh
 tools/test-test-harnesses.sh	scripts/harness-support.sh
 tools/test-test-harnesses.sh	scripts/process-group.sh
 tools/test-test-harnesses.sh	tools/affected-tests.sh

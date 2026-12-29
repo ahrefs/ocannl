@@ -52,7 +52,7 @@ opam install cudajit  # for CUDA backend
 opam install hipjit   # for AMD HIP backend
 ```
 
-**Dependency pins**: before changing a shared switch, test a scratch install against master and the consumer branch (build-and-test.md#testing-a-dependency-candidate-without-changing-the-switch).
+**Dependency pins**: before changing a shared switch, test a scratch install against master and the consumer branch (build-and-test.md#testing-a-dependency-candidate-without-changing-the-switch); a tool that refuses a switch below a version floor: build-and-test.md#a-switch-that-lags-the-trees-version-floors.
 
 **Worktrees**: nested ones (`.claude/worktrees/`) need a `dune-workspace` at their root (else dune builds the PARENT checkout), which Claude Code’s setup hooks write (without hooks, run `scripts/setup-ocaml-env.sh --switch` in the worktree); to retire one after its merge, ship-pr's `post-merge-cleanup.sh` takes `--regenerable _build` (far-side cleanup set too: build-and-test.md#dune-mechanics).
 
