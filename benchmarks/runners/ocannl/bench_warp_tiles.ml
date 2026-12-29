@@ -17,10 +17,10 @@
    [BENCH_WARP_MODE]: [list] prints the plan's product segments; [dry] (default) compiles every arm
    and checks it, controls included, timing nothing; [screen] checks, then reads every arm once per
    round and writes the fastest 64- and 128-thread arms to [BENCH_WARP_PICKS], replacing the file;
-   [confirm] re-times in a fresh process the picks, one of each width screened for the very same
-   segment, and the scalar tile, two linked copies each, in mirrored complete rounds. A width wins
-   at a site where [Bench_retime.controlled_ratio] resolves below 1. [BENCH_WARP_SITES] is a
-   comma-separated subset of the sites; [BENCH_WARP_ROUNDS] the even round count (default 2 to
+   [confirm] re-times in a fresh process the picks, one of each width screened on this device for
+   the very same segment, and the scalar tile, two linked copies each, in mirrored complete rounds.
+   A width wins at a site where [Bench_retime.controlled_ratio] resolves below 1. [BENCH_WARP_SITES]
+   is a comma-separated subset of the sites; [BENCH_WARP_ROUNDS] the even round count (default 2 to
    screen, 6 to confirm). *)
 open Base
 open Ocannl
@@ -539,6 +539,11 @@ let () =
             | Some s -> s
             | None -> failwith ("no such site: " ^ w))
   in
+  (* Which device a pick was screened on: the fastest tiles differ between them. *)
+  let device =
+    Stdlib.Digest.(
+      to_hex (string (Context.backend_name ctx ^ Sexp.to_string (Context.static_properties ctx))))
+  in
   let failures = ref 0 in
   let fail fmt =
     Printf.ksprintf
@@ -553,7 +558,10 @@ let () =
         (Stdio.In_channel.read_lines (picks_file ()))
         ~f:(fun l ->
           match String.split l ~on:' ' with
-          | [ digest; arm ] -> (digest, arm)
+          | [ screened_on; digest; arm ] ->
+              if not (String.equal screened_on device) then
+                failwith "the picks were screened on another device";
+              (digest, arm)
           | _ -> failwith ("malformed pick: " ^ l))
     else []
   in
@@ -578,7 +586,9 @@ let () =
       result
     in
     let compile_arm ~name products =
-      let safe = String.map name ~f:(fun c -> if Char.is_alphanum c then c else '_') in
+      let safe =
+        String.map (site.label ^ "_" ^ name) ~f:(fun c -> if Char.is_alphanum c then c else '_')
+      in
       let ((ctx, _) as linked) = compile e root ~name:("warp_" ^ safe) site products in
       live := ctx :: !live;
       linked
@@ -701,7 +711,8 @@ let () =
                 |> List.min_elt ~compare:(fun (a, _) (b, _) ->
                     Float.compare (median (arm_name a) column) (median (arm_name b) column))
                 |> Option.iter ~f:(fun (g, _) ->
-                    new_picks := String.concat ~sep:" " [ site.digest; arm_name g ] :: !new_picks))
+                    new_picks :=
+                      String.concat ~sep:" " [ device; site.digest; arm_name g ] :: !new_picks))
         in
         let confirm () =
           (* One screened arm of each width, of this very segment: anything else is another
