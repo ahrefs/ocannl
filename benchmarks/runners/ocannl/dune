@@ -111,7 +111,8 @@
   bench_wgrad
   bench_rank_site
   bench_pad_waste
-  bench_strided_1x1)
+  bench_strided_1x1
+  bench_warp_tiles)
  (modules
   bench_mlp
   bench_conv
@@ -122,9 +123,11 @@
   bench_wgrad
   bench_rank_site
   bench_pad_waste
-  bench_strided_1x1)
+  bench_strided_1x1
+  bench_warp_tiles)
  (libraries
   base
+  bench_design
   bench_harness
   bench_conv_model
   bench_gpt_model
