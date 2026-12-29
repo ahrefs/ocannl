@@ -3206,6 +3206,10 @@ files.
   The CUDA and HIP tables are stdlib-only libraries beside it (`arrayjit.builtins_cuda`,
   `arrayjit.builtins_hip`, gh-ocannl-1353), not modules of the optional backend libraries, so
   `dune build @check` compiles them on every PR although no CI job installs cudajit or hipjit.
+  The definitions the two share live once in `arrayjit.builtins_cuda_like` (gh-ocannl-2666), in
+  groups that are functions of the vendor prefix (`"__nv_"`, `"__hip_"`) where the text names a narrow
+  float type. Each vendor's table concatenates the groups with its own entries between them, and that
+  order is the order of its kernels' preludes: moving an entry changes emitted text.
   `cuda_like_builtins_emulation` links them to compile, under host shims for the intrinsics, every
   function each table shares by name with the C table (the uniform draws, scalar, `_vec` and
   `_lane`, and the `<prec>_to_uint4x32` counters) plus HIP's fp8 cast guards, assembled by
@@ -3296,7 +3300,7 @@ files.
   in the IR until codegen: host f64 folding would change the f32 multiplication rounding, so a
   non-dyadic constant/materialized cubic comparison pins this boundary. Guard: `integer_power_domain`.
   Without a GPU, `runtime_power_fast_math_emulation` compiles the CUDA-like helpers
-  (`Builtins_cc.cuda_like_power_builtins`, what CUDA and HIP prepend) on the host beside the C ones
+  (`Builtins_cuda_like.power_builtins`, what CUDA and HIP prepend) on the host beside the C ones
   and compares them bitwise over that test's domain (`test/support/integer_power_cases.ml`), with
   the operands `C_syntax.integer_power_operands` encodes. The two share one template, so the
   comparison guards the dialect's bit casts, not the shared algorithm; `integer_power_domain` does
@@ -3496,7 +3500,7 @@ files.
   each hiprtc departure it was compared against, bit for bit: a fast way to bisect a flag.
 
 - A float power whose exponent is only known at run time renders on CUDA and HIP through
-  `ocannl_pow_f32`/`ocannl_pow_f64` (`Builtins_cc.cuda_like_power_builtins`, gh-ocannl-1240), half
+  `ocannl_pow_f32`/`ocannl_pow_f64` (`Builtins_cuda_like.power_builtins`, gh-ocannl-1240), half
   and bf16 widened into the f32 one. CUDA's `--use_fast_math` lowers `powf` to
   `exp2(y * log2(x))`, NaN for every negative base, integral exponents included. The helper takes
   an integral exponent on `|x|` and restores the sign from its parity; any other exponent keeps

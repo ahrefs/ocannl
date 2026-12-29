@@ -17248,6 +17248,7 @@
  (deps ocannl_config)
  (libraries
   arrayjit.builtins_cc
+  arrayjit.builtins_cuda_like
   neural_nets_lib.context
   arrayjit.ir
   arrayjit.verdict

@@ -656,7 +656,8 @@ Observations that generalize:
   resolve each node's pool base + offset to an individual kernel argument before launch.
 - Numeric builtins that C lacks (`relu_gate` variants, precision conversions, the
   `threefry4x32` PRNG, bf16/fp8 arithmetic) come from the per-backend builtins tables —
-  `builtins_cc.ml`, `builtins_cuda.ml`, `builtins_hip.ml`, `builtins_metal.ml` — whose
+  `builtins_cc.ml`, `builtins_cuda.ml` and `builtins_hip.ml` (over the shared
+  `builtins_cuda_like.ml`), `builtins_metal.ml` — whose
   definitions are token-matched against the kernel and prepended to its source. `builtins.c`
   is the *host-side* twin, compiled into the OCaml binary for `Ops`/`Ndarray`, kept
   numerically in sync with the kernel-side tables.
