@@ -169,19 +169,29 @@ harness_label_numbers() { # LABEL
 }
 # Leg naming, checked at every gate whether or not the leg is selected
 # (gh-ocannl-1367): a name selects one leg, so `--only` and
-# tools/harness-legs-alone.sh can run it alone; a leg number (with its
-# suffix letter: 80 and 80b are two legs) numbers one leg; and in a harness
-# whose header declares groups, every leg closes with ` #GROUP` of a declared
-# group that lists its numbers. finish checks the other direction: every
-# number a group lists is carried by a leg of that group.
+# tools/harness-legs-alone.sh can run it alone; it has no line feed, because
+# a reader of the listing takes one name a line (gh-ocannl-3149); a leg
+# number (with its suffix letter: 80 and 80b are two legs) numbers one leg;
+# and in a harness whose header declares groups, every leg closes with
+# ` #GROUP` of a declared group that lists its numbers. finish checks the
+# other direction: every number a group lists is carried by a leg of that
+# group.
 harness_leg_lint() { # NAME
-  local name=$1 tag= nums= label pairs n sfx i line clash=0
-  case $harness_leg_names in
-    *$'\n'"$name"$'\n'*)
-      report 1 "leg naming: two legs are named '$name'" "a leg's name is what selects it alone; give each leg its own"
-      return 0 ;;
+  local name=$1 tag= nums= label pairs n sfx i line clash=0 lf='\n'
+  case $name in
+    *$'\n'*)
+      # The number and group rules below read, and print, the escaped name. It
+      # stays out of harness_leg_names, where it could match another leg's.
+      name=${name//$'\n'/$lf}
+      report 1 "leg naming: '$name' contains a line feed" "a listing prints one name a line; write the name on one line" ;;
+    *)
+      case $harness_leg_names in
+        *$'\n'"$name"$'\n'*)
+          report 1 "leg naming: two legs are named '$name'" "a leg's name is what selects it alone; give each leg its own"
+          return 0 ;;
+      esac
+      harness_leg_names=$harness_leg_names$name$'\n' ;;
   esac
-  harness_leg_names=$harness_leg_names$name$'\n'
   case $name in *'#'*) tag=${name##*#} ;; esac
   [[ $tag =~ ^[A-Za-z0-9_-]+$ ]] || tag=
   if [ -n "$harness_groups" ]; then
@@ -244,7 +254,8 @@ harness_header_unclaimed() { # finish: a number a declared group lists that no l
 # leg's shared setup (helpers, fixtures later legs read) outside the gate:
 # a leg must pass run alone, which tools/harness-legs-alone.sh checks.
 # A NAME may end in a `#group` tag, which `--only '#group'` selects whole.
-# Under --list-legs every gate prints `LEG  NAME` and runs no body.
+# Under --list-legs every gate prints `LEG  NAME` and runs no body; a NAME
+# with a line feed is reported and not listed, as no line can carry it whole.
 harness_leg() { # NAME
   # The leg a later skip is charged to (OCANNL_TOOL_HARNESS_SKIP_LEGS): the
   # last gate reached, selected or not, so shared code between two gates is
@@ -253,6 +264,7 @@ harness_leg() { # NAME
   harness_leg_current=$1
   harness_leg_lint "$1"
   if [ "$harness_list" = 1 ]; then
+    case $1 in *$'\n'*) return 1 ;; esac
     harness_listed=$((harness_listed + 1))
     printf 'LEG  %s\n' "$1"
     return 1
