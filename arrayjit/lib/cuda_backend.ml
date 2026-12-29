@@ -1262,7 +1262,8 @@ end = struct
 
   let new_program ptx =
     (* Every program this process compiled, with the arch its PTX targets (gh-ocannl-1674). *)
-    Cuda_mma.record_ptx_compile ~device_cc:(min_compute_capability ()) (Nvrtc.string_from_ptx ptx);
+    Cuda_mma.record_ptx_compile ~device_cc:(min_compute_capability ()) (fun () ->
+        Nvrtc.string_from_ptx ptx);
     {
       program_id = Atomic.fetch_and_add next_program_id 1;
       ptx;

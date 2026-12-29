@@ -1081,9 +1081,11 @@ let current_ptx_target () =
   | None -> configured_ptx_target ()
 
 let record_ptx_compile ~device_cc ptx =
-  let entry = { device_cc; target = ptx_target_directive ptx } in
-  Stdlib.Mutex.protect active_lock (fun () ->
-      Option.iter !active ~f:(fun (_, compiles) -> compiles := entry :: !compiles))
+  match Stdlib.Mutex.protect active_lock (fun () -> !active) with
+  | None -> ()
+  | Some (_, compiles) ->
+      let entry = { device_cc; target = ptx_target_directive (ptx ()) } in
+      Stdlib.Mutex.protect active_lock (fun () -> compiles := entry :: !compiles)
 
 let with_ptx_target target f =
   let compiles = ref [] in

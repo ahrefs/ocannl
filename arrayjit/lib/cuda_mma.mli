@@ -366,6 +366,7 @@ val current_ptx_target : unit -> ptx_target
 val ptx_target_directive : string -> string option
 (** The arch of a PTX module's [.target] directive, without its [, debug] suffix. *)
 
-val record_ptx_compile : device_cc:int -> string -> unit
-(** Called by the CUDA backend with every program's PTX text, as nvrtc produced it; kept only inside
-    a {!with_ptx_target} extent. *)
+val record_ptx_compile : device_cc:int -> (unit -> string) -> unit
+(** Called by the CUDA backend for every program, with its PTX text as nvrtc produced it. Kept only
+    inside a {!with_ptx_target} extent; outside every extent the text is not asked for, since a
+    whole routine's PTX is large and every compile comes through here. *)
