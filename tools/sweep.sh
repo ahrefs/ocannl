@@ -22,10 +22,10 @@
 # so the `-wsl` host lags the box being up). The caller is expected to notice
 # when a backend has been skipped for too long.
 #
-# tuf and elite are the exceptions: nothing the caller runs wakes them
-# (lab_box_gated says why for each), so their lanes are GATED -- each runs only when
-# `wake-lab.sh status <box>` reaches the box's Linux, and records `gate` rather than `skip`
-# when it does not. The sweep never puts either to sleep.
+# tuf is the exception: the caller never wakes it. Its lane and elite's are GATED
+# (lab_box_gated says why for each) -- each runs only when `wake-lab.sh status <box>`
+# reaches the box's Linux, and records `gate` rather than `skip` when it does not: for
+# elite, that the caller's wake did not bring it up. The sweep never puts either to sleep.
 #
 # Deliberately does NOT exit non-zero on test failures: the point is to record
 # every unit's outcome, including the ones after a failing one. Only a usable
@@ -272,12 +272,12 @@ LAB_MAP= # wake-lab.sh endpoint-map's answer: a box name, then its ssh aliases, 
 # indistinguishable, in the history, from a box that was simply asleep.
 LAB_HOSTS=${WAKE_LAB_HOSTS:-$HOME/.config/wake-lab/hosts.sh}
 
-# The boxes the caller does not wake. WoL cannot reach tuf (gh-ocannl-1035), so it must already be
-# up or be woken by a person. elite (gh-ocannl-3034) powers itself down when idle, and is the waves'
-# spare: it is swept when it is up, never woken for the sweep. Their lanes are GATED: each runs only
-# when `wake-lab.sh status <box>` reaches the box's Linux, and a box that is asleep or unreachable
-# records `gate` -- a condition outside this run, like a skip, but one the caller was never expected
-# to fix, so it must not read as a failed wake. The lane leaves the box up when it is done.
+# The boxes the sweep can do without. WoL cannot reach tuf (gh-ocannl-1035), so the caller never
+# wakes it: it must already be up or be woken by a person. elite (gh-ocannl-3034) powers itself down
+# when idle, and the caller wakes and holds it with rog and minix (lukstafi/ludics#2374). Their lanes
+# are GATED: each runs only when `wake-lab.sh status <box>` reaches the box's Linux, and a box that is
+# asleep or unreachable records `gate`, not `skip`. For tuf that is nothing the caller was expected to
+# fix; for elite it says that the box did not wake. The lane leaves the box up when it is done.
 lab_box_gated() { # box
   case $1 in tuf | elite) return 0 ;; *) return 1 ;; esac
 }

@@ -7263,8 +7263,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   native Linux at 12.0. rog stays the backend's gate; `--only cuda` selects both units, `--only
   elite:cuda` the second. elite's lane is **gated** as tuf's is, on `wsl=UP`, since its Linux is a WSL
   guest alone (`lab_box_up` reads the boot the lane dials): the box powers itself down when idle, and
-  the sweep never wakes it. An up Windows with no guest running is a gate too, so the caller starts and
-  holds the guest of a box that is up. The unit runs at the bridge's width
+  the caller wakes and holds it with rog and minix (lukstafi/ludics#2374), so a `gate` says that it did
+  not wake; tuf alone is never woken by the caller. An up Windows with no guest running is a gate too, so
+  the caller starts the guest as well. The unit runs at the bridge's width
   (`BOX_JOBS_DXG_CAP`). Off, elite leaves no hole in the sweep: it is not a declared measurement box, so the skip coverage
   and the streaks of a split sweep never require it, and what it does execute is evidence. That is why
   it must stay out of the `measurement-boxes` line of `benchmarks/fixtures/DIGESTS.txt`; its lane
