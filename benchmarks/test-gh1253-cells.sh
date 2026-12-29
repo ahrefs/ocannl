@@ -1821,10 +1821,13 @@ if mode == "fail":
     sys.exit(1)
 if mode == "hold":
     def stop(*_):
-        time.sleep(float(os.environ["SLOW_STOP"]))
+        time.sleep(1)
         sys.exit(1)
     signal.signal(signal.SIGTERM, stop)
-    open(os.environ["CALLS"] + ".held", "w").close()
+    held = os.environ["CALLS"] + ".held"  # names the cell runner, whole once it is there
+    with open(held + ".new", "w") as f:
+        print(os.getppid(), file=f)
+    os.rename(held + ".new", held)
     time.sleep(20)
 print("model_peak_memory_bandwidth=1.000000e+11\nmodel_cache_capacity=4194304")
 print(json.dumps({"framework": "ocannl", "step_ms": {"p10": 4, "p50": 5, "p90": 6},
@@ -1837,15 +1840,14 @@ PY
   done
   mkdir -p "$TMP/fixtures" && : >"$TMP/fixtures/fx.safetensors"
   # [launch DRIVER RUN MODE]: exec the scratch tree's DRIVER under /bin/bash (3.2 on macOS), in a
-  # process group of its own; its held cell takes $slow_stop seconds to stop. Start it with `&` and
-  # put its pid in $fixture at once, for cleanup_fixture.
-  slow_stop=1
+  # process group of its own. Start it with `&` and put its pid in $fixture at once, for
+  # cleanup_fixture.
   launch() {
     local driver=$1 dir="$TMP/runs/$2" mode=$3
     local args=(cuda "$dir/out" 90)
     if [[ $driver == gh1253_flip_cells.sh ]]; then args=(--skip-box-check "${args[@]}"); fi
     exec env -i PATH="$TMP/slow:$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C CALLS="$dir/calls" \
-      SLOW_MODE="$mode" SLOW_STOP="$slow_stop" CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
+      SLOW_MODE="$mode" CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
       perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!\n"' \
       /bin/bash "$tree/benchmarks/$driver" "${args[@]}"
   }
@@ -1899,25 +1901,26 @@ PY
     wait "$fixture" 2>/dev/null || got=$?
     fixture_gone && [[ $got == 0 ]]
   }
-  # A fleet slot's lock, passed on descriptor 3, is held while a cell runs. On Linux the driver is
-  # killed first, so that only its cell runner, which then has the cell to stop, can hold it;
-  # elsewhere nothing tells the runner of that death.
-  keeps_lock() { # DRIVER RUN
-    local dir="$TMP/runs/$2" slow_stop=3 held=1
-    local lock='import fcntl; fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)'
+  # A fleet slot's lock reaches a cell as an open descriptor of its runner. The runner itself is
+  # asked: a lock that is merely still held may be the driver's, or its wait's.
+  keeps_descriptor() { # DRIVER RUN
+    local dir="$TMP/runs/$2" runner kept=1
     mkdir -p "$dir"
     cp "$here/$1" "$tree/benchmarks/$1" || return 2
-    { python3 -c "$lock" && launch "$1" "$2" hold; } 3>"$dir/lock" >"$dir/stdout" 2>&1 &
+    launch "$1" "$2" hold 3>"$dir/lock" >"$dir/stdout" 2>&1 &
     fixture=$!
-    await_held "$2" || held=0
-    if [[ $(uname -s) == Linux ]]; then
-      kill -KILL "$fixture"
-      wait "$fixture" 2>/dev/null
+    if await_held "$2"; then
+      runner=$(cat "$dir/calls.held")
+      if [[ -d "/proc/$runner/fd" ]]; then
+        [[ "/proc/$runner/fd/3" -ef "$dir/lock" ]] || kept=0
+      else
+        lsof -a -p "$runner" -d 3 -Fn | grep -qxF "n$(cd "$dir" && pwd -P)/lock" || kept=0
+      fi
+    else
+      kept=0
     fi
-    if python3 -c "$lock" 3>"$dir/lock" 2>"$dir/contender"; then held=0; fi
-    grep -q '^BlockingIOError' "$dir/contender" || held=0
     cleanup_fixture
-    [[ $held == 1 ]]
+    [[ $kept == 1 ]]
   }
   # A command that answers the relayed TERM with 125, having sent the driver its own.
   cat >"$TMP/survivor.sh" <<'SH'
@@ -1952,7 +1955,8 @@ SH
     check "$driver: complete on an INT to its group, exit 130" \
       interrupted "$driver" "log-int-$driver" 130 INT group
     check "$driver: exit 0 when the caller stopped reading" unread "$driver" "log-unread-$driver"
-    check "$driver: a lock inherited on descriptor 3 reaches the cell" keeps_lock "$driver" "log-lock-$driver"
+    check "$driver: an inherited descriptor 3 reaches the cell runner" \
+      keeps_descriptor "$driver" "log-inherit-$driver"
     teed="$TMP/teed-$driver"
     sed -e 's|^driver_log .*|exec > >(tee -a "$out/driver.log") 2>\&1|' -e '/^bench_launch=/d' \
       -e 's/driver_relay dune/dune/' "$here/$driver" >"$teed"
