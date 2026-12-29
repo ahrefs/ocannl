@@ -18,7 +18,10 @@
    - every component of [Schedule_cache.key_components] other than the digest and the device is
    claimed by at least one key, so a component cannot quietly become vestigial, - and no key READ AT
    CODEGEN is classified as code-borne: those reads happen after the lowered code the digest names,
-   so they cannot reach it — which is exactly how gh-ocannl-568 happened.
+   so they cannot reach it — which is exactly how gh-ocannl-568 happened. Which modules read at
+   codegen is a hand-written list, so every library module that reads a key is on it or on
+   [Codegen_stage_modules.other_readers], and a new reader fails until it is placed (check 5,
+   gh-ocannl-3181; the boundary is in that module's header).
 
    The exemptions (search-shaping, placement-shaping, untimed-model and execution-neutral) are
    deliberately not machine-checkable: they are the reviewable text the issue asks for, printed
@@ -56,6 +59,11 @@ let codegen_stage_modules = Test_scan.Codegen_stage_modules.modules
 (* A lower bound on the keys the codegen-stage modules read: a floor, not a count, so that adding a
    key moves nothing (gh-ocannl-1046). There were 30 on 2026-09-25; leave it well below that. *)
 let codegen_read_floor = 15
+
+(* The directories whose key readers check 5 places, and a floor under how many it finds (64 on
+   2026-12-29). The other scanned roots hold programs, which no cached schedule is keyed on. *)
+let placed_roots = [ "arrayjit/lib"; "context"; "lib"; "tensor" ]
+let placed_reader_floor = 40
 
 (* gh-ocannl-1331: the search whose trajectory the [Search_shaping] class keys, as a path into the
    library [library_root] holds. Wrapper modules are owned centrally by
@@ -336,4 +344,32 @@ let () =
      check 3 holds over an empty one. *)
   p_none ~min:codegen_read_floor "no config key read at codegen is classified code-borne"
     (Set.to_list codegen_read) ~f:(Set.mem miscl);
+  (* 5. gh-ocannl-3181: check 3 and [cache_key_agreement] see only the modules on the codegen-stage
+     list, so a reader missing from it passes both unseen. *)
+  let placed_readers =
+    List.zip_exn source_files by_file
+    |> List.filter_map ~f:(fun (path, ((_, keys) as reader)) ->
+        Option.some_if
+          (List.mem placed_roots (Config_key_scan.scan_root_of path) ~equal:String.equal
+          && not (Set.is_empty keys))
+          reader)
+  in
+  let placements = codegen_stage_modules @ Test_scan.Codegen_stage_modules.other_readers in
+  let misplaced =
+    List.filter placed_readers ~f:(fun (basename, keys) ->
+        let lists = List.count placements ~f:(String.equal basename) in
+        if lists <> 1 then
+          eprintf
+            "%s reads %s and is listed %d times: place it once in \
+             test/support/codegen_stage_modules.ml, in [modules] if a read can run after lowering, \
+             else in [other_readers]\n"
+            basename (listing keys) lists;
+        lists <> 1)
+  in
+  eprintf "Library modules reading a key: %d (not part of the golden).\n"
+    (List.length placed_readers);
+  p_empty ~min:placed_reader_floor
+    "every library module that reads a config key is on exactly one of the codegen-stage and \
+     other-readers lists"
+    ~over:placed_readers misplaced;
   Test_scan.Refusal_control_manifest.print "digest_completeness.ml"

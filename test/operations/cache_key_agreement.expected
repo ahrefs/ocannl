@@ -44,7 +44,7 @@ Keys a compile reads that the codegen-diff oracle does not flip:
   cc_backend_verify_codesign -- a check on the compiled library, which signs it or refuses it and never touches the source: stated on a host without codesign (every Linux CI box) it refuses every compile, so no kernel comes back to compare
   build_files_prefix -- it moves the very artifacts this oracle reads, and Generated refuses a set prefix
 
-Keys read in a codegen-stage module that compile_probe does not trace (resolved once or at device init):
+Keys read in a codegen-stage module that compile_probe does not trace (resolved once, at device init, or behind a setting that is off):
   cc_backend_probe_cache -- read only inside module-level lazy toolchain probes (Cc_toolchain.cached_probe); memoizes probe results on disk without altering emitted source
   cc_kernel_cache_mib -- resolved once by the module-level lazy Cc_backend.kernel_cache_capacity_bytes; bounds in-process compiled-kernel cache capacity without altering emitted source
   cuda_kernel_cache_mib -- resolved once by the module-level lazy Cuda_backend.kernel_cache_capacity_bytes; bounds in-process compiled-kernel cache capacity without altering emitted source
@@ -55,6 +55,10 @@ Keys read in a codegen-stage module that compile_probe does not trace (resolved 
   schedule_log_launches -- resolved once by the module-level lazy Schedule.log_launches; logs launch geometry to stderr without altering emitted source
   cuda_printf_fifo_size -- read once at device initialization under debug_log_from_routines; sets the device printf FIFO size without altering emitted source
   hip_printf_fifo_size -- read once at device initialization under debug_log_from_routines; sets the device printf FIFO size without altering emitted source
+  debug_check_upload_arenas -- resolved once by the module-level lazy Backends.debug_check_upload_arenas; checks upload arena ownership without altering emitted source
+  legality_crosscheck -- resolved once by the module-level lazy Affine.crosscheck_enabled; compares two legality analyses and reports a divergence without altering emitted source
+  log_buffer_aliasing -- read only once buffer_aliasing has planned live spans, and buffer_aliasing is off by default; prints the candidates to stderr without altering emitted source
+  multidev_num_devices -- resolved once by the lazy in Schedulers.Multidev's num_devices; sets how many devices open without altering emitted source
 
 Keyed keys hashed only on some backends:
   cc_backend_optimization_level -- CPU backends
