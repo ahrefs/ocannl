@@ -154,16 +154,23 @@ let () =
     | Ok msg -> names_limit msg
     | Error () -> false);
 
+  let outcome f =
+    match f () with
+    | () -> Ok ()
+    | exception Failure msg ->
+        Stdio.eprintf "refused: %s\n" msg;
+        Error (`Failure msg)
+    | exception exn ->
+        let msg = Exn.to_string exn in
+        Stdio.eprintf "raised non-Failure: %s\n" msg;
+        Error (`Other msg)
+  in
   let run_write_refusal ~appending ~alignment path =
     let ctx = Context.cpu () in
     let before_bytes = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
-    let outcome =
-      match
-        Persistence.save ~ctx ~appending ~alignment ~metadata (Set.empty (module Ir.Tnode)) path
-      with
-      | () -> Ok ()
-      | exception Failure msg -> Error (`Failure msg)
-      | exception exn -> Error (`Other (Exn.to_string exn))
+    let result =
+      outcome (fun () ->
+          Persistence.save ~ctx ~appending ~alignment ~metadata (Set.empty (module Ir.Tnode)) path)
     in
     let dir = Stdlib.Filename.dirname path in
     let staging_left =
@@ -171,16 +178,14 @@ let () =
       |> List.filter ~f:(Utils.Atomic_file.is_staging_file_for ~path)
     in
     let after_size = Stdlib.In_channel.with_open_bin path Stdlib.in_channel_length in
-    (match outcome with
-    | Ok () -> Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n" after_size
-    | Error (`Failure msg) -> Stdio.eprintf "refused: %s\n" msg
-    | Error (`Other msg) -> Stdio.eprintf "raised non-Failure: %s\n" msg);
+    if Result.is_ok result then
+      Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n" after_size;
     let unchanged =
       after_size = String.length before_bytes
       && String.equal before_bytes
            (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all)
     in
-    (outcome, unchanged, staging_left)
+    (result, unchanged, staging_left)
   in
   let sentinel_path = Stdlib.Filename.temp_file "ocannl_header_bound_write" ".ckpt" in
   Exn.protect
@@ -218,7 +223,7 @@ let () =
   List.iter
     [
       ("an unclosed parenthesis", "(", "incomplete S-expression");
-      ("an unopened parenthesis", ")", "Parse_error");
+      ("an unopened parenthesis", ")", "unexpected character: ')'");
       ("an S-expression that is no checkpoint header", "(weights)", "expected (key value) pair");
       ( "an unknown precision",
         "((version 1) (tensors (((id 0) (namespace ocannl) (label ()) (prec Quad_prec)))))",
@@ -234,17 +239,7 @@ let () =
               (entry ^ " refuses with the file name, then the original message")
               (String.is_prefix msg ~prefix:("checkpoint " ^ path ^ ": ") && mentions msg original)
         | Ok () -> fail (entry ^ " accepted a malformed header")
-        | Error (`Other msg) ->
-            Stdio.eprintf "%s raised non-Failure: %s\n" entry msg;
-            fail (entry ^ " raised something other than Failure")
-      in
-      let outcome read =
-        match read () with
-        | () -> Ok ()
-        | exception Failure msg ->
-            Stdio.eprintf "refused: %s\n" msg;
-            Error (`Failure msg)
-        | exception exn -> Error (`Other (Exn.to_string exn))
+        | Error (`Other _) -> fail (entry ^ " raised something other than Failure")
       in
       Exn.protect
         ~finally:(fun () -> Stdlib.Sys.remove path)
