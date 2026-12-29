@@ -965,6 +965,50 @@ files.
     `model_default_schedule=true` alone, rog stays at `2.10 ms` f16 / `2.08 ms` bf16 infer and
     `7.94 ms` f16 / `6.54 ms` bf16 b8; enabling `model_default_tensorize=true` alongside it
     regresses to `4.40 / 4.24 ms` infer and `8.54 / 7.17 ms` b8. Those figures predate the matrix delivery price and selective seeding.
+- **A matrix tile of two or four warps beats the scalar tile at most sites the one-warp tile
+  lost** (gh-ocannl-3107). `benchmarks/runners/ocannl/bench_warp_tiles.ml` times 64- and 128-thread
+  matrix tiles against the scalar tile the untuned plan gives each `gpt2_mini` product; no shipped
+  sketch builds them. Matrix time over scalar time, for the fastest screened 64- / 128-thread tile
+  re-timed in a fresh process (six mirrored rounds, two linked copies per arm for the noise;
+  `dbb1ed295ac36e825665a2e974451891690ed88f`, one measurement window per box), is in the table
+  that ends this entry. On minix (HIP gfx1151) every cell resolves for the matrix tile. On rog
+  (CUDA sm_120) the two feed-forward gradients resolve for the scalar tile, as does bf16
+  `w_qkv.grad` at 64 threads; the 128-thread bf16 `ffn_w1+gelu` tiles are unresolved; every other
+  cell resolves for the matrix tile.
+  - **At rog's forward sites the wider block wins, not the threads alone.** In the two-round screen,
+    dividing a `32x32x32` block between two or four warps leaves them at 1.00 to 1.39 of the scalar.
+    Two warps on `64x32x32`, each with the one-warp tile's 32x32 share, read 0.63 to 0.91.
+    `w_qkv.grad` has only 32 rows; there four warps on `32x32x16` win. On minix the 64-row tile with
+    the lowest geometric mean is two warps on `64x32x16` (0.35 to 0.67).
+  - **On minix one warp suffices to beat the scalar, at the right depth** (screen only). One-warp
+    `32x32x16` read 0.38 to 0.92; one-warp `32x32x32` up to 3.5 on the gradients. The bullet above
+    records training losing on HIP under a prototype that listed `32x32x32` first.
+  - **Divide the block, not the instruction.** `mma.sync` and rocWMMA are each executed by one whole
+    warp. The warp loops (`Workgroup`, slots 1 and up) sit outside the reduction, so each warp keeps
+    its share of the accumulator in registers across the k-blocks
+    (`contract_tensorized_accumulator`), copies its part of both staged tiles and meets the others at
+    the k-block barrier. A `Tile_mma` base may name a warp loop, never the lane; the emitters take
+    these tiles as they are. A cooperative `Stage` does not divide its copy between warps, so the
+    probe rewrites the staged IR before `Tensorize`.
+  - **Values.** The divided tiles have the one-warp tile's bits at every site. Against the scalar
+    tile CUDA is bit-identical on the probe's dyadic inputs, and HIP is within one storage rounding
+    step (relative `3.2e-4` f16, `2.2e-3` bf16), at 32 threads as at 128.
+  - **Not covered.** Kernels ran alone (zero fill, then product) on hermetic data, not inside a step.
+    Q, K and V share one kernel, so one cell; `w_qkv.grad` is the kernel of k and v. `Q*K^T`
+    (K = 32), fp8, discrete HIP (tuf) and Metal were not timed.
+
+  | site | rog f16 | rog bf16 | minix f16 | minix bf16 |
+  |---|---|---|---|---|
+  | infer `w_qkv` | 0.85 / 0.85 | 0.85 / 0.92 | 0.58 / 0.56 | 0.51 / 0.53 |
+  | infer `ffn_w1+gelu` | 0.82 / 0.83 | 0.88 / 0.94 | 0.66 / 0.64 | 0.61 / 0.66 |
+  | infer `ffn_w2` | 0.71 / 0.71 | 0.67 / 0.78 | 0.40 / 0.41 | 0.35 / 0.36 |
+  | train `w_qkv` | 0.79 / 0.79 | 0.79 / 0.86 | 0.58 / 0.58 | 0.51 / 0.54 |
+  | train `ffn_w1+gelu` | 0.81 / 0.84 | 0.86 / 0.92 | 0.65 / 0.58 | 0.60 / 0.67 |
+  | train `ffn_w2` | 0.64 / 0.68 | 0.62 / 0.68 | 0.42 / 0.43 | 0.35 / 0.35 |
+  | train `ffn_w2.grad` | 1.20 / 1.18 | 1.26 / 1.32 | 0.54 / 0.63 | 0.35 / 0.40 |
+  | train `ffn_w1.grad` | 1.20 / 1.18 | 1.26 / 1.33 | 0.57 / 0.63 | 0.36 / 0.40 |
+  | train `w_qkv.grad` | 0.89 / 0.84 | 1.05 / 0.87 | 0.55 / 0.53 | 0.53 / 0.50 |
+
 - **`model_default` segments at the search's presets, and prices a segment against the lower of
   its two presets** (gh-ocannl-1512, gh-ocannl-1687, `Autotune.model_segments`). The preset
   decides the cuts: `fission_segmented` coalesces adjacent segments whose preset is empty. At the
