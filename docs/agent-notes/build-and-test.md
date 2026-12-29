@@ -1646,7 +1646,15 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `tools/test-mutation-run.sh`, `tools/test-promote.sh`, `tools/test-machine-verify.sh`,
   `scripts/test-setup-ocaml-env.sh`, the members of `tools/test-merge-build-check.sh`,
   `tools/test-merge-build-replay.sh`, `tools/test-row-trace-compact.sh`,
+  `tools/test-test-harnesses.sh`, `tools/test-promotion-record.sh`,
   the members of `tools/test-affected-tests.sh` and the two `benchmarks/test-*box*.sh`.
+- A new check of `tools/test-harnesses.sh` is a leg of `tools/test-test-harnesses.sh`
+  (gh-ocannl-1447), tried alone with `--only '^14:'` in seconds where the whole file takes
+  minutes. Its first line is `leg_fixture STAGE... || return`: a fresh copy of the fixture
+  repository with every stub knob empty, then the stages it names (`slot_stage` for the fake
+  fleet, `affected_stage` for the git history, `ci_shell_stage`, `real_dune_stage`, ...). A knob
+  a new stub branch reads joins the exported ones in `fresh_fixture`, or an earlier leg's value
+  reaches it in a full run.
 - `tools/test-merge-build-check.sh` dispatches its six members through the same manifest.
   `scope` holds selection, run order, timing and harness reach. `plan` holds branch plans,
   locale and reach cache, and format and test tier lists. `owed` holds records and prune.
@@ -1665,7 +1673,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   A shared fixture outside the legs that is not what they assume is a FAIL where it is built and
   the run goes on; only a subject that cannot be staged at all (a missing script, the
   sourced-files scan `stage_shared` runs) still exits 2. An `exit` that does escape a body is
-  named: `aborted before finish (rc=N) inside leg: NAME`. Leg 86 pins it on a copy of the
+  named: `aborted before finish (rc=N) inside leg: NAME`, and a bare `exit 0` ends red as
+  well, through each of the three gates (gh-ocannl-1447). Leg 86 pins it on a copy of the
   harness (leg 79 abandoned, leg 70 after it still reporting) against that copy with the check
   spelled as an `exit`; `scripts/test-harness-support.sh` pins the primitives. `set -u`'s
   unbound-variable abort is not containable this way and still ends the run.
