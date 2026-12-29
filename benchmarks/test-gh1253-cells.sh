@@ -4,6 +4,7 @@
 # The stock ranking report and its replay also join the incumbent by attribution.
 # The scratch driver uses the real cells.py and a synthetic runner. A dune
 # command recorder and the runner replace compilation, hardware and fixtures.
+# Leg 16 also runs gh1253_flip_cells.sh: driver.log is complete when either driver returns.
 # Usage: benchmarks/test-gh1253-cells.sh [--keep|--only REGEX|--help]
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -15,11 +16,13 @@ harness_scratch test-gh1253-cells
 SRC="$here/gh1253_cells.sh"
 tree="$TMP/tree"
 exe="$tree/_build/default/benchmarks/runners/ocannl/bench_rank_site.exe"
-mkdir -p "$tree/benchmarks" "$(dirname "$exe")" "$TMP/shims" "$TMP/runs"
+mkdir -p "$tree/benchmarks" "$tree/scripts" "$(dirname "$exe")" "$TMP/shims" "$TMP/runs"
 cp "$here/cells.py" "$here/cell_group.py" "$here/config_records.py" "$here/display_safe.py" \
   "$here/launcher-identity.sh" "$here/strict_json.py" "$here/bench_output.py" \
   "$here/gh1253_gate_compare.py" "$here/gh1442_agreement.py" "$here/gh1600_txn_fit.py" \
-  "$here/gh1821_geometry_fit.py" "$tree/benchmarks/" || exit 2
+  "$here/gh1821_geometry_fit.py" "$here/driver-log.sh" "$here/bin_cells.py" "$here/box_gate.py" \
+  "$here/box-gate.sh" "$tree/benchmarks/" || exit 2
+cp "$here/../scripts/process-group.sh" "$tree/scripts/" || exit 2
 git -C "$tree" init -q &&
   git -C "$tree" -c user.name=Fixture -c user.email=fixture@example.invalid \
     -c commit.gpgsign=false commit -q --allow-empty -m "Initialize scratch tree" || exit 2
@@ -327,7 +330,6 @@ drive() { # SUBJECT RUN [ENV=VALUE ...]
   mkdir -p "$TMP/runs/$run"
   cp "$subject" "$tree/benchmarks/gh1253_cells.sh" || return 2
   got=0
-  # Reading the output to EOF waits for the driver's log tee to close.
   output=$(env -i PATH="$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C \
     CALLS="$TMP/runs/$run/calls" SITES="$sites" TIME_REPEATS=2 COMPARE_AUTO_GATE=1 "$@" \
     bash "$tree/benchmarks/gh1253_cells.sh" cuda "$TMP/runs/$run/out" 5 \
@@ -1767,5 +1769,146 @@ if harness_leg '15: CAPACITY_ONLY refuses ranking knobs and reports only calibra
     !skip { sub(/fitted \$\{fitted_flags\[\*\]:-nothing\}/, "fitted ${model[*]:-nothing}"); print }') || exit 2
   expect_rejected 'reverting fitted_flags to model reports caller-stated FILL_CHAINS as fitted when both cells crash' \
     "$cap_leak_fitted" cap_fitted_only_on_crash 'CAPACITY_ONLY: fitted --ocannl_model_fill_chains=4; 2 cell\(s\) failed'
+fi
+if harness_leg '16: driver.log is complete when the driver returns'; then
+  # The slow writer: a tee that has everything a second before it writes any of it.
+  mkdir -p "$TMP/slow" "$tree/_build/default/benchmarks/runners/ocannl"
+  cat >"$TMP/slow/tee" <<SH
+#!/bin/sh
+case " \$* " in *driver.log*) ;; *) exec '$(command -v tee)' "\$@" ;; esac
+text=\$(cat)
+sleep 1
+printf '%s\n' "\$text" | '$(command -v tee)' "\$@"
+SH
+  # A measured program that fails or, held, takes a second to stop: its cell's last words are late.
+  cat >"$TMP/slow/runner" <<'PY'
+#!/usr/bin/env python3
+import json
+import os
+import signal
+import sys
+import time
+
+for arg in sys.argv[1:]:
+    if arg.startswith("--ocannl_"):
+        key, value = arg.removeprefix("--ocannl_").split("=", 1)
+        print(json.dumps(dict(ocannl_config=1, key=key, value=value, source="commandline",
+                              layer="commandline", profile=None, origin=arg),
+                         separators=(",", ":")), file=sys.stderr)
+mode = os.environ["SLOW_MODE"]
+if mode == "fail":
+    sys.exit(1)
+if mode == "hold":
+    def stop(*_):
+        time.sleep(1)
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, stop)
+    open(os.environ["CALLS"] + ".held", "w").close()
+    time.sleep(20)
+print("model_peak_memory_bandwidth=1.000000e+11\nmodel_cache_capacity=4194304")
+print(json.dumps({"framework": "ocannl", "step_ms": {"p10": 4, "p50": 5, "p90": 6},
+                  "losses": [1.0, 0.5]}))
+PY
+  chmod +x "$TMP/slow/tee" "$TMP/slow/runner"
+  for target in tools/calibrate_bandwidth.exe tools/calibrate_cache_capacity.exe \
+    benchmarks/runners/ocannl/bench_gpt.exe; do
+    cp "$TMP/slow/runner" "$tree/_build/default/$target" || exit 2
+  done
+  mkdir -p "$TMP/fixtures" && : >"$TMP/fixtures/fx.safetensors"
+  # [launch DRIVER RUN MODE]: exec the scratch tree's DRIVER under /bin/bash (3.2 on macOS), in a
+  # process group of its own.
+  launch() {
+    local driver=$1 dir="$TMP/runs/$2" mode=$3
+    local args=(cuda "$dir/out" 90)
+    if [[ $driver == gh1253_flip_cells.sh ]]; then args=(--skip-box-check "${args[@]}"); fi
+    exec env -i PATH="$TMP/slow:$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C CALLS="$dir/calls" \
+      SLOW_MODE="$mode" CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
+      perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!\n"' \
+      /bin/bash "$tree/benchmarks/$driver" "${args[@]}"
+  }
+  # [returned DRIVER SUBJECT RUN MODE [SIGNAL TARGET]]: run SUBJECT as DRIVER, its output to a file
+  # so that nothing here waits for it to close; send SIGNAL to the TARGET (driver or group) once a
+  # cell is held; and keep driver.log as it is when the driver returns, in RUN/returned.log, with
+  # the status in got.
+  returned() {
+    local dir="$TMP/runs/$3" signal=${5-} target=${6-} pid i
+    mkdir -p "$dir"
+    cp "$2" "$tree/benchmarks/$1" || return 2
+    launch "$1" "$3" "$4" >"$dir/stdout" 2>&1 &
+    pid=$!
+    if [[ -n $signal ]]; then
+      for ((i = 0; i < 600; i++)); do
+        [[ ! -e "$dir/calls.held" ]] || break
+        sleep .05
+      done
+      if [[ $target == group ]]; then kill "-$signal" -- "-$pid"; else kill "-$signal" "$pid"; fi
+    fi
+    got=0
+    wait "$pid" 2>/dev/null || got=$?
+    # A driver behind the slow tee may have no log yet.
+    cp "$dir/out/driver.log" "$dir/returned.log" 2>/dev/null || : >"$dir/returned.log"
+  }
+  ends() { # DRIVER SUBJECT RUN MODE STATUS LAST_LINE [SIGNAL TARGET]
+    returned "$1" "$2" "$3" "$4" ${7+"$7" "$8"}
+    local log="$TMP/runs/$3/returned.log"
+    # The caller's stdout ends with the whole log (the box gate prints ahead of it).
+    [[ $got == "$5" ]] && [[ $(tail -n 1 "$log") == "$6" ]] &&
+      tail -n "$(($(wc -l <"$log")))" "$TMP/runs/$3/stdout" | cmp -s - "$log"
+  }
+  # The interrupted cell's own last line is there too.
+  interrupted() { # DRIVER RUN STATUS SIGNAL TARGET
+    ends "$1" "$here/$1" "$2" hold "$3" "$1: interrupted (exit $3)" "$4" "$5" &&
+      grep -qE '^(bin_)?cells: .*(terminated by signal|interrupted)' "$TMP/runs/$2/returned.log"
+  }
+  unread() { # DRIVER RUN: the caller stops reading before the driver ends
+    mkdir -p "$TMP/runs/$2"
+    cp "$here/$1" "$tree/benchmarks/$1" || return 2
+    # The flip driver's box gate prints one line ahead of the log, which the caller does read.
+    { (launch "$1" "$2" ok) 2>&1; echo "$?" >"$TMP/runs/$2/status"; } |
+      { [[ $1 != gh1253_flip_cells.sh ]] || read -r _; }
+    [[ $(cat "$TMP/runs/$2/status") == 0 ]]
+  }
+  # A command that answers the relayed TERM with 125, having sent the driver its own.
+  cat >"$TMP/survivor.sh" <<'SH'
+set -euo pipefail
+. "$1/driver-log.sh"
+driver_log "$2"
+rc=0
+driver_relay perl -e '$SIG{TERM} = sub { exit 125 }; kill TERM => getppid; sleep 20' || rc=$?
+echo "the driver has $rc"
+exit "$rc"
+SH
+  survivor() {
+    got=0
+    /bin/bash "$TMP/survivor.sh" "$here" "$TMP/survivor.log" >/dev/null 2>&1 || got=$?
+    [[ $got == 125 && $(cat "$TMP/survivor.log") == 'the driver has 125' ]]
+  }
+  check 'an interrupted cell that left a survivor still ends the driver with 125' survivor
+  cells_done='gh1253_cells: CAPACITY_ONLY: fitted --ocannl_model_dram_bandwidth=1.000000e+11'
+  cells_done+=' --ocannl_model_cache_capacity=4194304; 0 cell(s) failed'
+  cells_failed='gh1253_cells: CAPACITY_ONLY: fitted nothing; 2 cell(s) failed'
+  flip_done='gh1253_flip_cells: 0 failed fixture run(s) or summary'
+  flip_failed='gh1253_flip_cells: 2 failed fixture run(s) or summary'
+  for spec in "gh1253_cells.sh|$cells_done|$cells_failed" \
+    "gh1253_flip_cells.sh|$flip_done|$flip_failed"; do
+    IFS='|' read -r driver when_done when_failed <<<"$spec"
+    check "$driver: complete on success, exit 0" \
+      ends "$driver" "$here/$driver" "log-ok-$driver" ok 0 "$when_done"
+    check "$driver: complete on a failure, exit 1" \
+      ends "$driver" "$here/$driver" "log-fail-$driver" fail 1 "$when_failed"
+    check "$driver: complete on a TERM to the driver alone, exit 143" \
+      interrupted "$driver" "log-term-$driver" 143 TERM driver
+    check "$driver: complete on an INT to its group, exit 130" \
+      interrupted "$driver" "log-int-$driver" 130 INT group
+    check "$driver: exit 0 when the caller stopped reading" unread "$driver" "log-unread-$driver"
+    teed="$TMP/teed-$driver"
+    sed 's|^driver_log .*|exec > >(tee -a "$out/driver.log") 2>\&1|' "$here/$driver" >"$teed"
+    if ends "$driver" "$teed" "log-teed-$driver" ok 0 "$when_done"; then
+      report 1 "negative control: $driver behind an unawaited tee" 'the oracle accepted the mutant'
+    else
+      # Refused for the missing lines alone: the driver itself ran to its end.
+      check "negative control: $driver behind an unawaited tee" test "$got" = 0
+    fi
+  done
 fi
 finish

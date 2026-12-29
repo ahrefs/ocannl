@@ -1307,6 +1307,13 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   Processes that leave the managed group, loss of the guard itself and kernel waits SIGKILL
   cannot complete require operator recovery.
 
+- A shell driver's `driver.log` is evidence only if it is complete when the driver returns, and
+  `exec > >(tee -a "$out/driver.log")` does not give that: nothing waits for the `tee`, and Bash
+  3.2 has no pid to wait for (gh-ocannl-3169). Source `benchmarks/driver-log.sh`: the log is
+  written synchronously and replayed on exit, and `driver_relay` forwards a signal to the running
+  cell and waits for its last words. With it the caller's stdout stays empty until the end, so
+  follow a live run with `tail -f OUT/driver.log`.
+
 - Two traps in that handler, both paid for in gh-ocannl-760's review. A cancellation must be
   DEFERRED across the spawn and across the kill — between `_execute_child` and `Popen` returning
   there is no name for the new process, and a signal raised inside an `except` clause that is

@@ -734,6 +734,7 @@ locale-guard negative control (unreadable script structure fails closed) reaches
 .github/actions/pin-revisions/resolve.sh parses: true
 benchmarks/box-gate.sh parses: true
 benchmarks/check-box.sh parses: true
+benchmarks/driver-log.sh parses: true
 benchmarks/gh1003_fold_cells.sh parses: true
 benchmarks/gh1051_bf16_ab.sh parses: true
 benchmarks/gh1051_boundary_split.sh parses: true

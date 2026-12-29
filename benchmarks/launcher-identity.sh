@@ -8,6 +8,10 @@
 # Passes `BENCH_LAUNCHER_ID=<pid>:<starttime>` (and clears any inherited `BENCH_LAUNCHER_FD`)
 # only to the direct child command so an early shell death cannot be misread as an adoptive parent.
 # On non-Linux hosts without `/proc/<pid>/stat`, runs the command with both handoff vars unset.
+# A driver that relays its signals to the child sets `bench_launch=driver_relay` (driver-log.sh)
+# after sourcing this file: the shell stays the launcher, and the child is the pid it signals.
+
+bench_launch=
 
 bench_launcher_identity() {
   local pid=${BASHPID:-$$} line
@@ -25,9 +29,9 @@ bench_launcher_identity() {
 run_with_launcher_identity() {
   local bench_launcher_id= os_name=
   if bench_launcher_identity; then
-    env -u BENCH_LAUNCHER_FD "BENCH_LAUNCHER_ID=$bench_launcher_id" "$@"
+    $bench_launch env -u BENCH_LAUNCHER_FD "BENCH_LAUNCHER_ID=$bench_launcher_id" "$@"
   elif os_name=$(uname -s 2>/dev/null) && [ -n "$os_name" ] && [ "$os_name" != Linux ]; then
-    env -u BENCH_LAUNCHER_FD -u BENCH_LAUNCHER_ID "$@"
+    $bench_launch env -u BENCH_LAUNCHER_FD -u BENCH_LAUNCHER_ID "$@"
   else
     printf '%s\n' \
       "launcher-identity: failed to read launcher identity from /proc/${BASHPID:-$$}/stat (uname -s: ${os_name:-unknown}); refusing to launch without handoff" >&2
