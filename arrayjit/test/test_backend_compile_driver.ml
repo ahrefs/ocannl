@@ -214,7 +214,8 @@ let () =
   let run ?options ?extra_key_parts () =
     snd (compile ?options ?extra_key_parts t (prepare t kernels))
   in
-  ignore (run () : BC.job list);
+  p "options that only join the keys are not in the job"
+    (List.equal (List.equal String.equal) (List.map (run ()) ~f:(fun job -> job.options)) [ [] ]);
   p "other options compile afresh"
     (same_suffixes (run ~options:(Per_batch (fun () -> [ "other" ])) ()) [ "" ]);
   p "an extra key part compiles afresh"

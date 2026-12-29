@@ -18,6 +18,7 @@ and answers the programs of the first compile: true
 a partial hit compiles its misses as a part, although they are one group: true
 and reuses the rest: true
 its log header counts both: true
+options that only join the keys are not in the job: true
 other options compile afresh: true
 an extra key part compiles afresh: true
 and the same one does not: true

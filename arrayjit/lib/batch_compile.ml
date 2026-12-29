@@ -119,7 +119,9 @@ let compile t (b : _ batch) ?(cacheable = fun () -> true) ~options ?(extra_key_p
   in
   (* Every kernel in batch order is the routine's own source. Any other set is a part, compiled
      under the name its artifact takes, so that diagnostics point at the text the compiler read. *)
-  let job ~log_header ~group ~n_groups options kernels =
+  let job ~log_header ~group ~n_groups key_options kernels =
+    (* [Per_batch] options only key the cache. *)
+    let options = match options with Per_batch _ -> [] | Of_source _ -> key_options in
     let job =
       if n_groups = 1 && List.equal Int.equal kernels all then
         {
