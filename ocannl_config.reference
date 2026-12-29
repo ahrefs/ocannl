@@ -511,8 +511,9 @@
 # gh-494: run the legacy procedural schedule-legality analyses alongside the affine conflict
 # queries (arrayjit/lib/affine.ml) that replaced them, and compare. A query stricter than the
 # procedural answer raises (a query precision regression, or a latent unsoundness of the procedural
-# rule); a query more permissive than the procedural answer is the expected precision gain, logged
-# to stderr. A debugging/soak switch: off by default, no effect on behavior beyond the comparison.
+# rule); a query more permissive than the procedural answer is logged to stderr unless a third,
+# independent rule explains it, so any [legality_crosscheck] line there is a new difference.
+# A debugging/soak switch: off by default, no effect on behavior beyond the comparison.
 #legality_crosscheck=false
 
 # gh-ocannl-1462: after every context release, check that each upload arena tenant the lineage

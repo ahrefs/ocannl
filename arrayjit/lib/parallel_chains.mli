@@ -83,7 +83,15 @@ val analyze_parallel_chains :
 
 val crosscheck_scratch_containment : Low_level.optimized -> chain_loop list list -> unit
 (** Under [legality_crosscheck], recomputes the per-thread scratch rule of accepted chains as affine
-    containment queries and raises on a divergence; otherwise does nothing. *)
+    containment queries and raises on a divergence; otherwise does nothing. The code must be a whole
+    kernel, unless under {!probing}. *)
+
+val probing : (unit -> 'a) -> 'a
+(** [probing f] runs [f], in which annotators are asked about a FRAGMENT of a kernel whose schedule
+    is thrown away: how schedule-aware fission measures the mapping a merge would give. The
+    fragment's scratch may be initialized by a statement outside it, so
+    {!crosscheck_scratch_containment} does nothing within (gh-ocannl-3166). Never wrap an annotation
+    that ships. *)
 
 val max_parallel_size : chain_loop list list -> int
 (** The iterations of the largest chain, [Int.max_value] when not representable. *)

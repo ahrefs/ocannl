@@ -1764,18 +1764,51 @@ let union_covers_box ?(max_boxes = 4096) ?(budget = 1_000_000)
 
 let crosscheck_enabled = lazy (Utils.get_global_flag ~default:false ~arg_name:"legality_crosscheck")
 
-let crosscheck ~site ~context ~(procedural_safe : unit -> bool) ~query_safe ~witness =
+(* [s]'s coefficient in component [p], with the interval of everything else there. *)
+let leading_term ~range (idcs : Idx.Index_vec.t) p s : (int * (int * int)) option =
+  match Idx.Index_vec.get idcs p with
+  | Idx.Iterator s' when Idx.equal_symbol s s' -> Some (1, (0, 0))
+  | Idx.Affine { symbols; offset } -> (
+      let own, rest = List.partition_tf symbols ~f:(fun (_, s') -> Idx.equal_symbol s s') in
+      match (own, Idx.affine_range ~range (rest, offset)) with
+      | [ (c, _) ], Bounded rem when c > 0 -> Some (c, rem)
+      | _ -> None)
+  | Iterator _ | Fixed_idx _ | Sub_axis | Concat _ -> None
+
+let pinned_by_position ~left_range ~right_range ~(pairs : (Idx.symbol * Idx.symbol) list)
+    ~(left : Idx.Index_vec.t) ~(right : Idx.Index_vec.t) : bool =
+  let per_axis idcs =
+    Idx.Index_vec.for_all idcs ~f:(function
+      | Idx.Iterator _ | Affine _ | Fixed_idx _ -> true
+      | Sub_axis | Concat _ -> false)
+  in
+  (* [x - y < c], a difference that is not representable proving nothing. *)
+  let within c x y = Option.exists (Idx.Checked.Int.sub x y) ~f:(fun d -> d < c) in
+  let rank = Idx.Index_vec.length left in
+  rank = Idx.Index_vec.length right
+  && per_axis left && per_axis right
+  && List.for_all pairs ~f:(fun (s, s') ->
+      List.exists (List.range 0 rank) ~f:(fun p ->
+          match
+            (leading_term ~range:left_range left p s, leading_term ~range:right_range right p s')
+          with
+          (* [c*s + r = c*s' + r'] makes [r - r'] a multiple of [c]; smaller than [c], it is 0. *)
+          | Some (c, (lo, hi)), Some (c', (lo', hi')) ->
+              c = c' && within c hi lo' && within c hi' lo
+          | _ -> false))
+
+let crosscheck ~site ~context ~(procedural_safe : unit -> bool) ~(explained : unit -> bool)
+    ~query_safe ~witness =
   if Lazy.force crosscheck_enabled && Bool.(procedural_safe () <> query_safe) then
-    let context = context () in
     if not query_safe then
       invalid_arg
         (Printf.sprintf
            "Affine.crosscheck %s: the procedural analysis accepts but the affine query declines \
             (%s) — query precision regression or latent procedural unsoundness; context: %s"
-           site witness context)
-    else
+           site witness (context ()))
+    else if not (explained ()) then
       Stdio.eprintf
         "[legality_crosscheck] %s: the affine query accepts where the procedural analysis \
          declined; context: %s\n\
          %!"
-        site context
+        site (context ())

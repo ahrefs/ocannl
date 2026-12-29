@@ -611,15 +611,36 @@ val read_covered_before :
     Config [legality_crosscheck]: when enabled, the call sites swapped onto the queries also run the
     legacy procedural analysis and compare. A query stricter than the procedural answer raises —
     either a query precision regression or a latent unsoundness of the procedural rule, both needing
-    eyes. A query more permissive than the procedural answer is the expected precision gain, logged
-    to stderr for review. *)
+    eyes. A query more permissive than the procedural answer is silent when the caller's independent
+    reason accounts for it ({!pinned_by_position} at both sites that have one), and is otherwise
+    logged to stderr, so a line there is a difference nobody has explained (gh-ocannl-3166). *)
 
 val crosscheck_enabled : bool lazy_t
+
+val pinned_by_position :
+  left_range:(Indexing.symbol -> (int * int) option) ->
+  right_range:(Indexing.symbol -> (int * int) option) ->
+  pairs:(Indexing.symbol * Indexing.symbol) list ->
+  left:Indexing.Index_vec.t ->
+  right:Indexing.Index_vec.t ->
+  bool
+(** The reason the affine query rightly accepts more than the procedural agreement rules: those want
+    every axis mentioning a parallel symbol to agree, while one axis is enough. True when each pair
+    [(s, s')] has an axis reading [c*s + r] on the left and [c*s' + r'] on the right, [c > 0], with
+    [r - r'] always within [(-c, c)]: a common cell then forces [s = s']. [a[i; j]] against
+    [a[k; k]] is pinned by axis 0, and [16*b + t] against [16*b' + t'] with [t, t'] in [0..15] by
+    its block.
+
+    Deliberately not a second solver: it reads the raw maps, not the {!view}s and equations
+    {!pair_conflict} decides by, so a defect there cannot excuse itself. It declines maps of
+    different ranks, [Sub_axis], [Concat] and remainders without known ranges, and says nothing
+    about vectorized runs or data-dependent axes: the caller must not ask about those. *)
 
 val crosscheck :
   site:string ->
   context:(unit -> string) ->
   procedural_safe:(unit -> bool) ->
+  explained:(unit -> bool) ->
   query_safe:bool ->
   witness:string ->
   unit

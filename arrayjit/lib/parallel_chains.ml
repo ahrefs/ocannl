@@ -404,7 +404,7 @@ let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
                   Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
                     (Tn.debug_name (List.hd_exn accs).a_tn))
                 ~procedural_safe:(fun () -> agreement_ok accs)
-                ~query_safe ~witness:!witness;
+                ~explained:(Fn.const false) ~query_safe ~witness:!witness;
             if not query_safe then raise Bail)
           else if not (agreement_ok accs) then raise Bail))
 
@@ -579,6 +579,10 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
       Affine.crosscheck ~site:"schedule cross-nest alignment"
         ~context:(fun () -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a.a_tn))
         ~procedural_safe:(fun () -> pair_aligned_procedural ~l gi gj a b)
+        ~explained:(fun () ->
+          Option.is_none a.a_vec && Option.is_none b.a_vec
+          && Affine.pinned_by_position ~left_range:(range gi) ~right_range:(range gj) ~pairs
+               ~left:a.a_idcs ~right:b.a_idcs)
         ~query_safe
         ~witness:(match verdict with Affine.Cross_thread w -> w | _ -> "");
       query_safe
@@ -646,6 +650,16 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
   List.iter2_exn nests chains ~f:(fun n chain -> nest_hazards ~plc n (chain_syms chain));
   chains
 
+(* Set while the code being annotated is a fragment of a kernel ({!probing}). *)
+let probing_fragment = Stdlib.Domain.DLS.new_key (fun () -> false)
+
+let probing f =
+  if not (Lazy.force Affine.crosscheck_enabled) then f ()
+  else
+    let previous = Stdlib.Domain.DLS.get probing_fragment in
+    Stdlib.Domain.DLS.set probing_fragment true;
+    Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set probing_fragment previous)
+
 (* gh-494 waypoint 2: the per-thread-copy scratch rule, recomputed as same-thread containment
    queries over a whole kernel's code and compared under [legality_crosscheck]. Each nest's final
    (trimmed) chain symbols are renamed to canonical thread symbols — positional pairing, which is
@@ -653,14 +667,15 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
    wrote itself, earlier in its own serial chunk" into exactly the engine's shared-parameter
    cancellation plus statement-order visibility (an unaligned nest's chain loops keep distinct
    bounds, fail the common-prefix test, and decline as residual thread parameters). Called from the
-   default annotators after {!analyze_parallel_chains} accepted the kernel (not from its partial
-   per-statement invocations, whose code excludes cross-step writes), so the procedural side is a
-   constant accept: a raise means an accepted schedule contains a read of per-thread scratch not
-   provably covered by the same thread's earlier writes. Nodes with dynamic accesses are skipped
-   (scatter into scratch: statically unknown cells). *)
+   default annotators after {!analyze_parallel_chains} accepted the kernel, so the procedural side
+   is a constant accept: a raise means an accepted schedule contains a read of per-thread scratch
+   not provably covered by the same thread's earlier writes. The question is about a whole kernel:
+   code that excludes the writes of other statements answers "no prior writes" for scratch
+   initialized in one of them, so a caller annotating such a fragment says so ({!probing}). Nodes
+   with dynamic accesses are skipped (scatter into scratch: statically unknown cells). *)
 let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_loop list list) :
     unit =
-  if Lazy.force Affine.crosscheck_enabled then (
+  if Lazy.force Affine.crosscheck_enabled && not (Stdlib.Domain.DLS.get probing_fragment) then (
     let open Low_level in
     let plc = opt.optimize_ctx.placements in
     let nests, _bare = split_nests plc opt.llc in
@@ -761,7 +776,7 @@ let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_l
           Affine.crosscheck ~site:"schedule per-thread scratch containment"
             ~context:(fun () -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
             ~procedural_safe:(fun () -> true)
-            ~query_safe ~witness:!witness))
+            ~explained:(Fn.const false) ~query_safe ~witness:!witness))
 
 let chain_size chain = Indexing.Checked.Int.product (List.map chain ~f:(fun l -> l.cl_extent))
 

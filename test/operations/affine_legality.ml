@@ -401,6 +401,64 @@ let () =
   |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
   |> List.iter ~f:(fun (k, n) -> Stdio.printf "%-28s %d\n" k n);
 
+  Stdio.printf "\n=== pinned_by_position ===\n";
+  (* The crosscheck's reason for a wider acceptance (gh-ocannl-3166), against the same enumeration:
+     it may hold only where every common cell belongs to one thread. The left [t] ranges over [0..3]
+     and the right one over [0..right_t]. *)
+  let b = sym () and t = sym () in
+  let left_ranges = [ (b, (0, 2)); (t, (0, 3)) ] in
+  let pinned ~right_t left right =
+    let right_ranges = [ (b, (0, 2)); (t, (0, right_t)) ] in
+    let dup = dup_of [ b; t ] and pairs = [ (b, b) ] in
+    let answer =
+      Aff.pinned_by_position ~left_range:(find_range left_ranges)
+        ~right_range:(find_range right_ranges) ~pairs ~left:(Idx.Index_vec.of_array left)
+        ~right:(Idx.Index_vec.of_array right)
+    in
+    let oracle =
+      oracle_conflict_sides ~oracle_ranges:left_ranges ~right_ranges ~dup_left:dup ~dup_right:dup
+        ~pairs ~left ~right
+    in
+    (answer, oracle)
+  in
+  let show name ?(right_t = 3) left right =
+    let answer, oracle = pinned ~right_t left right in
+    Stdio.printf "%-52s %-5b (oracle %s)\n" name answer (show_oracle oracle)
+  in
+  let block ?(c = 4) offset = aff [ (c, b); (1, t) ] offset in
+  show "a[b,t] vs a[b,b]" [| Idx.Iterator b; Idx.Iterator t |] [| Idx.Iterator b; Idx.Iterator b |];
+  show "4b+t vs 4b+t" [| block 0 |] [| block 0 |];
+  show "4b+t vs 4b+t, both shifted" [| block 5 |] [| block 5 |];
+  show "the owner reversed" [| Idx.Iterator b |] [| aff [ (-1, b) ] 2 |];
+  show "the block shifted by one" [| block 0 |] [| block 4 |];
+  show "the remainder shifted by one" [| block 0 |] [| block 1 |];
+  show "the right remainder reaches the block size" ~right_t:4 [| block 0 |] [| block 0 |];
+  show "the block narrower than the remainders" [| block ~c:3 0 |] [| block ~c:3 0 |];
+  show "different block sizes" [| block 0 |] [| block ~c:5 0 |];
+  show "disjoint columns, a reason it does not give"
+    [| Idx.Iterator b; Idx.Fixed_idx 0 |]
+    [| aff [ (-1, b) ] 2; Idx.Fixed_idx 1 |];
+  let components =
+    Idx.Iterator b :: Idx.Iterator t :: Idx.Fixed_idx 0
+    :: aff [ (-1, b) ] 2
+    :: List.concat_map [ 3; 4 ] ~f:(fun c -> List.map [ 0; 1; 4 ] ~f:(block ~c))
+  in
+  let maps =
+    List.concat_map components ~f:(fun x -> List.map components ~f:(fun y -> [| x; y |]))
+  in
+  let tally = Hashtbl.create (module String) in
+  List.iter [ 1; 3; 4 ] ~f:(fun right_t ->
+      List.iter maps ~f:(fun left ->
+          List.iter maps ~f:(fun right ->
+              let answer, oracle = pinned ~right_t left right in
+              (match (answer, oracle) with
+              | true, (`Cross_thread | `Opaque) -> unsound "pinned_by_position sweep"
+              | _ -> ());
+              Hashtbl.incr tally (Printf.sprintf "pinned %b / %s" answer (show_oracle oracle)))));
+  Hashtbl.to_alist tally
+  |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
+  |> List.iter ~f:(fun (k, n) -> Stdio.printf "%-28s %d\n" k n);
+
   Stdio.printf "\n=== covers_box ===\n";
   let a = sym () and b = sym () and i = sym () in
   let qr = [ (i, (0, 2)); (j, (0, 3)); (a, (0, 2)); (b, (0, 3)) ] in

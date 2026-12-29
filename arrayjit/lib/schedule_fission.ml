@@ -516,6 +516,13 @@ let lane_path stmt =
 
 let laneless_nest stmt = (not (List.is_empty (path_loops stmt))) && not (lane_path stmt)
 
+(* The mapping [sched] gives each of [stmts], taken as one kernel. The schedule is thrown away and
+   [stmts] may be a fragment of the kernel that ships, hence {!probing}. *)
+let probe_statement_mappings sched (opt : Low_level.optimized) stmts =
+  let llc = Low_level.unflat_lines stmts in
+  Indexing.discarding_symbols (fun () ->
+      statement_mappings llc (probing (fun () -> sched (segment_optimized opt llc))))
+
 (* The schedule-aware half of the merge decision (gh-ocannl-1126): [mapping.mp_kernel] is the
    per-segment default GPU schedule ({!fission_keep_mapping}): the schedule the kernel will actually
    receive, lane plans and lane geometry included -- and a merge the legality rules admit is still
@@ -553,9 +560,7 @@ let keeps_mapping ~(mapping : mapping_probe) ~standalone (opt : Low_level.optimi
     (u : _ funit) =
   let units = seg.g_units @ [ u ] in
   let probe sched units =
-    let llc = Low_level.unflat_lines (List.concat_map units ~f:(fun u' -> u'.f_stmts)) in
-    Indexing.discarding_symbols (fun () ->
-        statement_mappings llc (sched (segment_optimized opt llc)))
+    probe_statement_mappings sched opt (List.concat_map units ~f:(fun u' -> u'.f_stmts))
   in
   let keeps (g, a) (g0, a0) = g >= g0 && a >= a0 in
   let kept sched =
@@ -625,14 +630,8 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
       match List.Assoc.find !probes sched ~equal:phys_equal with
       | Some m -> m
       | None ->
-          let llc = Low_level.unflat_lines u.f_stmts in
           let m =
-            match
-              Indexing.discarding_symbols (fun () ->
-                  statement_mappings llc (sched (segment_optimized opt llc)))
-            with
-            | [ m ] -> m
-            | _ -> (1, 1)
+            match probe_statement_mappings sched opt u.f_stmts with [ m ] -> m | _ -> (1, 1)
           in
           probes := (sched, m) :: !probes;
           m

@@ -1,0 +1,32 @@
+the crosscheck is active: true
+
+=== scratch containment: fission's probes are not kernels ===
+accumulation probed without its zero: s is scratch: true
+accumulation probed without its zero: fission completes: true
+zero cut from its accumulation: fission completes with several segments: true
+zero cut from its accumulation: they land in different segments: true
+a kernel that lost its zero: the accumulation is there: true
+a kernel that lost its zero still raises: true
+and raises again after a probe has returned: true
+
+=== matchers: a tensor read inside a scope is an operand ===
+matmul: a plain product is found: true
+matmul: a scope that reads no tensor hides nothing: true
+matmul: a tensor read inside a scope refuses the site: true
+matmul: the search goes on to a later plain product: true
+conv: a plain convolution is found: true
+conv: a tensor read inside a scope refuses the site: true
+
+=== pinned acceptances are silent, others are reported ===
+diagonal: the scheduled kernel computes the unscheduled one's values: true
+diagonal: both nests are annotated: true
+diagonal: nothing is reported: true
+triangular: the scheduled kernel computes the unscheduled one's values: true
+triangular: all three nests are annotated: true
+triangular: nothing is reported: true
+split blocks: the scheduled kernel computes the unscheduled one's values: true
+split blocks: the row block is scratch: true
+split blocks: the block loop renders on the pool: true
+split blocks: nothing is reported: true
+disjoint cells: the query accepts: true
+disjoint cells: the difference is reported: true
