@@ -69,10 +69,10 @@ def equivalent(copies):
 copies = [(f'{p.name}:{i + 1}', body)
           for p in sorted((root / '.github/workflows').glob('*.yml'))
           for i, body in enumerate(extract(p.read_text()))]
-# Exactly today's six: a new or lost copy must update this census.
-assert len(copies) == 6, [name for name, _ in copies]
+# Exactly today's seven: a new or lost copy must update this census.
+assert len(copies) == 7, [name for name, _ in copies]
 equivalent(copies)
-print('PASS all six discovered apt steps are equivalent')
+print('PASS all seven discovered apt steps are equivalent')
 for label, old, new in (
         ('timeout drift', '240 apt-get', '241 apt-get'),
         ('Python indentation drift', '    path.write_text(source)', '        path.write_text(source)'),
