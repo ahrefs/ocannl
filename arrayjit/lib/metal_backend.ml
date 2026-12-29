@@ -530,6 +530,31 @@ module Impl = struct
     if device.merge_buffer_capacity < size_in_bytes || Option.is_none !(device.merge_buffer) then
       Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes
 
+  (* Metal command buffers on one queue may begin executing while earlier ones are still running
+     (untracked resources), and a routine's task only waits for the input events captured at link
+     time — so back-to-back runs of one routine (e.g. training steps that read the loss only once
+     per epoch, via [Train.grad_update ?accum_loss]) would race with themselves, and so would a
+     device-to-device copy with the run that writes its source, or with a run still reading its
+     destination ([Backends]' [wait_for_ready] skips a same-device wait; gh-ocannl-3175). Encode a
+     wait for the latest all-work signal into the launch's or the copy's own command buffer: every
+     routine run and every copy is followed by an [all_work] signal ([sync_routine],
+     [update_writer_event] and [update_merge_buffer_writer] in [Backends]), so this orders the work
+     after all previously enqueued runs and copies at no extra command buffer — the FIFO-execution
+     semantics CUDA streams have natively. No-op on a fresh queue: [all_work] signals [counter + 1]
+     and stores it, so the latest signaled value is the current counter, and counter = 1 means no
+     signal was issued yet. The wait has to be encoded BEFORE the compute or blit pass:
+     [encodeWaitForEvent] orders only what follows it in the buffer, and a wait appended after an
+     encoded kernel orders nothing (the shape gh-ocannl-828's probe measured overlapping,
+     gh-ocannl-909). Executed pin: [test/operations/back_to_back_runs.ml], a self-incrementing
+     routine run back-to-back with no host sync must count every run, and a copy queued behind a run
+     must take what it wrote. *)
+  let encode_wait_for_enqueued dev command_buffer =
+    let counter = dev.runner.counter in
+    if Unsigned.ULLong.compare counter Unsigned.ULLong.one > 0 then
+      Me.CommandBuffer.encode_wait_for_event command_buffer
+        (Me.SharedEvent.super dev.runner.event)
+        counter
+
   let device_to_device tn ~into_merge_buffer ~dst_loc ~dst ~src_loc ~src =
     let size_in_bytes = Tn.size_in_bytes_peek tn in
     let src_ptr = Slab.resolve_pool src.device src_loc in
@@ -539,6 +564,7 @@ module Impl = struct
       let runner = dst.device.runner in
       raise_on_failure runner;
       let command_buffer = Me.CommandBuffer.on_queue runner.queue in
+      encode_wait_for_enqueued dst.device command_buffer;
       let blit_encoder = Me.BlitCommandEncoder.on_buffer command_buffer in
       Me.BlitCommandEncoder.copy_from_buffer blit_encoder ~source_buffer:src_ptr
         ~source_offset:src_loc.offset ~destination_buffer:dst_ptr ~destination_offset:dst_offset
@@ -1740,27 +1766,6 @@ module Impl = struct
       else make Ctypes.uint Unsigned.UInt.of_int
     in
     (Array.of_list (List.rev !index_to_pool), slots_buf, keep)
-
-  (* Metal command buffers on one queue may begin executing while earlier ones are still running
-     (untracked resources), and a routine's task only waits for the input events captured at link
-     time — so back-to-back runs of one routine (e.g. training steps that read the loss only once
-     per epoch, via [Train.grad_update ?accum_loss]) would race with themselves. Encode a wait for
-     the latest all-work signal into the launch's own command buffer: every routine run is followed
-     by an [all_work] signal ([Raise_backend.sync_routine]), so this orders the launch after all
-     previously enqueued routine work at no extra command buffer — the FIFO-execution semantics CUDA
-     streams have natively. No-op on a fresh queue: [all_work] signals [counter + 1] and stores it,
-     so the latest signaled value is the current counter, and counter = 1 means no signal was issued
-     yet. The wait has to be encoded BEFORE the compute pass, which is where the call below sits:
-     [encodeWaitForEvent] orders only what follows it in the buffer, and a wait appended after an
-     encoded kernel orders nothing (the shape gh-ocannl-828's probe measured overlapping,
-     gh-ocannl-909). Executed pin: [test/operations/back_to_back_runs.ml], a self-incrementing
-     routine run back-to-back with no host sync must count every run. *)
-  let encode_wait_for_enqueued dev command_buffer =
-    let counter = dev.runner.counter in
-    if Unsigned.ULLong.compare counter Unsigned.ULLong.one > 0 then
-      Me.CommandBuffer.encode_wait_for_event command_buffer
-        (Me.SharedEvent.super dev.runner.event)
-        counter
 
   (* Post-link validation (gh-ocannl-536 landing step 3, the portable half): the pre-compile
      [Schedule.check_hardware_limits] judges the schedule against DEVICE-wide limits, but the
