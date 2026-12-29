@@ -13,5 +13,9 @@
 # merged. Re-check it when `ci`'s job names change. No job that runs on pull requests may `needs:`
 # the `run` matrix (the boundary in SHIP_PR_ADVISORY_CHECKS's entry in pr-review.sh's usage text);
 # today only `notify-triage-routine` does, and it never runs on a pull request.
+# The third is a workflow, not a check: `legality-crosscheck` runs weekly and by dispatch, never on a
+# push (gh-ocannl-2962). Unlisted, the wave launch gate's single read waits for a push run of it that
+# never comes, on every tip a path-filtered workflow has no run at, and no task can start.
 ^(claude|Claude Code|github pages docs)$
 ^Build \(macos-latest, .*\)$
+^legality-crosscheck$
