@@ -993,10 +993,10 @@ files.
     these tiles as they are. A cooperative `Stage` does not divide its copy between warps, so the
     probe rewrites the staged IR before `Tensorize`.
   - **Values.** On positive exact inputs every matrix tile, one warp or several, has the scalar tile's
-    bits on both backends. On signed inputs CUDA's still do; HIP's differ by up to `2.2e-3` of the
-    output's largest magnitude in bf16 (`3.2e-4` in f16), at 32 threads as at 128. That is gfx11's
-    matrix unit on sums of mixed sign (gh-ocannl-1432, backend-precision-and-simd.md), not the
-    division: the divided tiles gave the one-warp tile's values there too.
+    bits on both backends. On signed inputs HIP's values differ by up to `2.2e-3` of the output's
+    largest magnitude in bf16 (`3.2e-4` in f16), at 32 threads as at 128. That is gfx11's matrix
+    unit on sums of mixed sign (gh-ocannl-1432, backend-precision-and-simd.md), not the division:
+    the divided tiles differed by as much as the one-warp tile, in as many cells.
   - **Not covered.** Kernels ran alone (zero fill, then product) on hermetic data, not inside a step.
     Q, K and V share one kernel, so one cell; `w_qkv.grad` is the kernel of k and v. `Q*K^T`
     (K = 32), fp8, discrete HIP (tuf) and Metal were not timed.
