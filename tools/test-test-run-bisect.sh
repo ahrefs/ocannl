@@ -1311,8 +1311,12 @@ fi
 local c=$TMP/front/tools/test-affected-tests-c.sh d=$TMP/front/tools/test-affected-tests-d.sh
 front_command=$affected_command
 # More output than the consumer can buffer before it closes after the banner.
+# SIGPIPE is put back to its default for the pipeline: a CI runner hands it
+# down ignored, a shell cannot undo that for itself, and the runner's trap on
+# it would then never fire (exit 1 and a write error for each block, not 141).
 awk 'BEGIN { for (i = 0; i < 32768; i++) printf "%0128d\n", i }' >"$c.bulk"
 TMPDIR=$TMP/front/spool FRONT_CALLS=$TMP/front/calls \
+  perl -e '$SIG{PIPE} = "DEFAULT"; exec @ARGV or die "exec: $!\n"' \
   bash "$TMP/front/tools/$front_command" --jobs 4 2>"$TMP/front/pipe.err" | head -n 2 >/dev/null
 local pipe_rc=${PIPESTATUS[0]}
 rm -- "$c.bulk"
