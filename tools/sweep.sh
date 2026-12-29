@@ -1062,15 +1062,19 @@ trap 'relay 143' TERM
 # re-derived per call site: a site that forgets it silently loses cancellation
 # and keeps holding the lock, which is how the preparation leg came to differ
 # from the test legs.
-run_capped() {
-  local budget=$1 rc pending_signal= started=$SECONDS
+# `--stdin <file>` first gives the command that input. Otherwise it reads nothing: bash gives a
+# background command /dev/null, even where the call to this function is itself redirected.
+run_capped() { # [--stdin file] budget command...
+  local input=/dev/null budget rc pending_signal= started=$SECONDS
+  if [ "$1" = --stdin ]; then input=$2; shift 2; fi
+  budget=$1
   shift
   # Atomic with respect to `relay`, matching the lane-launch loop below: a
   # signal arriving between `capped_bg ... &` and `UNIT_PID=$!` would otherwise
   # let `relay` return without signalling or waiting for the new supervisor.
   trap 'pending_signal=130' INT
   trap 'pending_signal=143' TERM
-  capped_bg "$budget" "$@" &
+  capped_bg "$budget" "$@" <"$input" &
   UNIT_PID=$!
   trap 'relay 130' INT
   trap 'relay 143' TERM
@@ -2484,22 +2488,33 @@ suite_completion_cmd() { # backend wt
 # where the unit takes a token they each take one too (gh-ocannl-1177), as does a
 # diagnostic leg its row marks `gpu` (diagnostic_legs); the box check runs no GPU test
 # and takes none.
+#
+# The command travels on standard input, never as an argument: a serial rerun's grows by about 10 KB
+# a stanza, and Linux takes no single argument of 128 KiB (gh-ocannl-3176). LEG_SCRIPT_RUN, the
+# argument in its place, runs inside everything that marks, caps and locks the leg. It reads the
+# script to its last line before running any of it, so a connection lost on the way runs nothing, and
+# then runs it in the same shell, whose parent the per-test cap signals (test_cap_start_cmd).
+LEG_SCRIPT_END='# end of the leg script'
+LEG_SCRIPT_RUN='sweep_leg_script=$(cat); case $sweep_leg_script in *"'$LEG_SCRIPT_END'") ;;
+  *) echo "sweep: the script of this leg did not arrive whole, so none of it ran"; exit 126 ;; esac
+exec </dev/null; eval "$sweep_leg_script"'
 run_on_unit_host() { # host wt cmd log path_prefix [leg [gpu]]
   local host=$1 wt=$2 cmd=$3 log=$4 path_prefix=$5 leg=${6:-serial-rerun} gpu=${7:-} remote
-  local budget=$(( CAP + 300 ))
+  local budget=$(( CAP + 300 )) script=$LANE_DIR/leg-script.$LANE
   [ "$leg" != serial-rerun ] || gpu=gpu
+  { printf '%s\n%s\n' "$cmd" "$LEG_SCRIPT_END" >"$script"; } 2>>"$log" || return 126
   if [ -n "$host" ]; then
-    remote=$(remote_capped "$CAP" "$path_prefix $(remote_lock_cmd "$wt") $cmd" \
+    remote=$(remote_capped "$CAP" "$path_prefix $(remote_lock_cmd "$wt") $LEG_SCRIPT_RUN" \
       "$(sleep_guard_why "$host" "$leg")")
     if [ -n "$TOKEN_TAKE" ] && [ "$gpu" = gpu ]; then
       remote=$(gpu_token_take_cmd "$TOKEN_FW" "$TOKEN_WAIT" "$wt.gpu-token" "$remote")
       budget=$(( budget + TOKEN_WAIT ))
     fi
-    run_capped "$budget" ssh -o BatchMode=yes -o ConnectTimeout=8 \
+    run_capped --stdin "$script" "$budget" ssh -o BatchMode=yes -o ConnectTimeout=8 \
       -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
       "$host" "$(remote_leg "$LEG_TOKEN" "$remote")" >>"$log" 2>&1
   else
-    run_capped "$CAP" /bin/sh -c "$cmd" >>"$log" 2>&1
+    run_capped --stdin "$script" "$CAP" /bin/sh -c "$LEG_SCRIPT_RUN" >>"$log" 2>&1
   fi
 }
 
@@ -2512,11 +2527,12 @@ run_on_unit_host() { # host wt cmd log path_prefix [leg [gpu]]
 # fixed size but the suite's red stanzas run again -- 27 of them on the day this
 # was measured -- and a stanza the cap cut short is reported `unjudged`, never
 # folded into `all clean`. On a forced full-suite unit an `all clean` rerun is
-# followed by suite_completion_cmd, reported as `suite completed` or not.
+# followed by suite_completion_cmd, reported as `suite completed` or not. One that
+# began no stanza at all -- its leg refused, its box gone -- is reported as `did not start`.
 serial_rerun() { # backend host wt log label [path_prefix]
   local backend=$1 host=$2 wt=$3 log=$4 label=$5 path_prefix=${6:-}
   local line cmd started rc a entry site stanza_count inline_count fallback_suffix=s completion
-  local log_lines bound
+  local log_lines bound started_any= did=rerun
   local aliases=() fallback_aliases=() inline_entries=() inline_sites=()
   local unmapped=() red=() unjudged=()
   environment_red "$log" "$backend" || return 0
@@ -2549,8 +2565,15 @@ serial_rerun() { # backend host wt log label [path_prefix]
     echo "=== serial rerun: ${#aliases[@]} stanzas at -j 1 ===" >>"$log"
     run_on_unit_host "$host" "$wt" "$cmd" "$log" "$path_prefix"
     rc=$?
+    # Read from this phase's part of the log alone: the suite may have printed such lines of its
+    # own, as the sweep's harness does, and a rerun that did not start must not read as those.
+    if tail -n "+$((log_lines + 1))" "$log" | grep -F '=== serial rerun @' >/dev/null; then
+      started_any=1
+    else
+      did='NOT rerun'
+    fi
     for a in "${aliases[@]}"; do
-      line=$(grep -hF -- "=== serial rerun $a: exit " "$log" | tail -1)
+      line=$(tail -n "+$((log_lines + 1))" "$log" | grep -F -- "=== serial rerun $a: exit " | tail -1)
       case $line in
         "") unjudged+=("$a") ;;
         *": exit 0 ==="*) ;;
@@ -2582,6 +2605,9 @@ serial_rerun() { # backend host wt log label [path_prefix]
     elif [ ${#unjudged[@]} -eq 0 ] && [ ${#aliases[@]} -gt 0 ]; then
       printf 'serial rerun: all clean\n'
     fi
+    if [ ${#aliases[@]} -gt 0 ] && [ -z "$started_any" ]; then
+      printf 'serial rerun: did not start (exit %s), no stanza ran\n' "$rc"
+    fi
     if [ ${#unjudged[@]} -gt 0 ]; then
       printf 'serial rerun: unjudged (exit %s):' "$rc"
       printf ' %s' "${unjudged[@]}"
@@ -2604,7 +2630,7 @@ serial_rerun() { # backend host wt log label [path_prefix]
     [ -z "$completion" ] || printf '%s\n' "$completion"
   } >>"$log"
   [ ${#fallback_aliases[@]} -eq 1 ] && fallback_suffix=
-  say "  $label: environment-red, $stanza_count stanzas and ${#fallback_aliases[@]} directory fallback$fallback_suffix rerun at -j 1 ($(( $(date +%s) - started ))s)"
+  say "  $label: environment-red, $stanza_count stanzas and ${#fallback_aliases[@]} directory fallback$fallback_suffix $did at -j 1 ($(( $(date +%s) - started ))s)"
   grep -h '^serial rerun: ' "$log" | sed "s|^|  $label: |" >>"$LANE_OUT"
   # Why a bounded rerun stopped, from its own lines of the log: for the summary only, never a
   # `serial rerun:` line, which the fingerprint carries and a pid or a timing would move.

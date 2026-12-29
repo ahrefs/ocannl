@@ -7512,6 +7512,11 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   not hide the outer one. By hand, after a sweep that was itself SIGKILLed:
   `grep -lz '^SWEEP_LEG_' /proc/[0-9]*/environ` on the box names what is left. The
   working directory (`/proc/<pid>/cwd`) finds the tests too, but also a person's shell in that tree.
+- Linux takes no single argument of 128 KiB, and all of an ssh command is one. A command whose length
+  grows with the run therefore goes on standard input: `run_on_unit_host` in `tools/sweep.sh` sends
+  every leg after the suite so (gh-ocannl-3176; a serial rerun is about 10 KB a stanza, twice that
+  inside a GPU token). The far side reads the script to its last line before it runs any of it. The
+  reading is inside the leg, so what the script starts carries the leg's token.
 - A run without `--force` is incremental and records `incremental-pass` for a successful unit. That unit
   is an unknown mixture of tests executed because their dependency cone changed and tests served
   from Dune's cache. Its history row says `execution=incremental`, so it is useful evidence about
@@ -8025,7 +8030,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   stanzas red on their own — including one generated alias per member of a `(tests (names …))`
   stanza — read those first, they are the test-logic failures the noise was hiding; `all clean`
   says every red target passed alone; `unjudged (exit N): <aliases>` are the ones the cap cut
-  short, never folded into `all clean`. A `(test)` golden diff, whose site names only its
+  short, never folded into `all clean`; `did not start (exit N), no stanza ran` (gh-ocannl-3176) is a
+  rerun that says nothing about any of them: its leg was refused, its box or connection gone, or its
+  device unhealthy. A `(test)` golden diff, whose site names only its
   `.expected`, reruns as the stanza its resolved `diff --git` header's `<dir>/<name>.exe.output`
   operand names, `@<dir>/runtest-<name>` (gh-ocannl-1464); an explicit rule's `.expected` site
   stays unmapped, since nothing in the log pairs it with its rule. One or two inline-expectation sites use a capped

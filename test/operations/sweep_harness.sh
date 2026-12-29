@@ -3697,7 +3697,6 @@ my $pid = fork() // die "fork: $!";
 if (!$pid) {
   POSIX::setsid();
   $SIG{PIPE} = "DEFAULT";
-  open(STDIN, "<", "/dev/null");
   POSIX::dup2(fileno($w), 1);
   @ENV{qw(HOME TMPDIR PATH SWEEP_TEST_REMOTE_HOST)} = ("$far/$host", "$far/tmp", "$far/bin:$ENV{PATH}", $host);
   exec "/bin/sh", "-c", $cmd;
@@ -3745,6 +3744,11 @@ EOF_FRESH
   cat >"$far/bin/opam" <<'EOF_OPAM'
 #!/bin/sh
 live=$SWEEP_TEST_REMOTE_ROOT/live
+# Where the case wants a serial rerun in flight, every dune before it is red for the environment.
+case $* in
+  *' -j 1 '*) ;;
+  *) if [ -e "$SWEEP_TEST_REMOTE_ROOT/red" ]; then cat "$SWEEP_TEST_REMOTE_ROOT/red"; exit 1; fi ;;
+esac
 own "test.$SWEEP_TEST_REMOTE_HOST" fresh "$live" &
 while [ -e "$live" ] && echo running; do sleep 0.05; done
 EOF_OPAM
@@ -3844,6 +3848,43 @@ far_cancel() {
   wait "$other_pid" || true
   [ -z "$bad" ]
 }
+# The same for a serial rerun in flight, whose script came on standard input (gh-ocannl-3176): what it
+# started carries the leg's token as any other leg's does, and is ended with it.
+far_cancel_rerun() {
+  local far=$tmp/far prefix=$tmp/far-cancel-rerun pid rc=0 wt slot bad=
+  wt=$far/rog-nv-linux/ocannl-staging-worktrees/sweep
+  slot=$far/rog-nv-linux/.local/state/fleet-execution-slots/rog-nv-linux/slot.1
+  : >"$far/live"
+  rm -f "$tmp"/own/*
+  printf '%s\n' 'File "test/dune", lines 1-4, characters 0-0:' '1 | (rule' \
+    '2 | (alias runtest-far-rerun)' 'Fatal error: exception cu_launch_kernel:' \
+    'CUDA_ERROR_OUT_OF_MEMORY' >"$far/red"
+  SWEEP_TEST_OWN_GROUP=1 SWEEP_TEST_SSH_MODE=local SWEEP_TEST_REMOTE_DRIVER=$far/ssh \
+    SWEEP_TEST_REMOTE_ROOT=$far run_sweep_args --only rog-nv:cuda --target far-rerun-probe \
+    >"$prefix.out" 2>"$prefix.err" &
+  pid=$!
+  holder_pid=$pid
+  far_until far_lasting test.rog-nv-linux || bad="$bad; the rerun's test never ran"
+  if flock_free "$slot"; then bad="$bad; the rerun held no GPU token"; fi
+  if flock_free "$wt.lock"; then bad="$bad; the rerun held no worktree lock"; fi
+  kill -TERM "$pid"
+  wait "$pid" || rc=$?
+  holder_pid=
+  if far_alive test.rog-nv-linux; then bad="$bad; the test outlived the sweep"; fi
+  if far_alive guard.rog-nv-linux; then bad="$bad; the sleep guard outlived the sweep"; fi
+  flock_free "$slot" || bad="$bad; the GPU token is still held"
+  flock_free "$wt.lock" || bad="$bad; the worktree lock is still held"
+  grep -q '^  rog-nv: what it left on rog-nv-linux: processes ended: [1-9][0-9]*$' "$prefix.out" ||
+    bad="$bad; the sweep did not say what it ended"
+  [ "$rc" -eq 143 ] || bad="$bad; the sweep exited $rc"
+  if [ -n "$bad" ]; then
+    printf 'sweep_harness: far side of a cancelled serial rerun%s\n' "$bad" >&2
+    cat "$prefix.out" "$prefix.err" | replayed >&2
+  fi
+  rm -f "$far/red"
+  far_over "$far/live"
+  [ -z "$bad" ]
+}
 # The rule itself, on legs started here. Two legs run inside another, as this harness's own do in a
 # sweep's suite, beside a child without OCANNL_ variables: an inner token ends its own leg alone,
 # and the outer one ends the rest. A process that ignores TERM is ended too, once the grace is over.
@@ -3885,6 +3926,7 @@ case $(uname -s) in
     far_setup
     far_marker
     far_cancel
+    far_cancel_rerun
     far_rule
     ;;
   *) printf 'sweep_harness: far side of a cancelled lane: not run (a box of the sweep is Linux)\n' >&2 ;;
