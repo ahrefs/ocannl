@@ -116,7 +116,9 @@
 #      fresh, repeat and bisect, before the dune arguments or after them, but
 #      not past dune's `--` (gh-ocannl-1740, gh-ocannl-1734); a mutant cutting
 #      the `=` arms, and one cutting the slot-kind arms, turns every probe of
-#      its set red.
+#      its set red. The mutation helper's file list holds no diagnostic of the
+#      scan that made it, and its failure names the step, the file and the exit
+#      status, with a control for each step (gh-ocannl-3174).
 #  96. a flag refuses a value by name (`repeat --alone=1`, `--direct=1`,
 #      `bisect --no-first-parent=x`, before GOOD and BAD or after), and a
 #      query (status, wait, stop, paths, lock-status) refuses an option-shaped
@@ -2892,11 +2894,15 @@ if [ -z "$sk_all" ]; then report 0 "$sk_label"; else report 1 "$sk_label" "$sk_a
 # derived parser sibling for that mutant (read from $subject_root) and are put
 # back after each set. Deriving per helper keeps a sibling that implements only
 # value options or only slot-option refusal from breaking the other mutant.
+# The list is stdout alone. Where SIGPIPE is ignored, as on a GitHub runner,
+# eq_parser_files's first grep prints `write error: Broken pipe` whenever the
+# second one matches and exits first; captured with the list, that line was
+# one more file to mutate, and an unreadable one (gh-ocannl-3174).
 eq_load_files() { # <script> <root> <helper-ere>: populates eq_files
   local list rel
   eq_files=()
-  list=$(eq_parser_files "$1" "$2" "$3" 2>&1) || {
-    eq_load_err=$list
+  list=$(eq_parser_files "$1" "$2" "$3" 2>"$TMP/eq-load.err") || {
+    eq_load_err=$(cat "$TMP/eq-load.err")
     return 1
   }
   while IFS= read -r rel; do
@@ -2906,20 +2912,29 @@ eq_load_files() { # <script> <root> <helper-ere>: populates eq_files
 }
 eq_src_root=$subject_root
 eq_dst_root=$repeat_root
-eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff at least one file exists and every copy was rewritten
-  local rel n=0 cmp_rc total=${#eq_files[@]}
-  eq_made=0
-  [ "$total" -ge 1 ] || return 0
+# eq_made is 1 iff at least one file is listed and every copy was rewritten;
+# otherwise eq_why names the step that failed, its file and its exit status.
+eq_mutate() { # PERL-0-PROGRAM
+  local rel src dst step rc
+  eq_made=0 eq_why=
+  [ "${#eq_files[@]}" -ge 1 ] || { eq_why="file list: empty"; return 0; }
   for rel in "${eq_files[@]}"; do
-    [ -r "$eq_src_root/$rel" ] && mkdir -p "$eq_dst_root/$(dirname "$rel")" &&
-      perl -0pe "$1" "$eq_src_root/$rel" >"$eq_dst_root/$rel" || return 0
-    cmp_rc=0
-    cmp -s "$eq_src_root/$rel" "$eq_dst_root/$rel" || cmp_rc=$?
-    [ "$cmp_rc" = 1 ] && n=$((n + 1))
+    src=$eq_src_root/$rel dst=$eq_dst_root/$rel rc=0
+    { step=source; [ -r "$src" ]; } &&
+      { step=mkdir; mkdir -p "$(dirname "$dst")"; } &&
+      { step=perl; perl -0pe "$1" "$src" >"$dst"; } || rc=$?
+    [ "$rc" = 0 ] || { eq_why="$step: $rel (exit $rc)"; return 0; }
+    cmp -s "$src" "$dst" || rc=$?
+    case $rc in
+      1) ;;
+      0) eq_why="cmp: $rel was not rewritten (exit 0)"; return 0 ;;
+      *) eq_why="cmp: $rel (exit $rc)"; return 0 ;;
+    esac
   done
-  [ "$n" = "$total" ] || return 0
   for rel in "${eq_files[@]}"; do
-    bash -n "$eq_dst_root/$rel" || return 0
+    rc=0
+    bash -n "$eq_dst_root/$rel" || rc=$?
+    [ "$rc" = 0 ] || { eq_why="bash -n: $rel (exit $rc)"; return 0; }
   done
   eq_made=1
 }
@@ -2935,7 +2950,7 @@ eq_load_files "$SRC" "$subject_root" opt_value || {
 }
 eq_mutate 's/(--[a-z-]+) \| \1=\*\)(\s*opt_value)/$1)$2/g'
 if [ "$eq_made" != 1 ]; then
-  report 1 "$eq_nc_label" "the mutant was not made"
+  report 1 "$eq_nc_label" "the mutant was not made: $eq_why"
 else
   eq_survivors=
   for probe in "${eq_probes[@]}"; do
@@ -2951,7 +2966,7 @@ eq_load_files "$SRC" "$subject_root" refuse_slot_option || {
 }
 eq_mutate 's/--cpu \| --cpu=\* \| --gpu \| --gpu=\*\) refuse_slot_option/--no-slot-kind) refuse_slot_option/g'
 if [ "$eq_made" != 1 ]; then
-  report 1 "$sk_nc_label" "the mutant was not made"
+  report 1 "$sk_nc_label" "the mutant was not made: $eq_why"
 else
   sk_survivors=
   for probe in "${sk_probes[@]}"; do
@@ -3017,7 +3032,7 @@ if [ -z "$eq_plant_detail" ]; then
     if [ -z "$eq_plant_detail" ]; then
       eq_mutate 's/(--[a-z-]+) \| \1=\*\)(\s*opt_value)/$1)$2/g'
       if [ "$eq_made" != 1 ]; then
-        eq_plant_detail="eq_mutate failed on ${#eq_files[@]} derived files (opt_value mutant)"
+        eq_plant_detail="eq_mutate failed on ${#eq_files[@]} derived files (opt_value mutant): $eq_why"
       elif cmp -s "$eq_plant_src/tools/planted-opt.sh" "$eq_plant_dst/tools/planted-opt.sh"; then
         eq_plant_detail="eq_mutate did not rewrite tools/planted-opt.sh"
       else
@@ -3033,7 +3048,7 @@ if [ -z "$eq_plant_detail" ]; then
     if [ -z "$eq_plant_detail" ]; then
       eq_mutate 's/--cpu \| --cpu=\* \| --gpu \| --gpu=\*\) refuse_slot_option/--no-slot-kind) refuse_slot_option/g'
       if [ "$eq_made" != 1 ]; then
-        eq_plant_detail="eq_mutate failed on ${#eq_files[@]} derived files (refuse_slot_option mutant)"
+        eq_plant_detail="eq_mutate failed on ${#eq_files[@]} derived files (refuse_slot_option mutant): $eq_why"
       elif cmp -s "$eq_plant_src/tools/planted-slot.sh" "$eq_plant_dst/tools/planted-slot.sh"; then
         eq_plant_detail="eq_mutate did not rewrite tools/planted-slot.sh"
       else
@@ -3048,6 +3063,53 @@ if [ -z "$eq_plant_detail" ]; then
   fi
 fi
 if [ -z "$eq_plant_detail" ]; then report 0 "$eq_plant_label"; else report 1 "$eq_plant_label" "$eq_plant_detail"; fi
+
+# The failure of gh-ocannl-3174, made certain: the sibling matches on its first
+# line, with more behind it than the pipe and the second grep's buffer hold.
+eq_pipe_label="control: with SIGPIPE ignored, the derived file list holds file names alone"
+eq_pipe_root=$TMP/eq-pipe
+mkdir -p "$eq_pipe_root/tools"
+printf '. tools/long.sh\n' >"$eq_pipe_root/tools/test-run.sh"
+awk 'BEGIN { print "opt_value x"; for (i = 0; i < 40000; i++) print "padding line " i }' \
+  >"$eq_pipe_root/tools/long.sh"
+eq_pipe_got=$(
+  trap '' PIPE
+  eq_load_files "$eq_pipe_root/tools/test-run.sh" "$eq_pipe_root" opt_value || printf 'failed: %s\n' "$eq_load_err"
+  printf '%s\n' "${eq_files[@]}"
+)
+if [ "$eq_pipe_got" = "tools/test-run.sh"$'\n'"tools/long.sh" ]; then
+  report 0 "$eq_pipe_label"
+else
+  report 1 "$eq_pipe_label" "derived: $eq_pipe_got"
+fi
+
+# One control per step of eq_mutate, each in a subshell so that its roots, file
+# list and `cmp` stand-in end with it.
+eq_why_root=$TMP/eq-why
+mkdir -p "$eq_why_root/src/tools" "$eq_why_root/src/blocked" "$eq_why_root/dst"
+printf 'echo a\n' >"$eq_why_root/src/tools/a.sh"
+printf 'echo a\n' >"$eq_why_root/src/blocked/a.sh"
+: >"$eq_why_root/dst/blocked" # a file where mkdir needs a directory
+eq_why_check() { # WANT PERL-0-PROGRAM [FILE...]: eq_mutate fails, and eq_why is WANT
+  local want=$1 program=$2 got label="control: a failed eq_mutate says '$1'"
+  shift 2
+  got=$(
+    eq_src_root=$eq_why_root/src eq_dst_root=$eq_why_root/dst
+    eq_files=(${1+"$@"})
+    # No file makes cmp itself fail once perl has written both of them.
+    if [ "$want" = "cmp: tools/a.sh (exit 2)" ]; then cmp() { return 2; }; fi
+    eq_mutate "$program" 2>/dev/null
+    printf '%s:%s' "$eq_made" "$eq_why"
+  )
+  if [ "$got" = "0:$want" ]; then report 0 "$label"; else report 1 "$label" "made:why is $got"; fi
+}
+eq_why_check "file list: empty" 's/echo/printf/'
+eq_why_check "source: tools/absent.sh (exit 1)" 's/echo/printf/' tools/a.sh tools/absent.sh
+eq_why_check "mkdir: blocked/a.sh (exit 1)" 's/echo/printf/' blocked/a.sh
+eq_why_check "perl: tools/a.sh (exit 3)" 'exit 3' tools/a.sh
+eq_why_check "cmp: tools/a.sh was not rewritten (exit 0)" 's/absent//' tools/a.sh
+eq_why_check "cmp: tools/a.sh (exit 2)" 's/echo/printf/' tools/a.sh
+eq_why_check "bash -n: tools/a.sh (exit 2)" 's/echo/if (/' tools/a.sh
 }
 harness_leg_run '95: value options spaced or with =; the slot kinds refused by every launcher #options' leg_95
 
