@@ -1,0 +1,15 @@
+hip-phase: probe=1 site=wgrad status=aligned pad=0 label="F_sketch[a, b]" stage=none visit=2 finals=false
+hip-phase: probe=1 site=wgrad status=aligned pad=0 raised_label="F_sketch[a, b]" label="F_sketch[a, b]" stage=playoff visit=2 finals=true
+hip-phase: probe=2 site=wgrad status=padded pad=1 label="F_sketch[a, b]" stage=none visit=3 finals=false
+hip-phase: probe=2 site=wgrad status=padded pad=1 raised_label="F_sketch[a, b]" label="F_sketch[a, b]" stage=playoff visit=3 finals=true
+hip-phase: probe=3 site=wgrad status=declined parity=0101 ids=0x00000000,0x00000100,0x00000000,0x00000100 label="F_sketch[a, b]" stage=none visit=4 finals=false
+hip-phase: probe=3 site=wgrad status=declined raised_label="F_sketch[a, b]" parity=0101 ids=0x00000000,0x00000100,0x00000000,0x00000100 label="F_sketch[a, b]" stage=playoff visit=4 finals=true
+hip-phase: site=wgrad status=unavailable reason="no \"probe\" kernel" label="F_sketch[a, b]" stage=none visit=5 finals=false
+hip-phase: site=wgrad status=unavailable reason="no \"probe\" kernel" raised_label="F_sketch[a, b]" label="F_sketch[a, b]" stage=playoff visit=5 finals=true
+finals: one line for each window the search's finals timed, four of the playoff's first: true
+finals: every other line belongs to a candidate the search attempted: true
+finals: a contender under a label no candidate had is marked, at visit=1: true
+finals: a contender that kept its label is marked too, at visit=2: true
+finals: the window the budget stopped is marked on its raised call: true
+finals: the stage is still the playoff's: true
+finals: the summary counts every line: true

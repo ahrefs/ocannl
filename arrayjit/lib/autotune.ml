@@ -61,7 +61,7 @@ module Make (D : Driver) = struct
   (* [routine.bindings] exposes the routine's live binding refs — restore them after timing (Codex
      P2 on PR #103), or the returned winner would stay bound to the tuner's midpoint test values. *)
   let time_routine ?label ?(on_retry = fun () -> ()) ?(on_call = fun _ -> ())
-      ?(tag_failures = false) ?phase ?(stop = fun () -> false) ?hopeless_against
+      ?(tag_failures = false) ?phase ?(finals = false) ?(stop = fun () -> false) ?hopeless_against
       ?(hopeless_ratio = hopeless_ratio) ?window_bound_ms ?prior_depth ?incumbent_ms ~timing
       ~repeats cctx routine =
     let check_stop () = if stop () then raise Timing_stopped in
@@ -125,7 +125,7 @@ module Make (D : Driver) = struct
       | exception exn when !preflighted ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
           report_timing_call_raised ~label:(call_label ()) ~search_phase:phase
-            ~timing_phase:!timing_phase exn;
+            ~timing_phase:!timing_phase ~finals exn;
           Stdlib.Printexc.raise_with_backtrace exn backtrace
     in
     Exn.protect
@@ -192,6 +192,7 @@ module Make (D : Driver) = struct
             decision = { call.decision with phase };
             tagged = tag_failures;
             timing_phase = !timing_phase;
+            finals;
           }
         in
         if log_enabled () then
@@ -2577,7 +2578,7 @@ module Make (D : Driver) = struct
      validation carries [Preflight] and is contained without asking the classifier (gh-ocannl-564).
      Tagged [Launch] it was fatal on every C backend, so a scratch context missing one of the
      caller's initializations condemned the search instead of declining a candidate. *)
-  let timing_window (env : search_env) (st : search_state) ~label ~stop ?hopeless_against
+  let timing_window (env : search_env) (st : search_state) ~label ~stop ?finals ?hopeless_against
       ?hopeless_ratio ?prior_depth (c : compiled) =
     (* gh-ocannl-1697: the depth this candidate timing window settled at, from its own call record
        (a contention retry's last), for [timed_depth_by_digest]; beside it (gh-ocannl-2523), the
@@ -2615,7 +2616,7 @@ module Make (D : Driver) = struct
               time_routine ~label ~on_retry:(on_retry env.inst) ~on_call:on_window_call
                 ~tag_failures:true
                 ~phase:(search_phase_name st.control.progress_phase)
-                ~stop ?hopeless_against ?hopeless_ratio ?prior_depth
+                ?finals ~stop ?hopeless_against ?hopeless_ratio ?prior_depth
                 ~incumbent_ms:(snd st.pool.best_so_far) ~timing:env.cfg.timing
                 ~repeats:env.cfg.repeats c.cctx c.routine
             with
@@ -3063,7 +3064,7 @@ module Make (D : Driver) = struct
               digests.(i) <- Some c.digest_after;
               st.pool.pending <- Some c;
               counts.fc_timed <- counts.fc_timed + 1;
-              match timing_window env st ~label ~stop:(finals_stop env) c with
+              match timing_window env st ~label ~stop:(finals_stop env) ~finals:true c with
               | Ok (`Timed (timing_result, _, _)) -> (
                   match admitted_timing_ms timing_result with
                   | Some ms ->

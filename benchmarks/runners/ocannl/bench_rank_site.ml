@@ -271,77 +271,7 @@ let () =
     in
     let _ctx, _routine =
       if not phase_trace then run_tune ()
-      else
-        let probes = ref 0 in
-        let aligned = ref 0 in
-        let padded = ref 0 in
-        let declined = ref 0 in
-        let unavailable = ref 0 in
-        let pad_hist : (int, int) Hashtbl.t = Hashtbl.create (module Int) in
-        (* Staffed and playoff pair finals can revisit a label within the same search stage. *)
-        let visits = Hashtbl.create (module String) in
-        let on_probe ~raised_field ~identity
-            ({ Ir.Hip_timing_phase.ids; padding } : Ir.Hip_timing_phase.reading) =
-          Int.incr probes;
-          match padding with
-          | Some 0 ->
-              Int.incr aligned;
-              Stdio.eprintf "hip-phase: probe=%d site=%s status=aligned pad=0%s%s\n%!" !probes site
-                raised_field identity
-          | Some pad ->
-              Int.incr padded;
-              Hashtbl.incr pad_hist pad;
-              Stdio.eprintf "hip-phase: probe=%d site=%s status=padded pad=%d%s%s\n%!" !probes site
-                pad raised_field identity
-          | None ->
-              Int.incr declined;
-              Stdio.eprintf "hip-phase: probe=%d site=%s status=declined%s parity=%s ids=%s%s\n%!"
-                !probes site raised_field
-                (Ir.Hip_timing_phase.parity_string ids)
-                (Ir.Hip_timing_phase.ids_hex ids) identity
-        in
-        let on_phase ~raised ~label ~stage event =
-          Hashtbl.incr visits label;
-          Option.iter event ~f:(fun event ->
-              let raised_field = if raised then Printf.sprintf " raised_label=%S" label else "" in
-              let identity =
-                Printf.sprintf " label=%S stage=%s visit=%d" label
-                  (Option.value stage ~default:"none")
-                  (Hashtbl.find_exn visits label)
-              in
-              match event with
-              | Error reason ->
-                  Int.incr unavailable;
-                  Stdio.eprintf "hip-phase: site=%s status=unavailable reason=%S%s%s\n%!" site
-                    reason raised_field identity
-              | Ok reading -> on_probe ~raised_field ~identity reading)
-        in
-        let res =
-          Autotune.with_timing_call_observer
-            (fun (c : Autotune.timing_call) ->
-              on_phase ~raised:false
-                ~label:(Option.value c.call_label ~default:"none")
-                ~stage:c.decision.phase c.timing_phase)
-            (fun () ->
-              Autotune.with_timing_call_raised_observer
-                (fun (r : Autotune.timing_call_raised) ->
-                  on_phase ~raised:true ~label:r.raised_label ~stage:r.raised_search_phase
-                    r.raised_timing_phase)
-                run_tune)
-        in
-        let pad_hist_str =
-          Hashtbl.to_alist pad_hist
-          |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
-          |> List.map ~f:(fun (pad, cnt) -> Printf.sprintf "%d:%d" pad cnt)
-          |> String.concat ~sep:","
-        in
-        Stdio.eprintf
-          "hip-phase: summary site=%s probes=%d recognized=%d aligned=%d padded=%d declined=%d \
-           unavailable=%d pad_hist=%s label=\"all\" stage=all\n\
-           %!"
-          site !probes (!aligned + !padded) !aligned !padded !declined !unavailable
-          (if String.is_empty pad_hist_str then "none" else pad_hist_str);
-        res
+      else Bench_phase_trace.observe ~site ~emit:(fun line -> Stdio.eprintf "%s\n%!" line) run_tune
     in
     match !report with
     | None -> Stdio.printf "rank-site: tune site=%s no report\n" site
