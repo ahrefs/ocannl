@@ -2147,7 +2147,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The fixture's second member — a GRANDchild, so nothing holds it as a zombie — is killed only
   under its recorded start token, the same gate the shipping script applies to any pid it did not
   itself fork, since `stop` having already killed it frees its pid for recycling before the EXIT
-  trap runs.
+  trap runs. Where every fixture process is the harness's own script, the simpler rule signals
+  none: each runs only while a marker file in the harness's temporary directory is there, so
+  removing the directory also ends one that started late, ignores TERM or was never recorded
+  (`far_marker` in `test/operations/sweep_harness.sh`, gh-ocannl-3173).
 - `tools/test-test-run.sh` covers the `run`/`start` lifecycle (gh-ocannl-967): readiness precedes
   status/stop/signals; completion checks verdict, sentinel, group and lock; competing launches
   create no run directory. POSIX legs cover INT/HUP/group TERM, orphan recovery and background

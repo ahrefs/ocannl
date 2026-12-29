@@ -167,28 +167,12 @@ unset OCANNL_TOOL_VERDICT_RECORDS
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ocannl-sweep-test.XXXXXX")
 holder_pid=
 wait_prefix=
-# Fixture processes that production code is expected to end, and may have: each records its pid and
-# start time as <name>.pid and <name>.start under $tmp/own before it does anything else, and is
-# signalled only while its pid still has that start time. Linux, whose /proc says it.
-proc_start() { # pid
-  local stat
-  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
-  printf '%s\n' "${stat##*) }" | cut -d ' ' -f 20
-}
-proc_identity_matches() { # pid-file start-file
-  [ -s "$1" ] && [ -s "$2" ] && [ "$(proc_start "$(cat "$1")")" = "$(cat "$2")" ]
-}
-end_own() {
-  local f
-  for f in "$tmp"/own/*.pid; do harness_kill_recorded "$f" "${f%.pid}.start"; done
-}
 cleanup() {
   [ -n "$wait_prefix" ] && touch "$wait_prefix.release"
   if [ -n "$holder_pid" ]; then
     kill "$holder_pid" 2>/dev/null || true
     wait "$holder_pid" 2>/dev/null || true
   fi
-  end_own
   rm -rf "$tmp"
 }
 trap cleanup EXIT
