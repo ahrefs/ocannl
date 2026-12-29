@@ -135,6 +135,7 @@ test/operations/accum_width.ml [run by @test/operations/runtest-accum_width]
     "= " ^ ... ^ "v"
     "Vectorized reduction rendering"
     ... ^ "(bfloat16_to_single("
+test/operations/batch_compile_artifacts.ml [run by @test/operations/runtest-batch_compile_artifacts]
 test/operations/bf16_local_scratch.ml [run by @test/operations/runtest-bf16_local_scratch]
 test/operations/branchless_select.ml [run by @test/operations/runtest-branchless_select, @test/operations/runtest-branchless_select-no_hip_fast_math, @test/operations/runtest-branchless_select-outlined; also pins text this scan cannot name: computed fragment, untraced callback, opaque aggregate component, unsupplied application, mutation or unseen buffer write]
     ") != 0.0 ? ("
@@ -726,6 +727,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/einsum/runtest-inline_permuted_view-c_fwd
 @test/einsum/runtest-test_cse-cse_d_fwd
 @test/operations/runtest-accum_width
+@test/operations/runtest-batch_compile_artifacts
 @test/operations/runtest-bf16_local_scratch
 @test/operations/runtest-branchless_select
 @test/operations/runtest-branchless_select-no_hip_fast_math

@@ -6,11 +6,36 @@ direct compiler preparation is idempotent: true
 builtin dependencies retain declaration order: true
 builtin decoys share the vendor token scan: true
 single compiler receives the sanitized emitted symbol once: true
-single compile returns the original compiler-owned object: true
 static parameters retain binding order: true
 batch compiles one source and shares compiler ownership: true
 batch artifact uses the trimmed common prefix: true
 batch metadata preserves routine order: true
 batch source preserves procedure order: true
+a cold compile is counted and timed: true
+a warm repeat calls no compiler: true
+and is counted as reuse: true
+and answers the programs of the first compile: true
+a partial hit compiles its misses as a part, although they are one group: true
+and reuses the rest: true
+its log header counts both: true
+other options compile afresh: true
+an extra key part compiles afresh: true
+and the same one does not: true
+kernels whose standalone sources take different options compile apart: true
+a disabled cache compiles the whole batch every time: true
+under the compile lock where the conventions say so: true
+and outside it where they do not: true
+a compile its backend calls not cacheable is one of these: true
+none of them asks for key material: true
+a cached compile holds the lock whatever the uncached rule: true
+names without a common prefix take the conventions' name: true
 compiler failure crosses the driver without replacing its identity: true
+a failure that names a routine is attributed to it: true
+but at link it is the backend's to attribute: true
+a diagnosis replaces the exception before attribution: true
+a concurrent program's failure is attributed too: true
+concurrent programs are parts, each kernel with its own: true
+and are counted and timed: true
+a compile at link is counted and not timed: true
+an assembled source has its conditional includes, and takes none again: true
 failure context appends the exact effective option vector: true

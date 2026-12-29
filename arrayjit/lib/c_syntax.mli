@@ -326,8 +326,7 @@ type 'kparams rendered_batch = {
 (** A batch rendered but not compiled ({!Compile_driver.render_batch}): per-kernel entries, and
     source assemblers over kernel indices. *)
 
-(** Renders and compiles routines for a backend, attributing name-caused compile failures to the
-    name. *)
+(** Renders a backend's batches. {!Batch_compile} compiles them. *)
 module Compile_driver
     (_ : functor
       (_ : sig
@@ -360,31 +359,4 @@ module Compile_driver
     unit ->
     (string * Backend_intf.kparam_source) list rendered
   (** Render a batch with one syntax instance over all of it, without compiling. *)
-
-  val compile :
-    name:string ->
-    'a Indexing.bindings ->
-    Low_level.sealed_routine ->
-    includes:string ->
-    builtins:(string * string * string list) list ->
-    ?conditional_includes:(string * string) list ->
-    ?compiles_source:bool ->
-    compile_source:(name:string -> string -> 'b) ->
-    unit ->
-    'b * (string * Backend_intf.kparam_source) list * string * Low_level.launch_dims
-  (** Render one routine into a source and compile it, attributing name-caused failures to the name:
-      the compile's result, its parameters, emitted name and launch geometry. *)
-
-  val compile_batch :
-    names:string array ->
-    'a Indexing.bindings ->
-    Low_level.sealed_routine array ->
-    includes:string ->
-    builtins:(string * string * string list) list ->
-    ?conditional_includes:(string * string) list ->
-    ?compiles_source:bool ->
-    compile_source:(name:string -> string -> 'b) ->
-    unit ->
-    'b * ((string * Backend_intf.kparam_source) list * string * Low_level.launch_dims) array
-  (** {!val-compile} for a batch, rendered into one source named by the routines' common prefix. *)
 end

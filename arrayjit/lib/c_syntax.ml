@@ -7741,11 +7741,8 @@ type 'kparams rendered_batch = {
   key_text : int -> string;
 }
 
-(** One driver owns naming, binding order, emission order and batch source assembly. The compiler
-    callback retains ownership of its artifacts and libraries; its return value is shared by every
-    batch member, and its exceptions cross this boundary unchanged -- except one whose compiler
-    report points at a routine's declaration, which is re-raised as the routine NAME's failure
-    ({!attribute_routine_name_failure}, gh-ocannl-707). *)
+(** Renders a backend's batches: one rendering owns naming, binding order, emission order and source
+    assembly. {!Batch_compile} compiles what it answers. *)
 module Compile_driver
     (Config : functor
       (Input : sig
@@ -7782,8 +7779,8 @@ struct
   }
 
   (** Renders a batch without compiling it: the kernels are rendered by one syntax instance over the
-      whole batch, exactly as {!compile_batch} renders them, so a kernel's text is the same
-      whichever subset of the batch is later assembled into a translation unit. *)
+      whole batch, so a kernel's text is the same whichever subset of the batch is later assembled
+      into a translation unit. *)
   let render_batch ~names bindings lowereds ~includes ~builtins ?(conditional_includes = []) () =
     let module Syntax = C_syntax (Config (struct
       let procs = Array.map lowereds ~f:(fun l -> l.Low_level.llc)
@@ -7889,61 +7886,4 @@ struct
       | None -> canonical ~bound:[] full
     in
     { entries = Array.map rendered ~f:fst; assemble; assemble_units; attribute; key_text }
-
-  (* Render kernels into one source and compile it, attributing name-caused failures to the name.
-     [compiles_source]: whether [compile_source] runs the vendor compiler, timed as the compile's
-     [device_s] ({!Compile_cost}); false for a backend that only retains the source and compiles it
-     at link (Metal), where the link's time carries it. *)
-  let drive ~batch ~names bindings lowereds ~includes ~builtins ?(conditional_includes = [])
-      ?(compiles_source = true) ~compile_source () =
-    let module Syntax = C_syntax (Config (struct
-      let procs = Array.map lowereds ~f:(fun l -> l.Low_level.llc)
-    end))
-    in
-    let given_names = names in
-    let names = Array.map names ~f:Syntax.kernel_ident in
-    let idx_params = Indexing.bound_symbols bindings in
-    let entries =
-      Array.map2_exn names lowereds ~f:(fun name lowered ->
-          let kparams, doc, launch = Syntax.compile_proc ~name idx_params lowered in
-          ((kparams, name, launch), doc))
-    in
-    let proc_doc = PPrint.separate PPrint.hardline (List.map (Array.to_list entries) ~f:snd) in
-    let source =
-      Syntax.filter_and_prepend_builtins ~conditional_includes ~routine_names:(Array.to_list names)
-        ~includes ~builtins ~proc_doc ()
-    in
-    let name =
-      if batch then String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list names))
-      else names.(0)
-    in
-    (* Before the call: a failed compile was still given these kernels. A backend that only retains
-       the source counts them where its compiler runs (Metal's link). *)
-    Compile_cost.record_kernels ~rendered:(Array.length names)
-      ~compiled:(if compiles_source then Array.length names else 0);
-    let result =
-      try
-        if compiles_source then Compile_cost.time_device (fun () -> compile_source ~name source)
-        else compile_source ~name source
-      with exn ->
-        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        attribute_routine_name_failure
-          ~routine_names:(Array.to_list (Array.zip_exn names given_names))
-          exn backtrace
-    in
-    (result, Array.map entries ~f:fst)
-
-  let compile ~name bindings lowered ~includes ~builtins ?conditional_includes ?compiles_source
-      ~compile_source () =
-    let result, entries =
-      drive ~batch:false ~names:[| name |] bindings [| lowered |] ~includes ~builtins
-        ?conditional_includes ?compiles_source ~compile_source ()
-    in
-    let kparams, name, launch = entries.(0) in
-    (result, kparams, name, launch)
-
-  let compile_batch ~names bindings lowereds ~includes ~builtins ?conditional_includes
-      ?compiles_source ~compile_source () =
-    drive ~batch:true ~names bindings lowereds ~includes ~builtins ?conditional_includes
-      ?compiles_source ~compile_source ()
 end
