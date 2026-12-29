@@ -153,6 +153,7 @@ test/operations/canonical_render.ml [renders generated text in memory; run by @t
 test/operations/cc_kernel_outline.ml [reads after the Main logic banner, exempted; run by @test/operations/runtest-cc_kernel_outline; also pins text this scan cannot name: computed fragment]
     "ARRAYJIT_KERNEL_PART void "
 test/operations/cc_march_census.ml [run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host; also pins text this scan cannot name: untraced callback, forwarded parameter, opaque aggregate component, unvalidated haystack]
+test/operations/cc_pool_chunk_bounds.ml [renders generated text in memory; run by @test/operations/runtest-cc_pool_chunk_bounds]
 test/operations/cc_trig_reduction.ml [run by @test/operations/runtest-cc_trig_reduction]
     "cos("
     "cosf("
@@ -746,6 +747,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-cc_march_census-w64_native_host
 @test/operations/runtest-cc_march_census-w64_wide_foreign
 @test/operations/runtest-cc_march_census-w64_wide_host
+@test/operations/runtest-cc_pool_chunk_bounds
 @test/operations/runtest-cc_trig_reduction
 @test/operations/runtest-checked_range_folds
 @test/operations/runtest-child_map_boundaries
@@ -980,6 +982,7 @@ test/operations/cc_grid_config_refusal.ml [through Ll_test.link; run by @test/op
 test/operations/cc_half_excess_precision.ml [through Ll_test.execute; run by @test/operations/runtest-cc_half_excess_precision]
 test/operations/cc_kernel_outline.ml [through Ll_test.execute; run by @test/operations/runtest-cc_kernel_outline]
 test/operations/cc_march_census.ml [through Ll_test.link; run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host]
+test/operations/cc_pool_chunk_bounds.ml [through Ll_test.execute_then; run by @test/operations/runtest-cc_pool_chunk_bounds]
 test/operations/cc_trig_reduction.ml [through Ll_test.execute; run by @test/operations/runtest-cc_trig_reduction]
 test/operations/cc_workgroup_shared_staging.ml [as-written lowering; through Ll_test.link_outcome; run by @test/operations/runtest-cc_workgroup_shared_staging]
 test/operations/checked_range_folds.ml [through Ll_test.execute; run by @test/operations/runtest-checked_range_folds]
@@ -1181,6 +1184,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-cc_march_census-w64_native_host
 @test/operations/runtest-cc_march_census-w64_wide_foreign
 @test/operations/runtest-cc_march_census-w64_wide_host
+@test/operations/runtest-cc_pool_chunk_bounds
 @test/operations/runtest-cc_trig_reduction
 @test/operations/runtest-cc_workgroup_shared_staging
 @test/operations/runtest-checked_range_folds

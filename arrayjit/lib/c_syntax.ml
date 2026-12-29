@@ -4573,6 +4573,26 @@ module C_syntax (Raw : C_syntax_config) = struct
        the process-global native pool ([dispatch_apply] / OpenMP); [Workgroup] loops and nested
        [Grid] loops stay serial inside a chunk. Eligibility (including [from_ = 0]) was established
        by [collect_parallel_grid]. *)
+    (* The extent is the exclusive bound the chunks compare their index with, so it too must fit the
+       index type. No node has to be this wide: [Schedule.Coalesce] merges the loops of two nodes. *)
+    let widest =
+      if Utils.settings.large_models then Int.max_value else Int.of_int32_exn Int32.max_value
+    in
+    if to_ >= widest then
+      raise
+        (Schedule_outcome.Cause_at
+           ( Schedule_outcome.Backend_codegen,
+             Schedule_outcome.Unsupported
+               {
+                 feature = "pool_grid_extent";
+                 detail =
+                   Printf.sprintf
+                     "C_syntax.compile_proc: the extent of the pool-parallel Grid loop %s (last \
+                      index %d) exceeds the loop index type's largest value %d%s"
+                     (symbol_ident i) to_ widest
+                     (if Utils.settings.large_models then ""
+                      else "; set large_models=true to use 64-bit indices");
+               } ));
     let extent = to_ + 1 in
     let target = min B.parallel_grid_chunks extent in
     (* Both divisors and the extent are positive. Even an exact [max_int] can be chunked. *)
@@ -4588,10 +4608,13 @@ module C_syntax (Raw : C_syntax_config) = struct
         and lo = derived_name lo_d ident
         and hi = derived_name hi_d ident in
         let decls =
-          string (Printf.sprintf "const %s%s = (%s)(%s * %d);" it lo (String.strip it) chunk grain)
+          (* Both pools share this text, whatever type they give the chunk number. The product is an
+             index of the loop, so it fits the index type; [lo + grain] can pass the largest one in
+             the last chunk, hence the comparison by subtraction (gh-ocannl-3157). *)
+          string (Printf.sprintf "const %s%s = (%s)%s * %d;" it lo (String.strip it) chunk grain)
           ^^ hardline
           ^^ string
-               (Printf.sprintf "const %s%s = %s + %d <= %d ? %s + %d : %d;" it hi lo grain extent lo
+               (Printf.sprintf "const %s%s = %d - %s > %d ? %s + %d : %d;" it hi extent lo grain lo
                   grain extent)
         in
         (* Locals privatized to this loop's symbol (see [parallel_grid_safe]): block-scope arrays

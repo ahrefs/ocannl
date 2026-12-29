@@ -63,9 +63,9 @@
    shared dimensions are now read-only once forced ([Indexing.Dims.t], gh-ocannl-3026), alongside
    sealed placements and immutable lowered indices. Two retirement conditions remain unmet:
    [C_syntax] does not consume an isolated [Schedule.Validated.t] carrying [cc]'s
-   [collect_parallel_grid] decision, and ten [Backend_codegen] [Illegal_schedule | Unsupported]
+   [collect_parallel_grid] decision, and eleven [Backend_codegen] [Illegal_schedule | Unsupported]
    sites remain across [arrayjit/lib/] (nine in [C_syntax.raise_legality_violation] plus
-   [Low_level.validate_parallel_classified]). *)
+   [C_syntax.parallel_grid_loop] and [Low_level.validate_parallel_classified]). *)
 
 open Base
 open Stdio
