@@ -12,7 +12,10 @@
 #              again before its cells).
 #   BACKEND    cuda | hip, pinned on every command line.
 #   OUT        results directory, created, and refused unless empty: OUT/driver.log is everything
-#              this script prints, OUT/<fixture>/ that fixture's bin_cells.py run (report.md,
+#              this script prints after the box gate (complete when it returns, on an interrupt
+#              too, and replayed to stdout only then: benchmarks/driver-log.sh; `tail -f` it
+#              meanwhile),
+#              OUT/<fixture>/ that fixture's bin_cells.py run (report.md,
 #              cells.jsonl, manifest.json, cells/<NNN>-<gate>/ with each cell's stdout -- the
 #              runner's result line -- and stderr, the census line included), and OUT/summary.txt
 #              one line per cell: fixture, gate, pass, median step ms, the seeded-plan derivation
@@ -67,12 +70,14 @@ if [[ -e "$out" ]] && [[ -n "$(ls -A "$out" 2>/dev/null)" ]]; then
 fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
-exec > >(tee -a "$out/driver.log") 2>&1
+. "$root/benchmarks/driver-log.sh"
+driver_log "$out/driver.log"
+bench_launch=driver_relay
 
 cd "$root"
 echo "gh1253_flip_cells: revision $(git rev-parse HEAD) backend $backend host $(hostname) at $(date -u +%FT%TZ)"
 git status --porcelain --untracked-files=no | sed 's/^/  dirty: /'
-dune build benchmarks/runners/ocannl/bench_gpt.exe
+driver_relay dune build benchmarks/runners/ocannl/bench_gpt.exe
 gpt=$root/_build/default/benchmarks/runners/ocannl/bench_gpt.exe
 
 failed=0

@@ -10,8 +10,10 @@
 #   BACKEND  cuda | hip, or metal with RANK_ONLY=1 -- pinned on every command line; no ambient
 #            OCANNL_*, BENCH_* or OpenMP variable or config file reaches a cell (see below).
 #   OUT      results directory, created, and refused unless empty: OUT/driver.log records what this
-#            script prints, each cell writes OUT/<cell>.out and OUT/<cell>.err, and runs from
-#            OUT/<cell>/, which keeps its cell.json record.
+#            script prints (complete when it returns, on an interrupt too, and replayed to stdout
+#            only then: benchmarks/driver-log.sh; `tail -f` it meanwhile), each cell writes
+#            OUT/<cell>.out and OUT/<cell>.err, and runs from OUT/<cell>/, which keeps its
+#            cell.json record.
 #   CAP      wall cap in seconds per cell (default 900); a capped cell counts as failed.
 #
 # Cells, all on explicitly initialized standalone inputs (host arrays built in the runner: no
@@ -340,7 +342,8 @@ if [[ -e "$out" ]] && [[ -n "$(ls -A "$out" 2>/dev/null)" ]]; then
 fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd) # absolute: the cells run from the checkout's root
-exec > >(tee -a "$out/driver.log") 2>&1
+. "$root/benchmarks/driver-log.sh"
+driver_log "$out/driver.log"
 
 # No ambient configuration reaches a cell: the shared runner drops every OCANNL_* variable and pins
 # no config file, so each cell runs the defaults plus exactly the flags written below (an inherited
@@ -350,18 +353,19 @@ pick_env=()
 if [[ -n "${BENCH_PICK:-}" ]]; then pick_env=("BENCH_PICK=$BENCH_PICK"); fi
 
 . "$root/benchmarks/launcher-identity.sh"
+bench_launch=driver_relay
 cd "$root"
 echo "gh1253_cells: revision $(git rev-parse HEAD) backend $backend host $(hostname) at $(date -u +%FT%TZ)"
 git status --porcelain --untracked-files=no | sed 's/^/  dirty: /'
 
 if [[ $compare_gate == 1 ]]; then
-  dune build -j 4 benchmarks/runners/ocannl/bench_rank_site.exe
+  driver_relay dune build -j 4 benchmarks/runners/ocannl/bench_rank_site.exe
 elif [[ -n "$rows_dir" ]]; then
   echo "   EXPLAIN_ONLY: the shipped and ceilings listings joined to the rows in $rows_dir"
   if [[ -s "$rows_dir/driver.log" ]]; then sed -n '1s/^/   rows from: /p' "$rows_dir/driver.log"; fi
-  dune build benchmarks/runners/ocannl/bench_rank_site.exe
+  driver_relay dune build benchmarks/runners/ocannl/bench_rank_site.exe
 else
-  dune build tools/calibrate_bandwidth.exe tools/calibrate_cache_capacity.exe \
+  driver_relay dune build tools/calibrate_bandwidth.exe tools/calibrate_cache_capacity.exe \
     tools/calibrate_issue_rate.exe benchmarks/runners/ocannl/bench_wgrad.exe \
     benchmarks/runners/ocannl/bench_rank_site.exe
 fi
