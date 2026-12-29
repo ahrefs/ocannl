@@ -55,15 +55,15 @@
   hip_backend_stub_check
   arrayjit.ir))
 
-; arrayjit/test: test_hip_driver_init_deadline, with the claims module its executable carries.
+; test/operations: test_hip_driver_init_deadline, with the claims module its executable carries.
 
 (copy_files#
- (files ../../test/hip_driver_init_deadline_claims.ml))
+ (files ../../../test/operations/hip_driver_init_deadline_claims.ml))
 
 (rule
  (action
   (copy#
-   ../../test/test_hip_driver_init_deadline.real.ml
+   ../../../test/operations/test_hip_driver_init_deadline.real.ml
    test_hip_driver_init_deadline.ml)))
 
 (library

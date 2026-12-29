@@ -962,9 +962,7 @@ Ucd_pass_used_test_support.Harness.optimize_and_execute [through Ll_test.optimiz
 Ucd_pass_used_test_support.Harness.run [through Ll_test.run]
 Ucd_pass_used_test_support.Harness.run_routine [through Ll_test.run_routine]
 
-roots scanned: arrayjit/test, test
-arrayjit/test/test_cc_emulated_half.ml [as-written lowering; run by @arrayjit/test/runtest-test_cc_emulated_half]
-arrayjit/test/test_context_test_census.ml [as-written lowering; run by @arrayjit/test/runtest-test_context_test_census]
+roots scanned: test
 test/einsum/scratch_proposal_helpers.ml [through Ll_test.execute; through Ll_test.execute_then; run by @test/einsum/runtest-scratch_proposal_helpers]
 test/operations/accum_max_one_extent.ml [through Ll_test.execute; run by @test/operations/runtest-accum_max_one_extent]
 test/operations/accum_width.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-accum_width]
@@ -1122,6 +1120,8 @@ test/operations/stored_template_elision.ml [through Ll_test.execute; through Ll_
 test/operations/sub_reduction_localization.ml [as-written lowering; run by @test/operations/runtest-sub_reduction_localization]
 test/operations/symbolic_extent_backward.ml [through Ll_test.execute; run by @test/operations/runtest-symbolic_extent_backward]
 test/operations/symbolic_extent_contract.ml [through Ll_test.link; run by @test/operations/runtest-symbolic_extent_contract]
+test/operations/test_cc_emulated_half.ml [as-written lowering; run by @test/operations/runtest-test_cc_emulated_half]
+test/operations/test_context_test_census.ml [as-written lowering; run by @test/operations/runtest-test_context_test_census]
 test/operations/thread_private_gate.ml [through Ll_test.link_finalized; run by @test/operations/runtest-thread_private_gate, @test/operations/runtest-thread_private_gate-outlined]
 test/operations/tile_bf16_row_groups.ml [through Ll_test.execute; run by @test/operations/runtest-tile_bf16_row_groups]
 test/operations/unary_math_special_values.ml [through Ll_test.execute; run by @test/operations/runtest-unary_math_special_values, @test/operations/runtest-unary_math_special_values-reproducible]
@@ -1150,8 +1150,6 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 # For example, @test/operations/runtest-micrograd_demo_logging is required by those earlier
 # sections but is absent from this kernel-execution list.
 # Hand-run manual-* aliases (deliberate GPU-stall tests, gh-ocannl-2895) are omitted.
-@arrayjit/test/runtest-test_cc_emulated_half
-@arrayjit/test/runtest-test_context_test_census
 @test/einsum/runtest-scratch_proposal_helpers
 @test/operations/runtest-accum_max_one_extent
 @test/operations/runtest-accum_width
@@ -1336,6 +1334,8 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-sub_reduction_localization
 @test/operations/runtest-symbolic_extent_backward
 @test/operations/runtest-symbolic_extent_contract
+@test/operations/runtest-test_cc_emulated_half
+@test/operations/runtest-test_context_test_census
 @test/operations/runtest-thread_private_gate
 @test/operations/runtest-thread_private_gate-outlined
 @test/operations/runtest-tile_bf16_row_groups
@@ -1426,10 +1426,8 @@ Library.on_device [metal]
 support values reaching them, derived from the sources:
 
 roots scanned: arrayjit/test, test
-arrayjit/test/test_cc_emulated_half.ml [calls cc's compiler; run by @arrayjit/test/runtest-test_cc_emulated_half]
 arrayjit/test/test_cuda_classify_failure.real.ml [calls cuda's compiler; run by @arrayjit/test/runtest-test_cuda_classify_failure]
 arrayjit/test/test_hip_compile_failure_options.real.ml [calls hip's compiler; run by @arrayjit/test/runtest-test_hip_compile_failure_options]
-arrayjit/test/test_hip_driver_init_deadline.real.ml [calls hip's compiler; run by @arrayjit/test/runtest-test_hip_driver_init_deadline]
 arrayjit/test/test_shared_builtins.ml [calls cc's compiler; run by @arrayjit/test/runtest-test_shared_builtins]
 test/operations/branchless_select.ml [calls cc's compiler; run by @test/operations/runtest-branchless_select, @test/operations/runtest-branchless_select-no_hip_fast_math, @test/operations/runtest-branchless_select-outlined]
 test/operations/bridge_arm_coverage.ml [calls cc's compiler; run by @test/operations/runtest-bridge_arm_coverage]
@@ -1445,10 +1443,11 @@ test/operations/metal_builtins_emulation.ml [calls cc's compiler; run by @test/o
 test/operations/runtime_power_fast_math_emulation.ml [calls cc's compiler; run by @test/operations/runtest-runtime_power_fast_math_emulation]
 test/operations/schedule_cache_device.ml [calls cc's compiler; run by @test/operations/runtest-schedule_cache_device, @test/operations/runtest-schedule_cache_device-no_identity]
 test/operations/schedule_pad.ml [calls cc's compiler; run by @test/operations/runtest-schedule_pad, @test/operations/runtest-schedule_pad-contract_off]
+test/operations/test_cc_emulated_half.ml [calls cc's compiler; run by @test/operations/runtest-test_cc_emulated_half]
+test/operations/test_hip_driver_init_deadline.real.ml [calls hip's compiler; run by @test/operations/runtest-test_hip_driver_init_deadline]
 
 == of those, the aliases by the backend whose compiler they call ==
 cc:
-  @arrayjit/test/runtest-test_cc_emulated_half
   @arrayjit/test/runtest-test_shared_builtins
   @test/operations/runtest-branchless_select
   @test/operations/runtest-branchless_select-no_hip_fast_math
@@ -1479,13 +1478,14 @@ cc:
   @test/operations/runtest-schedule_cache_device-no_identity
   @test/operations/runtest-schedule_pad
   @test/operations/runtest-schedule_pad-contract_off
+  @test/operations/runtest-test_cc_emulated_half
 cuda:
   @arrayjit/test/runtest-test_cuda_classify_failure
   @test/operations/runtest-cuda_launch_reservation
   @test/operations/runtest-cuda_wmma_floor
 hip:
   @arrayjit/test/runtest-test_hip_compile_failure_options
-  @arrayjit/test/runtest-test_hip_driver_init_deadline
+  @test/operations/runtest-test_hip_driver_init_deadline
 metal:
   (none)
 

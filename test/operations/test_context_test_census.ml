@@ -1,5 +1,5 @@
-(* ahrefs/ocannl#2893: census-balance claims for [Context_test], the package-safe helper beside
-   [arrayjit.ll_builders] that [arrayjit/test/] tests link without [ocannl]. *)
+(* ahrefs/ocannl#2893: census-balance claims for [Context_test], the helper tests link without
+   [ocannl]. *)
 
 open Base
 open Verdict.Claims

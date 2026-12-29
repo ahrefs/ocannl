@@ -8077,7 +8077,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   guarded discovery; `Utils.driver_init_test_stall` stalls there, and the same test's
   two-domain fixture pins concurrent cold `timing_identity` and `align_timing_queue` discovery
   under the watchdog with one `hip_get_device_properties` read
-  (`arrayjit/test/test_hip_driver_init_deadline`, a HIP leg only, gh-ocannl-2561).
+  (`test/operations/test_hip_driver_init_deadline`, a HIP leg only, gh-ocannl-2561).
 - **Revisit a per-action bound from the traces, through `tools/action-durations.sh`**: it reads a
   dune trace (`_build/trace.csexp` by default). A `tools/test-run.sh run` writes its
   batch's trace into the run directory. The reader

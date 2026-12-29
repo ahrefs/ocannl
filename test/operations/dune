@@ -304,6 +304,7 @@
   (alias runtest-schedule_cache_regime_race)
   (alias runtest-session_growth)
   (alias runtest-set_values_pool_coalescing)
+  (alias runtest-test_context_test_census)
   (alias runtest-wrapper_release_paths)))
 
 ; gh-ocannl-2177: env_var_deps derives the logging members from their actions, configs and own
@@ -413,6 +414,7 @@
   (alias runtest-sketch_family_tree)
   (alias runtest-stored_template_elision)
   (alias runtest-sub_reduction_localization)
+  (alias runtest-test_cc_emulated_half)
   (alias runtest-tf32_fissioned_epilogue)
   (alias runtest-tile_mma_forced_decline)
   (alias runtest-tile_mma_narrow)
@@ -609,6 +611,7 @@
   (alias runtest-sweep_owner_scan_refusal_control)
   (alias runtest-sweep_remote)
   (alias runtest-tensorized_census_ratchet)
+  (alias runtest-test_cc_emulated_half)
   (alias runtest-test_config_consistency)
   (alias runtest-test_config_consistency_drifted)
   (alias runtest-test_log_stmt_format)
@@ -5826,7 +5829,7 @@
   ll_test
   arrayjit.utils
   arrayjit.context
-  arrayjit.context_test)
+  neural_nets_lib.context_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -11070,7 +11073,7 @@
   stdio
   arrayjit.ir
   arrayjit.context
-  arrayjit.context_test
+  neural_nets_lib.context_test
   arrayjit.verdict
   exact_sums
   ll_test
@@ -11422,7 +11425,7 @@
   unix
   fresh_process
   ll_test
-  arrayjit.context_test
+  neural_nets_lib.context_test
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
@@ -20291,6 +20294,21 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ (name test_backend_selection)
+ (package neural_nets_lib)
+ (modules test_backend_selection)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict))
+
+(test
  (name test_block_tensor)
  (package neural_nets_lib)
  (deps
@@ -20336,6 +20354,49 @@
   arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2868: execute emitted cc kernels compiled with -U__FLT16_MAX__ so HAS_NATIVE_FLOAT16 is
+; 0 and HALF_T is uint16_t. cc_backend_compiler_command and cc_backend_probe_cache are
+; process-lifetime settings, so the dune rule passes them on the command line.
+
+(executable
+ (name test_cc_emulated_half)
+ (modules test_cc_emulated_half)
+ (libraries
+  arrayjit.context
+  neural_nets_lib.context_test
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.verdict
+  base
+  stdio))
+
+(rule
+ ; ocannl-backend: cc -- drives Context.cpu () under -U__FLT16_MAX__ to execute emitted cc kernels
+ ; on the emulated uint16_t half path.
+ (target test_cc_emulated_half.actual)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{dep:test_cc_emulated_half.exe}
+    --ocannl_backend=cc
+    --ocannl_fp_contract=false
+    --ocannl_cc_backend_fp_contract=off
+    --ocannl_cc_fp16_arithmetic=auto
+    --ocannl_cc_backend_probe_cache=false
+    "--ocannl_cc_backend_compiler_command=%{ocaml-config:c_compiler} -U__FLT16_MAX__"))))
+
+(rule
+ (alias runtest-test_cc_emulated_half)
+ (package neural_nets_lib)
+ (action
+  (diff test_cc_emulated_half.expected test_cc_emulated_half.actual)))
 
 (test
  (name test_compose_logic)
@@ -20473,6 +20534,23 @@
    test_config_consistency_drifted.actual)))
 
 (test
+ ; ocannl-lifecycle: test_context_test_census -- pins context census balance for neural_nets_lib.context_test.
+ (name test_context_test_census)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules test_context_test_census)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.ll_builders
+  neural_nets_lib.context_test
+  arrayjit.verdict))
+
+(test
  ; ocannl-backend: none -- parses fabricated topology strings and decides pool uniformity on them.
  ; It IS ambient-sensitive, to OCANNL_TOOL_TEST_RESTRICT_MASK, which it declares below.
  (name test_cpu_topology)
@@ -20608,6 +20686,38 @@
  (libraries base ocannl stdio arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-1446 / gh-ocannl-2561: HIP's driver initialization (forced by a direct
+; Impl.hip_to_code call) and concurrent cold metadata discovery (timing_identity vs
+; align_timing_queue) under the device-init deadline. The test re-runs its own executable as the
+; child it observes.
+
+(test
+ (name test_hip_driver_init_deadline)
+ (package neural_nets_lib)
+ (modules test_hip_driver_init_deadline hip_driver_init_deadline_claims)
+ (deps
+  ocannl_config
+  test_hip_driver_init_deadline.expected
+  (env_var OCANNL_BACKEND))
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.utils
+  arrayjit.verdict
+  (select
+   test_hip_driver_init_deadline.ml
+   from
+   (hipjit.hip
+    hipjit.hiprtc
+    arrayjit.hip_backend
+    arrayjit.ir
+    arrayjit.context
+    ctypes.foreign
+    ->
+    test_hip_driver_init_deadline.real.ml)
+   (-> test_hip_driver_init_deadline.missing.ml))))
 
 (test
  (name test_ident_blacklist)
