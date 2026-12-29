@@ -1013,7 +1013,7 @@ run_capped() {
 # the lock inside it too, so a retry -- after a cancellation, notably -- can
 # start in the same second and overwrite the artifacts of the run it is
 # retrying, leaving two invocations' history rows behind one invocation's
-# evidence. So the stamp is advanced until it names nothing that exists yet.
+# evidence. So the stamp is advanced past every one that exists.
 # Advanced rather than made unique with a pid or subsecond suffix: the stamp is
 # the run's identity in the history's `when` column as well, where consumers
 # read it as a UTC timestamp, so it has to stay exactly this format.
@@ -1022,28 +1022,45 @@ run_capped() {
 # as the files now that the record derives its units from them -- an invocation
 # killed after recording a remote unit's `skip` leaves a row and no file at all,
 # and a retry reusing that stamp would put the dead run's units in its record.
-stamp_taken() { # stamp -- does anything of a previous run already use it?
-  local candidate
-  [ -e "$STATE/runs/$1.json" ] && return 0
-  for candidate in "$LOGS/$1-"*; do
-    [ -e "$candidate" ] && return 0
-  done
-  awk -F '\t' -v s="$1" '$1 == s { found = 1; exit } END { exit !found }' "$HISTORY"
+existing_stamps() { # -- every stamp a previous run left, one a line
+  {
+    printf '%s\n' "$STATE/runs/"*.json "$LOGS/"*-*
+    awk -F '\t' '{ print $1 }' "$HISTORY"
+  } | sed -n 's|^.*/||; s/[-.].*//; /^[0-9]\{8\}T[0-9]\{6\}Z$/p'
 }
-# The clock is read ONCE and the advance counts from that reading, so the stamp
-# is the earliest free second at or after this run's start. Re-reading it per
-# step let a second that ticked mid-scan skip a free stamp (taking T+2 for a
-# taken T); a run starting inside T+1 then took T+1 -- a stamp OLDER than its
-# predecessor's -- and every reader that orders runs by stamp (the streak
-# checker's report sequence above all) saw the two in the wrong order.
+# Every reader that orders runs by stamp (the streak checker's report sequence
+# above all) takes stamp order for run order, so a free stamp is not enough: the
+# run takes the first second after the newest stamp there is. The clock is read
+# ONCE and the advance counts from that reading, so a second that ticks
+# meanwhile cannot skip one.
+# The advance stops STAMP_LEAD seconds ahead of the clock. A stamp that far ahead
+# or further comes from a clock that was wrong then or is wrong now; following it
+# would misdate this run, and refusing would lock the sweep out until the clock
+# caught up. Such a stamp is left out of the ordering, with a warning.
+STAMP_LEAD=600
 stamp_clock=$(date +%s) || die "cannot read the clock"
-stamp=$(utc_of "$stamp_clock") || die "cannot read the clock"
+stamp_now=$(utc_of "$stamp_clock") || die "cannot read the clock"
+stamp_limit=$(utc_of "$((stamp_clock + STAMP_LEAD))") || die "cannot read the clock"
+stamps=$(existing_stamps) || die "cannot read the run stamps under $STATE"
+stamp_newest=
+stamp_beyond=
+while IFS= read -r stamp; do
+  if [[ $stamp < $stamp_limit ]]; then
+    [[ $stamp > $stamp_newest ]] && stamp_newest=$stamp
+  else
+    [[ $stamp > $stamp_beyond ]] && stamp_beyond=$stamp
+  fi
+done <<<"$stamps"
+stamp=$stamp_now
 stamp_offset=0
-while stamp_taken "$stamp"; do
+while [[ ! $stamp > $stamp_newest ]] || grep -qxF "$stamp" <<<"$stamps"; do
   stamp_offset=$((stamp_offset + 1))
-  [ "$stamp_offset" -le 600 ] || die "no free run stamp near $stamp in $LOGS"
+  [ "$stamp_offset" -le "$STAMP_LEAD" ] ||
+    die "no free run stamp within $STAMP_LEAD s of this box's clock ($stamp_now): previous runs are stamped up to $stamp_beyond, so the clock was probably set back; check it, then run the sweep again"
   stamp=$(utc_of "$((stamp_clock + stamp_offset))") || die "cannot advance the run stamp"
 done
+[ -z "$stamp_beyond" ] ||
+  echo "sweep: WARNING -- a previous run is stamped $stamp_beyond, $STAMP_LEAD s or more ahead of this box's clock ($stamp_now): the clock was set back since, or was ahead then. This run is stamped $stamp and sorts before that one; check the clock, and if it is right, move that run's files and history rows out of $STATE" >&2
 # Resolve the ref to a commit ONCE, here, and pin every machine to that commit.
 # Letting each box resolve `origin/master` itself would have them testing
 # different commits whenever a merge lands mid-sweep, which is exactly the

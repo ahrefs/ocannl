@@ -2511,14 +2511,58 @@ esac
 EOF
 chmod +x "$clock_bin/date"
 clock_utc() { perl -MPOSIX -e 'print strftime("%Y%m%dT%H%M%SZ", gmtime($ARGV[0]))' "$1"; }
+# Run a sweep whose first clock reading is $clock_start again, whatever ran before.
+clock_sweep() {
+  : >"$clock_reads"
+  state=$clock_state PATH=$clock_bin:$PATH run_sweep_args --target stamp-probe \
+    >"$tmp/clock.out" 2>"$tmp/clock.err"
+}
+clock_takes() { # offset -- the next run's stamp is that many seconds past its clock reading
+  clock_sweep
+  [ "$(head -1 "$clock_reads")" = "$clock_start" ]
+  local record
+  record=$(sed -n 's/^run:  *//p' "$tmp/clock.out")
+  if [ "$(basename "$record" -run.tsv)" != "$(clock_utc "$((clock_start + $1))")" ]; then
+    printf 'sweep_harness: run stamp %s is not %s s past the clock %s\n' \
+      "$(basename "$record" -run.tsv)" "$1" "$(clock_utc "$clock_start")" >&2
+    exit 1
+  fi
+}
 : >"$clock_state/logs/$(clock_utc "$clock_start")-seed.log"
-saved_state=$state
-state=$clock_state
-clock_advance=$(PATH=$clock_bin:$PATH run_sweep_args --target stamp-probe)
-state=$saved_state
-[ "$(head -1 "$clock_reads")" = "$clock_start" ]
-clock_record=$(sed -n 's/^run:  *//p' <<<"$clock_advance")
-[ "$(basename "$clock_record" -run.tsv)" = "$(clock_utc "$((clock_start + 1))")" ]
+clock_takes 1
+
+# A free stamp OLDER than an existing one is not taken either: the clock was set
+# back a little, and the run must still sort after every run before it. Each kind
+# of evidence a run leaves counts, with free seconds below the seeded one.
+: >"$clock_state/logs/$(clock_utc "$((clock_start + 5))")-seed.log"
+clock_takes 6
+printf '{}\n' >"$clock_state/runs/$(clock_utc "$((clock_start + 10))").json"
+clock_takes 11
+printf '%s\tlocal\tcc\tdeadbee\tskip\t1\t<all>\t0\t-\tunknown\n' \
+  "$(clock_utc "$((clock_start + 15))")" >>"$clock_state/history.tsv"
+clock_takes 16
+absent '^sweep: WARNING -- a previous run is stamped' <"$tmp/clock.err"
+
+# A clock set back further than the bound neither locks the sweep out nor drags
+# its stamps along: the run keeps to its own clock and says why the order broke.
+clock_far=$(clock_utc "$((clock_start + 3600))")
+: >"$clock_state/logs/$clock_far-seed.log"
+clock_takes 17
+grep -qF "sweep: WARNING -- a previous run is stamped $clock_far, 600 s or more ahead of this box's clock ($(clock_utc "$clock_start"))" \
+  "$tmp/clock.err"
+unlink "$clock_state/logs/$clock_far-seed.log"
+
+# The bound itself: its last second is taken, and past it the run is refused with
+# the reason.
+: >"$clock_state/logs/$(clock_utc "$((clock_start + 599))")-seed.log"
+clock_takes 600
+set +e
+clock_sweep
+clock_refused_rc=$?
+set -e
+[ "$clock_refused_rc" -eq 2 ]
+grep -qF "sweep: no free run stamp within 600 s of this box's clock ($(clock_utc "$clock_start")): previous runs are stamped up to $(clock_utc "$((clock_start + 600))"), so the clock was probably set back" \
+  "$tmp/clock.err"
 
 # The collection reads the journal ACROSS boots. `journalctl -k` is the same
 # kernel match plus an implied `-b`, which truncates the answer at the current
