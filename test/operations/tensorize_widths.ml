@@ -52,3 +52,41 @@ let () =
             | Error (Ir.Schedule_outcome.Illegal_schedule { detail; _ }) ->
                 String.equal detail "Schedule.Tensorize: trip count exceeds the integer range"
             | _ -> false)))
+
+(* gh-ocannl-3168. The padded operand is read at [4 * o + k], so whether its slots lie in the tile
+   depends on the range of the enclosing loop [o]. At [o = 2^61] the product is [2^63], which wraps
+   to zero in OCaml's 63-bit integers and reads as inside the tile. *)
+let () =
+  let node = node_factory ~first_id:3168000 ~dims:[| 2; 3 |] () in
+  let a = node ~dims:[| 2; 8 |] "a" and b = node ~dims:[| 4; 3 |] "b" and d = node "d" in
+  let o = sym () and i = sym () and j = sym () and k = sym () and lane = sym () in
+  let cell = [| iter i; iter j |] in
+  let nest ?(coeff = 4) ?(offset = 0) upto =
+    let at = aff [ (coeff, o); (1, k) ] offset in
+    let update =
+      set d cell (add (get d cell) (mul (get a [| iter i; at |]) (get b [| iter k; iter j |])))
+    in
+    loop ~upto o (loop_n i 2 (loop_n j 3 (loop_n k 4 (if_idx (lt (embed k) (ic 1)) update))))
+  in
+  let opt = optimize ~materialized:[ a; b; d ] ~name:"tensorize_coverage" (nest 1) in
+  let apply llc =
+    let op = Sched.Tensorize { i; j; k; lane; simd_width = 8; tile = None } in
+    Sched.apply_classified [ op ] { opt with llc; zero_fringe = Set.of_list (module Tn) [ a; b ] }
+  in
+  let accepted llc =
+    match apply llc with
+    | Error _ -> false
+    | Ok opt -> count_stmt opt.LL.llc ~f:(function LL.Tile_mma _ -> true | _ -> false) = 1
+  in
+  let refused llc =
+    match apply llc with
+    | Error (Ir.Schedule_outcome.Illegal_schedule { detail; _ }) ->
+        String.is_suffix detail ~suffix:"as a plain covering iterator"
+    | _ -> false
+  in
+  p "affine padded read inside the tile is accepted" (accepted (nest 1));
+  p "descending affine padded read inside the tile is accepted"
+    (accepted (nest ~coeff:(-4) ~offset:4 1));
+  p "affine padded read under a dead loop is accepted" (accepted (nest (-1)));
+  p "affine padded read one block past the tile is refused" (refused (nest 2));
+  p "affine padded read whose range wraps into the tile is refused" (refused (nest (1 lsl 61)))
