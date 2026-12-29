@@ -999,6 +999,23 @@ let bits_escaped =
                             [Ir.Tnode.Label.of_list ["bits_escaped"];
                             (x.Tensor.value).Ir.Tnode.label]))
         x ((!%) ?label:None (Int64.succ (let open Int64 in n + n)))
+let bits_initializer_operand =
+  let open! TDSL.O in
+    fun ~n () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (NTDSL.add (TDSL.number ?label:None 1.0)
+                             ((!%) ?label:None (let open Int64 in n + n))))
+           "w") () in
+      let __ocannl_body x =
+        (+) ?label:(Some ["bits_initializer_operand"]) x w in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"bits_initializer_operand"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
 let number_int =
   let open! TDSL.O in
     fun ~n x ->
@@ -1030,6 +1047,7 @@ let () =
     ((bits_int ~n:4), 112.0);
     ((bits_float ~s:3.5), 107.0);
     ((bits_escaped ~n:8L), 117.0);
+    (((fun x -> bits_initializer_operand ~n:6L () x)), 113.0);
     ((number_int ~n:5), 124.0);
     ((number_float ~s:1.5), 101.75)]
     ~f:(fun (f, expected) -> Float.equal (value f) expected)

@@ -30,6 +30,36 @@ let constant_param_value = function
       Some [%expr Stdlib.Float.of_int [%e int_val]]
   | _ -> None
 
+(* Refuses each [!% e] that an initializer returns: [bits] is a [Tensor.t], never the
+   [Tensor.op_fun] an initializer must be, and [param] has no constant fill of raw bits as it has of
+   a float. An operand of the result ([source + !% e]) is a tensor, and stays. The body of a
+   function is no result: one of [Tensor.op_fun]'s type may return the bits. A constrained result is
+   left to OCaml, which reports it against the user's own type. *)
+let rec refuse_bits_initializer ~decl e =
+  let refuse = refuse_bits_initializer ~decl in
+  let refuse_cases = List.map ~f:(fun case -> { case with pc_rhs = refuse case.pc_rhs }) in
+  let desc =
+    match e.pexp_desc with
+    | Pexp_apply ([%expr ( !% )], [ (Nolabel, _) ]) ->
+        (Ast_builder.Default.pexp_extension ~loc:e.pexp_loc
+        @@ Location.error_extensionf ~loc:e.pexp_loc
+             "ppx_ocannl %%op: !%% embeds raw bits as a tensor and cannot initialize the inline \
+              declaration { %s }. Embed a number with !. (a float) or !.. (an integer)"
+             decl)
+          .pexp_desc
+    | Pexp_let (recflag, bindings, body) -> Pexp_let (recflag, bindings, refuse body)
+    | Pexp_letmodule (name, module_expr, body) -> Pexp_letmodule (name, module_expr, refuse body)
+    | Pexp_letexception (constructor, body) -> Pexp_letexception (constructor, refuse body)
+    | Pexp_open (decl, body) -> Pexp_open (decl, refuse body)
+    | Pexp_sequence (first, body) -> Pexp_sequence (first, refuse body)
+    | Pexp_ifthenelse (cond, then_, else_) ->
+        Pexp_ifthenelse (cond, refuse then_, Option.map else_ ~f:refuse)
+    | Pexp_match (scrutinee, cases) -> Pexp_match (scrutinee, refuse_cases cases)
+    | Pexp_try (body, cases) -> Pexp_try (refuse body, refuse_cases cases)
+    | desc -> desc
+  in
+  { e with pexp_desc = desc }
+
 let make_p ~dsl_name ~opt_label ~late ~loc ?is_primitive ?value ?values ?param_init ~extra_args name
     =
   let guard = guard_late ~late ~decl:name.txt in
@@ -430,20 +460,10 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
               when String.equal val_ident tensor_name ->
                 (no_vbs, None)
             | { pexp_desc = Pexp_extension ({ txt = "oc"; _ }, _); _ } -> (no_vbs, Some first_value)
-            | [%expr !%[%e? _]] ->
-                (* [bits] is a [Tensor.t], never the [Tensor.op_fun] an initializer must be, and
-                   [param] has no constant fill of raw bits as it has of a float. *)
-                ( no_vbs,
-                  Some
-                    (Ast_builder.Default.pexp_extension ~loc:first_value.pexp_loc
-                    @@ Location.error_extensionf ~loc:first_value.pexp_loc
-                         "ppx_ocannl %%op: !%% embeds raw bits as a tensor and cannot initialize \
-                          the inline declaration { %s }. Embed a number with !. (a float) or !.. \
-                          (an integer)"
-                         tensor_name) )
             | _ ->
                 (* An initializer is no schemed application, and [make_p] reads its applied function
                    to qualify it: not wrapped. *)
+                let first_value = refuse_bits_initializer ~decl:tensor_name first_value in
                 let source =
                   qualify_primitive_application ~target:`Initializer ~is_primitive:is_op_primitive
                     first_value

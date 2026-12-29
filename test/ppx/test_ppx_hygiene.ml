@@ -391,6 +391,9 @@ let%op bits_nativeint ~n x = x + !%(Int64.of_nativeint Nativeint.(n - 3n))
 let%op bits_int ~n x = x + !%(Int64.of_int Int.(n * 3))
 let%op bits_float ~s x = x + !%(Int64.of_float Float.(s / 0.5))
 let%op bits_escaped ~n x = x + !%(Int64.succ [%oc Int64.(n + n)])
+
+(* The bits are an operand of the initializer's result here, which stays valid. *)
+let%op bits_initializer_operand ~n () x = x + { w = 1.0 + !%Int64.(n + n) }
 let%op number_int ~n x = x + !..Int.((n * n) - 1)
 let%op number_float ~s x = x + !.Float.((s * s) - 0.5)
 
@@ -411,6 +414,7 @@ let () =
       (bits_int ~n:4, 112.0);
       (bits_float ~s:3.5, 107.0);
       (bits_escaped ~n:8L, 117.0);
+      ((fun x -> bits_initializer_operand ~n:6L () x), 113.0);
       (number_int ~n:5, 124.0);
       (number_float ~s:1.5, 101.75);
     ]

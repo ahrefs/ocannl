@@ -117,8 +117,9 @@ files.
   through `Ppx_op_late.guard_late` like `param_init` and the extra fields (`late_number` in
   `test_param_errors`). Pinned by `test_initializer_heads` and `op_initializer_heads` (cc values).
 - `!% e` (gh-ocannl-3172) keeps its `int64` operand as OCaml, with its `[%oc ...]` escapes stripped,
-  and still passes the result's label; `test_ppx_hygiene` checks the values. As an initializer it is
-  refused (`test_param_errors`): it is a `Tensor.t`, and `param` has no constant fill of raw bits.
+  and still passes the result's label; `test_ppx_hygiene` checks the values. As an initializer's
+  result it is refused (`Ppx_op.refuse_bits_initializer`, `test_param_errors`): it is a `Tensor.t`,
+  and `param` has no constant fill of raw bits. As an operand of the result it stays valid.
   Only the prefix form keeps the operand whole. A pipeline (`Int64.(n + n) |> ( !% )`) or a qualified
   head translates it, as with `!.` and `!..`: escape the arithmetic with `[%oc ...]` there.
 
