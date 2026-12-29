@@ -193,6 +193,11 @@ run() {
   got=0
   (cd "$TMP" && "$subject" "$@") >"$TMP/out" 2>&1 || got=$?
 }
+# The last run exited 2 for THIS reason, and no member ran. Exit 2 alone also
+# answers a list or a script the fixture lacks, which would hide a lost guard.
+refused_with() { # DIAGNOSTIC
+  [ "$got" = 2 ] && [ ! -s "$RECORD" ] && grep -qF -- "$1" "$TMP/out"
+}
 
 groups_leg() {
   leg_fixture || return
@@ -236,16 +241,23 @@ member_leg() {
       "exit $got; ran $(cat "$RECORD"); headers $(cat "$TMP/out-members"); $(tail -n 3 "$TMP/out")"; fi
   done
   member_bad=
+  # --files takes every word after it, so --member comes before it.
   for bad_args in \
     '--member' \
     '--member tools/not-a-member.sh' \
     "--member $mem_first --member $mem_first" \
     "--shell --member $mem_first" \
     "--ci-shell --member $mem_first" \
-    "--affected --files $mem_first --member $mem_first"; do
+    "--member $mem_first --affected --files $mem_first"; do
+    case $bad_args in
+      --member) why='--member needs a harness path' ;;
+      *not-a-member*) why="--member: 'tools/not-a-member.sh' is not a member of the manifest" ;;
+      --member*--member*) why="--member: '$mem_first' listed more than once" ;;
+      *) why='--member cannot be combined with groups' ;;
+    esac
     # shellcheck disable=SC2086 # fixed argument probes
     run $bad_args
-    { [ "$got" = 2 ] && [ ! -s "$RECORD" ]; } || member_bad="$member_bad [$bad_args: exit $got]"
+    refused_with "$why" || member_bad="$member_bad [$bad_args: exit $got; $(cat "$TMP/out")]"
   done
   if [ -z "$member_bad" ]; then
     report 0 '--member refuses missing, unknown, duplicate or incompatible arguments before running any member'
@@ -411,15 +423,23 @@ expected_skips_leg() {
       group) printf '%s\t%s\n' "$(head -n 1 "$TMP/toolchain")" "$SKIP_LABEL" ;;
       twice) printf '%s\t%s\n%s\t%s\n' "$first" "$SKIP_LABEL" "$first" "$SKIP_LABEL" ;;
     esac >"$TMP/expected-bad"
-    case $bad in twice) want_line=2 ;; *) want_line=1 ;; esac
+    want_line=1
+    case $bad in
+      space|empty) why='neither a comment' ;;
+      cr) why='a carriage return' ;;
+      tabs) why='more than one tab' ;;
+      unknown|group) why='a harness this run does not select' ;;
+      twice) want_line=2 why='an entry listed twice' ;;
+    esac
     run --shell --expected-skips "$TMP/expected-bad"
-    if [ "$got" = 2 ] && [ ! -s "$RECORD" ] && grep -q "expected-bad:$want_line: " "$TMP/out"; then
+    if refused_with "--expected-skips $TMP/expected-bad:$want_line: $why"; then
       report 0 "a list line with $bad is refused before any harness executes"
     else report 1 "a list line with $bad is refused before any harness executes" "exit $got; $(cat "$TMP/out")"; fi
   done
   for missing in '' "$TMP/no-such-list"; do
+    case $missing in '') why='--expected-skips needs a file' ;; *) why="--expected-skips: cannot read $missing" ;; esac
     run --shell --expected-skips "$missing"
-    if [ "$got" = 2 ] && [ ! -s "$RECORD" ]; then
+    if refused_with "$why"; then
       report 0 "--expected-skips '${missing##*/}' is refused before any harness executes"
     else report 1 "--expected-skips '${missing##*/}' is refused before any harness executes" "exit $got; $(cat "$TMP/out")"; fi
   done
@@ -572,13 +592,16 @@ harness_leg_run '10: --ci-shell passes a leg not applicable' ci_shell_na_leg
 ci_shell_refusals_leg() {
   leg_fixture ci_shell_stage || return
   for args in group expected missing missing-dune; do
+    why='--ci-shell and --ci-real-dune take no group and no --expected-skips'
     case $args in
       group) ci_run Linux --ci-shell --shell ;;
       expected) ci_run Linux --expected-skips "$ci_list" --ci-shell ;;
-      missing) rm -f "$darwin_list"; ci_run Darwin --ci-shell ;;
-      missing-dune) printf '# darwin\n' >"$darwin_list"; rm -f "$dune_list"; ci_run Linux --ci-shell ;;
+      missing) why="--ci-shell: cannot read $darwin_list"; rm -f "$darwin_list"; ci_run Darwin --ci-shell ;;
+      missing-dune)
+        why="--ci-shell: cannot read $dune_list"
+        printf '# darwin\n' >"$darwin_list"; rm -f "$dune_list"; ci_run Linux --ci-shell ;;
     esac
-    if [ "$got" = 2 ] && [ ! -s "$RECORD" ]; then
+    if refused_with "$why"; then
       report 0 "--ci-shell with $args is refused before any harness executes"
     else report 1 "--ci-shell with $args is refused before any harness executes" "exit $got; $(cat "$TMP/out")"; fi
   done
@@ -634,17 +657,19 @@ ci_real_dune_leg() {
   FAIL_MEMBER=
   for args in group expected both unselected missing; do
     printf '# dune\n%s\t%s\n' "$rd_member" "$rd_label" >"$dune_list"
+    why='--ci-shell and --ci-real-dune take no group and no --expected-skips'
     case $args in
       group) rd_run --ci-real-dune --shell ;;
       expected) rd_run --ci-real-dune --expected-skips "$dune_list" ;;
-      both) rd_run --ci-real-dune --ci-shell ;;
+      both) why='choose one of --ci-shell and --ci-real-dune'; rd_run --ci-real-dune --ci-shell ;;
       unselected)
         if [ -z "$rd_other" ]; then report 1 '--ci-real-dune: the fixture finds a member with no selector'; continue; fi
+        why="--ci-real-dune: no leg selector for $rd_other"
         printf '%s\t%s\n' "$rd_other" "$rd_label" >>"$dune_list"
         rd_run --ci-real-dune ;;
-      missing) rm -f "$dune_list"; rd_run --ci-real-dune ;;
+      missing) why="--ci-real-dune: cannot read $dune_list"; rm -f "$dune_list"; rd_run --ci-real-dune ;;
     esac
-    if [ "$got" = 2 ] && [ ! -s "$RECORD" ]; then
+    if refused_with "$why"; then
       report 0 "--ci-real-dune with $args is refused before any harness executes"
     else report 1 "--ci-real-dune with $args is refused before any harness executes" "exit $got; $(cat "$TMP/out")"; fi
   done
@@ -669,8 +694,11 @@ PY_EMPTY
     report 0 'empty membership is refused even for read-only listing'
   else report 1 'empty membership is refused even for read-only listing'; fi
   for args in unknown conflicting; do
-    case $args in unknown) run --unknown ;; conflicting) run --shell --toolchain ;; esac
-    if [ "$got" = 2 ] && [ ! -s "$RECORD" ]; then
+    case $args in
+      unknown) why="unknown argument '--unknown'"; run --unknown ;;
+      conflicting) why='choose one harness group'; run --shell --toolchain ;;
+    esac
+    if refused_with "$why"; then
       report 0 "$args arguments refuse before any harness executes"
     else report 1 "$args arguments refuse before any harness executes"; fi
   done
@@ -786,9 +814,13 @@ slot_leg() {
         slot_run -- --shell --expected-skips "$TMP/malformed-list" ;;
       *) slot_run -- "$args" ;;
     esac
-    want=2
-    [ "$args" != --list ] || want=0
-    if [ "$got" = "$want" ] && [ ! -s "$FAKE_FW_CALLS" ] && [ ! -s "$RECORD" ]; then
+    case $args in
+      --list) [ "$got" = 0 ] && [ ! -s "$RECORD" ] ;;
+      --unknown) refused_with "unknown argument '--unknown'" ;;
+      expected-skips) refused_with "--expected-skips $TMP/malformed-list:1: neither a comment" ;;
+    esac
+    answered=$?
+    if [ "$answered" = 0 ] && [ ! -s "$FAKE_FW_CALLS" ]; then
       report 0 "$args asks the fleet nothing and runs no member"
     else report 1 "$args asks the fleet nothing and runs no member" "exit $got; calls: $(tr '\n' '|' <"$FAKE_FW_CALLS")"; fi
   done
@@ -942,6 +974,15 @@ affected_refusals_leg() {
   printf '# nothing expected\n' >"$TMP/expected-none"
   for args in no-since since-alone files-alone no-files both-asks option-path expected ci-shell ci-real-dune bad-base; do
     case $args in
+      no-since) why='--affected needs --since BASE or --files PATH...' ;;
+      since-alone|files-alone) why="--since and --files are --affected's" ;;
+      no-files) why='--files needs at least one path' ;;
+      both-asks) why='--affected: choose one of --since and --files' ;;
+      option-path) why="--affected: '--list' is no repository path" ;;
+      expected|ci-shell|ci-real-dune) why='--affected selects what the change reaches, so it takes no --expected-skips and no CI form' ;;
+      bad-base) why='--affected: affected --harnesses --since no-such-revision exited ' ;;
+    esac
+    case $args in
       no-since) af_slot -- --affected ;;
       since-alone) af_slot -- --since HEAD~1 ;;
       files-alone) af_slot -- --files "$af_path" ;;
@@ -953,7 +994,7 @@ affected_refusals_leg() {
       ci-real-dune) af_slot -- --affected --since HEAD~1 --ci-real-dune ;;
       bad-base) af_slot -- --affected --since no-such-revision ;;
     esac
-    if [ "$got" = 2 ] && [ ! -s "$FAKE_FW_CALLS" ] && [ ! -s "$RECORD" ] &&
+    if refused_with "$why" && [ ! -s "$FAKE_FW_CALLS" ] &&
        { [ "$args" != bad-base ] || grep -qF 'not a revision: no-such-revision' "$TMP/out"; }; then
       report 0 "--affected with $args is refused before a slot or any harness"
     else report 1 "--affected with $args is refused before a slot or any harness" "$(af_detail)"; fi
@@ -983,10 +1024,13 @@ affected_allowlist_leg() {
       twice) printf '%s\n%s\n' "$af_whole" "$af_whole" ;;
       failed-ask) echo "$af_whole" ;;
     esac >"$AF_COMMANDS"
-    case $bad in failed-ask) rc_var=AF_RC=3 ;; *) rc_var=AF_RC=0 ;; esac
+    rc_var=AF_RC=0 why='--affected: line 1 of what affected --harnesses printed is no command of a member'
+    case $bad in
+      twice) why=${why/line 1/line 2} ;;
+      failed-ask) rc_var=AF_RC=3 why='--affected: affected --harnesses --since HEAD~1 exited 3' ;;
+    esac
     af_slot "$rc_var" -- --affected --since HEAD~1
-    if [ "$got" = 2 ] && [ ! -s "$FAKE_FW_CALLS" ] && [ ! -s "$RECORD" ] && [ ! -e "$TMP/af-evaluated" ] &&
-       grep -q '^test-harnesses.sh: --affected: ' "$TMP/out"; then
+    if refused_with "$why" && [ ! -s "$FAKE_FW_CALLS" ] && [ ! -e "$TMP/af-evaluated" ]; then
       report 0 "--affected refuses $bad before a slot or any harness"
     else report 1 "--affected refuses $bad before a slot or any harness" "$(af_detail)"; fi
   done
@@ -994,7 +1038,8 @@ affected_allowlist_leg() {
   # another group is left out, a line naming no member still refuses.
   { echo "$af_leg"; echo tools/no-such-harness.sh; } >"$AF_COMMANDS"
   af_slot -- --shell --affected --since HEAD~1
-  if [ "$got" = 2 ] && [ ! -s "$FAKE_FW_CALLS" ] && [ ! -s "$RECORD" ] && grep -q '^test-harnesses.sh: --affected: ' "$TMP/out"; then
+  if refused_with '--affected: line 2 of what affected --harnesses printed is no command of a member' &&
+     [ ! -s "$FAKE_FW_CALLS" ]; then
     report 0 '--shell --affected still refuses a line naming no member'
   else report 1 '--shell --affected still refuses a line naming no member' "$(af_detail)"; fi
 }
@@ -1191,7 +1236,7 @@ HARNESS $second finished in SECONDSs (exit 0)" ] &&
   for jobs_argv in '--jobs' '--jobs 0' '--jobs x' '--jobs -1' '--jobs 2x'; do
     # shellcheck disable=SC2086
     run --shell $jobs_argv
-    { [ "$got" = 2 ] && [ ! -s "$RECORD" ] && grep -q 'needs a positive integer' "$TMP/out"; } ||
+    refused_with '--jobs needs a positive integer' ||
       jobs_bad="$jobs_bad [$jobs_argv: exit $got]"
   done
   if [ -z "$jobs_bad" ]; then report 0 '--jobs refuses anything but a positive integer before a member starts'
