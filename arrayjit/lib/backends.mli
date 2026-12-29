@@ -3,6 +3,15 @@
 open Base
 module Schedulers = Schedulers
 
+module Cc_backend = Cc_backend
+(** The cc backend's own module, for a client that must build with its toolchain: the library's
+    interface module is this one. *)
+
+val host_capabilities : unit -> (string * string) list
+(** What this host offers the backends, as their own probes found it, without opening any device
+    (gh-ocannl-1038): {!Cc_backend.host_capabilities}, then those of each GPU backend whose library
+    is linked. [Context.host_capabilities] documents the entries. *)
+
 val plan_pool_segments :
   cap:int ->
   what:string ->

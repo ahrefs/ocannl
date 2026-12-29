@@ -2,6 +2,7 @@ open Base
 open Ir
 module Tn = Tnode
 module Schedulers = Schedulers
+module Cc_backend = Cc_backend
 open Backend_intf
 open Backend_impl
 
@@ -2346,3 +2347,11 @@ type 'a ctx_query = {
 (** A read-only backend operation; like {!ctx_op} but leaves the context untouched. *)
 
 let query (w : wrapped_context) { q } = match unwrap w with Unwrapped (i, c) -> q i.bi_module c
+
+(* gh-ocannl-1038: every backend's host-side probes, in one record. Device-free by construction:
+   each arm is a function its backend exposes for exactly this, and none of them opens a driver. *)
+let host_capabilities () =
+  Cc_backend.host_capabilities ()
+  @ Cuda_backend_impl.host_capabilities ()
+  @ Hip_backend_impl.host_capabilities ()
+  @ Metal_backend_impl.host_capabilities ()

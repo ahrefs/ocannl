@@ -5,15 +5,9 @@ module Nd = Ir.Ndarray
 module Idx = Ir.Indexing
 module BI = Ir.Backend_intf
 module Backends = Backends
-module Cc_backend = Cc_backend
+module Cc_backend = Backends.Cc_backend
 
-(* gh-ocannl-1038: every backend's host-side probes, in one record. Device-free by construction:
-   each arm is a function its backend exposes for exactly this, and none of them opens a driver. *)
-let host_capabilities () =
-  Cc_backend.host_capabilities ()
-  @ Cuda_backend_impl.host_capabilities ()
-  @ Hip_backend_impl.host_capabilities ()
-  @ Metal_backend_impl.host_capabilities ()
+let host_capabilities = Backends.host_capabilities
 
 module Buffer_key = struct
   module T = struct

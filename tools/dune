@@ -160,7 +160,7 @@
 (executable
  (name host_caps)
  (modules host_caps)
- (libraries base stdio arrayjit.context))
+ (libraries base stdio arrayjit.backends))
 
 ; Parse a spec string without writing a program around it: the reading the PPXs give a literal
 ; spec (einsum first, then axis labels), or the parser's error with its hints.

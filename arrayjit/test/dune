@@ -429,14 +429,14 @@
  (libraries base stdio arrayjit.ir arrayjit.utils))
 
 (test
- ; ocannl-backend: none -- links arrayjit.context for one pure function of it,
+ ; ocannl-backend: none -- links arrayjit.backends for one pure function of it,
  ; `Backends.plan_pool_segments`: a bump allocator over synthetic sizes with an explicit cap.
  ; Nothing in that closure reads the backend key unless get_backend or Context.auto is called.
  (name test_pool_segments)
  (package arrayjit)
  (modules test_pool_segments)
  (deps ocannl_config ocannl_ambient test_pool_segments.expected)
- (libraries base stdio arrayjit.context arrayjit.verdict))
+ (libraries base stdio arrayjit.backends arrayjit.verdict))
 
 (test
  (name test_stage_b_where_debug)
@@ -479,10 +479,10 @@
   ocannl_config
   ocannl_ambient
   (env_var OCANNL_BACKEND))
- (libraries base stdio arrayjit.ir arrayjit.context arrayjit.verdict))
+ (libraries base stdio arrayjit.ir arrayjit.backends arrayjit.verdict))
 
 (test
- ; ocannl-backend: none -- instantiates Context.Backends.Schedulers.Multidev directly over a mock
+ ; ocannl-backend: none -- instantiates Backends.Schedulers.Multidev directly over a mock
  ; raw backend; selects no runtime backend.
  (name test_multidev_all_work)
  (package arrayjit)
@@ -491,7 +491,7 @@
  (libraries
   base
   arrayjit.ir
-  arrayjit.context
+  arrayjit.backends
   arrayjit.utils
   arrayjit.verdict))
 
@@ -516,7 +516,7 @@
  (deps ocannl_config ocannl_ambient)
  (libraries
   arrayjit.builtins_cc
-  arrayjit.context
+  arrayjit.backends
   arrayjit.ir
   arrayjit.verdict
   ctypes

@@ -56,7 +56,7 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
   bench_metal_select_arm
     bench_metal_select <- (executable bench_metal_select) of benchmarks/runners/ocannl/dune
   cuda_backend_impl_arm
-    cuda_backend_impl <- (library context) of arrayjit/lib/dune
+    cuda_backend_impl <- (library backends) of arrayjit/lib/dune
   cuda_backend_stub_check
     cuda_backend <- (library cuda_backend) of arrayjit/lib/dune
   cuda_pool_probe_arm
@@ -78,13 +78,13 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
   fp8_soak_hip_arm
     fp8_soak_hip <- (executable fp8_soak) of tools/dune
   hip_backend_impl_arm
-    hip_backend_impl <- (library context) of arrayjit/lib/dune
+    hip_backend_impl <- (library backends) of arrayjit/lib/dune
   hip_backend_stub_check
     hip_backend <- (library hip_backend) of arrayjit/lib/dune
   host_capability_fingerprint_metal_arm
     host_capability_fingerprint_metal <- (test host_capability_fingerprint) of test/operations/dune
   metal_backend_impl_arm
-    metal_backend_impl <- (library context) of arrayjit/lib/dune
+    metal_backend_impl <- (library backends) of arrayjit/lib/dune
   metal_backend_stub_check
     metal_backend <- (library metal_backend) of arrayjit/lib/dune
     metal_runner <- (library metal_backend) of arrayjit/lib/dune

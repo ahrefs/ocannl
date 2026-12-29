@@ -118,7 +118,7 @@ ok: process-lifetime -- a lazy created per call is not held
 ok: process-lifetime -- a read beside a module-level lazy is fresh
 ok: process-lifetime -- an eager read at initialization is another class
 ok: process-lifetime -- a value of another module is not followed
-ok: library_reach -- key read through known wrapper Context is credited
+ok: library_reach -- key read through known wrapper Backends is credited
 ok: library_reach -- key read through known Dune wrapper Ir is credited
 ok: library_reach -- a facade's direct same-name re-export reaches the defining unit
 ok: library_reach -- key read through an unknown wrapper is reported rather than silently dropped

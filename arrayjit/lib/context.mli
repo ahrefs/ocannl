@@ -1244,7 +1244,7 @@ module Backends = Backends
     genuinely need backend-level operations, such as [Parallel] and allocator/backend tests.
     Backend-independent interfaces should name their types through {!Ir} instead. *)
 
-module Cc_backend = Cc_backend
+module Cc_backend = Backends.Cc_backend
 (** The cc backend's own module, re-exported because the library's interface module is this one and
     a test outside [arrayjit] can otherwise not name it. What needs naming is
     {!Cc_backend.compiler_command}: the generated-kernel census

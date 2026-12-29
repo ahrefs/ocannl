@@ -276,7 +276,7 @@ let known_library_exports : (string * string list) list =
   [
     ("Ocannl", [ "Train"; "Placement_tuning"; "Calibrate"; "Mixed_prec" ]);
     ("Context", [ "Backends"; "Cc_backend" ]);
-    ("Backends", named_backend_modules);
+    ("Backends", "Cc_backend" :: named_backend_modules);
     ("Autotune", [ "Make"; "Context_driver" ]);
     ("Autotune_core", [ "Make" ]);
     ("Hip_backend", [ "Impl" ]);
@@ -298,13 +298,12 @@ let seam_callees = [ "lowering_as_written" ]
     {!known_library_exports}. *)
 let entry_root_aliases : (string * string list) list =
   [
-    ("Backends", [ "Context"; "Backends" ]);
     ("Train", [ "Ocannl"; "Train" ]);
     ("Placement_tuning", [ "Ocannl"; "Placement_tuning" ]);
     ("Calibrate", [ "Ocannl"; "Calibrate" ]);
     ("Mixed_prec", [ "Ocannl"; "Mixed_prec" ]);
   ]
-  @ List.map named_backend_modules ~f:(fun m -> (m, [ "Context"; "Backends"; m ]))
+  @ List.map named_backend_modules ~f:(fun m -> (m, [ "Backends"; m ]))
 
 (** Closed allowlist of optional or external backend roots in {!known_library_exports} whose [.cmi]
     interfaces are not built on every host; their {!compiler_entries} are verified by

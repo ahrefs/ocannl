@@ -6193,7 +6193,8 @@
   %{lib:arrayjit.utils:utils.cmi}
   %{lib:arrayjit.utils:utils__.cmi}
   %{lib:arrayjit.context:context.cmi}
-  %{lib:arrayjit.context:context__.cmi}
+  %{lib:arrayjit.backends:backends.cmi}
+  %{lib:arrayjit.backends:backends__.cmi}
   %{lib:arrayjit.autotune_core:autotune_core.cmi}
   %{lib:arrayjit.autotune_core:autotune_core__.cmi}
   %{lib:arrayjit.autotune:autotune.cmi}
@@ -6201,6 +6202,7 @@
   %{lib:neural_nets_lib:ocannl__.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.utils.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.backends.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.context.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
   (glob_files ../../arrayjit/autotune/.autotune.objs/byte/*.cmi)
@@ -6252,13 +6254,15 @@
   codegen_text_inventory.ml
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.context:context.cmi}
-  %{lib:arrayjit.context:context__.cmi}
+  %{lib:arrayjit.backends:backends.cmi}
+  %{lib:arrayjit.backends:backends__.cmi}
   %{lib:arrayjit.autotune_core:autotune_core.cmi}
   %{lib:arrayjit.autotune_core:autotune_core__.cmi}
   %{lib:arrayjit.autotune:autotune.cmi}
   %{lib:neural_nets_lib:ocannl.cmi}
   %{lib:neural_nets_lib:ocannl__.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.backends.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.context.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
   (glob_files ../../arrayjit/autotune/.autotune.objs/byte/*.cmi)
@@ -18794,7 +18798,8 @@
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.context:context.cmi}
-  %{lib:arrayjit.context:context__.cmi}
+  %{lib:arrayjit.backends:backends.cmi}
+  %{lib:arrayjit.backends:backends__.cmi}
   %{dep:../../tensor/row.pp.ml}
   %{dep:../../tensor/shape.pp.ml}
   %{dep:../../tensor/tensor.pp.ml}
@@ -18819,6 +18824,7 @@
    ; Under -p neural_nets_lib the local IR glob is empty and %{lib:...} locates installed IR.
    ../../arrayjit/lib/.ir.objs/byte/ir.cmi
    %{lib:arrayjit.ir:ir.cmi}
+   %{lib:arrayjit.backends:backends.cmi}
    %{lib:arrayjit.context:context.cmi}
    %{lib:base:base.cmi})))
 

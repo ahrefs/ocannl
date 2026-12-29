@@ -19,7 +19,7 @@
 ;   part of `metal.runtime`'s inferred `Runtime` that `metal.mli` and `metal_math_api_runtime.ml`
 ;   use, which `runtest-runtime` checks the installed `Runtime` against (`metal/dune` says how).
 ; - `typecheck/`, libraries compiling `copy_files#` copies of the backend source and of the vendor
-;   arm of `arrayjit.context`'s `select` (`<backend>_backend_impl.<package>.ml`) against the stub,
+;   arm of `arrayjit.backends`'s `select` (`<backend>_backend_impl.<package>.ml`) against the stub,
 ;   one library per genuine stanza, with that stanza's preprocessing and libraries. Their errors
 ;   name the original `arrayjit/lib/` file and line. They are unwrapped, so the backend module has
 ;   the top-level name the arms below reach it by. Nothing links them; the real backend keeps

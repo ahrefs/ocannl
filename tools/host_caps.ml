@@ -1,5 +1,5 @@
 (* gh-ocannl-1371: one line saying which kind of host this is, as the backends' own probes see it:
-   {!Context.host_capabilities} -- the CPU, the ISA the cc backend's SIMD probes find, the resolved
+   {!Backends.host_capabilities} -- the CPU, the ISA the cc backend's SIMD probes find, the resolved
    [cc_vector_bytes] and register count, the worker pool, the parallel-Grid runtime, and the
    compiler and flags they were resolved under, then the host-side probes of each linked GPU backend
    (gh-ocannl-1038). Every CI build job prints it before building, because GitHub's x86 runners come
@@ -39,7 +39,7 @@ let () =
   let flag prefix =
     Array.find_map (Sys.get_argv ()) ~f:(fun arg -> String.chop_prefix arg ~prefix)
   in
-  let capabilities = Context.host_capabilities () in
+  let capabilities = Backends.host_capabilities () in
   let line =
     "OCANNL host: "
     ^ String.concat ~sep:" "
