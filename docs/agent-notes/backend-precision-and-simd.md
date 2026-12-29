@@ -3138,7 +3138,8 @@ files.
     compile's own effective vector is appended to its log by the backend, and a red GPU sweep unit
     carries an `rtc-context` block (`tools/sweep.sh`'s `rtc_context_cmd`) with the box's toolkit and
     driver versions, the include-slot discovery input, and the builder's option POLICY from the
-    GPU-free test — whose include and arch slots are test sentinels, not that box's values.
+    GPU-free test — whose include and arch slots are test sentinels, not that box's values. A hip
+    unit's block has a `tile matrix units:` line too: what the unit's device probe read back.
   - **Metal is guarded by `MathMode.Safe`, with fast math functions retained** (gh-ocannl-848).
     Measured on M4 Max, macOS 26.6.2 / Metal 4, MSL 3.1: Default, Fast and Relaxed all changed the
     cancellation probe [(a+b)-a] from strict 0 to [b] = 1; Safe preserved 0. All modes kept three

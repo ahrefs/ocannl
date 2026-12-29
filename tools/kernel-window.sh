@@ -83,7 +83,7 @@ utc_of() { # epoch-seconds -> the stamp format, so a window reads like every oth
 # name list came to lag in the first place.
 DXG_BENIGN='dxgkio_query_adapter_info|dxgkio_is_feature_enabled'
 
-dxg_window_summary() { # start-utc end-utc [boot-verdict] -- kernel lines on stdin, block on stdout
+dxg_window_summary() { # start-utc end-utc [boot-verdict [evidence]] -- kernel lines on stdin, block on stdout
   local kept bursts
   kept=$(grep -E 'misc dxg' | grep -Ev "$DXG_BENIGN") || true
   bursts=$(printf '%s\n' "$kept" | grep -c 'vmbus_sendpacket failed') || true
@@ -94,14 +94,15 @@ dxg_window_summary() { # start-utc end-utc [boot-verdict] -- kernel lines on std
   # The signature is the line from the driver's own prefix on, which drops the timestamp whichever
   # tool printed it.
   printf '%s\n' "$kept" | window_lines dxg 's/^.*misc dxg: /misc dxg: /'
-  window_verdict dxg "$bursts" "${3:-}"
+  window_verdict dxg "$bursts" "${3:-}" "" "${4:-}"
 }
 
 # ---------------------------------------------------------------- the native filter
 # A native boot's GPU drivers' own refusals (gh-ocannl-1034), read from the same kernel journal.
 #
 # Kept: every line from the GPU drivers -- `amdgpu`, KFD (`kfd`, `amdkfd`) and NVIDIA's resource
-# manager (`NVRM:`) -- plus system-sleep lines (`NATIVE_SLEPT`) and userspace crash diagnostics
+# manager (`NVRM:`) -- and from Intel's IOMMU (`DMAR:`, whose fault reports name the device that
+# wrote where it may not, as a GPU did just before a panic, gh-ocannl-1039), plus system-sleep lines (`NATIVE_SLEPT`) and userspace crash diagnostics
 # (`NATIVE_SEGFAULT`, `NATIVE_TRAP`, and an immediately following `NATIVE_FAULT_CODE` line), and
 # nothing else. A native box's kernel log is mostly NOT about the GPU (NIC link changes, input
 # devices, workqueue warnings, the nvme queue census at every resume, i915 `WARN_ON` traces), and
@@ -128,11 +129,12 @@ dxg_window_summary() { # start-utc end-utc [boot-verdict] -- kernel lines on std
 # from the unit's log instead (ENVIRONMENT_ASSERTIONS in tools/environment-refusals.sh).
 #
 # NOT counted, and shown:
-#   - Any other GPU-driver line. rog-nv's journal holds 57 `NVRM: VM: invalid mmap context` lines
-#     and an `NVRM: API mismatch` from the last minutes of a driver upgrade before its reboot
-#     (2026-09-22), and nothing has established what those mean for a unit; they surface as
-#     signatures, which move the fingerprint, and promoting one to a counted refusal is a line here
-#     once something has.
+#   - Any other GPU-driver line. `NVRM: VM: invalid mmap context` and `NVRM: API mismatch` in
+#     particular: in rog-nv's journal the first comes only in the seconds before a reboot and the
+#     second only between a driver upgrade and its reboot, and none of the 62 native cuda windows
+#     up to 2026-12-28 holds either (gh-ocannl-1039). They surface as signatures, which move the
+#     fingerprint.
+#   - `DMAR:` lines, for the same reason; `box_evidence` states how many the window held.
 #   - Userspace x86_64 crash lines (`segfault at` / `traps:` and an immediately following `Code:`
 #     opcode dump, gh-ocannl-2460), read through a fail-closed allowlist of kernel-prefixed lines so
 #     a one-off SIGSEGV or trap during a native GPU unit surfaces its faulting PC, `Code:` bytes,
@@ -150,7 +152,7 @@ dxg_window_summary() { # start-utc end-utc [boot-verdict] -- kernel lines on std
 #     merely containing `segfault at` or `traps:`, and non-x86 fault formats. Userspace fault lines
 #     are excluded from the driver refusal counter even when the crashing binary or VMA path contains
 #     a driver name (e.g. `libdrm_amdgpu.so`).
-NATIVE_KEEP='amdgpu|kfd|NVRM:'
+NATIVE_KEEP='amdgpu|kfd|NVRM:|DMAR:'
 NATIVE_QUEUE_REFUSED='DQM create queue type [0-9]+ failed'
 NATIVE_SDMA_EXHAUSTED='No more SDMA queue to allocate'
 NATIVE_XID='NVRM: Xid '
@@ -222,7 +224,8 @@ native_select_lines() { # mode (driver|slept|display) -- kernel lines on stdin
 #     code, VMA name, relative offset and mapping size;
 #   - on `Code:` lines, preserves opcode bytes verbatim and normalizes an unreadable-address
 #     message;
-#   - on driver and sleep lines, replaces KFD `pid <n>` and NVIDIA `pid=<n>` with `N`.
+#   - on driver and sleep lines, replaces KFD `pid <n>` and NVIDIA `pid=<n>` with `N`, and a DMAR
+#     fault's address and status register likewise.
 NATIVE_SIGNATURE_SED='
 s/^[^:]*:[0-9][0-9]:[0-9][0-9][^ ]* [^ ]* kernel: //
 s/^kernel: //
@@ -241,6 +244,8 @@ s/^\[[^]]*\] //
 }
 s/pid [0-9][0-9]*/pid N/g
 s/pid=[0-9][0-9]*/pid=N/g
+s/fault addr 0x[0-9a-f][0-9a-f]*/fault addr ADDR/
+s/fault status reg [0-9a-f][0-9a-f]*/fault status reg N/
 b
 :fault
 s/\( in .*\)\[\([0-9a-f][0-9a-f]*\),[0-9a-f][0-9a-f]*+\([0-9a-f][0-9a-f]*\)\]/\1[\2,ADDR+\3]/
@@ -249,7 +254,7 @@ s/ likely on CPU [0-9][0-9]* (core [0-9][0-9]*, socket [0-9][0-9]*)$/ likely on 
 s/ likely on CPU [0-9][0-9]*$/ likely on CPU N/
 '
 
-native_window_summary() { # start-utc end-utc [boot-verdict] -- kernel lines on stdin, block on stdout
+native_window_summary() { # start-utc end-utc [boot-verdict [evidence]] -- kernel lines on stdin, block on stdout
   local all driver display refusals xids slept
   all=$(cat)
   driver=$(printf '%s\n' "$all" | native_select_lines driver) || true
@@ -265,14 +270,14 @@ native_window_summary() { # start-utc end-utc [boot-verdict] -- kernel lines on 
   # Raw lines stay verbatim (capped at 40) so forensics retain exact timestamps, PIDs, addresses,
   # CPU numbers and `Code:` bytes; signatures strip volatile fields so repeated runs compare equal.
   [ -z "$display" ] || printf '%s\n' "$display" | window_lines native "$NATIVE_SIGNATURE_SED"
-  window_verdict native "$refusals" "${3:-}" "${slept:+slept}"
+  window_verdict native "$refusals" "${3:-}" "${slept:+slept}" "${4:-}"
 }
 
 # ---------------------------------------------------------------- the block, either kind
-window_summary() { # kind start-utc end-utc [boot-verdict] -- kernel lines on stdin, block on stdout
+window_summary() { # kind start-utc end-utc [boot-verdict [evidence]] -- kernel lines on stdin, block on stdout
   case $1 in
-    dxg) dxg_window_summary "$2" "$3" "${4:-}" ;;
-    native) native_window_summary "$2" "$3" "${4:-}" ;;
+    dxg) dxg_window_summary "$2" "$3" "${4:-}" "${5:-}" ;;
+    native) native_window_summary "$2" "$3" "${4:-}" "${5:-}" ;;
     *) return 1 ;;
   esac
 }
@@ -320,7 +325,7 @@ WINDOW_SUSPENDED=suspended
 
 # The block's closing half, either kind: the boot finding, then the verdict line. A replaced guest
 # outranks a sleep: a box that slept and came back as another boot is the replacement's finding.
-window_verdict() { # kind count [boot-verdict] [slept]
+window_verdict() { # kind count [boot-verdict] [slept] [evidence]
   local kind=$1 count=$2
   # A replaced guest is reported with the count still visible above it -- the lines are real and
   # worth reading -- but it TAKES THE VERDICT, because the count no longer describes one machine
@@ -340,6 +345,7 @@ window_verdict() { # kind count [boot-verdict] [slept]
     printf 'the count above describes no uninterrupted device session, and its result is about the box.\n'
     count=$WINDOW_SUSPENDED
   fi
+  [ -z "${5:-}" ] || printf '%s\n' "$5"
   # The line environment_red keys on, and the field the run record carries. Last,
   # so that a truncated block still ends with its verdict.
   printf '=== %s window: %s %s ===\n' "$kind" "$count" "$(window_noun "$kind")"
@@ -356,14 +362,92 @@ WINDOW_UNAVAILABLE=unavailable
 # read the kernel log. They also coincide often -- a VM that has just been destroyed and recreated
 # is exactly the one whose journal query is most likely to fail -- so reporting `unavailable`
 # there would drop the stronger evidence precisely in the case it was collected for.
-window_unavailable() { # kind start-utc end-utc reason [boot-verdict]
+window_unavailable() { # kind start-utc end-utc reason [boot-verdict [evidence]]
   local verdict=$WINDOW_UNAVAILABLE
   [ "${5:-}" = replaced ] && verdict=$WINDOW_VM_REPLACED
   printf '=== %s window %s..%s (utc) ===\n' "$1" "$2" "$3"
   printf 'collection failed: %s\n' "$4"
   [ "$verdict" = "$WINDOW_VM_REPLACED" ] &&
     printf 'the guest was REPLACED during this window: the VM that ran the unit is gone.\n'
+  [ -z "${6:-}" ] || printf '%s\n' "$6"
   printf '=== %s window: %s %s ===\n' "$1" "$verdict" "$(window_noun "$1")"
+}
+
+# ---------------------------------------------------------------- the box's own state
+# What the box says about itself beside its kernel log (gh-ocannl-1039), read at the unit's start
+# (the reachability probe) and again at its end (window_cmd), as two lines:
+#   box-crashes <kdump stamp>...|none|unavailable      the kernel dumps present
+#   box-throttle <core> <package>                      thermal throttle events since boot, each
+#                                                      summed over the CPUs, or `unavailable`
+#
+# A dump that was not there at the start is a kernel panic inside the window. The reboot it causes
+# changes the boot id too, so for the verdict it is the same finding (WINDOW_VM_REPLACED), which it
+# makes on its own where a boot id could not be read; what it adds is that the box crashed, not that
+# somebody restarted it. Only a directory kdump-tools names, `/var/crash/YYYYMMDDHHMM`, is a dump:
+# Ubuntu's apport writes a `<program>.<uid>.crash` FILE there for any userspace crash, several a
+# week on these boxes. A dump under another name or directory, or a panic without kdump, is left to
+# the boot id. Compared by name, not by time, so no clock is read.
+#
+# The throttle counts judge nothing: how often a green unit has them is what recording them is to
+# show. An AMD box has no such counters, and a box without `/var/crash` no dumps: `unavailable`.
+box_state_cmd() { # [crash-dir cpu-dir]
+  local crash=${1:-/var/crash} cpu=${2:-/sys/devices/system/cpu} digit='[0-9]' stamp
+  stamp=$digit$digit$digit$digit$digit$digit
+  # No single quote in the text: the start probe carries it inside one ssh word.
+  printf 'dumps=; if [ -r "%s" ] && [ -x "%s" ]; then for d in "%s"/%s; do ' \
+    "$crash" "$crash" "$crash" "$stamp$stamp"
+  printf '[ ! -d "$d" ] || dumps="$dumps ${d##*/}"; done; else dumps=unavailable; fi; '
+  printf 'echo box-crashes ${dumps:-none}; '
+  printf 'echo box-throttle $(for k in core package; do '
+  printf 'cat "%s"/cpu[0-9]*/thermal_throttle/${k}_throttle_count 2>/dev/null | ' "$cpu"
+  printf 'awk "{ s += \\$1 } END { if (NR) printf \\"%%.0f \\", s; else printf \\"unavailable \\" }"; done); '
+}
+
+box_state_field() { # crashes|throttle state-lines -- the field's words, or nothing
+  printf '%s\n' "$2" | sed -n "s/^box-$1 //p" | head -1
+}
+
+# The dumps the end reading has and the start reading has not: names, nothing, or `unavailable`
+# where either reading is missing.
+box_new_dumps() { # start-state end-state
+  local start end dump new=
+  start=$(box_state_field crashes "$1")
+  end=$(box_state_field crashes "$2")
+  case $start:$end in
+    :* | *: | *unavailable*) printf unavailable; return 0 ;;
+  esac
+  for dump in $end; do
+    case " $start none " in *" $dump "*) ;; *) new="$new $dump" ;; esac
+  done
+  printf '%s' "${new# }"
+}
+
+# The unit's `box evidence:` line, for its block and its summary. The kernel lines are counted for
+# the record only: an Xid among the NVRM ones is judged by the native filter, not here.
+box_evidence() { # new-dumps start-state end-state boot-verdict collection-status -- kernel lines on stdin
+  local dumps=$1 boot=$4 rc=$5 counts throttle='not available' lines='not available' kernel
+  case $dumps in
+    '') dumps=none ;;
+    unavailable) dumps='not available' ;;
+  esac
+  counts="$(box_state_field throttle "$2") $(box_state_field throttle "$3")"
+  kernel=$(cat)
+  case $counts in
+    *[!0-9\ ]*) ;;
+    *)
+      # A reboot restarted the counters, and a count that went down says it did.
+      set -- $counts
+      if [ "$#" -eq 4 ] && [ "$boot" != replaced ] && [ "$3" -ge "$1" ] && [ "$4" -ge "$2" ]; then
+        throttle="core $(($3 - $1)), package $(($4 - $2))"
+      fi
+      ;;
+  esac
+  if [ "$rc" -eq 0 ]; then
+    lines="NVRM $(printf '%s\n' "$kernel" | grep -c 'NVRM:' || true)"
+    lines="$lines, DMAR $(printf '%s\n' "$kernel" | grep -c 'DMAR:' || true)"
+  fi
+  printf 'box evidence: new kernel crash dumps: %s; thermal throttle events (summed over CPUs): %s; kernel lines: %s\n' \
+    "$dumps" "$throttle" "$lines"
 }
 
 # ---------------------------------------------------------------- reading a unit's evidence
@@ -391,6 +475,11 @@ window_sidecar() { # log -> the path of its collected-evidence file
 window_count() { # log
   sed -n 's/^=== [a-z]* window: \([0-9a-z-][0-9a-z-]*\) [^=]* ===$/\1/p' \
     "$(window_sidecar "$1")" 2>/dev/null | tail -1
+}
+
+# The unit's `box evidence:` line (box_evidence), or nothing.
+window_box_evidence() { # log
+  sed -n '/^box evidence: /p' "$(window_sidecar "$1")" 2>/dev/null | tail -1
 }
 
 # WHICH kind of window the unit collected, or nothing. The count's meaning depends on it -- lost
@@ -530,6 +619,7 @@ window_cmd() { # kind remote-start-epoch
   # round trip can tell the operator they are talking to a different machine than the unit ran on.
   # /proc/sys/kernel/random/boot_id is regenerated per boot and needs no privilege to read.
   printf 'echo "window-boot $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; '
+  box_state_cmd
   printf 'if command -v journalctl >/dev/null 2>&1 && '
   case $1 in
     dxg)
