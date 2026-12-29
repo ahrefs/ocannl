@@ -555,7 +555,7 @@ let keeps_mapping ~(mapping : mapping_probe) ~standalone (opt : Low_level.optimi
   let probe sched units =
     let llc = Low_level.unflat_lines (List.concat_map units ~f:(fun u' -> u'.f_stmts)) in
     Indexing.discarding_symbols (fun () ->
-        statement_mappings llc (sched (segment_optimized opt llc)))
+        statement_mappings llc (probing (fun () -> sched (segment_optimized opt llc))))
   in
   let keeps (g, a) (g0, a0) = g >= g0 && a >= a0 in
   let kept sched =
@@ -629,7 +629,7 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
           let m =
             match
               Indexing.discarding_symbols (fun () ->
-                  statement_mappings llc (sched (segment_optimized opt llc)))
+                  statement_mappings llc (probing (fun () -> sched (segment_optimized opt llc))))
             with
             | [ m ] -> m
             | _ -> (1, 1)

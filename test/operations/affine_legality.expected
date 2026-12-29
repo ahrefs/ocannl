@@ -32,6 +32,23 @@ Cross_thread/same-thread     1
 Disjoint/disjoint            45
 Same_thread/same-thread      40
 
+=== pinned_by_position ===
+a[b,t] vs a[b,b]                                     true  (oracle same-thread)
+4b+t vs 4b+t                                         true  (oracle same-thread)
+4b+t vs 4b+t, both shifted                           true  (oracle same-thread)
+the owner reversed                                   false (oracle cross-thread)
+the block shifted by one                             false (oracle cross-thread)
+the remainder shifted by one                         false (oracle cross-thread)
+the right remainder reaches the block size           false (oracle cross-thread)
+the block narrower than the remainders               false (oracle cross-thread)
+different block sizes                                false (oracle cross-thread)
+disjoint columns, a reason it does not give          false (oracle disjoint)
+pinned false / cross-thread  6543
+pinned false / disjoint      17118
+pinned false / same-thread   4192
+pinned true / disjoint       1054
+pinned true / same-thread    1093
+
 === covers_box ===
 iterators cover box                query true         oracle true        
 iterator wrong extent              query false        oracle false       

@@ -328,6 +328,21 @@ let rec collect_gets (sc : LL.scalar_t) : (Ir.Tnode.t * Idx.Index_vec.t) list =
   | LL.Embed_index _ ->
       []
 
+(* Whether an expression reads a tensor inside a [Local_scope] body. {!collect_gets} does not look
+   there, so for the procedural matchers such a statement has an operand they cannot name: it is not
+   the two-operand product the rest of it looks like. A walk of its own rather than a query of
+   [LL.affine_accesses], which is what the matchers are compared against. *)
+let reads_in_scope (llsc : LL.scalar_t) : bool =
+  let open LL.Access_fold in
+  let scalar (ctx : context) found sc =
+    if found || (ctx.scope_depth > 0 && Option.is_some (LL.direct_read sc)) then Prune true
+    else Continue false
+  in
+  fold_scalar
+    ~policy:{ structural with discarded_operands = Skip }
+    ~hooks:{ (hooks ()) with scalar }
+    ~init:false llsc
+
 let idx_coeff (idx : Idx.axis_index) sym =
   match idx with
   | Idx.Iterator s when Idx.equal_symbol s sym -> 1
@@ -518,7 +533,8 @@ let detect_matmul_procedural (llc : LL.t) : matmul_site option =
   let zeroed = List.filter_map stmts ~f:(function LL.Zero_out tn -> Some tn | _ -> None) in
   List.find_map stmts ~f:(fun stmt ->
       match serial_nest_with_guards ~depth:0 stmt with
-      | (_ :: _ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ }, max_guard_depth -> (
+      | (_ :: _ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ }, max_guard_depth
+        when not (reads_in_scope llsc) -> (
           let gets = collect_gets llsc in
           let is_d_read (tn, idcs) = phys_equal tn d && Idx.Index_vec.equal idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
@@ -1151,7 +1167,8 @@ let detect_conv_procedural (llc : LL.t) : conv_site option =
   List.find_map stmts ~f:(fun stmt ->
       let loops, leaf = serial_nest_of stmt in
       match leaf with
-      | LL.Set { tn = d; idcs = di; llsc; _ } when List.length loops >= 4 -> (
+      | LL.Set { tn = d; idcs = di; llsc; _ }
+        when List.length loops >= 4 && not (reads_in_scope llsc) -> (
           let gets = collect_gets llsc in
           let is_d_read (tn, idcs) = phys_equal tn d && Idx.Index_vec.equal idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in

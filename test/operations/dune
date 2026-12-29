@@ -11932,6 +11932,26 @@
  (preprocess
   (pps ppx_here ppx_ocannl ppx_sexp_conv)))
 
+(test
+ ; ocannl-backend: cc -- every execution context is an explicit Context.cpu ().
+ (name legality_crosscheck_agreement)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules legality_crosscheck_agreement)
+ (libraries
+  base
+  ocannl
+  unix
+  arrayjit.autotune
+  arrayjit.verdict
+  stderr_capture
+  test_utils
+  ll_test
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  stdio))
+
 ; gh-ocannl-1253: every hardware_limits field has a cache-identity class; the cache key hashes the
 ; Key-class projection, byte-identical to the pre-classification record; no Untimed field is read
 ; outside its readers. The globs are the library and tool sources the Untimed fields could leak

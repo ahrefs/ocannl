@@ -307,7 +307,19 @@ let parallel_grid_safe ~is_local ~syntax ~private_bytes_cap ~sym ~grid_range
                  ~context:(fun () ->
                    Stdlib.Format.asprintf "%a under Grid loop %s" Tn.Debug_name.pp
                      (Tn.debug_name info.gl_tn) loop_ident)
-                 ~procedural_safe:procedural_shared_ok ~query_safe:q ~witness:!witness;
+                 ~procedural_safe:procedural_shared_ok
+                 ~explained:(fun () ->
+                   List.for_all info.gl_accs ~f:(fun (wx, kx, left) ->
+                       List.for_all info.gl_accs ~f:(fun (wy, ky, right) ->
+                           (not (wx || wy))
+                           ||
+                           match (kx, ky) with
+                           | `Exact, `Exact ->
+                               Affine.pinned_by_position ~left_range:range ~right_range:range
+                                 ~pairs:[ (sym, sym) ]
+                                 ~left ~right
+                           | _ -> false)))
+                 ~query_safe:q ~witness:!witness;
                q)
           in
           if shared_ok then (
