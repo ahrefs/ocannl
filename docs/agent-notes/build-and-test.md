@@ -7419,6 +7419,17 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   shell text; both in `tools/sweep-supervisor.sh`): it forks, `setpgrp`s the child, and signals the GROUP on expiry, TERM then KILL, so
   the bound holds whatever `timeout` is on the far side's PATH. Exit 142 (128+SIGALRM) is that
   supervisor's expiry, on either side of the ssh (gh-ocannl-727).
+- Killing a local `ssh host cmd` ends nothing on the host (gh-ocannl-3173). Without a terminal sshd
+  sends the far side no HUP, so the supervisor, dune and the tests run on; dune then dies of the
+  first write to the dead connection, before it can end its actions, and those lead process groups
+  of their own and are left on pid 1. They keep every descriptor they inherited: the worktree lock,
+  the GPU token's slot, the sleep guard's lifetime pipe. Neither a group kill nor the supervisor
+  finds them. `tools/sweep.sh` therefore starts each far-side leg through `remote_leg <token>`, and a
+  cancelled lane ends the leg with `remote_leg_stop <token>`, which selects by the environment a
+  process was started with (the rule is stated above both in `tools/sweep-supervisor.sh`). A new
+  far-side leg goes through `remote_leg`. By hand, after a sweep that was itself SIGKILLed:
+  `grep -lz '^OCANNL_TOOL_SWEEP_LEG=' /proc/[0-9]*/environ` on the box names what is left. The
+  working directory (`/proc/<pid>/cwd`) finds the tests too, but also a person's shell in that tree.
 - A run without `--force` is incremental and records `incremental-pass` for a successful unit. That unit
   is an unknown mixture of tests executed because their dependency cone changed and tests served
   from Dune's cache. Its history row says `execution=incremental`, so it is useful evidence about

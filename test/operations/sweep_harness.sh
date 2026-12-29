@@ -3088,8 +3088,9 @@ absent 'misc dxg' "$(window_sidecar "$native_unit_log")"
 grep -q '^native window: refusal present$' "${native_unit_log%.log}.fingerprint"
 grep -q -- '-b -n 1' "$ssh_calls"
 # A native boot's work legs carry the sleep guard (gh-ocannl-1035): the preparation this fixture
-# refuses went out as the supervisor's `--hold`, named for the run, the unit and the leg.
-grep -qE -- "-- --hold 'ocannl sweep [0-9]{8}T[0-9]{6}Z minix/hip prep' 600 sh -c " "$ssh_calls"
+# refuses went out as the supervisor's `--hold`, named for the run, the unit and the leg. Its quotes
+# are quoted once more, for the leg's own `sh -c` (remote_leg).
+grep -qE -- "-- --hold '\\\\''ocannl sweep [0-9]{8}T[0-9]{6}Z minix/hip prep'\\\\'' 600 sh -c " "$ssh_calls"
 : >"$ssh_calls"
 native_unit_wsl=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_KERNEL_LINES=$native_kernel \
   SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh run_sweep_args --only hip --target native-window-probe)
@@ -3206,7 +3207,7 @@ grep -q '^  tuf/hip: error (cannot pin tuf-amd-linux' <<<"$tuf_up"
 absent '^  tuf: ' <<<"$tuf_up"
 [ "$(cat "$wake_lab_calls")" = 'status tuf' ]
 grep -q '^ocannl sweep ' "$tmp/lab-locks/tuf.lock"
-grep -qE -- "-- --hold 'ocannl sweep [0-9]{8}T[0-9]{6}Z tuf/hip prep' 600 sh -c " "$ssh_calls"
+grep -qE -- "-- --hold '\\\\''ocannl sweep [0-9]{8}T[0-9]{6}Z tuf/hip prep'\\\\'' 600 sh -c " "$ssh_calls"
 tuf_up_record=$(sed -n 's/^run:  *//p' <<<"$tuf_up")
 [ "$(awk -F '\t' '$1 == "unit" && $2 == "tuf" { print $3 ":" $4 ":" $10 ":" $11 }' \
   "$tuf_up_record")" = 'hip:error:native:discrete/gfx1102' ]
@@ -3293,6 +3294,11 @@ tuf_cancelled=$(cat "$tuf_cancel_prefix.out" "$tuf_cancel_prefix.err")
 [ -z "$(ls "$state/logs" 2>/dev/null | grep -e '-tuf-sleep\.log$' || true)" ]
 # The record's locator is the cancelled run's last line.
 [ "$(tail -1 "$tuf_cancel_prefix.out" | cut -c1-5)" = 'run: ' ]
+# Neither box answers the request to end the lane's legs (gh-ocannl-3173), so each is named on stderr.
+for far_silent in tuf-amd-linux minix-amd-linux; do
+  grep -qF "sweep: WARNING -- $far_silent may still be running what this run started there (exit 255)" \
+    "$tuf_cancel_prefix.err"
+done
 
 # The guard itself: the far-side supervisor's `--hold`, run here against fake inhibitors. The
 # program is the sweep's own, from the helper the sweep sources (gh-ocannl-1380), asserted to be
@@ -3482,6 +3488,146 @@ cancel_sweep pid
 cancel_sweep group
 after_cancel=$(run_sweep_args --target cancel-probe)
 grep -q '^  m4-max/cc: incremental-pass ' <<<"$after_cancel"
+
+# ---- The far side of a cancelled lane (gh-ocannl-3173). The leg's own text runs here, in a fixture
+# home, behind an ssh that behaves as a real one does without a terminal: the far side is a session
+# of its own, no signal reaches it when the client dies, and what it writes from then on breaks its
+# pipe. Its dune starts one test as dune does, leading its own process group, and dies of that
+# broken pipe without ending it. The test inherits the worktree lock, the GPU token's slot and the
+# sleep guard's lifetime pipe, so the three are free only once it is gone. Beside it, in the same
+# worktree and on the same box, runs somebody else's process, whose token differs by one character.
+# Linux alone: a leg's box is Linux, and what is selected is read from its /proc.
+far_cancel() {
+  local far=$tmp/far prefix=$tmp/far-cancel pid rc=0 waited=0 wt slots test_pid guard_pid other_pid
+  local token left bad=
+  wt=$far/home/ocannl-staging-worktrees/sweep
+  slots=$far/home/.local/state/fleet-execution-slots/rog-nv-linux
+  mkdir -p "$far/bin" "$far/home"
+  git clone -q "$origin" "$far/home/ocannl-staging"
+  cat >"$far/ssh" <<'EOF_SSH'
+#!/usr/bin/env perl
+use POSIX ();
+my ($host, $cmd) = @ARGV[-2, -1];
+my $far = $ENV{SWEEP_TEST_REMOTE_ROOT};
+pipe(my $r, my $w) or die "pipe: $!";
+my $pid = fork() // die "fork: $!";
+if (!$pid) {
+  POSIX::setsid();
+  $SIG{PIPE} = "DEFAULT";
+  open(STDIN, "<", "/dev/null");
+  POSIX::dup2(fileno($w), 1);
+  @ENV{qw(HOME PATH SWEEP_TEST_REMOTE_HOST)} = ("$far/home", "$far/bin:$ENV{PATH}", $host);
+  exec "/bin/sh", "-c", $cmd;
+  POSIX::_exit(127);
+}
+close $w;
+while (sysread($r, my $chunk, 65536)) { syswrite(STDOUT, $chunk) }
+waitpid($pid, 0);
+exit($? & 127 ? 255 : $? >> 8);
+EOF_SSH
+  cat >"$far/bin/opam" <<'EOF_OPAM'
+#!/bin/sh
+perl -e 'setpgrp(0, 0); open(my $f, ">", "$ARGV[0].tmp") or die; print $f "$$\n"; close $f;
+  rename "$ARGV[0].tmp", $ARGV[0]; exec "sleep", 300' "$SWEEP_TEST_REMOTE_ROOT/test.pid" &
+while echo running; do sleep 0.05; done
+EOF_OPAM
+  cat >"$far/bin/systemd-inhibit" <<'EOF_INHIBIT'
+#!/bin/sh
+echo "$$" >"$SWEEP_TEST_REMOTE_ROOT/guard.pid"
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+EOF_INHIBIT
+  chmod +x "$far/ssh" "$far/bin/opam" "$far/bin/systemd-inhibit"
+  flock_free() { perl -e 'use Fcntl ":flock"; open(my $h, "<", $ARGV[0]) or exit 2; exit(flock($h, LOCK_EX | LOCK_NB) ? 0 : 1)' "$1"; }
+
+  SWEEP_TEST_OWN_GROUP=1 SWEEP_TEST_SSH_MODE=local SWEEP_TEST_REMOTE_DRIVER=$far/ssh \
+    SWEEP_TEST_REMOTE_ROOT=$far run_sweep_args --only cuda --target far-cancel-probe \
+    >"$prefix.out" 2>"$prefix.err" &
+  pid=$!
+  holder_pid=$pid
+  until [ -e "$far/test.pid" ]; do
+    [ "$waited" -lt "$wait_ticks" ] || break
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  [ -e "$far/test.pid" ]
+  test_pid=$(cat "$far/test.pid")
+  guard_pid=$(cat "$far/guard.pid")
+  token=$(tr '\0' '\n' <"/proc/$test_pid/environ" | sed -n 's/^OCANNL_TOOL_SWEEP_LEG=//p')
+  (cd "$wt" && exec env OCANNL_TOOL_SWEEP_LEG="${token}1" perl -e 'use Fcntl ":flock"; setpgrp(0, 0);
+    open(my $h, ">>", $ARGV[0]) or die; flock($h, LOCK_EX | LOCK_NB) or die;
+    open(my $f, ">", $ARGV[1]) or die; close $f; sleep 300' "$slots/slot.2" "$far/other.ready") &
+  other_pid=$!
+  until [ -e "$far/other.ready" ]; do
+    [ "$waited" -lt "$wait_ticks" ] || break
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  [ -e "$far/other.ready" ]
+  # What the case rests on: the test leads a group of its own, and the leg holds all three.
+  ps -o pid=,ppid=,pgid=,sid=,args= -p "$test_pid" >"$prefix.before"
+  [ "$(awk '{ print $3 }' "$prefix.before")" = "$test_pid" ]
+  if flock_free "$slots/slot.1"; then false; fi
+  if flock_free "$wt.lock"; then false; fi
+  pid_alive "$guard_pid"
+
+  kill -TERM "$pid"
+  wait "$pid" || rc=$?
+  holder_pid=
+  # Every fact first, then the fixture's own processes ended, then the verdict: a red leaves nothing.
+  if pid_alive "$test_pid"; then bad="$bad; the test outlived the sweep"; fi
+  if pid_alive "$guard_pid"; then bad="$bad; the sleep guard outlived the sweep"; fi
+  flock_free "$slots/slot.1" || bad="$bad; the GPU token is still held"
+  flock_free "$wt.lock" || bad="$bad; the worktree lock is still held"
+  left=$(grep -lzxF "OCANNL_TOOL_SWEEP_LEG=$token" /proc/[0-9]*/environ 2>/dev/null || true)
+  [ -z "$left" ] || bad="$bad; still carrying the token: $left"
+  pid_alive "$other_pid" || bad="$bad; somebody else's process was ended"
+  if flock_free "$slots/slot.2"; then bad="$bad; somebody else's slot was freed"; fi
+  grep -q '^  rog-nv: cancelled on rog-nv-linux: processes ended: [1-9][0-9]*$' "$prefix.out" ||
+    bad="$bad; the sweep did not say what it ended"
+  absent 'may still be running' "$prefix.err" || bad="$bad; the box was named as unanswered"
+  [ "$rc" -eq 143 ] || bad="$bad; the sweep exited $rc"
+  if [ -n "$bad" ]; then
+    printf 'sweep_harness: far side of a cancelled lane%s\n' "$bad" >&2
+    ps -A -o pid=,ppid=,pgid=,sid=,args= | awk -v s="$(awk '{ print $4 }' "$prefix.before")" '$4 == s' |
+      cut -c1-150 >&2
+    replayed <"$prefix.before" >&2
+    cat "$prefix.out" "$prefix.err" | replayed >&2
+  fi
+  kill -KILL "$other_pid" 2>/dev/null || true
+  wait "$other_pid" 2>/dev/null || true
+  if pid_alive "$test_pid"; then kill -KILL "$test_pid"; fi
+  [ -z "$bad" ]
+
+  rmdir "/tmp/ocannl-sweep-ended.$token"
+
+  # A process that ignores TERM is ended too, once the grace is over. And a leg whose far shell comes
+  # to it only after its token was ended runs nothing, while another token's runs.
+  local deaf=far-deaf.${tmp##*.} deaf_stop late
+  rm -f "$far/deaf.ready"
+  env OCANNL_TOOL_SWEEP_LEG="$deaf" perl -e '$SIG{TERM} = "IGNORE"; open(my $f, ">", $ARGV[0]) or die;
+    close $f; sleep 300' "$far/deaf.ready" &
+  other_pid=$!
+  until [ -e "$far/deaf.ready" ] || [ "$waited" -ge "$wait_ticks" ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  [ -e "$far/deaf.ready" ]
+  deaf_stop=$(. "$(dirname "$sweep")/sweep-supervisor.sh"; sh -c "$(remote_leg_stop "$deaf" 1 10)")
+  [ "$deaf_stop" = 'processes ended: 1' ]
+  rc=0
+  { wait "$other_pid" || rc=$?; } 2>/dev/null # its "Killed" notice
+  [ "$rc" -eq 137 ]
+  late=$(. "$(dirname "$sweep")/sweep-supervisor.sh"; sh -c "$(remote_leg "$deaf" 'echo late')" || :
+    sh -c "$(remote_leg "$deaf.other" 'echo other')")
+  rmdir "/tmp/ocannl-sweep-ended.$deaf"
+  [ "$late" = other ]
+}
+case $(uname -s) in
+  Linux) far_cancel ;;
+  *) printf 'sweep_harness: far side of a cancelled lane: not run (a box of the sweep is Linux)\n' >&2 ;;
+esac
 
 # A pruner beside the worktree add (gh-ocannl-1532): another session's fetch in the same clone
 # starts git's auto maintenance, whose `worktree prune` deletes the entry an add has just created

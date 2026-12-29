@@ -151,8 +151,9 @@ SWEEP_STREAKS=$SWEEP_TOOLS/sweep-streaks.sh
 }
 # shellcheck source=credential-env.sh
 . "$SWEEP_TOOLS/credential-env.sh"
-# The process supervisor every unit leg runs under, on both sides of the ssh, and the quoting its
-# far-side text is shipped with (capped, capped_bg, remote_capped, sq): sourced, so the fixtures and
+# The process supervisor every unit leg runs under, on both sides of the ssh, the quoting its
+# far-side text is shipped with, and what ends a cancelled leg on its box (capped, capped_bg,
+# remote_capped, sq, remote_leg, remote_leg_stop): sourced, so the fixtures and
 # live witnesses that drive it run this very text (gh-ocannl-1380).
 [ -r "$SWEEP_TOOLS/sweep-supervisor.sh" ] || {
   echo "sweep: cannot read $SWEEP_TOOLS/sweep-supervisor.sh" >&2
@@ -924,6 +925,11 @@ printf '' >>"$HISTORY" || die "cannot append to $HISTORY"
 # lanes' last lines (publish_lane_buffers) -- must come after (gh-ocannl-1039).
 UNIT_PID=
 LANE_PIDS=
+# A remote lane's half on its box: where it has started legs (empty until it has), and the token
+# their environments carry there (run_lane).
+LANE=
+LEG_HOST=
+LEG_TOKEN=
 # The lanes' coordination directory and the lanes themselves, declared here for
 # the relay, which reads both before they are given (see LANE_DIR below).
 LANE_DIR=
@@ -950,6 +956,34 @@ announce_run_record() {
 # abort the trap with an unbound variable -- turning a cancellation into a
 # harness error. Empty means no record is owed yet (see write_run_record).
 RUN_RECORD=
+# End what a cancelled lane started on its box, and wait for it (gh-ocannl-3173): the local ssh is
+# gone by now, and its death alone ends nothing over there. What is selected, and what cannot be, is
+# remote_leg_stop's rule (tools/sweep-supervisor.sh). It covers every leg of the lane, so one whose
+# connection was lost earlier in the run is ended too. Bounded on both sides: LEG_STOP_GRACE seconds
+# from TERM to KILL, as the supervisor's own reap has, LEG_STOP_KILL_WAIT more for the KILL, and the
+# connection's room on top. A box where it did not finish is named on stderr, with the token to
+# search it by; the top level prints that (publish_lane_buffers), since the trap that runs this may
+# have interrupted a call whose stderr is the unit's log. The lane still holds its lab reservation
+# here, so nobody is handed the box before it is done.
+# Only a signal gets here: a sweep that is itself SIGKILLed leaves its boxes as they are.
+LEG_STOP_GRACE=10
+LEG_STOP_KILL_WAIT=5
+stop_far_side() {
+  local out rc
+  [ -n "$LEG_HOST" ] || return 0
+  out=$(capped "$(( LEG_STOP_GRACE + LEG_STOP_KILL_WAIT + 15 ))" \
+    ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+    "$LEG_HOST" "$(remote_leg_stop "$LEG_TOKEN" "$LEG_STOP_GRACE" "$LEG_STOP_KILL_WAIT")" \
+    2>&1 </dev/null)
+  rc=$?
+  out=${out##*$'\n'}
+  if [ "$rc" -eq 0 ]; then
+    printf '  %s: cancelled on %s: %s\n' "$LANE" "$LEG_HOST" "$out" >>"$LANE_OUT"
+  else
+    echo "sweep: WARNING -- $LEG_HOST may still be running what this run started there (exit $rc${out:+: $out}): look for processes with OCANNL_TOOL_SWEEP_LEG=$LEG_TOKEN in /proc/<pid>/environ" \
+      >>"$LANE_DIR/unended.$LANE"
+  fi
+}
 relay() {
   local pid running live=
   # Stop taking further INT/TERM once cancellation is underway: on a group
@@ -962,6 +996,8 @@ relay() {
   done
   for pid in $live; do kill -TERM "$pid" 2>/dev/null; done
   for pid in $UNIT_PID $LANE_PIDS; do wait "$pid" 2>/dev/null; done
+  # After the local ssh is gone, so that nothing new can start over there.
+  [ "$IN_LANE" = 0 ] || stop_far_side
   # A cancelled run still ended, and the rows its lanes managed to write before
   # the signal are real; the record says which those were. Only the top level
   # writes it -- a lane runs this same relay for its own supervisor -- and only
@@ -1566,7 +1602,8 @@ collect_kernel_window() { # kind host log remote-start-epoch label start-boot-id
   kernel=$log.window.$$
   run_capped "$(( CONTEXT_CAP + 60 ))" ssh -o BatchMode=yes -o ConnectTimeout=8 \
     -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
-    "$host" "$(remote_capped "$CONTEXT_CAP" "$(window_cmd "$kind" "$remote_start")")" \
+    "$host" "$(remote_leg "$LEG_TOKEN" \
+      "$(remote_capped "$CONTEXT_CAP" "$(window_cmd "$kind" "$remote_start")")")" \
     >"$kernel" 2>/dev/null
   rc=$?
   # The bounds the REMOTE used, in its own clock domain -- the only one the log's
@@ -1791,8 +1828,9 @@ collect_rtc_context() {
     # next sweep's preparation would reset the tree underneath.
     run_capped "$(( CONTEXT_CAP + 120 ))" ssh -o BatchMode=yes -o ConnectTimeout=8 \
       -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
-      "$host" "$(remote_capped "$CONTEXT_CAP" "$path_prefix $(remote_lock_cmd "$wt") $cmd" \
-        "$(sleep_guard_why "$host" rtc-context)")" \
+      "$host" "$(remote_leg "$LEG_TOKEN" \
+        "$(remote_capped "$CONTEXT_CAP" "$path_prefix $(remote_lock_cmd "$wt") $cmd" \
+          "$(sleep_guard_why "$host" rtc-context)")")" \
       >>"$log" 2>&1
   else
     run_capped "$CONTEXT_CAP" /bin/sh -c "$cmd" >>"$log" 2>&1
@@ -2401,7 +2439,7 @@ run_on_unit_host() { # host wt cmd log path_prefix [leg [gpu]]
     fi
     run_capped "$budget" ssh -o BatchMode=yes -o ConnectTimeout=8 \
       -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
-      "$host" "$remote" >>"$log" 2>&1
+      "$host" "$(remote_leg "$LEG_TOKEN" "$remote")" >>"$log" 2>&1
   else
     run_capped "$CAP" /bin/sh -c "$cmd" >>"$log" 2>&1
   fi
@@ -2559,8 +2597,9 @@ collect_verdict_records() { # host wt dest log path_prefix
   if [ -n "$host" ]; then
     run_capped "$(( CONTEXT_CAP + 120 ))" ssh -o BatchMode=yes -o ConnectTimeout=8 \
       -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
-      "$host" "$(remote_capped "$CONTEXT_CAP" "$path_prefix $(remote_lock_cmd "$wt") $cmd" \
-        "$(sleep_guard_why "$host" verdict-records)")" \
+      "$host" "$(remote_leg "$LEG_TOKEN" \
+        "$(remote_capped "$CONTEXT_CAP" "$path_prefix $(remote_lock_cmd "$wt") $cmd" \
+          "$(sleep_guard_why "$host" verdict-records)")")" \
       >"$dest" 2>>"$log"
   else
     run_capped "$CONTEXT_CAP" /bin/sh -c "$cmd" >"$dest" 2>>"$log"
@@ -2646,7 +2685,8 @@ read_gpu_tokens() { # event host log remote-home
   answer=$log.tokens.$$
   run_capped 90 ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=30 \
     -o ServerAliveCountMax=2 "$host" \
-    "$(remote_capped 60 "$(gpu_tokens_cmd "$event" "${cands[@]:-}")")" >"$answer" 2>/dev/null </dev/null
+    "$(remote_leg "$LEG_TOKEN" "$(remote_capped 60 "$(gpu_tokens_cmd "$event" "${cands[@]:-}")")")" \
+    >"$answer" 2>/dev/null </dev/null
   rc=$?
   gpu_tokens_append "$(gpu_tokens_sidecar "$log")" "$event" "$answer" "$rc" ||
     say "  $CURRENT_UNIT: WARNING -- could not record its $event GPU-token reading"
@@ -2735,6 +2775,8 @@ run_unit() { # machine backend host
       sweep_state_update "$machine" "$backend" "$unreachable"
       return 0
     }
+    # Every ssh from here on starts a leg there (remote_leg), which a cancellation must end.
+    LEG_HOST=$host
     # A box whose `date` said nothing leaves no window to bound; the collection
     # below reports that as unavailable rather than guessing one.
     case $remote_started in "" | *[!0-9]*) remote_started= ;; esac
@@ -2795,8 +2837,9 @@ run_unit() { # machine backend host
     # legitimate work.
     if ! run_capped 900 ssh -o BatchMode=yes \
          -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
-         "$host" "$(remote_capped 600 "$path_prefix $(remote_lock_cmd "$wt") $remote_prep" \
-           "$(sleep_guard_why "$host" prep)")" \
+         "$host" "$(remote_leg "$LEG_TOKEN" \
+           "$(remote_capped 600 "$path_prefix $(remote_lock_cmd "$wt") $remote_prep" \
+             "$(sleep_guard_why "$host" prep)")")" \
          >"$log" 2>&1; then
       say "  $machine/$backend: error (cannot pin $host to $run_sha)"
       say_unguarded "$log" "$machine/$backend"
@@ -2836,7 +2879,7 @@ run_unit() { # machine backend host
     # would cut legitimate long runs short and call them timeouts.
     run_capped "$(( CAP + 300 + ${TOKEN_TAKE:+TOKEN_WAIT+}0 ))" \
       ssh -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
-      "$host" "$remote" >"$log" 2>&1
+      "$host" "$(remote_leg "$LEG_TOKEN" "$remote")" >"$log" 2>&1
     rc=$?
   else
     wt=$(dirname "$LOCAL_WT")/$(unit_worktree_name "$machine" "$backend")
@@ -3153,13 +3196,17 @@ flush_lane_output() {
 # What the lanes buffered and did not publish themselves, printed by the top level
 # in table order once every lane has exited: on the normal path that is a lane that
 # stopped on its own `die`, and on a cancellation every lane that was mid-unit. Onto
-# stderr where stdout is what fails, rather than lost.
+# stderr where stdout is what fails, rather than lost. And onto stderr always, the boxes on which a
+# signalled lane could not end what it had started (stop_far_side).
 publish_lane_buffers() {
   local lane buffer
   [ -n "$LANE_DIR" ] && [ -d "$LANE_DIR" ] || return 0
   for lane in "${LANES[@]:-}"; do
+    [ -n "$lane" ] || continue
+    [ ! -s "$LANE_DIR/unended.$lane" ] ||
+      { cat "$LANE_DIR/unended.$lane" >&2; : >"$LANE_DIR/unended.$lane"; }
     buffer=$LANE_DIR/output.$lane
-    [ -n "$lane" ] && [ -s "$buffer" ] || continue
+    [ -s "$buffer" ] || continue
     cat "$buffer" 2>/dev/null || cat "$buffer" >&2
     : >"$buffer"
   done
@@ -3200,6 +3247,9 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
   IN_LANE=1
   UNIT_PID=
   LANE_OUT=$LANE_DIR/output.$lane
+  LANE=$lane
+  # One lane of one run: this host's fleet name, the run's stamp and its pid.
+  LEG_TOKEN=$LOCAL_BOX.$stamp.$$.$lane
   trap 'relay 130' INT
   trap 'relay 143' TERM
   # Reserve the box before the first unit touches it. A lane is one machine, so one reservation
