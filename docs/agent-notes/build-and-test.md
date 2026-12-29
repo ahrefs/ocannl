@@ -2295,10 +2295,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `affected` it no longer waits, since its list would describe an older tree than the run.
   A run is refused at once, since a second batch is usually a mistake; so is a query that
   has died with a leftover holding the lock, at the launch or during the wait, because
-  only `recover-query` or that leftover's exit ends it. Which of these holds the lock is
-  read off the owner pointer, so each acquirer also holds the flock of `gate-<key>` from
-  its attempt to the pointer's rename: without it, a query between the two reads as the
-  finished run before it. A gate found held is waited for on the same bound, unnamed.
+  only `recover-query` or that leftover's exit ends it. The holder is read off the owner
+  pointer, once, after a failed attempt, and a query counts as live by its recorded start
+  token, never its pid alone. A run is thus never waited for. The accepted limit: a query
+  has the lock for a moment before its name is on record, and a launch in that gap is
+  refused with exit 2, perhaps naming an earlier run; starting it again works. A lock file
+  around the two steps was tried and removed, since its own holder is as anonymous. If the
+  gap ever costs a round, the design to take is a shared lock for queries and an exclusive
+  one for runs.
   A signal ends the wait with nothing launched, wherever in an
   attempt it lands: a launch's traps set `cancelled` before `take_lock` (`repeat`'s too),
   and every attempt's answer is read after it. `head`/`dirty` are read once the lock is held. The wait is outside
