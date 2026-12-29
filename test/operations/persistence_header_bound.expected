@@ -27,3 +27,31 @@ leaves no staging file behind: true
 is refused without integer overflow, naming the format limit: true
 leaves the existing checkpoint intact: true
 leaves no staging file behind: true
+=== Header text: an unclosed parenthesis ===
+metadata refuses with the file name, then the original message: true
+load refuses with the file name, then the original message: true
+restore refuses with the file name, then the original message: true
+an appending save refuses with the file name, then the original message: true
+an appending save leaves the file as it was: true
+an appending save leaves no staging file behind: true
+=== Header text: an unopened parenthesis ===
+metadata refuses with the file name, then the original message: true
+load refuses with the file name, then the original message: true
+restore refuses with the file name, then the original message: true
+an appending save refuses with the file name, then the original message: true
+an appending save leaves the file as it was: true
+an appending save leaves no staging file behind: true
+=== Header text: an S-expression that is no checkpoint header ===
+metadata refuses with the file name, then the original message: true
+load refuses with the file name, then the original message: true
+restore refuses with the file name, then the original message: true
+an appending save refuses with the file name, then the original message: true
+an appending save leaves the file as it was: true
+an appending save leaves no staging file behind: true
+=== Header text: an unknown precision ===
+metadata refuses with the file name, then the original message: true
+load refuses with the file name, then the original message: true
+restore refuses with the file name, then the original message: true
+an appending save refuses with the file name, then the original message: true
+an appending save leaves the file as it was: true
+an appending save leaves no staging file behind: true

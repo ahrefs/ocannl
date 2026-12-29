@@ -10,7 +10,11 @@ open Verdict.Claims
 
    Every read fixture starts from a checkpoint [Persistence.save] really wrote, so the header text
    is the writer's own; only its length field and its trailing space padding are rewritten here. The
-   reader under test is [Persistence.metadata], which reads the header and nothing else. *)
+   reader under test is [Persistence.metadata], which reads the header and nothing else.
+
+   gh-ocannl-2835: header text of a valid length that does not decode is refused under the
+   checkpoint's path too, through every entry point that reads a header. Those fixtures' texts are
+   written out below. *)
 
 let metadata = [ ("probe", "header-bound") ]
 
@@ -207,4 +211,56 @@ let () =
       p "is refused without integer overflow, naming the format limit"
         (match outcome with Error (`Failure msg) -> names_limit msg | _ -> false);
       p "leaves the existing checkpoint intact" unchanged;
-      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging)
+      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging);
+
+  (* One text for each exception the decode raises, with a piece of its original message: [Failure]
+     from the parser and from the decoder, [Sexplib.Sexp.Parse_error], and [Invalid_argument]. *)
+  List.iter
+    [
+      ("an unclosed parenthesis", "(", "incomplete S-expression");
+      ("an unopened parenthesis", ")", "Parse_error");
+      ("an S-expression that is no checkpoint header", "(weights)", "expected (key value) pair");
+      ( "an unknown precision",
+        "((version 1) (tensors (((id 0) (namespace ocannl) (label ()) (prec Quad_prec)))))",
+        "unknown precision Quad_prec" );
+    ]
+    ~f:(fun (what, text, original) ->
+      Stdio.printf "=== Header text: %s ===\n" what;
+      let size = String.length text in
+      let path = write_checkpoint ~len:size ~text ~padded_to:size in
+      let refused entry = function
+        | Error (`Failure msg) ->
+            p
+              (entry ^ " refuses with the file name, then the original message")
+              (String.is_prefix msg ~prefix:("checkpoint " ^ path ^ ": ") && mentions msg original)
+        | Ok () -> fail (entry ^ " accepted a malformed header")
+        | Error (`Other msg) ->
+            Stdio.eprintf "%s raised non-Failure: %s\n" entry msg;
+            fail (entry ^ " raised something other than Failure")
+      in
+      let outcome read =
+        match read () with
+        | () -> Ok ()
+        | exception Failure msg ->
+            Stdio.eprintf "refused: %s\n" msg;
+            Error (`Failure msg)
+        | exception exn -> Error (`Other (Exn.to_string exn))
+      in
+      Exn.protect
+        ~finally:(fun () -> Stdlib.Sys.remove path)
+        ~f:(fun () ->
+          let ctx = Context.cpu () in
+          refused "metadata" (outcome (fun () -> ignore (Persistence.metadata path : _ list)));
+          refused "load" (outcome (fun () -> ignore (Persistence.load ~ctx path : _ * _)));
+          (* [check_metadata] makes a restore of no tensors read the header. *)
+          refused "restore"
+            (outcome (fun () ->
+                 ignore
+                   (Persistence.restore ~ctx ~check_metadata:ignore
+                      (Set.empty (module Ir.Tnode))
+                      path
+                     : Context.t)));
+          let saved, unchanged, staging = run_write_refusal ~appending:true ~alignment:1 path in
+          refused "an appending save" saved;
+          p "an appending save leaves the file as it was" unchanged;
+          p_empty "an appending save leaves no staging file behind" ~over:[ path ] staging))

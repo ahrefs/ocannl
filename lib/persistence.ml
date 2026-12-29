@@ -295,7 +295,7 @@ let write_header oc ~header_str ~padded_len =
    more bytes than follow it is corrupt, and is refused before a buffer of that size is allocated.
    The field itself is a signed 32-bit count, so no header past 2^31 - 1 bytes can be expressed at
    all. Its refusals name the file, as {!validate_header}'s do: they are the first a truncated or
-   foreign file hits. *)
+   foreign file hits, whether at the length or in the text (gh-ocannl-2835). *)
 let read_header ~path ic =
   let refuse reason = failwith ("checkpoint " ^ path ^ ": " ^ reason) in
   let len =
@@ -315,8 +315,11 @@ let read_header ~path ic =
     try String.strip (Stdlib.really_input_string ic len)
     with End_of_file -> refuse "unexpected end of file (header data)"
   in
-  let sexp = Sexplib.Sexp.of_string header_str in
-  checkpoint_header_of_sexp sexp
+  (* What the parser and the decoder raise on malformed text, and nothing wider: [Out_of_memory] or
+     an interrupt says nothing about the file. *)
+  try checkpoint_header_of_sexp (Sexplib.Sexp.of_string header_str) with
+  | Failure reason | Invalid_argument reason -> refuse reason
+  | Sexplib.Sexp.Parse_error _ as exn -> refuse (Exn.to_string exn)
 
 (* The namespace charset excludes ':', so this key encoding is injective. *)
 let key_of ~namespace ~id = namespace ^ ":" ^ Int.to_string id
