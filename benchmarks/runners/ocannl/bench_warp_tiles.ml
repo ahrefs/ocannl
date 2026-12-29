@@ -17,11 +17,11 @@
    [BENCH_WARP_MODE]: [list] prints the plan's product segments; [dry] (default) compiles every arm
    and checks it, controls included, timing nothing; [screen] checks, then reads every arm once per
    round and writes the fastest 64- and 128-thread arms to [BENCH_WARP_PICKS], replacing the file;
-   [confirm] re-times in a fresh process the picks of one screen of the same fixture and precision,
-   and the scalar tile, two linked copies each, in mirrored complete rounds. A width wins at a site
-   where [Bench_retime.controlled_ratio] resolves below 1. [BENCH_WARP_SITES] is a comma-separated
-   subset of the sites; [BENCH_WARP_ROUNDS] the even round count (default 2 to screen, 6 to
-   confirm). *)
+   [confirm] re-times in a fresh process the picks, one of each width screened for the very same
+   segment, and the scalar tile, two linked copies each, in mirrored complete rounds. A width wins
+   at a site where [Bench_retime.controlled_ratio] resolves below 1. [BENCH_WARP_SITES] is a
+   comma-separated subset of the sites; [BENCH_WARP_ROUNDS] the even round count (default 2 to
+   screen, 6 to confirm). *)
 open Base
 open Ocannl
 module H = Bench_harness
@@ -164,6 +164,7 @@ let split_block ?fault g ~i ~j (llc : LL.t) =
 
 type site = {
   label : string;
+  digest : string;  (** The segment's structural digest: which workload a pick is of. *)
   pre : LL.optimized;
   product : Autotune.matmul_site;
   scalar : Autotune.sketch_params;
@@ -453,7 +454,8 @@ let plan_sites ~list e ~facts opt =
             | Some { sk_mma = true; _ }, _ ->
                 p "warp-tiles: SKIPPED site=%s: the plan's own choice is a matrix tile" label;
                 None
-            | Some scalar, Some matrix -> Some { label; pre; product = s; scalar; matrix }
+            | Some scalar, Some matrix ->
+                Some { label; digest = key.key_digest; pre; product = s; scalar; matrix }
             | None, _ ->
                 p "warp-tiles: SKIPPED site=%s: the plan seeds no tile" label;
                 None
@@ -512,9 +514,7 @@ let () =
   let picks_file () =
     Option.value_exn ~message:"BENCH_WARP_PICKS is unset" (env "BENCH_WARP_PICKS")
   in
-  let fixture_path = Stdlib.Sys.getenv "BENCH_FIXTURE" in
-  let fixture = Stdlib.Filename.(remove_extension (basename fixture_path)) in
-  let st = Safetensors.read fixture_path in
+  let st = Safetensors.read (Stdlib.Sys.getenv "BENCH_FIXTURE") in
   let { Bench_gpt_model.ctx; step_shape; bindings; batch_n; _ } =
     Bench_gpt_model.prepare ~materialize:false st
   in
@@ -553,10 +553,7 @@ let () =
         (Stdio.In_channel.read_lines (picks_file ()))
         ~f:(fun l ->
           match String.split l ~on:' ' with
-          | [ f; q; site; arm ] ->
-              if not (String.equal f fixture && String.equal q precision) then
-                failwith (Printf.sprintf "the picks are of %s %s, not %s %s" f q fixture precision);
-              (site, arm)
+          | [ digest; arm ] -> (digest, arm)
           | _ -> failwith ("malformed pick: " ^ l))
     else []
   in
@@ -704,18 +701,27 @@ let () =
                 |> List.min_elt ~compare:(fun (a, _) (b, _) ->
                     Float.compare (median (arm_name a) column) (median (arm_name b) column))
                 |> Option.iter ~f:(fun (g, _) ->
-                    new_picks :=
-                      String.concat ~sep:" " [ fixture; precision; site.label; arm_name g ]
-                      :: !new_picks))
+                    new_picks := String.concat ~sep:" " [ site.digest; arm_name g ] :: !new_picks))
         in
         let confirm () =
+          (* One screened arm of each width, of this very segment: anything else is another
+             experiment, and more or fewer arms than the design has rounds for. *)
           let chosen =
-            List.filter (geometries site.product) ~f:(fun g ->
-                List.exists picks ~f:(fun (s, arm) ->
-                    String.equal s site.label && String.equal arm (arm_name g)))
+            List.filter_map [ 2; 4 ] ~f:(fun w ->
+                match
+                  List.filter picks ~f:(fun (digest, arm) ->
+                      String.equal digest site.digest
+                      && List.exists (geometries site.product) ~f:(fun g ->
+                          warps g = w && String.equal arm (arm_name g)))
+                with
+                | [ (_, arm) ] ->
+                    List.find (geometries site.product) ~f:(fun g -> String.equal arm (arm_name g))
+                | found ->
+                    fail "%s: %d picks of %d threads for this segment" where (List.length found)
+                      (lane_width * w);
+                    None)
           in
-          if List.is_empty chosen then fail "%s: no picks" where
-          else
+          if List.length chosen = 2 then
             let twice =
               List.filter_map chosen ~f:(fun g ->
                   match (try_arm g, try_arm ~suffix:"_repeat" g) with
@@ -730,28 +736,30 @@ let () =
               @ [ ("scalar_repeat", again) ]
             in
             let column, complete, balanced = timed ~rounds:(rounds 6) arms in
-            List.iter twice ~f:(fun (g, _, _) ->
-                let name = arm_name g in
-                let r =
-                  Bench_retime.controlled_ratio ~base:(column "scalar")
-                    ~base_repeat:(column "scalar_repeat") ~variant:(column name)
-                    ~variant_repeat:(column (name ^ "_repeat"))
-                in
-                let resolved = balanced && r.treatment.resolved in
-                p
-                  "warp-tiles: confirm %s arm=%s threads=%d rounds=%d balanced=%b %s %s ratio=%.4f \
-                   effect_lo=%.4f effect_hi=%.4f control_factor=%.4f verdict=%s"
-                  where name
-                  (lane_width * warps g)
-                  complete balanced
-                  (Bench_retime.spread_fields ~name:"scalar_ms"
-                     (Bench_retime.spread_of (column "scalar")))
-                  (Bench_retime.spread_fields ~name:"matrix_ms"
-                     (Bench_retime.spread_of (column name)))
-                  r.treatment.ratio r.effect_lo r.effect_hi r.control_factor
-                  (if not resolved then "unresolved"
-                   else if Float.(r.effect_hi < 1.) then "matrix"
-                   else "scalar"))
+            if complete = 0 then fail "%s: no complete timing round" where
+            else
+              List.iter twice ~f:(fun (g, _, _) ->
+                  let name = arm_name g in
+                  let r =
+                    Bench_retime.controlled_ratio ~base:(column "scalar")
+                      ~base_repeat:(column "scalar_repeat") ~variant:(column name)
+                      ~variant_repeat:(column (name ^ "_repeat"))
+                  in
+                  let resolved = balanced && r.treatment.resolved in
+                  p
+                    "warp-tiles: confirm %s arm=%s threads=%d rounds=%d balanced=%b %s %s \
+                     ratio=%.4f effect_lo=%.4f effect_hi=%.4f control_factor=%.4f verdict=%s"
+                    where name
+                    (lane_width * warps g)
+                    complete balanced
+                    (Bench_retime.spread_fields ~name:"scalar_ms"
+                       (Bench_retime.spread_of (column "scalar")))
+                    (Bench_retime.spread_fields ~name:"matrix_ms"
+                       (Bench_retime.spread_of (column name)))
+                    r.treatment.ratio r.effect_lo r.effect_hi r.control_factor
+                    (if not resolved then "unresolved"
+                     else if Float.(r.effect_hi < 1.) then "matrix"
+                     else "scalar"))
         in
         match mode with
         | "screen" -> screen ()
