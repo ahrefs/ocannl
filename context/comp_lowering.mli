@@ -3,6 +3,12 @@
 
 open Base
 
+val rewrite_target :
+  facts:Ir.Backend_intf.backend_facts ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  Ir.Rewrites.target
+(** What the algebraic-rewrite tier is told of a backend: the target every lowering here passes. *)
+
 val lower_assignments :
   facts:Ir.Backend_intf.backend_facts ->
   limits:Ir.Backend_intf.hardware_limits ->

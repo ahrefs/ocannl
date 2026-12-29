@@ -1556,6 +1556,15 @@ let walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_s
   in
   (policy, { base with statement; scalar; after_statement })
 
+(** The nodes [llc] keeps values under: those its array writes store to, and those backing the
+    scalar locals it declares, which no tensor-node access names. Without duplicates. *)
+let held_nodes llc =
+  let accesses, effects = LL.affine_relations llc in
+  List.filter_map accesses ~f:(fun a -> Option.some_if a.Ir.Affine.a_write a.a_tn)
+  @ List.filter_map effects ~f:(fun e ->
+      match e.Ir.Affine.e_kind with Ir.Affine.Local_declare l -> Some l.local_tn | _ -> None)
+  |> List.dedup_and_sort ~compare:Tn.compare
+
 (** [walk] over a statement via {!Ir.Low_level.Access_fold.fold}, with only the callbacks the caller
     cares about. [~in_scopes] (default [true]) controls whether [Local_scope] bodies are entered. *)
 let walk ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_stmt ?on_scalar ?on_exit

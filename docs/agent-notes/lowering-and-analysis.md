@@ -956,26 +956,41 @@ files.
   rule wants a standalone covering write), and it keeps the row loop on the GPU annotator's
   single-child chain.
 - **`Winograd` is the tier's conv member** (gh-ocannl-505, key `winograd_conv`): a 3x3 stride-1
-  f32 conv nest becomes four nests over three minted `Never_virtual` buffers (kernel transform,
-  input tiles, products) plus direct-form remainder strips for odd extents. Traps: (a) the tier
+  f32 conv nest becomes a stored kernel transform and one tile nest, which takes each 2x2 output
+  tile from the input transform through the contraction to the inverse transform, plus direct-form
+  remainder strips for odd extents. Nothing transformed outlives its tile (gh-ocannl-1548). The tile
+  nest has two loop orders, because the annotators parallelize only loops that index every
+  materialized write plainly, and `d` is written at `2 t + r`: hosts take `Tile_scratch`
+  (`[16, channels]` arrays, private to a pool chunk of the batch loop), devices take `Registers`
+  (`oc` outside the tile loops, the input transform recomputed per output channel in scalars).
+  Traps: (a) the tier
   cannot call `Autotune.detect_conv` -- `autotune` is a library above `ir` -- so the member has its
   own strict predicate, and `test/operations/winograd_conv` pins the two to agree on eligible sites;
   (b) the predicate must prove separability (each output and window symbol only at its designated
   axes), since an extra input axis reading the window symbol leaves the tile transform an unbound
   index; (c) memoize minted buffers by the whole matched site (nodes, index maps, loop domains),
   never by the nodes alone, or two statements over the same nodes share a mis-shaped buffer; (d)
-  on a GPU the whole-routine matmul seeds of a rewritten routine are refuted at companion coverage
-  (the transform nests beside the contraction), so the contraction is tuned from its own fission
-  segment (`fiss_sketch_candidates`, not `sketch_candidates`); (e) on bounded small-integer inputs
+  the contraction is one statement among several in its nest, so `detect_matmul` does not see it:
+  neither the search nor the CUDA/HIP untuned seeding has a sketch for it; (e) on bounded small-integer inputs
   the two forms agree BITWISE (every coefficient is dyadic and every partial sum representable),
-  so the parity leg needs no tolerance to argue about; bound the fixture's magnitudes in the test.
+  so the parity leg needs no tolerance to argue about; bound the fixture's magnitudes in the test;
+  (f) the scratch is zeroed ahead of the input transform although every cell is then written: the
+  sixteen per-position writes cover it only together, and `Parallel_grid` privatizes a local only
+  behind a single covering write, so without the zeroing cc runs the nest serially; (g) without a
+  batch loop of two or more iterations the host nest is serial.
   **The data gradient stays direct, by measurement**: a rewrite of its scatter as the
   flipped-kernel gather (guarded zero-extended reads, original-scatter remainder boxes) was
   implemented and measured in lukstafi/ocannl-staging#1639 and reverted -- untuned `cifar_resnet`
   under `approximate`: cc step 1.20x slower, Metal step 0.93x but compile 1.59x, peak memory +57%
-  on both (ahrefs/ocannl#1548, comments 6590711673 and 6591387951). Retry only with a fused input
-  transform that removes the stored transformed intermediates, measured as a win on both cc and
-  Metal; staging#1639's diff holds the recognizer, the remainder-box geometry and the error-bound test.
+  on both (ahrefs/ocannl#1548, comments 6590711673 and 6591387951). A retry was conditional on the
+  one-tile forward form beating the direct one on both cc and Metal, and it does not. Untuned
+  `cifar_resnet`, batch 64, `approximate`, 8 paired rounds, measured at
+  `4a6f11272efdc06a81b06adc2b8025e81f4aec80` against its base
+  `92ab9e79d0639231a4cfd0e3d67a3be78afe6796`: on rog-nv-linux (cc, AVX2) the step is 0.75x the
+  stored form's and level with direct (0.995x, inside an identical pair's spread); on mac-studio
+  (Metal, Apple M4 Max) it is level with the stored form (1.001x) and 1.04x direct; peak memory is
+  direct's plus 0.5 MB on both, where storing `V` and `M` added 132 MB. staging#1639's diff holds the recognizer,
+  the remainder-box geometry and the error-bound test.
 - **`Prefix_scan` is the tier's triangular-mask member** (gh-ocannl-1758, key `prefix_scan`): a
   reduction whose operand is a 0/1 (or `where`-selected, or log-) mask along one axis times a
   payload that ignores the output position becomes one `Scan_loop` per row; the cumsum's backward

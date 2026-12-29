@@ -2,9 +2,9 @@
 
 open Base
 
-type target = { online_softmax_auto_block : int }
+type target = { online_softmax_auto_block : int; winograd_order : Winograd.order }
 
-let conservative_target = { online_softmax_auto_block = 0 }
+let conservative_target = { online_softmax_auto_block = 0; winograd_order = Tile_scratch }
 
 type rewrite = {
   name : string;
@@ -26,7 +26,7 @@ let tier : rewrite list =
     {
       name = "winograd_conv";
       enabled = Winograd.enabled;
-      apply = (fun ~intent_root:_ _target -> Winograd.rewrite);
+      apply = (fun ~intent_root:_ target -> Winograd.rewrite ~order:target.winograd_order);
       retained = Winograd.retained;
     };
     {

@@ -810,7 +810,8 @@ let () =
       let comp = Train.forward t in
       let lower auto_block =
         Asgns.lower_resolved
-          ~rewrite_target:{ online_softmax_auto_block = auto_block }
+          ~rewrite_target:
+            { Ir.Rewrites.conservative_target with online_softmax_auto_block = auto_block }
           ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"osb_auto_probe" []
           (Asgns.resolve_comp (LL.empty_optimize_ctx ()) comp)
       in

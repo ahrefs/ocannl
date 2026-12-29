@@ -17,13 +17,18 @@
     application consumes at least one instance of its pattern. A member that keeps rewriting past
     {!max_rounds} rounds is refused as malformed rather than looped on. *)
 
-type target = { online_softmax_auto_block : int }
+type target = {
+  online_softmax_auto_block : int;
+  winograd_order : Winograd.order;
+      (** [Registers] where a kernel binds a hardware grid of threads, [Tile_scratch] on a host. *)
+}
 (** Device economics needed before lowering analyses. Supplied by backend limits rather than
     selected by backend name; kept separate from [Backend_intf] to avoid an IR/interface dependency
     cycle. *)
 
 val conservative_target : target
-(** Backend-free lowerings decline automatic block folding. Explicit numeric sizes still apply. *)
+(** Backend-free lowerings decline automatic block folding, though explicit numeric sizes still
+    apply, and take Winograd's host order. *)
 
 type rewrite = {
   name : string;  (** The config key that gates it, or the keys when several do. *)

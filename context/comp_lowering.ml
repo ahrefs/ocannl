@@ -8,6 +8,12 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 [%%global_debug_log_level 0]
 [%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_COMP_LOWERING"]
 
+let rewrite_target ~facts ~limits : Rewrites.target =
+  {
+    online_softmax_auto_block = limits.online_softmax_auto_block;
+    winograd_order = (if binds_hardware_grid facts then Registers else Tile_scratch);
+  }
+
 let%track6_sexp lower_resolved_assignments ~(facts : backend_facts) ~limits ~accum_prec ?name
     bindings resolved =
   let asgns = Assignments.resolved_code resolved in
@@ -21,8 +27,7 @@ let%track6_sexp lower_resolved_assignments ~(facts : backend_facts) ~limits ~acc
   let ll_source = Utils.output_to_build_file ~extension:".ll" name in
   let cd_source = Utils.output_to_build_file ~extension:".cd" name in
   ( name,
-    Assignments.lower_resolved
-      ~rewrite_target:{ online_softmax_auto_block = limits.online_softmax_auto_block }
+    Assignments.lower_resolved ~rewrite_target:(rewrite_target ~facts ~limits)
       ~blends_value_selects:(Backend_intf.charges_select_arm_union facts)
       ~accum_prec ~unoptim_ll_source ~ll_source ~cd_source ~name (Indexing.bound_symbols bindings)
       resolved )
