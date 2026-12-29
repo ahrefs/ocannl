@@ -101,13 +101,19 @@ let mma_census ctx ?target (name, prec) =
     List.filter rows ~f:(fun (_, row) ->
         Option.exists row.Autotune.ex_mma_work ~f:(List.exists ~f:(fun work -> Float.(work > 0.))))
   in
-  let available = List.length tensorized in
-  let admitted = List.count tensorized ~f:(fun (_, row) -> row.Autotune.ex_admitted) in
+  (* The tiles several warps divide are the search's alone (gh-ocannl-3107). *)
+  let several, one_warp =
+    List.partition_tf tensorized ~f:(fun (label, _) ->
+        String.is_substring label ~substring:" warps")
+  in
+  let count_admitted = List.count ~f:(fun (_, row) -> row.Autotune.ex_admitted) in
+  let available = List.length one_warp and admitted = count_admitted one_warp in
+  let several = (List.length several, count_admitted several) in
   let seeded = String.equal (fst (List.hd_exn explained.Autotune.x_routine)) "seeded" in
   Stdio.eprintf "%s %s: seeded=%b, admits %d/%d tensorized candidates (not part of the golden)\n"
     (if Option.is_some target then "stand-in" else Context.backend_name ctx)
     name seeded admitted available;
-  (seeded, available, admitted)
+  (seeded, available, admitted, several)
 
 let mma_parity () =
   let comp, out = mma_site Ir.Ops.half in
@@ -140,8 +146,8 @@ let mma_child = "--mma-ranking"
 let () =
   if Array.exists Stdlib.Sys.argv ~f:(String.equal mma_child) then (
     let ctx = Context.auto () in
-    let print_census (seeded, available, admitted) =
-      Stdio.printf "%b %d %d\n" seeded available admitted
+    let print_census (seeded, available, admitted, (several, several_admitted)) =
+      Stdio.printf "%b %d %d %d %d\n" seeded available admitted several several_admitted
     in
     List.iter mma_formats ~f:(fun format ->
         print_census (mma_census ctx ~target:mma_standin format);
@@ -494,8 +500,9 @@ let () =
     | Unix.WEXITED 0, [ hf16; df16; hbf16; dbf16; hfp8; dfp8; parity ] ->
         Stdio.eprintf "%s:\n%s%!" profile stderr;
         let census line =
-          Stdlib.Scanf.sscanf line "%B %d %d" (fun seeded available admitted ->
-              (seeded, available, admitted))
+          Stdlib.Scanf.sscanf line "%B %d %d %d %d"
+            (fun seeded available admitted several several_admitted ->
+              (seeded, available, admitted, (several, several_admitted)))
         in
         ( List.map [ hf16; hbf16; hfp8 ] ~f:census,
           List.map [ df16; dbf16; dfp8 ] ~f:census,
@@ -510,12 +517,16 @@ let () =
   let host_reproducible, device_reproducible, (same_reproducible, tensorized_reproducible) =
     results "reproducible"
   in
-  let all_admitted (seeded, available, admitted) =
+  let all_admitted (seeded, available, admitted, _) =
     seeded && available > 0 && admitted = available
   in
-  let none_admitted (seeded, available, admitted) = seeded && available > 0 && admitted = 0 in
-  p_all ~min:3 "structural: the seeded performance model admits every f16, bf16 and fp8 MMA leaf"
+  let none_admitted (seeded, available, admitted, _) = seeded && available > 0 && admitted = 0 in
+  p_all ~min:3
+    "structural: the seeded performance model admits every one-warp f16, bf16 and fp8 MMA leaf"
     host_performance ~f:all_admitted;
+  p_all ~min:6 "structural: neither profile's seeded model admits a tile several warps divide"
+    (host_performance @ host_reproducible) ~f:(fun (_, _, _, (several, admitted)) ->
+      several > 0 && admitted = 0);
   p_all ~min:3 "structural: the seeded reproducible model excludes every f16, bf16 and fp8 MMA leaf"
     host_reproducible ~f:none_admitted;
   p "the f32 output of the model's f16 matmul equals the nonzero reference in both profiles"

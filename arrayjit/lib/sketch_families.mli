@@ -39,6 +39,11 @@ type sketch_params = {
           bare [Tensorize] from the serial baseline (one simdgroup, everything else serial) loses
           round 1 and the beam discards it before Grid retypes could join it. *)
   sk_simd : int;  (** MMA lane width ([hardware_limits.mma_simd_width]); 0 when [not sk_mma]. *)
+  sk_warps : int;
+      (** Staged GPU matmul mma sketches only (gh-ocannl-3107): how many warps (simdgroups) divide
+          the block's [sk_bm] rows, each holding its share of the accumulator and copying its share
+          of both staged tiles; a divisor of [sk_bm]. [1] everywhere else: the workgroup is one
+          warp. *)
   sk_bm : int;
   sk_bn : int;
   sk_bk : int;
@@ -438,11 +443,12 @@ module Family_decision : sig
       [0] on every path — a sound bound, so nothing raised, no golden moved, and the family bound
       quietly stopped differentiating the tree. *)
 
-  type geometry = { g_bm : int; g_bn : int; g_bk : int; g_tm : int; g_tn : int }
+  type geometry = { g_bm : int; g_bn : int; g_bk : int; g_tm : int; g_tn : int; g_warps : int }
   (** A committed tile geometry. Which fields are meaningful is the {!geometry_choice} constructor's
       business: [g_bm]/[g_bk] always; [g_bn] is [0] for {!Cpu_packed}'s unsplit full column extent
       and the mma lane width for {!Gpu_mma}; [g_tm]/[g_tn] are the per-thread tile of
-      {!Gpu_blocktile} and [0] elsewhere. [g_bk = 0] in {!Gpu_mma} is the unstaged full-K block. *)
+      {!Gpu_blocktile} and [0] elsewhere. [g_bk = 0] in {!Gpu_mma} is the unstaged full-K block.
+      [g_warps] is {!sketch_params.sk_warps} in {!Gpu_mma} and [1] elsewhere. *)
 
   type geometry_choice =
     | Gpu_blocktile of geometry

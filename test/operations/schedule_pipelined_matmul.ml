@@ -605,7 +605,10 @@ let () =
     in
     let advertised = seeds [ 2 ] and unadvertised = seeds [] in
     let staged = List.filter advertised ~f:(fun sp -> sp.Autotune.sk_bk > 0) in
-    let plain_staged = List.filter staged ~f:(fun sp -> sp.Autotune.sk_depth = 1) in
+    (* A tile several warps divide has no twin (gh-ocannl-3107). *)
+    let plain_staged =
+      List.filter staged ~f:(fun sp -> sp.Autotune.sk_depth = 1 && sp.Autotune.sk_warps = 1)
+    in
     let twins = List.filter staged ~f:(fun sp -> sp.Autotune.sk_depth > 1) in
     let twin_of sp =
       List.exists twins ~f:(fun tw ->
@@ -617,7 +620,7 @@ let () =
           && List.length twins = List.length plain_staged
           && List.for_all plain_staged ~f:twin_of
           && List.for_all advertised ~f:(fun sp ->
-              sp.Autotune.sk_bk > 0 || sp.Autotune.sk_depth = 1),
+              (sp.Autotune.sk_bk > 0 && sp.Autotune.sk_warps = 1) || sp.Autotune.sk_depth = 1),
           List.for_all unadvertised ~f:(fun sp -> sp.Autotune.sk_depth = 1) );
     opt
   in
@@ -631,8 +634,8 @@ let () =
       : Context.t * Context.routine);
   match !seed_pin with
   | Some (twinned, none_without) ->
-      p "advertised depth seeds one pd2 twin per plain staged seed, staged only" twinned;
+      p "advertised depth seeds one pd2 twin per plain staged one-warp seed, no other" twinned;
       p "no depth twins without the capability advertisement" none_without
   | None ->
-      p "advertised depth seeds one pd2 twin per plain staged seed, staged only" false;
+      p "advertised depth seeds one pd2 twin per plain staged one-warp seed, no other" false;
       p "no depth twins without the capability advertisement" false

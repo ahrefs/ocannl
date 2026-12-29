@@ -967,8 +967,7 @@ files.
     regresses to `4.40 / 4.24 ms` infer and `8.54 / 7.17 ms` b8. Those figures predate the matrix delivery price and selective seeding.
 - **A matrix tile of two or four warps beats the scalar tile at most sites the one-warp tile
   lost** (gh-ocannl-3107). `benchmarks/runners/ocannl/bench_warp_tiles.ml` times 64- and 128-thread
-  matrix tiles against the scalar tile the untuned plan gives each `gpt2_mini` product; no shipped
-  sketch builds them. Matrix time over scalar time, for the fastest screened 64- / 128-thread tile
+  matrix tiles against the scalar tile the untuned plan gives each `gpt2_mini` product. Matrix time over scalar time, for the fastest screened 64- / 128-thread tile
   re-timed in a fresh process (six mirrored rounds, two linked copies per arm for the noise;
   `598970949d7b2c3ba92792cbade6edb4ff891834`, one measurement window per box), is in the table
   that ends this entry. On minix (HIP gfx1151) every cell resolves for the matrix tile. On rog
@@ -990,8 +989,23 @@ files.
     its share of the accumulator in registers across the k-blocks
     (`contract_tensorized_accumulator`), copies its part of both staged tiles and meets the others at
     the k-block barrier. A `Tile_mma` base may name a warp loop, never the lane; the emitters take
-    these tiles as they are. A cooperative `Stage` does not divide its copy between warps, so the
-    probe rewrites the staged IR before `Tensorize`.
+    these tiles as they are. A cooperative `Stage` inside warp loops divides its copy: a warp loop
+    among the tile's own loops takes the rows it names, any other a contiguous share of a copy loop
+    its extent divides. The probe predates that and rewrites the staged IR before `Tensorize`; at the
+    menu's three geometries the sketch renders the same kernels, loop-index numbers aside.
+  - **The search has three of them, the untuned plan none.** The curated menu lists two warps on
+    `64x32x32`, `64x32x16` and `32x32x32` beside the one-warp geometries
+    (`sketch_params.sk_warps`). They are unfused (`Fuse_epilogue` refuses the warps' guarded
+    store-back), and refuted where the block pads the output's rows or columns: the pad-masked
+    accumulator is one tile per workgroup, and the warps would race on it
+    (`test/operations/mma_warp_tiles`). Four warps are left out for search economy; their clearest
+    gain is `w_qkv.grad` on rog. `Autotune.model_admits` refuses every several-warp leaf. Admitting
+    them by default needs a property that parts rog's winners from `ffn_w1.grad` and `ffn_w2.grad`,
+    and a ranking that puts the matrix tile first on the winners. No such property was found: the
+    outer contraction loop the two losers have is also in `w_qkv.grad`, which wins in f16. And the
+    model ranks the wrong way round: on rog it scores two warps on `64x32x32` below the scalar tile
+    on both losers (0.086 against 0.096 ms) and `32x32x32` above it on `w_qkv.grad` (0.057 against
+    0.045 ms).
   - **Values.** On positive exact inputs every matrix tile, one warp or several, has the scalar tile's
     bits on both backends. On signed inputs HIP's values differ by up to `2.2e-3` of the output's
     largest magnitude in bf16 (`3.2e-4` in f16), at 32 threads as at 128. That is gfx11's matrix

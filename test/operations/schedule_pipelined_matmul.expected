@@ -22,5 +22,5 @@ pipelining at a non-Serial anchor is rejected: true
 a read outside the rotor loop is a candidate's typed decline, not a fatal: true
 so is a pipelined tile whose rotor loop is not Serial: true
 and the same schedule written by hand still raises at Context.compile: true
-advertised depth seeds one pd2 twin per plain staged seed, staged only: true
+advertised depth seeds one pd2 twin per plain staged one-warp seed, no other: true
 no depth twins without the capability advertisement: true

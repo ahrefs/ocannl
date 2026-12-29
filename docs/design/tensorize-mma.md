@@ -433,7 +433,8 @@ XOR-swizzled layout. Design decisions:
 ## Lane-aware Stage (implemented 2026-07-07)
 
 Composes shared-memory staging with `Tensorize`, dissolving the deferral above:
-`Stage { …; cooperative = Some simd_width }` (shared, all-`Serial` tile loops). Exercised by the
+`Stage { …; cooperative = Some simd_width }` (shared, `Serial` tile loops, or `Workgroup` warp
+loops above the lane: item 6). Exercised by the
 staged+tensorized variant of `schedule_mma_matmul` — on Metal the micro-kernel reads both tiles
 from `threadgroup` memory via `simdgroup_load`, the mb tile's lane load replaces the minor-axis
 loop outright (extent = width, guard folded), and the ma tile keeps its surviving `lane < 8`
@@ -464,6 +465,12 @@ guard. Design as sketched:
    load/store when the enclosing serial loop provably doesn't otherwise touch `d`.
 5. **`Workgroup_lane` only if needed.** A distinguished axis flavor becomes worthwhile only when
    some transform must *recognize* lane loops structurally; extent-matching suffices for v1.
+6. **Several warps to a block (gh-ocannl-3107).** `Workgroup` loops enclosing the staging point take
+   slots 1 and up, the minted lane loop slot 0. A warp loop among `tile_loops` reuses its own index
+   (a warp copies the rows it multiplies); any other warp loop divides a copy loop whose extent it
+   divides into contiguous shares, never the innermost, which the lanes divide. With
+   `sketch_params.sk_warps > 1` the matmul sketch splits a block's rows by a warp loop outside the
+   reduction, so each warp keeps its share of the accumulator in registers.
 
 ### Cross-`k_o` accumulator fragments (2026-07-16, gh-ocannl-480 Metal side)
 

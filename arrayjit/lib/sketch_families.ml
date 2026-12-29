@@ -45,7 +45,7 @@ module Idx = Ir.Indexing
     change too. *)
 
 module Family_decision = struct
-  type geometry = { g_bm : int; g_bn : int; g_bk : int; g_tm : int; g_tn : int }
+  type geometry = { g_bm : int; g_bn : int; g_bk : int; g_tm : int; g_tn : int; g_warps : int }
   (** A tile geometry as committed by a [geometry] level. Which fields are meaningful is the
       constructor's business ({!geometry_choice}), so the zero-encodings that the shared shape
       carries are read only where they mean something:
@@ -54,6 +54,7 @@ module Family_decision = struct
       - [g_bn]: the column block; [0] in {!Cpu_packed} encodes the unsplit full column extent, and
         in {!Gpu_mma} it is pinned at the mma lane width.
       - [g_tm], [g_tn]: the per-thread tile of {!Gpu_blocktile}; [0] elsewhere.
+      - [g_warps]: the warps dividing the rows of a {!Gpu_mma} block; [1] elsewhere.
 
       [g_bk = 0] in {!Gpu_mma} is the unstaged full-K block — the one distinction the traffic floor
       turns on, since an unstaged geometry reads its operands in place and stages nothing. *)
@@ -165,7 +166,7 @@ module Family_decision = struct
 
   (** The display rendering — for logs, decline reports and goldens. Nothing reads it back. *)
   let to_label =
-    let geom { g_bm; g_bn; g_bk; g_tm; g_tn } =
+    let geom { g_bm; g_bn; g_bk; g_tm; g_tn; _ } =
       Printf.sprintf "bm%d bn%d bk%d tm%d tn%d" g_bm g_bn g_bk g_tm g_tn
     in
     let geom3 { g_bm; g_bn; g_bk; _ } = Printf.sprintf "bm%d bn%d bk%d" g_bm g_bn g_bk in
@@ -182,7 +183,8 @@ module Family_decision = struct
     | Packing `In_kernel -> "in-kernel"
     | Packing `Hoisted -> "hoisted"
     | Geometry (Gpu_blocktile g) -> geom g
-    | Geometry (Gpu_mma g) -> geom3 g
+    | Geometry (Gpu_mma g) ->
+        geom3 g ^ if g.g_warps = 1 then "" else Printf.sprintf " warps%d" g.g_warps
     | Geometry (Cpu_blocktile b) -> Printf.sprintf "b%d" b
     | Geometry (Cpu_packed g) -> geom3 g
     | Geometry Lattice -> "lattice"
@@ -306,6 +308,7 @@ let default_sketch_params =
     sk_gpu = false;
     sk_mma = false;
     sk_simd = 0;
+    sk_warps = 1;
     sk_bm = 0;
     sk_bn = 0;
     sk_bk = 0;
@@ -556,7 +559,8 @@ let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) :
                     ~mma_triples:[]
                 in
                 ( Family_decision.Geometry
-                    (Gpu_blocktile { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = tm; g_tn = tn }),
+                    (Gpu_blocktile
+                       { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = tm; g_tn = tn; g_warps = 1 }),
                   site_pad_axes site ~bm ~bn ~bk,
                   refute_unless
                     ((* Pad composition (gh-ocannl-730): [gpu_sketch_schedule] stages both operands
@@ -816,11 +820,11 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
          advertised limit refutes every completion below the child pre-compile, where
          [Schedule.check_hardware_limits_classified] would otherwise reject it one candidate compile
          at a time. [None]/unknown limit refutes nothing. *)
-      let staged_tiles_exceed ?(masked_fragment = true) ~bm ~bn ~bk ~depth () =
+      let staged_tiles_exceed ?(masked_fragment = true) ?(warps = 1) ~bm ~bn ~bk ~depth () =
         let staged_dims = if bk > 0 then Some (bm, bn, bk) else None in
         let masked_fragment = masked_fragment && bk > 0 && matmul_acc_masked site ~bm ~bn in
         gpu_mma_workgroup_memory_witness ~limits ~capabilities:ctx.mt_capabilities
-          ~workgroup_threads:w ~a_prec ~b_prec ~d_prec ~shared_target:ctx.mt_shared_target
+          ~workgroup_threads:(w * warps) ~a_prec ~b_prec ~d_prec ~shared_target:ctx.mt_shared_target
           ~staged_dims ~masked_fragment ~depth
           ~format_witness:(fun ~staged ~bytes ~depth ~scratch ~masked_arrays ~shared_target ~cap ->
             Printf.sprintf
@@ -837,12 +841,13 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
               | _ -> "")
               cap)
       in
-      let gpu_mma_params ~bm ~bn ~bk =
+      let gpu_mma_params ?(warps = 1) ~bm ~bn ~bk () =
         {
           ctx.mt_base_params with
           sk_gpu = true;
           sk_mma = true;
           sk_simd = w;
+          sk_warps = warps;
           sk_bm = bm;
           sk_bn = bn;
           sk_bk = bk;
@@ -850,25 +855,35 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
           sk_batch_inner = batch_inner_of batch;
         }
       in
-      (* The curated geometries [(bm, bn, bk)]; [bk = 0] is the unstaged full-K block. On the
+      (* The curated geometries [(bm, bn, bk, warps)]; [bk = 0] is the unstaged full-K block. On the
          contraction-coalesced site (gh-ocannl-1459) the menu is a staged K menu like the scalar one
          ([blocktile_geometries]): depths 256 down to 32 over the two row blocks, deepest first,
          bounded by the same judgments (the staged-tile floor, [k_menu_gate], pad composition and
          waste). No unstaged geometry: it would read the operands in place through their flattened
          [Sub_axis] address, which [Tensorize] declines; staging normalizes them into dense
-         cooperative tiles first, and the accumulator is the site's own, uncoalesced. *)
+         cooperative tiles first, and the accumulator is the site's own, uncoalesced.
+
+         The two-warp geometries (gh-ocannl-3107) are the 64-thread tiles that beat the scalar tile
+         in benchmarks/runners/ocannl/bench_warp_tiles.ml: a 64-row block at the depth each
+         backend's winners have (32 on CUDA, 16 on HIP), and a 32-row block for the outputs with no
+         more rows. Unfused only: [Fuse_epilogue] refuses the warps' guarded store-back. *)
       let mma_geometries () =
         match ctx.mt_coalesced with
         | Some Coalesce_contraction ->
-            List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk); (32, w, bk) ])
-        | Some Coalesce_columns | None ->
-            [ (16, w, 0); (32, w, 0); (16, w, 32); (32, w, 32); (32, w, 16) ]
+            List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk, 1); (32, w, bk, 1) ])
+        | (Some Coalesce_columns | None) as coalesced ->
+            [ (16, w, 0, 1); (32, w, 0, 1); (16, w, 32, 1); (32, w, 32, 1); (32, w, 16, 1) ]
+            @
+            if Option.is_none coalesced && not ctx.mt_base_params.sk_epilogue then
+              [ (64, w, 32, 2); (64, w, 16, 2); (32, w, 32, 2) ]
+            else []
       in
       let lattice_child =
         matmul_gpu_mma_lattice ctx ~w ~tile
           ~staged_tiles_exceed:(fun ~masked_fragment ~bm ~bn ~bk ~depth ->
             staged_tiles_exceed ~masked_fragment ~bm ~bn ~bk ~depth ())
-          ~wide_scope_ok ~wide_scope_witness ~gpu_mma_params
+          ~wide_scope_ok ~wide_scope_witness
+          ~gpu_mma_params:(fun ~bm ~bn ~bk -> gpu_mma_params ~bm ~bn ~bk ())
       in
       subt (fun () ->
           decided_choice
@@ -877,9 +892,10 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                 one compile is not worth its twins'. An unstaged geometry divides by the gates
                 below, so its ratio is 1. The lattice is already excluded wholesale. *)
              judge_pad_waste
-               (List.map (mma_geometries ()) ~f:(fun (bm, bn, bk) ->
+               (List.map (mma_geometries ()) ~f:(fun (bm, bn, bk, warps) ->
                     ( Family_decision.Geometry
-                        (Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
+                        (Gpu_mma
+                           { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0; g_warps = warps }),
                       site_pad_axes site ~bm ~bn ~bk,
                       refute_unless
                         ([
@@ -887,9 +903,18 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                            nmul "bn" bn ~of_:"n" tn_t;
                            (wide_scope_ok (scope_of_bk bk), wide_scope_witness (scope_of_bk bk));
                          ]
-                        @ (match staged_tiles_exceed ~bm ~bn ~bk ~depth:1 () with
+                        @ (match staged_tiles_exceed ~warps ~bm ~bn ~bk ~depth:1 () with
                           | Some w -> [ (false, w) ]
                           | None -> [])
+                        @ (if warps = 1 then []
+                           else
+                             [
+                               nmul "a warp's rows" (bm / warps) ~of_:"m" tm_t;
+                               ( not (matmul_acc_masked site ~bm ~bn),
+                                 "the output's rows or columns are padded: the pad-masked \
+                                  accumulator tile is one per workgroup, and the warps would share \
+                                  it" );
+                             ])
                         @
                         if bk = 0 then
                           [
@@ -910,16 +935,18 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                           nmul "bk" bk ~of_:"k" tk_t
                           :: k_menu_gate ~coalesced:ctx.mt_coalesced site bk)
                         (fun () ->
-                          let base = gpu_mma_params ~bm ~bn ~bk in
+                          let base = gpu_mma_params ~warps ~bm ~bn ~bk () in
                           (* The twins level (per staged geometry): the swizzled layout and the
                              pipelined depths, each measured against the shared plain sibling — see
                              the field docs on [sk_swizzle]/[sk_depth]. Unstaged geometries have no
                              cooperative copy, so the twin choices do not arise at all; ineligible
                              staged twins are refuted (emission constraint) or excluded
                              (measured-cost policy) with their witnesses (gh-ocannl-481 item 3 D3;
-                             Codex P2 on PRs #303 and #317). *)
+                             Codex P2 on PRs #303 and #317). A multi-warp geometry has none: no run
+                             has measured one (gh-ocannl-3107). *)
                           let swizzle_twins =
                             match staged_layout with
+                            | _ when warps > 1 -> []
                             | None -> []
                             | Some LL.Swizzle_elem -> []
                             | Some LL.Swizzle_b128 when bk = 0 -> []
@@ -937,7 +964,9 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                                 ]
                           in
                           let depth_twins =
-                            if List.is_empty mma.Ir.Device_description.mma_pipeline_depths || bk = 0
+                            if
+                              List.is_empty mma.Ir.Device_description.mma_pipeline_depths
+                              || bk = 0 || warps > 1
                             then []
                             else
                               judge_depth_twins
@@ -1122,7 +1151,8 @@ let cpu_pack_geometry_menu (ctx : matmul_tree_ctx) ~prec ~prec_bytes ~lanes ~lan
       let full_div =
         divides bm site.m_ni && (bn = 0 || divides bn site.m_nj) && divides bk site.m_nk
       in
-      ( Family_decision.Geometry (Cpu_packed { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
+      ( Family_decision.Geometry
+          (Cpu_packed { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0; g_warps = 1 }),
         {
           ctx.mt_base_params with
           sk_mma = true;
@@ -2563,11 +2593,12 @@ let sketch_path_traffic_floor ~(limits : Ir.Device_description.hardware_limits) 
             (* The scalar blocktile pipeline stages both operand tiles in kernel: written and
                read. *)
             2 * tile_bytes ~bm ~bn ~bk
-        | Some (Family_decision.Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; _ }) ->
+        | Some (Family_decision.Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_warps = warps; _ }) ->
             (* Staged mma geometries (bk > 0) stage both operand tiles in kernel; unstaged read in
                place, but still contract under an outer reduction loop. *)
             (if bk > 0 then 2 * tile_bytes ~bm ~bn ~bk else 0)
-            + fragment ~bm ~bn (gpu_mma_fragment site ~bm ~bn ~bk)
+            (* The fragment node is one warp's share of the block, the same for every warp. *)
+            + fragment ~bm:(bm / warps) ~bn (gpu_mma_fragment site ~bm ~bn ~bk)
             (* gh-ocannl-1856: a masked loop site also stages the fragment through a padded scratch
                tile, a second fresh [bm x bn] node written and read the same way. *)
             + fragment ~bm ~bn (gpu_mma_pad_scratch site ~bm ~bn ~bk)

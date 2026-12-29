@@ -106,9 +106,11 @@ let show (p : Autotune.sketch_params) =
     (match p.Autotune.sk_pack_prec with
     | None -> ""
     | Some pr -> " packprec:" ^ Ir.Ops.prec_string pr)
-  ^
   (* Likewise (gh-ocannl-619): only a schedule-carried geometry prints. *)
-  match p.Autotune.sk_tile with None -> "" | Some t -> " tile:" ^ Ir.Register_tile.to_string t
+  ^ (match p.Autotune.sk_tile with None -> "" | Some t -> " tile:" ^ Ir.Register_tile.to_string t)
+  ^
+  (* Likewise (gh-ocannl-3107): only a tile several warps divide. *)
+  if p.Autotune.sk_warps = 1 then "" else Printf.sprintf " warps:%d" p.Autotune.sk_warps
 
 let report_seed_count ?fusion name seeds =
   match fusion with
@@ -235,7 +237,8 @@ let family_root_pins name ~is_gpu ~is_cpu ~limits opt =
    only where it packs in kernel — every other shape packs at link time or per Grid chunk, replacing
    the original operand's reads rather than adding to them. *)
 let fragment_dims ~m_extent ~n_extent (p : Autotune.sketch_params) =
-  ( (if p.Autotune.sk_bm = 0 then m_extent else p.Autotune.sk_bm),
+  (* Each warp of a block holds its own share of the rows (gh-ocannl-3107). *)
+  ( (if p.Autotune.sk_bm = 0 then m_extent else p.Autotune.sk_bm / p.Autotune.sk_warps),
     if p.Autotune.sk_bn = 0 then n_extent else p.Autotune.sk_bn )
 
 let expected_inc ~elt_bytes ~m_extent ~n_extent opt (p : Autotune.sketch_params) =
@@ -1177,13 +1180,20 @@ let () =
            a refutation saying so. Every other unfused leaf still has its fused twin, in order, and
            any fused leaf without one is a hardware-binding shape, with the unfused flavor's
            exclusion naming why. *)
+        (* The tiles several warps divide have no fused flavor: [Fuse_epilogue] refuses them
+           (gh-ocannl-3107, pinned by mma_warp_tiles). *)
+        let one_warp = List.filter unfused ~f:(fun u -> u.Autotune.sk_warps = 1) in
+        Stdio.printf "unfused leaves several warps divide, which have no fused twin: %d\n"
+          (List.length unfused - List.length one_warp);
+        Verdict.p_all "every fused leaf keeps its block to one warp" fused ~f:(fun f ->
+            f.Autotune.sk_warps = 1);
         let site =
           match fst (Autotune.family_seeding ~is_gpu ~is_cpu ~limits opt) with
           | Autotune.Seeding_matmul { site; _ } -> Some site
           | Autotune.Seeding_conv _ | Autotune.Seeding_none -> None
         in
         let dropped, kept =
-          List.partition_tf unfused ~f:(fun u ->
+          List.partition_tf one_warp ~f:(fun u ->
               Option.exists site ~f:(fun site ->
                   Option.is_some
                     (Autotune.cpu_pack_fused_partial_witness site

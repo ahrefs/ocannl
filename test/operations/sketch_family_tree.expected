@@ -19,7 +19,7 @@
 17  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1 tile:rm4 rn2 lanes8
 18  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:true epi:false swz:- depth:1
 19  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:true epi:false swz:- depth:1 tile:rm4 rn2 lanes8
-== gpu plain: 10 seeds ==
+== gpu plain: 13 seeds ==
  0  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:true mma:false simd:0  bm:32  bn:32  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  2  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -30,7 +30,10 @@
  7  gpu:true mma:true simd:32 bm:16  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  8  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  9  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
-== gpu staged+depth: 16 seeds ==
+10  gpu:true mma:true simd:32 bm:64  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+11  gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+12  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+== gpu staged+depth: 19 seeds ==
  0  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:true mma:false simd:0  bm:32  bn:32  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  2  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -47,6 +50,9 @@
 13  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
 14  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
 15  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:2
+16  gpu:true mma:true simd:32 bm:64  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+17  gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+18  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
 == cpu simd32 tree: 21 choice nodes, depth 6 ==
 fusion = unfused
   pipeline = blocktile
@@ -132,7 +138,7 @@ fusion = unfused
 fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over mm]
 last leaf's decision path: fusion=unfused > pipeline=tensorized > tensorized-form=packed > packing-shape=hoisted-grid-pack-rest > geometry=bm16 bn0 bk16 > register-tile=rm4 rn2 lanes8
 tree leaves = flat enumeration: true
-== gpu staged+depth tree: 9 choice nodes, depth 4 ==
+== gpu staged+depth tree: 12 choice nodes, depth 4 ==
 fusion = unfused
   pipeline = blocktile
     geometry = bm64 bn64 bk8 tm4 tn4
@@ -173,9 +179,18 @@ fusion = unfused
         * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
       twin = depth2
         * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:2
+    geometry = bm64 bn32 bk32 warps2
+      twin = plain
+        * gpu:true mma:true simd:32 bm:64  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+    geometry = bm64 bn32 bk16 warps2
+      twin = plain
+        * gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+    geometry = bm32 bn32 bk32 warps2
+      twin = plain
+        * gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
     geometry = lattice  [excluded: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search]
 fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over mm]
-last leaf's decision path: fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk16 > twin=depth2
+last leaf's decision path: fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk32 warps2 > twin=plain
 tree leaves = flat enumeration: true
 == cpu simd32: combined view, root level family ==
   matmul: live
@@ -207,7 +222,7 @@ gpu staged+depth: the combined view's leaves are the seed list: true
 cpu simd32: no proposed seed pads at the threshold times its menu's least-padded seed: true
 cpu simd32: lifting the pad-waste policy proposes the proposed seeds plus the excluded ones: true
 cpu simd32: every lifted pad-waste exclusion re-proposes only seeds at the threshold times their menu's least-padded proposed seed: true
-== gpu staged+depth pad waste (threshold 2x the menu's least): 16 seeds proposed, 0 excluded ==
+== gpu staged+depth pad waste (threshold 2x the menu's least): 19 seeds proposed, 0 excluded ==
 gpu staged+depth: no proposed seed pads at the threshold times its menu's least-padded seed: true
 gpu staged+depth: lifting the pad-waste policy proposes the proposed seeds plus the excluded ones: true
 gpu staged+depth: a site every geometry divides excludes nothing on pad waste: true
@@ -216,6 +231,9 @@ tree leaves = flat enumeration: true
 -- refuted --
   fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk0: bm=16 does not divide m=20
   fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk0: bm=32 does not divide m=20
+  fusion=unfused > pipeline=tensorized > geometry=bm64 bn32 bk32 warps2: the output's rows or columns are padded: the pad-masked accumulator tile is one per workgroup, and the warps would share it
+  fusion=unfused > pipeline=tensorized > geometry=bm64 bn32 bk16 warps2: the output's rows or columns are padded: the pad-masked accumulator tile is one per workgroup, and the warps would share it
+  fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk32 warps2: the output's rows or columns are padded: the pad-masked accumulator tile is one per workgroup, and the warps would share it
   fusion=fused: Schedule.Fuse_epilogue: no statement follows the reduction over awk
 -- excluded --
   fusion=unfused > pipeline=blocktile > geometry=bm64 bn64 bk8 tm4 tn4: pad waste: padding m=20 to 64, n=20 to 64, k=20 to 24 does 12.29x the site's work, 4.00x the 3.07x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
@@ -364,7 +382,7 @@ tree leaves = flat enumeration: true
 15  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:false packrest:false epi:false swz:- depth:1 packprec:single tile:rm4 rn2 lanes8
 16  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1 packprec:single
 17  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1 packprec:single tile:rm4 rn2 lanes8
-== half-prec gpu, f16 tiles, default policy: 10 seeds ==
+== half-prec gpu, f16 tiles, default policy: 13 seeds ==
  0  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:true mma:false simd:0  bm:32  bn:32  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  2  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -375,6 +393,9 @@ tree leaves = flat enumeration: true
  7  gpu:true mma:true simd:32 bm:16  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  8  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  9  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
+10  gpu:true mma:true simd:32 bm:64  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+11  gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+12  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
 a backend whose Fp16_auto resolves wide withholds the default policy's uniform-f16 mma seeds where it has no wide scope, keeps them in both scopes, and Fp16_narrow keeps them: true
 Fp16_prefer_narrow withholds the uniform-f16 mma seeds with no wide scope where the descriptor floors it, and keeps them where it does not: true
 == half-prec gpu, f16 tiles, wide policy, no wide-accumulate scope: 5 seeds ==
@@ -391,7 +412,7 @@ Fp16_prefer_narrow withholds the uniform-f16 mma seeds with no wide scope where 
  4  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:2 tn:2 hoist:false grid:false packrest:false epi:false swz:- depth:1
  5  gpu:true mma:true simd:32 bm:16  bn:32  bk:0   tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  6  gpu:true mma:true simd:32 bm:32  bn:32  bk:0   tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
-== half-prec gpu, f16 tiles, wide policy, both emission scopes: 10 seeds ==
+== half-prec gpu, f16 tiles, wide policy, both emission scopes: 13 seeds ==
  0  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:true mma:false simd:0  bm:32  bn:32  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  2  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -402,6 +423,9 @@ Fp16_prefer_narrow withholds the uniform-f16 mma seeds with no wide scope where 
  7  gpu:true mma:true simd:32 bm:16  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  8  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  9  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
+10  gpu:true mma:true simd:32 bm:64  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+11  gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+12  gpu:true mma:true simd:32 bm:32  bn:32  bk:32  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
 == half-prec cpu seeds, wide policy + narrow_compute_f32 off, native fp16: 4 seeds ==
  0  gpu:false mma:false simd:0  bm:16  bn:16  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:false mma:false simd:0  bm:8   bn:8   bk:8   tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -474,7 +498,7 @@ lifted-lattice search over the refuted family: 2 expanded, 0 scored, 3 refuted
  3  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:false packrest:false epi:false swz:- depth:1 tile:rm4 rn2 lanes8
  4  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1
  5  gpu:false mma:true simd:0  bm:16  bn:0   bk:16  tm:0 tn:0 hoist:true grid:true packrest:false epi:false swz:- depth:1 tile:rm4 rn2 lanes8
-== out-projection gpu staged+depth: 14 seeds ==
+== out-projection gpu staged+depth: 16 seeds ==
  0  gpu:true mma:false simd:0  bm:64  bn:64  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  1  gpu:true mma:false simd:0  bm:32  bn:32  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
  2  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:4 tn:4 hoist:false grid:false packrest:false epi:false swz:- depth:1
@@ -487,8 +511,10 @@ lifted-lattice search over the refuted family: 2 expanded, 0 scored, 3 refuted
  9  gpu:true mma:false simd:0  bm:16  bn:16  bk:8   tm:2 tn:2 hoist:false grid:false packrest:false epi:false swz:- depth:1
 10  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
 11  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
-12  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
-13  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
+12  gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+13  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1
+14  gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
+15  gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
 out-projection: a padded depth twin has another inner K block to prefetch: true
 == out-projection cpu tree: 14 choice nodes, depth 6 ==
 fusion = unfused
@@ -543,7 +569,7 @@ fusion = unfused
 fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over oproj]
 last leaf's decision path: fusion=unfused > pipeline=tensorized > tensorized-form=packed > packing-shape=hoisted-grid > geometry=bm16 bn0 bk16 > register-tile=rm4 rn2 lanes8
 tree leaves = flat enumeration: true
-== out-projection gpu staged+depth tree: 10 choice nodes, depth 5 ==
+== out-projection gpu staged+depth tree: 12 choice nodes, depth 5 ==
 fusion = unfused
   pipeline = blocktile
     batch = batch-serial
@@ -580,6 +606,11 @@ fusion = unfused
         twin = swizzled
           * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
         twin = depth2  [excluded: padded geometry with a single inner K block: no next staging iteration to prefetch]
+      geometry = bm64 bn32 bk32 warps2  [excluded: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)]
+      geometry = bm64 bn32 bk16 warps2
+        twin = plain
+          * gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+      geometry = bm32 bn32 bk32 warps2  [excluded: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)]
       geometry = lattice  [excluded: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search]
     batch = batch-grid
       geometry = bm16 bn32 bk0  [refuted: unstaged full-K block: innermost contraction extent k=12 (of K=48 over 2 loops) is not a multiple of the intrinsic tile k=8]
@@ -592,9 +623,14 @@ fusion = unfused
         twin = swizzled
           * gpu:true mma:true simd:32 bm:32  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:b128 depth:1
         twin = depth2  [excluded: padded geometry with a single inner K block: no next staging iteration to prefetch]
+      geometry = bm64 bn32 bk32 warps2  [excluded: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)]
+      geometry = bm64 bn32 bk16 warps2
+        twin = plain
+          * gpu:true mma:true simd:32 bm:64  bn:32  bk:16  tm:0 tn:0 hoist:false grid:false packrest:false epi:false swz:- depth:1 warps:2
+      geometry = bm32 bn32 bk32 warps2  [excluded: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)]
       geometry = lattice  [excluded: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search]
 fusion = fused  [refuted: Schedule.Fuse_epilogue: no statement follows the reduction over oproj]
-last leaf's decision path: fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk16 > twin=swizzled
+last leaf's decision path: fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm64 bn32 bk16 warps2 > twin=plain
 tree leaves = flat enumeration: true
 == out-projection cpu verdicts ==
 -- refuted --
@@ -635,16 +671,22 @@ tree leaves = flat enumeration: true
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm16 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm32 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm32 bn32 bk16 > twin=depth2: padded geometry with a single inner K block: no next staging iteration to prefetch
+  fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm64 bn32 bk32 warps2: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
+  fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=bm32 bn32 bk32 warps2: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-serial > geometry=lattice: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm16 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk32: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk16 > twin=depth2: padded geometry with a single inner K block: no next staging iteration to prefetch
+  fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm64 bn32 bk32 warps2: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
+  fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=bm32 bn32 bk32 warps2: pad waste: padding k=12 to 32 does 2.67x the site's work, 2.00x the 1.33x of this menu's least-padded geometry, at or above the 2x search-economy threshold (config autotune_pad_waste_max)
   fusion=unfused > pipeline=tensorized > batch=batch-grid > geometry=lattice: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search
-== fusable tail gpu: 32 seeds (16 unfused + 16 fused), 17 choice nodes, depth 4 ==
+== fusable tail gpu: 35 seeds (19 unfused + 16 fused), 20 choice nodes, depth 4 ==
 fusion = unfused
 fusion = fused
 tree leaves = flat enumeration: true
 every fused leaf follows every unfused leaf: true
+unfused leaves several warps divide, which have no fused twin: 3
+every fused leaf keeps its block to one warp: true
 unfused leaves whose fused twin is refuted on exactly-once: 0
 every unfused leaf has its fused twin, in order: true
 the fused flavor twins the unfused leaves geometry for geometry: true
@@ -654,6 +696,8 @@ fusion = unfused
 fusion = fused
 tree leaves = flat enumeration: true
 every fused leaf follows every unfused leaf: true
+unfused leaves several warps divide, which have no fused twin: 0
+every fused leaf keeps its block to one warp: true
 unfused leaves whose fused twin is refuted on exactly-once: 4
 the fused flavor refutes those geometries naming gh-ocannl-1612: true
 no such twin is a fused leaf: true
@@ -661,7 +705,7 @@ every unfused leaf has its fused twin, in order: true
 every fused leaf without an unfused twin is a CPU tensorized shape binding a hardware dimension: true
 the unfused flavor excludes those shapes beside its companion: true
 refuted: 0 unfused, 16 fused; excluded: 11 unfused, 7 fused
-== gpu tight smem: 9 seeds ==
+== gpu tight smem: 10 seeds ==
 tree leaves = flat enumeration: true
 -- refuted --
   fusion=unfused > pipeline=blocktile > geometry=bm64 bn64 bk8 tm4 tn4: block tile launches 256 threads per workgroup (bm/tm * bn/tn), exceeding the 128-thread limit
@@ -671,6 +715,8 @@ tree leaves = flat enumeration: true
   fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk32: staged operand tiles need 8192 bytes of workgroup memory, exceeding the 6144-byte limit
   fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk16 > twin=depth2: staged operand tiles need 8192 bytes of workgroup memory at pipeline depth 2, exceeding the 6144-byte limit
   fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk16 > twin=depth3: pipeline depth 3 is outside the implemented range 1..2 (Schedule.apply_stage)
+  fusion=unfused > pipeline=tensorized > geometry=bm64 bn32 bk32 warps2: staged operand tiles need 12288 bytes of workgroup memory, exceeding the 6144-byte limit
+  fusion=unfused > pipeline=tensorized > geometry=bm32 bn32 bk32 warps2: staged operand tiles need 8192 bytes of workgroup memory, exceeding the 6144-byte limit
   fusion=fused: Schedule.Fuse_epilogue: no statement follows the reduction over mm
 -- excluded --
   fusion=unfused > pipeline=tensorized > geometry=lattice: beyond the curated menu (search economy): the staged tile-size lattice; config model_default_geometry_lattice lifts it for the model-argmin search
@@ -711,11 +757,11 @@ cost bound fathoms above a nested Unknown: best=good@3.0 stats=((st_expanded 1) 
 path-dependent bound fathoms the doubly-committed subtree: best=mk@6.0 stats=((st_expanded 3) (st_scored 3) (st_unscored 0) (st_fathomed 1) (st_refuted 0)
  (st_excluded 0) (st_unknown 0))
 == lattice (64^3, tile 8x8x8) ==
-curated leaves 16, lifted leaves 80 (+64 lattice singletons), depth 4 -> 9
+curated leaves 19, lifted leaves 83 (+64 lattice singletons), depth 4 -> 9
 the lattice exclusion carries the lift instructions: true
-== gpu staged lattice: certain-traffic increments over 80 leaf paths ==
+== gpu staged lattice: certain-traffic increments over 83 leaf paths ==
   levels on the leaf paths: bk, bm, fusion, geometry, pipeline, twin
-  priced above the schedule-invariant floor: 78; max increment 68096 bytes
+  priced above the schedule-invariant floor: 81; max increment 68096 bytes
 gpu staged lattice: every leaf's increment is the traffic its own parameters imply: true
 gpu staged lattice: the increment is monotone along every path's prefixes: true
 gpu staged lattice: the staging commitments price above the floor: true
@@ -733,22 +779,22 @@ gpu staged lattice: every leaf path commits its pipeline's shape level: true
     bk 40..64      -> 30720 bytes
     bk 56..64      -> 43008 bytes
     bk=64          -> 49152 bytes
-== gpu staged lattice: 80 leaf paths, 80 applied; floor 49152 bytes ==
+== gpu staged lattice: 83 leaf paths, 83 applied; floor 49152 bytes ==
 gpu staged lattice: the freshly minted nodes are charged at least the increment: true
 gpu staged lattice: at every prefix the composed floor is within the leaf's analyzed bytes: true
-== gpu staged lattice: 75 tensorized leaves, 75 applied, 0 refused; 69 contracting by the predicate, 69 contracted ==
+== gpu staged lattice: 78 tensorized leaves, 78 applied, 0 refused; 72 contracting by the predicate, 72 contracted ==
 gpu staged lattice: a tensorized leaf contracts its accumulator exactly where the predicate says: true
 gpu staged lattice: a contracting leaf's fragment is charged its block, written and read once: true
   28 staging a pad scratch by the predicate, 28 staged one
 gpu staged lattice: a tensorized leaf stages a pad scratch tile exactly where the predicate says: true
 gpu staged lattice: a pad scratch tile is charged its block, written and read once: true
-  staged, two or more k blocks: a fragment         65 applied leaves
+  staged, two or more k blocks: a fragment         68 applied leaves
 gpu staged lattice: regime witnessed: staged, two or more k blocks: a fragment: true
   unstaged whole-K: no fragment                    2 applied leaves
 gpu staged lattice: regime witnessed: unstaged whole-K: no fragment: true
   padded row box, k blocks repeat: a pad scratch   28 applied leaves
 gpu staged lattice: regime witnessed: padded row box, k blocks repeat: a pad scratch: true
-lifted search at incumbent 6000: 18 expanded, 6 scored, 17 fathomed, 1 refuted, 0 excluded
+lifted search at incumbent 6000: 18 expanded, 6 scored, 20 fathomed, 1 refuted, 0 excluded
 == cpu simd32: certain-traffic increments over 20 leaf paths ==
   levels on the leaf paths: fusion, geometry, packing, packing-shape, pipeline, register-tile, row-block, tensorized-form
   priced above the schedule-invariant floor: 8; max increment 32768 bytes
@@ -832,9 +878,9 @@ cpu outer contraction: regime witnessed: whole-triple under the outer loop: a fr
 == cpu outer contraction pick audit: 14 leaves scored exhaustively; the walk scores 6 (4 fathomed), the floor-only walk 14 ==
 cpu outer contraction pick audit: the walk's pick is the exhaustive first argmin: true
 cpu outer contraction pick audit: the raised bound scores no more leaves than the floor alone: true
-== gpu outer contraction: certain-traffic increments over 16 leaf paths ==
+== gpu outer contraction: certain-traffic increments over 19 leaf paths ==
   levels on the leaf paths: fusion, geometry, pipeline, twin
-  priced above the schedule-invariant floor: 16; max increment 24576 bytes
+  priced above the schedule-invariant floor: 19; max increment 32768 bytes
 gpu outer contraction: every leaf's increment is the traffic its own parameters imply: true
 gpu outer contraction: the increment is monotone along every path's prefixes: true
 gpu outer contraction: the staging commitments price above the floor: true
@@ -843,19 +889,19 @@ gpu outer contraction: every leaf path commits its pipeline's shape level: true
     fusion=unfused > pipeline=tensorized > geometry=bm16 bn32 bk0 > twin=plain
   unpriced geometry          (none in this tree)
   lattice leaf               (none in this tree)
-== gpu outer contraction: 16 leaf paths, 16 applied; floor 49152 bytes ==
+== gpu outer contraction: 19 leaf paths, 19 applied; floor 49152 bytes ==
 gpu outer contraction: the freshly minted nodes are charged at least the increment: true
 gpu outer contraction: at every prefix the composed floor is within the leaf's analyzed bytes: true
-== gpu outer contraction: 11 tensorized leaves, 11 applied, 0 refused; 11 contracting by the predicate, 11 contracted ==
+== gpu outer contraction: 14 tensorized leaves, 14 applied, 0 refused; 14 contracting by the predicate, 14 contracted ==
 gpu outer contraction: a tensorized leaf contracts its accumulator exactly where the predicate says: true
 gpu outer contraction: a contracting leaf's fragment is charged its block, written and read once: true
   0 staging a pad scratch by the predicate, 0 staged one
 gpu outer contraction: a tensorized leaf stages a pad scratch tile exactly where the predicate says: true
   unstaged whole-K under the outer loop: a fragment 2 applied leaves
 gpu outer contraction: regime witnessed: unstaged whole-K under the outer loop: a fragment: true
-  staged, one k block, outer loop: a fragment      6 applied leaves
+  staged, one k block, outer loop: a fragment      8 applied leaves
 gpu outer contraction: regime witnessed: staged, one k block, outer loop: a fragment: true
-== gpu outer contraction pick audit: 16 leaves scored exhaustively; the walk scores 3 (3 fathomed), the floor-only walk 3 ==
+== gpu outer contraction pick audit: 19 leaves scored exhaustively; the walk scores 3 (3 fathomed), the floor-only walk 3 ==
 gpu outer contraction pick audit: the walk's pick is the exhaustive first argmin: true
 gpu outer contraction pick audit: the raised bound scores no more leaves than the floor alone: true
 == cpu awkward 20^3: certain-traffic increments over 3 leaf paths ==

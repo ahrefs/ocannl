@@ -666,9 +666,10 @@ let batch_grid_twin_ok (site : matmul_site) : bool =
    under [sk_batch_inner] the interior batch loops sit between the row and column blocks instead,
    binding [.y] while the row blocks fold with the outer batch onto [.z]. Workgroup loops: the
    register splits [i_w] then [j_w] for the blocktile pipeline (so [bn/tn] binds [.x] and [bm/tm]
-   binds [.y]), the tensorization lane alone for the mma pipeline, whose column block IS the lane
-   width. Parameters that name no block geometry — every CPU pipeline — predict nothing: the C
-   backends render annotated loops serially and have no launch to bound. *)
+   binds [.y]), the tensorization lane for the mma pipeline, whose column block IS the lane width,
+   under the loop of the warps that divide its rows, if several do (gh-ocannl-3107). Parameters that
+   name no block geometry — every CPU pipeline — predict nothing: the C backends render annotated
+   loops serially and have no launch to bound. *)
 (* gh-ocannl-1842: 16-byte stride padding for GPU scalar blocktile shared tiles whose row stride is
    a multiple of 32 bytes (bank-conflicting on 32-bank x 4B CUDA/HIP shared memory). Padding by 16
    bytes (+4 f32, +8 f16/bf16, +16 fp8, +2 f64) keeps every row 16-byte aligned for [LDS.128]
@@ -743,7 +744,7 @@ let matmul_launch_geometry (site : matmul_site) (p : sketch_params) : Sched.laun
       | `Grid_inner -> List.map site.m_bo ~f:snd @ (rows :: List.map site.m_bi ~f:snd) @ [ cols ]
     in
     let block =
-      if p.sk_mma then [ p.sk_simd ]
+      if p.sk_mma then if p.sk_warps > 1 then [ p.sk_warps; p.sk_simd ] else [ p.sk_simd ]
       else if p.sk_tm > 0 && p.sk_tn > 0 then
         let wg_y = p.sk_bm / p.sk_tm and wg_x = p.sk_bn / p.sk_tn in
         if gpu_blocktile_split_wg_x ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk ~tm:p.sk_tm ~tn:p.sk_tn then

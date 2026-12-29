@@ -336,6 +336,7 @@
   (alias runtest-metal_routine_log_delivery)
   (alias runtest-micrograd_demo_logging)
   (alias runtest-minted_name_labels-logged)
+  (alias runtest-mma_warp_tiles)
   (alias runtest-narrow_scatter_residency)
   (alias runtest-reduction_sink)
   (alias runtest-routine_log_dropped_notice)
@@ -13312,6 +13313,27 @@
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+(test
+ ; gh-ocannl-3107: tensorized matmul tiles several warps divide: the shares, the race controls and
+ ; the menu's limits on every host; executed values where the device has a tile for the operands.
+ (name mma_warp_tiles)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules mma_warp_tiles)
+ (libraries
+  base
+  ocannl
+  stdio
+  exact_sums
+  ll_test
+  arrayjit.verdict
+  arrayjit.utils
+  neural_nets_lib.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl ppx_compare)))
 
 (test
  (name mobile_cnn_width)

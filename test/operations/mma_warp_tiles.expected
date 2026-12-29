@@ -1,0 +1,25 @@
+the menu's multi-warp tiles are the measured ones: true
+each is a plain staged tile: true
+the fused flavor is seeded here, with one-warp tiles only: true
+no untuned choice may take one: true
+every one passes the renderer's thread-separation gate, companion nest included: true
+the block is one lane loop of 32 times the warps: true
+each copies both staged tiles from every thread: true
+a warp copies consecutive rows of A, its share of the block's: true
+a warp copies consecutive reduction steps of B, its share of the block's: true
+the accumulator fragment is one warp's share: true
+control: with every warp on the first share, the gate finds the race: true
+a warp loop that moves the staged slice must be a tile loop: true
+a static index of the staged slice is no thread's: true
+with only a warp loop to copy along, one lane of each warp copies: true
+the warps divide a copy whose iterations store distinct cells, and only such a copy: true
+an output whose rows the block pads gets no multi-warp tile: true
+control: applied there by hand, every one races: true
+control: with a fused tail, [Fuse_epilogue] refuses every one: true
+premise: at the output's precision no order of summation rounds: true
+premise: the backend's own schedule computes the host sums: true
+premise: the companion clips some cells: true
+premise: and keeps some: true
+every multi-warp tile renders the matrix unit, its accumulator held in registers: true
+and computes the product bitwise: true
+and the companion bitwise: true

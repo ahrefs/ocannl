@@ -22,6 +22,7 @@ test/operations/hardware_warp_shuffle.ml: 1 uncovered, 0 covered
 test/operations/masked_persistent_fragment.ml: 0 uncovered, 1 covered
 test/operations/matmul_interchange.ml: 1 uncovered, 0 covered
 test/operations/mma_bf16_seed_parity.ml: 2 uncovered, 0 covered
+test/operations/mma_warp_tiles.ml: 0 uncovered, 1 covered
 test/operations/named_form_spec_identifiers.ml: 0 uncovered, 3 covered
 test/operations/padded_conv_init_leaf.ml: 0 uncovered, 2 covered
 test/operations/padded_window_margin_writes.ml: 0 uncovered, 2 covered

@@ -202,13 +202,17 @@ let cpu_sketch_schedule ~accum_prec (site : matmul_site)
    [j]'s. Companion nests (a bias/relu tail; the elementwise statements an aligned-merged fission
    segment carries) get the same geometry, which is what lets an UNFUSED tensorized candidate
    compile at all (gh-ocannl-521): before, only the [Fuse_epilogue] twin could survive a companion,
-   and when the fusion declined the seed had no surviving form. *)
+   and when the fusion declined the seed had no surviving form.
+
+   With [sk_warps > 1] (gh-ocannl-3107) that many warps divide the block's rows, in every nest
+   alike: a [Workgroup] loop directly inside the row and column blocks, above the reduction. *)
 let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
     ({
        sk_bm = bm;
        sk_bn = bn;
        sk_bk = bk;
        sk_simd = w;
+       sk_warps = warps;
        sk_epilogue;
        sk_swizzle;
        sk_depth;
@@ -216,21 +220,39 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
        _;
      } as p) : (Sched.schedule, Sched.refusal) Result.t =
   let open Result_syntax in
+  let* () =
+    if warps < 1 || (warps > 1 && bm % warps <> 0) then
+      refuse (Printf.sprintf "%d warps do not divide the %d-row block" warps bm)
+    else Ok ()
+  in
   let layout = batch_layout_of p in
   (* The column role splits at the lane width, not at [bn]: the inner loop IS the workgroup slot the
      [Tile_mma]'s lane occupies, and a barrier-carrying kernel requires equal extents at a slot. The
      seeds constrain [sk_bn = sk_simd], so this is also the accumulation nest's column block. Batch
      positions stay [Serial] (gh-ocannl-528), or become whole-loop [Grid] axes under the
      [sk_batch_grid] twins (gh-ocannl-643), placed by the [batch_layout]. *)
+  (* The rows of a block, divided between its warps (gh-ocannl-3107): the warp loop, a [Workgroup]
+     axis above the lane's slot, and the rows of one warp's share. *)
+  let warp_split rows =
+    if warps = 1 then ([], [], rows)
+    else
+      let sp, warp, share =
+        Sched.split ~axis:rows ~factor:(bm / warps) ~outer:LL.Workgroup ~inner:LL.Serial
+      in
+      ([ sp ], [ warp ], share)
+  in
   let row_parts ?extent sym =
     let sp, _, inner = Sched.split ~axis:sym ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
     let pad = match extent with None -> [] | Some extent -> pad_to ~axis:sym ~extent bm in
-    { rp_block = pad @ [ sp ]; rp_inner = inner; rp_rest = [] }
+    let sp_warps, _, _ = warp_split inner in
+    { rp_block = pad @ [ sp ]; rp_inner = inner; rp_rest = sp_warps }
   in
   let annotate_role role sym =
     match role with
     | `Batch -> if sk_batch_grid then [ Sched.Retype { axis = sym; ty = LL.Grid } ] else []
-    | `Row -> (row_parts sym).rp_block
+    | `Row ->
+        let rp = row_parts sym in
+        rp.rp_block @ rp.rp_rest
     | `Col ->
         let sp, _, _ = Sched.split ~axis:sym ~factor:w ~outer:LL.Grid ~inner:LL.Workgroup in
         [ sp ]
@@ -257,17 +279,21 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
   let sp_i, _, i_i = Sched.split ~axis:site.m_i ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
   let hoists_before, hoists_after = row_hoists ~layout site ~i_i in
   let sp_j, j_o, j_i = Sched.split ~axis:site.m_j ~factor:bn ~outer:LL.Grid ~inner:LL.Serial in
+  (* The warp loop stays above every reduction-block loop: each warp keeps its share of the
+     accumulator across the whole reduction, and the warps meet at the k-block barrier. *)
   if bk = 0 then
+    let sp_warps, _, share = warp_split i_i in
     (* Unsplit: the block statement spans [m_k]; a site's outer contraction loops stay above it. *)
     let kb = k_blocks site [] in
-    let tz, _lane = Sched.tensorize ~i:i_i ~j:j_i ~k:site.m_k ~simd_width:w () in
+    let tz, _lane = Sched.tensorize ~i:share ~j:j_i ~k:site.m_k ~simd_width:w () in
     Ok
-      (hoists_before @ zops @ [ sp_i ] @ hoists_after @ [ sp_j ] @ sink i_i [ j_o ] @ sink j_i kb
-     @ sink i_i kb @ [ tz ])
+      (hoists_before @ zops @ [ sp_i ] @ hoists_after @ [ sp_j ] @ sink i_i [ j_o ] @ sp_warps
+     @ sink j_i kb @ sink share kb @ [ tz ])
   else
     let sp_k, k_o, k_i = Sched.split ~axis:site.m_k ~factor:bk ~outer:LL.Serial ~inner:LL.Serial in
     let kb = k_blocks site [ k_o ] in
-    let tz, _lane = Sched.tensorize ~i:i_i ~j:j_i ~k:k_i ~simd_width:w () in
+    let sp_warps, warp, share = warp_split i_i in
+    let tz, _lane = Sched.tensorize ~i:share ~j:j_i ~k:k_i ~simd_width:w () in
     (* Pad-composition seeding (gh-ocannl-485): with both operands staged through zero-fringe
        cooperative tiles, non-multiple extents pad to the block sizes — the guards land on the leaf
        accumulation, [Tensorize] moves the row/column masks to the fragment transfers and discharges
@@ -281,13 +307,14 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
     in
     Ok
       (hoists_before @ pads @ zops @ [ sp_i ] @ hoists_after @ [ sp_j; sp_k ] @ sink i_i [ j_o ]
-     @ sink j_i kb @ sink i_i kb
+     @ sp_warps @ sink j_i kb @ sink share kb
       @ [
           (* The swizzled twin (gh-ocannl-481 item 3, D3) marks BOTH operand tiles: the tile sizes
              and the whole rest of the pipeline are identical to its plain sibling, so a timing
              difference between the two is the layout's, and nothing else's. *)
-          Sched.stage ~source:site.m_a ~tile_loops:[ i_i; k_i ] ~shared:true ~cooperative:w
-            ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
+          Sched.stage ~source:site.m_a
+            ~tile_loops:(warp @ [ share; k_i ])
+            ~shared:true ~cooperative:w ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
           Sched.stage ~source:site.m_b ~tile_loops:[ k_i; j_i ] ~shared:true ~cooperative:w
             ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
           tz;
