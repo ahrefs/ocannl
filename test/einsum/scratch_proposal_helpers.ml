@@ -12,7 +12,7 @@ let () =
   let%op mid = input ++ "i=>i" in
   let%op out = mid + 1 in
   let comp = Ocannl.Train.forward out in
-  let scratch = Test_utils.with_scratch_proposals ~never_virtual:[ mid.value ] comp in
+  let scratch = Ll_test.with_scratch_proposals ~never_virtual:[ mid.value ] comp in
   let plc =
     Ir.Assignments.resolved_placements
       (Ir.Assignments.resolve_comp (Ir.Low_level.empty_optimize_ctx ()) scratch)

@@ -1416,6 +1416,46 @@ module Placements = struct
 
   let start_with sealed ?requests () = apply_requests (start sealed) ?requests ()
 
+  let refusal_to_string (refusal : refusal) : string =
+    match refusal with
+    | Already_sealed { node; inherited; inherited_by; proposed; proposed_by } ->
+        Stdlib.Format.asprintf
+          "Placement request conflict for %a: node is already sealed %s (by %s), incompatible with \
+           %s (by %s)"
+          Debug_name.pp (debug_name node)
+          (Sexp.to_string (sexp_of_decision inherited))
+          (provenance_to_string inherited_by)
+          (Sexp.to_string
+             (match proposed with
+             | `Decision d -> sexp_of_decision d
+             | `Never_virtual -> Sexp.Atom "Never_virtual"))
+          (provenance_to_string proposed_by)
+    | Incompatible_constraint { node; prior; prior_by; proposed; proposed_by } ->
+        Stdlib.Format.asprintf
+          "Placement request conflict for %a: prior constraint %s (by %s) is incompatible with %s \
+           (by %s)"
+          Debug_name.pp (debug_name node)
+          (Sexp.to_string
+             (match prior with
+             | `Never_virtual -> Sexp.Atom "Never_virtual"
+             | `Current_virtual -> Sexp.Atom "Current_virtual"
+             | `Fixed_intent d -> sexp_of_decision d))
+          (provenance_to_string prior_by)
+          (Sexp.to_string
+             (match proposed with
+             | `Decision d -> sexp_of_decision d
+             | `Never_virtual -> Sexp.Atom "Never_virtual"))
+          (provenance_to_string proposed_by)
+    | Observable_cannot_be_local { node; proposed_by } ->
+        Stdlib.Format.asprintf
+          "Placement request conflict for %a: an observable node cannot be placed Local (by %s)"
+          Debug_name.pp (debug_name node)
+          (provenance_to_string proposed_by)
+
+  let ok_or_user_error = function
+    | Ok plc -> plc
+    | Error refusal -> raise (Utils.User_error (refusal_to_string refusal))
+
   module For_internal = struct
     let apply_seed_proposals (o : open_) (seed_proposals : (tn * seed_proposal * provenance) list) :
         (open_, refusal) Result.t =
@@ -1440,6 +1480,30 @@ module Placements = struct
             in
             Ok { o with seed_proposals = Map.set o.seed_proposals ~key:tn ~data:(seed, prov) })
   end
+
+  let rec backing_parent (o : open_) tn =
+    match alias_of_open o tn with Some (parent, _) -> backing_parent o parent | None -> tn
+
+  let admit_computation (o : open_) ~requests ~seed_proposals ~resolve_slices =
+    (* Validate direct request consistency before touching slice shapes. *)
+    let _normalized = Request_map.of_list requests in
+    let pre_requests, deferred_slice_requests =
+      List.partition_tf requests ~f:(fun (tn, req) ->
+          (not (is_slice tn))
+          ||
+          match req with
+          | Inline | Footprint | Require_virtual -> true
+          | Materialize | Observe -> false)
+    in
+    let o = ok_or_user_error (apply_requests o ~requests:pre_requests ()) in
+    let o = ok_or_user_error (For_internal.apply_seed_proposals o seed_proposals) in
+    let o = resolve_slices o in
+    if List.is_empty deferred_slice_requests then o
+    else
+      let redirected =
+        List.map deferred_slice_requests ~f:(fun (tn, req) -> (backing_parent o tn, req))
+      in
+      ok_or_user_error (apply_requests o ~requests:redirected ())
 
   (* Sole internal default-policy resolver shared by [seal] and [seal_node]. *)
   let resolve_node (o : open_) (tn : tn) : decision * (provenance -> provenance) =

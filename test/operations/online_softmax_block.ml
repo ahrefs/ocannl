@@ -95,9 +95,7 @@ let raw_in comp =
   let placements = Asgns.resolved_placements resolved in
   ({ ctx with placements }, Asgns.to_low_level ~placements (Asgns.resolved_code resolved))
 
-let intent_root (ctx : LL.optimize_ctx) =
-  Ir.Online_softmax_core.intent_root_of_placements ctx.placements
-
+let intent_root (ctx : LL.optimize_ctx) = Ir.Online_softmax.intent_root_of_placements ctx.placements
 let rewrite_in ctx = Online_softmax.rewrite ~intent_root:(intent_root ctx)
 let observe ctx tn = Ll_test.admit ~requests:[ (tn, Observe) ] ctx
 
@@ -1524,8 +1522,8 @@ let () =
     let protected =
       Ir.Rewrites.apply
         ~intent_root:(fun node ->
-          if Tn.equal tn node then Some (node, Ir.Online_softmax_core.Slice_parent)
-          else Ir.Online_softmax_core.intent_root_of_placements Tn.Placements.empty node)
+          if Tn.equal tn node then Some (node, Ir.Online_softmax.Slice_parent)
+          else Ir.Online_softmax.intent_root_of_placements Tn.Placements.empty node)
         raw
     in
     p

@@ -780,7 +780,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules scratch_proposal_helpers)
- (libraries base ocannl arrayjit.verdict arrayjit.context ll_test test_utils)
+ (libraries base ocannl arrayjit.verdict arrayjit.context ll_test)
  (preprocess
   (pps ppx_ocannl)))
 

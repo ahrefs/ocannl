@@ -42,6 +42,14 @@
 open Base
 include Ll_builders
 
+(** Propose routine-local scratch or forbid virtualization for this computation only. The proposals
+    stay revisable until sealing, including during fission. *)
+let with_scratch_proposals ?(locals = []) ?(never_virtual = []) comp =
+  let seeds mode nodes = List.map nodes ~f:(fun tn -> (tn, mode, Ir.Tnode.Site "99:test-setup")) in
+  Ir.Assignments.For_tests.with_seed_proposals
+    (seeds `Local locals @ seeds `Never_virtual never_virtual)
+    comp
+
 (** {1 Discriminating producer values}
 
     A producer that writes a constant makes an executed leg blind to WHICH iteration supplied a cell

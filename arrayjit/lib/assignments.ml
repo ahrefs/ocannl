@@ -699,52 +699,6 @@ type resolved = { code : t; optim_ctx : Low_level.optimize_ctx } [@@deriving sex
 let resolved_placements r = r.optim_ctx.placements
 let resolved_code r = r.code
 
-let format_placement_refusal (refusal : Tn.Placements.refusal) : string =
-  match refusal with
-  | Already_sealed { node; inherited; inherited_by; proposed; proposed_by } ->
-      Stdlib.Format.asprintf
-        "Placement request conflict for %a: node is already sealed %s (by %s), incompatible with \
-         %s (by %s)"
-        Tn.Debug_name.pp (Tn.debug_name node)
-        (Sexp.to_string (Tn.sexp_of_decision inherited))
-        (Tn.provenance_to_string inherited_by)
-        (Sexp.to_string
-           (match proposed with
-           | `Decision d -> Tn.sexp_of_decision d
-           | `Never_virtual -> Sexp.Atom "Never_virtual"))
-        (Tn.provenance_to_string proposed_by)
-  | Incompatible_constraint { node; prior; prior_by; proposed; proposed_by } ->
-      Stdlib.Format.asprintf
-        "Placement request conflict for %a: prior constraint %s (by %s) is incompatible with %s \
-         (by %s)"
-        Tn.Debug_name.pp (Tn.debug_name node)
-        (Sexp.to_string
-           (match prior with
-           | `Never_virtual -> Sexp.Atom "Never_virtual"
-           | `Current_virtual -> Sexp.Atom "Current_virtual"
-           | `Fixed_intent d -> Tn.sexp_of_decision d))
-        (Tn.provenance_to_string prior_by)
-        (Sexp.to_string
-           (match proposed with
-           | `Decision d -> Tn.sexp_of_decision d
-           | `Never_virtual -> Sexp.Atom "Never_virtual"))
-        (Tn.provenance_to_string proposed_by)
-  | Observable_cannot_be_local { node; proposed_by } ->
-      Stdlib.Format.asprintf
-        "Placement request conflict for %a: an observable node cannot be placed Local (by %s)"
-        Tn.Debug_name.pp (Tn.debug_name node)
-        (Tn.provenance_to_string proposed_by)
-
-let apply_requests_exn plc ?requests () =
-  match Tn.Placements.apply_requests plc ?requests () with
-  | Ok plc -> plc
-  | Error refusal -> raise (Utils.User_error (format_placement_refusal refusal))
-
-let apply_seed_proposals_exn plc seed_proposals =
-  match Tn.Placements.For_internal.apply_seed_proposals plc seed_proposals with
-  | Ok plc -> plc
-  | Error refusal -> raise (Utils.User_error (format_placement_refusal refusal))
-
 let resolve_slices (ctx : Low_level.optimize_ctx) code =
   let resolve_slice plc = function
     | Fetch { array; fetch_op = Slice { batch_idx; sliced }; _ }
@@ -765,35 +719,15 @@ let resolve_slices (ctx : Low_level.optimize_ctx) code =
   let placements = fold_leaves code ~init:ctx.placements ~f:resolve_slice in
   { code; optim_ctx = { ctx with placements } }
 
-let rec backing_parent plc tn =
-  match Tn.Placements.alias_of_open plc tn with
-  | Some (parent, _) -> backing_parent plc parent
-  | None -> tn
-
 let resolve_comp (ctx : Low_level.optimize_ctx) (comp : comp) =
-  (* Validate direct request consistency before touching slice shapes. *)
-  let _normalized = Tn.Request_map.of_list comp.placement_requests in
-  let pre_requests, deferred_slice_requests =
-    List.partition_tf comp.placement_requests ~f:(fun (tn, req) ->
-        if not (Tn.is_slice tn) then true
-        else
-          match req with
-          | Tn.Inline | Tn.Footprint | Tn.Require_virtual -> true
-          | Tn.Materialize | Tn.Observe -> false)
+  let resolve_slices placements =
+    resolved_placements (resolve_slices { ctx with placements } comp.asgns)
   in
-  let placements = apply_requests_exn ctx.placements ~requests:pre_requests () in
-  let placements = apply_seed_proposals_exn placements comp.seed_proposals in
-  let resolved = resolve_slices { ctx with placements } comp.asgns in
   let placements =
-    if List.is_empty deferred_slice_requests then resolved.optim_ctx.placements
-    else
-      let plc = resolved.optim_ctx.placements in
-      let redirected =
-        List.map deferred_slice_requests ~f:(fun (tn, req) -> (backing_parent plc tn, req))
-      in
-      apply_requests_exn plc ~requests:redirected ()
+    Tn.Placements.admit_computation ctx.placements ~requests:comp.placement_requests
+      ~seed_proposals:comp.seed_proposals ~resolve_slices
   in
-  { resolved with optim_ctx = { resolved.optim_ctx with placements } }
+  { code = comp.asgns; optim_ctx = { ctx with placements } }
 
 (* The lowering of {!to_low_level}, as named stages. The loop-nest half, from here to
    [with_product_loops], builds loop nests from [Indexing.projections] and names no type of this
@@ -2241,7 +2175,7 @@ let%track6_sexp lower_resolved ?(rewrite_target = Rewrites.conservative_target)
      traced store and the placements see the rewritten routine. *)
   let llc =
     Rewrites.apply ~target:rewrite_target
-      ~intent_root:(Online_softmax_core.intent_root_of_placements optim_ctx.placements)
+      ~intent_root:(Online_softmax.intent_root_of_placements optim_ctx.placements)
       llc
   in
   Low_level.optimize ?blends_value_selects ?accum_prec optim_ctx ~unoptim_ll_source ~ll_source ~name

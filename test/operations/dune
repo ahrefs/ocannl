@@ -1755,6 +1755,7 @@
   stderr_capture
   arrayjit.verdict
   test_utils
+  ll_test
   cache_plant_ctx
   scripted_search
   arrayjit.ir
@@ -11191,6 +11192,7 @@
   arrayjit.verdict
   test_utils
   scripted_search
+  ll_test
   arrayjit.ll_builders
   arrayjit.autotune
   arrayjit.context)

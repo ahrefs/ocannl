@@ -136,8 +136,18 @@ val fold_tile_role : Tnode.t -> [ `Scores | `Numerator ] option
     role recorded at the minting (gh-ocannl-1722) -- not the node's namespace or label, which are
     display names any client could reproduce, like {!reassociable_local}'s. *)
 
-val rewrite :
-  ?intent_root:Online_softmax_core.intent_root_fn -> ?auto_block:int -> Low_level.t -> Low_level.t
+type intent_root = Online_softmax_core.root =
+  | Declared of Tnode.provenance
+  | Slice_parent
+  | Observable
+  | Reader of int  (** The position of a statement reading it. *)
+
+type intent_root_fn = Tnode.t -> (Tnode.t * intent_root) option
+
+val intent_root_of_placements : Tnode.Placements.open_ -> intent_root_fn
+(** The observation guard {!rewrite} reads, over an open placement. *)
+
+val rewrite : ?intent_root:intent_root_fn -> ?auto_block:int -> Low_level.t -> Low_level.t
 (** The pass over raw lowered code (no gate: the tier consults {!enabled}). Eligible normalizer
     patterns are rewritten; an observation refusal keeps its site composed. The minted scope-local
     nodes carry memory-mode provenance ["483:online-softmax-state"], the fused backward's per-row

@@ -28,7 +28,7 @@ val conservative_target : target
 type rewrite = {
   name : string;  (** The config key that gates it, or the keys when several do. *)
   enabled : unit -> bool;
-  apply : intent_root:Online_softmax_core.intent_root_fn -> target -> Low_level.t -> Low_level.t;
+  apply : intent_root:Online_softmax.intent_root_fn -> target -> Low_level.t -> Low_level.t;
   retained : unit -> int;
       (** How many entries the member's tables hold now. Whatever a member keeps about a node is
           keyed by that node ({!Tnode.Weak_table}), so a session's rewrite state goes with the
@@ -53,5 +53,5 @@ val retained : unit -> (string * int) list
 (** Every member's [retained], by name: a diagnostic. *)
 
 val apply :
-  ?intent_root:Online_softmax_core.intent_root_fn -> ?target:target -> Low_level.t -> Low_level.t
+  ?intent_root:Online_softmax.intent_root_fn -> ?target:target -> Low_level.t -> Low_level.t
 (** The enabled members to a fixpoint; the identity when none is enabled. *)
