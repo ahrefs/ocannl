@@ -8,7 +8,7 @@ every scanned root meets its source-count floor: true
 every config key a call site reads is documented in the reference file and registered in known_config_keys, and the registry and the reference file name the same keys: true
 OK: profile payloads, documented and quoted verbatim: reproducible, performance, approximate.
 OK: every scanned file spells every config key as a string literal, outside the forwarding functions config.ml:get_global_arg, config.ml:get_global_arg_with_source, config.ml:get_global_flag, config.ml:profile_key_source, config.ml:registered_canonical, config.ml:registered_flag, config.ml:registered_float, config.ml:registered_float_at_least, config.ml:registered_int, config.ml:registered_int_or_unset, config.ml:registered_keyword, config.ml:registered_positive_float_or_unset, config.ml:registered_text, config.ml:resolve_bootstrap_config, config.ml:resolve_config_value, config.ml:resolve_global_arg, config.ml:unchecked_global_arg_with_source, config_keys.ml:bool_of_config_string, tnode.ml:get_style.
-OK: scanned arrayjit/autotune, arrayjit/lib, benchmarks/runners/ocannl, bin, lib, tensor, tools.
+OK: scanned arrayjit/lib, benchmarks/runners/ocannl, bin, context, lib, tensor, tools.
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
   [scanner-refusal:4e4d383baae3810309379fe0b2c3e9ef] registered default goes

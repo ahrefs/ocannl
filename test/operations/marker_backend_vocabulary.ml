@@ -194,9 +194,9 @@ let () =
           Backends.Metal))
 
 (* The fourth relationship, gh-ocannl-1723's ratchet: no compiler decision tests a backend NAME.
-   Every string constant in the compiler's sources -- [arrayjit/lib], [lib], [tensor], in an
-   expression or a pattern -- that spells a name [Backends.get_backend] accepts sits in an exemption
-   below that counts it and says why it is not a decision. The vocabulary is
+   Every string constant in the compiler's sources -- [arrayjit/lib], [context], [lib], [tensor], in
+   an expression or a pattern -- that spells a name [Backends.get_backend] accepts sits in an
+   exemption below that counts it and says why it is not a decision. The vocabulary is
    [Backends.accepted_names], read, not restated, so a new backend or alias joins the check by
    joining the parse table.
 
@@ -310,10 +310,10 @@ let exemptions =
       "not a backend name: [metal] is a name the Metal headers declare, which a node may not take";
     e "arrayjit/lib/metal_backend_impl.missing.ml" "name" 1 "the placeholder's name";
     e "arrayjit/lib/metal_runner.ml" "name" 1 "the backend's own name";
-    e "arrayjit/lib/context.ml" "cuda" 1 "the named constructor of a CUDA context";
-    e "arrayjit/lib/context.ml" "hip" 1 "the named constructor of a HIP context";
-    e "arrayjit/lib/context.ml" "metal" 1 "the named constructor of a Metal context";
-    e "arrayjit/lib/context.ml" "cpu" 2 "the named constructor of a cc / multidev_cc context";
+    e "context/context.ml" "cuda" 1 "the named constructor of a CUDA context";
+    e "context/context.ml" "hip" 1 "the named constructor of a HIP context";
+    e "context/context.ml" "metal" 1 "the named constructor of a Metal context";
+    e "context/context.ml" "cpu" 2 "the named constructor of a cc / multidev_cc context";
   ]
 
 let read_sources dirs =
@@ -327,7 +327,7 @@ let read_sources dirs =
 
 let () =
   let vocabulary = List.map Backends.accepted_names ~f:fst in
-  let sources = read_sources [ "arrayjit/lib"; "lib"; "tensor" ] in
+  let sources = read_sources [ "arrayjit/lib"; "context"; "lib"; "tensor" ] in
   let sites =
     List.concat_map sources ~f:(fun (file, content) -> Literals.sites ~vocabulary ~file content)
   in

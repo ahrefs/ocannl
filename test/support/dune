@@ -315,7 +315,7 @@
  (name context_test)
  (public_name neural_nets_lib.context_test)
  (modules context_test)
- (libraries base stdio arrayjit.ir arrayjit.context))
+ (libraries base stdio arrayjit.ir neural_nets_lib.context))
 
 (library
  (name ll_test)
@@ -329,9 +329,8 @@
   neural_nets_lib.context_test
   arrayjit.verdict
   arrayjit.utils
-  arrayjit.context
-  arrayjit.ir
-  arrayjit.autotune))
+  neural_nets_lib.context
+  arrayjit.ir))
 
 (library
  (name shape_test)
@@ -352,7 +351,7 @@
   ll_test
   neural_nets_lib.context_test
   arrayjit.verdict
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir))
 
 ; Reading scope definitions back out of a kernel's text: the [Access_fold] [Emitted] walk's text
@@ -378,7 +377,7 @@
   arrayjit.utils
   arrayjit.verdict
   ll_test
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -389,7 +388,7 @@
  (name tune_counts)
  (package neural_nets_lib)
  (modules tune_counts)
- (libraries base stdio arrayjit.autotune arrayjit.verdict))
+ (libraries base stdio neural_nets_lib.context arrayjit.verdict))
 
 ; Fixed instantiations of the autotuner's timing and seeding seams that only tests call (audit
 ; AT-27): the library exports the policy functions, and these conveniences over them live here.
@@ -398,7 +397,7 @@
  (name autotune_fixtures)
  (package neural_nets_lib)
  (modules autotune_fixtures)
- (libraries base arrayjit.ir arrayjit.autotune))
+ (libraries base arrayjit.ir neural_nets_lib.context))
 
 ; Test-only convenience wrappers over [Ir.Cost_model]'s exported extractions (audit CM-9 remainder,
 ; ahrefs/ocannl#2685): single-list [operand_census] wrappers, [arithmetic_intensity],
@@ -422,8 +421,7 @@
   base
   ocannl
   arrayjit.utils
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   neural_nets_lib.context_test))
 
 ; The per-node charge of one evaluation, composed from [Low_level]'s read-charge seams the way the
@@ -457,10 +455,9 @@
   unix
   arrayjit.verdict
   ll_test
-  arrayjit.context
+  neural_nets_lib.context
   neural_nets_lib.context_test
-  arrayjit.utils
-  arrayjit.autotune)
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -476,7 +473,7 @@
  (name winner_fixture)
  (package neural_nets_lib)
  (modules winner_fixture)
- (libraries base stdio sexplib arrayjit.ir arrayjit.autotune)
+ (libraries base stdio sexplib arrayjit.ir neural_nets_lib.context)
  (preprocess
   (pps ppx_sexp_conv ppx_compare)))
 
@@ -487,7 +484,7 @@
  (name cache_plant_ctx)
  (package neural_nets_lib)
  (modules cache_plant_ctx)
- (libraries base arrayjit.ir arrayjit.autotune arrayjit.context test_utils))
+ (libraries base arrayjit.ir neural_nets_lib.context test_utils))
 
 (library
  (name tropical_routes)

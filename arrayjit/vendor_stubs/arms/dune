@@ -78,7 +78,7 @@
   hipjit_stub
   hip_backend_stub_check
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   ctypes.foreign))
 
 ; arrayjit/test: test_hip_path_shadow_warning, with the claims module its executable carries.
@@ -223,8 +223,7 @@
   bench_retime
   ll_test
   ocannl
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   arrayjit.verdict
@@ -255,8 +254,7 @@
   mtime
   mtime.clock.os
   ocannl
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   arrayjit.verdict
@@ -415,7 +413,7 @@
   ll_test
   cudajit_stub
   ctypes
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -466,7 +464,7 @@
 (library
  (name test_cuda_pool_offset_arm)
  (modules test_cuda_pool_offset)
- (libraries base stdio ocannl arrayjit.verdict arrayjit.context)
+ (libraries base stdio ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -479,7 +477,7 @@
 (library
  (name test_metal_pool_bindings_arm)
  (modules test_metal_pool_bindings)
- (libraries base stdio ocannl arrayjit.verdict arrayjit.context)
+ (libraries base stdio ocannl arrayjit.verdict neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -499,7 +497,7 @@
   arrayjit.utils
   test_utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -519,7 +517,7 @@
   arrayjit.utils
   test_utils
   arrayjit.verdict
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -538,6 +536,5 @@
   unix
   ocannl
   arrayjit.verdict
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir))

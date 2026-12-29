@@ -458,48 +458,6 @@
  (modes best))
 
 (library
- (name context)
- (public_name arrayjit.context)
- (wrapped false)
- (preprocessor_deps
-  (env_var OCANNL_LOG_LEVEL_COMP_LOWERING))
- (libraries
-  base
-  printbox
-  printbox-text
-  stdio
-  sexplib
-  str
-  utils
-  ir
-  backends
-  ppx_minidebug.runtime
-  ppx_minidebug.db
-  unix
-  pprint)
- (preprocess
-  (pps
-   ppx_compare
-   ppx_enumerate
-   ppx_hash
-   ppx_here
-   ppx_sexp_conv
-   ppx_string
-   ppx_variants_conv
-   ppx_minidebug))
- (modules comp_lowering context)
- (modes best))
-
-(library
- (name memory_budget)
- (public_name arrayjit.memory_budget)
- (libraries base stdio utils ir context)
- (modules memory_budget)
- (preprocess
-  (pps ppx_sexp_conv))
- (modes best))
-
-(library
  ; ocannl-backend-default: seeded-plan = cuda,hip Autotune_ranking.admission_rates,Autotune_ranking.leaf_rates,Autotune_seeded.seeded_ranker,Autotune_seeded.seeded_default_gate,Autotune_seeded.seeded_segment_judgment,Autotune_seeded.ranks_seeded_matrix,Autotune_seeded.pure_matmul,Autotune_seeded.seeded_matrix_filter -- CUDA/HIP auto seeding gate decides whether searches time F_swap or F_sketch singles
  (name autotune_core)
  (public_name arrayjit.autotune_core)

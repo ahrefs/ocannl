@@ -766,12 +766,12 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [],
       [] );
-    (* gh-ocannl-2929: the public tuner in [arrayjit/autotune/autotune.ml] includes [Autotune_core]
-       and instantiates [Make (Context_driver)]; [library_reach] follows the split across
-       directories while keeping uninstantiated functors opaque. *)
+    (* gh-ocannl-2929: the public tuner in [context/autotune.ml] includes [Autotune_core] and
+       instantiates [Make (Context_driver)]; [library_reach] follows the split across directories
+       while keeping uninstantiated functors opaque. *)
     ( "key read through split public tuner instantiation is credited",
       [
-        ("arrayjit/autotune/autotune.ml", "include Autotune_core\ninclude Make (Driver)\n");
+        ("context/autotune.ml", "include Autotune_core\ninclude Make (Driver)\n");
         ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
         ( "arrayjit/lib/autotune.ml",
           "module Make (D : sig end) = struct\n\
@@ -784,7 +784,7 @@ let library_reach_cases =
       [] );
     ( "uninstantiated functor in included core stays opaque",
       [
-        ("arrayjit/autotune/autotune.ml", "include Autotune_core\n");
+        ("context/autotune.ml", "include Autotune_core\n");
         ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
         ( "arrayjit/lib/autotune.ml",
           "module Make (D : sig end) = struct\n\
@@ -962,7 +962,7 @@ let split_tuner_lazy_tree ~consistency_src =
     ("reference", "#autotune_beam_width=\n");
     ( "docs/agent-notes/build-and-test.md",
       Printf.sprintf "### Process-lifetime settings\n\n- `other.ml`: %s.\n" filler_keys );
-    ("arrayjit/autotune/autotune.ml", "include Autotune_core\ninclude Make (Context_driver)\n");
+    ("context/autotune.ml", "include Autotune_core\ninclude Make (Context_driver)\n");
     ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
     ( "arrayjit/lib/autotune.ml",
       "let resolve_search_settings () = Utils.get_global_arg ~arg_name:\"autotune_beam_width\" \
@@ -1018,7 +1018,7 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
           [
             "reference";
             "docs/agent-notes/build-and-test.md";
-            "arrayjit/autotune/autotune.ml";
+            "context/autotune.ml";
             "arrayjit/lib/autotune_core.ml";
             "arrayjit/lib/autotune.ml";
             "lib/calibrate.ml";

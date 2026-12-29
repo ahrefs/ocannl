@@ -1,5 +1,4 @@
 Directories whose sources this scan reads:
-  arrayjit/autotune
   arrayjit/lib
   arrayjit/lib/gen_builtins
   arrayjit/lib/gen_config_keys
@@ -11,6 +10,7 @@ Directories whose sources this scan reads:
   arrayjit/vendor_stubs/metal/typecheck
   benchmarks/runners/ocannl
   bin
+  context
   lib
   tensor
   test/config
@@ -33,7 +33,7 @@ Per-module tracing gates, and the library whose preprocessor_deps declares each:
   OCANNL_LOG_LEVEL_BACKEND_IMPL  arrayjit/lib/dune, library ir (arrayjit/lib/backend_impl.ml)
   OCANNL_LOG_LEVEL_CC_BACKEND    arrayjit/lib/dune, library backends (arrayjit/lib/cc_backend.ml)
   OCANNL_LOG_LEVEL_CC_BACKEND    arrayjit/lib/dune, library backends (arrayjit/lib/cc_compile.ml)
-  OCANNL_LOG_LEVEL_COMP_LOWERING arrayjit/lib/dune, library context (arrayjit/lib/comp_lowering.ml)
+  OCANNL_LOG_LEVEL_COMP_LOWERING context/dune, library context (context/comp_lowering.ml)
   OCANNL_LOG_LEVEL_CUDA_BACKEND  arrayjit/vendor_stubs/cudajit/typecheck/dune, library cuda_backend_stub_check (arrayjit/vendor_stubs/cudajit/typecheck/cuda_backend.ml)
   OCANNL_LOG_LEVEL_CUDA_BACKEND  arrayjit/lib/dune, library cuda_backend (arrayjit/lib/cuda_backend.ml)
   OCANNL_LOG_LEVEL_C_SYNTAX      arrayjit/lib/dune, library ir (arrayjit/lib/c_syntax.ml)
@@ -531,7 +531,6 @@ inside its parentheses. What is held here is which WORDS a file's markers use, n
 stanzas carry each: the per-stanza reasons live next to the stanzas, where the next author
 will copy them from, and the tallies go to stderr (gh-ocannl-659, gh-ocannl-665).
   .claude/dune: nothing that runs a test executable
-  arrayjit/autotune/dune: nothing that runs a test executable
   arrayjit/lib/dune: markers: none
   arrayjit/lib/gen_builtins/dune: nothing that runs a test executable
   arrayjit/lib/gen_config_keys/dune: nothing that runs a test executable
@@ -547,6 +546,7 @@ will copy them from, and the tallies go to stderr (gh-ocannl-659, gh-ocannl-665)
   benchmarks/dune: markers: none
   benchmarks/runners/ocannl/dune: markers: cuda, metal, none
   bin/dune: declares OCANNL_BACKEND; markers: cc, none
+  context/dune: nothing that runs a test executable
   dune: nothing that runs a test executable
   lib/dune: nothing that runs a test executable
   tensor/dune: nothing that runs a test executable

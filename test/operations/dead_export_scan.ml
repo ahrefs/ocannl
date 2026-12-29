@@ -1,7 +1,8 @@
 (* gh-ocannl-806: a top-level helper in a module without an [.mli] is an exported value, even when
    its author meant it to be private. Two incidental hand sweeps found many such exports and still
    undercounted one family twofold. This repository scan makes the census mechanical for direct
-   [*.ml] modules in [arrayjit/lib/], [tensor/] and (gh-ocannl-1009) [lib/], the user-facing half.
+   [*.ml] modules in [arrayjit/lib/], [context/], [tensor/] and (gh-ocannl-1009) [lib/], the
+   user-facing half.
 
    The matching policy lives in [test/support/dead_export_scan.ml] and its synthetic negative
    controls. In particular, qualified paths through aliases count, and a bare identifier inside the

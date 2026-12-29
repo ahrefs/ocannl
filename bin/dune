@@ -120,7 +120,7 @@
   bench_args
   bench_out
   arrayjit.ir
-  arrayjit.context
+  neural_nets_lib.context
   printbox
   printbox-text)
  (preprocess
@@ -142,7 +142,7 @@
   bench_gebp
   bench_out
   bench_tile
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -212,8 +212,7 @@
   bench_args
   bench_out
   arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -231,7 +230,7 @@
   bench_args
   bench_out
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -249,7 +248,7 @@
   bench_args
   bench_out
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -269,7 +268,7 @@
   bench_gebp
   bench_out
   bench_tile
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -285,7 +284,7 @@
  (public_name prefix_scan_bench)
  (name prefix_scan_bench)
  (modules prefix_scan_bench)
- (libraries ocannl base stdio time_now bench_out arrayjit.context)
+ (libraries ocannl base stdio time_now bench_out neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -295,7 +294,7 @@
  (public_name ocannl_device_props)
  (name device_props)
  (modules device_props)
- (libraries ocannl base stdio bench_out arrayjit.ir arrayjit.context)
+ (libraries ocannl base stdio bench_out arrayjit.ir neural_nets_lib.context)
  (preprocess
   (pps ppx_sexp_conv))
  (modes exe))
@@ -319,8 +318,7 @@
   bench_design
   bench_select
   bench_out
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl))
@@ -330,14 +328,7 @@
  ; cc-vector-width: independent -- refuses CPU execution; enumerates GPU geometries only.
  (name twin_tile_bench)
  (modules twin_tile_bench)
- (libraries
-  ocannl
-  base
-  stdio
-  bench_args
-  bench_out
-  arrayjit.context
-  arrayjit.autotune)
+ (libraries ocannl base stdio bench_args bench_out neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))

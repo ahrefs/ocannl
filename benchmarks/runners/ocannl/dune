@@ -31,8 +31,7 @@
   mtime
   mtime.clock.os
   arrayjit.ir
-  arrayjit.context
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -45,7 +44,7 @@
  (name bench_splice)
  (package neural_nets_lib)
  (modules bench_splice)
- (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.autotune))
+ (libraries base stdio arrayjit.ir arrayjit.utils neural_nets_lib.context))
 
 ; The autotuner's per-segment seeds, censused and executed one by one against the default pipeline
 ; without a search (gh-ocannl-1490): bench_conv_diag's BENCH_CENSUS_ONLY and BENCH_PARITY modes. A
@@ -56,7 +55,7 @@
  (name bench_seed_parity)
  (package neural_nets_lib)
  (modules bench_seed_parity)
- (libraries base ocannl arrayjit.ir arrayjit.autotune arrayjit.context))
+ (libraries base ocannl arrayjit.ir neural_nets_lib.context))
 
 ; The post-compile re-timing of a shipped routine with a stated spread (gh-ocannl-1524): the
 ; tuner's own timing calls, repeated and interleaved, summarized as a median with its range and a
@@ -66,12 +65,7 @@
  (name bench_retime)
  (package neural_nets_lib)
  (modules bench_retime)
- (libraries
-  base
-  arrayjit.utils
-  arrayjit.context
-  arrayjit.autotune
-  bench_design))
+ (libraries base arrayjit.utils neural_nets_lib.context bench_design))
 
 ; The hip-phase lines of bench_rank_site's BENCH_PHASE_TRACE. A library so that
 ; test/operations/bench_phase_trace_lines drives it on synthetic probe readings, with no GPU.
@@ -80,7 +74,7 @@
  (name bench_phase_trace)
  (package neural_nets_lib)
  (modules bench_phase_trace)
- (libraries base arrayjit.ir arrayjit.autotune))
+ (libraries base arrayjit.ir neural_nets_lib.context))
 
 (library
  (name bench_conv_model)
@@ -94,7 +88,7 @@
  (name bench_gpt_model)
  (package neural_nets_lib)
  (modules bench_gpt_model)
- (libraries base bench_harness ocannl arrayjit.context)
+ (libraries base bench_harness ocannl neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -146,9 +140,8 @@
   unix
   mtime
   mtime.clock.os
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
-  arrayjit.autotune
   arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl))
@@ -165,7 +158,7 @@
   bench_retime
   ocannl
   stdio
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils)
  (preprocess
@@ -183,8 +176,7 @@
   bench_out
   bench_retime
   ocannl
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   (select
@@ -214,8 +206,7 @@
   mtime
   mtime.clock.os
   ocannl
-  arrayjit.autotune
-  arrayjit.context
+  neural_nets_lib.context
   arrayjit.ir
   arrayjit.utils
   (select
@@ -314,7 +305,7 @@
   test_utils
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))

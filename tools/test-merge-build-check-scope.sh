@@ -98,12 +98,13 @@ SHIM
   else report 1 '--all keeps its harness selection reason when the head-path sort fails' "exit $rc; $(cat "$TMP/out")"; fi
 fi
 
-if harness_leg 'tensor and arrayjit interface changes select the traced-compile tier, and other paths do not #select'; then
-  traced_fixture() { # NAME: repo with sample paths under tensor/, arrayjit/, lib/, test/, docs/
+if harness_leg 'tensor, arrayjit and context interface changes select the traced-compile tier, and other paths do not #select'; then
+  traced_fixture() { # NAME: repo with sample paths under tensor/, arrayjit/, context/, lib/, test/, docs/
     fixture "$1"
-    mkdir -p "$R/tensor/sub" "$R/arrayjit/lib" "$R/lib" "$R/test/operations" "$R/docs"
+    mkdir -p "$R/tensor/sub" "$R/arrayjit/lib" "$R/context" "$R/lib" "$R/test/operations" "$R/docs"
     for f in tensor/fixture_iface.mli tensor/sub/fixture_nested.mli tensor/fixture_impl.ml \
              arrayjit/lib/fixture_iface.mli arrayjit/lib/fixture_impl.ml \
+             context/fixture_iface.mli context/fixture_impl.ml \
              lib/fixture_iface.mli test/operations/fixture_helper.mli docs/fixture_notes.md; do
       printf '1\n2\n3\n4\n5\n6\n' >"$R/$f"
     done
@@ -113,8 +114,10 @@ if harness_leg 'tensor and arrayjit interface changes select the traced-compile 
       'tensor/fixture_iface.mli|SELECTED|tensor/fixture_iface.mli matches tensor/*.mli' \
       'tensor/sub/fixture_nested.mli|SELECTED|tensor/sub/fixture_nested.mli matches tensor/*.mli' \
       'arrayjit/lib/fixture_iface.mli|SELECTED|arrayjit/lib/fixture_iface.mli matches arrayjit/*.mli' \
+      'context/fixture_iface.mli|SELECTED|context/fixture_iface.mli matches context/*.mli' \
       'tensor/fixture_impl.ml|skipped|none of the 1 path(s)' \
       'arrayjit/lib/fixture_impl.ml|skipped|none of the 1 path(s)' \
+      'context/fixture_impl.ml|skipped|none of the 1 path(s)' \
       'lib/fixture_iface.mli|skipped|none of the 1 path(s)' \
       'test/operations/fixture_helper.mli|skipped|none of the 1 path(s)' \
       'docs/fixture_notes.md|skipped|none of the 1 path(s)'; do
@@ -178,7 +181,7 @@ if harness_leg 'tensor and arrayjit interface changes select the traced-compile 
   printf 'q\n' >"$R/q\"uote.txt" && commit_on base
   git -C "$R" checkout -q side && last x.ml && commit_on side && merge_side
   plan
-  if [ "$rc" = 0 ] && has 'traced-compile tier: skipped -- no path the head side changed matches tensor/*.mli arrayjit/*.mli'; then
+  if [ "$rc" = 0 ] && has 'traced-compile tier: skipped -- no path the head side changed matches tensor/*.mli arrayjit/*.mli context/*.mli'; then
     report 0 'a base-side quoted path beside a non-interface head edit skips traced-compile tier'
   else report 1 'a base-side quoted path beside a non-interface head edit skips traced-compile tier' "exit $rc; $(cat "$TMP/out")"; fi
   traced_fixture traced-quoted-match

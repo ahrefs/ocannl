@@ -1039,7 +1039,10 @@ let scanned_source path =
   || String.equal basename "ocannl_config"
   || script
   || ocaml
-     && under [ "tools/"; "benchmarks/"; "bin/"; "test/"; "arrayjit/lib/"; "tensor/"; "lib/" ]
+     && under
+          [
+            "tools/"; "benchmarks/"; "bin/"; "test/"; "arrayjit/lib/"; "context/"; "tensor/"; "lib/";
+          ]
   || markdown
   || under [ ".github/workflows/" ]
      && (String.is_suffix path ~suffix:".yml" || String.is_suffix path ~suffix:".yaml")

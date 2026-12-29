@@ -1,0 +1,36 @@
+; The assignments tier: what turns a program into code on a device, over arrayjit's compiler and
+; backends (gh-ocannl-852). Unwrapped, so that its modules keep the names callers already use.
+
+(library
+ (name context)
+ (public_name neural_nets_lib.context)
+ (wrapped false)
+ (preprocessor_deps
+  (env_var OCANNL_LOG_LEVEL_COMP_LOWERING))
+ (libraries
+  base
+  printbox
+  printbox-text
+  pprint
+  stdio
+  sexplib
+  str
+  unix
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.backends
+  arrayjit.autotune_core
+  ppx_minidebug.runtime
+  ppx_minidebug.db)
+ (preprocess
+  (pps
+   ppx_compare
+   ppx_enumerate
+   ppx_hash
+   ppx_here
+   ppx_sexp_conv
+   ppx_string
+   ppx_variants_conv
+   ppx_minidebug))
+ (modules comp_lowering context memory_budget autotune)
+ (modes best))

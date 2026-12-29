@@ -52,15 +52,7 @@
 (executable
  (name calibrate_bandwidth)
  (modules calibrate_bandwidth)
- (libraries
-  base
-  stdio
-  utils
-  ir
-  context
-  ocannl
-  arrayjit.autotune
-  usage_refusal))
+ (libraries base stdio utils ir ocannl neural_nets_lib.context usage_refusal))
 
 ; gh-ocannl-657: the GPU half of the e5m2 codec verification. A tool rather than a test because it
 ; needs a GPU and sweeps 2^32 float patterns plus 17.2e9 doubles; the CPU half is
@@ -176,15 +168,7 @@
 (executable
  (name calibrate_cache_capacity)
  (modules calibrate_cache_capacity)
- (libraries
-  base
-  stdio
-  utils
-  ir
-  context
-  ocannl
-  arrayjit.autotune
-  usage_refusal))
+ (libraries base stdio utils ir ocannl neural_nets_lib.context usage_refusal))
 
 (executable
  (name calibrate_issue_rate)
@@ -193,9 +177,8 @@
   base
   stdio
   utils
-  context
   ocannl
-  arrayjit.autotune
+  neural_nets_lib.context
   arrayjit.ir
   usage_refusal))
 

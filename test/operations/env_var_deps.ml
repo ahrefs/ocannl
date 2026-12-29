@@ -2900,7 +2900,7 @@ let compare_names (m, v) (m', v') =
 
 (* The compiler's and the framework's roots: a source under one is the library's, never a program's
    own pinning helper. *)
-let width_compiler_roots = [ "arrayjit/lib/"; "tensor/"; "lib/" ]
+let width_compiler_roots = [ "arrayjit/lib/"; "context/"; "tensor/"; "lib/" ]
 
 (* Dune resolves aliases, module defaults, and action paths within the directory a stanza is applied
    to. Keep that descent in one place: checks plug into [checks], and this iterator hands every one

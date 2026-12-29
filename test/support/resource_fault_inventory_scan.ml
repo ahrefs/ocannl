@@ -28,7 +28,7 @@
       row must name a full qualified value, module, type, or exception path (including nested
       submodules such as [Autotune.Seam.<name>], [Autotune.Family_decision.<name>],
       [Autotune.Driver.<name>], or [Autotune.Context_driver.<name>]) declared in
-      [arrayjit/autotune/autotune.mli] or its transitive includes.
+      [context/autotune.mli] or its transitive includes.
     - {b Interface and implementation export resolution (closed boundary)}: sibling resolution is
       source-parsed ([Ppxlib.Parse.interface] for [.mli], [Ppxlib.Parse.implementation] for [.ml]),
       not compiled-interface ([.cmi]) based (cf. [test/operations/ppx_dsl_cmi.ml]; migrating scans
@@ -105,8 +105,7 @@ let describe = function
         "line %d: Covered row %s cites no test `.ml` path under `test/` or `arrayjit/test/`" line
         seam
   | Unknown_autotune_hook { line; token } ->
-      Printf.sprintf "line %d: cited hook `%s` is not declared in arrayjit/autotune/autotune.mli"
-        line token
+      Printf.sprintf "line %d: cited hook `%s` is not declared in context/autotune.mli" line token
 
 (** All constructor names of {!Ir.Resource_fault_injection.type-point}, derived directly from the
     type. *)

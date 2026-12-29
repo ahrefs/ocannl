@@ -394,7 +394,7 @@ let refuse_stale_entries ~fail stale =
    (ahrefs/ocannl#2857), kept out of [Emitter_frontier] so the emitter frontier census continues to
    read only the compiler libraries. *)
 let entry_only_libraries =
-  [ "Backends"; "Comp_lowering"; "Context"; "Autotune_core"; "Autotune"; "Ocannl" ]
+  [ "Backends"; "Comp_lowering"; "Context"; "Memory_budget"; "Autotune_core"; "Autotune"; "Ocannl" ]
 
 let entry_libraries = "Ir" :: entry_only_libraries
 let is_cmi_of libs path = List.mem libs (Cmi_exports.library_of_cmi path) ~equal:String.equal
