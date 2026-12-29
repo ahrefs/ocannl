@@ -35,7 +35,7 @@ August 2026; regenerate them with the companion program below if they drift.
      (forced by lowering through the lazy in Accum_op)
               │
               ▼
- 3.  Lowering: Assignments.to_low_level builds loop        arrayjit/lib/assignments.ml
+ 3.  Lowering: Assignments.to_low_level builds loop        context/assignments.ml
      nests from projections → Low_level.t          [.cd, -unoptimized.ll artifacts]
               │
               ▼
@@ -170,7 +170,7 @@ Two bookkeeping devices matter downstream:
   from "expect this from a parent context" (`from_prior_context` in
   `arrayjit/lib/backends.ml`, with exactly those exemptions in `verify_prior_context`).
 
-The `Assignments.t` type itself (`arrayjit/lib/assignments.ml`) is a short imperative
+The `Assignments.t` type itself (`context/assignments.ml`) is a short imperative
 language of *accumulating assignments*:
 
 ```ocaml
@@ -343,7 +343,7 @@ that generates the constraints.
 
 ## Stage 3: lowering to Low_level
 
-*Code: `arrayjit/lib/assignments.ml` (`lower`, `to_low_level`).*
+*Code: `context/assignments.ml` (`lower`, `to_low_level`).*
 
 `Assignments.lower` (called from `Comp_lowering.lower_assignments`,
 `arrayjit/lib/backends.ml`) translates the comp into `Low_level.t` — a C-like mini-language
@@ -677,7 +677,7 @@ segments share one compiler invocation and one loaded module.
 ## Stage 7: link, contexts, and running
 
 *Code: `arrayjit/lib/backends.ml` (`Raise_backend.link`, `allocate_delta`),
-`arrayjit/lib/context.ml`, `arrayjit/lib/task.ml`; user-facing story in
+`context/context.ml`, `arrayjit/lib/task.ml`; user-facing story in
 [tensors_and_contexts.md](tensors_and_contexts.md).*
 
 `Context.compile` returns a `routine` — and behind that word sits the last stretch of the

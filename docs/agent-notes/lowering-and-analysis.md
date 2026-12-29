@@ -596,7 +596,7 @@ files.
   the virtualizer's symbol ownership, alongside the hand-built
   `test/operations/virtual_shared_loop.ml` (`ll_test`), which is still the way to reach shapes the
   DSL does not emit.
-- **The product-space loop nest is walked in ONE place**, `to_low_level`'s `with_product_loops`
+- **The product-space loop nest is walked in ONE place**, `Projection_nests.with_product_loops`
   (gh-ocannl-764): it emits a loop per segment of each `Indexing.components` entry, applies the
   gh-490 extent guards, and calls back once per block (per choice of concat segments) with that
   block's substitution (`block_subst`), the fresh symbols' loop widths (the gh-504 clamp bounds)

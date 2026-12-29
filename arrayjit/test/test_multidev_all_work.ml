@@ -3,7 +3,7 @@
 
    Uses a mock raw backend (no real memory), mirroring [test_multidev_error_propagation]. The
    checked-in [dune] stanza runs in the ordinary build (avoiding a source copy or a second build of
-   [arrayjit.context]); a scratch build of the workspace with [-noassert] exercises the
+   [arrayjit.backends]); a scratch build of the workspace with [-noassert] exercises the
    assertion-disabled scheduler and passes [--expect-noassert] to assert that assertions are
    stripped. Waiting on [sync] runs on a helper domain under a fixed deadline so a lost completion
    signal fails cleanly at the bound instead of hanging the test suite. *)

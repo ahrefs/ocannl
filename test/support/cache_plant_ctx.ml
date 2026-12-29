@@ -3,8 +3,8 @@
     Reads a {!Context.t}'s timing identity once so eligibility, key derivation, and planting all
     agree on that single read. Lives in its own support library rather than [test_utils] because
     [test_utils] deliberately links no backend ([test/support/dune]), while reading a {!Context.t}
-    requires [arrayjit.context] (and keeping it separate avoids pulling every [test_utils] dependant
-    into edits here). *)
+    requires [neural_nets_lib.context] (and keeping it separate avoids pulling every [test_utils]
+    dependant into edits here). *)
 
 open Base
 module Cache_plant = Test_utils.Cache_plant

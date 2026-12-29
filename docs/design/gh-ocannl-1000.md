@@ -138,8 +138,8 @@ Tnode ──► Low_level ──► Backend_intf ──► Schedule / Schedule_c
                     └──► Assignments ──────────────────────────────────────────────┘
 ```
 
-(`Tnode` through `C_syntax` live in `arrayjit.ir`; `Backends` and `Context` live in
-`arrayjit.context`; `Tensor`/`Operation` in `ocannl_tensor`; `Train`/`Mixed_prec`/`Parallel` in
+(`Tnode` through `C_syntax` live in `arrayjit.ir`; `Backends` lives in
+`arrayjit.backends` and `Context` in `neural_nets_lib.context`; `Tensor`/`Operation` in `ocannl_tensor`; `Train`/`Mixed_prec`/`Parallel` in
 `ocannl`.)
 
 Putting `minted_role`, `kind`, `Kind_cell`, `request`, `decision`, and `Placements` (`sealed` and

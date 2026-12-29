@@ -300,6 +300,11 @@ The codebase is organized to separate user-facing recipes from framework interna
   - `operation.ml` - Tensor operations and DSL modules
   - `ppx_*.ml` - Syntax extensions implementation
   
+- **`context/`**: From assignment programs to running code (library `neural_nets_lib.context`)
+  - `assignments.ml/mli` - Assignment computations and their lowering
+  - `context.ml/mli` - The context-based runtime API
+  - `comp_lowering.ml/mli`, `memory_budget.ml/mli`, `autotune.ml/mli` - Program lowering, memory planning, schedule search
+  
 - **`arrayjit/`**: Low-level optimizing compiler with multiple backends
 
 ## Development

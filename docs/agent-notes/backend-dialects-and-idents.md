@@ -625,7 +625,7 @@ restatements in `test/config/config_reads.ml`, which links `base` alone, equal t
 `deprecated_aliases` the non-canonical entries of `Backends.accepted_names`, `code_extension` each
 backend's `source_extension` -- and `Test_utils.Generated.extension_of_backend` looks the name up
 exactly, refusing one that is no backend's; and the ratchet: every
-string constant in `arrayjit/lib`, `lib` and `tensor` spelling an accepted backend name sits in a
+string constant in `arrayjit/lib`, `context`, `lib` and `tensor` spelling an accepted backend name sits in a
 counted, reasoned exemption) and `backend_facts` (the running backend's facts agree with its live
 context and device limits; each fact varied alone moves the decision that reads it).
 
