@@ -498,3 +498,35 @@ let () =
   p "C_syntax functor wraps truth ops emitted by debug_float under routine logging"
     (List.exists printf_lines ~f:(fun line ->
          String.is_substring line ~substring:"__float2half((float)(ha["))
+
+(* The effective graph-capture predicate, which both backends' [sequence_segments] and both
+   schedule-cache tags ask (ahrefs/ocannl#2666, row H1): the setting, except while routines log. *)
+let () =
+  let at ~logged f =
+    let prev_log = Utils.settings.debug_log_from_routines in
+    let prev_level = Utils.settings.log_level in
+    Exn.protect
+      ~f:(fun () ->
+        Utils.settings.debug_log_from_routines <- logged;
+        if logged then Utils.set_log_level 2;
+        f ())
+      ~finally:(fun () ->
+        Utils.settings.debug_log_from_routines <- prev_log;
+        Utils.set_log_level prev_level)
+  in
+  let captures () = Ir.Cuda_like_config.graph_capture_enabled () in
+  p "graph capture follows its setting while routines do not log"
+    (Bool.equal (at ~logged:false captures)
+       (Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"));
+  p "graph capture is off while routines log, whatever its setting" (not (at ~logged:true captures));
+  p_all ~min:4 "the CUDA and HIP schedule-cache tags open with the regime the predicate names"
+    [
+      (false, fun () -> Ir.Cuda_like_config.Cuda.codegen_tag ());
+      (true, fun () -> Ir.Cuda_like_config.Cuda.codegen_tag ());
+      (false, fun () -> Ir.Cuda_like_config.Hip.codegen_tag ~target_archs:[ "gfx1102" ] ());
+      (true, fun () -> Ir.Cuda_like_config.Hip.codegen_tag ~target_archs:[ "gfx1102" ] ());
+    ]
+    ~f:(fun (logged, tag) ->
+      at ~logged (fun () ->
+          String.is_prefix (tag ())
+            ~prefix:(if captures () then "graph-capture" else "no-graph-capture")))

@@ -79,3 +79,6 @@ C_syntax functor wraps truth ops in binop_expr at half, bfloat16 and double, not
 C_syntax functor leaves CUDA single comparisons unconverted: true
 C_syntax functor wraps And/Or truth checks emitted by gate_entries: true
 C_syntax functor wraps truth ops emitted by debug_float under routine logging: true
+graph capture follows its setting while routines do not log: true
+graph capture is off while routines log, whatever its setting: true
+the CUDA and HIP schedule-cache tags open with the regime the predicate names: true
