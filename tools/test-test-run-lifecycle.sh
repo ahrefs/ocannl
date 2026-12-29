@@ -44,8 +44,10 @@
 # 131. a launch waits for a live query and names it, records the source as it
 #      is after the wait, and is refused at once for a live run, at the bound
 #      for a query, and soon after a waited-for query dies leaving a holder. A
-#      TERM ends the wait with nothing launched. A query waits for a query, but
-#      `prepush`, its list made, refuses one instead of waiting.
+#      TERM ends the wait of a `run`, `start` or `repeat` with nothing launched,
+#      also in the attempt that takes the lock. A query waits for a query, but
+#      `prepush`, its list made, refuses one instead of waiting. A query that
+#      has the lock and has not yet named itself its owner is waited for.
 #  74. fork TERM is deferred until the parent owns its child pid and the child
 #      resets its handlers; no-mask and inherited-handler controls prove both.
 #  65. a `stop`, or a signal to the launcher alone, while the backends
@@ -1188,37 +1190,91 @@ harness_leg_run '123: exited query retained fd 9 recovery authenticates every ho
 # A launch and a live query (gh-ocannl-2681). The query is a stand-in under the
 # real `affected` entry point, holding the lock until released; with
 # QUERY_LEFTOVER it first leaves a child that outlives it holding fd 9. A
-# waiter is known to wait by its own notice, never by a delay.
-leg_131() {
-  local out=$TMP/131.out err=$TMP/131.err query_pid= query= waiter= timer= began before n
-  wait_query() { # start a query, its holder in $query
-    rm -f "$life_prefix.query-ready" "$life_prefix.query-release" "$life_prefix.leftover"
-    life affected >"$TMP/131-query.out" 2>"$TMP/131-query.err" &
-    query_pid=$!
-    await_fixture_ready "$life_prefix.query-ready" && query=$(cat "$life_prefix.query-ready") && return 0
-    kill -KILL "$query_pid" 2>/dev/null; wait "$query_pid" 2>/dev/null
-    report 1 'query wait: the query became ready' "$(cat "$TMP/131-query.err")"
-    return 1
-  }
-  wait_notice() { # the waiter's notice names the query
-    n=0
-    while ! grep -qF "waiting up to 600 s for the affected query (pid $query)" "$err"; do
-      n=$((n + 1))
-      [ "$n" -lt 100 ] && ! life_dead "$waiter" || return 1
-      sleep .1
-    done
-  }
-  # A launch that must be refused in the foreground: were it to wait instead,
-  # its holder goes in 10 s, so it runs and fails the leg rather than hang it.
-  refused_launch() { # HOLDER_RELEASE_FILE [LAUNCH...]
-    perl -e 'sleep 10; open my $f, ">", $ARGV[0]' "$1" &
-    timer=$!
-    shift
-    [ $# -gt 0 ] || set -- run --cap 30 ok
-    life_capture "$@"
-    kill -KILL "$timer" 2>/dev/null; wait "$timer" 2>/dev/null
-  }
-  wait_done() { harness_wait_child "$waiter" life_dead "query wait: $1 returns" 300; }
+# waiter is known to wait by its own notice, never by a delay. Every launcher
+# in the background is this shell's own child, `env` having become it; the
+# query below its wrapper is signalled under its recorded start token.
+wait_out=$TMP/131.out wait_err=$TMP/131.err
+wait_life=(env "OCANNL_TOOL_TEST_RUNS=$life_runs" "LIFECYCLE_PREFIX=$life_prefix"
+  "LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh" "PATH=$life_bin:$PATH")
+wait_git() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null harness_git -C "$life_root" "$@"; }
+wait_query_ready() { # the query of $query_pid holds the lock; its identity recorded
+  await_fixture_ready "$life_prefix.query-ready" ||
+    { report 1 'query wait: the query became ready' "$(cat "$TMP/131-query.err")"; return 1; }
+  query=$(cat "$life_prefix.query-ready")
+  ps_token "$query" >"$TMP/131-query-token"
+}
+wait_query_clear() { rm -f "$life_prefix.query-ready" "$life_prefix.query-release" "$life_prefix.leftover"; }
+wait_query() {
+  wait_query_clear
+  "${wait_life[@]}" "$life_root/tools/test-run.sh" affected >"$TMP/131-query.out" 2>"$TMP/131-query.err" &
+  query_pid=$!
+  wait_query_ready
+}
+wait_query_end() { touch "$life_prefix.query-release"; wait "$query_pid"; query_pid=; }
+wait_launch() { # ARG...: a launch in the background, in $waiter
+  "${wait_life[@]}" "$life_root/tools/test-run.sh" "$@" >"$wait_out" 2>"$wait_err" &
+  waiter=$!
+}
+wait_notice() { # the waiter's notice names the query
+  local n
+  for ((n = 0; n < 200; n++)); do
+    grep -qF "waiting up to 600 s for the affected query (pid $query)" "$wait_err" && return 0
+    life_dead "$waiter" && break
+    sleep .05
+  done
+  return 1
+}
+wait_done() { harness_wait_child "$waiter" life_dead "query wait: $1 returns" 300; waiter=; }
+wait_runs() { find "$life_runs" -mindepth 1 -maxdepth 1 -type d | wc -l; }
+wait_check() { # RC LABEL
+  report "$1" "query wait: $2" "exit ${harness_child_rc:-?}; $(cat "$wait_out" "$wait_err")"
+}
+# A launch that must be refused in the foreground: were it to wait instead,
+# its holder goes in 10 s, so it runs and fails the leg rather than hang it.
+wait_refused() { # HOLDER_RELEASE_FILE LAUNCH...
+  local timer
+  perl -e 'sleep 10; open my $f, ">", $ARGV[0]' "$1" &
+  timer=$!
+  shift
+  life_capture "$@"
+  kill -KILL "$timer" 2>/dev/null; wait "$timer" 2>/dev/null
+}
+# A launch signalled while it waits: MODE names the launch and where the signal
+# lands -- `run` and `repeat` between attempts, the launcher alone; `start` in
+# the retry that takes the lock, the launcher alone; `group` the same, the whole
+# group, which kills that attempt.
+wait_cancelled() { # MODE
+  local mode=$1 before ok=1
+  before=$(wait_runs)
+  rm -f "$life_prefix.publish-held" "$life_prefix.publish-release"
+  wait_query || return 1
+  case $mode in
+    run) wait_launch run --cap 30 ok ;;
+    repeat) wait_launch repeat 2 ok ;;
+    start) PUBLISH_HOLD=1 wait_launch start --cap 30 ok ;;
+    group)
+      PUBLISH_HOLD=1 perl -MPOSIX -e 'setsid() >= 0 or die $!; exec @ARGV; die $!' \
+        "${wait_life[@]}" "$life_root/tools/test-run.sh" run --cap 30 ok >"$wait_out" 2>"$wait_err" &
+      waiter=$! ;;
+  esac
+  wait_notice || { wait_check 1 "$mode: the launch to cancel waits"; return 1; }
+  case $mode in
+    run | repeat) kill -TERM "$waiter" ;;
+    *)
+      wait_query_end
+      await_fixture_ready "$life_prefix.publish-held" ||
+        { wait_check 1 "$mode: the retry took the lock"; return 1; }
+      if [ "$mode" = group ]; then kill -TERM -- "-$waiter"
+      else kill -TERM "$waiter"; touch "$life_prefix.publish-release"; fi ;;
+  esac
+  wait_done "the cancelled $mode"
+  [ -z "$query_pid" ] || wait_query_end
+  [ "$harness_child_rc" = 143 ] && grep -q 'nothing was launched' "$wait_err" &&
+    [ "$(wait_runs)" = "$before" ] && [ "$(life lock-status)" = idle ] && ok=0
+  wait_check "$ok" "a TERM ends the wait with nothing launched (exit 143): $mode"
+}
+wait_legs() {
+  local before began ok
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
@@ -1229,8 +1285,14 @@ case ${1:-} in
   --harnesses)
     # Prepush asks this between its list and its launch: a query starts here.
     bash tools/test-run.sh affected </dev/null >/dev/null 2>&1 &
-    while [ ! -e "$LIFECYCLE_PREFIX.query-ready" ]; do sleep .05; done
-    exit 0 ;;
+    for ((n = 0; n < 200; n++)); do
+      [ ! -e "$LIFECYCLE_PREFIX.query-ready" ] || exit 0
+      kill -0 $! 2>/dev/null || break
+      sleep .05
+    done
+    kill -TERM $! 2>/dev/null; wait $!
+    echo 'the fixture query never became ready' >&2
+    exit 1 ;;
 esac
 exec perl -e '
   alarm 60;
@@ -1252,85 +1314,69 @@ EOF
 
   # A launch waits, then runs. The fixture becomes a checkout only while it
   # waits, so a recorded head says the source was read after the wait.
-  wait_query || return
+  life_capture run --cap 30 ok
   before=$(life paths run last)
-  life run --cap 30 ok >"$out" 2>"$err" &
-  waiter=$!
-  if wait_notice && [ ! -s "$out" ] && [ "$(life paths run last)" = "$before" ]; then
-    report 0 'query wait: a launch meeting a live query waits, naming it'
-  else report 1 'query wait: a launch meeting a live query waits, naming it' "$(cat "$out" "$err")"; fi
+  wait_query || return 1
+  wait_launch run --cap 30 ok
+  ok=1
+  wait_notice && [ ! -s "$wait_out" ] && [ "$(life paths run last)" = "$before" ] && ok=0
+  wait_check "$ok" 'a launch meeting a live query waits, naming it'
   if command -v git >/dev/null 2>&1; then
-    { git -C "$life_root" init -q &&
-      git -C "$life_root" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
-        commit -q --allow-empty -m during-the-wait; } >/dev/null 2>&1
+    { wait_git init -q && wait_git -c user.name=t -c user.email=t@example.invalid \
+      commit -q --allow-empty -m during-the-wait; } >/dev/null 2>&1 ||
+      { report 1 'query wait: the fixture checkout is made'; return 1; }
   fi
-  touch "$life_prefix.query-release"
+  wait_query_end
   wait_done 'the launch'
-  if [ "$harness_child_rc" = 0 ] && grep -q 'verdict: pass' "$out"; then
-    report 0 'query wait: the launch runs once the query ends'
-  else report 1 'query wait: the launch runs once the query ends' "exit $harness_child_rc; $(cat "$out" "$err")"; fi
-  wait "$query_pid"
+  ok=1
+  [ "$harness_child_rc" = 0 ] && grep -q 'verdict: pass' "$wait_out" && ok=0
+  wait_check "$ok" 'the launch runs once the query ends'
   if ! command -v git >/dev/null 2>&1; then
     skip 'query wait: the recorded source is read after the wait' 'no git on PATH'
-  elif [ "$(cat "$(life paths run last)/head" 2>/dev/null)" = "$(git -C "$life_root" rev-parse HEAD)" ]; then
-    report 0 'query wait: the recorded source is read after the wait'
-  else report 1 'query wait: the recorded source is read after the wait'; fi
+  else
+    ok=1
+    [ "$(cat "$(life paths run last)/head" 2>/dev/null)" = "$(wait_git rev-parse HEAD)" ] && ok=0
+    wait_check "$ok" 'the recorded source is read after the wait'
+  fi
   rm -rf "$life_root/.git"
 
   # Past the bound: the refusal and its status, as for a run.
-  wait_query || return
-  OCANNL_TOOL_QUERY_WAIT=1 refused_launch "$life_prefix.query-release"
+  wait_query || return 1
+  OCANNL_TOOL_QUERY_WAIT=1 wait_refused "$life_prefix.query-release" run --cap 30 ok
   if [ "$life_rc" = 2 ] && grep -q 'waiting up to 1 s' "$TMP/lifecycle.err" &&
      grep -q 'gave up after 1 s' "$TMP/lifecycle.err" &&
      grep -qF "affected query (pid $query) holds this worktree's lock; wait for it" "$TMP/lifecycle.err"; then
     report 0 'query wait: past its bound the launch is refused, exit 2'
   else report 1 'query wait: past its bound the launch is refused, exit 2' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
 
-  # A signal ends the wait: nothing launched, no run directory left.
-  before=$(ls "$life_runs" | wc -l)
-  life run --cap 30 ok >"$out" 2>"$err" &
-  waiter=$!
-  wait_notice || report 1 'query wait: the launch to cancel waits' "$(cat "$err")"
-  # The launcher itself: `life` ran it in a subshell bash may or may not have replaced.
-  n=$(ps -axo pid=,ppid=,args= | awk -v w="$waiter" '($1 == w || $2 == w) && /test-run\.sh run --cap 30 ok/ { print $1 }' | tail -n 1)
-  kill -TERM "${n:-$waiter}"
-  wait_done 'the cancelled launch'
-  if [ "$harness_child_rc" = 143 ] && grep -q 'nothing was launched' "$err" &&
-     [ "$(ls "$life_runs" | wc -l)" = "$before" ]; then
-    report 0 'query wait: a TERM ends the wait with nothing launched (exit 143)'
-  else report 1 'query wait: a TERM ends the wait with nothing launched (exit 143)' "exit $harness_child_rc; $(cat "$err")"; fi
-
   # A second query waits as a launch does.
-  life affected >"$out" 2>"$err" &
-  waiter=$!
-  if wait_notice; then report 0 'query wait: a query waits for a query'
-  else report 1 'query wait: a query waits for a query' "$(cat "$err")"; fi
-  touch "$life_prefix.query-release"
+  wait_launch affected
+  ok=1; wait_notice && ok=0
+  wait_check "$ok" 'a query waits for a query'
+  wait_query_end
   wait_done 'the second query'
-  [ "$harness_child_rc" = 0 ] || report 1 'query wait: the second query runs' "exit $harness_child_rc; $(cat "$err")"
-  wait "$query_pid"
+  [ "$harness_child_rc" = 0 ] || wait_check 1 'the second query runs'
 
   # The query dies under the waiter, a leftover still holding the lock.
-  QUERY_LEFTOVER=1 wait_query || return
+  QUERY_LEFTOVER=1 wait_query || return 1
   ps_token "$(cat "$life_prefix.leftover")" >"$life_prefix.leftover-token"
-  life run --cap 30 ok >"$out" 2>"$err" &
-  waiter=$!
-  wait_notice || report 1 'query wait: the launch waits for the query to be killed' "$(cat "$err")"
-  kill -KILL "$query"
+  wait_launch run --cap 30 ok
+  wait_notice || { wait_check 1 'the launch waits for the query to be killed'; return 1; }
+  harness_kill_recorded "$life_prefix.query-ready" "$TMP/131-query-token"
   began=$SECONDS
   wait_done 'the launch whose query died'
-  if [ "$harness_child_rc" = 2 ] && [ $((SECONDS - began)) -lt 30 ] && grep -q recover-query "$err" &&
-     ! life_dead "$(cat "$life_prefix.leftover")"; then
-    report 0 'query wait: a query killed under the waiter ends the wait, its leftover refused'
-  else report 1 'query wait: a query killed under the waiter ends the wait, its leftover refused' "exit $harness_child_rc after $((SECONDS - began)) s; $(cat "$err")"; fi
+  ok=1
+  [ "$harness_child_rc" = 2 ] && [ $((SECONDS - began)) -lt 30 ] && grep -q recover-query "$wait_err" &&
+    ! life_dead "$(cat "$life_prefix.leftover")" && ok=0
+  wait_check "$ok" 'a query killed under the waiter ends the wait, its leftover refused'
   harness_kill_recorded "$life_prefix.leftover" "$life_prefix.leftover-token"
   life_await_dead "$(cat "$life_prefix.leftover")"
-  wait "$query_pid"
+  wait_query_end
 
   # A query that begins once prepush has its list: refused, not waited for.
-  rm -f "$life_prefix.query-ready" "$life_prefix.query-release"
+  wait_query_clear
   echo TESTS_MAX=9 >"$life_root/tools/merge-build-check.sh"
-  refused_launch "$life_prefix.query-release" prepush --since base
+  wait_refused "$life_prefix.query-release" prepush --since base
   query=$(cat "$life_prefix.query-ready" 2>/dev/null)
   if [ "$life_rc" = 2 ] && grep -qF "affected query (pid $query) holds this worktree's lock" "$TMP/lifecycle.err" &&
      ! grep -q 'waiting up to' "$TMP/lifecycle.err"; then
@@ -1338,21 +1384,80 @@ EOF
   else report 1 'query wait: prepush does not wait once its list is made' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
   touch "$life_prefix.query-release"
   [ -z "$query" ] || life_await_dead "$query"
-  unlink "$life_root/tools/merge-build-check.sh"
 
   # Negative control: a live run is refused at once, under the default bound.
   rm -f "$life_prefix.ready" "$life_prefix.release"
-  life run --cap 60 hold >"$out" 2>"$err" &
-  waiter=$!
-  await_fixture_ready "$life_prefix.ready" || report 1 'query wait: the held run became ready' "$(cat "$err")"
-  refused_launch "$life_prefix.release"
+  wait_launch run --cap 60 hold
+  await_fixture_ready "$life_prefix.ready" || { wait_check 1 'the held run became ready'; return 1; }
+  wait_refused "$life_prefix.release" run --cap 30 ok
   if [ "$life_rc" = 2 ] && grep -q 'another test-run is active' "$TMP/lifecycle.err" &&
      ! grep -q 'waiting up to' "$TMP/lifecycle.err" && ! life_dead "$waiter"; then
     report 0 'negative control: a live run is refused, not waited for'
   else report 1 'negative control: a live run is refused, not waited for' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
   touch "$life_prefix.release"
   wait_done 'the held run'
-  unlink "$life_root/tools/affected-tests.sh"
+
+  wait_cancelled run || return 1
+  wait_cancelled repeat || return 1
+
+  # Literal seams in a subject copy, as leg 124's: PUBLISH_HOLD pauses an
+  # acquirer that has the lock but has not named itself its owner, and
+  # GATE_NOTE says an acquirer is about to ask for the gate.
+  if ! perl -0777 -e '
+    my $s = <>;
+    my $publish = q~print $fh "$ARGV[1]\n" or exit 2;~;
+    my $hold = q~if ($ENV{PUBLISH_HOLD}) {
+        alarm 30;
+        open my $h, ">", "$ENV{LIFECYCLE_PREFIX}.publish-held" or die $!; close $h;
+        while (!-e "$ENV{LIFECYCLE_PREFIX}.publish-release") { select undef, undef, undef, .01 }
+        alarm 0;
+      }
+      ~;
+    die "publication seam missing or duplicated" unless ($s =~ s/\Q$publish\E/$hold$publish/g) == 1;
+    my $gate = q~alarm 10;~;
+    my $note = q~if ($ENV{GATE_NOTE}) { open my $n, ">", "$ENV{LIFECYCLE_PREFIX}.gate-asked" or die $!; close $n }
+      ~;
+    die "gate seam missing or duplicated" unless ($s =~ s/\Q$gate\E/$note$gate/g) == 1;
+    print $s;
+  ' "$SRC" >"$TMP/131-subject"; then
+    report 1 'query wait: the publication seams exist'; return 1
+  fi
+  cp "$TMP/131-subject" "$life_root/tools/test-run.sh"
+  wait_cancelled start || return 1
+  wait_cancelled group || return 1
+
+  # A query that holds the lock but has not published: a launch then must not
+  # take the previous owner, a finished run, for the holder.
+  life_capture run --cap 30 ok
+  rm -f "$life_prefix.publish-held" "$life_prefix.publish-release" "$life_prefix.gate-asked"
+  wait_query_clear
+  PUBLISH_HOLD=1 "${wait_life[@]}" "$life_root/tools/test-run.sh" affected \
+    >"$TMP/131-query.out" 2>"$TMP/131-query.err" &
+  query_pid=$!
+  await_fixture_ready "$life_prefix.publish-held" ||
+    { report 1 'query wait: the query paused before publishing' "$(cat "$TMP/131-query.err")"; return 1; }
+  GATE_NOTE=1 wait_launch run --cap 30 ok
+  await_fixture_ready "$life_prefix.gate-asked" || { wait_check 1 'the launch reached the gate'; return 1; }
+  # Time for a launch that would decide on the unpublished holder to do so.
+  for ((ok = 0; ok < 20; ok++)); do life_dead "$waiter" && break; sleep .05; done
+  touch "$life_prefix.publish-release"
+  wait_query_ready || return 1
+  ok=1; wait_notice && ok=0
+  wait_check "$ok" 'a launch waits for a query that has the lock but has not published'
+  wait_query_end
+  wait_done 'the launch in the publication window'
+  [ "$harness_child_rc" = 0 ] || wait_check 1 'the launch in the publication window runs'
+}
+leg_131() {
+  local query_pid= query= waiter=
+  wait_legs || lifecycle_abandoned 131
+  # Whatever an abandoned part left: each ends once released, or by its alarm.
+  touch "$life_prefix.query-release" "$life_prefix.publish-release" "$life_prefix.release"
+  [ -z "$waiter" ] || harness_wait_child "$waiter" life_dead 'query wait: the abandoned launch returns' 300
+  [ -z "$query_pid" ] || wait "$query_pid"
+  rm -f "$life_root/tools/affected-tests.sh" "$life_root/tools/merge-build-check.sh"
+  rm -rf "$life_root/.git"
+  cp "$SRC" "$life_root/tools/test-run.sh"
 }
 harness_leg_run '131: a launch waits for a live query and refuses a run #lifecycle' leg_131
 

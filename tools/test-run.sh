@@ -2590,10 +2590,21 @@ supervisor_perl=$lock_census_perl'
 # held by a run is not, and neither is one whose query is gone: that holder is
 # a leftover, which no wait is known to end (see recover-query). fd 9 is closed
 # between attempts, since where the census lists openers (lock_census), a
-# waiter would read as a holder. Each pause is short because bash runs the
-# launcher's traps only between commands; a launch signalled here has launched
-# nothing, so it ends rather than deferring the signal (4).
+# waiter would read as a holder.
+#
+# Which holder refused an attempt is read off its owner pointer, so every
+# acquirer holds the gate file's flock across its attempt and the pointer's
+# rename: inside the gate a held lock is the pointer's owner's, never that of
+# an acquirer about to name itself. Perl opens the gate close-on-exec and holds
+# it for the attempt alone; its alarm turns a stopped acquirer into a refusal.
+#
+# The pauses and attempts are short because bash runs the launcher's traps only
+# between commands. A signal ends the wait whatever the attempt it landed in
+# answered, one that took the lock or that the signal killed included: nothing
+# has launched. Only a first attempt that succeeds, with no wait, leaves the
+# signal to the launch, as before there was a wait.
 # Status: 0 held, 1 busy, 2 pointer unwritable, 4 cancelled.
+cancelled= # the signal a launch's traps recorded
 acquire_lock() { # <owner record>
   local bound=${OCANNL_TOOL_QUERY_WAIT:-600} begun= left holder told= rc
   case $bound in '' | *[!0-9]*) bound=600 ;; *) bound=$((10#$bound)) ;; esac
@@ -2602,13 +2613,16 @@ acquire_lock() { # <owner record>
     # The pointer is written aside and renamed into place: a reader refused by
     # the lock in the same instant sees the previous owner or this one, never
     # a truncated or half-written path that would send it to `last` instead
-    # of the actual holder. The query is looked for on both sides of the
-    # attempt: one that ended during it leaves a lock worth another attempt,
-    # and one that began during it is a query all the same.
+    # of the actual holder. The query is looked for before the attempt: one
+    # that ends during it leaves a lock worth another attempt.
     holder=$(perl -e "$lock_census_perl"'
-      my $before = live_query($ARGV[0]);
+      open(my $gate, ">>", $ARGV[2]) or exit 2;
+      alarm 10;
+      flock($gate, Fcntl::LOCK_EX()) or exit 1;
+      alarm 0;
+      my $live = live_query($ARGV[0]);
       unless (acquire_query_lock(\*STDIN, $ARGV[0])) {
-        my $live = live_query($ARGV[0]) || $before or exit 1;
+        exit 1 unless length $live;
         print $live;
         exit 3;
       }
@@ -2618,8 +2632,12 @@ acquire_lock() { # <owner record>
       close $fh or exit 2;
       rename($tmp, $ARGV[0]) or do { unlink $tmp; exit 2 };
       exit 0;
-    ' "$OWNER" "$1" <&9)
+    ' "$OWNER" "$1" "$RUNS/gate-$wt_key" <&9)
     rc=$?
+    if [ -n "$cancelled" ] && { [ "$rc" != 0 ] || [ -n "$begun" ]; }; then
+      exec 9>&-
+      return 4
+    fi
     [ "$rc" = 3 ] || return "$rc"
     exec 9>&-
     # One reading of the whole-second clock, first taken with a query in sight:
@@ -2634,7 +2652,6 @@ acquire_lock() { # <owner record>
       told=$holder
     fi
     sleep 1
-    [ -z "${cancelled:-}" ] || return 4
   done
 }
 

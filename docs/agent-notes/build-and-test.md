@@ -2295,8 +2295,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `affected` it no longer waits, since its list would describe an older tree than the run.
   A run is refused at once, since a second batch is usually a mistake; so is a query that
   has died with a leftover holding the lock, at the launch or during the wait, because
-  only `recover-query` or that leftover's exit ends it. A signal ends the wait with
-  nothing launched, and `head`/`dirty` are read once the lock is held. The wait is outside
+  only `recover-query` or that leftover's exit ends it. Which of these holds the lock is
+  read off the owner pointer, so each acquirer also holds the flock of `gate-<key>` from
+  its attempt to the pointer's rename: without it, a query between the two reads as the
+  finished run before it. A signal ends the wait with nothing launched, wherever in an
+  attempt it lands: a launch's traps set `cancelled` before `take_lock` (`repeat`'s too),
+  and every attempt's answer is read after it. `head`/`dirty` are read once the lock is held. The wait is outside
   `--cap`, but inside `elapsed` and inside any slot or shell-tool limit around the launch.
   Lifecycle leg 131 pins these. The lock is this script's: a `dune` run by hand, or a
   harness building in the checkout, is excluded by dune's own `_build` lock alone.

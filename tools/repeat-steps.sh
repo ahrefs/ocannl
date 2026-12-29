@@ -77,6 +77,11 @@ repeat_main() {
   [ $# -gt 0 ] || set -- runtest
   select_run_cap "$@"
   select_dune
+  # Recorded for take_lock, whose wait they end, until the set's own traps.
+  cancelled=
+  trap 'cancelled=INT' INT
+  trap 'cancelled=TERM' TERM
+  trap 'cancelled=HUP' HUP
   new_run "$@"
   take_lock
   # The coordinator is the run's OWNER: its identity is what status reads
@@ -103,6 +108,7 @@ repeat_main() {
   trap 'repeat_signal INT' INT
   trap 'repeat_signal TERM' TERM
   trap 'repeat_signal TERM' HUP
+  case $cancelled in '') ;; INT) repeat_signal INT ;; *) repeat_signal TERM ;; esac
   # Once published, every coordinator exit must publish a verdict too. This
   # is also the group-cancellation backstop: a foreground finalizer child
   # (diff/cmp/remove_tree) shares the terminal's process group and can die
