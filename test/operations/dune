@@ -3900,6 +3900,7 @@
  (modules build_file_descriptors)
  (libraries
   base
+  unix
   ocannl
   stdio
   arrayjit.verdict

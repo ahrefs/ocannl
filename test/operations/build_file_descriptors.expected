@@ -2,3 +2,4 @@
 every compile's optimized .ll artifact names its routine: true
 every compile's .cd artifact is written: true
 negative control: 8 leaking writes break the bound of 8 compiles: true
+a source artifact the disk refuses raises and leaves no descriptor open: true

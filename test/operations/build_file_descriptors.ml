@@ -5,7 +5,10 @@
    256-descriptor limit (an ssh shell on macOS). The claim counts this process's open descriptors
    across N compiles of one routine shape; the negative control leaks one descriptor per step
    through the same counter and bound ([Test_utils.Descriptors], shared with [schedule_mma_matmul]'s
-   whole-run claim), so a counter that cannot see growth cannot pass the claim. *)
+   whole-run claim), so a counter that cannot see growth cannot pass the claim.
+
+   The source artifact's writer, [Ir.C_syntax.write_source_artifact], closes its descriptor on a
+   failed write as well: a full disk, stood in for by [/dev/full], may refuse many of them. *)
 
 open Base
 open Ocannl
@@ -66,3 +69,35 @@ let () =
   in_legf ~leg "negative control: %d leaking writes break the bound of %d compiles" compiles
     compiles (fun label ->
       p label (not (Descriptors.within_bound ~compiles (Descriptors.leak_growth compiles))))
+
+(* Linux's [/dev/full] opens, and refuses every byte: a short source at the flush, one past the
+   channel's buffer already at the write. *)
+let () =
+  let leg =
+    Verdict.leg ~aggregation:`Environment
+      ~when_:(Stdlib.Sys.file_exists "/dev/full")
+      ~on:"a host without /dev/full" ()
+  in
+  let name = "fd_full_disk" in
+  let facts = Ir.Backend_intf.cc_facts in
+  let refused source =
+    match Ir.C_syntax.write_source_artifact facts ~name source with
+    | (_ : string option) -> false
+    | exception Sys_error _ -> true
+  in
+  in_leg ~leg "a source artifact the disk refuses raises and leaves no descriptor open"
+    (fun label ->
+      (* A write that succeeds names the artifact, whose place the full device then takes. *)
+      let path = Option.value_exn (Ir.C_syntax.write_source_artifact facts ~name "probe") in
+      Stdlib.Sys.remove path;
+      Unix.symlink "/dev/full" path;
+      Exn.protect
+        ~finally:(fun () -> Stdlib.Sys.remove path)
+        ~f:(fun () ->
+          p_all label
+            [ 10; 1 lsl 20 ]
+            ~f:(fun length ->
+              let source = String.make length 'x' in
+              let before = Descriptors.count () in
+              let refusals = List.count (List.range 0 compiles) ~f:(fun _ -> refused source) in
+              refusals = compiles && Descriptors.count () = before)))

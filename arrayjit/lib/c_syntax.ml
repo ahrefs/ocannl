@@ -652,10 +652,13 @@ let legality_facts (module Config : C_syntax_config) : Backend_intf.legality_fac
 
 let write_source_artifact (facts : Backend_intf.backend_facts) ?suffix ~name source =
   if Utils.settings.output_debug_files_in_build_directory then (
-    let file = Utils.open_build_file ?suffix ~extension:facts.source_extension name in
-    Stdio.Out_channel.output_string file.oc source;
-    file.finalize ();
-    Some file.f_path)
+    let path = Utils.routine_artifact_path ?suffix ~extension:facts.source_extension name in
+    (* Closes the descriptor on a failed write too (gh-ocannl-1784). The closing flush's failure is
+       swallowed there, so flush first: a truncated artifact must raise. *)
+    Stdlib.Out_channel.with_open_text path (fun oc ->
+        Stdlib.Out_channel.output_string oc source;
+        Stdlib.Out_channel.flush oc);
+    Some path)
   else None
 
 let codegen_capabilities (module Config : C_syntax_config) =
