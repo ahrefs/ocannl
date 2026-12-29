@@ -22,10 +22,10 @@
 # so the `-wsl` host lags the box being up). The caller is expected to notice
 # when a backend has been skipped for too long.
 #
-# tuf is the exception: nothing the caller runs can wake it
-# (a person must do that), so its lane is GATED -- it runs only when
-# `wake-lab.sh status tuf` reaches its Linux, and records `gate` rather than `skip`
-# when it does not. The sweep never puts it to sleep.
+# tuf and elite are the exceptions: nothing the caller runs wakes them
+# (lab_box_gated says why for each), so their lanes are GATED -- each runs only when
+# `wake-lab.sh status <box>` reaches the box's Linux, and records `gate` rather than `skip`
+# when it does not. The sweep never puts either to sleep.
 #
 # Deliberately does NOT exit non-zero on test failures: the point is to record
 # every unit's outcome, including the ones after a failing one. Only a usable
@@ -44,8 +44,8 @@
 #
 # Usage:
 #   tools/sweep.sh                     # cc + metal and their variants locally; cuda on rog-nv,
-#                                      # hip + multidev_cc on minix, and hip again on tuf
-#                                      # (discrete memory), if up
+#                                      # hip + multidev_cc on minix, hip again on tuf (discrete
+#                                      # memory) and cuda again on elite (WSL, sm_86, 4 GB), if up
 #   tools/sweep.sh --slow             # also `dune build @slow`
 #   tools/sweep.sh --force             # cold rebuild and re-execute every test alias
 #   tools/sweep.sh --only metal        # one backend (repeatable)
@@ -59,13 +59,13 @@
 #   tools/sweep.sh --ref origin/master   # what to test (default: origin/master)
 #   OCANNL_TOOL_SWEEP_LOCAL_BOX=m4-max tools/sweep.sh  # required stable local box ID
 #   OCANNL_TOOL_SWEEP_DEST_ROG=rog-nv-linux tools/sweep.sh --only cuda
-#                                      # name a GPU box's ssh destination (also _MINIX, _TUF),
+#                                      # name a GPU box's ssh destination (also _MINIX, _TUF, _ELITE),
 #                                      # instead of reading its kind from WAKE_LAB_HOSTS
 #   OCANNL_TOOL_SWEEP_WAKE_LAB=~/bin/wake-lab.sh  # the lab's power script (the default): its
 #                                      # endpoint map names every GPU box's ssh aliases (a run with
 #                                      # a remote unit refuses without it), its lock paths are
-#                                      # checked at startup, and it is asked whether tuf is up
-#                                      # before its lane
+#                                      # checked at startup, and it is asked whether tuf and
+#                                      # elite are up before their lanes
 #   OCANNL_TOOL_SWEEP_TEST_CAP=0 tools/sweep.sh  # lift the per-test cap on GPU units (default:
 #                                      # tools/per-test-cap.sh's 1500s; see test_cap_start_cmd)
 #   OCANNL_TOOL_SWEEP_DEVICE_PROBE=none tools/sweep.sh  # skip the device probe a GPU unit and
@@ -260,7 +260,7 @@ LAB_MAP= # wake-lab.sh endpoint-map's answer: a box name, then its ssh aliases, 
 # lists one boot today may list two tomorrow, and tuf's already lists a WSL guest.
 #
 # WAKE_LAB_HOSTS moves the table, exactly as it does for wake-lab.sh. A per-box override,
-# OCANNL_TOOL_SWEEP_DEST_ROG / _MINIX / _TUF, names the destination outright for one run (a
+# OCANNL_TOOL_SWEEP_DEST_ROG / _MINIX / _TUF / _ELITE, names the destination outright for one run (a
 # harness, a manual run on a host with no site table); set, it wins and the table is not read for
 # that box; empty counts as unset. It must be the `-linux` or `-wsl` alias on THAT box's row, which
 # makes it a boot-kind choice spelled as the destination: everything downstream keys on the alias
@@ -272,13 +272,14 @@ LAB_MAP= # wake-lab.sh endpoint-map's answer: a box name, then its ssh aliases, 
 # indistinguishable, in the history, from a box that was simply asleep.
 LAB_HOSTS=${WAKE_LAB_HOSTS:-$HOME/.config/wake-lab/hosts.sh}
 
-# The box the sweep cannot wake (gh-ocannl-1035). WoL cannot reach tuf,
-# so it must already be up or be woken by a person. Its lane is GATED: it runs only when
-# `wake-lab.sh status <box>` reaches the box's Linux, and a box that is asleep or unreachable records
-# `gate` -- a condition outside this run, like a skip, but one the caller was never expected to fix,
-# so it must not read as a failed wake. The lane leaves the box up when it is done.
+# The boxes the caller does not wake. WoL cannot reach tuf (gh-ocannl-1035), so it must already be
+# up or be woken by a person. elite (gh-ocannl-3034) powers itself down when idle, and is the waves'
+# spare: it is swept when it is up, never woken for the sweep. Their lanes are GATED: each runs only
+# when `wake-lab.sh status <box>` reaches the box's Linux, and a box that is asleep or unreachable
+# records `gate` -- a condition outside this run, like a skip, but one the caller was never expected
+# to fix, so it must not read as a failed wake. The lane leaves the box up when it is done.
 lab_box_gated() { # box
-  case $1 in tuf) return 0 ;; *) return 1 ;; esac
+  case $1 in tuf | elite) return 0 ;; *) return 1 ;; esac
 }
 
 # The lab's power script, for that one question -- and, at startup, for the two read-only
@@ -509,6 +510,7 @@ UNITS=(
   "minix:hip:@minix"
   "minix:multidev_cc:@minix"
   "tuf:hip:@tuf"
+  "elite:cuda:@elite"
   "$LOCAL_BOX:cc-outlined:"
   "$LOCAL_BOX:cc-gc-backprop:"
   "$LOCAL_BOX:cc-policy-fp16-false:"
@@ -648,17 +650,26 @@ unit_worktree_name() { # machine unit
 # GATED (lab_box_gated): a laptop left up or woken by hand. `--only hip` selects both units;
 # `--only tuf:hip` selects the discrete one. Each is its own row, keyed by machine.
 #
+# cuda twice as well (gh-ocannl-3034): rog-nv stays the gate for the backend, on native Linux at
+# compute capability 12.0, and elite's RTX 3050 Ti is CUDA through WSL's /dev/dxg bridge, at 8.6,
+# with the fleet's smallest device memory (4 GB). A test that does not fit there is a finding about
+# its footprint, so the unit has no skip list. elite is GATED like tuf, and it is no declared
+# measurement box (benchmarks/fixtures/DIGESTS.txt): what it executes is evidence for the skip
+# coverage, and its absence leaves no part of the required matrix missing.
+#
 # The memory model each GPU unit exercises, for the run record's `unit` row: which hip row covers
 # discrete memory is a fact a consumer otherwise has to know about the fleet's hardware. Declared,
 # not probed: it is the box's hardware, and the readings that would probe it cannot tell the two
 # apart on these kernels (KFD's topology reports `local_mem_size 0` for both AMD GPUs). The
 # architectures are what each box reported on 2026-09-23 (KFD `gfx_target_version` 110501 and
-# 110002, nvidia-smi `compute_cap` 12.0). `-` for a CPU unit, which has no device memory.
+# 110002, nvidia-smi `compute_cap` 12.0; elite's 8.6 on 2026-12-29). `-` for a CPU
+# unit, which has no device memory.
 unit_memory() { # machine backend
   case $1:$(unit_backend "$2") in
     tuf:hip) printf 'discrete/gfx1102' ;;
     minix:hip) printf 'unified/gfx1151' ;;
     rog-nv:cuda) printf 'discrete/sm_120' ;;
+    elite:cuda) printf 'discrete/sm_86' ;;
     *:metal) printf 'unified/apple' ;;
     *) printf '%s' - ;;
   esac
@@ -709,6 +720,16 @@ environment_red() { # log backend
 toolchain_reading_cmd() { # before|after
   printf 'printf "host-toolchain %s: %%s\\n" "$(%s)"; ' "$1" \
     'if c=$(command -v cc); then v=$(cc --version 2>/dev/null) || v=failed; printf "cc=%s (%s)" "$(realpath "$c" 2>/dev/null || echo "$c")" "$(echo "$v" | head -n 1)"; else printf "cc=none"; fi; if [ "$(uname)" = Darwin ]; then s=$(xcrun --show-sdk-path 2>/dev/null) && s=$(realpath "$s" 2>/dev/null) || s=failed; x=$(xcodebuild -version 2>/dev/null) || x=failed; printf "; sdk=%s; xcode=%s" "$s" "$(echo "$x" | paste -s -d " " -)"; fi'
+}
+
+# A CUDA device's free and total memory as the unit begins, on stdout: what tells a test too big for
+# the device from a device something else was already using, elite's 4 GB above all (gh-ocannl-3034).
+# Bounded, since a wedged driver can hang nvidia-smi; `unread` where there is no answer. WSL keeps
+# nvidia-smi in a directory a non-login ssh has not on its PATH.
+device_memory_cmd() {
+  printf '%s' 'PATH=$PATH:/usr/lib/wsl/lib; ' \
+    'm=$(perl -e "alarm 20; exec @ARGV" nvidia-smi --query-gpu=memory.free,memory.total --format=csv,noheader 2>/dev/null) && ' \
+    '[ -n "$m" ] && echo "$m" | sed "s/, / free of /" | paste -s -d ";" - || echo unread'
 }
 
 # The unit's two readings, taken from its log the moment its suite ends (run_unit) and kept: the
@@ -797,7 +818,7 @@ known_unit() {
   done
   return 1
 }
-# Each backend once, in first-appearance order: hip runs on two boxes (minix and tuf), and the
+# Each backend once, in first-appearance order: cuda and hip each run on two boxes, and the
 # vocabulary is of backends -- the skip aggregation refuses a duplicate `--known`.
 known_backends=$(for u in "${UNITS[@]}"; do b=${u#*:}; printf '%s\n' "${b%%:*}"; done | awk '!seen[$0]++')
 if [ ${#ONLY[@]} -gt 0 ]; then
@@ -2748,7 +2769,7 @@ run_unit() { # machine backend host
   local machine=$1 backend=$2 host=$3
   local log started remote_home remote_probe remote_started remote_boot remote_state wt path_prefix= remote_repo
   local remote_prep remote rc elapsed outcome unreachable=skip unguarded hung unhealthy
-  local refused take_slots= take_tokens= line
+  local refused take_slots= take_tokens= line memory
   WRITTEN_FINGERPRINT=
   manifest_update start "$machine" "$backend"
   CURRENT_UNIT=$machine/$backend
@@ -2766,7 +2787,19 @@ run_unit() { # machine backend host
   rm -f "$(gpu_tokens_sidecar "$log")"
   started=$(date +%s)
 
+  memory=
   if [ -n "$host" ]; then
+    # The device memory is read BEFORE the probe below reads the clock the unit's kernel window starts
+    # from: under WSL nvidia-smi crosses /dev/dxg itself, and a message the bridge refused it must not
+    # count as the unit's and buy it a serial rerun (as the RTC diagnostics stay past the window's end).
+    # A round trip of its own, so that a driver too wedged for the query's own bound costs this
+    # reading and not the box's reachability. Captured and short like the probe, whose comment says
+    # what that costs a cancellation.
+    if [ "$(unit_backend "$backend")" = cuda ]; then
+      memory=$(capped 30 ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$(device_memory_cmd)" \
+        2>/dev/null | head -n 1)
+      memory=${memory:-unread}
+    fi
     # The reachability probe doubles as the way the remote home is resolved, so
     # every generated path is a literal and the whole test command can be
     # single-quoted for `sh -c`. Leaving `$HOME` in it would force double quotes
@@ -3000,6 +3033,10 @@ run_unit() { # machine backend host
     *) outcome=fail ;;
   esac
   say "  $machine/$backend: $outcome (${elapsed}s; execution=$execution)"
+  if [ -n "$memory" ]; then
+    say "  $machine/$backend: device memory at start: $memory"
+    printf 'device memory at start: %s\n' "$memory" >>"$log"
+  fi
   # A unit the per-test cap ended names its hung test in the log (test_cmd); say which.
   if [ "$outcome" = timeout ]; then
     hung=$(sed -n 's/^sweep: per-test cap: //p' "$log" 2>/dev/null | head -n 1)
@@ -3097,11 +3134,14 @@ run_unit() { # machine backend host
 # measurement session, said on a line of its own and kept in <stamp>-<machine>-box-check.log,
 # and no history row changes. A swept ref without the script says so; a timed-out unit leaves
 # the check to the lane's next unit, since its device may still be wedged.
+# A box that measures nothing (elite: check-box.sh has no profile for it) has no prerequisites.
 LANE_BOX_CHECKED=0
 box_check() { # machine host wt repo path_prefix
-  local machine=$1 host=$2 wt=$3 repo=$4 path_prefix=$5 log rc line
+  local machine=$1 host=$2 wt=$3 repo=$4 path_prefix=$5 log rc line check
   [ "$LANE_BOX_CHECKED" = 0 ] || return 0
   LANE_BOX_CHECKED=1
+  check=$SWEEP_TOOLS/../benchmarks/check-box.sh
+  [ ! -r "$check" ] || bash "$check" --profile "$machine" >/dev/null 2>&1 || return 0
   log=$LOGS/$stamp-$machine-box-check.log
   run_on_unit_host "$host" "$wt" "cd \"$wt\" && if [ -f benchmarks/check-box.sh ]; then \
 bash benchmarks/check-box.sh --box \"$machine\" --box-only --fixture-dir \"$repo/benchmarks/fixtures\"; \
@@ -3252,17 +3292,19 @@ publish_lane_buffers() {
 }
 
 # Whether a gated box is up, by the lab's own reading of it: `wake-lab.sh status <box>` reaching the
-# box's native Linux (`linux=UP`). Anything else -- asleep, powered off, booted into another OS, a
-# status that could not be read -- is a gate, with LAB_GATE_REASON saying which. A remote lane
+# boot the lane will dial, native Linux (`linux=UP`) or the WSL guest (`wsl=UP`). Anything else --
+# asleep, powered off, booted into another OS, a status that could not be read -- is a gate, with
+# LAB_GATE_REASON saying which. A remote lane
 # exists only when wake-lab.sh gave its endpoint map (lab_map), so there is always a script to ask. Through run_capped and a file, not a command substitution, so a
 # cancellation reaches it (see remote_guest_id).
-lab_box_up() { # box
-  local box=$1 out line
+lab_box_up() { # box ssh-destination
+  local box=$1 boot=linux out line
+  case $2 in *-wsl) boot=wsl ;; esac
   LAB_GATE_REASON=
   out=$LANE_DIR/status.$box
   run_capped 120 "$WAKE_LAB" status "$box" >"$out" 2>&1
   line=$(grep -m 1 "^$box[[:space:]]" "$out" 2>/dev/null | tr -s ' \t' '  ')
-  case " $line " in *" linux=UP "*) return 0 ;; esac
+  case " $line " in *" $boot=UP "*) return 0 ;; esac
   line=${line#"$box "}
   LAB_GATE_REASON="$box not up: ${line:-wake-lab.sh status said nothing about it}"
   return 1
@@ -3307,7 +3349,7 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
     lab_box=$(lab_box_of "$lane_host")
     # A gated box is asked whether it is up BEFORE anything reserves it or dials it: asleep is its
     # ordinary state on a day nothing woke it, and every unit of the lane records `gate` saying so.
-    if lab_box_gated "$lab_box" && ! lab_box_up "$lab_box"; then
+    if lab_box_gated "$lab_box" && ! lab_box_up "$lab_box" "$lane_host"; then
       manifest_update lane "$lane" gate
       for unit in "${UNITS[@]}"; do
         IFS=: read -r machine backend host <<<"$unit"

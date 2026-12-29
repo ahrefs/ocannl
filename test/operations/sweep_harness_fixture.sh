@@ -374,6 +374,8 @@ case ${SWEEP_TEST_SSH_MODE:-} in
       # A GPU unit's token reading (gh-ocannl-1177), unread at once: the control is about the
       # preparation leg, not the reading before it.
       *'execution slot --probe'*) exit 1 ;;
+      # Nor is it about a CUDA unit's memory reading, which comes before the probe (gh-ocannl-3034).
+      *memory.free,memory.total*) exit 1 ;;
       # The request to end the cancelled lane's legs (gh-ocannl-3173), from a box that has gone
       # silent: ssh's own failure, so the sweep must name the box rather than pass over it.
       *pidfd_open*) exit 255 ;;
@@ -391,8 +393,9 @@ exit 1
 EOF
 chmod +x "$fake_bin/ssh"
 
-# The lab's power script, as the sweep uses it for its one gated box (gh-ocannl-1035): `status tuf`,
-# answered as the real script prints a box that is asleep (the default) or up at its Linux. Any
+# The lab's power script, as the sweep uses it for its gated boxes (gh-ocannl-1035, gh-ocannl-3034):
+# `status tuf` and `status elite`, answered as the real script prints a box that is asleep (the
+# default), up at its Linux (tuf's own, elite's WSL guest) or, for elite, up in Windows alone. Any
 # other power verb is refused with exit 2 and logged, so a sweep that asked to sleep the box shows.
 #
 # It also answers the two verbs the sweep asks at startup, which need no site table:
@@ -412,6 +415,7 @@ case $1 in
         echo 'rog rog-nv-linux rog-nv-win rog-nv-wsl rog-lan'
         echo 'minix minix-amd-linux minix-amd-win minix-amd-wsl minix-lan'
         echo 'tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl'
+        echo 'elite elite-nv-win elite-nv-wsl elite-lan'
         ;;
       *) printf '%s\n' "$SWEEP_TEST_ENDPOINT_MAP" ;;
     esac
@@ -432,8 +436,11 @@ printf '%s\n' "$*" >>"$SWEEP_TEST_WAKE_LAB_CALLS"
 case $1 in
   status)
     echo 'box    router-active   reached OS and ssh endpoint'
-    case ${SWEEP_TEST_TUF_STATUS:-down} in
-      up) echo 'tuf    router-active=?  os=linux  linux=UP  sleep-blocks=0' ;;
+    case $2:${SWEEP_TEST_TUF_STATUS:-down}:${SWEEP_TEST_ELITE_STATUS:-down} in
+      elite:*:up) echo 'elite  router-active=?  lan=UP  win=UP  wsl=UP  os=wsl  lane-lock=free' ;;
+      elite:*:windows) echo 'elite  router-active=?  lan=UP  win=UP  wsl=--  os=windows  lane-lock=free' ;;
+      elite:*) echo 'elite  router-active=?  lan=--  win=--  wsl=--  os=--  lane-lock=free' ;;
+      tuf:up:*) echo 'tuf    router-active=?  os=linux  linux=UP  sleep-blocks=0' ;;
       *) echo 'tuf    router-active=?  os=--  linux=--' ;;
     esac
     echo
@@ -585,7 +592,8 @@ chmod +x "$fake_bin/fleet-worker.sh"
 # these through WAKE_LAB_HOSTS (run_sweep_args pins it), the native one by default because that is
 # the lab's boot today. Each defines the table's other functions too, so that only the property a
 # case names differs from a real table. tuf has a kind in each, as in the real one (wake-lab.sh asks
-# it of every box it acts on): Linux, the laptop's only boot the lab uses.
+# it of every box it acts on): Linux, the laptop's only boot the lab uses. So has elite: WSL, its
+# only Linux.
 write_hosts() { # path kind-of-body
   cat >"$1" <<HOSTS
 mac_of() { case "\$1" in rog|minix) echo 00:00:00:00:00:00 ;; *) return 1 ;; esac; }
@@ -595,8 +603,8 @@ echo 'a site table that prints while sourced'
 $2
 HOSTS
 }
-write_hosts "$tmp/hosts-linux.sh" 'kind_of() { case "$1" in rog|minix|tuf) echo linux ;; *) return 1 ;; esac; }'
-write_hosts "$tmp/hosts-wsl.sh" 'kind_of() { case "$1" in rog|minix) echo wsl ;; tuf) echo linux ;; *) return 1 ;; esac; }'
+write_hosts "$tmp/hosts-linux.sh" 'kind_of() { case "$1" in rog|minix|tuf) echo linux ;; elite) echo wsl ;; *) return 1 ;; esac; }'
+write_hosts "$tmp/hosts-wsl.sh" 'kind_of() { case "$1" in rog|minix|elite) echo wsl ;; tuf) echo linux ;; *) return 1 ;; esac; }'
 # A kind wake-lab itself refuses, as a box booted into Windows would read if someone wrote it down.
 write_hosts "$tmp/hosts-bogus.sh" 'kind_of() { case "$1" in rog|minix) echo win ;; *) return 1 ;; esac; }'
 # A table from before kind_of existed.
@@ -677,7 +685,9 @@ run_sweep_args() {
     "OCANNL_TOOL_SWEEP_DEST_TUF=${SWEEP_TEST_DEST_TUF:-}" \
     "OCANNL_TOOL_SWEEP_WAKE_LAB=${SWEEP_TEST_WAKE_LAB-$fake_bin/wake-lab.sh}" \
     "SWEEP_TEST_WAKE_LAB_CALLS=$wake_lab_calls" \
+    "OCANNL_TOOL_SWEEP_DEST_ELITE=${SWEEP_TEST_DEST_ELITE:-}" \
     "SWEEP_TEST_TUF_STATUS=${SWEEP_TEST_TUF_STATUS:-down}" \
+    "SWEEP_TEST_ELITE_STATUS=${SWEEP_TEST_ELITE_STATUS:-down}" \
     "SWEEP_TEST_HOLD_DENIED=${SWEEP_TEST_HOLD_DENIED:-}" \
     "SWEEP_TEST_PREP_OK=${SWEEP_TEST_PREP_OK:-}" \
     "PATH=$fake_bin:$PATH" \

@@ -1258,7 +1258,7 @@ absent '@check' <<<"$(tail -2 "$calls" | sed -n '1p')"
 # Explicit remote selection remains possible and reaches only the fake ssh.
 # This is the opposing control for the default rather than a blanket removal
 # of the remote units from nested sweeps.
-remote_opt_in=$(run_sweep_args --only cuda --target state-probe)
+remote_opt_in=$(run_sweep_args --only rog-nv:cuda --target state-probe)
 grep -q 'rog-nv/cuda: skip (unreachable)' <<<"$remote_opt_in"
 grep -q 'rog-nv-linux' "$ssh_calls"
 absent 'minix-amd' "$ssh_calls"
@@ -1274,7 +1274,7 @@ absent -- '-wsl' "$ssh_calls"
 : >"$ssh_calls"
 dest_wsl=$(SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh \
   run_sweep_args --only cuda --only hip --only multidev_cc --target dest-wsl-probe)
-grep -q '^destinations: rog-nv=rog-nv-wsl minix=minix-amd-wsl tuf=tuf-amd-linux$' <<<"$dest_wsl"
+grep -q '^destinations: rog-nv=rog-nv-wsl minix=minix-amd-wsl tuf=tuf-amd-linux elite=elite-nv-wsl$' <<<"$dest_wsl"
 # The WSL table keeps tuf on its Linux -- and asleep (the fake's default), it is a gate that dials
 # nothing, which is why no `-linux` alias reaches the recorder below.
 grep -q '^  tuf/hip: gate (tuf not up: router-active=? os=-- linux=--)$' <<<"$dest_wsl"
@@ -1292,11 +1292,12 @@ absent -- '-linux' "$ssh_calls"
 rm -f "$tmp/lab-locks/rog.lock" "$tmp/lab-locks/minix.lock"
 rm -f "$wake_lab_calls.contract"
 dest_linux=$(run_sweep_args --only cuda --only hip --only multidev_cc --target dest-linux-probe)
-grep -q '^destinations: rog-nv=rog-nv-linux minix=minix-amd-linux tuf=tuf-amd-linux$' <<<"$dest_linux"
+grep -q '^destinations: rog-nv=rog-nv-linux minix=minix-amd-linux tuf=tuf-amd-linux elite=elite-nv-wsl$' <<<"$dest_linux"
 # ...and wake-lab.sh agreed on every one of those boxes' locks, asked once per box (gh-ocannl-1025).
-grep -qF "lab locks: agree with $fake_bin/wake-lab.sh for rog minix tuf" <<<"$dest_linux"
+grep -qF "lab locks: agree with $fake_bin/wake-lab.sh for rog minix tuf elite" <<<"$dest_linux"
 [ "$(cat "$wake_lab_calls.contract")" = \
-  "$(printf '%s\n' endpoint-map 'lock-path rog' 'lock-path minix' 'lock-path tuf')" ]
+  "$(printf '%s\n' endpoint-map 'lock-path rog' 'lock-path minix' 'lock-path tuf' \
+    'lock-path elite')" ]
 grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$dest_linux"
 grep -q '^  minix/hip: skip (unreachable)$' <<<"$dest_linux"
 grep -q '^  minix/multidev_cc: skip (unreachable)$' <<<"$dest_linux"
@@ -1331,7 +1332,7 @@ dest_refused() { # rc output target -- asserts the startup-refusal shape for tha
 : >"$ssh_calls"
 set +e
 dest_missing=$(SWEEP_TEST_HOSTS=$tmp/no-such-hosts.sh \
-  run_sweep_args --only cuda --target dest-missing-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target dest-missing-probe 2>&1)
 dest_missing_rc=$?
 set -e
 dest_refused "$dest_missing_rc" "$dest_missing" dest-missing-probe
@@ -1358,7 +1359,7 @@ grep -q '^sweep: no ssh destination for minix/hip; refusing to guess one$' <<<"$
 # A table with no kind_of at all.
 set +e
 dest_no_kind_of=$(SWEEP_TEST_HOSTS=$tmp/hosts-no-kind-of.sh \
-  run_sweep_args --only cuda --target dest-no-kind-of-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target dest-no-kind-of-probe 2>&1)
 dest_no_kind_of_rc=$?
 set -e
 dest_refused "$dest_no_kind_of_rc" "$dest_no_kind_of" dest-no-kind-of-probe
@@ -1370,7 +1371,7 @@ kind_of() { echo linux; }
 export -f kind_of
 set +e
 dest_inherited_kind_of=$(SWEEP_TEST_HOSTS=$tmp/hosts-no-kind-of.sh \
-  run_sweep_args --only cuda --target dest-inherited-kind-of-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target dest-inherited-kind-of-probe 2>&1)
 dest_inherited_kind_of_rc=$?
 set -e
 unset -f kind_of
@@ -1381,21 +1382,21 @@ grep -qF "gives no usable boot kind for rog (kind_of rog: '<none>'; expected lin
 # the half it could reach and reported the rest in a row that reads like a sleeping box.
 set +e
 dest_half=$(SWEEP_TEST_HOSTS=$tmp/hosts-half.sh \
-  run_sweep_args --only cuda --only hip --target dest-half-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --only hip --target dest-half-probe 2>&1)
 dest_half_rc=$?
 set -e
 dest_refused "$dest_half_rc" "$dest_half" dest-half-probe
 grep -q '^sweep: no ssh destination for minix/hip; refusing to guess one$' <<<"$dest_half"
 # The per-run override names a destination outright, and needs no table for that box...
 dest_override=$(SWEEP_TEST_HOSTS=$tmp/no-such-hosts.sh SWEEP_TEST_DEST_ROG=rog-nv-linux \
-  run_sweep_args --only cuda --target dest-override-probe)
+  run_sweep_args --only rog-nv:cuda --target dest-override-probe)
 grep -q '^destinations: rog-nv=rog-nv-linux$' <<<"$dest_override"
 grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$dest_override"
 grep -q ' rog-nv-linux ' "$ssh_calls"
 # ...and wins over one that says otherwise, for its box only.
 : >"$ssh_calls"
 dest_override_wins=$(SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh SWEEP_TEST_DEST_ROG=rog-nv-linux \
-  run_sweep_args --only cuda --only hip --target dest-override-wins-probe)
+  run_sweep_args --only rog-nv:cuda --only hip --target dest-override-wins-probe)
 grep -q '^destinations: rog-nv=rog-nv-linux minix=minix-amd-wsl tuf=tuf-amd-linux$' <<<"$dest_override_wins"
 absent ' rog-nv-wsl ' "$ssh_calls"
 absent ' minix-amd-linux ' "$ssh_calls"
@@ -1410,7 +1411,7 @@ for dest_bad in minix-amd-linux rog-nv-win rog-lan -oProxyCommand=true alice@rog
   : >"$ssh_calls"
   set +e
   dest_bad_override=$(SWEEP_TEST_DEST_ROG=$dest_bad \
-    run_sweep_args --only cuda --target dest-bad-override-probe 2>&1)
+    run_sweep_args --only rog-nv:cuda --target dest-bad-override-probe 2>&1)
   dest_bad_override_rc=$?
   set -e
   dest_refused "$dest_bad_override_rc" "$dest_bad_override" dest-bad-override-probe
@@ -1945,7 +1946,7 @@ absent 'serial rerun' "${serial_control_log%.log}.fingerprint"
 lanes=$(SWEEP_TEST_WAIT_PREFIX=$tmp/lanes SWEEP_TEST_SSH_MODE=release \
   run_sweep_args --only cc --only metal --only cuda --only hip --only multidev_cc \
   --target lane-probe)
-grep -q '^lanes:  m4-max(cc,metal)  rog-nv(cuda)  minix(hip,multidev_cc)  tuf(hip)$' <<<"$lanes"
+grep -q '^lanes:  m4-max(cc,metal)  rog-nv(cuda)  minix(hip,multidev_cc)  tuf(hip)  elite(cuda)$' <<<"$lanes"
 grep -q '^  m4-max/cc: incremental-pass ' <<<"$lanes"
 grep -q '^  m4-max/metal: incremental-pass ' <<<"$lanes"
 grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$lanes"
@@ -1955,8 +1956,8 @@ grep -q '^  minix/multidev_cc: skip (unreachable)$' <<<"$lanes"
 manifest_finished "$(sed -n 's/^run:  *//p' <<<"$lanes")" complete
 perl -MJSON::PP -e '
   local $/; my $v = decode_json(<>);
-  my @gated = grep {$_->{box} eq "tuf"} @{$v->{lanes}};
-  die "gated lane" unless @gated == 1 && $gated[0]{state} eq "gate";
+  my @gated = grep {$_->{box} =~ /^(tuf|elite)$/} @{$v->{lanes}};
+  die "gated lanes" unless @gated == 2 && !grep {$_->{state} ne "gate"} @gated;
 ' "$(manifest_for_record "$(sed -n 's/^run:  *//p' <<<"$lanes")")"
 
 
@@ -1984,7 +1985,7 @@ perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&5
 # target would add a second set of rows under that name and break the row assertion below.
 lab_hostile=$(WAKE_LAB_LOCK_DIR=$lab_leak \
   SWEEP_TEST_WAIT_PREFIX=$tmp/lab-lanes SWEEP_TEST_SSH_MODE=release \
-  run_sweep_args --only cc --only metal --only cuda --only hip --only multidev_cc \
+  run_sweep_args --only cc --only metal --only rog-nv:cuda --only hip --only multidev_cc \
   --target lab-lock-probe)
 grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$lab_hostile"
 grep -q '^  minix/hip: skip (unreachable)$' <<<"$lab_hostile"
@@ -2018,7 +2019,7 @@ perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&5
 # are lying about. Remove them, or their mere presence afterwards would be evidence of nothing.
 rm -f "$hold_locks/rog.lock" "$hold_locks/minix.lock"
 hold_lock_ok=$(SWEEP_TEST_WAIT_PREFIX=$tmp/hold-lanes SWEEP_TEST_SSH_MODE=release \
-  run_sweep_args --only cc --only metal --only cuda --only hip --only multidev_cc \
+  run_sweep_args --only cc --only metal --only rog-nv:cuda --only hip --only multidev_cc \
   --target hold-lock-probe)
 grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$hold_lock_ok"
 grep -q '^  minix/hip: skip (unreachable)$' <<<"$hold_lock_ok"
@@ -2044,7 +2045,7 @@ lab_map_row_tuf='tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl'
 set +e
 map_no_row=$(SWEEP_TEST_ENDPOINT_MAP="$(printf '%s\n' \
   'rognv rog-nv-linux rog-nv-win rog-nv-wsl rog-lan' "$lab_map_row_minix" "$lab_map_row_tuf")" \
-  run_sweep_args --only cuda --target map-no-row-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target map-no-row-probe 2>&1)
 map_no_row_rc=$?
 set -e
 dest_refused "$map_no_row_rc" "$map_no_row" map-no-row-probe
@@ -2055,7 +2056,7 @@ grep -q '^sweep: no ssh destination for rog-nv/cuda; refusing to guess one$' <<<
 set +e
 map_no_boot=$(SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh SWEEP_TEST_ENDPOINT_MAP="$(printf '%s\n' \
   'rog rog-nv-linux' "$lab_map_row_minix" "$lab_map_row_tuf")" \
-  run_sweep_args --only cuda --target map-no-boot-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target map-no-boot-probe 2>&1)
 map_no_boot_rc=$?
 set -e
 dest_refused "$map_no_boot_rc" "$map_no_boot" map-no-boot-probe
@@ -2064,7 +2065,7 @@ grep -qF "sweep: $fake_bin/wake-lab.sh endpoint-map lists no -wsl alias for rog,
 # ...a wake-lab.sh with no endpoint map to give (one from before the verb), and no wake-lab.sh at
 # all: with no map there is no remote destination, and nothing to fall back on.
 set +e
-map_none=$(SWEEP_TEST_ENDPOINT_MAP=none run_sweep_args --only cuda --target map-none-probe 2>&1)
+map_none=$(SWEEP_TEST_ENDPOINT_MAP=none run_sweep_args --only rog-nv:cuda --target map-none-probe 2>&1)
 map_none_rc=$?
 set -e
 dest_refused "$map_none_rc" "$map_none" map-none-probe
@@ -2104,7 +2105,7 @@ lab_map_renamed=$(printf '%s\n' 'rog rog-rtx-linux rog-rtx-win rog-rtx-wsl rog-l
 : >"$ssh_calls"
 rm -f "$tmp/lab-locks/rog.lock"
 map_renamed=$(SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed \
-  run_sweep_args --only cuda --target map-renamed-probe)
+  run_sweep_args --only rog-nv:cuda --target map-renamed-probe)
 grep -q '^destinations: rog-nv=rog-rtx-linux$' <<<"$map_renamed"
 grep -qF "lab locks: agree with $fake_bin/wake-lab.sh for rog" <<<"$map_renamed"
 grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$map_renamed"
@@ -2113,16 +2114,16 @@ absent rog-nv- "$ssh_calls"
 grep -q '^ocannl sweep ' "$tmp/lab-locks/rog.lock"
 : >"$ssh_calls"
 map_renamed_wsl=$(SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed \
-  run_sweep_args --only cuda --target map-renamed-wsl-probe)
+  run_sweep_args --only rog-nv:cuda --target map-renamed-wsl-probe)
 grep -q '^destinations: rog-nv=rog-rtx-wsl$' <<<"$map_renamed_wsl"
 grep -q ' rog-rtx-wsl ' "$ssh_calls"
 map_renamed_override=$(SWEEP_TEST_HOSTS=$tmp/no-such-hosts.sh SWEEP_TEST_DEST_ROG=rog-rtx-wsl \
-  SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed run_sweep_args --only cuda --target map-renamed-override-probe)
+  SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed run_sweep_args --only rog-nv:cuda --target map-renamed-override-probe)
 grep -q '^destinations: rog-nv=rog-rtx-wsl$' <<<"$map_renamed_override"
 : >"$ssh_calls"
 set +e
 map_stale_override=$(SWEEP_TEST_DEST_ROG=rog-nv-linux SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed \
-  run_sweep_args --only cuda --target map-stale-override-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target map-stale-override-probe 2>&1)
 map_stale_override_rc=$?
 set -e
 dest_refused "$map_stale_override_rc" "$map_stale_override" map-stale-override-probe
@@ -2135,7 +2136,7 @@ grep -qF "sweep: OCANNL_TOOL_SWEEP_DEST_ROG='rog-nv-linux' is not the -linux or 
 # longer share refuses the RUN, naming what moved.
 set +e
 contract_lock_path=$(SWEEP_TEST_LOCK_PATH_DIR=$tmp/elsewhere-locks \
-  run_sweep_args --only cuda --target contract-lock-path-probe 2>&1)
+  run_sweep_args --only rog-nv:cuda --target contract-lock-path-probe 2>&1)
 contract_lock_path_rc=$?
 set -e
 dest_refused "$contract_lock_path_rc" "$contract_lock_path" contract-lock-path-probe
@@ -2143,7 +2144,7 @@ grep -qF "sweep: the lab lock contract with $fake_bin/wake-lab.sh is broken: loc
   <<<"$contract_lock_path"
 
 set +e
-contract_refused=$(SWEEP_TEST_LOCK_PATH_REFUSE=rog run_sweep_backend cuda --target contract-refusal-probe 2>&1)
+contract_refused=$(SWEEP_TEST_LOCK_PATH_REFUSE=rog run_sweep_backend rog-nv:cuda --target contract-refusal-probe 2>&1)
 contract_refused_rc=$?
 set -e
 dest_refused "$contract_refused_rc" "$contract_refused" contract-refusal-probe
@@ -2151,6 +2152,16 @@ grep -qxF "sweep: $fake_bin/wake-lab.sh lock-path rog refused (exit 17): wake-la
   <<<"$contract_refused"
 grep -qxF 'wake-lab.sh: check FLEET_LOCAL_BOX' <<<"$contract_refused"
 absent 'fix the side that moved' <<<"$contract_refused"
+
+# A gated box needs its row like any other: a map without elite's refuses a run that selects its unit.
+set +e
+elite_no_row=$(SWEEP_TEST_ENDPOINT_MAP="$(printf '%s\n' \
+  'rog rog-nv-linux rog-nv-win rog-nv-wsl rog-lan')" \
+  run_sweep_args --only cuda --target elite-no-row-probe 2>&1)
+elite_no_row_rc=$?
+set -e
+[ "$elite_no_row_rc" -eq 2 ]
+grep -qF "sweep: $fake_bin/wake-lab.sh endpoint-map has no row for elite" <<<"$elite_no_row"
 
 # A qualified selector resolves only its own destination and schedules one HIP
 # unit. The unqualified selector still schedules both machines.
@@ -2169,7 +2180,7 @@ dest_refused "$unknown_unit_rc" "$unknown_unit" split-unknown-probe
 grep -q "^sweep: unknown unit 'rog-nv:hip'; known: .*minix:hip .*tuf:hip " <<<"$unknown_unit"
 
 all_units=$(state=$tmp/unfiltered SWEEP_TEST_ALL_UNITS=1 run_sweep_args --slow --force)
-grep -qE '^lanes:  m4-max\(cc,metal,.*cc-oracle-widen\)  rog-nv\(cuda\)  minix\(hip,multidev_cc\)  tuf\(hip\)$' \
+grep -qE '^lanes:  m4-max\(cc,metal,.*cc-oracle-widen\)  rog-nv\(cuda\)  minix\(hip,multidev_cc\)  tuf\(hip\)  elite\(cuda\)$' \
   <<<"$all_units"
 
 # The lane's call site, which the ludics-lite side cannot see (it calls take_lab_lock as a
@@ -2185,7 +2196,7 @@ exec 6>>"$lane_lock_at"
 perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&6
 : >"$ssh_calls"
 # While the real lane waits on this held lab lock, every planned unit is visible.
-SWEEP_TEST_LAB_LOCK_WAIT=3 run_sweep_args --only cuda --target manifest-lock-probe \
+SWEEP_TEST_LAB_LOCK_WAIT=3 run_sweep_args --only rog-nv:cuda --target manifest-lock-probe \
   >"$tmp/manifest-lock.out" 2>"$tmp/manifest-lock.err" &
 manifest_lock_pid=$!
 holder_pid=$manifest_lock_pid
@@ -2208,12 +2219,12 @@ wait "$manifest_lock_pid"
 holder_pid=
 manifest_finished "$(sed -n 's/^run:  *//p' "$tmp/manifest-lock.out")" complete
 lane_lock_linux=$(SWEEP_TEST_LAB_LOCK_WAIT=0 \
-  run_sweep_args --only cuda --target lane-lock-linux-probe)
+  run_sweep_args --only rog-nv:cuda --target lane-lock-linux-probe)
 grep -q '^destinations: rog-nv=rog-nv-linux$' <<<"$lane_lock_linux"
 grep -q '^  rog-nv/cuda: skip (box rog reserved by another lane (pid 1))$' <<<"$lane_lock_linux"
 manifest_finished "$(sed -n 's/^run:  *//p' <<<"$lane_lock_linux")" complete
 lane_lock_wsl=$(SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh SWEEP_TEST_LAB_LOCK_WAIT=0 \
-  run_sweep_args --only cuda --target lane-lock-wsl-probe)
+  run_sweep_args --only rog-nv:cuda --target lane-lock-wsl-probe)
 grep -q '^destinations: rog-nv=rog-nv-wsl$' <<<"$lane_lock_wsl"
 grep -q '^  rog-nv/cuda: skip (box rog reserved by another lane (pid 1))$' <<<"$lane_lock_wsl"
 absent rog-nv "$ssh_calls"
@@ -2239,7 +2250,7 @@ JSON
 : >"$ssh_calls"
 : >"$fleet_calls"
 res_measured=$(SWEEP_TEST_REGISTRY=$registry \
-  run_sweep_args --only cc --only cuda --only hip --only multidev_cc --target reservation-probe)
+  run_sweep_args --only cc --only rog-nv:cuda --only hip --only multidev_cc --target reservation-probe)
 grep -qF "reservations: consulted before each unit through $fake_bin/fleet-worker.sh (this host is mac-studio)" \
   <<<"$res_measured"
 grep -qF '  rog-nv/cuda: skip (box rog under an exclusive measurement: wave-719-rog-1 (running on rog-nv-linux))' \
@@ -2263,7 +2274,7 @@ res_windows_registry=$tmp/registry-windows.json
 printf '%s\n' '[{"request_id": "wave-3-rog-win-1", "state": "launching",' \
   ' "request": {"kind": "measurement", "execution_host": "rog-nv-win"}}]' >"$res_windows_registry"
 res_windows=$(SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh SWEEP_TEST_REGISTRY=$res_windows_registry \
-  run_sweep_args --only cuda --target reservation-windows-probe)
+  run_sweep_args --only rog-nv:cuda --target reservation-windows-probe)
 grep -qF '  rog-nv/cuda: skip (box rog under an exclusive measurement: wave-3-rog-win-1 (launching on rog-nv-win))' \
   <<<"$res_windows"
 # ...under whatever spelling the map gives it: with rog's row renamed, a measurement booked on the
@@ -2272,7 +2283,7 @@ res_renamed_registry=$tmp/registry-renamed.json
 printf '%s\n' '[{"request_id": "wave-7-rog-rtx-1", "state": "running",' \
   ' "request": {"kind": "measurement", "execution_host": "rog-rtx-win"}}]' >"$res_renamed_registry"
 res_renamed=$(SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed SWEEP_TEST_REGISTRY=$res_renamed_registry \
-  run_sweep_args --only cuda --target reservation-renamed-probe)
+  run_sweep_args --only rog-nv:cuda --target reservation-renamed-probe)
 grep -qF '  rog-nv/cuda: skip (box rog under an exclusive measurement: wave-7-rog-rtx-1 (running on rog-rtx-win))' \
   <<<"$res_renamed"
 # ...including a boot the sweep never addresses: tuf's lane dials its Linux, but the lab's map lists
@@ -2337,7 +2348,7 @@ grep -qF "reservations: NOT CONSULTED -- no fleet-worker.sh answered 'execution 
 # unit, each under its own machine.
 [ "$(awk -F '\t' '$7 == "lane-probe" { print $2 "/" $3 ":" $5 }' "$state/history.tsv" | sort)" = \
   "$(printf '%s\n' m4-max/cc:incremental-pass m4-max/metal:incremental-pass \
-    minix/hip:skip minix/multidev_cc:skip rog-nv/cuda:skip tuf/hip:gate | sort)" ]
+    minix/hip:skip minix/multidev_cc:skip rog-nv/cuda:skip tuf/hip:gate elite/cuda:gate | sort)" ]
 
 # The run record (gh-ocannl-977). A complete run's record names the exit kind,
 # every selected unit's outcome with its lane's completion, and today's whole
@@ -2351,9 +2362,10 @@ lanes_record=$(sed -n 's/^run:  *//p' <<<"$lanes")
   "$(printf 'lane-probe\t0')" ]
 [ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $4 ":" $5 }' "$lanes_record" | sort)" = \
   "$(printf '%s\n' m4-max/cc:incremental-pass:0 m4-max/metal:incremental-pass:0 \
-    minix/hip:skip:0 minix/multidev_cc:skip:0 rog-nv/cuda:skip:0 tuf/hip:gate:0 | sort)" ]
+    minix/hip:skip:0 minix/multidev_cc:skip:0 rog-nv/cuda:skip:0 tuf/hip:gate:0 \
+    elite/cuda:gate:0 | sort)" ]
 [ "$(awk -F '\t' '$1 == "backend" { print $2 ":" $3 }' "$lanes_record")" = \
-  "$(printf '%s\n' cc:m4-max metal:m4-max cuda:rog-nv hip:minix multidev_cc:minix hip:tuf \
+  "$(printf '%s\n' cc:m4-max metal:m4-max cuda:rog-nv hip:minix multidev_cc:minix hip:tuf cuda:elite \
   cc-outlined:m4-max cc-gc-backprop:m4-max cc-policy-fp16-false:m4-max cc-policy-fp16-true:m4-max \
   cc-policy-fp16-prefer_narrow:m4-max cc-policy-bf16-false:m4-max cc-policy-bf16-true:m4-max \
   metal-policy-fp16-false:m4-max metal-policy-fp16-true:m4-max \
@@ -2363,7 +2375,8 @@ lanes_record=$(sed -n 's/^run:  *//p' <<<"$lanes")
 # line, which is what the second hip unit is for.
 [ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $11 }' "$lanes_record" | sort)" = \
   "$(printf '%s\n' m4-max/cc:- m4-max/metal:unified/apple minix/hip:unified/gfx1151 \
-    minix/multidev_cc:- rog-nv/cuda:discrete/sm_120 tuf/hip:discrete/gfx1102 | sort)" ]
+    minix/multidev_cc:- rog-nv/cuda:discrete/sm_120 tuf/hip:discrete/gfx1102 \
+    elite/cuda:discrete/sm_86 | sort)" ]
 # ...and its GPU-token readings (gh-ocannl-1177): none here, so `-` -- the local units are on a
 # host whose flocks cannot be read, and the remote ones never answered their probe.
 [ "$(awk -F '\t' '$1 == "unit" { print $12 }' "$lanes_record" | sort -u)" = - ]
@@ -2379,13 +2392,13 @@ lanes_record=$(sed -n 's/^run:  *//p' <<<"$lanes")
 # of the local lane, which kills that lane strictly AFTER its history row: the
 # seeding run writes that file rather than the harness recomputing its keyed
 # name, which would only restate what unit_state_path already says.
-lane_stop_seed=$(run_sweep_args --only cc --only metal --only cuda --target lane-stop-probe)
+lane_stop_seed=$(run_sweep_args --only cc --only metal --only rog-nv:cuda --target lane-stop-probe)
 grep -q '^  m4-max/cc: incremental-pass ' <<<"$lane_stop_seed"
 lane_stop_state=$(ls "$state"/unit-state/m4-max-cc-lane-stop-probe-*.state)
 [ -f "$lane_stop_state" ]
 printf 'schema\t9\n' >"$lane_stop_state"
 set +e
-lane_stopped=$(run_sweep_args --only cc --only metal --only cuda --target lane-stop-probe 2>&1)
+lane_stopped=$(run_sweep_args --only cc --only metal --only rog-nv:cuda --target lane-stop-probe 2>&1)
 lane_stopped_rc=$?
 set -e
 [ "$lane_stopped_rc" -eq 2 ]
@@ -3122,7 +3135,7 @@ absent 'window-bounds' "$ssh_calls"
 native_segfault_kernel=$(printf '%s\n%s\n%s\n%s\n' \
   "$native_segfault" "$native_segfault_code" "$native_i915_warn" "$native_fault_noise")
 native_unit_segfault=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_KERNEL_LINES=$native_segfault_kernel \
-  run_sweep_args --only cuda --target native-segfault-probe)
+  run_sweep_args --only rog-nv:cuda --target native-segfault-probe)
 grep -q '^  rog-nv/cuda: error (cannot pin rog-nv-linux' <<<"$native_unit_segfault"
 absent 'serial rerun' <<<"$native_unit_segfault"
 native_segfault_record=$(sed -n 's/^run:  *//p' <<<"$native_unit_segfault")
@@ -3195,7 +3208,7 @@ grep -qF 'fault addr 0xf7eff000' "$(window_sidecar "$tmp/native-dmar.log")"
 # End to end. A dump that appeared inside the window is the box's failure on its own, here with the
 # boot id unchanged: the record reads `vm-replaced`, and the unit's summary names the dump.
 box_crash_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_start \
-  SWEEP_TEST_KERNEL_LINES=$box_end_crashed run_sweep_args --only cuda --target box-crash-probe)
+  SWEEP_TEST_KERNEL_LINES=$box_end_crashed run_sweep_args --only rog-nv:cuda --target box-crash-probe)
 grep -q '^  rog-nv/cuda: the guest was REPLACED mid-unit' <<<"$box_crash_run"
 grep -q '^  rog-nv/cuda: box evidence: new kernel crash dumps: 202610311828; ' <<<"$box_crash_run"
 [ "$(awk -F '\t' '$1 == "unit" && $3 == "cuda" { print $9 "\t" $10 }' \
@@ -3204,7 +3217,7 @@ grep -q '^  rog-nv/cuda: box evidence: new kernel crash dumps: 202610311828; ' <
 # block and on its summary, and its verdict is the clean window's.
 box_quiet_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_start \
   SWEEP_TEST_KERNEL_LINES=$(printf '%s\n%s\n%s' "$box_end" "$native_quiet" "$native_dmar") \
-  run_sweep_args --only cuda --target box-quiet-probe)
+  run_sweep_args --only rog-nv:cuda --target box-quiet-probe)
 box_quiet_line='box evidence: new kernel crash dumps: none; thermal throttle events (summed over CPUs): core 2, package 30; kernel lines: NVRM 1, DMAR 2'
 grep -qxF "  rog-nv/cuda: $box_quiet_line" <<<"$box_quiet_run"
 absent 'REPLACED' <<<"$box_quiet_run"
@@ -3217,7 +3230,7 @@ grep -qxF "$box_quiet_line" "$(window_sidecar "$box_quiet_log")"
 absent 'box evidence' "${box_quiet_log%.log}.fingerprint"
 # A box that reports neither: said to be not available, and not a finding.
 box_bare_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_bare \
-  SWEEP_TEST_KERNEL_LINES=$box_bare run_sweep_args --only cuda --target box-bare-probe)
+  SWEEP_TEST_KERNEL_LINES=$box_bare run_sweep_args --only rog-nv:cuda --target box-bare-probe)
 grep -qxF '  rog-nv/cuda: box evidence: new kernel crash dumps: not available; thermal throttle events (summed over CPUs): not available; kernel lines: NVRM 0, DMAR 0' \
   <<<"$box_bare_run"
 absent 'REPLACED' <<<"$box_bare_run"
@@ -3338,6 +3351,52 @@ absent '^  tuf/hip: ran WITHOUT a sleep guard' <<<"$tuf_unguarded_box"
 tuf_unguarded_wsl=$(SWEEP_TEST_HOLD_DENIED=1 SWEEP_TEST_SSH_MODE=window \
   SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh run_sweep_args --only hip --target tuf-up-probe)
 absent 'sleep guard' <<<"$tuf_unguarded_wsl"
+
+
+# ---- The second CUDA unit, on elite (gh-ocannl-3034): gated like tuf, but on the boot it is dialled
+# at. elite runs Linux as a WSL guest alone, so its status line never holds `linux=UP`, and its gate
+# reads `wsl=UP`.
+#
+# Off, and up in Windows with no guest running: a gate either way, dialling and reserving nothing,
+# with rog's cuda unit beside it dialled as always. The run is complete, and no coverage it was
+# required to have is missing for elite's sake (the forced run of every unit above).
+for elite_down in down windows; do
+  : >"$ssh_calls"
+  : >"$wake_lab_calls"
+  rm -f "$tmp/lab-locks/elite.lock"
+  elite_gated=$(SWEEP_TEST_ELITE_STATUS=$elite_down SWEEP_TEST_SSH_MODE=window \
+    run_sweep_args --only cuda --target "elite-$elite_down-probe")
+  grep -q '^lanes:  rog-nv(cuda)  elite(cuda)$' <<<"$elite_gated"
+  grep -q '^  elite/cuda: gate (elite not up: router-active=? .* wsl=-- ' <<<"$elite_gated"
+  grep -q '^  rog-nv/cuda: error (cannot pin rog-nv-linux' <<<"$elite_gated"
+  absent 'elite-nv' "$ssh_calls"
+  [ "$(cat "$wake_lab_calls")" = 'status elite' ]
+  [ ! -e "$tmp/lab-locks/elite.lock" ]
+  elite_record=$(sed -n 's/^run:  *//p' <<<"$elite_gated")
+  [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$elite_record")" = complete ]
+  [ "$(awk -F '\t' '$1 == "unit" && $2 == "elite" { print $3 ":" $4 ":" $6 ":" $10 ":" $11 }' \
+    "$elite_record")" = 'cuda:gate:-:-:discrete/sm_86' ]
+done
+elite_coverage=$(sed -n 's/^skip coverage: .* -- //p' <<<"$all_units")
+grep -q '^missing boxes: ' "$elite_coverage"
+absent elite "$elite_coverage"
+# Up: dialled at the guest, its window the bridge's, its lane reserved, the box left as it was.
+# sweep_remote.sh runs its suite.
+: >"$ssh_calls"
+: >"$wake_lab_calls"
+elite_up=$(SWEEP_TEST_ELITE_STATUS=up SWEEP_TEST_SSH_MODE=window SWEEP_TEST_KERNEL_LINES=$dxg_benign \
+  run_sweep_args --only elite:cuda --target elite-up-probe)
+grep -q '^destinations: elite=elite-nv-wsl$' <<<"$elite_up"
+grep -q '^  elite/cuda: error (cannot pin elite-nv-wsl' <<<"$elite_up"
+[ "$(cat "$wake_lab_calls")" = 'status elite' ]
+grep -q '^ocannl sweep ' "$tmp/lab-locks/elite.lock"
+absent -- "-- --hold '" "$ssh_calls"
+[ "$(awk -F '\t' '$1 == "unit" { print $2 ":" $4 ":" $10 ":" $11 }' \
+  "$(sed -n 's/^run:  *//p' <<<"$elite_up")")" = 'elite:error:dxg:discrete/sm_86' ]
+# Up at the status check and gone at the unit's: still a gate.
+elite_unreachable=$(SWEEP_TEST_ELITE_STATUS=up run_sweep_args --only cuda --target elite-up-probe)
+grep -q '^  elite/cuda: gate (unreachable)$' <<<"$elite_unreachable"
+grep -q '^  rog-nv/cuda: skip (unreachable)$' <<<"$elite_unreachable"
 
 
 # A lane that reached tuf and was then CANCELLED leaves the box as it is, too. Both lanes are held
@@ -3505,7 +3564,7 @@ cancel_sweep() { # pid|group
   local how=$1 prefix=$tmp/cancel-$1 pid rc
   wait_prefix=$prefix
   SWEEP_TEST_OWN_GROUP=1 SWEEP_TEST_WAIT_PREFIX=$prefix SWEEP_TEST_SSH_MODE=hang \
-    run_sweep_args --only cc --only cuda --target cancel-probe \
+    run_sweep_args --only cc --only rog-nv:cuda --target cancel-probe \
     >"$prefix.out" 2>"$prefix.err" &
   pid=$!
   holder_pid=$pid
@@ -3733,7 +3792,7 @@ far_cancel() {
   slots=$far/rog-nv-linux/.local/state/fleet-execution-slots/rog-nv-linux
   : >"$far/live"
   SWEEP_TEST_OWN_GROUP=1 SWEEP_TEST_SSH_MODE=local SWEEP_TEST_REMOTE_DRIVER=$far/ssh \
-    SWEEP_TEST_REMOTE_ROOT=$far run_sweep_args --only cuda --only multidev_cc --target far-cancel-probe \
+    SWEEP_TEST_REMOTE_ROOT=$far run_sweep_args --only rog-nv:cuda --only multidev_cc --target far-cancel-probe \
     >"$prefix.out" 2>"$prefix.err" &
   pid=$!
   holder_pid=$pid

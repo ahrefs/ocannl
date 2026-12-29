@@ -310,12 +310,13 @@ if [ -z "$dxg_detail" ]; then
   # table does not know), rog's cuda unit over each of its boots (uncapped over
   # the bridge, its slot width natively), a CPU unit on a native boot, tuf's
   # native hip unit at its width per GPU token (leg 48 pins both widths to
-  # the ones test-run.sh injects), the override that must still win over
-  # both transports, the local probe, and the two constants.
+  # the ones test-run.sh injects), elite's cuda unit at
+  # the bridge's width, the override that must still win over both transports,
+  # the local probe, and the two constants.
   sweep_cap=$(
     . "$JOBS_SRC"
     . "$LAB_MAP_SRC"
-    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
       "$(box_jobs_sweep_jobs minix hip)" \
       "$(box_jobs_sweep_jobs minix hip "$(lab_dest_of minix wsl)")" \
       "$(box_jobs_sweep_jobs minix hip "$(lab_dest_of minix linux)")" \
@@ -324,6 +325,7 @@ if [ -z "$dxg_detail" ]; then
       "$(box_jobs_sweep_jobs rog-nv cuda "$(lab_dest_of rog linux)")" \
       "$(box_jobs_sweep_jobs minix multidev_cc "$(lab_dest_of minix linux)")" \
       "$(box_jobs_sweep_jobs tuf hip "$(lab_dest_of tuf linux)")" \
+      "$(box_jobs_sweep_jobs elite cuda "$(lab_dest_of elite wsl)")" \
       "$(OCANNL_TOOL_SWEEP_JOBS=7 box_jobs_sweep_jobs minix hip)" \
       "$(OCANNL_TOOL_SWEEP_JOBS=7 box_jobs_sweep_jobs minix hip "$(lab_dest_of minix linux)")" \
       "$(box_jobs_sweep_jobs m4-max metal)" \
@@ -331,8 +333,8 @@ if [ -z "$dxg_detail" ]; then
       "$BOX_JOBS_DXG_CAP/$BOX_JOBS_SDMA_CAP"
   )
   case $sweep_cap in
-    "2|2|8|2||8||8|7|7||2|2/8") ;;
-    *) dxg_detail="shared table disagrees: $sweep_cap (want 2|2|8|2||8||8|7|7||2|2/8)" ;;
+    "2|2|8|2||8||8|2|7|7||2|2/8") ;;
+    *) dxg_detail="shared table disagrees: $sweep_cap (want 2|2|8|2||8||8|2|7|7||2|2/8)" ;;
   esac
 fi
 if [ -z "$dxg_detail" ]; then

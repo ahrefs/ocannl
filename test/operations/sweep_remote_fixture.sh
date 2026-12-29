@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Sourced by sweep_remote.sh: execute the sweep's emitted remote shell text
-# unchanged, in cloned fixture homes. No backend or real host runs.
+# in cloned fixture homes. No backend or real host runs. The text is unchanged but for one name:
+# `nvidia-smi` becomes the fixture's own by path, since a WSL destination's PATH prefix would find
+# the real one first on a WSL host with a GPU.
 remote_root=$tmp/remote
 remote_bin=$tmp/remote-bin
 mkdir -p "$remote_root" "$remote_bin"
@@ -12,7 +14,7 @@ while [ "$1" = -o ]; do shift 2; done
 host=$1
 shift
 [ "$#" -eq 1 ] || exit 97
-case $host in minix-amd-linux|minix-amd-wsl|rog-nv-linux|rog-nv-wsl) ;; *) exit 97 ;; esac
+case $host in minix-amd-linux|minix-amd-wsl|rog-nv-linux|rog-nv-wsl|elite-nv-wsl) ;; *) exit 97 ;; esac
 fixture_home=$SWEEP_TEST_REMOTE_ROOT/$host
 [ -d "$fixture_home/ocannl-staging/.git" ] || exit 97
 stage=work
@@ -55,7 +57,8 @@ done
 IFS=$saved_ifs
 # HOME changes only in this child environment; the controller never assigns it.
 exec env HOME="$fixture_home" TMPDIR="$fixture_home" SWEEP_TEST_REMOTE_STAGE="$stage" \
-  SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" /bin/sh -c "$1"
+  SWEEP_TEST_REMOTE_HOST="$host" PATH="$(dirname "$0"):$remote_path" \
+  /bin/sh -c "$(printf '%s\n' "$1" | sed "s#nvidia-smi#$(dirname "$0")/nvidia-smi#g")"
 DRIVER
 cat >"$remote_bin/cat" <<EOF_CAT
 #!/bin/sh
@@ -107,7 +110,8 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 awk -F '\t' -v start="$start" -v end="$end" -v probe="$probe" \
-  '$1 >= start && $1 <= end { sub(/^[^\t]*\t/, ""); print; if (probe) exit }' "$HOME/journal"
+  '$1 >= start && $1 <= end { sub(/^[^\t]*\t/, ""); print; if (probe) exit }' \
+  "$HOME/journal" "$HOME/journal-nvidia-smi"
 EOF_JOURNAL
 cat >"$remote_bin/dmesg" <<'EOF_DMESG'
 #!/bin/sh
@@ -150,7 +154,19 @@ echo 'Name: gfx_fixture'
 EOF_ROCM
 cat >"$remote_bin/nvidia-smi" <<'EOF_NVIDIA'
 #!/bin/sh
-echo 'fixture GPU, fixture driver, fixture compute capability'
+printf '%s\t%s\n' "$SWEEP_TEST_REMOTE_HOST" "$*" >>"$SWEEP_TEST_REMOTE_ROOT/nvidia-smi-calls"
+# A bridge refusal met by nvidia-smi itself, where the case asks for one: stamped with the clock, or
+# just inside the unit's window once the start probe has opened it.
+if [ -e "$HOME/refuse-nvidia-smi" ]; then
+  at=$(date +%s)
+  [ ! -e "$HOME/probe-epoch" ] || at=$(($(cat "$HOME/probe-epoch") + 1))
+  printf '%s\tkernel: misc dxg: dxgvmb_send_sync_msg: vmbus_sendpacket failed: fffffff5\n' "$at" \
+    >>"$HOME/journal-nvidia-smi"
+fi
+case $* in
+  *memory.free,memory.total*) echo '3962 MiB, 4096 MiB' ;;
+  *) echo 'fixture GPU, fixture driver, fixture compute capability' ;;
+esac
 EOF_NVIDIA
 cat >"$remote_bin/ldd" <<'EOF_LDD'
 #!/bin/sh
@@ -162,9 +178,10 @@ remote_reset() {
   local host
   remote_root=$(mktemp -d "$tmp/remote.XXXXXX")
   remote_root=$(cd "$remote_root" && pwd -P)
-  for host in minix-amd-linux minix-amd-wsl rog-nv-linux rog-nv-wsl; do
+  for host in minix-amd-linux minix-amd-wsl rog-nv-linux rog-nv-wsl elite-nv-wsl; do
     mkdir -p "$remote_root/$host"
     git clone -q "$origin" "$remote_root/$host/ocannl-staging"
+    : >"$remote_root/$host/journal-nvidia-smi"
     # In-window and outside lines: the fixture query obeys the supplied bounds.
     printf '%s\t%s\n' 1 'kernel: misc dxg: dxgvmb_send_sync_msg: vmbus_sendpacket failed: fffffff5' \
       1 'kernel: amdgpu: process pid 4242 DQM create queue type 1 failed. ret -12' \
@@ -254,6 +271,38 @@ for boot in linux wsl; do
   grep -q 'exec -- dune runtest -j 3 remote-width$' "$remote_root/commands"
 done
 
+# elite's cuda unit, up (gh-ocannl-3034): its suite runs in the WSL guest, at the width of the bridge,
+# and the unit says the device memory it started with, which a card of 4 GB needs beside an
+# out-of-memory failure. A box that measures nothing has no measurement prerequisites, so unlike
+# rog's its lane says nothing of a box check.
+remote_reset
+elite_unit=$(SWEEP_TEST_ELITE_STATUS=up remote_sweep --only cuda --target test/operations)
+grep -q '^  elite/cuda: incremental-pass ' <<<"$elite_unit"
+for local_unit in elite rog-nv; do
+  grep -qx "  $local_unit/cuda: device memory at start: 3962 MiB free of 4096 MiB" <<<"$elite_unit"
+done
+[ "$(grep 'memory.free,memory.total' "$remote_root/nvidia-smi-calls" | cut -f 1 | sort)" = \
+  "$(printf 'elite-nv-wsl\nrog-nv-linux')" ]
+absent '^  elite: box check' <<<"$elite_unit"
+grep -q '^  rog-nv: box check: not at ' <<<"$elite_unit"
+awk -F '\t' '$1 == "elite-nv-wsl" && $6 == "exec -- dune runtest -j 2 test/operations" && \
+  index($5, "/usr/local/cuda/bin:/usr/lib/wsl/lib:") == 1 {seen++} END {exit seen != 1}' \
+  "$remote_root/commands"
+[ "$(awk -F '\t' '$1 == "unit" && $2 == "elite" {print $4 ":" $9 ":" $10 ":" $11}' \
+  "$(sed -n 's/^run:  *//p' <<<"$elite_unit")")" = 'incremental-pass:1:dxg:discrete/sm_86' ]
+# The reading's own bridge refusal is not the unit's: read before the window opens, it leaves the
+# count at zero and buys an ordinary red no serial rerun.
+remote_reset
+: >"$remote_root/elite-nv-wsl/journal-template"
+: >"$remote_root/elite-nv-wsl/refuse-nvidia-smi"
+elite_unit=$(SWEEP_TEST_ELITE_STATUS=up SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$remote_failure" \
+  remote_sweep --only elite:cuda --target test/operations)
+grep -qx '  elite/cuda: device memory at start: 3962 MiB free of 4096 MiB' <<<"$elite_unit"
+grep -q 'vmbus_sendpacket failed' "$remote_root/elite-nv-wsl/journal-nvidia-smi"
+absent 'serial rerun' <<<"$elite_unit"
+[ "$(awk -F '\t' '$1 == "unit" {print $4 ":" $9 ":" $10}' \
+  "$(sed -n 's/^run:  *//p' <<<"$elite_unit")")" = 'fail:0:dxg' ]
+
 # The WMMA probe's verdict is the box's, never the unit's (gh-ocannl-1658): through the same remote
 # path, in the unit's own worktree, a stand-in at the swept ref prints the real script's verdict
 # line, which is said on the unit's summary -- a broken same-sign rule as a WARNING -- while the
@@ -328,7 +377,7 @@ git -C "$main" push -q origin master
 remote_reset
 rog_wt=$remote_root/rog-nv-linux/ocannl-staging-worktrees/sweep
 : >"$fleet_calls"
-diag_holds=$(remote_sweep --only cuda --target test/operations)
+diag_holds=$(remote_sweep --only rog-nv:cuda --target test/operations)
 # rog's tokens bind: the suite and the two legs that hold the device each take one, the
 # vendor-ident check -- nvrtc compiles, no device work -- takes none.
 [ "$(grep -c '^execution slot --gpu --wait 1800 -- sh -c ' "$fleet_calls")" -eq 3 ]
@@ -346,18 +395,18 @@ grep -qx "leg ran in $rog_wt with: --fixture-dir $remote_root/rog-nv-linux/ocann
 grep -qx "leg ran in $rog_wt with: -j $(box_jobs_sweep_jobs rog-nv cuda rog-nv-linux) @test/operations/runtest" \
   "$(diag_log 'native ptx' "$diag_holds")"
 grep -q '	exec -- bash tools/cuda-native-ptx-rerun.sh -j ' "$remote_root/commands"
-diag_fires=$(SWEEP_TEST_DIAG_RC=1 remote_sweep --only cuda --target test/operations)
+diag_fires=$(SWEEP_TEST_DIAG_RC=1 remote_sweep --only rog-nv:cuda --target test/operations)
 local_record=$(sed -n 's/^run:  *//p' <<<"$diag_fires")
 [ "$(awk -F '\t' '$1 == "unit" && $3 == "cuda" {print $4}' "$local_record")" = incremental-pass ]
 grep -q '^  rog-nv/cuda: WARNING -- vendor idents: BROKE (fixture): a routine named like ' <<<"$diag_fires"
 grep -q '^  rog-nv/cuda: WARNING -- tf32 parity: BROKE (fixture): a tensorized conv seed ' <<<"$diag_fires"
 grep -q '^  rog-nv/cuda: WARNING -- native ptx: BROKE (fixture): green at the floor PTX target ' \
   <<<"$diag_fires"
-diag_odd=$(SWEEP_TEST_DIAG_RC=5 remote_sweep --only cuda --target test/operations)
+diag_odd=$(SWEEP_TEST_DIAG_RC=5 remote_sweep --only rog-nv:cuda --target test/operations)
 [ "$(grep -c '^  rog-nv/cuda: [a-z0-9 ]*: could not run (exit 5) -- ' <<<"$diag_odd")" -eq 3 ]
 # A red suite compares nothing at the native target: the rerun is not asked, the others are.
 : >"$remote_root/commands"
-diag_red=$(SWEEP_TEST_OPAM_RC=1 remote_sweep --only cuda --target test/operations)
+diag_red=$(SWEEP_TEST_OPAM_RC=1 remote_sweep --only rog-nv:cuda --target test/operations)
 grep -q '^  rog-nv/cuda: fail ' <<<"$diag_red"
 grep -q '^  rog-nv/cuda: vendor idents: holds (fixture) -- ' <<<"$diag_red"
 grep -q '^  rog-nv/cuda: tf32 parity: holds (fixture) -- ' <<<"$diag_red"
@@ -372,7 +421,7 @@ diag_cpu=$(remote_sweep --only multidev_cc --target remote-cpu)
 grep -q '^  minix/multidev_cc: incremental-pass ' <<<"$diag_cpu"
 absent 'vendor idents\|tf32 parity\|native ptx\|wmma probe' <<<"$diag_cpu"
 # A --slow sweep's native rerun takes `@slow` as the unit did, and with it only the leg's cap.
-diag_slow=$(remote_sweep --only cuda --slow --target test/operations)
+diag_slow=$(remote_sweep --only rog-nv:cuda --slow --target test/operations)
 grep -qx "leg ran in $rog_wt with: -j $(box_jobs_sweep_jobs rog-nv cuda rog-nv-linux) @test/operations/runtest @slow" \
   "$(diag_log 'native ptx' "$diag_slow")"
 # A test the native rerun hangs on ends the leg at the per-test cap, named, as the unit's own would
@@ -382,7 +431,7 @@ case $(perl -e '$0 = "dune"; print qx{ps -o comm= -p $$}' 2>/dev/null) in
     diag_hang_pid=$tmp/diag-hung-test.pid
     rm -f "$diag_hang_pid"
     diag_hang=$(SWEEP_TEST_DIAG_HANG=60 SWEEP_TEST_DIAG_HANG_PID=$diag_hang_pid SWEEP_TEST_TEST_CAP=2 \
-      remote_sweep --only cuda --target test/operations)
+      remote_sweep --only rog-nv:cuda --target test/operations)
     local_record=$(sed -n 's/^run:  *//p' <<<"$diag_hang")
     [ "$(awk -F '\t' '$1 == "unit" && $3 == "cuda" {print $4}' "$local_record")" = incremental-pass ]
     grep -q "^  rog-nv/cuda: native ptx: timeout (exit 142), hung test past the per-test cap: pid $(cat "$diag_hang_pid") has run [0-9]*s, past the 2s cap: sleep 60" \
@@ -449,7 +498,7 @@ absent 'serial rerun:' <<<"$local_control"
 # one expensive collection, three cheap probes spaced by the real pauses.
 remote_reset
 local_replaced=$(SWEEP_TEST_REMOTE_CASE=replaced SWEEP_TEST_OPAM_RC=255 \
-  SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh remote_sweep --only cuda --target remote-replaced)
+  SWEEP_TEST_HOSTS=$tmp/hosts-wsl.sh remote_sweep --only rog-nv:cuda --target remote-replaced)
 local_record=$(sed -n 's/^run:  *//p' <<<"$local_replaced")
 [ "$(awk -F '\t' '$1 == "unit" {print $4 ":" $9 ":" $10}' "$local_record")" = error:vm-replaced:dxg ]
 grep -q 'exec -- dune runtest remote-replaced$' "$remote_root/commands"
@@ -543,7 +592,7 @@ holder_one=$token_holder_pid
 # rerun (the native window's refusal makes it environment-red) and its completion pass, and its
 # summary, record and fingerprint attribute the contention to that batch.
 local_tokens=$(SWEEP_TEST_OPAM_RC=1 \
-  SWEEP_TEST_OPAM_OUT="$remote_failure" remote_sweep --only cuda --force)
+  SWEEP_TEST_OPAM_OUT="$remote_failure" remote_sweep --only rog-nv:cuda --force)
 local_record=$(sed -n 's/^run:  *//p' <<<"$local_tokens")
 local_log=$(awk -F '\t' '$1 == "unit" && $3 == "cuda" {print $6}' "$local_record")
 grep -q '^  rog-nv/cuda: fail ' <<<"$local_tokens"
@@ -584,7 +633,7 @@ token_holder "$rog_slots/slot.2"
 holder_two=$token_holder_pid
 : >"$remote_root/commands"
 local_tokens=$(SWEEP_TEST_TOKEN_WAIT=1 \
-  remote_sweep --only cuda --target token-busy)
+  remote_sweep --only rog-nv:cuda --target token-busy)
 local_record=$(sed -n 's/^run:  *//p' <<<"$local_tokens")
 grep -q '^  rog-nv/cuda: skip (no GPU token on rog-nv-linux: no GPU token came free within 1s; [0-9]*s)$' \
   <<<"$local_tokens"
@@ -598,7 +647,7 @@ wait "$holder_one" "$holder_two" 2>/dev/null || true
 # A take the fleet's machinery cannot answer (an anchor whose registry did not) fails OPEN, as the
 # sweep's registry read does: the leg runs without a token, and the summary says so.
 local_tokens=$(SWEEP_TEST_SLOT_UNREACHABLE=1 \
-  remote_sweep --only cuda --target token-unreachable)
+  remote_sweep --only rog-nv:cuda --target token-unreachable)
 grep -q '^  rog-nv/cuda: incremental-pass ' <<<"$local_tokens"
 grep -qF '  rog-nv/cuda: gpu token: WARNING: not taken (execution slot exited 4), so this leg runs WITHOUT one' \
   <<<"$local_tokens"
