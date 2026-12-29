@@ -171,16 +171,29 @@
 # `--cache=enabled-except-user-rules` keeps a rule running a test from being restored from it
 # instead of run.
 #
+# Scratch space: both revisions build, one after the other, in a fresh directory named on stderr,
+# under TMPDIR when it is set, else under /var/tmp, else (no such writable directory) under /tmp.
+# It is removed on exit and after INT, TERM or HUP. After a SIGKILL the directory and its `git
+# worktree` registration stay, and under /var/tmp they outlive a reboot. A directory whose
+# filesystem is in memory (`tmpfs` or `ramfs` in GNU `df -PkT`) is refused before anything is
+# built when less than 7168 MiB is usable there for a plain pass, 24576 for a logged one, their
+# sum for both. Measured on cc over the whole inventory of 162 aliases (2026-12), with a margin: a
+# plain pass fills 5.7 GiB, corpora included; a logged pass as much, and up to 15 GiB of routine
+# logs from one alias, which dune deletes as the next one starts. --targets and --out lower the
+# use, not the threshold. Usable is what df calls available less a fifth of the filesystem, since
+# systemd limits each user to four fifths of a tmpfs. The user's quota itself is not read, space
+# on disk is not checked, and a df without -T (macOS) checks nothing.
+#
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
 # ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged or
-# --logged-only on a GPU backend without --allow-gpu-logged, a --base-corpus mismatch or
-# missing/corrupt file or count discrepancy, an unresolvable revision, a failed worktree, an
-# inventory that cannot be read or lists no alias at either revision, a --targets alias built at
-# neither revision other than a tolerated `unlogged-golden` (a nonzero exit and no file on both
-# sides, whatever the two statuses), a build that did not run to its end (exit 126 or more), a
-# mode whose corpus is empty on a side (a corpus that went blind is no verdict), or a step of the
-# comparison that failed (cmp, comm, sort, find included) or accounted for fewer files than were
-# harvested.
+# --logged-only on a GPU backend without --allow-gpu-logged, a scratch directory in memory and too
+# small, a --base-corpus mismatch or missing/corrupt file or count discrepancy, an unresolvable
+# revision, a failed worktree, an inventory that cannot be read or lists no alias at either
+# revision, a --targets alias built at neither revision other than a tolerated `unlogged-golden`
+# (a nonzero exit and no file on both sides, whatever the two statuses), a build that did not run
+# to its end (exit 126 or more), a mode whose corpus is empty on a side (a corpus that went blind
+# is no verdict), or a step of the comparison that failed (cmp, comm, sort, find included) or
+# accounted for fewer files than were harvested.
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
@@ -329,7 +342,40 @@ if [ "$list" = 0 ] && { [ "$logged" = 1 ] || [ "$logged_only" = 1 ]; } && [ "$al
   done
 fi
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
+# /tmp is a tmpfs on a systemd box, shared with every other program there; /var/tmp is on disk.
+need_plain_mib=7168 need_logged_mib=24576
+if [ -n "${TMPDIR:-}" ]; then
+  scratch=$TMPDIR
+elif [ -d /var/tmp ] && [ -w /var/tmp ]; then
+  scratch=/var/tmp
+else
+  scratch=/tmp
+fi
+# check_scratch: refuse a memory-backed $scratch that cannot hold the run.
+check_scratch() {
+  local fs size avail need=0 room
+  case " $modes " in *' plain '*) need=$((need + need_plain_mib)) ;; esac
+  case " $modes " in *' logged '*) need=$((need + need_logged_mib)) ;; esac
+  read -r fs size avail <<EOF
+$(df -PkT -- "$scratch" 2>/dev/null | awk 'NR == 2 { print $2, $3, $5 }')
+EOF
+  case $fs in tmpfs | ramfs) ;; *) return 0 ;; esac
+  case $size$avail in '' | *[!0-9]*) return 0 ;; esac
+  # systemd lets one user fill four fifths of a tmpfs, a limit df does not subtract.
+  room=$(((avail - size / 5) / 1024))
+  [ "$room" -ge 0 ] || room=0
+  [ "$room" -lt "$need" ] || return 0
+  die "$scratch is in memory ($fs) and too small: a run with modes: $modes needs $need MiB there, and $room MiB can be used; name a directory on disk in TMPDIR, or unset it for /var/tmp"
+}
+modes=plain
+if [ "$logged_only" = 1 ]; then
+  modes=logged
+elif [ "$logged" = 1 ]; then
+  modes="plain logged"
+fi
+[ "$list" = 1 ] || check_scratch
+tmp=$(mktemp -d "$scratch/$me.XXXXXX") || die "cannot create a temporary directory in $scratch"
+[ "$list" = 1 ] || echo "$me: scratch directory: $tmp" >&2
 wt=$tmp/tree
 wt_added=0 wt_admin=
 git_common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "cannot find $repo's git directory"
@@ -400,12 +446,6 @@ n_aliases=$(wc -l <"$tmp/aliases" | tr -d ' ')
 if [ "$list" = 1 ]; then
   cat "$tmp/aliases"
   exit 0
-fi
-modes=plain
-if [ "$logged_only" = 1 ]; then
-  modes=logged
-elif [ "$logged" = 1 ]; then
-  modes="plain logged"
 fi
 expected_rows=$((n_aliases * $(printf '%s\n' $modes | wc -l | tr -d ' ')))
 

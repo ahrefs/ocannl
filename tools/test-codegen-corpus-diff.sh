@@ -41,6 +41,10 @@
 # leg 17 bounded STATUS failing-side dune log tails with and without --out. Leg 1 also pins
 # file-set-only changes, leg 8 the rewrite corpus, leg 16 an operator changed amid renumbering.
 # Leg 18 compares siblings directly and from their fork and checks the default refusal.
+# Leg 19 is the scratch directory: /var/tmp by default, an explicit TMPDIR otherwise, a refusal
+# naming both sizes when `df` calls the directory memory-backed and too small, and removal after a
+# signal. A stand-in answers the subject's `df -PkT` in every leg, so no verdict depends on this
+# box's filesystems and nothing is filled.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 # affected-reads: tools/codegen-corpus-diff.pl
@@ -305,13 +309,29 @@ snapshot() {
 }
 snapshot >"$TMP/before" 2>&1 || fixture_ok=0
 
+# The stand-in for the subject's filesystem query: it records the directory asked about and answers
+# with the line in $TMP/df-row (TYPE SIZE USED AVAILABLE, in KiB), a disk unless a leg says otherwise.
+mkdir -p "$TMP/stub-df"
+cat >"$TMP/stub-df/df" <<EOF
+#!/bin/sh
+[ "\$1" = -PkT ] || exec "$(command -v df)" "\$@"
+for dir do :; done
+echo "\$dir" >"$TMP/df-asked"
+echo 'Filesystem Type 1024-blocks Used Available Capacity Mounted on'
+echo "stub \$(cat "$TMP/df-row") 1% /stub"
+EOF
+chmod +x "$TMP/stub-df/df"
+filesystem() { echo "$*" >"$TMP/df-row"; }
+filesystem ext4 1048576 0 0
+export PATH="$TMP/stub-df:$PATH"
+
 out="$TMP/out" err="$TMP/err"
 run() { run_display plain "$@"; }
 run_display() { # DISPLAY ARGS...; status in $rc, stdout in $out, stderr in $err
   local display=$1
   shift
   rc=0
-  TMPDIR="$TMP/subject-tmp" harness_dune_display "$display" "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
+  TMPDIR="${subject_tmpdir-$TMP/subject-tmp}" harness_dune_display "$display" "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
 }
 expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 always needs its reason
   if [ "$rc" = "$2" ] &&
@@ -1169,5 +1189,73 @@ leg18() {
   untouched
 }
 harness_leg_run '18: a sibling base requires the merge base or an explicit direct comparison' leg18
+
+scratch_is() { # LABEL PARENT: the run used, and removed, a directory of its own under PARENT
+  local dir
+  dir=$(sed -n 's/^codegen-corpus-diff: scratch directory: //p' "$err")
+  case $dir in
+    "$2"/codegen-corpus-diff.*)
+      if [ -e "$dir" ]; then report 1 "$1 builds under $2 and leaves nothing" "left: $dir"
+      else report 0 "$1 builds under $2 and leaves nothing"
+      fi ;;
+    *) report 1 "$1 builds under $2 and leaves nothing" "scratch directory: '$dir'" ;;
+  esac
+}
+stated_need() { sed -n 's/.* needs \([0-9]*\) MiB there.*/\1/p' "$err"; }
+leg19() {
+  fixture || return
+  local need logged both gib=1048576 stub subject_tmpdir=
+  if [ -d /var/tmp ] && [ -w /var/tmp ]; then
+    run base base
+    expect_rc "a run without TMPDIR" 0
+    scratch_is "it" /var/tmp
+    if [ "$(cat "$TMP/df-asked")" = /var/tmp ]; then report 0 "and asks what filesystem that is"
+    else report 1 "and asks what filesystem that is" "asked: $(cat "$TMP/df-asked")"
+    fi
+  else
+    skip "the /var/tmp default: this host has no writable /var/tmp"
+  fi
+  subject_tmpdir=$TMP/subject-tmp
+  run base base
+  expect_rc "a run under an explicit TMPDIR on a full disk" 0
+  scratch_is "it" "$TMP/subject-tmp"
+  # The sizes are set around the need the refusal itself states, so a new measurement moves both.
+  filesystem tmpfs $((15 * gib)) $((15 * gib)) 0
+  OCANNL_BACKEND=cc run --logged-only base base
+  logged=$(stated_need)
+  OCANNL_BACKEND=cc run --logged base base
+  both=$(stated_need)
+  run base base
+  need=$(stated_need)
+  case ,$need,$logged,$both, in *,,* | *,0,*) harness_abandon "a refusal states no need: '$need' '$logged' '$both'"; return ;; esac
+  expect_rc "a full tmpfs" 2 \
+    "codegen-corpus-diff: $TMP/subject-tmp is in memory (tmpfs) and too small: a run with modes: plain needs $need MiB there, and 0 MiB can be used"
+  if [ "$both" = $((need + logged)) ]; then report 0 "--logged needs what its two passes need"
+  else report 1 "--logged needs what its two passes need" "$both, not $need + $logged"
+  fi
+  # A fifth of 10 MiB is held back from what df calls available.
+  filesystem tmpfs 10240 0 $(((need + 1) * 1024))
+  run base base
+  expect_rc "a tmpfs with 1 MiB less than the need beyond the user's share" 2 "needs $need MiB there, and $((need - 1)) MiB can be used"
+  filesystem tmpfs 10240 0 $(((need + 2) * 1024))
+  run base base
+  expect_rc "a tmpfs with room for the run" 0
+  filesystem tmpfs $((15 * gib)) $((15 * gib)) 0
+  run --list base
+  expect_rc "--list, which builds nothing, on a full tmpfs" 0
+  filesystem ext4 1048576 0 0
+  untouched
+  # The signal is sent from inside the build, to the shell waiting for it. TERM alone: a caller may
+  # have started this harness with INT or HUP ignored, which no child can undo.
+  stub="$TMP/stub-signal"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\nkill -TERM "$PPID"\n' >"$stub/dune"
+  chmod +x "$stub/dune"
+  PATH="$stub:$PATH" run base base
+  expect_rc "a SIGTERM during a build" 143
+  scratch_is "it" "$TMP/subject-tmp"
+  untouched
+}
+harness_leg_run '19: the scratch directory is on disk by default, refused in a small memory, and removed' leg19
 
 finish
