@@ -1,8 +1,8 @@
 # Fleet leg configuration, read by `fleet-worker.sh execution leg` (contract and closed grammar in
 # ludics' `lib/ludics/fleetworker/leg.py` and `issue-wave/references/executions.md`, *A leg on
 # another box*). The leg reads this file on the box AT THE COMMIT under test, before the worktree
-# moves, and refuses the whole leg on any directive its checkout cannot read (floor: `ddb3cdc6`
-# for `FLEET_LEG_RUN_RECORD` on `run-report`, lukstafi/ludics#1768).
+# moves, and refuses the whole leg on any directive its checkout cannot read. `requires-grammar 7`
+# (`merge-check`, lukstafi/ludics#2262) makes a checkout older than that name the refresh it needs.
 #
 # Backend pins (lukstafi/ludics-lite#766 and lukstafi/ludics-lite#773, gh-ocannl-1542): a leg that may hold the GPU --
 # any leg not declaring `--cpu`, a measurement's included -- whose runner satisfies none of the
@@ -16,7 +16,7 @@
 # (`env OCANNL_BACKEND=cc`). Only argv words count: a pin inside a `sh -c` string, or an
 # environment the caller exported, does not.
 #
-# Directives used below (all grammar 1):
+# Directives used below (grammar 1 unless stated):
 #   - `pin-flag <option>`: backend flag accepted in the runner's argv before `--`.
 #   - `pin-env <NAME>`: leading `env NAME=<backend> ... <command>` assignment accepted as a pin.
 #   - `slot-plan <worktree path>` (lukstafi/ludics#864, lukstafi/ludics#881): for a correctness leg declaring
@@ -37,10 +37,22 @@
 #     the last record's path, head and unbound marker first, nothing more when that head is not
 #     `HEAD`, and otherwise the log's `FAIL:` and `: false` lines. Other verbs make no record
 #     query. Its status leaves the leg verdict unchanged.
+#   - `merge-check <need> <shell command>` (grammar 7, lukstafi/ludics#2262, gh-ocannl-3140): no leg
+#     runs it. `execution assign` asks it, at the requested commit, before it reserves a slot for a
+#     request with `"needs":"cc-full"`: exit 1 refuses the request, any other failure assigns it with
+#     a note. The question is `tools/owed-run.sh preflight`'s: could this run be the owed record? Two
+#     cases are settled before it. A `prepush` leg and a runner `tools/leg-hook-lib.sh` does not
+#     parse exit 2, since nobody offers them as merge evidence. Fewer than three words after the verb
+#     cannot name both the backend and a target, and `preflight` calls that a usage error (exit 2),
+#     which would let a full run through: `run runtest`, or `run --expect-backend cc`, whose target
+#     defaults to `runtest`. A run not meant as evidence says `"merge_evidence":false` and is not
+#     asked about.
 
+requires-grammar 7
 pin-flag --expect-backend
 pin-env OCANNL_BACKEND
 slot-plan tools/leg-slot-plan.sh
 owed-record tools/owed-run-report.sh
 run-report tools/leg-run-report.sh
 fail-lines tools/leg-fail-lines.sh "$@"
+merge-check cc-full . tools/leg-hook-lib.sh && leg_parse_runner "$@" && [ "$leg_verb" != prepush ] || exit 2; [ "${#leg_rest[@]}" -ge 3 ] || { echo "the owed-run record needs 'tools/test-run.sh run --expect-backend cc DUNE_ARGS...'"; exit 1; }; tools/owed-run.sh preflight "$leg_verb" "${leg_rest[@]}"

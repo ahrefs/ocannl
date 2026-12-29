@@ -7756,10 +7756,16 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   The `fail-lines tools/leg-fail-lines.sh "$@"` hook
   serves `tools/test-run.sh run` legs only (no `FLEET_LEG_RUN_RECORD`, other verbs query nothing),
   printing the last record's path, head and unbound marker first, stopping when the head is not
-  `HEAD`, and otherwise returning its `FAIL:` and `: false` lines. A
+  `HEAD`, and otherwise returning its `FAIL:` and `: false` lines. No leg runs `merge-check cc-full`
+  (gh-ocannl-3140, lukstafi/ludics#2262): `execution assign` asks it before a `"needs":"cc-full"`
+  request takes a slot, reading the declaration from `origin/master` and running it on the requested
+  commit's files. It refuses a `tools/test-run.sh` command that `tools/owed-run.sh preflight` would
+  not credit; a `prepush` leg or a runner OCANNL does not know is assigned with a note, and a run not
+  meant as merge evidence is requested with `"merge_evidence": false`. A
   line outside the closed grammar refuses every leg, `--cpu` ones included -- edit the file only
   with the grammar in ludics' `issue-wave/references/executions.md`, *A leg on another box*, at
-  hand, and keep every caller checkout at or past `ddb3cdc6` (lukstafi/ludics#1768).
+  hand, and keep every caller checkout at the grammar the file's `requires-grammar` line names
+  (`fleet-worker.sh refresh <box>` prints a box's `grammar=<n>`).
 - **Runtime-refusal signature table.** These are the exception names `tools/sweep.sh`'s
   `ENVIRONMENT_REFUSALS` treats as the environment refusing a run rather than a test judging it;
   dune prints an uncaught binding error as `Fatal error: exception <name>:` with the status on
