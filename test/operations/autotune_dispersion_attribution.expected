@@ -60,6 +60,8 @@ co-tenant: the windows are refused as contention: true
 co-tenant: none of the search's cache operations stores a schedule: true
 no signal: a search of dispersed windows refuses each as contention and times nothing: true
 no signal: none of that search's cache operations stores a schedule: true
+signal lost mid-search: some windows are admitted, the rest refused, and a winner ships: true
+signal lost mid-search: none of its cache operations stores a schedule: true
 no signal: a search of tight windows admits every one: true
 no signal: the search of tight windows commits a schedule entry: true
 real host-load: every window of the dispersed cc search resolves to quiet or cotenant: true

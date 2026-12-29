@@ -226,8 +226,10 @@ let () =
      [min_span_s], each spun by this process, and in each the machine was busy for at least half of
      what the process used. The spin reads the counter throughout, as the tuner's own polling and
      any other process's may: on macOS that is what turns [host_statistics] into a copy refreshed
-     once a second, under which two of any four such windows read no busy time at all. A window
-     whose spin the host starved is no evidence either way. *)
+     once a second, under which two of any four such windows read no busy time at all. The process's
+     use is an independent clock's ([Stdlib.Sys.time]), so an undercounting [own_s] cannot excuse a
+     stale [busy_s]. A window whose spin the host starved is no evidence and is left out; with fewer
+     than two others the claim is bypassed. *)
   let fresh_windows =
     if not Host_load.supported then []
     else
@@ -244,28 +246,27 @@ let () =
                 ignore (Sys.opaque_identity !sink);
                 after
           in
+          let cpu0 = Stdlib.Sys.time () in
           let before = Host_load.read () in
           let after = Option.bind before ~f:spin in
-          Option.map2 before after ~f:(fun before after ->
-              (after.busy_s -. before.busy_s, after.own_s -. before.own_s)))
+          ( Option.map2 before after ~f:(fun before after -> after.busy_s -. before.busy_s),
+            Stdlib.Sys.time () -. cpu0 ))
   in
-  List.iter fresh_windows ~f:(function
-    | Some (busy, own) ->
-        Stdio.eprintf
-          "real host-load own-spin window (not part of the golden): busy_s=%.4f own_s=%.4f\n%!" busy
-          own
-    | None -> ());
+  List.iter fresh_windows ~f:(fun (busy, cpu) ->
+      Stdio.eprintf
+        "real host-load own-spin window (not part of the golden): busy_s=%s sys_cpu_s=%.4f\n%!"
+        (Option.value_map busy ~default:"none" ~f:(Printf.sprintf "%.4f"))
+        cpu);
+  (* A failed read stays in: it says nothing about starvation. *)
+  let usable_windows =
+    List.filter fresh_windows ~f:(fun (busy, cpu) ->
+        Option.is_none busy || Float.(cpu >= 0.5 *. Host_load.min_span_s))
+  in
   gated_all ~aggregation:`Environment ~when_:Host_load.supported
     ~on:"a platform without a busy counter"
-    ~unless:
-      [
-        ( "cpu_starved",
-          List.exists fresh_windows ~f:(function
-            | Some (_, own) -> Float.(own < 0.5 *. Host_load.min_span_s)
-            | None -> false) );
-      ]
-    "the real busy counter advances within every window of own-process spin" fresh_windows
-    ~f:(function Some (busy, own) -> Float.(busy >= 0.5 *. own) | None -> false)
+    ~unless:[ ("cpu_starved", List.length usable_windows < 2) ]
+    "the real busy counter advances within every window of own-process spin" usable_windows
+    ~f:(fun (busy, cpu) -> Option.exists busy ~f:(fun busy -> Float.(busy >= 0.5 *. cpu)))
 
 (* --- One timing call on a scripted clock and a scripted host. --- *)
 
@@ -612,27 +613,46 @@ let () =
   in
   (* A co-tenant: the same windows are refused, and nothing is stored. *)
   fresh_dir cache_dir;
-  let r3, ios3, _, _ = search ~tag:"co-tenant" ~host:(scripted_host ~foreign:4.) comp in
+  let r3, ios3, id3, _ = search ~tag:"co-tenant" ~host:(scripted_host ~foreign:4.) comp in
   p "co-tenant: the windows are refused as contention"
     (r3.timings_contended > 0
     && Autotune.contention_refusals r3 = r3.timings_contended
     && r3.candidates_timed = 0 && r3.timings_dispersed = 0);
-  (* Over the search's cache operations, its lookup at least: none of them stored a schedule. *)
-  p_none ~min:1 "co-tenant: none of the search's cache operations stores a schedule" ios3
-    ~f:(fun io -> not (List.is_empty (schedule_stores [ io ])));
+  (* Over the search's cache operations, its lookup at least: none of them stored a schedule. A
+     context without a timing identity uses no cache, so it has no operation to judge. *)
+  let stores_no_schedule ~identity label ios =
+    gated_all ~aggregation:`Environment ~when_:identity ~on:Cache_plant.unkeyed_on label ios
+      ~f:(fun io -> List.is_empty (schedule_stores [ io ]))
+  in
+  stores_no_schedule ~identity:id3
+    "co-tenant: none of the search's cache operations stores a schedule" ios3;
   (* No signal, whatever the platform's reason: the absence of evidence is not evidence of quiet, so
      the same dispersed windows are refused and the search ships its fallback without storing it --
      while tight windows never needed the signal, and their search caches (gh-ocannl-2676). *)
   let no_signal _events () = None in
   fresh_dir cache_dir;
-  let r4, ios4, _, _ = search ~tag:"no signal, dispersed" ~host:no_signal comp in
+  let r4, ios4, id4, _ = search ~tag:"no signal, dispersed" ~host:no_signal comp in
   p "no signal: a search of dispersed windows refuses each as contention and times nothing"
     (Poly.equal r4.outcome Autotune.Searched_untimed
     && r4.timings_contended > 0
     && Autotune.contention_refusals r4 = r4.timings_contended
     && r4.candidates_timed = 0);
-  p_none ~min:1 "no signal: none of that search's cache operations stores a schedule" ios4
-    ~f:(fun io -> not (List.is_empty (schedule_stores [ io ])));
+  stores_no_schedule ~identity:id4
+    "no signal: none of that search's cache operations stores a schedule" ios4;
+  (* The signal goes away mid-search: the first windows are admitted, so the search has a timed
+     winner to ship, and the refused ones alone keep it out of the cache. *)
+  let signal_lost ~after events =
+    let host = scripted_host ~foreign:0.125 events and readings = ref 0 in
+    fun () ->
+      Int.incr readings;
+      if !readings > after then None else host ()
+  in
+  fresh_dir cache_dir;
+  let r6, ios6, id6, _ = search ~tag:"signal lost mid-search" ~host:(signal_lost ~after:7) comp in
+  p "signal lost mid-search: some windows are admitted, the rest refused, and a winner ships"
+    (Poly.equal r6.outcome Autotune.Searched && r6.candidates_timed > 0 && r6.timings_contended > 0);
+  stores_no_schedule ~identity:id6
+    "signal lost mid-search: none of its cache operations stores a schedule" ios6;
   fresh_dir cache_dir;
   let r5, ios5, id5, _ = search ~clock:tight_clock ~tag:"no signal, tight" ~host:no_signal comp in
   p "no signal: a search of tight windows admits every one"

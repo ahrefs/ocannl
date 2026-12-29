@@ -29,9 +29,10 @@ type reading = {
     co-tenant; or no usable measurement (no counter on this platform, a non-finite reading, an empty
     span, or a counter that went backwards -- macOS's 32-bit tick counters wrap).
 
-    What the autotuner makes of [Unavailable]: a dispersed window stays refused as contention, a
-    tight one is admitted as under any verdict, and a search with a refused window answers its call
-    but stores no schedule. *)
+    What the autotuner makes of [Unavailable]: an otherwise usable window that is dispersed stays
+    refused as contention, and a tight one is admitted, as under any verdict. A search that refused
+    a candidate's window so ships what it has and leaves no entry in its ordinary schedule cache
+    ([Autotune.search_measurements_cacheable]). *)
 type verdict = Quiet of float | Cotenant of float | Unavailable [@@deriving sexp_of, equal]
 
 type detail = {

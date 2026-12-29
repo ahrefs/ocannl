@@ -1591,9 +1591,12 @@ files.
   foreign load, so padding never dilutes a co-tenant); `Quiet` admits it, and `Unavailable` (no
   platform counter, a multi-group >64-CPU Windows host where `GetSystemTimes` covers one group while
   `GetProcessTimes` spans all groups, or a counter that went backwards) keeps the refusal.
-  To a search `Unavailable` therefore means: a dispersed window is refused, a tight one admitted, and
-  a search with any refused window answers its call and stores no schedule (the two `no signal`
-  searches of `autotune_dispersion_attribution`).
+  To a search `Unavailable` therefore means: of the otherwise usable windows a dispersed one is
+  refused and a tight one admitted, and a refusal counted in `timings_contended` keeps the crown out
+  of the ordinary schedule cache, a timed winner's too (the `no signal` and `signal lost mid-search`
+  searches of `autotune_dispersion_attribution`). Three refusals do not: a finals window's, which is
+  the finals' own; any under `autotune_pin_dir`, which pins a timed crown regardless; and the
+  untuned control's, timed after the cache decision.
   The macOS reader is `host_processor_info(PROCESSOR_CPU_LOAD_INFO)` summed, never
   `host_statistics(HOST_CPU_LOAD_INFO)` (gh-ocannl-2676): xnu answers the latter from a cached copy
   after 2-10 calls a second, counted machine-wide over third-party processes
