@@ -256,9 +256,8 @@ capped_bg() { exec perl -e "$capped_perl" -- "$@"; }
 #
 # The supervisor exits 142 on expiry -- capped()'s code, which the outcome
 # mapping in tools/sweep.sh already reads as `timeout` -- so both sides now report a hang
-# identically. It also reaps on HUP, which is what the remote end gets when the
-# local ssh is killed by the outer run_capped, so a lost connection tears the
-# remote unit down instead of orphaning it.
+# identically. It reaps on HUP too, where one arrives; losing the ssh does not send
+# one to a leg, which has no terminal (`remote_leg` below is what ends those).
 #
 # A third argument is the sleep guard's `why` (see capped_perl): sleep_guard_why
 # gives one for a native-Ubuntu destination and nothing otherwise, so a call site
@@ -279,9 +278,11 @@ remote_capped() { # cap command [sleep-guard-why]
 # a group nor a surviving parent can name them; what they were started with can.
 #
 # THE RULE: a process is ended when the environment it was started with (/proc/<pid>/environ) holds
-# the exact entry OCANNL_TOOL_SWEEP_LEG=<token>, and for no other reason.
+# the exact entry `leg_mark <token>` prints, and for no other reason.
 #   - What it matches: everything `remote_leg <token>` started, through any fork, exec, new process
-#     group, new session or reparenting.
+#     group, new session or reparenting. The entry's name is outside OCANNL_, since tests start
+#     children without any OCANNL_ variable (Fresh_process.strip_ocannl_env), and it is the token's
+#     own, since a sweep's suite runs the sweep's harness: a leg started inside another carries both.
 #   - What it cannot match: another wave's test, another sweep's leg, a person's shell in the same
 #     worktree. The caller makes the token unique to one lane of one run, and only `remote_leg` puts
 #     it in an environment. A reused pid: the process is held by a pidfd, its environment is read
@@ -293,16 +294,19 @@ remote_capped() { # cap command [sleep-guard-why]
 #
 # A leg dispatched just before the cancellation may not have started yet when the box is asked, its
 # far shell still reading its profile. So the token is closed first: the stop makes the directory
-# /tmp/ocannl-sweep-ended.<token> and only then looks for processes, and a leg looks for that
-# directory once it carries the token. Either it finds it and runs nothing, or it is found itself.
-# The empty directory is left to /tmp's own cleaning; a token is never used again.
+# ocannl-sweep-ended.<token> under TMPDIR (else /tmp) and only then looks for processes, and a leg
+# looks for that directory once it carries the token. Either it finds it and runs nothing, or it is
+# found itself. The empty directory is left to /tmp's own cleaning; a token is never used again.
+leg_mark() { # token -- the environment entry of its legs
+  printf 'SWEEP_LEG_%s=%s' "${1//[!A-Za-z0-9]/_}" "$1"
+}
 remote_leg() { # token command -- the command as a leg `remote_leg_stop <token>` can end
-  printf 'exec env OCANNL_TOOL_SWEEP_LEG=%s sh -c %s' "$(sq "$1")" \
-    "$(sq "[ ! -d $(sq "/tmp/ocannl-sweep-ended.$1") ] || exit 126; $2")"
+  printf 'exec env %s sh -c %s' "$(sq "$(leg_mark "$1")")" \
+    "$(sq "[ ! -d \"\${TMPDIR:-/tmp}\"/$(sq "ocannl-sweep-ended.$1") ] || exit 126; $2")"
 }
 
-# `perl -e "$leg_stop_perl" <token> <grace> <kill-wait>`: TERM to each process of the leg as it is
-# found, KILL from <grace> seconds on, and a failure naming the survivors <kill-wait> seconds later.
+# `perl -e "$leg_stop_perl" <token> <mark> <grace> <kill-wait>`: TERM to each process of the leg as
+# it is found, KILL from <grace> seconds on, and a failure naming the survivors <kill-wait> later.
 # TERM first, so that dune, the slot wrapper and the supervisor end as they do at the unit's cap.
 # It returns only once each has EXITED, which its pidfd says: a process gone from /proc/<pid>/environ
 # may still be closing the descriptors that hold the lock, the token and the GPU. And only after two
@@ -312,7 +316,7 @@ leg_stop_perl='
   use warnings;
   use POSIX ();
   use Time::HiRes qw(time sleep);
-  my ($token, $grace, $kill_wait) = @ARGV;
+  my ($token, $mark, $grace, $kill_wait) = @ARGV;
   my ($pidfd_send_signal, $pidfd_open) = (424, 434);
   my $slurp = sub {
     open(my $f, "<", $_[0]) or return "";
@@ -320,9 +324,9 @@ leg_stop_perl='
     return <$f> // "";
   };
   my $ours = sub {
-    return scalar grep { $_ eq "OCANNL_TOOL_SWEEP_LEG=$token" } split /\0/, $slurp->("/proc/$_[0]/environ");
+    return scalar grep { $_ eq $mark } split /\0/, $slurp->("/proc/$_[0]/environ");
   };
-  my $door = "/tmp/ocannl-sweep-ended.$token";
+  my $door = ($ENV{TMPDIR} || "/tmp") . "/ocannl-sweep-ended.$token";
   my $refused = mkdir($door) || -d $door ? "" : "cannot make $door: $!";
   my %live;
   my ($ended, $clear) = (0, 0);
@@ -375,5 +379,6 @@ leg_stop_perl='
   }
 '
 remote_leg_stop() { # token grace kill-wait
-  printf 'exec perl -e %s %s %s %s' "$(sq "$leg_stop_perl")" "$(sq "$1")" "$2" "$3"
+  printf 'exec perl -e %s %s %s %s %s' "$(sq "$leg_stop_perl")" "$(sq "$1")" \
+    "$(sq "$(leg_mark "$1")")" "$2" "$3"
 }

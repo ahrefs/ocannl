@@ -7425,10 +7425,13 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   of their own and are left on pid 1. They keep every descriptor they inherited: the worktree lock,
   the GPU token's slot, the sleep guard's lifetime pipe. Neither a group kill nor the supervisor
   finds them. `tools/sweep.sh` therefore starts each far-side leg through `remote_leg <token>`, and a
-  cancelled lane ends the leg with `remote_leg_stop <token>`, which selects by the environment a
-  process was started with (the rule is stated above both in `tools/sweep-supervisor.sh`). A new
-  far-side leg goes through `remote_leg`. By hand, after a sweep that was itself SIGKILLed:
-  `grep -lz '^OCANNL_TOOL_SWEEP_LEG=' /proc/[0-9]*/environ` on the box names what is left. The
+  lane that is cancelled, or exits after losing a leg's connection, ends its legs with
+  `remote_leg_stop <token>`, which selects by the environment a process was started with (the rule
+  is stated above both in `tools/sweep-supervisor.sh`). A new far-side leg goes through
+  `remote_leg`. The variable is not an `OCANNL_` one, since tests strip those from their children,
+  and its name is the token's own, since the suite runs the sweep's harness and a nested leg must
+  not hide the outer one. By hand, after a sweep that was itself SIGKILLed:
+  `grep -lz '^SWEEP_LEG_' /proc/[0-9]*/environ` on the box names what is left. The
   working directory (`/proc/<pid>/cwd`) finds the tests too, but also a person's shell in that tree.
 - A run without `--force` is incremental and records `incremental-pass` for a successful unit. That unit
   is an unknown mixture of tests executed because their dependency cone changed and tests served
