@@ -597,7 +597,7 @@ let validate_loop_binders static_indices (llc : t) : unit =
 
 (* gh-ocannl-1485: a slice-alias view ([Tnode.Placements.alias_of], gh-ocannl-293 293a) owns no
    buffer, so lowering redirects every access of one to its parent through
-   [Assignments.resolve_alias]. A path that forgets the redirect fails silently or far from the
+   [Projection_nests.resolve_alias]. A path that forgets the redirect fails silently or far from the
    cause: a [Zero_out] of a view wrote nothing and left the parent's cells as they were
    (gh-ocannl-1475), and the one check that could notice, [C_syntax.compile_proc]'s kernel-parameter
    refusal, fires only where the view becomes a parameter -- loud on the cc path, silent on the

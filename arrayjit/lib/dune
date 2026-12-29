@@ -94,6 +94,7 @@
   (env_var OCANNL_LOG_LEVEL_TNODE)
   (env_var OCANNL_LOG_LEVEL_LOW_LEVEL)
   (env_var OCANNL_LOG_LEVEL_ASSIGNMENTS)
+  (env_var OCANNL_LOG_LEVEL_PROJECTION_NESTS)
   (env_var OCANNL_LOG_LEVEL_TASK)
   (env_var OCANNL_LOG_LEVEL_BACKEND_IMPL)
   (env_var OCANNL_LOG_LEVEL_C_SYNTAX))
@@ -196,6 +197,7 @@
   schedule
   schedule_cache
   serial_workgroup
+  projection_nests
   assignments
   task
   device_description_types

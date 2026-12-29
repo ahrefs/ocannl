@@ -18,7 +18,7 @@ val slice_alias_violation :
 val validate_no_slice_aliases :
   alias_of:(Tnode.t -> (Tnode.t * Indexing.static_symbol) option) -> ?site:string -> t -> unit
 (** gh-ocannl-1485: a slice-alias view owns no buffer, so every access of one must be rewritten to
-    its parent ([Assignments.resolve_alias]); a path that forgets the rewrite reads or writes
+    its parent ([Projection_nests.resolve_alias]); a path that forgets the rewrite reads or writes
     nothing, silently (gh-ocannl-1475). Raises [Invalid_argument], prefixed with [site], when any
     construct that addresses a node's buffer names a view: [Zero_out], [Set], [Set_dynamic],
     [Set_from_vec], [Get], [Get_dynamic], [Get_merge_buffer] (a view has no buffer to transfer) or

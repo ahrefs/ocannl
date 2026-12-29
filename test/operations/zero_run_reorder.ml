@@ -13,8 +13,8 @@
    original statement order, which never meets the sort. A closed form pins the reference itself; -
    the code holds repeated targets (two zeros of [za] in the first run, of [zf] in the second) and
    overlapping storage: [zp] is zeroed whole in the first run and then written through a slice ([zp]
-   at fixed row 1), as a slice-alias view's write lowers ([Assignments.resolve_alias] rewrites a
-   view to its parent at a fixed leading index, and a view's zero lowers to a [Set] nest, not a
+   at fixed row 1), as a slice-alias view's write lowers ([Projection_nests.resolve_alias] rewrites
+   a view to its parent at a fixed leading index, and a view's zero lowers to a [Set] nest, not a
    [Zero_out], gh-ocannl-1475). The runs are cut by that slice write and by the accumulations, which
    neither commute with the zeros nor may be sorted with them.
 

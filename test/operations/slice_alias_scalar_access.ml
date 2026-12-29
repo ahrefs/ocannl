@@ -1,8 +1,8 @@
 (* gh-ocannl-2768: scalar [get] and [set] through a slice-alias view conform the projection to the
-   VIEW's rank before [Assignments.resolve_alias] prepends the view's batch index, as packed stores
-   do since gh-ocannl-2731. Both scalar spellings of the one cell are covered: the empty projection
-   on a [1] view of a [3; 1] parent (it used to raise the indexing mismatch against the parent's
-   [batch; 0] rank), and [0] on a rank-0 view of a [3] parent.
+   VIEW's rank before [Projection_nests.resolve_alias] prepends the view's batch index, as packed
+   stores do since gh-ocannl-2731. Both scalar spellings of the one cell are covered: the empty
+   projection on a [1] view of a [3; 1] parent (it used to raise the indexing mismatch against the
+   parent's [batch; 0] rank), and [0] on a rank-0 view of a [3] parent.
 
    No front-end producer is known to emit these projections, so the records are built by hand and
    executed. Each parent has two views, one per batch symbol: a write view bound to row 2 and a read
