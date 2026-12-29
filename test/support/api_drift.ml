@@ -63,49 +63,115 @@ let canonical_fields = function
             String.compare (Sexp.to_string a) (Sexp.to_string b)))
   | atom -> atom
 
+let module_owner_heads = [ "library"; "executable"; "executables"; "test"; "tests" ]
+
 (* The stanzas whose fields this reader consumes: module owners and generators. *)
-let consumed_heads =
-  [ "library"; "executable"; "executables"; "test"; "tests"; "ocamllex"; "menhir" ]
+let consumed_heads = module_owner_heads @ [ "ocamllex"; "menhir" ]
+
+(* The module owners' fields in which an [(:include f)] is followed: compiler and linker flags,
+   which select no module and feed no generator. A field missing here refuses its include, a
+   generator's own [flags] among them: menhir's decide the interface it generates. *)
+let flag_fields =
+  [ "flags"; "ocamlc_flags"; "ocamlopt_flags"; "link_flags"; "library_flags"; "c_library_flags" ]
 
 (* The pforms that expand to a file's contents, by the prefix of what [%{…}] encloses. *)
 let read_pforms = [ "read:"; "read-lines:"; "read-strings:" ]
 
+(* What in [sexp] reads another file. Only an [(:include ...)] TERM does: a bare [:include] atom is
+   an ordinary argument, e.g. to a preprocessing action. With [~follow], an include of a literal
+   [.sexp] path is left to {!followed_includes}. *)
+let rec external_input ~follow sexp (spelling : Dune_stanza_scan.raw_form) =
+  match (sexp, spelling.raw_children) with
+  | Sexp.List [ Sexp.Atom ":include"; Sexp.Atom file ], [ _; file_spelling ]
+    when follow
+         && String.is_suffix file ~suffix:".sexp"
+         && List.is_empty (Dune_stanza_scan.live_pforms file_spelling) ->
+      None
+  | Sexp.List (Sexp.Atom ":include" :: _), _ -> Some ":include"
+  | Sexp.List terms, spellings ->
+      List.find_map (List.zip_exn terms spellings) ~f:(fun (term, spelling) ->
+          external_input ~follow term spelling)
+  | Sexp.Atom atom, _ ->
+      Option.some_if
+        (List.exists (Dune_stanza_scan.live_pforms spelling) ~f:(fun pform ->
+             List.exists read_pforms ~f:(fun prefix -> String.is_prefix pform ~prefix)))
+        atom
+
+let refuse_external source form place =
+  failwith
+    (Printf.sprintf
+       "%s: %s in %s reads another file, which this reader does not follow (gh-ocannl-1201)" source
+       form place)
+
 (** Parse [contents], refusing inputs Dune reads from another file. An [(include f)] or
     [(dynamic_include f)] stanza, an [(:include f)] term or a [%{read:f}] form makes stanzas, a
     module list or configuration depend on [f], whose edits this reader would neither see nor
-    attribute; the audited API-root Dune files and their history have none (gh-ocannl-1201). A pform
-    is read off the atom's source spelling, so an escaped [\%{read:f}] inside quotes -- the literal
-    text -- passes (gh-ocannl-1264). *)
+    attribute (gh-ocannl-1201). The exception is an [(:include f.sexp)] in one of a module owner's
+    {!flag_fields}, whose file becomes a source of its own (gh-ocannl-3183). A pform is read off the
+    atom's source spelling, so an escaped [\%{read:f}] inside quotes -- the literal text -- passes
+    (gh-ocannl-1264). *)
 let consumed_stanzas dune_path contents =
   let spelled = Dune_stanza_scan.spelled_stanzas contents in
-  let refuse form head =
-    failwith
-      (Printf.sprintf
-         "%s: %s in a %s stanza reads another file, which this reader does not follow \
-          (gh-ocannl-1201)"
-         dune_path form head)
-  in
   List.iter spelled ~f:(fun (stanza, spelling) ->
       let head = Option.value (Dune_stanza_scan.head stanza) ~default:"" in
+      let refuse form place = refuse_external dune_path form (place ^ "a " ^ head ^ " stanza") in
       if List.mem [ "include"; "dynamic_include" ] head ~equal:String.equal then
-        refuse ("(" ^ head ^ " ...)") head
+        refuse ("(" ^ head ^ " ...)") ""
       else if List.mem consumed_heads head ~equal:String.equal then
-        (* Only an [(:include ...)] TERM reads a file: a bare [:include] atom is an ordinary
-           argument, e.g. to a preprocessing action. *)
-        let rec external_input sexp (spelling : Dune_stanza_scan.raw_form) =
-          match sexp with
-          | Sexp.List (Sexp.Atom ":include" :: _) -> Some ":include"
-          | Sexp.List terms ->
-              List.find_map (List.zip_exn terms spelling.raw_children) ~f:(fun (term, spelling) ->
-                  external_input term spelling)
-          | Sexp.Atom atom ->
-              Option.some_if
-                (List.exists (Dune_stanza_scan.live_pforms spelling) ~f:(fun pform ->
-                     List.exists read_pforms ~f:(fun prefix -> String.is_prefix pform ~prefix)))
-                atom
-        in
-        Option.iter (external_input stanza spelling) ~f:(fun form -> refuse form head));
+        let owner = List.mem module_owner_heads head ~equal:String.equal in
+        let fields = match stanza with Sexp.List fields -> fields | Sexp.Atom _ -> [] in
+        List.iter (List.zip_exn fields spelling.raw_children) ~f:(fun (field, spelling) ->
+            let name = Dune_stanza_scan.head field in
+            let follow =
+              owner && Option.exists name ~f:(List.mem flag_fields ~equal:String.equal)
+            in
+            Option.iter (external_input ~follow field spelling) ~f:(fun form ->
+                refuse form
+                  (Option.value_map name ~default:"" ~f:(fun name -> "the " ^ name ^ " field of ")))));
   List.map spelled ~f:fst
+
+let is_public_library stanza =
+  Option.equal String.equal (Dune_stanza_scan.head stanza) (Some "library")
+  && not (List.is_empty (Dune_stanza_scan.public_names stanza))
+
+(* A followed file as one entry: its terms, without comments. It is read whole, so a file it reads
+   in turn is refused. *)
+let included_configuration source contents =
+  let terms = Dune_stanza_scan.spelled_stanzas contents in
+  List.iter terms ~f:(fun (term, spelling) ->
+      Option.iter (external_input ~follow:false term spelling) ~f:(fun form ->
+          refuse_external source form "an included file"));
+  {
+    name = "included configuration[0]";
+    line = 1;
+    text = String.concat ~sep:"\n" (List.map terms ~f:(fun (term, _) -> Sexp.to_string_hum term));
+  }
+
+(** The files whose contents are part of a public library's configuration: every [(:include f)] that
+    {!consumed_stanzas} accepts is a followed one. Refused are a file absent from [paths] -- a rule
+    may generate it, and its contents are then not in the commit; a path is compared as spelled, so
+    one with [./] or [../] is refused too -- and one that reads another file, which has to happen
+    here: {!declarations} reads only the sources that changed, and this one need not have when the
+    file it reads did. *)
+let followed_includes ~read ~paths (dune_path, contents) =
+  let rec included = function
+    | Sexp.List [ Sexp.Atom ":include"; Sexp.Atom file ] -> [ file ]
+    | Sexp.List terms -> List.concat_map terms ~f:included
+    | Sexp.Atom _ -> []
+  in
+  consumed_stanzas dune_path contents
+  |> List.filter ~f:is_public_library |> List.concat_map ~f:included
+  |> List.map ~f:(fun file ->
+      let path = Stdlib.Filename.dirname dune_path ^ "/" ^ file in
+      if List.mem paths path ~equal:String.equal then (
+        ignore (included_configuration path (read path) : declaration);
+        path)
+      else
+        failwith
+          (Printf.sprintf
+             "%s: (:include %s) names no committed file %s, so its contents cannot be read \
+              (gh-ocannl-3183)"
+             dune_path file path))
 
 type ownership = {
   generators : (string * string * Sexp.t) list;  (** generator input, generated [.ml], config *)
@@ -181,15 +247,12 @@ let ownership ~paths (dune_path, contents) =
   in
   let owners =
     List.filter stanzas ~f:(fun s ->
-        List.mem
-          [ "library"; "executable"; "executables"; "test"; "tests" ]
+        List.mem module_owner_heads
           (Option.value (Dune_stanza_scan.head s) ~default:"")
           ~equal:String.equal)
   in
   let public_modules =
-    List.filter owners ~f:(fun owner ->
-        Option.equal String.equal (Dune_stanza_scan.head owner) (Some "library")
-        && not (List.is_empty (Dune_stanza_scan.public_names owner)))
+    List.filter owners ~f:is_public_library
     |> List.concat_map ~f:(Dune_stanza_scan.modules_of ~directory_modules owners)
     |> List.map ~f:String.lowercase
     |> Set.of_list (module String)
@@ -216,10 +279,7 @@ let publication_inputs ?(paths = []) ~source contents =
   let libraries =
     consumed_stanzas source contents
     |> List.filter_map ~f:(fun stanza ->
-        if
-          Option.equal String.equal (Dune_stanza_scan.head stanza) (Some "library")
-          && not (List.is_empty (Dune_stanza_scan.public_names stanza))
-        then
+        if is_public_library stanza then
           let rec re_exports = function
             | Sexp.List (Sexp.Atom "re_export" :: _) as term -> [ term ]
             | Sexp.List terms -> List.concat_map terms ~f:re_exports
@@ -258,7 +318,9 @@ let publication_inputs ?(paths = []) ~source contents =
   List.dedup_and_sort (libraries @ configurations) ~compare:(fun a b ->
       match String.compare a.name b.name with 0 -> String.compare a.text b.text | order -> order)
 
-let sources ?(dunes = []) paths =
+(** The sources to read among [paths], the files of one commit. [dunes] are its Dune files with
+    their contents, and [read] gives the contents of a file they include. *)
+let sources ?(read = fun path -> failwith ("no contents given for " ^ path)) ?(dunes = []) paths =
   (* Ordinary sources follow the dead-export census. A module a library declares private stays: a
      public module can [include] or alias it, and its edits must then remain evidence. *)
   List.filter paths ~f:(fun path ->
@@ -266,6 +328,7 @@ let sources ?(dunes = []) paths =
   @ List.filter (Dead_export_scan.implicit_implementations paths) ~f:(fun source ->
       Option.is_some (Dead_export_scan.module_name_of_source source))
   @ derived_inputs ~paths dunes
+  @ List.concat_map dunes ~f:(followed_includes ~read ~paths)
   @ List.filter_map dunes ~f:(fun (path, contents) ->
       Option.some_if (not (List.is_empty (publication_inputs ~paths ~source:path contents))) path)
   |> List.dedup_and_sort ~compare:String.compare
@@ -273,6 +336,7 @@ let sources ?(dunes = []) paths =
 let declarations ?(paths = []) ~source contents =
   if String.equal (Stdlib.Filename.basename source) "dune" then
     publication_inputs ~paths ~source contents
+  else if String.is_suffix source ~suffix:".sexp" then [ included_configuration source contents ]
   else if String.is_suffix source ~suffix:".mll" || String.is_suffix source ~suffix:".mly" then
     (* This is deliberately a review entry for a generator INPUT. Generating and typechecking a
        historical module would require its historical dependency tree and toolchain. Keep all input

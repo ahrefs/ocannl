@@ -194,7 +194,6 @@ let () =
   Verdict.p_all "module lists and configuration read from other files refuse"
     [
       "(library (name lib) (public_name pkg.lib) (modules (:include modules.sexp)))";
-      "(library (name lib) (public_name pkg.lib) (flags (:include flags.sexp)))";
       "(executable (name main) (modules %{read-lines:modules.txt}))";
       "(library (name lib) (public_name pkg.lib) (flags %{read:flags.txt}))";
       "(include dune.inc)";
@@ -203,6 +202,80 @@ let () =
       Option.value_map (dune_refusal dune) ~default:false ~f:(fun message ->
           String.is_substring message ~substring:"lib/dune: "
           && String.is_substring message ~substring:"gh-ocannl-1201"));
+  (* gh-ocannl-3183: whether an [(:include f)] is followed depends on the field that holds it. *)
+  let library field = "(library (name lib) (public_name pkg.lib) (modules a) " ^ field ^ ")" in
+  let with_flags = [ "lib/a.ml"; "lib/flags.sexp" ] in
+  let sources ?(paths = with_flags) ?(flags = "(-w -69)") dune =
+    let read path = if String.equal path "lib/flags.sexp" then flags else failwith path in
+    Surface.sources ~read ~dunes:[ ("lib/dune", dune) ] paths
+  in
+  Verdict.p_all "a flag field's included file is a source of a public library"
+    [
+      "(flags (:include flags.sexp))";
+      "(flags (:standard (:include flags.sexp)))";
+      "(ocamlc_flags (:include flags.sexp))";
+      "(ocamlopt_flags (:include flags.sexp))";
+      "(link_flags (:include flags.sexp))";
+      "(library_flags (:include flags.sexp))";
+      "(c_library_flags (:include flags.sexp))";
+    ] ~f:(fun field ->
+      List.equal String.equal (sources (library field)) [ "lib/a.ml"; "lib/dune"; "lib/flags.sexp" ]);
+  Verdict.p "a private library's or an executable's included flags pass and are no source"
+    (List.equal String.equal
+       (sources
+          "(library (name lib) (modules a) (flags (:include flags.sexp))) (executable (name main) \
+           (modules main) (link_flags (:include link.sexp)))")
+       [ "lib/a.ml" ]);
+  Verdict.p "an included file's edits are visible"
+    (match changed "lib/flags.sexp" "(-w -69)" "(-w -69 -open Earlier)" with
+    | [ (Some _, Some entry) ] -> String.is_substring entry.text ~substring:"-open Earlier"
+    | _ -> false);
+  Verdict.p_empty "an included file's comments and layout stay quiet"
+    ~over:(declarations "lib/flags.sexp" "(-w -69)")
+    (changed "lib/flags.sexp" "(-w -69)" "; prose\n(-w\n -69)");
+  let refusal ?paths ?flags dune =
+    match sources ?paths ?flags dune with _ -> None | exception Failure message -> Some message
+  in
+  let refuses_in place dune =
+    Option.exists (refusal dune)
+      ~f:(String.is_substring ~substring:("lib/dune: :include in " ^ place))
+  in
+  Verdict.p_all "an include in a field that names modules refuses by the field's name"
+    [ "modules"; "private_modules"; "modules_without_implementation"; "virtual_modules" ]
+    ~f:(fun field ->
+      refuses_in
+        ("the " ^ field ^ " field of a library stanza")
+        (library ("(" ^ field ^ " (:include flags.sexp))")));
+  Verdict.p_all "an include in a generator's stanza refuses, its flags included"
+    [
+      ("the modules field of a ocamllex stanza", "(ocamllex (modules (:include flags.sexp)))");
+      ("the modules field of a menhir stanza", "(menhir (modules (:include flags.sexp)))");
+      ( "the flags field of a menhir stanza",
+        "(menhir (modules parser) (flags (:include flags.sexp)))" );
+    ]
+    ~f:(fun (place, dune) -> refuses_in place dune);
+  Verdict.p_all "an include in a dependency, preprocessing or unknown field refuses"
+    [ "libraries"; "preprocess"; "preprocessor_deps"; "field_of_a_later_dune" ] ~f:(fun field ->
+      refuses_in
+        ("the " ^ field ^ " field of a library stanza")
+        (library ("(" ^ field ^ " (:include flags.sexp))")));
+  Verdict.p_all "a flag include of anything but a literal .sexp path refuses"
+    [ "(:include flags.inc)"; "(:include %{flags}.sexp)"; "(:include)"; "(:include a.sexp b.sexp)" ]
+    ~f:(fun term ->
+      refuses_in "the flags field of a library stanza" (library ("(flags " ^ term ^ ")")));
+  Verdict.p "an included file absent from the commit refuses by name"
+    (Option.exists
+       (refusal ~paths:[ "lib/a.ml" ] (library "(flags (:include flags.sexp))"))
+       ~f:(String.is_substring ~substring:"names no committed file lib/flags.sexp"));
+  Verdict.p_all "an included file that reads another file refuses"
+    [ "(:standard (:include more.sexp))"; "(:include more.sexp)"; "(%{read-lines:more.txt})" ]
+    ~f:(fun flags ->
+      (* From the inventory alone: the file is unchanged when only the one it reads changed. *)
+      Option.exists
+        (refusal ~flags (library "(flags (:include flags.sexp))"))
+        ~f:(fun message ->
+          String.is_substring message ~substring:"lib/flags.sexp: "
+          && String.is_substring message ~substring:"in an included file reads another file"));
   (* gh-ocannl-1264: dune reads [\%{] inside quotes as a literal [%{], and sexplib decodes the
      escape it does not know by keeping the backslash, so ["\%{read:f}"] and ["\\%{read:f}"] (an
      escaped backslash before a live pform) parse to one atom; only the source spelling tells them

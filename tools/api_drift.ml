@@ -15,13 +15,14 @@ let paths rev = git [ "ls-tree"; "-r"; "--name-only"; rev ] |> lines
 
 let source_paths rev =
   let paths = paths rev in
+  let read path = git_raw [ "show"; rev ^ ":" ^ path ] in
   let dunes =
     List.filter paths ~f:(fun p ->
         String.equal (Stdlib.Filename.basename p) "dune"
         && Test_scan.Dead_export_scan.in_scan_root p)
-    |> List.map ~f:(fun p -> (p, git_raw [ "show"; rev ^ ":" ^ p ]))
+    |> List.map ~f:(fun p -> (p, read p))
   in
-  Surface.sources ~dunes paths
+  Surface.sources ~read ~dunes paths
 
 let resolve rev = git [ "rev-parse"; "--verify"; "--end-of-options"; rev ^ "^{commit}" ]
 
