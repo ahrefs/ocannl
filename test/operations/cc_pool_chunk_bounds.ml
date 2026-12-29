@@ -38,8 +38,9 @@ let tokens text =
   in
   go [] (String.to_list text)
 
-(* The value of a C integer expression, or [None] when one the evaluation reaches leaves [lo, hi].
-   Each parser returns a delayed value, so an untaken arm is read and never computed. *)
+(* The value of a C integer expression, or [None] when one the evaluation reaches leaves [lo, hi],
+   or does not fit the type it is cast to. Each parser returns a delayed value, so an untaken arm is
+   read and never computed. *)
 let eval ~range:(lo, hi) ~env text =
   let lift2 f a b () = Option.bind (a ()) ~f:(fun a -> Option.bind (b ()) ~f:(f a)) in
   let rec cond toks =
@@ -86,7 +87,10 @@ let eval ~range:(lo, hi) ~env text =
     let left, toks = operand toks in
     more left toks
   and operand = function
-    | "(" :: ("int32_t" | "int64_t") :: ")" :: toks -> operand toks
+    | "(" :: (("int32_t" | "int64_t") as ty) :: ")" :: toks ->
+        let lo, hi = index_range (if String.equal ty "int32_t" then Narrow else Wide) in
+        let value, toks = operand toks in
+        ((fun () -> Option.bind (value ()) ~f:(Checked.in_range ~lo ~hi)), toks)
     | "(" :: toks -> (
         let inner, toks = cond toks in
         match toks with ")" :: toks -> (inner, toks) | _ -> raise (Unread text))
@@ -125,7 +129,7 @@ let opt = optimize ~requests:(stored out) ~name:"pool_bounds" (snd (grid 22))
 type rendered = { ident : string; nchunks : int; lo : string; hi : string; header : string }
 
 (* Only the loop's bound is widened: nothing here is compiled or run. *)
-let render ~width ~syntax ~chunks ~to_ =
+let render_llc ~width ~syntax ~chunks (i, llc) =
   with_width width (fun () ->
       let module Pool = Ir.C_syntax.C_syntax (struct
         include Ir.C_syntax.Pure_C_config (struct
@@ -136,7 +140,6 @@ let render ~width ~syntax ~chunks ~to_ =
         let parallel_grid_syntax = syntax
         let parallel_grid_chunks = chunks
       end) in
-      let i, llc = grid to_ in
       let ident = Ir.Indexing.symbol_ident i in
       let _, doc, _ = Pool.compile_proc ~name:"pool_bounds" [] (sealed { opt with LL.llc }) in
       let lines = List.map (String.split_lines (Pool.doc_to_string doc)) ~f:String.strip in
@@ -157,6 +160,8 @@ let render ~width ~syntax ~chunks ~to_ =
         header = line_after ("for (" ^ ty ^ " " ^ ident ^ " = ");
       })
 
+let render ~width ~syntax ~chunks ~to_ = render_llc ~width ~syntax ~chunks (grid to_)
+
 let bounds ~width r chunk =
   let range = index_range width in
   let env = [ (r.ident ^ "_chunk", chunk) ] in
@@ -174,14 +179,28 @@ let tiles ~width ~extent r =
   in
   from 0 0
 
-let refused ~width ~syntax ~to_ =
-  match render ~width ~syntax ~chunks:2 ~to_ with
+let refused ~width ~syntax ~why loop =
+  match render_llc ~width ~syntax ~chunks:2 loop with
   | (_ : rendered) -> false
   | exception
       Ir.Schedule_outcome.Cause_at
         ( Ir.Schedule_outcome.Backend_codegen,
-          Ir.Schedule_outcome.Unsupported { feature = "pool_grid_extent"; _ } ) ->
-      true
+          Ir.Schedule_outcome.Unsupported { feature = "pool_grid_extent"; detail } ) ->
+      String.is_substring detail ~substring:why
+
+(* A legal schedule whose loop is wider than any node 32-bit indices admit. *)
+let padded_past_int32 () =
+  let i = sym () in
+  let llc = loop ~upto:(snd (index_range Narrow) - 1) i (set_at out (iter i) (tick i)) in
+  match
+    with_width Narrow (fun () ->
+        Ir.Schedule.(
+          apply_classified
+            [ Pad { axis = i; to_multiple_of = 2 }; Retype { axis = i; ty = LL.Grid } ]
+            { opt with LL.llc }))
+  with
+  | Ok padded -> (i, padded.LL.llc)
+  | Error _ -> failwith "cc_pool_chunk_bounds: Pad refused the largest 32-bit extent"
 
 let () =
   let widest = snd (index_range Narrow) in
@@ -213,10 +232,13 @@ let () =
           (Wide, Int.max_value, 2);
           (Wide, Int.max_value, 7);
         ];
+      let past_int32 = "exceeds the 32-bit loop index type" in
       claim "an extent past the 32-bit index type is refused"
-        (refused ~width:Narrow ~syntax ~to_:widest);
-      claim "an extent past the largest integer is refused"
-        (refused ~width:Wide ~syntax ~to_:Int.max_value))
+        (refused ~width:Narrow ~syntax ~why:past_int32 (grid widest));
+      claim "a loop padded past the 32-bit index type is refused"
+        (refused ~width:Narrow ~syntax ~why:past_int32 (padded_past_int32 ()));
+      claim "an extent past the compiler's integers is refused as that"
+        (refused ~width:Wide ~syntax ~why:"overflows the compiler's integers" (grid Int.max_value)))
 
 (* The rule states four chunks and no launch floor: chunks of 6, 6, 6 and 5. *)
 let () =

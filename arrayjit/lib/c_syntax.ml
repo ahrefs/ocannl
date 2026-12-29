@@ -4574,11 +4574,10 @@ module C_syntax (Raw : C_syntax_config) = struct
        [Grid] loops stay serial inside a chunk. Eligibility (including [from_ = 0]) was established
        by [collect_parallel_grid]. *)
     (* The extent is the exclusive bound the chunks compare their index with, so it too must fit the
-       index type. No node has to be this wide: [Schedule.Coalesce] merges the loops of two nodes. *)
-    let widest =
-      if Utils.settings.large_models then Int.max_value else Int.of_int32_exn Int32.max_value
-    in
-    if to_ >= widest then
+       index type. The node contract ([Tnode]'s padded element count) does not bound it:
+       [Schedule.Pad] can round a loop past the node it indexes. An extent this compiler cannot count
+       is refused whatever the index type: OCaml's [int] is narrower than [int64_t]. *)
+    let refuse_extent why =
       raise
         (Schedule_outcome.Cause_at
            ( Schedule_outcome.Backend_codegen,
@@ -4588,12 +4587,19 @@ module C_syntax (Raw : C_syntax_config) = struct
                  detail =
                    Printf.sprintf
                      "C_syntax.compile_proc: the extent of the pool-parallel Grid loop %s (last \
-                      index %d) exceeds the loop index type's largest value %d%s"
-                     (symbol_ident i) to_ widest
-                     (if Utils.settings.large_models then ""
-                      else "; set large_models=true to use 64-bit indices");
-               } ));
-    let extent = to_ + 1 in
+                      index %d) %s"
+                     (symbol_ident i) to_ why;
+               } ))
+    in
+    let extent =
+      match Indexing.Checked.Int.add to_ 1 with
+      | None -> refuse_extent "overflows the compiler's integers"
+      | Some extent
+        when (not Utils.settings.large_models) && extent > Int.of_int32_exn Int32.max_value ->
+          refuse_extent
+            "exceeds the 32-bit loop index type; set large_models=true to use 64-bit indices"
+      | Some extent -> extent
+    in
     let target = min B.parallel_grid_chunks extent in
     (* Both divisors and the extent are positive. Even an exact [max_int] can be chunked. *)
     let grain = ((extent - 1) / target) + 1 in

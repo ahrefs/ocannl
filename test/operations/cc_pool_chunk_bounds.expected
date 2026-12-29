@@ -2,11 +2,13 @@ dispatch_apply: the last of two chunks of 2^31 - 1 iterations is [2^30, 2^31 - 1
 dispatch_apply: the chunk's loop runs between its two bounds: true
 dispatch_apply: the chunks tile the extent inside the index type: true
 dispatch_apply: an extent past the 32-bit index type is refused: true
-dispatch_apply: an extent past the largest integer is refused: true
+dispatch_apply: a loop padded past the 32-bit index type is refused: true
+dispatch_apply: an extent past the compiler's integers is refused as that: true
 OpenMP: the last of two chunks of 2^31 - 1 iterations is [2^30, 2^31 - 1): true
 OpenMP: the chunk's loop runs between its two bounds: true
 OpenMP: the chunks tile the extent inside the index type: true
 OpenMP: an extent past the 32-bit index type is refused: true
-OpenMP: an extent past the largest integer is refused: true
+OpenMP: a loop padded past the 32-bit index type is refused: true
+OpenMP: an extent past the compiler's integers is refused as that: true
 the uneven Grid loop ran on the pool: true
 every cell of the uneven extent is computed: true
