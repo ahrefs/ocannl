@@ -502,23 +502,56 @@ if harness_leg 'deleted module'; then
     report 0 'a module deleted from a directory whose dune file is still there and names no owner stays UNMAPPED'
   else report 1 'a module deleted from a directory whose dune file is still there and names no owner stays UNMAPPED' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   git_q checkout -q -- gone tgone || exit 2
-  # A `(select)` condition keeps naming the deleted library and takes its other arm, so that
-  # stanza's dune file does not change: nothing maps it, and the path stays UNMAPPED.
-  printf '(test (name t_gone) (modules t_gone arm) (libraries (select arm.ml from (gone -> arm.gone.ml) (-> arm.none.ml))))\n' >"$repo/tgone/dune"
-  printf 'let () = ()\n' >"$repo/tgone/arm.gone.ml"
-  printf 'let () = ()\n' >"$repo/tgone/arm.none.ml"
-  git_q add tgone && git_q commit -qm 'select on a library to delete' || exit 2
-  rm -f "$repo/gone/gone.ml" "$repo/gone/dune" || exit 2
+  # A stanza may still name the deleted library, build all the same and differ: its dune file does
+  # not change, so nothing maps it, and the path stays UNMAPPED. Each case is that stanza's
+  # directory committed with the library there, then the library deleted.
+  for f in arm.on arm.off; do printf 'let () = ()\n' >"$repo/tgone/$f.ml"; done
+  gone_named() { # LABEL WHY, tgone/dune (and any fragment) already written
+    git_q add tgone && git_q commit -qm "$1" || exit 2
+    rm -f "$repo/gone/gone.ml" "$repo/gone/dune" || exit 2
+    affected HEAD
+    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: gone/gone.ml' "$err" &&
+      grep -qF "gone/gone.ml: deleted module Gone, gone with the whole of gone, but $2" "$err"; then
+      report 0 "a module deleted with its library stays UNMAPPED while $1"
+    else report 1 "a module deleted with its library stays UNMAPPED while $1" "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  }
+  gone_mutant() { # LABEL ORIGINAL MUTATED -- the tree gone_named left, wrongly mapped
+    run_affected_mutant "negative control: $1" "$2" "$3" HEAD || return 0
+    if [ "$rc" = 0 ] && ! grep -q 'UNMAPPED' "$err"; then report_mutant 0 "negative control: $1"
+    else report_mutant 1 "negative control: $1" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  }
+  gone_test='(test (name t_gone) (modules t_gone arm) (libraries (select arm.ml from'
+  printf '%s (gone -> arm.on.ml) (-> arm.off.ml))))\n' "$gone_test" >"$repo/tgone/dune"
+  gone_named 'a (select) condition names it' 'tgone/dune still names gone'
+  gone_mutant 'the names left in live dune files are what keep that path UNMAPPED' \
+    'if ($whole && defined(my $why = still_named(' 'if (0 && defined(my $why = still_named('
+  # A library of that name declared elsewhere and not buildable leaves the other arm taken.
+  mkdir -p "$repo/tother" || exit 2
+  printf '(library (name gone) (optional) (modules) (libraries not_installed_anywhere))\n' >"$repo/tother/dune"
   affected HEAD
-  if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: gone/gone.ml' "$err"; then
-    report 0 'a module deleted with its library stays UNMAPPED while a (select) condition still names the library'
-  else report 1 'a module deleted with its library stays UNMAPPED while a (select) condition still names the library' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
-  select_label='negative control: the live libraries fields are what keep that path UNMAPPED'
-  if run_affected_mutant "$select_label" '$whole = undef if grep {' '$whole = undef if 0 && grep {' HEAD; then
-    if [ "$rc" = 0 ] && ! grep -q 'UNMAPPED' "$err"; then report_mutant 0 "$select_label"
-    else report_mutant 1 "$select_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
-  fi
+  if [ "$rc" = 3 ] && grep -qF 'gone with the whole of gone, but tgone/dune still names gone' "$err"; then
+    report 0 'an optional library of the same name that cannot be built does not map the deleted one'
+  else report 1 'an optional library of the same name that cannot be built does not map the deleted one' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  gone_mutant 'a live library of that name is no replacement by its declaration' \
+    'my %lost = map { $_ => 1 } @_;' \
+    'my %lost = map { $_ => 1 } @_; delete @lost{map { dnames($_) } grep { $_->{kind} eq "library" } @dstanzas};'
+  rm -rf "${repo:?}/tother" && git_q checkout -q -- gone || exit 2
+  printf '%s (!gone -> arm.off.ml) (-> arm.on.ml))))\n' "$gone_test" >"$repo/tgone/dune"
+  gone_named 'a negated (select) condition names it' 'tgone/dune still names gone'
+  gone_mutant 'a name is read inside its atom, for a negated condition' \
+    'map { split m{[^A-Za-z0-9_.\-/]+} } atoms_of' 'atoms_of'
   git_q checkout -q -- gone || exit 2
+  printf '(test (name t_gone) (modules t_gone))\n(rule (alias runtest-avail) (enabled_if %%{lib-available:gone}) (action (progn)))\n' >"$repo/tgone/dune"
+  gone_named 'an enabled_if asks whether it is available' 'tgone/dune still names gone'
+  gone_mutant 'a name is read inside its atom, for %{lib-available:}' \
+    'map { split m{[^A-Za-z0-9_.\-/]+} } atoms_of' 'atoms_of'
+  git_q checkout -q -- gone || exit 2
+  printf '(include arm.inc)\n' >"$repo/tgone/dune"
+  printf '%s (gone -> arm.on.ml) (-> arm.off.ml))))\n' "$gone_test" >"$repo/tgone/arm.inc"
+  gone_named 'an included fragment names it' 'tgone/arm.inc still names gone'
+  gone_mutant 'an included fragment is read for the name' \
+    'push @todo, map { [$_->{dir}, $_->{kind}, $_->{x}, $f] }' 'push @todo, map { () }'
+  git_q rm -rqf tgone && git_q commit -qm 'no whole-directory fixture' && git_q checkout -q -- gone || exit 2
   # Removed from the index and still on disk: git reports the deletion, the tree holds a live
   # module no stanza owns. That is UNMAPPED, not a deletion.
   git_q rm -q --cached lib/stray.ml || exit 2

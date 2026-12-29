@@ -433,7 +433,8 @@
 #     list naming it in the old side's dune file, else every one there whose
 #     module set is not a literal list on either side -- and is mapped; its directory stays open to
 #     undumped actions, as for a data file. Deleted with its directory's dune file, it is mapped
-#     when that file listed it and no `libraries` field still names its library (gh-ocannl-852). Where a stanza that may have held
+#     when that file listed it and no dune file, or fragment one includes, still
+#     names its library (gh-ocannl-852). Where a stanza that may have held
 #     it is one this build does not compile, it stays UNMAPPED. A module file
 #     with no source of its name is generated: any changed path its rule
 #     reads (a `.mll`, a `.mly`, a `(select)` choice) reaches its stanza, and
@@ -4676,6 +4677,7 @@ sub dfields {   # all (NAME ...) fields of a stanza -> ([args], ...)
   my ($x, $name) = @_;
   return map { [@$_[1 .. $#$_]] } grep { ref $_ && @$_ && !ref $_->[0] && $_->[0] eq $name } @$x[1 .. $#$x];
 }
+sub atoms_of { map { ref $_ ? atoms_of(@$_) : $_ } @_ }   # every atom of the forms given, at any depth
 # Backend declaration resolution shared by `--gpu-gated` and `slow-` backend
 # reporting: reuses `parse_dune`'s `; ocannl-backend:` tags and reads
 # `(deps ... (env_var OCANNL_BACKEND))` through `:NAME`/`file` forms, matching
@@ -5814,17 +5816,14 @@ for my $p (@changed) {
       }
       my $old = old_owners($up, $mod);
       # The change removed the directory's own dune file with the library it built (gh-ocannl-852):
-      # a stanza that linked that library names it in its `libraries`, so it changed too, or no
-      # longer resolves, and is mapped on its own. Except where its `libraries` still names it and
-      # it builds all the same, as a `(select)` condition does by taking another arm: with no live
-      # stanza of that name (the library moved), the path stays UNMAPPED.
+      # a stanza that linked that library changed its own dune file too, and is mapped on its own.
+      # One that still names it may build all the same and differ (a `(select)` taking another
+      # arm, an `enabled_if` over `%{lib-available:...}`), and nothing maps that: with the name
+      # left anywhere, or a fragment unread, the path stays UNMAPPED.
       my $whole = !@here && $deleted{"$d/dune"} && !-e "$d/dune" ? old_owners($d, $mod) : undef;
-      if ($whole) {
-        my %lost = map { $_ => 1 } @{$whole->{listed}};
-        delete @lost{map { dnames($_) } grep { $_->{kind} eq "library" } @dstanzas};
-        my $atoms; $atoms = sub { map { ref $_ ? $atoms->(@$_) : $_ } @_ };
-        $whole = undef if grep { my $ds = $_; $ds->{kind} =~ /^(?:library|executables?|tests?)$/
-          && grep { $lost{$_} } $atoms->(@{dfield($ds->{x}, "libraries") // []}) } @dstanzas;
+      if ($whole && defined(my $why = still_named(@{$whole->{listed}}))) {
+        $whole = undef;
+        push @parts, "deleted module $mod, gone with the whole of $d, but $why";
       }
       my (@cand, $which);
       if ($old && @{$old->{listed}}) {
@@ -6263,6 +6262,35 @@ sub old_owners {   # DIR MOD -> { listed => [NAME...], open => [NAME...] } | und
     $anc = $anc =~ m{^(.*)/[^/]+$} ? $1 : ".";
   }
   return \%old;
+}
+# Where a live dune file, or a fragment one includes, still names one of NAMES, the names of a
+# library whose directory is gone (gh-ocannl-852), as a clause for the report; undef when none does.
+# A name counts wherever it stands (`!gone` and `%{lib-available:gone}` included) but in the fields
+# that name a stanza or its modules. A live library of that name is no exception: it may be
+# `(optional)` and not built. What cannot be read may name it.
+sub still_named {
+  my %lost = map { $_ => 1 } @_;
+  my %seen;
+  my @todo = map { [$_->{dir}, $_->{kind}, $_->{x}, in_dir($_->{dir}, "dune")] } @dstanzas;
+  while (my $t = shift @todo) {
+    my ($dir, $kind, $x, $where) = @$t;
+    if ($kind =~ /^(?:dynamic_)?include$/) {
+      my $f = !ref $x->[1] && $x->[1] !~ /%\{/ ? rpath($dir, $x->[1]) : undef;
+      my $items = defined $f && -f $f ? eval { parse_dune(slurp($f), $f) } : undef;
+      return "$where includes a file not read here" unless $items;
+      push @todo, map { [$_->{dir}, $_->{kind}, $_->{x}, $f] } dune_stanzas((dir_of($f))[0], $items) unless $seen{$f}++;
+      next;
+    }
+    my @fields = @$x;
+    if ($kind =~ /^(?:library|executables?|tests?)$/) {
+      return "$where reads a libraries field from a file" if grep { $_ eq ":include" } atoms_of(map { @$_ } dfields($x, "libraries"));
+      @fields = grep { !(ref $_ && @$_ && !ref $_->[0] && $_->[0] =~ /^(?:modules|names?|public_names?)$/) } @fields;
+    }
+    for my $name (grep { $lost{$_} } map { split m{[^A-Za-z0-9_.\-/]+} } atoms_of(@fields)) {
+      return "$where still names $name";
+    }
+  }
+  return undef;
 }
 sub static_of {   # the dune stanza an @st entry was read from, or undef
   my ($i) = @_;
@@ -7738,7 +7766,6 @@ my @off_build;   # [path, library label, [seed labels], [named aliases], number 
 if (%unmapped_mod) {
   my %st_of;   # dune stanza -> @st indices read from it
   for my $i (0 .. $#st) { my $ds = static_of($i); push @{$st_of{$ds}}, $i if $ds }
-  my $atoms; $atoms = sub { map { ref $_ ? $atoms->(@$_) : $_ } @_ };
   for my $p (sort keys %unmapped_mod) {
     my ($d, $mod) = @{$unmapped_mod{$p}};
     my @libs = grep {
@@ -7752,7 +7779,7 @@ if (%unmapped_mod) {
     for (my $grew = 1; $grew;) {
       $grew = 0;
       for my $ds (grep { $_->{kind} =~ /^(?:library|executables?|tests?)$/ && !$seed_ds{$_} } @dstanzas) {
-        next unless grep { $names{$_} } $atoms->(@{dfield($ds->{x}, "libraries") // []});
+        next unless grep { $names{$_} } atoms_of(@{dfield($ds->{x}, "libraries") // []});
         $seed_ds{$ds} = $grew = 1;
         # Another stanza this build leaves out passes it on by its own names.
         if (grep { $st[$_]{undescribed} } @{$st_of{$ds} // []}) { $names{$_} = 1 for dnames($ds) }
