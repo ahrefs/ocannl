@@ -15,6 +15,16 @@ select configuration with an explicit target interface stays quiet: true
 private generator configuration edits remain manual-review entries: true
 private ownership dependency and prose edits do not change publication entries: true
 module lists and configuration read from other files refuse: true
+a flag field's included file is a source of a public library: true
+a private library's or an executable's included flags pass and are no source: true
+an included file's edits are visible: true
+an included file's comments and layout stay quiet: true
+an include in a field that names modules refuses by the field's name: true
+an include in a generator's stanza refuses, its flags included: true
+an include in a dependency, preprocessing or unknown field refuses: true
+a flag include of anything but a literal .sexp path refuses: true
+an included file absent from the commit refuses by name: true
+an included file that reads another file refuses: true
 an escaped read pform inside quotes is literal text and passes: true
 a read pform after an escaped backslash, unquoted, or after a line break stays live: true
 a bare include atom, a variable named like a read pform and an include outside module owners and generators pass: true

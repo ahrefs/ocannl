@@ -353,7 +353,39 @@ let () =
       p "invalid source refuses the real historical reader, naming the file and the commit"
         (has refusal "api-drift: arrayjit/lib/cap.mli at commit "
         && has refusal invalid && has refusal "does not parse"
-        && not (has refusal "Syntaxerr")))
+        && not (has refusal "Syntaxerr"));
+      (* gh-ocannl-3183: files a flag field includes. *)
+      write "lib/dune"
+        "(library (name first) (public_name pkg.first) (modules api) (flags (:include flags.sexp)))\n";
+      write "lib/flags.sexp" "(-w -69)\n";
+      let flags = commit "Include the flags" in
+      write "lib/flags.sexp" "(-w -69 -open Earlier)\n";
+      let new_flags = commit "Edit only the included flags" in
+      p "an edit of an included file alone is reported"
+        (has (read ~until:new_flags flags) "\nlib/flags.sexp\n- included configuration[0]");
+      write "lib/flags.sexp" "(-w\n";
+      let unterminated = commit "Unterminated included flags" in
+      let refusal = read ~until:unterminated ~expect_exit:1 new_flags in
+      p "an included file that does not parse refuses, naming the file and the commit"
+        (has refusal ("lib/flags.sexp at commit " ^ unterminated));
+      (* The link is written to the index alone: creating one on disk needs a privilege on
+         Windows. *)
+      write "lib/target.sexp" "(-w -69)\n";
+      write "link" "target.sexp";
+      ignore (git [ "add"; "lib/target.sexp" ] : string);
+      let link = git [ "hash-object"; "-w"; "link" ] in
+      ignore (git [ "update-index"; "--cacheinfo"; "120000," ^ link ^ ",lib/flags.sexp" ] : string);
+      let commit_index subject =
+        ignore (git [ "commit"; "-m"; subject ] : string);
+        git [ "rev-parse"; "HEAD" ]
+      in
+      let linked = commit_index "Link the included flags" in
+      write "lib/target.sexp" "(-w -69 -open Earlier)\n";
+      ignore (git [ "add"; "lib/target.sexp" ] : string);
+      let new_target = commit_index "Edit only the link's target" in
+      let refusal = read ~until:new_target ~expect_exit:1 linked in
+      p "an included symbolic link refuses when only its target changed"
+        (has refusal ("lib/flags.sexp at commit " ^ linked) && has refusal "not a regular file"))
     ~finally:(fun () ->
       Unix.chdir previous;
       Unix.unlink git_config;

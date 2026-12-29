@@ -12,17 +12,6 @@ let git_raw args =
 let git args = String.strip (git_raw args)
 let lines text = if String.is_empty text then [] else String.split_lines text
 let paths rev = git [ "ls-tree"; "-r"; "--name-only"; rev ] |> lines
-
-let source_paths rev =
-  let paths = paths rev in
-  let dunes =
-    List.filter paths ~f:(fun p ->
-        String.equal (Stdlib.Filename.basename p) "dune"
-        && Test_scan.Dead_export_scan.in_scan_root p)
-    |> List.map ~f:(fun p -> (p, git_raw [ "show"; rev ^ ":" ^ p ]))
-  in
-  Surface.sources ~dunes paths
-
 let resolve rev = git [ "rev-parse"; "--verify"; "--end-of-options"; rev ^ "^{commit}" ]
 
 (* One source at one commit, its failure naming both (gh-ocannl-1264): the parse error of a file in
@@ -43,6 +32,27 @@ let read rev source =
             window after that commit"
            source rev where)
   | Raised exn -> failwith (Printf.sprintf "reading %s at commit %s: %s" source rev exn)
+
+(* A file a Dune stanza includes. Git gives a symbolic link's path for its contents, and an edit of
+   its target leaves it unchanged, so anything but a regular file is refused. *)
+let read_included rev source =
+  if String.is_prefix (git [ "ls-tree"; rev; "--"; source ]) ~prefix:"100" then read rev source
+  else
+    failwith
+      (Printf.sprintf
+         "%s at commit %s is included by a Dune file and is not a regular file (a symbolic link, \
+          say), so its contents cannot be read (gh-ocannl-3183)"
+         source rev)
+
+let source_paths rev =
+  let paths = paths rev in
+  let dunes =
+    List.filter paths ~f:(fun p ->
+        String.equal (Stdlib.Filename.basename p) "dune"
+        && Test_scan.Dead_export_scan.in_scan_root p)
+    |> List.map ~f:(fun p -> (p, git_raw [ "show"; rev ^ ":" ^ p ]))
+  in
+  Surface.sources ~read:(read_included rev) ~dunes paths
 
 let run ?context since until =
   let since = resolve since and until = resolve until in
