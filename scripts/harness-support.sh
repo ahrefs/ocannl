@@ -64,7 +64,7 @@ harness_args() {
   KEEP=0 failures=0 skipped=0 harness_finished=0
   harness_only= harness_only_set=0 legs_selected=0 legs_filtered=0
   harness_ran=() harness_skips=() harness_leg_running= harness_leg_current=
-  harness_list=0 harness_listed=0 harness_leg_names=$'\n' harness_group_seen=$'\n'
+  harness_list=0 harness_listed=0 harness_listing= harness_leg_names=() harness_group_seen=$'\n'
   harness_number_keys=() harness_number_legs=()
   not_applicable=0 harness_nas=() harness_checks=0 harness_leg_na= harness_leg_na_at=0 harness_leg_checks_at=0
   while [ $# -gt 0 ]; do
@@ -180,18 +180,17 @@ harness_leg_lint() { # NAME
   local name=$1 tag= nums= label pairs n sfx i line clash=0 lf='\n'
   case $name in
     *$'\n'*)
-      # The number and group rules below read, and print, the escaped name. It
-      # stays out of harness_leg_names, where it could match another leg's.
+      # The rules below print the escaped name, and take its number and group;
+      # only the duplicate check reads the name as written.
       name=${name//$'\n'/$lf}
       report 1 "leg naming: '$name' contains a line feed" "a listing prints one name a line; write the name on one line" ;;
-    *)
-      case $harness_leg_names in
-        *$'\n'"$name"$'\n'*)
-          report 1 "leg naming: two legs are named '$name'" "a leg's name is what selects it alone; give each leg its own"
-          return 0 ;;
-      esac
-      harness_leg_names=$harness_leg_names$name$'\n' ;;
   esac
+  for ((i = 0; i < ${#harness_leg_names[@]}; i++)); do
+    [ "${harness_leg_names[i]}" = "$1" ] || continue
+    report 1 "leg naming: two legs are named '$name'" "a leg's name is what selects it alone; give each leg its own"
+    return 0
+  done
+  harness_leg_names+=("$1")
   case $name in *'#'*) tag=${name##*#} ;; esac
   [[ $tag =~ ^[A-Za-z0-9_-]+$ ]] || tag=
   if [ -n "$harness_groups" ]; then
@@ -236,7 +235,7 @@ harness_leg_lint() { # NAME
 }
 harness_header_unclaimed() { # finish: a number a declared group lists that no leg of it carries
   local line tag n
-  [ -n "$harness_groups" ] && [ "$harness_leg_names" != $'\n' ] || return 0
+  [ -n "$harness_groups" ] && [ ${#harness_leg_names[@]} -gt 0 ] || return 0
   while IFS= read -r line; do
     tag=${line%% *}
     for n in ${line#"$tag"}; do
@@ -254,8 +253,9 @@ harness_header_unclaimed() { # finish: a number a declared group lists that no l
 # leg's shared setup (helpers, fixtures later legs read) outside the gate:
 # a leg must pass run alone, which tools/harness-legs-alone.sh checks.
 # A NAME may end in a `#group` tag, which `--only '#group'` selects whole.
-# Under --list-legs every gate prints `LEG  NAME` and runs no body; a NAME
-# with a line feed is reported and not listed, as no line can carry it whole.
+# Under --list-legs no gate runs its body, and the run ends with a `LEG  NAME`
+# line for each, after any naming error (gh-ocannl-3149). A NAME with a line
+# feed is reported and not listed, as no line can carry it whole.
 harness_leg() { # NAME
   # The leg a later skip is charged to (OCANNL_TOOL_HARNESS_SKIP_LEGS): the
   # last gate reached, selected or not, so shared code between two gates is
@@ -266,7 +266,7 @@ harness_leg() { # NAME
   if [ "$harness_list" = 1 ]; then
     case $1 in *$'\n'*) return 1 ;; esac
     harness_listed=$((harness_listed + 1))
-    printf 'LEG  %s\n' "$1"
+    harness_listing="${harness_listing}LEG  $1"$'\n'
     return 1
   fi
   if [ "${harness_only_set:-0}" != 1 ] || [[ $1 =~ $harness_only ]]; then
@@ -551,10 +551,15 @@ harness_tally() {
   printf '%s skipped' "$skipped"
   [ "${not_applicable:-0}" = 0 ] || printf ', %s leg(s) not applicable' "$not_applicable"
 }
+harness_print_listing() { # once, from finish or, for a listing that died, from harness_cleanup
+  printf '%s' "${harness_listing:-}"
+  harness_listing=
+}
 finish() {
   harness_finished=1
   harness_leg_clock
   harness_header_unclaimed
+  harness_print_listing
   echo
   if [ "$harness_list" = 1 ]; then
     # A listing ran no leg body: it reports only the gates it reached, and
@@ -597,6 +602,7 @@ finish() {
 }
 harness_cleanup() {
   local rc=$?
+  harness_print_listing
   if [ "${harness_finished:-0}" != 1 ]; then
     [ "$rc" != 0 ] || rc=1
     if [ -n "${harness_leg_running:-}" ]; then
