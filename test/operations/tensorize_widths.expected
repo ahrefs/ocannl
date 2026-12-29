@@ -14,5 +14,6 @@ k padded refuses overflowing width: true
 affine padded read inside the tile is accepted: true
 descending affine padded read inside the tile is accepted: true
 affine padded read under a dead loop is accepted: true
+affine padded read in a dead micro-loop is accepted: true
 affine padded read one block past the tile is refused: true
 affine padded read whose range wraps into the tile is refused: true

@@ -969,17 +969,18 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
             let covering_affine p { Indexing.symbols; offset } =
               let is_padded = Indexing.equal_symbol s in
               let range sym =
-                (if is_padded sym then Some (0, extent_of s - 1)
-                 else Affine.Loop_ranges.find (Lazy.force enclosing_ranges) sym)
-                (* [affine_range] would read a dead loop's inverted range as iterations before its
-                   start. *)
-                |> Option.map ~f:(fun (lo, hi) -> (lo, max lo hi))
+                if is_padded sym then Some (0, extent_of s - 1)
+                else Affine.Loop_ranges.find (Lazy.force enclosing_ranges) sym
               in
+              (* A dead loop's read takes no value, so any tile covers it. [affine_range] would
+                 order the empty range's bounds and see iterations there. *)
+              let is_dead (_, sym) = Option.exists (range sym) ~f:(fun (lo, hi) -> hi < lo) in
               List.for_all symbols ~f:(fun (c, sym) -> c = 1 || not (is_padded sym))
-              &&
-              match Indexing.affine_range ~range (symbols, offset) with
-              | Bounded (lo, hi) -> lo >= 0 && hi < Indexing.Dims.get dims p
-              | Unbounded | Overflow -> false
+              && (List.exists symbols ~f:is_dead
+                 ||
+                 match Indexing.affine_range ~range (symbols, offset) with
+                 | Bounded (lo, hi) -> lo >= 0 && hi < Indexing.Dims.get dims p
+                 | Unbounded | Overflow -> false)
             in
             result_vec_iteri idcs ~f:(fun p idx ->
                 if mentions s idx then
