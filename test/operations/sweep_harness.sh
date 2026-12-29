@@ -3208,7 +3208,7 @@ grep -qF 'fault addr 0xf7eff000' "$(window_sidecar "$tmp/native-dmar.log")"
 # End to end. A dump that appeared inside the window is the box's failure on its own, here with the
 # boot id unchanged: the record reads `vm-replaced`, and the unit's summary names the dump.
 box_crash_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_start \
-  SWEEP_TEST_KERNEL_LINES=$box_end_crashed run_sweep_args --only cuda --target box-crash-probe)
+  SWEEP_TEST_KERNEL_LINES=$box_end_crashed run_sweep_args --only rog-nv:cuda --target box-crash-probe)
 grep -q '^  rog-nv/cuda: the guest was REPLACED mid-unit' <<<"$box_crash_run"
 grep -q '^  rog-nv/cuda: box evidence: new kernel crash dumps: 202610311828; ' <<<"$box_crash_run"
 [ "$(awk -F '\t' '$1 == "unit" && $3 == "cuda" { print $9 "\t" $10 }' \
@@ -3217,7 +3217,7 @@ grep -q '^  rog-nv/cuda: box evidence: new kernel crash dumps: 202610311828; ' <
 # block and on its summary, and its verdict is the clean window's.
 box_quiet_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_start \
   SWEEP_TEST_KERNEL_LINES=$(printf '%s\n%s\n%s' "$box_end" "$native_quiet" "$native_dmar") \
-  run_sweep_args --only cuda --target box-quiet-probe)
+  run_sweep_args --only rog-nv:cuda --target box-quiet-probe)
 box_quiet_line='box evidence: new kernel crash dumps: none; thermal throttle events (summed over CPUs): core 2, package 30; kernel lines: NVRM 1, DMAR 2'
 grep -qxF "  rog-nv/cuda: $box_quiet_line" <<<"$box_quiet_run"
 absent 'REPLACED' <<<"$box_quiet_run"
@@ -3230,7 +3230,7 @@ grep -qxF "$box_quiet_line" "$(window_sidecar "$box_quiet_log")"
 absent 'box evidence' "${box_quiet_log%.log}.fingerprint"
 # A box that reports neither: said to be not available, and not a finding.
 box_bare_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_bare \
-  SWEEP_TEST_KERNEL_LINES=$box_bare run_sweep_args --only cuda --target box-bare-probe)
+  SWEEP_TEST_KERNEL_LINES=$box_bare run_sweep_args --only rog-nv:cuda --target box-bare-probe)
 grep -qxF '  rog-nv/cuda: box evidence: new kernel crash dumps: not available; thermal throttle events (summed over CPUs): not available; kernel lines: NVRM 0, DMAR 0' \
   <<<"$box_bare_run"
 absent 'REPLACED' <<<"$box_bare_run"
