@@ -226,6 +226,25 @@ val wmma_k_loop_lines :
     [mma_sync] into the [mt x nt] accumulator array [acc]. {!operand_fragments} describes its loads,
     which [test/operations/mma_format_arm_tables] counts. *)
 
+val wmma_statement_lines :
+  wmma_kind ->
+  typ_of_prec:(Ops.prec -> string) ->
+  resident:string option ->
+  ta:bool ->
+  tb:bool ->
+  lda:int ->
+  ldb:int ->
+  ldd:int ->
+  m:int ->
+  n:int ->
+  k:int ->
+  string * string list
+(** An accepted [m x n x k] wmma statement as [Cuda_backend]'s [mma_syntax] renders it: its
+    block-comment title and the lines after the pointer declarations, {!wmma_k_loop_lines} against
+    [resident] (the accumulator-fragment array of the enclosing {!fragment_scope_lines}: an
+    update-only call) or, at [None], against an array the statement declares, loads from [__mma_dp]
+    (leading dimension [ldd]) and stores back. *)
+
 val inline_ptx_d_storage : inline_ptx -> string * (string * string) option
 (** An inline-PTX arm's destination element type and its [(widen, narrow)] boundary conversions
     ([None] for fp8's f32 destination, moved directly). *)
@@ -278,6 +297,23 @@ val inline_ptx_d_boundary_lines :
     [float frag[mt][nt][4]], one m16n8 f32 accumulator tile per [(__mi, __ni)], filled from
     ([`Load]) or written back to ([`Store]) the storage at [__mma_dp] (leading dimension [ldd]),
     converted per {!inline_ptx_d_storage}. *)
+
+type fragment_scope = { title : string; lines_before : string list; lines_after : string list }
+
+val fragment_scope_lines :
+  arm ->
+  typ_of_prec:(Ops.prec -> string) ->
+  fragment:string ->
+  ldd:int ->
+  m:int ->
+  n:int ->
+  fragment_scope
+(** The scope holding an [m x n] accumulator across a serial reduction (gh-ocannl-480), as
+    [Cuda_backend]'s [mma_fragment_syntax] renders it: the block-comment title, the lines between
+    the [__mma_dp] declaration and the reduction body (the array [fragment], loaded from [__mma_dp])
+    and those after it (stored back). A wmma arm holds an array of its accumulator fragments, moved
+    whole or, with a converted destination ([wc_d_cvt]), element by element; an inline-PTX one its
+    registers ({!inline_ptx_d_boundary_lines}). *)
 
 (** {1 Capability} *)
 

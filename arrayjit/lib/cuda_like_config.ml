@@ -376,7 +376,8 @@ module Hip = struct
   (* No [bf16_accum_wide] component (gh-ocannl-1117): gh-ocannl-1051 added one by hand when
      [Bf16_auto] went wide here with the configured mode unchanged, but what a mode resolves to is
      now cache identity by derivation -- [Schedule_cache.codegen_tag] tabulates this backend's
-     [accum_prec] (which this predicate drives, as it does [mma_combo]) over every precision. *)
+     [accum_prec] (which this predicate drives, as it does [Hip_mma.element_types]) over every
+     precision. *)
 end
 
 module Make (Dialect : sig

@@ -1,0 +1,299 @@
+--- CUDA f16 x f16 -> f32 statement
+{ /* tile_mma 32x64x48 (wmma) */
+  __syncthreads();
+  nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> __mma_acc[2][4];
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      nvcuda::wmma::load_matrix_sync(__mma_acc[__mi][__ni], __mma_dp + __mi * 16 * 112 + __ni * 16, 112, nvcuda::wmma::mem_row_major);
+    }
+  }
+  for (int __ki = 0; __ki < 3; ++__ki) {
+    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> __mma_bf[4];
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      nvcuda::wmma::load_matrix_sync(__mma_bf[__ni], __mma_bp + __ni * 16 * 96 + __ki * 16, 96);
+    }
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> __mma_af;
+      nvcuda::wmma::load_matrix_sync(__mma_af, __mma_ap + __mi * 16 * 80 + __ki * 16, 80);
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        nvcuda::wmma::mma_sync(__mma_acc[__mi][__ni], __mma_af, __mma_bf[__ni], __mma_acc[__mi][__ni]);
+      }
+    }
+  }
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      nvcuda::wmma::store_matrix_sync(__mma_dp + __mi * 16 * 112 + __ni * 16, __mma_acc[__mi][__ni], 112, nvcuda::wmma::mem_row_major);
+    }
+  }
+  __syncthreads();
+--- CUDA tf32 update of a resident fragment
+{ /* tile_mma fragment update 32x64x48 (wmma-tf32) */
+  for (int __ki = 0; __ki < 6; ++__ki) {
+    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 8, nvcuda::wmma::precision::tf32, nvcuda::wmma::col_major> __mma_bf[4];
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      nvcuda::wmma::load_matrix_sync(__mma_bf[__ni], __mma_bp + __ni * 16 * 96 + __ki * 8, 96);
+      for (int __t = 0; __t < __mma_bf[__ni].num_elements; ++__t) __mma_bf[__ni].x[__t] = nvcuda::wmma::__float_to_tf32(__mma_bf[__ni].x[__t]);
+    }
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 8, nvcuda::wmma::precision::tf32, nvcuda::wmma::row_major> __mma_af;
+      nvcuda::wmma::load_matrix_sync(__mma_af, __mma_ap + __mi * 16 * 80 + __ki * 8, 80);
+      for (int __t = 0; __t < __mma_af.num_elements; ++__t) __mma_af.x[__t] = nvcuda::wmma::__float_to_tf32(__mma_af.x[__t]);
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        nvcuda::wmma::mma_sync(frag[__mi][__ni], __mma_af, __mma_bf[__ni], frag[__mi][__ni]);
+      }
+    }
+  }
+  __syncthreads();
+--- CUDA tf32 scope
+{ /* wmma fragment 32x64 across k_o */
+  __syncthreads();
+  nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 8, float> frag[2][4];
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      nvcuda::wmma::load_matrix_sync(frag[__mi][__ni], __mma_dp + __mi * 16 * 112 + __ni * 16, 112, nvcuda::wmma::mem_row_major);
+    }
+  }
+  /* wmma fragment reduction body begins */
+  <reduction body>
+  /* wmma fragment reduction body ends */
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      nvcuda::wmma::store_matrix_sync(__mma_dp + __mi * 16 * 112 + __ni * 16, frag[__mi][__ni], 112, nvcuda::wmma::mem_row_major);
+    }
+  }
+  __syncthreads();
+--- CUDA wide f16 scope
+{ /* wmma fragment 32x64 across k_o */
+  __syncthreads();
+  nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> frag[2][4];
+  { /* wmma converted d boundary: coordinates from ocannl_wmma_rc16 */
+    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> __mma_rc;
+    nvcuda::wmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, nvcuda::wmma::mem_row_major);
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        for (int __t = 0; __t < __mma_rc.num_elements; ++__t) {
+          const int __rc = (int)__mma_rc.x[__t];
+          frag[__mi][__ni].x[__t] = __half2float(__mma_dp[(__mi * 16 + (__rc >> 4)) * 112 + __ni * 16 + (__rc & 15)]);
+        }
+      }
+    }
+  }
+  /* wmma fragment reduction body begins */
+  <reduction body>
+  /* wmma fragment reduction body ends */
+  { /* wmma converted d boundary: coordinates from ocannl_wmma_rc16 */
+    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> __mma_rc;
+    nvcuda::wmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, nvcuda::wmma::mem_row_major);
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        for (int __t = 0; __t < __mma_rc.num_elements; ++__t) {
+          const int __rc = (int)__mma_rc.x[__t];
+          __mma_dp[(__mi * 16 + (__rc >> 4)) * 112 + __ni * 16 + (__rc & 15)] = __float2half(frag[__mi][__ni].x[__t]);
+        }
+      }
+    }
+  }
+  __syncthreads();
+--- CUDA uniform bf16 scope
+{ /* mma.sync register fragment 32x64 across k_o (mma-bf16) */
+  __syncthreads();
+  float frag[2][8][4];
+  { /* mma.sync register fragment d boundary: the m16n8 f32 accumulator layout */
+    unsigned __mma_lid;
+    asm("mov.u32 %0, %%laneid;" : "=r"(__mma_lid));
+    const int __mma_g = (int)(__mma_lid >> 2);
+    const int __mma_t = (int)(__mma_lid & 3);
+  #pragma unroll
+    for (int __mi = 0; __mi < 2; ++__mi) {
+  #pragma unroll
+      for (int __ni = 0; __ni < 8; ++__ni) {
+        __nv_bfloat16 *__mma_dr0 = __mma_dp + (__mi * 16 + __mma_g) * 112 + __ni * 8 + 2 * __mma_t;
+        __nv_bfloat16 *__mma_dr1 = __mma_dr0 + 8 * 112;
+        frag[__mi][__ni][0] = __bfloat162float(__mma_dr0[0]); frag[__mi][__ni][1] = __bfloat162float(__mma_dr0[1]);
+        frag[__mi][__ni][2] = __bfloat162float(__mma_dr1[0]); frag[__mi][__ni][3] = __bfloat162float(__mma_dr1[1]);
+      }
+    }
+  }
+  /* mma.sync fragment reduction body begins */
+  <reduction body>
+  /* mma.sync fragment reduction body ends */
+  { /* mma.sync register fragment d boundary: the m16n8 f32 accumulator layout */
+    unsigned __mma_lid;
+    asm("mov.u32 %0, %%laneid;" : "=r"(__mma_lid));
+    const int __mma_g = (int)(__mma_lid >> 2);
+    const int __mma_t = (int)(__mma_lid & 3);
+  #pragma unroll
+    for (int __mi = 0; __mi < 2; ++__mi) {
+  #pragma unroll
+      for (int __ni = 0; __ni < 8; ++__ni) {
+        __nv_bfloat16 *__mma_dr0 = __mma_dp + (__mi * 16 + __mma_g) * 112 + __ni * 8 + 2 * __mma_t;
+        __nv_bfloat16 *__mma_dr1 = __mma_dr0 + 8 * 112;
+        __mma_dr0[0] = __float2bfloat16(frag[__mi][__ni][0]); __mma_dr0[1] = __float2bfloat16(frag[__mi][__ni][1]);
+        __mma_dr1[0] = __float2bfloat16(frag[__mi][__ni][2]); __mma_dr1[1] = __float2bfloat16(frag[__mi][__ni][3]);
+      }
+    }
+  }
+  __syncthreads();
+--- CUDA fp8 scope
+{ /* mma.sync register fragment 32x64 across k_o (mma-fp8) */
+  __syncthreads();
+  float frag[2][8][4];
+  { /* mma.sync register fragment d boundary: the m16n8 f32 accumulator layout */
+    unsigned __mma_lid;
+    asm("mov.u32 %0, %%laneid;" : "=r"(__mma_lid));
+    const int __mma_g = (int)(__mma_lid >> 2);
+    const int __mma_t = (int)(__mma_lid & 3);
+  #pragma unroll
+    for (int __mi = 0; __mi < 2; ++__mi) {
+  #pragma unroll
+      for (int __ni = 0; __ni < 8; ++__ni) {
+        float *__mma_dr0 = __mma_dp + (__mi * 16 + __mma_g) * 112 + __ni * 8 + 2 * __mma_t;
+        float *__mma_dr1 = __mma_dr0 + 8 * 112;
+        frag[__mi][__ni][0] = __mma_dr0[0]; frag[__mi][__ni][1] = __mma_dr0[1];
+        frag[__mi][__ni][2] = __mma_dr1[0]; frag[__mi][__ni][3] = __mma_dr1[1];
+      }
+    }
+  }
+  /* mma.sync fragment reduction body begins */
+  <reduction body>
+  /* mma.sync fragment reduction body ends */
+  { /* mma.sync register fragment d boundary: the m16n8 f32 accumulator layout */
+    unsigned __mma_lid;
+    asm("mov.u32 %0, %%laneid;" : "=r"(__mma_lid));
+    const int __mma_g = (int)(__mma_lid >> 2);
+    const int __mma_t = (int)(__mma_lid & 3);
+  #pragma unroll
+    for (int __mi = 0; __mi < 2; ++__mi) {
+  #pragma unroll
+      for (int __ni = 0; __ni < 8; ++__ni) {
+        float *__mma_dr0 = __mma_dp + (__mi * 16 + __mma_g) * 112 + __ni * 8 + 2 * __mma_t;
+        float *__mma_dr1 = __mma_dr0 + 8 * 112;
+        __mma_dr0[0] = frag[__mi][__ni][0]; __mma_dr0[1] = frag[__mi][__ni][1];
+        __mma_dr1[0] = frag[__mi][__ni][2]; __mma_dr1[1] = frag[__mi][__ni][3];
+      }
+    }
+  }
+  __syncthreads();
+the two HIP shapes shown below are arms: f16 x f16 -> f32, and uniform f16 held at f32: true
+--- HIP f16 x f16 -> f32 statement
+{ /* tile_mma 32x64x48 (rocwmma) */
+  __syncthreads();
+  rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> __mma_acc[2][4];
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::load_matrix_sync(__mma_acc[__mi][__ni], __mma_dp + __mi * 16 * 112 + __ni * 16, 112, rocwmma::mem_row_major);
+    }
+  }
+  for (int __ki = 0; __ki < 3; ++__ki) {
+    rocwmma::fragment<rocwmma::matrix_b, 16, 16, 16, rocwmma::float16_t, rocwmma::col_major> __mma_bf[4];
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::load_matrix_sync(__mma_bf[__ni], __mma_bp + __ni * 16 * 96 + __ki * 16, 96);
+    }
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      rocwmma::fragment<rocwmma::matrix_a, 16, 16, 16, rocwmma::float16_t, rocwmma::row_major> __mma_af;
+      rocwmma::load_matrix_sync(__mma_af, __mma_ap + __mi * 16 * 80 + __ki * 16, 80);
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        rocwmma::mma_sync(__mma_acc[__mi][__ni], __mma_af, __mma_bf[__ni], __mma_acc[__mi][__ni]);
+      }
+    }
+  }
+  for (int __mi = 0; __mi < 2; ++__mi) {
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::store_matrix_sync(__mma_dp + __mi * 16 * 112 + __ni * 16, __mma_acc[__mi][__ni], 112, rocwmma::mem_row_major);
+    }
+  }
+  __syncthreads();
+--- HIP wide f16 statement
+{ /* tile_mma 32x64x48 (rocwmma) */
+  __syncthreads();
+  rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> __mma_acc[2][4];
+  { /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */
+    rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> __mma_rc;
+    rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        for (int __ei = 0; __ei < (int)__mma_rc.num_elements; ++__ei) {
+          const int __rc = (int)__mma_rc.x[__ei];
+          __mma_acc[__mi][__ni].x[__ei] = (float)__mma_dp[(__mi * 16 + (__rc >> 4)) * 112 + __ni * 16 + (__rc & 15)];
+        }
+      }
+    }
+  }
+  for (int __ki = 0; __ki < 3; ++__ki) {
+    rocwmma::fragment<rocwmma::matrix_b, 16, 16, 16, rocwmma::float16_t, rocwmma::col_major> __mma_bf[4];
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::load_matrix_sync(__mma_bf[__ni], __mma_bp + __ni * 16 * 96 + __ki * 16, 96);
+    }
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      rocwmma::fragment<rocwmma::matrix_a, 16, 16, 16, rocwmma::float16_t, rocwmma::row_major> __mma_af;
+      rocwmma::load_matrix_sync(__mma_af, __mma_ap + __mi * 16 * 80 + __ki * 16, 80);
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        rocwmma::mma_sync(__mma_acc[__mi][__ni], __mma_af, __mma_bf[__ni], __mma_acc[__mi][__ni]);
+      }
+    }
+  }
+  { /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */
+    rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> __mma_rc;
+    rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        for (int __ei = 0; __ei < (int)__mma_rc.num_elements; ++__ei) {
+          const int __rc = (int)__mma_rc.x[__ei];
+          __mma_dp[(__mi * 16 + (__rc >> 4)) * 112 + __ni * 16 + (__rc & 15)] = (rocwmma::float16_t)__mma_acc[__mi][__ni].x[__ei];
+        }
+      }
+    }
+  }
+  __syncthreads();
+--- HIP update of a resident fragment
+{ /* tile_mma fragment update 32x64x48 (rocwmma) */
+  for (int __ki = 0; __ki < 3; ++__ki) {
+    rocwmma::fragment<rocwmma::matrix_b, 16, 16, 16, rocwmma::float16_t, rocwmma::col_major> __mma_bf[4];
+    for (int __ni = 0; __ni < 4; ++__ni) {
+      rocwmma::load_matrix_sync(__mma_bf[__ni], __mma_bp + __ni * 16 * 96 + __ki * 16, 96);
+    }
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      rocwmma::fragment<rocwmma::matrix_a, 16, 16, 16, rocwmma::float16_t, rocwmma::row_major> __mma_af;
+      rocwmma::load_matrix_sync(__mma_af, __mma_ap + __mi * 16 * 80 + __ki * 16, 80);
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        rocwmma::mma_sync(frag[__mi][__ni], __mma_af, __mma_bf[__ni], frag[__mi][__ni]);
+      }
+    }
+  }
+  __syncthreads();
+--- HIP wide f16 scope
+{ /* rocwmma fragment 32x64 across k_o */
+  __syncthreads();
+  rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> frag[2][4];
+  { /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */
+    rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> __mma_rc;
+    rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        for (int __ei = 0; __ei < (int)__mma_rc.num_elements; ++__ei) {
+          const int __rc = (int)__mma_rc.x[__ei];
+          frag[__mi][__ni].x[__ei] = (float)__mma_dp[(__mi * 16 + (__rc >> 4)) * 112 + __ni * 16 + (__rc & 15)];
+        }
+      }
+    }
+  }
+  /* rocwmma fragment reduction body begins */
+  <reduction body>
+  /* rocwmma fragment reduction body ends */
+  { /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */
+    rocwmma::fragment<rocwmma::accumulator, 16, 16, 16, float> __mma_rc;
+    rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);
+    for (int __mi = 0; __mi < 2; ++__mi) {
+      for (int __ni = 0; __ni < 4; ++__ni) {
+        for (int __ei = 0; __ei < (int)__mma_rc.num_elements; ++__ei) {
+          const int __rc = (int)__mma_rc.x[__ei];
+          __mma_dp[(__mi * 16 + (__rc >> 4)) * 112 + __ni * 16 + (__rc & 15)] = (rocwmma::float16_t)frag[__mi][__ni].x[__ei];
+        }
+      }
+    }
+  }
+  __syncthreads();
+every CUDA arm's scope loads d after a barrier, stores it back and ends on a barrier: true
+every CUDA wmma arm's update against a resident fragment touches no d storage: true
+every HIP arm's scope loads d after a barrier, stores it back and ends on a barrier: true
+every HIP arm's update against a resident fragment touches no d storage: true

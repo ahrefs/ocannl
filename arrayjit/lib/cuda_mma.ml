@@ -275,6 +275,97 @@ let wmma_k_loop_lines kind ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k =
       "}";
     ]
 
+(* Bracketing barriers: sibling statements (the zeroing of [d], cooperative staging) execute
+   lane-partitioned, so the fragment loads must observe the other lanes' writes, and later
+   statements the stores. *)
+let barrier = "__syncthreads();"
+
+let wmma_acc_frag kind ~typ_of_prec =
+  wmma_frag_typ kind "accumulator" (typ_of_prec (wmma_info kind).wc_acc_prec) None
+
+(* Where the arm's accumulator is the destination's storage type, wmma's own load and store per
+   block. A destination of another storage type (gh-ocannl-925, [wc_d_cvt]) crosses the boundary
+   element by element: [`Load] fills [acc][__mi][__ni] from the [mt] x [nt] 16x16 tiles of
+   [__mma_dp] widened, [`Store] writes them back narrowed.
+
+   NOT the HIP/Metal element copy through a same-shaped fragment of the destination type. That copy
+   assumes the [float] and [__half] accumulator fragments place element [x[i]] at the same matrix
+   coordinate, and for [nvcuda::wmma] nothing says so: the CUDA programming guide calls the mapping
+   of matrix elements to fragment storage unspecified and subject to change across architectures,
+   and the PTX ISA leaves the [wmma] fragment layouts opaque too. An element copy that happens to
+   validate on one device is evidence about that device's compiler only. So the coordinates are read
+   from the ACCUMULATOR FRAGMENT TYPE ITSELF: each lane [load_matrix_sync]s the row-major table
+   [ocannl_wmma_rc16] (entry [16 * row + col] holds that very number, exact in f32) into a fragment
+   of exactly [acc]'s type, after which [x[i]] of that fragment names the (row, col) that [x[i]] of
+   every fragment of that type holds. What this relies on is only [load_matrix_sync]'s documented
+   contract (element (row, col) of the described matrix lands at the fragment position representing
+   (row, col)) plus the fact that the position is a property of the type and lane, not of the data
+   or of the call — which [mma_sync] itself requires, being one instruction sequence however its
+   operands were loaded. If an element were held by several lanes, [`Store] would have each write
+   the same value to the same cell. The table costs one extra cached fragment load per boundary,
+   twice per fragment scope. *)
+let wmma_d_boundary_lines kind ~typ_of_prec ~dir ~acc ~ldd ~mt ~nt =
+  match (wmma_info kind).wc_d_cvt with
+  | Some (widen, narrow) ->
+      let cell =
+        Printf.sprintf "__mma_dp[(__mi * 16 + (__rc >> 4)) * %d + __ni * 16 + (__rc & 15)]" ldd
+      in
+      let elt = Printf.sprintf "%s[__mi][__ni].x[__t]" acc in
+      [
+        "{ /* wmma converted d boundary: coordinates from ocannl_wmma_rc16 */";
+        Printf.sprintf "  %s __mma_rc;" (wmma_acc_frag kind ~typ_of_prec);
+        "  nvcuda::wmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, \
+         nvcuda::wmma::mem_row_major);";
+        Printf.sprintf "  for (int __mi = 0; __mi < %d; ++__mi) {" mt;
+        Printf.sprintf "    for (int __ni = 0; __ni < %d; ++__ni) {" nt;
+        "      for (int __t = 0; __t < __mma_rc.num_elements; ++__t) {";
+        "        const int __rc = (int)__mma_rc.x[__t];";
+        (match dir with
+        | `Load -> Printf.sprintf "        %s = %s(%s);" elt widen cell
+        | `Store -> Printf.sprintf "        %s = %s(%s);" cell narrow elt);
+        "      }";
+        "    }";
+        "  }";
+        "}";
+      ]
+  | None ->
+      let tm, tn, _ = arm_tile (Wmma kind) in
+      let blk = acc ^ "[__mi][__ni]" in
+      let ptr = Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" tm ldd tn in
+      [
+        Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
+        Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
+        (match dir with
+        | `Load ->
+            Printf.sprintf
+              "    nvcuda::wmma::load_matrix_sync(%s, %s, %d, nvcuda::wmma::mem_row_major);" blk ptr
+              ldd
+        | `Store ->
+            Printf.sprintf
+              "    nvcuda::wmma::store_matrix_sync(%s, %s, %d, nvcuda::wmma::mem_row_major);" ptr
+              blk ldd);
+        "  }";
+        "}";
+      ]
+
+let wmma_statement_lines kind ~typ_of_prec ~resident ~ta ~tb ~lda ~ldb ~ldd ~m ~n ~k =
+  let marker = arm_marker (Wmma kind) in
+  let k_loop ~acc = wmma_k_loop_lines kind ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k in
+  match resident with
+  | Some fragment ->
+      (* No load or store of [d] (gh-ocannl-480). The trailing barrier releases the staged shared
+         tiles for the next serial iteration's cooperative loads. *)
+      ( Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d (%s) */" m n k marker,
+        k_loop ~acc:fragment @ [ barrier ] )
+  | None ->
+      let tm, tn, _ = arm_tile (Wmma kind) in
+      let mt = m / tm and nt = n / tn in
+      let acc = "__mma_acc" in
+      let boundary dir = wmma_d_boundary_lines kind ~typ_of_prec ~dir ~acc ~ldd ~mt ~nt in
+      ( Printf.sprintf "{ /* tile_mma %dx%dx%d (%s) */" m n k marker,
+        [ barrier; Printf.sprintf "%s %s[%d][%d];" (wmma_acc_frag kind ~typ_of_prec) acc mt nt ]
+        @ boundary `Load @ k_loop ~acc @ boundary `Store @ [ barrier ] )
+
 type m16n8k16_spelling = {
   ms_elt_typ : string;
   ms_as_ushort : string;
@@ -459,6 +550,34 @@ let inline_ptx_d_boundary_lines inline ~dir ~frag ~ldd ~mt ~nt =
       (mma16_d_rows ~elt_typ ~ldd @ mma16_d_moves ~dir ~reg ~declare:false ~d_cvt)
       ~f:(fun line -> "      " ^ line)
   @ [ "    }"; "  }"; "}" ]
+
+type fragment_scope = { title : string; lines_before : string list; lines_after : string list }
+
+let fragment_scope_lines arm ~typ_of_prec ~fragment ~ldd ~m ~n =
+  let tm, tn, _ = arm_tile arm in
+  let mt = m / tm and nt = n / tn in
+  let title, api, decl, boundary =
+    match arm with
+    | Inline_ptx inline ->
+        ( Printf.sprintf "{ /* mma.sync register fragment %dx%d across k_o (%s) */" m n
+            (arm_marker arm),
+          "mma.sync",
+          Printf.sprintf "float %s[%d][%d][4];" fragment mt nt,
+          fun dir -> inline_ptx_d_boundary_lines inline ~dir ~frag:fragment ~ldd ~mt ~nt )
+    | Wmma kind ->
+        ( Printf.sprintf "{ /* wmma fragment %dx%d across k_o */" m n,
+          "wmma",
+          Printf.sprintf "%s %s[%d][%d];" (wmma_acc_frag kind ~typ_of_prec) fragment mt nt,
+          fun dir -> wmma_d_boundary_lines kind ~typ_of_prec ~dir ~acc:fragment ~ldd ~mt ~nt )
+  in
+  {
+    title;
+    lines_before =
+      [ barrier; decl ] @ boundary `Load
+      @ [ Printf.sprintf "/* %s fragment reduction body begins */" api ];
+    lines_after =
+      (Printf.sprintf "/* %s fragment reduction body ends */" api :: boundary `Store) @ [ barrier ];
+  }
 
 (* Element offset in a [Swizzle_b128] tile: XOR the column's 16-byte-unit index with the low row
    bits, preserving the within-unit remainder. Both [ldmatrix] addresses and fp8 byte gathers use

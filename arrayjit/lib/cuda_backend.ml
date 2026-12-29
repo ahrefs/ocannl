@@ -795,48 +795,8 @@ end = struct
     let mma_arm ~a_prec ~b_prec ~d_prec ~scope =
       Cuda_mma.mma_arm ~cc:(min_compute_capability ()) ~a_prec ~b_prec ~d_prec ~scope
 
-    (* The converted [d] boundary of a wmma accumulator-fragment array whose element type is not the
-       destination's storage type (gh-ocannl-925, [wc_d_cvt]): [`Load] fills [frag][__mi][__ni] from
-       the [mt] x [nt] 16x16 tiles of [__mma_dp] widened, [`Store] writes them back narrowed.
-
-       NOT the HIP/Metal element copy through a same-shaped fragment of the destination type. That
-       copy assumes the [float] and [__half] accumulator fragments place element [x[i]] at the same
-       matrix coordinate, and for [nvcuda::wmma] nothing says so: the CUDA programming guide calls
-       the mapping of matrix elements to fragment storage unspecified and subject to change across
-       architectures, and the PTX ISA leaves the [wmma] fragment layouts opaque too. An element copy
-       that happens to validate on one device is evidence about that device's compiler only. So the
-       coordinates are read from the ACCUMULATOR FRAGMENT TYPE ITSELF: each lane [load_matrix_sync]s
-       the row-major table [ocannl_wmma_rc16] (entry [16 * row + col] holds that very number, exact
-       in f32) into a fragment of exactly [frag]'s type, after which [x[i]] of that fragment names
-       the (row, col) that [x[i]] of every fragment of that type holds. What this relies on is only
-       [load_matrix_sync]'s documented contract (element (row, col) of the described matrix lands at
-       the fragment position representing (row, col)) plus the fact that the position is a property
-       of the type and lane, not of the data or of the call — which [mma_sync] itself requires,
-       being one instruction sequence however its operands were loaded. If an element were held by
-       several lanes, [`Store] would have each write the same value to the same cell. The table
-       costs one extra cached fragment load per boundary, twice per fragment scope. *)
-    let wmma_d_boundary_lines ~dir ~acc_frag ~frag ~widen ~narrow ~ldd ~mt ~nt =
-      let cell =
-        Printf.sprintf "__mma_dp[(__mi * 16 + (__rc >> 4)) * %d + __ni * 16 + (__rc & 15)]" ldd
-      in
-      let elt = Printf.sprintf "%s[__mi][__ni].x[__t]" frag in
-      [
-        "{ /* wmma converted d boundary: coordinates from ocannl_wmma_rc16 */";
-        Printf.sprintf "  %s __mma_rc;" acc_frag;
-        "  nvcuda::wmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, \
-         nvcuda::wmma::mem_row_major);";
-        Printf.sprintf "  for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-        Printf.sprintf "    for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-        "      for (int __t = 0; __t < __mma_rc.num_elements; ++__t) {";
-        "        const int __rc = (int)__mma_rc.x[__t];";
-        (match dir with
-        | `Load -> Printf.sprintf "        %s = %s(%s);" elt widen cell
-        | `Store -> Printf.sprintf "        %s = %s(%s);" cell narrow elt);
-        "      }";
-        "    }";
-        "  }";
-        "}";
-      ]
+    let mma_ptr_decl name typ ptr =
+      PPrint.(string (Printf.sprintf "%s *%s = " typ name) ^^ ptr ^^ semi)
 
     (* Operand predicates shared by [mma_syntax] and [mma_fragment_syntax], so a fragment scope
        accepts exactly the operands its nested update-only calls do. *)
@@ -940,155 +900,84 @@ end = struct
                 | `Fragment _ -> Backend_intf.Mma_fragment_scope
                 | `Device | `Shared | `Thread -> Backend_intf.Mma_per_statement)
           in
-          let loadable = mma_loadable and plain = mma_plain in
-          let a_swz = mma_ldm (a_space, a_layout) and b_swz = mma_ldm (b_space, b_layout) in
-          (* gh-ocannl-1063: an update-only call against the register fragment array the inline-PTX
-             arms' [mma_fragment_syntax] scope declared. *)
           let resident =
-            match (arm, d_space) with
-            | Some (Cuda_mma.Inline_ptx _), `Fragment frag -> Some frag
-            | _, (`Fragment _ | `Device | `Shared | `Thread) -> None
+            match d_space with `Fragment frag -> Some frag | `Device | `Shared | `Thread -> None
+          in
+          let statement ~operand_decl (title, body_lines) =
+            let open PPrint in
+            Some
+              (fun ~a_ptr ~b_ptr ->
+                let d_decl =
+                  match resident with
+                  | Some _ -> empty
+                  | None -> mma_ptr_decl "__mma_dp" (typ_of_prec d_prec) d_ptr ^^ hardline
+                in
+                let body =
+                  d_decl
+                  ^^ operand_decl "__mma_ap" a_prec a_ptr
+                  ^^ hardline
+                  ^^ operand_decl "__mma_bp" b_prec b_ptr
+                  ^^ hardline
+                  ^^ separate_map hardline string body_lines
+                in
+                group (string title ^^ nest 2 (hardline ^^ body) ^^ hardline ^^ rbrace))
           in
           match arm with
           | None -> None
           | Some (Cuda_mma.Inline_ptx inline) ->
               if
-                plain d_layout
-                && (loadable d_space || Option.is_some resident)
+                mma_plain d_layout
+                && (mma_loadable d_space || Option.is_some resident)
                 && mma16_operands_ok inline ~m ~n ~k ~a:(a_space, a_layout) ~b:(b_space, b_layout)
               then
-                (* The loops are [Cuda_mma.inline_ptx_statement_lines] (gh-ocannl-1511), where the
-                   per-lane fragment layouts, the [ldmatrix] entry points and the update-only form
-                   against a [resident] register fragment are documented. *)
-                let open PPrint in
-                let title, body_lines =
-                  Cuda_mma.inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda
-                    ~ldb ~ldd ~a_swz ~b_swz ~m ~n ~k
-                in
-                let elt_typ, _ = Cuda_mma.inline_ptx_d_storage inline in
-                let ptr_decl name typ ptr =
-                  string (Printf.sprintf "%s *%s = " typ name) ^^ ptr ^^ semi
-                in
                 (* fp8 reads its operands as bytes; the 16-bit arms at their element type. *)
-                let operand_decl name ptr =
+                let operand_decl name prec ptr =
                   match inline with
                   | Cuda_mma.Fp8_m16n8k32 ->
-                      string
-                        (Printf.sprintf "const unsigned char *%s = (const unsigned char *)(" name)
-                      ^^ ptr ^^ string ");"
+                      PPrint.(
+                        string
+                          (Printf.sprintf "const unsigned char *%s = (const unsigned char *)(" name)
+                        ^^ ptr ^^ string ");")
                   | Cuda_mma.M16n8k16 _ | Cuda_mma.M16n8k8_f16 ->
-                      ptr_decl name ("const " ^ elt_typ) ptr
+                      mma_ptr_decl name ("const " ^ typ_of_prec prec) ptr
                 in
-                let body ~a_ptr ~b_ptr =
-                  (match resident with
-                    | Some _ -> empty
-                    | None -> ptr_decl "__mma_dp" elt_typ d_ptr ^^ hardline)
-                  ^^ operand_decl "__mma_ap" a_ptr ^^ hardline ^^ operand_decl "__mma_bp" b_ptr
-                  ^^ hardline
-                  ^^ separate_map hardline string body_lines
-                in
-                Some
-                  (fun ~a_ptr ~b_ptr ->
-                    group
-                      (string title ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr) ^^ hardline ^^ rbrace))
+                statement ~operand_decl
+                  (Cuda_mma.inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda
+                     ~ldb ~ldd
+                     ~a_swz:(mma_ldm (a_space, a_layout))
+                     ~b_swz:(mma_ldm (b_space, b_layout))
+                     ~m ~n ~k)
               else None
-          | Some (Cuda_mma.Wmma kind as arm) -> (
+          | Some (Cuda_mma.Wmma kind) ->
               (* wmma fragments are opaque: [load_matrix_sync] assumes row-major (or column-major)
                  pointer+stride storage and there is no supported way to feed one from [ldmatrix]
                  destination registers. So the whole template path declines swizzled operands
                  (gh-ocannl-481 item 3, D2) — the caller then reaches for the scalar fallback. That
                  and the arm's extent, stride, space and floor conditions are
-                 [Cuda_mma.wmma_accepts], which [mma_fragment_syntax] decides by too. *)
+                 [Cuda_mma.wmma_accepts], which [mma_fragment_syntax] decides by too.
+
+                 A converted destination (gh-ocannl-925) renders only against a fragment array: the
+                 per-statement scope never resolves to such an arm (the wide-f16 statement is an
+                 inline-PTX arm's, m16n8k16 or m16n8k8), so that test only keeps a self-contained
+                 rendering from ever being minted for one. *)
               let accepts d =
                 mma_wmma_accepts kind ~m ~n ~k ~d ~a:(lda, a_space, a_layout)
                   ~b:(ldb, b_space, b_layout)
               in
-              let { Cuda_mma.wc_acc_prec = acc_prec; wc_d_cvt = d_cvt; _ } =
-                Cuda_mma.wmma_info kind
+              let accepted =
+                match d_space with
+                | `Fragment _ -> accepts (`Resident d_layout)
+                | (`Device | `Shared | `Thread) as d_space ->
+                    Option.is_none (Cuda_mma.wmma_info kind).wc_d_cvt
+                    && accepts (`Addressed (ldd, (d_space, d_layout)))
               in
-              let wc_tm, wc_tn, _ = Cuda_mma.arm_tile arm in
-              let marker = Cuda_mma.arm_marker arm in
-              let open PPrint in
-              let mt = m / wc_tm and nt = n / wc_tn in
-              let frag = Cuda_mma.wmma_frag_typ kind in
-              let ptr_decl name typ ptr =
-                string (Printf.sprintf "%s *%s = " typ name) ^^ ptr ^^ semi
-              in
-              let barrier = "__syncthreads();" in
-              let k_loop_lines ~acc =
-                Cuda_mma.wmma_k_loop_lines kind ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k
-              in
-              match d_space with
-              | `Fragment fragment when accepts (`Resident d_layout) ->
-                  (* Update-only steps against the accumulator-fragment array [fragment] declared by
-                     the enclosing [mma_fragment_syntax] scope (gh-ocannl-480): no per-statement
-                     load/store of [d]. The trailing barrier releases the staged shared tiles for
-                     the next serial iteration's cooperative loads. *)
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_ap" ("const " ^ typ_of_prec a_prec) a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ typ_of_prec b_prec) b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string (k_loop_lines ~acc:fragment @ [ barrier ])
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string
-                           (Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d (%s) */" m n k
-                              marker)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              (* A converted destination (gh-ocannl-925) renders only against the fragment array
-                 above: the per-statement scope never resolves to such an arm (the wide-f16
-                 statement is an inline-PTX arm's, m16n8k16 or m16n8k8), so the guard only keeps a
-                 self-contained rendering from ever being minted for one. *)
-              | (`Device | `Shared | `Thread) as d_space
-                when Option.is_none d_cvt && accepts (`Addressed (ldd, (d_space, d_layout))) ->
-                  let body_lines =
-                    [
-                      barrier;
-                      Printf.sprintf "%s __mma_acc[%d][%d];"
-                        (frag "accumulator" (typ_of_prec acc_prec) None)
-                        mt nt;
-                      Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-                      Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-                      Printf.sprintf
-                        "    nvcuda::wmma::load_matrix_sync(__mma_acc[__mi][__ni], __mma_dp + __mi \
-                         * %d * %d + __ni * %d, %d, nvcuda::wmma::mem_row_major);"
-                        wc_tm ldd wc_tn ldd;
-                      "  }";
-                      "}";
-                    ]
-                    @ k_loop_lines ~acc:"__mma_acc"
-                    @ [
-                        Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-                        Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-                        Printf.sprintf
-                          "    nvcuda::wmma::store_matrix_sync(__mma_dp + __mi * %d * %d + __ni * \
-                           %d, __mma_acc[__mi][__ni], %d, nvcuda::wmma::mem_row_major);"
-                          wc_tm ldd wc_tn ldd;
-                        "  }";
-                        "}";
-                        barrier;
-                      ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_dp" (typ_of_prec d_prec) d_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_ap" ("const " ^ typ_of_prec a_prec) a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ typ_of_prec b_prec) b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string body_lines
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string (Printf.sprintf "{ /* tile_mma %dx%dx%d (%s) */" m n k marker)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None))
+              if accepted then
+                statement
+                  ~operand_decl:(fun name prec ptr ->
+                    mma_ptr_decl name ("const " ^ typ_of_prec prec) ptr)
+                  (Cuda_mma.wmma_statement_lines kind ~typ_of_prec ~resident ~ta ~tb ~lda ~ldb ~ldd
+                     ~m ~n ~k)
+              else None)
 
     (* Cross-[k_o] accumulator residency (gh-ocannl-480), following the Metal emission: the marked
        local tile becomes a wmma accumulator-fragment array declared once, loaded from the backing
@@ -1119,104 +1008,38 @@ end = struct
           ~b:(ldb, b_space, b_layout)
           ~body
         ->
-          let loadable = mma_loadable and plain = mma_plain in
-          let barrier = "__syncthreads();" in
-          let d_decl =
-            PPrint.(string (Printf.sprintf "%s *__mma_dp = " (typ_of_prec d_prec)) ^^ d_ptr ^^ semi)
-          in
-          (* Bracketing barriers: sibling statements (the zeroing of [d], cooperative staging)
-             execute lane-partitioned, so the fragment loads must observe the other lanes' writes,
-             and later statements the stores. *)
-          let scope_doc ~title ~lines_before ~lines_after =
-            let open PPrint in
-            group
-              (string title
-              ^^ nest 2
-                   (hardline ^^ d_decl ^^ hardline
-                   ^^ separate_map hardline string lines_before
-                   ^^ hardline ^^ body () ^^ hardline
-                   ^^ separate_map hardline string lines_after)
-              ^^ hardline ^^ rbrace)
-          in
-          match
+          let arm =
             Cuda_mma.resolve_arm ~cc:(min_compute_capability ()) ~a_prec ~b_prec ~d_prec
               ~scope:Backend_intf.Mma_fragment_scope
-          with
-          | Some (Cuda_mma.Inline_ptx inline as arm)
-            when plain d_layout && loadable d_space
-                 && mma16_operands_ok inline ~m ~n ~k ~a:(a_space, a_layout) ~b:(b_space, b_layout)
-            ->
-              let marker = Cuda_mma.arm_marker arm in
-              let mt = m / 16 and nt = n / 8 in
-              let boundary dir =
-                Cuda_mma.inline_ptx_d_boundary_lines inline ~dir ~frag:fragment ~ldd ~mt ~nt
+          in
+          let accepted =
+            match (arm, d_space) with
+            | None, _ | _, `Fragment _ -> false
+            | Some (Cuda_mma.Inline_ptx inline), (`Device | `Shared | `Thread) ->
+                mma_plain d_layout && mma_loadable d_space
+                && mma16_operands_ok inline ~m ~n ~k ~a:(a_space, a_layout) ~b:(b_space, b_layout)
+            | Some (Cuda_mma.Wmma kind), ((`Device | `Shared | `Thread) as d_space) ->
+                mma_wmma_accepts kind ~m ~n ~k
+                  ~d:(`Addressed (ldd, (d_space, d_layout)))
+                  ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout)
+          in
+          match arm with
+          | Some arm when accepted ->
+              let { Cuda_mma.title; lines_before; lines_after } =
+                Cuda_mma.fragment_scope_lines arm ~typ_of_prec ~fragment ~ldd ~m ~n
               in
+              let open PPrint in
               Some
-                (scope_doc
-                   ~title:
-                     (Printf.sprintf "{ /* mma.sync register fragment %dx%d across k_o (%s) */" m n
-                        marker)
-                   ~lines_before:
-                     ([ barrier; Printf.sprintf "float %s[%d][%d][4];" fragment mt nt ]
-                     @ boundary `Load
-                     @ [ "/* mma.sync fragment reduction body begins */" ])
-                   ~lines_after:
-                     (("/* mma.sync fragment reduction body ends */" :: boundary `Store)
-                     @ [ barrier ]))
-          | Some (Cuda_mma.Wmma kind as arm)
-            when match d_space with
-                 | `Fragment _ -> false
-                 | (`Device | `Shared | `Thread) as d_space ->
-                     mma_wmma_accepts kind ~m ~n ~k
-                       ~d:(`Addressed (ldd, (d_space, d_layout)))
-                       ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout) ->
-              let { Cuda_mma.wc_acc_prec = acc_prec; wc_d_cvt = d_cvt; _ } =
-                Cuda_mma.wmma_info kind
-              in
-              let wc_tm, wc_tn, wc_tk = Cuda_mma.arm_tile arm in
-              let mt = m / wc_tm and nt = n / wc_tn in
-              let acc_frag =
-                Printf.sprintf "nvcuda::wmma::fragment<nvcuda::wmma::accumulator, %d, %d, %d, %s>"
-                  wc_tm wc_tn wc_tk (typ_of_prec acc_prec)
-              in
-              (* The [d] boundary: the fragment array's own loads and stores, or — for a destination
-                 whose storage type is not the accumulator's (gh-ocannl-925) — the element-wise
-                 conversion through the layout-independent coordinate table. *)
-              let boundary dir =
-                match d_cvt with
-                | Some (widen, narrow) ->
-                    wmma_d_boundary_lines ~dir ~acc_frag ~frag:fragment ~widen ~narrow ~ldd ~mt ~nt
-                | None ->
-                    [
-                      Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-                      Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-                      (match dir with
-                      | `Load ->
-                          Printf.sprintf
-                            "    nvcuda::wmma::load_matrix_sync(%s[__mi][__ni], __mma_dp + __mi * \
-                             %d * %d + __ni * %d, %d, nvcuda::wmma::mem_row_major);"
-                            fragment wc_tm ldd wc_tn ldd
-                      | `Store ->
-                          Printf.sprintf
-                            "    nvcuda::wmma::store_matrix_sync(__mma_dp + __mi * %d * %d + __ni \
-                             * %d, %s[__mi][__ni], %d, nvcuda::wmma::mem_row_major);"
-                            wc_tm ldd wc_tn fragment ldd);
-                      "  }";
-                      "}";
-                    ]
-              in
-              let lines_before =
-                [ barrier; Printf.sprintf "%s %s[%d][%d];" acc_frag fragment mt nt ]
-                @ boundary `Load
-                @ [ "/* wmma fragment reduction body begins */" ]
-              in
-              let lines_after =
-                ("/* wmma fragment reduction body ends */" :: boundary `Store) @ [ barrier ]
-              in
-              Some
-                (scope_doc
-                   ~title:(Printf.sprintf "{ /* wmma fragment %dx%d across k_o */" m n)
-                   ~lines_before ~lines_after)
+                (group
+                   (string title
+                   ^^ nest 2
+                        (hardline
+                        ^^ mma_ptr_decl "__mma_dp" (typ_of_prec d_prec) d_ptr
+                        ^^ hardline
+                        ^^ separate_map hardline string lines_before
+                        ^^ hardline ^^ body () ^^ hardline
+                        ^^ separate_map hardline string lines_after)
+                   ^^ hardline ^^ rbrace))
           | _ -> None)
   end
 

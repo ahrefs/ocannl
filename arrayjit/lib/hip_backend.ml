@@ -1355,7 +1355,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        f32 residency, one narrowing per nest, governed by the same [narrow_compute_f32] knob.
 
        Under [Numerics.Fp16_wide] (gh-ocannl-680) f16 accumulators reside in f32 here too, and the
-       mma legs follow — not by being withheld, but by swapping arms: [mma_combo] renders the
+       mma legs follow — not by being withheld, but by swapping arms: [Hip_mma] renders the
        uniform-f16 combination against a [float] accumulator fragment, converting at the [d]
        boundary (gh-ocannl-789), so width stays schedule-uniform WITH the tensor unit rather than
        against it, and [mma_f16_wide_acc_scopes] advertises both emission scopes.
@@ -1382,23 +1382,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
        and for d) are device-free in [Hip_mma], beside the descriptor they must correspond to
        (gh-ocannl-1246). *)
 
-    (* rocWMMA's element type for a precision. It need not be textually identical to the node's own
-       C type ([__half] / [__hip_bfloat16]), so the operand pointers are [reinterpret_cast] to it at
-       each call site. *)
-    let rocwmma_elt = function
-      | Ops.Single_prec _ -> "float"
-      | Ops.Half_prec _ -> "rocwmma::float16_t"
-      | Ops.Bfloat16_prec _ -> "rocwmma::bfloat16_t"
-      | prec -> invalid_arg ("Hip_backend.rocwmma_elt: " ^ Ops.prec_string prec)
-
-    (* (a/b fragment element type, accumulator fragment element type, [d] STORAGE element type) of
-       [Hip_mma.mma_accumulator]'s arm. Whether a call renders at all is [rocwmma_accepts]'. *)
-    let mma_combo ~a_prec ~b_prec ~d_prec =
-      Option.map (Hip_mma.mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun (acc_prec, _, _) ->
-          (rocwmma_elt a_prec, rocwmma_elt acc_prec, rocwmma_elt d_prec))
-
-    (* The one acceptance predicate of the three rocWMMA sites below ([Hip_mma.accepts],
-       gh-ocannl-1456), behind the device gate. A [`Fragment] operand is never an addressed one. *)
+    (* The one acceptance predicate of both rocWMMA hooks below ([Hip_mma.accepts], gh-ocannl-1456),
+       behind the device gate. A [`Fragment] operand is never an addressed one. *)
     let rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k ~d ~a:(lda, a_space, a_layout)
         ~b:(ldb, b_space, b_layout) =
       let place space layout =
@@ -1425,77 +1410,12 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     let mma_operand_loads = Hip_mma.operand_loads
     let mma_operand_fragments = Hip_mma.operand_fragments
 
-    (* The [d] boundary of the [mt] x [nt] accumulator-fragment array [acc]: [`Load] brings the
-       destination's 16x16 blocks at [__mma_dp] into [acc[__mi][__ni]], [`Store] writes them back.
-       Where the accumulator element type is the destination's storage type this is rocWMMA's own
-       load/store per block, exactly as before gh-ocannl-789.
-
-       Where they differ -- the wide-f16 and wide-bf16 arms, a [float] accumulator over a 16-bit
-       storage destination -- neither rocWMMA call is type-correct, so each element crosses the
-       boundary with a scalar conversion at the coordinate the ACCUMULATOR FRAGMENT TYPE ITSELF
-       names (gh-ocannl-1064, the port of CUDA's gh-ocannl-925 [wmma_d_boundary_lines]): each lane
-       [load_matrix_sync]s the row-major table [ocannl_wmma_rc16] (entry [16 * row + col] holds that
-       very number, exact in f32) into a fragment of exactly [acc]'s type, after which [x[i]] of
-       that fragment names the (row, col) that [x[i]] of every fragment of that type holds. This
-       relies only on [load_matrix_sync]'s contract and on the position being a property of the type
-       and lane, not of the data -- which [mma_sync] itself requires.
-
-       NOT the element copy through a destination-typed staging fragment that gh-ocannl-789 shipped.
-       That copy assumed the [float] and 16-bit accumulator fragments place [x[i]] at the same
-       coordinate, and rocWMMA says the opposite: its [fragment] class is documented with "vector
-       elements have no guaranteed order or locality", and the accumulator's register layout is a
-       template of the element type ([MmaDimSelector<BlockDim, DataT>] and
-       [RegisterLayout::MmaAcc<MmaDim, DataT, ...>] in [rocwmma/internal/io_layout.hpp]). The copy
-       happened to be right on gfx1151 and gfx1102 (gh-ocannl-838's k-split discriminators read the
-       wide values bitwise), which is evidence about that rocWMMA release on those devices only. The
-       table costs one cached fragment load per boundary, twice per fragment scope. *)
-    let mma_d_boundary_lines ~dir ~acc_typ ~d_typ ~acc ~ldd ~mt ~nt =
-      let nest body =
-        [
-          Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-          Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-        ]
-        @ List.map ~f:(fun l -> "    " ^ l) body
-        @ [ "  }"; "}" ]
-      in
-      if String.equal acc_typ d_typ then
-        let ptr =
-          Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" Hip_mma.tile ldd Hip_mma.tile
-        in
-        let blk = acc ^ "[__mi][__ni]" in
-        nest
-          [
-            (match dir with
-            | `Load ->
-                Printf.sprintf "rocwmma::load_matrix_sync(%s, %s, %d, rocwmma::mem_row_major);" blk
-                  ptr ldd
-            | `Store ->
-                Printf.sprintf "rocwmma::store_matrix_sync(%s, %s, %d, rocwmma::mem_row_major);" ptr
-                  blk ldd);
-          ]
-      else
-        let cell =
-          Printf.sprintf "__mma_dp[(__mi * %d + (__rc >> 4)) * %d + __ni * %d + (__rc & 15)]"
-            Hip_mma.tile ldd Hip_mma.tile
-        in
-        let elt = Printf.sprintf "%s[__mi][__ni].x[__ei]" acc in
-        [
-          "{ /* rocwmma converted d boundary: coordinates from ocannl_wmma_rc16 */";
-          Printf.sprintf "  %s __mma_rc;" (Hip_mma.frag_typ "accumulator" acc_typ None);
-          "  rocwmma::load_matrix_sync(__mma_rc, ocannl_wmma_rc16, 16, rocwmma::mem_row_major);";
-        ]
-        @ List.map
-            ~f:(fun l -> "  " ^ l)
-            (nest
-               [
-                 "for (int __ei = 0; __ei < (int)__mma_rc.num_elements; ++__ei) {";
-                 "  const int __rc = (int)__mma_rc.x[__ei];";
-                 (match dir with
-                 | `Load -> Printf.sprintf "  %s = (%s)%s;" elt acc_typ cell
-                 | `Store -> Printf.sprintf "  %s = (%s)%s;" cell d_typ elt);
-                 "}";
-               ])
-        @ [ "}" ]
+    (* [reinterpret_cast] bridges the node's C element type ([__half] / [__hip_bfloat16]) to the
+       rocWMMA fragment's. *)
+    let mma_ptr_decl name typ ptr =
+      PPrint.(
+        string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
+        ^^ ptr ^^ string ");")
 
     (* Tensorize-mma T3, HIP counterpart of the CUDA wmma rendering: cooperative tile-MMA emission
        for [Low_level.Tile_mma] via rocWMMA -- ROCm's header-compatible analogue of nvcuda::wmma, so
@@ -1534,90 +1454,41 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           ~a:(lda, a_space, a_layout)
           ~b:(ldb, b_space, b_layout)
         ->
-          let tile = Hip_mma.tile in
-          let combo = mma_combo ~a_prec ~b_prec ~d_prec in
-          (* Asked only where the triple has an arm, as the device gate always was. *)
-          let accepted () =
-            rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k ~d:(rocwmma_d ~ldd d_space d_layout)
-              ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout)
+          (* gh-ocannl-480 (cross-[k_o] accumulator residency): a [`Fragment] destination is the
+             accumulator array [mma_fragment_syntax] declared and loaded once; each [Tile_mma] at a
+             serial [k_o] then only updates it. The acceptance guard matches that hook's (both see
+             the same [lda]/[ldb]), so whenever the fragment scope accepts, the update does too. *)
+          let resident =
+            match d_space with
+            | `Fragment fragment -> Some fragment
+            | `Device | `Shared | `Thread -> None
           in
-          match d_space with
-          | `Fragment fragment -> (
-              let (* gh-ocannl-480 (cross-[k_o] accumulator residency): the accumulator fragment
-                     array [fragment] was declared and loaded once by [mma_fragment_syntax]. Here
-                     each [Tile_mma] at a serial [k_o] emits update-only mma steps into it -- no
-                     per-[k_o] load or store of [d]. The trailing barrier keeps the next k-block's
-                     cooperative staging from overwriting the shared tiles still being read. The
-                     acceptance guard matches [mma_fragment_syntax]'s (both see the same
-                     [lda]/[ldb]), so whenever the fragment scope accepts this branch does too. *)
-                open
-                PPrint
+          match Hip_mma.element_types ~a_prec ~b_prec ~d_prec with
+          | Some types
+            when rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k
+                   ~d:(rocwmma_d ~ldd d_space d_layout) ~a:(lda, a_space, a_layout)
+                   ~b:(ldb, b_space, b_layout) ->
+              let open PPrint in
+              let title, body_lines =
+                Hip_mma.statement_lines types ~resident ~ta ~tb ~lda ~ldb ~ldd ~m ~n ~k
               in
-              match combo with
-              | Some (ab_typ, _acc_typ, _d_typ) when accepted () ->
-                  let ptr_decl name typ ptr =
-                    string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
-                    ^^ ptr ^^ string ");"
+              Some
+                (fun ~a_ptr ~b_ptr ->
+                  let d_decl =
+                    match resident with
+                    | Some _ -> empty
+                    | None -> mma_ptr_decl "__mma_dp" types.et_d d_ptr ^^ hardline
                   in
-                  let barrier = "__syncthreads();" in
-                  let body_lines =
-                    Hip_mma.k_loop_lines ~ab_typ ~acc:fragment ~ta ~tb ~lda ~ldb ~m ~n ~k
-                    @ [ barrier ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_ap" ("const " ^ ab_typ) a_ptr
+                  let body =
+                    d_decl
+                    ^^ mma_ptr_decl "__mma_ap" ("const " ^ types.et_ab) a_ptr
                     ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ ab_typ) b_ptr
+                    ^^ mma_ptr_decl "__mma_bp" ("const " ^ types.et_ab) b_ptr
                     ^^ hardline
                     ^^ separate_map hardline string body_lines
                   in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string
-                           (Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d (rocwmma) */" m n
-                              k)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None)
-          | `Device | `Shared | `Thread -> (
-              match combo with
-              | Some (ab_typ, acc_typ, d_typ) when accepted () ->
-                  let open PPrint in
-                  let mt = m / tile and nt = n / tile in
-                  let frag = Hip_mma.frag_typ in
-                  (* [reinterpret_cast] bridges the node's C element type to the rocWMMA fragment
-                     type. *)
-                  let ptr_decl name typ ptr =
-                    string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
-                    ^^ ptr ^^ string ");"
-                  in
-                  let barrier = "__syncthreads();" in
-                  let body_lines =
-                    [
-                      barrier;
-                      Printf.sprintf "%s __mma_acc[%d][%d];" (frag "accumulator" acc_typ None) mt nt;
-                    ]
-                    @ mma_d_boundary_lines ~dir:`Load ~acc_typ ~d_typ ~acc:"__mma_acc" ~ldd ~mt ~nt
-                    @ Hip_mma.k_loop_lines ~ab_typ ~acc:"__mma_acc" ~ta ~tb ~lda ~ldb ~m ~n ~k
-                    @ mma_d_boundary_lines ~dir:`Store ~acc_typ ~d_typ ~acc:"__mma_acc" ~ldd ~mt ~nt
-                    @ [ barrier ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_dp" d_typ d_ptr ^^ hardline
-                    ^^ ptr_decl "__mma_ap" ("const " ^ ab_typ) a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" ("const " ^ ab_typ) b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string body_lines
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string (Printf.sprintf "{ /* tile_mma %dx%dx%d (rocwmma) */" m n k)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None))
+                  group (string title ^^ nest 2 (hardline ^^ body) ^^ hardline ^^ rbrace))
+          | _ -> None)
 
     (* Cross-[k_o] accumulator residency (gh-ocannl-480): the marked local accumulator tile becomes
        a persistent rocWMMA accumulator-fragment array whose load/store bracket the whole serial
@@ -1639,40 +1510,23 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           ~b:(ldb, b_space, b_layout)
           ~body
         ->
-          let tile = Hip_mma.tile in
-          match mma_combo ~a_prec ~b_prec ~d_prec with
-          | Some (_ab_typ, acc_typ, d_typ)
+          match Hip_mma.element_types ~a_prec ~b_prec ~d_prec with
+          | Some types
             when (match d_space with `Fragment _ -> false | `Device | `Shared | `Thread -> true)
                  && rocwmma_accepts ~a_prec ~b_prec ~d_prec ~m ~n ~k
                       ~d:(rocwmma_d ~ldd d_space d_layout) ~a:(lda, a_space, a_layout)
                       ~b:(ldb, b_space, b_layout) ->
               let open PPrint in
-              let mt = m / tile and nt = n / tile in
-              let frag = Hip_mma.frag_typ in
-              let ptr_decl name typ ptr =
-                string (Printf.sprintf "%s *%s = reinterpret_cast<%s *>(" typ name typ)
-                ^^ ptr ^^ string ");"
+              let { Hip_mma.title; lines_before; lines_after } =
+                Hip_mma.fragment_scope_lines types ~fragment ~ldd ~m ~n
               in
-              let barrier = "__syncthreads();" in
-              let lines_before =
-                [
-                  barrier;
-                  Printf.sprintf "%s %s[%d][%d];" (frag "accumulator" acc_typ None) fragment mt nt;
-                ]
-                @ mma_d_boundary_lines ~dir:`Load ~acc_typ ~d_typ ~acc:fragment ~ldd ~mt ~nt
-                @ [ "/* rocwmma fragment reduction body begins */" ]
-              in
-              let lines_after =
-                "/* rocwmma fragment reduction body ends */"
-                :: mma_d_boundary_lines ~dir:`Store ~acc_typ ~d_typ ~acc:fragment ~ldd ~mt ~nt
-                @ [ barrier ]
-              in
-              let d_decl = ptr_decl "__mma_dp" d_typ d_ptr in
               Some
                 (group
-                   (string (Printf.sprintf "{ /* rocwmma fragment %dx%d across k_o */" m n)
+                   (string title
                    ^^ nest 2
-                        (hardline ^^ d_decl ^^ hardline
+                        (hardline
+                        ^^ mma_ptr_decl "__mma_dp" types.et_d d_ptr
+                        ^^ hardline
                         ^^ separate_map hardline string lines_before
                         ^^ hardline ^^ body () ^^ hardline
                         ^^ separate_map hardline string lines_after)
