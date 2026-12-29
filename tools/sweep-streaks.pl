@@ -1089,9 +1089,12 @@ sub merge_skip_parts {
       my @skipped;
       if (my $members = $part->{"${dim}_members"}) {
         # Every run names a required backend, so no completed backend is no run.
-        next unless %$members && grep { $_ } values %{$part->{b_members}};
-        my $pool = $pools{join("\t", sort keys %$members)} //= {};
-        $pool->{$_} ||= $members->{$_} for keys %$members;
+        next unless grep { $_ } values %{$part->{b_members}};
+        # A part that requires no box completes nothing, but its runs still clear.
+        if (%$members) {
+          my $pool = $pools{join("\t", sort keys %$members)} //= {};
+          $pool->{$_} ||= $members->{$_} for keys %$members;
+        }
         # A box finding needs an environment-scoped record in one run only, so
         # another part's record can make it one.
         my $scopes = $part->{skipped};

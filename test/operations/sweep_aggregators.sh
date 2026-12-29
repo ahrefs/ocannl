@@ -857,6 +857,14 @@ split_part hip-wider-pass-3 3 --known hip --known-box rog-nv \
   --run hip rog-nv "$split_dir/metal-pass.records"
 split_streaks 3 whole-1 whole-2 whole-3 hip-wider-pass-3
 expect_split_clear
+# So does a part that requires no box at all, which completes no box matrix.
+rc=0
+"$aggregate" --summary "$split_dir/no-boxes-3.tsv" --known cc --known metal \
+  --run metal minix "$split_dir/metal-pass.records" >/dev/null || rc=$?
+[ "$rc" -eq 0 ]
+printf 'commit\t%040x\n' 3 >>"$split_dir/no-boxes-3.tsv"
+split_streaks 3 whole-1 whole-2 whole-3 no-boxes-3
+expect_split_clear
 
 # A later part of the same commit can write only one kind of report. Its
 # verdict must say which history it judged even when the other kind had a streak.
@@ -1198,6 +1206,10 @@ expect_rc 2 "$aggregate" --summary '' --known cc
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/a.tsv" --summary "$tmp/streaks/tsv/b.tsv" --known cc
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/no-such-dir/out.tsv" --known cc
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv" --known cc
+for bad_name in '' $'m4\tmax' $'m4\nmax'; do
+  expect_rc 2 "$aggregate" --known "$bad_name"
+  expect_rc 2 "$aggregate" --known cc --known-box "$bad_name"
+done
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/uncreated-skip.tsv" --known cc --run cc m4-max "$tmp/hatched-legacy.records"
 [ ! -e "$tmp/streaks/tsv/uncreated-skip.tsv" ]
 expect_rc 2 "$bypasses" --summary

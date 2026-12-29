@@ -109,6 +109,13 @@ report_line() {
   printf '%s\n' "$1" || die "cannot write report"
 }
 
+# A required name becomes a field of the summary's `member` rows.
+check_name() { # option name
+  case $2 in
+    '' | *[[:cntrl:]]*) die "$1 needs a non-empty name without control characters" ;;
+  esac
+}
+
 while [ $# -gt 0 ]; do
   case $1 in
     --summary)
@@ -120,11 +127,13 @@ while [ $# -gt 0 ]; do
       ;;
     --known)
       [ $# -ge 2 ] || die "--known needs a backend"
+      check_name --known "$2"
       known+=("$2")
       shift 2
       ;;
     --known-box)
       [ $# -ge 2 ] || die "--known-box needs a box"
+      check_name --known-box "$2"
       known_boxes+=("$2")
       shift 2
       ;;
