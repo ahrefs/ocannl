@@ -6193,8 +6193,8 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
 ### opam and caches in CI
 
 - `test/operations/apt_fallback.sh` extracts every "Update apt package index" literal
-  `run: |` block from `.github/workflows/*.yml` (gh-ocannl-2187), holds the five copies
-  equal ignoring the YAML block margin and full-line comments, and runs the real body
+  `run: |` block from `.github/workflows/*.yml` (gh-ocannl-2187), holds all the copies
+  equal (the harness pins how many) ignoring the YAML block margin and full-line comments, and runs the real body
   offline under the harness's Bash. Its header bounds the reader to this step dialect;
   it does not compare metadata such as the Linux condition. A private PATH contains
   only Python and strict `sudo`, `timeout` and `apt-get` stubs; every `/etc/apt` path

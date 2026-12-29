@@ -4,8 +4,8 @@ name: legality-crosscheck
 # rules they replaced. Together they decide what may run in parallel, and
 # only this flag makes a disagreement visible: a query stricter than the
 # procedural rule raises, and one that accepts more without an independent
-# reason prints a `[legality_crosscheck]` line (gh-ocannl-3166). Two tests turn it
-# on for themselves; this run is what reads every other site.
+# reason prints a `[legality_crosscheck]` line (gh-ocannl-3166). A few tests turn
+# it on for themselves; this run is what reads every other site.
 #
 # A workflow of its own, not a job of ci.yml: the nightly's readers take the
 # newest `ci` schedule run for the full matrix's verdict, so a weekly green under
@@ -190,11 +190,13 @@ jobs:
         esac
 
   # As ci.yml's job of the same name, which says why the fire is soft and bounded.
-  # Schedule only: whoever dispatches this reads the result.
+  # Schedule only: whoever dispatches this reads the result. First attempt only:
+  # a re-run keeps the `schedule` event, and the routine re-runs a red to classify
+  # it, which would fire it again.
   notify-triage-routine:
     name: Fire CI-red triage routine
     needs: [crosscheck]
-    if: failure() && github.event_name == 'schedule'
+    if: failure() && github.event_name == 'schedule' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
