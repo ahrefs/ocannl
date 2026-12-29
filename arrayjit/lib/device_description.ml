@@ -446,6 +446,8 @@ let metal_facts =
     disables_barrier_loop_unroll = false;
   }
 
+let metal_max_groups_per_axis = 1 lsl 32
+
 let limits_key
     ({
        max_bound_pools;

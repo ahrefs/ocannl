@@ -546,7 +546,7 @@ let () =
      blocked seed. The small spatial extents keep the fixture cheap; the graph is compiled but never
      dispatched. *)
   let batch = 65_536 and spatial = 2 and rows = 16 and device_cap = 65_535 in
-  let make_large_conv2 tag =
+  let make_large_conv2 ?(batch = batch) tag =
     let x =
       NTDSL.init ~l:(tag ^ "_x") ~prec:Ir.Ops.single ~b:[ batch ] ~o:[ 3; 17; 2 ]
         ~f:(fun _ -> 1.)
@@ -642,4 +642,38 @@ let () =
   p_empty
     (Printf.sprintf "conv seeding: the %d cap omits every unblocked seed it refuses on grid.y"
        device_cap)
-    ~over:unblocked (leaked unblocked)
+    ~over:unblocked (leaked unblocked);
+
+  (* === Metal's menu once its record states the documented limit (gh-ocannl-3155) ===
+
+     Metal used to leave [max_grid_x] and [max_grid_yz] out, and seeding read the missing [.y]/[.z]
+     cap as CUDA's 65535. Stating the 2^32 groups a [uint3] position can index must add the seeds
+     whose [.y] or [.z] grid extent is over 65535 and change nothing else, order included. *)
+  let metal_cap = Some BI.metal_max_groups_per_axis in
+  let unstated = mma_limits in
+  let stated = { mma_limits with BI.max_grid_x = metal_cap; max_grid_yz = metal_cap } in
+  let all_seeds limits o =
+    List.map
+      (Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits o)
+      ~f:Autotune.sexp_of_sketch_params
+  in
+  let equal_seeds = List.equal Sexp.equal in
+  let at_cap_opt =
+    capture_conv_segment "lpp_conv_atcap" (make_large_conv2 ~batch:device_cap "lpp_ca")
+  in
+  p_all "Metal seeds: at every site no wider than 65535 the stated limit leaves the list as it was"
+    [ opt; popt; conv_opt; biased_opt; at_cap_opt ] ~f:(fun o ->
+      let before = all_seeds unstated o in
+      (not (List.is_empty before)) && equal_seeds before (all_seeds stated o));
+  let stated_large = all_seeds stated large_opt in
+  p_empty "Metal seeds: a 65536 batch has none while the limit is unstated" ~over:stated_large
+    (all_seeds unstated large_opt);
+  p "Metal seeds: with the limit stated, it gets the seeds of a device capped at a million"
+    (equal_seeds stated_large (List.map permissive ~f:Autotune.sexp_of_sketch_params));
+  in_leg
+    ~leg:(Verdict.leg ~when_:(String.equal backend "metal") ~on:backend ())
+    "the Metal record states 2^32 groups as the limit of each grid axis"
+    (fun label ->
+      p label
+        (Option.equal Int.equal real_limits.BI.max_grid_x metal_cap
+        && Option.equal Int.equal real_limits.BI.max_grid_yz metal_cap))

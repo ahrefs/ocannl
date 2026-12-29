@@ -199,6 +199,17 @@ val cuda_facts : backend_facts
 val hip_facts : backend_facts
 val metal_facts : backend_facts
 
+val metal_max_groups_per_axis : int
+(** The largest threadgroup count a Metal launch may have on any one axis, inclusive: 2^32
+    (gh-ocannl-3155). Kernels read their position as [uint3 gid [[threadgroup_position_in_grid]]].
+    The
+    {{:https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf} Metal Shading
+     Language Specification} (version 4.1, section 5.2.3.6, table 5.8, page 156) declares that
+    attribute as [ushort], [uint] or a 2- or 3-vector of them, so [uint] components are the widest
+    there are and positions [0 .. 2^32 - 1] the most they can tell apart. Beyond it groups would
+    share a position: some cells computed twice, others never, with no error. The dispatch itself
+    takes [NSUInteger] counts, and Apple documents no smaller bound on them. *)
+
 (** {2 Cache identity of the device description (gh-ocannl-1253)}
 
     The schedule cache hashes the device description into its key ([Schedule_cache.codegen_tag]), so

@@ -583,14 +583,15 @@ let matmul_batch_loops (site : matmul_site) : (Idx.symbol * int) list = site.m_b
    (the [.z] fold's), which is how the other four dimensions could only be learned one wasted
    compile at a time. *)
 
-(* Seeding uses [hardware_limits.max_grid_yz] when advertised. The fallback for both dimensions is
-   CUDA's cap, at or below the HIP caps seen so far. The [.x] and per-axis work-item limits pass
-   through unchanged, including when absent. *)
+(* Seeding uses [hardware_limits.max_grid_yz] when advertised, as every GPU backend does (Metal
+   since gh-ocannl-3155). The fallback, for a limits record that leaves it out, is for both
+   dimensions CUDA's cap, at or below the HIP caps seen so far. The [.x] and per-axis work-item
+   limits pass through unchanged, including when absent. *)
 let max_grid_fold_extent = 65535
 
 (* The limits a SEED is judged against: the backend's own, with an unadvertised grid cap saturated
    to the conservative fallback. The gate deliberately does not do this — there, an unadvertised cap
-   is genuinely no cap, and a hand-built schedule on Metal may fold as wide as it likes. *)
+   is genuinely no cap. *)
 let seeding_limits (limits : Ir.Device_description.hardware_limits) :
     Ir.Device_description.hardware_limits =
   {

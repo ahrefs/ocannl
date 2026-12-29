@@ -627,6 +627,8 @@ files.
   grid times block below 2^32 per axis (`hipModuleLaunchKernel`). Divide the work-item limit by
   the block extent to compare in groups without overflowing. A block of 1024 allows 4194303
   groups on that axis. `launch_dim_gate` tests the boundaries without launching those grids.
+  Metal's limit is on all three axes 2^32 groups, `Device_description.metal_max_groups_per_axis`
+  (gh-ocannl-3155): what the kernel's `uint3 gid` can index, not a limit of the dispatch call.
   A third flavor, `bgrid-in` (`sk_batch_inner`, the `batch-grid-inner` decision of the family tree's
   batch level, gh-ocannl-728), exists only on sites with INTERIOR batch loops (`m_bi`, the q/k/v projections'
   heads): the interior loops hoist above the row's in-block remainder instead of above `m_i`, so
@@ -658,11 +660,10 @@ files.
   the `.y`/`.z` entries it reaches itself (`plan_nest`), which is why no in-tree annotator
   reaches the `.z` cliff and why `test/operations/launch_dim_gate.ml` builds that geometry by
   hand.
-  **The gate is now one table, five rows** (block `.x`/`.y`/`.z`, grid `.y`/`.z`), not a
+  **The gate is one table** (block and grid `.x`/`.y`/`.z`, work items per axis), not a
   hand-written `Option.iter` per bound — each bound used to be a copy of its neighbour, which is
   how `gridDim.y` went ungated for a release and how the workgroup dimensions went ungated
-  entirely. `grid.(0)` is the deliberate sixth absence: 2^31-scale wherever hardware axes bind.
-  Adding a cap means adding a row.
+  entirely. Adding a cap means adding a row.
 
 - **Representability precedes the caps** (gh-ocannl-3136). Use
   `Low_level.checked_launch_dims` for admission. The separate `launch_dims` and
@@ -671,9 +672,9 @@ files.
   grid `.z` or block product even without device limits, including on cc, whose pool can
   use a Grid width for chunking. Each folded decode stride divides the full fold. Autotune
   checks all segments before pricing any of them because transaction pricing can enumerate
-  lanes. Grid `.x` still has no driver-specific cap. An exact `Int.max_value` passes the
-  representability check. For a positive extent `n`, cc's `parallel_grid_loop` computes both
-  grain and chunk count as `(n - 1) / d + 1`, so neither ceiling division needs headroom.
+  lanes. An exact `Int.max_value` passes the representability check. For a positive extent `n`,
+  cc's `parallel_grid_loop` computes both grain and chunk count as `(n - 1) / d + 1`, so neither
+  ceiling division needs headroom.
 
 - **One predicate for the launch caps, consulted by the gate AND by seeding** (gh-ocannl-709).
   The dimension and per-axis work-item checks live in `Schedule.launch_geometry_excess : limits:hardware_limits ->
@@ -706,8 +707,8 @@ files.
   blocks `.y` and the batch fold `.z`; the blocktile's two `Workgroup` splits put `bn/tn` on `.x`
   and `bm/tm` on `.y`, while the mma pipeline's lone tensorization lane is `.x` alone.
   Seeding saturates an unadvertised `max_grid_yz` to the conservative `max_grid_fold_extent`
-  (65535) so the seed set does not swing with the machine; the GATE does not — there, an
-  unadvertised cap is genuinely no cap.
+  (65535); the GATE does not — there, an unadvertised cap is genuinely no cap. Every GPU backend
+  advertises one. Metal did not before gh-ocannl-3155, so its seeds stopped at CUDA's 65535.
   The CONV family is wired too (gh-ocannl-739): `conv_launch_geometry` describes the outer output
   `Grid` loops followed by the blocked flavor's row-block loop (the innermost grid coordinate), plus
   the tensorization lane as the sole `Workgroup` loop. Every conv leaf passes that lower-bound

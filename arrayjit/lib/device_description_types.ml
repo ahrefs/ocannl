@@ -275,7 +275,8 @@ type hardware_limits = {
           first line of defence. *)
   max_grid_x : int option; [@sexp.option]
       (** Maximum number of groups on [.x]. CUDA and HIP query this device limit separately from the
-          unsigned 32-bit width of each launch argument (gh-ocannl-3151). *)
+          unsigned 32-bit width of each launch argument (gh-ocannl-3151). Metal's is
+          {!Device_description.metal_max_groups_per_axis}. *)
   max_work_items_per_dim : int option; [@sexp.option]
       (** Maximum grid extent times workgroup extent along each axis, inclusive. HIP imposes this
           additional bound even when both arguments separately fit. *)
@@ -285,11 +286,11 @@ type hardware_limits = {
           [>= 2] fold onto — gh-ocannl-643, [Low_level]'s hardware-axis section comment). CUDA caps
           both at 65535. HIP takes the smaller queried component (both 65536 on gfx1151 Linux). What
           a caller does about an excess differs per dimension, and that distinction lives in the
-          typed cause instead ([Schedule_outcome.Grid_y_extent] vs. [Grid_z_extent]). [None] when
-          the backend imposes no such limit (Metal's threadgroups-per-grid dimensions are not
-          16-bit, and the C backends render annotated loops serially). Both dimensions are checked
-          pre-driver by [Schedule.check_hardware_limits_classified]; the autotune batch-grid twins
-          also consult the [.z] reading at seeding so an over-cap candidate is never proposed. *)
+          typed cause instead ([Schedule_outcome.Grid_y_extent] vs. [Grid_z_extent]). Metal's is
+          {!Device_description.metal_max_groups_per_axis}, the same as on [.x]. [None] when the
+          backend imposes no such limit (the C backends). Both dimensions are checked pre-driver by
+          [Schedule.check_hardware_limits_classified]; the autotune batch-grid twins also consult
+          the [.z] reading at seeding so an over-cap candidate is never proposed. *)
   mma : mma_capability option;
       (** Tile-MMA units ([simdgroup_matrix] / tensor cores); [None] when the backend has none wired
           — [Tile_mma] statements then render their scalar fallback. *)
