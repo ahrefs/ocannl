@@ -2,3 +2,6 @@ spin multiplicands preserve the accumulator: true
 spin increments including the largest starting counter are f32-exact: true
 one synchronized run of the self-incrementing routine adds exactly one: true
 16 back-to-back runs of the self-incrementing routine, with no synchronization between them, count every run: no run read the counter before the previous run wrote it: true
+a copy into a fresh context queued behind a run, with no synchronization between them, takes what the run wrote: true
+a copy into an existing buffer queued behind a run, with no synchronization between them, takes what the run wrote: true
+a copy into the merge buffer queued behind a run, with no synchronization between them, takes what the run wrote: true

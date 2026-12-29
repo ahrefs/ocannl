@@ -396,8 +396,9 @@ module type No_buffer_retrieval_or_syncing = sig
     src:context ->
     unit
   (** Like {!Ir.Backend_intf.Backend.device_to_device}, but without synchronization events and
-      buffer retrieval; the backend resolves the locations internally. Raises [Invalid_argument] if
-      [into_merge_buffer = No] and [dst_loc = None]. *)
+      buffer retrieval; the backend resolves the locations internally. The copy runs after all work
+      already queued on [dst.device]: the caller adds no wait when [src.device] is the same device.
+      Raises [Invalid_argument] if [into_merge_buffer = No] and [dst_loc = None]. *)
 end
 
 (** An intermediate stage for converting {!Lowered_no_device_backend} backends into

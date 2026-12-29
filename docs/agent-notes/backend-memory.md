@@ -272,6 +272,12 @@ files.
   place that mints a `finalized` flag must hold its rooted pools too, or a release frees a pool it
   binds. Guard: `context_handle_refusals` (`chr_root_constants`, `chr_root_constants_release`,
   `chr_shared_overwrite`, `chr_shared_writer`, `chr_shared_implicit`).
+- **A same-device copy is ordered by the backend, not by its caller** (gh-ocannl-3175).
+  `Backends.wait_for_ready` skips the wait when source and destination share a device, so
+  `device_to_device` itself must run after the work already queued there. CUDA/HIP streams and the CPU
+  schedulers do that by construction; Metal command buffers overlap, so every one that touches pool
+  memory without a host wait encodes `encode_wait_for_enqueued` BEFORE its pass. Without it a copy
+  behind a slow run took the old value, silently. Guard: `back_to_back_runs`.
 - **A transfer adds no lifecycle level** (gh-ocannl-1623). `device_to_device` into a buffer `dst`
   already holds returns `dst` itself, and a merge-buffer fill returns `{ dst with
   merge_buffer_node }`: neither allocates in `dst`, so both are `dst`'s release unit (releasing
