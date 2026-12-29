@@ -928,7 +928,7 @@ let with_timing_call_raised_observer f body =
 
 (* Reports [exn] as it leaves a tagged call, unwrapping the phase tag [Outcome.tag] put on it; the
    caller re-raises it, with its backtrace, to the boundary that classifies it. *)
-let report_timing_call_raised ~label ~search_phase ~timing_phase exn =
+let report_timing_call_raised ~label ~search_phase ~timing_phase ~finals exn =
   let raised_phase, raised_exn =
     match exn with
     | Outcome.Raised_at (phase, inner, _) -> (Some phase, inner)
@@ -942,6 +942,7 @@ let report_timing_call_raised ~label ~search_phase ~timing_phase exn =
       raised_phase;
       raised_exn;
       raised_timing_phase = timing_phase;
+      raised_finals = finals;
     }
 
 (* Trace-only, per domain, composed like [timing_call_observer]. *)
@@ -1628,6 +1629,7 @@ let assemble_timing_call ~timing ~state ~cal ~timed ~result ~host_load ~setup_ms
     setup_ms;
     timed_ms;
     timing_phase = None;
+    finals = false;
   }
 
 let publish_timing_call ~on_call call =

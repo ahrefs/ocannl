@@ -679,6 +679,7 @@ val report_timing_call_raised :
   label:string ->
   search_phase:string option ->
   timing_phase:Ir.Hip_timing_phase.probe_event option ->
+  finals:bool ->
   exn ->
   unit
 

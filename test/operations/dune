@@ -3294,6 +3294,28 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-3144: bench_rank_site's hip-phase lines (BENCH_PHASE_TRACE), through the library that
+; formats them: every form from synthetic readings, and a scripted search whose finals re-times a
+; contender under a new label.
+
+(test
+ (name bench_phase_trace_lines)
+ ; ocannl-backend: cc -- Context.cpu (); the driver's probe readings are synthetic
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules bench_phase_trace_lines)
+ (libraries
+  base
+  stdio
+  integers
+  bench_phase_trace
+  arrayjit.verdict
+  test_utils
+  fissioned_chain
+  scripted_search
+  arrayjit.ir
+  arrayjit.autotune))
+
 ; gh-ocannl-2519: f32-only benchmark runners (bench_conv, bench_conv_diag) must fail closed on
 ; unsupported BENCH_PRECISION and loss-scaling env vars, while still accepting f32 and cleared
 ; defaults.

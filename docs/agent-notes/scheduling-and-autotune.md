@@ -3652,6 +3652,9 @@ files.
   alternates SEs and changes `r_first - r_second` by at most 1, the single-rotation decoder
   already accepts every phase state (`r_first = r_second` or `r_first = r_second + 1`) that one
   padding launch can restore to `(0, 0)`, so cross-SE skew stays a documented decline.
+  In the trace's `hip-phase:` lines (`Bench_phase_trace`), `finals=true` marks a finals window
+  (gh-ocannl-3144). Do not infer one from `visit` or `stage`: a contender re-timed under a new label
+  starts again at `visit=1`, and a playoff's or a staffed join's finals keep their own stage.
   HIP resolves mapped allocation, device pointer and release through hipjit's local runtime
   handle (gh-ocannl-3095). A pre-submission setup failure leaves ordinary timing available.
   The timing record distinguishes no probe needed (None), unavailable (Some Error with reason),

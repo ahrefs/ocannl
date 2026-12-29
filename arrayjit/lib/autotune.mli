@@ -806,6 +806,7 @@ module Make (D : Driver) : sig
     ?on_call:(timing_call -> unit) ->
     ?tag_failures:bool ->
     ?phase:string ->
+    ?finals:bool ->
     ?stop:(unit -> bool) ->
     ?hopeless_against:float ->
     ?hopeless_ratio:float ->
@@ -824,7 +825,8 @@ module Make (D : Driver) : sig
       contention retry as it starts; [on_call] (also a no-op by default) receives the call's
       {!timing_call} record as it returns, before the domain's {!with_timing_call_observer}
       observers. Both are per call, which is how a search's accounting stays its own
-      (gh-ocannl-1263). The tuner's own instrument, exposed so a harness can rank candidates by
+      (gh-ocannl-1263). [phase] (default: none) and [finals] (default: [false]) only describe the
+      call in its record. The tuner's own instrument, exposed so a harness can rank candidates by
       exactly what a search ranks them by (gh-ocannl-755) rather than by a re-derivation of it.
 
       A backend may probe and pad the dispatch queue before warmup. Both finish within setup,

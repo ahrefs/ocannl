@@ -73,6 +73,15 @@
   arrayjit.autotune
   bench_design))
 
+; The hip-phase lines of bench_rank_site's BENCH_PHASE_TRACE. A library so that
+; test/operations/bench_phase_trace_lines drives it on synthetic probe readings, with no GPU.
+
+(library
+ (name bench_phase_trace)
+ (package neural_nets_lib)
+ (modules bench_phase_trace)
+ (libraries base arrayjit.ir arrayjit.autotune))
+
 (library
  (name bench_conv_model)
  (package neural_nets_lib)
@@ -128,6 +137,7 @@
   bench_mlp_model
   bench_json
   bench_out
+  bench_phase_trace
   bench_retime
   bench_seed_parity
   bench_splice

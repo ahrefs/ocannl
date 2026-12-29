@@ -1575,6 +1575,10 @@ type timing_call = {
       (** The pre-warmup HIP queue reading or the reason preparation was unavailable. [None] when no
           probe is needed. Published at call return so observers stay outside [setup_ms] and the
           aligned queue window. *)
+  finals : bool;
+      (** Whether the window re-timed a finals contender -- the beam finals', the composite
+          playoff's or a staffed join's. The search phase says so only for the beam's, and the label
+          need not repeat the one the contender was first timed under. *)
 }
 (** Everything one timing call did, reported once as it returns (gh-ocannl-1263): replaces the
     separate seams that fired at the depth decision, at each probe, at a retry and at the window,
@@ -1620,6 +1624,7 @@ type timing_call_raised = {
   raised_timing_phase : Ir.Hip_timing_phase.probe_event option;
       (** The same outcome as [timing_phase] if preparation returned before the call raised. [None]
           when no probe was needed or preparation never returned. *)
+  raised_finals : bool;  (** As {!timing_call}'s [finals]. *)
 }
 (** A tagged {!Autotune.time_routine} call that raised after its pre-dispatch validation began
     (gh-ocannl-2246): exactly the calls whose validation fired {!Autotune.on_candidate_preflight}
