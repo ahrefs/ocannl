@@ -7,7 +7,12 @@
     Payload offsets are relative to the first byte past the header, and are multiples of the
     header's declared [alignment] (gh-ocannl-467) -- as is that first byte itself, the header being
     space-padded to the boundary. So the offsets are absolute file alignments, which is what lets
-    the payloads be mapped rather than copied (see {!load}). *)
+    the payloads be mapped rather than copied (see {!load}).
+
+    Every function reading a checkpoint ({!load}, {!restore}, {!metadata} and an appending {!save})
+    refuses a damaged header -- a length the file cannot hold, text that does not parse or is no
+    checkpoint header, invalid fields -- with a [Failure] whose message starts with
+    [checkpoint <path>:]. *)
 
 val max_header_bytes : int
 (** The largest padded header length the 4-byte signed length prefix can encode ([2^31 - 1] on

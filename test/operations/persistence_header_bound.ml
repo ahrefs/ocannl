@@ -10,7 +10,11 @@ open Verdict.Claims
 
    Every read fixture starts from a checkpoint [Persistence.save] really wrote, so the header text
    is the writer's own; only its length field and its trailing space padding are rewritten here. The
-   reader under test is [Persistence.metadata], which reads the header and nothing else. *)
+   reader under test is [Persistence.metadata], which reads the header and nothing else.
+
+   gh-ocannl-2835: header text of a valid length that does not decode is refused under the
+   checkpoint's path too, through every entry point that reads a header. Those fixtures' texts are
+   written out below. *)
 
 let metadata = [ ("probe", "header-bound") ]
 
@@ -150,16 +154,23 @@ let () =
     | Ok msg -> names_limit msg
     | Error () -> false);
 
+  let outcome f =
+    match f () with
+    | () -> Ok ()
+    | exception Failure msg ->
+        Stdio.eprintf "refused: %s\n" msg;
+        Error (`Failure msg)
+    | exception exn ->
+        let msg = Exn.to_string exn in
+        Stdio.eprintf "raised non-Failure: %s\n" msg;
+        Error (`Other msg)
+  in
   let run_write_refusal ~appending ~alignment path =
     let ctx = Context.cpu () in
     let before_bytes = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all in
-    let outcome =
-      match
-        Persistence.save ~ctx ~appending ~alignment ~metadata (Set.empty (module Ir.Tnode)) path
-      with
-      | () -> Ok ()
-      | exception Failure msg -> Error (`Failure msg)
-      | exception exn -> Error (`Other (Exn.to_string exn))
+    let result =
+      outcome (fun () ->
+          Persistence.save ~ctx ~appending ~alignment ~metadata (Set.empty (module Ir.Tnode)) path)
     in
     let dir = Stdlib.Filename.dirname path in
     let staging_left =
@@ -167,16 +178,14 @@ let () =
       |> List.filter ~f:(Utils.Atomic_file.is_staging_file_for ~path)
     in
     let after_size = Stdlib.In_channel.with_open_bin path Stdlib.in_channel_length in
-    (match outcome with
-    | Ok () -> Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n" after_size
-    | Error (`Failure msg) -> Stdio.eprintf "refused: %s\n" msg
-    | Error (`Other msg) -> Stdio.eprintf "raised non-Failure: %s\n" msg);
+    if Result.is_ok result then
+      Stdio.eprintf "save unexpectedly succeeded (file now %d bytes)\n" after_size;
     let unchanged =
       after_size = String.length before_bytes
       && String.equal before_bytes
            (Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all)
     in
-    (outcome, unchanged, staging_left)
+    (result, unchanged, staging_left)
   in
   let sentinel_path = Stdlib.Filename.temp_file "ocannl_header_bound_write" ".ckpt" in
   Exn.protect
@@ -207,4 +216,46 @@ let () =
       p "is refused without integer overflow, naming the format limit"
         (match outcome with Error (`Failure msg) -> names_limit msg | _ -> false);
       p "leaves the existing checkpoint intact" unchanged;
-      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging)
+      p_empty "leaves no staging file behind" ~over:[ sentinel_path ] staging);
+
+  (* One text for each exception the decode raises, with a piece of its original message: [Failure]
+     from the parser and from the decoder, [Sexplib.Sexp.Parse_error], and [Invalid_argument]. *)
+  List.iter
+    [
+      ("an unclosed parenthesis", "(", "incomplete S-expression");
+      ("an unopened parenthesis", ")", "unexpected character: ')'");
+      ("an S-expression that is no checkpoint header", "(weights)", "expected (key value) pair");
+      ( "an unknown precision",
+        "((version 1) (tensors (((id 0) (namespace ocannl) (label ()) (prec Quad_prec)))))",
+        "unknown precision Quad_prec" );
+    ]
+    ~f:(fun (what, text, original) ->
+      Stdio.printf "=== Header text: %s ===\n" what;
+      let size = String.length text in
+      let path = write_checkpoint ~len:size ~text ~padded_to:size in
+      let refused entry = function
+        | Error (`Failure msg) ->
+            p
+              (entry ^ " refuses with the file name, then the original message")
+              (String.is_prefix msg ~prefix:("checkpoint " ^ path ^ ": ") && mentions msg original)
+        | Ok () -> fail (entry ^ " accepted a malformed header")
+        | Error (`Other _) -> fail (entry ^ " raised something other than Failure")
+      in
+      Exn.protect
+        ~finally:(fun () -> Stdlib.Sys.remove path)
+        ~f:(fun () ->
+          let ctx = Context.cpu () in
+          refused "metadata" (outcome (fun () -> ignore (Persistence.metadata path : _ list)));
+          refused "load" (outcome (fun () -> ignore (Persistence.load ~ctx path : _ * _)));
+          (* [check_metadata] makes a restore of no tensors read the header. *)
+          refused "restore"
+            (outcome (fun () ->
+                 ignore
+                   (Persistence.restore ~ctx ~check_metadata:ignore
+                      (Set.empty (module Ir.Tnode))
+                      path
+                     : Context.t)));
+          let saved, unchanged, staging = run_write_refusal ~appending:true ~alignment:1 path in
+          refused "an appending save" saved;
+          p "an appending save leaves the file as it was" unchanged;
+          p_empty "an appending save leaves no staging file behind" ~over:[ path ] staging))
