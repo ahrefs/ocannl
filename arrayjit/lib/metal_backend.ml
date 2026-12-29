@@ -374,12 +374,14 @@ module Impl = struct
               with
              | Some x, Some y, Some z -> Some (x, y, z)
              | _ -> None);
-           (* Metal's threadgroups-per-grid dimensions are not 16-bit like CUDA/HIP's gridDim.y/z;
-              no practical cap to enforce here. *)
            max_bound_pools = Some metal_max_pools;
-           max_grid_x = None;
+           (* What the [uint3 gid] of [extra_args] can index (gh-ocannl-3155), the same on every
+              axis. [uint3 lid] needs no limit of its own: [max_workgroup_dims] bounds the group far
+              below 2^32. Nor do work items per axis: no kernel reads its position in the whole grid
+              of threads. *)
+           max_grid_x = Ir.Device_description.metal_grid_limits.max_grid_x;
            max_work_items_per_dim = None;
-           max_grid_yz = None;
+           max_grid_yz = Ir.Device_description.metal_grid_limits.max_grid_yz;
            (* [simdgroup_matrix], available on Apple7+ (M1 and later): the device-free descriptor
               [Metal_mma.capability], whose format triples correspond to the arm table the hooks
               consult ([Metal_mma.mma_accumulator], gh-ocannl-1246). *)

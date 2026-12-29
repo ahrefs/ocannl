@@ -25,3 +25,9 @@ HIP admits exactly 2^32 - 1 work items on x: true
 HIP admits the last legal x grid at 1024 threads: true
 HIP refuses exactly 2^32 work items on x: true
 CUDA has no HIP work-item cap: true
+.x: Metal admits 2^32 groups: true
+.x: Metal refuses 2^32 + 1 groups, naming the axis, the size and the limit: true
+.y: Metal admits 2^32 groups: true
+.y: Metal refuses 2^32 + 1 groups, naming the axis, the size and the limit: true
+.z: Metal admits 2^32 groups: true
+.z: Metal refuses 2^32 + 1 groups, naming the axis, the size and the limit: true

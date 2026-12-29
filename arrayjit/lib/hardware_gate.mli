@@ -61,10 +61,9 @@ val launch_geometry_excess :
     a device permits and a cap is never encoded twice. [None] = every predicted dimension fits. Rows
     are tested in the order [.x]/[.y]/[.z] workgroup, then grid, then work items per axis (reported
     in groups at the predicted workgroup extent). A [None] cap
-    ({!field:Device_description.max_workgroup_dims} on the C backends,
-    {!field:Device_description.max_grid_yz} on Metal) exempts its dimensions. The workgroup thread
-    PRODUCT is deliberately not a row: it is not a per-dimension geometry question, and only the
-    gate checks it. *)
+    ({!field:Device_description.max_workgroup_dims} on the C backends) exempts its dimensions. The
+    workgroup thread PRODUCT is deliberately not a row: it is not a per-dimension geometry question,
+    and only the gate checks it. *)
 
 val checked_align_up : align:int -> int -> int option
 (** Smallest multiple of [align] at least [bytes] in [[0, Int.max_value]], or [None] if [bytes < 0]

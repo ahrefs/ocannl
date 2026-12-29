@@ -262,7 +262,46 @@ let () =
   p "HIP admits the last legal x grid at 1024 threads"
     (accepts ~limits:hip (launch (edge - 1) 1024));
   p "HIP refuses exactly 2^32 work items on x" (refused hip edge 1024 (edge - 1));
-  p "CUDA has no HIP work-item cap" (accepts ~limits:cuda (launch edge 1024))
+  p "CUDA has no HIP work-item cap" (accepts ~limits:cuda (launch edge 1024));
+
+  (* gh-ocannl-3155: Metal kernels read their group as [uint3 gid], whose components take the values
+     [0 .. 2^32 - 1], so 2^32 groups is the last count that gives each its own position on an axis.
+     The count is stated here from the attribute's type; the caps judged are the ones the backend
+     copies into its record ([launch_predicate_parity] reads them back there, on Metal). *)
+  let groups = Int64.to_int_exn 0x1_0000_0000L in
+  let metal = BI.metal_grid_limits in
+  (* [n] groups on the axis bound by the grid slot [slot] (from the inside out), one on the rest. *)
+  let on_axis slot n =
+    let inner = Fn.apply_n_times ~n:slot (fun body -> grid_loop ~upto:0 (sym ()) body) LL.Noop in
+    { opt with LL.llc = grid_loop ~upto:(n - 1) (sym ()) inner }
+  in
+  List.iteri
+    [
+      (".x", SO.Grid_x_extent, "requests a .x grid extent");
+      (".y", SO.Grid_y_extent, "requests a .y grid extent");
+      (".z", SO.Grid_z_extent, "folds grid slots >= 2 to a .z extent");
+    ]
+    ~f:(fun slot (axis, expected, phrase) ->
+      p (axis ^ ": Metal admits 2^32 groups") (accepts ~limits:metal (on_axis slot groups));
+      p
+        (axis ^ ": Metal refuses 2^32 + 1 groups, naming the axis, the size and the limit")
+        (match
+           Sched.check_hardware_limits_classified ~capabilities:BI.no_codegen_capabilities
+             ~name:"ldg_metal" ~limits:metal
+             (on_axis slot (groups + 1))
+         with
+        | () -> false
+        | exception
+            SO.Cause_at
+              ( Hardware_limits,
+                Resource_exceeded { resource; requested; limit = Some limit; detail } ) ->
+            SO.equal_resource resource expected
+            && requested = groups + 1
+            && limit = groups
+            && String.is_substring detail
+                 ~substring:
+                   (Printf.sprintf "%s of %d, exceeding the device limit of %d" phrase (groups + 1)
+                      groups)))
 
 (* gh-ocannl-3136. No advertised caps, and no affine access that could make the exact max_int
    control enumerate lanes. Never emit or launch these nests. *)
