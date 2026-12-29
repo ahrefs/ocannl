@@ -1750,6 +1750,12 @@ files.
   and routine-logging state are adjudicated once over the finished kernel (`apply_split` can change
   a `Workgroup_reduce` loop's extent mid-chain, and `debug_log_from_routines` is a process setting;
   `try_warp_reduce` keeps `invalid_arg` as an internal-invariant backstop).
+- `pool_grid_extent` (`C_syntax.compile_proc`, in `parallel_grid_loop`): render-only, because which
+  `Grid` loops run on the host pool is `collect_parallel_grid`'s decision over the finished kernel,
+  and the width of a loop index is the `large_models` setting (gh-ocannl-3157). The loop's extent,
+  its exclusive bound, must fit the index type and OCaml's `int`; `Pad` can round a loop past the
+  node it indexes. `cc_pool_chunk_bounds` pins it, and evaluates the
+  emitted chunk bounds up to that extent. A loop left serial has no such check.
 - `Low_level.validate_parallel` (`Low_level.validate_parallel_classified` and
   `C_syntax.compile_proc` via `Schedule.check_entry`): render-only, because it is a fact about the
   finished schedule, not about one op. Its coverage rule (a materialized write sits under bound

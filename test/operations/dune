@@ -318,6 +318,7 @@
   (alias runtest-cache_key_agreement)
   (alias runtest-cache_key_agreement-outranked)
   (alias runtest-cc_backend_trace_name)
+  (alias runtest-cc_pool_chunk_bounds)
   (alias runtest-cc_routine_log_dir_refusal)
   (alias runtest-checked_range_folds)
   (alias runtest-compile_stages)
@@ -5094,6 +5095,25 @@
   (alias runtest-cc_march_census-w64_native_host)
   (alias runtest-cc_march_census-w64_wide_foreign)
   (alias runtest-cc_march_census-w64_wide_host)))
+
+; gh-ocannl-3157: a pool-parallel Grid chunk's bounds, rendered for both pools and evaluated at the
+; widest extent the loop index type holds; an uneven extent then runs on this host's pool.
+
+(test
+ ; ocannl-backend: cc -- the renderings are in memory and the executed leg is Context.cpu ().
+ (name cc_pool_chunk_bounds)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cc_pool_chunk_bounds)
+ (action
+  (run %{test} --ocannl_cc_parallel_chunks=4 --ocannl_cc_grid_min_updates=0))
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test))
 
 ; gh-ocannl-1142: deterministic compiler/signing fixtures exercise post-compile failures.
 
