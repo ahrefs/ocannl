@@ -1676,14 +1676,14 @@ let matmul ?(label = []) =
   let%cd grad_asn =
     if Tensor.is_prohibit_grad grad_spec
     then fun ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ -&amp;gt;
-      Asgns.Noop
+      Asgns.empty_comp
     else if Float.equal p 2.0
     then fun ~t:_ ~g ~t1 ~t2:_ ~projections -&amp;gt;
-      g1 =+ p_t * t1 * g
-    else if Float.equal p 1.0]
+      g1 =+ p_t *. t1 * g
+    else if Float.equal p 1.0
     then fun ~t:_ ~g ~t1:_ ~t2:_ ~projections -&amp;gt; g1 =+ g
     else fun ~t:_ ~g ~t1 ~t2:_ ~projections -&amp;gt;
-      g1 =+ p_t * (t1 **. (p -. 1.)) * g
+      g1 =+ p_t *. (t1 **. (p -. 1.)) * g
   in
   Tensor.binop ~label:(&amp;quot;**.&amp;quot; :: label)
     ~compose_op:Pointwise_bin ~op_asn ~grad_asn ~grad_spec
@@ -1691,17 +1691,33 @@ let matmul ?(label = []) =
 &lt;/code&gt;&lt;/pre&gt;
 &lt;/div&gt;
 &lt;div class=&quot;example&quot; pause up-at-unpause title=&quot;Pointwise Division&quot;&gt;
-&lt;p&gt;&lt;span&gt;This code defines pointwise division, &lt;/span&gt;\(t_1/t_2\)&lt;span&gt;. The gradient is derived from the quotient rule: &lt;/span&gt;\(\nabla\left(\frac{t_1}{t_2}\right) = \frac{\nabla(t_1)t_2 - t_1\nabla(t_2)}{t_2^2}\)&lt;span&gt;.&lt;/span&gt;&lt;/p&gt;
-&lt;pre&gt;&lt;code class=&quot;language-ocaml&quot;&gt;let rec pointdiv ?(label = []) ~grad_spec t1 t2 =
-  let module NTDSL = ... in
-  let%cd op_asn ~t ~t1 ~t2 ~projections = v =: v1 / v2 in
-  let%cd grad_asn ~t:_ ~g ~t1 ~t2 ~projections =
-    g1 =+ g / v2;
-    g2 =+ g * (-1. *. v1 /. (v2 **. 2.))
+&lt;p&gt;&lt;span&gt;This simplified pointwise division uses the quotient rule to send &lt;/span&gt;\(g/t_2\)&lt;span&gt; to the numerator&lt;/span&gt;
+&lt;span&gt;and &lt;/span&gt;\(-g t_1/t_2^2\)&lt;span&gt; to the denominator. The reciprocal temporaries have the denominator's&lt;/span&gt;
+&lt;span&gt;shape, and the &lt;/span&gt;&lt;code&gt;_rhs2&lt;/code&gt;&lt;span&gt; suffix selects its projection in the gradient update.&lt;/span&gt;
+&lt;span&gt;Each argument to &lt;/span&gt;&lt;code&gt;mul3&lt;/code&gt;&lt;span&gt; is a separate operand with its own projection, so broadcasting&lt;/span&gt;
+&lt;span&gt;can index the numerator, reciprocal square and upstream gradient independently.&lt;/span&gt;&lt;/p&gt;
+&lt;pre&gt;&lt;code class=&quot;language-ocaml&quot;&gt;open Ocannl.Operation.DSL_modules
+
+let pointdiv ~grad_spec t1 t2 =
+  let%cd op_asn ~t ~t1 ~t2 ~projections = v =:+ v1 / v2 in
+  let grad_asn ~t ~g ~t1 ~t2 ~projections =
+    let temporary label =
+      let tmp = NTDSL.term ~label:[ label ] () in
+      Shape.infer_equal tmp.shape t2.Tensor.shape;
+      Ir.Tnode.update_infer_prec tmp.value t.Tensor.value.storage_prec;
+      tmp
+    in
+    let inverse_rhs2 = temporary &amp;quot;inverse_rhs2&amp;quot; in
+    let inverse_square_rhs2 = temporary &amp;quot;inverse_square_rhs2&amp;quot; in
+    let%cd update ~projections =
+      g1 =+ g / v2;
+      inverse_rhs2 =: recip t2 ~logic:&amp;quot;.&amp;quot;;
+      inverse_square_rhs2 =: inverse_rhs2 / t2 ~logic:&amp;quot;.&amp;quot;;
+      g2 =- mul3 v1 inverse_square_rhs2 g
+    in
+    update ~projections
   in
-  Tensor.binop ~label:(&amp;quot;/.&amp;quot; :: label)
-    ~compose_op:Pointwise_bin ~op_asn ~grad_asn ~grad_spec
-    t1 t2
+  Tensor.binop ~op_label:&amp;quot;/.&amp;quot; ~op_asn ~grad_asn ~grad_spec t1 t2
 &lt;/code&gt;&lt;/pre&gt;
 &lt;/div&gt;
 &lt;h2 up-at-unpause pause&gt;&lt;span&gt;Putting the forward and backward passes together&lt;/span&gt;&lt;/h2&gt;

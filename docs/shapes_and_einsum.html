@@ -1338,16 +1338,30 @@ let%op avg_pool2d ~window () x =
 &lt;/div&gt;
 &lt;h2 up-at-unpause pause&gt;&lt;span&gt;Advanced: Building Custom Operations&lt;/span&gt;&lt;/h2&gt;
 &lt;div id=&quot;custom-ops&quot; class=&quot;example&quot; title=&quot;Beyond Built-in Operators&quot;&gt;
-&lt;p&gt;&lt;span&gt;You can define operations with custom accumulation:&lt;/span&gt;&lt;/p&gt;
-&lt;pre&gt;&lt;code class=&quot;language-ocaml&quot;&gt;let einmax ?(label = []) ?(capture_dims = []) spec =
+&lt;p&gt;&lt;span&gt;This example takes the maximum of pairwise products over the contracted axes of an&lt;/span&gt;
+&lt;span&gt;unpadded einsum. Each product that attains the maximum sends the upstream gradient&lt;/span&gt;
+&lt;span&gt;times the other operand to each input. If several products tie, each gets the full&lt;/span&gt;
+&lt;span&gt;contribution. The &lt;/span&gt;&lt;code&gt;_pspace&lt;/code&gt;&lt;span&gt; temporaries hold one value per result and contracted index.&lt;/span&gt;
+&lt;span&gt;The inner &lt;/span&gt;&lt;code&gt;update&lt;/code&gt;&lt;span&gt; gives each call to &lt;/span&gt;&lt;code&gt;grad_asn&lt;/code&gt;&lt;span&gt; fresh temporaries, because &lt;/span&gt;&lt;code&gt;%cd&lt;/code&gt;
+&lt;span&gt;lifts inline declarations to the start of its quotation.&lt;/span&gt;&lt;/p&gt;
+&lt;pre&gt;&lt;code class=&quot;language-ocaml&quot;&gt;open Ocannl.Operation.DSL_modules
+
+let einmax ?(capture_dims = []) spec =
   let%cd op_asn ~t ~t1 ~t2 ~projections = v =:@^ v1 * v2 in
-  let%cd grad_asn ~t ~g ~t1 ~t2 ~projections =
-    g1 =+ where (t = t1 + t2) (g *. v2) 0;
-    g2 =+ where (t = t1 + t2) (v1 *. g) 0
+  let grad_asn ~t ~g ~t1 ~t2 ~projections =
+    let%cd update ~projections =
+      { product_pspace } =: v1 * v2;
+      { winner_pspace } =: eq (t, product_pspace);
+      { dx_pspace } =: g * v2;
+      { dy_pspace } =: v1 * g;
+      g1 =+ where winner_pspace dx_pspace 0;
+      g2 =+ where winner_pspace dy_pspace 0
+    in
+    update ~projections
   in
   Tensor.binop
     ~compose_op:(Shape.Einsum (Shape.einsum_spec spec, capture_dims))
-    ~op_asn ~grad_asn ~label:(&amp;quot;@^=&amp;gt;*&amp;quot; :: label)
+    ~op_asn ~grad_asn ~op_label:&amp;quot;@^=&amp;gt;*&amp;quot;
 &lt;/code&gt;&lt;/pre&gt;
 &lt;/div&gt;
 &lt;div center-at-unpause pause&gt;&lt;/div&gt;
