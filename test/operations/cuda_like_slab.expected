@@ -5,10 +5,11 @@ the old slab is held and counted until the graphs are dropped: true
 and is gone from the table and the count from then on: true
 another pool runs neither the graph callback nor the merge fault point: true
 and leaves the merge claims alone: true
-the slab can be read from inside every driver call, fault point and graph callback: true
+a second replacement drops the graphs again: true
 a graph callback that raises leaves the old slab and every merge claim in place: true
 a slab whose free the driver refuses stays held and counted, and a retry frees it once: true
 a refused free in a merge replacement keeps the old slab but none of the merge claims: true
+and the retry drops the graphs again, frees the old slab once and commits the new one: true
 a slab installed while the old one's free is refused is not replaced by the old one: true
 an exception after a successful free leaves nothing held, and a retry frees nothing: true
 a replacement that fails after the free leaves no merge slab and no claim: true
@@ -22,3 +23,5 @@ freeing a pool that is not held does nothing: true
 a location resolves to its slab's base, whatever its offset: true
 zeroing passes the stream, the offset and the length, and skips an empty range: true
 zeroing a pool that is not held raises, even for an empty range: true
+the slab can be read from inside every driver call, fault point and graph callback: true
+and the cases reached every kind of them: true

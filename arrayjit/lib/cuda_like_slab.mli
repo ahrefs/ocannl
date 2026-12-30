@@ -18,7 +18,9 @@ module Make (B : Cuda_like_driver.Backend) : sig
   (** The bytes requested for the slabs the device holds now. *)
 
   val set_on_invalidate_merge_slab : (device -> unit) -> unit
-  (** What runs before an existing merge slab is replaced, while it and its claims are still valid:
-      the backend destroys the captured graphs that hold its address. Nothing until set. If it
-      raises, the slab stays as it was. *)
+  (** What runs before a merge slab in the table is replaced: the backend destroys the captured
+      graphs that hold its address. Nothing until set. The slab is still in the table while it runs,
+      and if it raises, the slab and the device's merge claims stay as they were. Those claims need
+      not be valid: a refused free leaves its slab in the table with none, and the next replacement
+      runs this again. *)
 end

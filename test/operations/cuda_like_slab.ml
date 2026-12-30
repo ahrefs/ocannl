@@ -18,6 +18,8 @@ let merge = BI.merge_buffer_pool_id
 type seen = { name : string; merge_held : bool; used : int; read_raised : string option }
 (** One event, and what the slab answered from inside it. *)
 
+(* Every event of every case below, newest first. *)
+let all_seen : seen list ref = ref []
 let point point = "at " ^ Sexp.to_string (FI.sexp_of_point point)
 
 let call_name : Fake.call -> string = function
@@ -55,14 +57,14 @@ module Setup () = struct
           { name; merge_held = false; used = -1; read_raised = Some (Exn.to_string exn) }
     in
     events := seen :: !events;
+    all_seen := seen :: !all_seen;
     !at_event name
 
+  (* Once each, as a backend registers its callback. *)
   let () =
-    Driver.on_call :=
-      fun c ->
-        event (call_name c);
-        Slab.set_on_invalidate_merge_slab (fun d ->
-            event (Printf.sprintf "graphs of device %d" (d.device_id - device.device_id)))
+    (Driver.on_call := fun c -> event (call_name c));
+    Slab.set_on_invalidate_merge_slab (fun d ->
+        event (Printf.sprintf "graphs of device %d" (d.device_id - device.device_id)))
 
   (** Runs [f] with [at] at every event, and answers its outcome and the events it made. *)
   let step ?(at = fun _ -> ()) f =
@@ -152,11 +154,21 @@ let () =
         );
       p "and leaves the merge claims alone"
         (merge_is ~ptr:(Some 2) ~used:(32 + 9) ~capacity:32 ~writer:true);
-      let freed = free merge in
-      p_all ~min:20
-        "the slab can be read from inside every driver call, fault point and graph callback"
-        (List.concat_map [ first; grown; other; replaced; freed ] ~f:snd)
-        ~f:(fun seen -> Option.is_none seen.read_raised));
+      let regrown = alloc merge 64 in
+      p "a second replacement drops the graphs again"
+        ~detail:(show (snd regrown))
+        (ok regrown
+        && events_are regrown
+             [
+               "current 1";
+               "graphs of device 0";
+               point Gpu_slab_before_free;
+               "free #2";
+               point Gpu_slab_freed;
+               point Merge_slab_before_allocate;
+               "alloc 64";
+             ]
+        && merge_is ~ptr:(Some 5) ~used:(64 + 9) ~capacity:64 ~writer:false));
 
   case "a graph callback that raises" (fun () ->
       let open Setup () in
@@ -192,7 +204,22 @@ let () =
       p "a refused free in a merge replacement keeps the old slab but none of the merge claims"
         ~detail:(show (snd merge_refused))
         (raises_with merge_refused is_refusal
-        && merge_is ~ptr:(Some 2) ~used:16 ~capacity:0 ~writer:false));
+        && merge_is ~ptr:(Some 2) ~used:16 ~capacity:0 ~writer:false);
+      let retried = alloc merge 32 in
+      p "and the retry drops the graphs again, frees the old slab once and commits the new one"
+        ~detail:(show (snd retried))
+        (ok retried
+        && events_are retried
+             [
+               "current 1";
+               "graphs of device 0";
+               point Gpu_slab_before_free;
+               "free #2";
+               point Gpu_slab_freed;
+               point Merge_slab_before_allocate;
+               "alloc 32";
+             ]
+        && merge_is ~ptr:(Some 3) ~used:32 ~capacity:32 ~writer:false));
 
   case "a competing install" (fun () ->
       let open Setup () in
@@ -307,4 +334,21 @@ let () =
         && events_are zeroed [ "memset stream 10 #1+24 for 16"; "memset stream 10 #1+0 for 8" ]);
       let missing = zero [ (2, 0, 0) ] in
       p "zeroing a pool that is not held raises, even for an empty range"
-        ((not (ok missing)) && events_are missing []))
+        ((not (ok missing)) && events_are missing []));
+
+  (* Last, over the events of all the cases above, the ones that raised included. *)
+  p_all ~min:50 "the slab can be read from inside every driver call, fault point and graph callback"
+    !all_seen ~f:(fun seen -> Option.is_none seen.read_raised);
+  p_all ~min:9 "and the cases reached every kind of them"
+    [
+      "current ";
+      "query";
+      "alloc ";
+      "free ";
+      "memset ";
+      "graphs ";
+      point Gpu_slab_before_free;
+      point Gpu_slab_freed;
+      point Merge_slab_before_allocate;
+    ]
+    ~f:(fun prefix -> List.exists !all_seen ~f:(fun seen -> String.is_prefix seen.name ~prefix))
