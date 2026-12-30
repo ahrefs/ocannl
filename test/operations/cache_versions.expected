@@ -1,58 +1,58 @@
 entry_version = 37
-  1: staging#103
-  2: staging#104
-  3: gh-ocannl-470
-  4: gh-ocannl-568
-  5: gh-ocannl-728
-  6: staging#934
-  7: gh-ocannl-1166
-  8: gh-ocannl-1164
-  9: gh-ocannl-1183
-  10: gh-ocannl-1165
-  11: gh-ocannl-1183
-  12: gh-ocannl-1175
-  13: gh-ocannl-1165
-  14: gh-ocannl-1325
-  15: gh-ocannl-1414
-  16: gh-ocannl-1388
-  17: gh-ocannl-1279
-  18: gh-ocannl-697
-  19: gh-ocannl-1397
-  20: gh-ocannl-1459
-  21: gh-ocannl-1664
-  22: gh-ocannl-1725
-  23: gh-ocannl-1697
-  24: gh-ocannl-2079
-  25: gh-ocannl-1843
-  26: gh-ocannl-2275
-  27: gh-ocannl-2443
-  28: gh-ocannl-2507
-  29: gh-ocannl-2324
-  30: gh-ocannl-2506
-  31: gh-ocannl-1842
-  32: gh-ocannl-2518
-  33: gh-ocannl-2576
-  34: gh-ocannl-1000
-  35: gh-ocannl-2578
-  36: gh-ocannl-1306
-  37: gh-ocannl-3107
+  1: staging#103 -- the first payload: canonical schedule identities and the disk cache
+  2: staging#104 -- a fissioned winner's per-segment schedules
+  3: gh-ocannl-470 -- the hoisted [Stage] schedule directive
+  4: gh-ocannl-568 -- the numerics policy the entry was tuned under
+  5: gh-ocannl-728 -- the [bgrid-in] batch flavor of the GPU matmul sketches
+  6: staging#934 -- retired (gh-ocannl-1175, reverted): a menu bridging sibling reductions
+  7: gh-ocannl-1166 -- the composite playoff, which times candidates the earlier search never did
+  8: gh-ocannl-1164 -- a fissioned winner's [segments] carry the segmentation and each schedule
+  9: gh-ocannl-1183 -- never landed: claimed on the branch that landed as 11
+  10: gh-ocannl-1165 -- never landed: claimed on the branch that landed as 13
+  11: gh-ocannl-1183 -- backprop's contractions become matmul sites through an interchange
+  12: gh-ocannl-1175 -- a reduction's zero folds into its own segment's sketches
+  13: gh-ocannl-1165 -- the coalesced layout's seeds, a search branch beside the sketch families
+  14: gh-ocannl-1325 -- wte.grad / v.grad become matmul sites; the scalar blocktile ep twins compile
+  15: gh-ocannl-1414 -- two-loop reduction bands become split-reduce sites, coalesced or interchanged
+  16: gh-ocannl-1388 -- the seeded untuned plan seeds the search first, a floor older crowns lack
+  17: gh-ocannl-1279 -- contraction-coalesced seeds: a two-axis contraction tiled along one merged k
+  18: gh-ocannl-697 -- the CPU conv seeds' register-tile twins, a menu older crowns never searched
+  19: gh-ocannl-1397 -- a strided 1x1 conv's GEMM row is the taller of b and ow: new seeds at b 2-8
+  20: gh-ocannl-1459 -- the contraction-coalesced menu grows a 64x64 block, tensorized and fused leaves
+  21: gh-ocannl-1664 -- per-segment singles timed inside the seeded plan, where one is seeded
+  22: gh-ocannl-1725 -- the storing search's beam finals record, so every replay explains its times
+  23: gh-ocannl-1697 -- split singles re-derived inside the seeded plan, unsplit and new sites too
+  24: gh-ocannl-2079 -- NaN-free frozen f32 masters under half twins gain hoisted packing seeds
+  25: gh-ocannl-1843 -- CPU seeds' companions take the default preset's per-nest Grid geometry
+  26: gh-ocannl-2275 -- plain packed Grid with split k and over-cap conv Grid panels leave the menu
+  27: gh-ocannl-2443 -- the GPU fission floor and candidates gain ordered row-owned scatter kernels
+  28: gh-ocannl-2507 -- Metal's search gains the untuned plain-cell reduction sink as its floor
+  29: gh-ocannl-2324 -- plain packed Grid with split k returns to the menu
+  30: gh-ocannl-2506 -- Metal's untuned floor splits long reductions before GPU mapping
+  31: gh-ocannl-1842 -- GPU scalar blocktiles use source-minor stage copies with 16-byte bank padding and 3D workgroup split for shallow K
+  32: gh-ocannl-2518 -- GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated residency tier
+  33: gh-ocannl-2576 -- narrow discrete GPU blocktiles lose low-gain nopad siblings
+  34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before the link
+  35: gh-ocannl-2578 -- fallback Stage copies divide the smallest-stride source loop first
+  36: gh-ocannl-1306 -- the coalesced columns layout gains its fused-epilogue twins
+  37: gh-ocannl-3107 -- tensorized GPU matmul seeds whose block two warps divide, 64 threads
 placement_entry_version = 5
-  1: gh-ocannl-786
-  2: gh-ocannl-1388
-  3: gh-ocannl-2507
-  4: gh-ocannl-2506
-  5: gh-ocannl-2874
+  1: gh-ocannl-786 -- the placement decision and the arm timings that chose it
+  2: gh-ocannl-1388 -- decisions compared arm searches that lacked the seeded untuned floor
+  3: gh-ocannl-2507 -- decisions compared Metal arm searches without the reduction-sink floor
+  4: gh-ocannl-2506 -- decisions compared Metal arm searches without untuned split reductions
+  5: gh-ocannl-2874 -- call_budget_stopped_flips marks a decision reached after the call budget stopped flips
 cache_regime_version = 9
-  1: gh-ocannl-835
-  2: gh-ocannl-594
-  3: gh-ocannl-1126
-  4: gh-ocannl-1124
-  5: gh-ocannl-1167
-  6: gh-ocannl-1164
-  7: gh-ocannl-1228
-  8: gh-ocannl-998
-  9: gh-ocannl-1000
+  1: gh-ocannl-835 -- the regime stamp itself
+  2: gh-ocannl-594 -- the [device] component: a concrete timing identity per device
+  3: gh-ocannl-1126 -- the [fission] component; empty by default, but default segmentation moved
+  4: gh-ocannl-1124 -- lanes for nests with a preamble reduction change the default segmentation
+  5: gh-ocannl-1167 -- lane geometry gated per device: HIP segmentation moves under unchanged keys
+  6: gh-ocannl-1164 -- [fission] is gone: a fissioned winner persists its own segmentation
+  7: gh-ocannl-1228 -- an entry's filename is a digest of its key, which the entry now stores
+  8: gh-ocannl-998 -- the licensed float algebra left the post-schedule simplifier for the raw tier
+  9: gh-ocannl-1000 -- digests render sealed placement decisions, not the modes that lead to them
 queued_objective_version = 3
-  1: gh-ocannl-755
-  2: gh-ocannl-892
-  3: gh-ocannl-1144
+  1: gh-ocannl-755 -- the queued objective, spelled bare [queued] on every backend
+  2: gh-ocannl-892 -- the ~10 ms window premise restored from depth-200 windows
+  3: gh-ocannl-1144 -- cap-directed validations; sub-5 us kernels had stayed at 2--5 ms windows

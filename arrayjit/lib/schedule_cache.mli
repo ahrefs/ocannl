@@ -512,13 +512,6 @@ module Version : sig
 
   type t
 
-  val set_by : change -> change list -> t
-  (** [set_by first later]: the changes that set values 1, 2, ..., oldest first. A bump appends one.
-      Two branches that bump in parallel conflict in git, and keeping both entries gives each its
-      own value. Never remove or reorder an entry: what was stored under a later value would read as
-      another's. A retired change, or a value that never landed, keeps its place and says so.
-      [test/operations/cache_versions] prints the numbering. *)
-
   val number : t -> int
   (** The current value, which the stores stamp and the keys spell. *)
 
