@@ -766,7 +766,7 @@ let run_proj_callback_einsum_lhs cond =
                  let __cd_rhs1 =
                    if cond
                    then
-                     einsum1 ~spec_source:"lhs*o => o"
+                     NTDSL.O.einsum1 ~spec_source:"lhs*o => o"
                        (Stdlib.String.concat ""
                           [Stdlib.Int.to_string lhs; "*"; "o"; " => "; "o"])
                        x
@@ -825,7 +825,7 @@ let run_proj_callback_einsum_lhs_underscore lhs =
                  let __cd_rhs1 =
                    if lhs
                    then
-                     einsum1 ~spec_source:"lhs_*o => o"
+                     NTDSL.O.einsum1 ~spec_source:"lhs_*o => o"
                        (Stdlib.String.concat ""
                           [Stdlib.Int.to_string lhs_; "*"; "o"; " => "; "o"])
                        x
@@ -938,7 +938,7 @@ let run_proj_callback_nested_lhs lhs =
                    if lhs
                    then
                      let open! NTDSL.O in
-                       einsum1 ~spec_source:"lhs_*o => o"
+                       NTDSL.O.einsum1 ~spec_source:"lhs_*o => o"
                          (Stdlib.String.concat ""
                             [Stdlib.Int.to_string lhs_;
                             "*";
@@ -1024,7 +1024,8 @@ let run_proj_callback_nested_rhs rhs =
                                let __cd_projections =
                                  choose rhs
                                    (let open! NTDSL.O in
-                                      einsum1 ~spec_source:"rhs_*o => o"
+                                      NTDSL.O.einsum1
+                                        ~spec_source:"rhs_*o => o"
                                         (Stdlib.String.concat ""
                                            [Stdlib.Int.to_string rhs_;
                                            "*";

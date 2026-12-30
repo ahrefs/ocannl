@@ -97,7 +97,8 @@ let z2 =
     let hey8 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey8") () in
-    einsum ?label:(Some ["z2"]) ~spec_source:"stride*a+dilation*b,;b=>a,"
+    TDSL.O.einsum ?label:(Some ["z2"])
+      ~spec_source:"stride*a+dilation*b,;b=>a,"
       (Stdlib.String.concat ""
          [Stdlib.Int.to_string stride;
          "*";
@@ -121,7 +122,7 @@ let z3 =
     let hey10 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey10") () in
-    einsum ?label:(Some []) ~spec_source:"i, s*a+d*bc; bc => i, a, c"
+    TDSL.O.einsum ?label:(Some []) ~spec_source:"i, s*a+d*bc; bc => i, a, c"
       (Stdlib.String.concat ""
          ["i";
          ", ";
@@ -146,7 +147,7 @@ let concat_single =
     let hey11 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey11") () in
-    (concat ?label:(Some ["concat_single"])) "i=>i" [|hey11|]
+    (TDSL.O.concat ?label:(Some ["concat_single"])) "i=>i" [|hey11|]
 let concat_pair =
   let open! TDSL.O in
     let hey12 =
@@ -157,8 +158,8 @@ let concat_pair =
          "hey13") () in
     let i = Shape.get_variable_ref "i" in
     let j = Shape.get_variable_ref "j" in
-    (concat ?label:(Some ["concat_pair"])) ~capture_dims:[i; j] "i; j => i^j"
-      [|hey12;hey13|]
+    (TDSL.O.concat ?label:(Some ["concat_pair"])) ~capture_dims:[i; j]
+      "i; j => i^j" [|hey12;hey13|]
 let initialized_no_unit =
   let open! TDSL.O in
     let init_w =
@@ -313,7 +314,7 @@ let _capture_no_unit =
   let open! TDSL.O in
     let __ocannl_body x =
       let b = Shape.get_variable_ref "b" in
-      einsum1
+      TDSL.O.einsum1
         ?node_label:(Some
                        (Ir.Tnode.Label.concat
                           [Ir.Tnode.Label.of_list ["_capture_no_unit"];
@@ -335,7 +336,7 @@ let _capture_with_unit =
         let b = Shape.get_variable_ref "b" in
         let y = ( * ) ?label:(Some ["y"]) cw x in
         (/.) ?label:(Some ["_capture_with_unit"])
-          (einsum1 ?label:None ~capture_dims:[b] "ab => a" y)
+          (TDSL.O.einsum1 ?label:None ~capture_dims:[b] "ab => a" y)
           (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> dim b)) in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.closure ~name:"_capture_with_unit" ~arity:1
@@ -347,10 +348,10 @@ let _capture_siblings =
   let open! TDSL.O in
     let f x =
       let b = Shape.get_variable_ref "b" in
-      einsum1 ?label:(Some ["f"]) ~capture_dims:[b] "ab => a" x in
+      TDSL.O.einsum1 ?label:(Some ["f"]) ~capture_dims:[b] "ab => a" x in
     let g x =
       let b = Shape.get_variable_ref "b" in
-      einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => b" x in
+      TDSL.O.einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => b" x in
     fun x ->
       (+) ?label:(Some ["_capture_siblings"])
         (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> f x))
@@ -361,12 +362,12 @@ let _capture_nested =
       let b = Shape.get_variable_ref "b" in
       let g y =
         let b = Shape.get_variable_ref "b" in
-        einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => a" y in
+        TDSL.O.einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => a" y in
       (+) ?node_label:(Some
                          (Ir.Tnode.Label.concat
                             [Ir.Tnode.Label.of_list ["_capture_nested"];
                             (x.Tensor.value).Ir.Tnode.label]))
-        (einsum1 ?label:None ~capture_dims:[b] "ab => a" x)
+        (TDSL.O.einsum1 ?label:None ~capture_dims:[b] "ab => a" x)
         (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> g x)) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_capture_nested" ~arity:1
@@ -382,9 +383,10 @@ let _capture_nested_toplevel =
     let b = Shape.get_variable_ref "b" in
     let g y =
       let b = Shape.get_variable_ref "b" in
-      einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => a" y in
+      TDSL.O.einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => a" y in
     Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-      (fun () -> g (einsum1 ?label:None ~capture_dims:[b] "abc => ab" cn))
+      (fun () ->
+         g (TDSL.O.einsum1 ?label:None ~capture_dims:[b] "abc => ab" cn))
 let _scheme_labelled =
   let open! TDSL.O in
     fun () ->
@@ -652,7 +654,7 @@ let _late_stride =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "ls_kernel") () in
     fun ~stride x ->
-      einsum
+      TDSL.O.einsum
         ?node_label:(Some
                        (Ir.Tnode.Label.concat
                           [Ir.Tnode.Label.of_list ["_late_stride"];
@@ -676,7 +678,7 @@ let _unit_stride =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:None "us_kernel") () in
       let __ocannl_body x =
-        einsum ?label:(Some ["_unit_stride"])
+        TDSL.O.einsum ?label:(Some ["_unit_stride"])
           ~spec_source:"stride*o<+k; k => o"
           (Stdlib.String.concat ""
              [Stdlib.Int.to_string stride;
@@ -994,12 +996,12 @@ let _constrained_inline =
 let _constrained_block =
   let open! TDSL.O in
     let __ocannl_body x =
-      (stack
+      (TDSL.O.stack
          ?node_label:(Some
                         (Ir.Tnode.Label.concat
                            [Ir.Tnode.Label.of_list ["_constrained_block"];
                            (x.Tensor.value).Ir.Tnode.label]))) `Output
-        [|((stack ?label:None) `Input [|x;x|] : Tensor.t)|] in
+        [|((TDSL.O.stack ?label:None) `Input [|x;x|] : Tensor.t)|] in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_constrained_block" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -1046,7 +1048,7 @@ let _constrained_capture =
       let* y = x
        in
       let b = Shape.get_variable_ref "b" in
-      (einsum1
+      (TDSL.O.einsum1
          ?node_label:(Some
                         (Ir.Tnode.Label.concat
                            [Ir.Tnode.Label.of_list ["_constrained_capture"];

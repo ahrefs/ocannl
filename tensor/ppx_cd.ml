@@ -1856,7 +1856,9 @@ let translate ?ident_label (expr : expression) : result =
               vbs = reduce_vbss [ res1.vbs; res2.vbs; capture_vbs ];
               typ = Tensor;
               slot;
-              expr = einsum_application ~loc ~capture_dims form [ res1.expr; res2.expr ];
+              expr =
+                einsum_application ~loc ~dsl_name:"NTDSL" ~capture_dims form
+                  [ res1.expr; res2.expr ];
             }
         | Einsum_unary expr1 ->
             let res1 = loop ~proj_in_scope expr1 in
@@ -1864,7 +1866,7 @@ let translate ?ident_label (expr : expression) : result =
               vbs = reduce_vbss [ res1.vbs; capture_vbs ];
               typ = Tensor;
               slot = einsum_slot form.spec [ res1.slot ];
-              expr = einsum_application ~loc ~capture_dims form [ res1.expr ];
+              expr = einsum_application ~loc ~dsl_name:"NTDSL" ~capture_dims form [ res1.expr ];
             })
     | [%expr [%e? expr1].grad] -> (
         let res1 = loop ~proj_in_scope expr1 in
@@ -2251,7 +2253,10 @@ let translate ?ident_label (expr : expression) : result =
         }
     | { pexp_desc = Pexp_open (decl, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        let wrap inner = { expr with pexp_desc = Pexp_open (decl, inner) } in
+        let wrap inner =
+          let decl, inner = retarget_opened_dsl decl inner in
+          { expr with pexp_desc = Pexp_open (decl, inner) }
+        in
         { res1 with typ = wrap_expr_type ~wrap res1.typ; expr = wrap res1.expr }
     | { pexp_desc = Pexp_letmodule (name, module_expr, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in

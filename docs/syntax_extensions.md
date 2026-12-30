@@ -275,6 +275,20 @@ Where a definition binds an operator or a function under a name that the DSL has
 
 The binders are `let`, `let rec`, binding operators such as `let*`, function parameters, and `match`, `function` and `try` patterns, each in its usual OCaml scope. An `open` is not among them: `%op` cannot see which names it brings in, so in `let open M in neg (a **. 2.0)` the power is the DSL's, whatever `M` binds. Write `M.( **. ) a 2.0`. If the definition also binds `**.` outside the `open`, the call is left as written and OCaml resolves it. A name bound outside the definition is hidden, because the DSL's operators are opened around the definition.
 
+The names that an expansion only stands for are the DSL's, whatever is bound under them (gh-ocannl-3226): `++` applies the DSL's `einsum1`, not a local function `einsum1`, and so do the other einsum operators with their functions, and block tensors such as `[a; b]` with `stack`, in `%op`, `%cd` and `%%extend_dsls`. An `open` of the `O` module of a `TDSL` or `NTDSL` is the one that chooses: `NTDSL.O.(x ++ "i => ")` inside `%op` is the operation without a gradient. The PPX recognizes such an `open` by its spelling only. Under an alias (`module Frozen = NTDSL.O`, then `let open! Frozen in x ++ "i => "`) the operator is that of the enclosing DSL, so inside `%op` it has a gradient: write `NTDSL.O` in the `open`.
+
+To pass an option that an operator has no syntax for, call the function by its name instead of the operator. This pool passes `~nonoverlapping`, which is right only where the windows do not overlap:
+
+```ocaml
+let%op pool ~stride ~window_size () x =
+  let w = Shape.get_variable_ref "w" in
+  Shape.set_dim w window_size;
+  tropical ~nonoverlapping:(Int.( >= ) stride window_size) ~capture_dims:[ w ]
+    "stride*o<+w; w => o" x (stretch 0.0)
+```
+
+Such a call passes no result label by itself: give it a `~label` where the name matters.
+
 An inline declaration is created outside the body of the definition, so its initializer cannot call an operator that the body binds: `%op` refuses it with an error that names the operator. A parameter before the `()` is in scope there, and `{ w = a **. 2.0 }` calls it.
 
 ## The syntax for %cd
@@ -641,7 +655,7 @@ The syntax of an axis spec:
 - A number specifies the particular dimension within the axis,
 - A `+` sign specifies a convolution input axis with the output on the left of `+` and the kernel on the right of `+`.
   - In both the output part and the kernel part you can prefix the axis variable by a constant coefficient with the `*` sign.
-  - The coefficient can directly only be an integer, e.g. `"2*i+3*k"`, but under the `%op` and `%cd` syntax extensions, it can also be an identifier of an integer value, e.g. `let stride = 2 and dilation = 3 in [%op "input" +* "stride * a + dilation * b; b=>a," "kernel"]`. The same holds for the literal spec of the named forms -- `einsum`, `einsum1`, `einsum3`, `outer_sum`, `tropical`, `einmax1`, `concat`, `concat_sum` (its first argument, unqualified; gh-ocannl-2060): `einsum "stride*o<+dilation*k; k => o" x w`. A named-form spec that reads no identifier is passed on as written. Under the extensions a spec that reads a runtime value is rebuilt at run time from its parse, and the translator also passes the literal as `~spec_source`: Shape parses the evaluated spec and its refusals quote the source (with `stride = 0`: ``affine axis `0*o<+k` in einsum spec "stride*o<+k; k => o" has stride 0``; gh-ocannl-2163). Every other literal reaches Shape as written, and a spec held in a variable, or passed to the functions directly, is quoted as passed. A local function shadowing one of the named forms receives `~spec_source` from a runtime spec, so it takes and forwards `?spec_source` (`lib/nn_blocks.ml`'s `max_pool2d`).
+  - The coefficient can directly only be an integer, e.g. `"2*i+3*k"`, but under the `%op` and `%cd` syntax extensions, it can also be an identifier of an integer value, e.g. `let stride = 2 and dilation = 3 in [%op "input" +* "stride * a + dilation * b; b=>a," "kernel"]`. The same holds for the literal spec of the named forms -- `einsum`, `einsum1`, `einsum3`, `outer_sum`, `tropical`, `einmax1`, `concat`, `concat_sum` (its first argument, unqualified; gh-ocannl-2060): `einsum "stride*o<+dilation*k; k => o" x w`. A named-form spec that reads no identifier is passed on as written. Under the extensions a spec that reads a runtime value is rebuilt at run time from its parse, and the translator also passes the literal as `~spec_source`: Shape parses the evaluated spec and its refusals quote the source (with `stride = 0`: ``affine axis `0*o<+k` in einsum spec "stride*o<+k; k => o" has stride 0``; gh-ocannl-2163). Every other literal reaches Shape as written, and a spec held in a variable, or passed to the functions directly, is quoted as passed. A local function with the name of a named form receives `~spec_source` too where it is called with a literal runtime spec, so it must take `?spec_source`.
   - Note the comma above: `*` and `+` select the multichar mode, so a spec with a stride or a window always separates its axes by commas, e.g. `let s = 2 and d = 3 in [%op "input" +* "i, s*a+d*b, c; b => i, a, c" "kernel"]`. Without the commas the spec still parses, as something else: `"is*a+d*bc;b=>iac"` is ONE affine axis with the stride identifier `is` and the kernel `bc`, and a result axis named `iac`.
 - The use_padding modifier before `+` specifies whether padding is used:
   - `=+` for padded convolution (use_padding=true): `stride*output=+dilation*kernel`
@@ -786,7 +800,7 @@ Multi-argument syntax for `%cd` (needed for tensor concatenation with multiple s
 
 ### Block tensor syntax
 
-The tensor literal syntax is generalized to support block tensor construction: when a list, tuple, or array literal inside `%op` contains tensor expressions (rather than numeric literals), it desugars into a call to the `stack` operation (which composes `einsum1` unsqueeze + `concat` along a fresh leading axis). The result has rank = operand rank + 1 (true stacking, a new axis).
+The tensor literal syntax is generalized to support block tensor construction: when a list, tuple, or array literal inside `%op` contains tensor expressions (rather than numeric literals), it desugars into a call to the DSL's `stack` operation (which composes `einsum1` unsqueeze + `concat` along a fresh leading axis). The result has rank = operand rank + 1 (true stacking, a new axis).
 
 **Axis mapping by syntax form:**
 

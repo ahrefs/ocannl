@@ -4,11 +4,15 @@ open Nn_blocks.DSL_modules
 (* An operator that [%op] replaces by the DSL's own ([**.], [!.], [!..], [|>] and the einsum
    operators) is the user's where the definition binds it, in an operand as in the result
    (gh-ocannl-3223). Every case also type-checks with the DSL's operator, so only the values tell.
-   What is refused is in [test_param_errors]. *)
+   What is refused is in [test_param_errors].
 
-(* A binding whose call goes to the DSL is unused. Keep that a wrong value here, not an error of the
-   dev profile. *)
-[@@@warning "-26-27-32-39"]
+   The reverse holds for a name that the program does not write: the einsum operators and the block
+   tensors expand to calls of [einsum1], [stack] and the like, which are the DSL's whatever the
+   definition binds under those names (gh-ocannl-3226). *)
+
+(* A binding whose call goes to the DSL is unused, and so is the outer of two [open]s. Keep that a
+   wrong value here, not an error of the dev profile. *)
+[@@@warning "-26-27-32-33-39"]
 
 (* The references: the same definitions, under names that the DSL does not have. *)
 
@@ -138,6 +142,68 @@ let%op let_then_open a =
   let open! Own_power in
   neg (a **. 2.0)
 
+(* A local function with the name of the DSL's that an operator or a block tensor stands for. *)
+
+let%op beside_einsum1 a =
+  let einsum1 ?label:_ _ x = NTDSL.O.relu x in
+  neg (a ++ "i => i")
+
+let%op beside_einmax1 a =
+  let einmax1 ?label:_ _ x = NTDSL.O.relu x in
+  neg (a @^^ "i => i")
+
+let%op beside_einsum a =
+  let einsum ?label:_ _ x _ = NTDSL.O.relu x in
+  neg (a +* "i; i => i" a)
+
+let%op beside_outer_sum a =
+  let outer_sum ?label:_ _ x _ = NTDSL.O.relu x in
+  neg (a +++ "i; i => i" a)
+
+let%op beside_tropical a =
+  let tropical ?label:_ _ x _ = NTDSL.O.relu x in
+  neg (a @^+ "i; i => i" a)
+
+let%op beside_concat a =
+  let concat ?label:_ spec xs = NTDSL.O.(relu (concat spec xs)) in
+  (a, a) ++^ "i; j => i^j" ++ "i => 0"
+
+let%op beside_stack_list a =
+  let stack ?label:_ axis xs = NTDSL.O.(relu (stack axis xs)) in
+  [ a; a ] ++ "ji => i"
+
+let%op beside_stack_array a =
+  let stack ?label:_ axis xs = NTDSL.O.(relu (stack axis xs)) in
+  [| a; a |] ++ "j|i => i"
+
+let%op beside_stack_tuple a =
+  let stack ?label:_ axis xs = NTDSL.O.(relu (stack axis xs)) in
+  let y = [ (a, a) ] in
+  y ++ "j->ki => i"
+
+let%op beside_parameter ~einsum1 a =
+  ignore einsum1;
+  neg (a ++ "i => i")
+
+let%op beside_open a =
+  let open! struct
+    let einsum1 ?label:_ _ x = NTDSL.O.relu x
+  end in
+  neg (a ++ "i => i")
+
+(* In an initializer. A parameter bound after the [()] is in [test_param_errors]. *)
+let%op beside_before_unit ~einsum1 a () = { w = neg (a ++ "i => i") }
+
+(* [%cd] opens [NTDSL.O] around the definition, so its own parameter is what could capture. *)
+let%cd assign_beside ~einsum1 dst a =
+  ~~("assign_beside";
+     dst =: a ++ "i => i")
+
+(* An [open] of a DSL's operators chooses the DSL of the einsum operators under it. *)
+let%op under_ntdsl a = NTDSL.O.(a ++ "i => i")
+let%op under_tdsl a = NTDSL.O.(TDSL.O.(a ++ "i => i"))
+let%op stack_under_ntdsl a = NTDSL.O.[ a; a ]
+
 [%%extend_dsls
 let ext_other_power a =
   let my_op b _ = NTDSL.O.relu b in
@@ -167,6 +233,10 @@ let ext_einsum a =
   let ( ++ ) b _ = NTDSL.O.relu b in
   neg (a ++ "i => i")
 
+let ext_beside_einsum1 a =
+  let einsum1 ?label:_ _ x = NTDSL.O.relu x in
+  neg (a ++ "i => i")
+
 (* The escape around the result does not hide the definition's own name from its operands. *)
 let ext_escaped a =
   let ( **. ) b _ = NTDSL.O.relu b in
@@ -182,6 +252,8 @@ let () =
   in
   let relu = [| 2.; 0.; 8.; 0. |] and neg_relu = [| -2.; 0.; -8.; 0. |] in
   let minus_two = [| 0.; -6.; 6.; -18. |] and doubled = [| 4.; -8.; 16.; -32. |] in
+  let negated = [| -2.; 4.; -8.; 16. |] and neg_doubled = [| -4.; 8.; -16.; 32. |] in
+  let relu_einsum1 ?label:_ _ x = NTDSL.O.relu x in
   let neg_square = [| -4.; -16.; -64.; -256. |] in
   let pow = relu_power in
   let op =
@@ -217,6 +289,20 @@ let () =
         relu );
       ("a name from an open", name_from_open source, neg_square);
       ("let, then an open", let_then_open source, neg_relu);
+      ("++ beside a local einsum1", beside_einsum1 source, negated);
+      ("@^^ beside a local einmax1", beside_einmax1 source, negated);
+      ("+* beside a local einsum", beside_einsum source, neg_square);
+      ("+++ beside a local outer_sum", beside_outer_sum source, neg_doubled);
+      ("@^+ beside a local tropical", beside_tropical source, neg_doubled);
+      ("++^ beside a local concat", beside_concat source, [| -20. |]);
+      ("[a; a] beside a local stack", beside_stack_list source, doubled);
+      ("[|a; a|] beside a local stack", beside_stack_array source, doubled);
+      ("(a, a) beside a local stack", beside_stack_tuple source, doubled);
+      ("++ beside a parameter einsum1", beside_parameter ~einsum1:relu_einsum1 source, negated);
+      ("++ beside an einsum1 from an open", beside_open source, negated);
+      ( "++ in an initializer, beside a parameter einsum1",
+        beside_before_unit ~einsum1:relu_einsum1 source (),
+        negated );
     ]
   in
   let tdsl =
@@ -229,6 +315,7 @@ let () =
       ("!.", ext_embedding source, minus_two);
       ("|>", ext_pipeline source, doubled);
       ("++", ext_einsum source, neg_relu);
+      ("++ beside a local einsum1", ext_beside_einsum1 source, negated);
       ("an escaped result", ext_escaped source, neg_relu);
     ]
   in
@@ -257,4 +344,21 @@ let () =
     (fun (dsl, name, t, expected) ->
       Verdict.Claims.pf "%s, %s: the definition computes its expected values" dsl name
         (Array.for_all2 Float.equal (Context.get_values ctx t.Tensor.value) expected))
-    cases
+    cases;
+  let differentiable t = Option.is_some t.Tensor.diff in
+  let leaf = Tensor.term_init [| 1.; 2. |] ~output_dims:[ 2 ] ~grad_spec:Require_grad () in
+  Verdict.Claims.p "NTDSL.O.(a ++ spec) takes no gradient" (not (differentiable (under_ntdsl leaf)));
+  Verdict.Claims.p "NTDSL.O.([ a; a ]) takes no gradient"
+    (not (differentiable (stack_under_ntdsl leaf)));
+  Verdict.Claims.p "the innermost open chooses: TDSL.O.(a ++ spec) takes one"
+    (differentiable (under_tdsl leaf));
+  let dst = NTDSL.term ~label:[ "dst" ] () in
+  let step = assign_beside ~einsum1:relu_einsum1 dst source in
+  let ctx, routine =
+    Train.to_routine
+      ~requests:[ (dst.Tensor.value, Materialize); (dst.Tensor.value, Observe) ]
+      ctx Ir.Indexing.Empty step
+  in
+  Train.run ctx routine;
+  Verdict.Claims.p "%cd: ++ beside a parameter einsum1 copies the source"
+    (Array.for_all2 Float.equal (Context.get_values ctx dst.Tensor.value) [| 2.; -4.; 8.; -16. |])

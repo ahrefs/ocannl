@@ -478,3 +478,6 @@ let%op unshadowed_rebound uniform () x =
   * x
 
 let%op unshadowed_generated a einsum1 () x = { w = a ++ "i => i" } * einsum1 x
+
+(* A parameter that the declaration does not name may be bound after the [()]. *)
+let%op unshadowed_generated_late a () einsum1 x = { w = neg (a ++ "i => i") } * einsum1 x

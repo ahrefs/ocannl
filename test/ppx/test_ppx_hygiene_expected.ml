@@ -686,7 +686,7 @@ let block_label_param =
   let open! TDSL.O in
     fun ~label:__op_component1 x ->
       let __op_component_1 = relu ?label:None x in
-      (stack
+      (TDSL.O.stack
          ?node_label:(Some
                         (Ir.Tnode.Label.concat
                            [Ir.Tnode.Label.of_list ["block_label_param"];
@@ -698,7 +698,7 @@ let concat_param_label =
   let open! TDSL.O in
     let __ocannl_body __op_component1 x =
       let __op_component_1 = relu ?label:None x in
-      (concat
+      (TDSL.O.concat
          ?node_label:(Some
                         (Ir.Tnode.Label.concat
                            [Ir.Tnode.Label.of_list ["concat_param_label"];
@@ -719,7 +719,7 @@ let concat_capture_param_label =
       let i = Shape.get_variable_ref "i" in
       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> ignore i);
       (let __op_component_1 = relu ?label:None x in
-       (concat
+       (TDSL.O.concat
           ?node_label:(Some
                          (Ir.Tnode.Label.concat
                             [Ir.Tnode.Label.of_list

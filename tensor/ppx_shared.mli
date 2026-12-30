@@ -80,11 +80,11 @@ val ternary_ops : (string, location -> expression * expression) Hashtbl.t
 val assignment_ops : (string, location -> bool * expression) Hashtbl.t
 (** Assignment operators to whether the target starts at the op's neutral element, and the op. *)
 
-val einsum_binary_ops : (string, location -> expression) Hashtbl.t
-(** Binary einsum operators ([+*], [@^+], [+++]) to the DSL function they apply. *)
+val einsum_binary_ops : (string, string) Hashtbl.t
+(** Binary einsum operators ([+*], [@^+], [+++]) to the name of the DSL function they apply. *)
 
-val einsum_unary_ops : (string, location -> expression) Hashtbl.t
-(** Unary einsum operators ([++], [@^^]) to the DSL function they apply. *)
+val einsum_unary_ops : (string, string) Hashtbl.t
+(** Unary einsum operators ([++], [@^^]) to the name of the DSL function they apply. *)
 
 val is_named_spec_function : expression -> bool
 (** Whether the expression names a named einsum form ([Einsum_parser.named_spec_functions],
@@ -171,14 +171,15 @@ val einsum_captures : loc:location -> einsum_form -> value_binding list * expres
 
 val einsum_application :
   loc:location ->
+  dsl_name:string ->
   ?labelled:(arg_label * expression) list ->
   capture_dims:expression option ->
   einsum_form ->
   expression list ->
   expression
-(** The form's DSL function applied to [labelled], [~capture_dims], the spec and the translated
-    operands. A literal spec is substituted ({!substitute_identifiers_in_einsum_spec}) and carries
-    its source ({!with_spec_source}). *)
+(** The form's function in [dsl_name]'s [O] ({!dsl_o_op}) applied to [labelled], [~capture_dims],
+    the spec and the translated operands. A literal spec is substituted
+    ({!substitute_identifiers_in_einsum_spec}) and carries its source ({!with_spec_source}). *)
 
 type numeric_literal =
   | Float_literal
@@ -239,6 +240,11 @@ val dsl_o_op : loc:location -> dsl_name:string -> string -> expression
 val dsl_function_names : string list
 (** The other names [Operation.Make_DSL.O] and [Operation.Make_DSL] both bind: those that are
     neither in {!operators} nor primitives of [%op]. *)
+
+val retarget_opened_dsl : open_declaration -> expression -> open_declaration * expression
+(** A [let open] and its translated body: where the opened module is the [O] of a [TDSL] or [NTDSL],
+    the heads that the translation generated for einsum operators and block tensors are taken from
+    it. *)
 
 val power_head : loc:location -> dsl_name:string -> expression
 (** The active DSL's [O.( **. )] head, applied in base-then-exponent order. *)
