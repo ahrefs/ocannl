@@ -1299,7 +1299,7 @@ let () =
         in
         let competing : SC.placement_entry =
           {
-            SC.version = SC.placement_entry_version;
+            SC.version = SC.Version.number SC.placement_entry_version;
             backend = SC.regime_backend regime;
             numerics = SC.regime_numerics regime;
             codegen = SC.regime_codegen regime;

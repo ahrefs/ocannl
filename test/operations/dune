@@ -163,7 +163,6 @@
   (alias runtest-bin_smoke_membership_scan_control)
   (alias runtest-cache_dir_ignores)
   (alias runtest-cache_dir_ignores_control)
-  (alias runtest-cache_version_history)
   (alias runtest-census_total_ratchet)
   (alias runtest-changelog_unreleased_scan)
   (alias runtest-codegen_text_inventory)
@@ -4134,19 +4133,13 @@
  (preprocess
   (pps ppx_ocannl)))
 
-; The schedule cache's version constants each end a verbatim history naming the change that set
-; their current value, so two branches bumping one constant in parallel conflict in git instead of
-; merging cleanly onto one shared number (the October 2026 wave collided on entry_version twice).
-
 (test
- ; ocannl-backend: none -- links no backend: it reads schedule_cache.ml as text.
- (name cache_version_history)
+ ; ocannl-backend: none -- prints constants of Schedule_cache; no context or compile.
+ (name cache_versions)
  (package neural_nets_lib)
- (modules cache_version_history)
- (libraries base stdio arrayjit.verdict)
- (deps ocannl_config ../../arrayjit/lib/schedule_cache.ml)
- (action
-  (run %{test} ../../arrayjit/lib/schedule_cache.ml)))
+ (deps ocannl_config)
+ (modules cache_versions)
+ (libraries base stdio arrayjit.ir))
 
 ; gh-ocannl-563: the canonical-rendering walk shared by the analysis-cache key and the
 ; schedule-cache identity. Pure IR rendering, no backend — but it still needs the test config

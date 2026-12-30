@@ -652,7 +652,7 @@ files.
   hoist lands between them. Trap: a NON-dividing `Split` wraps the remainder loop's body in its
   guard, which `Swap` cannot pass, so the zero and companion nests `Pad` the row loop first under
   this flavor (the site nest is padded by the pipeline at such geometries anyway). A menu change
-  like this one bumps `Schedule_cache.entry_version`, appending its history line: a stored crown
+  like this one bumps `Schedule_cache.entry_version`: a stored crown
   is only the best of the menu that searched it.
   The gate covers the WORKGROUP's dimensions the same way (gh-ocannl-679):
   `hardware_limits.max_workgroup_dims` is an `(int * int * int) option` of per-dimension caps
@@ -3520,8 +3520,7 @@ files.
   at or above the target is likewise checked at depth 2: a genuinely slow routine retains depth 1,
   while a transient single-window stall cannot bypass batch validation.
   CUDA/HIP cache keys spell the current queued policy as `queued-v3`
-  (`Schedule_cache.queued_objective_version`, held to the `cache_version_history` rule: a bump
-  appends its history line) while entries and user-facing configuration still say `queued`. Generation 2 separated the old depth-200 scale (gh-ocannl-892);
+  (`Schedule_cache.queued_objective_version`) while entries and user-facing configuration still say `queued`. Generation 2 separated the old depth-200 scale (gh-ocannl-892);
   generation 3 separates the short cap-bounded windows repaired by gh-ocannl-1144, so an old winner
   cannot bypass the new calibration. cc/Metal keep the unversioned `queued` key because their policy
   did not change.
@@ -3821,14 +3820,13 @@ files.
   and `on_ship` sits after the verified compilation gate in `deliver`. Direct writes to mutable
   `Utils.settings` fields (`large_models`, `debug_log_from_routines`, `log_level`, etc.) and
   `Utils.force_tile_mma_decline` remain untracked until row Y5 threads a frozen compile context.
-- **A version bump appends its own history line.** Each version constant in `schedule_cache.ml`
-  (`entry_version`, `placement_entry_version`, `cache_regime_version`) sits under a verbatim
-  `(*= <name> history` comment, one `<value>: gh-ocannl-<N> -- <what changed>` line per value,
-  and `test/operations/cache_version_history` (in `@scans`) refuses a constant its last line does
-  not name. Two parallel bumps used to write the same `let entry_version = N` line and merge
-  silently onto one number (the October 2026 wave did it twice); with the history line they
-  conflict in git. Resolve by renumbering your line AND the constant to the next free value —
-  keeping both lines fails the strictly-increasing rule.
+- **A cache version is the list of changes that set it** (gh-ocannl-2665). `entry_version`,
+  `placement_entry_version`, `cache_regime_version` and `queued_objective_version` are
+  `Schedule_cache.Version.t`, whose number is the length of its list, so a bump is one more
+  `Gh (<N>, "<what changed>")` at the end and a bare number does not compile. Two parallel bumps
+  conflict in git; keep both entries, and each has its own value. Never remove or reorder an entry:
+  the ones after it are renumbered. `test/operations/cache_versions` prints the numbering, so a bump
+  promotes its golden, and a line there that changed rather than arrived is that mistake.
 - **A REQUIRED field in the saved form is the scoped generation bump** (gh-ocannl-1116). Optional
   (`[@sexp.option]`) fields keep old entries readable, which is right when the old meaning is the
   default; when old entries were timed under a rendering the fix removes, give the new field no

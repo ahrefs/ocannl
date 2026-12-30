@@ -27,7 +27,7 @@ let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
     ?(objective = SC.objective_tag ()) ?(saved = []) ?segments ?(best_ms = 0.) ?(baseline_ms = 0.)
     ?mma_best_ms ?refusals ?(final_identity = SC.unrecorded) ~backend ~source_digest () : SC.entry =
   {
-    version = SC.entry_version;
+    version = SC.Version.number SC.entry_version;
     backend;
     numerics;
     codegen;

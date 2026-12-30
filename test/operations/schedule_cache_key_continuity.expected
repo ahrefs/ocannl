@@ -1,6 +1,7 @@
 keyed_defaults covers exactly the Keyed class of Utils.config_key_classification: true
 the clean-default synthetic child completed with every Keyed key unstated: true
 Schedule_cache.cache_regime_version matches the pinned continuity baseline regime: true
+every versioned queued key spells Schedule_cache.queued_objective_version: true
 clean built-in default cache keys match the pinned baseline on cc, cc-pool, metal, cuda, hip, and hip-gfx1102: true
 explicit-default synthetic checks report one result per per-lookup and numerics Keyed key: true
 stating any per-lookup or numerics Keyed key at its built-in default preserves all six synthetic default cache keys: true

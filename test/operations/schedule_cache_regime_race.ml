@@ -149,7 +149,7 @@ let () =
   clean_dir ();
   Stdlib.Sys.mkdir cache_dir 0o755;
   write_entry old_key (entry "old");
-  write_stamp (SC.cache_regime_version - 1);
+  write_stamp (SC.Version.number SC.cache_regime_version - 1);
   let transition = spawn transition_mode in
   let writer = ref None in
   Exn.protect
@@ -165,7 +165,7 @@ let () =
       p "the paused transition has not published the new stamp"
         (String.equal
            (String.strip (Stdio.In_channel.read_all stamp_file))
-           (Int.to_string (SC.cache_regime_version - 1)));
+           (Int.to_string (SC.Version.number SC.cache_regime_version - 1)));
 
       let concurrent = spawn writer_mode in
       writer := Some concurrent;

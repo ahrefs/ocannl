@@ -667,7 +667,7 @@ let store_crown_cache ~cache_dir ~(settings_guard : SC.settings_guard) ~use_cach
     in
     let entry =
       {
-        SC.version = SC.entry_version;
+        SC.version = SC.Version.number SC.entry_version;
         backend = SC.regime_backend regime;
         numerics = SC.regime_numerics regime;
         codegen = SC.regime_codegen regime;
