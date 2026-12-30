@@ -260,7 +260,9 @@
 # held) leaves `last` on the run before it: then both refuse to answer for that
 # run (`unpublished:`; status 1, wait 2), which stays readable by name. A named
 # run (`wait RUN`) is waited for alone, as before. `list` lists this
-# worktree's runs only (`--all`: the whole state root's).
+# worktree's runs only (`--all`: the whole state root's), a launch whose
+# directory waits unpublished (for a query's lock) as `queued`, as `status` says
+# (run_state). A launch still behind an outer wrapper has no directory to list.
 # Each queued census line is PID [worktree and state-root provenance] ARGV.
 # Its boundary is exec argv plus cwd: script path, env -C and env assignments
 # are recognized; shell text and process environments are never interpreted.
@@ -3922,8 +3924,8 @@ for my $p (sort { $a <=> $b } keys %args) {
 # pending_out empty, when the table cannot be read -- said once on stderr, and
 # then nothing is in flight: the reader degrades to the answer it gave before.
 pending_warned=
-pending_launches() { # [the run `last` names, published whether or not it has started]
-  pending_out=$(perl -e "$proc_table_perl" pending "$PWD" "$(id -u)" "$RUNS" "${1:-}" 2>/dev/null) && return 0
+pending_launches() { # [the run `last` names, published whether or not it has started] [worktree, this one by default]
+  pending_out=$(perl -e "$proc_table_perl" pending "${2:-$PWD}" "$(id -u)" "$RUNS" "${1:-}" 2>/dev/null) && return 0
   pending_out=
   [ -n "$pending_warned" ] ||
     echo "test-run: cannot read the process table here; a launch of this worktree still queued would not be seen" >&2
@@ -3988,6 +3990,47 @@ status_over() { # <run dir, empty for none>; 0 iff no run of it is still in flig
 }
 pending_report() { # the first launch in flight, for a reader's message
   printf '%s' "${pending_out%%$'\n'*}"
+}
+
+# The state of one run directory, for `status` and `list` alike, in `state`:
+#   exit         it has a verdict
+#   running      its supervisor is alive
+#   launching    it holds its worktree's lock with no supervisor on record yet:
+#                the milliseconds around a launcher's publication, before its
+#                supervisor's first write
+#   queued       its launcher waits, for a query's lock say, and has not
+#                published it (launch_queued)
+#   interrupted  its launcher went before any supervisor started
+#   dead         its supervisor went without a verdict
+# Ordered by LIVENESS, never by pid-file presence: a supervisor killed after
+# recording itself must read as dead, not as running forever.
+run_state() { # <run dir>
+  run_state_recorded "$1" && return 0
+  if [ ! -f "$1/pid" ] && launch_queued "$1"; then state=queued; return 0; fi
+  # Asked again: a launch not in flight any more may have published meanwhile.
+  run_state_recorded "$1" && return 0
+  if [ -f "$1/pid" ]; then state=dead; else state=interrupted; fi
+}
+run_state_recorded() { # <run dir>; 1 when neither a verdict nor a live owner is on record
+  if [ -f "$1/exit" ]; then state=exit
+  elif sup_alive "$1"; then state=running
+  elif [ -f "$1/exit" ]; then state=exit # published between the checks above
+  elif [ ! -f "$1/pid" ] && lock_still_owned "$1"; then state=launching
+  else return 1
+  fi
+}
+# Whether the launcher that made this directory is a launch in flight, on the
+# evidence `status last` answers `queued:` by (pending_launches), asked of the
+# worktree the directory names. The launcher is the first line of its
+# `launchers`, and is matched by start token too: a recycled pid is another
+# launch, with a directory of its own.
+launch_queued() { # <run dir>
+  local pid token pending_out=
+  read -r pid token 2>/dev/null <"$1/launchers" || return 1
+  [ "$(ps_token "$pid")" = "${token% *}" ] || return 1
+  pending_launches "" "$(cat "$1/wt" 2>/dev/null)" || return 1
+  case $'\n'$pending_out in *$'\n'"$pid ["*) return 0 ;; esac
+  return 1
 }
 
 # "Is anything in this process group still RUNNING?" -- the group-scale twin of
@@ -5966,36 +6009,33 @@ case $sub in
     fi
     [ -f "$run_dir/runs" ] && [ -n "$(cat "$run_dir/runs" 2>/dev/null)" ] ||
       die "run has no state root (not a managed run): $run_dir"
-    # One-shot and honest -- no sleeping in `status`. Ordered by LIVENESS,
-    # never by pid-file presence: a supervisor killed after recording itself
-    # must read as dead, not as running forever. The explicit `exit 0` on the
-    # finished paths is the header contract: `status` reports PUBLICATION,
+    # One-shot and honest -- no sleeping in `status`. The explicit `exit 0` on
+    # the finished path is the header contract: `status` reports PUBLICATION,
     # not the run's verdict, so it must not inherit whatever `digest`'s last
-    # command happened to return.
-    if [ -f "$run_dir/exit" ]; then
-      digest "$run_dir"
-      exit 0
-    elif sup_alive "$run_dir"; then
-      prepush_scan_alert "$run_dir"
-      echo "running: dune $(cat "$run_dir/cmd")  (log: $run_dir/log)"
-      exit 3
-    elif [ -f "$run_dir/exit" ]; then
-      digest "$run_dir" # published between the checks above
-      exit 0
-    elif [ ! -f "$run_dir/pid" ] && lock_still_owned "$run_dir"; then
-      # Published, but no supervisor on record, and the run holds its
-      # worktree lock: the milliseconds between a launcher's publication and
-      # its supervisor's first write. In flight -- the launcher is alive and
-      # holding the lock -- so the running code, not the dead one.
-      echo "launch in progress (supervisor not yet recorded): $run_dir"
-      exit 3
-    elif [ ! -f "$run_dir/pid" ]; then
-      echo "launch interrupted before its supervisor started: $run_dir"
-      exit 1
-    else
-      echo "run died without recording a verdict (killed externally?): $run_dir"
-      exit 1
-    fi
+    # command happened to return. Every state still in flight is 3.
+    run_state "$run_dir"
+    case $state in
+      exit)
+        digest "$run_dir"
+        exit 0
+        ;;
+      running)
+        prepush_scan_alert "$run_dir"
+        echo "running: dune $(cat "$run_dir/cmd")  (log: $run_dir/log)"
+        exit 3
+        ;;
+      launching)
+        echo "launch in progress (supervisor not yet recorded): $run_dir"
+        exit 3
+        ;;
+      queued)
+        echo "queued: this launch has not published its run yet: $run_dir"
+        exit 3
+        ;;
+      interrupted) echo "launch interrupted before its supervisor started: $run_dir" ;;
+      dead) echo "run died without recording a verdict (killed externally?): $run_dir" ;;
+    esac
+    exit 1
     ;;
   wait)
     ref=last budget=
@@ -6308,10 +6348,12 @@ case $sub in
       d=${d%/}
       [ -n "$list_all" ] || [ "$(cat "$d/wt" 2>/dev/null)" = "$PWD" ] || continue
       found=1
-      if [ -f "$d/exit" ]; then state="exit $(cat "$d/exit")"
-      elif sup_alive "$d"; then state=running
-      else state=dead
-      fi
+      run_state "$d"
+      case $state in
+        exit) state="exit $(cat "$d/exit")" ;;
+        launching) state=running ;;
+        interrupted) state=dead ;;
+      esac
       printf '%s  %-8s  dune %s\n' "$(basename "$d")" "$state" "$(cat "$d/cmd" 2>/dev/null)"
     done
     if [ "$found" != 1 ]; then

@@ -2325,6 +2325,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   attempt it lands: a launch's traps set `cancelled` before `take_lock` (`repeat`'s too),
   and every attempt's answer is read after it. `head`/`dirty` are read once the lock is held. The wait is outside
   `--cap`, but inside `elapsed` and inside any slot or shell-tool limit around the launch.
+  Until it publishes, the waiting launch is `queued` to `list` and `status` alike: both ask
+  `run_state`, on the evidence of `status last` (gh-ocannl-3189).
   Lifecycle leg 131 pins these. The lock is this script's: a `dune` run by hand, or a
   harness building in the checkout, is excluded by dune's own `_build` lock alone.
   A run with an `exit` verdict can still have inherited lock holders; its refusal
