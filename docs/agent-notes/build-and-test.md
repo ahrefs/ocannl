@@ -4775,11 +4775,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   hung device stalls it.
   It builds under `/var/tmp`, or under `TMPDIR` when set (gh-ocannl-3187): `/tmp` is often a tmpfs
   every session shares, with a per-user limit `df` does not show, and a run there once turned the
-  integration loop red. For the whole inventory, a memory-backed directory that is too small is
-  refused with both sizes named; a `--targets` or `--rewrites` run and free disk are not checked.
-  A plain cc run fills about 6 GiB; a logged one adds the routine logs of the alias running, up to
-  16 GiB. A SIGKILLed run leaves `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which
-  a reboot does not clear.
+  integration loop red. The room there is not checked, so do not point `TMPDIR` at memory without
+  sizing it: over the whole inventory on cc a plain run peaked at 5.3 GiB and a logged one at 19.3,
+  up to 16.2 of it one alias's routine logs. A SIGKILLed run leaves
+  `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which a reboot does not clear.
   Harness: `tools/test-codegen-corpus-diff.sh`.
 - **A comment-only or doc-only change proves it with `tools/comment-only-check.sh BASE [HEAD]
   [-- PATHSPEC...]`** (gh-ocannl-2798). Each changed `.ml`/`.mli` is parsed at both revisions
