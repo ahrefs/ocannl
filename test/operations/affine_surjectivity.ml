@@ -11,13 +11,14 @@ open Verdict.Claims
 let aff symbols offset = Idx.affine ~symbols ~offset
 let sym () = Idx.get_symbol ()
 
+(* The one operand is a scalar, which every block can read: what is asked is the LHS map alone. *)
 let proj components lhs_dims project_lhs : Idx.projections =
   {
     components;
     lhs_dims;
     project_lhs;
-    rhs_dims = [||];
-    project_rhs = [||];
+    rhs_dims = [| [||] |];
+    project_rhs = [| [||] |];
     extent_syms = [];
     debug_info = { spec = "surjectivity"; derived_for = Sexp.Atom ""; trace = [] };
   }
@@ -104,24 +105,21 @@ let () =
     { square with project_rhs = [| corner a c; corner a d; corner b c; corner b d |] }
   in
   p "four RHS blocks cover two concatenated axes" (Aff.is_surjective full_blocks);
-  (* The operand at a segment's position is the one that must supply it, whatever the others name:
-     falling back to any available operand, as lowering's choice of operands does here, would accept
-     both. *)
-  let one_concat = proj [| [ (2, a); (2, b) ] |] [| 4 |] [| Idx.Concat [ a; b ] |] in
-  p "operands naming each other's segments prove no coverage"
-    (not
-       (Aff.is_surjective
-          { one_concat with project_rhs = [| [| Idx.Iterator b |]; [| Idx.Fixed_idx 0 |] |] }));
+  p "a target of no operands is not covered"
+    (not (Aff.is_surjective { square with project_rhs = [||] }));
+  (* The first operand fits both blocks by its indices, but it is the width-1 segment's, so the
+     other segment's cells are stored only where its own operand is available. *)
   let beside_partial =
-    proj square_components [| 4; 2 |] [| Idx.Concat [ a; b ]; Idx.Iterator c |]
+    proj
+      [| [ (1, a); (2, b) ]; [ (2, c); (2, d) ] |]
+      [| 3; 2 |]
+      [| Idx.Concat [ a; b ]; Idx.Iterator c |]
   in
-  p "an operand naming no segment does not supply another position's"
-    (not
-       (Aff.is_surjective
-          { beside_partial with project_rhs = [| corner a d; [| Idx.Fixed_idx 0 |] |] }));
-  p "the same positions are covered once their own operand is available"
-    (Aff.is_surjective
-       { beside_partial with project_rhs = [| corner a c; [| Idx.Fixed_idx 0 |] |] });
+  let at_unit = [| Idx.Fixed_idx 0; Idx.Iterator c |] in
+  p "a width-1 segment's operand does not supply another segment"
+    (not (Aff.is_surjective { beside_partial with project_rhs = [| at_unit; corner b d |] }));
+  p "the same segments are covered once each has its own operand available"
+    (Aff.is_surjective { beside_partial with project_rhs = [| at_unit; corner b c |] });
   let guarded =
     {
       (proj [| [ (3, i) ] |] [| 3 |] [| Idx.Iterator i |]) with
@@ -398,3 +396,227 @@ let () =
   let actual = run false and reference = run true in
   p_all2 (name ^ ": executed selected values") actual [| 0.; 0.; 31.; 42. |] ~f:Float.equal;
   p_all2 (name ^ ": explicit initialization agrees") actual reference ~f:Float.equal
+
+(* gh-ocannl-3193: the proof counts the operands lowering finds in each block. The assignments are
+   hand-built: the front end refuses permuted operands and a specification of none. *)
+let block_assignment ~op ~dst ~rhses projection =
+  let rhs =
+    match (op, rhses) with
+    | `Mul, [| rhs1; rhs2 |] -> A.Binop { op = Ir.Ops.Mul; rhs1; rhs2 }
+    | `Mul, _ -> invalid_arg "block_assignment: a product takes two operands"
+    | `Block, _ -> A.Block { op = Ir.Ops.Identity; rhses }
+  in
+  A.Leaf
+    (A.Accum_op
+       {
+         initialize_neutral = true;
+         accum = Ir.Ops.Add;
+         lhs = dst;
+         rhs;
+         projections = lazy projection;
+         projections_debug = "block_assignment";
+       })
+
+let initializes dst llc =
+  let zeros = ref false in
+  Ll_test.walk llc ~on_stmt:(function
+    | LL.Zero_out tn when Tn.equal tn dst -> zeros := true
+    | _ -> ());
+  !zeros
+
+(* Every cell of the target holds 7 before the assignment. *)
+let execute_blocks name projection ~srcs ~expected ~elide =
+  let dst = node projection.Idx.lhs_dims (name ^ "_dst") in
+  let srcs =
+    Array.mapi srcs ~f:(fun i values ->
+        (node projection.Idx.rhs_dims.(i) (name ^ "_src" ^ Int.to_string i), values))
+  in
+  let asgns =
+    block_assignment ~op:`Block ~dst
+      ~rhses:(Array.map srcs ~f:(fun (tn, _) -> A.Node tn))
+      projection
+  in
+  p
+    (name ^ ": initialization decision")
+    (Bool.equal (not (initializes dst (A.to_low_level asgns))) elide);
+  let ctx = Context.auto () in
+  Stdio.eprintf "%s: backend=%s\n%!" name (Context.backend_name ctx);
+  let ctx =
+    Array.fold srcs ~init:ctx ~f:(fun ctx (tn, values) -> Context.set_values ctx tn values)
+  in
+  let sentinel =
+    A.Leaf (A.Fetch { array = dst; fetch_op = Constant 7.; dims = lazy projection.Idx.lhs_dims })
+  in
+  let comp = A.comp ~embedded:(Set.singleton (module Tn) dst) (A.Seq (sentinel, asgns)) in
+  let ctx, routine =
+    Context.compile
+      ~requests:
+        ((dst, Tn.Materialize) :: (dst, Tn.Observe)
+        :: List.map (Array.to_list srcs) ~f:(fun (tn, _) -> (tn, Tn.Materialize)))
+      ~name ctx comp Idx.Empty
+  in
+  let ctx = Context.run ctx routine in
+  p_all2 (name ^ ": executed values") (Context.get_values ctx dst) expected ~f:Float.equal
+
+let () =
+  let a = sym () and b = sym () and c = sym () and d = sym () and e = sym () and i = sym () in
+  let operands rhs_dims project_rhs projection = { projection with Idx.rhs_dims; project_rhs } in
+  execute_blocks "no_operand_concat"
+    (operands [||] [||] (proj [| [ (2, a); (2, b) ] |] [| 4 |] [| Idx.Concat [ a; b ] |]))
+    ~srcs:[||] ~expected:[| 0.; 0.; 0.; 0. |] ~elide:false;
+  execute_blocks "no_operand_plain"
+    (operands [||] [||] (proj [| [ (3, i) ] |] [| 3 |] [| Idx.Iterator i |]))
+    ~srcs:[||] ~expected:[| 0.; 0.; 0. |] ~elide:false;
+  execute_blocks "permuted_operands"
+    (operands [| [| 3 |]; [| 2 |] |]
+       [| [| Idx.Iterator b |]; [| Idx.Iterator a |] |]
+       (proj [| [ (2, a); (3, b) ] |] [| 5 |] [| Idx.Concat [ a; b ] |]))
+    ~srcs:[| [| 11.; 12.; 13. |]; [| 21.; 22. |] |]
+    ~expected:[| 21.; 22.; 11.; 12.; 13. |] ~elide:true;
+  (* [a^b, c^d; e, c; e, d => a^b^e]: covered with no operand at its segment's position, but
+     reduced, so the initialization stays. *)
+  execute_blocks "reduced_blocks"
+    (operands
+       [| [| 3; 3 |]; [| 2; 1 |]; [| 2; 2 |] |]
+       [|
+         [| Idx.Concat [ a; b ]; Idx.Concat [ c; d ] |];
+         [| Idx.Iterator e; Idx.Iterator c |];
+         [| Idx.Iterator e; Idx.Iterator d |];
+       |]
+       (proj
+          [| [ (1, a); (2, b); (2, e) ]; [ (1, c); (2, d) ] |]
+          [| 5 |]
+          [| Idx.Concat [ a; b; e ] |]))
+    ~srcs:
+      [| [| 1.; 2.; 3.; 4.; 5.; 6.; 7.; 8.; 9. |]; [| 10.; 20. |]; [| 100.; 200.; 300.; 400. |] |]
+    ~expected:[| 6.; 15.; 24.; 310.; 720. |] ~elide:false
+
+(* The cells the lowered accumulation stores, enumerated over its loops; an initialization is a
+   whole write and does not count. *)
+let stored_cells ~dims ~dst llc =
+  let stored = Array.create ~len:(Array.fold dims ~init:1 ~f:( * )) false in
+  let store idcs env =
+    let coordinate = function
+      | Idx.Fixed_idx k -> k
+      | Idx.Iterator s -> Map.find_exn env s
+      | Idx.Affine { symbols; offset } ->
+          List.fold symbols ~init:offset ~f:(fun n (k, s) -> n + (k * Map.find_exn env s))
+      | Idx.Sub_axis | Idx.Concat _ -> failwith "stored_cells: unexpected index"
+    in
+    let cell = Array.fold2_exn dims idcs ~init:0 ~f:(fun n d idx -> (n * d) + coordinate idx) in
+    stored.(cell) <- true
+  in
+  let rec over_loops env ~f = function
+    | [] -> f env
+    | (index, (lo, hi)) :: loops ->
+        for v = lo to hi do
+          over_loops (Map.set env ~key:index ~data:v) ~f loops
+        done
+  in
+  List.iter
+    (fst (LL.affine_relations llc))
+    ~f:(fun (access : Tn.t Aff.access) ->
+      if access.a_write && (not access.a_whole) && Tn.equal access.a_tn dst then (
+        if access.a_guarded then failwith "stored_cells: unexpected guard";
+        over_loops
+          (Map.empty (module Idx.Symbol))
+          (Aff.Loop_chain.to_alist access.a_loops)
+          ~f:(store (Idx.Index_vec.to_array access.a_map))));
+  stored
+
+type verdict = { surjective : bool; elided : bool; complete : bool; permuted : bool; arity : int }
+
+let () =
+  let a = sym () and b = sym () and e = sym () and c = sym () and d = sym () in
+  let node_of_dims =
+    let nodes = Hashtbl.Poly.create () in
+    fun label dims ->
+      Hashtbl.find_or_add nodes (label, dims) ~default:(fun () -> node dims (label ^ "_sweep"))
+  in
+  let judge ~op components project_lhs project_rhs =
+    let width s =
+      Array.find_map_exn components
+        ~f:(List.find_map ~f:(fun (w, s') -> Option.some_if (Idx.equal_symbol s s') w))
+    in
+    let dims =
+      Array.map ~f:(function
+        | Idx.Iterator s -> width s
+        | Idx.Concat syms -> List.sum (module Int) syms ~f:width
+        | _ -> 1)
+    in
+    let projection =
+      {
+        (proj components (dims project_lhs) project_lhs) with
+        rhs_dims = Array.map project_rhs ~f:dims;
+        project_rhs;
+      }
+    in
+    let dst = node_of_dims "dst" projection.lhs_dims in
+    let rhses = Array.map projection.rhs_dims ~f:(fun dims -> A.Node (node_of_dims "src" dims)) in
+    match A.to_low_level (block_assignment ~op ~dst ~rhses projection) with
+    | exception Utils.User_error _ -> None
+    | llc ->
+        Some
+          {
+            surjective = Aff.is_surjective projection;
+            elided = not (initializes dst llc);
+            complete = Array.for_all (stored_cells ~dims:projection.lhs_dims ~dst llc) ~f:Fn.id;
+            permuted =
+              (match project_lhs.(0) with
+              | Idx.Concat segments ->
+                  Array.existsi project_rhs ~f:(fun i idcs ->
+                      match (idcs.(0), List.nth segments i) with
+                      | Idx.Iterator s, Some segment -> not (Idx.equal_symbol s segment)
+                      | _ -> false)
+              | _ -> false);
+            arity = Array.length project_rhs;
+          }
+  in
+  let rec tuples menu = function
+    | 0 -> [ [] ]
+    | n -> List.concat_map (tuples menu (n - 1)) ~f:(fun tl -> List.map menu ~f:(fun x -> x :: tl))
+  in
+  let sweep segments ~others ~arities ~widths =
+    let menu segments =
+      Idx.Fixed_idx 0 :: Idx.Concat segments :: List.map segments ~f:(fun s -> Idx.Iterator s)
+    in
+    let operands =
+      List.cartesian_product (menu segments) others
+      |> List.map ~f:(fun (idx, other) -> Array.append [| idx |] other)
+    in
+    let targets =
+      List.concat_map [ Idx.Concat segments; Idx.Iterator a ] ~f:(fun idx ->
+          List.map
+            [ [||]; [| Idx.Iterator c |]; [| Idx.Concat [ c; d ] |] ]
+            ~f:(fun other -> Array.append [| idx |] other))
+    in
+    List.concat_map widths ~f:(fun widths ->
+        let components = [| List.zip_exn widths segments; [ (1, c); (2, d) ] |] in
+        List.concat_map arities ~f:(fun arity ->
+            List.concat_map (tuples operands arity) ~f:(fun rhses ->
+                List.concat_map targets ~f:(fun project_lhs ->
+                    List.map
+                      (if arity = 2 then [ `Block; `Mul ] else [ `Block ])
+                      ~f:(fun op -> judge ~op components project_lhs (Array.of_list rhses))))))
+  in
+  let all =
+    sweep [ a; b ]
+      ~others:[ [||]; [| Idx.Iterator c |]; [| Idx.Iterator d |]; [| Idx.Concat [ c; d ] |] ]
+      ~arities:[ 0; 1; 2 ]
+      ~widths:[ [ 1; 2 ]; [ 2; 1 ] ]
+    @ sweep [ a; b; e ] ~others:[ [||]; [| Idx.Iterator c |] ] ~arities:[ 3 ]
+        ~widths:[ [ 1; 2; 2 ] ]
+  in
+  let lowered = List.filter_opt all in
+  Stdio.eprintf "sweep: %d assignments, %d lowered, %d without an initialization\n%!"
+    (List.length all) (List.length lowered)
+    (List.count lowered ~f:(fun v -> v.elided));
+  p_all "every target proved covered has every cell stored" lowered ~f:(fun v ->
+      (not v.surjective) || v.complete);
+  p_all "every target left uninitialized has every cell stored" lowered ~f:(fun v ->
+      (not v.elided) || v.complete);
+  p_exists "some targets of permuted operands are left uninitialized" lowered ~f:(fun v ->
+      v.elided && v.permuted);
+  p_exists "some targets with a cell no block stores are initialized" lowered ~f:(fun v ->
+      v.arity > 0 && not v.complete);
+  p_exists "some of the lowered assignments have no operands" lowered ~f:(fun v -> v.arity = 0)
