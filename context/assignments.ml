@@ -176,22 +176,7 @@ let merge_request_lists a b =
       Tn.Request_map.merge (Tn.Request_map.of_list a) (Tn.Request_map.of_list b)
       |> Tn.Request_map.to_list
 
-let normalize_seed_list seeds =
-  if List.is_empty seeds then []
-  else
-    let map =
-      List.fold seeds
-        ~init:(Map.empty (module Tn))
-        ~f:(fun acc (tn, seed, prov) -> Map.set acc ~key:tn ~data:(seed, prov))
-    in
-    Map.to_alist map |> List.map ~f:(fun (tn, (seed, prov)) -> (tn, seed, prov))
-
-let merge_seed_lists a b =
-  match (a, b) with
-  | [], [] -> []
-  | a, [] -> normalize_seed_list a
-  | [], b -> normalize_seed_list b
-  | a, b -> normalize_seed_list (a @ b)
+let merge_seed_lists a b = Tn.normalize_seed_proposals (a @ b)
 
 let comp ?(owned = no_fragments) ?(requires = no_fragments) ?(zeroes = no_nodes)
     ?(accumulates = no_nodes) ?(accumulation_runs = Map.empty (module Tn)) ?(persists = no_nodes)
@@ -701,12 +686,19 @@ let resolved_placements r = r.optim_ctx.placements
 let resolved_code r = r.code
 
 let resolve_slices (ctx : Low_level.optimize_ctx) code =
+  (* Aliasing puts the parent on the device and gives the view no storage of its own. *)
+  let seeded_local plc tn =
+    match Tn.Placements.seed_proposal_of plc tn with
+    | Some (`Local, _) -> true
+    | Some (`Never_virtual, _) | None -> false
+  in
   let resolve_slice plc = function
     | Fetch { array; fetch_op = Slice { batch_idx; sliced }; _ }
       when slice_alias_eligible ~array ~sliced
            && (not (Tn.Placements.known_virtual plc sliced))
            && (not (Tn.Placements.is_require_virtual plc sliced))
-           && not (Tn.Placements.is_inline_preferred plc sliced) -> (
+           && (not (Tn.Placements.is_inline_preferred plc sliced))
+           && not (seeded_local plc sliced || seeded_local plc array) -> (
         (* A sealed Virtual or Local parent cannot back a view. The copy loop can inline a virtual
            parent's stored computation. A cross-routine Local read still fails. *)
         match

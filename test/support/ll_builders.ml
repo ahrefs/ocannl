@@ -49,7 +49,8 @@ let stored tn = [ (tn, Tn.Materialize); (tn, Tn.Observe) ]
 let inlined tn = [ (tn, Tn.Require_virtual) ]
 
 (** Route the placement inputs of hand-built IR, which has no assignments to lower, through the
-    admission of a frontend computation, retaining the incoming lineage and computations. *)
+    admission of a frontend computation, retaining the incoming lineage and computations. A node in
+    both [~locals] and [~never_virtual] is proposed [Local]. *)
 let admit ?(requests = []) ?(locals = []) ?(never_virtual = []) (ctx : LL.optimize_ctx) =
   if List.is_empty requests && List.is_empty locals && List.is_empty never_virtual then ctx
   else

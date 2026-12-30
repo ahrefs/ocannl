@@ -1,6 +1,16 @@
-a node over the stack threshold that loses its Local proposal is refused: true
-the refusal names the node, the routine and the placement: true
-the refusal gives the reason, with the size and the threshold: true
-(control) in ~locals alone a node over the threshold is Local: true
-(control) at the threshold both requests leave the node Local: true
-an observed node is refused at any size, for that reason: true
+(control) over the threshold ~never_virtual alone leaves the node on the device: true
+(control) over the threshold ~locals alone makes it Local: true
+optimize: over the threshold both together make it Local: true
+admit: both together make the node Local: true
+admission: Local then Never_virtual is Local: true
+admission: Never_virtual then Local is Local: true
+(control) with_scratch_proposals: ~never_virtual alone is not Local: true
+with_scratch_proposals: both in one call make the node Local: true
+with_scratch_proposals: ~locals then ~never_virtual is Local: true
+with_scratch_proposals: ~never_virtual then ~locals is Local: true
+sequence: a ~locals member before a ~never_virtual one is Local: true
+sequence: a ~never_virtual member before a ~locals one is Local: true
+a node required virtual is refused, naming the node and both placements: true
+an observed node is refused, naming the node and both requests: true
+optimize: a slice whose Materialize is deferred is refused, naming the node and both: true
+admit: the same slice is refused, asked to be stored: true

@@ -12282,7 +12282,14 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules ll_test_locals)
- (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  neural_nets_lib.context
+  ll_test))
 
 (executable
  (name ll_test_ratchet)

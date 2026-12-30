@@ -586,9 +586,10 @@ let () =
 (* Slice request isolation and backing-storage redirection (ahrefs/ocannl#1000 Slice 9): 1.
    Raw-compiled parent sealed Virtual passes through Train.to_routine on a slice using copy
    fallback, leaves parent Virtual, guesses no parent Materialize, and slice reads Stored. 2. Parent
-   requested Inline or Require_virtual forces copy fallback; a data-backed view writer becoming a
-   copy is still refused. 3. Confirmed alias view redirects Observe/Materialize to backing parent,
-   authorizing readback of the backing parent without allocating a slice buffer. *)
+   requested Inline or Require_virtual, or either side seeded Local, forces copy fallback; a
+   data-backed view writer becoming a copy is still refused. 3. Confirmed alias view redirects
+   Observe/Materialize to backing parent, authorizing readback of the backing parent without
+   allocating a slice buffer. *)
 let () =
   case "slice request isolation and redirection" (fun () ->
       Tensor.unsafe_reinitialize ();
@@ -625,35 +626,33 @@ let () =
         && Array.equal Float.equal
              (Context.get_values ctx slice.Tensor.value)
              (expected_row ~offset:0. 2));
-      (* 2. Parent requested Inline or Require_virtual forces copy fallback, and writer is
-         refused. *)
-      let check_parent_req ~tag req =
+      (* 2. Parent requested Inline or Require_virtual, or either side seeded Local, forces copy
+         fallback, and writer is refused. *)
+      let check_copies ~tag ask =
         Tensor.unsafe_reinitialize ();
         let idx, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
         let data = make_data ("sri_" ^ tag ^ "_data") in
         let%op parent = (data *. 2) + 3 in
         let%op view = parent @| idx in
         let%op out = view + 1 in
-        let fwd = Tensor.consume_forward_code out in
+        let fwd =
+          ask ~parent:parent.Tensor.value ~view:view.Tensor.value (Tensor.consume_forward_code out)
+        in
         let ctx, r =
           Context.compile
             ~name:("sri_" ^ tag ^ "_copy")
             (Context.auto ()) fwd bindings
-            ~requests:
-              [
-                (parent.Tensor.value, req);
-                (out.Tensor.value, Tn.Materialize);
-                (out.Tensor.value, Tn.Observe);
-              ]
+            ~requests:[ (out.Tensor.value, Tn.Materialize); (out.Tensor.value, Tn.Observe) ]
         in
         set_binding_if_present r idx 1;
         let ctx = Context.run ctx r in
         p
-          (tag ^ ": parent request forces copy fallback with exact output")
+          (tag ^ ": request forces copy fallback with exact output")
           (Option.is_none (Context.slice_alias ctx view.Tensor.value)
           && Array.equal Float.equal
                (Context.get_values ctx out.Tensor.value)
-               (expected_row ~offset:1. 1));
+               (expected_row ~offset:1. 1)
+          && not (Context.mem ctx parent.Tensor.value));
         let%cd writer = view =: !.99. in
         let write_prog = Asgns.sequence [ fwd; writer ] in
         p
@@ -662,13 +661,19 @@ let () =
              Context.compile
                ~name:("sri_" ^ tag ^ "_write_refuse")
                (Context.auto ()) write_prog bindings
-               ~requests:[ (parent.Tensor.value, req) ]
            with
           | _ -> false
           | exception Utils.User_error msg -> String.is_substring msg ~substring:"fetch")
       in
-      check_parent_req ~tag:"parent_inline" Tn.Inline;
-      check_parent_req ~tag:"parent_req_virtual" Tn.Require_virtual;
+      let request req ~parent ~view:_ = Asgns.with_requests [ (parent, req) ] in
+      check_copies ~tag:"parent_inline" (request Tn.Inline);
+      check_copies ~tag:"parent_req_virtual" (request Tn.Require_virtual);
+      (* Aliasing would lose either seed (gh-ocannl-3222). *)
+      let local tn =
+        Asgns.For_tests.with_seed_proposals [ (tn, `Local, Tn.Site "3222:test-setup") ]
+      in
+      check_copies ~tag:"parent_seeded_local" (fun ~parent ~view:_ -> local parent);
+      check_copies ~tag:"view_seeded_local" (fun ~parent:_ ~view -> local view);
       (* 3. Confirmed alias view redirects Observe/Materialize to ultimate backing parent. *)
       Tensor.unsafe_reinitialize ();
       let idx, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in

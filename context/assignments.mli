@@ -188,8 +188,9 @@ val require_virtual_nodes : comp -> Tnode.t_set
 
 module For_tests : sig
   val with_seed_proposals : (Tnode.t * Tnode.seed_proposal * Tnode.provenance) list -> comp -> comp
-  (** Attaches current-compile placement seed proposals for test controls (ahrefs/ocannl#1000 §3.5).
-      Applied at lowering without sealing the node before fission. *)
+  (** Attaches current-compile placement seed proposals for test controls (ahrefs/ocannl#1000 §3.5),
+      merging them with those [comp] carries by {!Ir.Tnode.normalize_seed_proposals}. Applied at
+      lowering without sealing the node before fission. *)
 
   val without_requests : (Tnode.t -> bool) -> comp -> comp
   (** Drops placement requests matching the predicate, for opt-out test controls. *)

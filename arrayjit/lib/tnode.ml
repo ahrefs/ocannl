@@ -1055,6 +1055,23 @@ type t_set = Set.M(Comp).t
 
 let sexp_of_t_set s = [%sexp_of: t Sequence.t] @@ Set.to_sequence s
 
+let merge_seed_proposals (a : seed_proposal) (b : seed_proposal) : seed_proposal =
+  match (a, b) with
+  | `Local, (`Local | `Never_virtual) | `Never_virtual, `Local -> `Local
+  | `Never_virtual, `Never_virtual -> `Never_virtual
+
+let normalize_seed_proposals seeds =
+  List.fold seeds
+    ~init:(Map.empty (module Comp))
+    ~f:(fun acc (tn, seed, prov) ->
+      Map.update acc tn ~f:(function
+        | None -> (seed, prov)
+        | Some (prior, prior_prov) ->
+            let merged = merge_seed_proposals prior seed in
+            (merged, if equal_seed_proposal merged seed then prov else prior_prov)))
+  |> Map.to_alist
+  |> List.map ~f:(fun (tn, (seed, prov)) -> (tn, seed, prov))
+
 module Request_map = struct
   open struct
     type tn = t
@@ -1490,7 +1507,21 @@ module Placements = struct
         let* o =
           match nr.hard with
           | None -> Ok o
-          | Some Hard_materialize -> propose o tn On_device request_materialize_prov
+          | Some Hard_materialize -> (
+              match Map.find o.proposals tn with
+              | Some ((Local as prior), prior_by) ->
+                  (* {!propose} revises [Local -> On_device]; a request does not displace what the
+                     same compile was asked for. *)
+                  Error
+                    (Incompatible_constraint
+                       {
+                         node = tn;
+                         prior = `Fixed_intent prior;
+                         prior_by;
+                         proposed = `Decision On_device;
+                         proposed_by = request_materialize_prov;
+                       })
+              | _ -> propose o tn On_device request_materialize_prov)
           | Some Hard_virtual -> propose o tn Virtual request_virtual_prov
         in
         if nr.observe then
@@ -1552,12 +1583,8 @@ module Placements = struct
            proposals"
       else
         let ( let* ) r f = Result.bind r ~f in
-        let normalized_seeds =
-          List.fold seed_proposals
-            ~init:(Map.empty (module Comp))
-            ~f:(fun acc (tn, seed, prov) -> Map.set acc ~key:tn ~data:(seed, prov))
-        in
-        Map.fold normalized_seeds ~init:(Ok o) ~f:(fun ~key:tn ~data:(seed, prov) acc ->
+        List.fold (normalize_seed_proposals seed_proposals) ~init:(Ok o)
+          ~f:(fun acc (tn, seed, prov) ->
             let* o = acc in
             let* o =
               match seed with
