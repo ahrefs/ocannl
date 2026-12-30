@@ -2,20 +2,13 @@ every field of the record has a toggle here: true
 every toggle here names a field of the record: true
 the Untimed fields are the ranking score's capacities, residency, seven rates and launch fill: true
 the Reporting fields are the four per-format MMA peaks and the scalar-ALU flag: true
+the Key, Untimed and Reporting projections partition hardware_limits pairwise-disjointly: true
+every toggle here changes its own field of the printed record: true
 toggling a Key field changes the cache key, toggling an Untimed or Reporting field leaves it unchanged: true
 the Key projection renders as the full record with its Untimed and Reporting fields absent, on every preset: true
-the read rule finds the field access and the binding pattern, not the literal or the discard: true
 the reach rule refuses a root reaching the accessor through a helper or a module only, and not through a sanctioned route: true
 the plan rule finds the definition reaching the seeded plan without naming its digest, not the one naming it: true
 the seeded transform is sanctioned only inside the local fallback every search-less branch calls, called from nowhere else but a marked path, under the flag tune forwards: true
-the scan reads device_description.ml: true
-untimed_limits reads exactly the Untimed fields and no Reporting field: true
-reporting_limits reads exactly the Reporting fields and no Untimed field: true
-the Key, Untimed and Reporting projections partition hardware_limits pairwise-disjointly: true
-no source but device_description.ml reads an Untimed field: true
-no source but device_description.ml reads a Reporting field: true
-only autotune_seeded.ml and autotune_ranking.ml may reference the Untimed accessor: true
-only autotune_seeded.ml and autotune_ranking.ml may reference the Reporting accessor: true
 the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml, autotune_calibration.ml, autotune_sites.ml, autotune_placement.ml, autotune_replay.ml, autotune_search_state.ml, autotune_transform.ml, autotune_model.ml and autotune_seeded.ml: true
 autotune_seeded.ml references the Untimed accessor: true
 autotune_ranking.ml references the Reporting accessor: true
@@ -35,20 +28,13 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:280bb27b49e792a7b0d751509c083f70] every toggle here
   [scanner-refusal:c572cbe3fb10a48b7182cf818e45bb75] score's capacities residency
   [scanner-refusal:99e4f592f87fc2294a969d3f7910070c] the Reporting fields
+  [scanner-refusal:393f73abc235553841f56b85cc181a23] hardware_limits
+  [scanner-refusal:8d876a336f22b8d4f0c4291d779e09b2] toggle here changes
   [scanner-refusal:25c581607071ee5d7f1c6e69d9f2dfe0] Reporting field leaves
   [scanner-refusal:19c207848ef78f880b97d63600612985] Reporting fields absent
-  [scanner-refusal:0a9177a9cf5f80388c5ecb335859d27d] the binding pattern
   [scanner-refusal:129a692bf5913667539ef35c0825728a] reaching the accessor
   [scanner-refusal:321a18c08b264e43b8d54ef69e4786bf] the definition reaching
   [scanner-refusal:b4baf80e206eea100c4257a2cb0cc11d] fallback every search-less
-  [scanner-refusal:0b33b64fa87a6921d13eeee75fb436a5] device_description.ml
-  [scanner-refusal:8cb8dd2d540fbb23c426e1e40d98a1bd] untimed_limits
-  [scanner-refusal:c5b36a6c7a3ca9df76f09052570d546e] reporting_limits
-  [scanner-refusal:393f73abc235553841f56b85cc181a23] hardware_limits
-  [scanner-refusal:5758c6b0bfac3da1f8b557f4a46aabf0] device_description.ml
-  [scanner-refusal:64b56bcb2b373a99c284d784f57d5856] device_description.ml
-  [scanner-refusal:bacc7fdb555dfeb5c3bf7b66923dd697] autotune_ranking.ml
-  [scanner-refusal:645332cfaba5297303c188230bdb3e5d] autotune_ranking.ml
   [scanner-refusal:061f369606eee0b7ae4def7fb095af87] arrayjit/lib/autotune.ml
   [scanner-refusal:b958dc85b361a7f3ee08485ad396b64e] autotune_seeded.ml
   [scanner-refusal:55fef3f03be9d57247e704275e759c02] autotune_ranking.ml

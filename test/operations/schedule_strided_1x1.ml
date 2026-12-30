@@ -610,7 +610,8 @@ let seed_leg ?(declines = false) ?(row = `Batch)
           let ctx = Context.auto () in
           let resident =
             Option.value ~default:0
-              (Context.hardware_limits ctx).Ir.Backend_intf.max_resident_threads
+              (Limits_fixtures.untimed (Context.hardware_limits ctx))
+                .Ir.Backend_intf.max_resident_threads
           in
           let _, total = Option.value ~default:(0, 0) (Context.get_free_and_total_memory ctx) in
           match Ll_test.debug_counter ctx "local_memory_reset_share" with

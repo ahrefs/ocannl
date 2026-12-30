@@ -7606,6 +7606,7 @@ let leg_gate_allowed_paths =
       "Ir.Ops.single";
       "Ir.Ops.uint32";
       "Ir.Ops.uint4x32";
+      "Limits_fixtures.untimed";
       "Ll_test.advertised";
       "Ll_test.backend_contraction_off";
       "Ll_test.base_ctx";

@@ -2437,37 +2437,37 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
               gh-ocannl-2262 / gh-ocannl-2280 / gh-ocannl-2532: class- and RDNA-wave32-gated ranking
               rates, delegated to {!Hip_limits.ranking_rates} so multi-device combinations
               (including mixed integrated+discrete hosts) are tested without hardware. *)
-           cache_capacity_bytes = rates.cache_capacity;
-           cache_bandwidth = rates.cache_rate;
-           issue_rate = rates.scalar_rate;
-           dram_bandwidth = rates.dram_rate;
-           (* gh-ocannl-1495: unmeasured here; rocWMMA loads whole fragments, so no operand is a
-              per-lane device gather anyway. *)
-           mma_rate = None;
-           device_gather_rate = None;
-           max_resident_threads =
-             min_over (fun (a : H.Device.attributes) ->
-                 a.multiprocessor_count * a.max_threads_per_multiprocessor);
-           multiprocessors = min_over (fun (a : H.Device.attributes) -> a.multiprocessor_count);
-           fill_threads = rates.saturation_threads;
-           (* gh-ocannl-1639: unfitted -- no HIP leg measured the ILP cap: the thread-only fill. *)
-           fill_chains = None;
-           transaction_rate = rates.sector_rate;
-           device_wavefronts = Backend_intf.hip_device_wavefronts_of_devices hip_devices;
-           workgroup_bytes_per_multiprocessor = rates.workgroup_capacity;
-           staged_copy_rate = rates.copy_rate;
-           staged_idle_rate = rates.idle_rate;
-           shared_load_rate = rates.shared_rate;
-           fill_lane_width = rates.lane_width;
-           barrier_rate = rates.sync_rate;
-           (* gh-ocannl-1092: advisory per-format dense RDNA3 WMMA peaks (reporting-only, never
-              feeds autotune ranking or bound pruning), populated per call below from
-              [mma_supported] so CDNA and header-less hosts stay [None]. *)
-           mma_peak_f16 = None;
-           mma_peak_bf16 = None;
-           mma_peak_tf32 = None;
-           mma_peak_fp8 = None;
-           mma_uses_scalar_peak = false;
+           untimed =
+             Backend_intf.seal_untimed
+               {
+                 cache_capacity_bytes = rates.cache_capacity;
+                 cache_bandwidth = rates.cache_rate;
+                 issue_rate = rates.scalar_rate;
+                 dram_bandwidth = rates.dram_rate;
+                 (* gh-ocannl-1495: unmeasured here; rocWMMA loads whole fragments, so no operand is
+                    a per-lane device gather anyway. *)
+                 mma_rate = None;
+                 device_gather_rate = None;
+                 max_resident_threads =
+                   min_over (fun (a : H.Device.attributes) ->
+                       a.multiprocessor_count * a.max_threads_per_multiprocessor);
+                 multiprocessors =
+                   min_over (fun (a : H.Device.attributes) -> a.multiprocessor_count);
+                 fill_threads = rates.saturation_threads;
+                 (* gh-ocannl-1639: unfitted -- no HIP leg measured the ILP cap: the thread-only
+                    fill. *)
+                 fill_chains = None;
+                 transaction_rate = rates.sector_rate;
+                 device_wavefronts = Backend_intf.hip_device_wavefronts_of_devices hip_devices;
+                 workgroup_bytes_per_multiprocessor = rates.workgroup_capacity;
+                 staged_copy_rate = rates.copy_rate;
+                 staged_idle_rate = rates.idle_rate;
+                 shared_load_rate = rates.shared_rate;
+                 fill_lane_width = rates.lane_width;
+                 barrier_rate = rates.sync_rate;
+               };
+           (* Populated per call below from [mma_supported], with [mma]. *)
+           reporting = Backend_intf.seal_reporting Backend_intf.no_reporting_limits;
          })
     in
     (* gh-ocannl-572: the kernel source is a function of the lowered code, the device capabilities
@@ -2488,8 +2488,15 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       {
         (Lazy.force limits) with
         Backend_intf.mma = Option.some_if mma_ok Hip_mma.capability;
-        mma_peak_f16 = Option.some_if mma_ok Hip_mma.mma_peak_f16;
-        mma_peak_bf16 = Option.some_if mma_ok Hip_mma.mma_peak_bf16;
+        (* gh-ocannl-1092: advisory per-format dense RDNA3 WMMA peaks (reporting-only, never feeds
+           autotune ranking or bound pruning), unset on CDNA and header-less hosts. *)
+        reporting =
+          Backend_intf.seal_reporting
+            {
+              Backend_intf.no_reporting_limits with
+              mma_peak_f16 = Option.some_if mma_ok Hip_mma.mma_peak_f16;
+              mma_peak_bf16 = Option.some_if mma_ok Hip_mma.mma_peak_bf16;
+            };
         codegen_tag = Some (codegen_tag ());
       }
 

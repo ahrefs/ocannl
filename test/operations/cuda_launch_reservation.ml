@@ -325,7 +325,9 @@ let () =
   let capturing = lazy (Ir.Cuda_like_config.graph_capture_enabled ()) in
   let resident =
     lazy
-      (Option.value ~default:0 (Context.hardware_limits ctx).Ir.Backend_intf.max_resident_threads)
+      (Option.value ~default:0
+         (Limits_fixtures.untimed (Context.hardware_limits ctx))
+           .Ir.Backend_intf.max_resident_threads)
   in
   let free_and_total () = Option.value ~default:(0, 0) (Context.get_free_and_total_memory ctx) in
   let contended_mode = match Sys.get_argv () with [| _; "--contended" |] -> true | _ -> false in

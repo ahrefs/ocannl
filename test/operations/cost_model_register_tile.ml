@@ -208,11 +208,16 @@ let stand_in =
     simdgroup_width = Some 32;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    issue_rate = Some 8.2e12;
-    multiprocessors = Some 46;
-    fill_threads = Some 256;
-    transaction_rate = Some 1.0e12;
-    staged_copy_rate = Some 1.6e12;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          issue_rate = Some 8.2e12;
+          multiprocessors = Some 46;
+          fill_threads = Some 256;
+          transaction_rate = Some 1.0e12;
+          staged_copy_rate = Some 1.6e12;
+        };
   }
 
 let () =
@@ -274,13 +279,14 @@ let () =
 
 (* Through the chooser's own scoring: each field moves exactly its leaves. *)
 let cuda_like =
-  {
-    stand_in with
-    cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.8e12;
-    max_resident_threads = Some (46 * 1536);
-    dram_bandwidth = Some 6.0e11;
-  }
+  Limits_fixtures.with_untimed stand_in (fun u ->
+      {
+        u with
+        cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+        cache_bandwidth = Some 1.8e12;
+        max_resident_threads = Some (46 * 1536);
+        dram_bandwidth = Some 6.0e11;
+      })
 
 let () =
   let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
@@ -295,8 +301,14 @@ let () =
       .Autotune.x_routine
   in
   let base = explain ~tag:"base" cuda_like in
-  let rated = explain ~tag:"rate" { cuda_like with shared_load_rate = Some 1.0e13 } in
-  let laned = explain ~tag:"lane" { cuda_like with fill_lane_width = Some 32 } in
+  let rated =
+    explain ~tag:"rate"
+      (Limits_fixtures.with_untimed cuda_like (fun u -> { u with shared_load_rate = Some 1.0e13 }))
+  in
+  let laned =
+    explain ~tag:"lane"
+      (Limits_fixtures.with_untimed cuda_like (fun u -> { u with fill_lane_width = Some 32 }))
+  in
   let rank rows label =
     List.Assoc.find rows label ~equal:String.equal
     |> Option.bind ~f:(fun (e : Autotune.explain) -> e.Autotune.ex_rank_ms)

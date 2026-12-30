@@ -531,6 +531,7 @@
  (name metal_gpu_core_count_arm)
  (modules metal_gpu_core_count)
  (libraries
+  limits_fixtures
   base
   stdio
   unix

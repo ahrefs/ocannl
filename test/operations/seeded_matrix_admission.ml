@@ -20,24 +20,32 @@ let rog =
     mma = Ir.Cuda_mma.capability ~cc:120;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8e12;
-    cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.8e12;
-    max_resident_threads = Some (46 * 1536);
-    issue_rate = Some 8.2e12;
-    dram_bandwidth = Some 6e11;
-    multiprocessors = Some 46;
-    fill_threads = Some 256;
-    fill_lane_width = Some 32;
-    transaction_rate = Some 1e12;
-    staged_copy_rate = Some 1.6e12;
-    shared_load_rate = Some 2.5e12;
-    barrier_rate = Some 2.5e11;
-    mma_rate = Some 1.38e13;
-    device_gather_rate = Some 4.1e10;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+          cache_bandwidth = Some 1.8e12;
+          max_resident_threads = Some (46 * 1536);
+          issue_rate = Some 8.2e12;
+          dram_bandwidth = Some 6e11;
+          multiprocessors = Some 46;
+          fill_threads = Some 256;
+          fill_lane_width = Some 32;
+          transaction_rate = Some 1e12;
+          staged_copy_rate = Some 1.6e12;
+          shared_load_rate = Some 2.5e12;
+          barrier_rate = Some 2.5e11;
+          mma_rate = Some 1.38e13;
+          device_gather_rate = Some 4.1e10;
+        };
   }
 
 (* Make the structural exclusions observable even where delivery alone favors scalar. *)
-let favorable = { rog with issue_rate = Some 1e12; peak_flops = Some 1e14; mma_rate = Some 1e14 }
+let favorable =
+  Limits_fixtures.with_untimed { rog with peak_flops = Some 1e14 } (fun u ->
+      { u with issue_rate = Some 1e12; mma_rate = Some 1e14 })
+
 let target = Ll_test.cuda_model_target ~limits:rog ()
 
 let capabilities =
@@ -185,17 +193,22 @@ let check_seeds () =
   List.iter
     [
       ("no compute ceiling", { rog with peak_flops = None });
-      ("no matrix rate", { rog with mma_rate = None });
-      ("no copy rate", { rog with staged_copy_rate = None });
-      ("no launch fill", { rog with fill_threads = None });
-      ("no reuse tier", { rog with cache_capacity_bytes = None; cache_bandwidth = None });
+      ("no matrix rate", Limits_fixtures.with_untimed rog (fun u -> { u with mma_rate = None }));
+      ( "no copy rate",
+        Limits_fixtures.with_untimed rog (fun u -> { u with staged_copy_rate = None }) );
+      ("no launch fill", Limits_fixtures.with_untimed rog (fun u -> { u with fill_threads = None }));
+      ( "no reuse tier",
+        Limits_fixtures.with_untimed rog (fun u ->
+            { u with cache_capacity_bytes = None; cache_bandwidth = None }) );
     ]
     ~f:(fun (name, limits) -> scalar (name ^ " keeps scalar") (seed limits fp8));
   match Autotune.seeded_default_gate ~limits:rog with
   | Min_reduction _ -> failwith "expected delivery-ranked gate"
   | Ranked g ->
       matrix "an explicit priced gate owns the matrix rate"
-        (plan ~seed_gate:(Ranked g) { rog with mma_rate = None } fp8);
+        (plan ~seed_gate:(Ranked g)
+           (Limits_fixtures.with_untimed rog (fun u -> { u with mma_rate = None }))
+           fp8);
       scalar "an unpriced gate over a rated device keeps scalar"
         (plan ~seed_gate:(Ranked { g with matrix_rate = None }) rog fp8);
       scalar "legacy auto keeps scalar"
@@ -235,7 +248,9 @@ let () =
        Ir.Tnode.update_prec d.Tensor.value Ops.single;
        let comp = Train.forward d in
        let seed_gate =
-         Autotune.seeded_default_gate ~limits:{ favorable with multiprocessors = Some 1 }
+         Autotune.seeded_default_gate
+           ~limits:
+             (Limits_fixtures.with_untimed favorable (fun u -> { u with multiprocessors = Some 1 }))
        in
        let execute enabled name =
          let ctx, routine =

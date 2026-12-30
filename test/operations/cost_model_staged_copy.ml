@@ -41,14 +41,24 @@ let probed_rate_is expected printed =
 
 let () =
   if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "idle-override" then (
-    let advised = { BI.no_hardware_limits with staged_idle_rate = Some 3.0e11 } in
+    let advised =
+      {
+        BI.no_hardware_limits with
+        untimed = BI.seal_untimed { BI.no_untimed_limits with staged_idle_rate = Some 3.0e11 };
+      }
+    in
     Stdio.printf "%s\n%!"
       (Option.value_map
          (Autotune.ranking_staged_idle_rate ~limits:advised)
          ~default:"none" ~f:(Printf.sprintf "%.6e"));
     Stdlib.exit 0);
   if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) "barrier-override" then (
-    let advised = { BI.no_hardware_limits with barrier_rate = Some 1.5e11 } in
+    let advised =
+      {
+        BI.no_hardware_limits with
+        untimed = BI.seal_untimed { BI.no_untimed_limits with barrier_rate = Some 1.5e11 };
+      }
+    in
     Stdio.printf "%s\n%!"
       (Option.value_map
          (Autotune.ranking_barrier_rate ~limits:advised)
@@ -94,11 +104,7 @@ let () =
       {
         BI.no_hardware_limits with
         peak_flops = Some 1e12;
-        issue_rate = Some 1e12;
-        multiprocessors = Some 32;
-        fill_threads = Some 256;
         simdgroup_width = Some 32;
-        workgroup_bytes_per_multiprocessor = None;
         workgroup_residency =
           [
             {
@@ -111,6 +117,15 @@ let () =
               mp_integrated = false;
             };
           ];
+        untimed =
+          BI.seal_untimed
+            {
+              BI.no_untimed_limits with
+              issue_rate = Some 1e12;
+              multiprocessors = Some 32;
+              fill_threads = Some 256;
+              workgroup_bytes_per_multiprocessor = None;
+            };
       }
     in
     let limits_no_residency = { limits_with_residency with workgroup_residency = [] } in
@@ -148,16 +163,21 @@ let () =
         simdgroup_width = Some 32;
         peak_flops = Some 1.5e13;
         peak_memory_bandwidth = Some 8.0e12;
-        cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-        cache_bandwidth = Some 1.8e12;
-        issue_rate = Some 8.2e12;
-        dram_bandwidth = Some 6.0e11;
-        max_resident_threads = Some (46 * 1536);
-        multiprocessors = Some 46;
-        fill_threads = Some 256;
-        staged_copy_rate = Some 1.6e12;
-        barrier_rate = Some 2.5e11;
-        workgroup_bytes_per_multiprocessor = None;
+        untimed =
+          BI.seal_untimed
+            {
+              BI.no_untimed_limits with
+              cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+              cache_bandwidth = Some 1.8e12;
+              issue_rate = Some 8.2e12;
+              dram_bandwidth = Some 6.0e11;
+              max_resident_threads = Some (46 * 1536);
+              multiprocessors = Some 46;
+              fill_threads = Some 256;
+              staged_copy_rate = Some 1.6e12;
+              barrier_rate = Some 2.5e11;
+              workgroup_bytes_per_multiprocessor = None;
+            };
       }
     in
     let tag ?(seed_gate = Autotune.Min_reduction 32) () =
@@ -179,8 +199,8 @@ let () =
                 {
                   Ir.Cost_model.no_rates.preset with
                   capacity = Some 0;
-                  scalar_rate = cuda_like.issue_rate;
-                  dram_rate = cuda_like.dram_bandwidth;
+                  scalar_rate = (Limits_fixtures.untimed cuda_like).issue_rate;
+                  dram_rate = (Limits_fixtures.untimed cuda_like).dram_bandwidth;
                   fill = Autotune.ranking_fill_model ~limits:cuda_like;
                   wg_capacity;
                 })
@@ -542,10 +562,15 @@ let () =
       BI.no_hardware_limits with
       peak_flops = Some peak;
       peak_memory_bandwidth = Some peak;
-      issue_rate = Some issue;
-      multiprocessors = Some 32;
-      fill_threads = Some 64;
-      staged_copy_rate = copy_rate;
+      untimed =
+        BI.seal_untimed
+          {
+            BI.no_untimed_limits with
+            issue_rate = Some issue;
+            multiprocessors = Some 32;
+            fill_threads = Some 64;
+            staged_copy_rate = copy_rate;
+          };
     }
   in
   let tail_s = CM.analyze tail_opt.LL.llc in
@@ -703,24 +728,30 @@ let stand_in =
     simdgroup_width = Some 32;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    issue_rate = Some 8.2e12;
-    multiprocessors = Some 46;
-    fill_threads = Some 256;
-    transaction_rate = Some 1.0e12;
-    staged_copy_rate = Some 1.6e12;
-    barrier_rate = Some 2.5e11;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          issue_rate = Some 8.2e12;
+          multiprocessors = Some 46;
+          fill_threads = Some 256;
+          transaction_rate = Some 1.0e12;
+          staged_copy_rate = Some 1.6e12;
+          barrier_rate = Some 2.5e11;
+        };
   }
 
 (* The auto gate compares both delivery paths. A copy-only score dropped both seeds of this
    two-matmul chain (model_seeded_anchor's) on CUDA. *)
 let cuda_like =
-  {
-    stand_in with
-    cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.8e12;
-    max_resident_threads = Some (46 * 1536);
-    dram_bandwidth = Some 6.0e11;
-  }
+  Limits_fixtures.with_untimed stand_in (fun u ->
+      {
+        u with
+        cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+        cache_bandwidth = Some 1.8e12;
+        max_resident_threads = Some (46 * 1536);
+        dram_bandwidth = Some 6.0e11;
+      })
 
 let () =
   let q = 128 in
@@ -748,7 +779,10 @@ let () =
     | _ -> 0
   in
   let with_rate = plan ~tag:"rate" cuda_like in
-  let without = plan ~tag:"norate" { cuda_like with staged_copy_rate = None } in
+  let without =
+    plan ~tag:"norate"
+      (Limits_fixtures.with_untimed cuda_like (fun u -> { u with staged_copy_rate = None }))
+  in
   Stdio.eprintf
     "cost_model_staged_copy: chain seeds %d segment(s) with the copy rate, %d without (not part of \
      the golden)\n"
@@ -762,16 +796,19 @@ let () =
   (* With no fill, transaction or cache tier and compute dominant, the unstaged and staged
      arithmetic tie. Operand delivery breaks the tie because staging reuses each copied cell. *)
   let tied =
-    {
-      cuda_like with
-      issue_rate = Some 1.0e6;
-      cache_bandwidth = None;
-      fill_threads = None;
-      transaction_rate = None;
-      staged_copy_rate = None;
-    }
+    Limits_fixtures.with_untimed cuda_like (fun u ->
+        {
+          u with
+          issue_rate = Some 1.0e6;
+          cache_bandwidth = None;
+          fill_threads = None;
+          transaction_rate = None;
+          staged_copy_rate = None;
+        })
   in
-  let rated = { tied with staged_copy_rate = Some 1.0e9 } in
+  let rated =
+    Limits_fixtures.with_untimed tied (fun u -> { u with staged_copy_rate = Some 1.0e9 })
+  in
   let unpriced = plan ~seed_gate:(Autotune.seeded_default_gate ~limits:tied) ~tag:"tied" rated in
   let priced = plan ~tag:"delivery" rated in
   Stdio.eprintf "cost_model_staged_copy: tie fixture seeds %d with delivery, %d without\n"

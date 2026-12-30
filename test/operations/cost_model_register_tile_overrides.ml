@@ -15,10 +15,15 @@ let () =
   let advised =
     {
       BI.no_hardware_limits with
-      multiprocessors = Some 46;
-      fill_threads = Some 256;
-      shared_load_rate = Some 2.5e12;
-      fill_lane_width = Some 32;
+      untimed =
+        BI.seal_untimed
+          {
+            BI.no_untimed_limits with
+            multiprocessors = Some 46;
+            fill_threads = Some 256;
+            shared_load_rate = Some 2.5e12;
+            fill_lane_width = Some 32;
+          };
     }
   in
   p "a stated rate beats the backend's advisory shared-load rate"

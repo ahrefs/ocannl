@@ -409,66 +409,78 @@ module Impl = struct
               an M4 Max), tripping the gh-514 agreement warning on every exact streaming row. *)
            peak_flops = Some 5.0e12;
            peak_memory_bandwidth = Some 1.0e12;
-           (* gh-ocannl-1253: no ranking-score capacity until a Metal measurement (gh-ocannl-1404):
-              the score charges distinct cells here. *)
-           cache_capacity_bytes = None;
-           max_resident_threads = None;
-           cache_bandwidth = None;
-           (* gh-ocannl-1442: the ranking score's own rates. The issue rate is the full-fill rate
-              tools/calibrate_issue_rate.exe's launch sweep fits jointly with fill_threads below
-              (gh-ocannl-1638; the two are one calibration): 2.21e12 on the M4 Max (40 GPU cores;
-              2026-10-25, 20d048c3, largest relative residual 0.150), for the Apple-silicon class.
-              The DRAM rate is unmeasured here. *)
-           issue_rate = (if apple_silicon then Some 2.21e12 else None);
-           dram_bandwidth = None;
-           (* gh-ocannl-1495: unmeasured; simdgroup_load loads whole fragments. *)
-           mma_rate = None;
-           device_gather_rate = None;
-           (* gh-ocannl-1479, gh-ocannl-1638: the launch fill. Metal publishes no GPU core count, so
-              it is read from the IORegistry (the AGX accelerator's "gpu-core-count", by the
-              device's registry ID), minimum over devices; [None] when any device has none (a
-              non-AGX GPU). The threads per core at which scalar issue saturates is fitted by the
-              launch sweep on the M4 Max (40 cores, 6 points, 5 latency-starved points left out;
-              2026-10-25, 20d048c3), whose 512 x 512 calibration kernel is full under it. Both
-              overridable by model_multiprocessors / model_fill_threads. *)
-           multiprocessors =
-             (let counts =
-                Array.map (metal_devices ()) ~f:(fun d ->
-                    gpu_core_count
-                      (Unsigned.ULLong.to_int64 (Me.Device.get_attributes d).registry_id))
-              in
-              if Array.for_all counts ~f:(fun c -> c > 0) then
-                Array.min_elt counts ~compare:Int.compare
-              else None);
-           fill_threads = (if apple_silicon then Some 320 else None);
-           (* gh-ocannl-1639: unfitted -- no Metal window measured the ILP cap: the thread-only
-              fill. *)
-           fill_chains = None;
-           (* gh-ocannl-1600: unmeasured; configured (model_transaction_rate), never advisory. *)
-           transaction_rate = None;
-           (* Metal exposes no per-device simdgroup width attribute; pricing falls back to
-              [simdgroup_width]. *)
-           device_wavefronts = [];
-           workgroup_bytes_per_multiprocessor = None;
-           (* gh-ocannl-1821: unmeasured; configured (model_staged_copy_rate), never advisory. *)
-           staged_copy_rate = None;
-           (* gh-ocannl-2280: unmeasured; configured (model_staged_idle_rate), never advisory. *)
-           staged_idle_rate = None;
-           (* gh-ocannl-2262: unfitted; configured (model_shared_load_rate,
-              model_fill_lane_width). *)
-           shared_load_rate = None;
-           fill_lane_width = None;
-           (* gh-ocannl-2516: unmeasured; configured (model_barrier_rate), never advisory. *)
-           barrier_rate = None;
-           (* gh-ocannl-1092: Apple Silicon M1-M4 [simdgroup_matrix] runs on the shader ALUs rather
-              than a separate matrix coprocessor, so tensorized Metal kernels map to the scalar
-              [peak_flops] ceiling (and follow any [model_peak_flops] override, unless a per-format
-              [model_peak_mma_*] override is set). Reporting-only. *)
-           mma_peak_f16 = None;
-           mma_peak_bf16 = None;
-           mma_peak_tf32 = None;
-           mma_peak_fp8 = None;
-           mma_uses_scalar_peak = apple_silicon;
+           untimed =
+             Backend_intf.seal_untimed
+               {
+                 (* gh-ocannl-1253: no ranking-score capacity until a Metal measurement
+                    (gh-ocannl-1404): the score charges distinct cells here. *)
+                 cache_capacity_bytes = None;
+                 max_resident_threads = None;
+                 cache_bandwidth = None;
+                 (* gh-ocannl-1442: the ranking score's own rates. The issue rate is the full-fill
+                    rate tools/calibrate_issue_rate.exe's launch sweep fits jointly with
+                    fill_threads below (gh-ocannl-1638; the two are one calibration): 2.21e12 on the
+                    M4 Max (40 GPU cores; 2026-10-25, 20d048c3, largest relative residual 0.150),
+                    for the Apple-silicon class. The DRAM rate is unmeasured here. *)
+                 issue_rate = (if apple_silicon then Some 2.21e12 else None);
+                 dram_bandwidth = None;
+                 (* gh-ocannl-1495: unmeasured; simdgroup_load loads whole fragments. *)
+                 mma_rate = None;
+                 device_gather_rate = None;
+                 (* gh-ocannl-1479, gh-ocannl-1638: the launch fill. Metal publishes no GPU core
+                    count, so it is read from the IORegistry (the AGX accelerator's
+                    "gpu-core-count", by the device's registry ID), minimum over devices; [None]
+                    when any device has none (a non-AGX GPU). The threads per core at which scalar
+                    issue saturates is fitted by the launch sweep on the M4 Max (40 cores, 6 points,
+                    5 latency-starved points left out; 2026-10-25, 20d048c3), whose 512 x 512
+                    calibration kernel is full under it. Both overridable by model_multiprocessors /
+                    model_fill_threads. *)
+                 multiprocessors =
+                   (let counts =
+                      Array.map (metal_devices ()) ~f:(fun d ->
+                          gpu_core_count
+                            (Unsigned.ULLong.to_int64 (Me.Device.get_attributes d).registry_id))
+                    in
+                    if Array.for_all counts ~f:(fun c -> c > 0) then
+                      Array.min_elt counts ~compare:Int.compare
+                    else None);
+                 fill_threads = (if apple_silicon then Some 320 else None);
+                 (* gh-ocannl-1639: unfitted -- no Metal window measured the ILP cap: the
+                    thread-only fill. *)
+                 fill_chains = None;
+                 (* gh-ocannl-1600: unmeasured; configured (model_transaction_rate), never
+                    advisory. *)
+                 transaction_rate = None;
+                 (* Metal exposes no per-device simdgroup width attribute; pricing falls back to
+                    [simdgroup_width]. *)
+                 device_wavefronts = [];
+                 workgroup_bytes_per_multiprocessor = None;
+                 (* gh-ocannl-1821: unmeasured; configured (model_staged_copy_rate), never
+                    advisory. *)
+                 staged_copy_rate = None;
+                 (* gh-ocannl-2280: unmeasured; configured (model_staged_idle_rate), never
+                    advisory. *)
+                 staged_idle_rate = None;
+                 (* gh-ocannl-2262: unfitted; configured (model_shared_load_rate,
+                    model_fill_lane_width). *)
+                 shared_load_rate = None;
+                 fill_lane_width = None;
+                 (* gh-ocannl-2516: unmeasured; configured (model_barrier_rate), never advisory. *)
+                 barrier_rate = None;
+               };
+           reporting =
+             Backend_intf.seal_reporting
+               {
+                 (* gh-ocannl-1092: Apple Silicon M1-M4 [simdgroup_matrix] runs on the shader ALUs
+                    rather than a separate matrix coprocessor, so tensorized Metal kernels map to
+                    the scalar [peak_flops] ceiling (and follow any [model_peak_flops] override,
+                    unless a per-format [model_peak_mma_*] override is set). Reporting-only. *)
+                 mma_peak_f16 = None;
+                 mma_peak_bf16 = None;
+                 mma_peak_tf32 = None;
+                 mma_peak_fp8 = None;
+                 mma_uses_scalar_peak = apple_silicon;
+               };
          })
     in
     let codegen_tag () =

@@ -187,9 +187,14 @@ let stand_in =
     mma = Ir.Cuda_mma.capability ~cc:120;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.8e12;
-    max_resident_threads = Some (70 * 1536);
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+          cache_bandwidth = Some 1.8e12;
+          max_resident_threads = Some (70 * 1536);
+        };
   }
 
 let base = Ll_test.optimize ~materialized:[ a; b; c ] ~name:"mlt_mm" (matmul ())
@@ -211,12 +216,12 @@ let rates_of (limits : BI.hardware_limits) =
     preset =
       {
         CM.no_rates.preset with
-        capacity = limits.cache_capacity_bytes;
-        cache_rate = limits.cache_bandwidth;
-        scalar_rate = limits.issue_rate;
-        dram_rate = limits.dram_bandwidth;
-        matrix_rate = limits.mma_rate;
-        gather_rate = limits.device_gather_rate;
+        capacity = (Limits_fixtures.untimed limits).cache_capacity_bytes;
+        cache_rate = (Limits_fixtures.untimed limits).cache_bandwidth;
+        scalar_rate = (Limits_fixtures.untimed limits).issue_rate;
+        dram_rate = (Limits_fixtures.untimed limits).dram_bandwidth;
+        matrix_rate = (Limits_fixtures.untimed limits).mma_rate;
+        gather_rate = (Limits_fixtures.untimed limits).device_gather_rate;
       };
   }
 
@@ -224,14 +229,16 @@ let rank ~capabilities (limits : BI.hardware_limits) (o : LL.optimized) =
   Cost_model_fixtures.ranking_seconds ?peak_flops:limits.peak_flops
     ?peak_memory_bandwidth:limits.peak_memory_bandwidth ~rates:(rates_of limits)
     ~mma_flops:(accepted capabilities o) ~device_gathers:(gathers capabilities o)
-    ?max_resident_threads:limits.max_resident_threads ~is_global:(CM.global_in o) o.LL.llc
+    ?max_resident_threads:(Limits_fixtures.untimed limits).max_resident_threads
+    ~is_global:(CM.global_in o) o.LL.llc
 
 (* The two legs of one kernel's score, under the same constants. *)
-let legs_with ~capabilities (limits : BI.hardware_limits) ?(issue_rate = limits.issue_rate)
-    ?(mma_rate = limits.mma_rate) (o : LL.optimized) =
+let legs_with ~capabilities (limits : BI.hardware_limits)
+    ?(issue_rate = (Limits_fixtures.untimed limits).issue_rate)
+    ?(mma_rate = (Limits_fixtures.untimed limits).mma_rate) (o : LL.optimized) =
   let r =
-    CM.reuse_traffic ?max_resident_threads:limits.max_resident_threads ~is_global:(CM.global_in o)
-      o.LL.llc
+    CM.reuse_traffic ?max_resident_threads:(Limits_fixtures.untimed limits).max_resident_threads
+      ~is_global:(CM.global_in o) o.LL.llc
   in
   let rates =
     let r = rates_of limits in
@@ -605,7 +612,7 @@ let gather_claims ~tag ~(limits : BI.hardware_limits) ~(capabilities : BI.codege
               match (ranks s, ranks u) with Some a, Some b -> Float.(a < b) | _ -> false))));
   (* The tile-MMA part moves with its rate and nothing else does: a tenfold slower rate adds exactly
      nine times the accepted work over the rate to a gather-free leaf's compute leg. *)
-  let r = Option.value_map limits.mma_rate ~default:1. ~f:(fun r -> r) in
+  let r = Option.value_map (Limits_fixtures.untimed limits).mma_rate ~default:1. ~f:(fun r -> r) in
   claim "a tenfold slower tile-MMA rate adds exactly nine times its accepted work over the rate"
     (lazy
       ((not (List.is_empty staged))
@@ -671,7 +678,10 @@ let gather_claims ~tag ~(limits : BI.hardware_limits) ~(capabilities : BI.codege
       | Some (Some (p, _), _, _) -> Some (p, schedule p)
       | Some (None, _, _) | None -> None
   in
-  let priced = pick limits and unpriced = pick { limits with device_gather_rate = None } in
+  let priced = pick limits
+  and unpriced =
+    pick (Limits_fixtures.with_untimed limits (fun u -> { u with device_gather_rate = None }))
+  in
   if evaluated then
     Stdio.eprintf "%s: pick %s; without the gather rate %s (not part of the golden)\n" tag
       (Option.value_map priced ~default:"none" ~f:(fun (p, _) -> Autotune.sketch_params_label p))
@@ -714,20 +724,21 @@ let () =
    tile. Keep the actual anchor and admitted competition in the comparison. *)
 let () =
   let limits =
-    {
-      stand_in with
-      issue_rate = Some 8.2e12;
-      dram_bandwidth = Some 6e11;
-      multiprocessors = Some 46;
-      fill_threads = Some 256;
-      fill_lane_width = Some 32;
-      transaction_rate = Some 1e12;
-      staged_copy_rate = Some 1.6e12;
-      shared_load_rate = Some 2.5e12;
-      barrier_rate = Some 2.5e11;
-      mma_rate = Some 1.38e13;
-      device_gather_rate = Some 4.1e10;
-    }
+    Limits_fixtures.with_untimed stand_in (fun u ->
+        {
+          u with
+          issue_rate = Some 8.2e12;
+          dram_bandwidth = Some 6e11;
+          multiprocessors = Some 46;
+          fill_threads = Some 256;
+          fill_lane_width = Some 32;
+          transaction_rate = Some 1e12;
+          staged_copy_rate = Some 1.6e12;
+          shared_load_rate = Some 2.5e12;
+          barrier_rate = Some 2.5e11;
+          mma_rate = Some 1.38e13;
+          device_gather_rate = Some 4.1e10;
+        })
   in
   let target = Ll_test.cuda_model_target ~limits () in
   let target =
@@ -775,20 +786,23 @@ let () =
    loads still decide among them. *)
 let () =
   site_claims ~tag:"rated stand-in"
-    ~limits:{ stand_in with issue_rate = Some 3.4e12; dram_bandwidth = Some 5.82e11 }
+    ~limits:
+      (Limits_fixtures.with_untimed stand_in (fun u ->
+           { u with issue_rate = Some 3.4e12; dram_bandwidth = Some 5.82e11 }))
     ~capabilities:stand_in_capabilities ~evaluated:true
 
 (* gh-ocannl-1495: the same site under the tile-MMA and device-gather rates as well, rog's
    advisories: every claim above still holds -- the twins tie exactly, the loads decide among them
    -- and the gather term moves the whole site's pick onto a staged twin. *)
 let gather_priced =
-  {
-    stand_in with
-    issue_rate = Some 3.4e12;
-    dram_bandwidth = Some 5.82e11;
-    mma_rate = Some 1.37e13;
-    device_gather_rate = Some 2.9e10;
-  }
+  Limits_fixtures.with_untimed stand_in (fun u ->
+      {
+        u with
+        issue_rate = Some 3.4e12;
+        dram_bandwidth = Some 5.82e11;
+        mma_rate = Some 1.37e13;
+        device_gather_rate = Some 2.9e10;
+      })
 
 let () =
   site_claims ~tag:"gather-priced stand-in" ~limits:gather_priced
@@ -812,7 +826,7 @@ let () =
   (* Where the backend also prices device gathers: CUDA. *)
   gather_claims ~tag:"backend record" ~limits
     ~capabilities:(Context.codegen_capabilities ctx)
-    ~evaluated:(staged_fp8 && Option.is_some limits.device_gather_rate)
+    ~evaluated:(staged_fp8 && Option.is_some (Limits_fixtures.untimed limits).device_gather_rate)
 
 (* [Autotune.model_explain] over the same site as a computation: what [model_default] sees of each
    candidate. On every backend: the default first, then distinct labels, each score at least its

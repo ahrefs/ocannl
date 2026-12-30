@@ -1,39 +1,32 @@
 (* gh-ocannl-1253: every field of the device description has a cache-identity class, and the cache
    key hashes the Key-class projection only.
 
-   [Backend_intf.limits_key] IS the classification: it destructures the whole [hardware_limits]
-   record with no [; _], copying each [Key] field into [Limits_key.t] and binding each [Untimed] one
-   to [_], so a new field is a compile error until it is classified. This test holds what the
-   compiler cannot:
+   The types hold the classes (gh-ocannl-2665). [Backend_intf.limits_key] destructures the whole
+   [hardware_limits] record with no [; _], copying each [Key] field into [Limits_key.t], and the
+   record carries the [Untimed] and the [Reporting] fields as sealed components: a new field is a
+   compile error until it is classified, and reading a non-[Key] one takes a function whose alert
+   the reader waives. This test holds what the compiler cannot.
 
-   The classes are read off the code rather than restated: a field is [Key] exactly when the
-   projection's sexp names it, and the field set is what the derived sexp of a record with every
-   field present names; a toggle per field (below) must cover that set exactly.
+   Executed: the classes are read off the projection's and the components' own sexps, they partition
+   what the full record prints, and a toggle per field covers that set. Toggling a field outside
+   [Key] leaves the schedule cache's codegen component ([Schedule_cache.codegen_tag], which hashes
+   the projection) unchanged; toggling a [Key] field changes it. The projection renders
+   byte-identically to the full record with both components unset, so the key of every record that
+   existed before them is the key it had, on every preset here ([schedule_cache_device] makes the
+   same claim on the running backend's own limits; this test holds no backend).
 
-   Toggling an [Untimed] field leaves the schedule cache's codegen component
-   ([Schedule_cache.codegen_tag], which hashes the projection) unchanged; toggling a [Key] field
-   changes it.
-
-   The projection renders byte-identically to the full record with its [Untimed] fields absent (they
-   are [[@sexp.option]]), so the key of every record that existed before they did is the key it had,
-   on every preset here ([schedule_cache_device] makes the same claim on the running backend's own
-   limits; this scan holds no backend).
-
-   No [Untimed] field is read outside [device_description.ml] (record literals SET them; a field
-   access or a binding record pattern READS), the accessor [Backend_intf.untimed_limits] is
-   referenced only from [arrayjit/lib/autotune_seeded.ml] and [arrayjit/lib/autotune_ranking.ml]. No
-   top-level definition reachable from [Autotune.tune] may reach that accessor past two sanctions:
-   the seeded plan, wherever a definition [tune] reaches that names the plan's digest calls it, and
-   the seeded transform only where the search-less fallback spells it, the fallback called only from
-   search-less branches or a path marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its
-   section below states the forms it reads). The codegen-stage modules are thereby covered by the
-   first rule. The same two files may reference the Reporting accessor, with no sanctioned route
-   from the forbidden roots. The graph reads the driver, ranking, calibration, sites, placement,
-   replay, search state, candidate transforms, model decisions and the seeded default as one
-   structure so a call from [tune] through [emit_calibration] into ranking cannot hide a forbidden
-   read. The graph matches top-level bindings and modules by name (including the final component of
-   qualified references). Shadowing can add edges. It does not resolve aliases or trace calls
-   through other compilation units.
+   Read off the sources: which definitions reach a reading. A waiver says that one definition may
+   read, not who calls it. No top-level definition reachable from [Autotune.tune] may reach the
+   accessor [Backend_intf.untimed_limits] past two sanctions: the seeded plan, wherever a definition
+   [tune] reaches that names the plan's digest calls it, and the seeded transform only where the
+   search-less fallback spells it, the fallback called only from search-less branches or a path
+   marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its section below states the forms it
+   reads). The Reporting accessor has no sanctioned route from the forbidden roots. The graph reads
+   the driver, ranking, calibration, sites, placement, replay, search state, candidate transforms,
+   model decisions and the seeded default as one structure so a call from [tune] through
+   [emit_calibration] into ranking cannot hide a forbidden read. The graph matches top-level
+   bindings and modules by name (including the final component of qualified references). Shadowing
+   can add edges. It does not resolve aliases or trace calls through other compilation units.
 
    The scan rules are pure functions over source text, run on synthetic violations and their nearest
    honest neighbours before the repository. *)
@@ -96,53 +89,61 @@ let full =
     simd_vector = { Ir.Vector_file.bytes = 16; registers = 32 };
     peak_flops = Some 1e13;
     peak_memory_bandwidth = Some 1e12;
-    cache_capacity_bytes = Some (1 lsl 30);
-    max_resident_threads = Some 65536;
-    cache_bandwidth = Some 2e12;
-    issue_rate = Some 3e12;
-    dram_bandwidth = Some 5e11;
-    mma_rate = Some 1e13;
-    device_gather_rate = Some 3e10;
-    multiprocessors = Some 64;
-    fill_threads = Some 256;
-    fill_chains = Some 8;
-    transaction_rate = Some 2e11;
-    device_wavefronts = [ Some 32 ];
-    workgroup_bytes_per_multiprocessor = Some 131072;
-    staged_copy_rate = Some 1e12;
-    staged_idle_rate = Some 1e12;
-    shared_load_rate = Some 1e13;
-    fill_lane_width = Some 32;
-    barrier_rate = Some 1.5e11;
-    mma_peak_f16 =
-      Some
+    untimed =
+      BI.seal_untimed
         {
-          BI.mma_peak_flops = 3e13;
-          mma_peak_provenance = Datasheet_class "f16";
-          mma_peak_accum = F32_accum_only;
+          cache_capacity_bytes = Some (1 lsl 30);
+          max_resident_threads = Some 65536;
+          cache_bandwidth = Some 2e12;
+          issue_rate = Some 3e12;
+          dram_bandwidth = Some 5e11;
+          mma_rate = Some 1e13;
+          device_gather_rate = Some 3e10;
+          multiprocessors = Some 64;
+          fill_threads = Some 256;
+          fill_chains = Some 8;
+          transaction_rate = Some 2e11;
+          device_wavefronts = [ Some 32 ];
+          workgroup_bytes_per_multiprocessor = Some 131072;
+          staged_copy_rate = Some 1e12;
+          staged_idle_rate = Some 1e12;
+          shared_load_rate = Some 1e13;
+          fill_lane_width = Some 32;
+          barrier_rate = Some 1.5e11;
         };
-    mma_peak_bf16 =
-      Some
+    reporting =
+      BI.seal_reporting
         {
-          BI.mma_peak_flops = 3e13;
-          mma_peak_provenance = Datasheet_class "bf16";
-          mma_peak_accum = F32_accum_only;
+          mma_peak_f16 =
+            Some
+              {
+                BI.mma_peak_flops = 3e13;
+                mma_peak_provenance = Datasheet_class "f16";
+                mma_peak_accum = F32_accum_only;
+              };
+          mma_peak_bf16 =
+            Some
+              {
+                BI.mma_peak_flops = 3e13;
+                mma_peak_provenance = Datasheet_class "bf16";
+                mma_peak_accum = F32_accum_only;
+              };
+          mma_peak_tf32 =
+            Some
+              {
+                BI.mma_peak_flops = 1.5e13;
+                mma_peak_provenance = Datasheet_class "tf32";
+                mma_peak_accum = F32_accum_only;
+              };
+          mma_peak_fp8 =
+            Some
+              {
+                BI.mma_peak_flops = 6e13;
+                mma_peak_provenance = Datasheet_class "fp8";
+                mma_peak_accum = F32_accum_only;
+              };
+          mma_uses_scalar_peak = true;
         };
-    mma_peak_tf32 =
-      Some
-        {
-          BI.mma_peak_flops = 1.5e13;
-          mma_peak_provenance = Datasheet_class "tf32";
-          mma_peak_accum = F32_accum_only;
-        };
-    mma_peak_fp8 =
-      Some
-        {
-          BI.mma_peak_flops = 6e13;
-          mma_peak_provenance = Datasheet_class "fp8";
-          mma_peak_accum = F32_accum_only;
-        };
-    mma_uses_scalar_peak = true;
     native_fp16_arithmetic = true;
     simdgroup_width = Some 32;
     lane_scalar_recompute_cheap = true;
@@ -155,6 +156,7 @@ let full =
 (* Each toggle sets a value different from [full]. The vector file and workgroup residency have
    independent components that must move the key on their own. *)
 let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
+  let untimed = Limits_fixtures.with_untimed and reporting = Limits_fixtures.with_reporting in
   [
     ("max_bound_pools", fun l -> { l with max_bound_pools = Some 7 });
     ("max_threads_per_workgroup", fun l -> { l with max_threads_per_workgroup = Some 512 });
@@ -195,74 +197,78 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
     ("simd_vector", fun l -> { l with simd_vector = { l.simd_vector with registers = 16 } });
     ("peak_flops", fun l -> { l with peak_flops = Some 1. });
     ("peak_memory_bandwidth", fun l -> { l with peak_memory_bandwidth = Some 1. });
-    ("cache_capacity_bytes", fun l -> { l with cache_capacity_bytes = Some 1 });
-    ("max_resident_threads", fun l -> { l with max_resident_threads = Some 1 });
-    ("cache_bandwidth", fun l -> { l with cache_bandwidth = Some 1. });
-    ("issue_rate", fun l -> { l with issue_rate = Some 1. });
-    ("dram_bandwidth", fun l -> { l with dram_bandwidth = Some 1. });
-    ("mma_rate", fun l -> { l with mma_rate = Some 1. });
-    ("device_gather_rate", fun l -> { l with device_gather_rate = Some 1. });
-    ("multiprocessors", fun l -> { l with multiprocessors = Some 1 });
-    ("fill_threads", fun l -> { l with fill_threads = Some 1 });
-    ("fill_chains", fun l -> { l with fill_chains = Some 1 });
-    ("transaction_rate", fun l -> { l with transaction_rate = Some 1. });
-    ("device_wavefronts", fun l -> { l with device_wavefronts = [ Some 64 ] });
+    ("cache_capacity_bytes", fun l -> untimed l (fun u -> { u with cache_capacity_bytes = Some 1 }));
+    ("max_resident_threads", fun l -> untimed l (fun u -> { u with max_resident_threads = Some 1 }));
+    ("cache_bandwidth", fun l -> untimed l (fun u -> { u with cache_bandwidth = Some 1. }));
+    ("issue_rate", fun l -> untimed l (fun u -> { u with issue_rate = Some 1. }));
+    ("dram_bandwidth", fun l -> untimed l (fun u -> { u with dram_bandwidth = Some 1. }));
+    ("mma_rate", fun l -> untimed l (fun u -> { u with mma_rate = Some 1. }));
+    ("device_gather_rate", fun l -> untimed l (fun u -> { u with device_gather_rate = Some 1. }));
+    ("multiprocessors", fun l -> untimed l (fun u -> { u with multiprocessors = Some 1 }));
+    ("fill_threads", fun l -> untimed l (fun u -> { u with fill_threads = Some 1 }));
+    ("fill_chains", fun l -> untimed l (fun u -> { u with fill_chains = Some 1 }));
+    ("transaction_rate", fun l -> untimed l (fun u -> { u with transaction_rate = Some 1. }));
+    ("device_wavefronts", fun l -> untimed l (fun u -> { u with device_wavefronts = [ Some 64 ] }));
     ( "workgroup_bytes_per_multiprocessor",
-      fun l -> { l with workgroup_bytes_per_multiprocessor = Some 1 } );
-    ("staged_copy_rate", fun l -> { l with staged_copy_rate = Some 1. });
-    ("staged_idle_rate", fun l -> { l with staged_idle_rate = Some 1. });
-    ("shared_load_rate", fun l -> { l with shared_load_rate = Some 1. });
-    ("fill_lane_width", fun l -> { l with fill_lane_width = Some 64 });
-    ("barrier_rate", fun l -> { l with barrier_rate = Some 1. });
+      fun l -> untimed l (fun u -> { u with workgroup_bytes_per_multiprocessor = Some 1 }) );
+    ("staged_copy_rate", fun l -> untimed l (fun u -> { u with staged_copy_rate = Some 1. }));
+    ("staged_idle_rate", fun l -> untimed l (fun u -> { u with staged_idle_rate = Some 1. }));
+    ("shared_load_rate", fun l -> untimed l (fun u -> { u with shared_load_rate = Some 1. }));
+    ("fill_lane_width", fun l -> untimed l (fun u -> { u with fill_lane_width = Some 64 }));
+    ("barrier_rate", fun l -> untimed l (fun u -> { u with barrier_rate = Some 1. }));
     ( "mma_peak_f16",
       fun l ->
-        {
-          l with
-          mma_peak_f16 =
-            Some
-              {
-                BI.mma_peak_flops = 1.;
-                mma_peak_provenance = Measured_run "toggle";
-                mma_peak_accum = Any_accum;
-              };
-        } );
+        reporting l (fun r ->
+            {
+              r with
+              mma_peak_f16 =
+                Some
+                  {
+                    BI.mma_peak_flops = 1.;
+                    mma_peak_provenance = Measured_run "toggle";
+                    mma_peak_accum = Any_accum;
+                  };
+            }) );
     ( "mma_peak_bf16",
       fun l ->
-        {
-          l with
-          mma_peak_bf16 =
-            Some
-              {
-                BI.mma_peak_flops = 1.;
-                mma_peak_provenance = Measured_run "toggle";
-                mma_peak_accum = Any_accum;
-              };
-        } );
+        reporting l (fun r ->
+            {
+              r with
+              mma_peak_bf16 =
+                Some
+                  {
+                    BI.mma_peak_flops = 1.;
+                    mma_peak_provenance = Measured_run "toggle";
+                    mma_peak_accum = Any_accum;
+                  };
+            }) );
     ( "mma_peak_tf32",
       fun l ->
-        {
-          l with
-          mma_peak_tf32 =
-            Some
-              {
-                BI.mma_peak_flops = 1.;
-                mma_peak_provenance = Measured_run "toggle";
-                mma_peak_accum = Any_accum;
-              };
-        } );
+        reporting l (fun r ->
+            {
+              r with
+              mma_peak_tf32 =
+                Some
+                  {
+                    BI.mma_peak_flops = 1.;
+                    mma_peak_provenance = Measured_run "toggle";
+                    mma_peak_accum = Any_accum;
+                  };
+            }) );
     ( "mma_peak_fp8",
       fun l ->
-        {
-          l with
-          mma_peak_fp8 =
-            Some
-              {
-                BI.mma_peak_flops = 1.;
-                mma_peak_provenance = Measured_run "toggle";
-                mma_peak_accum = Any_accum;
-              };
-        } );
-    ("mma_uses_scalar_peak", fun l -> { l with mma_uses_scalar_peak = false });
+        reporting l (fun r ->
+            {
+              r with
+              mma_peak_fp8 =
+                Some
+                  {
+                    BI.mma_peak_flops = 1.;
+                    mma_peak_provenance = Measured_run "toggle";
+                    mma_peak_accum = Any_accum;
+                  };
+            }) );
+    ("mma_uses_scalar_peak", fun l -> reporting l (fun r -> { r with mma_uses_scalar_peak = false }));
     ("native_fp16_arithmetic", fun l -> { l with native_fp16_arithmetic = false });
     ("simdgroup_width", fun l -> { l with simdgroup_width = Some 64 });
     ("lane_scalar_recompute_cheap", fun l -> { l with lane_scalar_recompute_cheap = false });
@@ -283,13 +289,8 @@ let field_names sexp =
 let all_fields = field_names (BI.sexp_of_hardware_limits full)
 let key_fields = field_names (BI.Limits_key.sexp_of_t (BI.limits_key full))
 let is_key name = List.mem key_fields name ~equal:String.equal
-let non_key_fields = List.filter all_fields ~f:(Fn.non is_key)
-
-let reporting_fields =
-  [ "mma_peak_bf16"; "mma_peak_f16"; "mma_peak_fp8"; "mma_peak_tf32"; "mma_uses_scalar_peak" ]
-
-let untimed_fields =
-  List.filter non_key_fields ~f:(fun f -> not (List.mem reporting_fields f ~equal:String.equal))
+let untimed_fields = field_names (BI.sexp_of_sealed_untimed full.untimed)
+let reporting_fields = field_names (BI.sexp_of_sealed_reporting full.reporting)
 
 let key_of limits =
   SC.codegen_tag ~facts:Ir.Backend_intf.cuda_facts ~limits ~capabilities:BI.no_codegen_capabilities
@@ -329,11 +330,27 @@ let () =
        ]);
   p "the Reporting fields are the four per-format MMA peaks and the scalar-ALU flag"
     (List.equal String.equal
-       (List.sort
-          (List.filter non_key_fields ~f:(fun f ->
-               not (List.mem untimed_fields f ~equal:String.equal)))
-          ~compare:String.compare)
-       reporting_fields);
+       (List.sort reporting_fields ~compare:String.compare)
+       [ "mma_peak_bf16"; "mma_peak_f16"; "mma_peak_fp8"; "mma_peak_tf32"; "mma_uses_scalar_peak" ]);
+  p "the Key, Untimed and Reporting projections partition hardware_limits pairwise-disjointly"
+    ((* Two components may each declare the same name, which the record then prints twice. *)
+     let combined = key_fields @ untimed_fields @ reporting_fields in
+     (not (List.contains_dup combined ~compare:String.compare))
+     && List.equal String.equal
+          (List.sort combined ~compare:String.compare)
+          (List.sort all_fields ~compare:String.compare));
+  let printed limits name =
+    match BI.sexp_of_hardware_limits limits with
+    | Sexp.List fields ->
+        List.find fields ~f:(function
+          | Sexp.List (Sexp.Atom field :: _) -> String.equal field name
+          | _ -> false)
+    | Sexp.Atom _ -> None
+  in
+  p_all ~min:(List.length all_fields)
+    "every toggle here changes its own field of the printed record" toggles
+    ~f:(fun (name, toggle) ->
+      not (Option.equal Sexp.equal (printed full name) (printed (toggle full) name)));
   let base = key_of full in
   p_all ~min:(List.length all_fields)
     "toggling a Key field changes the cache key, toggling an Untimed or Reporting field leaves it \
@@ -377,24 +394,28 @@ let presets =
         lane_all_reduce_simdgroups = 4;
         peak_flops = Some 1.5e13;
         peak_memory_bandwidth = Some 8.0e12;
-        cache_capacity_bytes = Some (1 lsl 30);
-        max_resident_threads = Some 71680;
-        cache_bandwidth = Some 3e12;
-        issue_rate = Some 3.4e12;
-        dram_bandwidth = Some 5.8e11;
-        mma_rate = Some 1.37e13;
-        device_gather_rate = Some 2.9e10;
-        multiprocessors = Some 70;
-        fill_threads = Some 128;
-        fill_chains = Some 8;
-        transaction_rate = Some 2e11;
-        device_wavefronts = [ Some 32 ];
-        workgroup_bytes_per_multiprocessor = Some 65536;
-        staged_copy_rate = Some 1e12;
-        staged_idle_rate = Some 1e12;
-        shared_load_rate = Some 1e13;
-        fill_lane_width = Some 32;
-        barrier_rate = Some 1.5e11;
+        untimed =
+          BI.seal_untimed
+            {
+              cache_capacity_bytes = Some (1 lsl 30);
+              max_resident_threads = Some 71680;
+              cache_bandwidth = Some 3e12;
+              issue_rate = Some 3.4e12;
+              dram_bandwidth = Some 5.8e11;
+              mma_rate = Some 1.37e13;
+              device_gather_rate = Some 2.9e10;
+              multiprocessors = Some 70;
+              fill_threads = Some 128;
+              fill_chains = Some 8;
+              transaction_rate = Some 2e11;
+              device_wavefronts = [ Some 32 ];
+              workgroup_bytes_per_multiprocessor = Some 65536;
+              staged_copy_rate = Some 1e12;
+              staged_idle_rate = Some 1e12;
+              shared_load_rate = Some 1e13;
+              fill_lane_width = Some 32;
+              barrier_rate = Some 1.5e11;
+            };
         codegen_tag = Some "graph-capture/no-device-debug";
       } );
   ]
@@ -407,29 +428,8 @@ let () =
       let without =
         {
           l with
-          cache_capacity_bytes = None;
-          max_resident_threads = None;
-          cache_bandwidth = None;
-          issue_rate = None;
-          dram_bandwidth = None;
-          mma_rate = None;
-          device_gather_rate = None;
-          multiprocessors = None;
-          fill_threads = None;
-          fill_chains = None;
-          transaction_rate = None;
-          device_wavefronts = [];
-          workgroup_bytes_per_multiprocessor = None;
-          staged_copy_rate = None;
-          staged_idle_rate = None;
-          shared_load_rate = None;
-          fill_lane_width = None;
-          barrier_rate = None;
-          mma_peak_f16 = None;
-          mma_peak_bf16 = None;
-          mma_peak_tf32 = None;
-          mma_peak_fp8 = None;
-          mma_uses_scalar_peak = false;
+          untimed = BI.seal_untimed BI.no_untimed_limits;
+          reporting = BI.seal_reporting BI.no_reporting_limits;
         }
       in
       let ok =
@@ -442,79 +442,6 @@ let () =
 
 let accessor = "untimed_limits"
 let reporting_accessor = "reporting_limits"
-
-(* Reads of an Untimed field in one source: field accesses, and record patterns binding the field to
-   anything but [_]. Record expressions set fields and are not reads. *)
-let field_reads ~fields (source : string) : string list =
-  let found = ref [] in
-  let last = Test_scan.Ocaml_source.last_opt in
-  let hit lid =
-    Option.value_map (last lid) ~default:false ~f:(List.mem fields ~equal:String.equal)
-  in
-  let iter =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_field (_, { txt; _ }) when hit txt -> found := Option.value_exn (last txt) :: !found
-        | _ -> ());
-        super#expression e
-
-      method! pattern p =
-        (match p.ppat_desc with
-        | Ppat_record (fields_pats, _) ->
-            List.iter fields_pats ~f:(fun ({ Ppxlib.txt; _ }, (pat : pattern)) ->
-                match pat.ppat_desc with
-                | Ppat_any -> ()
-                | _ -> if hit txt then found := Option.value_exn (last txt) :: !found)
-        | _ -> ());
-        super#pattern p
-    end
-  in
-  iter#structure (Test_scan.Config_key_scan.structure_with_inlined_functors source);
-  List.rev !found
-
-(* Sorted, deduplicated fields from [fields] read inside the top-level value binding [binding_name]
-   of [source] (e.g. [untimed_limits] or [reporting_limits] in [device_description.ml]). *)
-let binding_field_reads ~binding_name ~fields (source : string) : string list =
-  let found = ref [] in
-  let last = Test_scan.Ocaml_source.last_opt in
-  let hit lid =
-    Option.value_map (last lid) ~default:false ~f:(List.mem fields ~equal:String.equal)
-  in
-  let iter =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_field (_, { txt; _ }) when hit txt -> found := Option.value_exn (last txt) :: !found
-        | _ -> ());
-        super#expression e
-
-      method! pattern p =
-        (match p.ppat_desc with
-        | Ppat_record (fields_pats, _) ->
-            List.iter fields_pats ~f:(fun ({ Ppxlib.txt; _ }, (pat : pattern)) ->
-                match pat.ppat_desc with
-                | Ppat_any -> ()
-                | _ -> if hit txt then found := Option.value_exn (last txt) :: !found)
-        | _ -> ());
-        super#pattern p
-    end
-  in
-  List.iter (Test_scan.Config_key_scan.structure_with_inlined_functors source) ~f:(fun item ->
-      match item.pstr_desc with
-      | Pstr_value (_, bindings) ->
-          List.iter bindings ~f:(fun vb ->
-              match vb.pvb_pat.ppat_desc with
-              | (Ppat_var { txt; _ } | Ppat_constraint ({ ppat_desc = Ppat_var { txt; _ }; _ }, _))
-                when String.equal txt binding_name ->
-                  iter#expression vb.pvb_expr
-              | _ -> ())
-      | _ -> ());
-  List.dedup_and_sort !found ~compare:String.compare
 
 (* Whether a source names [name] as a value (bare or qualified). *)
 let references ~name (source : string) : bool =
@@ -1186,17 +1113,6 @@ let reach_past_fallback ~root source =
     ~reader:accessor source
 
 let () =
-  let fields = [ "cache_capacity_bytes" ] in
-  (* One source per rule, each holding the violation and its nearest honest neighbours, so the claim
-     is that the rule finds exactly the violation: neither blind nor firing on the neighbours. *)
-  p "the read rule finds the field access and the binding pattern, not the literal or the discard"
-    (List.equal String.equal
-       (field_reads ~fields
-          "let a l = l.Backend_intf.cache_capacity_bytes\n\
-           let b { cache_capacity_bytes = c; _ } = c\n\
-           let c l = { l with cache_capacity_bytes = Some 1 }\n\
-           let d { cache_capacity_bytes = _; x } = x")
-       [ "cache_capacity_bytes"; "cache_capacity_bytes" ]);
   let synthetic =
     "let ranking () = Backend_intf.untimed_limits ()\n\
      let helper () = ranking ()\n\
@@ -1445,77 +1361,10 @@ let () =
     Test_scan.Config_key_scan.sources_among (Array.to_list (Array.subo argv ~pos:1))
     |> List.filter ~f:(fun path -> not (String.is_suffix path ~suffix:".pp.ml"))
   in
-  let base path = Stdlib.Filename.basename path in
   let read path = In_channel.read_all path in
-  let is_lib path = String.is_substring path ~substring:"arrayjit/lib/" in
-  let device_description =
-    List.find sources ~f:(fun f -> is_lib f && String.equal (base f) "device_description.ml")
-  in
-  p "the scan reads device_description.ml" (Option.is_some device_description);
-  Option.iter device_description ~f:(fun f ->
-      let source = read f in
-      let untimed_reads = binding_field_reads ~binding_name:accessor ~fields:all_fields source in
-      let reporting_reads =
-        binding_field_reads ~binding_name:reporting_accessor ~fields:all_fields source
-      in
-      let sorted_untimed = List.sort untimed_fields ~compare:String.compare in
-      let sorted_reporting = List.sort reporting_fields ~compare:String.compare in
-      let untimed_ok = List.equal String.equal untimed_reads sorted_untimed in
-      if not untimed_ok then
-        eprintf "untimed_limits reads [%s], expected [%s]\n"
-          (String.concat ~sep:", " untimed_reads)
-          (String.concat ~sep:", " sorted_untimed);
-      p "untimed_limits reads exactly the Untimed fields and no Reporting field" untimed_ok;
-      let reporting_ok = List.equal String.equal reporting_reads sorted_reporting in
-      if not reporting_ok then
-        eprintf "reporting_limits reads [%s], expected [%s]\n"
-          (String.concat ~sep:", " reporting_reads)
-          (String.concat ~sep:", " sorted_reporting);
-      p "reporting_limits reads exactly the Reporting fields and no Untimed field" reporting_ok;
-      let disjoint =
-        let combined = key_fields @ untimed_reads @ reporting_reads in
-        Int.equal (List.length combined) (List.length all_fields)
-        && List.equal String.equal
-             (List.dedup_and_sort combined ~compare:String.compare)
-             (List.sort all_fields ~compare:String.compare)
-      in
-      p "the Key, Untimed and Reporting projections partition hardware_limits pairwise-disjointly"
-        disjoint);
-  let outside_description =
-    List.filter sources ~f:(fun f -> not (String.equal (base f) "device_description.ml"))
-  in
-  p_all ~min:20 "no source but device_description.ml reads an Untimed field" outside_description
-    ~f:(fun f ->
-      match field_reads ~fields:untimed_fields (read f) with
-      | [] -> true
-      | reads ->
-          eprintf "%s reads %s\n" f (String.concat ~sep:", " reads);
-          false);
-  p_all ~min:20 "no source but device_description.ml reads a Reporting field" outside_description
-    ~f:(fun f ->
-      match field_reads ~fields:reporting_fields (read f) with
-      | [] -> true
-      | reads ->
-          eprintf "%s reads %s\n" f (String.concat ~sep:", " reads);
-          false);
   let core name = List.find sources ~f:(String.is_suffix ~suffix:("arrayjit/lib/" ^ name)) in
   let autotune = core "autotune.ml" and ranking = core "autotune_ranking.ml" in
   let seeded = core "autotune_seeded.ml" in
-  let outside =
-    List.filter outside_description ~f:(fun path ->
-        not (List.mem [ seeded; ranking ] (Some path) ~equal:(Option.equal String.equal)))
-  in
-  p_all ~min:20 "only autotune_seeded.ml and autotune_ranking.ml may reference the Untimed accessor"
-    outside ~f:(fun f ->
-      let ok = not (references ~name:accessor (read f)) in
-      if not ok then eprintf "%s references %s\n" f accessor;
-      ok);
-  p_all ~min:20
-    "only autotune_seeded.ml and autotune_ranking.ml may reference the Reporting accessor" outside
-    ~f:(fun f ->
-      let ok = not (references ~name:reporting_accessor (read f)) in
-      if not ok then eprintf "%s references %s\n" f reporting_accessor;
-      ok);
   let helpers =
     Option.all
       [

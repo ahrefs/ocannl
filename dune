@@ -35,7 +35,21 @@
 ; session's uncounted writers: every session cell belongs to the frontend library, so outside it a
 ; caller writes only cells it made itself.
 
+; `untimed_limits` and `reporting_limits`, on the readers of the device description's fields that no
+; schedule-cache key carries, are errors everywhere: each permitted reader waives its alert where it
+; reads (`Device_description`).
+
 (env
  (_
   (flags
-   (:standard -w +50 -alert -frontend_unrecorded -alert -session_boundary))))
+   (:standard
+    -w
+    +50
+    -alert
+    -frontend_unrecorded
+    -alert
+    -session_boundary
+    -alert
+    @untimed_limits
+    -alert
+    @reporting_limits))))

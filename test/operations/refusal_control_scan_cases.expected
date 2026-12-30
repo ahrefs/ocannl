@@ -431,20 +431,13 @@ limits_field_classes.ml: [scanner-refusal:6dd30560f9e032ec9afc45a6fec9ce97] ever
 limits_field_classes.ml: [scanner-refusal:280bb27b49e792a7b0d751509c083f70] every toggle here (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:c572cbe3fb10a48b7182cf818e45bb75] score's capacities residency (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:99e4f592f87fc2294a969d3f7910070c] the Reporting fields (claim) is catalogued beside limits_field_classes.expected: true
+limits_field_classes.ml: [scanner-refusal:393f73abc235553841f56b85cc181a23] hardware_limits (claim) is catalogued beside limits_field_classes.expected: true
+limits_field_classes.ml: [scanner-refusal:8d876a336f22b8d4f0c4291d779e09b2] toggle here changes (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:25c581607071ee5d7f1c6e69d9f2dfe0] Reporting field leaves (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:19c207848ef78f880b97d63600612985] Reporting fields absent (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:0a9177a9cf5f80388c5ecb335859d27d] the binding pattern (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:129a692bf5913667539ef35c0825728a] reaching the accessor (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:321a18c08b264e43b8d54ef69e4786bf] the definition reaching (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:b4baf80e206eea100c4257a2cb0cc11d] fallback every search-less (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:0b33b64fa87a6921d13eeee75fb436a5] device_description.ml (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:8cb8dd2d540fbb23c426e1e40d98a1bd] untimed_limits (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:c5b36a6c7a3ca9df76f09052570d546e] reporting_limits (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:393f73abc235553841f56b85cc181a23] hardware_limits (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:5758c6b0bfac3da1f8b557f4a46aabf0] device_description.ml (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:64b56bcb2b373a99c284d784f57d5856] device_description.ml (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:bacc7fdb555dfeb5c3bf7b66923dd697] autotune_ranking.ml (claim) is catalogued beside limits_field_classes.expected: true
-limits_field_classes.ml: [scanner-refusal:645332cfaba5297303c188230bdb3e5d] autotune_ranking.ml (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:061f369606eee0b7ae4def7fb095af87] arrayjit/lib/autotune.ml (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:b958dc85b361a7f3ee08485ad396b64e] autotune_seeded.ml (claim) is catalogued beside limits_field_classes.expected: true
 limits_field_classes.ml: [scanner-refusal:55fef3f03be9d57247e704275e759c02] autotune_ranking.ml (claim) is catalogued beside limits_field_classes.expected: true

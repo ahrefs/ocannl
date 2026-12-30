@@ -41,8 +41,9 @@ let () =
   let limits = Context.hardware_limits (Context.metal ()) in
   let show = Option.value_map ~default:"none" ~f:Int.to_string in
   Stdio.eprintf "ioreg gpu-core-count: %s; backend multiprocessors: %s (not part of the golden)\n%!"
-    (show ioreg) (show limits.multiprocessors);
-  p claim_count (Option.equal Int.equal limits.multiprocessors ioreg);
+    (show ioreg)
+    (show (Limits_fixtures.untimed limits).multiprocessors);
+  p claim_count (Option.equal Int.equal (Limits_fixtures.untimed limits).multiprocessors ioreg);
   match ioreg with
   | None -> skipped ~aggregation:`Environment ~backend:"metal" claim_fill
   | Some count ->

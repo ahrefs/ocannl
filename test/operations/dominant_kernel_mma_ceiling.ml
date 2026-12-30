@@ -23,11 +23,15 @@ let cuda_limits ~cc =
     mma = Ir.Cuda_mma.capability ~cc;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    mma_peak_f16 = peaks.f16;
-    mma_peak_bf16 = peaks.bf16;
-    mma_peak_tf32 = peaks.tf32;
-    mma_peak_fp8 = peaks.fp8;
-    mma_uses_scalar_peak = false;
+    reporting =
+      BI.seal_reporting
+        {
+          mma_peak_f16 = peaks.f16;
+          mma_peak_bf16 = peaks.bf16;
+          mma_peak_tf32 = peaks.tf32;
+          mma_peak_fp8 = peaks.fp8;
+          mma_uses_scalar_peak = false;
+        };
   }
 
 let hip_rdna3_limits =
@@ -36,9 +40,14 @@ let hip_rdna3_limits =
     mma = Some Ir.Hip_mma.capability;
     peak_flops = Some 1.0e13;
     peak_memory_bandwidth = Some 6.0e12;
-    mma_peak_f16 = Some Ir.Hip_mma.mma_peak_f16;
-    mma_peak_bf16 = Some Ir.Hip_mma.mma_peak_bf16;
-    mma_uses_scalar_peak = false;
+    reporting =
+      BI.seal_reporting
+        {
+          BI.no_reporting_limits with
+          mma_peak_f16 = Some Ir.Hip_mma.mma_peak_f16;
+          mma_peak_bf16 = Some Ir.Hip_mma.mma_peak_bf16;
+          mma_uses_scalar_peak = false;
+        };
   }
 
 let metal_limits =
@@ -47,7 +56,7 @@ let metal_limits =
     mma = Some Ir.Metal_mma.capability;
     peak_flops = Some 5.0e12;
     peak_memory_bandwidth = Some 1.0e12;
-    mma_uses_scalar_peak = true;
+    reporting = BI.seal_reporting { BI.no_reporting_limits with mma_uses_scalar_peak = true };
   }
 
 let summary_of ?(renderings = [ ("k0", CS.Mma_intrinsics) ]) emitted_formats =

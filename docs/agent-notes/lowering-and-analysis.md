@@ -353,13 +353,17 @@ files.
   re-exported by `Backend_intf`) is classified per FIELD the same way (gh-ocannl-1253):
   `Backend_intf.limits_key` destructures the whole `hardware_limits` record with no `; _`,
   copying each `Key` field (read by schedule construction, codegen or timing) into
-  `Limits_key.t` and binding each `Untimed` one (read only by the untimed choosers) to `_`, and
-  the codegen key component hashes that projection. So a new field is a compile error until it is
-  classified, an `Untimed` field gets `[@sexp.option]` so the projection still renders exactly as
-  the pre-field record did, and its readers go through `Backend_intf.untimed_limits` from
-  `autotune.ml` alone — `test/operations/limits_field_classes` holds the toggles, the byte
-  identity and a call-graph reach from `tune` (a `tune`-reachable read would let an `auto` the
-  cache key cannot see resolve differently between two processes sharing a key).
+  `Limits_key.t`, and the codegen key component hashes that projection. The `Untimed` fields (read
+  only by the untimed choosers) and the `Reporting` ones are records of their own that
+  `hardware_limits` carries sealed (`untimed`, `reporting`; gh-ocannl-2665): `limits.issue_rate`
+  does not compile, and `untimed_limits limits.untimed` raises an alert the root `dune` makes an
+  error, waived where a chooser reads (`(untimed_limits [@alert "-untimed_limits"])`; tests go
+  through `Limits_fixtures`). So a new field is a compile error until it is classified; one in a
+  sealed record gets `[@sexp.option]`, so a printed record still says only what its device states.
+  A waiver covers one definition, not its callers, so `test/operations/limits_field_classes` keeps
+  a call-graph reach from `tune` (a `tune`-reachable read would let an `auto` the cache key cannot
+  see resolve differently between two processes sharing a key), beside the toggles and the
+  projection's byte identity.
 
 ## Affine paths and pair queries
 

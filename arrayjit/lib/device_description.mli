@@ -25,7 +25,7 @@ val hip_workgroup_residency_of_devices : hip_device_residency_query list -> mp_r
 
 val device_wavefronts_of_warp_sizes : int list -> int option list
 (** Normalize raw per-device warp/wavefront widths into the deduplicated list stored in
-    {!hardware_limits.device_wavefronts} (gh-ocannl-2864). Non-positive values are preserved as
+    {!untimed_limits.device_wavefronts} (gh-ocannl-2864). Non-positive values are preserved as
     [None] rather than dropped so a device missing its width beside a known device still prevents
     assuming a single common wavefront. *)
 
@@ -137,6 +137,8 @@ val codegen_capabilities_fingerprint : codegen_capabilities -> string
     that no longer fits is refused there as a typed cause, which autotune answers by re-searching
     (gh-ocannl-572: over-keying is a defect too). *)
 
+val no_untimed_limits : untimed_limits
+val no_reporting_limits : reporting_limits
 val no_hardware_limits : hardware_limits
 
 (** {2 Backend capability facts (gh-ocannl-1723)}
@@ -233,19 +235,21 @@ val metal_grid_limits : hardware_limits
       [Autotune.seeded_default]. Enters neither the key nor any ranking score.
 
     The classification IS {!limits_key}: it destructures the whole record with no [; _], so a new
-    field is a compile error (warning 9) until it is classified — projected into {!Limits_key.t} or
-    discarded as [Untimed] / [Reporting]. [test/operations/limits_field_classes] holds the rest:
-    toggling an [Untimed] or [Reporting] field leaves the key unchanged and toggling a [Key] field
-    changes it, the projection renders byte-identically to the full record with its non-[Key] fields
-    absent (so no stored key moved when they were added), and no [Untimed] or [Reporting] field is
-    read outside its readers. *)
+    field is a compile error (warning 9) until it is classified — projected into {!Limits_key.t}, or
+    declared in {!type-untimed_limits} or {!type-reporting_limits} instead. The record holds those
+    two sealed, so neither has a field to read: {!val-untimed_limits} and {!val-reporting_limits}
+    are the way in, and each carries an alert that this repository's root [dune] file makes an error
+    and that a permitted reader waives where it reads.
+
+    The types do not follow a reading once it is taken, and the record's sexp prints every class:
+    [test/operations/limits_field_classes] holds which definitions [Autotune.tune] reaches a reading
+    through. It also toggles every field — a [Key] one changes the key, any other leaves it — and
+    checks that the projection renders byte-identically to the full record with its non-[Key] fields
+    absent (so no stored key moved when they were added). *)
 
 val limits_key : hardware_limits -> Limits_key.t
 (** The projection the schedule cache keys on, and the classification itself: every [Key] field is
-    copied, every [Untimed] field is bound to [_]. *)
-
-val untimed_limits : hardware_limits -> untimed_limits
-val reporting_limits : hardware_limits -> reporting_limits
+    copied, the two sealed components are bound to [_]. *)
 
 val minimal_mma_capability : mma_capability
 (** A base for [{ minimal_mma_capability with ... }] literals, so adding a field to
