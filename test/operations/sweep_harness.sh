@@ -194,6 +194,21 @@ Sep 23 21:23:55 minix-amd-linux kernel: workqueue: inode_switch_wbs_work_fn hogg
 Sep 22 22:48:59 rog-nv-linux kernel: r8169 0000:82:00.0 eth0: RTL8125B, 48:21:0b:7c:5a:14, XID 641, IRQ 188
 Sep 22 17:28:01 rog-nv-linux kernel: NVRM: VM: invalid mmap context'
 
+if harness_leg 'error-report'; then
+# A command that fails with its stderr sent to a file is still reported on the harness's own stderr
+# (gh-ocannl-3189): a nested sweep that refuses, in a harness of its own over the same parts.
+set +e
+error_report=$("$BASH" -c '
+  . "$(dirname "$0")/sweep_harness_common.sh"
+  . "$(dirname "$0")/sweep_harness_fixture.sh"
+  run_sweep_backend cudaa 2>"$7"' "$here/error_report.sh" "$@" "$tmp/refusal" 2>&1 >/dev/null)
+error_report_rc=$?
+set -e
+[ "$error_report_rc" -eq 2 ]
+grep -q "^sweep: unknown backend 'cudaa'" "$tmp/refusal"
+grep -q '^error_report: line [0-9]* failed (exit 2, in sweep_harness_fixture.sh): ' <<<"$error_report"
+fi
+
 if harness_leg 'manifest-writer'; then
 # Writer contract in isolation, using the actual function body. This fixture reads
 # only the published JSON and holds its stable lock; it does not infer progress

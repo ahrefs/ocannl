@@ -34,6 +34,9 @@ replayed() { sed 's/^/| /'; }
 # LEFT operand of an `&&` list, so the pair passes silently in exactly the case
 # the first half exists to catch -- and an assertion that cannot fail is worse
 # than none, because the case around it reads as covered.
+# It writes to the stderr the harness started with, kept on descriptor 7: the failing command may be
+# one whose stderr its case sent to a file in $tmp (gh-ocannl-3189).
+exec 7>&2
 on_error() {
   local rc=$1 line=$2 command=$3 file=${4##*/} name part
   # The script that ran, and the sourced file the line is in when that is another. The digest of
@@ -87,7 +90,7 @@ on_error() {
     replayed <"$local_log" >&2
   fi
   return "$rc"
-}
+} 2>&7
 trap 'on_error "$?" "$LINENO" "$BASH_COMMAND" "${BASH_SOURCE[0]}"' ERR
 
 # `! cmd` is exempt from errexit -- bash does not exit on a command whose value

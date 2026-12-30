@@ -740,11 +740,12 @@ run_sweep_args() {
   # The cancellation controls need the sweep's own pid, and a process group
   # that holds nothing but the sweep: `exec` makes the caller's `$!` name the
   # sweep itself, and perl's setpgrp gives it a group of its own to signal.
+  # Without descriptor 7, the ERR report's: a process the sweep left would hold the harness's stderr.
   if [ -n "${SWEEP_TEST_OWN_GROUP:-}" ]; then
     exec perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' -- \
-      env "${environment[@]}" "$sweep" "${args[@]}"
+      env "${environment[@]}" "$sweep" "${args[@]}" 7>&-
   fi
-  env "${environment[@]}" "$sweep" "${args[@]}"
+  env "${environment[@]}" "$sweep" "${args[@]}" 7>&-
 }
 
 run_sweep_backend() {
