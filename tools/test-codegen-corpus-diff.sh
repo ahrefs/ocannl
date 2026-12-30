@@ -1226,11 +1226,12 @@ leg19() {
   run base base
   expect_rc "a run under an explicit TMPDIR on disk" 0
   scratch_is "it" "$TMP/subject-tmp"
-  # An empty tmpfs one user may fill with just under what a measured run took: whatever threshold
-  # the subject states, it must refuse these. The third is rog-nv-linux's own /tmp, nearly empty.
-  refused_empty 5700 plain
-  refused_empty 20000 logged --logged-only
-  refused_empty 25700 'plain logged' --logged
+  # An empty tmpfs one user may fill with just under what a measured run took (5449 MiB plain, 19810
+  # logged): whatever threshold the subject states, it must refuse these. The last is rog-nv-linux's
+  # own /tmp, nearly empty.
+  refused_empty 5400 plain
+  refused_empty 19800 logged --logged-only
+  refused_empty 25200 'plain logged' --logged
   filesystem tmpfs 15677360 52648 15624712
   OCANNL_BACKEND=cc run --logged-only base base
   expect_rc "a logged pass on a nearly empty 15 GiB tmpfs" 2 "and 12196 MiB can be used"

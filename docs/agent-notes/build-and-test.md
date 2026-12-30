@@ -4778,7 +4778,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   integration loop red. For the whole inventory, a memory-backed directory that is too small is
   refused with both sizes named; a `--targets` or `--rewrites` run and free disk are not checked.
   A plain cc run fills about 6 GiB; a logged one adds the routine logs of the alias running, up to
-  15 GiB. A SIGKILLed run leaves `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which
+  16 GiB. A SIGKILLed run leaves `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which
   a reboot does not clear.
   Harness: `tools/test-codegen-corpus-diff.sh`.
 - **A comment-only or doc-only change proves it with `tools/comment-only-check.sh BASE [HEAD]

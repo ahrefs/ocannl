@@ -178,7 +178,7 @@
 # refused before anything is built when that directory's filesystem is in memory (`tmpfs` or
 # `ramfs` in GNU `df -PkT`) with less than 7168 MiB usable for a plain pass, 24576 for a logged
 # one, or their sum for both: the peaks measured on cc with a margin. A plain pass fills about 6
-# GiB; a logged one adds the routine logs of the alias running, up to 15 GiB, which dune deletes
+# GiB; a logged one adds the routine logs of the alias running, up to 16 GiB, which dune deletes
 # as the next one starts. Usable is what df calls available less a fifth of the filesystem, since
 # systemd limits each user to four fifths of a tmpfs. Not checked: a --targets or --rewrites run,
 # whose need depends on its aliases, the user's quota itself, space on disk, and anything where df
