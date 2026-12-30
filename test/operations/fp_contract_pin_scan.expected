@@ -134,6 +134,7 @@ test/operations/masked_persistent_fragment.ml -- exact-operands: both f16->f32 g
 test/operations/matmul_interchange.ml -- exact-operands: positive quarters and eighths with an explicit fma; every gradient sum is exact
 test/operations/metal_fp_contract.ml -- not-cc: every device claim sits in the Metal leg; cc skips them all
 test/operations/mma_bf16_seed_parity.ml -- not-cc: every device bitwise claim is a GPU leg; on cc it skips and nothing executes
+test/operations/mma_warp_tiles.ml -- exact-operands: Ll_test.exact_partials derives the reduction's exactness from the operands, and the bias adds an integer
 test/operations/model_seeded_anchor.ml -- not-cc: the bitwise claim is gated on CUDA or HIP model seeding; cc skips it
 test/operations/narrow_constant_rounding.ml -- no-contraction: compared kernels store literals, multiply by a folded constant, or exponentiate; no product feeds an add
 test/operations/narrow_conv_grad_residency.ml -- exact-operands: the dyadic products and all sums onto the incoming values fit the f32 significand.

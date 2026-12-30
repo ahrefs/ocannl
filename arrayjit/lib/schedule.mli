@@ -183,16 +183,20 @@ type optop =
           copy nest is inserted, no barriers. The source must not be written in the routine.
 
           [cooperative = Some w] is the lane-aware mode for composing with {!constructor-Tensorize}
-          (docs/design/tensorize-mma.md, "Lane-aware Stage"): shared staging with all-[Serial] tile
-          loops whose load nest is wrapped in a {e fresh} extent-[w] [Workgroup] lane loop —
-          positionally the same slot 0 the tensorized micro-kernel's lane loop binds, with extent
-          agreement enforced downstream by [Low_level.validate_parallel]'s barrier-strength
-          uniformity (pass the backend's {!field:Device_description.mma_simd_width} to both ops).
-          The lane is folded linearly into the innermost fresh copy loop: extent [<= w] replaces the
-          loop by the lane index under a [lane < extent] guard (folds when equal); an extent
-          divisible by [w] iterates [extent / w] chunks at [w*step + lane]; otherwise the whole nest
-          is restricted to lane 0 (division is not expressible in affine indices). The lane loop
-          covers workgroup slot 0 for the staging-point coverage rule by construction.
+          (docs/design/tensorize-mma.md, "Lane-aware Stage"): shared staging whose load nest is
+          wrapped in a {e fresh} extent-[w] [Workgroup] lane loop — positionally the same slot 0 the
+          tensorized micro-kernel's lane loop binds, with extent agreement enforced downstream by
+          [Low_level.validate_parallel]'s barrier-strength uniformity (pass the backend's
+          {!field:Device_description.mma_simd_width} to both ops). The lane is folded linearly into
+          the innermost fresh copy loop: extent [<= w] replaces the loop by the lane index under a
+          [lane < extent] guard (folds when equal); an extent divisible by [w] iterates [extent / w]
+          chunks at [w*step + lane]; otherwise the whole nest is restricted to lane 0 (division is
+          not expressible in affine indices). The lane loop covers workgroup slot 0 for the
+          staging-point coverage rule by construction. Enclosing [Workgroup] loops are warp loops,
+          in slots 1 and up (gh-ocannl-3107): one among [tile_loops] is reused as the index of the
+          part it names; any other divides a copy loop its extent divides into contiguous shares,
+          never the innermost, which is the lanes'. One that moves the staged slice without being a
+          tile loop is refused.
 
           [swizzle = Some kind] stores the tile in an XOR-swizzled layout (the
           bank-conflict-avoidance follow-up of docs/design/tensorize-mma.md): the tile node is

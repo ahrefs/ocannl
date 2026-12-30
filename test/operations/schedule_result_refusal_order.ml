@@ -455,6 +455,7 @@ let () =
       sk_gpu = false;
       sk_mma = true;
       sk_simd = 0;
+      sk_warps = 1;
       sk_bm = 0;
       sk_bn = 0;
       sk_bk = 0;

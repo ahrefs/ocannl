@@ -1002,8 +1002,9 @@ type entry = {
    34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before the link
    35: gh-ocannl-2578 -- fallback Stage copies divide the smallest-stride source loop first
    36: gh-ocannl-1306 -- the coalesced columns layout gains its fused-epilogue twins
+   37: gh-ocannl-3107 -- tensorized GPU matmul seeds whose block two warps divide, 64 threads
 *)
-let entry_version = 36
+let entry_version = 37
 
 let sanitize name =
   String.map name ~f:(fun c ->

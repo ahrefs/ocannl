@@ -150,6 +150,8 @@ let sketch_params_label p =
       (* Register-tile factors: the scalar GPU pipeline's; 0x0 (unused) elsewhere. *)
       (if p.sk_tm = 0 && p.sk_tn = 0 then "" else Printf.sprintf "/%dx%d" p.sk_tm p.sk_tn);
       (if p.sk_simd = 0 then "" else Printf.sprintf " simd%d" p.sk_simd);
+      (* The warps dividing a tensorized block's rows (gh-ocannl-3107). *)
+      (if p.sk_warps = 1 then "" else Printf.sprintf " warps%d" p.sk_warps);
       (* A widened-pack candidate (gh-ocannl-575) differs from a plain sibling only in the packed
          tiles' precision. *)
       (match p.sk_pack_prec with

@@ -2060,6 +2060,11 @@ type stage_splice =
 type stage_fold =
   | Bind_copy of int
   | Divide_copy of { sf_loop : int; sf_width : int; sf_steps : int }
+      (** The axis takes every [sf_width]-th iteration, from its own index on. *)
+  | Share_copy of { sf_loop : int; sf_steps : int }
+      (** The axis takes [sf_steps] consecutive iterations: a warp's share of a cooperative copy
+          (gh-ocannl-3107), as the warps share the rows of the staged operand that names their loop.
+      *)
   | Drop_copy of { sf_loop : int; sf_extent : int }
   | Restrict_copy
 
@@ -2134,13 +2139,16 @@ let stage_copy_candidate ~dense ~stride ~slot ~width loops =
 (* Moving a split from k to j in source[k, i+j] would give different lanes the same shared cell.
    Keep the old order unless the tile coordinates distinguish every iteration. Outer symbols are
    fixed in a tile, and compaction divides an entire coordinate by a common factor. *)
-let stage_copy_strides access =
+let stage_copy_injective access =
   let tile = access.st_reused @ access.st_iterated in
   let symbol_range s =
     if List.mem tile s ~equal:Indexing.equal_symbol then stage_extent access s else 1
   in
+  Indexing.Index_vec.affine_injective ~symbol_range access.st_idcs
+
+let stage_copy_strides access =
   let terms =
-    if not (Indexing.Index_vec.affine_injective ~symbol_range access.st_idcs) then []
+    if not (stage_copy_injective access) then []
     else
       (* The flat projection sums all occurrences of each symbol before compaction. An
          unrepresentable address gives no preference, just like equal strides. *)
@@ -2181,6 +2189,8 @@ let stage_copy_partition ~access ~cooperative ~dense_eligible threads =
               let steps = extent / width in
               let fold =
                 if extent % width <> 0 then Drop_copy { sf_loop = loop; sf_extent = extent }
+                else if Option.is_some cooperative then
+                  Share_copy { sf_loop = loop; sf_steps = steps }
                 else if dense && steps = 1 then Bind_copy loop
                 else Divide_copy { sf_loop = loop; sf_width = width; sf_steps = steps }
               in
@@ -2192,9 +2202,13 @@ let stage_copy_partition ~access ~cooperative ~dense_eligible threads =
               in
               assign sc_dense_axes remaining ((t, fold) :: folds) rest)
   and fallback () =
+    let loops = List.mapi access.st_iterated ~f:(fun i s -> (i, stage_extent access s, false)) in
+    (* The innermost copy loop belongs to a cooperative stage's lanes; its warps divide the others,
+       unless two iterations could store one cell: then one warp copies. *)
     let loops =
-      if Option.is_some cooperative then []
-      else List.mapi access.st_iterated ~f:(fun i s -> (i, stage_extent access s, false))
+      if Option.is_none cooperative then loops
+      else if stage_copy_injective access then Option.value (List.drop_last loops) ~default:[]
+      else []
     in
     assign None loops [] threads
   in
@@ -2408,11 +2422,25 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
   let* () =
     if (not shared) && not (List.is_empty reused) then
       refuse "Schedule.Stage: non-shared (packing) staging requires Serial tile loops"
-    else if Option.is_some cooperative && not (List.is_empty reused) then
-      refuse
-        "Schedule.Stage: cooperative staging requires Serial tile loops (the fresh lane loop is \
-         the cooperating axis; reusing Workgroup tile loops is the non-cooperative mode)"
     else Ok ()
+  in
+  (* A cooperative tile is one per workgroup and its warps fill it together, so all of them must
+     mean the same slice of the source (gh-ocannl-3107). *)
+  let* () =
+    if Option.is_none cooperative then Ok ()
+    else
+      result_array_iteri decomp ~f:(fun _ (_, outer, _) ->
+          result_list_iter outer ~f:(fun (_, s) ->
+              (* A static index has no loop, and one value for the whole launch. *)
+              match depth_of s with
+              | Some (_, { axis = Workgroup | Workgroup_reduce; from_; to_; _ })
+                when Low_level.loop_trip_count_exn from_ to_ > 1 ->
+                  refuse
+                    ("Schedule.Stage: cooperative staging: the Workgroup loop "
+                   ^ Indexing.symbol_ident s
+                   ^ " moves the staged slice from one thread to another, and the tile is one per \
+                      workgroup; make it a tile loop")
+              | _ -> Ok ()))
   in
   let access =
     {
@@ -2766,6 +2794,12 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
                   (fl.index, fl.from_, Low_level.loop_trip_count_exn fl.from_ fl.to_, axis.ha_slot)
             | Serial | Grid | Vectorized | Unrolled -> None)
     in
+    (* A cooperative stage mints its lane loop inside all of these (gh-ocannl-3107): they are warp
+       loops, and end up at least one slot above the lane, whatever the kernel holds so far. *)
+    let threads =
+      if Option.is_none cooperative then threads
+      else List.mapi threads ~f:(fun i (s, from_, n, slot) -> (s, from_, n, Int.max slot (i + 1)))
+    in
     let copy = stage_copy_partition ~access ~cooperative ~dense_eligible threads in
     (* Every workgroup slot active in the kernel's launch must be either reused by this tile's
        cooperative load or bound by an enclosing loop at the staging point (restricted to [w == 0]
@@ -3073,7 +3107,9 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   let lane = Option.map cooperative ~f:(fun w -> (Indexing.get_symbol (), w)) in
   let lane_plan =
     match (lane, List.last copy_loops) with
-    | None, _ | _, None -> `Serial_all
+    | None, _ -> `Serial_all
+    (* Every tile loop is a warp loop's: nothing is left for the lanes to divide. *)
+    | Some _, None -> `Restrict_lane0
     | Some (w_sym, w), Some (s_inner, e) ->
         if e <= w then `Drop_inner (s_inner, e, w_sym)
         else if e % w = 0 then `Divide_inner (s_inner, e / w, w_sym, w)
@@ -3140,6 +3176,27 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
                    cbody))
             body
         in
+        (* The copy loop shrinks to [steps] iterations of its own, the thread [t] making up the
+           rest: interleaved or in contiguous shares, as the two coefficients say. *)
+        let divide loop ~steps ~step_coeff ~thread_coeff =
+          let s', _ = loops.(loop) in
+          fold_copy_loop ~s'
+            ~f:(fun cbody ->
+              For_loop
+                {
+                  index = s';
+                  from_ = 0;
+                  to_ = steps - 1;
+                  axis = Serial;
+                  body =
+                    map_code
+                      ~fidx:
+                        (subst_axis_index ~sym:s'
+                           ~by:{ terms = [ (step_coeff, s'); (thread_coeff, t) ]; offset = 0 })
+                      cbody;
+                })
+            body
+        in
         match fold with
         | Restrict_copy -> restrict t body
         | Bind_copy loop -> bind loop ~f:Fn.id
@@ -3147,23 +3204,9 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
             bind loop ~f:(fun body ->
                 If { cond = (range_guard ~iprec (Indexing.Iterator t) extent, iprec); body })
         | Divide_copy { sf_loop = loop; sf_width = width; sf_steps = steps } ->
-            let s', _ = loops.(loop) in
-            fold_copy_loop ~s'
-              ~f:(fun cbody ->
-                For_loop
-                  {
-                    index = s';
-                    from_ = 0;
-                    to_ = steps - 1;
-                    axis = Serial;
-                    body =
-                      map_code
-                        ~fidx:
-                          (subst_axis_index ~sym:s'
-                             ~by:{ terms = [ (width, s'); (1, t) ]; offset = 0 })
-                        cbody;
-                  })
-              body)
+            divide loop ~steps ~step_coeff:width ~thread_coeff:1
+        | Share_copy { sf_loop = loop; sf_steps = steps } ->
+            divide loop ~steps ~step_coeff:1 ~thread_coeff:steps)
   in
   (* The lane loop wraps the (possibly lane-restricted) load nest, including the [w == 0]
      restrictions along other in-scope workgroup axes; the barriers stay its siblings at the staging

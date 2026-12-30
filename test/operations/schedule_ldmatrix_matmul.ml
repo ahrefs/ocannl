@@ -327,6 +327,7 @@ let () =
                Autotune.sk_gpu = true;
                sk_mma = true;
                sk_simd = simd_width;
+               sk_warps = 1;
                sk_bm = bm;
                sk_bn = n;
                sk_bk = n;

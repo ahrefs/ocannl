@@ -15,6 +15,7 @@ type sketch_params = {
   sk_gpu : bool;
   sk_mma : bool;
   sk_simd : int;
+  sk_warps : int;
   sk_bm : int;
   sk_bn : int;
   sk_bk : int;
