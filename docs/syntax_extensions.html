@@ -104,7 +104,11 @@ anti-quotation and the unit-parameter heuristic</a></li>
 </ul></li>
 <li><a href="#primitive-operations" id="toc-primitive-operations">Primitive operations</a></li>
 <li><a href="#the-syntax-for-op" id="toc-the-syntax-for-op">The syntax
-for %op</a></li>
+for %op</a>
+<ul>
+<li><a href="#operators-that-the-definition-binds-itself" id="toc-operators-that-the-definition-binds-itself">Operators that the
+definition binds itself</a></li>
+</ul></li>
 <li><a href="#the-syntax-for-cd" id="toc-the-syntax-for-cd">The syntax
 for %cd</a>
 <ul>
@@ -732,6 +736,51 @@ initialization: a centered, scaled packed <code>uniform ()</code> over
 (<code>Operation.centered_uniform_param_init</code> with
 <code>scale = 0.5</code>), configurable by setting the reference
 <code>TDSL.default_param_init</code>.</p>
+<h3 id="operators-that-the-definition-binds-itself">Operators that the
+definition binds itself</h3>
+<p>Where a definition binds an operator or a function under a name that
+the DSL has, its calls below that binding are the definition’s own, in
+the result and in operands. This holds for <code>%op</code> and for
+<code>%%extend_dsls</code>.</p>
+<ul>
+<li><code>**.</code>, <code>!.</code>, <code>!..</code>,
+<code>|&gt;</code>, and the einsum operators (<code>++</code>,
+<code>@^^</code>, <code>+*</code>, <code>@^+</code>, <code>+++</code>,
+<code>++^</code>) where their right operand reads as a spec: such a call
+is made as written, like a call of a function with any other name
+(gh-ocannl-3223). In
+<code>let ( **. ) b _ = relu b in neg (a **. 2.0)</code> the operand is
+<code>relu a</code>. A literal argument is therefore a tensor, as
+everywhere in <code>%op</code>: if your <code>**.</code> takes an OCaml
+float, write <code>a **. [%oc 2.0]</code>.</li>
+<li>Any other operator, and any function named like a primitive
+operation (<code>+</code>, <code>!%</code>, <code>add</code>,
+<code>relu</code>): the call goes to your function too, but outside a
+result that would be prefixed (see <a href="#implementation-strategy-for-the-initialization-syntax">initializers</a>
+and <a href="#the-syntax-extension-extend_dsls"><code>%%extend_dsls</code></a>)
+an operand passes <code>?label</code>, so the function must accept
+<code>?label</code>, or the program does not compile. (The result of a
+function without <code>()</code> passes <code>?node_label</code>
+instead, see <a href="#label-from-function-argument">Label from function
+argument</a>.) It also must take its operands curried:
+<code>add (a, b)</code> is read as <code>add a b</code>.</li>
+</ul>
+<p>The binders are <code>let</code>, <code>let rec</code>, binding
+operators such as <code>let*</code>, function parameters, and
+<code>match</code>, <code>function</code> and <code>try</code> patterns,
+each in its usual OCaml scope. An <code>open</code> is not among them:
+<code>%op</code> cannot see which names it brings in, so in
+<code>let open M in neg (a **. 2.0)</code> the power is the DSL’s,
+whatever <code>M</code> binds. Write <code>M.( **. ) a 2.0</code>. If
+the definition also binds <code>**.</code> outside the
+<code>open</code>, the call is left as written and OCaml resolves it. A
+name bound outside the definition is hidden, because the DSL’s operators
+are opened around the definition.</p>
+<p>An inline declaration is created outside the body of the definition,
+so its initializer cannot call an operator that the body binds:
+<code>%op</code> refuses it with an error that names the operator. A
+parameter before the <code>()</code> is in scope there, and
+<code>{ w = a **. 2.0 }</code> calls it.</p>
 <h2 id="the-syntax-for-cd">The syntax for %cd</h2>
 <p>The basic building blocks of the <code>%cd</code> syntax are
 individual assignments, separated by semicolons. The assignments,
@@ -1275,11 +1324,52 @@ constraint, the bodies of functions, <code>let</code>,
 the last expression of a sequence, the branches of <code>if</code>, the
 cases of <code>match</code>, <code>function</code> and <code>try</code>
 (and the body of <code>try</code>), and <code>[%oc ...]</code>.</p>
+<p>A name that the definition binds outside the initializer is refused
+where it would be prefixed (gh-ocannl-3219). In
+<code>let%op layer uniform () x = { w = uniform () } * x</code> the
+prefix would ignore the caller’s <code>uniform</code> without a word, so
+<code>%op</code> stops with an error that names the binding. To call the
+parameter, escape the whole initializer:
+<code>{ w = [%oc uniform ()] }</code>. Nothing in the escape is
+translated, so in a larger initializer prefix the DSL’s functions with
+<code>NTDSL</code>, embed numbers, and build a spec with runtime sizes
+as a string:
+<code>{ w = [%oc if own then uniform () else NTDSL.uniform1 ()] }</code>,
+<code>{ w = [%oc add a !.1.0] }</code>. To call the DSL’s function,
+rename the parameter. The same holds for:</p>
+<ul>
+<li>every function and operator that would be prefixed, not only
+<code>uniform</code>: <code>{ w = add a b }</code> where
+<code>add</code> is bound, <code>{ w = a - b }</code> where
+<code>( - )</code> is, and a name that the DSL lacks, such as
+<code>make_init</code>. The <a href="#operators-that-the-definition-binds-itself">operators that are
+called as written</a>, such as <code>**.</code>, are not prefixed, so
+they are not refused (except in an <code>[%oc ...]</code> that is only a
+part of the initializer, where they are prefixed). Nor is a function
+that is only named, <code>{ w = init }</code>, unless it is a primitive
+or an operator, which are prefixed there too:
+<code>{ w = relu }</code>;</li>
+<li>every binding of the definition around the initializer: a parameter
+before or after the <code>()</code>, a parameter of a nested function, a
+<code>let</code>, a <code>match</code> or <code>function</code> case, a
+<code>for</code> loop. One that is not a parameter before the
+<code>()</code> must also move there, because the declaration is created
+at the <code>()</code>.</li>
+</ul>
+<p>Not refused, because these calls are not prefixed and reach the
+parameter: a call that is not the initializer’s result
+(<code>{ w = kaiming uniform () }</code> passes the parameter
+<code>uniform</code>), a call in a <code>match</code>, <code>try</code>
+or <code>let module</code> in the initializer, and the constrained call
+described below.</p>
 <p>Not covered:</p>
 <ul>
-<li>A function bound outside the initializer, such as a parameter of the
-<code>%op</code> function. Its call is prefixed like any other: escape
-the whole initializer, <code>{ w = [%oc make_init ()] }</code>.</li>
+<li>A function bound outside the <code>%op</code> definition.
+<code>%op</code> cannot see that binding, so its call is prefixed like
+any other: escape the whole initializer,
+<code>{ w = [%oc make_init ()] }</code>. That does not reach a function
+with a name that the DSL has, because the DSL’s functions are opened
+around the definition: rename it, or qualify it with its module.</li>
 <li>An <code>open</code> inside the initializer. <code>%op</code> cannot
 see which names it brings in, so an unqualified function under it is
 still prefixed with <code>NTDSL</code>: in
@@ -1289,10 +1379,10 @@ still prefixed with <code>NTDSL</code>: in
 outside the <code>open</code>, the call is left as written and OCaml
 resolves it.</li>
 <li>Calls that are not the initializer’s result, such as an operand or
-the right-hand side of a binding. They are never prefixed, but follow
-the rule for the rest of a <code>%op</code> body: a local function named
-like a primitive operation (<code>add</code>, <code>relu</code>) must
-accept <code>?label</code> there.</li>
+the right-hand side of a binding. They are never prefixed, but follow <a href="#operators-that-the-definition-binds-itself">the rule for the rest
+of a <code>%op</code> body</a>: a local function named like a primitive
+operation (<code>add</code>, <code>relu</code>) must accept
+<code>?label</code> there.</li>
 <li>Two combinations that are compile errors. An application written
 with <code>@@</code>: apply the function directly, or with
 <code>|&gt;</code>. And a local <code>!%</code> under
@@ -2517,9 +2607,10 @@ the operand of <code>!.</code> or <code>!..</code>, the exponent of
 <code>float_of_int</code> or <code>Int.to_float</code> (spelled so): an
 unlabelled parameter is taken for a tensor, both as a label source and
 as an argument of the function’s <a href="#automatic-shape-schemes">shape scheme</a>. Label it
-(<code>~stride</code>) or bind it before a unit parameter. Other
-non-tensor uses of an unlabelled parameter are not detected and remain
-type errors at the use.</li>
+(<code>~stride</code>) or bind it before a unit parameter. An operator
+that the definition binds itself does not count. Other non-tensor uses
+of an unlabelled parameter are not detected and remain type errors at
+the use.</li>
 </ul>
 <h3 id="configuring-inline-declarations-inline-output-dimensions-initial-values">Configuring
 inline declarations: inline output dimensions, initial values</h3>
@@ -2806,7 +2897,7 @@ A name that the definition binds itself is not prefixed: where it heads the defi
 Not covered, as for an initializer:
 
 - An `open` inside the definition. The names it brings in are not visible to the syntax extension, so a function that would be prefixed without the `open` still is: write `M.add a b`. If the definition also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
-- Calls that are not the definition&#39;s result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there, and `**.` is always the DSL&#39;s.
+- Calls that are not the definition&#39;s result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow [the rule for the rest of a `%op` body](#operators-that-the-definition-binds-itself): a local `**.` is called as written, and a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
 - An application written with `@@`, which is a compile error: apply the function directly. So is one with `|&gt;`, unless its function is a name that the definition binds, bare, applied (`a |&gt; sub b`) or constrained. A larger expression after the `|&gt;` (`let`, `if`, `match`, `fun`, a sequence, an `open`) is refused even where each of its results is such a name (gh-ocannl-3218): bind the function to a name first.
 
 The DSL modules expose the value `grad_spec` that can be useful for defining operators via a &quot;scheme&quot; function. See the example using the `box_muller` helper at the beginning of `lib/nn_blocks.ml`. The definitions there use the `%oc` escape extension to avoid the prefixing mentioned above.
@@ -2843,11 +2934,13 @@ avoid the complexities of propagating gradient into the exponent,
 <code>Operation.pointpow</code> is implemented as a function of only one
 tensor, the exponent is a number. The <code>%cd</code> syntax uses
 <code>NTDSL.O.( **. )</code>. Pointwise power in <code>%op</code> uses
-the active DSL. In <code>%extend_dsls</code>, the NTDSL variant
-therefore produces powers without gradients. An exponent is an OCaml
-float expression, and a bare integer literal is converted to a float. A
-whole-exponent escape such as <code>x **. [%oc Float.of_int !n]</code>
-also supplies an OCaml float.</p>
+the active DSL, unless the definition <a href="#operators-that-the-definition-binds-itself">binds
+<code>**.</code> itself</a>. In <code>%extend_dsls</code>, the NTDSL
+variant therefore produces powers without gradients. An exponent is an
+OCaml float expression, and a bare integer literal is converted to a
+float. A whole-exponent escape such as
+<code>x **. [%oc Float.of_int !n]</code> also supplies an OCaml
+float.</p>
 <h3 id="intricacies-of-the-syntax-extension-cd">Intricacies of the
 syntax extension %cd</h3>
 <p>The syntax <code>%cd</code> translator needs to accomplish more than
