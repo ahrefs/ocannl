@@ -43,20 +43,7 @@ let show_refusal = function
   | Some (_, msg) -> Stdio.eprintf "refused: %s\n" msg
 
 let mentions msg substring = String.is_substring msg ~substring
-
-let patch_header path ~pattern ~with_ =
-  let header, payload =
-    Stdlib.In_channel.with_open_bin path (fun ic ->
-        let len = Stdlib.input_binary_int ic in
-        let header = Stdlib.really_input_string ic len in
-        (header, Stdlib.In_channel.input_all ic))
-  in
-  let patched = String.substr_replace_first header ~pattern ~with_ in
-  if String.equal header patched then Verdict.fail ("could not patch checkpoint header: " ^ pattern);
-  Stdlib.Out_channel.with_open_bin path (fun oc ->
-      Stdlib.output_binary_int oc (String.length patched);
-      Stdlib.output_string oc patched;
-      Stdlib.output_string oc payload)
+let patch_header path ~pattern ~with_ = Checkpoint_header_edit.edit path [ (pattern, with_) ]
 
 (* A failure the device transfer raises with no message for [save] to prefix, standing for a
    backend's or driver's own exception (a failed command buffer, a driver error, a wedged

@@ -76,6 +76,14 @@
  (modules bounded_run)
  (libraries base stdio unix arrayjit.verdict))
 
+; The header editor of the tests that damage a real checkpoint (gh-ocannl-3217). Links no backend.
+
+(library
+ (name checkpoint_header_edit)
+ (package neural_nets_lib)
+ (modules checkpoint_header_edit)
+ (libraries base arrayjit.verdict))
+
 ; The OS-side readings of the real-stall Metal tests and of the hand-run probe in test/metal_probe:
 ; the IORegistry GPU recovery count, read fail-closed, and an out-of-process watchdog
 ; (gh-ocannl-2139). No backend dependency.

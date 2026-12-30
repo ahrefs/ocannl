@@ -11,8 +11,9 @@ open Verdict.Claims
 
    Each damaged file below is a real checkpoint of two tensors whose second one alone is damaged, in
    the header's text: the first is what a load creating tensors as it goes leaves registered. The
-   registry is weak, so whatever a refused load left there is looked up at once and held until the
-   good file has been loaded: a clash then does not depend on the collector. *)
+   registry is weak, so a collection may drop what a refused load left there before the test can
+   look. That no node was created is therefore read off the uids, which every creation advances and
+   nothing takes back. What the lookup does find is held until the good file has been loaded. *)
 
 let tmp_path name = Stdlib.Filename.temp_file ("ocannl_load_failures_" ^ name) ".ckpt"
 let first_key = (Tn.default_namespace, 0)
@@ -42,33 +43,21 @@ let write_checkpoint ~padded path =
   Persistence.save ~ctx ~appending:false (Set.of_list (module Tn) [ first; second ]) path;
   Tn.clear_registry ()
 
-(* Copies the checkpoint [path] to [damaged] with its header's text edited; the payloads' offsets
-   count from the end of the header, so its length may change. *)
-let write_damaged path ~damaged edits =
-  let header, payloads =
-    Stdlib.In_channel.with_open_bin path (fun ic ->
-        let len = Stdlib.input_binary_int ic in
-        let header = Stdlib.really_input_string ic len in
-        (header, Stdlib.In_channel.input_all ic))
-  in
-  let header =
-    List.fold edits ~init:header ~f:(fun header (pattern, with_) ->
-        (match String.substr_index_all header ~may_overlap:false ~pattern with
-        | [ _ ] -> ()
-        | sites -> fail (Printf.sprintf "%d sites to damage for %s" (List.length sites) pattern));
-        String.substr_replace_first header ~pattern ~with_)
-  in
-  Stdlib.Out_channel.with_open_bin damaged (fun oc ->
-      Stdlib.output_binary_int oc (String.length header);
-      Stdlib.output_string oc header;
-      Stdlib.output_string oc payloads)
-
 let refusal f =
   match f () with
   | _ -> None
   | exception exn ->
       Stdio.eprintf "refused: %s\n" (Stdlib.Printexc.to_string exn);
       Some exn
+
+(* The uid a node created now gets. *)
+let next_uid () =
+  let nd = Nd.create_array ~debug:"probe" Ops.single ~dims:[| 1 |] ~padding:None in
+  let tn, _init =
+    Tn.create_from_padded ~namespace:"probe" ~id:0 ~label:(Tn.Label.of_list [ "probe" ]) ~ndarray:nd
+      ~padding:None ()
+  in
+  tn.Tn.uid
 
 let payloads_read () =
   let mapped, decoded = Nd.ingestion_counts () in
@@ -85,10 +74,12 @@ let refused_then_retried ~what ~padded ~edits ~claim ~expected =
       Stdlib.Sys.remove damaged)
     ~f:(fun () ->
       write_checkpoint ~padded path;
-      write_damaged path ~damaged edits;
+      Checkpoint_header_edit.edit path ~into:damaged edits;
       let ctx = Context.cpu () in
       let read_before = payloads_read () in
+      let uid_before = next_uid () in
       let refused = refusal (fun () -> Persistence.load ~ctx damaged) in
+      let uid_after = next_uid () in
       let left =
         List.filter_map [ first_key; second_key ] ~f:(fun (namespace, id) ->
             Tn.find_namespaced ~namespace ~id)
@@ -97,6 +88,7 @@ let refused_then_retried ~what ~padded ~edits ~claim ~expected =
         (match refused with
         | Some exn -> expected ~damaged ~read:(payloads_read () - read_before) exn
         | None -> false);
+      p "the refused load creates no tensor" (uid_after = uid_before + 1);
       p_empty "the refused load leaves no tensor registered" ~over:[ first_key; second_key ] left;
       (match Persistence.load ~ctx path with
       | ctx, loaded ->
@@ -148,7 +140,7 @@ let () =
   Stdio.printf "=== The other readers of a header with that namespace ===\n";
   let path = tmp_path "good" and damaged = tmp_path "damaged" in
   write_checkpoint ~padded:false path;
-  write_damaged path ~damaged [ ("(namespace aux)", "(namespace not-ok)") ];
+  Checkpoint_header_edit.edit path ~into:damaged [ ("(namespace aux)", "(namespace not-ok)") ];
   let ctx = Context.cpu () in
   let none = Set.empty (module Tn) in
   p_all "metadata, restore and an appending save refuse it with a Failure naming the file"

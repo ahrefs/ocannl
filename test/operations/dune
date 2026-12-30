@@ -14963,6 +14963,7 @@
   base
   ocannl
   stdio
+  checkpoint_header_edit
   arrayjit.utils
   arrayjit.verdict
   arrayjit.ir
@@ -14983,6 +14984,7 @@
   base
   ocannl
   stdio
+  checkpoint_header_edit
   test_utils
   arrayjit.utils
   arrayjit.verdict
