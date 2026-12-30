@@ -1370,7 +1370,7 @@ files.
 - A staged copy is partitioned across the workgroup axis its tile does not use (gh-ocannl-1661,
   `Schedule.apply_stage`; `stage_copy_partition` pins divide, drop and the restrict fallback).
   A workgroup axis that moves the staged slice without being a tile loop is refused instead
-  (gh-ocannl-3220, `stage_warp_slice`): the tile would hold one thread's slice for all of them, and
+  (gh-ocannl-3220, `stage_thread_slice`): the tile would hold one thread's slice for all of them, and
   neither `validate_parallel` nor the store-separation gate can see that.
   Before, one row of threads (`threadIdx.y == 0`) copied the whole tile serially, and nvcc unrolls
   a copy of 128 loads per lane only partly (about 8 in flight), so the deep-K blocktile leaves

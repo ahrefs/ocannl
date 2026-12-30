@@ -1,9 +1,11 @@
-(* gh-ocannl-3220: a warp loop that moves the slice a shared [Stage] copies must be a tile loop.
+(* gh-ocannl-3220: a [Workgroup] loop that moves the slice a shared [Stage] copies must be a tile
+   loop.
 
    A shared tile is one per workgroup. In [mc = ma * mb], with rows and columns split into Grid x
-   Workgroup and [ma] staged at each k-block, the tile holds the rows of every warp when the row
-   loop is among the tile loops. Left out of them, the row loop picks a different row of [ma] in
-   each warp, and one tile cannot hold them all: a single warp's row would reach every warp.
+   Workgroup and [ma] staged at each k-block, the tile holds the rows of every thread when the row
+   loop is among the tile loops. Left out of them, the row loop picks a row of [ma] by the thread's
+   row coordinate, and one tile cannot hold them all: a single thread's row would reach every
+   thread.
 
    No later check knows which slice a tile was meant to hold. The kernel is well-formed and no two
    threads store one cell, so [Schedule.Validated.check] accepts it, and only the values are wrong.
@@ -20,7 +22,7 @@ module Sched = Ir.Schedule
 open Verdict.Claims
 
 let n = 16
-let warps = 4
+let side = 4
 let block = 8
 let dims = [| n; n |]
 let mav = Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims ~modulus:13 ~offset:1. ~stride:0.25)
@@ -48,14 +50,14 @@ let outcome ~name ~row_in_tile =
       | _ -> assert false
     in
     let ez, zsyms = Sched.expand_zero ~tn:mc.Tensor.value in
-    let by_warps axis = Sched.split ~axis ~factor:warps ~outer:LL.Grid ~inner:LL.Workgroup in
+    let by_side axis = Sched.split ~axis ~factor:side ~outer:LL.Grid ~inner:LL.Workgroup in
     let zero_splits =
       List.map zsyms ~f:(fun axis ->
-          let split, _, _ = by_warps axis in
+          let split, _, _ = by_side axis in
           split)
     in
-    let split_i, _, i_w = by_warps i in
-    let split_j, _, _ = by_warps j in
+    let split_i, _, i_w = by_side i in
+    let split_j, _, _ = by_side j in
     let split_k, _, k_t = Sched.split ~axis:k ~factor:block ~outer:LL.Serial ~inner:LL.Serial in
     let tile_loops = if row_in_tile then [ i_w; k_t ] else [ k_t ] in
     Sched.apply
@@ -88,17 +90,17 @@ let outcome ~name ~row_in_tile =
       Applied { later_checks; wrong_cells }
 
 let () =
-  p "premise: the warps of a block own different rows of the product"
-    (not
-       (List.contains_dup
-          (List.init warps ~f:(fun i -> Array.to_list (Array.sub want ~pos:(i * n) ~len:n)))
-          ~compare:(List.compare Float.compare)));
+  p_pairwise_distinct
+    "premise: the row coordinates of a workgroup's threads select different rows of the product"
+    (List.init side ~f:(fun i -> Array.sub want ~pos:(i * n) ~len:n))
+    ~equal:(Array.equal Float.equal)
+    ~to_string:(fun row -> String.concat_array ~sep:" " (Array.map row ~f:Float.to_string));
   p "with the row loop a tile loop, the staged product is exact and every later check accepts it"
-    (match outcome ~name:"sws_row_in_tile" ~row_in_tile:true with
+    (match outcome ~name:"sts_row_in_tile" ~row_in_tile:true with
     | Applied { later_checks = None; wrong_cells = 0 } -> true
     | Applied _ | Refused _ -> false);
   p "with the row loop left out, Stage refuses: it moves the slice from one thread to another"
-    (match outcome ~name:"sws_row_left_out" ~row_in_tile:false with
+    (match outcome ~name:"sts_row_left_out" ~row_in_tile:false with
     | Refused why ->
         String.is_prefix why ~prefix:"Schedule.Stage: "
         && String.is_substring why ~substring:"moves the staged slice from one thread to another"

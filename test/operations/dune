@@ -19708,12 +19708,12 @@
   neural_nets_lib.context))
 
 (test
- (name stage_warp_slice)
+ (name stage_thread_slice)
  (package neural_nets_lib)
  (deps
   ocannl_config
   (env_var OCANNL_BACKEND))
- (modules stage_warp_slice)
+ (modules stage_thread_slice)
  (libraries
   base
   ocannl
