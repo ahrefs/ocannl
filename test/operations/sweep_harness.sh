@@ -1399,14 +1399,15 @@ grep -q "^sweep: unknown backend 'cudaa'; known: cc metal cuda hip multidev_cc" 
 # width under `@check` and only then runs its tests under `-j`. The compile
 # leg's status is dropped on purpose (test_cmd says why), so the verdict must
 # still come from the capped call, and the cap must not reach the uncapped
-# units: the run before this one recorded no `@check` and no `-j`.
+# units: the run before it records the one build, no `@check` and no `-j`.
+: >"$calls"
 run_sweep >/dev/null
+[ "$(cat "$calls")" = 'exec -- dune build @runtest @train' ]
 capped=$(SWEEP_TEST_JOBS=2 run_sweep --force)
 grep -q 'm4-max/cc: pass .*execution=forced' <<<"$capped"
 [ "$(tail -3 "$calls" | sed -n '1p')" = 'exec -- dune clean' ]
 [ "$(tail -3 "$calls" | sed -n '2p')" = 'exec -- dune build @check' ]
 [ "$(tail -3 "$calls" | sed -n '3p')" = 'exec -- dune build -j 2 --force @runtest @train' ]
-absent 'dune build \(-j\|@check\)' <<<"$(tail -4 "$calls" | sed -n '1p')"
 # A capped --target run keeps its narrow meaning: the cap reaches the test call,
 # and no workspace-wide `@check` runs ahead of it to eat the unit's deadline on
 # code the target never reaches.

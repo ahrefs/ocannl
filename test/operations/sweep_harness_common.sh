@@ -179,6 +179,9 @@ cleanup() {
     kill "$holder_pid" 2>/dev/null || true
     wait "$holder_pid" 2>/dev/null || true
   fi
+  # What the far-side fixture started runs while its marker, a file named *live, is there: --keep
+  # keeps the rest.
+  rm -f "$tmp"/far/*live "$tmp"/far/*/live
   if [ "$KEEP" = 1 ]; then printf 'kept %s\n' "$tmp"; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
