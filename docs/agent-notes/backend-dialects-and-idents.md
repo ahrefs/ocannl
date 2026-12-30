@@ -863,8 +863,9 @@ configuration.
   rendered serially). `tile_mma_declines` (cap, both sides) and `grid_launch_floor` (floor) pin it.
 
 - `C_syntax.render_ctx` owns the state of one emission, including volatility observers, zero seeds,
-  thread-binding analysis and codegen-minted accumulator scopes (gh-ocannl-769). `create_render_ctx`
-  requires an optimized procedure; body-only `compile_main` callers pass that context explicitly.
+  thread-binding analysis and codegen-minted accumulator scopes (gh-ocannl-769). `compile_proc`
+  builds it from a judged kernel; body-only `compile_main` callers get one from
+  `create_render_ctx` and pass it explicitly.
   The loop strategies are siblings of `pp_ll`; `derive_kparams` preserves alias-candidate restrictions
   independently of emission. Census brackets are domain-local and additive within one domain.
   `arrayjit/test/test_render_context.ml` injects nested compilation and an emission exception;

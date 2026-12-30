@@ -214,7 +214,6 @@
   (alias runtest-refusal_control_scan_cases)
   (alias runtest-refused_action_scan_cases)
   (alias runtest-refused_action_streams)
-  (alias runtest-render_decline_inventory)
   (alias runtest-resource_fault_inventory_scan)
   (alias runtest-resource_fault_inventory_scan_cases)
   (alias runtest-schedule_refusal_scan)
@@ -570,7 +569,6 @@
   (alias runtest-reader_parity_dune)
   (alias runtest-reader_parity_sh)
   (alias runtest-refused_action_streams)
-  (alias runtest-render_decline_inventory)
   (alias runtest-resnet_block-origins_cap_0)
   (alias runtest-resource_fault_inventory_scan)
   (alias runtest-row_closure_guess-origins_cap_0)
@@ -15950,8 +15948,6 @@
   sweep_owner_scan.expected
   sweep_owner_scan_refusal_control.expected
   sweep_owner_scan_cases.expected
-  render_decline_inventory.ml
-  render_decline_inventory.expected
   ocamlformat_ignore_scan.ml
   ocamlformat_ignore_scan.expected
   command_line_length_scan.ml
@@ -16040,8 +16036,6 @@
    resource_fault_inventory_scan.expected
    sweep_owner_scan.ml
    sweep_owner_scan.expected,sweep_owner_scan_refusal_control.expected,sweep_owner_scan_cases.expected
-   render_decline_inventory.ml
-   render_decline_inventory.expected
    ocamlformat_ignore_scan.ml
    ocamlformat_ignore_scan.expected
    command_line_length_scan.ml
@@ -16156,41 +16150,6 @@
  (deps ocannl_config)
  (modules rename_deduction_stamp)
  (libraries base ocannl stdio arrayjit.verdict))
-
-; gh-ocannl-1351: every render-time typed decline (a `Cause_at` at `Backend_codegen`) has an entry in
-; the agent note's inventory, classified paired-with-the-oracle or render-only by how its site
-; builds it. Its corpus is every checked-in arrayjit/lib source, from Source_inventory over the
-; sandboxed source tree, so a decline added in any arrayjit module is seen.
-
-(executable
- (name render_decline_inventory)
- (modules render_decline_inventory)
- (libraries base stdio ppxlib test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- parses the arrayjit sources and one agent note as text; links no backend.
- (target render_decline_inventory.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (sandbox always)
-  (source_tree ../..))
- (action
-  (with-stdout-to
-   %{target}
-   (run
-    %{dep:render_decline_inventory.exe}
-    %{workspace_root}
-    %{dep:render_decline_inventory.exe}
-    %{target}
-    %{dep:ocannl_config}))))
-
-(rule
- (alias runtest-render_decline_inventory)
- (package neural_nets_lib)
- (action
-  (diff render_decline_inventory.expected render_decline_inventory.actual)))
 
 (test
  (name require_grad_leaves)

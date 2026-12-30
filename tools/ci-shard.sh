@@ -635,7 +635,6 @@ pipelined_move_legality 2
 reduction_sink 2
 refusal_control_scan_cases 2
 release_hooks_concurrent_retry 2
-render_decline_inventory 2
 rev_sides_padded_target 2
 scalar_slice_refusal 2
 schedule_register_matmul 2

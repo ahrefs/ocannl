@@ -201,6 +201,13 @@ neither `render_decline_inventory` nor `schedule_refusal_scan`.
 
 ### 6.1 `render_decline_inventory` and opaque `Schedule.Validated.t`
 
+> **Status (2026-12-30): retired** by ahrefs/ocannl#2665. `C_syntax.compile_proc` takes a
+> `legal_kernel` that carries the judged kernel and `cc`'s pool `Grid` loops, which is alternative 1
+> below and meets condition (2). Condition (3) is met in another form: the violations are still
+> turned into `Backend_codegen` causes, at one site, `Schedule.or_decline_kernel`, over a private
+> `Schedule.legality_violation`. `Schedule.Validated.check` stays as a query. The rest of this
+> section is the record of the state before that.
+
 Row G3 (#2818) already introduced `[@@unboxed]` phase wrappers inside `C_syntax.compile_proc_units`
 (`validated_llc`, `rotor_checked_llc`, `launch_plan`). The cross-module evidence type generalizes
 that pattern while staying **opaque** outside its producer (`Schedule`) and consumer (`C_syntax`):
@@ -446,7 +453,7 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
 #### Verdict and reopen conditions (`ahrefs/ocannl#2923` settled)
 
 - **Decision:** Keep **`schedule_refusal_scan`** active (and keep **`render_decline_inventory`**
-  active per §6.1). No OCaml 5.5 mechanism matches or improves on `schedule_refusal_scan`'s
+  active per §6.1, since retired: see the status there). No OCaml 5.5 mechanism matches or improves on `schedule_refusal_scan`'s
   coverage of qualified and formatted direct raises at an acceptable cost to `schedule.ml`,
   `sketch_families.ml`, `arrayjit.ir`, and `arrayjit.autotune_core`. This settles both halves of
   `ahrefs/ocannl#2923` (stage a `#2972`, `#1000` Slices 3/6 placement ownership, and stage b

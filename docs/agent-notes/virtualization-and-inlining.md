@@ -191,8 +191,8 @@ files.
   `Low_level.validate_scope_bodies` enforces it at BOTH ends of the pipeline: `optimize_proc` on the
   way in (ahead of the analysis cache, so a digest hit cannot skip it — and before the hoist can
   launder a body write into a top-level statement that no later gate would recognize) and
-  `C_syntax.compile_proc` on the way out (catching what a schedule transform constructs), the latter
-  ahead of `validate_parallel_classified` and NOT transported as an `Illegal_schedule` — no schedule
+  `C_syntax.check_kernel` on the way out (catching what a schedule transform constructs), the latter
+  ahead of `Schedule.check_entry` and NOT returned as a `legality_violation` — no schedule
   choice can rescue malformed IR. Its statement match is exhaustive with no catch-all, so a new
   `Low_level.t` constructor breaks the build until someone classifies it as body-legal or not. The
   pipeline complies by construction: `inline_computation` drops the inlined computation's `Set`s and
