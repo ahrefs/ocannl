@@ -72,7 +72,11 @@ let make_p ~dsl_name ~opt_label ~late ~loc ?is_primitive ?value ?values ?param_i
     match param_init with
     | Some c ->
         [%expr
-          Some [%e add_module_qualifier_to_applied_function ~module_name:"NTDSL" ?is_primitive c]]
+          Some
+            [%e
+              add_module_qualifier_to_applied_function ~module_name:"NTDSL" ?is_primitive
+                ~shadows_dsl:(List.Assoc.mem late ~equal:String.equal)
+                c]]
     | None -> [%expr None]
   in
   let extra_args =
@@ -463,7 +467,9 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
             | _ ->
                 (* An initializer is no schemed application, and [make_p] reads its applied function
                    to qualify it: not wrapped. *)
-                let first_value = refuse_bits_initializer ~decl:tensor_name first_value in
+                let first_value =
+                  refuse_bits_initializer ~decl:tensor_name (mark_own_names first_value)
+                in
                 let source =
                   qualify_primitive_application ~target:`Initializer ~is_primitive:is_op_primitive
                     first_value
@@ -826,6 +832,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                     pexp_attributes = drop_attr_named no_scheme_attr expr.pexp_attributes;
                   }
             in
+            let late = List.map (params_idents before_unit) ~f:(fun n -> (n, Before_unit)) @ late in
             (* The function the closure returns gets its scheme, traced when the closure is
                built. *)
             let body =

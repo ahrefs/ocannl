@@ -37,6 +37,7 @@ module For_testing = struct
   let vec_unary_ops () = Hashtbl.to_alist Ppx_shared.vec_unary_ops
   let ternary_ops () = Hashtbl.to_alist Ppx_shared.ternary_ops
   let assignment_ops () = Hashtbl.to_alist Ppx_shared.assignment_ops
+  let dsl_function_names = Ppx_shared.dsl_function_names
   let is_operator = Ppx_shared.is_operator
   let is_primitive_op = Ppx_shared.is_primitive_op
   let op_primitive_names = Ppx_op.op_primitive_names

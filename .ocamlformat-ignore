@@ -17,6 +17,7 @@ test/ppx/test_nested_op_expected.ml
 test/ppx/test_classification_constraints_expected.ml
 test/ppx/test_neg_initializer_expected.ml
 test/ppx/test_initializer_heads_expected.ml
+test/ppx/test_initializer_own_names_expected.ml
 test/ppx/test_extend_dsls_power_expected.ml
 test/ppx/test_extend_dsls_newtype_expected.ml
 test/ppx/test_extend_dsls_optional_expected.ml

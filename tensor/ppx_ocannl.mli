@@ -21,6 +21,7 @@ module For_testing : sig
     unit -> (string * (Ppxlib.location -> Ppxlib.expression * Ppxlib.expression)) list
 
   val assignment_ops : unit -> (string * (Ppxlib.location -> bool * Ppxlib.expression)) list
+  val dsl_function_names : string list
   val is_operator : string -> bool
   val is_primitive_op : string -> bool
   val op_primitive_names : string list

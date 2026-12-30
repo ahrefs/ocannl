@@ -84,13 +84,32 @@ files.
   earlier, on the source, so that `make_p`'s late-binding guard does not take its head for a later
   parameter named `add`. Both read the initializer itself only: `%op`'s `open! TDSL.O` makes the head the
   DSL's there, while a constrained call under a `let`, an `open` or a function may be the user's own
-  function or return a tensor, and compiles as written. Likewise a head that is no DSL operator:
-  `{ w = (my_init () : _) }` calls the `my_init` in scope, so `{ w = (uniform () : _) }` finds
-  `O.uniform` and fails; write `(NTDSL.uniform () : _)`. A constraint on the head of `**.` or
+  function or return a tensor, and is not qualified. A head that is no primitive is the DSL's when
+  `Make_DSL.O` binds it (`Ppx_shared.dsl_function_names`, which `ppx_dsl_operators` pins as what
+  the operator tables leave of `O`): `open! TDSL.O` shadows an outer function of that name, so
+  `{ w = (uniform () : _) }` is qualified (gh-ocannl-3200). A parameter before `()` shadows the
+  open in turn (`Ppx_op_late.Before_unit`) and is left alone. Any other head is left as written:
+  `{ w = (my_init () : _) }` calls the `my_init` in scope. The PPX cannot tell an extension's
+  function from it, so `(kaiming uniform () : _)` still fails; write `NTDSL.kaiming`. A constraint on the head of `**.` or
   `@|`, or between their operands, fails too: it types the infix order, and their named forms swap
   the operands. Put it around the whole call. `%extend_dsls` sees through no
   constraint, as its closures may return tensors. Pinned by `test_initializer_heads` and
   `op_initializer_heads`.
+- A name that an initializer binds itself is not the DSL's (gh-ocannl-3200): in
+  `{ w = (let add a b = NTDSL.sub a b in add a b) }` the call used to become `NTDSL.add`, which
+  type-checked and gave the sum. `Ppx_shared.mark_own_names` marks such a name on the source, where it
+  heads the initializer's result, as `[%oc add]` with an attribute: the escape makes `translate` leave the
+  call alone (no `?label:None`, no uncurried tuple, no `pointpow` for a local `**.`), and the
+  attribute makes the qualifier skip it. Marking after `translate` would be too late for the last two.
+  The binders are a closed list: `let`, `let rec`, binding operators, parameters, `match`,
+  `function` and `try` patterns. The result forms followed are a closed list too, in the comment on
+  `mark_own_names`; an escaped `|>` or `@@`, and a local `!%` under `let exception`, are outside it
+  and fail to compile. Under the user's own `[%oc ...]` only the attribute is added. An
+  `open` binds nothing the PPX knows, so a name under it is still qualified; the user-facing rule is
+  in `docs/syntax_extensions.md`. Operands and right-hand sides are not marked, as they are never
+  qualified. `%extend_dsls` does not mark: its tail call of a local `add` still goes to the DSL.
+  The cases that type-check either way are in `test_initializer_own_names`, by value; the others are
+  in `test_initializer_heads`.
 - Unary minus in an inline initializer qualifies to `NTDSL.neg` (gh-ocannl-2201), leaving
   its final `()` for parameter construction. Qualification drops the translated operator's
   generated `?label:None`, so the initializer retains the full `Tensor.op_fun` label argument.

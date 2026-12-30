@@ -1,0 +1,18 @@
+let: the initializer computes its expected values: true
+let without a label: the initializer computes its expected values: true
+let with a tuple pattern: the initializer computes its expected values: true
+let rec, swapping once: the initializer computes its expected values: true
+let over the outer name: the initializer computes its expected values: true
+branch with its own binding: the initializer computes its expected values: true
+branch without one: the initializer computes its expected values: true
+infix operator: the initializer computes its expected values: true
+power operator: the initializer computes its expected values: true
+pipeline: the initializer computes its expected values: true
+sequence: the initializer computes its expected values: true
+escaped call: the initializer computes its expected values: true
+escaped head: the initializer computes its expected values: true
+constrained call of a parameter before (): the initializer computes its expected values: true
+constrained call of a labelled parameter before (): the initializer computes its expected values: true
+name from an open: the initializer computes its expected values: true
+name qualified by its module: the initializer computes its expected values: true
+let, then an open: the initializer computes its expected values: true

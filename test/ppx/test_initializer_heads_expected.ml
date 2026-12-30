@@ -666,7 +666,7 @@ let constrained_shadowed a b =
       (TDSL.param ?more_label:None ?value:None ?values:None
          ?param_init:(Some
                         (let add ?label:_ a b = NTDSL.sub a b in
-                         (add ?label:None a b : _))) "w") () in
+                         (add a b : _))) "w") () in
     w
 let constrained_function_body a b =
   let open! TDSL.O in
@@ -842,6 +842,157 @@ module Extended_pointwise =
         TDSL.O.returned_partial a b;
         NTDSL.O.returned_partial a b]
   end
+let own_function a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let my_init () = NTDSL.neg a in my_init ())) "w")
+        () in
+    w
+let own_constrained a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let add a b = NTDSL.sub a b in (add a b : _)))
+         "w") () in
+    w
+let own_constrained_head a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in ((add : _) a : _) b))
+         "w") () in
+    w
+let own_constrained_let a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let add a b = NTDSL.sub a b in add a b : _)) "w")
+        () in
+    w
+let own_pair a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let add (a, b) = NTDSL.sub a b in add (a, b)))
+         "w") () in
+    w
+let own_named_form a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let einsum1 (_ : string) a = NTDSL.neg a in
+                         einsum1 "stride*o => o" a)) "w") () in
+    w
+let own_bits a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let (!%) a = NTDSL.neg a in !% a)) "w") () in
+    w
+let own_try a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         try add a b with | _ -> add b a)) "w") () in
+    w
+let own_local_module a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         let module M = NTDSL.O in add a (M.relu b))) "w") () in
+    w
+let own_binding_operator a b =
+  let ( let* ) x f = f x in
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         let* sub = add
+                          in sub a b)) "w") () in
+    w
+let own_value a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let add = NTDSL.sub a b in add)) "w") () in
+    w
+let own_parameter a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some ((fun add -> add a b) (fun a b -> NTDSL.sub a b)))
+         "w") () in
+    w
+let own_case a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        ((function
+                          | Some add -> add a b
+                          | None -> NTDSL.sub a b) None)) "w") () in
+    w
+let own_match a b f =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match f with
+                         | Some add -> add a b
+                         | None ->
+                             (fun ?label:_ ?node_label:_ ?top_down_prec:_
+                                ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+                                ?output_dims:_ ?input_axes:_ ?output_axes:_
+                                ?deduced:_ () -> add ?label:None a b))) "w")
+        () in
+    w
+let own_operand a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add ?label:_ a b = TDSL.O.sub a b in
+                         NTDSL.neg (add ?label:None a b))) "w") () in
+    w
+let my_init () = NTDSL.uniform ()
+let constrained_uniform () =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.uniform () : _)) "w") () in
+    w
+let constrained_uniform_head () =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some ((NTDSL.uniform : _) () : Tensor.op_fun)) "w") () in
+    w
+let constrained_stretch a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.stretch a : _)) "w") () in
+    w
+let constrained_user_function () =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (my_init () : _)) "w") () in
+    w
+let constrained_block_function () =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (NTDSL.kaiming uniform () : _)) "w") () in
+    w
 let constrained_call_late_name =
   let open! TDSL.O in
     fun a b () ->
@@ -872,6 +1023,13 @@ let constrained_head_late_name =
       fun add ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [add]
           (fun () -> __ocannl_body add)
+let _ =
+  (own_function, own_constrained, own_constrained_head, own_constrained_let,
+    own_pair, own_named_form, own_bits, own_try, own_local_module,
+    own_binding_operator, own_value, own_parameter, own_case, own_match,
+    own_operand, constrained_uniform, constrained_uniform_head,
+    constrained_stretch, constrained_user_function,
+    constrained_block_function)
 let _ =
   (constrained_call_late_name, constrained_head_late_name,
     constrained_pointmul, constrained_pointdiv, constrained_partial,
