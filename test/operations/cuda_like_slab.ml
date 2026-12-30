@@ -1001,9 +1001,9 @@ module Graph_capture = struct
              [ "destroy stream 10"; "after stream 10" ]
         && destroyed_once destroyed);
 
-    (* Each on devices of its own: a process tears its devices down once. Device 1 has exec 1 and
-       stream 10, device 2 exec 2 and stream 20. *)
-    let exit_two ?at ?(busy = []) ~timeout f =
+    (* The exit of two devices, which each call makes afresh, as a process tears its devices down
+       once. Device 1 has exec 1 and stream 10, device 2 exec 2 and stream 20. *)
+    let exit_two ?at ?(busy = []) ~timeout () =
       let open Setup () in
       let second = Device.make_device (Driver.dev 2) 20 ~ordinal:1 in
       ignore (run (captured "first"));
@@ -1019,37 +1019,32 @@ module Graph_capture = struct
                 outcomes := Utils.bounded_exit_teardown [ teardown device; teardown second ]))
       in
       let times name = List.count events ~f:(String.equal name) in
-      (* How often each of the device's exec, its stream and what follows the stream was reached. *)
+      (* How often the device's exec, its stream and what follows the stream were each reached. *)
       let reached n =
         ( times (Printf.sprintf "destroy exec %d" n),
           times (Printf.sprintf "destroy stream %d0" n),
           times (Printf.sprintf "after stream %d0" n) )
       in
-      f ~events ~outcomes:!outcomes ~first:(reached 1) ~second:(reached 2)
-        ~intact:(List.is_empty !Driver.destroyed_streams && destroyed_once [])
+      (!outcomes, reached 1, reached 2, `Events (List.length events))
     in
     case "exit of two devices" (fun () ->
-        exit_two ~timeout:"0" (fun ~events ~outcomes ~first:_ ~second:_ ~intact ->
-            p "a teardown that is turned off touches no device"
-              (List.is_empty events && intact
-              && match outcomes with [ Utils.Disabled; Utils.Disabled ] -> true | _ -> false));
-        exit_two ~timeout:"5" (fun ~events:_ ~outcomes ~first ~second ~intact:_ ->
-            p "each idle device has its exec, its stream and what follows it released once"
-              (match (outcomes, first, second) with
-              | [ Utils.Torn_down; Utils.Torn_down ], (1, 1, 1), (1, 1, 1) -> true
-              | _ -> false));
-        exit_two ~timeout:"0.02" ~busy:[ 10 ] (fun ~events:_ ~outcomes ~first ~second ~intact:_ ->
-            p "a busy device keeps its graphs and its stream, and the idle one is torn down"
-              (match (outcomes, first, second) with
-              | [ Utils.Still_busy; Utils.Torn_down ], (0, 0, 0), (1, 1, 1) -> true
-              | _ -> false)));
+        p "a teardown that is turned off touches no device"
+          (match exit_two ~timeout:"0" () with
+          | [ Utils.Disabled; Utils.Disabled ], _, _, `Events 0 -> true
+          | _ -> false);
+        p "each idle device has its exec, its stream and what follows it released once"
+          (match exit_two ~timeout:"5" () with
+          | [ Utils.Torn_down; Utils.Torn_down ], (1, 1, 1), (1, 1, 1), _ -> true
+          | _ -> false);
+        p "a busy device keeps its graphs and its stream, and the idle one is torn down"
+          (match exit_two ~timeout:"0.02" ~busy:[ 10 ] () with
+          | [ Utils.Still_busy; Utils.Torn_down ], (0, 0, 0), (1, 1, 1), _ -> true
+          | _ -> false));
     let failed_exit failing expected =
-      exit_two ~timeout:"5" ~at:(raise_at failing refused)
-        (fun ~events:_ ~outcomes ~first ~second ~intact:_ ->
-          match (outcomes, second) with
-          | [ Utils.Failed exn; Utils.Torn_down ], (1, 1, 1) ->
-              phys_equal exn refused && Poly.equal first expected
-          | _ -> false)
+      match exit_two ~timeout:"5" ~at:(raise_at failing refused) () with
+      | [ Utils.Failed exn; Utils.Torn_down ], first, (1, 1, 1), _ ->
+          phys_equal exn refused && Poly.equal first expected
+      | _ -> false
     in
     p_all ~min:2 "a device that cannot be polled keeps everything, and the other is torn down"
       [ "current 1"; "ready? 10" ] ~f:(fun failing -> failed_exit failing (0, 0, 0));
