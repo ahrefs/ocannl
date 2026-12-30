@@ -1357,9 +1357,9 @@ let qualify_ident ~module_name fn =
    function of a [|>], a type constraint, the bodies of functions, [let], [let open], [let module]
    and binding operators, the last expression of a sequence, the branches of [if], the cases of
    [match], [function] and [try] with the latter's body, and [[%oc]]. Not covered, and a compile
-   error: an application by [@@], and in an initializer one by [|>] inside [[%oc]], which are
-   qualified as operators of the DSL, and in an initializer a local [!%] under [let exception],
-   which is refused as raw bits. *)
+   error: an application by [@@], which is qualified as an operator of the DSL; in [%extend_dsls],
+   also one by [|>] of a function that is more than a call of a marked name, such as an [if]; and in
+   an initializer, a local [!%] under [let exception], which is refused as raw bits. *)
 let mark_own_names expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
   let rec mark own e =
@@ -1419,6 +1419,14 @@ let mark_own_names expr =
         { case with pc_rhs = mark (bind own [ case.pc_lhs ]) case.pc_rhs })
   in
   mark (Set.empty (module String)) expr
+
+(* Whether a marked name is the function that an application applies, directly or by [|>]. *)
+let rec calls_own_name e =
+  match e with
+  | [%expr [%e? _] |> [%e? fn]] -> calls_own_name fn
+  | [%expr [%oc [%e? name]]] -> is_own_name name
+  | { pexp_desc = Pexp_apply (fn, _) | Pexp_constraint (fn, _); _ } -> calls_own_name fn
+  | _ -> is_own_name e
 
 let unmark_own_names =
   object
@@ -1488,6 +1496,9 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply (fn, args) -> decompose_app fn (args @ acc)
     | _ -> (expr, acc)
   in
+  let is_ident_head expr =
+    match (fst (decompose_app expr [])).pexp_desc with Pexp_ident _ -> true | _ -> false
+  in
   let drop_absent_label =
     List.filter ~f:(function Optional "label", [%expr None] -> false | _ -> true)
   in
@@ -1556,17 +1567,9 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
               | [ exponent; base ] -> pointpow exponent base
               | _ -> expr)
         | _ -> expr)
-    | Pexp_apply _ when is_own_name (fst (decompose_app expr [])) -> expr
-    (* No DSL has a [|>]: it is [translate]'s to apply, which it has already done in an
-       initializer. *)
-    | Pexp_apply (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (l, fn) ])
-      when before_translation ->
-        let fn =
-          match fn.pexp_desc with
-          | Pexp_ident _ -> qualify_ident ~module_name fn
-          | _ -> process_expr fn
-        in
-        { expr with pexp_desc = Pexp_apply (pipe, [ arg; (l, fn) ]) }
+    (* Nothing to qualify. Left whole, as the translation reads a [()] and a [|>] of one application
+       at a time. *)
+    | Pexp_apply _ when calls_own_name expr || not (is_ident_head expr) -> expr
     | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
         let qualified_fn = qualify_ident ~module_name fn in

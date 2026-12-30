@@ -908,6 +908,13 @@ let own_local_module a b =
                         (let add a b = NTDSL.sub a b in
                          let module M = NTDSL.O in add a (M.relu b))) "w") () in
     w
+let own_escaped_pipeline a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let sub b a = NTDSL.sub a b in a |> (sub b))) "w")
+        () in
+    w
 let own_binding_operator a b =
   let ( let* ) x f = f x in
   let open! TDSL.O in
@@ -1026,9 +1033,9 @@ let constrained_head_late_name =
 let _ =
   (own_function, own_constrained, own_constrained_head, own_constrained_let,
     own_pair, own_named_form, own_bits, own_try, own_local_module,
-    own_binding_operator, own_value, own_parameter, own_case, own_match,
-    own_operand, constrained_uniform, constrained_uniform_head,
-    constrained_stretch, constrained_user_function,
+    own_escaped_pipeline, own_binding_operator, own_value, own_parameter,
+    own_case, own_match, own_operand, constrained_uniform,
+    constrained_uniform_head, constrained_stretch, constrained_user_function,
     constrained_block_function)
 let _ =
   (constrained_call_late_name, constrained_head_late_name,
@@ -1058,7 +1065,7 @@ module Extended_own =
                     (fun () -> my_init a) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:495"
+                    ~name:"%op function at ./test_initializer_heads.ml:504"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1077,7 +1084,7 @@ module Extended_own =
                           (fun () -> sub b)) __x) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:499"
+                    ~name:"%op function at ./test_initializer_heads.ml:508"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1098,7 +1105,7 @@ module Extended_own =
                           (fun () -> sub b) : _) __x) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:503"
+                    ~name:"%op function at ./test_initializer_heads.ml:512"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1106,31 +1113,57 @@ module Extended_own =
                 fun a b ->
                   Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
                     (fun () -> __ocannl_body a b)
-            and own_pipeline_branch =
+            and own_applied_pipeline =
               let open! TDSL.O in
-                fun ~own a b ->
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (if own
-                        then
-                          let sub b a =
-                            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                              (fun () -> NTDSL.sub a b) in
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> sub b)
-                        else
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> TDSL.sub b)) __x)
-            and pipeline_to_dsl =
-              let open! TDSL.O in
-                let __ocannl_body a =
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> TDSL.relu __x) in
+                let __ocannl_body a b =
+                  let add a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
+                  (let __x = a in
+                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                     (fun () -> add __x)) b in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:516"
+                    ~name:"%op function at ./test_initializer_heads.ml:518"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and own_unit_stage =
+              let open! TDSL.O in
+                let __ocannl_body a =
+                  let add x () =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a x) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () ->
+                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () -> add (TDSL.number ?label:None 2.0)) ()) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:522"
+                    ~arity:1
+                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
+                fun a ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                    (fun () -> __ocannl_body a)
+            and own_let_head =
+              let open! TDSL.O in
+                let __ocannl_body a =
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () ->
+                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () ->
+                            (let add x () =
+                               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                 (fun () -> NTDSL.sub a x) in
+                             add) (TDSL.number ?label:None 2.0)) ()) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_initializer_heads.ml:526"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1146,7 +1179,7 @@ module Extended_own =
                      (fun () -> add a b) : Tensor.op_fun) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:518"
+                    ~name:"%op function at ./test_initializer_heads.ml:532"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1164,7 +1197,7 @@ module Extended_own =
                     (fun () -> add (a, b)) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:522"
+                    ~name:"%op function at ./test_initializer_heads.ml:536"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1182,7 +1215,7 @@ module Extended_own =
                     (fun () -> einsum1 "stride*o => o" a) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:526"
+                    ~name:"%op function at ./test_initializer_heads.ml:540"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1198,7 +1231,7 @@ module Extended_own =
                     (fun () -> a > b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:530"
+                    ~name:"%op function at ./test_initializer_heads.ml:544"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1231,7 +1264,7 @@ module Extended_own =
                         (fun () -> add b a) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:536"
+                    ~name:"%op function at ./test_initializer_heads.ml:550"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1253,7 +1286,7 @@ module Extended_own =
                               (fun () -> M.relu b))) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:540"
+                    ~name:"%op function at ./test_initializer_heads.ml:554"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1273,7 +1306,7 @@ module Extended_own =
                     (fun () -> sub a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:545"
+                    ~name:"%op function at ./test_initializer_heads.ml:559"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1294,7 +1327,7 @@ module Extended_own =
                               (fun () -> NTDSL.sub a b))) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:550"
+                    ~name:"%op function at ./test_initializer_heads.ml:564"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1311,7 +1344,7 @@ module Extended_own =
                   add in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:552"
+                    ~name:"%op function at ./test_initializer_heads.ml:566"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1329,7 +1362,7 @@ module Extended_own =
                     (fun () -> add a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:556"
+                    ~name:"%op function at ./test_initializer_heads.ml:570"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1347,7 +1380,7 @@ module Extended_own =
                     (fun () -> a **. (TDSL.number ?label:None 2.0)) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:560"
+                    ~name:"%op function at ./test_initializer_heads.ml:574"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1363,7 +1396,7 @@ module Extended_own =
                     (fun () -> add a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:564"
+                    ~name:"%op function at ./test_initializer_heads.ml:578"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1382,22 +1415,23 @@ module Extended_own =
                         let ext_0 = own_function
                         and ext_1 = own_pipeline
                         and ext_2 = own_constrained_pipeline
-                        and ext_3 = own_pipeline_branch
-                        and ext_4 = pipeline_to_dsl
-                        and ext_5 = own_constrained
-                        and ext_6 = own_pair
-                        and ext_7 = own_named_form
-                        and ext_8 = own_comparison
-                        and ext_9 = own_match
-                        and ext_10 = own_try
-                        and ext_11 = own_local_module
-                        and ext_12 = own_binding_operator
-                        and ext_13 = own_inner_parameter
-                        and ext_14 = own_value
-                        and ext_15 = own_escaped
-                        and ext_16 = own_escaped_power
-                        and ext_17 = own_under_escape
-                        and ext_18 = own_escaped_case
+                        and ext_3 = own_applied_pipeline
+                        and ext_4 = own_unit_stage
+                        and ext_5 = own_let_head
+                        and ext_6 = own_constrained
+                        and ext_7 = own_pair
+                        and ext_8 = own_named_form
+                        and ext_9 = own_comparison
+                        and ext_10 = own_match
+                        and ext_11 = own_try
+                        and ext_12 = own_local_module
+                        and ext_13 = own_binding_operator
+                        and ext_14 = own_inner_parameter
+                        and ext_15 = own_value
+                        and ext_16 = own_escaped
+                        and ext_17 = own_escaped_power
+                        and ext_18 = own_under_escape
+                        and ext_19 = own_escaped_case
                       end
                   end
                 include TDSL.O
@@ -1407,38 +1441,40 @@ module Extended_own =
                   Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
                 and own_constrained_pipeline ?label ?node_label a b =
                   Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
-                and own_pipeline_branch ?label ?node_label ~own a b =
-                  Ocannl_ext_callees.ext_3 ~own a b ?label ?node_label ()
-                and pipeline_to_dsl ?label ?node_label a =
+                and own_applied_pipeline ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_3 a b ?label ?node_label ()
+                and own_unit_stage ?label ?node_label a =
                   Ocannl_ext_callees.ext_4 a ?label ?node_label ()
+                and own_let_head ?label ?node_label a =
+                  Ocannl_ext_callees.ext_5 a ?label ?node_label ()
                 and own_constrained ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_5 a b ?label ?node_label ()
-                and own_pair ?label ?node_label a b =
                   Ocannl_ext_callees.ext_6 a b ?label ?node_label ()
+                and own_pair ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_7 a b ?label ?node_label ()
                 and own_named_form ?label ?node_label a =
-                  Ocannl_ext_callees.ext_7 a ?label ?node_label ()
+                  Ocannl_ext_callees.ext_8 a ?label ?node_label ()
                 and own_comparison ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_9 a b ?label ?node_label ()
                 and own_match ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_9 ~f a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_10 ~f a b ?label ?node_label ()
                 and own_try ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_10 a b ?label ?node_label ()
-                and own_local_module ?label ?node_label a b =
                   Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
-                and own_binding_operator ?label ?node_label a b =
+                and own_local_module ?label ?node_label a b =
                   Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
-                and own_inner_parameter ?label ?node_label a b =
+                and own_binding_operator ?label ?node_label a b =
                   Ocannl_ext_callees.ext_13 a b ?label ?node_label ()
-                and own_value ?label ?node_label a b =
+                and own_inner_parameter ?label ?node_label a b =
                   Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
-                and own_escaped ?label ?node_label a b =
+                and own_value ?label ?node_label a b =
                   Ocannl_ext_callees.ext_15 a b ?label ?node_label ()
+                and own_escaped ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_16 a b ?label ?node_label ()
                 and own_escaped_power ?label ?node_label a =
-                  Ocannl_ext_callees.ext_16 a ?label ?node_label ()
+                  Ocannl_ext_callees.ext_17 a ?label ?node_label ()
                 and own_under_escape ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_17 a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_18 a b ?label ?node_label ()
                 and own_escaped_case ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_18 ~f a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_19 ~f a b ?label ?node_label ()
               end
           end
         module NTDSL =
@@ -1474,28 +1510,36 @@ module Extended_own =
                     (fun () ->
                        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                           (fun () -> sub b) : _) __x)
-            and own_pipeline_branch =
+            and own_applied_pipeline =
               let open! NTDSL.O in
-                fun ~own a b ->
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (if own
-                        then
-                          let sub b a =
-                            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                              (fun () -> NTDSL.sub a b) in
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> sub b)
-                        else
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> NTDSL.sub b)) __x)
-            and pipeline_to_dsl =
+                fun a b ->
+                  let add a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
+                  (let __x = a in
+                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                     (fun () -> add __x)) b
+            and own_unit_stage =
               let open! NTDSL.O in
                 fun a ->
-                  let __x = a in
+                  let add x () =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a x) in
                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> NTDSL.relu __x)
+                    (fun () ->
+                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () -> add (NTDSL.number ?label:None 2.0)) ())
+            and own_let_head =
+              let open! NTDSL.O in
+                fun a ->
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () ->
+                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () ->
+                            (let add x () =
+                               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                 (fun () -> NTDSL.sub a x) in
+                             add) (NTDSL.number ?label:None 2.0)) ())
             and own_constrained =
               let open! NTDSL.O in
                 fun a b ->
@@ -1627,22 +1671,23 @@ module Extended_own =
                         let ext_0 = own_function
                         and ext_1 = own_pipeline
                         and ext_2 = own_constrained_pipeline
-                        and ext_3 = own_pipeline_branch
-                        and ext_4 = pipeline_to_dsl
-                        and ext_5 = own_constrained
-                        and ext_6 = own_pair
-                        and ext_7 = own_named_form
-                        and ext_8 = own_comparison
-                        and ext_9 = own_match
-                        and ext_10 = own_try
-                        and ext_11 = own_local_module
-                        and ext_12 = own_binding_operator
-                        and ext_13 = own_inner_parameter
-                        and ext_14 = own_value
-                        and ext_15 = own_escaped
-                        and ext_16 = own_escaped_power
-                        and ext_17 = own_under_escape
-                        and ext_18 = own_escaped_case
+                        and ext_3 = own_applied_pipeline
+                        and ext_4 = own_unit_stage
+                        and ext_5 = own_let_head
+                        and ext_6 = own_constrained
+                        and ext_7 = own_pair
+                        and ext_8 = own_named_form
+                        and ext_9 = own_comparison
+                        and ext_10 = own_match
+                        and ext_11 = own_try
+                        and ext_12 = own_local_module
+                        and ext_13 = own_binding_operator
+                        and ext_14 = own_inner_parameter
+                        and ext_15 = own_value
+                        and ext_16 = own_escaped
+                        and ext_17 = own_escaped_power
+                        and ext_18 = own_under_escape
+                        and ext_19 = own_escaped_case
                       end
                   end
                 include NTDSL.O
@@ -1652,38 +1697,40 @@ module Extended_own =
                   Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
                 and own_constrained_pipeline ?label ?node_label a b =
                   Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
-                and own_pipeline_branch ?label ?node_label ~own a b =
-                  Ocannl_ext_callees.ext_3 ~own a b ?label ?node_label ()
-                and pipeline_to_dsl ?label ?node_label a =
+                and own_applied_pipeline ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_3 a b ?label ?node_label ()
+                and own_unit_stage ?label ?node_label a =
                   Ocannl_ext_callees.ext_4 a ?label ?node_label ()
+                and own_let_head ?label ?node_label a =
+                  Ocannl_ext_callees.ext_5 a ?label ?node_label ()
                 and own_constrained ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_5 a b ?label ?node_label ()
-                and own_pair ?label ?node_label a b =
                   Ocannl_ext_callees.ext_6 a b ?label ?node_label ()
+                and own_pair ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_7 a b ?label ?node_label ()
                 and own_named_form ?label ?node_label a =
-                  Ocannl_ext_callees.ext_7 a ?label ?node_label ()
+                  Ocannl_ext_callees.ext_8 a ?label ?node_label ()
                 and own_comparison ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_9 a b ?label ?node_label ()
                 and own_match ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_9 ~f a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_10 ~f a b ?label ?node_label ()
                 and own_try ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_10 a b ?label ?node_label ()
-                and own_local_module ?label ?node_label a b =
                   Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
-                and own_binding_operator ?label ?node_label a b =
+                and own_local_module ?label ?node_label a b =
                   Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
-                and own_inner_parameter ?label ?node_label a b =
+                and own_binding_operator ?label ?node_label a b =
                   Ocannl_ext_callees.ext_13 a b ?label ?node_label ()
-                and own_value ?label ?node_label a b =
+                and own_inner_parameter ?label ?node_label a b =
                   Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
-                and own_escaped ?label ?node_label a b =
+                and own_value ?label ?node_label a b =
                   Ocannl_ext_callees.ext_15 a b ?label ?node_label ()
+                and own_escaped ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_16 a b ?label ?node_label ()
                 and own_escaped_power ?label ?node_label a =
-                  Ocannl_ext_callees.ext_16 a ?label ?node_label ()
+                  Ocannl_ext_callees.ext_17 a ?label ?node_label ()
                 and own_under_escape ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_17 a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_18 a b ?label ?node_label ()
                 and own_escaped_case ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_18 ~f a b ?label ?node_label ()
+                  Ocannl_ext_callees.ext_19 ~f a b ?label ?node_label ()
               end
           end
       end

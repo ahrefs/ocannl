@@ -18,7 +18,16 @@ let nested_power x =
   let square = x **. 2 in
   relu (square **. [%oc !exponent])
 
-let power_of_two () = 2.0 **. Float.of_int !counter]
+let power_of_two () = 2.0 **. Float.of_int !counter
+
+(* Expansion only: a pipeline into a function that the definition does not bind goes to a [|>] that
+   the DSL does not have (gh-ocannl-3212). Left as written it would call [M.relu] without a word,
+   where [relu x] under the same [open] is the DSL's. *)
+let piped_open x =
+  x
+  |>
+  let open! M in
+  relu]
 
 (* This expansion-only probe leaves the escaped integer for OCaml's float type check. *)
 let escaped_integer_initializer source = [%op { w = source **. [%oc 2] }]

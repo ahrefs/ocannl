@@ -520,7 +520,7 @@ Not covered:
 - A function bound outside the initializer, such as a parameter of the `%op` function. Its call is prefixed like any other: escape the whole initializer, `{ w = [%oc make_init ()] }`.
 - An `open` inside the initializer. `%op` cannot see which names it brings in, so an unqualified function under it is still prefixed with `NTDSL`: in `{ w = (let open M in add a b) }` the call is `NTDSL.add`, whatever `M` binds. Write `M.add a b`. If the initializer also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
 - Calls that are not the initializer's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
-- Two combinations that are compile errors. An application written with `@@`, or with `|>` inside a nested `[%oc ...]` (`[%oc a |> sub b]`): apply the function directly, `sub b a`. And a local `!%` under `let exception`: give it an alphabetic name.
+- Two combinations that are compile errors. An application written with `@@`: apply the function directly, or with `|>`. And a local `!%` under `let exception`: give it an alphabetic name.
 
 A type constraint does not stop the prefixing of a function that `TDSL.O` binds: `{ w = (uniform () : _) }` is `NTDSL.uniform ()`, unless `uniform` is a parameter before the `()`, which the call then uses. The call of any other function under a constraint is left as written, because it may be your own: `{ w = (my_init () : _) }` calls the `my_init` in scope. That includes the initializers that `Nn_blocks` adds, which need their qualifier under a constraint: `{ w = (NTDSL.kaiming uniform () : _) }`.
 
@@ -1096,9 +1096,9 @@ A name that the definition binds itself is not prefixed: where it heads the defi
 
 Not covered, as for an initializer:
 
-- An `open` inside the definition. The names it brings in are not visible to the syntax extension, so an unqualified function under it is still prefixed: write `M.add a b`. If the definition also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
+- An `open` inside the definition. The names it brings in are not visible to the syntax extension, so a function that would be prefixed without the `open` still is: write `M.add a b`. If the definition also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
 - Calls that are not the definition's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there, and `**.` is always the DSL's.
-- An application written with `@@`, which is a compile error: apply the function directly, or with `|>`.
+- An application written with `@@`, which is a compile error: apply the function directly. So is one with `|>`, unless its function is a name that the definition binds, with or without arguments (`a |> sub b`).
 
 The DSL modules expose the value `grad_spec` that can be useful for defining operators via a "scheme" function. See the example using the `box_muller` helper at the beginning of `lib/nn_blocks.ml`. The definitions there use the `%oc` escape extension to avoid the prefixing mentioned above.
 

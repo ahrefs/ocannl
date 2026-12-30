@@ -263,5 +263,4 @@ val add_module_qualifier_to_applied_function :
     initializer, or along the head of its operator application, are kept in place and seen through;
     those deeper in it, and an extension's, leave their expression to [O]. [before_translation]
     (default [false]: [%extend_dsls] sets it) does the same for a bare [**.] one, and wraps the
-    exponent in [%oc], so that the [translate] run afterwards keeps it a float. It also leaves a
-    [|>] to that run and qualifies its function. *)
+    exponent in [%oc], so that the [translate] run afterwards keeps it a float. *)

@@ -381,6 +381,14 @@ let own_local_module a b =
          add a (M.relu b));
     }]
 
+let own_escaped_pipeline a b =
+  [%op
+    {
+      w =
+        (let sub b a = NTDSL.sub a b in
+         [%oc a |> sub b]);
+    }]
+
 let own_binding_operator a b =
   let ( let* ) x f = f x in
   [%op
@@ -456,6 +464,7 @@ let _ =
     own_bits,
     own_try,
     own_local_module,
+    own_escaped_pipeline,
     own_binding_operator,
     own_value,
     own_parameter,
@@ -504,16 +513,21 @@ module Extended_own = struct
     let sub b a = NTDSL.sub a b in
     a |> (sub b : _)
 
-  (* The [sub] of the other branch is the DSL's, as it is in a pipeline without a binding. *)
-  let own_pipeline_branch ~own a b =
-    a
-    |>
-    if own then
-      let sub b a = NTDSL.sub a b in
-      sub b
-    else sub b
+  (* Each application keeps its own arguments: the pipeline is not the outermost one, and the [2.0]
+     is not before the [()] of its application. *)
+  let own_applied_pipeline a b =
+    let add a b = NTDSL.sub a b in
+    (a |> add) b
 
-  let pipeline_to_dsl a = a |> relu
+  let own_unit_stage a =
+    let add x () = NTDSL.sub a x in
+    (add 2.0) ()
+
+  let own_let_head a =
+    ((let add x () = NTDSL.sub a x in
+      add)
+       2.0)
+      ()
 
   let own_constrained a b =
     let add a b = NTDSL.sub a b in

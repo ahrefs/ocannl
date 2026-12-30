@@ -103,7 +103,7 @@ files.
   attribute makes the qualifier skip it. Marking after `translate` would be too late for the last two.
   The binders are a closed list: `let`, `let rec`, binding operators, parameters, `match`,
   `function` and `try` patterns. The result forms followed are a closed list too, in the comment on
-  `mark_own_names`; `@@`, an escaped `|>`, and a local `!%` under `let exception`, are outside it
+  `mark_own_names`; `@@`, and a local `!%` under `let exception`, are outside it
   and fail to compile. An `open` binds nothing the PPX knows, so a name under it is still qualified;
   the user-facing rule is in `docs/syntax_extensions.md`. Operands and right-hand sides are not
   marked, as they are never qualified.
@@ -114,9 +114,11 @@ files.
   initializer, because there the qualifier runs before `translate`. It removes the user's own
   `[%oc ...]` from a definition's result and `translate` then reads what was inside, so a marked name
   gets its `[%oc]` under the user's escape too, and `unmark_own_names`, run last, drops one that nothing
-  consumed. It meets a `|>` that `translate` has not applied yet: it leaves the pipeline and qualifies its
-  function (`TDSL.( |> )` does not exist, so every pipeline used to fail there). And `let exception`,
-  which neither pass enters, leaves a local `!%` as written. Values are in `test_extend_dsls_own_names`,
+  consumed. It meets applications that `translate` has not read yet, and leaves one of a marked name whole
+  (`calls_own_name`): flattening `(add 2.0) ()` would put the `2.0` before the `()`. A `|>` of any other
+  function still becomes `TDSL.( |> )`, which does not exist. Leaving every pipeline to `translate`
+  is wrong: `a |> (let open! M in relu)` would silently call `M.relu`, where `relu a` under the same
+  `open` is the DSL's. And `let exception`, which neither pass enters, leaves a local `!%` as written. Values are in `test_extend_dsls_own_names`,
   the forms that never compiled before in `test_initializer_heads` (`Extended_own`).
 - Unary minus in an inline initializer qualifies to `NTDSL.neg` (gh-ocannl-2201), leaving
   its final `()` for parameter construction. Qualification drops the translated operator's
