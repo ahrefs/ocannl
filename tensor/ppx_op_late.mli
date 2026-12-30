@@ -27,7 +27,7 @@ val refuse_shadowed_head :
   loc:location ->
   string ->
   expression option
-(** The error for an initializer [source] that applies the given name, if [late] lists it: the
+(** The error for an initializer [source] whose function is the given name, if [late] lists it: the
     initializer would call the DSL's function of that name. *)
 
 val late_binder : late:(string * late_kind) list -> string -> pattern -> (string * late_kind) list

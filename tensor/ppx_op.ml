@@ -445,8 +445,12 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                 let first_value =
                   refuse_bits_initializer ~decl:tensor_name
                     (mark_own_names
-                       ~refuse_shadowed:
-                         (refuse_shadowed_head ~late ~decl:tensor_name ~source:first_value)
+                       ~refuse_shadowed:(fun ~applied ~loc name ->
+                         (* The last arm but one of this function applies these to a label. *)
+                         if applied || is_op_primitive name || is_operator name then
+                           refuse_shadowed_head ~late ~decl:tensor_name ~source:first_value ~loc
+                             name
+                         else None)
                        first_value)
                 in
                 let source =

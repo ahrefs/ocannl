@@ -137,17 +137,39 @@ class scoped_iter =
 (* A parameter that takes the name [n], in an error's example. *)
 let parameter n = if is_operator n then Printf.sprintf "~f:( %s )" n else "~" ^ n
 
-(* The error for an initializer [source] that applies [n], where the definition binds [n] in [late]:
-   prefixing it with the DSL would ignore that binding without a word (gh-ocannl-3219). *)
-let refuse_shadowed_head ~late ~decl ~source ~loc n =
-  let unescape =
-    object
-      inherit Ast_traverse.map as super
-
-      method! expression e =
-        match e with [%expr [%oc [%e? e]]] -> super#expression e | _ -> super#expression e
-    end
+(* Whether [source] is a call of [n] that means the same in plain OCaml: [%op] keeps the arguments
+   before a [()] as they are, and otherwise a variable or a string. Numbers, tuples, primitives and
+   larger expressions it rewrites. *)
+let is_plain_call n source =
+  let rec head e =
+    match e.pexp_desc with
+    | Pexp_constraint (e, _) -> head e
+    | Pexp_ident { txt = Lident name; _ } -> String.equal name n
+    | _ -> false
   in
+  let is_unit = function _, [%expr ()] -> true | _ -> false in
+  let is_kept (_, arg) =
+    match arg.pexp_desc with
+    | Pexp_ident { txt = Lident name; _ } -> not (is_operator name || is_primitive_op name)
+    | Pexp_ident _ | Pexp_constant (Pconst_string _) -> true
+    | _ -> is_unit (Nolabel, arg)
+  in
+  let rec call e =
+    match e.pexp_desc with
+    | Pexp_constraint (e, _) -> call e
+    | Pexp_apply (fn, args) ->
+        head fn
+        && List.for_all ~f:is_kept (List.drop_while args ~f:(Fn.non is_unit))
+        && (List.exists args ~f:is_unit || List.for_all args ~f:is_kept)
+    | _ -> head e
+  in
+  call source
+
+(* The error for the function [n] of an initializer [source], where the definition binds [n] in
+   [late]: prefixing it with the DSL would ignore that binding without a word (gh-ocannl-3219). The
+   suggested escape turns the whole initializer into plain OCaml, so it is spelled out only for a
+   call that stays the same there. *)
+let refuse_shadowed_head ~late ~decl ~source ~loc n =
   Option.map (List.Assoc.find late ~equal:String.equal n) ~f:(fun kind ->
       let binding, bind_early =
         let early = Printf.sprintf " bind it before a unit parameter -- fun %s () ... -- and" in
@@ -157,21 +179,19 @@ let refuse_shadowed_head ~late ~decl ~source ~loc n =
         | Body_binder construct ->
             (Printf.sprintf "the %s that the %s binds" n construct, early (parameter n))
       in
-      let source =
-        (* On one line, by the margin: a break replaced afterwards could be a string literal's. *)
-        let buffer = Buffer.create 64 in
-        let formatter = Stdlib.Format.formatter_of_buffer buffer in
-        Stdlib.Format.pp_set_geometry formatter ~max_indent:999_999 ~margin:1_000_000;
-        Pprintast.expression formatter (unescape#expression source);
-        Stdlib.Format.pp_print_flush formatter ();
-        Buffer.contents buffer
+      let escaped, plain_ocaml =
+        if is_plain_call n source then (Pprintast.string_of_expression source, "")
+        else
+          ( "...",
+            ", in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with \
+             ( !. ) or ( !.. )" )
       in
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
-           "ppx_ocannl %%op: the initializer of { %s } applies %s, which stands for the DSL's \
+           "ppx_ocannl %%op: the initializer of { %s } calls %s, which stands for the DSL's \
             function there and not for %s. To call your own,%s escape the whole initializer: { %s \
-            = [%%oc %s] }. To call the DSL's, rename your own"
-           decl n binding bind_early decl source)
+            = [%%oc %s] }%s. To call the DSL's, rename your own"
+           decl n binding bind_early decl escaped plain_ocaml)
 
 (* An inline declaration is lifted: bound where the enclosing [()] is applied, or without one where
    the function is defined. A field of it that names a parameter bound later than that would be

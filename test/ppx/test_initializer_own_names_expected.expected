@@ -14,6 +14,10 @@ escaped head: the initializer computes its expected values: true
 constrained call of a parameter before (): the initializer computes its expected values: true
 constrained call of a labelled parameter before (): the initializer computes its expected values: true
 escaped call of a parameter before (): the initializer computes its expected values: true
+escaped branch calling the parameter: the initializer computes its expected values: true
+escaped branch calling the DSL: the initializer computes its expected values: true
+escaped call with an embedded number: the initializer computes its expected values: true
+pipeline operator before (): the initializer computes its expected values: true
 name from an open: the initializer computes its expected values: true
 name qualified by its module: the initializer computes its expected values: true
 let, then an open: the initializer computes its expected values: true

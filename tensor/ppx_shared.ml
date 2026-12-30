@@ -1440,14 +1440,15 @@ let qualify_ident ~module_name fn =
    constrained, even where each of its results is a marked name (gh-ocannl-3218); and in an
    initializer, a local [!%] under [let exception], which is refused as raw bits.
 
-   An applied name that the initializer does not bind but the definition around it does is ambiguous
-   where the qualifier would prefix it: [refuse_shadowed] gives the error for it, which the name
-   carries to the qualifier (gh-ocannl-3219). Only the qualifier knows whether it prefixes a name --
+   A name that the initializer does not bind but the definition around it does is ambiguous where
+   the qualifier would prefix it: [refuse_shadowed] gives the error for it, which the name carries
+   to the qualifier (gh-ocannl-3219). It is told whether the source applies the name, as the
+   translation applies some that it does not. Only the qualifier knows whether it prefixes a name --
    in a [match] it does not -- and a name that the translation generates, such as the [einsum1] of a
    [++], carries no error, as the user did not write it. A [replaced_operator] is called as written
    instead, but not under an [[%oc]]: [translate] does not enter that one, and the qualifier
    does. *)
-let mark_own_names ?(refuse_shadowed = fun ~loc:_ _ -> None) expr =
+let mark_own_names ?(refuse_shadowed = fun ~applied:_ ~loc:_ _ -> None) expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
   let rec mark ~applied ~escaped own e =
     let mark_applied = mark ~applied:true ~escaped in
@@ -1459,9 +1460,11 @@ let mark_own_names ?(refuse_shadowed = fun ~loc:_ _ -> None) expr =
       | Pexp_apply
           (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (label, fn) ])
         when not (Set.mem own "|>") ->
+          let pipe = if escaped then mark_applied own pipe else pipe in
           Pexp_apply (pipe, [ arg; (label, mark_applied own fn) ])
       | Pexp_apply (fn, args) when (not escaped) && Option.is_some (replaced_operator e) ->
-          Pexp_apply (mark own fn, args)
+          let own_operator = Option.exists (replaced_operator e) ~f:(Set.mem own) in
+          Pexp_apply ((if own_operator then mark_own_name fn else fn), args)
       | Pexp_apply (fn, args) -> Pexp_apply (mark_applied own fn, args)
       | Pexp_constraint (inner, typ) -> Pexp_constraint (mark own inner, typ)
       | Pexp_let (recflag, bindings, body) ->
@@ -1501,8 +1504,8 @@ let mark_own_names ?(refuse_shadowed = fun ~loc:_ _ -> None) expr =
     in
     match desc with
     | Pexp_ident { txt = Lident name; _ } when Set.mem own name -> mark_own_name e
-    | Pexp_ident { txt = Lident name; loc } when applied ->
-        Option.value_map (refuse_shadowed ~loc name) ~default:e ~f:(fun refusal ->
+    | Pexp_ident { txt = Lident name; loc } ->
+        Option.value_map (refuse_shadowed ~applied ~loc name) ~default:e ~f:(fun refusal ->
             mark_shadowed_head ~refusal e)
     | _ -> { e with pexp_desc = desc }
   and mark_cases ~applied ~escaped own cases =
@@ -1514,7 +1517,12 @@ let mark_own_names ?(refuse_shadowed = fun ~loc:_ _ -> None) expr =
 (* Whether a marked name is the function that an application applies, directly or by [|>]. *)
 let rec calls_own_name e =
   match e with
-  | [%expr [%e? _] |> [%e? fn]] -> calls_own_name fn
+  | {
+   pexp_desc =
+     Pexp_apply (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ _; (_, fn) ]);
+   _;
+  } ->
+      is_own_name pipe || calls_own_name fn
   | [%expr [%oc [%e? name]]] -> is_own_name name
   | { pexp_desc = Pexp_apply (fn, _) | Pexp_constraint (fn, _); _ } -> calls_own_name fn
   | _ -> is_own_name e

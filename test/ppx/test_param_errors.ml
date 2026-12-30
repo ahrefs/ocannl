@@ -432,7 +432,21 @@ let%op shadowed_inner_power a ( **. ) () x =
   }
   * x
 
-(* The error shows the arguments as they are. *)
+let%op shadowed_inner_pipeline a ( |> ) g () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc a |> g]);
+  }
+  * x
+
+(* A primitive or an operator that is not applied gets a label, and with it the prefix. *)
+let%op shadowed_bare relu () x = { w = relu } * x
+let%op shadowed_bare_constrained ( + ) () x = { w = (( + ) : _) } * x
+
+(* The escape is spelled out where the call means the same in plain OCaml. *)
+let%op shadowed_literal add a () x = { w = add a 1.0 } * x
+let%op shadowed_computed ~uniform_at n () x = { w = uniform_at (float n) () } * x
 let%op shadowed_string make_init () x = { w = make_init "a  b" () } * x
 
 (* Accepted, and expanded as without the check: no binding of the applied name; the whole
@@ -449,6 +463,8 @@ let%op unshadowed_match ~init uniform () x =
 let%op unshadowed_argument uniform () x = { w = kaiming uniform () } * x
 let%op unshadowed_operand a uniform () x = { w = a + uniform () } * x
 let%op unshadowed_power a ( **. ) () x = { w = a **. 2.0 } * x
+let%op unshadowed_own_pipeline a ( |> ) g () x = { w = a |> g } * x
+let%op unshadowed_bare init () x = { w = init } * x
 
 let%op unshadowed_rebound uniform () x =
   {

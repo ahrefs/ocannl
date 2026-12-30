@@ -114,6 +114,28 @@ let escaped_parameter =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some (add a b)) "w") () in
       w
+let escaped_branch =
+  let open! TDSL.O in
+    fun ~own add a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (if own then add a b else NTDSL.add a b)) "w")
+          () in
+      w
+let escaped_literal =
+  let open! TDSL.O in
+    fun add a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (add a (!. 1.0))) "w") () in
+      w
+let parameter_pipeline =
+  let open! TDSL.O in
+    fun (|>) a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (a |> b)) "w") () in
+      w
 module Own_add = struct let add a b = NTDSL.sub a b end
 let name_from_open a b =
   let open! TDSL.O in
@@ -172,6 +194,18 @@ let () =
       difference);
     ("escaped call of a parameter before ()",
       (escaped_parameter (fun a b -> NTDSL.sub a b) source other ()),
+      difference);
+    ("escaped branch calling the parameter",
+      (escaped_branch ~own:true (fun a b -> NTDSL.sub a b) source other ()),
+      difference);
+    ("escaped branch calling the DSL",
+      (escaped_branch ~own:false (fun a b -> NTDSL.sub a b) source other ()),
+      sum);
+    ("escaped call with an embedded number",
+      (escaped_literal (fun a b -> NTDSL.sub a b) source ()),
+      [|1.;(-5.);7.;(-17.)|]);
+    ("pipeline operator before ()",
+      (parameter_pipeline (fun a b -> NTDSL.sub a b) source other ()),
       difference);
     ("name from an open", (name_from_open source other), sum);
     ("name qualified by its module", (name_through_open source other),

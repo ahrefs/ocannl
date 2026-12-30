@@ -112,7 +112,8 @@ files.
 - A name that the definition binds *around* the initializer is refused where the qualifier would prefix it
   (gh-ocannl-3219): `let%op m uniform () x = { w = uniform () } * x` used to ignore the parameter.
   `mark_own_names ~refuse_shadowed` attaches the error (`Ppx_op_late.refuse_shadowed_head`, from
-  `late`) to an applied head as an attribute, and `qualify_ident` returns it instead of the
+  `late`) to the head as an attribute, also to a bare primitive (`{ w = relu }`), which `translate`
+  applies to a label, and `qualify_ident` returns it instead of the
   qualified name. The two steps are needed: only the source tells a name the user wrote from one that
   `translate` generates (`einsum1` for `++`), and only the qualifier tells which heads it prefixes (not
   those in a `match`). `guard_late` runs between them and gives the same error for a name bound too
