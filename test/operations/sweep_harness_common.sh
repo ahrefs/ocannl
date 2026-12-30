@@ -168,13 +168,15 @@ unset OCANNL_TOOL_VERDICT_RECORDS
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ocannl-sweep-test.XXXXXX")
 holder_pid=
 wait_prefix=
+# sweep_harness.sh takes --keep (harness_args); the other two take no options.
+KEEP=0
 cleanup() {
   [ -n "$wait_prefix" ] && touch "$wait_prefix.release"
   if [ -n "$holder_pid" ]; then
     kill "$holder_pid" 2>/dev/null || true
     wait "$holder_pid" 2>/dev/null || true
   fi
-  rm -rf "$tmp"
+  if [ "$KEEP" = 1 ]; then printf 'kept %s\n' "$tmp"; else rm -rf "$tmp"; fi
 }
 trap cleanup EXIT
 

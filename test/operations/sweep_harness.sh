@@ -1,9 +1,24 @@
 #!/usr/bin/env bash
-
 # Integration coverage for tools/sweep.sh's execution-accounting contract. The
 # fake opam keeps the test small; real git/worktree operations exercise the
 # history migration and the reused-worktree path that made cached GPU passes
 # ambiguous in the first place.
+#
+# Run `dune build @test/operations/runtest-sweep_harness`, which runs every group of cases, or
+#   bash test/operations/sweep_harness.sh --only '^cancel$'    # the groups whose name matches
+#   bash test/operations/sweep_harness.sh --list-legs          # the groups there are
+# over the sources as they are; an --only that matches no group is refused (exit 2), and a run of
+# some groups ends with `FILTERED RUN, not a full pass`. --keep leaves the fixture and its logs
+# behind and names where. Options come first. After them, all or none
+# of SWEEP AGGREGATE VERDICT [METAL HIP NVRTC]: VERDICT is a built verdict_skip_probe.exe beside
+# sweep_policy_inventory.sexp, looked for in _build by default, and the last three are the rendered
+# compiler options, which sweep_harness_driver.ml passes and for which texts of the same shape stand
+# in by default.
+#
+# A group is one `if harness_leg` gate (scripts/harness-support.sh), its body left unindented. It
+# may read what precedes the first gate and nothing another group made, so that it passes alone:
+#   tools/harness-legs-alone.sh test/operations/sweep_harness.sh
+#
 # Remote reachability audit: sweep_remote_fixture.sh executes the real emitted
 # commands for prep, locks, PATH/jobs, collection and serial reruns. The name,
 # status, runtime-assertion and collected-window arms of environment_red are
@@ -21,14 +36,165 @@
 # sweep_remote.sh's (gh-ocannl-2994); the three share sweep_harness_common.sh.
 set -Eeuo pipefail
 . "$(dirname "$0")/sweep_harness_common.sh"
-policy_inventory=$(dirname "$0")/sweep_policy_inventory.sexp
+harness_options=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --only) harness_options+=("${@:1:2}"); shift "$(($# > 1 ? 2 : 1))" ;;
+    -*) harness_options+=("$1"); shift ;;
+    *) break ;;
+  esac
+done
+harness_args ${harness_options[@]+"${harness_options[@]}"}
+here=$(cd "$(dirname "$0")" && pwd)
+if [ $# -eq 0 ]; then
+  built=$here
+  [ -e "$built/verdict_skip_probe.exe" ] || built=$here/../../_build/default/test/operations
+  set -- "$here/../../tools/sweep.sh" "$here/../../tools/aggregate-skips.sh" "$built/verdict_skip_probe.exe"
+fi
+if [ $# -eq 3 ]; then
+  set -- "$@" 'stand-in-metal a=1 b=2' 'stand-in-hip a=1' 'stand-in-nvrtc sentinel a=1'
+fi
+[ $# -eq 6 ] ||
+  { echo "${0##*/}: expected SWEEP AGGREGATE VERDICT [METAL HIP NVRTC] after the options, or none of them" >&2; exit 2; }
+policy_inventory=$(dirname "$3")/sweep_policy_inventory.sexp
+for built in "$3" "$policy_inventory"; do
+  [ -e "$built" ] ||
+    { echo "${0##*/}: no $built: run dune build test/operations/${built##*/}" >&2; exit 2; }
+done
 . "$(dirname "$0")/sweep_harness_fixture.sh"
+. "$(cd "$(dirname "$sweep")" && pwd)/box-jobs.sh"
+. "$(cd "$(dirname "$sweep")" && pwd)/kernel-window.sh"
 
 # The sweep checks out linked worktrees under a different HOME from the harness
 # that checks their status. Share the LF policy through the fixture repository.
 git -C "$main" config core.autocrlf false
 git -C "$main" config core.eol lf
+# The fakes' records, there before the first sweep.
+: >"$calls"
+: >"$ssh_calls"
+: >"$wake_lab_calls"
+: >"$fleet_calls"
 
+# What more than one group reads.
+
+# Read the real path by the run record locator, without guessing a stamp.
+manifest_for_record() { printf '%s/runs/%s.json' "$state" "$(basename "$1" -run.tsv)"; }
+manifest_finished() { # record kind
+  perl -MJSON::PP -e '
+    my $path = shift; my $kind = shift; open(my $f, "<", $path) or die $!;
+    local $/; my $v = decode_json(<$f>);
+    die "exit kind" unless $v->{exit_kind} eq $kind;
+    die "planned lanes absent" unless @{$v->{lanes}};
+    for my $l (@{$v->{lanes}}) {
+      die "unfinished lane" unless $l->{state} =~ /^(done|gate)$/;
+      die "empty lane" unless @{$l->{units}};
+      for my $u (@{$l->{units}}) {
+        die "outcome missing" unless defined $u->{outcome};
+        die "unfinished unit" unless $u->{state} =~ /^(done|skipped)$/;
+      }
+    }
+  ' "$(manifest_for_record "$1")" "$2"
+}
+
+# A red whose diff header proves which golden failed.
+state_failure='File "test/dune", lines 1-4, characters 0-0:
+1 | (rule
+2 |  (alias runtest-state-probe)
+......
+FAILED: fixture state failure.
+diff --git a/_build/default/test/unit.cc_expected.ml b/_build/default/test/unit.actual'
+
+# What two completed units with cc_unit_log and metal_unit_log aggregate to.
+coverage_findings='  result: POTENTIAL -- 1 claim(s) skipped on every completed backend; absent backends remain unknown
+  POTENTIAL: skipped on every completed backend: fixture.exe: common unevaluated claim'
+
+streak_ref() {
+  local parent
+  parent=$(git -C "$main" rev-parse origin/master)
+  git -C "$main" commit-tree "${parent}^{tree}" -p "$parent" -m "sweep fixture $1"
+}
+
+# Every check says what it saw and RETURNS rather than failing in place: errtrace would fire the
+# trap on a bare predicate in here, but it names the predicate (and, on macOS's bash 3.2, only the
+# function's first line), not which run it was checking; a nonzero return is caught at the call
+# site, which names the run.
+dest_refused() { # rc output target -- asserts the startup-refusal shape for that run
+  if [ "$1" -ne 2 ]; then
+    printf 'sweep_harness: %s exited %s, not the startup refusal 2:\n%s\n' "$3" "$1" "$2" >&2
+    return 1
+  fi
+  if [ -s "$ssh_calls" ]; then
+    printf 'sweep_harness: %s contacted ssh before refusing:\n' "$3" >&2
+    cat "$ssh_calls" >&2
+    return 1
+  fi
+  absent "$3" "$state/history.tsv" || return 1
+  absent '^run: ' <<<"$2" || return 1
+  absent '^lanes:' <<<"$2" || return 1
+}
+
+# A runtime-refusal red: a stanza refused at hip_init and four more red sites (`serial-rerun`).
+environment_failure='File "test/dune", line 2, characters 7-28:
+2 |  (alias runtest-serial-probe)
+Fatal error: exception hip_init:
+HIP_ERROR_INVALID_DEVICE
+File "test/dune", lines 5-8, characters 0-0:
+5 | (rule
+6 |  (alias runtest-pre-diff-probe)
+......
+Command got signal SEGV.
+File "test/dune", lines 9-12, characters 0-0:
+9 | (tests
+10 |  (names "serial-alpha"
+11 |   serial-beta))
+12 |  (libraries fixture))
+File "test/inline_expect.ml", line 1, characters 0-0:
+Error: inline expectation differs
+diff --git a/test/inline_expect.ml b/_build/default/test/inline_expect.ml.corrected'
+
+# The same with two inline sites and no stanza.
+two_inline_failure='Fatal error: exception hip_init:
+HIP_ERROR_INVALID_DEVICE
+File "test/inline_one.ml", line 1, characters 0-0:
+Error: first inline expectation differs
+diff --git a/test/inline_one.ml b/_build/default/test/inline_one.ml.corrected
+File "test/inline_two.ml", line 1, characters 0-0:
+Error: second inline expectation differs
+diff --git a/test/inline_two.ml b/_build/default/test/inline_two.ml.corrected'
+
+# ROCr's abort after a refused SDMA queue, as one log line (ENVIRONMENT_ASSERTIONS in environment-refusals.sh).
+native_abort_fixture='schedule_conv_gemm.exe: ./runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp:2003: virtual void rocr::AMD::GpuAgent::ReleaseQueueMainScratch(rocr::AMD::ScratchInfo&): Assertion `scratch.main_queue_base'"'"' failed.'
+
+# Whether a `$0`-renamed process reads back as `dune` in ps, as the per-test cap's watcher needs.
+hang_probe=$(perl -e '$0 = "dune"; print qx{ps -o comm= -p $$}' 2>/dev/null)
+hang_unread='ps does not read a renamed process as dune here'
+hang_pid=$tmp/hung-test.pid
+probe_calls=$tmp/probe.calls
+
+# The lab's endpoint map: two rows as they are, and a map whose rog row spells its boots anew.
+lab_map_row_minix='minix minix-amd-linux minix-amd-win minix-amd-wsl minix-lan'
+lab_map_row_tuf='tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl'
+lab_map_renamed=$(printf '%s\n' 'rog rog-rtx-linux rog-rtx-win rog-rtx-wsl rog-lan' \
+  "$lab_map_row_minix" "$lab_map_row_tuf")
+
+# Kernel log lines of a WSL boot, as the two boxes recorded them (`dxg-window`).
+dxg_benign='Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_is_feature_enabled: Ioctl failed: -22
+Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -22
+Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -2
+Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -11
+Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -1'
+dxg_burst='Sep 15 09:05:00 box kernel: misc dxg: dxgk: dxgvmb_send_sync_msg: vmbus_sendpacket failed: fffffff5
+Sep 15 09:05:00 box kernel: misc dxg: dxgk: create_existing_sysmem: failed set existing pages: fffffff5
+Sep 15 09:05:00 box kernel: misc dxg: dxgk: dxgkio_create_allocation: Ioctl failed: -11'
+
+# And of a native one with no refusal (`native-window`).
+native_quiet='Sep 23 10:54:54 minix-amd-linux kernel: nvme nvme0: 16/0/0 default/read/poll queues
+Sep 23 10:54:54 minix-amd-linux kernel: amdgpu 0000:c5:00.0: ring sdma0 uses VM inv eng 12 on hub 0
+Sep 23 21:23:55 minix-amd-linux kernel: workqueue: inode_switch_wbs_work_fn hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND
+Sep 22 22:48:59 rog-nv-linux kernel: r8169 0000:82:00.0 eth0: RTL8125B, 48:21:0b:7c:5a:14, XID 641, IRQ 188
+Sep 22 17:28:01 rog-nv-linux kernel: NVRM: VM: invalid mmap context'
+
+if harness_leg 'manifest-writer'; then
 # Writer contract in isolation, using the actual function body. This fixture reads
 # only the published JSON and holds its stable lock; it does not infer progress
 # from logs or inspect staging files. Open-reader control rejects in-place writes,
@@ -125,27 +291,9 @@ manifest_writer_contract() (
   [ "$(awk -F '\t' '$1 == "run" {print $8}' "$RUN_RECORD")" = complete ]
 )
 manifest_writer_contract
-if [ "${SWEEP_MANIFEST_WRITER_ONLY:-0}" = 1 ]; then exit 0; fi
+fi
 
-# Read the real path by the run record locator, without guessing a stamp.
-manifest_for_record() { printf '%s/runs/%s.json' "$state" "$(basename "$1" -run.tsv)"; }
-manifest_finished() { # record kind
-  perl -MJSON::PP -e '
-    my $path = shift; my $kind = shift; open(my $f, "<", $path) or die $!;
-    local $/; my $v = decode_json(<$f>);
-    die "exit kind" unless $v->{exit_kind} eq $kind;
-    die "planned lanes absent" unless @{$v->{lanes}};
-    for my $l (@{$v->{lanes}}) {
-      die "unfinished lane" unless $l->{state} =~ /^(done|gate)$/;
-      die "empty lane" unless @{$l->{units}};
-      for my $u (@{$l->{units}}) {
-        die "outcome missing" unless defined $u->{outcome};
-        die "unfinished unit" unless $u->{state} =~ /^(done|skipped)$/;
-      }
-    }
-  ' "$(manifest_for_record "$1")" "$2"
-}
-
+if harness_leg 'execution'; then
 incremental=$(run_sweep)
 forced=$(run_sweep --force)
 slow_forced=$(run_sweep --slow --force)
@@ -179,7 +327,14 @@ explicit_unit_cap=$(SWEEP_TEST_UNIT_CAP=17 run_sweep --slow)
 lifted_unit_cap=$(SWEEP_TEST_UNIT_CAP=0 run_sweep)
 grep -qF 'unit cap: 17s (0 disables)' <<<"$explicit_unit_cap"
 grep -qF 'unit cap: 0s (0 disables)' <<<"$lifted_unit_cap"
+# A single-backend forced run cannot aggregate, and its summary says so through
+# the same channel rather than staying silent about the report it wrote.
+grep -q '^  result: NOT AGGREGATED$' <<<"$forced"
+# The swept ref has no benchmarks/check-box.sh, and the lane says so (`box-check` has the others).
+grep -q '^  m4-max: box check: not at ' <<<"$incremental"
+fi
 
+if harness_leg 'unit-variants'; then
 # gh-ocannl-1778: the cc-outlined unit is the cc suite with outlining forced -- backend cc, the two
 # outlining keys set, @runtest alone (no @train, and no @slow even under --slow) -- recorded under
 # its own name. The plain cc unit, run the same way, is the negative control: neither key reaches
@@ -280,7 +435,9 @@ for wt_case in cc:sweep cc-oracle-widen:sweep cc-outlined:sweep-cc-outlined \
     false
   fi
 done
+fi
 
+if harness_leg 'unit-state'; then
 # Per-unit state distinguishes a standing red from two transitions that need an
 # operator's attention: red after green, and red after the failing golden was
 # edited. It also compares against the previous FAILURE across an intervening
@@ -288,12 +445,6 @@ done
 # hidden by yesterday's verdict. Every absent assertion is a negative control:
 # a sweep that shouts on the standing-red cases defeats the signal this state
 # exists to add.
-state_failure='File "test/dune", lines 1-4, characters 0-0:
-1 | (rule
-2 |  (alias runtest-state-probe)
-......
-FAILED: fixture state failure.
-diff --git a/_build/default/test/unit.cc_expected.ml b/_build/default/test/unit.actual'
 state_first=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$state_failure \
   run_sweep_args --target state-probe)
 absent 'REGRESSION OR FIX DID NOT TAKE' <<<"$state_first"
@@ -407,7 +558,9 @@ unit_state=$(grep -l "$(printf '^last_verdict\tfail$')" \
 [ -f "$unit_state" ]
 grep -q '^last_verdict.fail$' "$unit_state"
 grep -q "^golden.$fix_sha.test/unit.cc_expected.ml$" "$unit_state"
+fi
 
+if harness_leg 'bisect'; then
 # A red after a green at an EARLIER commit prints the ready bisect (gh-ocannl-1375): the green's
 # commit, this one, and the failing stanzas -- an explicit rule's dune-file site, and a `(test)`
 # stanza's golden diff, which names only its `.expected` and maps through its `.exe.output`
@@ -546,7 +699,9 @@ grep -qxF "$(fresh_new @test/fresh/runtest-fresh_probe)" <<<"$mixed_red"
 grep -qxF "$(fresh_new 'test/fresh/fresh_inline.ml (inline)')" <<<"$mixed_red"
 grep -qxF "  m4-max/cc: bisect on m4-max: OCANNL_BACKEND=cc tools/test-run.sh bisect $fresh_good $fresh_bad @test/runtest-state-probe @test/fresh/runtest @test/fresh/runtest-old_inline" \
   <<<"$mixed_red"
+fi
 
+if harness_leg 'coverage'; then
 # Two complete forced units expose only the INTERSECTION of their skip sets.
 # The three absent backends keep this a potential finding rather than a failure:
 # one of them may have evaluated the common claim. A per-backend-only marker
@@ -590,10 +745,7 @@ grep -q '^environment result: NOT AGGREGATED$' "$coverage_report"
 # stays the one line the path is extracted from -- which the extraction above
 # already proved. Per-backend-only and environment-gated claims must not reach
 # the summary either, for the same reason they stay out of the report.
-grep -q '^  result: POTENTIAL -- 1 claim(s) skipped on every completed backend; absent backends remain unknown$' \
-  <<<"$coverage"
-grep -q '^  POTENTIAL: skipped on every completed backend: fixture.exe: common unevaluated claim$' \
-  <<<"$coverage"
+[ "$(grep -E '^  (result|FAIL|POTENTIAL): ' <<<"$coverage")" = "$coverage_findings" ]
 absent 'cc-only unevaluated claim' <<<"$coverage"
 absent 'metal-only unevaluated claim' <<<"$coverage"
 absent 'environment-gated claim' <<<"$coverage"
@@ -612,13 +764,7 @@ absent 'independently-covered claim' <<<"$coverage"
 # a leak then appears in both units' logs and grows the intersection, so what is
 # pinned is that the nested sweep answers only the backends the SWEEP selected,
 # not merely that these two particular ones survive.
-#
-# The aggregation is compared rather than restated: the clean run's findings are
-# already pinned to their exact text above, and their extraction is an errexit
-# assignment that fails loudly on no match -- so an empty pair cannot agree
-# vacuously, which is the failure mode a comparison invites.
 leaked=$'SKIPPED on fixture (vacuous): leaked-ambient claim\nOCANNL_TOOL_VERDICT_SKIP\tbackend\tfixture.exe\tleaked-ambient claim'
-coverage_findings=$(grep -E '^  (result|FAIL|POTENTIAL): ' <<<"$coverage")
 hostile=$(OCANNL_BACKEND=multidev_cc \
   SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log \
@@ -626,10 +772,6 @@ hostile=$(OCANNL_BACKEND=multidev_cc \
   run_sweep_args --force --only cc --only metal)
 [ "$(grep -E '^  (result|FAIL|POTENTIAL): ' <<<"$hostile")" = "$coverage_findings" ]
 
-
-# A single-backend forced run cannot aggregate, and its summary says so through
-# the same channel rather than staying silent about the report it wrote.
-grep -q '^  result: NOT AGGREGATED$' <<<"$forced"
 
 # Hatched claims' bypass rates (gh-ocannl-996). A claim that executed and took
 # its run-time hatch prints the row a check prints; its BYPASS and CHECKED
@@ -690,7 +832,9 @@ grep -q "^bypass rates: not aggregated (no unit's verdict records were staged)$"
 absent 'evidence unavailable' <<<"$bypass_cached"
 # A scoped run stages no unit's records, and says so rather than staying silent.
 grep -q '^bypass rates: not aggregated (requires no --target)$' <<<"$(run_sweep_args --target bypass-probe)"
+fi
 
+if harness_leg 'streaks'; then
 # End-to-end sweep.sh integration in an isolated state directory:
 # 1) Nights 1 & 2 stay CLEAR under default N = 3; Night 3 alerts on both 100%-bypass
 #    unit and UNVERIFIED claim while sweep.sh still exits 0, and publishes .tsv
@@ -715,11 +859,6 @@ run_streak_sweep() {
   rc=$?
   state=$saved_state
   return "$rc"
-}
-streak_ref() {
-  local parent
-  parent=$(git -C "$main" rev-parse origin/master)
-  git -C "$main" commit-tree "${parent}^{tree}" -p "$parent" -m "sweep fixture $1"
 }
 streak_r1=$(SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log$'\n'$hatch_bypass$'\n'$hatch_checked \
   SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log$'\n'$hatch_bypass$'\n'$hatch_bypassed_too \
@@ -880,7 +1019,9 @@ sweep=$saved_sweep_for_streaks
 grep -q '^sweep: streak checker is not executable: ' <<<"$streak_missing_out"
 streak_missing_record=$(sed -n 's/^run:  *//p' <<<"$streak_missing_out")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$streak_missing_record")" = post-run-failed ]
+fi
 
+if harness_leg 'migration'; then
 # Hold one run after it owns the worktree lock, then replace its history with
 # the old schema. A competing launch must refuse at the lock without migrating
 # that file; this deterministically pins migration behind serialization.
@@ -903,7 +1044,9 @@ set -e
 touch "$wait_prefix.release"
 wait "$holder_pid"
 holder_pid=
+fi
 
+if harness_leg 'rtc-context'; then
 # A red GPU unit must carry its RTC context (gh-ocannl-784): the flags the
 # kernels were compiled under and which toolkit did it, beside the failure rather
 # than nowhere. `metal` is the case this can pin without hardware and without a
@@ -1019,15 +1162,15 @@ grep -q 'm4-max/metal: incremental-pass' "$tmp/metal_pass.out"
 metal_pass_log=$(awk -F '\t' '$3 == "metal" { print $9 }' "$state/history.tsv" | tail -1)
 [ -f "$metal_pass_log" ]
 absent 'rtc-context' "$metal_pass_log"
+fi
 
+if harness_leg 'test-cap'; then
 # The per-test cap (gh-ocannl-1211), the watcher tools/test-run.sh runs, beside a GPU unit's
 # suite leg: a test past it ends the unit as `timeout` naming the test, and the test does not
 # survive the unit. A CPU unit, and a GPU unit with the cap lifted, wait the test out. Skipped
 # where a `$0`-renamed process does not read back as `dune` in ps.
-hang_probe=$(perl -e '$0 = "dune"; print qx{ps -o comm= -p $$}' 2>/dev/null)
 case $hang_probe in
   *dune*)
-    hang_pid=$tmp/hung-test.pid
     rm -f "$hang_pid"
     hung=$(SWEEP_TEST_OPAM_HANG=60 SWEEP_TEST_OPAM_HANG_PID=$hang_pid SWEEP_TEST_TEST_CAP=2 \
       run_sweep_backend metal 2>&1)
@@ -1045,15 +1188,16 @@ case $hang_probe in
       absent 'per-test cap' <<<"$hang_waited"
     done
     ;;
-  *) printf 'sweep harness: per-test cap legs skipped: ps does not read a renamed process as dune here\n' >&2 ;;
+  *) skip 'the per-test cap on a unit' "$hang_unread" ;;
 esac
+fi
 
+if harness_leg 'device-probe'; then
 # The device probe (gh-ocannl-1252), through the stand-in: a GPU unit asks its backend once, from
 # the worktree's test/config, before any dune leg that runs a test; a query that does not answer
 # ends the unit as `error` named DEVICE UNHEALTHY, with no suite started and the query killed, in
 # a minute rather than at the first test's per-test cap. One that answers is in the log and the
 # unit runs; a CPU unit asks nothing.
-probe_calls=$tmp/probe.calls
 : >"$probe_calls"
 calls_before=$(awk 'END { print NR }' "$calls")
 unhealthy=$(SWEEP_TEST_DEVICE_PROBE=$fake_bin/fake-device-probe SWEEP_TEST_DEVICE_PROBE_CAP=1 \
@@ -1080,7 +1224,7 @@ if [ -s "$probe_calls.pid" ]; then
     exit 1
   fi
 else
-  printf 'sweep_harness: the wedged query was killed before its stand-in ran (a loaded box)\n' >&2
+  skip 'the wedged query is killed' 'it was killed before its stand-in ran (a loaded box)'
 fi
 rm -f "$probe_calls.pid"
 # The same refusal when the query is killed before its first line, as a loaded box can make it
@@ -1111,7 +1255,9 @@ cpu_unprobed=$(SWEEP_TEST_DEVICE_PROBE=$fake_bin/fake-device-probe SWEEP_TEST_PR
   run_sweep_backend cc 2>&1)
 grep -q 'm4-max/cc: incremental-pass' <<<"$cpu_unprobed"
 [ ! -s "$probe_calls" ]
+fi
 
+if harness_leg 'fingerprint'; then
 # Both of dune's location spellings must reach the fingerprint, and a dune
 # location must reduce to the stanza it names. `lines N-M` is what a stanza
 # whose action exited non-zero produces -- how every explicit-rule test in this
@@ -1195,7 +1341,9 @@ blank_fail_fp=$(awk -F '\t' '$3 == "cc" { print $9 }' "$state/history.tsv" | tai
 blank_fail_fp=${blank_fail_fp%.log}.fingerprint
 [ -s "$blank_fail_fp" ]
 grep -q '^(no fingerprintable diagnostics -- read the log)$' "$blank_fail_fp"
+fi
 
+if harness_leg 'selection'; then
 # The launcher must bind the physical local host to its stable fleet ID. With
 # that identity absent the sweep refuses before it can write a mislabeled row;
 # a hard-coded m4-max local unit would make this control pass incorrectly.
@@ -1237,6 +1385,7 @@ grep -q "^sweep: unknown backend 'cudaa'; known: cc metal cuda hip multidev_cc" 
 # leg's status is dropped on purpose (test_cmd says why), so the verdict must
 # still come from the capped call, and the cap must not reach the uncapped
 # units: the run before this one recorded no `@check` and no `-j`.
+run_sweep >/dev/null
 capped=$(SWEEP_TEST_JOBS=2 run_sweep --force)
 grep -q 'm4-max/cc: pass .*execution=forced' <<<"$capped"
 [ "$(tail -3 "$calls" | sed -n '1p')" = 'exec -- dune clean' ]
@@ -1263,7 +1412,9 @@ grep -q 'rog-nv/cuda: skip (unreachable)' <<<"$remote_opt_in"
 grep -q 'rog-nv-linux' "$ssh_calls"
 absent 'minix-amd' "$ssh_calls"
 absent -- '-wsl' "$ssh_calls"
+fi
 
+if harness_leg 'destinations'; then
 # The GPU destinations follow the site's boot kind (gh-ocannl-1030). rog and minix are dual-boot,
 # only the booted system answers, and the sweep once hard-coded the `-wsl` aliases -- so from the
 # first native-Ubuntu boot every GPU unit and multidev_cc recorded `skip (unreachable)`, the same
@@ -1311,24 +1462,6 @@ grep -q '^ocannl sweep ' "$tmp/lab-locks/minix.lock"
 # An unreadable kind refuses the RUN at startup -- exit 2, nothing contacted, no history row and
 # no run record -- rather than guessing an alias and filing the guess's failure as a sleeping box.
 # The refusal says which table, which box, and what to set instead.
-# Every check says what it saw and RETURNS rather than failing in place: errtrace would fire the
-# trap on a bare predicate in here, but it names the predicate (and, on macOS's bash 3.2, only the
-# function's first line), not which run it was checking; a nonzero return is caught at the call
-# site, which names the run.
-dest_refused() { # rc output target -- asserts the startup-refusal shape for that run
-  if [ "$1" -ne 2 ]; then
-    printf 'sweep_harness: %s exited %s, not the startup refusal 2:\n%s\n' "$3" "$1" "$2" >&2
-    return 1
-  fi
-  if [ -s "$ssh_calls" ]; then
-    printf 'sweep_harness: %s contacted ssh before refusing:\n' "$3" >&2
-    cat "$ssh_calls" >&2
-    return 1
-  fi
-  absent "$3" "$state/history.tsv" || return 1
-  absent '^run: ' <<<"$2" || return 1
-  absent '^lanes:' <<<"$2" || return 1
-}
 : >"$ssh_calls"
 set +e
 dest_missing=$(SWEEP_TEST_HOSTS=$tmp/no-such-hosts.sh \
@@ -1418,7 +1551,9 @@ for dest_bad in minix-amd-linux rog-nv-win rog-lan -oProxyCommand=true alice@rog
   grep -qF "sweep: OCANNL_TOOL_SWEEP_DEST_ROG='$dest_bad' is not the -linux or -wsl alias on rog's row (rog-nv-linux rog-nv-win rog-nv-wsl rog-lan)" \
     <<<"$dest_bad_override"
 done
+fi
 
+if harness_leg 'serial-rerun'; then
 # An environment-red unit -- a red whose log carries a runtime-refusal signature
 # from environment-refusals.sh's ENVIRONMENT_REFUSALS table -- reruns its failing stanzas one at
 # a time at `-j 1` and records which stayed red (gh-ocannl-945). The fixture is
@@ -1432,25 +1567,6 @@ done
 # unit with this log is the opposing control further down); the remote ones
 # would reach for ssh. A red metal unit also collects its RTC context first,
 # which is one more dune call between the suite and the rerun.
-# ROCr's abort after a refused SDMA queue, as one log line (ENVIRONMENT_ASSERTIONS in environment-refusals.sh).
-native_abort_fixture='schedule_conv_gemm.exe: ./runtime/hsa-runtime/core/runtime/amd_gpu_agent.cpp:2003: virtual void rocr::AMD::GpuAgent::ReleaseQueueMainScratch(rocr::AMD::ScratchInfo&): Assertion `scratch.main_queue_base'"'"' failed.'
-environment_failure='File "test/dune", line 2, characters 7-28:
-2 |  (alias runtest-serial-probe)
-Fatal error: exception hip_init:
-HIP_ERROR_INVALID_DEVICE
-File "test/dune", lines 5-8, characters 0-0:
-5 | (rule
-6 |  (alias runtest-pre-diff-probe)
-......
-Command got signal SEGV.
-File "test/dune", lines 9-12, characters 0-0:
-9 | (tests
-10 |  (names "serial-alpha"
-11 |   serial-beta))
-12 |  (libraries fixture))
-File "test/inline_expect.ml", line 1, characters 0-0:
-Error: inline expectation differs
-diff --git a/test/inline_expect.ml b/_build/default/test/inline_expect.ml.corrected'
 serial_red=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$environment_failure \
   SWEEP_TEST_OPAM_SERIAL_RED='@test/runtest-serial-probe' \
   SWEEP_TEST_OPAM_OUT_SERIAL='File "test/dune", line 2, characters 7-28:
@@ -1497,14 +1613,6 @@ absent 'still red' "${serial_clean_log%.log}.fingerprint"
 # Two inline sites are still a bounded fallback. They share one directory, so
 # the directory alias runs once; the site count is the cap, not the number of
 # distinct aliases it happens to produce.
-two_inline_failure='Fatal error: exception hip_init:
-HIP_ERROR_INVALID_DEVICE
-File "test/inline_one.ml", line 1, characters 0-0:
-Error: first inline expectation differs
-diff --git a/test/inline_one.ml b/_build/default/test/inline_one.ml.corrected
-File "test/inline_two.ml", line 1, characters 0-0:
-Error: second inline expectation differs
-diff --git a/test/inline_two.ml b/_build/default/test/inline_two.ml.corrected'
 serial_two_inline=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$two_inline_failure \
   run_sweep_backend metal --target two-inline-probe)
 [ "$(tail -3 "$calls" | sed -n '1p')" = 'exec -- dune runtest two-inline-probe' ]
@@ -1560,6 +1668,33 @@ golden_log=$(awk -F '\t' '$3 == "metal" { print $9 }' "$state/history.tsv" | tai
 grep -q '^serial rerun: all clean$' "$golden_log"
 absent '^serial rerun: unmapped:' "$golden_log"
 
+# A CPU unit's log buys no rerun, whatever refusal names it carries (gh-ocannl-1039): the names are
+# device evidence, a cc unit meets no device, and its log is whatever its tests printed -- this
+# harness prints exactly these fixtures when it fails inside a sweep's cc unit. Red, reported, and
+# never rerun; the metal unit above, with the same log, is the opposing case.
+: >"$calls"
+cpu_rerun=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$environment_failure
+$native_abort_fixture
+Fatal error: exception cu_launch_kernel:
+CUDA_ERROR_OUT_OF_MEMORY" run_sweep_backend cc --target serial-probe 2>&1)
+grep -q '^  m4-max/cc: fail ' <<<"$cpu_rerun"
+absent 'environment-red' <<<"$cpu_rerun"
+absent 'serial rerun' <<<"$cpu_rerun"
+[ "$(cat "$calls")" = 'exec -- dune runtest serial-probe' ]
+
+# Negative control: a GPU red whose failures are the tests' own gets no second run.
+: >"$calls"
+serial_control=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$state_failure \
+  run_sweep_backend metal --target serial-probe)
+grep -q 'm4-max/metal: fail ' <<<"$serial_control"
+[ "$(sed -n 1p "$calls")" = 'exec -- dune runtest serial-probe' ]
+absent -- '-j 1' "$calls"
+absent 'serial rerun' <<<"$serial_control"
+serial_control_log=$(awk -F '\t' '$3 == "metal" { print $9 }' "$state/history.tsv" | tail -1)
+absent 'serial rerun' "${serial_control_log%.log}.fingerprint"
+fi
+
+if harness_leg 'rerun-evidence'; then
 # A red unit whose every failure the serial rerun cleared is skip evidence like
 # a pass: its failing stanzas ran again into the same log. The 2026-09-27 sweep
 # dropped minix/hip that way -- red only from a ROCr scratch assertion at
@@ -1706,7 +1841,9 @@ grep -q 'm4-max/metal: serial rerun: suite completion red (exit 1)$' <<<"$comple
 completion_red_report=$(sed -n 's/^skip coverage: .* -- //p' <<<"$completion_red" | tail -1)
 [ -f "$completion_red_report" ]
 grep -q '^completed backends: <none>$' "$completion_red_report"
+fi
 
+if harness_leg 'rerun-device'; then
 # The serial rerun of an environment-red GPU unit starts with the probe too: one the unit's probe
 # answered and the rerun's did not leaves every stanza unjudged and none started, said in the
 # summary.
@@ -1733,13 +1870,13 @@ if [ -s "$probe_calls.pid" ]; then
     exit 1
   fi
 else
-  printf 'sweep_harness: the serial rerun'\''s wedged query was killed before its stand-in ran (a loaded box)\n' >&2
+  skip "the serial rerun's wedged query is killed" 'it was killed before its stand-in ran (a loaded box)'
 fi
 
 # The per-test cap on the serial rerun and the completion pass (gh-ocannl-1252): a GPU unit's
 # rerun stanza that hangs is killed at the cap, which ends the rerun -- the stanzas it did not
 # reach unjudged, the hung test named in the summary -- long before the unit's CAP. The completion
-# pass is capped the same way. (A CPU unit is never rerun from its log: the control below.)
+# pass is capped the same way. (A CPU unit is never rerun from its log: `serial-rerun`.)
 case $hang_probe in
   *dune*)
     rm -f "$hang_pid"
@@ -1763,179 +1900,11 @@ case $hang_probe in
       <<<"$completion_hung"
     if hung_test_survives "$hang_pid" 'completion pass'; then exit 1; fi
     ;;
+  *) skip 'the per-test cap on the serial rerun and the completion pass' "$hang_unread" ;;
 esac
-
-# A CPU unit's log buys no rerun, whatever refusal names it carries (gh-ocannl-1039): the names are
-# device evidence, a cc unit meets no device, and its log is whatever its tests printed -- this
-# harness prints exactly these fixtures when it fails inside a sweep's cc unit. Red, reported, and
-# never rerun; the metal unit above, with the same log, is the opposing case.
-: >"$calls"
-cpu_rerun=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$environment_failure
-$native_abort_fixture
-Fatal error: exception cu_launch_kernel:
-CUDA_ERROR_OUT_OF_MEMORY" run_sweep_backend cc --target serial-probe 2>&1)
-grep -q '^  m4-max/cc: fail ' <<<"$cpu_rerun"
-absent 'environment-red' <<<"$cpu_rerun"
-absent 'serial rerun' <<<"$cpu_rerun"
-[ "$(cat "$calls")" = 'exec -- dune runtest serial-probe' ]
-
-# The dxg window filter (gh-ocannl-979), driven directly: tools/kernel-window.sh is
-# sourced by the sweep and by this harness for exactly that reason (after
-# tools/box-jobs.sh, whose transport names pick a unit's window kind). The input is
-# the 2026-09-15 evidence as the two boxes recorded it -- minix's benign boot
-# lines at four different errnos, and one real lost message, which the bridge
-# reports as a TRIPLE.
-. "$(cd "$(dirname "$sweep")" && pwd)/box-jobs.sh"
-. "$(cd "$(dirname "$sweep")" && pwd)/kernel-window.sh"
-dxg_benign='Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_is_feature_enabled: Ioctl failed: -22
-Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -22
-Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -2
-Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -11
-Sep 15 09:00:01 box kernel: misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -1'
-dxg_burst='Sep 15 09:05:00 box kernel: misc dxg: dxgk: dxgvmb_send_sync_msg: vmbus_sendpacket failed: fffffff5
-Sep 15 09:05:00 box kernel: misc dxg: dxgk: create_existing_sysmem: failed set existing pages: fffffff5
-Sep 15 09:05:00 box kernel: misc dxg: dxgk: dxgkio_create_allocation: Ioctl failed: -11'
-dxg_unrelated='Sep 15 09:05:01 box kernel: hv_balloon: Max. dynamic memory size: 32 GB'
-
-# Benign-only, at every errno the boxes have shown: nothing kept, no burst. An
-# errno-keyed filter would have kept four of these five.
-dxg_clean=$(printf '%s\n%s\n' "$dxg_benign" "$dxg_unrelated" |
-  dxg_window_summary 20260915T090000Z 20260915T091000Z)
-grep -q '^=== dxg window 20260915T090000Z..20260915T091000Z (utc) ===$' <<<"$dxg_clean"
-grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_clean"
-absent 'dxgkio_query_adapter_info' <<<"$dxg_clean"
-absent 'dxgkio_is_feature_enabled' <<<"$dxg_clean"
-absent 'hv_balloon' <<<"$dxg_clean"
-
-# One lost message reported as three lines counts ONCE: keying on the fffffff5
-# status instead would count the vmbus line and the sysmem line as two bursts.
-# All three lines are kept and shown -- a new signature is what this exists to
-# surface -- but only the vmbus one is counted.
-dxg_red=$(printf '%s\n%s\n%s\n' "$dxg_benign" "$dxg_burst" "$dxg_unrelated" |
-  dxg_window_summary 20260915T090000Z 20260915T091000Z)
-grep -q '^=== dxg window: 1 vmbus_sendpacket failures ===$' <<<"$dxg_red"
-[ "$(grep 'misc dxg' <<<"$dxg_red" | grep -cv '^dxg signature: ')" -eq 3 ]
-grep -q 'create_existing_sysmem: failed set existing pages: fffffff5' <<<"$dxg_red"
-absent 'dxgkio_query_adapter_info' <<<"$dxg_red"
-# and the block carries the distinct signatures, which is what a fingerprint reads
-[ "$(grep -c '^dxg signature: ' <<<"$dxg_red")" -eq 3 ]
-
-# Two lost messages are two bursts, and an empty window is zero rather than one
-# (the `grep -c` of an empty line).
-[ "$(printf '%s\n%s\n' "$dxg_burst" "$dxg_burst" |
-  dxg_window_summary A B | sed -n 's/^=== dxg window: \([0-9]*\) .*/\1/p')" = 2 ]
-[ "$(printf '' | dxg_window_summary A B |
-  sed -n 's/^=== dxg window: \([0-9]*\) .*/\1/p')" = 0 ]
-
-# And the count the rest of the sweep reads back out of a unit's log is the one
-# the filter wrote: the block goes into a log, `window_count` takes it out.
-# Evidence is read from the collector's SIDECAR beside a unit's log, never from
-# the log: a log holds whatever the unit's tests printed.
-printf '%s\n' "$dxg_red" >"$(window_sidecar "$tmp/dxg-probe.log")"
-[ "$(window_count "$tmp/dxg-probe.log")" = 1 ]
-[ -z "$(window_count "$tmp/absent.log")" ]
-# A block sitting in the LOG is not evidence -- that is the whole point of the
-# sidecar -- so it neither counts nor makes the unit red.
-printf '%s\n' "$dxg_red" >"$tmp/log-only.log"
-[ -z "$(window_count "$tmp/log-only.log")" ]
-if window_red "$tmp/log-only.log"; then
-  printf 'sweep_harness: a dxg block in a unit log was read as evidence\n' >&2
-  exit 1
 fi
 
-# A guest REPLACED during the window (2026-09-16). The journal query spans boots on purpose, so a
-# window covering a VM death collects both -- and a new VM that came up clean contributes no dxg
-# lines at all, which is how both GPU units of sweep 20260916T074913Z recorded `0
-# vmbus_sendpacket failures` over machines that had ceased to exist under them. That clean reading
-# was then cited as evidence against the VM having been the problem. The replacement has to take
-# the verdict, because the verdict is what every other reader keys on.
-dxg_replaced=$(printf '%s\n%s\n' "$dxg_benign" "$dxg_unrelated" |
-  dxg_window_summary 20260915T090000Z 20260915T091000Z replaced)
-grep -q '^=== dxg window: vm-replaced vmbus_sendpacket failures ===$' <<<"$dxg_replaced"
-grep -q 'the guest was REPLACED during this window' <<<"$dxg_replaced"
-# ...and a window that WOULD have read as a clean zero is exactly the case that must not.
-absent '=== dxg window: 0 vmbus_sendpacket failures ===' <<<"$dxg_replaced"
-# The lines and the count above it are still there to read: the replacement adds a finding, it does
-# not throw the window away.
-dxg_replaced_red=$(printf '%s\n%s\n' "$dxg_benign" "$dxg_burst" |
-  dxg_window_summary 20260915T090000Z 20260915T091000Z replaced)
-grep -q 'vmbus_sendpacket failed: fffffff5' <<<"$dxg_replaced_red"
-
-# A replaced guest is environment-red: the machine the unit ran on is gone, so whatever the unit
-# reported is not a judgement about the code, which is what the serial rerun exists to establish.
-printf '%s\n' "$dxg_replaced" >"$(window_sidecar "$tmp/dxg-replaced.log")"
-[ "$(window_count "$tmp/dxg-replaced.log")" = vm-replaced ]
-window_red "$tmp/dxg-replaced.log"
-# ...and it is a stable fingerprint line, so a unit red for it twice does not read as `fingerprint
-# moved` while a unit that starts or stops losing its guest does.
-window_fingerprint_lines "$tmp/dxg-replaced.log" | grep -q '^dxg window: guest replaced mid-window$'
-
-# A failed collection over a guest KNOWN to have been replaced keeps the replacement verdict. The
-# two coincide often -- a VM that has just been destroyed and recreated is exactly the one whose
-# journal query fails -- so letting `unavailable` win would drop the stronger evidence in the case
-# it was collected for.
-dxg_lost=$(window_unavailable dxg 20260915T090000Z 20260915T091000Z "kernel log unreadable" replaced)
-grep -q '^=== dxg window: vm-replaced vmbus_sendpacket failures ===$' <<<"$dxg_lost"
-grep -q 'the guest was REPLACED during this window' <<<"$dxg_lost"
-# ...while a failed collection that establishes nothing about the guest still says so.
-dxg_lost_plain=$(window_unavailable dxg 20260915T090000Z 20260915T091000Z "kernel log unreadable")
-grep -q "^=== dxg window: $WINDOW_UNAVAILABLE vmbus_sendpacket failures ===\$" <<<"$dxg_lost_plain"
-absent 'REPLACED' <<<"$dxg_lost_plain"
-# ...and so does one whose guest was known to have SURVIVED: `unavailable` is the right verdict
-# there, and only `replaced` may override it.
-dxg_lost_same=$(window_unavailable dxg A B "kernel log unreadable" same)
-grep -q "^=== dxg window: $WINDOW_UNAVAILABLE vmbus_sendpacket failures ===\$" <<<"$dxg_lost_same"
-# The stronger verdict survives the round trip through the sidecar, so the record and the rerun
-# trigger read it rather than the collection failure.
-printf '%s\n' "$dxg_lost" >"$(window_sidecar "$tmp/dxg-lost.log")"
-[ "$(window_count "$tmp/dxg-lost.log")" = vm-replaced ]
-window_red "$tmp/dxg-lost.log"
-
-# The replaced-guest predicate the `error` path reads, which is a different question from
-# "does this unit earn a rerun": an error never reached dune, so serial_rerun has no stanza to run.
-window_guest_replaced "$tmp/dxg-replaced.log"
-printf '%s\n' "$dxg_red" >"$(window_sidecar "$tmp/dxg-burst-only.log")"
-if window_guest_replaced "$tmp/dxg-burst-only.log"; then
-  printf 'sweep_harness: a plain burst was read as a replaced guest\n' >&2
-  exit 1
-fi
-if window_guest_replaced "$tmp/absent.log"; then
-  printf 'sweep_harness: a unit with no window was read as a replaced guest\n' >&2
-  exit 1
-fi
-
-# `same` is the ordinary case and changes nothing; `unknown` is the pre-existing state under a
-# name, for a box whose kernel publishes no boot id -- it must not become an alarm.
-dxg_same=$(printf '%s\n' "$dxg_unrelated" |
-  dxg_window_summary 20260915T090000Z 20260915T091000Z same)
-grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_same"
-absent 'REPLACED' <<<"$dxg_same"
-dxg_unknown=$(printf '%s\n' "$dxg_unrelated" |
-  dxg_window_summary 20260915T090000Z 20260915T091000Z unknown)
-grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_unknown"
-grep -q 'boot id could not be read' <<<"$dxg_unknown"
-# The two-argument form is what the collector used before the boot check existed and what this
-# harness calls everywhere above: it must keep meaning "nothing known about the guest".
-dxg_legacy=$(printf '%s\n' "$dxg_unrelated" | dxg_window_summary A B)
-grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_legacy"
-absent 'REPLACED' <<<"$dxg_legacy"
-
-# The remote reports the guest it is running as, on the same round trip as the bounds -- there is
-# no second ssh to lose, and nothing else in the answer can tell one VM from its replacement.
-window_cmd dxg 1757980800 | grep -q 'window-boot'
-window_cmd dxg 1757980800 | grep -q '/proc/sys/kernel/random/boot_id'
-
-# Negative control: a GPU red whose failures are the tests' own gets no second run.
-: >"$calls"
-serial_control=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT=$state_failure \
-  run_sweep_backend metal --target serial-probe)
-grep -q 'm4-max/metal: fail ' <<<"$serial_control"
-[ "$(sed -n 1p "$calls")" = 'exec -- dune runtest serial-probe' ]
-absent -- '-j 1' "$calls"
-absent 'serial rerun' <<<"$serial_control"
-serial_control_log=$(awk -F '\t' '$3 == "metal" { print $9 }' "$state/history.tsv" | tail -1)
-absent 'serial rerun' "${serial_control_log%.log}.fingerprint"
-
+if harness_leg 'lanes'; then
 # Lanes (gh-ocannl-976): one per machine, concurrent across machines and
 # sequential within one. The local cc unit holds until a REMOTE unit's probe
 # releases it, which a serial loop -- every local unit ahead of every remote one
@@ -1961,6 +1930,48 @@ perl -MJSON::PP -e '
 ' "$(manifest_for_record "$(sed -n 's/^run:  *//p' <<<"$lanes")")"
 
 
+# The rows are those of a serial run in everything but their order: one per
+# unit, each under its own machine.
+[ "$(awk -F '\t' '$7 == "lane-probe" { print $2 "/" $3 ":" $5 }' "$state/history.tsv" | sort)" = \
+  "$(printf '%s\n' m4-max/cc:incremental-pass m4-max/metal:incremental-pass \
+    minix/hip:skip minix/multidev_cc:skip rog-nv/cuda:skip tuf/hip:gate elite/cuda:gate | sort)" ]
+
+# The run record (gh-ocannl-977). A complete run's record names the exit kind,
+# every selected unit's outcome with its lane's completion, and today's whole
+# backend->box map -- the last one covering backends this run did not select, so
+# a consumer can age a backend's staleness against the box that owns it now.
+lanes_record=$(sed -n 's/^run:  *//p' <<<"$lanes")
+[ -f "$lanes_record" ]
+[ "$(head -1 "$lanes_record")" = "$(printf 'schema\t6')" ]
+[ "$(awk -F '\t' '$1 == "run" { print $8 }' "$lanes_record")" = complete ]
+[ "$(awk -F '\t' '$1 == "run" { print $5 "\t" $6 }' "$lanes_record")" = \
+  "$(printf 'lane-probe\t0')" ]
+[ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $4 ":" $5 }' "$lanes_record" | sort)" = \
+  "$(printf '%s\n' m4-max/cc:incremental-pass:0 m4-max/metal:incremental-pass:0 \
+    minix/hip:skip:0 minix/multidev_cc:skip:0 rog-nv/cuda:skip:0 tuf/hip:gate:0 \
+    elite/cuda:gate:0 | sort)" ]
+[ "$(awk -F '\t' '$1 == "backend" { print $2 ":" $3 }' "$lanes_record")" = \
+  "$(printf '%s\n' cc:m4-max metal:m4-max cuda:rog-nv hip:minix multidev_cc:minix hip:tuf cuda:elite \
+  cc-outlined:m4-max cc-gc-backprop:m4-max cc-policy-fp16-false:m4-max cc-policy-fp16-true:m4-max \
+  cc-policy-fp16-prefer_narrow:m4-max cc-policy-bf16-false:m4-max cc-policy-bf16-true:m4-max \
+  metal-policy-fp16-false:m4-max metal-policy-fp16-true:m4-max \
+  metal-policy-fp16-prefer_narrow:m4-max metal-policy-bf16-false:m4-max \
+  metal-policy-bf16-true:m4-max cc-oracle-widen:m4-max)" ]
+# ...and the memory model each unit exercised: hip twice, once on each side of the unified/discrete
+# line, which is what the second hip unit is for.
+[ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $11 }' "$lanes_record" | sort)" = \
+  "$(printf '%s\n' m4-max/cc:- m4-max/metal:unified/apple minix/hip:unified/gfx1151 \
+    minix/multidev_cc:- rog-nv/cuda:discrete/sm_120 tuf/hip:discrete/gfx1102 \
+    elite/cuda:discrete/sm_86 | sort)" ]
+# ...and its GPU-token readings (gh-ocannl-1177): none here, so `-` -- the local units are on a
+# host whose flocks cannot be read, and the remote ones never answered their probe.
+[ "$(awk -F '\t' '$1 == "unit" { print $12 }' "$lanes_record" | sort -u)" = - ]
+# The log column points at the unit's own log, so a consumer needs no second
+# rule for reconstructing the path a row's diagnostics live in.
+[ -f "$(awk -F '\t' '$1 == "unit" && $3 == "cc" { print $6 }' "$lanes_record")" ]
+fi
+
+if harness_leg 'lab-locks'; then
 # The same ambient-leak control as the hostile backend above, for the lab lock directory, which is
 # inherited the same way and fails far more quietly. A nested sweep that reached the REAL directory
 # would reserve boxes a genuine sweep may be holding: its fake remote lanes would then wait out the
@@ -1981,8 +1992,7 @@ exec 6>>"$lab_leak/rog.lock"
 exec 5>>"$lab_leak/minix.lock"
 perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&6
 perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&5
-# Its OWN target: the history rows of this run are keyed by it, and reusing the lanes probe's
-# target would add a second set of rows under that name and break the row assertion below.
+# Its OWN target: `lanes` reads its history rows by theirs.
 lab_hostile=$(WAKE_LAB_LOCK_DIR=$lab_leak \
   SWEEP_TEST_WAIT_PREFIX=$tmp/lab-lanes SWEEP_TEST_SSH_MODE=release \
   run_sweep_args --only cc --only metal --only rog-nv:cuda --only hip --only multidev_cc \
@@ -2032,15 +2042,15 @@ absent 'reserved by' <<<"$hold_lock_ok"
 [ -e "$hold_locks/rog.lock" ]
 [ -e "$hold_locks/minix.lock" ]
 exec 6>&- 5>&-
+fi
 
+if harness_leg 'endpoint-map'; then
 # The endpoint map is the sweep's only table of ssh aliases (gh-ocannl-1121): each remote unit's
 # destination is the `-<kind>` alias on its box's row of `wake-lab.sh endpoint-map`, and the box an
 # alias reserves is the row that lists it. So a map that lacks what a run needs refuses the RUN
 # before any lane starts -- the dest_refused shape, with a line naming what is missing -- and a map
 # that renames an alias is followed with no edit to the sweep. First the refusals: a box with no
 # row at all (renamed on wake-lab's side, so its lock would now be `<new name>.lock`)...
-lab_map_row_minix='minix minix-amd-linux minix-amd-win minix-amd-wsl minix-lan'
-lab_map_row_tuf='tuf tuf-amd-linux tuf-amd-win tuf-amd-wsl'
 : >"$ssh_calls"
 set +e
 map_no_row=$(SWEEP_TEST_ENDPOINT_MAP="$(printf '%s\n' \
@@ -2100,8 +2110,6 @@ grep -q '^  minix/hip: skip (unreachable)$' <<<"$contract_scope"
 # `rog-rtx-*`, and each table reaches the new alias of today's boot, reserves rog's lock under it,
 # and accepts it as an override. The stale spelling is refused as an override, since the map no
 # longer lists it.
-lab_map_renamed=$(printf '%s\n' 'rog rog-rtx-linux rog-rtx-win rog-rtx-wsl rog-lan' \
-  "$lab_map_row_minix" "$lab_map_row_tuf")
 : >"$ssh_calls"
 rm -f "$tmp/lab-locks/rog.lock"
 map_renamed=$(SWEEP_TEST_ENDPOINT_MAP=$lab_map_renamed \
@@ -2182,7 +2190,13 @@ grep -q "^sweep: unknown unit 'rog-nv:hip'; known: .*minix:hip .*tuf:hip " <<<"$
 all_units=$(state=$tmp/unfiltered SWEEP_TEST_ALL_UNITS=1 run_sweep_args --slow --force)
 grep -qE '^lanes:  m4-max\(cc,metal,.*cc-oracle-widen\)  rog-nv\(cuda\)  minix\(hip,multidev_cc\)  tuf\(hip\)  elite\(cuda\)$' \
   <<<"$all_units"
+# elite is gated (gh-ocannl-3034), so no coverage the run was required to have is missing for its sake.
+elite_coverage=$(sed -n 's/^skip coverage: .* -- //p' <<<"$all_units")
+grep -q '^missing boxes: ' "$elite_coverage"
+absent elite "$elite_coverage"
+fi
 
+if harness_leg 'lane-lock'; then
 # The lane's call site, which the ludics-lite side cannot see (it calls take_lab_lock as a
 # function): under EITHER boot, the lane reserves the file `wake-lab.sh lock-path` answers for the
 # box its destination belongs to. That file held, the lane refuses at once (a zero wait) with the
@@ -2230,7 +2244,9 @@ grep -q '^  rog-nv/cuda: skip (box rog reserved by another lane (pid 1))$' <<<"$
 absent rog-nv "$ssh_calls"
 exec 6>&-
 rm -f "$lane_lock_at"
+fi
 
+if harness_leg 'reservations'; then
 # The fleet's execution reservations (gh-ocannl-1097). Before each unit a lane asks the registry
 # whether an outstanding `measurement` names its box, and skips the unit if one does. The registry
 # below holds one on rog (the #719 shape: its Linux boot, running), a CORRECTNESS one on minix --
@@ -2343,47 +2359,9 @@ res_absent=$(SWEEP_TEST_FLEET_WORKER=$tmp/no-such-fleet-worker.sh \
   run_sweep_args --target reservation-off-probe)
 grep -qF "reservations: NOT CONSULTED -- no fleet-worker.sh answered 'execution slot --probe' ($tmp/no-such-fleet-worker.sh)" \
   <<<"$res_absent"
+fi
 
-# The rows are those of a serial run in everything but their order: one per
-# unit, each under its own machine.
-[ "$(awk -F '\t' '$7 == "lane-probe" { print $2 "/" $3 ":" $5 }' "$state/history.tsv" | sort)" = \
-  "$(printf '%s\n' m4-max/cc:incremental-pass m4-max/metal:incremental-pass \
-    minix/hip:skip minix/multidev_cc:skip rog-nv/cuda:skip tuf/hip:gate elite/cuda:gate | sort)" ]
-
-# The run record (gh-ocannl-977). A complete run's record names the exit kind,
-# every selected unit's outcome with its lane's completion, and today's whole
-# backend->box map -- the last one covering backends this run did not select, so
-# a consumer can age a backend's staleness against the box that owns it now.
-lanes_record=$(sed -n 's/^run:  *//p' <<<"$lanes")
-[ -f "$lanes_record" ]
-[ "$(head -1 "$lanes_record")" = "$(printf 'schema\t6')" ]
-[ "$(awk -F '\t' '$1 == "run" { print $8 }' "$lanes_record")" = complete ]
-[ "$(awk -F '\t' '$1 == "run" { print $5 "\t" $6 }' "$lanes_record")" = \
-  "$(printf 'lane-probe\t0')" ]
-[ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $4 ":" $5 }' "$lanes_record" | sort)" = \
-  "$(printf '%s\n' m4-max/cc:incremental-pass:0 m4-max/metal:incremental-pass:0 \
-    minix/hip:skip:0 minix/multidev_cc:skip:0 rog-nv/cuda:skip:0 tuf/hip:gate:0 \
-    elite/cuda:gate:0 | sort)" ]
-[ "$(awk -F '\t' '$1 == "backend" { print $2 ":" $3 }' "$lanes_record")" = \
-  "$(printf '%s\n' cc:m4-max metal:m4-max cuda:rog-nv hip:minix multidev_cc:minix hip:tuf cuda:elite \
-  cc-outlined:m4-max cc-gc-backprop:m4-max cc-policy-fp16-false:m4-max cc-policy-fp16-true:m4-max \
-  cc-policy-fp16-prefer_narrow:m4-max cc-policy-bf16-false:m4-max cc-policy-bf16-true:m4-max \
-  metal-policy-fp16-false:m4-max metal-policy-fp16-true:m4-max \
-  metal-policy-fp16-prefer_narrow:m4-max metal-policy-bf16-false:m4-max \
-  metal-policy-bf16-true:m4-max cc-oracle-widen:m4-max)" ]
-# ...and the memory model each unit exercised: hip twice, once on each side of the unified/discrete
-# line, which is what the second hip unit is for.
-[ "$(awk -F '\t' '$1 == "unit" { print $2 "/" $3 ":" $11 }' "$lanes_record" | sort)" = \
-  "$(printf '%s\n' m4-max/cc:- m4-max/metal:unified/apple minix/hip:unified/gfx1151 \
-    minix/multidev_cc:- rog-nv/cuda:discrete/sm_120 tuf/hip:discrete/gfx1102 \
-    elite/cuda:discrete/sm_86 | sort)" ]
-# ...and its GPU-token readings (gh-ocannl-1177): none here, so `-` -- the local units are on a
-# host whose flocks cannot be read, and the remote ones never answered their probe.
-[ "$(awk -F '\t' '$1 == "unit" { print $12 }' "$lanes_record" | sort -u)" = - ]
-# The log column points at the unit's own log, so a consumer needs no second
-# rule for reconstructing the path a row's diagnostics live in.
-[ -f "$(awk -F '\t' '$1 == "unit" && $3 == "cc" { print $6 }' "$lanes_record")" ]
-
+if harness_leg 'run-record'; then
 # A lane that stops before finishing (the exit-2 shape the consumer could not
 # tell from a startup refusal): the record is written anyway, the rows the lane
 # DID write are in it, the units it never reached are `no-row`, and both are
@@ -2460,7 +2438,9 @@ set -e
 grep -q '^sweep: skip aggregator did not write .*skip-coverage\.tsv\.stage\.' <<<"$aggregator_no_summary"
 aggregator_no_summary_record=$(sed -n 's/^run:  *//p' <<<"$aggregator_no_summary")
 [ "$(awk -F '\t' '$1 == "run" { print $8 }' "$aggregator_no_summary_record")" = post-run-failed ]
+fi
 
+if harness_leg 'stamps'; then
 # The stamp names every per-run artifact, and two invocations a second apart can
 # otherwise choose the same one -- a cancelled run releases the lock inside the
 # second it ends, so its retry can land on top of its logs, fingerprints and
@@ -2594,6 +2574,144 @@ set -e
 [ "$clock_refused_rc" -eq 2 ]
 grep -qF "hold every second from this box's clock ($(clock_utc "$clock_start")) to 600 s ahead of it, and stamps up to $clock_far; the clock was probably set back" \
   "$tmp/clock.err"
+fi
+
+if harness_leg 'dxg-window'; then
+# The dxg window filter (gh-ocannl-979), driven directly: tools/kernel-window.sh is
+# sourced by the sweep and by this harness for exactly that reason (after
+# tools/box-jobs.sh, whose transport names pick a unit's window kind). The input is
+# the 2026-09-15 evidence as the two boxes recorded it -- minix's benign boot
+# lines at four different errnos, and one real lost message, which the bridge
+# reports as a TRIPLE.
+dxg_unrelated='Sep 15 09:05:01 box kernel: hv_balloon: Max. dynamic memory size: 32 GB'
+
+# Benign-only, at every errno the boxes have shown: nothing kept, no burst. An
+# errno-keyed filter would have kept four of these five.
+dxg_clean=$(printf '%s\n%s\n' "$dxg_benign" "$dxg_unrelated" |
+  dxg_window_summary 20260915T090000Z 20260915T091000Z)
+grep -q '^=== dxg window 20260915T090000Z..20260915T091000Z (utc) ===$' <<<"$dxg_clean"
+grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_clean"
+absent 'dxgkio_query_adapter_info' <<<"$dxg_clean"
+absent 'dxgkio_is_feature_enabled' <<<"$dxg_clean"
+absent 'hv_balloon' <<<"$dxg_clean"
+
+# One lost message reported as three lines counts ONCE: keying on the fffffff5
+# status instead would count the vmbus line and the sysmem line as two bursts.
+# All three lines are kept and shown -- a new signature is what this exists to
+# surface -- but only the vmbus one is counted.
+dxg_red=$(printf '%s\n%s\n%s\n' "$dxg_benign" "$dxg_burst" "$dxg_unrelated" |
+  dxg_window_summary 20260915T090000Z 20260915T091000Z)
+grep -q '^=== dxg window: 1 vmbus_sendpacket failures ===$' <<<"$dxg_red"
+[ "$(grep 'misc dxg' <<<"$dxg_red" | grep -cv '^dxg signature: ')" -eq 3 ]
+grep -q 'create_existing_sysmem: failed set existing pages: fffffff5' <<<"$dxg_red"
+absent 'dxgkio_query_adapter_info' <<<"$dxg_red"
+# and the block carries the distinct signatures, which is what a fingerprint reads
+[ "$(grep -c '^dxg signature: ' <<<"$dxg_red")" -eq 3 ]
+
+# Two lost messages are two bursts, and an empty window is zero rather than one
+# (the `grep -c` of an empty line).
+[ "$(printf '%s\n%s\n' "$dxg_burst" "$dxg_burst" |
+  dxg_window_summary A B | sed -n 's/^=== dxg window: \([0-9]*\) .*/\1/p')" = 2 ]
+[ "$(printf '' | dxg_window_summary A B |
+  sed -n 's/^=== dxg window: \([0-9]*\) .*/\1/p')" = 0 ]
+
+# And the count the rest of the sweep reads back out of a unit's log is the one
+# the filter wrote: the block goes into a log, `window_count` takes it out.
+# Evidence is read from the collector's SIDECAR beside a unit's log, never from
+# the log: a log holds whatever the unit's tests printed.
+printf '%s\n' "$dxg_red" >"$(window_sidecar "$tmp/dxg-probe.log")"
+[ "$(window_count "$tmp/dxg-probe.log")" = 1 ]
+[ -z "$(window_count "$tmp/absent.log")" ]
+# A block sitting in the LOG is not evidence -- that is the whole point of the
+# sidecar -- so it neither counts nor makes the unit red.
+printf '%s\n' "$dxg_red" >"$tmp/log-only.log"
+[ -z "$(window_count "$tmp/log-only.log")" ]
+if window_red "$tmp/log-only.log"; then
+  printf 'sweep_harness: a dxg block in a unit log was read as evidence\n' >&2
+  exit 1
+fi
+
+# A guest REPLACED during the window (2026-09-16). The journal query spans boots on purpose, so a
+# window covering a VM death collects both -- and a new VM that came up clean contributes no dxg
+# lines at all, which is how both GPU units of sweep 20260916T074913Z recorded `0
+# vmbus_sendpacket failures` over machines that had ceased to exist under them. That clean reading
+# was then cited as evidence against the VM having been the problem. The replacement has to take
+# the verdict, because the verdict is what every other reader keys on.
+dxg_replaced=$(printf '%s\n%s\n' "$dxg_benign" "$dxg_unrelated" |
+  dxg_window_summary 20260915T090000Z 20260915T091000Z replaced)
+grep -q '^=== dxg window: vm-replaced vmbus_sendpacket failures ===$' <<<"$dxg_replaced"
+grep -q 'the guest was REPLACED during this window' <<<"$dxg_replaced"
+# ...and a window that WOULD have read as a clean zero is exactly the case that must not.
+absent '=== dxg window: 0 vmbus_sendpacket failures ===' <<<"$dxg_replaced"
+# The lines and the count above it are still there to read: the replacement adds a finding, it does
+# not throw the window away.
+dxg_replaced_red=$(printf '%s\n%s\n' "$dxg_benign" "$dxg_burst" |
+  dxg_window_summary 20260915T090000Z 20260915T091000Z replaced)
+grep -q 'vmbus_sendpacket failed: fffffff5' <<<"$dxg_replaced_red"
+
+# A replaced guest is environment-red: the machine the unit ran on is gone, so whatever the unit
+# reported is not a judgement about the code, which is what the serial rerun exists to establish.
+printf '%s\n' "$dxg_replaced" >"$(window_sidecar "$tmp/dxg-replaced.log")"
+[ "$(window_count "$tmp/dxg-replaced.log")" = vm-replaced ]
+window_red "$tmp/dxg-replaced.log"
+# ...and it is a stable fingerprint line, so a unit red for it twice does not read as `fingerprint
+# moved` while a unit that starts or stops losing its guest does.
+window_fingerprint_lines "$tmp/dxg-replaced.log" | grep -q '^dxg window: guest replaced mid-window$'
+
+# A failed collection over a guest KNOWN to have been replaced keeps the replacement verdict. The
+# two coincide often -- a VM that has just been destroyed and recreated is exactly the one whose
+# journal query fails -- so letting `unavailable` win would drop the stronger evidence in the case
+# it was collected for.
+dxg_lost=$(window_unavailable dxg 20260915T090000Z 20260915T091000Z "kernel log unreadable" replaced)
+grep -q '^=== dxg window: vm-replaced vmbus_sendpacket failures ===$' <<<"$dxg_lost"
+grep -q 'the guest was REPLACED during this window' <<<"$dxg_lost"
+# ...while a failed collection that establishes nothing about the guest still says so.
+dxg_lost_plain=$(window_unavailable dxg 20260915T090000Z 20260915T091000Z "kernel log unreadable")
+grep -q "^=== dxg window: $WINDOW_UNAVAILABLE vmbus_sendpacket failures ===\$" <<<"$dxg_lost_plain"
+absent 'REPLACED' <<<"$dxg_lost_plain"
+# ...and so does one whose guest was known to have SURVIVED: `unavailable` is the right verdict
+# there, and only `replaced` may override it.
+dxg_lost_same=$(window_unavailable dxg A B "kernel log unreadable" same)
+grep -q "^=== dxg window: $WINDOW_UNAVAILABLE vmbus_sendpacket failures ===\$" <<<"$dxg_lost_same"
+# The stronger verdict survives the round trip through the sidecar, so the record and the rerun
+# trigger read it rather than the collection failure.
+printf '%s\n' "$dxg_lost" >"$(window_sidecar "$tmp/dxg-lost.log")"
+[ "$(window_count "$tmp/dxg-lost.log")" = vm-replaced ]
+window_red "$tmp/dxg-lost.log"
+
+# The replaced-guest predicate the `error` path reads, which is a different question from
+# "does this unit earn a rerun": an error never reached dune, so serial_rerun has no stanza to run.
+window_guest_replaced "$tmp/dxg-replaced.log"
+printf '%s\n' "$dxg_red" >"$(window_sidecar "$tmp/dxg-burst-only.log")"
+if window_guest_replaced "$tmp/dxg-burst-only.log"; then
+  printf 'sweep_harness: a plain burst was read as a replaced guest\n' >&2
+  exit 1
+fi
+if window_guest_replaced "$tmp/absent.log"; then
+  printf 'sweep_harness: a unit with no window was read as a replaced guest\n' >&2
+  exit 1
+fi
+
+# `same` is the ordinary case and changes nothing; `unknown` is the pre-existing state under a
+# name, for a box whose kernel publishes no boot id -- it must not become an alarm.
+dxg_same=$(printf '%s\n' "$dxg_unrelated" |
+  dxg_window_summary 20260915T090000Z 20260915T091000Z same)
+grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_same"
+absent 'REPLACED' <<<"$dxg_same"
+dxg_unknown=$(printf '%s\n' "$dxg_unrelated" |
+  dxg_window_summary 20260915T090000Z 20260915T091000Z unknown)
+grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_unknown"
+grep -q 'boot id could not be read' <<<"$dxg_unknown"
+# The two-argument form is what the collector used before the boot check existed and what this
+# harness calls everywhere above: it must keep meaning "nothing known about the guest".
+dxg_legacy=$(printf '%s\n' "$dxg_unrelated" | dxg_window_summary A B)
+grep -q '^=== dxg window: 0 vmbus_sendpacket failures ===$' <<<"$dxg_legacy"
+absent 'REPLACED' <<<"$dxg_legacy"
+
+# The remote reports the guest it is running as, on the same round trip as the bounds -- there is
+# no second ssh to lose, and nothing else in the answer can tell one VM from its replacement.
+window_cmd dxg 1757980800 | grep -q 'window-boot'
+window_cmd dxg 1757980800 | grep -q '/proc/sys/kernel/random/boot_id'
 
 # The collection reads the journal ACROSS boots. `journalctl -k` is the same
 # kernel match plus an implied `-b`, which truncates the answer at the current
@@ -2779,7 +2897,9 @@ if window_red "$tmp/dxg-noclock.log"; then
   printf 'sweep_harness: a collection with no bounds was read as environment-red\n' >&2
   exit 1
 fi
+fi
 
+if harness_leg 'native-window'; then
 # ---- The native window (gh-ocannl-1034). A native boot has no bridge: its refusals are the GPU
 # drivers' own, and the unit's TRANSPORT picks which window it reads -- the seam first. The kinds are
 # the transports box_jobs_dest_transport names, so a destination is classified by its suffix alone,
@@ -2802,11 +2922,6 @@ fi
 native_sdma='Sep 23 11:12:35 minix-amd-linux kernel: amdgpu 0000:c5:00.0: No more SDMA queue to allocate (8 total queues)'
 native_dqm='Sep 23 11:12:35 minix-amd-linux kernel: amdgpu: process pid 85562 DQM create queue type 1 failed. ret -12'
 native_xid='Sep 23 14:02:11 rog-nv-linux kernel: NVRM: Xid (PCI:0000:02:00): 79, pid=41234, name=tensor_puzzles.exe, GPU has fallen off the bus.'
-native_quiet='Sep 23 10:54:54 minix-amd-linux kernel: nvme nvme0: 16/0/0 default/read/poll queues
-Sep 23 10:54:54 minix-amd-linux kernel: amdgpu 0000:c5:00.0: ring sdma0 uses VM inv eng 12 on hub 0
-Sep 23 21:23:55 minix-amd-linux kernel: workqueue: inode_switch_wbs_work_fn hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND
-Sep 22 22:48:59 rog-nv-linux kernel: r8169 0000:82:00.0 eth0: RTL8125B, 48:21:0b:7c:5a:14, XID 641, IRQ 188
-Sep 22 17:28:01 rog-nv-linux kernel: NVRM: VM: invalid mmap context'
 
 # A quiet native window is a CLEAN one: zero, a positive finding -- not `unavailable`, which is what
 # every native GPU unit recorded while it collected the dxg window. The drivers' own lines are kept
@@ -3149,7 +3264,9 @@ grep -q '^native signature: autotune_candid\[N\]: segfault at ADDR ip ADDR sp AD
   "${native_segfault_log%.log}.fingerprint"
 grep -q '^native signature: Code: 41 56 55 .* <48> 89 5d 00 ' "${native_segfault_log%.log}.fingerprint"
 grep -q '^native window: no refusal$' "${native_segfault_log%.log}.fingerprint"
+fi
 
+if harness_leg 'box-state'; then
 # ---- The box's own state (gh-ocannl-1039): kernel dumps and thermal throttle counts, read at both
 # ends of the unit. The emitted text first, against a box's directories: kdump's own directory is a
 # dump, while apport's userspace report beside it (written for any crashed program), kdump's
@@ -3234,7 +3351,9 @@ box_bare_run=$(SWEEP_TEST_SSH_MODE=window SWEEP_TEST_START_STATE=$box_bare \
 grep -qxF '  rog-nv/cuda: box evidence: new kernel crash dumps: not available; thermal throttle events (summed over CPUs): not available; kernel lines: NVRM 0, DMAR 0' \
   <<<"$box_bare_run"
 absent 'REPLACED' <<<"$box_bare_run"
+fi
 
+if harness_leg 'refusals'; then
 # The ROCr abort a refused SDMA queue ends in lands in the unit's LOG, and makes the unit
 # environment-red there too -- the half that survives a window that could not be read. Driven
 # through the local GPU unit's log with a failing fake, since this arm reads the log (a CPU
@@ -3270,8 +3389,9 @@ hip_launch_oom_run=$(SWEEP_TEST_OPAM_RC=1 SWEEP_TEST_OPAM_OUT="$state_failure
 Fatal error: exception hip_module_launch_kernel:
 HIP_ERROR_OUT_OF_MEMORY" run_sweep_backend metal --target state-probe)
 grep -q 'serial rerun' <<<"$hip_launch_oom_run"
+fi
 
-
+if harness_leg 'gated-boxes'; then
 # ---- The gated tuf lane and the sleep guard (gh-ocannl-1035). tuf is the fleet's discrete-memory
 # hip box, a laptop nothing the caller runs can wake: its lane runs only when `wake-lab.sh
 # status tuf` reaches its Linux, records `gate` -- never `skip`, never `error` -- when it does not,
@@ -3358,8 +3478,8 @@ absent 'sleep guard' <<<"$tuf_unguarded_wsl"
 # reads `wsl=UP`.
 #
 # Off, and up in Windows with no guest running: a gate either way, dialling and reserving nothing,
-# with rog's cuda unit beside it dialled as always. The run is complete, and no coverage it was
-# required to have is missing for elite's sake (the forced run of every unit above).
+# with rog's cuda unit beside it dialled as always. The run is complete (`endpoint-map` holds the
+# coverage a forced run of every unit requires).
 for elite_down in down windows; do
   : >"$ssh_calls"
   : >"$wake_lab_calls"
@@ -3377,9 +3497,6 @@ for elite_down in down windows; do
   [ "$(awk -F '\t' '$1 == "unit" && $2 == "elite" { print $3 ":" $4 ":" $6 ":" $10 ":" $11 }' \
     "$elite_record")" = 'cuda:gate:-:-:discrete/sm_86' ]
 done
-elite_coverage=$(sed -n 's/^skip coverage: .* -- //p' <<<"$all_units")
-grep -q '^missing boxes: ' "$elite_coverage"
-absent elite "$elite_coverage"
 # Up: dialled at the guest, its window the bridge's, its lane reserved, the box left as it was.
 # sweep_remote.sh runs its suite.
 : >"$ssh_calls"
@@ -3446,7 +3563,9 @@ for far_silent in tuf-amd-linux minix-amd-linux; do
   grep -qF "sweep: WARNING -- $far_silent may still be running what this run started there (exit 255)" \
     "$tuf_cancel_prefix.err"
 done
+fi
 
+if harness_leg 'sleep-guard'; then
 # The guard itself: the far-side supervisor's `--hold`, run here against fake inhibitors. The
 # program is the sweep's own, from the helper the sweep sources (gh-ocannl-1380), asserted to be
 # the one that defines the guard.
@@ -3553,7 +3672,9 @@ set -e
 [ "$guard_none_rc" -eq 5 ]
 [ -z "$guard_none" ]
 [ ! -e "$tmp/inhibit.args" ]
+fi
 
+if harness_leg 'cancel'; then
 # Cancelling a sweep stops EVERY lane: here the local lane's unit is held in its
 # test leg and the rog-nv lane's in its preparation ssh, both under supervisors.
 # TERM to the sweep's pid must be relayed through each lane to its supervisor,
@@ -3635,6 +3756,7 @@ cancel_sweep pid
 cancel_sweep group
 after_cancel=$(run_sweep_args --target cancel-probe)
 grep -q '^  m4-max/cc: incremental-pass ' <<<"$after_cancel"
+fi
 
 # ---- The far side of a cancelled lane (gh-ocannl-3173). The leg's own text runs here, in a fixture
 # home per box, behind an ssh that behaves as a real one does without a terminal: the far side is a
@@ -3950,18 +4072,21 @@ far_rule() {
   [ -z "$bad" ] || printf 'sweep_harness: the rule for ending a leg%s\n' "$bad" >&2
   [ -z "$bad" ]
 }
-case $(uname -s) in
-  Linux)
-    far_setup
-    far_marker
-    far_cancel
-    far_cancel_rerun
-    far_lost_rerun
-    far_rule
-    ;;
-  *) printf 'sweep_harness: far side of a cancelled lane: not run (a box of the sweep is Linux)\n' >&2 ;;
-esac
+far_side() {
+  case $(uname -s) in
+    Linux) ;;
+    *) harness_not_applicable 'a box of the sweep is Linux'; return ;;
+  esac
+  far_setup
+  far_marker
+  far_cancel
+  far_cancel_rerun
+  far_lost_rerun
+  far_rule
+}
+harness_leg_run 'far-side' far_side
 
+if harness_leg 'prune-race'; then
 # A pruner beside the worktree add (gh-ocannl-1532): another session's fetch in the same clone
 # starts git's auto maintenance, whose `worktree prune` deletes the entry an add has just created
 # and not yet locked, and the add dies on git's own message. The shim fails the first add exactly
@@ -3987,7 +4112,9 @@ rm -rf "$tmp/home/ocannl-staging-worktrees/sweep"
 prune_raced=$(PATH=$prune_shim:$PATH run_sweep_args --target cancel-probe)
 [ -e "$prune_shim/raced" ]
 grep -q '^  m4-max/cc: incremental-pass ' <<<"$prune_raced"
+fi
 
+if harness_leg 'credentials'; then
 # Credentials never reach a local unit's dune (gh-ocannl-1280): the forced clean and the suite run
 # from the unit's own shell text, which scrubs the deny-list of tools/credential-env.sh inside
 # `opam exec`. The sweep is handed a fake GH_TOKEN and FOO_API_KEY beside a plain variable; the
@@ -3999,12 +4126,13 @@ local_credentials=$(GH_TOKEN=fixture-not-a-token FOO_API_KEY=fixture-not-a-key \
 grep -q '^  m4-max/cc: pass ' <<<"$local_credentials"
 credential_free "$tmp/local-credentials" 2
 grep -q '^exec -- dune clean	' "$tmp/local-credentials"
+fi
 
-# The per-lane box check (gh-ocannl-1062). Every case above swept a ref without
-# benchmarks/check-box.sh, and its lane said so. Here the fixture repository gains a stand-in that
+if harness_leg 'box-check'; then
+# The per-lane box check (gh-ocannl-1062). Every other group sweeps a ref without
+# benchmarks/check-box.sh, and its lane says so. Here the fixture repository gains a stand-in that
 # records its arguments and answers SWEEP_TEST_BOX_CHECK_RC: on a two-unit lane it runs ONCE, its
 # GAP is the box's line, relayed with the GAP item, and both units keep the rows the suite gave.
-grep -q '^  m4-max: box check: not at ' <<<"$incremental"
 cat >"$main/benchmarks/check-box.sh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$SWEEP_TEST_BOX_CHECK_CALLS"
@@ -4034,7 +4162,10 @@ grep -q '^  m4-max: box check: could not run (exit 2) -- ' <<<"$box_broken"
 git -C "$main" rm -q benchmarks/check-box.sh
 git -C "$main" commit -qm 'drop the stand-in box check'
 git -C "$main" push -q origin master
+fi
 
+if harness_leg 'matrix'; then
+# The last group: it leaves the fixture's declared boxes at a set the sweep refuses.
 
 # A historical target may declare fewer boxes than today's execution map. The
 # extra local unit still proves backend facts, but cannot be counted as a member
@@ -4148,5 +4279,6 @@ grep -q "^sweep: declared measurement box 'spare' has no sweep unit$" <<<"$matri
 # A startup refusal swept nothing and writes NO record: that absence is the
 # signal, and it is what distinguishes this exit 2 from a lane-stopped one.
 [ "$(ls "$state"/logs/*-run.tsv | wc -l)" -eq "$records_before" ]
+fi
 
-printf 'sweep execution accounting, RTC context, dxg window evidence, fingerprinting, run record and skip aggregation: PASS\n'
+finish
