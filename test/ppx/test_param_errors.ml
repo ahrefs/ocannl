@@ -444,10 +444,13 @@ let%op shadowed_inner_pipeline a ( |> ) g () x =
 let%op shadowed_bare relu () x = { w = relu } * x
 let%op shadowed_bare_constrained ( + ) () x = { w = (( + ) : _) } * x
 
-(* The escape is spelled out where the call means the same in plain OCaml. *)
+(* The escape is spelled out only for a function applied to [()]. Any other argument can hold what
+   [%op] translates and an escape would not: a number, a runtime spec, a nested escape. *)
+let%op shadowed_runtime_spec ~stride einsum1 a () x = { w = einsum1 "stride*o => o" a } * x
+let%op shadowed_concat concat a b () x = { w = concat "a; b => a^b" [| a *. 2; b |] () } * x
+let%op shadowed_concat_escape concat a b () x = { w = concat "a; b => a^b" [%oc [| a; b |]] () } * x
+let%op shadowed_argument_escape make_init n () x = { w = make_init [%oc n] () } * x
 let%op shadowed_literal add a () x = { w = add a 1.0 } * x
-let%op shadowed_computed ~uniform_at n () x = { w = uniform_at (float n) () } * x
-let%op shadowed_string make_init () x = { w = make_init "a  b" () } * x
 
 (* Accepted, and expanded as without the check: no binding of the applied name; the whole
    initializer escaped; calls that are not prefixed, and so reach the parameter -- constrained, in a

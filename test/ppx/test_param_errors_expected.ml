@@ -1150,7 +1150,7 @@ let shadowed_labelled =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls uniform_at, which stands for the DSL's function there and not for the parameter uniform_at. To call your own, escape the whole initializer: { w = [%oc uniform_at 2.0 ()] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls uniform_at, which stands for the DSL's function there and not for the parameter uniform_at. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              2.0 ())) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_labelled"]) w x in
       let __ocannl_scheme =
@@ -1237,7 +1237,7 @@ let shadowed_primitive =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc add a b] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a b)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_primitive"]) w x in
       let __ocannl_scheme =
@@ -1253,7 +1253,7 @@ let shadowed_operator =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls -, which stands for the DSL's function there and not for the parameter -. To call your own, escape the whole initializer: { w = [%oc a - b] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls -, which stands for the DSL's function there and not for the parameter -. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a b)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_operator"]) w x in
       let __ocannl_scheme =
@@ -1269,7 +1269,7 @@ let shadowed_negation =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls ~-, which stands for the DSL's function there and not for the parameter ~-. To call your own, escape the whole initializer: { w = [%oc - a] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls ~-, which stands for the DSL's function there and not for the parameter ~-. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_negation"]) w x in
       let __ocannl_scheme =
@@ -1285,7 +1285,7 @@ let shadowed_slice =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls @|, which stands for the DSL's function there and not for the parameter @|. To call your own, escape the whole initializer: { w = [%oc a @| i] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls @|, which stands for the DSL's function there and not for the parameter @|. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              i a)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_slice"]) w x in
       let __ocannl_scheme =
@@ -1301,7 +1301,7 @@ let shadowed_unknown =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls make_init, which stands for the DSL's function there and not for the parameter make_init. To call your own, escape the whole initializer: { w = [%oc make_init 3 ()] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls make_init, which stands for the DSL's function there and not for the parameter make_init. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              3 ())) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_unknown"]) w x in
       let __ocannl_scheme =
@@ -1318,7 +1318,7 @@ let shadowed_pipeline =
            ?param_init:(Some
                           (let __x = a in
                            ([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls sub, which stands for the DSL's function there and not for the parameter sub. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls sub, which stands for the DSL's function there and not for the parameter sub. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              b __x)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_pipeline"]) w x in
       let __ocannl_scheme =
@@ -1334,7 +1334,7 @@ let shadowed_pair =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a b)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_pair"]) w x in
       let __ocannl_scheme =
@@ -1350,7 +1350,7 @@ let shadowed_constrained =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc (add a b : _)] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a b : _)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_constrained"]) w x in
       let __ocannl_scheme =
@@ -1366,7 +1366,7 @@ let shadowed_constrained_late =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, bind it before a unit parameter -- fun ~add () ... -- and escape the whole initializer: { w = [%oc (add a b : _)] }. To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, bind it before a unit parameter -- fun ~add () ... -- and escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a b : _)) "w") () in
       let __ocannl_body (add : Tensor.t) =
         (+) ?label:(Some ["shadowed_constrained_late"]) w add in
@@ -1384,7 +1384,7 @@ let shadowed_constrained_head_late =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, bind it before a unit parameter -- fun ~add () ... -- and escape the whole initializer: { w = [%oc (add : _) a b] }. To call the DSL's, rename your own"] : 
+                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, bind it before a unit parameter -- fun ~add () ... -- and escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"] : 
                              _) a b)) "w") () in
       let __ocannl_body (add : Tensor.t) =
         (+) ?label:(Some ["shadowed_constrained_head_late"]) w add in
@@ -1404,7 +1404,7 @@ let shadowed_branch =
                           (if flag
                            then
                              ([%ocaml.error
-                                "ppx_ocannl %op: the initializer of { w } calls uniform, which stands for the DSL's function there and not for the parameter uniform. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                                "ppx_ocannl %op: the initializer of { w } calls uniform, which stands for the DSL's function there and not for the parameter uniform. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                                ()
                            else NTDSL.uniform1 ())) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_branch"]) w x in
@@ -1422,7 +1422,7 @@ let shadowed_inner_escape =
            ?param_init:(Some
                           (let _unused = TDSL.number (Stdlib.Float.of_int 1) in
                            ([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls uniform, which stands for the DSL's function there and not for the parameter uniform. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls uniform, which stands for the DSL's function there and not for the parameter uniform. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              ())) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_inner_escape"]) w x in
       let __ocannl_scheme =
@@ -1439,7 +1439,7 @@ let shadowed_inner_power =
            ?param_init:(Some
                           (let _unused = TDSL.number (Stdlib.Float.of_int 1) in
                            ([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls **., which stands for the DSL's function there and not for the parameter **.. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls **., which stands for the DSL's function there and not for the parameter **.. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a 2.0)) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_inner_power"]) w x in
       let __ocannl_scheme =
@@ -1456,7 +1456,7 @@ let shadowed_inner_pipeline =
            ?param_init:(Some
                           (let _unused = TDSL.number (Stdlib.Float.of_int 1) in
                            ([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls |>, which stands for the DSL's function there and not for the parameter |>. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls |>, which stands for the DSL's function there and not for the parameter |>. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a g)) "w") () in
       let __ocannl_body x =
         ( * ) ?label:(Some ["shadowed_inner_pipeline"]) w x in
@@ -1473,7 +1473,7 @@ let shadowed_bare =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           ([%ocaml.error
-                             "ppx_ocannl %op: the initializer of { w } calls relu, which stands for the DSL's function there and not for the parameter relu. To call your own, escape the whole initializer: { w = [%oc relu] }. To call the DSL's, rename your own"]))
+                             "ppx_ocannl %op: the initializer of { w } calls relu, which stands for the DSL's function there and not for the parameter relu. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"]))
            "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_bare"]) w x in
       let __ocannl_scheme =
@@ -1489,12 +1489,88 @@ let shadowed_bare_constrained =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           ([%ocaml.error
-                             "ppx_ocannl %op: the initializer of { w } calls +, which stands for the DSL's function there and not for the parameter +. To call your own, escape the whole initializer: { w = [%oc ((+) : _)] }. To call the DSL's, rename your own"] : 
+                             "ppx_ocannl %op: the initializer of { w } calls +, which stands for the DSL's function there and not for the parameter +. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"] : 
                           _)) "w") () in
       let __ocannl_body x =
         ( * ) ?label:(Some ["shadowed_bare_constrained"]) w x in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.closure ~name:"shadowed_bare_constrained"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let shadowed_runtime_spec =
+  let open! TDSL.O in
+    fun ~stride einsum1 a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (([%ocaml.error
+                              "ppx_ocannl %op: the initializer of { w } calls einsum1, which stands for the DSL's function there and not for the parameter einsum1. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
+                             ~spec_source:"stride*o => o"
+                             (Stdlib.String.concat ""
+                                [Stdlib.Int.to_string stride;
+                                "*";
+                                "o";
+                                " => ";
+                                "o"]) a)) "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["shadowed_runtime_spec"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"shadowed_runtime_spec" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let shadowed_concat =
+  let open! TDSL.O in
+    fun concat a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (([%ocaml.error
+                              "ppx_ocannl %op: the initializer of { w } calls concat, which stands for the DSL's function there and not for the parameter concat. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
+                             "a; b => a^b"
+                             (let __op_component1 =
+                                ( *. ) ?label:None a
+                                  (TDSL.number (Stdlib.Float.of_int 2)) in
+                              [|__op_component1;b|]) ())) "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["shadowed_concat"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"shadowed_concat" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let shadowed_concat_escape =
+  let open! TDSL.O in
+    fun concat a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (([%ocaml.error
+                              "ppx_ocannl %op: the initializer of { w } calls concat, which stands for the DSL's function there and not for the parameter concat. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
+                             "a; b => a^b" [|a;b|] ())) "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["shadowed_concat_escape"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"shadowed_concat_escape" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let shadowed_argument_escape =
+  let open! TDSL.O in
+    fun make_init n () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (([%ocaml.error
+                              "ppx_ocannl %op: the initializer of { w } calls make_init, which stands for the DSL's function there and not for the parameter make_init. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
+                             ([%oc n]) ())) "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["shadowed_argument_escape"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"shadowed_argument_escape"
           ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
       fun x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
@@ -1506,43 +1582,11 @@ let shadowed_literal =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some
                           (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc ...] }, in plain OCaml: there, prefix the DSL's functions with NTDSL and embed numbers with ( !. ) or ( !.. ). To call the DSL's, rename your own"])
+                              "ppx_ocannl %op: the initializer of { w } calls add, which stands for the DSL's function there and not for the parameter add. To call your own, escape the whole initializer: { w = [%oc ...] }. Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string. To call the DSL's, rename your own"])
                              a (TDSL.number ?label:None 1.0))) "w") () in
       let __ocannl_body x = ( * ) ?label:(Some ["shadowed_literal"]) w x in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.closure ~name:"shadowed_literal" ~arity:1
-          (function | x::[] -> __ocannl_body x | _ -> assert false) in
-      fun x ->
-        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-          (fun () -> __ocannl_body x)
-let shadowed_computed =
-  let open! TDSL.O in
-    fun ~uniform_at n () ->
-      let w =
-        (TDSL.param ?more_label:None ?value:None ?values:None
-           ?param_init:(Some
-                          (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls uniform_at, which stands for the DSL's function there and not for the parameter uniform_at. To call your own, escape the whole initializer: { w = [%oc uniform_at (float n) ()] }. To call the DSL's, rename your own"])
-                             (float n) ())) "w") () in
-      let __ocannl_body x = ( * ) ?label:(Some ["shadowed_computed"]) w x in
-      let __ocannl_scheme =
-        Tensor.Scheme.For_ppx.closure ~name:"shadowed_computed" ~arity:1
-          (function | x::[] -> __ocannl_body x | _ -> assert false) in
-      fun x ->
-        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-          (fun () -> __ocannl_body x)
-let shadowed_string =
-  let open! TDSL.O in
-    fun make_init () ->
-      let w =
-        (TDSL.param ?more_label:None ?value:None ?values:None
-           ?param_init:(Some
-                          (([%ocaml.error
-                              "ppx_ocannl %op: the initializer of { w } calls make_init, which stands for the DSL's function there and not for the parameter make_init. To call your own, escape the whole initializer: { w = [%oc make_init \"a  b\" ()] }. To call the DSL's, rename your own"])
-                             "a  b" ())) "w") () in
-      let __ocannl_body x = ( * ) ?label:(Some ["shadowed_string"]) w x in
-      let __ocannl_scheme =
-        Tensor.Scheme.For_ppx.closure ~name:"shadowed_string" ~arity:1
           (function | x::[] -> __ocannl_body x | _ -> assert false) in
       fun x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
