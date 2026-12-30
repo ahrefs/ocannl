@@ -376,7 +376,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   that ran only when BOTH sides changed a script, the `--shell` group alone, because remote CI
   read a PR's own change then and this build only the clash of two; the timings in the next
   sentences are that tier's. Sized on 2026-11-07 on mac-studio, under a `--cpu` slot from a fresh clone at
-  the tier's `--jobs 4` of then (`SHELL_JOBS`, 8 since gh-ocannl-3194, in `tools/merge-build-check.sh`, `tools/test-harnesses.sh
+  the tier's `--jobs 4` (`SHELL_JOBS` in `tools/merge-build-check.sh`, `tools/test-harnesses.sh
   --jobs`, gh-ocannl-2002), `tools/merge-build-check.sh --all` took 404 s and 403 s: compile 105 s
   and 107 s, shell 299 s and 295 s. Shared-box numbers, at load about 5 peaking at 14 and 17.
   `timeout` in `.github/ship-pr-merge-build` was 1200 s then, three times that, sized from what
@@ -1433,7 +1433,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   up to N members at once, each one's output kept and printed whole in the manifest's order, so
   the six take 165 s beside one another and the whole shell tier 301 s at `--jobs 4` against
   1066 s one at a time (macbook-pro, a shared box at load 2 to 25; shared-box numbers, not a
-  measurement). CI's `harnesses` job passes `--jobs 4` and the merge build 8; the default stays one
+  measurement). CI's `harnesses` job and the merge build pass `--jobs 4`; the default stays one
   at a time, live. What a member shares is `tools/test-test-run-common.sh`, sourced: the
   options, the hermetic environment, the subject, and the fixtures legs of more than one member
   read, as STAGES. `shared_through NAME` ahead of a leg runs every stage not yet run up to NAME,

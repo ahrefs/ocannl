@@ -203,7 +203,7 @@ fi
 if harness_leg 'a run builds the selected tiers in order and stops at the first failure #run'; then
   R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "build --root . @check @test/operations/scans
-shell --jobs 8" ] && has 'merge-build-check: passed'; then
+shell --jobs 4" ] && has 'merge-build-check: passed'; then
     report 0 'a selected harness tier runs after the compile tier'
   else report 1 'a selected harness tier runs after the compile tier' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   R=$APART run "$TMP/dunebin"
@@ -276,7 +276,7 @@ if harness_leg 'a change reaching one member runs that member, and no more #scop
   else report 1 '--plan names what the change reaches' "exit $rc; $(cat "$TMP/out")"; fi
   R=$BOTH_SCRIPT run "$scope_bin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 8 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: passed'; then
+shell --jobs 4 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: passed'; then
     report 0 'a reached change runs its scoped tier, the whole tier not at all'
   else report 1 'a reached change runs its scoped tier, the whole tier not at all' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   FAKE_SCOPED_RC=1 R=$BOTH_SCRIPT run "$scope_bin"
@@ -289,7 +289,7 @@ shell --jobs 8 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: p
   git -C "$R" checkout -q side && last tools/sub/a.sh && last x.ml && commit_on side && merge_side
   reach_of tools/sub/a.sh
   run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 8 --affected --files tools/sub/a.sh x.ml' ]; then
+  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 4 --affected --files tools/sub/a.sh x.ml' ]; then
     report 0 'every path the head side changed is asked about, a non-script too'
   else report 1 'every path the head side changed is asked about, a non-script too' "exit $rc; $(cat "$TMP/record")"; fi
   fixture ask-rename
@@ -297,7 +297,7 @@ shell --jobs 8 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: p
   git -C "$R" checkout -q side && last r.txt && commit_on side && merge_side
   reach_of r.sh
   run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 8 --affected --files r.txt r.sh' ]; then
+  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 4 --affected --files r.txt r.sh' ]; then
     report 0 'a rename is asked about by both its names'
   else report 1 'a rename is asked about by both its names' "exit $rc; $(cat "$TMP/record")"; fi
   # The change is the head side's alone: nothing has to have changed on the base side (the merge
@@ -307,7 +307,7 @@ shell --jobs 8 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: p
   git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
   reach_of tools/sub/a.sh
   run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 8 --affected --files tools/sub/a.sh' ]; then
+  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 4 --affected --files tools/sub/a.sh' ]; then
     report 0 'a script the head side alone changed runs what it reaches'
   else report 1 'a script the head side alone changed runs what it reaches' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   fixture non-script
@@ -315,7 +315,7 @@ shell --jobs 8 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: p
   git -C "$R" checkout -q side && last x.ml && commit_on side && merge_side
   reach_of x.ml
   run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 8 --affected --files x.ml' ] &&
+  if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 4 --affected --files x.ml' ] &&
      has 'harness tier: no script changed on the head side -- none of the 1 path(s) it changed matches *.sh tools/*.pl tools/*.py' &&
      has 'harness tier: SELECTED -- scoped to what the 1 path(s) the head side changed reach:'; then
     report 0 'a non-script the head side changed runs the member it reaches, no script changed'
@@ -343,25 +343,25 @@ if harness_leg 'what the scope cannot establish runs the whole tier, never less 
   # One script reached, the other not: the reached one must not hide it.
   reach_of tools/sub/a.sh
   R=$TWO_SCRIPTS run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 8' ] &&
+  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 4' ] &&
      has 'harness tier: SELECTED -- whole -- no harness reaches b.sh'; then
     report 0 'a script no member reaches runs the whole tier, though another is reached'
   else report 1 'a script no member reaches runs the whole tier, though another is reached' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   reach_of tools/sub/a.sh b.sh
   FAKE_ASK_RC=2 R=$TWO_SCRIPTS run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 8' ] &&
+  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 4' ] &&
      has 'harness tier: SELECTED -- whole -- what b.sh reaches could not be asked (test-harnesses.sh exit 2)'; then
     report 0 'a failed ask runs the whole tier'
   else report 1 'a failed ask runs the whole tier' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   # Each script alone answers, the joint ask does not.
   FAKE_ASK_FAILS_ON=x.ml R=$TWO_SCRIPTS run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 8' ] &&
+  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 4' ] &&
      has 'harness tier: SELECTED -- whole -- what the paths the head side changed reach could not be asked'; then
     report 0 'a failed ask for the paths together runs the whole tier'
   else report 1 'a failed ask for the paths together runs the whole tier' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   FAKE_SCOPED_RC=2 R=$TWO_SCRIPTS run "$scope_bin"
-  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 8 --affected --files b.sh tools/sub/a.sh x.ml
-shell --jobs 8' ] && has 'the scoped run was refused (exit 2), no member run; running the whole tier'; then
+  if [ "$rc" = 0 ] && [ "$(sed -n 2,\$p "$TMP/record")" = 'shell --jobs 4 --affected --files b.sh tools/sub/a.sh x.ml
+shell --jobs 4' ] && has 'the scoped run was refused (exit 2), no member run; running the whole tier'; then
     report 0 'a scoped run refused before any member started runs the whole tier'
   else report 1 'a scoped run refused before any member started runs the whole tier' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   FAKE_SCOPED_RC=2 FAKE_SHELL_RC=1 R=$TWO_SCRIPTS run "$scope_bin"
@@ -413,7 +413,7 @@ FAKE
   commit_on side && merge_side || exit 2
   run "$TMP/dunebin"
   if [ "$rc" = 0 ] && has "harness tier: SELECTED -- whole -- no harness reaches $cost" &&
-     grep -qxF "shell --jobs 8" "$TMP/record"; then
+     grep -qxF "shell --jobs 4" "$TMP/record"; then
     report 0 'an unmarked, unreached script still selects the whole tier'
   else report 1 'an unmarked, unreached script still selects the whole tier' "exit $rc; $(cat "$TMP/out")"; fi
 
@@ -515,7 +515,7 @@ build --root . -j 4 $(tr '\n' ' ' <"$TMP/cover-list" | sed 's/ $//')" ] &&
     else report 1 "$1" "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   }
   whole() { # LABEL WHY: a full run of the whole tier, for WHY
-    if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = 'shell --jobs 8' ] &&
+    if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = 'shell --jobs 4' ] &&
        has "harness tier: SELECTED -- whole -- $2" && has 'merge-build-check: passed'; then
       report 0 "$1"
     else report 1 "$1" "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -561,7 +561,7 @@ build --root . -j 4 $(tr '\n' ' ' <"$TMP/cover-list" | sed 's/ $//')" ] &&
   cover_fixture cover-mixed "$SWEEP" tools/sub/a.sh
   reach_of tools/sub/a.sh
   FAKE_LIST=$TMP/cover-list FAKE_NAMED=$TMP/cover-named run "$TMP/linuxbin:$TMP/dunebin"
-  if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = "shell --jobs 8 --affected --files $SWEEP tools/sub/a.sh" ] &&
+  if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = "shell --jobs 4 --affected --files $SWEEP tools/sub/a.sh" ] &&
      has 'harness tier: SELECTED -- scoped to what the 2 path(s) the head side changed reach beyond the aliases the tests tier runs:'; then
     report 0 'a covered script beside a reached one runs what the change reaches'
   else report 1 'a covered script beside a reached one runs what the change reaches' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi

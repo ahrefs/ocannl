@@ -788,7 +788,7 @@ if harness_leg 'the tests tier builds the list prepush prints for the head side 
   FAKE_LIST=$TMP/list R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 @a/runtest-x @@runtest-root
-shell --jobs 8" ] && [ "$(tiers | sed -n 2p)" = "$want_ask" ] && has 'merge-build-check: tests tier passed'; then
+shell --jobs 4" ] && [ "$(tiers | sed -n 2p)" = "$want_ask" ] && has 'merge-build-check: tests tier passed'; then
     report 0 'the list is asked of the two revisions and built -j 4, after the compile tier and before the harness tier'
   else report 1 'the list is asked of the two revisions and built -j 4, after the compile tier and before the harness tier' \
     "exit $rc; record: $(cat "$TMP/record"); tiers: $(tiers) (want $want_ask); $(cat "$TMP/out")"; fi
@@ -799,7 +799,7 @@ shell --jobs 8" ] && [ "$(tiers | sed -n 2p)" = "$want_ask" ] && has 'merge-buil
   else report 1 'neither the list nor the ask'"'"'s counts are printed' "$(cat "$TMP/out")"; fi
   R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 8" ] && has 'tests tier: the change reaches no per-test alias' && has 'merge-build-check: tests tier passed'; then
+shell --jobs 4" ] && has 'tests tier: the change reaches no per-test alias' && has 'merge-build-check: tests tier passed'; then
     report 0 'a change reaching no per-test alias builds nothing and passes the tier'
   else report 1 'a change reaching no per-test alias builds nothing and passes the tier' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   FAKE_LIST=$TMP/list FAKE_TESTS_RC=5 R=$BOTH_SCRIPT run "$TMP/dunebin"

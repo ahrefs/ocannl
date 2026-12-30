@@ -429,7 +429,7 @@ SHIM
   if [ "$rc" = 0 ] &&
      grep -qxF 'affected --files tools/sub/renamed.sh' "$TMP/record.tiers" &&
      grep -qxF 'build --root . -j 4 @test/operations/runtest-sweep_harness' "$TMP/record" &&
-     grep -qxF 'shell --jobs 8' "$TMP/record" &&
+     grep -qxF 'shell --jobs 4' "$TMP/record" &&
      has 'harness tier: SELECTED -- could not sort the paths the head side changed' &&
      has 'traced-compile tier passed' && has 'merge-build-check: passed'; then
     report 0 'failed head-path sort retains sweep-driver reach through the base-side rename'
@@ -866,13 +866,13 @@ build --root . -j 4 @test/operations/runtest-x" ] &&
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
   if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
      [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 8 --affected --files tools/sub/a.sh" ]; then
+shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
     report 0 'Linux merge build runs a scoped harness subset in-build as today'
   else report 1 'Linux merge build runs a scoped harness subset in-build as today' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest run "$darwin_bin"
   if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
      [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 8 --affected --files tools/sub/a.sh" ]; then
+shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
     report 0 'Darwin merge build runs an admitted scoped harness subset in-build as today'
   else report 1 'Darwin merge build runs an admitted scoped harness subset in-build as today' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
@@ -990,7 +990,7 @@ FAKEFW
     FAKE_MANIFEST=$fh_manifest run "$linux_bin" --all
   if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
      [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 8" ]; then
+shell --jobs 4" ]; then
     report 0 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally'
   else report 1 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
@@ -1021,7 +1021,7 @@ owed-run: v2 linux-shell head=$fh_unr_head writer=record exit=0 clean=yes os=Lin
   OCANNL_TOOL_OWED_RUN_URL=$fh_unr_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin"
   if [ "$rc" = 0 ] &&
      has 'harness tier: SELECTED -- whole -- no harness reaches tools/sub/unreached.sh' &&
-     grep -qxF 'shell --jobs 8' "$TMP/record"; then
+     grep -qxF 'shell --jobs 4' "$TMP/record"; then
     report 0 'an uncovered unreached script alongside a whole-manifest script keeps the local whole-tier fallback'
   else report 1 'an uncovered unreached script alongside a whole-manifest script keeps the local whole-tier fallback' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   fh_unr_named=$TMP/fh-unr-named
@@ -1056,7 +1056,7 @@ owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linu
   printf '%s\ttools/test-one.sh\n%s\ttools/test-base-new.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$fh_ba_repo FAKE_MANIFEST=$fh_ba_manifest run "$linux_bin"
   if [ "$rc" = 0 ] && has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
-     grep -qxF 'shell --jobs 8 --affected --files tools/sub/a.sh' "$TMP/record"; then
+     grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a base-added harness member absent from head keeps the merged-tree harness tier in-build'
   else report 1 'a base-added harness member absent from head keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
@@ -1067,7 +1067,7 @@ owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linu
   printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
   if [ "$rc" = 0 ] && has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
-     grep -qxF 'shell --jobs 8 --affected --files tools/sub/a.sh' "$TMP/record"; then
+     grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build'
   else report 1 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
@@ -1086,7 +1086,7 @@ owed-run: v2 linux-shell head=$fh_miss_head writer=record exit=0 clean=yes os=Li
   printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   OCANNL_TOOL_OWED_RUN_URL=$fh_miss_repo FAKE_MANIFEST=$fh_manifest run "$linux_bin"
   if [ "$rc" = 0 ] && has 'head manifest coverage could not be confirmed, so the full harness tier runs here' &&
-     grep -qxF 'shell --jobs 8 --affected --files tools/sub/a.sh' "$TMP/record"; then
+     grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a failed merged-tree Git lookup for a manifest member fails closed and runs harnesses in-build'
   else report 1 'a failed merged-tree Git lookup for a manifest member fails closed and runs harnesses in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
@@ -1105,7 +1105,7 @@ owed-run: v2 linux-shell head=$fh_miss_head writer=record exit=0 clean=yes os=Li
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
     if [ "$fh_nc_plan_rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' <<<"$fh_nc_plan_out" &&
        [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 8 --affected --files tools/sub/a.sh" ]; then
+shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
       report 0 'negative control: removing the whole-manifest outlet runs every member in-build on Linux'
     else report 1 'negative control: removing the whole-manifest outlet runs every member in-build on Linux' \
       "plan=$fh_nc_plan_rc($fh_nc_plan_out) run=$rc record=$(cat "$TMP/record") out=$(cat "$TMP/out")"; fi
@@ -1180,7 +1180,7 @@ owed-run: v2 linux-shell head=$cs_head writer=leg:rog-nv-linux exit=0 clean=yes 
   if [ "$rc" = 0 ] &&
      [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 $ALIAS_A $ALIAS_B
-shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
      has 'merge-build-check: passed'; then
     report 0 '#2438 shape: full merge build runs reached sweep-driver aliases and scopes harnesses to census'
   else report 1 '#2438 shape: full merge build runs reached sweep-driver aliases and scopes harnesses to census' \
@@ -1201,7 +1201,7 @@ shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
   OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
     run "$darwin_bin"
-  if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = 'shell --jobs 8' ] &&
+  if [ "$rc" = 0 ] && [ "$(grep '^shell ' "$TMP/record")" = 'shell --jobs 4' ] &&
      ! cmp -s <(sed '/^merge-build-check: passed$/q' "$TMP/out") "$TMP/cs-merge-out"; then
     report 0 '#2438 shape: base-alone lacking a candidate-added sweep rule diverges from merge output'
   else report 1 '#2438 shape: base-alone lacking a candidate-added sweep rule diverges from merge output' \
@@ -1227,7 +1227,7 @@ build --root . -j 4 $ALIAS_A $ALIAS_B" ] &&
   if [ "$rc" = 1 ] &&
      [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 $ALIAS_A $ALIAS_B
-shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
      has 'harness tier FAILED (tools/test-harnesses.sh exit 1)' && ! has 'merge-build-check: passed'; then
     report 0 'negative control: failing directly-reached census harness fails narrowed tier without whole fallback'
   else report 1 'negative control: failing directly-reached census harness fails narrowed tier without whole fallback' \
@@ -1242,7 +1242,7 @@ shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ] &&
   if [ "$rc" = 0 ] &&
      [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 @a/runtest-first $ALIAS_A $ALIAS_B
-shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
     report 0 'narrow first tier containing one sweep alias deduplicates and appends only the missing one'
   else report 1 'narrow first tier containing one sweep alias deduplicates and appends only the missing one' \
     "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -1272,7 +1272,7 @@ shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
   if [ "$rc" = 0 ] &&
      [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 $ALIAS_A $ALIAS_B
-shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
     report 0 'combined TESTS_MAX overflow gives verified sweep-driver aliases priority over ordinary list'
   else report 1 'combined TESTS_MAX overflow gives verified sweep-driver aliases priority over ordinary list' \
     "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -1345,7 +1345,7 @@ shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
        has 'tests reach: reused cached result' &&
        [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 $ALIAS_A $ALIAS_B
-shell --jobs 8 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
+shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
       report 0 '#2438 shape: cached full merge build runs the same sweep aliases and narrows identically'
     else report 1 '#2438 shape: cached full merge build runs the same sweep aliases and narrows identically' \
       "exit $rc; tiers=$(tiers); record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -1413,7 +1413,7 @@ $(run_line "$cs_head" 'runtest -j 4')"
   if [ "$rc" = 0 ] &&
      [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 $ALIAS_A $ALIAS_B
-shell --jobs 8" ] &&
+shell --jobs 4" ] &&
      has 'harness tier: SELECTED -- whole -- no harness reaches tools/unmapped.sh, and no alias the tests tier runs names it as a dependency'; then
     report 0 'negative control: second unreached script with unscheduled non-sweep dep forces whole harness tier'
   else report 1 'negative control: second unreached script with unscheduled non-sweep dep forces whole harness tier' \
@@ -1429,7 +1429,7 @@ shell --jobs 8" ] &&
   if [ "$rc" = 0 ] &&
      [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 $ALIAS_A
-shell --jobs 8" ] &&
+shell --jobs 4" ] &&
      has "harness tier: SELECTED -- whole -- no harness reaches $SWEEP_P, and no alias the tests tier runs names it as a dependency"; then
     report 0 'negative control: sweep reach without literal-dependency line keeps whole-harness fallback'
   else report 1 'negative control: sweep reach without literal-dependency line keeps whole-harness fallback' \

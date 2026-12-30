@@ -163,7 +163,7 @@
 #            here guesses what to run. The tier also fails if the side paths cannot be read or
 #            decoded, because the scripts needed to determine sweep-driver reach are unknown.
 #   harness  always asked: the shell harnesses the PR's change reaches, of every group, the
-#            members eight at once (SHELL_JOBS, gh-ocannl-2002): what the scheduled `Formatting`
+#            members four at once (SHELL_JOBS, gh-ocannl-2002): what the scheduled `Formatting`
 #            job's harness batch and the `Shell harnesses` jobs read. The change is the paths
 #            the HEAD side changed since the merge base, both names of a rename, a path the
 #            base side renamed counting by its other name too, scripts or not. What runs is
@@ -384,10 +384,9 @@ matches_any_glob() {
 TRACED_COMPILE_GLOBS=('tensor/*.mli' 'arrayjit/*.mli' 'context/*.mli')
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
-# The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): twice the
-# width of the `-j 4` build the slot this runs in is sized for, since a member mostly waits on its
-# fixtures (gh-ocannl-3194).
-SHELL_JOBS=8
+# The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): the width
+# of the `-j 4` build the slot this runs in is sized for, and what the bound was measured at.
+SHELL_JOBS=4
 # The tests tier's build width: the same `-j 4`.
 TEST_JOBS=4
 # The longest list the tests tier builds. Sized on 2026-11-13 from a fresh clone at `-j 4`: the
