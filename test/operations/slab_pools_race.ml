@@ -1,6 +1,6 @@
-(* gh-ocannl-2728: the CUDA and HIP slab-pool tables ([Slab.pools] in cuda_backend.ml and
-   hip_backend.ml) are shared by every device and context of the backend, and independent contexts
-   on separate domains reach them at once. Every access must be one transaction under the table's
+(* gh-ocannl-2728: the CUDA and HIP slab-pool tables ([pools] of [Ir.Cuda_like_slab], one per
+   backend) are shared by every device and context of the backend, and independent contexts on
+   separate domains reach them at once. Every access must be one transaction under the table's
    mutex, as in [Backend_impl.Make_slab], and no driver call may run while it is held.
 
    The driver hook the probes install runs after the native call returns, inside the binding (before

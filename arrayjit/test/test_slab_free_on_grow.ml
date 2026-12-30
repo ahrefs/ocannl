@@ -3,12 +3,12 @@
    place), the previous backend allocation must be freed before it is replaced -- otherwise device
    memory grows without bound on every merge-buffer grow.
 
-   The CUDA backend ([cuda_backend.ml] [Slab.alloc_pool]) and the shared [Make_slab.alloc_pool] use
-   the identical free-on-overwrite pattern. CUDA is not buildable in this harness (no cudajit), so
-   we pin the invariant through [Make_slab] with a mock raw backend whose [free_pool_raw] is [Some]
-   (i.e. a backend that owns explicitly-freed pointers, like CUDA). The assertion "grow freed the
-   old pool" would fail if [alloc_pool] overwrote the table entry without freeing -- the exact bug
-   this fixes. A unique tnode pool id (never pre-existing) must free nothing. *)
+   The CUDA and HIP slab ([Ir.Cuda_like_slab]) has a free discipline of its own and its own
+   fake-driver test, [test/operations/cuda_like_slab]. This one pins the invariant for the CPU
+   backends, through [Make_slab] with a mock raw backend whose [free_pool_raw] is [Some] (i.e. a
+   backend that owns explicitly-freed pointers, like CUDA). The assertion "grow freed the old pool"
+   would fail if [alloc_pool] overwrote the table entry without freeing -- the exact bug this fixes.
+   A unique tnode pool id (never pre-existing) must free nothing. *)
 
 open Base
 module Backend_impl = Ir.Backend_impl

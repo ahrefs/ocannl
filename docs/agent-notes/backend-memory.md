@@ -48,7 +48,10 @@ files.
   up before encoding), the host timing environment (`Utils.macos_timing_environment ()`, a locked
   memo, not a `lazy`: cc and Metal both ask), and transfer sizes (`Tn.size_in_bytes_peek`: a node
   caches no separate byte count, and the dims, padding and precision it reads were forced when the
-  contexts compiled the node). Pins: `slab_pools_race` (its stress leg runs on Metal too,
+  contexts compiled the node). CUDA and HIP share one slab, `Cuda_like_slab.Make` over the adapter
+  each backend states as `Driver` (`cuda_like_driver.ml` says where a vendor difference goes); its
+  table is hidden, so a backend file cannot reach it unlocked, and `cuda_like_slab` drives it over a
+  fake driver on any host. Pins: `slab_pools_race` (its stress leg runs on Metal too,
   counting `live_pools` table entries since Metal's byte count drops only at GC finalization) and
   `shared_lazies_domains`. A failed link's cleanup cannot replace its exception: `allocate_delta`'s
   unwind and `with_delta`'s `free_delta` swallow every non-wedge cleanup failure, and `free_delta`
