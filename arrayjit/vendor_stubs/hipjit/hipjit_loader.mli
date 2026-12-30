@@ -81,6 +81,11 @@ val missing_symbols : t -> string list -> string list
     calls nothing in it: for checking every binding without a device.
     @raise Library_not_found *)
 
+val symbol_address : t -> string -> nativeint
+(** The address of the exported symbol of an API function, for a C stub that calls it. Loads the
+    library on first use. A missing symbol raises [Failure].
+    @raise Library_not_found *)
+
 (** Bindings whose foreign functions resolve their symbol, loading the library if need be, at
     their first call. A missing symbol raises [Failure] at that call. *)
 module Foreign (_ : sig

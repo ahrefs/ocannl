@@ -758,10 +758,11 @@ end = struct
       H.Module.[ GENERATE_DEBUG_INFO true; GENERATE_LINE_INFO true ]
     else []
 
+  (* Counts with [finalise_last], as hipjit unloads: see [Cuda_backend]'s [load_module]. *)
   let load_module ~options code =
     let m = H.Module.load_data_ex code options in
     Alloc_census.count_module_loaded ();
-    Stdlib.Gc.finalise (fun _ -> Alloc_census.count_module_unloaded ()) m;
+    Stdlib.Gc.finalise_last Alloc_census.count_module_unloaded m;
     m
 
   let timing_phase_period (a : H.Device.attributes) =
@@ -1462,7 +1463,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         facts = Backend_intf.hip_facts;
         compiler_writes_sources = false;
         uncached_compile_locks = true;
-        always_lock = true;
         stale_artifacts = Stale_outputs_cleared { code = ".hsaco"; log = ".hip_log" };
         at_link = false;
       }

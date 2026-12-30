@@ -6,6 +6,25 @@
     {{:https://rocm.docs.amd.com/projects/HIP/en/latest/reference/hip_runtime_api_reference.html}
      the HIP runtime API reference}.
 
+    Finalizers suppress all exceptions, including those from {!hip_call_hook}, because they would
+    otherwise surface at an unrelated allocation. This includes [Sys.Break], so an interrupt
+    delivered during finalization can be lost. To observe cleanup errors, call {!Deviceptr.mem_free},
+    {!Stream.mem_free}, {!Graph.destroy} or {!Graph.exec_destroy} directly. For stream
+    cleanup, see {!Stream.destroy}.
+    Do not call {!Device.primary_ctx_release} for a reference from {!Context.get_primary}.
+    Its finalizer always attempts the release.
+
+    While a graph capture begun by {!Graph.begin_capture} is open, on any thread and in any mode,
+    finalizers release only contexts and capturing streams: see {!Graph.begin_capture}.
+
+    A finalizer that the program attaches to a value of this library with [Gc.finalise] can make the
+    value reachable again, but that does not stop this library's finalizer: OCaml runs both after the
+    same collection, usually the program's first. So do not use the value in such a finalizer, or
+    after it, unless a capture stays open until the finalizers of that collection have run. Then the
+    value was not released and is as good as new, except for a context or a capturing stream.
+    None of this concerns a {!Module.t}, a {!Module.func} or a pointer from {!Module.get_global}:
+    the module is unloaded only once no finalizer can make any of them reachable again.
+
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
       arithmetic.
@@ -27,7 +46,8 @@ exception Hip_error of { status : result; message : string }
     the direct function bindings). *)
 
 exception Use_after_free of { func : string; arg : string }
-(** Raised when a {!Deviceptr.t} is used after {!Deviceptr.mem_free} / {!Stream.mem_free}. *)
+(** Raised instead of calling HIP when argument [arg] of function [func] was already released: a
+    freed {!Deviceptr.t}, a destroyed {!Stream.t}, or a destroyed {!Graph.t} / {!Graph.exec}. *)
 
 exception
   Library_not_found of {
@@ -59,7 +79,27 @@ val error_string : result -> string
 
 val hip_call_hook : (message:string -> status:result -> unit) option ref
 (** When set, the callback is invoked after every HIP call with the function name (converted to
-    snake case) and its status, before errors are raised as exceptions. Useful for logging. *)
+    snake case) and its status, before errors are raised as exceptions. Useful for logging.
+    [hipGetStreamDeviceId], which returns no status, is reported as a success. So is a query of an
+    event or a stream ([hipEventQuery], [hipStreamQuery]) that HIP answers with
+    [HIP_ERROR_NOT_READY]: the work is still pending, which is no error. The calls behind
+    {!error_name} and {!error_string} are not reported, so that the hook can use these functions.
+
+    The hook can raise. If it does so after the driver created something, the constructor attempts
+    to release the new resource immediately and propagates the hook's exception, even if the release
+    fails or its hook raises too. This holds for {!Context.create}, {!Context.get_primary},
+    {!Module.load_data_ex}, {!Deviceptr.mem_alloc}, {!Stream.create}, {!Stream.mem_alloc},
+    {!Event.create}, {!Delimited_event.record}, {!Graph.end_capture} and {!Graph.instantiate}. A
+    refusal by the driver creates nothing, so nothing is released. Any other call that succeeded
+    keeps its effect when the hook raises.
+
+    The hook can also change the current device. These releases neither depend on it nor change
+    it. But a hook that runs inside a finalizer must leave the current device as it found it: a
+    finalizer can run at any allocation, also between a change of the device and the call that the
+    change is for.
+
+    The calls behind a free on {!Stream.no_stream} (see {!Stream.mem_free}) are reported only after
+    the last of them, when the previous device is current again. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -90,12 +130,21 @@ module Device : sig
   (** The inverse of {!get}: on HIP, devices are identified by their ordinal. *)
 
   val primary_ctx_release : t -> unit
-  (** Releases one reference to the device's primary context; when the last reference is released,
-      the primary context is destroyed. Note: {!Context.get_primary} already attaches this to the
-      OCaml GC. *)
+  (** Has no effect on the AMD platform, "by design" according to HIP's header: the primary context
+      lives as long as the process, and the last release destroys nothing (see
+      {!primary_ctx_reset}). Note: {!Context.get_primary} already attaches this to the OCaml GC. *)
 
   val primary_ctx_reset : t -> unit
-  (** Destroys all allocations and resets all state on the primary context. *)
+  (** Has no effect on the AMD platform, unlike in CUDA: HIP returns success and leaves the primary
+      context as it was, at the same address. Memory (also from {!Stream.mem_alloc}), events,
+      modules, streams and graphs all survive. They stay usable, their clean-ups still have to
+      reach HIP, and no newer memory can have got the address of an older allocation. To give memory
+      back, free it.
+
+      This was observed on ROCm 7.1 (Linux, a discrete GPU), and HIP's published sources for ROCm
+      6.0, 6.4, 7.1 and 7.2 agree. hipjit relies on it: clean-ups do not check for a reset. It does
+      not bind [hipDeviceReset], which does destroy what the device holds; do not use values from
+      before such a call by other code, nor let them be finalized after it. *)
 
   val get_free_and_total_mem : unit -> int * int
   (** Gets the free memory of the current device, and its total memory; in bytes. *)
@@ -261,8 +310,26 @@ module Context : sig
   val sexp_of_flags : flags -> Sexplib0.Sexp.t
 
   val create : flags -> Device.t -> t
-  (** NOTE: on HIP this is deprecated; prefer {!get_primary}. The context is destroyed when it is
-      garbage-collected. *)
+  (** NOTE: on HIP this is deprecated; prefer {!get_primary}, which stands for the same device and
+      never touches the context stack, not even when its result is garbage-collected.
+
+      Creating the context also pushes it on the thread's context stack. The context is destroyed
+      when it is garbage-collected, or at once if {!hip_call_hook} raises after the creation. HIP
+      has one context per device, and destroying it pops the top of the stack if that is the same
+      device's context, whoever pushed it. So the caller's stack can change. In particular:
+      - The garbage collector destroys the context at an arbitrary time, and on the stack of
+        whichever thread runs the finalizer. An entry of that thread's for the same device is popped
+        when it is on top, for example if the context itself was already popped. If another device's
+        context is on top, nothing is popped, and the context's own entry stays if it is still there.
+      - If the hook popped the new context and raises, an entry of the caller's for the same device
+        is popped too when it is on top.
+      - If the hook raises and leaves another device's context above the new one, the new context
+        stays on the stack below it.
+
+      If the hook raises but left the stack alone, the stack is as before the call.
+
+      Destroying the context never changes the current device. A lost entry shows up later: a
+      {!pop_current} returns the entry below it, or raises {!Hip_error} if there is none. *)
 
   val get_primary : Device.t -> t
   (** The primary context of the given device, retained. The primary context reference is released
@@ -297,6 +364,10 @@ end
 (** A device pointer with associated use-after-free protection and byte-offset arithmetic. *)
 module Deviceptr : sig
   type t
+  (** A pointer to device memory. An operation on a pointer keeps it alive until its HIP call has
+      returned, also when the program does not use the pointer again, so a finalizer cannot free the
+      memory before that. The work of an asynchronous operation can still be pending then: see
+      {!Stream.memcpy_H_to_D}. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
 
@@ -312,7 +383,10 @@ module Deviceptr : sig
 
   val mem_alloc : size_in_bytes:int -> t
   (** The finalizer attempts to free the memory if it hasn't already been freed. It ignores
-      exceptions from the free, including driver errors and exceptions from {!hip_call_hook}. *)
+      exceptions from the free, including driver errors and exceptions from {!hip_call_hook}.
+
+      If {!hip_call_hook} raises after the allocation, the memory is freed immediately. If the
+      driver refuses that free, a finalizer retries it. *)
 
   val is_freed : t -> bool
   (** [is_freed ptr] reads the binding's flag. It is true while a free is in progress and stays
@@ -338,7 +412,8 @@ module Deviceptr : sig
     unit
   (** Copies the bigarray (or its interval) into the device memory. [host_offset] and [length]
       are in numbers of elements; [dst_offset] is in bytes. NOTE: [host_offset] requires
-      [length]. *)
+      [length]. The bigarray is kept alive until the HIP call returns, which is as long as the copy
+      uses it. *)
 
   val memcpy_H_to_D_unsafe : dst:t -> src:unit Ctypes.ptr -> size_in_bytes:int -> unit
   (** Raw pointer variant of {!memcpy_H_to_D}. *)
@@ -352,7 +427,8 @@ module Deviceptr : sig
     unit ->
     unit
   (** Copies from the device memory into the bigarray (or its interval). [host_offset] and
-      [length] are in numbers of elements; [src_offset] is in bytes. *)
+      [length] are in numbers of elements; [src_offset] is in bytes. The bigarray is kept alive
+      until the HIP call returns, which is as long as the copy uses it. *)
 
   val memcpy_D_to_H_unsafe : dst:unit Ctypes.ptr -> src:t -> size_in_bytes:int -> unit
   (** Raw pointer variant of {!memcpy_D_to_H}. *)
@@ -400,7 +476,8 @@ end
 module Module : sig
   type func
   (** A kernel extracted from a loaded module. The value retains its module, so the module is not
-      unloaded while the kernel is reachable (or queued on a stream). *)
+      unloaded while the kernel is reachable (or queued on a stream), also when a finalizer made it
+      reachable again. *)
 
   val sexp_of_func : func -> Sexplib0.Sexp.t
 
@@ -426,7 +503,8 @@ module Module : sig
 
   val load_data_ex : Hiprtc.compile_to_code_result -> jit_option list -> t
   (** Loads the compiled code object into the current device. The module is unloaded when the
-      result is garbage-collected. *)
+      result is garbage-collected, and not while the result, a {!func} of it or a pointer from
+      {!get_global} is reachable. *)
 
   val load_data : Hiprtc.compile_to_code_result -> t
   (** Same as {!load_data_ex} with no options. *)
@@ -487,7 +565,8 @@ module Module : sig
   val get_global : t -> name:string -> Deviceptr.t * Unsigned.size_t
   (** Retrieves the device pointer and size of the [__device__] global variable with the given
       name. The result does not own its memory (freeing it is a no-op for the module's lifetime;
-      do not call [mem_free] on it). *)
+      do not call [mem_free] on it). The memory belongs to the module. The pointer retains the
+      module, so the module is not unloaded while the pointer is reachable. *)
 end
 
 (** A stream (queue) of asynchronous operations on a specific device, with kernel-argument
@@ -503,11 +582,33 @@ module Stream : sig
   val create : ?non_blocking:bool -> ?lower_priority:int -> unit -> t
   (** Creates a stream on the current device. [non_blocking] means the stream does not synchronize
       with the NULL stream. Streams with higher [lower_priority] numbers are lower priority. The
-      stream is destroyed (after synchronizing it) when the result is garbage-collected. *)
+      stream is destroyed (after synchronizing it) when the result is garbage-collected.
+      If {!hip_call_hook} raises after successful creation, cleanup is attempted immediately
+      and the original exception is re-raised. Failed creation leaves no stream counted. *)
 
   val destroy : t -> unit
-  (** Synchronizes the stream, releases its bookkeeping, and destroys it. Idempotent: streams are
-      also destroyed when garbage-collected, and only the first call takes effect. *)
+  (** Attempts synchronization, release of each owned event, removal from the live count and
+      driver destruction, even when an earlier step raises. Only the first call takes effect,
+      including calls from a hook or the finalizer. Do not enqueue further work once destruction
+      starts.
+
+      A direct call re-raises the first exception after cleanup, including [Hip_error] from
+      synchronization or {!hip_call_hook}. The finalizer suppresses all exceptions.
+      A successful synchronization releases retained arguments even if its hook raises.
+      If HIP fails to confirm completion, the binding keeps outstanding arguments and launched
+      graph executables alive for the rest of the process, since work may outlive the stream.
+      In that case each owned event is synchronized separately before release. If that wait
+      also fails, the event remains usable and its finalizer takes over cleanup.
+
+      If {!mem_free} or the finalizer of one of the stream's allocations is freeing at the same
+      time, the driver destruction happens when that free is done, and {!mem_free} raises its error.
+
+      Once destruction starts, every function that would pass the stream to HIP raises
+      {!Use_after_free} instead, also when called from a hook during the destruction. Only
+      {!mem_free} still works. This is no protection from another domain: except for {!mem_free},
+      the caller must ensure that no operation on the stream is running when it is destroyed.
+
+      Destroying {!no_stream} is a no-op. *)
 
   val get_device : t -> Device.t
   val get_device_id : t -> int
@@ -523,11 +624,55 @@ module Stream : sig
   val mem_alloc : t -> size_in_bytes:int -> Deviceptr.t
   (** Stream-ordered allocation ([hipMallocAsync]); requires
       {!Device.attributes.memory_pools_supported}. The finalizer attempts a stream-ordered free
-      and ignores exceptions as in {!Deviceptr.mem_alloc}. *)
+      and ignores exceptions as in {!Deviceptr.mem_alloc}.
+
+      On {!no_stream} the finalizer frees on the default stream of the memory's own device, as
+      {!mem_free} does.
+      During a graph capture, HIP crashes in that free and in an allocation on {!no_stream}: see
+      {!mem_free}. The finalizer waits for a capture begun by {!Graph.begin_capture}, unless another
+      thread is already running the finalizer when the capture begins. It does not wait for a capture
+      started by other code. In both cases it can crash.
+
+      The allocation does not keep the stream alive. A stream dropped after a launch is finalized
+      (see {!create}), which releases the launch's arguments to be collected in turn. Once the
+      driver has destroyed the stream (see {!destroy}), the allocation's finalizer uses [hipFree].
+      If destruction could not synchronize the stream, that finalizer does not free the memory,
+      since work may still use it.
+
+      If {!hip_call_hook} raises after the allocation, the memory is freed immediately:
+      stream-ordered, or with [hipFree] on {!no_stream} and once the driver has destroyed the
+      stream, synchronized or not. When the hook calls {!destroy} but an earlier free delays the
+      driver destruction, the free is still stream-ordered. If the driver refuses the free, a
+      finalizer retries it. *)
 
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
-      A successful enqueue leaves {!Deviceptr.is_freed} true. *)
+      A successful enqueue leaves {!Deviceptr.is_freed} true.
+
+      On {!no_stream} this frees on the default stream of the device that the memory belongs to,
+      whichever device is current and however the memory was allocated. It asks HIP for that device,
+      makes it current for the free, and then makes the previous device current again, also when HIP
+      refuses the free. If HIP refuses a call before the free, the memory is not freed and the error
+      is raised. {!hip_call_hook} hears of all the calls, and if it raises, the first exception is
+      raised after the last call is reported. An exception from elsewhere, such as a finalizer that
+      runs during the free, never leaves the wrong device current, and never leaves a pointer marked
+      as freed that HIP did not free.
+
+      Once the driver has destroyed the stream, this frees by the rule of the allocation's
+      finalizer (see {!mem_alloc}): with [hipFree], or not at all if {!destroy} could not
+      synchronize the stream. In the latter case {!Deviceptr.is_freed} stays false, and a caller
+      who knows that the device is done with the memory can call {!Deviceptr.mem_free}. When
+      {!destroy} has returned but an earlier free delays the driver destruction, the free is still
+      stream-ordered, whether or not the synchronization succeeded. It is safe to destroy the
+      stream on another domain during this call.
+
+      Do not free on {!no_stream} while any stream is capturing a graph, in any mode and on any
+      thread: the process ends with a segmentation fault inside HIP, not with an exception. End the
+      capture first. {!mem_alloc} on {!no_stream} crashes in the same way. On another stream that is
+      not capturing, HIP refuses the free with an error, and it can be retried after the capture.
+      The binding does not check for this, since it cannot see a capture started by other code. The
+      crash was seen on a gfx1102 device with every ROCm version tried: 6.4.0, 7.0.0, 7.1.0, 7.1.1,
+      7.2.0 and 7.2.4. *)
 
   val memcpy_H_to_D :
     ?host_offset:int ->
@@ -538,7 +683,16 @@ module Stream : sig
     t ->
     unit
   (** Asynchronous version of {!Deviceptr.memcpy_H_to_D}. NOTE: the caller must keep the bigarray
-      and the device pointer alive until the copy completes (e.g. until {!synchronize}). *)
+      and the device pointer alive until the copy completes (e.g. until {!synchronize} returns). The
+      binding keeps them only until the HIP call returns, which can be before the copy is done. If
+      the collector frees the bigarray earlier, HIP reads or writes freed memory, without an error.
+
+      A variable that is still in scope does not keep its value alive after its last use. Use the
+      bigarray after the synchronization, for example with [ignore (Sys.opaque_identity src)].
+
+      A copy captured into a graph (see {!Graph.begin_capture}) uses the bigarray's memory at each
+      launch of the graph. The graph does not retain the bigarray or the device pointer: keep both
+      alive until the last launch completes. *)
 
   val memcpy_D_to_H :
     ?host_offset:int ->
@@ -609,11 +763,21 @@ module Stream : sig
     kernel_param list ->
     unit
   (** Launches the kernel on the stream. [shared_mem_bytes] is the dynamic shared memory size.
-      The arguments' lifetimes are retained by the stream until it is synchronized or ready. *)
+      The arguments' lifetimes are retained by the stream until it is synchronized or ready.
+
+      Raises [Invalid_argument] naming the argument and its value if a grid dimension, block
+      dimension, or [shared_mem_bytes] is outside the unsigned 32-bit range (0 through 4294967295).
+      The check runs before converting the sizes, allocating kernel parameters or calling the
+      driver. Zero passes this check.
+
+      HIP separately requires the grid dimension times the block dimension on each axis to be
+      less than 2{^32}. This and device-specific launch limits remain the responsibility of the
+      caller and the driver. *)
 
   val total_unreleased_unfinished_delimited_events : t -> int * int * int
   (** Debugging helper: (total, unreleased, unreleased-and-unfinished) delimited events owned by
-      the stream. *)
+      the stream. An event is unfinished while {!Delimited_event.query} returns [false], that is,
+      while work it captured is still pending. *)
 
   val get_total_live_streams : unit -> int
   (** Debugging helper: the number of streams created and not yet destroyed. *)
@@ -647,7 +811,8 @@ end
 
 (** Events optimized for once-per-event synchronization, that are automatically destroyed after
     the first (successful) synchronization. Delimited events are owned by the stream they are
-    recorded on: the stream also releases them on {!Stream.synchronize}. *)
+    recorded on: the stream also releases them on {!Stream.synchronize}. An event keeps its stream
+    alive until it is released. *)
 module Delimited_event : sig
   type t
 
@@ -655,7 +820,9 @@ module Delimited_event : sig
 
   val record : ?blocking_sync:bool -> ?interprocess:bool -> Stream.t -> t
   (** Records an event capturing the work scheduled on the stream so far; the event is owned by
-      the stream. *)
+      the stream. If recording fails, or {!hip_call_hook} raises or destroys the stream meanwhile,
+      the event is destroyed immediately and the stream does not own it. When the hook destroyed the
+      stream without raising, {!Use_after_free} is raised. *)
 
   val query : t -> bool
   (** Returns [true] if the event is released (i.e. already synchronized). *)
@@ -675,12 +842,13 @@ end
 module Graph : sig
   type t
   (** A captured graph template ([hipGraph_t]), not yet executable. The graph value retains the
-      OCaml-side resources of the operations captured into it (kernels — and through them their
+      OCaml-side resources of the kernel launches captured into it (kernels — and through them their
       modules — kernel parameters, device pointers), so a {!Stream.synchronize} of the capture
-      stream cannot free resources a replay still needs. *)
+      stream cannot free what a replayed launch still needs. It retains nothing for captured copies:
+      the caller must keep their memory alive (see {!Stream.memcpy_H_to_D}). *)
 
   type exec
-  (** An instantiated, executable graph ([hipGraphExec_t]); retains the captured operations'
+  (** An instantiated, executable graph ([hipGraphExec_t]); retains the captured launches'
       resources like {!t}. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
@@ -695,12 +863,60 @@ module Graph : sig
 
   val begin_capture : ?mode:capture_mode -> Stream.t -> unit
   (** Starts capturing work submitted to the (non-default) stream instead of executing it. [mode]
-      defaults to [GLOBAL]. *)
+      defaults to [GLOBAL].
+
+      HIP refuses many releases during a capture, and some of them invalidate it. So while a capture
+      is open, on any thread and in any mode, finalizers release only:
+      - Contexts, which HIP allows.
+      - Capturing streams, since nobody else can end the capture of an unreachable one. The
+        destruction ends it, and other captures stay valid.
+
+      Any other garbage is left to a later garbage collection, and released when its finalizer runs
+      while no capture is open. Which collection that is, is not specified: the end of a capture
+      releases nothing itself, and the next collection can be a minor one, which need not find the
+      garbage. If the process exits first, what waits is left to the exit, like every value that is
+      still alive then.
+
+      A capture is ended by {!end_capture}, also when that raises for an invalidated or unjoined
+      capture, or by {!Stream.destroy} of the capturing stream.
+
+      Waiting for the end of a capture covers none of the following:
+      - Captures started by other code, not through this function.
+      - A finalizer's release that has already started when a capture begins: on another thread, or
+        because {!hip_call_hook} begins the capture when it hears of a call of that release.
+      - Memory that {!Stream.mem_alloc} allocated on the capturing stream during the capture. It
+        belongs to the graph. Once it is freed after the capture, by the finalizer or explicitly,
+        ROCm 7.1 crashes when the graph is instantiated, or refuses to launch it again. Free it by
+        {!Stream.mem_free} during the capture.
+      - Explicit releases, such as {!Deviceptr.mem_free}, and the releases that {!hip_call_hook}
+        describes. They reach HIP during a capture too, and HIP can refuse them. In
+        {!Stream.mem_free} on {!Stream.no_stream} it crashes instead, and so it does in
+        {!Stream.mem_alloc} there: do neither during a capture. *)
 
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
-      [Hip_error] if the capture was invalidated. The graph value is finalized using
-      [hipGraphDestroy]; it can also be released eagerly with {!destroy}. *)
+      [Hip_error] if the capture was invalidated, or if another stream has captured work that no
+      event joins back to this stream ([HIP_ERROR_STREAM_CAPTURE_UNJOINED]). The graph value is
+      finalized using [hipGraphDestroy]; it can also be released eagerly with {!destroy}.
+
+      A capture that must end on the thread that began it goes on when another thread's call raises.
+      An invalidated or unjoined capture ends, and its stream can be used, or captured again, once
+      this has raised; so can the other streams of the capture. HIP itself would go on refusing work
+      on them, including the stream-ordered frees of their allocations. To prevent that, this begins
+      and ends an empty capture on the stream, in one step for finalizers and for the other threads
+      of the domain. What remains for the caller to prevent:
+      - Another domain must not use the stream during this call, and no HIP call on it may still be
+        running on another thread. Such work can end up in the empty capture and be lost.
+      - A synchronous copy or memset on another thread can invalidate the empty capture too. The
+        stream then goes on refusing work, until {!begin_capture} and this function make an empty
+        capture that ends well.
+
+      {!hip_call_hook} hears of the calls for the empty capture after that of the refusal; after an
+      unjoined capture they start with a [hipStreamQuery], which HIP refuses. What the hook raises
+      for them is suppressed: this raises the refusal, or what the hook raised for it.
+
+      If {!hip_call_hook} raises after the driver ended the capture, the graph is destroyed and the
+      stream is no longer capturing: it can be used, or captured again. *)
 
   val instantiate : t -> exec
   (** Creates an executable graph from a captured graph; the template can be destroyed afterwards.

@@ -4968,8 +4968,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `runtest-kernel_attribution` (a run-and-diff rule, gh-ocannl-1431) and every `(test)` without a
   golden were blind, and every golden pair needing the blind `runtest-env_spelling_gate` came with
   them: 184 aliases for a docs edit. A `dune` file edit is compared across revisions in an OLD
-  probe (that file at the old revision — or at `HEAD^1` on a verified conflict-free two-parent
-  merge of `OLD..NEW` where `NEW` is `HEAD^2`, `OLD` is the unique merge base, `HEAD^{tree}`
+  probe (that file and every other changed path at the old revision — or at `HEAD^1` on a
+  verified conflict-free two-parent merge of `OLD..NEW` where `NEW` is `HEAD^2`, `OLD` is the unique merge base, `HEAD^{tree}`
   equals `git merge-tree --write-tree HEAD^1 HEAD^2` and differs from `HEAD^1^{tree}` to exclude
   both ship-pr's synthetic base-alone shared-red commit and conflict-resolved/hand-edited merges,
   and the worktree copy matches `HEAD:f`, keeping per-stanza reach on merged candidate trees;
@@ -4981,8 +4981,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   reaches its own aliases; a module added to an existing test reaches that whole stanza.
   Nonliteral module sets stay unknown, and unexplained rules keep the directory fallback;
   a changed form of another kind (`env`,
-  `subdir`, `include`, ...), a renamed module the old file cannot describe, or `--files` (no
-  revision) keeps the whole directory, and says why. A hand parser of `(deps)` and stanzas
+  `subdir`, `include`, ...), an old side dune does not load, or `--files` (no
+  revision) keeps the whole directory, and says why. The old probe needs the old sources, not the
+  old dune files alone (gh-ocannl-3233): beside the new ones, a test deleted or renamed left the old
+  stanza naming no module, so dune loaded nothing of the directory (staging#3321: 1,082 aliases in the
+  first tier, 236 since); and with two dune files changed, a changed module naming one that only the
+  new `arrayjit/lib/dune` lists did not compile when dune had to build for a rule it was printing
+  (staging#3312: 1,085, 104 since, while each of its three `test/operations/dune` edits alone gave
+  34 to 44). A PATHSPEC puts back only the paths it selects. A hand parser of `(deps)` and stanzas
   (staging#1336) did not converge in review: five rounds of missed forms, each an under-reach; the
   twins leave every dependency form to dune. The probe costs about 10 s a run (cold build
   directory, compiles served by the dune cache) and a compared dune edit about 30 s;
@@ -6690,7 +6696,7 @@ refuses:
   `hip_path_link` folder that no longer exists: with hipjit before 0.3.0.1 installed every test
   executable, cc-only ones included, then fails to start with `0xc00004bc` (`hiprtc0701.dll` not
   found) unless the leg script prepends `C:/Program Files/AMD/ROCm/*/bin` to PATH
-  (ahrefs/ocannl#1349; staging#1120 did). hipjit 0.3.0.1 and later (arrayjit pins 0.3.0.3) load
+  (ahrefs/ocannl#1349; staging#1120 did). hipjit 0.3.0.1 and later load
   `amdhip64` and `hiprtc` at first use instead of linking them, so an executable starts without
   them; a Windows switch still on 0.2.0 keeps the old failure until it is upgraded.
 - If an unattended witness is unavailable, the coordinator or standalone agent asks the user to boot
@@ -8446,7 +8452,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `.txt` report, runs `tools/sweep-streaks.sh` after publishing the run's skip and/or bypass reports
   (checking only the report family or families written by that run, up to `$stamp`), publishes
   `logs/<stamp>-streaks.txt` on exit 0, 1, and 3, quotes `coverage streaks:` plus each indented
-  `STREAK:` and `WARNING:` line on stdout. When exactly one family supplied a valid report, the
+  `STREAK:`, `WARNING:` and `joined ` line on stdout. The `joined ` lines (gh-ocannl-3207) are the skip
+  verdict and findings of the latest sweep over all its parts so far, which one part's own
+  `skip coverage:` lines cannot give. When exactly one family supplied a valid report, the
   quoted verdict ends in `FOR SKIP REPORTS ONLY` or `FOR BYPASS REPORTS ONLY`. The sweep warns on
   stderr (`sweep: coverage streaks ALERT`
   and/or `sweep: coverage streaks WARNING` plus malformed-history diagnostics) without marking the

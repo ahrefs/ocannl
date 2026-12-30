@@ -3825,6 +3825,8 @@ else
       rm -f "$streak_err"
       grep -aE '^STREAK: ' "$streak_report" | sed 's/^/  /'
       grep -aE '^WARNING: ' "$streak_report" | sed 's/^/  /'
+      # The skip verdict over every part of this sweep so far (gh-ocannl-3207).
+      grep -aE '^joined ' "$streak_report" | sed 's/^/  /'
       ;;
     *)
       [ -s "$streak_err" ] && cat "$streak_err" >&2

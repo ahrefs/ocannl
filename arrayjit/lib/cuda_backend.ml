@@ -339,11 +339,13 @@ end = struct
   (* gh-ocannl-550: [Cu.Module] exposes no explicit unload — a module is unloaded by cudajit's own
      GC finalizer — so loads counted against unloads is the only way to see whether a schedule
      search's per-candidate modules are being reclaimed at all. The added finalizer only counts; the
-     unload stays cudajit's, and the two finalizers on one module are independent. *)
+     unload stays cudajit's. It is a [finalise_last] like cudajit's own: a [Gc.finalise] would make
+     the module reachable again, which counts it early and puts the unload off by a major cycle. An
+     unload that cudajit leaves until a graph capture has ended is still counted at once. *)
   let load_module ptx =
     let m = Cu.Module.load_data_ex ptx (run_options ()) in
     Alloc_census.count_module_loaded ();
-    Stdlib.Gc.finalise (fun _ -> Alloc_census.count_module_unloaded ()) m;
+    Stdlib.Gc.finalise_last Alloc_census.count_module_unloaded m;
     m
 
   let%track3_sexp get_device ~(ordinal : int) : device =
@@ -1014,7 +1016,6 @@ end = struct
         facts = Backend_intf.cuda_facts;
         compiler_writes_sources = false;
         uncached_compile_locks = true;
-        always_lock = true;
         stale_artifacts = Stale_outputs_cleared { code = ".ptx"; log = ".cu_log" };
         at_link = false;
       }

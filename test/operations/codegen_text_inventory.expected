@@ -156,7 +156,7 @@ test/operations/canonical_render.ml [renders generated text in memory; run by @t
 test/operations/cc_kernel_outline.ml [reads after the Main logic banner, exempted; run by @test/operations/runtest-cc_kernel_outline; also pins text this scan cannot name: computed fragment]
     "ARRAYJIT_KERNEL_PART void "
 test/operations/cc_march_census.ml [run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host; also pins text this scan cannot name: untraced callback, forwarded parameter, opaque aggregate component, unvalidated haystack]
-test/operations/cc_pool_chunk_bounds.ml [renders generated text in memory; run by @test/operations/runtest-cc_pool_chunk_bounds]
+test/operations/cc_pool_chunk_bounds.ml [renders generated text in memory; run by @test/operations/runtest-cc_pool_chunk_bounds; also pins text this scan cannot name: untraced callback]
 test/operations/cc_trig_reduction.ml [run by @test/operations/runtest-cc_trig_reduction]
     "cos("
     "cosf("

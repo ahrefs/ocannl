@@ -66,7 +66,7 @@
    [C_syntax] does not consume an isolated [Schedule.Validated.t] carrying [cc]'s
    [collect_parallel_grid] decision, and eleven [Backend_codegen] [Illegal_schedule | Unsupported]
    sites remain across the two (nine in [C_syntax.raise_legality_violation] plus
-   [C_syntax.parallel_grid_loop] and [Low_level.validate_parallel_classified]). *)
+   [C_syntax.refuse_uncountable_loops] and [Low_level.validate_parallel_classified]). *)
 
 open Base
 open Stdio

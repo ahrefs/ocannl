@@ -10,9 +10,9 @@
 
     It models what graph capture must respect: a stream is capturing from the begin to the end that
     succeeds, a launched exec is pending until its stream is synchronized or found ready, and any
-    use of a destroyed stream but another destruction raises, as in CUDA's binding.
-    {!Make.violations} lists the uses the driver would fault on. What it does not model is the
-    driver: timing, streams that run behind the host, and memory contents. *)
+    use of a destroyed stream but another destruction raises, as in the bindings. {!Make.violations}
+    lists the uses the driver would fault on. What it does not model is the driver: timing, streams
+    that run behind the host, and memory contents. *)
 
 open Base
 module Driver_intf = Ir.Cuda_like_driver

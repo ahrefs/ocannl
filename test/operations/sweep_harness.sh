@@ -923,9 +923,13 @@ grep -qxF "bypass rates: not aggregated (no unit's verdict records were staged)"
   <<<"$streak_r3_skip_only"
 grep -qxF 'bypass reports: 0' "$streak_r3_skip_report"
 absent '^  STREAK:' <<<"$streak_r3_skip_only"
+# That part's own verdict is NOT AGGREGATED; the sweep's findings stand (gh-ocannl-3207).
+grep -qxF '  result: NOT AGGREGATED' <<<"$streak_r3_skip_only"
+[ "$(sed -n 's/^  joined /  /p' <<<"$streak_r3_skip_only" | sed -n 2,3p)" = "$coverage_findings" ]
 streak_r4=$(SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep 4 --only cc)
 grep -q '^coverage streaks: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps -- ' <<<"$streak_r4"
 absent '^  STREAK:' <<<"$streak_r4"
+absent '^  joined ' <<<"$streak_r4"
 # Night 4 only ran sometimes-checked claim (always-bypassed claim was
 # cached-unreached), so hitting always-bypassed claim on Night 5 resumes its
 # streak at 4 instead of resetting.
@@ -945,6 +949,20 @@ grep -q '^coverage streaks: not checked (requires no --target)$' \
   <<<"$(run_streak_sweep 8 --target streak-probe)"
 grep -q '^coverage streaks: not checked (no skip or bypass report written)$' \
   <<<"$(SWEEP_TEST_OPAM_NO_RECORDS=1 SWEEP_TEST_OPAM_OUT_CC=$hatch_checked run_streak_sweep 9 --only cc)"
+# A sweep in two parts of one backend each: neither part has findings of its own.
+# The last quotes those of both, without the claim cc skips and metal checks
+# (gh-ocannl-3207).
+split_ref=$(streak_ref split)
+split_cc=$(state=$tmp/split-state SWEEP_TEST_OPAM_OUT_CC=$cc_unit_log \
+  run_sweep_args --ref "$split_ref" --force --only cc)
+grep -qxF '  joined result: NOT AGGREGATED' <<<"$split_cc"
+split_metal=$(state=$tmp/split-state SWEEP_TEST_OPAM_OUT_METAL=$metal_unit_log \
+  run_sweep_args --ref "$split_ref" --force --only metal)
+grep -qxF '  result: NOT AGGREGATED' <<<"$split_metal"
+grep -qE '^  joined skip reports: 2 \([0-9TZ]+-skip-coverage\.tsv, [0-9TZ]+-skip-coverage\.tsv\)$' \
+  <<<"$split_metal"
+[ "$(sed -n 's/^  joined /  /p' <<<"$split_metal" | sed 1d)" = "$coverage_findings
+  environment result: NOT AGGREGATED" ]
 set +e
 bad_streak_min=$(SWEEP_TEST_STREAK_MIN=1 run_streak_sweep 10 --only cc 2>&1)
 bad_streak_min_rc=$?

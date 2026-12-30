@@ -19,6 +19,13 @@ val build_file : String.t -> String.t
     process's artifacts from cleanups. Routine artifacts go through {!routine_artifact_path} rather
     than calling this directly. *)
 
+val remove_build_files : f:(String.t -> bool) -> unit
+(** Removes the files of {!build_files_dir} whose names satisfy the predicate, only while this
+    process holds the directory's lock exclusively: when another process holds it, or this one
+    cannot take it for any reason, nothing is removed. The lock protects the processes that hold it
+    and no others: the files of a process that writes without it, having failed to take it, can go.
+    On Windows the files are removed without the lock. *)
+
 val dynamic_library_extension : string
 (** The file extension of a dynamically loaded library on this platform. *)
 

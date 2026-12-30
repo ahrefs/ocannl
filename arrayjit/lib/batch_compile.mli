@@ -14,14 +14,22 @@
     each difference rather than choosing among them. *)
 
 (** What is removed, with debug files on, before a compile writes its own artifacts. A part is a
-    file named [<name>.part<k>...], a spelling no routine name takes. *)
+    file named [<name>.part<k>] or [<name>.part<k>.tu<j>] and an extension, a spelling no routine
+    name takes.
+
+    They are removed by {!Utils.remove_build_files}, whose rule says when they stay because another
+    process may have written them: they are named for the routine alone. They then go with a later
+    compile of the name, or with the cleanup at a program's start. cc's owner-named source copies
+    and libraries are never removed.
+
+    {b Boundary.} Writes are not coordinated: processes that compile one name in one directory
+    overwrite each other's files, which can then show a mixture of the two. *)
 type stale_artifacts =
-  | Stale_kept  (** Nothing (cc; ahrefs/ocannl#2639). *)
-  | Stale_parts_cleared  (** The source parts of an earlier compile of the name (Metal). *)
+  | Stale_parts_cleared  (** The source parts of an earlier compile of the name (cc, Metal). *)
   | Stale_outputs_cleared of { code : string; log : string }
-      (** Every part, and the compiled code and the compiler's log, by extension (CUDA, HIP). A
-          compile whose kernels all hit then writes the log's header alone, having no compiler call
-          to write it. *)
+      (** The parts' sources, compiled code and compiler's logs, and the compiled code and log of
+          the whole, by extension (CUDA, HIP). A compile whose kernels all hit then writes the log's
+          header alone, having no compiler call to write it. *)
 
 type conventions = {
   facts : Backend_intf.backend_facts;  (** Whose [source_extension] the sources take. *)
@@ -31,9 +39,6 @@ type conventions = {
           and each part before it is compiled. *)
   uncached_compile_locks : bool;
       (** Whether a compile the cache does not apply to takes the compile lock. *)
-  always_lock : bool;
-      (** Whether, with debug files on, a compile whose kernels all hit takes the lock too: it does
-          where such a compile still removes or writes artifacts. *)
   stale_artifacts : stale_artifacts;
   at_link : bool;
       (** The compiler runs inside a link (Metal). Its time is then the link's, not [device_s]
@@ -44,7 +49,8 @@ type conventions = {
 type 'p t
 (** One backend's kernel code cache, holding its compiled programs ['p], with the lock its compiles
     take. The lock is held from the lookup of a batch's misses to their publication, so two domains
-    compiling the same kernels compile them once. *)
+    compiling the same kernels compile them once. With debug files on, a compile whose kernels all
+    hit takes it too, to remove what an earlier compile left; with them off it takes no lock. *)
 
 val create : conventions -> capacity_bytes:(unit -> int) -> 'p t
 (** [capacity_bytes] as for {!Kernel_code_cache.create}. *)

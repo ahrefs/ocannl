@@ -239,11 +239,10 @@ struct
       in
       let capture ~key =
         let artifact = artifact ~device ~routine:name ~key in
-        (* RELAXED, not THREAD_LOCAL: GC finalizers (module unloads, buffer frees of dead handles)
-           can fire at any allocation point on the capturing thread, and stricter modes make the
-           driver reject such "potentially unsafe" calls mid-capture — with the exception then
-           escaping [Gc.finalise] at an arbitrary program point. The finalizers only release dead
-           handles, so they are genuinely safe to run concurrently with capture. *)
+        (* RELAXED, not THREAD_LOCAL: GC finalizers can fire at any allocation point on the
+           capturing thread, and stricter modes make the driver reject such "potentially unsafe"
+           calls mid-capture. The bindings' finalizers leave module unloads and buffer frees to a
+           collection after the capture, but not the release of a context. *)
         Resource_fault_injection.hit ~artifact Graph_capture_begin;
         Driver.Graph.begin_capture ~mode:RELAXED device.runner;
         let graph =
