@@ -149,6 +149,18 @@ val recognize_einsum : expression -> einsum_form option
     to a capture list where present. A literal spec counts only if it contains [>]. Recognition has
     no effects. *)
 
+type concat_form = {
+  concat_rhses : expression list;
+  concat_spec : string;
+  concat_spec_loc : location;
+  concat_captures : (expression * expression) option;
+}
+(** An application of [++^] to one operand, or a tuple of them, and a literal spec. *)
+
+val recognize_concat : expression -> concat_form option
+(** The surface forms of [++^] in [%op]: [(e1, e2) ++^ spec], with the literal applied to a capture
+    list where present. The spec counts only if it contains [>]. *)
+
 val replaced_operator : expression -> string option
 (** The operator that an application applies, if [%op] replaces it by the DSL's own whatever the
     name is bound to: an einsum form's, [!.], [!..], [**.], [|>] or [++^]. *)

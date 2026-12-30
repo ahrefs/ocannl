@@ -374,56 +374,24 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
           let vbs1, e1 = loop expr1 in
           ( reduce_vbss [ vbs1; capture_vbs ],
             einsum_application ~loc ~labelled ~capture_dims form [ e1 ] ))
-  | [%expr
-      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
-        [%e? expr1]
-        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]]
-    when String.contains spec_str '>'
-         && String.equal op_ident Einsum_parser.concat_operator_with_generated_specs ->
-      let vbs1, rhses =
-        match expr1.pexp_desc with
-        | Pexp_tuple elems ->
-            let vbss, elems = List.unzip (List.map elems ~f:loop) in
-            (reduce_vbss vbss, elems)
-        | _ ->
-            let vbs, e = loop expr1 in
-            (vbs, [ e ])
+  | _ when Option.is_some (recognize_concat expr) ->
+      let form = Option.value_exn (recognize_concat expr) in
+      let capture_vbs, capture_dims =
+        match form.concat_captures with
+        | None -> (no_vbs, [])
+        | Some (head, rest) ->
+            let vbs, dims = collect_capture_labels ~loc ~spec:form.concat_spec head rest in
+            (vbs, [ (Labelled "capture_dims", dims) ])
       in
-      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
-      ( vbs1,
+      let vbss, rhses = List.unzip (List.map form.concat_rhses ~f:loop) in
+      let spec = substitute_identifiers_in_einsum_spec ~loc:form.concat_spec_loc form.concat_spec in
+      ( reduce_vbss (vbss @ [ capture_vbs ]),
         in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
-            with_spec_source ~spec_str ~spec
-              [%expr
-                [%e apply_label_arg ~loc (concat_fn ~loc) label]
-                  [%e spec]
-                  [%e Ast_builder.Default.pexp_array ~loc rhses]]) )
-  | [%expr
-      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
-        [%e? expr1]
-        ([%e?
-           { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
-           ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
-    when String.contains spec_str '>'
-         && String.equal op_ident Einsum_parser.concat_operator_with_generated_specs ->
-      let capture_vbs, capture_dims_expr = collect_capture_labels ~loc ~spec:spec_str head rest in
-      let vbs1, rhses =
-        match expr1.pexp_desc with
-        | Pexp_tuple elems ->
-            let vbss, elems = List.unzip (List.map elems ~f:loop) in
-            (reduce_vbss vbss, elems)
-        | _ ->
-            let vbs, e = loop expr1 in
-            (vbs, [ e ])
-      in
-      let spec = substitute_identifiers_in_einsum_spec ~loc:spec_loc spec_str in
-      let combined_vbs = reduce_vbss [ vbs1; capture_vbs ] in
-      ( combined_vbs,
-        in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
-            with_spec_source ~spec_str ~spec
-              [%expr
-                [%e apply_label_arg ~loc (concat_fn ~loc) label]
-                  ~capture_dims:[%e capture_dims_expr] [%e spec]
-                  [%e Ast_builder.Default.pexp_array ~loc rhses]]) )
+            with_spec_source ~spec_str:form.concat_spec ~spec
+              (Ast_helper.Exp.apply ~loc
+                 (apply_label_arg ~loc (concat_fn ~loc) label)
+                 (capture_dims
+                 @ [ (Nolabel, spec); (Nolabel, Ast_builder.Default.pexp_array ~loc rhses) ]))) )
   | { pexp_desc = Pexp_record ([], _); _ } ->
       (* Empty record - not a tensor definition *)
       (no_vbs, expr)

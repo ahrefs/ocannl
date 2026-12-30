@@ -1080,6 +1080,42 @@ let recognize_einsum expr =
       unary op_ident (literal ~captures:(head, rest) spec_str spec_loc) expr1
   | _ -> None
 
+type concat_form = {
+  concat_rhses : expression list;
+  concat_spec : string;
+  concat_spec_loc : location;
+  concat_captures : (expression * expression) option;
+}
+
+let recognize_concat expr =
+  let form ?captures rhses spec_str spec_loc =
+    let concat_rhses = match rhses.pexp_desc with Pexp_tuple elems -> elems | _ -> [ rhses ] in
+    Some
+      {
+        concat_rhses;
+        concat_spec = spec_str;
+        concat_spec_loc = spec_loc;
+        concat_captures = captures;
+      }
+  in
+  let is_concat = String.equal Einsum_parser.concat_operator_with_generated_specs in
+  match expr with
+  | [%expr
+      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
+        [%e? rhses]
+        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]]
+    when String.contains spec_str '>' && is_concat op_ident ->
+      form rhses spec_str spec_loc
+  | [%expr
+      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
+        [%e? rhses]
+        ([%e?
+           { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); pexp_loc = spec_loc; _ }]
+           ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ } as head] :: [%e? rest]))]
+    when String.contains spec_str '>' && is_concat op_ident ->
+      form ~captures:(head, rest) rhses spec_str spec_loc
+  | _ -> None
+
 (* The operator that [%op] calls the DSL's own for, whatever the name is bound to: the operator of
    an einsum form, or of an application of [!.], [!..], [**.], [|>] or [++^] that [Ppx_op.translate]
    rewrites. Every other operator or primitive keeps its name, which OCaml resolves. *)
@@ -1089,18 +1125,8 @@ let replaced_operator expr =
   | [%expr !..[%e? _]] -> Some "!.."
   | [%expr [%e? _] **. [%e? _]] -> Some "**."
   | [%expr [%e? _] |> [%e? _]] -> Some "|>"
-  | [%expr
-      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
-        [%e? _]
-        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]]
-  | [%expr
-      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
-        [%e? _]
-        ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
-           ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ }] :: [%e? _]))]
-    when String.contains spec_str '>'
-         && String.equal op_ident Einsum_parser.concat_operator_with_generated_specs ->
-      Some op_ident
+  | _ when Option.is_some (recognize_concat expr) ->
+      Some Einsum_parser.concat_operator_with_generated_specs
   | _ -> Option.map (recognize_einsum expr) ~f:(fun form -> form.op_ident)
 
 let einsum_captures ~loc = function
