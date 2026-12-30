@@ -338,9 +338,9 @@ end
     or [string] projection, and no constructor either: a caller names a namespace as a [string]
     ({!Create.node}, {!find_namespaced}), and there is no value to hold a node's against.
 
-    The residuals are {!Debug_name}'s: polymorphic [Stdlib.(=)] between two nodes' namespaces, and
-    the text captured from {!Namespace.pp}, {!Namespace.sexp_of_t} or an identifier such as
-    {!val-id}. *)
+    The residuals are {!Debug_name}'s: polymorphic [Stdlib.(=)] between two nodes' namespaces, a
+    polymorphic table keyed by one ([Hashtbl.Poly], [Stdlib.Hashtbl]), and the text captured from
+    {!Namespace.pp}, {!Namespace.sexp_of_t} or an identifier such as {!val-id}. *)
 module Namespace : sig
   type t [@@deriving sexp_of]
 

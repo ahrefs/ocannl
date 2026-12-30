@@ -8801,17 +8801,19 @@ box.
   and `namespace` are the abstract types `Ir.Tnode.Label.t`, `Ir.Tnode.Debug_name.t`
   (gh-ocannl-2846) and `Ir.Tnode.Namespace.t` (gh-ocannl-2665), and the autotuner's driver returns
   its backend name as `Ir.Backend_intf.Backend_name.t`: none has an equality, an order or a string
-  projection, so matching on one or comparing it does not compile (`shape_private_compile_control`).
+  projection, so matching on one, or passing it where a string is compared or keys a table, does not
+  compile (`shape_private_compile_control`).
   One wave fixed the same defect three times (`Online_softmax`'s tile roles by namespace and label
   head, gh-ocannl-1722; `Schedule`'s masked fragment by a `"fragment"` label head, which a user's
   `{ fragment }` tensor also has, gh-ocannl-1721; backend kind by substrings of the backend name,
   gh-ocannl-1723). A new decision on a node's role takes a set the pass fills, keyed by uid; one on
   a backend's kind reads `backend_facts`. Text leaves through `pp`, at the place that prints or
-  stores it. What the types leave open: polymorphic `Stdlib.(=)`, comparing captured `pp` or
-  `sexp_of_t` text, and the codegen renderer boundary (`Tnode.Ident_minter`,
-  `Low_level.get_ident_within_code`); `tnode.ml` itself, where the types are transparent; and
-  `Context.backend_name` and `Backends.backend_name`, which stay strings for tests and tools and
-  which `marker_backend_vocabulary` holds only by refusing a backend's name spelled as a literal in
+  stores it. What the types leave open: polymorphic `Stdlib.(=)`, and a polymorphic table keyed by
+  the value itself (`Hashtbl.Poly`, `Stdlib.Hashtbl`), which finds nodes of equal namespace;
+  comparing captured `pp` or `sexp_of_t` text; the codegen renderer boundary
+  (`Tnode.Ident_minter`, `Low_level.get_ident_within_code`); `tnode.ml` itself, where the types are
+  transparent; and `Context.backend_name` and `Backends.backend_name`, which stay strings for tests
+  and tools and which `marker_backend_vocabulary` holds only by refusing a backend's name spelled as a literal in
   the compiler's sources. A test finds the nodes a pass minted by
   `Test_utils.Node_lookup.in_namespace`.
 

@@ -582,7 +582,7 @@ let () =
   rejected ~anywhere:true "matching tn.namespace as a string is rejected as a type error"
     "let is_tile (tn : tnode) = match tn.namespace with \"tile\" -> true | _ -> false\n"
     [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Namespace"; "t" ];
-  rejected ~anywhere:true "keying a table by tn.namespace is rejected as a type error"
+  rejected ~anywhere:true "keying a string-keyed table by tn.namespace is rejected as a type error"
     "let remember (table : (string, tnode) Base.Hashtbl.t) (tn : tnode) =\n\
     \  Base.Hashtbl.set table ~key:tn.namespace ~data:tn\n"
     [ "has"; "type"; "Ir"; "Tnode"; "Namespace"; "t" ];

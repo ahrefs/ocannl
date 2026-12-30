@@ -4492,10 +4492,12 @@ files.
   types, exceptions and process-wide state (reports, outcomes, `Concurrent_search` and
   `exclusive_search`, the `Seam` hooks) are declared outside, so every instantiation shares them --
   in particular one search exclusion. Put a new definition inside `Make` only when it calls `D`.
-- **Two driver members are not plain aliases of a `Context` function**: `program_name`, the name a
+- **Some driver members are not plain aliases of a `Context` function**: `program_name`, the name a
   nameless compile derives (`get_name_exn`; `None` where it raises), read lazily as a diagnostic
-  label; and `program_nodes`, which gates the bounds-blind cache rebase (gh-ocannl-1614) -- cache
-  replay behaviour, not a diagnostic.
+  label; `program_nodes`, which gates the bounds-blind cache rebase (gh-ocannl-1614) -- cache
+  replay behaviour, not a diagnostic; and `backend_name`, which converts `Context.backend_name`'s
+  string to the display-only `Ir.Backend_intf.Backend_name.t`, so the tuner can show the name but
+  not decide by it (gh-ocannl-2665).
 - **A test that intercepts a candidate's compile wraps two driver members.** The search compiles
   with `D.compile_lowered_outcome` (where a transform is injected, an attempt traced, a compile
   fault raised) and links with `D.link_outcome` (where the candidate's routine first exists, and

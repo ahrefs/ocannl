@@ -102,7 +102,7 @@ Ir.Tnode.Debug_name exports no to_string: true
 showing a node's namespace and looking a node up by one compiles, and so does showing the tuner's backend name beside asking the driver for its facts: true
 comparing tn.namespace with String.equal is rejected as a type error: true
 matching tn.namespace as a string is rejected as a type error: true
-keying a table by tn.namespace is rejected as a type error: true
+keying a string-keyed table by tn.namespace is rejected as a type error: true
 Ir.Tnode.Namespace exports no equal: true
 Ir.Tnode.Namespace exports no compare: true
 Ir.Tnode.Namespace exports no to_string: true
