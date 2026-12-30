@@ -1,4 +1,19 @@
-(** Bindings to the NVIDIA `cuda` library. *)
+(** Bindings to the NVIDIA `cuda` library.
+
+    Finalizers suppress all exceptions, including those from {!cuda_call_hook}, because they would
+    otherwise surface at an unrelated allocation. This includes [Sys.Break], so an interrupt
+    delivered during finalization can be lost. Where an explicit cleanup function is available, call
+    it directly to learn of failures.
+
+    While a graph capture is open, on any thread and in any mode, finalizers release only contexts
+    and capturing streams: see {!Graph.begin_capture}.
+
+    Do not let an exception from outside interrupt a call of this library. A finalizer of the
+    program can raise one at any allocation, and so can a signal handler: that of [Sys.catch_break]
+    for Ctrl-C, or one that implements a timeout. It can come between a driver call and the note
+    that the call was made. What the library was making or releasing can then leak, or be released
+    twice, which can crash the process. An exception from {!cuda_call_hook} does no such harm: the
+    library expects it. *)
 
 type result
 (** See
@@ -21,7 +36,41 @@ val is_success : result -> bool
 
 val cuda_call_hook : (message:string -> status:result -> unit) option ref
 (** The functions called before and after every {!Cuda_ffi.Bindings.Functions} call. [message] is
-    the snake-case variant of the corresponding CUDA function name. *)
+    the snake-case variant of the corresponding CUDA function name.
+
+    The hook can raise. If it does so after the driver created something, the constructor attempts
+    to release the new resource immediately and propagates the hook's exception, even if the release
+    fails or its hook raises too. This holds for {!Context.create}, {!Context.get_primary},
+    {!Module.load_data_ex}, {!Deviceptr.mem_alloc}, {!Stream.create}, {!Stream.mem_alloc},
+    {!Event.create}, {!Delimited_event.record}, {!Graph.end_capture} and {!Graph.instantiate}. A
+    refusal by the driver creates nothing, so nothing is released. Any other call that succeeded
+    keeps its effect when the hook raises.
+
+    A finalizer, and so its hook, can run during another call of this library. If it destroys there
+    the stream or the graph that {!Stream.launch_kernel}, {!Stream.attach_mem}, {!Graph.instantiate}
+    or {!Graph.launch} is using, that call either takes effect or raises {!Use_after_free}: the
+    driver never gets the destroyed handle. This is about hooks that run in the thread of the call.
+    It does not cover another thread that destroys the value at the same time: see
+    {!Stream.destroy}. Nor does it cover the other calls on a stream, except for {!Stream.mem_free}.
+    They check the stream a moment earlier, and the driver can get a stream that a finalizer's hook
+    destroys in between. So such a hook must not destroy a stream that one of them may be using.
+
+    The same holds for a {!Deviceptr.t} that the hook frees while it is an argument of a copy, of a
+    memset, of {!Stream.attach_mem}, or of {!Stream.launch_kernel} as a [Tensor] or [Tensor_at],
+    with one exception: right before the driver call there is a moment when a finalizer can still
+    run without an allocation of this library, for example since another domain asked for a
+    collection. {!Graph.launch} does not check the memory that its graph captured: the caller must
+    not free that before the last launch of the graph has finished.
+
+    The hook can also change the current context. Unloading a module, releasing the delimited events
+    of a stream, and freeing memory on {!Stream.no_stream}, explicitly or by the binding, each need
+    a particular context. They push it, release and pop it before the hook hears of these calls, in
+    that order, with the caller's context current again. An exception from one of these reports does
+    not stop the others. If {!Device.primary_ctx_reset} has destroyed that context, memory from
+    {!Stream.mem_alloc} is freed by [cuMemFree] instead, and the hook hears only of that. Memory
+    from {!Deviceptr.mem_alloc} is gone then, so there is no call to hear of. Except when freeing
+    memory, the finalizer of an unrelated value can still run between the calls. If its hook leaves
+    another context current, the release or the pop applies to that one. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. Currently [flags] is unused. See
@@ -62,7 +111,39 @@ module Device : sig
   val primary_ctx_reset : t -> unit
   (** Destroys all allocations and resets all state on the primary context. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__PRIMARY__CTX.html#group__cuda__primary__ctx_1ga5d38802e8600340283958a117466ce12}
-       cuDevicePrimaryCtxReset}. *)
+       cuDevicePrimaryCtxReset}.
+
+      The reset leaves the primary context unusable until {!Context.get_primary} is called again,
+      which returns the same context.
+
+      The reset destroys the memory from {!Deviceptr.mem_alloc}, streams, events and modules made in
+      the primary context, and what graphs captured there refer to. The OCaml values of all these
+      can still be cleaned up. Neither a finalizer nor an explicit call, such as
+      {!Deviceptr.mem_free} or {!Stream.destroy}, then makes a driver call, so {!cuda_call_hook}
+      hears of none. The reset itself releases delimited events and lets go of what earlier launches
+      used, also those on {!Stream.no_stream}, which stays usable. A graph lets go of what it
+      captured when it is cleaned up.
+
+      What the reset does not destroy is still released through the driver:
+      - Memory from {!Stream.mem_alloc} belongs to no context, and stays allocated until it is
+        freed. Once its stream is gone that is done by [cuMemFree].
+      - A {!Context.t} of the primary context is released by its finalizer, since a reset leaves the
+        driver's count of these as it was.
+      - What was made in a context of {!Context.create} is not affected.
+
+      The rest is the caller's duty:
+      - Register host memory again. The reset ends its registration, so the driver then refuses
+        {!Host_memory.unregister} with [CUDA_ERROR_HOST_MEMORY_NOT_REGISTERED].
+      - Do not use an older value in any other way. This is not checked, and can crash the process
+        or reach newer memory at the same address.
+      - Do not call this while another thread or domain uses such a value. Cleaning one up there is
+        safe: it waits for the outcome of a reset in progress.
+      - The library only knows of its own resets, not of one that another library in the process
+        makes, or causes by releasing the last reference to the context.
+
+      The call retains the primary context while it runs, to find out which one it is, and
+      {!cuda_call_hook} then hears of the retain, the reset and the release. If the driver refuses
+      the retain, nothing is reset. *)
 
   val get_free_and_total_mem : unit -> int * int
   (** Gets the free memory on the device of the current context according to the OS, and the total
@@ -314,7 +395,10 @@ module Context : sig
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__CTX.html#group__cuda__ctx_1ga27a365aebb0eb548166309f58a1e8b8e}
        ctxDestroy}. Streams, events, modules and device memory created while this context is current
       retain the context value, so it is not finalized (and the CUDA context not destroyed) while
-      any of them is still alive. *)
+      any of them is still alive.
+
+      If {!cuda_call_hook} raises after the creation, destroying the context also pops it from the
+      stack, provided that the hook left it current. *)
 
   val get_flags : unit -> flags
   (** See
@@ -329,7 +413,8 @@ module Context : sig
       The context is finalized using
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__PRIMARY__CTX.html#group__cuda__primary__ctx_1gaf2a8bc16f8df0c88031f6a1ba3d6e8ad}
        cuDevicePrimaryCtxRelease}. The underlying CUDA context will be reset once the last reference
-      to it is released. *)
+      to it is released. If {!cuda_call_hook} raises after the retain, that one reference is
+      released. *)
 
   val get_device : unit -> Device.t
   (** See
@@ -407,7 +492,11 @@ module Deviceptr : sig
   type t
   (** A pointer to a memory location on a device. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TYPES.html#group__cuda__types_1ga183f7b0d8ad008ea2a5fd552537ace4e}
-       CUdeviceptr}. *)
+       CUdeviceptr}.
+
+      An operation on a pointer keeps it alive until its driver call has returned, also when the
+      program does not use the pointer again, so a finalizer cannot free the memory before that. The
+      work of an asynchronous operation can still be pending then: see {!Stream.mem_alloc}. *)
 
   type region = { base : t; offset_bytes : int }
   (** A non-owning borrow of a sub-region of a device allocation. The [base] [Deviceptr.t] retains
@@ -446,7 +535,14 @@ module Deviceptr : sig
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MEM.html#group__cuda__mem_1ga89b3f154e17cc89b6eea277dbdf5c93a}
        cuMemFree}. This is safe
       {{:https://stackoverflow.com/questions/70767180/cumemallocing-memory-in-one-cuda-context-and-freeing-it-in-another-why-does}
-       without needing to set the proper context}. *)
+       without needing to set the proper context}.
+
+      The pointer retains the context it was made in for as long as the pointer is reachable. So it
+      stays usable if a finalizer of the caller's has made it reachable again and the driver refused
+      the free of the binding's finalizer, which is not repeated: call {!mem_free} then.
+
+      If {!cuda_call_hook} raises after the allocation, the memory is freed immediately. If the
+      driver refuses that free, a finalizer retries it. *)
 
   val is_freed : t -> bool
   (** [is_freed ptr] reads the binding's flag. It is true while a free is in progress and stays true
@@ -478,8 +574,9 @@ module Deviceptr : sig
   (** Copies the bigarray (or its interval) into the device memory. [host_offset] and [length] are
       in numbers of elements. [dst_offset] is a device-side byte offset into [dst] (default 0),
       letting the copy target a sub-region of a larger allocation; when [length] is not given the
-      copied size is reduced by [dst_offset] so it does not write past the end of [dst]. See
-      {!memcpy_H_to_D_unsafe}. *)
+      copied size is reduced by [dst_offset] so it does not write past the end of [dst]. The
+      bigarray is kept alive until the driver call returns, which is as long as the copy uses it.
+      See {!memcpy_H_to_D_unsafe}. *)
 
   val alloc_and_memcpy : ('a, 'b, 'c) Bigarray.Genarray.t -> t
   (** Combines {!mem_alloc} and {!memcpy_H_to_D}. *)
@@ -503,7 +600,8 @@ module Deviceptr : sig
       [src.(host_offset .. host_offset + length)]. [src_offset] is a device-side byte offset into
       [src] (default 0), letting the copy read from a sub-region of a larger allocation; when
       [length] is not given the copied size is reduced by [src_offset] so it does not read past the
-      end of [src]. See {!memcpy_D_to_H_unsafe}. *)
+      end of [src]. The bigarray is kept alive until the driver call returns, which is as long as
+      the copy uses it. See {!memcpy_D_to_H_unsafe}. *)
 
   val memcpy_D_to_D :
     ?kind:('a, 'b) Bigarray.kind ->
@@ -734,7 +832,7 @@ module Module : sig
 
   val get_function : t -> name:string -> func
   (** The returned function retains the module, so the module is not finalized (unloaded) while the
-      function is still in use. See
+      function is reachable, even if a finalizer of the caller's has made it reachable again. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MODULE.html#group__cuda__module_1gaa52be009b0d4045811b30c965e1cb2cf}
        cuModuleGetFunction}. *)
 
@@ -757,7 +855,11 @@ module Module : sig
   val get_global : t -> name:string -> Deviceptr.t * Unsigned.size_t
   (** See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MODULE.html#group__cuda__module_1gaf3e43672e26073b1081476dbf47a86ab}
-       cuModuleGetGlobal}. *)
+       cuModuleGetGlobal}.
+
+      The memory belongs to the module. The pointer retains the module, so the module is not
+      finalized (unloaded) while the pointer is reachable, even if a finalizer of the caller's has
+      made it reachable again. *)
 
   (** How the occupancy calculator handles special cases; the empty flag list is
       [CU_OCCUPANCY_DEFAULT]. See
@@ -833,7 +935,22 @@ module Stream : sig
   type t
   (** Stores a stream pointer and manages lifetimes of kernel launch arguments. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TYPES.html#group__cuda__types_1gab946c7f02e09efd788a204718015d88a}
-       CUstream}. *)
+       CUstream}.
+
+      Several threads, also of different domains, can use a stream at the same time: what this
+      library keeps for it allows that, and so does the driver in this library's tests, though CUDA
+      does not document it. The order of work that two threads submit at once is not defined. Each
+      thread has a current context of its own, to be set by {!Context.set_current}. The rest is the
+      caller's duty. It is not checked, and neglecting it can crash the process or free memory in
+      use:
+      - Free memory only as {!mem_free} says.
+      - Synchronizing the stream destroys its delimited events, and synchronizing one of these
+        destroys that one. Meanwhile no other thread may use these events, nor synchronize the
+        stream too if it has unreleased ones.
+      - From {!Graph.begin_capture} to {!Graph.end_capture}, only the capturing thread may use the
+        stream.
+      - While a thread destroys the stream, other threads may only do what {!destroy} lists.
+      - {!no_stream} has rules of its own. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
 
@@ -844,21 +961,57 @@ module Stream : sig
 
       The pointer is finalized using
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MALLOC__ASYNC.html#group__cuda__malloc__async_1ga41acf4131f672a2a75cd93d3241f10cf}
-       cuMemFreeAsync}. *)
+       cuMemFreeAsync}, or [cuMemFree] once the stream is destroyed or {!Device.primary_ctx_reset}
+      has reset its context. If the stream's destruction could not synchronize it, the finalizer
+      does not free the memory, since the device may still be using it.
+
+      The allocation does not keep the stream alive. A stream dropped after a launch is finalized,
+      which synchronizes it and lets go of the launch's arguments, to be collected in turn.
+
+      A launch on any stream retains the allocation until that stream is synchronized. Other
+      operations do not. If one of them uses the allocation on another stream than its own,
+      synchronize that stream before dropping the allocation.
+
+      If {!cuda_call_hook} raises after the allocation, the memory is freed immediately as by
+      {!mem_free}, so also when the hook has destroyed the stream. If the driver refuses that free,
+      a finalizer retries it.
+
+      The pointer retains its context as that of {!Deviceptr.mem_alloc} does: the context of the
+      stream, or on {!no_stream} the one it was made in. The latter is made current for the
+      immediate free and for the finalizer's. *)
 
   val mem_free : t -> Deviceptr.t -> unit
   (** See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MALLOC__ASYNC.html#group__cuda__malloc__async_1ga41acf4131f672a2a75cd93d3241f10cf}
-       cuMemFreeAsync}. If the stream's destruction has started (see {!destroy}), the pointer is
-      instead freed with
+       cuMemFreeAsync}. Once {!destroy} has closed the stream to this, soon after it starts, the
+      pointer is instead freed with
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MEM.html#group__cuda__mem_1ga89b3f154e17cc89b6eea277dbdf5c93a}
        cuMemFree} once the stream has been drained: immediately if it already has been, otherwise by
-      {!destroy} after its synchronization.
+      {!destroy} after its synchronization. If the driver refuses that synchronization, {!destroy}
+      raises its error, leaving the pointer unfreed and {!Deviceptr.is_freed} false. Freeing it is
+      then up to the caller.
 
-      Both the asynchronous call and the immediate synchronous fallback follow the retry and
-      concurrency rules of {!Deviceptr.mem_free}. A successful enqueue leaves {!Deviceptr.is_freed}
-      true. A pointer handed to {!destroy} for deferred freeing also stays marked freed, even if the
-      later driver call fails. *)
+      On {!no_stream} the memory is freed on the default stream of its own context, whichever is
+      current: the context that was current at {!Deviceptr.mem_alloc} or at {!mem_alloc} on
+      [no_stream], or that of the stream given to {!mem_alloc}. That context is made current for the
+      free, and the caller's again before {!cuda_call_hook} hears of it. If
+      {!Device.primary_ctx_reset} has destroyed it, memory from {!mem_alloc} is freed with
+      [cuMemFree].
+
+      All these paths follow the retry and concurrency rules of {!Deviceptr.mem_free}. A successful
+      enqueue leaves {!Deviceptr.is_freed} true. A deferred free keeps the flag set until the driver
+      decides. On refusal, {!destroy} clears it before invoking {!cuda_call_hook}, so the caller or
+      the allocation's finalizer can retry with [cuMemFree]. If that finalizer itself deferred the
+      free, no retry remains and the allocation survives until context destruction.
+
+      The caller must know that nothing else uses the memory, since the library does not check it.
+      Every call that uses it, in any thread, must have returned. Work that uses it on another
+      stream, launches of a graph included, must have finished, or this stream must have been made
+      to wait for it by {!Event.wait}: {!destroy} synchronizes only this stream. No launch of a
+      graph that captured the memory may follow. The work of this stream itself needs no wait: the
+      free comes after it, also while {!destroy} runs, unless the driver refuses to synchronize the
+      stream. Then [mem_free] frees at once, and the device must be done with all of the memory's
+      uses. *)
 
   val memcpy_H_to_D_unsafe :
     dst:Deviceptr.t -> src:unit Ctypes.ptr -> size_in_bytes:int -> t -> unit
@@ -878,7 +1031,18 @@ module Stream : sig
       [length] are in numbers of elements. [dst_offset] is a device-side byte offset into [dst]
       (default 0), letting the copy target a sub-region of a larger allocation; when [length] is not
       given the copied size is reduced by [dst_offset] so it does not write past the end of [dst].
-      See {!memcpy_H_to_D_unsafe}. *)
+      See {!memcpy_H_to_D_unsafe}.
+
+      The caller must keep the bigarray alive until the copy is done, for example until
+      {!synchronize} returns. The library keeps it only until the driver call returns, which can be
+      earlier. If a garbage collection frees the bigarray before the copy is done, the copy uses
+      freed memory, without an error. A variable in scope does not keep its value alive after its
+      last use: use the bigarray after the synchronization, for example with
+      [ignore (Sys.opaque_identity src)].
+
+      A copy captured into a graph, see {!Graph.begin_capture}, uses the bigarray's memory at each
+      launch of the graph. The graph does not retain the bigarray: keep it alive until the last
+      launch is done. *)
 
   (** Parameters to pass to a kernel. *)
   type kernel_param =
@@ -898,7 +1062,23 @@ module Stream : sig
 
   val no_stream : t
   (** The NULL stream which is the main synchronization stream of a device. Manages lifetimes of the
-      corresponding kernel launch parameters. *)
+      corresponding kernel launch parameters.
+
+      It stands for the default stream of whichever context is current, except in {!mem_free}, where
+      it is that of the memory's context. What a launch on it uses is retained until the context of
+      that launch is synchronized, by {!Context.synchronize} or by {!synchronize} on [no_stream], or
+      found idle by {!is_ready}. A check in another context does not release it. Until then it also
+      keeps the context of the launch alive. {!Device.primary_ctx_reset} releases what was launched
+      in the primary context.
+
+      A delimited event on it belongs to the context it was recorded in. Synchronizing that context
+      releases it. Synchronizing another one releases it only if a query finds its work finished, so
+      an event does not stay for good in a context that is no longer used.
+
+      Do not synchronize [no_stream], or use its delimited events, in several threads or domains at
+      once, not even in different contexts: one could use an event that another is destroying. Do
+      not record an event on it from {!cuda_call_hook} during {!Context.create} either: the event
+      does not retain the new context. This is not checked, and can crash the process. *)
 
   val launch_kernel :
     Module.func ->
@@ -912,7 +1092,13 @@ module Stream : sig
     t ->
     kernel_param list ->
     unit
-  (** See
+  (** Raises [Invalid_argument] naming the argument and its value if a grid dimension, block
+      dimension, or [shared_mem_bytes] is outside the unsigned 32-bit range (0 through 4294967295).
+      The check runs before converting the sizes, allocating kernel parameters or calling the
+      driver. Zero passes this check. Device-specific launch limits remain the responsibility of the
+      caller and the driver.
+
+      See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EXEC.html#group__cuda__exec_1gab8f3dc3031b40da29d5f9a7139e52e15}
        cuLaunchKernel}. *)
 
@@ -936,7 +1122,8 @@ module Stream : sig
       how {!memcpy_H_to_D} reads [src.(host_offset .. host_offset + length)]. [src_offset] is a
       device-side byte offset into [src] (default 0), letting the copy read from a sub-region of a
       larger allocation; when [length] is not given the copied size is reduced by [src_offset] so it
-      does not read past the end of [src]. See {!memcpy_D_to_H_unsafe} and
+      does not read past the end of [src]. The caller must keep the bigarray alive for as long as
+      {!memcpy_H_to_D} says. See {!memcpy_D_to_H_unsafe} and
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MEM.html#group__cuda__mem_1ga56f30236c7c5247f8e061b59d3268362}
        cuMemcpyDtoHAsync}. *)
 
@@ -1003,19 +1190,50 @@ module Stream : sig
        cuStreamDestroy}. This is meant to be safe
       {{:https://stackoverflow.com/questions/64663943/how-to-destroy-a-stream-that-was-created-on-a-specific-device}
        without needing to set the proper context}. It can also be released eagerly with {!destroy}.
-  *)
+
+      A failed creation does not add to the live stream count. If {!cuda_call_hook} raises after the
+      driver creates the stream, creation attempts to destroy the stream immediately and propagates
+      the original exception, even if cleanup raises. *)
 
   val destroy : t -> unit
-  (** Eagerly destroys the stream: waits for its queued work to complete, releases the kernel
-      arguments and delimited events it retains, then calls
+  (** Eagerly destroys the stream. It synchronizes the stream, processes each deferred {!mem_free},
+      releases the retained kernel arguments and each owned delimited event, then calls
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__STREAM.html#group__cuda__stream_1ga244c8833de4596bcd31a06cdf21ee758}
-       cuStreamDestroy}. Idempotent, and safe to race with the GC finalizer: only the first call
-      does anything, and the finalizer covers the non-eager case. Intended e.g. for deterministic
-      teardown in an [at_exit] handler. Unlike the finalizer, errors from the driver are raised
-      (wrap the call if the driver may already be deinitialized). Passing a destroyed stream to any
-      other function in this library raises {!Use_after_free}, except {!mem_free}: an allocation
-      from {!mem_alloc} that outlives its stream is freed with [cuMemFree] once the stream is
-      drained. Destroying {!no_stream} is a no-op. *)
+       cuStreamDestroy}. It attempts every step even after an error, then re-raises the first
+      exception with its backtrace and discards later exceptions. A driver error status from
+      synchronization alone is ignored, unless a deferred {!mem_free} depended on it. Exceptions
+      from {!cuda_call_hook} count even there. Each successfully destroyed event is marked released
+      before its hook runs. The caller's current context stays current, also when the stream belongs
+      to another one. The same holds for the stream's finalizer.
+
+      One step can be left out: if the driver refuses to name the stream's context or to make it
+      current, the delimited events are not destroyed, and {!destroy} raises that error. A later
+      {!destroy} does not try again.
+
+      If the driver refuses the synchronization, work may outlive the stream, so the retained
+      arguments are kept for the rest of the process instead of released, or until
+      {!Device.primary_ctx_reset} resets their context.
+
+      Only the first call does anything, even if it raises. The stream's finalizer suppresses all
+      exceptions. Call {!destroy} directly to observe errors. For deterministic teardown in an
+      [at_exit] handler, catch driver errors from {!destroy} if the driver may already be
+      deinitialized.
+
+      While a thread destroys the stream, other threads, also of different domains, may only:
+      - free memory of the stream, by {!mem_free} under the conditions stated there, or because a
+        finalizer does;
+      - call {!destroy} on it too. That returns at once, so maybe before the stream's work is
+        finished and the stream is destroyed.
+
+      Any other call on the stream or on one of its delimited events must have returned before. It
+      raises {!Use_after_free} only if it sees in time that the destruction has started. If not, the
+      driver can get the destroyed handle, which can crash the process or reach a newer stream. This
+      also holds for {!launch_kernel} and the others that check right before the driver call.
+
+      A call that begins after the stream was destroyed never passes it to the driver. {!mem_free}
+      frees without it, and any other call that needs it raises {!Use_after_free}. The call can
+      raise for an invalid argument first, or return if it has nothing to ask the driver, as
+      {!Delimited_event.wait} on a released event does. Destroying {!no_stream} is a no-op. *)
 
   val get_context : t -> Context.t
   (** See
@@ -1036,7 +1254,15 @@ module Stream : sig
   val synchronize : t -> unit
   (** Waits until a stream's tasks are completed. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__STREAM.html#group__cuda__stream_1ga15e49dd91ec15991eb7c0a741beb7dad}
-       cuStreamSynchronize}. *)
+       cuStreamSynchronize}.
+
+      It then releases the delimited events recorded on the stream before the call, except for the
+      unfinished ones of other contexts on {!no_stream}, as described there. The caller's current
+      context stays current, also when the stream belongs to another one. If {!cuda_call_hook}
+      raises during the release, or the driver refuses to destroy an event, the remaining events are
+      still released, and the first exception is raised at the end. An event that was not destroyed,
+      for this reason or because the driver refused to make the stream's context current, stays with
+      the stream until the next synchronization. *)
 
   val memset_d8 : ?offset:int -> Deviceptr.t -> Unsigned.uchar -> length:int -> t -> unit
   (** [offset] is a device-side byte offset into [Deviceptr.t] (default 0), letting the memset
@@ -1190,17 +1416,22 @@ module Delimited_event : sig
       creation, and gets released (using
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EVENT.html#group__cuda__event_1ga593ec73a8ec5a5fc031311d3e4dca1ef}
        cuEventDestroy}) when either it or its owner are synchronized (or if neither happens, when it
-      is garbage-collected). *)
+      is garbage-collected). For an event on {!Stream.no_stream}, see there which synchronizations
+      count. It keeps its owner alive until it is released, and the context it was recorded in. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
 
   val record : ?blocking_sync:bool -> ?interprocess:bool -> ?external_:bool -> Stream.t -> t
-  (** Combines {!Event.create} and {!Event.record} to create an event owned by the given stream. *)
+  (** Combines {!Event.create} and {!Event.record} to create an event owned by the given stream. If
+      either step raises after the event was created, the event is destroyed immediately and the
+      stream does not own it. If {!cuda_call_hook} destroys the stream meanwhile, this also applies
+      and {!Use_after_free} is raised. *)
 
   val is_released : t -> bool
   (** Returns true if the delimited event is already released using
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__EVENT.html#group__cuda__event_1ga593ec73a8ec5a5fc031311d3e4dca1ef}
-       cuEventDestroy}. The event will be released by {!synchronize} and {!Stream.synchronize}. *)
+       cuEventDestroy}. The event will be released by {!synchronize} and {!Stream.synchronize}. Also
+      true once {!Device.primary_ctx_reset} has destroyed the event. *)
 
   val query : t -> bool
   (** See {!Event.query}. [query event] returns [true] when [event] is already released. *)
@@ -1219,14 +1450,16 @@ end
 module Graph : sig
   type t
   (** A graph under construction (a template of work, not yet executable). The graph value retains
-      the OCaml-side resources of the operations captured into it (kernels — and through them their
-      modules — kernel parameters, device pointers), so a {!Stream.synchronize} of the capture
-      stream cannot free resources a replay still needs. See
+      the OCaml-side resources of the kernel launches captured into it (kernels — and through them
+      their modules — kernel parameters, device pointers), so a {!Stream.synchronize} of the capture
+      stream cannot free what a replayed launch still needs. It retains nothing for other captured
+      operations: the caller must keep the memory of a copy or a memset alive, on the host (see
+      {!Stream.memcpy_H_to_D}) and on the device. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TYPES.html}
        CUgraph}. *)
 
   type exec
-  (** An instantiated, executable graph; retains the captured operations' resources like {!t}. See
+  (** An instantiated, executable graph; retains the captured launches' resources like {!t}. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__TYPES.html}
        CUgraphExec}. *)
 
@@ -1250,15 +1483,45 @@ module Graph : sig
       [GLOBAL]. Between [begin_capture] and {!end_capture}, operations enqueued on the stream (e.g.
       {!Stream.launch_kernel}) are recorded as graph nodes, not run. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__STREAM.html#group__cuda__stream_1gaac495e0527d1dd6437f95ee482f61865}
-       cuStreamBeginCapture}. *)
+       cuStreamBeginCapture}.
+
+      The driver refuses many releases during a capture, and most refusals invalidate it. So while a
+      capture is open, on any thread and in any mode, finalizers release only:
+      - Contexts, which the driver allows.
+      - Capturing streams, since nobody else can end the capture of an unreachable one. The
+        destruction ends it, and other captures stay valid.
+
+      Any other garbage is left to a later garbage collection, and released when its finalizer runs
+      while no capture is open. Which collection that is, is not specified: the end of a capture
+      releases nothing itself, and the next collection can be a minor one, which need not find the
+      garbage.
+
+      A capture is ended by {!end_capture}, also when that raises, by {!Stream.destroy} of the
+      capturing stream, or by {!Device.primary_ctx_reset}.
+
+      Waiting for the end of a capture covers none of the following:
+      - Captures started by other code, not through this function.
+      - A finalizer's release that has already started when a capture begins: on another thread, or
+        because {!cuda_call_hook} begins the capture when it hears of a call of that release.
+      - Explicit releases, such as {!Deviceptr.mem_free}, and those that a constructor makes after
+        {!cuda_call_hook} raised. They reach the driver during a capture too, and it can refuse
+        them.
+      - Memory that {!Stream.mem_alloc} allocated on the capturing stream during the capture. It
+        belongs to the graph, which allocates it at each launch, and the finalizer's free comes too
+        late to be a part of the graph. Free it by {!Stream.mem_free}, during the capture or after a
+        launch. *)
 
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises [Cuda_error]
-      if the capture was invalidated. The graph value is finalized using
+      if the capture was invalidated, which ends it too. So does a call from another thread than the
+      one that began the capture, unless that is [RELAXED]. The graph value is finalized using
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__GRAPH.html#group__cuda__graph_1ga718cfd9681f078693d4be2426fd689c8}
        cuGraphDestroy}; it can also be released eagerly with {!destroy}. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__STREAM.html#group__cuda__stream_1ga03dab8b2ba76b00718955177a929970c}
-       cuStreamEndCapture}. *)
+       cuStreamEndCapture}.
+
+      If {!cuda_call_hook} raises after the driver ended the capture, the graph is destroyed and the
+      stream is no longer capturing: it can be used, or captured again. *)
 
   val instantiate : t -> exec
   (** Creates an executable graph from a captured graph; the template can be destroyed afterwards.
