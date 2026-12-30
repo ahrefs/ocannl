@@ -1,15 +1,17 @@
-# Compare the version floors a tree declares with what the active opam switch has, so that a
-# switch that lags them is named before a build meets it as a compile error (gh-ocannl-2611).
+# Compare the version floors and the pins a tree declares with what the active opam switch has, so
+# that a switch that lags them is named before a build meets it as a compile error
+# (gh-ocannl-2611) or a test as a failure (gh-ocannl-3208).
 #
 #   perl tools/switch-floors.pl TREE     # TREE: the directory holding the dune-project to read
 #
 # Callers: tools/merge-build-check.sh (on the merged tree), tools/test-run.sh (`affected`, which
-# `prepush` asks) and scripts/setup-ocaml-env.sh. It reads files only: no opam or dune process,
-# and nothing is written. Everything it prints goes to stderr.
+# `prepush` asks) and scripts/setup-ocaml-env.sh. It reads files, and asks git about the sources
+# opam keeps: no opam or dune process, no network, and nothing is written. Everything it prints
+# goes to stderr.
 #
 # Exit status: 1 when a package lags or a required one is absent, each named on its own line;
-# 2 a usage error; else 0. A 0 is no claim that every floor is met: what could not be compared is
-# listed, and the build stays the judge of it.
+# 2 a usage error; else 0. A 0 is no claim that every floor and pin is met: what could not be
+# compared is listed, and the build stays the judge of it.
 #
 # Floors read (closed), from the `(package ...)` stanzas of TREE/dune-project:
 #   - `(depends ...)` and `(depopts ...)` entries `(NAME (>= V))`, alone or under `(and ...)`;
@@ -35,9 +37,35 @@
 #     (after an optional `v`), in opam's own version order;
 #   - else (`dev`) the ref the installed package was fetched at, when it is a dotted number such
 #     as `#0.8.0`;
-#   - else, a branch or a commit: accepted, and listed as not compared. The version in the
-#     installed META is deliberately not used: `dune subst` writes `git describe` there, a bare
-#     hash or a count from an old tag.
+#   - else (a branch or a commit) the version the installed source states, below;
+#   - else accepted, and listed as not compared. The version in the installed META is deliberately
+#     not taken for the package's: `dune subst` writes `git describe` there, a bare hash or a count
+#     from an old tag.
+#
+# Pins read (closed): the entries tools/pin-depends.pl reads in TREE/*.opam.template. A package two
+# templates pin differently is reported and not compared, and so is a pin of another form.
+#
+# The installed source of a `dev` package (closed). Every `version` in PREFIX/lib/NAME/META has to
+# be the same one, V, which `dune subst` wrote there when the package was built. The commit is
+#   - the one V names, when V is an abbreviated hash or ends in `-gHASH`; or
+#   - the HEAD of opam's clone, when V is a tag of that commit.
+#   The clone is PREFIX/.opam-switch/sources/NAME. Its HEAD alone says nothing about what is
+#   installed, and neither does `opam pin list`: both move without a build.
+#   The version the source states is the `(version ...)` of dune-project AT that commit.
+#   Anything else (no META, a `-dirty` V, no clone, no git) is "cannot tell".
+#
+# How the two compare. A clone that is not shallow holds the whole history of each of its commits,
+# so a pinned commit it lacks is one the installed source was built without. That is the usual
+# state of an old package: its clone was fetched before the pinned commit was made.
+#   - the installed commit is the pinned one, or contains it: a note, since a switch is normally
+#     a merge ahead;
+#   - it does not contain it: a lag, also where upstream rewrote its history;
+#   - a pin to a tag the clone has is a pin to the tag's commit. With any other tag, a stated
+#     version (or the opam version of a release) below it is a lag. A tag that only extends the
+#     stated version, 0.9.0.1 for 0.9.0, is no evidence: the packages are tagged so with their
+#     dune-project unchanged;
+#   - cannot tell, and a release where a commit is pinned: a note.
+#
 # The active switch is the one whose bin/ holds the `ocamlc` PATH finds, else OPAM_SWITCH_PREFIX.
 # With neither, nothing is compared, and a line says so.
 use strict;
@@ -45,8 +73,11 @@ use warnings;
 use File::Basename qw(basename dirname);
 use File::Spec;
 
-require(File::Spec->rel2abs(dirname(__FILE__)) . "/dune-sexp.pl");
+my $tools = File::Spec->rel2abs(dirname(__FILE__));
+require "$tools/dune-sexp.pl";
 DuneSexp->import();
+require "$tools/pin-depends.pl";
+PinDepends->import();
 
 my $me = "switch-floors";
 my $note = "docs/agent-notes/build-and-test.md#a-switch-that-lags-the-trees-version-floors";
@@ -133,9 +164,13 @@ sub constraint {
 my $project = "$ARGV[0]/dune-project";
 my $text = slurp($project);
 defined $text or do { say_err("cannot read $project, so no version floor was compared"); exit 0 };
-# DuneSexp reads what dune prints, which has no comments.
-$text =~ s/("(?:[^"\\]|\\.)*")|;[^\n]*/defined $1 ? $1 : ""/gse;
-my $forms = eval { parse_sexp($text, $project) };
+sub parse_project {   # TEXT WHAT: the forms of a dune-project; dies on one that does not parse
+  my ($text, $what) = @_;
+  # DuneSexp reads what dune prints, which has no comments.
+  $text =~ s/("(?:[^"\\]|\\.)*")|;[^\n]*/defined $1 ? $1 : ""/gse;
+  return parse_sexp($text, $what);
+}
+my $forms = eval { parse_project($text, $project) };
 $forms or do { chomp(my $why = $@); say_err("no version floor was compared: $why"); exit 0 };
 
 my (%floor, %required, %local, @conflicts, @unread);
@@ -181,7 +216,21 @@ for my $entry (@conflicts) {
 my %seen;
 @unread = grep { !$seen{$_}++ } @unread;
 say_err("unread in dune-project, so not compared: " . join(", ", @unread)) if @unread;
-exit 0 unless %floor;
+my @templates;
+if (opendir my $dh, $ARGV[0]) { @templates = grep { /\A[^.].*\.opam\.template\z/ } sort readdir $dh }
+my %pin;   # name -> its pin, or undef where it is not compared
+for my $file (@templates) {
+  my ($pins, $why) = read_pins(slurp("$ARGV[0]/$file") // "");
+  $pins or do { say_err("the pins of $file are unread, so not compared: $why"); next };
+  push @{$pin{$_->{name}}{$_->{source}}}, $_ for @$pins;
+}
+for my $name (sort keys %pin) {
+  my ($p, $other) = map { $_->[0] } values %{$pin{$name}};
+  $pin{$name} = !$other && defined $p->{ref} ? $p : undef;
+  say_err("the templates pin $name to " . ($other ? "different sources" : "something else than a commit or a version tag")
+    . ", so the pin is not compared") unless defined $pin{$name};
+}
+exit 0 unless %floor || %pin;
 
 sub is_switch { defined $_[0] && $_[0] ne "" && -f "$_[0]/.opam-switch/switch-state" }
 my $prefix;
@@ -232,19 +281,117 @@ sub source_of {
   return $src;
 }
 
-my (@absent, @unsettled, $lag);
-for my $name (sort keys %floor) {
+# git CLONE ARG...: (exit status, output). Asked of that clone alone, whatever repository the
+# caller's GIT_* variables name, and never of a remote.
+sub git {
+  my ($clone, @args) = @_;
+  local %ENV = map { /\AGIT_/ ? () : ($_ => $ENV{$_}) } keys %ENV;
+  @ENV{qw(GIT_OPTIONAL_LOCKS GIT_NO_LAZY_FETCH GIT_NO_REPLACE_OBJECTS GIT_TERMINAL_PROMPT)} = (0, 1, 1, 0);
+  my $pid = open my $fh, "-|";
+  defined $pid or return (127, "");
+  if (!$pid) {
+    open STDERR, ">", File::Spec->devnull;
+    { no warnings "exec"; exec "git", "--git-dir=$clone/.git", @args }
+    require POSIX;
+    POSIX::_exit(127);
+  }
+  my $out = do { local $/; <$fh> } // "";
+  close $fh;
+  chomp $out;
+  return ($? >> 8 || ($? ? 128 : 0), $out);
+}
+sub commit_of {   # CLONE REV: the full commit REV names there, or undef
+  my ($clone, $rev) = @_;
+  my ($rc, $out) = git($clone, qw(rev-parse --verify -q --end-of-options), "$rev^{commit}");
+  return $rc == 0 && $out =~ /\A[0-9a-f]{40}\z/ ? $out : undef;
+}
+sub short { substr $_[0], 0, 7 }
+# What the installed package was built from: { clone, commit (maybe abbreviated), full, stated }, as
+# much of it as the header's rules establish, and `why` when there is no commit.
+sub built_from {
+  my ($name) = @_;
+  my %meta = map { $_ => 1 } (slurp("$prefix/lib/$name/META") // "") =~ /^\s*version\s*=\s*"([^"]*)"/mg;
+  my ($v) = keys %meta;
+  return { why => "its META states " . (%meta ? "several versions" : "no version") } unless keys %meta == 1;
+  my $clone = "$prefix/.opam-switch/sources/$name";
+  $clone = undef unless -d "$clone/.git";
+  my ($hash) = $v =~ /(?:\A|-g)([0-9a-f]{7,40})\z/;
+  my %b = (clone => $clone, commit => $hash);
+  if (defined $clone && defined $hash) { $b{full} = commit_of($clone, $hash) }
+  elsif (defined $clone && $v =~ /\Av?[0-9]+(?:\.[0-9]+)*\z/) {
+    my $head = commit_of($clone, "HEAD");
+    $b{commit} = $b{full} = $head
+      if defined $head && grep { defined && $_ eq $head } map { commit_of($clone, "refs/tags/$_") } $v, "v$v";
+  }
+  $b{why} = "its META version $v names no commit" . (defined $clone ? "" : ", and opam keeps no clone of it")
+    unless defined $b{commit};
+  if (defined $b{full}) {
+    my ($rc, $project) = git($clone, "show", "$b{full}:dune-project");
+    my $forms = $rc == 0 ? eval { parse_project($project, "dune-project of $name") } : undef;
+    my @stated = map { $_->[1] } grep { ref $_ && @$_ == 2 && !ref $_->[0] && $_->[0] eq "version" && !ref $_->[1] } @{$forms // []};
+    $b{stated} = $stated[0] if @stated == 1 && $stated[0] =~ /\Av?[0-9]/;
+  }
+  return \%b;
+}
+# compare_pin PIN BUILT: ("lag" or "note", what the installed source is beside the pin).
+sub compare_pin {
+  my ($p, $b) = @_;
+  my $ref = $p->{commit} ? short($p->{ref}) : $p->{ref};
+  my $commit = $b->{commit};
+  my $at = defined $commit ? short($commit) : undef;
+  return ("note", "$at, at the pin") if defined $commit && $p->{commit} && index($p->{ref}, $commit) == 0;
+  my $want = $p->{commit} ? $p->{ref} : undef;
+  if (defined $b->{full}) {
+    ($want) = grep { defined } map { commit_of($b->{clone}, $_) } "refs/tags/$p->{ref}", "refs/remotes/opam-ref-$p->{ref}"
+      unless $p->{commit};
+    my $pinned = $p->{commit} || !defined $want ? $ref : "$ref (" . short($want) . ")";
+    if (defined $want) {
+      return ("note", "$at, at the pin $pinned") if $want eq $b->{full};
+      my $has = defined commit_of($b->{clone}, $want);
+      my ($rc) = $has ? git($b->{clone}, qw(merge-base --is-ancestor), $want, $b->{full}) : (1);
+      return ("note", "$at, ahead of the pin $pinned") if $rc == 0;
+      my ($shallow_rc, $shallow) = git($b->{clone}, qw(rev-parse --is-shallow-repository));
+      return ("lag", "was built from $at, which does not contain the pinned $pinned") if $rc == 1 && $shallow_rc == 0 && $shallow eq "false";
+      return ("note", "$at beside the pin $pinned, cannot tell: " . ($rc == 1 ? "opam's clone of it is shallow" : "git does not compare them"));
+    }
+  }
+  if (!$p->{commit} && defined $b->{stated}) {
+    my ($stated, $tag) = map { s/\Av//r } $b->{stated}, $p->{ref};
+    my $source = defined $at ? "$at, which states $b->{stated}" : "release $b->{stated}";
+    return ("lag", (defined $at ? "was built from $source" : "has $source") . ", older than the pinned $ref")
+      if version_cmp($stated, $tag) < 0 && index($tag, "$stated.") != 0;
+    return ("note", "$source, beside the pin $ref" . (defined $at ? ", a tag opam's clone does not have" : ""));
+  }
+  return ("note", ($at // "unknown") . " beside the pin $ref, cannot tell: "
+    . ($b->{why} // (defined $b->{clone} ? "opam's clone does not hold " . $at : "opam keeps no clone of it")));
+}
+
+my (@absent, @unsettled, @pinned, $lag);
+for my $name (sort keys %{{ %floor, %pin }}) {
   my $need = $floor{$name};
+  my $named = $name . (defined $need ? " (>= $need)" : "");
   my $dir = overriding_dir($name);
-  if (defined $dir) { push @unsettled, "$name (>= $need) from OCAMLPATH $dir"; next }
-  if (!defined $have{$name}) { push @absent, "$name (>= $need)" if $required{$name} && $name ne "dune"; next }
+  if (defined $dir) { push @unsettled, "$named from OCAMLPATH $dir"; next }
+  if (!defined $have{$name}) { push @absent, $named if defined $need && $required{$name} && $name ne "dune"; next }
   my $version = $have{$name};
+  my $built = $version eq "dev" ? built_from($name)
+    : { why => "release $version", $version =~ /\Av?[0-9]/ ? (stated => $version) : () };
+  if (defined $pin{$name}) {
+    my ($verdict, $what) = compare_pin($pin{$name}, $built);
+    if ($verdict eq "lag") {
+      $lag = 1;
+      say_err("$name: switch $switch $what, and this tree needs it; update the switch first: $note");
+    }
+    else { push @pinned, "$name $what" }
+  }
+  next unless defined $need;
   my $source = $version =~ /\Av?[0-9]/ ? undef : source_of($name);
   my ($compared, $floor) = ($version, $need);
   if ($version !~ /\Av?[0-9]/) {
     my ($tag) = ($source // "") =~ /#v?([0-9]+(?:\.[0-9]+)+)\z/;
+    $tag //= $built->{stated} =~ s/\Av//r if defined $built->{stated};
     if (!defined $tag) {
-      push @unsettled, "$name (>= $need) at $version" . (defined $source ? " from $source" : "");
+      push @unsettled, "$named at $version" . (defined $source ? " from $source" : "");
       next;
     }
     ($compared, $floor) = ($tag, $need =~ s/\Av//r);
@@ -254,6 +401,7 @@ for my $name (sort keys %floor) {
   say_err("$name: switch $switch has $compared" . (defined $source ? " ($version from $source)" : "") .
     ", this tree needs >= $need; update the switch first: $note");
 }
+say_err("pinned packages: " . join("; ", @pinned)) if @pinned;
 say_err("accepted without a version to compare: " . join(", ", @unsettled)) if @unsettled;
 say_err("switch $switch lacks, and this tree needs: " . join(", ", @absent) .
   "; install them first: $note") if @absent;

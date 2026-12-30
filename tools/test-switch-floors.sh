@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Controls for tools/switch-floors.pl, the check that names an opam switch lagging the version
-# floors of a tree's dune-project (gh-ocannl-2611), and for its three callers.
+# floors of a tree's dune-project (gh-ocannl-2611) or the pins of its opam templates
+# (gh-ocannl-3208), and for its three callers.
 #
 #   tools/test-switch-floors.sh          # run every leg
 #   tools/test-switch-floors.sh --keep   # keep the scratch directory
 #
 # The switch is a planted directory: a `bin/` with stand-ins for ocamlc and dune, and the
-# `.opam-switch` files the check reads. No leg asks the host's opam anything or reads its switch.
+# `.opam-switch` files the check reads, a planted git clone of a package's source among them. No
+# leg asks the host's opam anything or reads its switch.
 # Leg 1: a floor above, at and below what the switch has. Leg 2: an absent package, optional or
 # required. Leg 3: pins (a branch, a commit, a version tag, a version of the package's own, a
 # source with a credential). Leg 4: the spellings read and the ones reported unread. Leg 5: opam's
@@ -14,8 +16,11 @@
 # nothing to compare (no switch, no dune-project, one that does not parse), said and exit 0. Leg 8:
 # `test-run.sh affected` and `prepush` refuse before anything is asked of dune. Leg 9: the merge
 # build refuses before it builds, in each of its modes, for a floor raised on the BASE side only.
-# Leg 10: setup-ocaml-env.sh prints the lag as a `todo`. Each caller also passes with the floor met.
-# affected-reads: tools/switch-floors.pl tools/dune-sexp.pl tools/merge-build-check-linux-scripts.pl
+# Leg 10: setup-ocaml-env.sh prints the lag as a `todo`, that of a pin too. Each caller also passes with the floor met.
+# Leg 11: a pin to a commit against what the installed package was built from. Leg 12: a pin to a
+# version tag. Leg 13: the version the installed source states against the floor. Leg 14: the forms
+# of pin read, and what is reported unread.
+# affected-reads: tools/switch-floors.pl tools/pin-depends.pl tools/dune-sexp.pl tools/merge-build-check-linux-scripts.pl
 # Usage: tools/test-switch-floors.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -81,6 +86,61 @@ says() { # LABEL RC LINE...: that status, and exactly these lines (each after `s
 }
 lag() { # NAME HAS NEEDS: the refusal's line
   printf '%s: switch planted has %s, this tree needs >= %s; update the switch first: %s' "$1" "$2" "$3" "$note"
+}
+
+# The upstream of a pinned package, `binding`: OLD <- MID <- TAG11 (states 1.1, tagged 1.1) <- NEW,
+# and FORK, a rewrite of OLD's successors. All but the last two state 1.0.
+UP=$TMP/upstream
+SRC=$SW/.opam-switch/sources/binding
+up() { git -C "$UP" "$@"; }
+stating() { # VERSION MESSAGE -> the commit, on the current branch
+  printf '(lang dune 3.20)\n; (version 9.9)\n(version %s)\n(package (name binding))\n' "$1" >"$UP/dune-project"
+  up add -A && up commit -q --allow-empty -m "$2" && up rev-parse HEAD
+}
+upstream() {
+  [ ! -d "$UP" ] || return 0
+  mkdir -p "$UP" && up init -q && up checkout -q -b main && OLD=$(stating 1.0 old) && MID=$(stating 1.0 mid) &&
+    TAG11=$(stating 1.1 release) && up tag -a -m 1.1 1.1 && NEW=$(stating 1.1 new) &&
+    up checkout -q -b fork "$OLD" && FORK=$(stating 1.0 fork) && up checkout -q main ||
+    { harness_abandon 'could not make the upstream fixture'; return 1; }
+}
+# clone_of REV [FETCH OPTION...]: opam's clone as it is after a fetch of REV: its history, and no
+# commit made since.
+clone_of() {
+  local rev=$1
+  shift
+  rm -rf "$TMP/root/planted/.opam-switch/sources/binding"
+  mkdir -p "$SRC" && git -C "$SRC" init -q && git -C "$SRC" fetch -q "$@" "file://$UP" "$rev" &&
+    git -C "$SRC" checkout -q -B master FETCH_HEAD
+}
+built_as() { # VERSION...: what the installed META states, one subpackage each
+  mkdir -p "$SW/lib/binding"
+  { echo 'description = "a version = \"0\" in a string"'
+    printf 'package "sub" (\n  version = "%s"\n)\n' "$@"; } >"$SW/lib/binding/META"
+}
+installed_at() { # COMMIT [DESCRIBED]: built from that commit, whose clone is as fresh
+  clone_of "$1" --no-tags && built_as "${2:-${1:0:7}}"
+}
+pin_to() { # REF...: one template for each, pinning binding to it
+  local n=0 ref
+  rm -f "$TMP"/tree/*.opam.template
+  for ref in "$@"; do
+    n=$((n + 1))
+    printf '# ["binding.dev" "git+https://example.invalid/b.git#0.1"]\npin-depends: [\n  ["binding.dev" "git+https://example.invalid/b.git#%s"]\n]' \
+      "$ref" >"$TMP/tree/p$n.opam.template"
+  done
+}
+# With no floor on the pinned package, what the check says is about its pin alone.
+pin_tree() {
+  upstream || return 1
+  declare_floors "$TMP/tree" '(depends plain)'
+  switch_has binding.dev
+  fetched_at binding.dev 'git+https://example.invalid/b.git#main'
+}
+s7() { printf '%s' "${1:0:7}"; }
+pinned() { printf 'pinned packages: binding %s' "$1"; }
+pin_lag() { # WHAT
+  printf 'binding: switch planted %s, and this tree needs it; update the switch first: %s' "$1" "$note"
 }
 
 leg_floor() {
@@ -253,7 +313,7 @@ stage() {
   local dir=$1 f
   shift
   mkdir -p "$dir/tools" "$dir/scripts"
-  for f in switch-floors.pl dune-sexp.pl "$@"; do cp "$HERE/$f" "$dir/tools/" || return 1; done
+  for f in switch-floors.pl pin-depends.pl dune-sexp.pl "$@"; do cp "$HERE/$f" "$dir/tools/" || return 1; done
 }
 refused_first() { # LABEL STATUS: the lag is named once, with that status and no dune call
   if [ "$rc" = "$2" ] && [ "$(grep -cF -- "$(lag binding 0.8.0 0.9.0)" "$TMP/out")" = 1 ] && [ ! -s "$CALLS" ]; then
@@ -383,7 +443,190 @@ FAKE
   if has '  note  switch-floors: accepted without a version' && has '=== ready ==='; then
     report 0 'setup notes a pin it could not compare and stays ready'
   else report 1 'setup notes a pin it could not compare and stays ready' "$(cat "$TMP/out")"; fi
+  # Setup tells a lag from a note by the check's text.
+  upstream || return
+  declare_floors "$R" '(depends plain)'
+  installed_at "$OLD"
+  pin_to "$MID"
+  cp "$TMP/tree/p1.opam.template" "$R/"
+  setup
+  if has "  todo  switch-floors: $(pin_lag "was built from $(s7 "$OLD"), which does not contain the pinned $(s7 "$MID")")" &&
+    has '=== incomplete'; then report 0 'setup is incomplete with a package behind its pin'
+  else report 1 'setup is incomplete with a package behind its pin' "$(cat "$TMP/out")"; fi
 }
 harness_leg_run '10: setup-ocaml-env.sh' leg_setup
+
+leg_commit_pin() {
+  pin_tree || return
+  pin_to "$MID"
+  installed_at "$MID"
+  check; says 'built from the pinned commit' 0 "$(pinned "$(s7 "$MID"), at the pin")"
+  rm -rf "$SW/.opam-switch/sources/binding"
+  check; says 'and with no clone kept: the hash alone says so' 0 "$(pinned "$(s7 "$MID"), at the pin")"
+  installed_at "$NEW"
+  check; says 'ahead of the pin is a note' 0 "$(pinned "$(s7 "$NEW"), ahead of the pin $(s7 "$MID")")"
+  installed_at "$NEW" "0.6.1-721-g$(s7 "$NEW")"
+  check; says 'a described version ends in the commit' 0 "$(pinned "$(s7 "$NEW"), ahead of the pin $(s7 "$MID")")"
+  local behind
+  behind=$(pin_lag "was built from $(s7 "$OLD"), which does not contain the pinned $(s7 "$MID")")
+  installed_at "$OLD"
+  check; says 'behind, and the clone never saw the pinned commit' 1 "$behind"
+  # `opam update` fetched it, and moved the clone's branch, without a build.
+  clone_of "$NEW" --no-tags && built_as "$(s7 "$OLD")"
+  check; says 'behind, with the clone moved on past the pin' 1 "$behind"
+  installed_at "$FORK"
+  check; says 'a rewritten history without the pinned commit is a lag' 1 \
+    "$(pin_lag "was built from $(s7 "$FORK"), which does not contain the pinned $(s7 "$MID")")"
+  git -C "$SRC" fetch -q --no-tags "file://$UP" main
+  check; says 'also where the clone has both' 1 \
+    "$(pin_lag "was built from $(s7 "$FORK"), which does not contain the pinned $(s7 "$MID")")"
+  installed_at "$OLD"
+  export GIT_DIR=$UP/.git GIT_OBJECT_DIRECTORY=$TMP/no-objects
+  check; says "the caller's GIT_ variables do not choose what git reads" 1 "$behind"
+  unset GIT_DIR GIT_OBJECT_DIRECTORY
+  clone_of "$FORK" --no-tags --depth 1 && built_as "$(s7 "$FORK")"
+  check; says 'a shallow clone cannot tell' 0 \
+    "$(pinned "$(s7 "$FORK") beside the pin $(s7 "$MID"), cannot tell: opam's clone of it is shallow")"
+  installed_at "$OLD"
+  rm -rf "$SW/.opam-switch/sources/binding"
+  check; says 'no clone cannot tell' 0 \
+    "$(pinned "$(s7 "$OLD") beside the pin $(s7 "$MID"), cannot tell: opam keeps no clone of it")"
+  installed_at "$OLD" "$(s7 "$NEW")"
+  check; says 'a clone without the installed commit cannot tell' 0 \
+    "$(pinned "$(s7 "$NEW") beside the pin $(s7 "$MID"), cannot tell: opam's clone does not hold $(s7 "$NEW")")"
+  installed_at "$OLD" "$(s7 "$OLD")-dirty"
+  check; says 'a patched source cannot tell' 0 \
+    "$(pinned "unknown beside the pin $(s7 "$MID"), cannot tell: its META version $(s7 "$OLD")-dirty names no commit")"
+  built_as "$(s7 "$OLD")" "$(s7 "$MID")"
+  check; says 'nor two versions in one META' 0 \
+    "$(pinned "unknown beside the pin $(s7 "$MID"), cannot tell: its META states several versions")"
+  rm -f "$SW/lib/binding/META"
+  check; says 'nor no META' 0 "$(pinned "unknown beside the pin $(s7 "$MID"), cannot tell: its META states no version")"
+  # A tag at the clone's HEAD names it; one the clone has moved on from does not.
+  clone_of "$TAG11" --tags && built_as 1.1
+  check; says 'a META that states a tag of HEAD names HEAD' 0 "$(pinned "$(s7 "$TAG11"), ahead of the pin $(s7 "$MID")")"
+  clone_of "$NEW" --tags && built_as 1.1
+  check; says 'and not one the clone moved on from' 0 \
+    "$(pinned "unknown beside the pin $(s7 "$MID"), cannot tell: its META version 1.1 names no commit")"
+  installed_at "$OLD"
+  switch_has binding.1.0
+  check; says 'a release where a commit is pinned is a note' 0 \
+    "$(pinned "unknown beside the pin $(s7 "$MID"), cannot tell: release 1.0")"
+  switch_has other.1.0
+  check; says 'a pinned package that is not installed is not named' 0
+  switch_has binding.dev
+  mkdir -p "$TMP/pin-prefix/lib/binding" && : >"$TMP/pin-prefix/lib/binding/META"
+  export OCAMLPATH=$TMP/pin-prefix/lib
+  check; says 'one OCAMLPATH puts ahead of the switch is not compared' 0 \
+    "accepted without a version to compare: binding from OCAMLPATH $TMP/pin-prefix/lib"
+  unset OCAMLPATH
+}
+harness_leg_run '11: a pin to a commit' leg_commit_pin
+
+leg_tag_pin() {
+  pin_tree || return
+  pin_to 1.1
+  clone_of "$TAG11" --tags && built_as 1.1
+  check; says 'built at the pinned tag' 0 "$(pinned "$(s7 "$TAG11"), at the pin 1.1 ($(s7 "$TAG11"))")"
+  clone_of "$NEW" --tags && built_as "$(s7 "$NEW")"
+  check; says 'ahead of the tag is a note' 0 "$(pinned "$(s7 "$NEW"), ahead of the pin 1.1 ($(s7 "$TAG11"))")"
+  built_as "$(s7 "$MID")"
+  check; says "behind a tag the clone has: the tag's commit decides" 1 \
+    "$(pin_lag "was built from $(s7 "$MID"), which does not contain the pinned 1.1 ($(s7 "$TAG11"))")"
+  installed_at "$MID"
+  check; says 'behind a tag the clone never saw: the stated version decides' 1 \
+    "$(pin_lag "was built from $(s7 "$MID"), which states 1.0, older than the pinned 1.1")"
+  installed_at "$NEW"
+  check; says 'at a stated version no older than such a tag' 0 \
+    "$(pinned "$(s7 "$NEW"), which states 1.1, beside the pin 1.1, a tag opam's clone does not have")"
+  pin_to v1.1.0.2
+  check; says 'a tag that only extends the stated version is no evidence of a lag' 0 \
+    "$(pinned "$(s7 "$NEW"), which states 1.1, beside the pin v1.1.0.2, a tag opam's clone does not have")"
+  pin_to 1.10
+  check; says 'one that merely starts with the same characters is' 1 \
+    "$(pin_lag "was built from $(s7 "$NEW"), which states 1.1, older than the pinned 1.10")"
+  pin_to 1.1
+  switch_has binding.1.0
+  check; says 'an older release is a lag' 1 "$(pin_lag 'has release 1.0, older than the pinned 1.1')"
+  switch_has binding.1.2
+  check; says 'a newer one is a note' 0 "$(pinned 'release 1.2, beside the pin 1.1')"
+}
+harness_leg_run '12: a pin to a version tag' leg_tag_pin
+
+leg_stated() {
+  upstream || return
+  local url=git+https://example.invalid/b.git#main
+  rm -f "$TMP"/tree/*.opam.template
+  switch_has binding.dev
+  fetched_at binding.dev "$url"
+  declare_floors "$TMP/tree" '(depends (binding (>= 1.1)))'
+  installed_at "$MID" "0.6.1-721-g$(s7 "$MID")"
+  check; says 'a branch install whose source states a version below the floor' 1 "$(lag binding "1.0 (dev from $url)" 1.1)"
+  clone_of "$NEW" --no-tags
+  check; says 'also once the clone moved on to a version that meets it' 1 "$(lag binding "1.0 (dev from $url)" 1.1)"
+  installed_at "$NEW"
+  check; says 'one that states the floor meets it, in silence' 0
+  printf '(version 0.1)\n' >"$SRC/dune-project"
+  check; says 'an edit of the working copy is not what was built' 0
+  # Each of these leaves the version unstated, and the package accepted as before.
+  accept() { check; says "$1" 0 "accepted without a version to compare: binding (>= 1.1) at dev from $url"; }
+  installed_at "$MID" "$(s7 "$MID")-dirty"
+  accept 'a patched source states nothing'
+  up checkout -q -b odd "$OLD"
+  installed_at "$(stating '%%VERSION%%' watermark)"
+  accept 'nor one with no number'
+  printf '(version 1.0\n' >"$UP/dune-project"
+  up commit -q -a -m broken
+  installed_at "$(up rev-parse HEAD)"
+  accept 'nor one whose dune-project does not parse'
+  up checkout -q main
+  # The floor and the pin are judged apart.
+  installed_at "$MID"
+  pin_to "$MID"
+  check; says 'a pin that is met hides no floor that is not' 1 "$(lag binding "1.0 (dev from $url)" 1.1)" \
+    "$(pinned "$(s7 "$MID"), at the pin")"
+  declare_floors "$TMP/tree" '(depends (binding (>= 1.0)))'
+  pin_to "$NEW"
+  check; says 'nor a floor that is met a pin that is not' 1 \
+    "$(pin_lag "was built from $(s7 "$MID"), which does not contain the pinned $(s7 "$NEW")")"
+}
+harness_leg_run '13: the version the installed source states' leg_stated
+
+leg_pin_forms() {
+  pin_tree || return
+  installed_at "$OLD"
+  local behind template=$TMP/tree/p1.opam.template form
+  behind=$(pin_lag "was built from $(s7 "$OLD"), which does not contain the pinned $(s7 "$MID")")
+  pin_to "$MID" "$MID"
+  check; says 'two templates with the same pin: one line' 1 "$behind"
+  pin_to "$MID" "$NEW"
+  check; says 'with different ones: reported, not compared' 0 \
+    'the templates pin binding to different sources, so the pin is not compared'
+  pin_to main "$MID"
+  check; says 'also where one of them is a form that is not compared' 0 \
+    'the templates pin binding to different sources, so the pin is not compared'
+  pin_to "$MID"
+  cp "$template" "$TMP/tree/generated.opam"
+  printf 'synopsis: "a # in a string"\ndescription: """\npin-depends: [ "text" ]\n"""\npin-depends: [["binding.dev" # why\n "git+https://example.invalid/b.git#%s"]]\n' "$MID" >"$template"
+  check; says 'other fields, comments and one line' 1 "$behind"
+  rm -f "$TMP/tree/generated.opam"
+  for form in "git+https://example.invalid/b.git#main" "git+https://example.invalid/b.git" "git+https://u:hunter2@example.invalid/b.git#$MID" \
+    "git+ssh://example.invalid/b.git#$MID" "git+https://example.invalid/b.git#$(s7 "$MID")" "https://example.invalid/b.tar.gz"; do
+    printf 'pin-depends: [["binding.dev" "%s"]]\n' "$form" >"$template"
+    check; says "unread, and not printed: $form" 0 \
+      'the templates pin binding to something else than a commit or a version tag, so the pin is not compared'
+  done
+  for form in '["binding.dev" "x"]' '[["binding.dev"]]' '[["binding" "x"]]' '"x"' '[["binding.dev" "x" "y"]]'; do
+    printf 'pin-depends: %s\n' "$form" >"$template"
+    check; says "no list of pairs: $form" 0 \
+      'the pins of p1.opam.template are unread, so not compared: a pin-depends value that is not a list of pairs of strings'
+  done
+  printf 'pin-depends: []\npin-depends: []\n' >"$template"
+  check; says 'nor two fields' 0 'the pins of p1.opam.template are unread, so not compared: more than one pin-depends field'
+  printf 'pin-depends: []\n' >"$template"
+  check; says 'an empty list pins nothing' 0
+  rm -f "$template"
+}
+harness_leg_run '14: the forms of pin read' leg_pin_forms
 
 finish

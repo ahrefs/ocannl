@@ -5456,12 +5456,15 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
 
 ## A switch that lags the tree's version floors
 
-`tools/switch-floors.pl` compares the floors in `dune-project` with the active opam switch
-(gh-ocannl-2611), and three callers name a lag before anything meets it as a compile error: the
-merge build (on the merged tree, its `--plan-merge` and `--compile-only` included),
+`tools/switch-floors.pl` compares the floors in `dune-project` (gh-ocannl-2611) and the `pin-depends`
+of the `*.opam.template` files (gh-ocannl-3208) with the active opam switch, and three callers name a
+lag before anything meets it as a compile error or a red test: the merge build (on the merged tree,
+its `--plan-merge` and `--compile-only` included),
 `tools/test-run.sh affected` with `prepush`, both of which refuse, and `scripts/setup-ocaml-env.sh`,
-which prints it as a `todo`. The script's header lists the floor spellings it reads and what it
-takes for a package's version. When it refuses:
+which prints it as a `todo`. The script's header lists the floor and pin spellings it reads and what
+it takes for a package's version and commit. A package whose installed commit does not contain the
+pinned one is refused, one ahead of its pin is a note, and so is one that cannot be told. When it
+refuses:
 
 - **Until the switch is updated**, install the version the tree needs into a scratch prefix and set
   `OCAMLPATH` on each command, by the recipe above. A package found there is what dune links, so the
@@ -5473,9 +5476,15 @@ takes for a package's version. When it refuses:
   box that builds this repository, the OCaml floor's included.
 - **A PR that raises a floor** says so in its body, since each box whose switch holds the package
   has to be updated before a merge build can pass there.
-- **"accepted without a version to compare" is not "new enough"**: a `dev` package pinned to a
-  branch or a commit states no version. When a build then fails on a name such a package should
-  have, compare its pin with `pin-depends` first.
+- **So does a PR that moves a pin forward**: until a box's switch holds the new revision, `affected`,
+  `prepush` and the merge build refuse there. Pin a commit of the package's main branch: a switch
+  that follows main never contains a commit that was squashed or rebased away, and is refused for it.
+- **"accepted without a version to compare" and "cannot tell" are not "new enough"**: neither a
+  version nor a commit could be read. When a build then fails on a name such a package should have,
+  compare what is installed with `pin-depends` first.
+- **What is installed is not what opam's clone holds**: `opam update` moves
+  `.opam-switch/sources/NAME`, and `opam pin` the pin list, without a build. The commit a package was
+  built from is in its installed `META`.
 
 ## OCaml and dune traps
 

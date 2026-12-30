@@ -307,9 +307,10 @@
 # comparison, and `merge-build-check: tests reach: reused cached result` joins the exit summary.
 #
 # Switch: before a full build, a --compile-only one or a --plan-merge query, tools/switch-floors.pl
-# compares the version floors the merged tree's dune-project declares with the active opam switch
-# (gh-ocannl-2611). A package below its floor ends the run (exit 1, a plan with no verdict line)
-# with a line naming it, what the switch has and what the tree needs. Its header is the boundary.
+# compares the version floors and the pins the merged tree declares with the active opam switch
+# (gh-ocannl-2611, gh-ocannl-3208). A package below its floor or behind its pin ends the run (exit 1,
+# a plan with no verdict line) with a line naming it, what the switch has and what the tree needs.
+# Its header is the boundary.
 #
 # Toolchain: a non-interactive shell can lack the profile that puts the opam switch on PATH
 # (on mac-studio `zsh -c` resolves opam but not dune). When `dune` does not resolve, this sources
@@ -1244,9 +1245,9 @@ find_dune() {
   fi
 }
 
-# Name a switch that lags the merged tree's version floors before anything is built on it
-# (gh-ocannl-2611). $root is the merge under every mode that calls this, so a floor either side
-# raised counts. Nothing is printed on a pass but what tools/switch-floors.pl could not compare.
+# Name a switch that lags the merged tree's version floors or pins before anything is built on it
+# (gh-ocannl-2611, gh-ocannl-3208). $root is the merge under every mode that calls this, so a floor
+# either side raised counts. On a pass tools/switch-floors.pl prints notes alone.
 # Only its exit 1 is a verdict: past any other the build judges. A fixture may stage no check.
 check_switch() {
   [ ! -r "$self_dir/switch-floors.pl" ] || perl "$self_dir/switch-floors.pl" "$root" || [ $? != 1 ]
