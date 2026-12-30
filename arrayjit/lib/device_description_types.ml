@@ -186,7 +186,7 @@ type mp_residency_limits = {
     multiprocessor count, resident thread slots per multiprocessor, optional hardware
     blocks-per-multiprocessor cap, optional physical warp/wavefront width for rounding resident
     workgroups (falling back to [simdgroup_width] when omitted; transaction pricing reads
-    {!hardware_limits.device_wavefronts} independently of residency classification, gh-ocannl-2864),
+    {!untimed_limits.device_wavefronts} independently of residency classification, gh-ocannl-2864),
     shared-memory capacity per multiprocessor in bytes, and per-block driver/hardware shared-memory
     reservation in bytes (CUDA [reserved_shared_memory_per_block], 0 on HIP), all in the same
     hardware unit (SM on CUDA, WGP on RDNA3/4 wave32 HIP, CU on CDNA wave64 HIP). Distinct from the
@@ -205,6 +205,289 @@ type hip_device_residency_query = {
 }
 (** Raw HIP device attributes needed to classify one device's physical LDS accounting unit
     independently of MMA support (gh-ocannl-2518). *)
+
+type untimed_limits = {
+  cache_capacity_bytes : int option; [@sexp.option]
+      (** [Untimed] (see {!Device_description.limits_key}): the cache capacity of the cost model's
+          ranking score (gh-ocannl-1253, {!Ir.Cost_model.ranking_seconds_of}) — once a kernel's
+          working set, per-block global read bytes times resident blocks, exceeds it, global reads
+          are charged per block rather than as distinct cells. A FITTED constant of that proxy, not
+          the device's L2 size: the working set sums per-block footprints that resident blocks
+          share, so the value that separates cache-resident from DRAM-bound kernels sits well above
+          any physical cache. Per-class advisories on CUDA and HIP, and a fitted one on the C
+          backends (gh-ocannl-1687, [Schedulers.cpu_mma_limits]), overridable by config
+          [model_cache_capacity]; [None] elsewhere: no DRAM tier (see {!field-cache_bandwidth}).
+          Read only by the untimed choosers, never by schedule construction, codegen or timing — so
+          it is not in the schedule-cache key ({!Device_description.limits_key}). *)
+  max_resident_threads : int option; [@sexp.option]
+      (** [Untimed]: how many threads the whole device keeps resident at once (multiprocessors times
+          threads per multiprocessor), which divided by a kernel's workgroup size is the ranking
+          score's resident-block count. [None] where unknown: every block then counts as resident.
+          Same readers and same cache identity as {!field-cache_capacity_bytes}. *)
+  cache_bandwidth : float option; [@sexp.option]
+      (** [Untimed]: the rate, in bytes/s, at which the cache serves re-reads within capacity — the
+          ranking score's second tier (gh-ocannl-1253): cross-block re-reads of a kernel whose
+          working set fits {!field-cache_capacity_bytes} are charged at this rate rather than for
+          free; it is the requested-rate plateau of the capacity sweep below the capacity
+          ([tools/calibrate_cache_capacity.exe]). Overridable by config [model_cache_bandwidth];
+          [None] where unmeasured, which leaves re-reads within capacity uncharged. Same readers and
+          same cache identity as {!field-cache_capacity_bytes}. *)
+  issue_rate : float option; [@sexp.option]
+      (** [Untimed]: the effective scalar operation rate, in operations/s ([summary.flops]' units,
+          an FMA counting two), of a register-blocktiled kernel, its operand staging included — the
+          ranking score's compute leg for scalar work (gh-ocannl-1442,
+          {!Ir.Cost_model.ranking_seconds_of}), where {!hardware_limits.peak_flops} stays the
+          bound's ceiling; accepted [Tile_mma] work is priced at {!field-mma_rate}. The slope of
+          [tools/calibrate_issue_rate.exe]'s sweep of the seeded weight-gradient sketch — or, where
+          {!field-fill_threads} is set, the full-fill rate its launch sweep fits jointly with it
+          (gh-ocannl-1479): the two are one calibration, and a pre-fill rate under a fill model
+          double-counts the calibration kernel's partial fill. Read as at most
+          {!hardware_limits.peak_flops}. Overridable by config [model_issue_rate]; [None] where
+          unmeasured, which prices scalar work at {!hardware_limits.peak_flops} as before. Same
+          readers and same cache identity as {!field-cache_capacity_bytes}. *)
+  dram_bandwidth : float option; [@sexp.option]
+      (** [Untimed]: the DRAM rate kernels achieve, in bytes/s — the ranking score's DRAM tier and
+          distinct-byte charge (gh-ocannl-1442), where {!hardware_limits.peak_memory_bandwidth}
+          stays the bound's class ceiling. The STREAM fit of [tools/calibrate_bandwidth.exe]. Read
+          as at most {!hardware_limits.peak_memory_bandwidth}. Overridable by config
+          [model_dram_bandwidth]; [None] where unmeasured, which prices DRAM traffic at
+          {!hardware_limits.peak_memory_bandwidth} as before. Same readers and same cache identity
+          as {!field-cache_capacity_bytes}. *)
+  mma_rate : float option; [@sexp.option]
+      (** [Untimed]: the effective rate, in operations/s (an FMA counting two), of [Tile_mma] work
+          the backend's [mma_accepts] hook accepts — the ranking score's compute leg for work on the
+          matrix units (gh-ocannl-1495, {!Ir.Cost_model.ranking_seconds_of}). A FITTED constant of
+          the emitted tensorized kernels, operand staging and shared-memory loads included, not the
+          units' datasheet peak: the geometric mean of the rates the staged tensorized leaves of a
+          site achieve ([benchmarks/gh1442_agreement.py --fit-mma]). Read as at most
+          {!hardware_limits.peak_flops}. Overridable by config [model_mma_rate]; [None] where
+          unmeasured, which prices tile-MMA work at {!hardware_limits.peak_flops} as before. Same
+          readers and same cache identity as {!field-cache_capacity_bytes}. *)
+  device_gather_rate : float option; [@sexp.option]
+      (** [Untimed]: how many per-lane operand gather instructions a lane group issues per second
+          from DEVICE memory — the rate of the ranking score's device-gather term (gh-ocannl-1495,
+          {!Ir.Cost_model.device_operand_gathers}): a [Tile_mma] operand the arm gathers element by
+          element straight from global memory (an unstaged inline-PTX operand) costs its count over
+          this rate, at the [Tile_mma] contexts' fill. Its unit is the operand-load count's
+          (executions per lane group times instructions per lane). Shared-memory gathers, [ldmatrix]
+          and whole-fragment loads are not counted. A FITTED constant: the rate that makes a site's
+          unstaged tensorized leaves' excess over {!field-mma_rate} come out as measured
+          ([benchmarks/gh1442_agreement.py --fit-mma]). Overridable by config
+          [model_device_gather_rate]; [None] where unmeasured, which adds no term. Same readers and
+          same cache identity as {!field-cache_capacity_bytes}. *)
+  multiprocessors : int option; [@sexp.option]
+      (** [Untimed]: the device's multiprocessor (SM / CU / GPU core) count — the [P] of the ranking
+          score's launch fill (gh-ocannl-1479, {!Ir.Cost_model.context_fill}). Queried on CUDA and
+          HIP; on Metal, which publishes none, read from the IORegistry's [gpu-core-count]
+          (gh-ocannl-1638; [None] on a non-AGX GPU); [None] elsewhere. Overridable by config
+          [model_multiprocessors]. The launch fill applies only when both this and
+          {!field-fill_threads} resolve. Same readers and same cache identity as
+          {!field-cache_capacity_bytes}. *)
+  fill_threads : int option; [@sexp.option]
+      (** [Untimed]: the threads per multiprocessor at which a register-blocktiled kernel's scalar
+          issue saturates — the [t] of the launch fill (gh-ocannl-1479). A FITTED constant of the
+          launch sweep of [tools/calibrate_issue_rate.exe], jointly with {!field-issue_rate}, which
+          it normalizes (the rate is then a full-fill rate); not the physical residency. Per-class
+          advisories where measured, overridable by config [model_fill_threads]; [None] elsewhere,
+          which leaves the compute leg as before. Same readers and same cache identity as
+          {!field-cache_capacity_bytes}. *)
+  fill_chains : int option; [@sexp.option]
+      (** [Untimed]: the independent accumulation chains a thread must carry to count as a whole
+          thread in the launch fill -- the cap [L] of its per-thread ILP credit (gh-ocannl-1639,
+          {!Ir.Cost_model.context_fill}'s [fm_chains]): a context whose threads carry [c < L] chains
+          ({!Ir.Cost_model.launch_contexts}' census: a register tile's [rm * rn] private
+          accumulators) counts [T * c / L] threads. {!field-fill_threads} was fitted on 4x4 register
+          tiles (16 chains a thread), so at any [L <= 16] every calibration kernel's fill, and with
+          it {!field-fill_threads} and {!field-issue_rate}, is unchanged: the cap needs no refit of
+          either, and above 16 they would need one. A FITTED constant, per device class,
+          ranking-only (the launch sweep cannot identify it: its threads all carry 16 chains).
+          Overridable by config [model_fill_chains]; [None] where unfitted, which is [L = 1], the
+          thread-only fill -- every backend today: the rog fit moved no ranking decision
+          (cuda_backend.ml has the evidence). Read wherever the fill model is, the [auto] seeding
+          gate included. Same cache identity as {!field-cache_capacity_bytes}. *)
+  transaction_rate : float option; [@sexp.option]
+      (** [Untimed]: how many excess 32-byte memory sectors a device serves per second -- the rate
+          of the ranking score's memory-transaction term (gh-ocannl-1600,
+          {!Ir.Cost_model.memory_transactions}): per launch block (its lane groups of wavefront
+          lanes, gh-ocannl-2567, gh-ocannl-2864, sharing what L1 serves), the sectors a global
+          access touches beyond the compact count for the same distinct bytes, at the access's own
+          context fill, added to the compute leg. What orders a layout whose lanes read contiguous
+          cells against a twin whose lanes stride. A FITTED constant
+          ([benchmarks/gh1600_txn_fit.py]), per device class. Overridable by config
+          [model_transaction_rate]; [None] where unmeasured, which adds no term and keeps the
+          coalesced layouts out of [model_default]'s candidate set. Same readers and same cache
+          identity as {!field-cache_capacity_bytes}. *)
+  device_wavefronts : int option list; [@sexp.list]
+      (** [Untimed] (see {!Device_description.limits_key}): the deduplicated physical warp/wavefront
+          width of every queried device ([Some w] when positive, [None] when a queried device
+          reports no positive width), carried independently of whether
+          {!hardware_limits.workgroup_residency} classifies the device's LDS residency unit
+          (gh-ocannl-2864). Read only by [Autotune.pricing_wavefront] (through
+          {!Device_description.val-untimed_limits}) for the ranking score's memory-transaction count
+          and [Autotune.model_explain]'s transaction columns: one common positive width across all
+          queried devices is used, falling back to {!hardware_limits.simdgroup_width} when devices
+          disagree, any width is missing, or no device width was queried (Metal, CPU, synthetic
+          limits). Residency rounding in {!Device_description.resident_blocks_per_mp} keeps reading
+          {!mp_residency_limits.mp_warp_size}. Omitted from the sexp when [[]], so schedule-cache
+          keys are unchanged. *)
+  workgroup_bytes_per_multiprocessor : int option; [@sexp.option]
+      (** [Untimed]: the workgroup-shared memory one multiprocessor (SM / WGP) holds for all its
+          resident blocks -- the capacity of the ranking score's occupancy factor (gh-ocannl-1600,
+          {!Ir.Cost_model.val-occupancy}): a kernel declaring [W] workgroup bytes in blocks of [T]
+          threads keeps [min (capacity / W) (threads per multiprocessor / T)] blocks resident, and
+          its compute leg is divided by the fraction of the multiprocessor's thread slots they fill
+          (the threads per multiprocessor are {!field-max_resident_threads} over
+          {!field-multiprocessors}). Also the second half of [model_default]'s gate on the coalesced
+          layouts, beside {!field-transaction_rate}: their deep-K tiles are told apart only by it.
+          The physical value where advisory (HIP's RDNA wave32 parts: 128 KiB of LDS per WGP, the
+          unit HIP counts as a multiprocessor); [None] where the occupancy does not explain the
+          measured order (CUDA, gh-ocannl-1600) or is unmeasured. Overridable by config
+          [model_workgroup_bytes_per_multiprocessor]. Same readers and same cache identity as
+          {!field-cache_capacity_bytes}. *)
+  staged_copy_rate : float option; [@sexp.option]
+      (** [Untimed]: how many bytes per second a launch's operand staging copies move into workgroup
+          memory -- the rate of the ranking score's staged-copy term (gh-ocannl-1821,
+          {!Ir.Cost_model.type-operand_census}'s [oc_staged]): the bytes a scalar blocktile's copies
+          write into its staged tiles over every block and k-step
+          ([M * N * K * (BM + BN) / (BM * BN)] cells), each context's over its fill, added to the
+          compute leg. What orders a site's staged block tiles (64-, 32- and 16-wide) against each
+          other, which the flat compute leg tied and the k-block depth does not explain. Where it
+          resolves, the launch fill also takes the launch tail ({!Ir.Cost_model.context_fill}'s
+          [tail]): the two were fitted together, on top of {!field-issue_rate} -- refit one, refit
+          both. The [auto] seeding gate also prices direct global scalar operand reads at this rate
+          (gh-ocannl-2279). It is the second half of [model_default]'s gate on the coalesced
+          layouts, beside {!field-transaction_rate}, as an alternative to
+          {!field-workgroup_bytes_per_multiprocessor}. A FITTED constant
+          ([benchmarks/gh1600_txn_fit.py --staged-rate], [benchmarks/gh1821_geometry_fit.py] on
+          listings without the kernels' [stg=]), per device class, in bytes of the staged node's
+          storage precision (fitted at f32). Overridable by config [model_staged_copy_rate]; [None]
+          where unmeasured, which adds no term, leaves the fill continuous and admits nothing. Read
+          by [model_default]'s ranking only: the [auto] seeding gate, which weighs a staged sketch
+          against an unstaged preset the term was not fitted for, prices neither the term nor the
+          tail. Same cache identity as {!field-cache_capacity_bytes}. *)
+  staged_idle_rate : float option; [@sexp.option]
+      (** [Untimed]: how many refused bytes per second a launch's partition-guarded operand staging
+          copies pay for workgroup lanes left idle across the phase barrier (gh-ocannl-2280,
+          {!Ir.Cost_model.type-operand_census}'s [oc_idle]): when a [Workgroup] [i < c] guard
+          encloses a staged copy (e.g. a 64x64x8/4x4 blocktile whose 16-thread workgroup axis copies
+          an 8-deep k-tile), the refused lanes' bytes over their fill are added to the compute leg
+          over this rate. A FITTED constant ([benchmarks/gh1600_txn_fit.py --idle-rate]), per device
+          class. Overridable by config [model_staged_idle_rate]; [None] where unmeasured, which adds
+          no term. Read by the leaf ranking ([model_default], [model_explain]); the [auto] seeding
+          gate prices no idle bytes. Same cache identity as {!field-cache_capacity_bytes}. *)
+  shared_load_rate : float option; [@sexp.option]
+      (** [Untimed]: how many workgroup-memory cells per second a launch's threads load beyond the
+          calibration register tile's reuse -- the rate of the ranking score's register-reuse term
+          (gh-ocannl-2262, {!Ir.Cost_model.type-operand_census}'s [oc_shared]): per k-step a thread
+          of an [rm x rn] register tile reads [rm + rn] staged cells for [rm * rn] multiply-adds,
+          and the loads beyond {!Ir.Cost_model.reference_loads_per_op} per scalar operation (the 4x4
+          tile {!field-issue_rate} was fitted on, whose loads that rate already carries), each
+          context's over its fill, are added to the compute leg. What orders a 2x2 register tile
+          against a 4x4 one at one block tile, which every other term ties. A FITTED constant
+          ([benchmarks/gh1600_txn_fit.py --shared-rate]), per device class. Overridable by config
+          [model_shared_load_rate]; [None] where unmeasured, which adds no term. Read by the leaf
+          ranking ([model_default], [model_explain]); the [auto] seeding gate prices no shared
+          loads. Same cache identity as {!field-cache_capacity_bytes}. *)
+  fill_lane_width : int option; [@sexp.option]
+      (** [Untimed]: the lane group a block's threads issue in, as the launch fill counts them
+          (gh-ocannl-2262, {!Ir.Cost_model.context_fill}'s [lane_width]): a block of [T] threads
+          occupies [W * ceil (T / W)] lanes, and saturated, does [T] lanes' work of them -- a
+          16-thread block on 32-lane groups half a full group's. Unsaturated launches, and blocks of
+          a multiple of [W] threads (every calibration kernel's), fill as without it. Not fitted:
+          the hardware's issue width, stated where the score's evidence supports it, from the
+          binding {!hardware_limits.simdgroup_width} reads. Overridable by config
+          [model_fill_lane_width]; [None], which is [W = 1], the thread-only fill. Read wherever the
+          fill model is but the [auto] seeding gate, which keeps the thread-only fill. Same cache
+          identity as {!field-cache_capacity_bytes}. *)
+  barrier_rate : float option; [@sexp.option]
+      (** [Untimed]: how many explicit workgroup thread-barriers per second the device retires --
+          the rate of the ranking score's workgroup-barrier term (gh-ocannl-2516,
+          {!Ir.Cost_model.type-operand_census}'s [oc_barriers]): explicit
+          {!Low_level.t.Workgroup_barrier} arrivals scaled by launch [block_threads] over their
+          launch fill, added to the compute leg before occupancy. Separates deeper K-tiles (fewer
+          barriers per output tile) from guard-free shallow K-tiles without confounding block-tile
+          area. A FITTED constant ([benchmarks/gh1600_txn_fit.py --barrier-rate]), per measured
+          device class. Overridable by config [model_barrier_rate]; [None] where unmeasured, which
+          adds no term. Read by the leaf ranking ([model_default], [model_explain], and
+          model-ordered [seeded_params]); the [auto] seeding gate's preset comparison prices no
+          barriers. Same cache identity as {!field-cache_capacity_bytes}. *)
+}
+[@@deriving sexp_of]
+(** The [Untimed] fields of {!hardware_limits} (see {!Device_description.limits_key}): what only the
+    untimed choosers read. The record holds them sealed, as {!sealed_untimed}. *)
+
+type reporting_limits = {
+  mma_peak_f16 : mma_peak option; [@sexp.option]
+      (** [Reporting] (see {!Device_description.limits_key}): advisory dense matrix-unit peak for
+          FP16 operands, in FLOP/s (FMA counted as two), with its provenance (gh-ocannl-1092).
+          Reporting-only: used by the benchmark report's [kernel %peak] column through
+          {!Autotune_core.mma_peak_leg} and [Bench_json.choose_ceiling]; never consulted by schedule
+          construction, codegen, timing, autotune bound pruning, or untimed model ranking.
+          Overridable by config [model_peak_mma_f16]; [None] where no separate matrix-unit constant
+          applies (e.g. Metal, where {!field-mma_uses_scalar_peak} maps tensorized kernels to the
+          scalar ceiling, and the C backends). *)
+  mma_peak_bf16 : mma_peak option; [@sexp.option]
+      (** [Reporting]: advisory dense matrix-unit peak for BF16 operands, in FLOP/s, with its
+          provenance (gh-ocannl-1092). Overridable by config [model_peak_mma_bf16]. Same contract as
+          {!field-mma_peak_f16}. *)
+  mma_peak_tf32 : mma_peak option; [@sexp.option]
+      (** [Reporting]: advisory dense matrix-unit peak for TF32 operands (f32 storage truncated to
+          10-bit mantissa on CUDA sm_80+ tensor cores), in FLOP/s, with its provenance
+          (gh-ocannl-1092). Overridable by config [model_peak_mma_tf32]. Same contract as
+          {!field-mma_peak_f16}. *)
+  mma_peak_fp8 : mma_peak option; [@sexp.option]
+      (** [Reporting]: advisory dense matrix-unit peak for FP8 operands (CUDA sm_89+ e5m2), in
+          FLOP/s, with its provenance (gh-ocannl-1092). Overridable by config [model_peak_mma_fp8].
+          Same contract as {!field-mma_peak_f16}. *)
+  mma_uses_scalar_peak : bool; [@sexp_drop_default.equal] [@default false]
+      (** [Reporting] (see {!Device_description.limits_key}): whether GPU [Tile_mma] intrinsics
+          execute on the same shader ALUs as scalar f32 arithmetic, so the scalar
+          {!hardware_limits.peak_flops} ceiling (and any [model_peak_flops] override) applies
+          directly to tensorized kernels when no per-format [model_peak_mma_*] override is set
+          (gh-ocannl-1092). [true] on Apple Silicon Metal ([simdgroup_matrix] runs on the shader
+          ALUs on M1-M4); [false] elsewhere. Never consulted by scheduling, codegen, timing, or
+          autotune ranking. *)
+}
+[@@deriving sexp_of]
+(** The [Reporting] fields of {!hardware_limits} (see {!Device_description.limits_key}). The record
+    holds them sealed, as {!sealed_reporting}. *)
+
+(* Sealed here and not in [device_description.ml]: this module has no interface of its own and is
+   reachable as [Ir.Device_description_types], so a representation visible in it is visible
+   everywhere. *)
+include (
+  struct
+    type sealed_untimed = untimed_limits [@@deriving sexp_of]
+    type sealed_reporting = reporting_limits [@@deriving sexp_of]
+
+    let seal_untimed = Fn.id
+    let seal_reporting = Fn.id
+    let untimed_limits = Fn.id
+    let reporting_limits = Fn.id
+  end :
+    sig
+      type sealed_untimed [@@deriving sexp_of]
+      (** The [Untimed] fields as {!hardware_limits} carries them. Abstract, so that a definition
+          which decides something the schedule cache does not key on has to say so, by calling
+          {!val-untimed_limits}. *)
+
+      type sealed_reporting [@@deriving sexp_of]
+
+      val seal_untimed : untimed_limits -> sealed_untimed
+      val seal_reporting : reporting_limits -> sealed_reporting
+
+      val untimed_limits : sealed_untimed -> untimed_limits
+      [@@alert
+        untimed_limits
+          "Not in the schedule cache's key: what a searched, compiled or replayed schedule depends \
+           on must not read it. An untimed chooser waives this alert where it reads"]
+
+      val reporting_limits : sealed_reporting -> reporting_limits
+      [@@alert
+        reporting_limits
+          "Not in the schedule cache's key and in no ranking score. A report waives this alert \
+           where it reads"]
+    end)
 
 type hardware_limits = {
   max_bound_pools : int option;
@@ -329,239 +612,8 @@ type hardware_limits = {
           trips the gh-514 agreement warning — while under [autotune_bound_pruning] an understated
           leg over-prunes. Overstatement only loosens an advisory bound; calibrated [model_peak_*]
           overrides beat these wherever fidelity matters. *)
-  cache_capacity_bytes : int option; [@sexp.option]
-      (** [Untimed] (see {!Device_description.limits_key}): the cache capacity of the cost model's
-          ranking score (gh-ocannl-1253, {!Ir.Cost_model.ranking_seconds_of}) — once a kernel's
-          working set, per-block global read bytes times resident blocks, exceeds it, global reads
-          are charged per block rather than as distinct cells. A FITTED constant of that proxy, not
-          the device's L2 size: the working set sums per-block footprints that resident blocks
-          share, so the value that separates cache-resident from DRAM-bound kernels sits well above
-          any physical cache. Per-class advisories on CUDA and HIP, and a fitted one on the C
-          backends (gh-ocannl-1687, [Schedulers.cpu_mma_limits]), overridable by config
-          [model_cache_capacity]; [None] elsewhere: no DRAM tier (see {!field-cache_bandwidth}).
-          Read only by the untimed choosers, never by schedule construction, codegen or timing — so
-          it is not in the schedule-cache key ({!Device_description.limits_key}). *)
-  max_resident_threads : int option; [@sexp.option]
-      (** [Untimed]: how many threads the whole device keeps resident at once (multiprocessors times
-          threads per multiprocessor), which divided by a kernel's workgroup size is the ranking
-          score's resident-block count. [None] where unknown: every block then counts as resident.
-          Same readers and same cache identity as {!field-cache_capacity_bytes}. *)
-  cache_bandwidth : float option; [@sexp.option]
-      (** [Untimed]: the rate, in bytes/s, at which the cache serves re-reads within capacity — the
-          ranking score's second tier (gh-ocannl-1253): cross-block re-reads of a kernel whose
-          working set fits {!field-cache_capacity_bytes} are charged at this rate rather than for
-          free; it is the requested-rate plateau of the capacity sweep below the capacity
-          ([tools/calibrate_cache_capacity.exe]). Overridable by config [model_cache_bandwidth];
-          [None] where unmeasured, which leaves re-reads within capacity uncharged. Same readers and
-          same cache identity as {!field-cache_capacity_bytes}. *)
-  issue_rate : float option; [@sexp.option]
-      (** [Untimed]: the effective scalar operation rate, in operations/s ([summary.flops]' units,
-          an FMA counting two), of a register-blocktiled kernel, its operand staging included — the
-          ranking score's compute leg for scalar work (gh-ocannl-1442,
-          {!Ir.Cost_model.ranking_seconds_of}), where {!field-peak_flops} stays the bound's ceiling;
-          accepted [Tile_mma] work is priced at {!field-mma_rate}. The slope of
-          [tools/calibrate_issue_rate.exe]'s sweep of the seeded weight-gradient sketch — or, where
-          {!field-fill_threads} is set, the full-fill rate its launch sweep fits jointly with it
-          (gh-ocannl-1479): the two are one calibration, and a pre-fill rate under a fill model
-          double-counts the calibration kernel's partial fill. Read as at most {!field-peak_flops}.
-          Overridable by config [model_issue_rate]; [None] where unmeasured, which prices scalar
-          work at {!field-peak_flops} as before. Same readers and same cache identity as
-          {!field-cache_capacity_bytes}. *)
-  dram_bandwidth : float option; [@sexp.option]
-      (** [Untimed]: the DRAM rate kernels achieve, in bytes/s — the ranking score's DRAM tier and
-          distinct-byte charge (gh-ocannl-1442), where {!field-peak_memory_bandwidth} stays the
-          bound's class ceiling. The STREAM fit of [tools/calibrate_bandwidth.exe]. Read as at most
-          {!field-peak_memory_bandwidth}. Overridable by config [model_dram_bandwidth]; [None] where
-          unmeasured, which prices DRAM traffic at {!field-peak_memory_bandwidth} as before. Same
-          readers and same cache identity as {!field-cache_capacity_bytes}. *)
-  mma_rate : float option; [@sexp.option]
-      (** [Untimed]: the effective rate, in operations/s (an FMA counting two), of [Tile_mma] work
-          the backend's [mma_accepts] hook accepts — the ranking score's compute leg for work on the
-          matrix units (gh-ocannl-1495, {!Ir.Cost_model.ranking_seconds_of}). A FITTED constant of
-          the emitted tensorized kernels, operand staging and shared-memory loads included, not the
-          units' datasheet peak: the geometric mean of the rates the staged tensorized leaves of a
-          site achieve ([benchmarks/gh1442_agreement.py --fit-mma]). Read as at most
-          {!field-peak_flops}. Overridable by config [model_mma_rate]; [None] where unmeasured,
-          which prices tile-MMA work at {!field-peak_flops} as before. Same readers and same cache
-          identity as {!field-cache_capacity_bytes}. *)
-  device_gather_rate : float option; [@sexp.option]
-      (** [Untimed]: how many per-lane operand gather instructions a lane group issues per second
-          from DEVICE memory — the rate of the ranking score's device-gather term (gh-ocannl-1495,
-          {!Ir.Cost_model.device_operand_gathers}): a [Tile_mma] operand the arm gathers element by
-          element straight from global memory (an unstaged inline-PTX operand) costs its count over
-          this rate, at the [Tile_mma] contexts' fill. Its unit is the operand-load count's
-          (executions per lane group times instructions per lane). Shared-memory gathers, [ldmatrix]
-          and whole-fragment loads are not counted. A FITTED constant: the rate that makes a site's
-          unstaged tensorized leaves' excess over {!field-mma_rate} come out as measured
-          ([benchmarks/gh1442_agreement.py --fit-mma]). Overridable by config
-          [model_device_gather_rate]; [None] where unmeasured, which adds no term. Same readers and
-          same cache identity as {!field-cache_capacity_bytes}. *)
-  multiprocessors : int option; [@sexp.option]
-      (** [Untimed]: the device's multiprocessor (SM / CU / GPU core) count — the [P] of the ranking
-          score's launch fill (gh-ocannl-1479, {!Ir.Cost_model.context_fill}). Queried on CUDA and
-          HIP; on Metal, which publishes none, read from the IORegistry's [gpu-core-count]
-          (gh-ocannl-1638; [None] on a non-AGX GPU); [None] elsewhere. Overridable by config
-          [model_multiprocessors]. The launch fill applies only when both this and
-          {!field-fill_threads} resolve. Same readers and same cache identity as
-          {!field-cache_capacity_bytes}. *)
-  fill_threads : int option; [@sexp.option]
-      (** [Untimed]: the threads per multiprocessor at which a register-blocktiled kernel's scalar
-          issue saturates — the [t] of the launch fill (gh-ocannl-1479). A FITTED constant of the
-          launch sweep of [tools/calibrate_issue_rate.exe], jointly with {!field-issue_rate}, which
-          it normalizes (the rate is then a full-fill rate); not the physical residency. Per-class
-          advisories where measured, overridable by config [model_fill_threads]; [None] elsewhere,
-          which leaves the compute leg as before. Same readers and same cache identity as
-          {!field-cache_capacity_bytes}. *)
-  fill_chains : int option; [@sexp.option]
-      (** [Untimed]: the independent accumulation chains a thread must carry to count as a whole
-          thread in the launch fill -- the cap [L] of its per-thread ILP credit (gh-ocannl-1639,
-          {!Ir.Cost_model.context_fill}'s [fm_chains]): a context whose threads carry [c < L] chains
-          ({!Ir.Cost_model.launch_contexts}' census: a register tile's [rm * rn] private
-          accumulators) counts [T * c / L] threads. {!field-fill_threads} was fitted on 4x4 register
-          tiles (16 chains a thread), so at any [L <= 16] every calibration kernel's fill, and with
-          it {!field-fill_threads} and {!field-issue_rate}, is unchanged: the cap needs no refit of
-          either, and above 16 they would need one. A FITTED constant, per device class,
-          ranking-only (the launch sweep cannot identify it: its threads all carry 16 chains).
-          Overridable by config [model_fill_chains]; [None] where unfitted, which is [L = 1], the
-          thread-only fill -- every backend today: the rog fit moved no ranking decision
-          (cuda_backend.ml has the evidence). Read wherever the fill model is, the [auto] seeding
-          gate included. Same cache identity as {!field-cache_capacity_bytes}. *)
-  transaction_rate : float option; [@sexp.option]
-      (** [Untimed]: how many excess 32-byte memory sectors a device serves per second -- the rate
-          of the ranking score's memory-transaction term (gh-ocannl-1600,
-          {!Ir.Cost_model.memory_transactions}): per launch block (its lane groups of wavefront
-          lanes, gh-ocannl-2567, gh-ocannl-2864, sharing what L1 serves), the sectors a global
-          access touches beyond the compact count for the same distinct bytes, at the access's own
-          context fill, added to the compute leg. What orders a layout whose lanes read contiguous
-          cells against a twin whose lanes stride. A FITTED constant
-          ([benchmarks/gh1600_txn_fit.py]), per device class. Overridable by config
-          [model_transaction_rate]; [None] where unmeasured, which adds no term and keeps the
-          coalesced layouts out of [model_default]'s candidate set. Same readers and same cache
-          identity as {!field-cache_capacity_bytes}. *)
-  device_wavefronts : int option list; [@sexp.list]
-      (** [Untimed] (see {!Device_description.limits_key}): the deduplicated physical warp/wavefront
-          width of every queried device ([Some w] when positive, [None] when a queried device
-          reports no positive width), carried independently of whether {!field-workgroup_residency}
-          classifies the device's LDS residency unit (gh-ocannl-2864). Read only by
-          [Autotune.pricing_wavefront] (through {!Device_description.val-untimed_limits}) for the
-          ranking score's memory-transaction count and [Autotune.model_explain]'s transaction
-          columns: one common positive width across all queried devices is used, falling back to
-          {!field-simdgroup_width} when devices disagree, any width is missing, or no device width
-          was queried (Metal, CPU, synthetic limits). Residency rounding in
-          {!Device_description.resident_blocks_per_mp} keeps reading
-          {!mp_residency_limits.mp_warp_size}. Omitted from the sexp when [[]], so schedule-cache
-          keys are unchanged. *)
-  workgroup_bytes_per_multiprocessor : int option; [@sexp.option]
-      (** [Untimed]: the workgroup-shared memory one multiprocessor (SM / WGP) holds for all its
-          resident blocks -- the capacity of the ranking score's occupancy factor (gh-ocannl-1600,
-          {!Ir.Cost_model.val-occupancy}): a kernel declaring [W] workgroup bytes in blocks of [T]
-          threads keeps [min (capacity / W) (threads per multiprocessor / T)] blocks resident, and
-          its compute leg is divided by the fraction of the multiprocessor's thread slots they fill
-          (the threads per multiprocessor are {!field-max_resident_threads} over
-          {!field-multiprocessors}). Also the second half of [model_default]'s gate on the coalesced
-          layouts, beside {!field-transaction_rate}: their deep-K tiles are told apart only by it.
-          The physical value where advisory (HIP's RDNA wave32 parts: 128 KiB of LDS per WGP, the
-          unit HIP counts as a multiprocessor); [None] where the occupancy does not explain the
-          measured order (CUDA, gh-ocannl-1600) or is unmeasured. Overridable by config
-          [model_workgroup_bytes_per_multiprocessor]. Same readers and same cache identity as
-          {!field-cache_capacity_bytes}. *)
-  staged_copy_rate : float option; [@sexp.option]
-      (** [Untimed]: how many bytes per second a launch's operand staging copies move into workgroup
-          memory -- the rate of the ranking score's staged-copy term (gh-ocannl-1821,
-          {!Ir.Cost_model.type-operand_census}'s [oc_staged]): the bytes a scalar blocktile's copies
-          write into its staged tiles over every block and k-step
-          ([M * N * K * (BM + BN) / (BM * BN)] cells), each context's over its fill, added to the
-          compute leg. What orders a site's staged block tiles (64-, 32- and 16-wide) against each
-          other, which the flat compute leg tied and the k-block depth does not explain. Where it
-          resolves, the launch fill also takes the launch tail ({!Ir.Cost_model.context_fill}'s
-          [tail]): the two were fitted together, on top of {!field-issue_rate} -- refit one, refit
-          both. The [auto] seeding gate also prices direct global scalar operand reads at this rate
-          (gh-ocannl-2279). It is the second half of [model_default]'s gate on the coalesced
-          layouts, beside {!field-transaction_rate}, as an alternative to
-          {!field-workgroup_bytes_per_multiprocessor}. A FITTED constant
-          ([benchmarks/gh1600_txn_fit.py --staged-rate], [benchmarks/gh1821_geometry_fit.py] on
-          listings without the kernels' [stg=]), per device class, in bytes of the staged node's
-          storage precision (fitted at f32). Overridable by config [model_staged_copy_rate]; [None]
-          where unmeasured, which adds no term, leaves the fill continuous and admits nothing. Read
-          by [model_default]'s ranking only: the [auto] seeding gate, which weighs a staged sketch
-          against an unstaged preset the term was not fitted for, prices neither the term nor the
-          tail. Same cache identity as {!field-cache_capacity_bytes}. *)
-  staged_idle_rate : float option; [@sexp.option]
-      (** [Untimed]: how many refused bytes per second a launch's partition-guarded operand staging
-          copies pay for workgroup lanes left idle across the phase barrier (gh-ocannl-2280,
-          {!Ir.Cost_model.type-operand_census}'s [oc_idle]): when a [Workgroup] [i < c] guard
-          encloses a staged copy (e.g. a 64x64x8/4x4 blocktile whose 16-thread workgroup axis copies
-          an 8-deep k-tile), the refused lanes' bytes over their fill are added to the compute leg
-          over this rate. A FITTED constant ([benchmarks/gh1600_txn_fit.py --idle-rate]), per device
-          class. Overridable by config [model_staged_idle_rate]; [None] where unmeasured, which adds
-          no term. Read by the leaf ranking ([model_default], [model_explain]); the [auto] seeding
-          gate prices no idle bytes. Same cache identity as {!field-cache_capacity_bytes}. *)
-  shared_load_rate : float option; [@sexp.option]
-      (** [Untimed]: how many workgroup-memory cells per second a launch's threads load beyond the
-          calibration register tile's reuse -- the rate of the ranking score's register-reuse term
-          (gh-ocannl-2262, {!Ir.Cost_model.type-operand_census}'s [oc_shared]): per k-step a thread
-          of an [rm x rn] register tile reads [rm + rn] staged cells for [rm * rn] multiply-adds,
-          and the loads beyond {!Ir.Cost_model.reference_loads_per_op} per scalar operation (the 4x4
-          tile {!field-issue_rate} was fitted on, whose loads that rate already carries), each
-          context's over its fill, are added to the compute leg. What orders a 2x2 register tile
-          against a 4x4 one at one block tile, which every other term ties. A FITTED constant
-          ([benchmarks/gh1600_txn_fit.py --shared-rate]), per device class. Overridable by config
-          [model_shared_load_rate]; [None] where unmeasured, which adds no term. Read by the leaf
-          ranking ([model_default], [model_explain]); the [auto] seeding gate prices no shared
-          loads. Same cache identity as {!field-cache_capacity_bytes}. *)
-  fill_lane_width : int option; [@sexp.option]
-      (** [Untimed]: the lane group a block's threads issue in, as the launch fill counts them
-          (gh-ocannl-2262, {!Ir.Cost_model.context_fill}'s [lane_width]): a block of [T] threads
-          occupies [W * ceil (T / W)] lanes, and saturated, does [T] lanes' work of them -- a
-          16-thread block on 32-lane groups half a full group's. Unsaturated launches, and blocks of
-          a multiple of [W] threads (every calibration kernel's), fill as without it. Not fitted:
-          the hardware's issue width, stated where the score's evidence supports it, from the
-          binding {!field-simdgroup_width} reads. Overridable by config [model_fill_lane_width];
-          [None], which is [W = 1], the thread-only fill. Read wherever the fill model is but the
-          [auto] seeding gate, which keeps the thread-only fill. Same cache identity as
-          {!field-cache_capacity_bytes}. *)
-  barrier_rate : float option; [@sexp.option]
-      (** [Untimed]: how many explicit workgroup thread-barriers per second the device retires --
-          the rate of the ranking score's workgroup-barrier term (gh-ocannl-2516,
-          {!Ir.Cost_model.type-operand_census}'s [oc_barriers]): explicit
-          {!Low_level.t.Workgroup_barrier} arrivals scaled by launch [block_threads] over their
-          launch fill, added to the compute leg before occupancy. Separates deeper K-tiles (fewer
-          barriers per output tile) from guard-free shallow K-tiles without confounding block-tile
-          area. A FITTED constant ([benchmarks/gh1600_txn_fit.py --barrier-rate]), per measured
-          device class. Overridable by config [model_barrier_rate]; [None] where unmeasured, which
-          adds no term. Read by the leaf ranking ([model_default], [model_explain], and
-          model-ordered [seeded_params]); the [auto] seeding gate's preset comparison prices no
-          barriers. Same cache identity as {!field-cache_capacity_bytes}. *)
-  mma_peak_f16 : mma_peak option; [@sexp.option]
-      (** [Reporting] (see {!Device_description.limits_key}): advisory dense matrix-unit peak for
-          FP16 operands, in FLOP/s (FMA counted as two), with its provenance (gh-ocannl-1092).
-          Reporting-only: used by the benchmark report's [kernel %peak] column through
-          {!Autotune_core.mma_peak_leg} and [Bench_json.choose_ceiling]; never consulted by schedule
-          construction, codegen, timing, autotune bound pruning, or untimed model ranking
-          ([test/operations/limits_field_classes] enforces this). Overridable by config
-          [model_peak_mma_f16]; [None] where no separate matrix-unit constant applies (e.g. Metal,
-          where {!field-mma_uses_scalar_peak} maps tensorized kernels to the scalar ceiling, and the
-          C backends). *)
-  mma_peak_bf16 : mma_peak option; [@sexp.option]
-      (** [Reporting]: advisory dense matrix-unit peak for BF16 operands, in FLOP/s, with its
-          provenance (gh-ocannl-1092). Overridable by config [model_peak_mma_bf16]. Same contract as
-          {!field-mma_peak_f16}. *)
-  mma_peak_tf32 : mma_peak option; [@sexp.option]
-      (** [Reporting]: advisory dense matrix-unit peak for TF32 operands (f32 storage truncated to
-          10-bit mantissa on CUDA sm_80+ tensor cores), in FLOP/s, with its provenance
-          (gh-ocannl-1092). Overridable by config [model_peak_mma_tf32]. Same contract as
-          {!field-mma_peak_f16}. *)
-  mma_peak_fp8 : mma_peak option; [@sexp.option]
-      (** [Reporting]: advisory dense matrix-unit peak for FP8 operands (CUDA sm_89+ e5m2), in
-          FLOP/s, with its provenance (gh-ocannl-1092). Overridable by config [model_peak_mma_fp8].
-          Same contract as {!field-mma_peak_f16}. *)
-  mma_uses_scalar_peak : bool; [@sexp_drop_default.equal] [@default false]
-      (** [Reporting] (see {!Device_description.limits_key}): whether GPU [Tile_mma] intrinsics
-          execute on the same shader ALUs as scalar f32 arithmetic, so the scalar
-          {!field-peak_flops} ceiling (and any [model_peak_flops] override) applies directly to
-          tensorized kernels when no per-format [model_peak_mma_*] override is set (gh-ocannl-1092).
-          [true] on Apple Silicon Metal ([simdgroup_matrix] runs on the shader ALUs on M1-M4);
-          [false] elsewhere. Never consulted by scheduling, codegen, timing, or autotune ranking. *)
+  untimed : sealed_untimed;
+  reporting : sealed_reporting;
   native_fp16_arithmetic : bool;
       (** Whether 16-bit float arithmetic executes natively at twice f32's lane count
           (gh-ocannl-516: ARMv8.2-FP16, AVX512-FP16). [false] covers both "no [_Float16] on this
@@ -580,9 +632,9 @@ type hardware_limits = {
           backends). The default GPU schedule retypes a cooperative lane reduction only at a
           multiple of this width, at most [lane_all_reduce_simdgroups] of them (gh-ocannl-1124,
           gh-ocannl-1168). Not the hardware wavefront: the memory-transaction count
-          ({!field-transaction_rate}) groups lanes by {!field-device_wavefronts} where every queried
-          device agrees on one positive width, by this width otherwise (disagreement, a missing
-          device width, or none queried; gh-ocannl-2567, gh-ocannl-2864,
+          ({!untimed_limits.transaction_rate}) groups lanes by {!untimed_limits.device_wavefronts}
+          where every queried device agrees on one positive width, by this width otherwise
+          (disagreement, a missing device width, or none queried; gh-ocannl-2567, gh-ocannl-2864,
           [Autotune.pricing_wavefront]), and counts nothing where this is [None]. *)
   lane_scalar_recompute_cheap : bool;
       (** Device economics (gh-ocannl-1124): whether scalar work every lane of a lane geometry
@@ -636,6 +688,17 @@ type hardware_limits = {
           either. [None] where the backend has no such knobs. *)
 }
 [@@deriving sexp_of]
+
+(* The components are how the code reads the record, not what it says: printed, their fields stand
+   where they stood when the record was flat, which [bin/device_props] and the goldens show. *)
+let sexp_of_hardware_limits limits =
+  match sexp_of_hardware_limits limits with
+  | Sexp.Atom _ as atom -> atom
+  | Sexp.List fields ->
+      Sexp.List
+        (List.concat_map fields ~f:(function
+          | Sexp.List [ Sexp.Atom ("untimed" | "reporting"); Sexp.List component ] -> component
+          | field -> [ field ]))
 
 type mma_arm = {
   arm_name : string;
@@ -977,43 +1040,9 @@ module Limits_key = struct
   }
   [@@deriving sexp_of]
   (** The [Key]-class projection of {!hardware_limits}: the same fields, in the same order, with the
-      same sexp attributes, so its sexp is the full record's with the [Untimed] fields (all
-      [[@sexp.option]]) absent. *)
+      same sexp attributes, so its sexp is the full record's with the two components' fields (each
+      omitted when unset) absent. *)
 end
-
-type untimed_limits = {
-  cache_capacity : int option;
-  resident_threads : int option;
-  cache_rate : float option;
-  scalar_rate : float option;  (** {!hardware_limits.issue_rate}. *)
-  dram_rate : float option;  (** {!hardware_limits.dram_bandwidth}. *)
-  matrix_rate : float option;  (** {!hardware_limits.mma_rate}. *)
-  gather_rate : float option;  (** {!hardware_limits.device_gather_rate}. *)
-  core_count : int option;  (** {!hardware_limits.multiprocessors}. *)
-  saturation_threads : int option;  (** {!hardware_limits.fill_threads}. *)
-  chain_cap : int option;  (** {!hardware_limits.fill_chains}. *)
-  sector_rate : float option;  (** {!hardware_limits.transaction_rate}. *)
-  wavefronts : int option list;  (** {!hardware_limits.device_wavefronts}. *)
-  workgroup_capacity : int option;  (** {!hardware_limits.workgroup_bytes_per_multiprocessor}. *)
-  copy_rate : float option;  (** {!hardware_limits.staged_copy_rate}. *)
-  idle_rate : float option;  (** {!hardware_limits.staged_idle_rate}. *)
-  shared_rate : float option;  (** {!hardware_limits.shared_load_rate}. *)
-  lane_width : int option;  (** {!hardware_limits.fill_lane_width}. *)
-  sync_rate : float option;  (** {!hardware_limits.barrier_rate}. *)
-}
-(** The [Untimed] fields' readings, the one accessor their readers go through
-    ([test/operations/limits_field_classes] refuses a direct read elsewhere). *)
-
-type reporting_limits = {
-  rep_mma_peak_f16 : mma_peak option;  (** {!hardware_limits.mma_peak_f16}. *)
-  rep_mma_peak_bf16 : mma_peak option;  (** {!hardware_limits.mma_peak_bf16}. *)
-  rep_mma_peak_tf32 : mma_peak option;  (** {!hardware_limits.mma_peak_tf32}. *)
-  rep_mma_peak_fp8 : mma_peak option;  (** {!hardware_limits.mma_peak_fp8}. *)
-  rep_mma_uses_scalar_peak : bool;  (** {!hardware_limits.mma_uses_scalar_peak}. *)
-}
-(** The [Reporting] fields' readings, the one accessor their readers go through
-    ([test/operations/limits_field_classes] refuses a direct read elsewhere and proves neither
-    [Autotune.tune] nor [Autotune.model_default] / [Autotune.seeded_default] reaches it). *)
 
 type device_dump = {
   group : string;  (** The group atom naming the dump, e.g. ["cuda_devices"]. *)

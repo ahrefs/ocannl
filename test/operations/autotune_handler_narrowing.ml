@@ -20,7 +20,11 @@ let mma_probe_arg = "--autotune-handler-narrowing-mma-probe"
 let () =
   if Array.exists Stdlib.Sys.argv ~f:(String.equal mma_probe_arg) then (
     let limits =
-      { BI.no_hardware_limits with mma = Some Ir.Metal_mma.capability; mma_uses_scalar_peak = true }
+      {
+        BI.no_hardware_limits with
+        mma = Some Ir.Metal_mma.capability;
+        reporting = BI.seal_reporting { BI.no_reporting_limits with mma_uses_scalar_peak = true };
+      }
     in
     (match Autotune.mma_peak_leg ~limits ~accum_prec:Ir.Ops.half BI.Mma_f16 with
     | Autotune.Mma_peak_unavailable reason -> Stdio.printf "unavailable: %s\n" reason

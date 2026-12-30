@@ -4183,7 +4183,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules capacity_calibration)
- (libraries base ocannl arrayjit.verdict neural_nets_lib.context arrayjit.ir))
+ (libraries
+  limits_fixtures
+  base
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  arrayjit.ir))
 
 (test
  ; ocannl-backend: none -- parses specs and closes shapes; no context or compiled routine.
@@ -7249,7 +7255,8 @@
   ocannl
   arrayjit.verdict
   ll_test
-  neural_nets_lib.context)
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_ocannl))
  ; The real and stand-in limits supply the launch-fill advisories for these claims.
@@ -7301,7 +7308,8 @@
   arrayjit.verdict
   ll_test
   cost_model_fixtures
-  neural_nets_lib.context)
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -7355,7 +7363,8 @@
   ll_test
   cost_model_fixtures
   arrayjit.ir
-  neural_nets_lib.context))
+  neural_nets_lib.context
+  limits_fixtures))
 
 ; Run by a rule (not a test stanza) so the backend and the model_peak_* envelope overrides are
 ; pinned on the command line: the C backends carry no advisory envelope constants, and pinning
@@ -7424,7 +7433,8 @@
   ll_test
   cost_model_fixtures
   neural_nets_lib.context
-  arrayjit.utils)
+  arrayjit.utils
+  limits_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -7686,6 +7696,7 @@
   (env_var OCANNL_BACKEND))
  (modules cuda_launch_reservation cuda_pool_probe)
  (libraries
+  limits_fixtures
   base
   ocannl
   stdio
@@ -11220,7 +11231,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules hip_ranking_rates)
- (libraries base stdio arrayjit.ir neural_nets_lib.context arrayjit.verdict))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  neural_nets_lib.context
+  arrayjit.verdict
+  limits_fixtures))
 
 ; gh-ocannl-533: the HIP scratch pre-validator. Gated behind `slow`: meaningful only on HIP, and it
 ; deliberately compiles a kernel with a ~128 KiB per-work-item stack frame. `no-infer` keeps the
@@ -12089,9 +12106,8 @@
   stdio))
 
 ; gh-ocannl-1253: every hardware_limits field has a cache-identity class; the cache key hashes the
-; Key-class projection, byte-identical to the pre-classification record; no Untimed field is read
-; outside its readers. The globs are the library and tool sources the Untimed fields could leak
-; into.
+; Key-class projection, byte-identical to the pre-classification record; nothing Autotune.tune
+; reaches reads an Untimed field past two sanctioned routes, read off the tuner's sources.
 
 (executable
  (name limits_field_classes)
@@ -12103,7 +12119,8 @@
   arrayjit.ir
   arrayjit.utils
   test_scan
-  arrayjit.verdict))
+  arrayjit.verdict
+  limits_fixtures))
 
 (rule
  ; ocannl-backend: none -- links no backend: it compares synthetic limits records and reads the
@@ -12113,13 +12130,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
-  (glob_files_rec ../../context/*.ml)
-  (glob_files_rec ../../arrayjit/lib/*.ml)
-  (glob_files_rec ../../tensor/*.ml)
-  (glob_files_rec ../../lib/*.ml)
-  (glob_files_rec ../../bin/*.ml)
-  (glob_files_rec ../../tools/*.ml)
-  (glob_files_rec ../../benchmarks/runners/ocannl/*.ml))
+  (glob_files_rec ../../arrayjit/lib/*.ml))
  (action
   (progn
    (with-stdout-to
@@ -12915,7 +12926,7 @@
   (select
    metal_gpu_core_count.ml
    from
-   (metal arrayjit.verdict -> metal_gpu_core_count.real.ml)
+   (metal arrayjit.verdict limits_fixtures -> metal_gpu_core_count.real.ml)
    (-> metal_gpu_core_count.missing.ml))
   neural_nets_lib.context
   arrayjit.ir))
@@ -13396,7 +13407,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules model_coalesced_admission)
- (libraries base stdio ocannl arrayjit.verdict neural_nets_lib.context)
+ (libraries
+  base
+  stdio
+  ocannl
+  arrayjit.verdict
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -13492,7 +13509,8 @@
   ll_test
   cost_model_fixtures
   arrayjit.utils
-  neural_nets_lib.context)
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -17373,7 +17391,8 @@
   ctypes
   ctypes.foreign
   sexplib
-  unix)
+  unix
+  limits_fixtures)
  (preprocess
   (pps ppx_here ppx_sexp_conv ppx_ocannl)))
 
@@ -18123,7 +18142,8 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  neural_nets_lib.context)
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18435,7 +18455,8 @@
   ll_test
   fresh_process
   arrayjit.utils
-  neural_nets_lib.context)
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18454,7 +18475,8 @@
   ll_test
   arrayjit.utils
   neural_nets_lib.context
-  arrayjit.ir))
+  arrayjit.ir
+  limits_fixtures))
 
 ; gh-ocannl-1405, gh-ocannl-2195, gh-ocannl-2362: the untuned CUDA/HIP default seeds narrow-storage
 ; sites (bf16, f16 and fp8 gradients whose accumulator the backend widens to f32) in every profile;
@@ -19534,7 +19556,8 @@
   ll_test
   test_utils
   arrayjit.utils
-  neural_nets_lib.context)
+  neural_nets_lib.context
+  limits_fixtures)
  (preprocess
   (pps ppx_ocannl)))
 

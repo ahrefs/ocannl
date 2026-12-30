@@ -1038,7 +1038,7 @@ type mma_peak_source =
   | Mma_peak_backend of Ir.Backend_intf.mma_peak_provenance
       (** Backend advisory class constant with its {!Ir.Backend_intf.type-mma_peak_provenance}. *)
   | Mma_peak_scalar_alu of [ `Config | `Backend ]
-      (** Stated shader-ALU rule ({!Ir.Backend_intf.hardware_limits.mma_uses_scalar_peak}, Apple
+      (** Stated shader-ALU rule ({!Ir.Backend_intf.reporting_limits.mma_uses_scalar_peak}, Apple
           Silicon Metal): tensorized kernels map to the scalar [peak_flops] ceiling, carrying
           whether that scalar ceiling came from [`Config] or [`Backend]. *)
 [@@deriving sexp_of]

@@ -55,17 +55,26 @@ let minix_like =
     simdgroup_width = Some 32;
     peak_flops = Some 3.0e13;
     peak_memory_bandwidth = Some 2.56e11;
-    max_resident_threads = Some (20 * 2048);
-    issue_rate = Some 2.8e12;
-    dram_bandwidth = Some 2.35e11;
-    multiprocessors = Some 20;
-    fill_threads = Some 384;
-    transaction_rate = Some 1.26e13;
-    workgroup_bytes_per_multiprocessor = Some 131072;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          max_resident_threads = Some (20 * 2048);
+          issue_rate = Some 2.8e12;
+          dram_bandwidth = Some 2.35e11;
+          multiprocessors = Some 20;
+          fill_threads = Some 384;
+          transaction_rate = Some 1.26e13;
+          workgroup_bytes_per_multiprocessor = Some 131072;
+        };
   }
 
-let without_capacity = { minix_like with workgroup_bytes_per_multiprocessor = None }
-let without_rate = { minix_like with transaction_rate = None }
+let without_capacity =
+  Limits_fixtures.with_untimed minix_like (fun u ->
+      { u with workgroup_bytes_per_multiprocessor = None })
+
+let without_rate =
+  Limits_fixtures.with_untimed minix_like (fun u -> { u with transaction_rate = None })
 
 (* CUDA's advisories on rog-nv's RTX 5070 Ti laptop part (46 SMs of 1536 threads), with its
    staged-copy rate and no occupancy capacity. *)
@@ -91,19 +100,26 @@ let rog_like =
     simdgroup_width = Some 32;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.8e12;
-    issue_rate = Some 8.2e12;
-    dram_bandwidth = Some 6.0e11;
-    max_resident_threads = Some (46 * 1536);
-    multiprocessors = Some 46;
-    fill_threads = Some 256;
-    transaction_rate = Some 1.0e12;
-    staged_copy_rate = Some 1.6e12;
-    barrier_rate = Some 2.5e11;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+          cache_bandwidth = Some 1.8e12;
+          issue_rate = Some 8.2e12;
+          dram_bandwidth = Some 6.0e11;
+          max_resident_threads = Some (46 * 1536);
+          multiprocessors = Some 46;
+          fill_threads = Some 256;
+          transaction_rate = Some 1.0e12;
+          staged_copy_rate = Some 1.6e12;
+          barrier_rate = Some 2.5e11;
+        };
   }
 
-let rog_without_copy_rate = { rog_like with staged_copy_rate = None; barrier_rate = None }
+let rog_without_copy_rate =
+  Limits_fixtures.with_untimed rog_like (fun u ->
+      { u with staged_copy_rate = None; barrier_rate = None })
 
 (* Discrete RDNA wave32 HIP advisories (tuf, RX 7700S: 16 WGPs of 2048 threads, gh-ocannl-2280). *)
 let tuf_like =
@@ -128,20 +144,25 @@ let tuf_like =
     simdgroup_width = Some 32;
     peak_flops = Some 1.0e13;
     peak_memory_bandwidth = Some 6.0e12;
-    cache_capacity_bytes = Some (2 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.3e12;
-    issue_rate = Some 1.9e12;
-    dram_bandwidth = Some 2.6e11;
-    max_resident_threads = Some (16 * 2048);
-    multiprocessors = Some 16;
-    fill_threads = Some 512;
-    transaction_rate = Some 1.0e11;
-    workgroup_bytes_per_multiprocessor = Some 131072;
-    staged_copy_rate = Some 5.0e11;
-    staged_idle_rate = Some 3.0e11;
-    shared_load_rate = Some 6.3e11;
-    fill_lane_width = Some 32;
-    barrier_rate = Some 2.0e10;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          cache_capacity_bytes = Some (2 * 1024 * 1024 * 1024);
+          cache_bandwidth = Some 1.3e12;
+          issue_rate = Some 1.9e12;
+          dram_bandwidth = Some 2.6e11;
+          max_resident_threads = Some (16 * 2048);
+          multiprocessors = Some 16;
+          fill_threads = Some 512;
+          transaction_rate = Some 1.0e11;
+          workgroup_bytes_per_multiprocessor = Some 131072;
+          staged_copy_rate = Some 5.0e11;
+          staged_idle_rate = Some 3.0e11;
+          shared_load_rate = Some 6.3e11;
+          fill_lane_width = Some 32;
+          barrier_rate = Some 2.0e10;
+        };
   }
 
 let () =
@@ -153,9 +174,15 @@ let () =
   p "not without the launch fill's multiprocessor count, which the occupancy factor reads"
     (not
        (Autotune.model_ranks_coalesced
-          ~limits:{ minix_like with multiprocessors = None; fill_threads = None }));
+          ~limits:
+            (Limits_fixtures.with_untimed minix_like (fun u ->
+                 { u with multiprocessors = None; fill_threads = None }))));
   p "not without the device residency"
-    (not (Autotune.model_ranks_coalesced ~limits:{ minix_like with max_resident_threads = None }));
+    (not
+       (Autotune.model_ranks_coalesced
+          ~limits:
+            (Limits_fixtures.with_untimed minix_like (fun u ->
+                 { u with max_resident_threads = None }))));
   p "not without a lane width"
     (not (Autotune.model_ranks_coalesced ~limits:{ minix_like with simdgroup_width = None }))
 
@@ -168,13 +195,21 @@ let () =
   p "not through the copy rate without the launch fill it prices with"
     (not
        (Autotune.model_ranks_coalesced
-          ~limits:{ rog_like with multiprocessors = None; fill_threads = None }));
+          ~limits:
+            (Limits_fixtures.with_untimed rog_like (fun u ->
+                 { u with multiprocessors = None; fill_threads = None }))));
   p "not through the copy rate without the transaction rate"
-    (not (Autotune.model_ranks_coalesced ~limits:{ rog_like with transaction_rate = None }));
+    (not
+       (Autotune.model_ranks_coalesced
+          ~limits:
+            (Limits_fixtures.with_untimed rog_like (fun u -> { u with transaction_rate = None }))));
   p "the coalesced layouts are ranked on discrete RDNA wave32 HIP (tuf)"
     (Autotune.model_ranks_coalesced ~limits:tuf_like);
   p "not on discrete RDNA wave32 HIP without the transaction rate"
-    (not (Autotune.model_ranks_coalesced ~limits:{ tuf_like with transaction_rate = None }))
+    (not
+       (Autotune.model_ranks_coalesced
+          ~limits:
+            (Limits_fixtures.with_untimed tuf_like (fun u -> { u with transaction_rate = None }))))
 
 let () =
   let ctx = Context.cpu () in
@@ -232,7 +267,11 @@ let () =
   let tuf_plain = search ~limits:tuf_like ~coalesced:false () in
   let tuf_coal = search ~limits:tuf_like ~coalesced:true () in
   let tuf_noocc =
-    search ~limits:{ tuf_like with workgroup_bytes_per_multiprocessor = None } ~coalesced:true ()
+    search
+      ~limits:
+        (Limits_fixtures.with_untimed tuf_like (fun u ->
+             { u with workgroup_bytes_per_multiprocessor = None }))
+      ~coalesced:true ()
   in
   p "on tuf_like at outproj b8, the coalesced walk picks 64x64x32/4x4 bgrid coal-k"
     (Option.equal String.equal (pick_label tuf_coal) (Some "gpu 64x64x32/4x4 bgrid coal-k"));
@@ -263,10 +302,15 @@ let () =
   in
   p "at guarded wgrad b8, a tight staged_idle_rate flips 64x64x8/4x4 to 32x32x8/4x4"
     (Option.equal String.equal
-       (wg_search ~limits:{ tuf_like with staged_idle_rate = Some 1.0e11 })
+       (wg_search
+          ~limits:
+            (Limits_fixtures.with_untimed tuf_like (fun u ->
+                 { u with staged_idle_rate = Some 1.0e11 })))
        (Some "gpu 32x32x8/4x4")
     && Option.equal String.equal
-         (wg_search ~limits:{ tuf_like with staged_idle_rate = None })
+         (wg_search
+            ~limits:
+              (Limits_fixtures.with_untimed tuf_like (fun u -> { u with staged_idle_rate = None })))
          (Some "gpu 64x64x8/4x4"));
   ()
 
@@ -346,16 +390,28 @@ let () =
         && (not (List.is_empty census.oc_staged))
         && Float.equal idle 0.);
   let rog_coal = search ~limits:rog_like ~coalesced:true in
-  let rog_nobar = search ~limits:{ rog_like with barrier_rate = None } ~coalesced:true in
+  let rog_nobar =
+    search
+      ~limits:(Limits_fixtures.with_untimed rog_like (fun u -> { u with barrier_rate = None }))
+      ~coalesced:true
+  in
   p "on rog_like at outproj b256, the coalesced walk keeps padded 64x64x64/4x4 bgrid coal-k"
     (Option.equal String.equal (pick_label rog_coal) (Some "gpu 64x64x64/4x4 bgrid coal-k"));
   p "negative control: dropping barrier_rate on rog_like flips outproj b256 back to 64x64x8/4x4"
     (Option.equal String.equal (pick_label rog_nobar) (Some "gpu 64x64x8/4x4 bgrid"));
   let tuf_plain = search ~limits:tuf_like ~coalesced:false in
   let tuf_coal = search ~limits:tuf_like ~coalesced:true in
-  let tuf_nobar = search ~limits:{ tuf_like with barrier_rate = None } ~coalesced:true in
+  let tuf_nobar =
+    search
+      ~limits:(Limits_fixtures.with_untimed tuf_like (fun u -> { u with barrier_rate = None }))
+      ~coalesced:true
+  in
   let tuf_noocc =
-    search ~limits:{ tuf_like with workgroup_bytes_per_multiprocessor = None } ~coalesced:true
+    search
+      ~limits:
+        (Limits_fixtures.with_untimed tuf_like (fun u ->
+             { u with workgroup_bytes_per_multiprocessor = None }))
+      ~coalesced:true
   in
   p "on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k nopad"
     (Option.equal String.equal (pick_label tuf_coal) (Some "gpu 64x64x32/4x4 bgrid coal-k nopad"));

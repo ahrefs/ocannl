@@ -1132,14 +1132,15 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
 ## Benchmark cells and reports
 
 - The `kernel %peak` column scores GPU tensor-core kernels against per-format advisory matrix-unit
-  peaks (`hardware_limits.mma_peak_f16`/`_bf16`/`_tf32`/`_fp8`, each with `mma_peak_provenance`,
+  peaks (`reporting_limits.mma_peak_f16`/`_bf16`/`_tf32`/`_fp8`, each with `mma_peak_provenance`,
   overridable via `model_peak_mma_*`; gh-ocannl-1092). Apple Silicon Metal sets
   `mma_uses_scalar_peak = true`, mapping `simdgroup_matrix` kernels to the scalar `peak_flops`
   ceiling (and any `model_peak_flops` override). The emitted format comes from `C_syntax`'s
   `emitted_formats` census on the compiled routine, not from `BENCH_PRECISION`; mixed or
   unconfigured formats fail closed to `no-ceiling`. These five fields are `Reporting`-class
-  (`Backend_intf.reporting_limits`, `Autotune.mma_peak_leg`): outside `Limits_key` and proven
-  unreachable from `Autotune.tune`, `model_default` and `seeded_default` by `limits_field_classes`.
+  (`Backend_intf.reporting_limits`, `Autotune.mma_peak_leg`): outside `Limits_key`, sealed in
+  `hardware_limits` behind a reader whose alert `mma_peak_leg` waives, and held unreachable from
+  `Autotune.tune`, `model_default` and `seeded_default` by `limits_field_classes`.
 - A benchmark cell reports what it measured through ONE JSON line, so anything that line cannot
   express is a measurement thrown away (gh-ocannl-676). Non-finite numbers are the whole class:
   OCaml's `%g` spells them `nan`/`inf`, `json.dumps` writes `NaN`, JSON has neither, and

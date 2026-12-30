@@ -10,3 +10,12 @@ val class_limits : cc:int -> Device_description.hardware_limits
     [max_workgroup_dims], [max_grid_x], [max_resident_threads], [multiprocessors],
     [device_wavefronts]) and [codegen_tag], which is recomputed per call, are unset: the backend
     fills them. *)
+
+val class_limits_with :
+  max_resident_threads:int option ->
+  multiprocessors:int option ->
+  device_wavefronts:int option list ->
+  cc:int ->
+  Device_description.hardware_limits
+(** {!class_limits} with the queried fields that are [Untimed]: the record seals those with the
+    calibrated constants beside them, so the backend states them here. *)

@@ -2052,7 +2052,17 @@ end = struct
          in
          let min_over f = Array.map attrs ~f |> Array.min_elt ~compare:Int.compare in
          {
-           (Cuda_limits.class_limits ~cc:(min_compute_capability ())) with
+           (Cuda_limits.class_limits_with
+              ~max_resident_threads:
+                (min_over (fun (a : Cu.Device.attributes) ->
+                     a.multiprocessor_count * a.max_threads_per_multiprocessor))
+              ~multiprocessors:(min_over (fun (a : Cu.Device.attributes) -> a.multiprocessor_count))
+              ~device_wavefronts:
+                (Backend_intf.device_wavefronts_of_warp_sizes
+                   (Array.to_list attrs
+                   |> List.map ~f:(fun (a : Cu.Device.attributes) -> a.warp_size)))
+              ~cc:(min_compute_capability ()))
+           with
            Backend_intf.max_threads_per_workgroup =
              min_over (fun (a : Cu.Device.attributes) -> a.max_threads_per_block);
            max_workgroup_memory_bytes =
@@ -2102,13 +2112,6 @@ end = struct
            (* CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X (2^31-1) is tighter than cuLaunchKernel's unsigned
               32-bit argument. Check before cudajit narrows an OCaml int to that width. *)
            max_grid_x = min_over (fun (a : Cu.Device.attributes) -> a.max_grid_dim_x);
-           max_resident_threads =
-             min_over (fun (a : Cu.Device.attributes) ->
-                 a.multiprocessor_count * a.max_threads_per_multiprocessor);
-           multiprocessors = min_over (fun (a : Cu.Device.attributes) -> a.multiprocessor_count);
-           device_wavefronts =
-             Backend_intf.device_wavefronts_of_warp_sizes
-               (Array.to_list attrs |> List.map ~f:(fun (a : Cu.Device.attributes) -> a.warp_size));
          })
     in
     (* gh-ocannl-572: the kernel source is a function of the lowered code, the device capabilities

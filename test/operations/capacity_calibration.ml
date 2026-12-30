@@ -145,7 +145,7 @@ let () =
   (* The published advisory is this fit, read off cc's own limits: a re-fit that moves the knee
      moves the claim, and an edited constant without one fails it. *)
   let cc_published =
-    (Context.hardware_limits (Context.cpu ())).Ir.Backend_intf.cache_capacity_bytes
+    (Limits_fixtures.untimed (Context.hardware_limits (Context.cpu ()))).cache_capacity_bytes
   in
   p
     "the recorded cc sweep fits a monotone capacity between 6.45 GB and 8.60 GB, on its own \

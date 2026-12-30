@@ -237,7 +237,12 @@ let ilp = { fm with CM.fm_chains = 4 }
 (* The cap resolves on its own, so a calibration whose fill model does not yet resolve still fits
    under the cap the score will read. *)
 let () =
-  let only_cap = { BI.no_hardware_limits with fill_chains = Some 8 } in
+  let only_cap =
+    {
+      BI.no_hardware_limits with
+      untimed = BI.seal_untimed { BI.no_untimed_limits with fill_chains = Some 8 };
+    }
+  in
   p "the ILP cap resolves without the fill model's other constants, and is 1 where none is stated"
     (Autotune.ranking_fill_chains ~limits:only_cap = 8
     && Option.is_none (Autotune.ranking_fill_model ~limits:only_cap)
@@ -552,16 +557,23 @@ let stand_in =
     simdgroup_width = Some 32;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-    cache_bandwidth = Some 1.8e12;
-    max_resident_threads = Some (70 * 1536);
-    issue_rate = Some 3.4e12;
-    dram_bandwidth = Some 6.0e11;
-    multiprocessors = Some 70;
-    fill_threads = Some 128;
+    untimed =
+      BI.seal_untimed
+        {
+          BI.no_untimed_limits with
+          cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+          cache_bandwidth = Some 1.8e12;
+          max_resident_threads = Some (70 * 1536);
+          issue_rate = Some 3.4e12;
+          dram_bandwidth = Some 6.0e11;
+          multiprocessors = Some 70;
+          fill_threads = Some 128;
+        };
   }
 
-let without_fill = { stand_in with multiprocessors = None; fill_threads = None }
+let without_fill =
+  Limits_fixtures.with_untimed stand_in (fun u ->
+      { u with multiprocessors = None; fill_threads = None })
 
 let () =
   let ctx = Context.cpu () in
@@ -607,7 +619,7 @@ let () =
   p_all ~min:4 "every scheduled blocktile leaf's reduction carries its register tile's tm*tn chains"
     scored ~f:(fun (p, _, _, _, post) ->
       Option.equal Int.equal (main_chains post) (Some (p.Autotune.sk_tm * p.Autotune.sk_tn)));
-  let capped = { stand_in with fill_chains = Some 8 } in
+  let capped = Limits_fixtures.with_untimed stand_in (fun u -> { u with fill_chains = Some 8 }) in
   let tiles16 =
     List.filter scored ~f:(fun (p, _, _, _, _) -> p.Autotune.sk_tm * p.Autotune.sk_tn >= 16)
   in
@@ -635,14 +647,16 @@ let () =
      evidence. *)
   let running_ctx = Context.auto () in
   let own = Context.hardware_limits running_ctx in
-  let thread_only = { own with fill_chains = Some 1 } in
+  let thread_only = Limits_fixtures.with_untimed own (fun u -> { u with fill_chains = Some 1 }) in
   let fill_model = Autotune.ranking_fill_model ~limits:own in
   Stdio.eprintf "cost_model_fill: the running backend's fill model: %s (not part of the golden)\n"
     (Option.value_map fill_model ~default:"none" ~f:(fun fm ->
          Sexp.to_string (CM.sexp_of_fill_model fm)));
   let fill_leg =
     Verdict.leg
-      ~when_:(Option.is_some own.multiprocessors && Option.is_some own.fill_threads)
+      ~when_:
+        (Option.is_some (Limits_fixtures.untimed own).BI.multiprocessors
+        && Option.is_some (Limits_fixtures.untimed own).BI.fill_threads)
       ~on:(Context.backend_name running_ctx)
       ()
   in

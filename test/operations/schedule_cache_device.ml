@@ -317,7 +317,9 @@ let () =
   (* [limits_field_classes] checks membership with every field populated. Here the retained fields
      must keep their order and values for the running backend, even with an optional untimed
      advisory populated. *)
-  let limits_with_chains = { limits with fill_chains = Some 8 } in
+  let limits_with_chains =
+    Limits_fixtures.with_untimed limits (fun u -> { u with fill_chains = Some 8 })
+  in
   let projected = BI.Limits_key.sexp_of_t (BI.limits_key limits_with_chains) in
   let projection_agrees =
     match (BI.sexp_of_hardware_limits limits_with_chains, projected) with

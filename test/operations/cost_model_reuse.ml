@@ -676,7 +676,7 @@ let () =
    bound. *)
 let () =
   let cc_limits = Context.hardware_limits (Context.cpu ()) in
-  let published = cc_limits.Ir.Backend_intf.cache_capacity_bytes in
+  let published = (Limits_fixtures.untimed cc_limits).cache_capacity_bytes in
   let resolved, residency = Autotune.ranking_capacity ~limits:cc_limits in
   Stdio.eprintf "cc: published capacity %s bytes (not part of the golden)\n"
     (Option.value_map published ~default:"none" ~f:Int.to_string);

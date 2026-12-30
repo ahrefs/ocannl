@@ -707,12 +707,13 @@ let () =
     (Option.is_none (BI.hip_device_workgroup_residency hip_unknown)
     && Option.is_none (BI.hip_device_workgroup_residency hip_wrong_wave));
   let hip_limits_of devices =
-    {
-      tuf_limits with
-      workgroup_residency = BI.hip_workgroup_residency_of_devices devices;
-      device_wavefronts = BI.hip_device_wavefronts_of_devices devices;
-      simdgroup_width = Some 32;
-    }
+    Limits_fixtures.with_untimed
+      {
+        tuf_limits with
+        workgroup_residency = BI.hip_workgroup_residency_of_devices devices;
+        simdgroup_width = Some 32;
+      }
+      (fun u -> { u with device_wavefronts = BI.hip_device_wavefronts_of_devices devices })
   in
   let hip_gfx10_cdna = BI.hip_workgroup_residency_of_devices [ hip_gfx1030; hip_gfx90a ] in
   let hip_gfx10_cdna_limits = hip_limits_of [ hip_gfx1030; hip_gfx90a ] in
@@ -778,7 +779,8 @@ let () =
   in
   let compute_leg ?(rate = Some 1e9) limits =
     let limits =
-      { limits with BI.peak_flops = Some 1e12; issue_rate = Some 1e12; transaction_rate = rate }
+      Limits_fixtures.with_untimed { limits with BI.peak_flops = Some 1e12 } (fun u ->
+          { u with issue_rate = Some 1e12; transaction_rate = rate })
     in
     match Autotune.ranking_legs_ms ~capabilities:BI.no_codegen_capabilities ~limits [ strided ] with
     | Some (Some c, _) -> Some c
@@ -789,7 +791,10 @@ let () =
   let same l1 l2 = same_legs (compute_leg l1) (compute_leg l2) in
   (* Unambiguously 32-lane reference: empty [device_wavefronts] and empty [workgroup_residency] so
      it prices at [simdgroup_width = Some 32] regardless of which field a mutant reads. *)
-  let shuffle_32_limits = { cdna_limits with workgroup_residency = []; device_wavefronts = [] } in
+  let shuffle_32_limits =
+    Limits_fixtures.with_untimed { cdna_limits with workgroup_residency = [] } (fun u ->
+        { u with device_wavefronts = [] })
+  in
   p "transactions: CDNA prices its 64-lane wavefront, as with 64 stated as the shuffle width"
     (same cdna_limits { cdna_limits with simdgroup_width = Some 64 });
   p "transactions: the 64-lane count of the strided rows exceeds the same record's at 32 lanes"
@@ -820,7 +825,8 @@ let () =
   let%op tx_ex_d = tx_ex_x ++ "...|w, k, 0 => ...|w" in
   let explain_txns ~tag limits =
     let limits =
-      { limits with BI.peak_flops = Some 1e12; issue_rate = Some 1e12; transaction_rate = None }
+      Limits_fixtures.with_untimed { limits with BI.peak_flops = Some 1e12 } (fun u ->
+          { u with issue_rate = Some 1e12; transaction_rate = None })
     in
     let target =
       { (Ll_test.cuda_model_target ~limits ()) with mt_facts = Context.backend_facts_of_name "hip" }

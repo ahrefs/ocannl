@@ -35,7 +35,7 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 let cpu_mma_limits () =
   {
     no_hardware_limits with
-    cache_capacity_bytes = Some 7_447_425_761;
+    untimed = seal_untimed { no_untimed_limits with cache_capacity_bytes = Some 7_447_425_761 };
     simd_vector = Cc_backend.vector_file_setting ();
     native_fp16_arithmetic = Cc_backend.has_native_fp16_arithmetic ();
     simdgroup_width = None;

@@ -21,7 +21,7 @@ val mma_peak_leg :
     [kernel %peak] column (gh-ocannl-1092). Resolution order: explicit finite positive
     [model_peak_mma_<fmt>] config override, then [limits]' per-format advisory constant (checked
     against [accum_prec] when the constant is [F32_accum_only]), then — when
-    {!Ir.Backend_intf.hardware_limits.mma_uses_scalar_peak} is [true] — the scalar {!envelope_legs}
+    {!Ir.Backend_intf.reporting_limits.mma_uses_scalar_peak} is [true] — the scalar {!envelope_legs}
     compute leg. Reporting-only: never consulted by {!Autotune_core.model_score},
     {!Autotune_core.Make.model_default}, {!Autotune_core.Make.seeded_default}, or
     {!Autotune_core.Make.tune} ([test/operations/limits_field_classes] enforces this). *)

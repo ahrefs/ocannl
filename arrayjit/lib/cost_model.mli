@@ -573,11 +573,10 @@ type rates = {
 }
 [@@deriving sexp_of]
 (** The device's untimed ranking readings (section contract): the {!preset_rates} and the four that
-    only order candidates. Field names match {!Device_description.type-untimed_limits} except
-    [capacity] ([cache_capacity]) and [wg_capacity] ([workgroup_capacity]), which keep the
-    [Autotune.seed_gate] tag spelling, so none collide with {!Device_description.hardware_limits}'s
-    [Untimed] labels. Envelope ceilings ([peak_flops], [peak_memory_bandwidth]) travel separately as
-    optional arguments to {!ranking_legs_of}, matching {!roofline_seconds}. *)
+    only order candidates, as resolved over {!Device_description.type-untimed_limits}'s advisory
+    ones. The names are the [Autotune.seed_gate] tag's, and none is a label of that record. Envelope
+    ceilings ([peak_flops], [peak_memory_bandwidth]) travel separately as optional arguments to
+    {!ranking_legs_of}, matching {!roofline_seconds}. *)
 
 val no_rates : rates
 (** All-absent {!rates}: every reading [None], [wg_capacity = Auto] and [lane_width = 1], pricing

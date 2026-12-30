@@ -594,18 +594,23 @@ let () =
       simdgroup_width = Some 32;
       peak_flops = Some 1.5e13;
       peak_memory_bandwidth = Some 8.0e12;
-      cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
-      cache_bandwidth = Some 1.8e12;
-      issue_rate = Some 8.2e12;
-      dram_bandwidth = Some 6.0e11;
-      max_resident_threads = Some (46 * 1536);
-      multiprocessors = Some 46;
-      fill_threads = Some 256;
-      transaction_rate = Some 1.0e12;
-      staged_copy_rate = Some 1.6e12;
-      shared_load_rate = Some 2.5e12;
-      fill_lane_width = Some 32;
-      barrier_rate = Some 2.5e11;
+      untimed =
+        seal_untimed
+          {
+            no_untimed_limits with
+            cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
+            cache_bandwidth = Some 1.8e12;
+            issue_rate = Some 8.2e12;
+            dram_bandwidth = Some 6.0e11;
+            max_resident_threads = Some (46 * 1536);
+            multiprocessors = Some 46;
+            fill_threads = Some 256;
+            transaction_rate = Some 1.0e12;
+            staged_copy_rate = Some 1.6e12;
+            shared_load_rate = Some 2.5e12;
+            fill_lane_width = Some 32;
+            barrier_rate = Some 2.5e11;
+          };
     }
   in
   let tuf_like =
@@ -630,20 +635,25 @@ let () =
       simdgroup_width = Some 32;
       peak_flops = Some 1.0e13;
       peak_memory_bandwidth = Some 6.0e12;
-      cache_capacity_bytes = Some (2 * 1024 * 1024 * 1024);
-      cache_bandwidth = Some 1.3e12;
-      issue_rate = Some 1.9e12;
-      dram_bandwidth = Some 2.6e11;
-      max_resident_threads = Some (16 * 2048);
-      multiprocessors = Some 16;
-      fill_threads = Some 512;
-      transaction_rate = Some 1.0e11;
-      workgroup_bytes_per_multiprocessor = Some 131072;
-      staged_copy_rate = Some 5.0e11;
-      staged_idle_rate = Some 3.0e11;
-      shared_load_rate = Some 6.3e11;
-      fill_lane_width = Some 32;
-      barrier_rate = Some 2.0e10;
+      untimed =
+        seal_untimed
+          {
+            no_untimed_limits with
+            cache_capacity_bytes = Some (2 * 1024 * 1024 * 1024);
+            cache_bandwidth = Some 1.3e12;
+            issue_rate = Some 1.9e12;
+            dram_bandwidth = Some 2.6e11;
+            max_resident_threads = Some (16 * 2048);
+            multiprocessors = Some 16;
+            fill_threads = Some 512;
+            transaction_rate = Some 1.0e11;
+            workgroup_bytes_per_multiprocessor = Some 131072;
+            staged_copy_rate = Some 5.0e11;
+            staged_idle_rate = Some 3.0e11;
+            shared_load_rate = Some 6.3e11;
+            fill_lane_width = Some 32;
+            barrier_rate = Some 2.0e10;
+          };
     }
   in
   let label_of limits =
@@ -702,29 +712,30 @@ let () =
       (Train.forward sd) Ir.Indexing.Empty
   in
   let fallthrough_limits =
-    {
-      rog_like with
-      cache_capacity_bytes = Some 0;
-      cache_bandwidth = None;
-      transaction_rate = None;
-      issue_rate = Some 2.0e11;
-      dram_bandwidth = Some 5.0e9;
-      staged_copy_rate = Some 1.0e12;
-      shared_load_rate = Some 1.0e6;
-      barrier_rate = None;
-      fill_threads = Some 256;
-      multiprocessors = Some 46;
-    }
+    Limits_fixtures.with_untimed rog_like (fun u ->
+        {
+          u with
+          cache_capacity_bytes = Some 0;
+          cache_bandwidth = None;
+          transaction_rate = None;
+          issue_rate = Some 2.0e11;
+          dram_bandwidth = Some 5.0e9;
+          staged_copy_rate = Some 1.0e12;
+          shared_load_rate = Some 1.0e6;
+          barrier_rate = None;
+          fill_threads = Some 256;
+          multiprocessors = Some 46;
+        })
   in
   let fallthrough_gate =
     Autotune.Ranked
       {
         Ir.Cost_model.no_rates.preset with
         capacity = Some 0;
-        scalar_rate = fallthrough_limits.issue_rate;
-        dram_rate = fallthrough_limits.dram_bandwidth;
+        scalar_rate = (Limits_fixtures.untimed fallthrough_limits).issue_rate;
+        dram_rate = (Limits_fixtures.untimed fallthrough_limits).dram_bandwidth;
         fill = Autotune.ranking_fill_model ~limits:fallthrough_limits;
-        copy_rate = fallthrough_limits.staged_copy_rate;
+        copy_rate = (Limits_fixtures.untimed fallthrough_limits).staged_copy_rate;
       }
   in
   let fallthrough_leaf =
@@ -753,17 +764,21 @@ let () =
      fixture where both 32x32x8/4x4 and 32x32x16/2x2 beat the preset, pricing [shared_load_rate] in
      [limits] under one gate flips their order. *)
   let order_limits_unpriced =
-    { fallthrough_limits with dram_bandwidth = Some 5.0e8; shared_load_rate = None }
+    Limits_fixtures.with_untimed fallthrough_limits (fun u ->
+        { u with dram_bandwidth = Some 5.0e8; shared_load_rate = None })
   in
-  let order_limits_priced = { order_limits_unpriced with shared_load_rate = Some 1.0e6 } in
+  let order_limits_priced =
+    Limits_fixtures.with_untimed order_limits_unpriced (fun u ->
+        { u with shared_load_rate = Some 1.0e6 })
+  in
   let order_gate_base =
     {
       Ir.Cost_model.no_rates.preset with
       capacity = Some 0;
-      scalar_rate = order_limits_unpriced.issue_rate;
-      dram_rate = order_limits_unpriced.dram_bandwidth;
+      scalar_rate = (Limits_fixtures.untimed order_limits_unpriced).issue_rate;
+      dram_rate = (Limits_fixtures.untimed order_limits_unpriced).dram_bandwidth;
       fill = Autotune.ranking_fill_model ~limits:order_limits_unpriced;
-      copy_rate = order_limits_unpriced.staged_copy_rate;
+      copy_rate = (Limits_fixtures.untimed order_limits_unpriced).staged_copy_rate;
     }
   in
   let order_pick ~limits gate =
@@ -787,28 +802,33 @@ let () =
      and shared-memory caps) so a geometry change cannot mask admission: even an extreme 1/s barrier
      and idle rate leaves preset admission unchanged. *)
   let fixed_limits_off =
-    {
-      fallthrough_limits with
-      max_threads_per_workgroup = Some 32;
-      max_workgroup_memory_bytes = Some 2048;
-      dram_bandwidth = Some 5.0e8;
-      shared_load_rate = None;
-      staged_idle_rate = None;
-      barrier_rate = None;
-    }
+    Limits_fixtures.with_untimed
+      {
+        fallthrough_limits with
+        max_threads_per_workgroup = Some 32;
+        max_workgroup_memory_bytes = Some 2048;
+      } (fun u ->
+        {
+          u with
+          dram_bandwidth = Some 5.0e8;
+          shared_load_rate = None;
+          staged_idle_rate = None;
+          barrier_rate = None;
+        })
   in
   let fixed_limits_extreme =
-    { fixed_limits_off with staged_idle_rate = Some 1.0; barrier_rate = Some 1.0 }
+    Limits_fixtures.with_untimed fixed_limits_off (fun u ->
+        { u with staged_idle_rate = Some 1.0; barrier_rate = Some 1.0 })
   in
   let fixed_gate limits =
     Autotune.Ranked
       {
         Ir.Cost_model.no_rates.preset with
         capacity = Some 0;
-        scalar_rate = limits.issue_rate;
-        dram_rate = limits.dram_bandwidth;
+        scalar_rate = (Limits_fixtures.untimed limits).issue_rate;
+        dram_rate = (Limits_fixtures.untimed limits).dram_bandwidth;
         fill = Autotune.ranking_fill_model ~limits;
-        copy_rate = limits.staged_copy_rate;
+        copy_rate = (Limits_fixtures.untimed limits).staged_copy_rate;
       }
   in
   let fixed_pick limits =
@@ -855,30 +875,33 @@ let () =
   p "gh2516: guarded wgrad 64x64x8/4x4 leaf reports strictly positive staged_idle_copies"
     Float.(wg_idle_bytes > 0.);
   let idle_limits_off =
-    {
-      rog_like with
-      cache_capacity_bytes = Some 0;
-      cache_bandwidth = None;
-      transaction_rate = None;
-      multiprocessors = None;
-      fill_threads = None;
-      issue_rate = Some 1.0e12;
-      dram_bandwidth = Some 1.0e9;
-      staged_copy_rate = Some 1.0e12;
-      shared_load_rate = None;
-      staged_idle_rate = None;
-      barrier_rate = None;
-    }
+    Limits_fixtures.with_untimed rog_like (fun u ->
+        {
+          u with
+          cache_capacity_bytes = Some 0;
+          cache_bandwidth = None;
+          transaction_rate = None;
+          multiprocessors = None;
+          fill_threads = None;
+          issue_rate = Some 1.0e12;
+          dram_bandwidth = Some 1.0e9;
+          staged_copy_rate = Some 1.0e12;
+          shared_load_rate = None;
+          staged_idle_rate = None;
+          barrier_rate = None;
+        })
   in
-  let idle_limits_extreme = { idle_limits_off with staged_idle_rate = Some 1.0 } in
+  let idle_limits_extreme =
+    Limits_fixtures.with_untimed idle_limits_off (fun u -> { u with staged_idle_rate = Some 1.0 })
+  in
   let idle_gate =
     Autotune.Ranked
       {
         Ir.Cost_model.no_rates.preset with
         capacity = Some 0;
-        scalar_rate = idle_limits_off.issue_rate;
-        dram_rate = idle_limits_off.dram_bandwidth;
-        copy_rate = idle_limits_off.staged_copy_rate;
+        scalar_rate = (Limits_fixtures.untimed idle_limits_off).issue_rate;
+        dram_rate = (Limits_fixtures.untimed idle_limits_off).dram_bandwidth;
+        copy_rate = (Limits_fixtures.untimed idle_limits_off).staged_copy_rate;
       }
   in
   let idle_pick limits =

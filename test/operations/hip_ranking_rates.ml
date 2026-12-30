@@ -124,20 +124,20 @@ let device_summary_of_fields fields =
   | _ -> None
 
 let ranking_rates_of_limits (l : Ir.Backend_intf.hardware_limits) =
-  let u = Ir.Backend_intf.untimed_limits l in
+  let u = Limits_fixtures.untimed l in
   {
-    HL.cache_capacity = u.cache_capacity;
-    cache_rate = u.cache_rate;
-    scalar_rate = u.scalar_rate;
-    dram_rate = u.dram_rate;
-    saturation_threads = u.saturation_threads;
-    sector_rate = u.sector_rate;
-    workgroup_capacity = u.workgroup_capacity;
-    copy_rate = u.copy_rate;
-    idle_rate = u.idle_rate;
-    shared_rate = u.shared_rate;
-    lane_width = u.lane_width;
-    sync_rate = u.sync_rate;
+    HL.cache_capacity = u.cache_capacity_bytes;
+    cache_rate = u.cache_bandwidth;
+    scalar_rate = u.issue_rate;
+    dram_rate = u.dram_bandwidth;
+    saturation_threads = u.fill_threads;
+    sector_rate = u.transaction_rate;
+    workgroup_capacity = u.workgroup_bytes_per_multiprocessor;
+    copy_rate = u.staged_copy_rate;
+    idle_rate = u.staged_idle_rate;
+    shared_rate = u.shared_load_rate;
+    lane_width = u.fill_lane_width;
+    sync_rate = u.barrier_rate;
   }
 
 let () =

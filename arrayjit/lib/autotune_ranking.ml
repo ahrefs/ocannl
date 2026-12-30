@@ -66,7 +66,7 @@ let envelope ~limits =
 (* gh-ocannl-1092: advisory per-format matrix-unit peaks for the benchmark report's kernel %peak
    column (reporting-only). These are [Execution_neutral] (not [Search_shaping], so outside
    [Utils.config_key_defaults]) and read [Backend_intf.reporting_limits], which
-   [limits_field_classes] proves neither [tune] nor [model_default] / [seeded_default] /
+   [limits_field_classes] holds that neither [tune] nor [model_default] / [seeded_default] /
    [model_score] can reach.
 
    Deliberately NOT registered in [Ranking_override] / {!ranking_config_refusal} (gh-ocannl-2832):
@@ -107,7 +107,7 @@ let peak_mma_fp8_override =
 
 let mma_peak_leg ~(limits : Ir.Backend_intf.hardware_limits) ~(accum_prec : Ir.Ops.prec)
     (format : Ir.Backend_intf.mma_input_format) =
-  let rep = Ir.Backend_intf.reporting_limits limits in
+  let rep = (Ir.Backend_intf.reporting_limits [@alert "-reporting_limits"]) limits.reporting in
   let fmt_name = Ir.Backend_intf.mma_input_format_name format in
   let check_finite ~label v =
     if Float.is_finite v && Float.(v > 0.) then Ok v
@@ -115,10 +115,10 @@ let mma_peak_leg ~(limits : Ir.Backend_intf.hardware_limits) ~(accum_prec : Ir.O
   in
   let override, advisory =
     match format with
-    | Mma_f16 -> (Some ("model_peak_mma_f16", peak_mma_f16_override), rep.rep_mma_peak_f16)
-    | Mma_bf16 -> (Some ("model_peak_mma_bf16", peak_mma_bf16_override), rep.rep_mma_peak_bf16)
-    | Mma_tf32 -> (Some ("model_peak_mma_tf32", peak_mma_tf32_override), rep.rep_mma_peak_tf32)
-    | Mma_fp8_e5m2 -> (Some ("model_peak_mma_fp8", peak_mma_fp8_override), rep.rep_mma_peak_fp8)
+    | Mma_f16 -> (Some ("model_peak_mma_f16", peak_mma_f16_override), rep.mma_peak_f16)
+    | Mma_bf16 -> (Some ("model_peak_mma_bf16", peak_mma_bf16_override), rep.mma_peak_bf16)
+    | Mma_tf32 -> (Some ("model_peak_mma_tf32", peak_mma_tf32_override), rep.mma_peak_tf32)
+    | Mma_fp8_e5m2 -> (Some ("model_peak_mma_fp8", peak_mma_fp8_override), rep.mma_peak_fp8)
     | Mma_f32 -> (None, None)
   in
   let from_config =
@@ -152,7 +152,7 @@ let mma_peak_leg ~(limits : Ir.Backend_intf.hardware_limits) ~(accum_prec : Ir.O
             match check_finite ~label:("mma_peak_" ^ fmt_name) mma_peak_flops with
             | Ok v -> Mma_peak_found (v, Mma_peak_backend mma_peak_provenance)
             | Error msg -> Mma_peak_unavailable msg)
-      | None when rep.rep_mma_uses_scalar_peak -> (
+      | None when rep.mma_uses_scalar_peak -> (
           match fst (envelope_legs ~limits) with
           | None ->
               Mma_peak_unavailable
@@ -370,44 +370,48 @@ let ranking_config_refusal () =
 
 let ranking_override_keys () = Ranking_override.keys ()
 
+(* The module's one reading of the sealed component. *)
+let untimed_limits (limits : Ir.Backend_intf.hardware_limits) =
+  (Ir.Backend_intf.untimed_limits [@alert "-untimed_limits"]) limits.untimed
+
 let ranking_capacity ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  (resolve cache_capacity_override u.cache_capacity, u.resident_threads)
+  let u = untimed_limits limits in
+  (resolve cache_capacity_override u.cache_capacity_bytes, u.max_resident_threads)
 
 let ranking_cache_bandwidth ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve cache_bandwidth_override u.cache_rate
+  let u = untimed_limits limits in
+  resolve cache_bandwidth_override u.cache_bandwidth
 
 let ranking_issue_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve issue_rate_override u.scalar_rate
+  let u = untimed_limits limits in
+  resolve issue_rate_override u.issue_rate
 
 let ranking_dram_bandwidth ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve dram_bandwidth_override u.dram_rate
+  let u = untimed_limits limits in
+  resolve dram_bandwidth_override u.dram_bandwidth
 
 (* The ranking score's tile-MMA rate, in operations/s (gh-ocannl-1495): config [model_mma_rate]
    ([none]: accepted tile-MMA work priced at the envelope's [peak_flops]) over the backend's
    advisory [mma_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_mma_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve mma_rate_override u.matrix_rate
+  let u = untimed_limits limits in
+  resolve mma_rate_override u.mma_rate
 
 (* The ranking score's device-gather rate, in per-lane gathers/s (gh-ocannl-1495,
    {!Ir.Cost_model.device_operand_gathers}): config [model_device_gather_rate] ([none]: no gather
    term) over the backend's advisory [device_gather_rate]. An [Untimed] reading, like
    {!ranking_capacity}. *)
 let ranking_device_gather_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve device_gather_rate_override u.gather_rate
+  let u = untimed_limits limits in
+  resolve device_gather_rate_override u.device_gather_rate
 
 (* The ranking score's memory-transaction rate, in excess 32-byte sectors/s (gh-ocannl-1600,
    {!Ir.Cost_model.memory_transactions}): config [model_transaction_rate] ([none]: no transaction
    term, and no coalesced leaves in {!model_default}) over the backend's advisory
    [transaction_rate]. An [Untimed] reading, like {!ranking_capacity}. *)
 let ranking_transaction_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve transaction_rate_override u.sector_rate
+  let u = untimed_limits limits in
+  resolve transaction_rate_override u.transaction_rate
 
 (* The ranking score's occupancy policy (gh-ocannl-1600, {!Ir.Cost_model.occupancy}): config
    [model_workgroup_bytes_per_multiprocessor] -- workgroup bytes per multiprocessor, or [none]: no
@@ -417,11 +421,13 @@ let ranking_transaction_rate ~limits =
    the residency fallback ([Auto], gh-ocannl-2516). An [Untimed] reading, like
    {!ranking_capacity}. *)
 let ranking_workgroup_capacity ~limits : CM.occupancy_policy =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
+  let u = untimed_limits limits in
   match Ranking_override.force workgroup_capacity_override with
   | `Off -> Disabled
   | `Value n -> Capacity n
-  | `Advisory -> Option.value_map u.workgroup_capacity ~default:CM.Auto ~f:(fun n -> CM.Capacity n)
+  | `Advisory ->
+      Option.value_map u.workgroup_bytes_per_multiprocessor ~default:CM.Auto ~f:(fun n ->
+          CM.Capacity n)
 
 (* The ranking score's staged-copy rate, in bytes/s (gh-ocannl-1821,
    {!Ir.Cost_model.operand_census}'s [oc_staged]): config [model_staged_copy_rate] ([none]: no
@@ -429,43 +435,43 @@ let ranking_workgroup_capacity ~limits : CM.occupancy_policy =
    {!model_default}) over the backend's advisory [staged_copy_rate]. An [Untimed] reading, like
    {!ranking_capacity}. *)
 let ranking_staged_copy_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve staged_copy_rate_override u.copy_rate
+  let u = untimed_limits limits in
+  resolve staged_copy_rate_override u.staged_copy_rate
 
 let ranking_staged_idle_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve staged_idle_rate_override u.idle_rate
+  let u = untimed_limits limits in
+  resolve staged_idle_rate_override u.staged_idle_rate
 
 let ranking_shared_load_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve shared_load_rate_override u.shared_rate
+  let u = untimed_limits limits in
+  resolve shared_load_rate_override u.shared_load_rate
 
 let ranking_barrier_rate ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve barrier_rate_override u.sync_rate
+  let u = untimed_limits limits in
+  resolve barrier_rate_override u.barrier_rate
 
 (* gh-ocannl-2262: the launch fill's lane group as resolved, 1 (the thread-only fill) where neither
    the config nor the backend states one. *)
 let ranking_fill_lane_width ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  Option.value ~default:1 (resolve fill_lane_width_override u.lane_width)
+  let u = untimed_limits limits in
+  Option.value ~default:1 (resolve fill_lane_width_override u.fill_lane_width)
 
 (* gh-ocannl-1639: the launch fill's ILP cap as resolved, 1 (the thread-only fill) where neither the
    config nor the backend states one -- read on its own, so a calibration whose fill model does not
    resolve yet still fits under the cap the score will read. *)
 let ranking_fill_chains ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  Option.value ~default:1 (resolve fill_chains_override u.chain_cap)
+  let u = untimed_limits limits in
+  Option.value ~default:1 (resolve fill_chains_override u.fill_chains)
 
 (* The launch fill as resolved. The ILP cap (gh-ocannl-1639) is 1 -- the thread-only fill -- unless
    [fill_chains] resolves. The launch tail and the lane group are the score's to apply
    (gh-ocannl-2796): the tail where it prices a staged-copy rate ({!Ir.Cost_model.ranking_filled}),
    and [ranking_fill_lane_width] in the rates. *)
 let ranking_fill_model ~limits : CM.fill_model option =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
+  let u = untimed_limits limits in
   match
-    ( resolve multiprocessors_override u.core_count,
-      resolve fill_threads_override u.saturation_threads )
+    ( resolve multiprocessors_override u.multiprocessors,
+      resolve fill_threads_override u.fill_threads )
   with
   | Some fm_multiprocessors, Some fm_fill_threads ->
       Some { CM.fm_multiprocessors; fm_fill_threads; fm_chains = ranking_fill_chains ~limits }
@@ -573,7 +579,7 @@ let pricing_wavefront ~(limits : Ir.Backend_intf.hardware_limits) =
   Option.map limits.simdgroup_width ~f:(fun simd ->
       match
         List.dedup_and_sort ~compare:(Option.compare Int.compare)
-          (Ir.Backend_intf.untimed_limits limits).wavefronts
+          (untimed_limits limits).device_wavefronts
       with
       | [ Some w ] when w > 0 -> w
       | _ -> simd)
@@ -718,7 +724,7 @@ let segments_legs ?capabilities ?rates ?(count_transactions = false) ?(price_dir
     (float * kernel_legs list) option =
   (* An explicit [rates] isolates the score from config overrides for all 13 readings, a malformed
      override included. *)
-  let max_resident_threads = (Ir.Backend_intf.untimed_limits limits).resident_threads in
+  let max_resident_threads = (untimed_limits limits).max_resident_threads in
   let rates = Option.value_or_thunk rates ~default:(fun () -> ranking_rates ~limits) in
   (* gh-ocannl-1600: the transactions are counted where they are priced, or where a report asks for
      them, and only where the backend states the lane group's width -- its wavefront
@@ -807,5 +813,5 @@ let ranking_legs_ms ?capabilities ~limits segs =
       (sum (fun l -> l.kl_legs.CM.compute), sum (fun l -> l.kl_legs.CM.memory)))
 
 let ranking_multiprocessors ~limits =
-  let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  resolve multiprocessors_override u.core_count
+  let u = untimed_limits limits in
+  resolve multiprocessors_override u.multiprocessors

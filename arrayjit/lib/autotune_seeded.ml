@@ -385,7 +385,10 @@ let ranks_coalesced_with ~limits ~fill ~sector_rate ~wg_capacity ~copy_rate =
         | Auto | Disabled -> false)
       (* The occupancy factor needs the residency and a multiprocessor count too (segments_legs): a
          capacity that prices nothing must not admit what only it ranks. *)
-      && Option.is_some (Ir.Backend_intf.untimed_limits limits).resident_threads
+      && Option.is_some
+           ((Ir.Backend_intf.untimed_limits [@alert "-untimed_limits"])
+              limits.Ir.Backend_intf.untimed)
+             .max_resident_threads
       && fill
      || (Option.is_some copy_rate && fill))
   && Option.is_some (pricing_wavefront ~limits)

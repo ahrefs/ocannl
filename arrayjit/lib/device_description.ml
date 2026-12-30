@@ -260,21 +260,8 @@ let codegen_capabilities_fingerprint
      ]
     @ mma_row)
 
-let no_hardware_limits =
+let no_untimed_limits =
   {
-    max_bound_pools = None;
-    max_threads_per_workgroup = None;
-    max_workgroup_memory_bytes = None;
-    workgroup_residency = [];
-    max_thread_private_bytes = None;
-    max_workgroup_dims = None;
-    max_grid_x = None;
-    max_work_items_per_dim = None;
-    max_grid_yz = None;
-    mma = None;
-    simd_vector = Vector_file.none;
-    peak_flops = None;
-    peak_memory_bandwidth = None;
     cache_capacity_bytes = None;
     max_resident_threads = None;
     cache_bandwidth = None;
@@ -293,11 +280,34 @@ let no_hardware_limits =
     shared_load_rate = None;
     fill_lane_width = None;
     barrier_rate = None;
+  }
+
+let no_reporting_limits =
+  {
     mma_peak_f16 = None;
     mma_peak_bf16 = None;
     mma_peak_tf32 = None;
     mma_peak_fp8 = None;
     mma_uses_scalar_peak = false;
+  }
+
+let no_hardware_limits =
+  {
+    max_bound_pools = None;
+    max_threads_per_workgroup = None;
+    max_workgroup_memory_bytes = None;
+    workgroup_residency = [];
+    max_thread_private_bytes = None;
+    max_workgroup_dims = None;
+    max_grid_x = None;
+    max_work_items_per_dim = None;
+    max_grid_yz = None;
+    mma = None;
+    simd_vector = Vector_file.none;
+    peak_flops = None;
+    peak_memory_bandwidth = None;
+    untimed = seal_untimed no_untimed_limits;
+    reporting = seal_reporting no_reporting_limits;
     native_fp16_arithmetic = false;
     simdgroup_width = None;
     lane_scalar_recompute_cheap = false;
@@ -465,29 +475,8 @@ let limits_key
        simd_vector;
        peak_flops;
        peak_memory_bandwidth;
-       cache_capacity_bytes = _;
-       max_resident_threads = _;
-       cache_bandwidth = _;
-       issue_rate = _;
-       dram_bandwidth = _;
-       mma_rate = _;
-       device_gather_rate = _;
-       multiprocessors = _;
-       fill_threads = _;
-       fill_chains = _;
-       transaction_rate = _;
-       device_wavefronts = _;
-       workgroup_bytes_per_multiprocessor = _;
-       staged_copy_rate = _;
-       staged_idle_rate = _;
-       shared_load_rate = _;
-       fill_lane_width = _;
-       barrier_rate = _;
-       mma_peak_f16 = _;
-       mma_peak_bf16 = _;
-       mma_peak_tf32 = _;
-       mma_peak_fp8 = _;
-       mma_uses_scalar_peak = _;
+       untimed = _;
+       reporting = _;
        native_fp16_arithmetic;
        simdgroup_width;
        lane_scalar_recompute_cheap;
@@ -518,37 +507,6 @@ let limits_key
     online_softmax_auto_block;
     worker_pool_tag;
     codegen_tag;
-  }
-
-let untimed_limits (l : hardware_limits) : untimed_limits =
-  {
-    cache_capacity = l.cache_capacity_bytes;
-    resident_threads = l.max_resident_threads;
-    cache_rate = l.cache_bandwidth;
-    scalar_rate = l.issue_rate;
-    dram_rate = l.dram_bandwidth;
-    matrix_rate = l.mma_rate;
-    gather_rate = l.device_gather_rate;
-    core_count = l.multiprocessors;
-    saturation_threads = l.fill_threads;
-    chain_cap = l.fill_chains;
-    sector_rate = l.transaction_rate;
-    wavefronts = l.device_wavefronts;
-    workgroup_capacity = l.workgroup_bytes_per_multiprocessor;
-    copy_rate = l.staged_copy_rate;
-    idle_rate = l.staged_idle_rate;
-    shared_rate = l.shared_load_rate;
-    lane_width = l.fill_lane_width;
-    sync_rate = l.barrier_rate;
-  }
-
-let reporting_limits (l : hardware_limits) : reporting_limits =
-  {
-    rep_mma_peak_f16 = l.mma_peak_f16;
-    rep_mma_peak_bf16 = l.mma_peak_bf16;
-    rep_mma_peak_tf32 = l.mma_peak_tf32;
-    rep_mma_peak_fp8 = l.mma_peak_fp8;
-    rep_mma_uses_scalar_peak = l.mma_uses_scalar_peak;
   }
 
 let minimal_mma_capability =
