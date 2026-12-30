@@ -2000,8 +2000,7 @@ SH
     interrupted "$driver" "log-int-$driver" 130 INT group
   # The sampler of a profiled cell is the driver's own job. The stand-ins get the driver to that
   # cell: a clean tree, a verified fixture, one device, a tracer and a sampler that never ends.
-  sampler_ends() { # RUN
-    local run=$1
+  profiled_cell() {
     printf '#!/bin/sh\n' | tee "$TMP/slow/git" "$TMP/slow/nsys" "$TMP/slow/nvidia-smi" \
       "$tree/_build/default/bin/device_props.exe" >/dev/null
     cat >>"$TMP/slow/nsys" <<'SH'
@@ -2016,15 +2015,23 @@ SH
     chmod +x "$TMP/slow/git" "$TMP/slow/nsys" "$TMP/slow/nvidia-smi" \
       "$tree/_build/default/bin/device_props.exe"
     : >"$tree/benchmarks/fixture_digest.py"
-    # `returned` fails when a member of the driver's process group, as the sampler is, outlives it.
-    returned gh1133_cells.sh "$here/gh1133_cells.sh" "$run" hold TERM driver &&
-      [[ $got == 143 && -s "$TMP/runs/$run/calls.sampler" ]]
+  }
+  # `returned` fails when a member of the driver's process group, as the sampler is, outlives it.
+  sampler_ends() { # SUBJECT RUN [SIGNAL TARGET]
+    returned gh1133_cells.sh "$1" "$2" hold ${3+"$3" "$4"} && [[ $got == 143 ]]
     local ok=$?
     cleanup_fixture
     return "$ok"
   }
+  profiled_cell || exit 2
   check 'gh1133_cells.sh: a TERM during a profiled cell ends its sampler too' \
-    sampler_ends log-sampler
+    sampler_ends "$here/gh1133_cells.sh" log-sampler TERM driver
+  check 'gh1133_cells.sh: ... and that cell had a sampler' test -s "$TMP/runs/log-sampler/calls.sampler"
+  # The same driver, sent its TERM between the sampler's start and the line that reads its pid.
+  awk '/^ *smi=\$!$/ { print "kill -TERM $$"; n++ } { print } END { exit n != 2 }' \
+    "$here/gh1133_cells.sh" >"$TMP/early-term.sh" || exit 2
+  check 'gh1133_cells.sh: a TERM as the sampler starts ends it too' \
+    sampler_ends "$TMP/early-term.sh" log-sampler-early
   # Last: the stand-in replaces the scratch tree's runner.
   stops_at_survivor() { # DRIVER RUN
     printf 'import sys\nsys.exit(125)\n' >"$tree/benchmarks/bin_cells.py"

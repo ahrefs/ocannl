@@ -191,10 +191,10 @@ out=$(cd "$out" && pwd -P) || exit 2
 base=$(cd "$base" && pwd -P) || exit 2
 . "$root/benchmarks/driver-log.sh"
 driver_log "$out/driver.log"
-# The running kprof cell's clock sampler. An interrupt ends the driver before `cell` stops it, and
-# left running it would hold the reservation it inherited.
-smi=
-trap '[ -z "$smi" ] || { kill "$smi"; wait "$smi"; } 2>/dev/null
+# An interrupt ends the driver before `cell` stops its clock sampler, the one job this driver starts,
+# which would run on and hold the reservation it inherited. From the job table, which names the
+# sampler from its fork on: a signal can arrive before `cell` has its pid.
+trap 'for job in $(jobs -pr); do kill "$job"; wait "$job"; done 2>/dev/null
   cat "$out/driver.log" >&"$driver_stdout" || :' EXIT
 # The runners read the nearest ocannl_config; benchmarks/ has the suite's own.
 cd "$root/benchmarks" || exit 2
@@ -297,7 +297,7 @@ capped() {
 # cell's .err states KPROF_HEADER (the tracer and the memory model), and OUT/CELL.cotenants.jsonl
 # records the box's GPU co-tenants just before the cell and just after it (gh-ocannl-1521).
 cell() {
-  local fixture=$1 treatment=$2 tag=$3 exe=${4:-bench_gpt} profile=${5:-} flags r st prec
+  local fixture=$1 treatment=$2 tag=$3 exe=${4:-bench_gpt} profile=${5:-} flags r st smi= prec
   flags=$(flags_of "$treatment") || { failed=1; return 1; }
   prec=$(precision_of "$treatment")
   # A traced cell re-times its isolated kernels as synchronized singles (gh-ocannl-1694): the
@@ -341,7 +341,6 @@ cell() {
   if [ -n "$smi" ]; then
     kill "$smi" 2>/dev/null
     wait "$smi" 2>/dev/null
-    smi=
   fi
   # ...and after the cell and its sampler have ended.
   [ -z "$profile" ] || cotenants "$name" closed
