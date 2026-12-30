@@ -46,12 +46,11 @@ let () =
   let ctx0 = Context.auto () in
   let backend = Context.backend_name ctx0 in
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend;
-  let capture_on = Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture" in
   let before = live_graph_execs ctx0 in
   let leg =
     Verdict.sub_leg
       (Verdict.leg ~when_:(Option.is_some before) ~on:backend ())
-      ~when_:(lazy (capture_on && not (Utils.debug_log_from_routines ())))
+      ~when_:(lazy (Ir.Cuda_like_config.graph_capture_enabled ()))
       ~aggregation:`Environment ~on:"graph capture off (gpu_graph_capture=false or routine logging)"
   in
   let counts =

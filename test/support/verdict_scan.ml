@@ -7560,6 +7560,7 @@ let leg_gate_allowed_paths =
       "Ir.Backend_intf.supports_f64";
       "Ir.Backend_intf.with_select_blend";
       "Ir.Cuda_like_config.cuda_fast_math";
+      "Ir.Cuda_like_config.graph_capture_enabled";
       "Ir.Cuda_like_config.hip_fast_math";
       "Ir.Cuda_mma.Fp8_m16n8k32";
       "Ir.Cuda_mma.Inline_ptx";

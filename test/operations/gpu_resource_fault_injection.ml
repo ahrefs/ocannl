@@ -468,11 +468,7 @@ let () =
 
   (* --- 4. CUDA and HIP leg: graph capture fault injection, merge-grow invalidation, teardown
      --- *)
-  let capture_on =
-    lazy
-      (Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-      && not (Utils.debug_log_from_routines ()))
-  in
+  let capture_on = lazy (Ir.Cuda_like_config.graph_capture_enabled ()) in
   let gpu_graph_leg =
     Verdict.sub_leg gpu_leg ~when_:capture_on ~aggregation:`Environment
       ~on:"graph capture off (gpu_graph_capture=false or routine logging)"
