@@ -1044,6 +1044,7 @@ sub parse_family {
         $valid_count++;
       }
     }
+    $parsed[-1]{path} = $item->{path};
   }
   return ($valid_count, \@parsed);
 }
@@ -1071,7 +1072,11 @@ sub group_sweeps {
       push @groups, [$report];
     }
   }
-  return map { @$_ == 1 ? $_->[0] : $merge_parts->($_) } @groups;
+  return map {
+    my $sweep = @$_ == 1 ? $_->[0] : $merge_parts->($_);
+    $sweep->{part_paths} = [map { $_->{path} } @$_];
+    $sweep;
+  } @groups;
 }
 
 # Judge the parts of one sweep as aggregate-skips.sh would have judged their
@@ -1160,6 +1165,43 @@ sub merge_bypass_parts {
 
 my @parsed_skips  = group_sweeps($parsed_skips_ref, \&merge_skip_parts);
 my @parsed_bypass = group_sweeps($parsed_bypass_ref, \&merge_bypass_parts);
+
+# The verdict of one sweep's skip parts, in the words of aggregate-skips.sh. Every
+# line starts with `joined `, so none reads as one part's own result.
+sub joined_skip_lines {
+  my ($sweep) = @_;
+  my @names = map { s{.*/}{}sr } @{$sweep->{part_paths}};
+  my @lines = ("joined skip reports: " . scalar(@names) . " ("
+      . sanitize_text(join(", ", @names)) . ")");
+  return (@lines, "joined result: NOT CHECKED -- the latest skip report is malformed")
+    if $sweep->{malformed};
+  for my $dim (
+    ["b", "result", "every known backend", "completed backend", "backends"],
+    ["e", "environment result", "every required sweep box", "completed box", "boxes"],
+  ) {
+    my ($d, $label, $every, $completed, $plural) = @$dim;
+    my $status = $sweep->{"${d}_status"} // "";
+    my $complete = $status eq "complete";
+    if (!$complete && $status ne "partial") {
+      push @lines, "joined $label: NOT AGGREGATED";
+      next;
+    }
+    my @claims = sort keys %{$sweep->{$complete ? "${d}_fail" : "${d}_pot"}};
+    my $n = @claims;
+    if ($complete) {
+      push @lines, $n
+        ? "joined $label: FAIL -- $n claim(s) skipped on $every"
+        : "joined $label: PASS -- no claim was skipped on $every";
+      push @lines, map { "joined FAIL: skipped on $every: $_" } @claims;
+    } else {
+      push @lines, $n
+        ? "joined $label: POTENTIAL -- $n claim(s) skipped on every $completed; absent $plural remain unknown"
+        : "joined $label: CLEAR across completed $plural -- absent $plural remain unknown";
+      push @lines, map { "joined POTENTIAL: skipped on every $completed: $_" } @claims;
+    }
+  }
+  return @lines;
+}
 
 # Compute trailing streaks for skip-coverage dimensions.
 my (%box_streak, %box_latest, %backend_streak, %backend_latest);
@@ -1304,6 +1346,10 @@ if ($n_valid == 0 && $n_warn == 0) {
 
 for my $w (@warnings) {
   write_line($w);
+}
+
+if (@parsed_skips) {
+  write_line($_) for joined_skip_lines($parsed_skips[-1]);
 }
 
 close(STDOUT) or die_input("cannot write report");

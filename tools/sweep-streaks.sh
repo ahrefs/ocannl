@@ -123,6 +123,23 @@
 # inconclusive reports neither advance nor reset a streak, and a run that did
 # not observe the item (e.g. `--only cc` or a partial sweep) does not alert.
 #
+# Joined verdict of the latest sweep (gh-ocannl-3207): when any skip report was
+# read, the report ends with the skip verdict of the latest group of parts, as
+# judged above, so a claim skipped everywhere shows the week it happens:
+#   joined skip reports: <n> (<file>, ...)
+#   joined result: ...               as `result:` of aggregate-skips.sh
+#   joined FAIL|POTENTIAL: ...       one line per claim
+#   joined environment result: ...   as its `environment result:`
+#   joined FAIL|POTENTIAL: ...
+# A sweep in one part gets the same lines over its one report. The box wording is
+# always `every required sweep box`: a summary does not say whether boxes were
+# exempted. These lines never change the exit status. The first line names the
+# reports joined, because the grouping can miss a part: a sweep of another commit,
+# or a malformed report, between two parts ends the group. Naming the parts with
+# `--skip-report` then judges them together. When the latest report is itself
+# malformed history, the one result is `joined result: NOT CHECKED -- ...`.
+# Not joined here: bypass rates, and which backends or boxes are missing.
+#
 # What it deliberately does not do: read raw `*.verdict-records`, sweep logs,
 # `history.tsv`, or `unit-state/`; open or update GitHub issues (the weekly
 # sweep skill files/updates one standing issue per streak for the CI-red
