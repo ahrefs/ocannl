@@ -5650,9 +5650,9 @@ takes for a package's version. When it refuses:
   fails on a red test or on any `[legality_crosscheck]` line, which fails no test by itself. A run by
   hand needs the job's `--no-buffer` too: dune otherwise drops the middle of the longest outputs
   (`...TRUNCATED BY DUNE...`), and a line there with it. The CI-red triage routine reads a scheduled
-  red, as for the nightly; it blocks no merge, since ship-pr's base verdict reads push runs only. Its
-  name is in `.github/ship-pr-advisory-checks`, as a new workflow without a `push` trigger needs: the
-  wave launch gate otherwise waits for a push run of it that never comes. The
+  red, as for the nightly; it blocks no merge, since ship-pr's base verdict reads push runs only. The
+  wave launch gate leaves out a workflow whose file declares no `push` and that has no push run
+  (lukstafi/ludics#2344), so a new one needs no line in `.github/ship-pr-advisory-checks`. The
   routine's backstop sweep does not list this workflow, so a lost fire waits for a reader. Whoever
   dispatches it reads the result. What a new line means: scheduling-and-autotune.md.
 - **Per-PR-only dispatch** (gh-ocannl-2708): to run only the per-PR jobs described above (pinned in

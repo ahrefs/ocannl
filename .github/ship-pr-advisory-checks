@@ -14,8 +14,9 @@
 # the `run` matrix (the boundary in SHIP_PR_ADVISORY_CHECKS's entry in pr-review.sh's usage text);
 # today only `notify-triage-routine` does, and it never runs on a pull request.
 # The third is a workflow, not a check: `legality-crosscheck` runs weekly and by dispatch, never on a
-# push (gh-ocannl-2962). Unlisted, the wave launch gate's single read waits for a push run of it that
-# never comes, on every tip a path-filtered workflow has no run at, and no task can start.
+# push (gh-ocannl-2962). It was listed because the wave launch gate waited for a push run of it that
+# never comes. Since lukstafi/ludics#2344 the gate leaves out a workflow whose file declares no
+# `push` and that has no push run, so a new one needs no line here.
 ^(claude|Claude Code|github pages docs)$
 ^Build \(macos-latest, .*\)$
 ^legality-crosscheck$
