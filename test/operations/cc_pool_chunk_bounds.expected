@@ -10,5 +10,28 @@ OpenMP: the chunks tile the extent inside the index type: true
 OpenMP: an extent past the 32-bit index type is refused: true
 OpenMP: a loop padded past the 32-bit index type is refused: true
 OpenMP: an extent past the compiler's integers is refused as that: true
+a serial loop: the header stops inside the index type: true
+a serial loop: an extent past the 32-bit index type is refused: true
+a serial loop: an extent past the compiler's integers is refused as that: true
+a forward scan: the header stops inside the index type: true
+a forward scan: an extent past the 32-bit index type is refused: true
+a forward scan: an extent past the compiler's integers is refused as that: true
+a backward scan: the header stops inside the index type: true
+a backward scan: an extent past the 32-bit index type is refused: true
+a backward scan: an extent past the compiler's integers is refused as that: true
+a backward scan ends one above the smallest index: true
+a backward scan down to the smallest index is refused: true
+sibling loops that share an index are counted one by one: true
+a loop padded past the 32-bit index type is refused when it stays serial: true
+body only: a loop padded past the 32-bit index type is refused when it stays serial: true
+body only: a loop padded past the 32-bit index type is refused on the pool: true
+body only: a pool extent past the compiler's integers is refused as that: true
+body only: a backward scan down to the smallest index is refused: true
+body only: the largest accepted serial loop ends: true
+vectorized elementwise: the main loop stops inside the index type: true
+vectorized elementwise: an extent within a step of the limit renders serially: true
+vectorized reduction: the main loop stops inside the index type: true
+vectorized reduction: an extent within a step of the limit renders serially: true
+a Vectorized loop's extent past the 32-bit index type is refused: true
 the uneven Grid loop ran on the pool: true
 every cell of the uneven extent is computed: true

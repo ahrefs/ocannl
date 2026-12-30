@@ -1109,7 +1109,11 @@ let () =
     Width_syntax.compile_proc ~name:"crf_unrolled" []
       (sealed (proc (loop ~axis:LL.Unrolled ~upto i write)))
   in
-  claim "an overflowing Unrolled loop cannot disappear at emission" (refused (render m));
+  claim "an overflowing Unrolled loop cannot disappear at emission"
+    (match render m () with
+    | _ -> false
+    | exception Ir.Schedule_outcome.Cause_at (_, Unsupported { feature; _ }) ->
+        String.equal feature "loop_index_extent");
   claim "a short Unrolled loop still renders" (not (refused (render 1)));
   let serialize axis body upto () =
     Ir.Serial_workgroup.serialize_workgroup_barriers
