@@ -221,8 +221,8 @@ prepush_rewrite() {
   if [ "${#pp_keep[@]}" -gt "$pp_max" ]; then
     pp_over="${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_max"
   elif [ ${#pp_keep[@]} -gt 0 ]; then
-    printf '%s\n' "${pp_keep[@]}" >"$pp_dir/cost" || die "cannot write the list in $pp_dir"
-    if ! pp_cost=$("${BASH:-bash}" tools/ci-shard.sh cost "$pp_dir/cost" 2>/dev/null </dev/null) ||
+    printf '%s\n' "${pp_keep[@]}" >"$pp_dir/list" || die "cannot write the list in $pp_dir"
+    if ! pp_cost=$("${BASH:-bash}" tools/ci-shard.sh cost "$pp_dir/list" 2>/dev/null </dev/null) ||
        ! [[ $pp_cost =~ ^[0-9]+$ ]]; then
       die "prepush: tools/ci-shard.sh did not read the list's recorded cost; nothing run"
     fi
@@ -238,7 +238,6 @@ prepush_rewrite() {
     echo "test-run: prepush: no runtest- alias to run; nothing run" >&2
     exit 0
   fi
-  printf '%s\n' "${pp_keep[@]}" >"$pp_dir/list" || die "cannot write the list in $pp_dir"
   # The aggregate owns membership. Resolve its relative alias deps in the
   # same directory as Dune does, then intersect with affected's kept operands
   # and exact alias words before Dune's own `--`.

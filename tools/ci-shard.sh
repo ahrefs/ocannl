@@ -169,12 +169,11 @@ DEFAULT_WEIGHT=1
 # sweep_remote and sweep_harness to the shard with the dominant driver cost.
 # Apportion that 494s across those two aliases in their previous 104:78
 # CPU ratio. Leave the other unresolved program names at the default.
-# autotune_final_identity read 374 there. Its largest kernel has since shrunk (gh-ocannl-3194):
-# 75 is that reading scaled by the test's CPU on rog-nv-linux, 104 s before and 20 s after.
 WEIGHTS='
 virtual_inliner_oracle 660
 cc_compile_interrupt 529
 @rest 486
+autotune_final_identity 374
 slot_kind_live 350
 autotune_composite_playoff 300
 autotune_pin_dir 294
@@ -211,7 +210,6 @@ capture_pass_side_effects 80
 coalesce_numerics 80
 autotune_beam_finals 77
 online_softmax_fast_math 76
-autotune_final_identity 75
 fold_llc_types 74
 scheme_payoff 74
 autotune_device_memory 73
@@ -684,6 +682,7 @@ autotune_staffed_singles 312
 autotune_pin_dir 300
 sweep_remote 269
 op_table_compile 242
+autotune_final_identity 200
 env_var_deps 192
 padded_conv_cache 192
 schedule_coalesce 181
@@ -708,7 +707,6 @@ stored_template_elision 96
 integer_scope_collapse 94
 autotune_device_memory 90
 autotune_fission_sketch_scripted 90
-autotune_final_identity 90
 gebp_padded_parity 84
 capture_pass_side_effects 82
 coalesce_numerics 81

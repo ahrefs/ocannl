@@ -384,10 +384,9 @@ matches_any_glob() {
 TRACED_COMPILE_GLOBS=('tensor/*.mli' 'arrayjit/*.mli' 'context/*.mli')
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
-# The harness tier's members run this many at once (tools/test-harnesses.sh --jobs). They mostly
-# wait on fixtures: the 23 members a sweep-tooling change reaches took 548 s four at once and 400 s
-# eight at once on rog-nv-linux, on 3.2 cores of the 4 the slot this runs in is sized for
-# (gh-ocannl-3194).
+# The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): twice the
+# width of the `-j 4` build the slot this runs in is sized for, since a member mostly waits on its
+# fixtures (gh-ocannl-3194).
 SHELL_JOBS=8
 # The tests tier's build width: the same `-j 4`.
 TEST_JOBS=4
