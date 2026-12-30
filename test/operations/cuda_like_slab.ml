@@ -970,44 +970,93 @@ module Graph_capture = struct
              [ "destroy stream 10"; "after stream 10" ]
         && destroyed_once destroyed);
 
-    case "exit of two devices" (fun () ->
+    p_all ~min:7 "so with an exec that no cache holds, wherever its own destruction fails"
+      [
+        (true, None, [ 1; 2; 3 ]);
+        (true, Some "destroy exec 2", [ 1; 3 ]);
+        (true, Some "destroy exec 3", [ 1; 2 ]);
+        (false, None, [ 1; 2 ]);
+        (false, Some "current 1", [ 1 ]);
+        (false, Some "destroy exec 1", [ 2 ]);
+        (false, Some "destroy exec 2", [ 1 ]);
+      ]
+      ~f:(fun (with_cached, failing, destroyed) ->
         let open Setup () in
-        let second = Device.make_device (Driver.dev 2) 20 ~ordinal:1 in
-        let on_first = captured "first" and on_second = captured ~device:second "second" in
-        ignore (run on_first);
-        ignore (run on_second);
-        Gc_witness.settle ();
-        let exit_all ?at ~timeout () =
-          let outcomes = ref [] in
-          let stepped =
-            step ?at (fun () ->
-                Utils.with_stated_config
-                  [ ("exit_stream_teardown_timeout", timeout) ]
-                  (fun () ->
-                    outcomes := Utils.bounded_exit_teardown [ teardown device; teardown second ]))
+        if with_cached then ignore (run (captured "cached"));
+        let interrupt name =
+          let at name =
+            if String.is_prefix name ~prefix:"destroy graph" then raise Stdlib.Sys.Break
           in
-          (snd stepped, !outcomes)
+          raises (run (captured name) ~at) Stdlib.Sys.Break
         in
-        let off, disabled = exit_all ~timeout:"0" () in
-        p "a teardown that is turned off touches no device"
-          (events_are (Ok (), off) []
-          && match disabled with [ Utils.Disabled; Utils.Disabled ] -> true | _ -> false);
-        Driver.busy_streams := [ 10 ];
-        let busy, still = exit_all ~timeout:"0.02" () in
-        p "a busy device keeps its graphs and its stream, and the idle one is torn down"
-          ((match still with [ Utils.Still_busy; Utils.Torn_down ] -> true | _ -> false)
-          && destroyed_once [ 2 ]
-          && List.mem busy "destroy stream 20" ~equal:String.equal
-          && not (List.mem busy "destroy stream 10" ~equal:String.equal));
-        Driver.busy_streams := [];
-        let last, failed = exit_all ~timeout:"5" ~at:(raise_at "destroy stream 10" foreign) () in
-        p "a stream whose destruction fails keeps what the backend releases after it"
-          ((match failed with
-             | [ Utils.Failed exn; Utils.Torn_down ] -> phys_equal exn foreign
-             | _ -> false)
-          && destroyed_once [ 1; 2 ]
-          && (not (List.mem last "after stream 10" ~equal:String.equal))
-          && List.mem last "after stream 20" ~equal:String.equal))
+        let interrupted = interrupt "one" && interrupt "another" in
+        let gone =
+          tear_down device
+            ~at:(Option.value_map failing ~default:ignore ~f:(fun name -> raise_at name foreign))
+        in
+        interrupted
+        && (if Option.is_none failing then ok gone else raises gone foreign)
+        && List.equal String.equal
+             (List.drop (snd gone) (List.length (snd gone) - 2))
+             [ "destroy stream 10"; "after stream 10" ]
+        && destroyed_once destroyed);
+
+    (* Each on devices of its own: a process tears its devices down once. Device 1 has exec 1 and
+       stream 10, device 2 exec 2 and stream 20. *)
+    let exit_two ?at ?(busy = []) ~timeout f =
+      let open Setup () in
+      let second = Device.make_device (Driver.dev 2) 20 ~ordinal:1 in
+      ignore (run (captured "first"));
+      ignore (run (captured ~device:second "second"));
+      Gc_witness.settle ();
+      Driver.busy_streams := busy;
+      let outcomes = ref [] in
+      let _, events =
+        step ?at (fun () ->
+            Utils.with_stated_config
+              [ ("exit_stream_teardown_timeout", timeout) ]
+              (fun () ->
+                outcomes := Utils.bounded_exit_teardown [ teardown device; teardown second ]))
+      in
+      let times name = List.count events ~f:(String.equal name) in
+      (* How often each of the device's exec, its stream and what follows the stream was reached. *)
+      let reached n =
+        ( times (Printf.sprintf "destroy exec %d" n),
+          times (Printf.sprintf "destroy stream %d0" n),
+          times (Printf.sprintf "after stream %d0" n) )
+      in
+      f ~events ~outcomes:!outcomes ~first:(reached 1) ~second:(reached 2)
+        ~intact:(List.is_empty !Driver.destroyed_streams && destroyed_once [])
+    in
+    case "exit of two devices" (fun () ->
+        exit_two ~timeout:"0" (fun ~events ~outcomes ~first:_ ~second:_ ~intact ->
+            p "a teardown that is turned off touches no device"
+              (List.is_empty events && intact
+              && match outcomes with [ Utils.Disabled; Utils.Disabled ] -> true | _ -> false));
+        exit_two ~timeout:"5" (fun ~events:_ ~outcomes ~first ~second ~intact:_ ->
+            p "each idle device has its exec, its stream and what follows it released once"
+              (match (outcomes, first, second) with
+              | [ Utils.Torn_down; Utils.Torn_down ], (1, 1, 1), (1, 1, 1) -> true
+              | _ -> false));
+        exit_two ~timeout:"0.02" ~busy:[ 10 ] (fun ~events:_ ~outcomes ~first ~second ~intact:_ ->
+            p "a busy device keeps its graphs and its stream, and the idle one is torn down"
+              (match (outcomes, first, second) with
+              | [ Utils.Still_busy; Utils.Torn_down ], (0, 0, 0), (1, 1, 1) -> true
+              | _ -> false)));
+    let failed_exit failing expected =
+      exit_two ~timeout:"5" ~at:(raise_at failing refused)
+        (fun ~events:_ ~outcomes ~first ~second ~intact:_ ->
+          match (outcomes, second) with
+          | [ Utils.Failed exn; Utils.Torn_down ], (1, 1, 1) ->
+              phys_equal exn refused && Poly.equal first expected
+          | _ -> false)
+    in
+    p_all ~min:2 "a device that cannot be polled keeps everything, and the other is torn down"
+      [ "current 1"; "ready? 10" ] ~f:(fun failing -> failed_exit failing (0, 0, 0));
+    p "a stream whose destruction fails keeps what the backend releases after it"
+      (failed_exit "destroy stream 10" (1, 1, 0));
+    p "a failure of that release comes after the stream is gone, and spares the other device"
+      (failed_exit "after stream 10" (1, 1, 1))
 
   let run_all () =
     (* Routine logging turns the capture off too, and the environment may ask for it. Not restored:

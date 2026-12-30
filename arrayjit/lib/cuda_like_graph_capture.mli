@@ -25,8 +25,12 @@ type policy = {
 type counts = {
   live : int;  (** Execs in the caches, those awaiting another attempt at destruction included. *)
   created : int;
-  destroyed : int;  (** Not counting those that only the exit teardown or a finalizer destroyed. *)
-  launch_drops : int;  (** Graph launches refused device memory, whose exec was dropped. *)
+  destroyed : int;
+      (** Execs destroyed out of a cache: evicted, dropped, or by the teardown of the cache, at exit
+          too. Not those that were in none, which the exit teardown or a finalizer destroys. *)
+  launch_drops : int;
+      (** Graph launches refused device memory. Counted before [before_drop], so also where that or
+          the destruction after it fails. *)
 }
 
 module Make

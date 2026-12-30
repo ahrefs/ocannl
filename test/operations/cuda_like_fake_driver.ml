@@ -5,11 +5,12 @@
     It allocates nothing: a pointer, a graph and an exec are each an identity with the bindings'
     freed flag. Each driver call is handed to [on_call], which can record it, use the shared code
     from inside it, or raise in the driver's place. The flags follow the bindings: set before the
-    call, and cleared when the driver refuses a free, but not when it refuses to destroy a graph or
-    an exec. A refused call changes no other state.
+    call, and cleared when the driver refuses a free, but not when it refuses to destroy a graph, an
+    exec or a stream. A refused call changes no other state.
 
     It models what graph capture must respect: a stream is capturing from the begin to the end that
-    succeeds, and a launched exec is pending until its stream is synchronized or found ready.
+    succeeds, a launched exec is pending until its stream is synchronized or found ready, and any
+    use of a destroyed stream but another destruction raises, as in CUDA's binding.
     {!Make.violations} lists the uses the driver would fault on. What it does not model is the
     driver: timing, streams that run behind the host, and memory contents. *)
 
@@ -51,9 +52,17 @@ module Make () = struct
   let busy_streams : int list ref = ref []
   let pending : (int * int) list ref = ref []
   let destroyed_execs : int list ref = ref []
+  let destroyed_streams : int list ref = ref []
   let violations : string list ref = ref []
   let is_capturing stream = List.mem !capturing stream ~equal:Int.equal
   let violate what = violations := what :: !violations
+
+  (* A violation too, because the exit teardown swallows what a poll raises. *)
+  let use_stream func stream =
+    if List.mem !destroyed_streams stream ~equal:Int.equal then (
+      violate (func ^ " on a destroyed stream");
+      raise (Use_after_free func))
+
   let settle stream = pending := List.filter !pending ~f:(fun (_, s) -> s <> stream)
 
   module Driver = struct
@@ -89,20 +98,26 @@ module Make () = struct
       type t = int
 
       let memset_d8 ?(offset = 0) (ptr : Deviceptr.t) _byte ~length stream =
+        use_stream "Stream.memset_d8" stream;
         call (Memset { stream; ptr = ptr.id; offset; length })
 
       let synchronize stream =
+        use_stream "Stream.synchronize" stream;
         if is_capturing stream then violate "synchronized a capturing stream";
         call (Synchronize stream);
         settle stream
 
       let is_ready stream =
+        use_stream "Stream.is_ready" stream;
         call (Query_stream stream);
         let ready = not (List.mem !busy_streams stream ~equal:Int.equal) in
         if ready then settle stream;
         ready
 
-      let destroy stream = call (Destroy_stream stream)
+      let destroy stream =
+        if not (List.mem !destroyed_streams stream ~equal:Int.equal) then (
+          destroyed_streams := stream :: !destroyed_streams;
+          call (Destroy_stream stream))
     end
 
     module Graph = struct
@@ -117,6 +132,7 @@ module Make () = struct
       let execs : exec list ref = ref []
 
       let begin_capture ?(mode = GLOBAL) stream =
+        use_stream "Graph.begin_capture" stream;
         if is_capturing stream then violate "began a capture inside another";
         call
           (Begin_capture
@@ -127,6 +143,7 @@ module Make () = struct
         capturing := stream :: !capturing
 
       let end_capture stream =
+        use_stream "Graph.end_capture" stream;
         call (End_capture stream);
         if not (is_capturing stream) then
           raise (Driver_error { status = Invalid_value; message = "fake_end_capture" });
@@ -143,6 +160,7 @@ module Make () = struct
 
       let launch exec stream =
         if exec.exec_destroyed then raise (Use_after_free "Graph.launch");
+        use_stream "Graph.launch" stream;
         if is_capturing stream then violate "launched a graph on a capturing stream";
         call (Launch_graph { exec = exec.exec; stream });
         pending := (exec.exec, stream) :: !pending

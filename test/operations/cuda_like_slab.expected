@@ -57,8 +57,12 @@ replacing the merge slab first destroys the graphs that read it, on its device o
 the exit teardown destroys the cached execs, then the others, then the stream: true
 an exec whose routine was collected is destroyed at exit all the same: true
 whatever fails among the execs, the others are attempted and the stream destroyed: true
+so with an exec that no cache holds, wherever its own destruction fails: true
 a teardown that is turned off touches no device: true
+each idle device has its exec, its stream and what follows it released once: true
 a busy device keeps its graphs and its stream, and the idle one is torn down: true
+a device that cannot be polled keeps everything, and the other is torn down: true
 a stream whose destruction fails keeps what the backend releases after it: true
+a failure of that release comes after the stream is gone, and spares the other device: true
 no case made the driver do what it would fault on: true
 no segment ran while the driver and the policy disagreed about recording: true
