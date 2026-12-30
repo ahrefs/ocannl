@@ -37,6 +37,19 @@ if [ "$stage" = probe ]; then
   [ "$SWEEP_TEST_REMOTE_CASE" != clockless ] || : >"$fixture_home/probe-epoch"
 fi
 printf '%s\t%s\t%s\n' "$host" "$stage" "$(date +%s)" >>"$SWEEP_TEST_REMOTE_ROOT/transport"
+# A connection lost while the box's switch check runs on over there.
+case $SWEEP_TEST_REMOTE_CASE:$1 in
+  switch-lost:*tools/switch-floors.pl*)
+    SWEEP_TEST_REMOTE_CASE=switch-held "$0" "$host" "$1" </dev/null &
+    waited=0
+    until grep -q 'tools/switch-floors.pl' "$SWEEP_TEST_REMOTE_ROOT/commands" 2>/dev/null; do
+      sleep 0.05
+      waited=$((waited + 1))
+      [ "$waited" -lt "$SWEEP_TEST_WAIT_TICKS" ] || exit 97
+    done
+    exit 255
+    ;;
+esac
 case $SWEEP_TEST_REMOTE_CASE:$stage in
   replaced:window|unavailable:window) exit 255 ;;
   replaced:identity)
@@ -173,7 +186,11 @@ fi
 lock=\$(pwd).lock
 # A fresh open must be refused: the real far-side lock remains held during
 # clean, suite, serial rerun and completion, rather than only during prep.
-perl -e 'use Fcntl ":flock"; open(my \$h, ">>", \$ARGV[0]) or exit 96; exit(flock(\$h, LOCK_EX | LOCK_NB) ? 96 : 0)' "\$lock" || exit 96
+# The switch check alone takes no lock: it must never hold one against the suite.
+case \$* in
+  *tools/switch-floors.pl*) ;;
+  *) perl -e 'use Fcntl ":flock"; open(my \$h, ">>", \$ARGV[0]) or exit 96; exit(flock(\$h, LOCK_EX | LOCK_NB) ? 96 : 0)' "\$lock" || exit 96 ;;
+esac
 # Keep this unquoted heredoc body within the shell scanner's supported contract.
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "\$SWEEP_TEST_REMOTE_HOST" "\${OCANNL_BACKEND:--}" "\$(pwd)" "\$(git rev-parse HEAD)" "\$PATH" "\$*" >>"\$SWEEP_TEST_REMOTE_ROOT/commands"
 [ -z "\$(git status --porcelain)" ] || exit 95
@@ -334,7 +351,7 @@ awk -F '\t' '$1 == "elite-nv-wsl" && $6 == "exec -- dune runtest -j 2 test/opera
   "$(sed -n 's/^run:  *//p' <<<"$elite_unit")")" = 'incremental-pass:1:dxg:discrete/sm_86' ]
 # The switch check on the far side (gh-ocannl-3208), in the weekly sweep's own mode: minix's switch
 # is behind, so neither of its units starts dune and the second is not dialled at all; rog's is at
-# the pin, and its unit runs. The fixture opam holds the check to the worktree lock, as every leg.
+# the pin, and its unit runs.
 commit_switch_check
 remote_reset
 plant_switch "$remote_root/minix-amd-linux/switch" behind
@@ -358,6 +375,12 @@ grep -q '^  rog-nv/cuda: pass ' <<<"$switch_behind"
 [ "$(awk -F '\t' '$1 == "rog-nv-linux" {print $6; exit}' "$remote_root/commands")" = \
   'exec -- perl tools/switch-floors.pl .' ]
 [ "$(awk -F '\t' '$1 == "minix-amd-linux" && $2 == "probe" {n++} END {print n+0}' "$remote_root/transport")" -eq 1 ]
+# The connection drops while the check hangs over there: the suite still gets the worktree, and runs.
+remote_reset
+switch_unasked=$(SWEEP_TEST_REMOTE_CASE=switch-lost SWEEP_TEST_SWITCH_CHECK=hang SWEEP_TEST_SWITCH_CAP=30 \
+  remote_sweep --force --only rog-nv:cuda)
+grep -q '^  rog-nv: switch check: could not run (exit 255), units run unchecked -- ' <<<"$switch_unasked"
+grep -q '^  rog-nv/cuda: pass ' <<<"$switch_unasked"
 drop_switch_check
 # The reading's own bridge refusal is not the unit's: read before the window opens, it leaves the
 # count at zero and buys an ordinary red no serial rerun.

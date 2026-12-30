@@ -7381,7 +7381,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   unit of the lane from there on, with no dune started, no fingerprint and the comparison cursor left
   alone; the other lanes go on. Its remedy is in *A switch that lags the tree's version floors*. A check
   that could not run (`could not run (exit N)`, `not at <sha>`, `compared nothing`) is said, and the
-  units run unchecked. It is bounded at 120 s (`OCANNL_TOOL_SWEEP_SWITCH_CAP`), and logged to
+  units run unchecked. It is bounded at 120 s (`OCANNL_TOOL_SWEEP_SWITCH_CAP`) and takes no worktree
+  lock, so a checker left behind by a lost connection cannot refuse the suite. It is logged to
   `logs/<stamp>-<box>-switch-check.log`, where the notes on packages ahead of their pin are.
 - **Each lane whose box has a measurement profile (`check-box.sh --profile <box>`; elite has none) runs
   `benchmarks/check-box.sh --box-only` once** (gh-ocannl-1062), after its first

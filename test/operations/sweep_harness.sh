@@ -4241,6 +4241,16 @@ for switch_case in 127:127: 1:1: hang:142:1; do
   grep -q "^  m4-max: switch check: could not run (exit $switch_rc), units run unchecked -- " <<<"$switch_unasked"
   grep -q '^  m4-max/cc: incremental-pass ' <<<"$switch_unasked"
 done
+# A bound that would lift itself, or that the shell reads as octal, is refused at the start.
+for switch_cap in 00 08; do
+  set +e
+  switch_unasked=$(SWEEP_TEST_SWITCH_CAP=$switch_cap run_sweep 2>&1)
+  switch_rc=$?
+  set -e
+  [ "$switch_rc" -eq 2 ]
+  grep -qx "sweep: OCANNL_TOOL_SWEEP_SWITCH_CAP must be a positive number of seconds, not '$switch_cap'" \
+    <<<"$switch_unasked"
+done
 rm "$tmp/switch-at/.opam-switch/switch-state"
 switch_unread=$(SWEEP_TEST_SWITCH=$tmp/switch-at run_sweep)
 grep -q '^  m4-max: switch check: compared nothing, units run unchecked: no opam switch with a readable switch-state is active' \

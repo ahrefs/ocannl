@@ -2825,11 +2825,12 @@ say_token_warning() { # log label
 # is the BOX's failure, and no unit of the lane starts dune (refuse_unit).
 # Only the script's exit 1 with a package named is that verdict. Anything else (no opam, no perl, a
 # timeout, a lost connection, a ref without the script, no switch it can read) is said, and the units
-# run as they would without the check.
+# run as they would without the check. So it takes no worktree lock, which it needs for nothing it
+# reads: a checker that outlives its lost connection would hold it against the suite.
 LANE_SWITCH_CHECKED=0
 LANE_SWITCH_BEHIND= # the check's log, once it found the switch behind
 switch_check() { # machine host wt path_prefix -- 1 where the switch is behind
-  local machine=$1 host=$2 wt=$3 path_prefix=$4 log rc line behind unread
+  local machine=$1 host=$2 wt=$3 path_prefix=$4 log cmd rc line behind unread
   [ "$LANE_SWITCH_CHECKED" = 0 ] || return 0
   LANE_SWITCH_CHECKED=1
   if ! git -C "$MAIN" cat-file -e "$full_sha:tools/switch-floors.pl" 2>/dev/null; then
@@ -2837,8 +2838,16 @@ switch_check() { # machine host wt path_prefix -- 1 where the switch is behind
     return 0
   fi
   log=$LOGS/$stamp-$machine-switch-check.log
-  CAP=$SWITCH_CAP run_on_unit_host "$host" "$wt" \
-    "cd \"$wt\" || exit 127; opam exec -- perl tools/switch-floors.pl ." "$log" "$path_prefix" switch-check
+  cmd="cd \"$wt\" || exit 127; opam exec -- perl tools/switch-floors.pl ."
+  if [ -n "$host" ]; then
+    run_capped "$(( SWITCH_CAP + 60 ))" ssh -o BatchMode=yes -o ConnectTimeout=8 \
+      -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+      "$host" "$(remote_leg "$LEG_TOKEN" \
+        "$(remote_capped "$SWITCH_CAP" "$path_prefix $cmd" "$(sleep_guard_why "$host" switch-check)")")" \
+      >"$log" 2>&1
+  else
+    run_capped "$SWITCH_CAP" /bin/sh -c "$cmd" >"$log" 2>&1
+  fi
   rc=$?
   say_unguarded "$log" "$machine: switch check"
   # Every line that refuses, and none of the notes, says what `this tree needs`.
