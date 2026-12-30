@@ -19669,6 +19669,24 @@
   arrayjit.utils
   neural_nets_lib.context))
 
+(test
+ (name stage_thread_slice)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules stage_thread_slice)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.ir
+  neural_nets_lib.context)
+ (preprocess
+  (pps ppx_ocannl)))
+
 ; gh-ocannl-2193: test stanzas stay in order of test name below this file's marker comment, and
 ; every aggregate alias lists its members in order, so two branches that each add a test meet only
 ; when the names are neighbours instead of both appending at the end of the file.
