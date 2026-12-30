@@ -123,8 +123,7 @@ val rejection_to_string : rejection -> string
 (** The code's tag, ["<code>:<kebab-case-reason>"] as for {!provenance}. *)
 
 val sexp_of_rejection : rejection -> Sexp.t
-(** The atom {!rejection_to_string} spells, so a dumped placement shows the same tag as a message.
-*)
+(** The atom {!rejection_to_string} spells. *)
 
 (** Why a memory mode was requested or decided (gh-ocannl-609).
 
@@ -164,7 +163,8 @@ type provenance =
           commitment point, not a re-assertion: a node read here but written only under a
           virtualized setter is decided right now. *)
   | Rejected of rejection
-      (** The virtualizer refused to inline the node, which is therefore [Never_virtual]. *)
+      (** The virtualizer refused to inline the node, which is therefore [Never_virtual]. Its
+          s-expression is that of a {!Site} carrying the code's tag. *)
   | Site of string
       (** A decision no other code reads back, explained by its own tag. Keeping these out of the
           constructor list is what stops this type from growing a case per backend query site. *)

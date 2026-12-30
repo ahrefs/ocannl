@@ -2074,6 +2074,15 @@ let () =
     (not
        (List.contains_dup ~compare:String.compare
           (List.map Ir.Tnode.all_of_rejection ~f:Ir.Tnode.rejection_to_string)));
+  (* The price memo's key holds this s-expression; it is spelled as before the codes were typed. *)
+  p_all "a rejection serializes as a Site of its tag, on its own and refined"
+    Ir.Tnode.all_of_rejection ~f:(fun code ->
+      let site = "(Site " ^ Ir.Tnode.rejection_to_string code ^ ")" in
+      let spelled p = Sexp.to_string (Ir.Tnode.sexp_of_provenance p) in
+      String.equal (spelled (Rejected code)) site
+      && String.equal
+           (spelled (Refined (Refined (Visit_cap, Rejected code), Rejected code)))
+           ("(Refined(Refined Visit_cap" ^ site ^ ")" ^ site ^ ")"));
   Stdio.printf "%!"
 
 (* Ask the capture check directly through placement: executing this many repetitions is unnecessary,

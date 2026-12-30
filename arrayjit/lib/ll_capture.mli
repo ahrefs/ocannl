@@ -19,10 +19,10 @@ module For_low_level : sig
     Tnode.Placements.open_ -> written_here:bool -> Tnode.t -> string
 
   val inherited_uninlinable_rejection : Tnode.t -> code:Tnode.rejection -> string
-  val declared_uninlinable_rejection : Tnode.t -> code:Tnode.rejection -> string
+  val declared_uninlinable_rejection : Tnode.t -> code:Tnode.instantiation_rejection -> string
 
   val virtual_unstorable_rejection :
-    Tnode.t -> decided_by:Tnode.provenance -> code:Tnode.rejection -> string
+    Tnode.t -> decided_by:Tnode.provenance -> code:Tnode.capture_rejection -> string
 
   val cyclic_virtual_replay_rejection : Tnode.t -> placement:string -> string
   val shared_loop_mid_write_rejection : Tnode.t -> placement:string -> string

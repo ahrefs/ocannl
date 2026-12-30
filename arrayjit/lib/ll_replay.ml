@@ -1227,7 +1227,7 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
       else if Tn.Placements.known_virtual optim_ctx.placements tn then
         (* Declared virtual: no materialization to decline to either ([Never_virtual] over [Virtual]
            is the placement table's "already virtual" collision). *)
-        raise (Utils.User_error (declared_uninlinable_rejection tn ~code:(At_instantiation i)))
+        raise (Utils.User_error (declared_uninlinable_rejection tn ~code:i))
       else (None, place optim_ctx tn Never_virtual (Rejected (At_instantiation i)))
 
 (* Unspecialized [Local] scratch-buffer dependency walk, matching [Context.observability]
@@ -1416,9 +1416,7 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
   in
   (match List.sort incompatible_virtuals ~compare:(fun (a, _) (b, _) -> Tn.compare a b) with
   | (tn, decided_by) :: _ ->
-      raise
-        (Utils.User_error
-           (virtual_unstorable_rejection tn ~decided_by ~code:(At_capture Declare_local)))
+      raise (Utils.User_error (virtual_unstorable_rejection tn ~decided_by ~code:Declare_local))
   | [] -> ());
   (readers, { optim_ctx with placements = planned_plc })
 

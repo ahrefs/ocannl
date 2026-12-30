@@ -2,9 +2,12 @@ a library literal mints its tag, applied to a constructor or not: true
 a citation of a minted tag or number passes: true
 a citation of an unminted tag is refused, naming its file and text: true
 a spelled number no tag has is refused: true
+the exception's name beside the number of a tag that is no rejection code is refused: true
 a comment mints nothing: a retired tag there is refused: true
 a test mints nothing: a retired tag it constructs is refused: true
 text that is no citation passes: true
+a test's own tag may be cited while a test constructs it: true
+and is refused once the tests only mention it: true
 a library source may not mint a test's tag: true
 Site applied to a literal that is no tag is refused: true
 a number minted under two tags is refused: true

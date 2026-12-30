@@ -37,7 +37,9 @@ let () =
         |> List.map ~f:(fun (file : Inventory.file) ->
             (file.path, In_channel.read_all file.on_disk))
         |> List.filter ~f:(fun (_, content) -> not (String.mem content '\000'))
-        |> Scan.check ~pinned:(List.map pinned ~f:fst)
+        |> Scan.check
+             ~rejections:(List.map Ir.Tnode.all_of_rejection ~f:Ir.Tnode.rejection_to_string)
+             ~pinned:(List.map pinned ~f:fst)
       in
       List.iter refused ~f:Verdict.fail;
       List.iter records ~f:(fun (prefix, _) ->

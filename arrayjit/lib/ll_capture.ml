@@ -85,26 +85,28 @@ let inherited_uninlinable_rejection (tn : Tn.t) ~(code : Tn.rejection) : string 
 
 (* gh-ocannl-1897: the same refusal for a node DECLARED virtual, which has no materialization to
    decline to either -- before, it surfaced as the placement table's "already virtual" collision. *)
-let declared_uninlinable_rejection (tn : Tn.t) ~(code : Tn.rejection) : string =
+let declared_uninlinable_rejection (tn : Tn.t) ~(code : Tn.instantiation_rejection) : string =
   Stdlib.Format.asprintf
     "%a is declared virtual, but its computation could not be inlined at a read site of this \
      routine (rejection %s: %s), and a node declared virtual has no buffer to read instead. \
      Initialize every cell the routine reads (e.g. with an =: assignment covering the node). Or \
      request a stored result. %s"
-    Tn.Debug_name.pp (Tn.debug_name tn) (Tn.rejection_to_string code) uninlinable_causes
-    materialize_remedy
+    Tn.Debug_name.pp (Tn.debug_name tn)
+    (Tn.rejection_to_string (At_instantiation code))
+    uninlinable_causes materialize_remedy
 
 (* Storage refuses before any read site is considered. A virtual decision may be declared intent or
    an earlier routine's commitment; retain its provenance and give only the materialization remedy,
    since initializing cells cannot repair a store-time legality refusal (gh-ocannl-2048). *)
-let virtual_unstorable_rejection (tn : Tn.t) ~(decided_by : Tn.provenance) ~(code : Tn.rejection) :
-    string =
+let virtual_unstorable_rejection (tn : Tn.t) ~(decided_by : Tn.provenance)
+    ~(code : Tn.capture_rejection) : string =
   Stdlib.Format.asprintf
     "%a is virtual in this compilation lineage (decision %s), but its computation could not be \
      stored for inlining (rejection %s: store-time inlining check failed). %s"
     Tn.Debug_name.pp (Tn.debug_name tn)
     (Tn.provenance_to_string decided_by)
-    (Tn.rejection_to_string code) materialize_remedy
+    (Tn.rejection_to_string (At_capture code))
+    materialize_remedy
 
 let virtual_replay_remedy (tn : Tn.t) ~(placement : string) : string =
   Stdlib.Format.asprintf "%a is virtual (%s) and has no buffer. %s" Tn.Debug_name.pp
@@ -672,8 +674,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
   with Non_virtual i -> (
     match Tn.Placements.get optim_ctx.placements top_tn with
     | Some (Virtual, decided_by) ->
-        raise
-          (Utils.User_error (virtual_unstorable_rejection top_tn ~decided_by ~code:(At_capture i)))
+        raise (Utils.User_error (virtual_unstorable_rejection top_tn ~decided_by ~code:i))
     | _ -> place optim_ctx top_tn Never_virtual (Rejected (At_capture i)))
 
 module For_low_level = struct

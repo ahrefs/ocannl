@@ -143,6 +143,18 @@ type provenance =
   | Refined of provenance * provenance
 [@@deriving sexp_of, equal]
 
+(* A rejection keeps the spelling it had as a [Site]: the price memo's key and dumped placements
+   hold this s-expression. *)
+let sexp_of_provenance p =
+  let rec respelled = function
+    | Rejected code -> Site (rejection_to_string code)
+    | Refined (prior, refinement) -> Refined (respelled prior, respelled refinement)
+    | ( Visit_cap | Inline_reduction_cap | Inline_fanin_cap | Observed_reader_reads_local
+      | Read_before_write | Scope_local | Surviving_read | Site _ ) as p ->
+        p
+  in
+  sexp_of_provenance (respelled p)
+
 let rec provenance_to_string = function
   | Visit_cap -> "1:visit-cap"
   | Inline_reduction_cap -> "39:inline-reduction-cap"

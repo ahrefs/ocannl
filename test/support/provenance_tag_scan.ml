@@ -12,20 +12,22 @@
     - A CITATION is a tag anywhere in any file's text, not continuing a word, a path, a version or
       another number; or [Non_virtual] or [provenance], whitespace (a line break included), optional
       Markdown emphasis or backquotes, and a number.
+    - A test's OWN tag has a reason starting with [test-], and exists while some test applies [Site]
+      to it. It is outside the library's numbers.
 
     {1 What is refused}
 
-    - A citation of a tag, or of a number, no source mints: retired, or a typo. No syntax is
-      exempted, so the shape is reserved for tags in every file. A tag whose reason starts with
-      [test-] is a test's own and cites nothing; no library source may mint one.
+    - A citation of a tag that does not exist: retired, or a typo. No syntax is exempted, so the
+      shape is reserved for tags in every file. [provenance N] cites any library tag's number,
+      [Non_virtual N] a rejection code's.
+    - A library source minting a [test-] tag.
     - A number minted under two tags, unless pinned, and a pin that no longer holds.
     - A library [Site] applied to a string literal that is not a tag.
 
     {1 What is not read}
 
-    Which decision a tag records, and where: two sites may mint one tag, and [Non_virtual] beside
-    the number of a tag that is no rejection code passes. A tag computed at run time, and a bare
-    numeral in prose ("refused as 148 first"). *)
+    Which decision a tag records, and where: two sites may mint one tag. A tag computed at run time,
+    and a bare numeral in prose ("refused as 148 first"). *)
 
 open Base
 open Ppxlib
@@ -87,10 +89,9 @@ let spelled_numbers ~word text =
       then Int.of_string_opt (String.sub text ~pos:digits ~len:(stop - digits))
       else None)
 
-(** The tags the library source [content] mints, and the literals it applies [Site] to that are no
-    tag. *)
-let minted content =
-  let tags = ref [] and malformed = ref [] in
+(** The tags among the string literals of [content], and the literals it applies [Site] to. *)
+let literals content =
+  let tags = ref [] and sites = ref [] in
   let walk =
     object
       inherit Ast_traverse.iter as super
@@ -101,28 +102,31 @@ let minted content =
             tags := s :: !tags
         | Pexp_construct
             ({ txt; _ }, Some { pexp_desc = Pexp_constant (Pconst_string (s, _, _)); _ })
-          when Option.equal String.equal (Ocaml_source.last_opt txt) (Some "Site")
-               && Option.is_none (tag_number s) ->
-            malformed := s :: !malformed
+          when Option.equal String.equal (Ocaml_source.last_opt txt) (Some "Site") ->
+            sites := s :: !sites
         | _ -> ());
         super#expression e
     end
   in
   walk#structure (Ocaml_source.parse content);
-  (List.rev !tags, List.rev !malformed)
-
-let words = [ "Non_virtual"; "provenance" ]
+  (List.rev !tags, List.rev !sites)
 
 (** The tags the library sources among [files] mint, by number, and what is refused. [files] are
-    [(path, content)]; [pinned] the tolerated collisions, each with all its tags. *)
-let check ~pinned files =
+    [(path, content)]; [rejections] the tags of the rejection codes; [pinned] the tolerated
+    collisions, each with all its tags. *)
+let check ~rejections ~pinned files =
+  let tests, library =
+    List.filter files ~f:(fun (path, _) -> String.is_suffix path ~suffix:".ml")
+    |> List.partition_tf ~f:(fun (path, _) -> Source_inventory.is_test_dir path)
+  in
   let library =
-    List.filter files ~f:(fun (path, content) ->
-        String.is_suffix path ~suffix:".ml"
-        && (not (Source_inventory.is_test_dir path))
-        && (String.is_substring content ~substring:"Site"
-           || not (List.is_empty (tag_tokens content))))
-    |> List.map ~f:(fun (path, content) -> (path, minted content))
+    List.filter library ~f:(fun (_, content) ->
+        String.is_substring content ~substring:"Site" || not (List.is_empty (tag_tokens content)))
+    |> List.map ~f:(fun (path, content) -> (path, literals content))
+  in
+  let test_tags =
+    List.filter tests ~f:(fun (_, content) -> is_test_tag content)
+    |> List.concat_map ~f:(fun (_, content) -> List.filter (snd (literals content)) ~f:is_test_tag)
   in
   let tags =
     List.concat_map library ~f:(fun (_, (tags, _)) -> tags)
@@ -133,10 +137,11 @@ let check ~pinned files =
   in
   let number tag = Option.value_exn (tag_number tag) in
   let malformed =
-    List.concat_map library ~f:(fun (path, (tags, malformed)) ->
-        List.map malformed ~f:(fun s ->
-            Printf.sprintf "%s applies Site to %S, which is not a tag (<number>:<kebab-reason>)"
-              path s)
+    List.concat_map library ~f:(fun (path, (tags, sites)) ->
+        List.filter_map sites ~f:(fun s ->
+            Option.some_if (Option.is_none (tag_number s))
+            @@ Printf.sprintf "%s applies Site to %S, which is not a tag (<number>:<kebab-reason>)"
+                 path s)
         @ List.filter_map tags ~f:(fun tag ->
             Option.some_if (is_test_tag tag)
               (Printf.sprintf "%s mints %s: the `test-` prefix is a test's own" path tag)))
@@ -156,14 +161,17 @@ let check ~pinned files =
     @ List.map (differs pinned collisions) ~f:(fun group ->
         Printf.sprintf "the pinned collision of %s no longer holds" (show group))
   in
-  let known_tags = Set.of_list (module String) tags in
-  let known_numbers = Set.of_list (module Int) (List.map tags ~f:number) in
+  let known_tags = Set.of_list (module String) (test_tags @ tags) in
+  let words =
+    List.map
+      [ ("Non_virtual", rejections); ("provenance", tags) ]
+      ~f:(fun (word, tags) -> (word, Set.of_list (module Int) (List.map tags ~f:number)))
+  in
   let stale =
     List.concat_map files ~f:(fun (path, content) ->
-        List.filter (tag_tokens content) ~f:(fun tag ->
-            not (is_test_tag tag || Set.mem known_tags tag))
-        @ List.concat_map words ~f:(fun word ->
-            List.filter (spelled_numbers ~word content) ~f:(Fn.non (Set.mem known_numbers))
+        List.filter (tag_tokens content) ~f:(Fn.non (Set.mem known_tags))
+        @ List.concat_map words ~f:(fun (word, numbers) ->
+            List.filter (spelled_numbers ~word content) ~f:(Fn.non (Set.mem numbers))
             |> List.map ~f:(Printf.sprintf "%s %d" word))
         |> List.dedup_and_sort ~compare:String.compare
         |> List.map ~f:(fun citation ->

@@ -15619,7 +15619,7 @@
 (executable
  (name provenance_tag_inventory)
  (modules provenance_tag_inventory)
- (libraries base stdio test_scan arrayjit.verdict))
+ (libraries base arrayjit.ir stdio test_scan arrayjit.verdict))
 
 (rule
  ; ocannl-backend: none -- reads library sources, docs and tests without running a backend.

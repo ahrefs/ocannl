@@ -684,8 +684,9 @@ files.
   `Low_level.optimize`, list what cites the codes it affects, the checklist that change lacked
   (gh-ocannl-1015): `git grep -nE '19:declare-local|(Non_virtual|provenance) \W*19\b|Declare_local'`,
   say. Cite a code as `Non_virtual N` or by its tag, and any provenance by its tag or as
-  `provenance N` — the spellings `provenance_tag_inventory` reads, and refuses when no source mints
-  what they name (gh-ocannl-1081). `Non_virtual 52` is enforced earlier still (`trace_node_facts`
+  `provenance N` — the spellings `provenance_tag_inventory` reads, and refuses when nothing has
+  the tag they name: `Non_virtual N` a rejection code, `provenance N` any library tag
+  (gh-ocannl-1081). `Non_virtual 52` is enforced earlier still (`trace_node_facts`
   raises `invalid_arg` on a `Concat` write index, so the virtualizer's arm never sees one). The
   tags themselves, and how they compose, are the TAG entry below.
 - **A placement provenance is a TAG, and which kind it is tells you whether code reads it**
@@ -704,7 +705,10 @@ files.
     two different schedule sites, told apart by their reasons — collisions that predate
     `provenance_tag_inventory`, which pins them and refuses a new one (gh-ocannl-1081). A new tag
     takes a number its golden does not list; a test's own tag is spelled `N:test-<reason>`, the
-    one spelling allowed to reuse a library number.
+    one spelling allowed to reuse a library number, and may be cited while a test applies `Site`
+    to it.
+  - `Rejected` keeps the s-expression of a `Site` with the same tag, because the recompute-price
+    memo keys on it (`Ll_pricing.recompute_price_key`).
   - They compose STRUCTURALLY: `Placements.seal` records
     `Refined (Inline_reduction_cap, Site "1000:routine-settlement")`, rendered
     `39:inline-reduction-cap -> 1000:routine-settlement`. `Tnode.leading_provenance` walks back to the first tag (what `Ll_test.rejection_code`
