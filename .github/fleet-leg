@@ -40,13 +40,10 @@
 #   - `merge-check <need> <shell command>` (grammar 7, lukstafi/ludics#2262, gh-ocannl-3140): no leg
 #     runs it. `execution assign` asks it, at the requested commit, before it reserves a slot for a
 #     request with `"needs":"cc-full"`: exit 1 refuses the request, any other failure assigns it with
-#     a note. The question is `tools/owed-run.sh preflight`'s: could this run be the owed record? Two
-#     cases are settled before it. A `prepush` leg and a runner `tools/leg-hook-lib.sh` does not
-#     parse exit 2, since nobody offers them as merge evidence. Fewer than three words after the verb
-#     cannot name both the backend and a target, and `preflight` calls that a usage error (exit 2),
-#     which would let a full run through: `run runtest`, or `run --expect-backend cc`, whose target
-#     defaults to `runtest`. A run not meant as evidence says `"merge_evidence":false` and is not
-#     asked about.
+#     a note. The question is `tools/owed-run.sh preflight`'s: could this run be the owed record? A
+#     `prepush` leg and a runner `tools/leg-hook-lib.sh` does not parse exit 2 before it, since
+#     nobody offers them as merge evidence. A run not meant as evidence says
+#     `"merge_evidence":false` and is not asked about. `tools/test-leg-plan.sh` runs this line.
 
 requires-grammar 7
 pin-flag --expect-backend
@@ -55,4 +52,4 @@ slot-plan tools/leg-slot-plan.sh
 owed-record tools/owed-run-report.sh
 run-report tools/leg-run-report.sh
 fail-lines tools/leg-fail-lines.sh "$@"
-merge-check cc-full . tools/leg-hook-lib.sh && leg_parse_runner "$@" && [ "$leg_verb" != prepush ] || exit 2; [ "${#leg_rest[@]}" -ge 3 ] || { echo "the owed-run record needs 'tools/test-run.sh run --expect-backend cc DUNE_ARGS...'"; exit 1; }; tools/owed-run.sh preflight "$leg_verb" "${leg_rest[@]}"
+merge-check cc-full . tools/leg-hook-lib.sh && leg_parse_runner "$@" && [ "$leg_verb" != prepush ] || exit 2; tools/owed-run.sh preflight "$leg_verb" "${leg_rest[@]}"

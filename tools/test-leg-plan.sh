@@ -13,7 +13,9 @@
 # .github/fleet-leg names the hook once and it is executable. Leg 6: `fresh` translates its
 # per-test operands, accepts a CPU plan only without refusals or disabled aliases, and skips
 # the planner for unsupported input. Mutants show the refusal and operand checks matter.
-# affected-reads: tools/leg-slot-plan.sh tools/leg-hook-lib.sh .github/fleet-leg
+# Leg 7: the `merge-check cc-full` line, read from .github/fleet-leg and run as the fleet runs it
+# over copies of the two scripts it calls, accepts, refuses and declines to judge by exit status.
+# affected-reads: tools/leg-slot-plan.sh tools/leg-hook-lib.sh tools/owed-run.sh .github/fleet-leg
 # Usage: tools/test-leg-plan.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -279,5 +281,43 @@ leg6() {
   fi
 }
 harness_leg_run '6: fresh translates per-test operands and requires a plan without refusals' leg6
+
+leg7() {
+  local spec=$HERE/../.github/fleet-leg tree=$TMP/merge-check line
+  line=$(sed -n 's/^merge-check cc-full //p' "$spec")
+  if [ -z "$line" ] || [[ $line = *$'\n'* ]]; then
+    report 1 ".github/fleet-leg declares merge-check cc-full once" "$(grep -n '^merge-check' "$spec" | tr '\n' '|')"
+    return
+  fi
+  mkdir -p "$tree/tools" && cp "$lib" "$HERE/owed-run.sh" "$tree/tools/" ||
+    { harness_abandon "cannot copy the scripts the merge-check line calls"; return; }
+  # As ludics' mergecheck.py runs it: the requested commit's files without a repository, stdin
+  # closed, a short environment, stdout and stderr read together.
+  merge_check() { # LABEL WANT_EXIT WANT_TEXT RUNNER_WORD... (WANT_TEXT '': it prints nothing)
+    local label=$1 want=$2 text=$3 said=0
+    shift 3
+    rc=0
+    (cd "$tree" && env -i PATH="$PATH" HOME="$HOME" TMPDIR="$TMP" \
+      bash -c "$line" merge-check "$@") >"$out" 2>&1 </dev/null || rc=$?
+    if [ -z "$text" ]; then [ ! -s "$out" ] || said=1
+    else grep -qF -- "$text" "$out" || said=1
+    fi
+    if [ "$rc/$said" = "$want/0" ]; then report 0 "merge-check $label"
+    else report 1 "merge-check $label" "exit $rc (want $want, saying '$text'): $(tr '\n' '|' <"$out")"
+    fi
+  }
+  merge_check "accepts a full cc run" 0 runtest \
+    env OCANNL_BACKEND=cc "$runner" run --expect-backend cc build @runtest -j 4
+  # The text tells preflight's refusal from a crash with status 1, and silence the line's own
+  # exit 2 from a usage error of preflight's.
+  local refusal='owed-run: preflight: '
+  merge_check "refuses a run that names no backend" 1 "$refusal" "$runner" run runtest
+  merge_check "refuses a run that names no target" 1 "$refusal" "$runner" run --expect-backend cc
+  merge_check "refuses a run of one test" 1 "$refusal" \
+    "$runner" run --expect-backend cc build @test/operations/runtest-agents_md_size
+  merge_check "cannot say for a prepush leg" 2 '' "$runner" prepush --since origin/master build -j 4
+  merge_check "cannot say for a shipped script" 2 '' env OCANNL_BACKEND=cc /bin/bash /tmp/shipped-script
+}
+harness_leg_run '7: the merge-check line in .github/fleet-leg accepts, refuses and declines to judge' leg7
 
 finish

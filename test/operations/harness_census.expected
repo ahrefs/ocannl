@@ -337,6 +337,8 @@ tools/test-leg-plan.sh	tools/leg-hook-lib.sh	declares	-
 tools/test-leg-plan.sh	tools/leg-slot-plan.sh
 tools/test-leg-plan.sh	tools/leg-slot-plan.sh	declares	-
 tools/test-leg-plan.sh	tools/opam-env.sh
+tools/test-leg-plan.sh	tools/owed-run.sh
+tools/test-leg-plan.sh	tools/owed-run.sh	declares	-
 tools/test-leg-plan.sh	tools/test-leg-plan.sh
 tools/test-leg-run-report.sh	.github/fleet-leg
 tools/test-leg-run-report.sh	.github/fleet-leg	declares	-
