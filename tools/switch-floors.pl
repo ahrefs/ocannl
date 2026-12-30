@@ -61,10 +61,10 @@
 #   - the installed commit is the pinned one, or contains it: a note, since a switch is normally
 #     a merge ahead;
 #   - it does not contain it: a lag, also where upstream rewrote its history;
-#   - a pin to a tag the clone has is a pin to the tag's commit. With any other tag, a stated
-#     version (or the version opam records) below it is a lag. A tag that only extends the
-#     stated version, 0.9.0.1 for 0.9.0, is no evidence: the packages are tagged so with their
-#     dune-project unchanged;
+#   - a pin to a tag the clone has is a pin to the tag's commit. With any other tag, the stated
+#     version, or where none was read the one opam records, is a lag below it. A tag that only
+#     extends that version, 0.9.0.1 for 0.9.0, is no evidence: the packages are tagged so with
+#     their dune-project unchanged;
 #   - cannot tell, and a release where a commit is pinned: a note.
 #
 # The active switch is the one whose bin/ holds the `ocamlc` PATH finds, else OPAM_SWITCH_PREFIX.
@@ -308,7 +308,8 @@ sub commit_of {   # CLONE REV: the full commit REV names there, or undef
 }
 sub short { substr $_[0], 0, 7 }
 # What the installed package was built from: { clone, commit (maybe abbreviated), full, stated }, as
-# much of it as the header's rules establish, and `why` when there is no commit.
+# much of it as the header's rules establish, and `why` when there is no commit. The caller adds
+# `recorded`, the version opam has for it, which is not what the source states.
 sub built_from {
   my ($name) = @_;
   my %meta = map { $_ => 1 } (slurp("$prefix/lib/$name/META") // "") =~ /^\s*version\s*=\s*"([^"]*)"/mg;
@@ -359,12 +360,14 @@ sub compare_pin {
       return ("note", "$at beside the pin $pinned, cannot tell: " . ($rc == 1 ? "opam's clone of it is shallow" : "git does not compare them"));
     }
   }
-  if (!$p->{commit} && defined $b->{stated}) {
-    my ($stated, $tag) = map { s/\Av//r } $b->{stated}, $p->{ref};
-    my $source = defined $at ? "$at, which states $b->{stated}" : "version $b->{stated}";
+  my $said = $b->{stated} // $b->{recorded};
+  if (!$p->{commit} && defined $said) {
+    my ($version, $tag) = map { s/\Av//r } $said, $p->{ref};
+    my $source = !defined $at ? "version $said" : "$at, which " . (defined $b->{stated} ? "states" : "opam records as") . " $said";
     return ("lag", (defined $at ? "was built from $source" : "has $source") . ", older than the pinned $ref")
-      if version_cmp($stated, $tag) < 0 && index($tag, "$stated.") != 0;
-    return ("note", "$source, beside the pin $ref" . (defined $at ? ", a tag opam's clone does not have" : ""));
+      if version_cmp($version, $tag) < 0 && index($tag, "$version.") != 0;
+    # Only a commit found in the clone had the tag looked up there.
+    return ("note", "$source, beside the pin $ref" . (defined $b->{full} ? ", a tag opam's clone does not have" : ""));
   }
   return ("note", ($at // "unknown") . " beside the pin $ref, cannot tell: "
     . ($b->{why} // (defined $b->{clone} ? "opam's clone does not hold " . $at : "opam keeps no clone of it")));
@@ -379,7 +382,7 @@ for my $name (sort keys %{{ %floor, %pin }}) {
   if (!defined $have{$name}) { push @absent, $named if defined $need && $required{$name} && $name ne "dune"; next }
   my $version = $have{$name};
   my $built = $version eq "dev" || (source_of($name) // "") =~ /\Agit\+/ ? built_from($name) : { why => "release $version" };
-  $built->{stated} //= $version if $version =~ /\Av?[0-9]/;
+  $built->{recorded} = $version if $version =~ /\Av?[0-9]/;
   if (defined $pin{$name}) {
     my ($verdict, $what) = compare_pin($pin{$name}, $built);
     if ($verdict eq "lag") {

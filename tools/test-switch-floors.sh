@@ -564,6 +564,17 @@ leg_tag_pin() {
   check; says 'an older release is a lag' 1 "$(pin_lag 'has version 1.0, older than the pinned 1.1')"
   switch_has binding.1.2
   check; says 'a newer one is a note' 0 "$(pinned 'version 1.2, beside the pin 1.1')"
+  # A branch install whose source is not kept: the version is opam's word, and no tag was looked up.
+  switch_has binding.1.0
+  fetched_at binding.1.0 'git+https://example.invalid/b.git#main'
+  installed_at "$NEW"
+  rm -rf "$SW/.opam-switch/sources/binding"
+  check; says 'without its source, the version opam records is named as that' 1 \
+    "$(pin_lag "was built from $(s7 "$NEW"), which opam records as 1.0, older than the pinned 1.1")"
+  pin_to 1.0
+  check; says 'and no tag is said to be missing from a clone that is not there' 0 \
+    "$(pinned "$(s7 "$NEW"), which opam records as 1.0, beside the pin 1.0")"
+  rm -rf "$SW/.opam-switch/packages/binding.1.0"
 }
 harness_leg_run '12: a pin to a version tag' leg_tag_pin
 

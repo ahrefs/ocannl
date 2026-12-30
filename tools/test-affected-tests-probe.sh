@@ -456,31 +456,28 @@ if harness_leg 'moved pins beside a dune edit'; then
   pin9 0.1
   git_q add -A && git_q commit -qm pins9 || exit 2
   pin9 0.2
-  firsts() { # LABEL NAME...: of the tests linking big9, exactly these are first
-    local label=$1
-    shift
-    affected --referenced-only HEAD
-    if alias_reader_completed && [ "$rc" = 0 ] &&
-       [ "$(sed -n 's,^@p9/t/runtest-t_,,p' "$out" | tr '\n' ' ')" = "$(printf '%s ' "$@")" ]; then report 0 "$label"
-    else report 1 "$label" "exit $rc; $(tr '\n' ' ' <"$out"); $(tr '\n' '|' <"$err")"; fi
-  }
   affected --referenced-only HEAD
-  if alias_reader_completed && ! grep -q '^@p9/' "$out" && grep -qx 'affected: link-only: @p9/t/runtest-t_moved9' "$err"; then
-    report 0 'a moved pin alone leaves the tests linking big9 link-only'
-  else report 1 'a moved pin alone leaves the tests linking big9 link-only' "$(tr '\n' '|' <"$err")"; fi
+  # shellcheck disable=SC2086
+  expect 'a moved pin alone puts no test linking big9 first' 0 $probe_blind
+  if grep -qx 'affected: link-only: @p9/t/runtest-t_moved9' "$err"; then report 0 '... and names them link-only'
+  else report 1 '... and names them link-only' "$(tr '\n' '|' <"$err")"; fi
   big9 'big9' unix
-  firsts 'beside a removed module, its user is first' moved9
+  affected --referenced-only HEAD
+  # shellcheck disable=SC2086
+  expect 'beside a removed module, its user is first' 0 @p9/t/runtest-t_moved9 $probe_blind
   big9 'big9 moved9' unix ' (private_modules moved9)'
-  firsts 'beside a hidden module too' moved9
+  affected --referenced-only HEAD
+  # shellcheck disable=SC2086
+  expect 'beside a hidden module too' 0 @p9/t/runtest-t_moved9 $probe_blind
   big9 'big9 moved9' 'unix str'
-  firsts 'beside other libraries, the users of any module' big9 moved9
+  affected --referenced-only HEAD
+  # shellcheck disable=SC2086
+  expect 'beside other libraries, the users of any module' 0 @p9/t/runtest-t_big9 @p9/t/runtest-t_moved9 $probe_blind
   big9 'big9 moved9 added9' unix
-  firsts 'beside an added module, its user' added9
-  pin9_label='negative control: a membership edit is a hit beside the pin'
-  if run_affected_mutant "$pin9_label" '|| exists $mod_hit{$_} } keys %hit) : ();' '} keys %hit) : ();' --referenced-only HEAD; then
-    if [ "$rc" = 0 ] && ! grep -qx @p9/t/runtest-t_added9 "$out"; then report_mutant 0 "$pin9_label"
-    else report_mutant 1 "$pin9_label" "exit $rc; $(cat "$out")"; fi
-  fi
+  # shellcheck disable=SC2086
+  reach_control 'a membership edit is a hit beside the pin' \
+    '|| exists $mod_hit{$_} } keys %hit) : ();' '} keys %hit) : ();' --referenced-only HEAD \
+    -- @p9/t/runtest-t_added9 $probe_blind -- $probe_blind
 fi
 
 if harness_leg 'private membership'; then
