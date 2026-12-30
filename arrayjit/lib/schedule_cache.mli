@@ -504,7 +504,22 @@ type entry = {
 }
 [@@deriving sexp]
 
-val entry_version : int
+(** A version of the on-disk cache, which IS the list of changes that set it (gh-ocannl-2665): there
+    is no number to write, so none can be written without its reason. *)
+module Version : sig
+  (** The issue [gh-ocannl-<N>] or the PR [staging#<N>] of a change, and what it changed. *)
+  type change = Gh of int * string | Staging of int * string
+
+  type t
+
+  val number : t -> int
+  (** The current value, which the stores stamp and the keys spell. *)
+
+  val changes : t -> change list
+  (** Oldest first: the [n]-th change set value [n]. *)
+end
+
+val entry_version : Version.t
 (** Bumped on a decode-incompatible change to the stored payload, and on a search-menu change: a
     stored crown is the best of the menu that searched it, so once the menu offers a candidate the
     search never timed, the entry no longer answers its key. Non-current entries read as misses in
@@ -644,7 +659,11 @@ val cache_key_components :
     check that a configuration flip moves the component its classification names
     ([test/operations/cache_key_agreement], gh-ocannl-596). *)
 
-val cache_regime_version : int
+val queued_objective_version : Version.t
+(** The generation of the CUDA/HIP queued timing policy, which {!cache_key} spells into the timing
+    component as [queued-v<N>], so that a winner timed under an older policy is not found. *)
+
+val cache_regime_version : Version.t
 (** Version of the filename-key regime recorded once per cache directory (gh-ocannl-835). Bump it
     when the schema of {!key_components} changes, how a digest renders a program ({!canonicalize},
     {!canonicalize_source}), or how a key becomes a filename ({!cache_file}). This is independent of
@@ -845,14 +864,11 @@ type placement_entry = {
 }
 [@@deriving sexp]
 
-val placement_entry_version : int
+val placement_entry_version : Version.t
 (** Bumped when {!placement_entry}'s sexp changes (a change of {!canonicalize_source}'s rendering
     moves the keys, which is {!cache_regime_version}'s to retire), or when the searches a recorded
-    decision compared lacked a candidate that can change which arm wins: 2 (gh-ocannl-1388) the
-    seeded untuned plan, the floor of every GPU search; 3 (gh-ocannl-2507) Metal's reduction-sink
-    floor; 4 (gh-ocannl-2506) Metal's untuned split reductions; 5 (gh-ocannl-2874)
-    [call_budget_stopped_flips] marks a decision reached after the call budget stopped the flip
-    refinement. Stale entries are ignored by {!lookup_placements}. *)
+    decision compared lacked a candidate that can change which arm wins. Stale entries are ignored
+    by {!lookup_placements}. *)
 
 val placement_matches_regime : regime -> problem_digest:string -> placement_entry -> bool
 (** Whether [placement_entry]'s self-description ([problem_digest], [backend], [numerics],

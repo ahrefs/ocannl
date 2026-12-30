@@ -4495,7 +4495,7 @@ module Make (D : Driver) = struct
     then
       SC.store_abandonment ~dir:cache_dir ~key:env.base.key
         {
-          SC.version = SC.entry_version;
+          SC.version = SC.Version.number SC.entry_version;
           source_digest = env.base.base_digest;
           trajectory = { SC.search_shape = Lazy.force env.base.search_shape; steps = r.best_steps };
         };

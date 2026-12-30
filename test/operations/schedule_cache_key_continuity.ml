@@ -1230,7 +1230,15 @@ let () =
     (dump_synthetic_on_fail (find_bool synthetic_lines "unstated-ok"));
   let observed_profiles = parse_profiles synthetic_lines in
   p "Schedule_cache.cache_regime_version matches the pinned continuity baseline regime"
-    (Int.equal SC.cache_regime_version pinned_regime_version);
+    (Int.equal (SC.Version.number SC.cache_regime_version) pinned_regime_version);
+  (* The baselines pin the generation as text, so a key that spelled it as a literal would keep
+     matching them after a bump. *)
+  p_all ~min:3 "every versioned queued key spells Schedule_cache.queued_objective_version"
+    (List.filter_map observed_profiles ~f:(fun s ->
+         Option.bind
+           (List.Assoc.find s.components "timing" ~equal:String.equal)
+           ~f:(String.chop_prefix ~prefix:"tqueued-v")))
+    ~f:(String.equal (Int.to_string (SC.Version.number SC.queued_objective_version)));
   let baseline_diffs = check_continuity ~baseline:pinned_baselines ~observed:observed_profiles in
   List.iter baseline_diffs ~f:(fun (_, _, d) -> eprintf "continuity drift: %s\n" d);
   p_empty ~min:6

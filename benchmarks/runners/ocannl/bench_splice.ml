@@ -107,17 +107,19 @@ let read_dir ?adopt_version dir =
                   { c with abandonments = c.abandonments + 1 }
                 else if String.is_prefix key ~prefix:placements_prefix then
                   match decode SC.placement_entry_of_sexp payload with
-                  | Some p when p.SC.version = SC.placement_entry_version ->
+                  | Some p when p.SC.version = SC.Version.number SC.placement_entry_version ->
                       { c with placements = (key, p) :: c.placements }
                   | _ -> { c with undecodable = key :: c.undecodable }
                 else
                   match decode SC.entry_of_sexp payload with
-                  | Some e when e.SC.version = SC.entry_version ->
+                  | Some e when e.SC.version = SC.Version.number SC.entry_version ->
                       { c with schedules = (key, e) :: c.schedules }
                   | Some e when Option.equal Int.equal (Some e.SC.version) adopt_version ->
                       {
                         c with
-                        schedules = (key, { e with SC.version = SC.entry_version }) :: c.schedules;
+                        schedules =
+                          (key, { e with SC.version = SC.Version.number SC.entry_version })
+                          :: c.schedules;
                       }
                   | _ -> { c with undecodable = key :: c.undecodable }))
       in
@@ -557,7 +559,8 @@ let describe plan =
     [
       line "splice: control %s, treatment %s%s" plan.control_dir plan.treatment_dir
         (Option.value_map plan.adopt_version ~default:"" ~f:(fun v ->
-             line " (control entries of version %d adopted as %d)" v SC.entry_version));
+             line " (control entries of version %d adopted as %d)" v
+               (SC.Version.number SC.entry_version)));
     ]
   in
   let ship_note p =

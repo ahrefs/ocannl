@@ -102,7 +102,7 @@ let () =
   make_dir old_cache_dir;
   let old_keys = [ "old-a"; "old-b" ] in
   List.iter old_keys ~f:(fun key -> write_entry ~cache_dir:old_cache_dir key (entry key));
-  let old_regime = SC.cache_regime_version - 1 in
+  let old_regime = SC.Version.number SC.cache_regime_version - 1 in
   write_stamp old_cache_dir old_regime;
   let old_before = snapshot old_cache_dir in
   p "an old stamped generation looks up as a miss the lookup decided, not a refusal"
@@ -126,11 +126,11 @@ let () =
   p "the store's completed sweep atomically advances the regime stamp"
     (String.equal
        (String.strip (read (stamp_file old_cache_dir)))
-       (Int.to_string SC.cache_regime_version));
+       (Int.to_string (SC.Version.number SC.cache_regime_version)));
   p "an inventory sees the current regime and the newly stored key after a sweep"
     (match SC.entry_inventory ~dir:old_cache_dir with
     | Ok (SC.Stamped version, [ key ]) ->
-        version = SC.cache_regime_version && String.equal key "current"
+        version = SC.Version.number SC.cache_regime_version && String.equal key "current"
     | _ -> false);
   p "a current entry remains readable across later cache opens"
     (match SC.lookup ~dir:old_cache_dir ~key:(Some "current") with
@@ -182,14 +182,14 @@ let () =
     && Stdlib.Sys.file_exists (entry_file ~cache_dir:legacy_cache_dir "fresh")
     && String.equal
          (String.strip (read (stamp_file legacy_cache_dir)))
-         (Int.to_string SC.cache_regime_version));
+         (Int.to_string (SC.Version.number SC.cache_regime_version)));
 
   let future_cache_dir = "autotune_cache_regime_refusal" in
   make_dir future_cache_dir;
   let kept = entry "future-owned" in
   write_entry ~cache_dir:future_cache_dir "kept" kept;
   let kept_before = read (entry_file ~cache_dir:future_cache_dir "kept") in
-  let future_version = SC.cache_regime_version + 1 in
+  let future_version = SC.Version.number SC.cache_regime_version + 1 in
   write_stamp future_cache_dir future_version;
   let refused_io =
     recorded (fun () ->
@@ -323,7 +323,7 @@ let () =
         if FI.equal_point point FI.Schedule_cache_before_replay && not !writer_arrived then (
           writer_arrived := true;
           Stdio.Out_channel.write_all (lock_file straddled_cache_dir) ~data:"";
-          write_stamp straddled_cache_dir (SC.cache_regime_version + 1)))
+          write_stamp straddled_cache_dir (SC.Version.number SC.cache_regime_version + 1)))
       ~f:(fun () -> lookup_shipped ~cache_dir:straddled_cache_dir)
   in
   p "a writer arriving during an unlocked lookup sends the lookup back under the lock"

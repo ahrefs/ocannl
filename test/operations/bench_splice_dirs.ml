@@ -55,7 +55,8 @@ let identity_of schedules =
                 Sexp.Atom (Sexp.to_string (SC.sexp_of_saved_schedule s))));
        ])
 
-let entry ?(version = SC.entry_version) ?(saved = []) ?segments ?final_identity ~source_digest () =
+let entry ?(version = SC.Version.number SC.entry_version) ?(saved = []) ?segments ?final_identity
+    ~source_digest () =
   let schedules =
     Option.value_map segments ~default:[ saved ]
       ~f:(List.map ~f:(fun (s : SC.saved_segment) -> s.SC.seg_saved))
@@ -68,7 +69,7 @@ let entry ?(version = SC.entry_version) ?(saved = []) ?segments ?final_identity 
 
 let placement ~outcome decision : SC.placement_entry =
   {
-    version = SC.placement_entry_version;
+    version = SC.Version.number SC.placement_entry_version;
     backend = "synthetic";
     numerics = "n";
     codegen = "c";
@@ -100,7 +101,8 @@ let store_all ~cache_dir entries =
   | Some r -> failwith (Printf.sprintf "planting %s was refused" r.SC.key)
   | None -> ()
 
-let plant_control ?(version = SC.entry_version) ?(placements = true) ~cache_dir () =
+let plant_control ?(version = SC.Version.number SC.entry_version) ?(placements = true) ~cache_dir ()
+    =
   store_all ~cache_dir
     [
       ("k-step", entry ~version ~segments:control_step ~source_digest:src_step ());
@@ -433,7 +435,7 @@ let () =
     ~mentions:"no routine the control's placement decisions ship";
   (* A treatment that adds a search branch bumps the entry version: the control's older entries are
      undecodable until adopted, and re-stamped current once they are. *)
-  let old = SC.entry_version - 1 in
+  let old = SC.Version.number SC.entry_version - 1 in
   let old_cache_dir = "autotune_cache_splice_old" in
   plant_control ~version:old ~cache_dir:old_cache_dir ();
   refusal "an older control version, not adopted"
@@ -444,7 +446,7 @@ let () =
   ignore (written (S.write_arm ~cache_dir:adopted_cache_dir p_old ~arm:S.Treatment ()) : int);
   pf "an adopted control replays re-stamped at the current version, spliced alike"
     (Option.value_map (SC.lookup ~dir:adopted_cache_dir ~key:(Some "k-step")) ~default:false
-       ~f:(fun e -> e.SC.version = SC.entry_version)
+       ~f:(fun e -> e.SC.version = SC.Version.number SC.entry_version)
     && List.equal SC.equal_saved_schedule
          (schedules ~cache_dir:adopted_cache_dir "k-step")
          [ split 256; []; coal; coal; split 32 ]);

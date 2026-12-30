@@ -955,56 +955,83 @@ type entry = {
 }
 [@@deriving sexp]
 
+module Version : sig
+  type change = Gh of int * string | Staging of int * string
+  type t
+
+  val set_by : change -> change list -> t
+  (** [set_by first later]: the changes that set values 1, 2, ..., oldest first. A bump appends one.
+      Two branches that bump in parallel conflict in git, and keeping both entries gives each its
+      own value. Never remove or reorder an entry: what was stored under a later value would read as
+      another's. A retired change, or a value that never landed, keeps its place and says so.
+      [test/operations/cache_versions] prints the numbering. *)
+
+  val number : t -> int
+  val changes : t -> change list
+end = struct
+  type change = Gh of int * string | Staging of int * string
+  type t = { number : int; changes : change list }
+
+  let set_by first later = { number = 1 + List.length later; changes = first :: later }
+  let number t = t.number
+  let changes t = t.changes
+end
+
 (* Bumped on a decode-incompatible payload change — and on a SEARCH-MENU change (gh-ocannl-728). A
-   stored crown is the best of the menu that searched it; once the menu offers a candidate the search
-   never timed, the entry is still a sound schedule but no longer the answer the key asks for, and a
-   warm cache would replay it forever. Non-current entries read as misses; the next successful store
-   for the key replaces them. An added optional field needs no bump -- older entries read it as
-   absent -- unless every replay must carry it to keep a contract the searched report keeps: the
-   finals record (gh-ocannl-1725), without which a replayed [best_ms] above another stored reading
-   would be unexplained. A bump appends its own line to the history below, which
-   [test/operations/cache_version_history] holds to the constant: two parallel bumps then conflict
-   in git rather than merging onto one number. A gap is a value claimed by a change that landed
-   under a later one; a retired value keeps its line, since entries stored under it may still be on
-   disk. *)
-(*= entry_version history -- one line per value, oldest first; a bump appends one:
-   1: staging#103 -- the first payload: canonical schedule identities and the disk cache
-   2: staging#104 -- a fissioned winner's per-segment schedules
-   3: gh-ocannl-470 -- the hoisted [Stage] schedule directive
-   4: gh-ocannl-568 -- the numerics policy the entry was tuned under
-   5: gh-ocannl-728 -- the [bgrid-in] batch flavor of the GPU matmul sketches
-   6: retired -- staging#934 (gh-ocannl-1175, reverted): a menu bridging sibling reductions
-   7: gh-ocannl-1166 -- the composite playoff, which times candidates the earlier search never did
-   8: gh-ocannl-1164 -- a fissioned winner's [segments] carry the segmentation and each schedule
-   11: gh-ocannl-1183 -- backprop's contractions become matmul sites through an interchange
-   12: gh-ocannl-1175 -- a reduction's zero folds into its own segment's sketches
-   13: gh-ocannl-1165 -- the coalesced layout's seeds, a search branch beside the sketch families
-   14: gh-ocannl-1325 -- wte.grad / v.grad become matmul sites; the scalar blocktile ep twins compile
-   15: gh-ocannl-1414 -- two-loop reduction bands become split-reduce sites, coalesced or interchanged
-   16: gh-ocannl-1388 -- the seeded untuned plan seeds the search first, a floor older crowns lack
-   17: gh-ocannl-1279 -- contraction-coalesced seeds: a two-axis contraction tiled along one merged k
-   18: gh-ocannl-697 -- the CPU conv seeds' register-tile twins, a menu older crowns never searched
-   19: gh-ocannl-1397 -- a strided 1x1 conv's GEMM row is the taller of b and ow: new seeds at b 2-8
-   20: gh-ocannl-1459 -- the contraction-coalesced menu grows a 64x64 block, tensorized and fused leaves
-   21: gh-ocannl-1664 -- per-segment singles timed inside the seeded plan, where one is seeded
-   22: gh-ocannl-1725 -- the storing search's beam finals record, so every replay explains its times
-   23: gh-ocannl-1697 -- split singles re-derived inside the seeded plan, unsplit and new sites too
-   24: gh-ocannl-2079 -- NaN-free frozen f32 masters under half twins gain hoisted packing seeds
-   25: gh-ocannl-1843 -- CPU seeds' companions take the default preset's per-nest Grid geometry
-   26: gh-ocannl-2275 -- plain packed Grid with split k and over-cap conv Grid panels leave the menu
-   27: gh-ocannl-2443 -- the GPU fission floor and candidates gain ordered row-owned scatter kernels
-   28: gh-ocannl-2507 -- Metal's search gains the untuned plain-cell reduction sink as its floor
-   29: gh-ocannl-2324 -- plain packed Grid with split k returns to the menu
-   30: gh-ocannl-2506 -- Metal's untuned floor splits long reductions before GPU mapping
-   31: gh-ocannl-1842 -- GPU scalar blocktiles use source-minor stage copies with 16-byte bank padding and 3D workgroup split for shallow K
-   32: gh-ocannl-2518 -- GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated residency tier
-   33: gh-ocannl-2576 -- narrow discrete GPU blocktiles lose low-gain nopad siblings
-   34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before the link
-   35: gh-ocannl-2578 -- fallback Stage copies divide the smallest-stride source loop first
-   36: gh-ocannl-1306 -- the coalesced columns layout gains its fused-epilogue twins
-   37: gh-ocannl-3107 -- tensorized GPU matmul seeds whose block two warps divide, 64 threads
-*)
-let entry_version = 37
+   stored crown is the best of the menu that searched it; once the menu offers a candidate the
+   search never timed, the entry is still a sound schedule but no longer the answer the key asks
+   for, and a warm cache would replay it forever. Non-current entries read as misses; the next
+   successful store for the key replaces them. An added optional field needs no bump -- older
+   entries read it as absent -- unless every replay must carry it to keep a contract the searched
+   report keeps: the finals record (gh-ocannl-1725), without which a replayed [best_ms] above
+   another stored reading would be unexplained. *)
+let entry_version =
+  Version.set_by
+    (Staging (103, "the first payload: canonical schedule identities and the disk cache"))
+    [
+      Staging (104, "a fissioned winner's per-segment schedules");
+      Gh (470, "the hoisted [Stage] schedule directive");
+      Gh (568, "the numerics policy the entry was tuned under");
+      Gh (728, "the [bgrid-in] batch flavor of the GPU matmul sketches");
+      Staging (934, "retired (gh-ocannl-1175, reverted): a menu bridging sibling reductions");
+      Gh (1166, "the composite playoff, which times candidates the earlier search never did");
+      Gh (1164, "a fissioned winner's [segments] carry the segmentation and each schedule");
+      Gh (1183, "never landed: claimed on the branch that landed as 11");
+      Gh (1165, "never landed: claimed on the branch that landed as 13");
+      Gh (1183, "backprop's contractions become matmul sites through an interchange");
+      Gh (1175, "a reduction's zero folds into its own segment's sketches");
+      Gh (1165, "the coalesced layout's seeds, a search branch beside the sketch families");
+      Gh (1325, "wte.grad / v.grad become matmul sites; the scalar blocktile ep twins compile");
+      Gh (1414, "two-loop reduction bands become split-reduce sites, coalesced or interchanged");
+      Gh (1388, "the seeded untuned plan seeds the search first, a floor older crowns lack");
+      Gh (1279, "contraction-coalesced seeds: a two-axis contraction tiled along one merged k");
+      Gh (697, "the CPU conv seeds' register-tile twins, a menu older crowns never searched");
+      Gh (1397, "a strided 1x1 conv's GEMM row is the taller of b and ow: new seeds at b 2-8");
+      Gh (1459, "the contraction-coalesced menu grows a 64x64 block, tensorized and fused leaves");
+      Gh (1664, "per-segment singles timed inside the seeded plan, where one is seeded");
+      Gh (1725, "the storing search's beam finals record, so every replay explains its times");
+      Gh (1697, "split singles re-derived inside the seeded plan, unsplit and new sites too");
+      Gh (2079, "NaN-free frozen f32 masters under half twins gain hoisted packing seeds");
+      Gh (1843, "CPU seeds' companions take the default preset's per-nest Grid geometry");
+      Gh (2275, "plain packed Grid with split k and over-cap conv Grid panels leave the menu");
+      Gh (2443, "the GPU fission floor and candidates gain ordered row-owned scatter kernels");
+      Gh (2507, "Metal's search gains the untuned plain-cell reduction sink as its floor");
+      Gh (2324, "plain packed Grid with split k returns to the menu");
+      Gh (2506, "Metal's untuned floor splits long reductions before GPU mapping");
+      Gh
+        ( 1842,
+          "GPU scalar blocktiles use source-minor stage copies with 16-byte bank padding and 3D \
+           workgroup split for shallow K" );
+      Gh
+        ( 2518,
+          "GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated \
+           residency tier" );
+      Gh (2576, "narrow discrete GPU blocktiles lose low-gain nopad siblings");
+      Gh (1000, "the winner's final identity, checked by every replay before the link");
+      Gh (2578, "fallback Stage copies divide the smallest-stride source loop first");
+      Gh (1306, "the coalesced columns layout gains its fused-epilogue twins");
+      Gh (3107, "tensorized GPU matmul seeds whose block two warps divide, 64 threads");
+    ]
 
 let sanitize name =
   String.map name ~f:(fun c ->
@@ -1041,14 +1068,14 @@ let key_components = Utils.all_of_key_component
    component as [queued-v<N>] so an old winner cannot bypass its repaired calibration. The public
    setting and the entry description stay [queued]; only the filename identity changes, and only on
    the backends whose policy changed -- those whose facts state [Queued_deep] (cc and Metal keep the
-   bare [queued]). Generation 1 is that
-   bare spelling, from before the policy was versioned. A bump appends its own line below. *)
-(*= queued_objective_version history -- one line per value, oldest first; a bump appends one:
-   1: gh-ocannl-755 -- the queued objective, spelled bare [queued] on every backend
-   2: gh-ocannl-892 -- the ~10 ms window premise restored from depth-200 windows
-   3: gh-ocannl-1144 -- cap-directed validations; sub-5 us kernels had stayed at 2--5 ms windows
-*)
-let queued_objective_version = 3
+   bare [queued]). Generation 1 is that bare spelling, from before the policy was versioned. *)
+let queued_objective_version =
+  Version.set_by
+    (Gh (755, "the queued objective, spelled bare [queued] on every backend"))
+    [
+      Gh (892, "the ~10 ms window premise restored from depth-200 windows");
+      Gh (1144, "cap-directed validations; sub-5 us kernels had stayed at 2--5 ms windows");
+    ]
 
 (* One resolved cache regime per operation (gh-ocannl-2875): every mutable tag the key, the stored
    entry and the replay guard share is read once here, so a config or numerics change mid-operation
@@ -1067,7 +1094,7 @@ let resolve_regime ?objective ~(facts : Device_description.backend_facts)
   let objective = match objective with Some o -> sanitize o | None -> objective_tag () in
   let key_objective =
     match (facts.Device_description.queued_timing, objective) with
-    | Queued_deep, "queued" -> "queued-v" ^ Int.to_string queued_objective_version
+    | Queued_deep, "queued" -> "queued-v" ^ Int.to_string (Version.number queued_objective_version)
     | (Queued_deep | Queued_legacy), _ -> objective
   in
   {
@@ -1153,22 +1180,23 @@ let cache_file ~dir ~key =
 (* The key REGIME is deliberately independent of [entry_version]. The latter says whether the
    payload at a key can be decoded; this stamp says whether the directory's filenames were minted by
    the same [key_components] schema. Bump this once when that schema changes — or when an input it
-   leaves out changes what a key stands for. The next store's cache-open then discards the superseded
-   generation wholesale, with no migration arm for each historical schema (gh-ocannl-835); a lookup
-   reads it as misses and leaves it in place (gh-ocannl-1439). A bump appends its
-   own line to the history below, as [entry_version]'s does. *)
-(*= cache_regime_version history -- one line per value, oldest first; a bump appends one:
-   1: gh-ocannl-835 -- the regime stamp itself
-   2: gh-ocannl-594 -- the [device] component: a concrete timing identity per device
-   3: gh-ocannl-1126 -- the [fission] component; empty by default, but default segmentation moved
-   4: gh-ocannl-1124 -- lanes for nests with a preamble reduction change the default segmentation
-   5: gh-ocannl-1167 -- lane geometry gated per device: HIP segmentation moves under unchanged keys
-   6: gh-ocannl-1164 -- [fission] is gone: a fissioned winner persists its own segmentation
-   7: gh-ocannl-1228 -- an entry's filename is a digest of its key, which the entry now stores
-   8: gh-ocannl-998 -- the licensed float algebra left the post-schedule simplifier for the raw tier
-   9: gh-ocannl-1000 -- digests render sealed placement decisions, not the modes that lead to them
-*)
-let cache_regime_version = 9
+   leaves out changes what a key stands for. The next store's cache-open then discards the
+   superseded generation wholesale, with no migration arm for each historical schema
+   (gh-ocannl-835); a lookup reads it as misses and leaves it in place (gh-ocannl-1439). *)
+let cache_regime_version =
+  Version.set_by
+    (Gh (835, "the regime stamp itself"))
+    [
+      Gh (594, "the [device] component: a concrete timing identity per device");
+      Gh (1126, "the [fission] component; empty by default, but default segmentation moved");
+      Gh (1124, "lanes for nests with a preamble reduction change the default segmentation");
+      Gh (1167, "lane geometry gated per device: HIP segmentation moves under unchanged keys");
+      Gh (1164, "[fission] is gone: a fissioned winner persists its own segmentation");
+      Gh (1228, "an entry's filename is a digest of its key, which the entry now stores");
+      Gh (998, "the licensed float algebra left the post-schedule simplifier for the raw tier");
+      Gh (1000, "digests render sealed placement decisions, not the modes that lead to them");
+    ]
+
 let regime_stamp_filename = ".ocannl-schedule-cache-regime"
 let regime_lock_filename = ".ocannl-schedule-cache.lock"
 let regime_stamp_file dir = Stdlib.Filename.concat dir regime_stamp_filename
@@ -1221,7 +1249,7 @@ let read_regime_stamp dir =
 let write_regime_stamp dir =
   let stamp = regime_stamp_file dir in
   Utils.Atomic_file.write_all ~path:stamp
-    ~data:(Int.to_string cache_regime_version ^ "\n")
+    ~data:(Int.to_string (Version.number cache_regime_version) ^ "\n")
     ~before_commit:(fun () ->
       Resource_fault_injection.hit
         ~artifact:(Cache_file { path = stamp })
@@ -1237,8 +1265,8 @@ type regime_open = Current | Superseded | Refused
 
 let open_current_regime ~mode dir =
   match read_regime_stamp dir with
-  | Stamped version when version = cache_regime_version -> Current
-  | Stamped version when version > cache_regime_version -> Refused
+  | Stamped version when version = Version.number cache_regime_version -> Current
+  | Stamped version when version > Version.number cache_regime_version -> Refused
   | Unreadable_stamp -> Refused
   | Unstamped | Stamped _ -> (
       match mode with
@@ -1452,7 +1480,11 @@ let store_sexp ~dir ~key sexp =
       in
       note_io { op = Store; dir; key; refusal })
 
-let lookup_sexp ~dir ~key ~of_sexp ~current =
+(* The stores' reads take the [Version.t] itself, so a store cannot be versioned by a bare
+   number. *)
+let is_current ~version ~stamped entry = stamped entry = Version.number version
+
+let lookup_sexp ~dir ~key ~of_sexp ~version ~stamped =
   Option.bind key ~f:(fun key ->
       let opened =
         (* A read never deletes (gh-ocannl-1439): neither a superseded generation, which a [Read]
@@ -1465,7 +1497,7 @@ let lookup_sexp ~dir ~key ~of_sexp ~current =
                 Resource_fault_injection.hit
                   ~artifact:(Cache_file { path = file })
                   Schedule_cache_before_replay)
-              ~file ~key ~of_sexp ~current ())
+              ~file ~key ~of_sexp ~current:(is_current ~version ~stamped) ())
       in
       (* A missing directory is the ordinary miss before the first store; a superseded generation is
          the ordinary miss after a regime bump, until a store sweeps it. *)
@@ -1483,7 +1515,7 @@ type 'a publication = Published | Kept_existing of 'a | Not_published of string 
    read of the entry already there: an existing current entry [keep] accepts stays and is returned
    in [Kept_existing], and a read the filesystem refuses publishes nothing (an entry this process
    cannot read is not one it may assume absent). *)
-let publish_sexp ~dir ~key ~of_sexp ~sexp_of ~current ~keep entry =
+let publish_sexp ~dir ~key ~of_sexp ~sexp_of ~version ~stamped ~keep entry =
   match key with
   | None -> Not_published None
   | Some key ->
@@ -1492,7 +1524,7 @@ let publish_sexp ~dir ~key ~of_sexp ~sexp_of ~current ~keep entry =
         open_cache ~mode:Write ~dir (fun () ->
             Utils.Atomic_file.cleanup_stale_once dir;
             let file = cache_file ~dir ~key in
-            match read_locked ~file ~key ~of_sexp ~current () with
+            match read_locked ~file ~key ~of_sexp ~current:(is_current ~version ~stamped) () with
             | Error msg -> Not_published (Some msg)
             | Ok (Some e) when keep e -> Kept_existing e
             | Ok (Some _ | None) -> (
@@ -1519,12 +1551,12 @@ let publish_sexp ~dir ~key ~of_sexp ~sexp_of ~current ~keep entry =
 let store ~dir ~key entry = store_sexp ~dir ~key (sexp_of_entry entry)
 
 let publish ~dir ~key ~keep entry =
-  publish_sexp ~dir ~key ~of_sexp:entry_of_sexp ~sexp_of:sexp_of_entry
-    ~current:(fun e -> e.version = entry_version)
+  publish_sexp ~dir ~key ~of_sexp:entry_of_sexp ~sexp_of:sexp_of_entry ~version:entry_version
+    ~stamped:(fun e -> e.version)
     ~keep entry
 
 let lookup ~dir ~key =
-  lookup_sexp ~dir ~key ~of_sexp:entry_of_sexp ~current:(fun e -> e.version = entry_version)
+  lookup_sexp ~dir ~key ~of_sexp:entry_of_sexp ~version:entry_version ~stamped:(fun e -> e.version)
 
 (** {2 Abandoned searches} *)
 
@@ -1539,8 +1571,8 @@ let store_abandonment ~dir ~key entry =
   store_sexp ~dir ~key:(abandonment_key key) (sexp_of_abandonment_entry entry)
 
 let lookup_abandonment ~dir ~key =
-  lookup_sexp ~dir ~key:(abandonment_key key) ~of_sexp:abandonment_entry_of_sexp ~current:(fun e ->
-      e.version = entry_version)
+  lookup_sexp ~dir ~key:(abandonment_key key) ~of_sexp:abandonment_entry_of_sexp
+    ~version:entry_version ~stamped:(fun e -> e.version)
 
 (** {2 The placement-decision store} *)
 
@@ -1567,14 +1599,18 @@ type placement_entry = {
 [@@deriving sexp]
 
 (* Versions [placement_entry] payloads the way [entry_version] versions schedule entries. *)
-(*= placement_entry_version history -- one line per value, oldest first; a bump appends one:
-   1: gh-ocannl-786 -- the placement decision and the arm timings that chose it
-   2: gh-ocannl-1388 -- decisions compared arm searches that lacked the seeded untuned floor
-   3: gh-ocannl-2507 -- decisions compared Metal arm searches without the reduction-sink floor
-   4: gh-ocannl-2506 -- decisions compared Metal arm searches without untuned split reductions
-   5: gh-ocannl-2874 -- call_budget_stopped_flips marks a decision reached after the call budget stopped flips
-*)
-let placement_entry_version = 5
+let placement_entry_version =
+  Version.set_by
+    (Gh (786, "the placement decision and the arm timings that chose it"))
+    [
+      Gh (1388, "decisions compared arm searches that lacked the seeded untuned floor");
+      Gh (2507, "decisions compared Metal arm searches without the reduction-sink floor");
+      Gh (2506, "decisions compared Metal arm searches without untuned split reductions");
+      Gh
+        ( 2874,
+          "call_budget_stopped_flips marks a decision reached after the call budget stopped flips"
+        );
+    ]
 
 let placement_matches_regime (r : regime) ~problem_digest (e : placement_entry) =
   String.equal e.problem_digest problem_digest
@@ -1590,11 +1626,12 @@ let store_placements ~dir ~key entry = store_sexp ~dir ~key (sexp_of_placement_e
 
 let publish_placements ~dir ~key ~keep entry =
   publish_sexp ~dir ~key ~of_sexp:placement_entry_of_sexp ~sexp_of:sexp_of_placement_entry
-    ~current:(fun e -> e.version = placement_entry_version)
+    ~version:placement_entry_version
+    ~stamped:(fun e -> e.version)
     ~keep entry
 
 let lookup_placements ~dir ~key =
-  lookup_sexp ~dir ~key ~of_sexp:placement_entry_of_sexp ~current:(fun e ->
-      e.version = placement_entry_version)
+  lookup_sexp ~dir ~key ~of_sexp:placement_entry_of_sexp ~version:placement_entry_version
+    ~stamped:(fun e -> e.version)
 
 let shipped_label = function Default -> "A" | Materialize_all -> "B" | Refined _ -> "flip"
