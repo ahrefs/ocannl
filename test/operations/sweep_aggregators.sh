@@ -866,6 +866,75 @@ printf 'commit\t%040x\n' 3 >>"$split_dir/no-boxes-3.tsv"
 split_streaks 3 whole-1 whole-2 whole-3 no-boxes-3
 expect_split_clear
 
+# The joined verdict of the latest sweep (gh-ocannl-3207) says of a sweep's parts
+# what aggregate-skips.sh says of all their runs at once.
+records_of "$verdict_probe" "$split_dir/metal-environment.records" metal execute-environment
+split_joined() { sed -n 's/^joined //p' <<<"$split_out"; }
+joined_as_whole() { # name [backend box records]...
+  local name=$1 runs=() parts=() rc=0 whole joined
+  shift
+  while [ $# -gt 0 ]; do
+    split_part "$name-$1" 9 "${required[@]}" --run "$1" "$2" "$3"
+    parts+=("$name-$1")
+    runs+=(--run "$1" "$2" "$3")
+    shift 3
+  done
+  whole=$("$aggregate" --known cc --known metal --known-box m4-max --known-box minix \
+    "${required[@]}" "${runs[@]}") || rc=$?
+  [ "$rc" -le 1 ]
+  whole=$(grep -E '^(result|environment result|FAIL|POTENTIAL): ' <<<"$whole")
+  # The report of an earlier sweep, whose findings are not this one's.
+  split_streaks 3 whole-1 "${parts[@]}"
+  joined=$(split_joined | sed 1d)
+  if [ "$joined" != "$whole" ]; then
+    printf 'FAIL: %s: joined\n%s\nbut in one run\n%s\n' "$name" "$joined" "$whole" >&2
+    return 1
+  fi
+}
+cc_skips=(cc m4-max "$tmp/streaks/cc-skip.records")
+metal_skips=(metal minix "$tmp/streaks/metal-skip.records")
+metal_checks_one=(metal minix "$split_dir/metal-environment.records")
+metal_checks_all=(metal minix "$split_dir/metal-pass.records")
+# An unswept box gives the aggregator the wording the joined lines use.
+required=(--unswept-box m4-pro)
+joined_as_whole join-fail "${cc_skips[@]}" "${metal_skips[@]}"
+# One claim every part skips; the other one part skips and the other checks.
+joined_as_whole join-one "${cc_skips[@]}" "${metal_checks_one[@]}"
+[ "$(split_joined)" = "skip reports: 2 (join-one-cc.tsv, join-one-metal.tsv)
+result: FAIL -- 1 claim(s) skipped on every known backend
+FAIL: skipped on every known backend: verdict_skip_probe.exe: common unevaluated claim
+environment result: PASS -- no claim was skipped on every required sweep box" ]
+[ "$split_rc" -eq 0 ]
+joined_as_whole join-one-reversed "${metal_checks_one[@]}" "${cc_skips[@]}"
+joined_as_whole join-pass "${cc_skips[@]}" "${metal_checks_all[@]}"
+joined_as_whole join-alone "${cc_skips[@]}"
+required+=(--known hip --known-box rog-nv)
+joined_as_whole join-potential "${cc_skips[@]}" "${metal_skips[@]}"
+joined_as_whole join-partial-one "${cc_skips[@]}" "${metal_checks_one[@]}"
+joined_as_whole join-clear "${cc_skips[@]}" "${metal_checks_all[@]}"
+# A part with no completed run takes nothing from what the others found.
+split_part none-1 1
+split_streaks 3 cc-1 metal-1 none-1
+grep -qxF 'joined result: FAIL -- 1 claim(s) skipped on every known backend' <<<"$split_out"
+# A sweep in one part, and one saved before the commit row, have the same lines.
+split_streaks 3 cc-1 metal-1 whole-2
+[ "$(split_joined | sed 1d | grep -c '^FAIL: ')" -eq 2 ]
+"$streaks" --skip-report "$tmp/streaks/skip-legacy-fail.txt" >"$split_dir/legacy.out"
+[ "$(sed -n 's/^joined //p' "$split_dir/legacy.out")" = "skip reports: 1 (skip-legacy-fail.txt)
+result: FAIL -- 1 claim(s) skipped on every known backend
+FAIL: skipped on every known backend: verdict_skip_probe.exe: common unevaluated claim
+environment result: NOT AGGREGATED" ]
+# Malformed history as the latest report is no verdict.
+mkdir "$split_dir/malformed-latest"
+cp "$split_dir/whole-1.tsv" "$split_dir/malformed-latest/20261124T050000Z-skip-coverage.tsv"
+printf 'schema\t99\n' >"$split_dir/malformed-latest/20261125T050000Z-skip-coverage.tsv"
+split_rc=0
+split_out=$("$streaks" --logs-dir "$split_dir/malformed-latest" --up-to 20261126T050000Z \
+  2>/dev/null) || split_rc=$?
+[ "$split_rc" -eq 3 ]
+[ "$(split_joined)" = "skip reports: 1 (20261125T050000Z-skip-coverage.tsv)
+result: NOT CHECKED -- the latest skip report is malformed" ]
+
 # A later part of the same commit can write only one kind of report. Its
 # verdict must say which history it judged even when the other kind had a streak.
 skip_only_dir=$tmp/streaks/skip-only-part
@@ -889,6 +958,7 @@ bypass_only=$("$streaks" --bypass-logs-dir "$bypass_only_dir" --up-to 20261226T0
 grep -qxF 'result: CLEAR FOR BYPASS REPORTS ONLY -- no streak reached 3 consecutive sweeps' <<<"$bypass_only"
 grep -qxF 'skip reports: 0' <<<"$bypass_only"
 absent '^STREAK:' <<<"$bypass_only"
+absent '^joined ' <<<"$bypass_only"
 
 # The selected skip directory can contain no skip report.
 part_rc=0

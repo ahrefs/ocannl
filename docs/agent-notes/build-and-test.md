@@ -8446,7 +8446,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `.txt` report, runs `tools/sweep-streaks.sh` after publishing the run's skip and/or bypass reports
   (checking only the report family or families written by that run, up to `$stamp`), publishes
   `logs/<stamp>-streaks.txt` on exit 0, 1, and 3, quotes `coverage streaks:` plus each indented
-  `STREAK:` and `WARNING:` line on stdout. When exactly one family supplied a valid report, the
+  `STREAK:`, `WARNING:` and `joined ` line on stdout. The `joined ` lines (gh-ocannl-3207) are the skip
+  verdict and findings of the latest sweep over all its parts so far, which one part's own
+  `skip coverage:` lines cannot give. When exactly one family supplied a valid report, the
   quoted verdict ends in `FOR SKIP REPORTS ONLY` or `FOR BYPASS REPORTS ONLY`. The sweep warns on
   stderr (`sweep: coverage streaks ALERT`
   and/or `sweep: coverage streaks WARNING` plus malformed-history diagnostics) without marking the
