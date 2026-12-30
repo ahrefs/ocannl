@@ -6690,7 +6690,7 @@ refuses:
   `hip_path_link` folder that no longer exists: with hipjit before 0.3.0.1 installed every test
   executable, cc-only ones included, then fails to start with `0xc00004bc` (`hiprtc0701.dll` not
   found) unless the leg script prepends `C:/Program Files/AMD/ROCm/*/bin` to PATH
-  (ahrefs/ocannl#1349; staging#1120 did). hipjit 0.3.0.1 and later (arrayjit pins 0.3.0.3) load
+  (ahrefs/ocannl#1349; staging#1120 did). hipjit 0.3.0.1 and later load
   `amdhip64` and `hiprtc` at first use instead of linking them, so an executable starts without
   them; a Windows switch still on 0.2.0 keeps the old failure until it is upgraded.
 - If an unattended witness is unavailable, the coordinator or standalone agent asks the user to boot
