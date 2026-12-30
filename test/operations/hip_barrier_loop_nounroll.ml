@@ -327,8 +327,15 @@ let () =
     let o = Ll_test.optimize ~materialized:[ out_tn ] ~name (wrap_wg llc) in
     { o with workgroup_shared = Set.singleton (module Tn) tile_tn }
   in
-  let render_with compile_proc name llc =
-    let _, doc, _ = compile_proc ~name [] (Ll_test.sealed (make_opt name llc)) in
+  let render_cuda ~name proc =
+    Cuda_syntax.compile_proc
+      (Ir.Schedule.or_decline_kernel (Cuda_syntax.check_kernel ~name [] proc))
+  in
+  let render_hip ~name proc =
+    Hip_syntax.compile_proc (Ir.Schedule.or_decline_kernel (Hip_syntax.check_kernel ~name [] proc))
+  in
+  let render_with render name llc =
+    let _, doc, _ = render ~name (Ll_test.sealed (make_opt name llc)) in
     render_doc doc
   in
   let annotated_vars src =
@@ -345,7 +352,7 @@ let () =
   let one_iter_guarded = Ll_test.loop ~upto:0 one_iter_k guarded_barrier_body in
   let scan_guarded = Ll_test.scan ~upto:3 scan_i ~carried:[] guarded_barrier_body in
   let scan_branchless = Ll_test.scan ~upto:3 scan_i ~carried:[] branchless_barrier_body in
-  let hip_nested_src = render_with Hip_syntax.compile_proc "hip_nested_bar" nested_guarded in
+  let hip_nested_src = render_with render_hip "hip_nested_bar" nested_guarded in
   let expected_nested_vars = Some [ sym_name outer_k; sym_name inner_k ] in
   p
     "HIP annotates exact outer_k and inner_k loop headers on guarded nested barrier loops and not \
@@ -376,27 +383,25 @@ let () =
     && not (Option.equal (List.equal String.equal) misplaced_vars expected_nested_vars));
   p "CUDA emits no #pragma nounroll on the same guarded nested barrier loops"
     (Option.equal (List.equal String.equal)
-       (annotated_vars (render_with Cuda_syntax.compile_proc "cuda_nested_bar" nested_guarded))
+       (annotated_vars (render_with render_cuda "cuda_nested_bar" nested_guarded))
        (Some []));
   p "HIP omits #pragma nounroll on branchless nested barrier loops"
     (Option.equal (List.equal String.equal)
-       (annotated_vars
-          (render_with Hip_syntax.compile_proc "hip_nested_branchless" nested_branchless))
+       (annotated_vars (render_with render_hip "hip_nested_branchless" nested_branchless))
        (Some []));
   p "HIP omits #pragma nounroll on a single-iteration guarded barrier loop"
     (Option.equal (List.equal String.equal)
-       (annotated_vars (render_with Hip_syntax.compile_proc "hip_one_iter" one_iter_guarded))
+       (annotated_vars (render_with render_hip "hip_one_iter" one_iter_guarded))
        (Some []));
   p "HIP annotates a multi-iteration guarded barrier Scan_loop and omits branchless and CUDA scans"
     (Option.equal (List.equal String.equal)
-       (annotated_vars (render_with Hip_syntax.compile_proc "hip_scan_guarded" scan_guarded))
+       (annotated_vars (render_with render_hip "hip_scan_guarded" scan_guarded))
        (Some [ sym_name scan_i ])
     && Option.equal (List.equal String.equal)
-         (annotated_vars
-            (render_with Hip_syntax.compile_proc "hip_scan_branchless" scan_branchless))
+         (annotated_vars (render_with render_hip "hip_scan_branchless" scan_branchless))
          (Some [])
     && Option.equal (List.equal String.equal)
-         (annotated_vars (render_with Cuda_syntax.compile_proc "cuda_scan_guarded" scan_guarded))
+         (annotated_vars (render_with render_cuda "cuda_scan_guarded" scan_guarded))
          (Some []));
 
   (* --- HIP schedule-cache identity pin --- *)

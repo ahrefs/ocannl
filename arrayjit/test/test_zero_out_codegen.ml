@@ -77,7 +77,9 @@ let () =
   end))
   in
   let _kparams, doc, _launch =
-    Syntax.compile_proc ~name:"zero_out_codegen" [] (Ll_builders.sealed optimized)
+    Syntax.compile_proc
+      (Ir.Schedule.or_decline_kernel
+         (Syntax.check_kernel ~name:"zero_out_codegen" [] (Ll_builders.sealed optimized)))
   in
   PPrint.ToChannel.pretty 0.9 100 Stdio.stdout doc;
   Stdio.printf "\n%!"

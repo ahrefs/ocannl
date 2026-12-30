@@ -447,7 +447,9 @@ let () =
         let module S = Cs.C_syntax (Cuda_proc) in
         with_routine_logging ~logged (fun () ->
             let _kparams, doc, _launch =
-              S.compile_proc ~name:"truth_probe" [] (Ll_builders.sealed optimized)
+              S.compile_proc
+                (Ir.Schedule.or_decline_kernel
+                   (S.check_kernel ~name:"truth_probe" [] (Ll_builders.sealed optimized)))
             in
             S.doc_to_string doc))
   in

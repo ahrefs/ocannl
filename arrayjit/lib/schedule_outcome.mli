@@ -185,7 +185,35 @@ val fatal_of_classified : ?candidate:string -> classified_cause -> fatal
     cause is rendered into its public exception; the backtrace is the escalation site, since the
     original raise was already contained. *)
 
-exception Cause_at of phase * cause
+type exn +=
+  private
+  | Cause_at of phase * cause
+        (** A typed cause on its way to a {!protect}, with the phase it was raised at. Every module
+            can match it; only the functions below build it, one per phase that raises typed causes.
+        *)
+
+val transform_decline : cause -> exn
+(** {!Cause_at} at [Transform]. *)
+
+val limits_decline : cause -> exn
+(** {!Cause_at} at [Hardware_limits]. *)
+
+val compile_decline : cause -> exn
+(** {!Cause_at} at [Backend_compile]. *)
+
+val link_decline : cause -> exn
+(** {!Cause_at} at [Backend_link]. *)
+
+val codegen_decline : cause -> exn
+[@@alert
+  codegen_decline
+    "A kernel is declined at Backend_codegen by the finished-kernel judgment alone: add a \
+     constructor to Schedule.legality_violation and a check that finds it, and raise it through \
+     Schedule.or_decline_kernel."]
+(** {!Cause_at} at [Backend_codegen] (ahrefs/ocannl#2665). [Schedule.or_decline_kernel] is its one
+    caller in the libraries: a renderer that finds a schedule it cannot render has found a check the
+    judgment is missing. This repository's root [dune] file makes the alert an error. *)
+
 exception Raised_at of phase * exn * Stdlib.Printexc.raw_backtrace
 
 exception Link_floor_violation of string

@@ -1299,23 +1299,85 @@ val decide_warp_reduce :
 (** One pure warp-reduce decision over explicit inputs, shared by {!check_resolved} and [C_syntax]'s
     [try_warp_reduce]. *)
 
-(** Structured reasons a finished kernel is illegal for a given
-    {!Device_description.type-legality_facts}. *)
-type legality_violation =
+type loop_extent_limit =
+  | Trip_count_overflow  (** The number of iterations does not fit OCaml's [int]. *)
+  | Index_width_exceeded
+      (** One value past an end of the loop does not fit the index type of [large_models]. *)
+[@@deriving sexp_of, equal]
+
+(** Every reason a kernel is declined between its schedule and its text (ahrefs/ocannl#2665).
+    Private: every module can match a violation, only this module's checks find one, and
+    {!or_decline_kernel} is what turns one into a typed [Backend_codegen] cause. So a renderer
+    cannot decline a kernel for a reason that is not listed here.
+
+    {!op_legality} states three of them per move as well ({!Pipeline_violation}'s two and
+    {!Privatize_tile_lifetime}). The others are facts about the finished kernel: a legal chain of
+    moves passes through states that break them, so no single move can be refused for one. *)
+type legality_violation = private
   | Parallel_violation of Low_level.parallel_violation
+      (** Coverage and barrier rules are kernel-global: retyping one nest of a two-nest kernel
+          leaves the other nest's materialized writes uncovered until the next op retypes it. *)
   | Pipeline_violation of pipeline_violation
   | Privatize_tile_lifetime of privatize_tile_violation
   | Dynamic_access_of_transformed_tile of { tn : Tnode.t; is_write : bool }
+      (** A [Get_dynamic] or [Set_dynamic] offset is not remapped for a swizzled tile, nor rotated
+          for a pipelined one. *)
   | Hardware_binding_race of {
       site : string;
       tn : Tnode.t;
       idcs : Indexing.Index_vec.t;
       reason : string;
     }
+      (** Which iterations run on different threads depends on the backend's bindings, on [cc] on
+          the [Grid] loops its pool takes, and on which [Workgroup_reduce] lanes fall through from
+          {!decide_warp_reduce} to ordinary binding. {!op_legality} with [facts] refuses the part of
+          it that one newly bound loop decides. *)
   | Warp_reduce_violation of warp_reduce_violation
+      (** Slot, extent and sibling axes are the finished launch's, and a later move can repair them.
+      *)
+  | Loop_index_extent of {
+      index : Indexing.symbol;
+      from_ : int;
+      to_ : int;
+      limit : loop_extent_limit;
+    }
+      (** The index width is the [large_models] setting. {!Pad} can round a loop past the node it
+          indexes, and a later move can split it. The register-tiled [Tile_mma]'s own band loops,
+          which step by the tile's rows and columns, are not checked. *)
 [@@deriving sexp_of]
 
 val legality_violation_message : legality_violation -> string
+
+val legality_cause : legality_violation -> Schedule_outcome.cause
+(** The cause a declined kernel is counted under. *)
+
+val or_decline_kernel : ('a, legality_violation) Result.t -> 'a
+(** The legal value, or {!legality_cause} raised as a typed decline at [Backend_codegen]: the only
+    such raise in the libraries. *)
+
+val check_parallel :
+  warp_size:int ->
+  reassociable:(Tnode.t -> bool) ->
+  fork_join:bool ->
+  Tnode.Placements.sealed ->
+  Low_level.t ->
+  (unit, legality_violation) Result.t
+(** {!Low_level.val-parallel_violation} alone, for callers that rank candidates without a backend's
+    {!Device_description.type-legality_facts}. An exception from beneath the check, an
+    [Invalid_argument] included, propagates: it is a bug, not a schedule to decline. *)
+
+val index_can_step : wide:bool -> int -> int -> bool
+(** Whether a loop index at the given bound can move the given step further inside its type: 64-bit
+    when [wide], else 32-bit. *)
+
+val check_loop_extents :
+  wide:bool ->
+  grid_loops:(Indexing.symbol * int) list ->
+  Low_level.t ->
+  (unit, legality_violation) Result.t
+(** Refuses the first loop whose index cannot count it. [grid_loops], with their extents, are the
+    [Grid] loops a serialized workgroup staging wraps the kernel in, which its code no longer holds.
+*)
 
 val check_entry :
   facts:Device_description.legality_facts ->
@@ -1359,14 +1421,16 @@ val check_resolved :
 
     What [t] attests: {!Validated.check} ran Stage A ({!check_entry}), applied
     {!Low_level.guard_annotated_extents} for the backend's bound hardware kinds when not under
-    serial workgroup staging, and ran Stage B ({!check_resolved}) with an empty [parallel_grid] set
-    — all over [(facts, opt)] as given at the time of the call. On [cc], pool-parallel [Grid] loops
-    are selected during rendering by [C_syntax.collect_parallel_grid] and passed to
-    {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
-    pool-dispatch races. The placements judged are those a private {!Low_level.seal} of [opt]
-    decides. Once forced, physical dimensions ({!Indexing.Dims.t}) and storage precision
+    serial workgroup staging, ran {!check_loop_extents}, and ran Stage B ({!check_resolved}) with an
+    empty [parallel_grid] set — all over [(facts, opt)] as given at the time of the call. On [cc],
+    the pool-parallel [Grid] loops are chosen by the renderer's own judgment, so [check] does not
+    adjudicate cc pool-dispatch races. The placements judged are those a private {!Low_level.seal}
+    of [opt] decides. Once forced, physical dimensions ({!Indexing.Dims.t}) and storage precision
     ({!Tnode.Prec_cell}) are fixed. Lowered index vectors ({!Indexing.Index_vec.t}) and store
-    [debug] fields are also immutable. The attestation does not capture the kernel for emission. *)
+    [debug] fields are also immutable.
+
+    This is a query. A compile renders from the [legal_kernel] of [C_syntax.check_kernel], which
+    carries the kernel it judged. *)
 module Validated : sig
   type t
 

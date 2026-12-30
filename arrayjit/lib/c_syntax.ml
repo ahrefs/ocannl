@@ -1408,29 +1408,28 @@ type render_ctx = {
   mma_emitted_census : emitted_mma list ref;
   mma_census_enabled : bool;
   current_placements : Tn.Placements.sealed;
-      (** Set by [create_render_ctx]: the routine's sealed placement
-          (docs/design/gh-ocannl-1000.md). Read through [decision_of], never directly. *)
+      (** Set by [render_ctx_of]: the routine's sealed placement (docs/design/gh-ocannl-1000.md).
+          Read through [decision_of], never directly. *)
   current_minted_locals : Set.M(Tn).t;
       (** The per-thread arrays the barrier serialization minted for this kernel
           ({!Serial_workgroup.serialized_workgroup.sw_minted_tns}). Rendering decides no placement,
           so [current_placements] does not hold them. *)
   current_traced_store : Low_level.traced_store;
-      (** Set by [create_render_ctx] so that [pp_ll] can consult per-node tracing info (e.g. to
-          elide a [Zero_out] loop that the declaration's [= {0}] already covers). *)
+      (** Set by [render_ctx_of] so that [pp_ll] can consult per-node tracing info (e.g. to elide a
+          [Zero_out] loop that the declaration's [= {0}] already covers). *)
   current_kernel_name : string;
   serial_loop_kernel : bool;
   touched_tns : Tn.t list;
-      (** Set once by [create_render_ctx]: {!Low_level.touched_tns_in_order} of this kernel's
-          rendered IR, reused by [store_order], outlined part-name disambiguation, and cache keying.
-      *)
+      (** Set once by [render_ctx_of]: {!Low_level.touched_tns_in_order} of this kernel's rendered
+          IR, reused by [store_order], outlined part-name disambiguation, and cache keying. *)
   store_order : Tn.t list * Tn.t list;
-      (** Set once by [create_render_ctx]: [(touched, untouched)] entries of [current_traced_store]
-          in canonical {!store_order}, reused by [derive_kparams] and local-array declarations. *)
+      (** Set once by [render_ctx_of]: [(touched, untouched)] entries of [current_traced_store] in
+          canonical {!store_order}, reused by [derive_kparams] and local-array declarations. *)
   lane_selected_writes : Tn.t list;
-      (** Set once by [create_render_ctx]: {!Low_level.lane_selected_writes} of this kernel's
-          rendered IR, reused by [derive_kparams] and the pooled-pointer prologue. *)
+      (** Set once by [render_ctx_of]: {!Low_level.lane_selected_writes} of this kernel's rendered
+          IR, reused by [derive_kparams] and the pooled-pointer prologue. *)
   inserted_collectives : Low_level.inserted_collective list Lazy.t;
-      (** Memoized once per kernel by [create_render_ctx]: {!Low_level.inserted_collectives} of this
+      (** Memoized once per kernel by [render_ctx_of]: {!Low_level.inserted_collectives} of this
           kernel's rendered IR for [B.warp_size], forced by [try_lane_all_reduce] and
           [try_warp_reduce] so non-reduction kernels skip the walk and reductions share one result.
       *)
@@ -1449,9 +1448,9 @@ type render_ctx = {
           update. Keeping one event stream preserves their order relative to device-memory RMW sites
           in both forms. *)
   current_hardware_axes : Low_level.hardware_axis_info list;
-      (** Set by [create_render_ctx]: the kernel's hardware-annotated loops with their positional
-          slots (docs/design/axis-types-for-loops.md §1/§5), consulted by [pp_ll]'s [For_loop] case
-          to render hardware index bindings. *)
+      (** Set by [render_ctx_of]: the kernel's hardware-annotated loops with their positional slots
+          (docs/design/axis-types-for-loops.md §1/§5), consulted by [pp_ll]'s [For_loop] case to
+          render hardware index bindings. *)
   current_loop_ranges : Affine.Loop_ranges.t;
       (** Every symbol bound by a loop in the routine, with the hull of its iteration ranges. The
           accumulator peel needs the COMPLEMENT: a guard symbol outside this set is bound outside
@@ -1462,15 +1461,9 @@ type render_ctx = {
   dominating_accum_guards : Low_level.scalar_arg list;
       (** Guards that still enclose both transfers when a reduction is localized. *)
   current_workgroup_shared : Set.M(Tn).t;
-      (** Set by [create_render_ctx]: nodes placed in workgroup-shared memory. Their declarations
-          carry [shared_decl_prefix] and cannot use [= {0}] (not allowed for
-          [__shared__]/[threadgroup]), so their [Zero_out] is never elided. *)
-  current_resolved_bindings : Schedule.resolved_bindings;
-      (** gh-ocannl-959 / gh-ocannl-1463: the hardware bindings resolved by
-          {!Schedule.resolve_bindings} (including cc's pool-parallel [Grid] loops after
-          [collect_parallel_grid]), shared between [render_ctx_of] and {!Schedule.check_resolved} so
-          validation and emission cannot disagree on which axes bind, which slots are active, or
-          which [Workgroup_reduce] lanes are deferred to the warp shuffle. *)
+      (** Set by [render_ctx_of]: nodes placed in workgroup-shared memory. Their declarations carry
+          [shared_decl_prefix] and cannot use [= {0}] (not allowed for [__shared__]/[threadgroup]),
+          so their [Zero_out] is never elided. *)
   current_simdgroup_fragments : Set.M(Tn).t;
       (** Marked local accumulator tiles and the one currently being rendered by a backend fragment
           scope. Outside such a scope they retain ordinary local-array semantics. *)
@@ -1487,7 +1480,7 @@ type render_ctx = {
           kernel (gh-ocannl-1255): what [compile_proc] hands [mma_kernel_prologue], so the kernel
           declares the scratch only an emitted scope reads. *)
   current_swizzled : Low_level.swizzle_kind Map.M(Tn).t;
-      (** Set by [create_render_ctx]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
+      (** Set by [render_ctx_of]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
           {!Low_level.routine_over.swizzled}). Scalar element accesses go through [pp_tn_offset]
           below; renderings that assume row-major storage (contiguous vector loads/stores,
           [Tile_mma] intrinsic / register-tiled / fragment paths) must decline these nodes. *)
@@ -1495,34 +1488,34 @@ type render_ctx = {
       (** The widest GNU C vector a rendering that did not decline declared, in bytes: a kernel past
           32 carries [OCANNL_WIDE_VECTOR_KERNEL] (gh-ocannl-1103, [Builtins_cc] says why). *)
   current_pipelined : Low_level.pipelined_tile Map.M(Tn).t;
-      (** Set by [create_render_ctx]: software-pipelined staged tiles
-          ([Schedule.Stage ~pipeline_depth], see {!Low_level.routine_over.pipelined}), allocated as
-          [pt_depth] rotating copies with every element access offset by a buffer-selection term
-          ([pp_pipelined_rotation] below). Renderings that assume single-copy storage (contiguous
-          vector loads/stores, the register-tiled [Tile_mma] path) must decline these nodes; the
-          intrinsic [Tile_mma] arms are fine — their operand pointers carry the rotation term. *)
+      (** Set by [render_ctx_of]: software-pipelined staged tiles ([Schedule.Stage ~pipeline_depth],
+          see {!Low_level.routine_over.pipelined}), allocated as [pt_depth] rotating copies with
+          every element access offset by a buffer-selection term ([pp_pipelined_rotation] below).
+          Renderings that assume single-copy storage (contiguous vector loads/stores, the
+          register-tiled [Tile_mma] path) must decline these nodes; the intrinsic [Tile_mma] arms
+          are fine — their operand pointers carry the rotation term. *)
   current_async_tiles : Set.M(Tn).t;
       (** gh-487 phase 2: the pipelined tiles whose staging copies render asynchronously this proc
           ([B.async_copy] provided, no kernel logging, element size the hardware can copy). Decided
-          once by [create_render_ctx]; membership drives both the [Set] case's copy emission and the
+          once by [render_ctx_of]; membership drives both the [Set] case's copy emission and the
           rotor loop's wait+barrier prefix, so the two can never disagree about whether a wait is
           needed. *)
   active_mma_accumulator : active_mma_accumulator option ref;
   current_parallel_grid : Set.M(Indexing.Symbol).t;
-      (** Set by [create_render_ctx]: outermost [Grid] loops eligible for pool-backed parallel
-          rendering (docs/design/gh-ocannl-164.md), identified by index symbol. Empty unless
+      (** Set by [render_ctx_of]: outermost [Grid] loops eligible for pool-backed parallel rendering
+          (docs/design/gh-ocannl-164.md), identified by index symbol. Empty unless
           [B.parallel_grid_syntax] renders in parallel. *)
   current_grid_private : Tn.t list Map.M(Indexing.Symbol).t;
-      (** Set by [create_render_ctx] alongside [current_parallel_grid]: per eligible [Grid] symbol,
-          the [Local]-placement tnodes privatized to per-chunk block-scope declarations inside the
+      (** Set by [render_ctx_of] alongside [current_parallel_grid]: per eligible [Grid] symbol, the
+          [Local]-placement tnodes privatized to per-chunk block-scope declarations inside the
           outermost [Grid] loops binding that symbol (gh-ocannl-469, gh-ocannl-2324: in-kernel
           packed operand tiles and masked fragments, including across sibling segments of a
           [Schedule.Partition] or [full_block_split]). Each loop declares only the subset its own
           body accesses; all of them are excluded from [compile_proc]'s function-scope
           [local_decls]. *)
   current_local_ptr_alias : Set.M(Tn).t;
-      (** Set by [create_render_ctx] alongside [current_parallel_grid]: [Local]-placement tnodes
-          kept at function scope but accessed inside a pool-parallel Grid loop rendered as a
+      (** Set by [render_ctx_of] alongside [current_parallel_grid]: [Local]-placement tnodes kept at
+          function scope but accessed inside a pool-parallel Grid loop rendered as a
           blocks-extension [dispatch_apply] ([`Dispatch]). Blocks cannot refer to a declaration with
           an array type, but they capture pointers by value, so [local_decls] declares these behind
           a [const] pointer alias. Always empty for [`Openmp]/[`None]. *)
@@ -1770,8 +1763,8 @@ let note_vector_width ctx ~prec ~lanes =
 let find_hardware_axis ctx i =
   List.find ctx.current_hardware_axes ~f:(fun a -> Indexing.equal_symbol a.Low_level.ha_index i)
 
-(* The entry of a loop the caller knows is hardware-annotated: [create_render_ctx] tabulates every
-   such loop of the kernel ({!Low_level.hardware_axes}), so a miss is an emitter bug. *)
+(* The entry of a loop the caller knows is hardware-annotated: [render_ctx_of] tabulates every such
+   loop of the kernel ({!Low_level.hardware_axes}), so a miss is an emitter bug. *)
 let hardware_axis_exn ctx i =
   match find_hardware_axis ctx i with
   | Some a -> a
@@ -1809,9 +1802,11 @@ let simd_tail_loop ~ivar ~to_ body =
 (* The storage of a node the kernel names, for every query of this renderer. A node that is neither
    decided nor minted for this kernel is a broken invariant of the compile: its one seal covers the
    stores of all the routine's segments, and those cover the code. *)
-let decision_of ctx tn : Tn.decision =
-  if Set.mem ctx.current_minted_locals tn then Local
-  else Tn.Placements.decided_exn ctx.current_placements tn
+let decision_in ~minted_locals placements tn : Tn.decision =
+  if Set.mem minted_locals tn then Local else Tn.Placements.decided_exn placements tn
+
+let decision_of ctx tn =
+  decision_in ~minted_locals:ctx.current_minted_locals ctx.current_placements tn
 
 (* The one storage classification this renderer makes: workgroup-shared when [compile_proc] placed
    the node there, else device-resident when the placements materialize it, else a per-thread local
@@ -2313,100 +2308,10 @@ module C_syntax (Raw : C_syntax_config) = struct
   let backend_legality_facts = legality_facts (module B)
   let serial_workgroup_lowering = not (has_workgroup_staging (module B))
 
-  (* Whether a loop index at [bound] can move [step] further inside [B.loop_index_type]. Read from
-     the setting where [B] reads it, so the two agree. 64-bit indices have room for a step past any
-     OCaml [int]. *)
-  let index_can_step =
-    let wide = Utils.settings.large_models in
-    let lo = Int.of_int32_exn Int32.min_value and hi = Int.of_int32_exn Int32.max_value in
-    fun bound step -> wide || Option.is_some (Indexing.Checked.Int.add ~lo ~hi bound step)
-
-  (* Single exhaustive transport from {!Schedule.legality_violation} to {!Schedule_outcome.Cause_at}
-     at phase [Backend_codegen] (gh-ocannl-1463). Each arm is spelled in a form
-     [render_decline_inventory] reads statically: an oracle constructor passed syntactically to
-     [Schedule.*_cause] for per-move-paired rules, or a closed literal key for finished-kernel
-     rules. *)
-  let raise_legality_violation (v : Schedule.legality_violation) : 'a =
-    match v with
-    | Schedule.Parallel_violation pv ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Illegal_schedule
-                 {
-                   check = "Low_level.validate_parallel";
-                   detail =
-                     "Low_level.validate_parallel: " ^ Low_level.parallel_violation_message pv;
-                 } ))
-    | Schedule.Pipeline_violation (Schedule.Rotor_not_serial { tile; rotor; axis }) ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule.pipeline_violation_cause ~site:"C_syntax.compile_proc"
-                 (Schedule.Rotor_not_serial { tile; rotor; axis }) ))
-    | Schedule.Pipeline_violation (Schedule.Read_outside_rotor { tile; rotor }) ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule.pipeline_violation_cause ~site:"C_syntax"
-                 (Schedule.Read_outside_rotor { tile; rotor }) ))
-    | Schedule.Privatize_tile_lifetime (Schedule.Privatize_tile_split { target; tile; loop; axis })
-      ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule.privatize_tile_violation_cause ~site:"C_syntax.compile_proc"
-                 (Schedule.Privatize_tile_split { target; tile; loop; axis }) ))
-    | Schedule.Dynamic_access_of_transformed_tile _ as v ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Unsupported
-                 {
-                   feature = "dynamic_access_of_swizzled_or_pipelined_tile";
-                   detail = Schedule.legality_violation_message v;
-                 } ))
-    | Schedule.Hardware_binding_race _ as v ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Illegal_schedule
-                 { check = "hardware_binding_race"; detail = Schedule.legality_violation_message v }
-             ))
-    | Schedule.Warp_reduce_violation (Schedule.Warp_reduce_nested_accumulation _ as wv) ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Illegal_schedule
-                 {
-                   check = "warp_shuffle_nested_accumulation";
-                   detail = Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv;
-                 } ))
-    | Schedule.Warp_reduce_violation
-        (( Schedule.Warp_reduce_nonzero_slot _ | Schedule.Warp_reduce_partial_workgroup_x _
-         | Schedule.Warp_reduce_extra_workgroup_axes _ | Schedule.Warp_reduce_non_uniform_control _
-         | Schedule.Warp_reduce_width_overflow _ | Schedule.Warp_reduce_dead_level _ ) as wv) ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Illegal_schedule
-                 {
-                   check = "warp_shuffle_launch_geometry";
-                   detail = Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv;
-                 } ))
-    | Schedule.Warp_reduce_violation
-        (( Schedule.Warp_reduce_extent_not_warp_multiple _ | Schedule.Warp_reduce_warps_not_pow2 _
-         | Schedule.Warp_reduce_too_many_warps _ | Schedule.Warp_reduce_no_workgroup_binding _
-         | Schedule.Warp_reduce_no_workgroup_staging _ | Schedule.Warp_reduce_narrow_residency _
-         | Schedule.Warp_reduce_rng_widened _ | Schedule.Warp_reduce_debug_logging _ ) as wv) ->
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Unsupported
-                 {
-                   feature = "warp_shuffle_unsupported";
-                   detail = Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv;
-                 } ))
+  (* Read from the setting where [B] reads it for [B.loop_index_type], so that what the judgment and
+     the vectorizer believe of a loop index is what [B] declares. *)
+  let wide_loop_index = Utils.settings.large_models
+  let index_can_step = Schedule.index_can_step ~wide:wide_loop_index
 
   (* Identifiers a tensor node's code name must not take: what the backend declares reserved (the
      language's keywords, its builtins, its intrinsic globals) plus what its own operator rendering
@@ -3544,18 +3449,51 @@ module C_syntax (Raw : C_syntax_config) = struct
     in
     decl ^^ hardline ^^ log_doc ^^ hardline ^^ store
 
-  (* The outermost [Grid] loops this compile renders on the pool, judged by {!Parallel_grid.collect}
-     and recorded in the Grid census. Runtime kernel logging writes to a shared FILE, so parallel
-     rendering is skipped under [debug_log_from_routines]. *)
-  let collect_parallel_grid ctx (llc : Low_level.t) =
+  (* The outermost [Grid] loops this compile renders on the pool, judged by
+     {!Parallel_grid.collect}. Runtime kernel logging writes to a shared FILE, so parallel rendering
+     is skipped under [debug_log_from_routines]. The judgment of a kernel asks this before its
+     rendering starts, so the decision is a value: {!record_grid_choice} tells the census and the
+     log of it once the kernel renders. *)
+  type grid_choice = {
+    gc_pool_available : bool;
+    gc_sites : (bool * Indexing.symbol * grid_site) list;
+        (** Every judged loop, in program order, and whether it is launched repeatedly. *)
+    gc_parallel : Set.M(Indexing.Symbol).t;
+    gc_private : Tn.t list Map.M(Indexing.Symbol).t;
+    gc_ptr_alias : Set.M(Tn).t;
+  }
+
+  let collect_parallel_grid ~is_local (llc : Low_level.t) : grid_choice =
     if
       Poly.equal B.parallel_grid_syntax `None
       || B.parallel_grid_chunks <= 1 || Utils.debug_log_from_routines ()
     then
-      (Set.empty (module Indexing.Symbol), Map.empty (module Indexing.Symbol), Set.empty (module Tn))
-    else (
-      ctx.grid_pool_available := true;
-      let record ~repeated index site =
+      {
+        gc_pool_available = false;
+        gc_sites = [];
+        gc_parallel = Set.empty (module Indexing.Symbol);
+        gc_private = Map.empty (module Indexing.Symbol);
+        gc_ptr_alias = Set.empty (module Tn);
+      }
+    else
+      let sites = ref [] in
+      let record ~repeated index site = sites := (repeated, index, site) :: !sites in
+      let gc_parallel, gc_private, gc_ptr_alias =
+        Parallel_grid.collect ~is_local ~syntax:B.parallel_grid_syntax
+          ~min_updates:(grid_min_updates ()) ~private_bytes_cap:per_chunk_private_bytes_cap ~record
+          llc
+      in
+      {
+        gc_pool_available = true;
+        gc_sites = List.rev !sites;
+        gc_parallel;
+        gc_private;
+        gc_ptr_alias;
+      }
+
+  let record_grid_choice ctx choice =
+    if choice.gc_pool_available then ctx.grid_pool_available := true;
+    List.iter choice.gc_sites ~f:(fun (repeated, index, site) ->
         (match site with
         | Grid_pool _ -> ()
         | Grid_serial why ->
@@ -3565,11 +3503,7 @@ module C_syntax (Raw : C_syntax_config) = struct
         if ctx.grid_census_enabled then
           ctx.grid_census :=
             { kernel = ctx.current_kernel_name; loop = Indexing.symbol_ident index; site }
-            :: !(ctx.grid_census)
-      in
-      Parallel_grid.collect ~is_local:(is_local ctx) ~syntax:B.parallel_grid_syntax
-        ~min_updates:(grid_min_updates ()) ~private_bytes_cap:per_chunk_private_bytes_cap ~record
-        llc)
+            :: !(ctx.grid_census))
 
   let local_decl_bytes ~workgroup_shared ~pipelined (tn : Tn.t) : int =
     if not (Set.mem workgroup_shared tn) then Tn.size_in_bytes_peek tn
@@ -4592,7 +4526,7 @@ module C_syntax (Raw : C_syntax_config) = struct
        the process-global native pool ([dispatch_apply] / OpenMP); [Workgroup] loops and nested
        [Grid] loops stay serial inside a chunk. Eligibility (including [from_ = 0]) was established
        by [collect_parallel_grid]. *)
-    (* The chunks compare their index with this exclusive bound: {!refuse_uncountable_loops}. *)
+    (* The chunks compare their index with this exclusive bound: {!Schedule.check_loop_extents}. *)
     let extent = to_ + 1 in
     let target = min B.parallel_grid_chunks extent in
     (* Both divisors and the extent are positive. Even an exact [max_int] can be chunked. *)
@@ -6740,49 +6674,47 @@ module C_syntax (Raw : C_syntax_config) = struct
 
   let compile_main ctx llc : PPrint.document = (pp_ll ctx) llc
 
-  (* A loop tests its index one past the last iteration before it ends: [i <= last] is always true
-     at the index type's largest value, and [i >= first] at its smallest, which a backward scan
-     counts down to. So one value past each end must fit too, whichever rendering a loop takes. The
-     node contract ([Tnode]'s padded element count) does not bound this: [Schedule.Pad] can round a
-     loop past the node it indexes. Whatever the index type, the renderings compute with the number
-     of iterations, so OCaml's [int] must hold that. Each loop is judged alone: sibling loops can
-     share a symbol, and {!Low_level.loop_ranges} joins their bounds. *)
-  let refuse_uncountable_loops ~grid_loops llc =
-    let check i ~from_ ~to_ =
-      let refuse why =
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Unsupported
-                 {
-                   feature = "loop_index_extent";
-                   detail =
-                     Printf.sprintf "C_syntax: the extent of the loop %s (indices %d to %d) %s"
-                       (symbol_ident i) from_ to_ why;
-                 } ))
-      in
-      if Option.is_none (Low_level.loop_trip_count from_ to_) then
-        refuse "overflows the compiler's integers"
-      else if not (index_can_step from_ (-1) && index_can_step to_ 1) then
-        refuse "exceeds the 32-bit loop index type; set large_models=true to use 64-bit indices"
-    in
-    List.iter grid_loops ~f:(fun (i, extent) -> check i ~from_:0 ~to_:(extent - 1));
-    let open Low_level.Access_fold in
-    let statement _ () stmt =
-      (match stmt with
-      | Low_level.For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
-          check index ~from_ ~to_
-      | _ -> ());
-      Continue ()
-    in
-    fold ~policy:structural ~hooks:{ (hooks ()) with statement } ~init:() llc
+  (* What the judgment of a prepared kernel and its rendering must agree on, computed once and read
+     by both. [grid_loops], with their extents, are the Grid loops a serialized workgroup staging
+     wraps the kernel in; the loop ranges bind them too. *)
+  type kernel_facts = {
+    kf_minted_locals : Set.M(Tn).t;
+    kf_loop_ranges : Affine.Loop_ranges.t;
+    kf_inserted_collectives : Low_level.inserted_collective list Lazy.t;
+    kf_grid : grid_choice;
+    kf_bindings : Schedule.resolved_bindings;
+  }
+
+  (* Every rendering starts here, body-only ones included, so this is where a loop its index cannot
+     count is refused, ahead of the choice of the pool loops. *)
+  let kernel_facts ~grid_loops ~minted_locals (proc : Low_level.sealed_routine) :
+      (kernel_facts, Schedule.legality_violation) Result.t =
+    let llc = proc.Low_level.llc in
+    Result.map (Schedule.check_loop_extents ~wide:wide_loop_index ~grid_loops llc) ~f:(fun () ->
+        let kf_grid =
+          let decision =
+            decision_in ~minted_locals proc.Low_level.optimize_ctx.Low_level.placements
+          in
+          collect_parallel_grid ~is_local:(fun tn -> Tn.equal_decision (decision tn) Tn.Local) llc
+        in
+        {
+          kf_minted_locals = minted_locals;
+          kf_loop_ranges =
+            List.fold grid_loops ~init:(Low_level.loop_ranges llc) ~f:(fun env (sym, ext) ->
+                Affine.Loop_ranges.bind env sym (0, ext - 1));
+          kf_inserted_collectives =
+            lazy
+              (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
+                 ~warp_size:B.warp_size llc);
+          kf_grid;
+          kf_bindings =
+            Schedule.resolve_bindings ~facts:backend_legality_facts
+              ~parallel_grid:kf_grid.gc_parallel llc;
+        })
 
   (** Construct a complete, independent context before any rendering begins. The argument's
-      placements and traced store are mandatory, including for body-only rendering. [grid_loops],
-      with their extents, are the Grid loops a serialized workgroup staging wraps the kernel in; the
-      loop ranges bind them too. Every rendering starts here, body-only ones included, so this is
-      where a loop its index cannot count is refused, ahead of the choice of the pool loops. *)
-  let render_ctx_of ~grid_loops ~minted_locals ~name (proc : Low_level.sealed_routine) =
+      placements and traced store are mandatory, including for body-only rendering. *)
+  let render_ctx_of ~name ~(facts : kernel_facts) (proc : Low_level.sealed_routine) =
     let {
       Low_level.traced_store;
       llc;
@@ -6795,20 +6727,9 @@ module C_syntax (Raw : C_syntax_config) = struct
     } =
       proc
     in
-    refuse_uncountable_loops ~grid_loops llc;
     let touched_tns = Low_level.touched_tns_in_order llc in
     let store_order = store_order ~touched_tns ~traced_store in
     let lane_selected_writes = Low_level.lane_selected_writes ~shared:workgroup_shared llc in
-    let inserted_collectives =
-      lazy
-        (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
-           ~warp_size:B.warp_size llc)
-    in
-    let initial_bindings = Schedule.resolve_bindings ~facts:backend_legality_facts llc in
-    let loop_ranges =
-      List.fold grid_loops ~init:(Low_level.loop_ranges llc) ~f:(fun env (sym, ext) ->
-          Affine.Loop_ranges.bind env sym (0, ext - 1))
-    in
     (* gh-487 phase 2: which pipelined tiles stage asynchronously — backend hook present, no kernel
        logging (logged [Set]s read the written value back, which an in-flight copy cannot provide),
        and an element size the hardware copies at the alignment plain shared declarations guarantee
@@ -6831,25 +6752,24 @@ module C_syntax (Raw : C_syntax_config) = struct
     let ctx =
       {
         current_placements = optimize_ctx.Low_level.placements;
-        current_minted_locals = minted_locals;
+        current_minted_locals = facts.kf_minted_locals;
         current_traced_store = traced_store;
         current_kernel_name = name;
         serial_loop_kernel = is_serial_loop_kernel llc;
         touched_tns;
         store_order;
         lane_selected_writes;
-        inserted_collectives;
+        inserted_collectives = facts.kf_inserted_collectives;
         volatile_accumulation_reads = ref false;
         volatile_accumulation_scope_stack = ref [];
         volatile_read_observers = ref [];
         volatile_accumulation_scopes = Hash_set.create (module Int);
         rendered_accumulation_scopes = Hash_set.create (module Int);
         volatility_events = ref [];
-        current_hardware_axes = initial_bindings.Schedule.rb_hardware_axes;
-        current_loop_ranges = loop_ranges;
+        current_hardware_axes = facts.kf_bindings.Schedule.rb_hardware_axes;
+        current_loop_ranges = facts.kf_loop_ranges;
         dominating_accum_guards = [];
         current_workgroup_shared = workgroup_shared;
-        current_resolved_bindings = initial_bindings;
         current_simdgroup_fragments = simdgroup_fragments;
         rendered_simdgroup_fragments = ref (Set.empty (module Tn));
         unscoped_simdgroup_fragments = ref (Set.empty (module Tn));
@@ -6859,9 +6779,9 @@ module C_syntax (Raw : C_syntax_config) = struct
         current_pipelined = pipelined;
         current_async_tiles = async_tiles;
         active_mma_accumulator = ref None;
-        current_parallel_grid = Set.empty (module Indexing.Symbol);
-        current_grid_private = Map.empty (module Indexing.Symbol);
-        current_local_ptr_alias = Set.empty (module Tn);
+        current_parallel_grid = facts.kf_grid.gc_parallel;
+        current_grid_private = facts.kf_grid.gc_private;
+        current_local_ptr_alias = facts.kf_grid.gc_ptr_alias;
         zero_out_seen = Hash_set.create (module Int);
         current_localized_zero_seed = ref None;
         serial_loop_stack = ref [];
@@ -6890,22 +6810,15 @@ module C_syntax (Raw : C_syntax_config) = struct
         grid_pool_available = grid_pool_available ();
       }
     in
-    (* The pool-parallel Grid analysis reads the placements, the kernel name and the Grid census
-       cells, none of the facts it decides, so it runs over the context before they are filled
-       in. *)
-    let parallel_grid, grid_private, local_ptr_alias = (collect_parallel_grid ctx) llc in
-    let resolved_bindings =
-      Schedule.resolve_bindings ~facts:backend_legality_facts ~parallel_grid llc
-    in
-    {
-      ctx with
-      current_parallel_grid = parallel_grid;
-      current_grid_private = grid_private;
-      current_local_ptr_alias = local_ptr_alias;
-      current_resolved_bindings = resolved_bindings;
-    }
+    record_grid_choice ctx facts.kf_grid;
+    ctx
 
-  let create_render_ctx = render_ctx_of ~grid_loops:[] ~minted_locals:(Set.empty (module Tn))
+  let create_render_ctx ~name proc =
+    let facts =
+      Schedule.or_decline_kernel
+        (kernel_facts ~grid_loops:[] ~minted_locals:(Set.empty (module Tn)) proc)
+    in
+    render_ctx_of ~name ~facts proc
 
   (* The two cells of a render context that [arrayjit/test/test_render_context] reaches into: its
      negative control clears the zero-out record mid-emission, and its collection-bracket check
@@ -7063,166 +6976,229 @@ module C_syntax (Raw : C_syntax_config) = struct
             @@ Utils.User_error
                  [%string "Tensor node %{name}: pipelined shared element count overflows int"])
 
-  (* Step 1: malformed-IR exit gates, Stage A schedule legality ({!Schedule.check_entry}), and
-     [collapse_exact_scopes]. *)
-  let validate_and_collapse ~name ~idx_params (proc : Low_level.sealed_routine) :
-      validated_llc * bool =
-    let llc = proc.Low_level.llc in
-    (* gh-ocannl-686: the routine name reaches the emitted [void <name>(] verbatim, so it must
-       already be a legal, non-reserved identifier. Mangling it HERE would leave the caller's symbol
-       lookup and artifact names pointing at the pre-mangling spelling, so the caller owns the
-       normalization ({!kernel_ident}, applied once at each backend's [compile] entry) and this is
-       the check that it happened -- a backend that skips it fails here, naming the routine, instead
-       of handing its compiler a source it rejects as an OCANNL bug. *)
-    if not (String.equal name (kernel_ident name)) then
-      invalid_arg
-        (Printf.sprintf
-           "C_syntax.compile_proc: routine name %S is not a legal C identifier for this backend \
-            (reserved word, builtin, or illegal character) -- the backend must pass it through \
-            C_syntax.kernel_ident first, which would give %S"
-           name (kernel_ident name));
-    (* gh-ocannl-584: scope purity, the pipeline's EXIT gate ([Low_level.optimize_proc] is the entry
-       one) — this catches what a schedule transform constructs, which the entry gate cannot see.
-       Checked ahead of the schedule validation and NOT transported as an [Illegal_schedule]: an
-       impure scope body is malformed IR that no schedule choice can rescue, so declining candidates
-       around it would only hide the defect. *)
-    Low_level.validate_scope_bodies llc;
-    (* gh-ocannl-1973: a local nothing binds renders as an undeclared identifier, so the backend
-       compiler would be the one to report it, against text the user never wrote. Exit-only: the
-       shape is what a pass leaves behind (a hoist or rename that misses a reader), and this is
-       where all of them have run. *)
-    Low_level.validate_local_binders ~site:"C_syntax.compile_proc" llc;
-    (* A state node only names its scan's locals: it can be virtual by its declaration alone and
-       absent from the store the seal covered, so it is read as the next compile would read it. *)
-    (let placements = Tn.Placements.start proc.Low_level.optimize_ctx.Low_level.placements in
-     Low_level.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual placements) llc);
-    (* gh-ocannl-1485: the exit gate of the slice-alias invariant ([optimize_proc] holds the entry
-       one), for what a schedule transform constructs and for an as-written routine that never went
-       through [optimize]. Covers every access, not only the kernel parameters below, which noticed
-       a [Zero_out] of a view only where the view became a parameter (gh-ocannl-1475). *)
-    Low_level.validate_no_slice_aliases
-      ~alias_of:(Tn.Placements.alias_of proc.Low_level.optimize_ctx.placements)
-      ~site:"C_syntax.compile_proc" llc;
-    (* gh-ocannl-1739: the exit gate of the operand-precision invariant ([optimize_proc] holds the
-       entry one, gh-ocannl-1709), for the optimizer's own output, what a schedule transform
-       constructs, and an as-written routine that never went through [optimize]. *)
-    Low_level.validate_operand_precisions ~site:"C_syntax.compile_proc" llc;
-    (* gh-ocannl-1463: Stage A finished-kernel legality (parallel validation with effective
-       fork-join, pipeline invariants, persisted [Privatize] tile lifetimes, and dynamic accesses of
-       swizzled/pipelined tiles). *)
-    let serial_workgroup_staging =
-      match Schedule.check_entry ~facts:backend_legality_facts proc with
-      | Ok s -> s
-      | Error v -> raise_legality_violation v
-    in
-    (* gh-ocannl-1887: past the gates, which judge what the caller built, and ahead of the render
-       context, so that every analysis below reads the tree that renders. *)
-    let llc = collapse_exact_scopes llc in
-    (* gh-ocannl-2258: the exit gate of the guarded-read invariant ([optimize_proc] holds the entry
-       one), which [speculable_select]'s blends and [gate_entries]' hoisting rely on: it sees the
-       inliner's guarded replays, CSE's shared definitions and what a schedule transform builds. On
-       the tree that renders, after the collapse (a single-assignment scope renders inline, where a
-       gate's test short-circuits it) and ahead of the launch-extent guards (which only add
-       [If]s). *)
-    Low_level.validate_guarded_reads ~site:"C_syntax.compile_proc" ~static_indices:idx_params llc;
-    (* gh-ocannl-2213: again, on the tree that renders, in the order it renders: an explicit
-       declaration must precede its accesses across this backend's hoisted definitions too, and a
-       conditional definition's declarations stay inside its [if]. After the collapse, whose scopes
-       render as expressions where they stand; the gate above judged the caller's tree and names the
-       scope bodies it built. *)
-    let oracle = scope_order_oracle ~serial_loop_kernel:(is_serial_loop_kernel llc) in
-    Low_level.validate_local_binders ~site:"C_syntax.compile_proc"
-      ~emission:(Low_level.Scope_order.emission oracle)
-      llc;
-    if !(scope_order_oracles_enabled ()) then
-      scope_order_oracles () := (name, (oracle, llc)) :: !(scope_order_oracles ());
-    (Validated_llc llc, serial_workgroup_staging)
+  type scope_order = Low_level.Scope_order.oracle * Low_level.t
 
-  (* Step 2: pipelined-tile rotor internal-invariant backstop (Stage A already enforced
-     {!Schedule.Rotor_not_serial} before collapse). *)
-  let check_rotors ~pipelined (Validated_llc llc) : rotor_checked_llc =
-    (if not (Map.is_empty pipelined) then
-       let check_rotor index axis =
-         Map.iteri pipelined ~f:(fun ~key:tn ~data:{ Low_level.pt_rotor; _ } ->
-             if Indexing.equal_symbol index pt_rotor then
-               match axis with
-               | Low_level.Serial -> ()
-               | _ ->
-                   invalid_arg
-                     ("C_syntax.compile_proc: "
-                     ^ Schedule.pipeline_violation_message
-                         (Schedule.Rotor_not_serial { tile = tn; rotor = pt_rotor; axis })))
-       in
-       let rec scan () (llc : Low_level.t) =
-         match llc with
-         | Low_level.For_loop { index; axis; body; _ } ->
-             check_rotor index axis;
-             scan () body
-         | Scan_loop { body; _ } -> scan () body
-         (* Statement positions only: [Tile_mma.fallback] and scalars are not entered. *)
-         | Tile_mma _ -> ()
-         | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
-       in
-       scan () llc);
-    Rotor_checked_llc llc
+  (** The judgment of a finished kernel (gh-ocannl-1463, ahrefs/ocannl#2665): everything between a
+      kernel's schedule and its text that can find the schedule illegal. A value of [t] is the
+      evidence that nothing did, and carries the kernel that was judged, so what is rendered is what
+      was judged. The type is private here as well: an emitter below can read the evidence, not make
+      it. Checking writes nothing but its result, so a refused kernel leaves no trace in a census.
+  *)
+  module Legal_kernel : sig
+    type t = private {
+      lk_name : string;
+      lk_idx_params : Indexing.static_symbol list;
+      lk_merge_node : Tn.t option;
+      lk_serial_workgroup_staging : bool;
+      lk_launch_plan : launch_plan;
+      lk_facts : kernel_facts;
+      lk_scope_order : scope_order;
+    }
 
-  (* Step 3: workgroup barrier serialization or hardware launch-extent guards. *)
-  let prepare_launch ~serial_workgroup_staging (Rotor_checked_llc llc)
-      (proc : Low_level.sealed_routine) : launch_plan =
-    if serial_workgroup_staging then
-      let lp_launch = Low_level.launch_dims llc in
-      let scope_prec = scope_prec_in ~accum_scope_ids:census.accum in
-      let { Serial_workgroup.sw_proc; sw_grid_loops; sw_minted_tns } =
-        Serial_workgroup.serialize_workgroup_barriers ~scope_prec
-          ~set_local_value_prec:(fun id value ->
-            set_local_value_prec ~scope_prec:(scope_prec id) id value)
-          ~reassociable:Online_softmax.reassociable_local { proc with llc }
+    val check :
+      name:string ->
+      Indexing.static_symbol list ->
+      Low_level.sealed_routine ->
+      (t, Schedule.legality_violation) Result.t
+  end = struct
+    type t = {
+      lk_name : string;
+      lk_idx_params : Indexing.static_symbol list;
+      lk_merge_node : Tn.t option;
+      lk_serial_workgroup_staging : bool;
+      lk_launch_plan : launch_plan;
+      lk_facts : kernel_facts;
+      lk_scope_order : scope_order;
+    }
+
+    (* Step 1: malformed-IR exit gates, Stage A schedule legality ({!Schedule.check_entry}), and
+       [collapse_exact_scopes]. *)
+    let validate_and_collapse ~name ~idx_params (proc : Low_level.sealed_routine) :
+        (validated_llc * bool * scope_order, Schedule.legality_violation) Result.t =
+      let llc = proc.Low_level.llc in
+      (* gh-ocannl-686: the routine name reaches the emitted [void <name>(] verbatim, so it must
+         already be a legal, non-reserved identifier. Mangling it HERE would leave the caller's
+         symbol lookup and artifact names pointing at the pre-mangling spelling, so the caller owns
+         the normalization ({!kernel_ident}, applied once at each backend's [compile] entry) and
+         this is the check that it happened -- a backend that skips it fails here, naming the
+         routine, instead of handing its compiler a source it rejects as an OCANNL bug. *)
+      if not (String.equal name (kernel_ident name)) then
+        invalid_arg
+          (Printf.sprintf
+             "C_syntax.compile_proc: routine name %S is not a legal C identifier for this backend \
+              (reserved word, builtin, or illegal character) -- the backend must pass it through \
+              C_syntax.kernel_ident first, which would give %S"
+             name (kernel_ident name));
+      (* gh-ocannl-584: scope purity, the pipeline's EXIT gate ([Low_level.optimize_proc] is the
+         entry one) — this catches what a schedule transform constructs, which the entry gate cannot
+         see. Checked ahead of the schedule validation and NOT transported as an [Illegal_schedule]:
+         an impure scope body is malformed IR that no schedule choice can rescue, so declining
+         candidates around it would only hide the defect. *)
+      Low_level.validate_scope_bodies llc;
+      (* gh-ocannl-1973: a local nothing binds renders as an undeclared identifier, so the backend
+         compiler would be the one to report it, against text the user never wrote. Exit-only: the
+         shape is what a pass leaves behind (a hoist or rename that misses a reader), and this is
+         where all of them have run. *)
+      Low_level.validate_local_binders ~site:"C_syntax.compile_proc" llc;
+      (* A state node only names its scan's locals: it can be virtual by its declaration alone and
+         absent from the store the seal covered, so it is read as the next compile would read it. *)
+      (let placements = Tn.Placements.start proc.Low_level.optimize_ctx.Low_level.placements in
+       Low_level.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual placements) llc);
+      (* gh-ocannl-1485: the exit gate of the slice-alias invariant ([optimize_proc] holds the entry
+         one), for what a schedule transform constructs and for an as-written routine that never
+         went through [optimize]. Covers every access, not only the kernel parameters below, which
+         noticed a [Zero_out] of a view only where the view became a parameter (gh-ocannl-1475). *)
+      Low_level.validate_no_slice_aliases
+        ~alias_of:(Tn.Placements.alias_of proc.Low_level.optimize_ctx.placements)
+        ~site:"C_syntax.compile_proc" llc;
+      (* gh-ocannl-1739: the exit gate of the operand-precision invariant ([optimize_proc] holds the
+         entry one, gh-ocannl-1709), for the optimizer's own output, what a schedule transform
+         constructs, and an as-written routine that never went through [optimize]. *)
+      Low_level.validate_operand_precisions ~site:"C_syntax.compile_proc" llc;
+      (* gh-ocannl-1463: Stage A finished-kernel legality (parallel validation with effective
+         fork-join, pipeline invariants, persisted [Privatize] tile lifetimes, and dynamic accesses
+         of swizzled/pipelined tiles). *)
+      Result.map (Schedule.check_entry ~facts:backend_legality_facts proc)
+        ~f:(fun serial_workgroup_staging ->
+          (* gh-ocannl-1887: past the gates, which judge what the caller built, and ahead of the
+             render context, so that every analysis below reads the tree that renders. *)
+          let llc = collapse_exact_scopes llc in
+          (* gh-ocannl-2258: the exit gate of the guarded-read invariant ([optimize_proc] holds the
+             entry one), which [speculable_select]'s blends and [gate_entries]' hoisting rely on: it
+             sees the inliner's guarded replays, CSE's shared definitions and what a schedule
+             transform builds. On the tree that renders, after the collapse (a single-assignment
+             scope renders inline, where a gate's test short-circuits it) and ahead of the
+             launch-extent guards (which only add [If]s). *)
+          Low_level.validate_guarded_reads ~site:"C_syntax.compile_proc" ~static_indices:idx_params
+            llc;
+          (* gh-ocannl-2213: again, on the tree that renders, in the order it renders: an explicit
+             declaration must precede its accesses across this backend's hoisted definitions too,
+             and a conditional definition's declarations stay inside its [if]. After the collapse,
+             whose scopes render as expressions where they stand; the gate above judged the caller's
+             tree and names the scope bodies it built. *)
+          let oracle = scope_order_oracle ~serial_loop_kernel:(is_serial_loop_kernel llc) in
+          Low_level.validate_local_binders ~site:"C_syntax.compile_proc"
+            ~emission:(Low_level.Scope_order.emission oracle)
+            llc;
+          (Validated_llc llc, serial_workgroup_staging, (oracle, llc)))
+
+    (* Step 2: pipelined-tile rotor internal-invariant backstop (Stage A already enforced
+       {!Schedule.Rotor_not_serial} before collapse). *)
+    let check_rotors ~pipelined (Validated_llc llc) : rotor_checked_llc =
+      (if not (Map.is_empty pipelined) then
+         let check_rotor index axis =
+           Map.iteri pipelined ~f:(fun ~key:tn ~data:{ Low_level.pt_rotor; _ } ->
+               if Indexing.equal_symbol index pt_rotor then
+                 match axis with
+                 | Low_level.Serial -> ()
+                 | _ ->
+                     invalid_arg
+                       ("C_syntax.compile_proc: "
+                       ^ Schedule.pipeline_violation_message
+                           (Schedule.Rotor_not_serial { tile = tn; rotor = pt_rotor; axis })))
+         in
+         let rec scan () (llc : Low_level.t) =
+           match llc with
+           | Low_level.For_loop { index; axis; body; _ } ->
+               check_rotor index axis;
+               scan () body
+           | Scan_loop { body; _ } -> scan () body
+           (* Statement positions only: [Tile_mma.fallback] and scalars are not entered. *)
+           | Tile_mma _ -> ()
+           | other ->
+               Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
+         in
+         scan () llc);
+      Rotor_checked_llc llc
+
+    (* Step 3: workgroup barrier serialization or hardware launch-extent guards. *)
+    let prepare_launch ~serial_workgroup_staging (Rotor_checked_llc llc)
+        (proc : Low_level.sealed_routine) : launch_plan =
+      if serial_workgroup_staging then
+        let lp_launch = Low_level.launch_dims llc in
+        let scope_prec = scope_prec_in ~accum_scope_ids:census.accum in
+        let { Serial_workgroup.sw_proc; sw_grid_loops; sw_minted_tns } =
+          Serial_workgroup.serialize_workgroup_barriers ~scope_prec
+            ~set_local_value_prec:(fun id value ->
+              set_local_value_prec ~scope_prec:(scope_prec id) id value)
+            ~reassociable:Online_softmax.reassociable_local { proc with llc }
+        in
+        {
+          lp_proc = sw_proc;
+          lp_launch;
+          lp_grid_loops = sw_grid_loops;
+          lp_minted_locals = Set.of_list (module Tn) sw_minted_tns;
+          lp_minted_bound_names = List.map sw_minted_tns ~f:get_ident;
+        }
+      else
+        (* Launch-extent guards (construct-then-fold, axis-types proposal §2), only for kinds this
+           backend binds in hardware -- the serial fallback iterates the true extent. *)
+        let llc =
+          Low_level.guard_annotated_extents
+            ~should_guard:(fun kind -> Option.is_some (B.hardware_index ~kind ~slot:0))
+            llc
+        in
+        let lp_launch = Low_level.launch_dims llc in
+        {
+          lp_proc = { proc with llc };
+          lp_launch;
+          lp_grid_loops = [];
+          lp_minted_locals = Set.empty (module Tn);
+          lp_minted_bound_names = [];
+        }
+
+    let check ~name idx_params
+        (Low_level.
+           {
+             traced_store = _;
+             llc = _;
+             merge_node;
+             optimize_ctx = _;
+             workgroup_shared = _;
+             simdgroup_fragments = _;
+             masked_fragments = _;
+             swizzled = _;
+             pipelined;
+             privatized_tiles = _;
+             zero_fringe = _;
+             flip_candidates = _;
+             spliced_rbw = _;
+             source = _;
+           } as proc) =
+      let ( let* ) r f = Result.bind r ~f in
+      let* validated, serial_workgroup_staging, scope_order =
+        validate_and_collapse ~name ~idx_params proc
       in
-      {
-        lp_proc = sw_proc;
-        lp_launch;
-        lp_grid_loops = sw_grid_loops;
-        lp_minted_locals = Set.of_list (module Tn) sw_minted_tns;
-        lp_minted_bound_names = List.map sw_minted_tns ~f:get_ident;
-      }
-    else
-      (* Launch-extent guards (construct-then-fold, axis-types proposal §2), only for kinds this
-         backend binds in hardware -- the serial fallback iterates the true extent. *)
-      let llc =
-        Low_level.guard_annotated_extents
-          ~should_guard:(fun kind -> Option.is_some (B.hardware_index ~kind ~slot:0))
-          llc
+      let rotor_checked = check_rotors ~pipelined validated in
+      let launch_plan = prepare_launch ~serial_workgroup_staging rotor_checked proc in
+      let prepared = launch_plan.lp_proc in
+      let minted_locals = launch_plan.lp_minted_locals in
+      let* facts = kernel_facts ~grid_loops:launch_plan.lp_grid_loops ~minted_locals prepared in
+      (* Stage B finished-kernel legality, over the kernel as it renders. *)
+      let* () =
+        Schedule.check_resolved ~facts:backend_legality_facts
+          ~storage:
+            (Schedule.thread_storage ~workgroup_shared:prepared.Low_level.workgroup_shared
+               ~decision:
+                 (decision_in ~minted_locals prepared.Low_level.optimize_ctx.Low_level.placements))
+          ~bindings:facts.kf_bindings ~loop_ranges:facts.kf_loop_ranges
+          ~inserted_collectives:facts.kf_inserted_collectives prepared
       in
-      let lp_launch = Low_level.launch_dims llc in
-      {
-        lp_proc = { proc with llc };
-        lp_launch;
-        lp_grid_loops = [];
-        lp_minted_locals = Set.empty (module Tn);
-        lp_minted_bound_names = [];
-      }
+      Ok
+        {
+          lk_name = name;
+          lk_idx_params = idx_params;
+          lk_merge_node = merge_node;
+          lk_serial_workgroup_staging = serial_workgroup_staging;
+          lk_launch_plan = launch_plan;
+          lk_facts = facts;
+          lk_scope_order = scope_order;
+        }
+  end
 
-  (* Step 4: render context, Stage B finished-kernel legality ({!Schedule.check_resolved}), and
-     kernel parameters. *)
-  let prepare_render ~name ~merge_node ~idx_params (launch_plan : launch_plan) =
-    let proc = launch_plan.lp_proc in
-    let ctx =
-      render_ctx_of ~grid_loops:launch_plan.lp_grid_loops
-        ~minted_locals:launch_plan.lp_minted_locals ~name proc
-    in
-    (match
-       Schedule.check_resolved ~facts:backend_legality_facts ~storage:(thread_storage ctx)
-         ~bindings:ctx.current_resolved_bindings ~loop_ranges:ctx.current_loop_ranges
-         ~inserted_collectives:ctx.inserted_collectives proc
-     with
-    | Ok () -> ()
-    | Error v -> raise_legality_violation v);
-    let ptr_params, params =
-      derive_kparams ctx ~llc:proc.Low_level.llc
-        ~alias_candidates:proc.Low_level.optimize_ctx.Low_level.alias_candidates ~merge_node
-        ~idx_params
-    in
-    (ctx, ptr_params, params)
+  type legal_kernel = Legal_kernel.t
+
+  let check_kernel = Legal_kernel.check
 
   (* Step 5: routine-logging prologue (file open + initial parameter state) and epilogue. *)
   let routine_logging_docs ~merge_node params : PPrint.document * PPrint.document =
@@ -7705,38 +7681,36 @@ module C_syntax (Raw : C_syntax_config) = struct
       order: the kernel alone, or -- outlined (gh-ocannl-1603) -- its parts, then the kernel with
       their declarations. Any partition of them into translation units compiles to the same code,
       every part being a [noinline] function the kernel calls. *)
-  let compile_proc_units ?(avoid = []) ~name idx_params
-      (Low_level.
-         {
-           traced_store = _;
-           llc = _;
-           merge_node;
-           optimize_ctx = _;
-           workgroup_shared = _;
-           simdgroup_fragments = _;
-           masked_fragments = _;
-           swizzled = _;
-           pipelined;
-           privatized_tiles = _;
-           zero_fringe = _;
-           flip_candidates = _;
-           spliced_rbw = _;
-           source = _;
-         } as proc) :
+  let compile_proc_units ?(avoid = [])
+      ({
+         lk_name = name;
+         lk_idx_params = idx_params;
+         lk_merge_node = merge_node;
+         lk_serial_workgroup_staging = serial_workgroup_staging;
+         lk_launch_plan = launch_plan;
+         lk_facts = facts;
+         lk_scope_order;
+       } :
+        legal_kernel) :
       (string * kparam_source) list
       * PPrint.document list
       * string list
       * string list
       * Low_level.launch_dims =
-    let validated, serial_workgroup_staging = validate_and_collapse ~name ~idx_params proc in
-    let rotor_checked = check_rotors ~pipelined validated in
-    let launch_plan = prepare_launch ~serial_workgroup_staging rotor_checked proc in
-    let ctx, ptr_params, params = prepare_render ~name ~merge_node ~idx_params launch_plan in
+    if !(scope_order_oracles_enabled ()) then
+      scope_order_oracles () := (name, lk_scope_order) :: !(scope_order_oracles ());
+    let proc = launch_plan.lp_proc in
+    let ctx = render_ctx_of ~name ~facts proc in
+    let ptr_params, params =
+      derive_kparams ctx ~llc:proc.Low_level.llc
+        ~alias_candidates:proc.Low_level.optimize_ctx.Low_level.alias_candidates ~merge_node
+        ~idx_params
+    in
     let log_prologue, log_epilogue = routine_logging_docs ~merge_node params in
     let pooled_prologue = pooled_pointer_prologue ctx ~ptr_params in
     let rendered_body =
       render_main ctx ~serial_workgroup_staging ~grid_loops:launch_plan.lp_grid_loops
-        launch_plan.lp_proc.Low_level.llc
+        proc.Low_level.llc
     in
     let declared = declared_locals ctx ~rendered_body in
     let main_logic_doc =
@@ -7749,12 +7723,17 @@ module C_syntax (Raw : C_syntax_config) = struct
       kernel_headers ctx ~avoid ~name ~launch:launch_plan.lp_launch ~params ~storage_plan
         ~rendered_body ~outlined_locals
     in
+    (* The evidence can render again, so its launch dimensions stay its own. *)
+    let launch =
+      let { Low_level.grid; block } = launch_plan.lp_launch in
+      { Low_level.grid = Array.copy grid; block = Array.copy block }
+    in
     assemble_units ~log_prologue ~pooled_prologue ~local_decls ~main_logic_doc
       ~part_docs:rendered_body.rb_part_docs ~heap_frees ~log_epilogue
-      ~minted_bound_names:launch_plan.lp_minted_bound_names ~launch:launch_plan.lp_launch ~headers
+      ~minted_bound_names:launch_plan.lp_minted_bound_names ~launch ~headers
 
-  let compile_proc ~name idx_params proc =
-    let params, units, _, _, launch = compile_proc_units ~name idx_params proc in
+  let compile_proc kernel =
+    let params, units, _, _, launch = compile_proc_units kernel in
     (params, PPrint.separate PPrint.hardline units, launch)
 end
 
@@ -7817,7 +7796,8 @@ struct
     let units =
       Array.map2_exn names lowereds ~f:(fun name lowered ->
           let kparams, documents, part_names, touched_idents, launch =
-            Syntax.compile_proc_units ~avoid:(Array.to_list names) ~name idx_params lowered
+            Syntax.compile_proc_units ~avoid:(Array.to_list names)
+              (Schedule.or_decline_kernel (Syntax.check_kernel ~name idx_params lowered))
           in
           let texts = List.map documents ~f:render_doc in
           (* Longer generated names can wrap the same expression differently. Compact the emitter's

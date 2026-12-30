@@ -372,30 +372,20 @@ let sealed_for_check (o : LL.optimized) = (LL.seal o).LL.optimize_ctx.LL.placeme
    advisory containment -- codegen carries the same typed cause -- only to preserve "best viable
    model candidate" selection without compiling every contender. [limits]' shuffle width lets it see
    the barriers the warp-shuffle renderings insert (gh-ocannl-1238), as codegen's does. *)
-let validate_segments_result ?(fork_join = false) ~(limits : Ir.Backend_intf.hardware_limits)
-    (segs : LL.optimized list) : (LL.optimized list, Sched.refusal) Result.t =
+let check_segments ~fork_join ~(limits : Ir.Backend_intf.hardware_limits) (segs : LL.optimized list)
+    =
   let warp_size = Option.value limits.simdgroup_width ~default:0 in
-  match
-    List.find_map segs ~f:(fun (o : LL.optimized) ->
-        LL.parallel_violation ~warp_size ~reassociable:Ir.Online_softmax.reassociable_local
-          ~fork_join (sealed_for_check o) o.LL.llc)
-  with
-  | None -> Ok segs
-  | Some v ->
-      Error
-        (Outcome.Illegal_schedule
-           {
-             check = "Low_level.validate_parallel";
-             detail = "Low_level.validate_parallel: " ^ LL.parallel_violation_message v;
-           })
+  Result.map ~f:(fun () -> segs)
+  @@ List.fold_result segs ~init:() ~f:(fun () (o : LL.optimized) ->
+      Sched.check_parallel ~warp_size ~reassociable:Ir.Online_softmax.reassociable_local ~fork_join
+        (sealed_for_check o) o.LL.llc)
 
-let validate_segments_for_model ?(fork_join = false) ~(limits : Ir.Backend_intf.hardware_limits)
-    (segs : LL.optimized list) =
-  let warp_size = Option.value limits.simdgroup_width ~default:0 in
-  List.iter segs ~f:(fun (o : LL.optimized) ->
-      LL.validate_parallel_classified ~warp_size ~reassociable:Ir.Online_softmax.reassociable_local
-        ~fork_join (sealed_for_check o) o.LL.llc);
-  segs
+let validate_segments_result ?(fork_join = false) ~limits segs :
+    (LL.optimized list, Sched.refusal) Result.t =
+  Result.map_error (check_segments ~fork_join ~limits segs) ~f:Sched.legality_cause
+
+let validate_segments_for_model ?(fork_join = false) ~limits segs =
+  Sched.or_decline_kernel (check_segments ~fork_join ~limits segs)
 
 let seeded_preset ~limits seg = Sched.default_gpu ~limits seg
 

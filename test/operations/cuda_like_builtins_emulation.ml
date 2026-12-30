@@ -623,8 +623,12 @@ let host_operator_source vendor =
   let render name optimized =
     let idx = Ir.Indexing.bound_symbols Ir.Indexing.Empty in
     let _, doc, _ =
-      if vendor.name = "cuda" then Cuda_syntax.compile_proc ~name idx optimized
-      else Hip_syntax.compile_proc ~name idx optimized
+      if vendor.name = "cuda" then
+        Cuda_syntax.compile_proc
+          (Ir.Schedule.or_decline_kernel (Cuda_syntax.check_kernel ~name idx optimized))
+      else
+        Hip_syntax.compile_proc
+          (Ir.Schedule.or_decline_kernel (Hip_syntax.check_kernel ~name idx optimized))
     in
     doc
   in

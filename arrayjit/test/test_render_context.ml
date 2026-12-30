@@ -73,7 +73,9 @@ end
 module Syntax = Cs.C_syntax (Config)
 
 let render name proc =
-  let _, doc, _ = Syntax.compile_proc ~name [] proc in
+  let _, doc, _ =
+    Syntax.compile_proc (Ir.Schedule.or_decline_kernel (Syntax.check_kernel ~name [] proc))
+  in
   Syntax.doc_to_string doc
 
 let zero_stores text =
@@ -199,7 +201,10 @@ let () =
 
       let vector_file = { Ir.Vector_file.bytes = vec_bytes; registers = 16 }
     end) in
-    let _, summary = Cs.with_render_census (fun () -> ignore (S.compile_proc ~name [] opt)) in
+    let _, summary =
+      Cs.with_render_census (fun () ->
+          ignore (S.compile_proc (Ir.Schedule.or_decline_kernel (S.check_kernel ~name [] opt))))
+    in
     summary
   in
   let rnode = B.node_factory ~first_id:724_100_000 ~dims:[| 16 |] () in
@@ -602,7 +607,9 @@ let () =
     Exn.protect
       ~f:(fun () ->
         Utils.settings.debug_log_from_routines <- false;
-        ignore (Grid_syntax.compile_proc ~name [] grid_opt))
+        ignore
+          (Grid_syntax.compile_proc
+             (Ir.Schedule.or_decline_kernel (Grid_syntax.check_kernel ~name [] grid_opt))))
       ~finally:(fun () -> Utils.settings.debug_log_from_routines <- saved_dbg)
   in
   let peel_site n = Cs.Peel_localized { levels = n; guards = [] } in
@@ -815,4 +822,56 @@ let () =
          (List.map nested_abort_outer.Cs.grid.loops ~f:(fun e -> e.Cs.kernel))
          [ "grid_outer_keep"; "grid_before_raise" ]
     && (not !(Cs.peel_census_enabled ()))
-    && not !(Cs.render_census_enabled ()))
+    && not !(Cs.render_census_enabled ()));
+  (* ahrefs/ocannl#2665: the judgment of a kernel writes to no census; its rendering does. So a
+     kernel judged outside a bracket is counted in the bracket it renders in, and a refused one
+     nowhere. *)
+  let check_grid ?(large_models = false) name opt =
+    let settings = Utils.settings in
+    let saved_dbg = settings.debug_log_from_routines and saved_large = settings.large_models in
+    Exn.protect
+      ~f:(fun () ->
+        settings.debug_log_from_routines <- false;
+        settings.large_models <- large_models;
+        Grid_syntax.check_kernel ~name [] opt)
+      ~finally:(fun () ->
+        settings.debug_log_from_routines <- saved_dbg;
+        settings.large_models <- saved_large)
+  in
+  let evidence = Ir.Schedule.or_decline_kernel (check_grid "grid_evidence" grid_opt) in
+  let refused, refused_census =
+    Cs.with_compile_census (fun () ->
+        let j = B.sym () in
+        let endless = B.loop ~upto:Int.max_value j (B.set g_out [| B.fixed 0 |] (B.c 1.)) in
+        ignore (check_grid "grid_unrendered" grid_opt);
+        check_grid "grid_refused" (optimized (B.seq grid_llc endless) [ g_out; g_src ]))
+  in
+  p "a kernel with a loop its index cannot count is refused by the judgment"
+    (match refused with
+    | Error (Ir.Schedule.Loop_index_extent { limit = Trip_count_overflow; _ }) -> true
+    | Ok _ | Error _ -> false);
+  let (first, second), evidence_census =
+    Cs.with_compile_census (fun () ->
+        let render () =
+          let _, doc, launch = Grid_syntax.compile_proc evidence in
+          (Grid_syntax.doc_to_string doc, launch)
+        in
+        let first = render () in
+        (first, render ()))
+  in
+  p "a kernel judged before a census bracket is counted in the bracket each time it renders"
+    (evidence_census.Cs.grid.pool
+    && names
+         (List.map evidence_census.Cs.grid.loops ~f:(fun e -> e.Cs.kernel))
+         [ "grid_evidence"; "grid_evidence" ]);
+  Verdict.p_empty "a judged kernel that is refused or never rendered enters no Grid census"
+    ~over:evidence_census.Cs.grid.loops refused_census.Cs.grid.loops;
+  p "nor does judging one say that the pool was available" (not refused_census.Cs.grid.pool);
+  p "one judgment renders twice to the same text and launch geometry"
+    ((not (String.is_empty (fst first)))
+    && String.equal (fst first) (fst second)
+    && LL.equal_launch_dims (snd first) (snd second));
+  (* The launch arrays belong to the caller, who may write them. *)
+  p "the launch arrays of two renderings of one judgment are not shared"
+    (let grid launch = launch.LL.grid in
+     Array.length (grid (snd first)) > 0 && not (phys_equal (grid (snd first)) (grid (snd second))))

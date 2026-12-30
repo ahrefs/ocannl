@@ -39,6 +39,9 @@
 ; schedule-cache key carries, are errors everywhere: each permitted reader waives its alert where it
 ; reads (`Device_description`).
 
+; `codegen_decline`, on the function that builds a render-time decline, is an error everywhere:
+; `Schedule.or_decline_kernel`, which takes a verdict of the finished-kernel judgment, waives it.
+
 (env
  (_
   (flags
@@ -52,4 +55,6 @@
     -alert
     @untimed_limits
     -alert
-    @reporting_limits))))
+    @reporting_limits
+    -alert
+    @codegen_decline))))

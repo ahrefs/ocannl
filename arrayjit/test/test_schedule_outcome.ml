@@ -68,7 +68,7 @@ let () =
             (Unclassified { phase = Backend_compile; exn_constructor = "Failure"; detail = "one" }))));
   let typed =
     protect ~strict:true ~classify_backend:no_backend_classification ~provenance:Candidate
-      ~phase:Transform (fun () -> raise (Cause_at (Transform, illegal_1)))
+      ~phase:Transform (fun () -> raise (transform_decline illegal_1))
     |> expect_classified
   in
   assert (equal_cause typed.cause illegal_1);
@@ -86,7 +86,7 @@ let () =
               List.iter [ true; false ] ~f:(fun strict ->
                   let fatal =
                     protect ~strict ~classify_backend:no_backend_classification ~provenance
-                      ~phase:Transform (fun () -> raise (Cause_at (Backend_link, rejection)))
+                      ~phase:Transform (fun () -> raise (link_decline rejection))
                     |> expect_fatal
                   in
                   assert (equal_phase fatal.phase Backend_link);
@@ -101,7 +101,7 @@ let () =
                   (* The same stage at another phase remains an ordinary decline. *)
                   let contained_elsewhere =
                     protect ~strict ~classify_backend:no_backend_classification ~provenance
-                      ~phase:Transform (fun () -> raise (Cause_at (Backend_compile, rejection)))
+                      ~phase:Transform (fun () -> raise (compile_decline rejection))
                     |> expect_classified
                   in
                   assert (equal_phase contained_elsewhere.phase Backend_compile);
@@ -116,7 +116,7 @@ let () =
       List.iter [ true; false ] ~f:(fun strict ->
           let fatal =
             protect ~strict ~classify_backend:no_backend_classification ~provenance ~phase:Transform
-              (fun () -> raise (Cause_at (Backend_compile, toolchain)))
+              (fun () -> raise (compile_decline toolchain))
             |> expect_fatal
           in
           assert (equal_phase fatal.phase Backend_compile);
@@ -126,11 +126,11 @@ let () =
             | Utils.User_error msg -> String.equal msg "toolchain diagnostic"
             | _ -> false);
           List.iter
-            [ (Backend_link, toolchain); (Backend_compile, backend_rejection "codegen diagnostic") ]
-            ~f:(fun (phase, cause) ->
+            [ (link_decline, toolchain); (compile_decline, backend_rejection "codegen diagnostic") ]
+            ~f:(fun (decline, cause) ->
               let contained =
                 protect ~strict ~classify_backend:no_backend_classification ~provenance
-                  ~phase:Transform (fun () -> raise (Cause_at (phase, cause)))
+                  ~phase:Transform (fun () -> raise (decline cause))
                 |> expect_classified
               in
               assert (equal_cause contained.cause cause))));
@@ -138,7 +138,7 @@ let () =
   let link_compiler_rejection = backend_rejection "declined at link" in
   let contained_at_link =
     protect ~strict:true ~classify_backend:no_backend_classification ~provenance:Candidate
-      ~phase:Transform (fun () -> raise (Cause_at (Backend_link, link_compiler_rejection)))
+      ~phase:Transform (fun () -> raise (link_decline link_compiler_rejection))
     |> expect_classified
   in
   assert (equal_cause contained_at_link.cause link_compiler_rejection);
@@ -211,8 +211,7 @@ let () =
   in
   let link_declined =
     protect ~strict:true ~classify_backend:no_backend_classification ~provenance:Candidate
-      ~phase:Transform (fun () ->
-        tag Backend_link (fun () -> raise (Cause_at (Backend_link, link_resource))))
+      ~phase:Transform (fun () -> tag Backend_link (fun () -> raise (link_decline link_resource)))
     |> expect_classified
   in
   assert (equal_cause link_declined.cause link_resource);

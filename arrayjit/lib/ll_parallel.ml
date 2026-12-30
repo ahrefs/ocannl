@@ -679,14 +679,3 @@ let parallel_violation ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_
 let validate_parallel ?warp_size ?reassociable ?fork_join plc (llc : t) : unit =
   Option.iter (parallel_violation ?warp_size ?reassociable ?fork_join plc llc) ~f:(fun v ->
       invalid_arg ("Low_level.validate_parallel: " ^ parallel_violation_message v))
-
-let validate_parallel_classified ~warp_size ~reassociable ~fork_join plc llc =
-  Option.iter (parallel_violation ~warp_size ~reassociable ~fork_join plc llc) ~f:(fun v ->
-      raise
-        (Schedule_outcome.Cause_at
-           ( Schedule_outcome.Backend_codegen,
-             Schedule_outcome.Illegal_schedule
-               {
-                 check = "Low_level.validate_parallel";
-                 detail = "Low_level.validate_parallel: " ^ parallel_violation_message v;
-               } )))

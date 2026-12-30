@@ -450,7 +450,7 @@ let () =
       Context.Cc_backend.compile_rejection ~exit_code:1 ~source_note:"the generated .c file"
         ~command:"cc k.c -o k.so" ~compiler_output
     in
-    let exn = Ir.Schedule_outcome.Cause_at (Ir.Schedule_outcome.Backend_compile, cause) in
+    let exn = Ir.Schedule_outcome.compile_decline cause in
     let raised =
       try
         Ir.C_syntax.attribute_routine_name_failure

@@ -1106,8 +1106,10 @@ let () =
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"trip count exceeds"
   in
   let render upto () =
-    Width_syntax.compile_proc ~name:"crf_unrolled" []
-      (sealed (proc (loop ~axis:LL.Unrolled ~upto i write)))
+    Width_syntax.compile_proc
+      (Ir.Schedule.or_decline_kernel
+         (Width_syntax.check_kernel ~name:"crf_unrolled" []
+            (sealed (proc (loop ~axis:LL.Unrolled ~upto i write)))))
   in
   claim "an overflowing Unrolled loop cannot disappear at emission"
     (match render m () with
@@ -1302,7 +1304,9 @@ let () =
         ~finally:(fun () -> settings.debug_log_from_routines <- logging)
         ~f:(fun () ->
           settings.debug_log_from_routines <- false;
-          Grid.compile_proc ~name [] (sealed { opt with LL.llc = grid upto }))
+          Grid.compile_proc
+            (Ir.Schedule.or_decline_kernel
+               (Grid.check_kernel ~name [] (sealed { opt with LL.llc = grid upto }))))
     in
     String.is_substring (Grid.doc_to_string text)
       ~substring:(Printf.sprintf "Grid rendering: 2 chunks of up to %d." grain)

@@ -242,15 +242,14 @@ let () =
   in
   let wrapped cause () =
     Exn.protect
-      ~f:(fun () -> raise (Outcome.Cause_at (Backend_link, cause)))
+      ~f:(fun () -> raise (Outcome.link_decline cause))
       ~finally:(fun () -> raise ordinary_cleanup)
   in
   p "control: the dlopen rejection is uncontainable at Backend_link"
     (Outcome.uncontainable Backend_link uncontainable_cause
     && not (Outcome.uncontainable Backend_link containable_cause));
   p "protect: a bare uncontainable Cause_at is fatal"
-    (String.equal "fatal"
-       (at_link (fun () -> raise (Outcome.Cause_at (Backend_link, uncontainable_cause)))));
+    (String.equal "fatal" (at_link (fun () -> raise (Outcome.link_decline uncontainable_cause))));
   p "protect: Exn.Finally (uncontainable Cause_at, ordinary) is fatal"
     (String.equal "fatal" (at_link (wrapped uncontainable_cause)));
   (* Under a [protect] of another phase, the fatal record names the rejection's own phase and cause,
@@ -277,7 +276,7 @@ let () =
          (fun () ->
            Outcome.tag Outcome.Backend_compile (fun () ->
                Exn.protect
-                 ~f:(fun () -> raise (Outcome.Cause_at (Backend_link, uncontainable_cause)))
+                 ~f:(fun () -> raise (Outcome.link_decline uncontainable_cause))
                  ~finally:(fun () -> raise Out_of_memory)))
      with
     | Error (Outcome.Fatal { phase = Backend_link; cause = Some cause; exn = Exn.Finally _; _ }) ->

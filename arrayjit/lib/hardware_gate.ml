@@ -378,20 +378,18 @@ let check_hardware_limits_classified ~name ~(limits : Device_description.hardwar
     | Some launch -> launch
     | None ->
         raise
-          (Schedule_outcome.Cause_at
-             ( Hardware_limits,
-               Illegal_schedule
-                 {
-                   check = "launch_size_overflow";
-                   detail =
-                     [%string "Schedule: kernel %{name} launch size exceeds the integer range"];
-                 } ))
+          (Schedule_outcome.limits_decline
+             (Illegal_schedule
+                {
+                  check = "launch_size_overflow";
+                  detail =
+                    [%string "Schedule: kernel %{name} launch size exceeds the integer range"];
+                }))
   in
   let exceeded resource ~requested ~limit detail =
     raise
-      (Schedule_outcome.Cause_at
-         ( Schedule_outcome.Hardware_limits,
-           Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail } ))
+      (Schedule_outcome.limits_decline
+         (Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail }))
   in
   Option.iter limits.max_threads_per_workgroup ~f:(fun max_threads ->
       if block_product > max_threads then

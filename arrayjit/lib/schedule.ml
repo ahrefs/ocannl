@@ -467,6 +467,8 @@ let decide_warp_reduce ~(facts : Device_description.legality_facts)
         in
         match check () with Ok plan -> Wr_shuffle plan | Error v -> Wr_violation v)
 
+type loop_extent_limit = Trip_count_overflow | Index_width_exceeded [@@deriving sexp_of, equal]
+
 type legality_violation =
   | Parallel_violation of Low_level.parallel_violation
   | Pipeline_violation of pipeline_violation
@@ -479,6 +481,12 @@ type legality_violation =
       reason : string;
     }
   | Warp_reduce_violation of warp_reduce_violation
+  | Loop_index_extent of {
+      index : Indexing.symbol;
+      from_ : int;
+      to_ : int;
+      limit : loop_extent_limit;
+    }
 [@@deriving sexp_of]
 
 let legality_violation_message = function
@@ -494,6 +502,93 @@ let legality_violation_message = function
         Tn.Debug_name.pp (Tn.debug_name tn)
   | Hardware_binding_race { site; tn; idcs; reason } -> format_binding_race ~site ~tn ~idcs ~reason
   | Warp_reduce_violation wv -> warp_reduce_violation_message wv
+  | Loop_index_extent { index; from_; to_; limit } ->
+      Printf.sprintf "C_syntax: the extent of the loop %s (indices %d to %d) %s"
+        (Indexing.symbol_ident index) from_ to_
+        (match limit with
+        | Trip_count_overflow -> "overflows the compiler's integers"
+        | Index_width_exceeded ->
+            "exceeds the 32-bit loop index type; set large_models=true to use 64-bit indices")
+
+let legality_cause v =
+  let open Schedule_outcome in
+  match v with
+  | Parallel_violation _ ->
+      Illegal_schedule
+        { check = "Low_level.validate_parallel"; detail = legality_violation_message v }
+  | Pipeline_violation (Rotor_not_serial _ as pv) ->
+      pipeline_violation_cause ~site:"C_syntax.compile_proc" pv
+  | Pipeline_violation (Read_outside_rotor _ as pv) -> pipeline_violation_cause ~site:"C_syntax" pv
+  | Privatize_tile_lifetime pv -> privatize_tile_violation_cause ~site:"C_syntax.compile_proc" pv
+  | Dynamic_access_of_transformed_tile _ ->
+      Unsupported
+        {
+          feature = "dynamic_access_of_swizzled_or_pipelined_tile";
+          detail = legality_violation_message v;
+        }
+  | Hardware_binding_race _ ->
+      Illegal_schedule { check = "hardware_binding_race"; detail = legality_violation_message v }
+  | Warp_reduce_violation wv -> (
+      let detail = warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv in
+      match wv with
+      | Warp_reduce_nested_accumulation _ ->
+          Illegal_schedule { check = "warp_shuffle_nested_accumulation"; detail }
+      | Warp_reduce_nonzero_slot _ | Warp_reduce_partial_workgroup_x _
+      | Warp_reduce_extra_workgroup_axes _ | Warp_reduce_non_uniform_control _
+      | Warp_reduce_width_overflow _ | Warp_reduce_dead_level _ ->
+          Illegal_schedule { check = "warp_shuffle_launch_geometry"; detail }
+      | Warp_reduce_extent_not_warp_multiple _ | Warp_reduce_warps_not_pow2 _
+      | Warp_reduce_too_many_warps _ | Warp_reduce_no_workgroup_binding _
+      | Warp_reduce_no_workgroup_staging _ | Warp_reduce_narrow_residency _
+      | Warp_reduce_rng_widened _ | Warp_reduce_debug_logging _ ->
+          Unsupported { feature = "warp_shuffle_unsupported"; detail })
+  | Loop_index_extent _ ->
+      Unsupported { feature = "loop_index_extent"; detail = legality_violation_message v }
+
+let or_decline_kernel = function
+  | Ok legal -> legal
+  | Error v ->
+      raise ((Schedule_outcome.codegen_decline [@alert "-codegen_decline"]) (legality_cause v))
+
+let check_parallel ~warp_size ~reassociable ~fork_join placements llc =
+  match Low_level.parallel_violation ~warp_size ~reassociable ~fork_join placements llc with
+  | Some v -> Error (Parallel_violation v)
+  | None -> Ok ()
+
+(* 64-bit indices have room for a step past any OCaml [int]. *)
+let index_can_step ~wide =
+  let lo = Int.of_int32_exn Int32.min_value and hi = Int.of_int32_exn Int32.max_value in
+  fun bound step -> wide || Option.is_some (Indexing.Checked.Int.add ~lo ~hi bound step)
+
+(* A loop tests its index one past the last iteration before it ends: [i <= last] is always true at
+   the index type's largest value, and [i >= first] at its smallest, which a backward scan counts
+   down to. So one value past each end must fit too, whichever rendering a loop takes. The node
+   contract ([Tnode]'s padded element count) does not bound this: [Pad] can round a loop past the
+   node it indexes. Whatever the index type, the renderings compute with the number of iterations,
+   so OCaml's [int] must hold that. Each loop is judged alone: sibling loops can share a symbol, and
+   {!Low_level.loop_ranges} joins their bounds. *)
+let check_loop_extents ~wide ~grid_loops llc =
+  let can_step = index_can_step ~wide in
+  let check index ~from_ ~to_ =
+    let refused limit = Some (Loop_index_extent { index; from_; to_; limit }) in
+    if Option.is_none (Low_level.loop_trip_count from_ to_) then refused Trip_count_overflow
+    else if not (can_step from_ (-1) && can_step to_ 1) then refused Index_width_exceeded
+    else None
+  in
+  let open Low_level.Access_fold in
+  let statement _ found stmt =
+    match (found, stmt) with
+    | Some _, _ -> Prune found
+    | None, (Low_level.For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ }) ->
+        Continue (check index ~from_ ~to_)
+    | None, _ -> Continue None
+  in
+  let found =
+    match List.find_map grid_loops ~f:(fun (i, extent) -> check i ~from_:0 ~to_:(extent - 1)) with
+    | Some _ as found -> found
+    | None -> fold ~policy:structural ~hooks:{ (hooks ()) with statement } ~init:None llc
+  in
+  match found with Some v -> Error v | None -> Ok ()
 
 let dynamic_access_of_transformed_tile (opt : _ Low_level.optimized_over) : (Tn.t * bool) option =
   if Map.is_empty opt.Low_level.swizzled && Map.is_empty opt.Low_level.pipelined then None
@@ -538,12 +633,11 @@ let check_entry ~(facts : Device_description.legality_facts) (opt : Low_level.se
   in
   let fork_join = facts.fork_join_default && not serial_workgroup_staging in
   match
-    Low_level.parallel_violation ~warp_size:facts.warp_size
-      ~reassociable:Online_softmax.reassociable_local ~fork_join
-      opt.Low_level.optimize_ctx.placements opt.Low_level.llc
+    check_parallel ~warp_size:facts.warp_size ~reassociable:Online_softmax.reassociable_local
+      ~fork_join opt.Low_level.optimize_ctx.placements opt.Low_level.llc
   with
-  | Some pv -> Error (Parallel_violation pv)
-  | None -> (
+  | Error _ as refused -> refused
+  | Ok () -> (
       match pipeline_violation opt with
       | Some pv -> Error (Pipeline_violation pv)
       | None -> (
@@ -654,6 +748,10 @@ module Validated = struct
     let storage =
       thread_storage ~workgroup_shared:opt.Low_level.workgroup_shared
         ~decision:(Tn.Placements.decided_exn opt.Low_level.optimize_ctx.placements)
+    in
+    let* () =
+      check_loop_extents ~wide:Utils.settings.large_models ~grid_loops:[]
+        opt_for_resolved.Low_level.llc
     in
     let* () = check_resolved ~facts ~storage opt_for_resolved in
     Ok { facts }

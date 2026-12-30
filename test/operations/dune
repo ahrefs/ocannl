@@ -18774,6 +18774,7 @@
    %{test}
    %{ocamlc}
    %{dep:../../tensor/frontend_alert_flags.sexp}
+   %{dep:../../dune}
    %{dep:../../tensor/row.pp.ml}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
    %{dep:../../tensor/shape.pp.ml}

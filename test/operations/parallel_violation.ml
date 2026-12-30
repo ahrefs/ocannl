@@ -1,9 +1,9 @@
 (* Row F3 of gh-ocannl-2666 (audit LL-27): [Low_level.parallel_violation] returns the violation of
-   the hardware-annotation rules it finds, and its two raising forms differ only in how they raise
-   THAT violation. Anything else raised beneath the check is a bug and propagates: before,
-   [validate_parallel_classified] turned every [Invalid_argument] from beneath the check -- a Base
-   [_exn] in an analysis it calls included -- into a typed [Illegal_schedule], so the tuner declined
-   the schedule and a code generator reported a schedule fault instead of the bug.
+   the hardware-annotation rules it finds, and its two raising readers --
+   [Low_level.validate_parallel], and [Schedule.check_parallel] under [Schedule.or_decline_kernel]
+   -- differ only in how they raise THAT violation. Anything else raised beneath the check is a bug
+   and propagates: turned into a typed [Illegal_schedule], a Base [_exn] in an analysis the check
+   calls would make the tuner decline the schedule and a code generator report a schedule fault.
 
    One hand-built kernel, a [Workgroup_reduce] lane all-reduce into a declared local, judged at a
    32-lane shuffle width so the check asks the caller's [reassociable] about the local
@@ -61,7 +61,8 @@ let validate ?(fork_join = true) ~reassociable llc () =
   LL.validate_parallel ~warp_size:32 ~reassociable ~fork_join placements llc
 
 let classified ?(fork_join = true) ~reassociable llc () =
-  LL.validate_parallel_classified ~warp_size:32 ~reassociable ~fork_join placements llc
+  Ir.Schedule.(
+    or_decline_kernel (check_parallel ~warp_size:32 ~reassociable ~fork_join placements llc))
 
 (* What the callback raises on its own: a propagated failure is that exception, message and all, not
    some [Invalid_argument] a wrapper minted in its place. *)

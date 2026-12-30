@@ -46,7 +46,7 @@ val inserted_collectives :
     neither). The ONE notion of "this statement renders a lane collective" shared by
     {!validate_parallel}, which refuses a non-uniform entry before anything renders, and by the
     renderers: [C_syntax.try_warp_reduce] and [C_syntax.try_lane_all_reduce] render their collective
-    forms only for listed, uniform entries (computed once per kernel in [create_render_ctx]).
+    forms only for listed, uniform entries (computed once per kernel, in [C_syntax.check_kernel]).
 
     Lane-form entries are listed where the admission holds: the butterfly at exactly one warp under
     warp-uniform control, the partials where [lar_cross_simdgroup] holds past one simdgroup. Both
@@ -106,7 +106,7 @@ type parallel_violation =
 
 val parallel_violation_message : parallel_violation -> string
 (** The single exhaustive diagnostic renderer for {!type-parallel_violation}, shared by
-    {!validate_parallel} and {!validate_parallel_classified}. *)
+    {!validate_parallel} and [Schedule.legality_violation_message]. *)
 
 val parallel_violation :
   ?warp_size:int ->
@@ -158,20 +158,6 @@ val validate_parallel :
     whole node). Does not prove iteration independence: an annotating pass proves it for the
     annotations it mints, and the renderer asks {!Ll_accum.unseparated_thread_write} of every
     binding it actually emits. *)
-
-val validate_parallel_classified :
-  warp_size:int ->
-  reassociable:(Tnode.t -> bool) ->
-  fork_join:bool ->
-  Tnode.Placements.sealed ->
-  t ->
-  unit
-(** Internal backend-facing variant of {!validate_parallel}: raises the violation
-    {!val-parallel_violation} finds as a typed {!Schedule_outcome.Illegal_schedule} under
-    [Backend_codegen]. Any other exception from beneath the check, an [Invalid_argument] included,
-    propagates unclassified: it is a bug, not a schedule to decline. [warp_size] and [reassociable]
-    are required here: the callers are the ones about to render, or to rank candidates for a
-    backend, and know its shuffle width. *)
 
 val lane_all_reduce_local_stmts : reassociable:(Tnode.t -> bool) -> t list -> scope_id option
 (** The scope local that a [Workgroup_reduce] body, given as {!Ll_accum.strip_launch_guard} returns

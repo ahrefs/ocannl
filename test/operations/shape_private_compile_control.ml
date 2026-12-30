@@ -128,24 +128,34 @@ let () =
   let compiler = Stdlib.Sys.argv.(1) in
   (* The frontend library's own alert flags, from the file tensor/dune includes: the words of its
      one list, comment lines dropped. *)
-  let frontend_flags =
-    In_channel.read_lines Stdlib.Sys.argv.(2)
+  let dune_words file =
+    In_channel.read_lines file
     |> List.filter ~f:(fun l -> not (String.is_prefix (String.lstrip l) ~prefix:";"))
     |> String.concat ~sep:" "
     |> String.map ~f:(function '(' | ')' -> ' ' | c -> c)
     |> String.split_on_chars ~on:[ ' '; '\t' ]
     |> List.filter ~f:(Fn.non String.is_empty)
   in
-  let row_pp = Stdlib.Sys.argv.(3) in
-  let row_cmt = Stdlib.Sys.argv.(4) in
-  let shape_pp = Stdlib.Sys.argv.(5) in
-  let shape_cmt = Stdlib.Sys.argv.(6) in
-  let tensor_pp = Stdlib.Sys.argv.(7) in
-  let tensor_cmt = Stdlib.Sys.argv.(8) in
+  let frontend_flags = dune_words Stdlib.Sys.argv.(2) in
+  (* The alerts the root [dune] file makes errors in every directory. *)
+  let repository_alerts =
+    let rec pairs = function
+      | "-alert" :: spec :: rest -> "-alert" :: spec :: pairs rest
+      | _ :: rest -> pairs rest
+      | [] -> []
+    in
+    pairs (dune_words Stdlib.Sys.argv.(3))
+  in
+  let row_pp = Stdlib.Sys.argv.(4) in
+  let row_cmt = Stdlib.Sys.argv.(5) in
+  let shape_pp = Stdlib.Sys.argv.(6) in
+  let shape_cmt = Stdlib.Sys.argv.(7) in
+  let tensor_pp = Stdlib.Sys.argv.(8) in
+  let tensor_cmt = Stdlib.Sys.argv.(9) in
   (* The directories of the interfaces the snippets reach: Shape's own, Ir's (for the capture
      reference's [variable_ref] and a step's projections), and Base's for field types. *)
   let include_dirs =
-    List.map (List.drop (Array.to_list Stdlib.Sys.argv) 9) ~f:Stdlib.Filename.dirname
+    List.map (List.drop (Array.to_list Stdlib.Sys.argv) 10) ~f:Stdlib.Filename.dirname
   in
   Compile_control.assert_compiles ~name:"reading and pattern-matching a shape's fields compiles"
     (compile ~compiler ~include_dirs
@@ -699,7 +709,7 @@ let () =
          stage
     :: Printf.sprintf
          "let validate (r : %s) =\n\
-         \  Ir.Low_level.validate_parallel_classified ~warp_size:0 ~reassociable:(fun _ -> false)\n\
+         \  Ir.Schedule.check_parallel ~warp_size:0 ~reassociable:(fun _ -> false)\n\
          \    ~fork_join:false r.optimize_ctx.placements r.llc\n"
          stage
     :: [ Printf.sprintf "let interface (r : %s) = Ir.Low_level.input_and_output_nodes r\n" stage ]
@@ -718,7 +728,7 @@ let () =
     [
       ("C_syntax", sealed_routine);
       ("Lowered_backend.compile", sealed_routine);
-      ("validate_parallel_classified", [ "Tnode"; "Placements"; "sealed" ]);
+      ("Schedule.check_parallel", [ "Tnode"; "Placements"; "sealed" ]);
       ("input_and_output_nodes", sealed_routine);
     ]
     (sealed_readers ~stage:"Ir.Low_level.optimized")
@@ -727,6 +737,57 @@ let () =
         ("passing an open placement to " ^ reader ^ " is a type error")
         source
         ([ "expected"; "of"; "type"; "Ir" ] @ wanted));
+  (* ahrefs/ocannl#2665: a renderer has nothing to decline. A kernel is compiled from the evidence
+     that it is legal, the evidence comes from the judgment alone, and so does every way of building
+     a typed decline at [Backend_codegen]. *)
+  let render body =
+    "module Render (B : Ir.C_syntax.C_syntax_config) (B2 : Ir.C_syntax.C_syntax_config) = struct\n\
+    \  module S = Ir.C_syntax.C_syntax (B)\n\
+    \  module S2 = Ir.C_syntax.C_syntax (B2)\n\
+    \  let code (r : Ir.Low_level.sealed_routine) = " ^ body ^ "\nend\n"
+  in
+  let illegal = "(Ir.Schedule_outcome.Illegal_schedule { check = \"c\"; detail = \"d\" })" in
+  Compile_control.assert_compiles
+    ~name:
+      "judging a kernel then rendering it compiles, and so do matching a violation, matching a \
+       typed cause, and raising one at another phase"
+    (compile ~flags:repository_alerts ~compiler ~include_dirs
+       (prelude
+       ^ render "S.compile_proc (Ir.Schedule.or_decline_kernel (S.check_kernel ~name:\"r\" [] r))"
+       ^ "let is_race = function Ir.Schedule.Hardware_binding_race _ -> true | _ -> false\n\
+          let cause f = try f (); None with Ir.Schedule_outcome.Cause_at (_, c) -> Some c\n\
+          let decline () = raise (Ir.Schedule_outcome.transform_decline " ^ illegal ^ ")\n"));
+  rejected ~anywhere:true "rendering a sealed routine without its judgment is a type error"
+    (render "S.compile_proc r")
+    [ "expected"; "of"; "type"; "S"; "legal_kernel" ];
+  rejected ~anywhere:true "rendering the judgment's result without asking it is a type error"
+    (render "S.compile_proc (S.check_kernel ~name:\"r\" [] r)")
+    [ "expected"; "of"; "type"; "S"; "legal_kernel" ];
+  rejected ~anywhere:true "rendering another backend's evidence is a type error"
+    (render "S2.compile_proc (Ir.Schedule.or_decline_kernel (S.check_kernel ~name:\"r\" [] r))")
+    [ "expected"; "of"; "type"; "S2"; "legal_kernel" ];
+  rejected "raising Cause_at outside Schedule_outcome is rejected as a private construction"
+    ("let decline () = raise (Ir.Schedule_outcome.Cause_at (Ir.Schedule_outcome.Backend_codegen, "
+   ^ illegal ^ "))\n")
+    [ "Cannot"; "use"; "private"; "constructor"; "Cause_at"; "to"; "create"; "values" ];
+  rejected "rebinding Cause_at under another name is rejected"
+    "exception Decline = Ir.Schedule_outcome.Cause_at\n"
+    [ "The"; "constructor"; "Ir"; "Schedule_outcome"; "Cause_at"; "is"; "private" ];
+  rejected "a renderer's own legality violation is rejected as a private construction"
+    "let bad (tn : tnode) =\n\
+    \  Ir.Schedule.or_decline_kernel\n\
+    \    (Error (Ir.Schedule.Dynamic_access_of_transformed_tile { tn; is_write = true }))\n"
+    private_construction;
+  let codegen_alert = [ "alert"; "codegen_decline"; "Ir"; "Schedule_outcome"; "codegen_decline" ] in
+  rejected ~flags:repository_alerts
+    "building a render-time decline is refused by the repository's alert"
+    ("let decline () = raise (Ir.Schedule_outcome.codegen_decline " ^ illegal ^ ")\n")
+    codegen_alert;
+  rejected ~flags:repository_alerts
+    "a waiver at one render-time decline does not cover the next one in its file"
+    ("let waived c = (Ir.Schedule_outcome.codegen_decline [@alert \"-codegen_decline\"]) c\n\
+      let decline () = raise (Ir.Schedule_outcome.codegen_decline " ^ illegal ^ ")\n")
+    codegen_alert;
   rejected ~anywhere:true "passing a sealed routine to Schedule.apply is a type error"
     (transform ~stage:"Ir.Low_level.sealed_routine")
     [ "expected"; "of"; "type"; "Ir"; "Low_level"; "optimized" ];
