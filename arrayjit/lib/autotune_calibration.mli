@@ -5,7 +5,7 @@ val bound_pruning_enabled : bool Lazy.t
 val bound_prunable : Autotune_spec.spec -> bool
 
 val emit_calibration :
-  backend:string ->
+  backend:Ir.Backend_intf.Backend_name.t ->
   device:int ->
   limits:Ir.Backend_intf.hardware_limits ->
   routine:string ->

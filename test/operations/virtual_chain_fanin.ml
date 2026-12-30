@@ -2608,7 +2608,7 @@ let phase11 () =
    node was inlined also asks that no scratch was minted. *)
 let footprint_scratches (o : LL.optimized) =
   Map.keys o.LL.traced_store
-  |> List.filter ~f:(fun tn -> String.equal tn.Tn.namespace LL.footprint_namespace)
+  |> List.filter ~f:(fun tn -> Test_utils.Node_lookup.in_namespace tn LL.footprint_namespace)
 
 let no_footprint_scratch name (o : LL.optimized) =
   p_empty name ~over:(Map.keys o.LL.traced_store) (footprint_scratches o)

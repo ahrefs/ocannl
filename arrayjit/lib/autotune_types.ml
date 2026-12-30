@@ -1794,7 +1794,7 @@ module type Driver = sig
   val codegen_capabilities : ctx -> Ir.Backend_intf.codegen_capabilities
   val backend_facts : ctx -> Ir.Backend_intf.backend_facts
   val same_backend : ctx -> ctx -> bool
-  val backend_name : ctx -> string
+  val backend_name : ctx -> Ir.Backend_intf.Backend_name.t
   val ordinal : ctx -> int
   val get_used_memory : ctx -> int
   val placements : ctx -> Ir.Tnode.Placements.open_

@@ -244,17 +244,6 @@ let raw_entries =
         "[scanner-refusal:b21f3d3c938e6d7a30b09d738c7be301] cc_temp_library_sweep";
         "[scanner-refusal:9fd940ff3d9f45509ae4d01b3bc7efdb] resolves a plain-run";
       ] );
-    ( "label_dispatch_scan.ml",
-      [
-        "[scanner-refusal:7fe4eca3a2beb271d0627103af78040c] does not parse";
-        "[scanner-refusal:1705e6ff4f79cfed2aa6028e5b60cadc] label-dispatch reader raised";
-        "[scanner-refusal:20abdf23cc9b4767a5eb4f75bb006965] source under arrayjit/lib/";
-        "[scanner-refusal:d34380a254edf00c5ab8aaf5c0118d1d] backend_name";
-        "[scanner-refusal:5478be505fa459772de23c278bbd2980] ~backend_name";
-        "[scanner-refusal:1953375f4f82df9f942fae5674bb2e4d] @label_read";
-        "[scanner-refusal:b2eb32ffcffa382b183c9392d7a50efe] @message_only";
-        "[scanner-refusal:a125195420132efc6a1ac4ad6e254bb6] context's composed refusal";
-      ] );
     ( "render_decline_inventory.ml",
       [
         "[scanner-refusal:d5f512590dad4114be7fccd7fcad252d] control";

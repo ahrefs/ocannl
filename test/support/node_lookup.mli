@@ -15,6 +15,13 @@ val code_name : Ir.Tnode.t -> string option
 val raw_label : ?sep:string -> Ir.Tnode.t -> string
 (** Renders {!Ir.Tnode.Label.pp} once (default [~sep:"_"]). *)
 
+val namespace : Ir.Tnode.t -> string
+(** Renders the node's {!Ir.Tnode.Namespace.t} once. *)
+
+val in_namespace : Ir.Tnode.t -> string -> bool
+(** Whether the node was created under the given namespace: how a test finds the nodes a pass minted
+    (gh-ocannl-2665). *)
+
 val find_by_name_exn : tnode:('a -> Ir.Tnode.t) -> 'a list -> string -> 'a
 (** Finds the unique item whose node's stable name equals the given name; raises if absent or
     ambiguous. *)

@@ -75,7 +75,7 @@ let () =
   let opt = Context.lowered_for_decisions (Context.cpu ()) comp Ir.Indexing.Empty in
   p "premise: the default lowering reads the product through a footprint scratch"
     (Map.existsi opt.LL.traced_store ~f:(fun ~key ~data:_ ->
-         String.equal key.Tn.namespace LL.footprint_namespace));
+         Test_utils.Node_lookup.in_namespace key LL.footprint_namespace));
   let surface = Autotune.placement_surface (Context.cpu ()) comp Ir.Indexing.Empty in
   let groups =
     List.map surface.Autotune.ps_candidates ~f:(fun fc ->

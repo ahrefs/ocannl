@@ -41,7 +41,7 @@ let () =
   p "einsum: no buffer read of the product survives" (Ll_test.count_get opt a.Tensor.value = 0);
   let scratches =
     Map.keys opt.LL.traced_store
-    |> List.filter ~f:(fun tn -> String.equal tn.Tn.namespace LL.footprint_namespace)
+    |> List.filter ~f:(fun tn -> Test_utils.Node_lookup.in_namespace tn LL.footprint_namespace)
   in
   p "einsum: exactly one scratch, of the diagonal's extent"
     (List.equal (List.equal Int.equal)

@@ -745,10 +745,10 @@ let base_report_of_settings (s : search_settings) : report =
 
 let format_search_start_progress ~backend ~device (s : search_settings) =
   let opt = Option.value_map ~default:"none" ~f:(Printf.sprintf "%g") in
-  Printf.sprintf
-    "backend=%s device=%d search=%b beam=%d rounds=%d budget_s=%s call_budget_s=%s call_share_s=%s"
-    backend device s.search s.beam_width s.rounds (opt s.budget_s) (opt s.call_budget_s)
-    (opt s.call_share_s)
+  Stdlib.Format.asprintf
+    "backend=%a device=%d search=%b beam=%d rounds=%d budget_s=%s call_budget_s=%s call_share_s=%s"
+    Ir.Backend_intf.Backend_name.pp backend device s.search s.beam_width s.rounds (opt s.budget_s)
+    (opt s.call_budget_s) (opt s.call_share_s)
 
 (* Whether a stored winner answers this call, for the base whose digest is [digest]. The numerics
    and codegen checks are belt-and-braces: the key already carries both tags (gh-ocannl-568,

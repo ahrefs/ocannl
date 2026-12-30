@@ -38,13 +38,14 @@ module Outcome = Ir.Schedule_outcome
 
 let node = node_factory ~first_id:2663000 ~dims:[| 2; 4 |] ()
 let accumulate tn idcs v = set tn idcs (add (get tn idcs) v)
-let is_tile (tn : Tn.t) = String.equal tn.Tn.namespace "tile"
+let is_tile (tn : Tn.t) = Test_utils.Node_lookup.in_namespace tn "tile"
 
 (* What a refused op must leave alone. *)
 let snapshot (opt : LL.optimized) =
   ( Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements),
     Map.keys opt.LL.traced_store
-    |> List.map ~f:(fun (tn : Tn.t) -> tn.Tn.namespace ^ "/" ^ Int.to_string tn.Tn.id)
+    |> List.map ~f:(fun (tn : Tn.t) ->
+        Test_utils.Node_lookup.namespace tn ^ "/" ^ Int.to_string tn.Tn.id)
     |> List.sort ~compare:String.compare )
 
 let tiles (opt : LL.optimized) = Map.keys opt.LL.traced_store |> List.filter ~f:is_tile

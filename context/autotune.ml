@@ -13,6 +13,7 @@ module Context_driver = struct
   type ctx = Context.t
   type program = Assignments.comp
 
+  let backend_name ctx = Ir.Backend_intf.Backend_name.of_string (Context.backend_name ctx)
   let routine_name (r : routine) = r.name
   let routine_id (r : routine) = r.routine_id
   let routine_bindings (r : routine) = r.bindings

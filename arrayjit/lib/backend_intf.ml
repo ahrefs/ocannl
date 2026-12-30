@@ -107,6 +107,21 @@ let upload_arena_violations (u : upload_arenas) : string list =
                      Tnode.Debug_name.pp (Tnode.debug_name t.tenant) a.arena_pool_id t.tenant_offset
                      (List.length owners))))
 
+(** The name of a backend as the autotuner sees it, display-only (gh-ocannl-2665): no equality,
+    ordering or [string] projection, so the tuner cannot decide by it. What a backend can do is its
+    {!backend_facts}, and whether two contexts share one is the driver's [same_backend]. *)
+module Backend_name : sig
+  type t [@@deriving sexp_of]
+
+  val of_string : string -> t
+  val pp : Stdlib.Format.formatter -> t -> unit
+end = struct
+  type t = string [@@deriving sexp_of]
+
+  let of_string = Fn.id
+  let pp = Stdlib.Format.pp_print_string
+end
+
 exception Backend_unavailable of { backend : string; detail : string }
 (** Device discovery established that this backend cannot be used on this machine: its library is
     not linked in, or the driver reports no devices. This is deliberately narrow — it is the only

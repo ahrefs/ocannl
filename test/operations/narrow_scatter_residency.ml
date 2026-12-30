@@ -247,7 +247,7 @@ let () =
               let targets = scatter_targets routine in
               p_all (Printf.sprintf "%s: every Set_dynamic targets an f32 scatter_acc buffer" label)
                 targets ~f:(fun tn ->
-                  String.equal tn.Tn.namespace LL.scatter_accum_namespace
+                  Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace
                   && Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single);
               pf_all2 "%s: bf16 wte.grad equals f32 reference narrowed once, cell for cell" label
                 bf_grad expected ~f:bitwise)))
@@ -542,7 +542,7 @@ let () =
             ~f:(fun (a, b) -> not (bitwise a b));
           p_all "fp16 Fp16_wide: every Set_dynamic targets an f32 scatter_acc buffer"
             (scatter_targets routine) ~f:(fun tn ->
-              String.equal tn.Tn.namespace LL.scatter_accum_namespace
+              Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace
               && Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single);
           p_all2 "fp16 Fp16_wide: wte.grad equals f32 reference narrowed once, cell for cell"
             f16_grad once ~f:bitwise))
@@ -598,7 +598,7 @@ let () =
             (fun label ->
               p_all label targets ~f:(fun tn ->
                   Ops.equal_prec (Lazy.force tn.Tn.storage_prec) bf16
-                  && not (String.equal tn.Tn.namespace LL.scatter_accum_namespace)));
+                  && not (Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace)));
           in_leg ~leg:narrow_leg
             "Bf16_narrow (narrow backend): executed bf16 gradient matches per-hit reference"
             (fun label -> p_all2 label bf_grad per_hit ~f:bitwise);
@@ -607,7 +607,7 @@ let () =
             (fun label ->
               p_all label targets ~f:(fun tn ->
                   Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single
-                  && String.equal tn.Tn.namespace LL.scatter_accum_namespace));
+                  && Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace));
           in_leg ~leg:wide_leg
             "Bf16_narrow (wide backend): executed bf16 gradient matches once-narrowed f32 reference"
             (fun label -> p_all2 label bf_grad once ~f:bitwise)))
@@ -763,7 +763,7 @@ let () =
         match (t1, t2) with
         | [ w1 ], [ w2 ] ->
             Tn.equal w1 w2
-            && String.equal w1.Tn.namespace LL.scatter_accum_namespace
+            && Test_utils.Node_lookup.in_namespace w1 LL.scatter_accum_namespace
             && Ops.equal_prec (Lazy.force w1.Tn.storage_prec) Ops.single
             && Map.mem store1 w1
         | _ -> false);
@@ -884,11 +884,11 @@ let () =
       p_all "lowered_for_decisions ~accum_prec:Fn.id keeps narrow scatter target"
         (scatter_targets_of_ll opt_narrow.LL.llc) ~f:(fun tn ->
           Ops.equal_prec (Lazy.force tn.Tn.storage_prec) bf16
-          && not (String.equal tn.Tn.namespace LL.scatter_accum_namespace));
+          && not (Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace));
       p_all "lowered_for_decisions ~accum_prec:widen_all widens scatter target to f32"
         (scatter_targets_of_ll opt_wide.LL.llc) ~f:(fun tn ->
           Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single
-          && String.equal tn.Tn.namespace LL.scatter_accum_namespace))
+          && Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace))
 
 (* === Case 8: dual-table bf16 cast-twin embedding (wte + wpe + tied lm_head, gpt2_mini_train
    two-scatter shape) === *)
@@ -1006,7 +1006,7 @@ let () =
             (match targets with [ a; b ] -> not (Tn.equal a b) | _ -> false);
           p_all "dual-table GPT-2 shape: every Set_dynamic targets an f32 scatter_acc buffer"
             targets ~f:(fun tn ->
-              String.equal tn.Tn.namespace LL.scatter_accum_namespace
+              Test_utils.Node_lookup.in_namespace tn LL.scatter_accum_namespace
               && Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single);
           p_all2 "dual-table GPT-2 shape: f32 wte.grad equals exact host sum" f32_wte exact_wte
             ~f:bitwise;

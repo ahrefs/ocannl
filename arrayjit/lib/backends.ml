@@ -2187,10 +2187,7 @@ let default_backend_probe (backend : backend) : unit =
   if n <= 0 then
     raise
     @@ Backend_intf.Backend_unavailable
-         {
-           backend = backend_name backend [@message_only "names the unavailable backend"];
-           detail = "no devices available";
-         }
+         { backend = backend_name backend; detail = "no devices available" }
 
 let probe_fn : (backend -> unit) ref = ref default_backend_probe
 let cached_probe : backend option Atomic.t = Atomic.make None
@@ -2243,9 +2240,7 @@ let get_backend ?backend_name () =
     | Some backend -> backend
     | None -> invalid_arg [%string "Backends.get_backend: unknown backend %{name}"]
   in
-  match
-    backend_name [@label_read "the user's choice of a backend by name: this IS the selection"]
-  with
+  match backend_name with
   | Some name -> parse name
   | None -> (
       match Utils.get_global_arg ~arg_name:"backend" ~default:"" with

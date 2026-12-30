@@ -21,7 +21,7 @@ let require condition = if not condition then raise Unsupported
 let cell (tn : Tn.t) i =
   require (Option.is_none (Tn.slice_of tn));
   match Ir.Tnode.dims_array tn with
-  | [| n |] when 0 <= i && i < n -> ((tn.namespace, tn.id), i)
+  | [| n |] when 0 <= i && i < n -> ((Test_utils.Node_lookup.namespace tn, tn.id), i)
   | _ -> raise Unsupported
 
 let index env = function

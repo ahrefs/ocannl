@@ -30,7 +30,7 @@ let tiles (llc : LL.t) =
   let acc = ref [] in
   Ll_test.walk llc ~on_stmt:(function
     | LL.Set { tn; llsc; _ }
-      when String.equal tn.Tn.namespace "tile"
+      when Test_utils.Node_lookup.in_namespace tn "tile"
            && (not (Test_utils.Node_lookup.has_component tn "partials"))
            && LL.scalar_mentions_tn ~merge_buffer:false tn llsc
            && not (List.mem !acc tn ~equal:Tn.equal) ->
