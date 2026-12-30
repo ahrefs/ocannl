@@ -602,15 +602,22 @@ let binop_integer_valuation = function
 let ternop_integer_valuation = function Where | Mul3 -> Follows_operands | FMA -> Integer_table
 
 let neutral_is_identity prec accum ~operand =
+  let valuation =
+    match operand with
+    | Unop op -> unop_integer_valuation op
+    | Binop op -> binop_integer_valuation op
+    | Ternop op -> ternop_integer_valuation op
+  in
   match accum with
-  | Add | Mul | Max | Min | Relu_gate | Arg2 -> true
+  | Add | Mul | Relu_gate | Arg2 -> true
+  | (Max | Min) when is_integer prec -> (
+      match (operand, valuation) with
+      | Unop Identity, _ | _, (Truth | Projection) -> true
+      | _, Real_valued -> false
+      | _, (Follows_operands | Integer_only | Integer_table) -> not (promoted_to_int prec))
+  | Max | Min -> true
   | Satur01_gate -> not (is_integer prec)
-  | Or | And ->
-      equal_integer_valuation Truth
-        (match operand with
-        | Unop op -> unop_integer_valuation op
-        | Binop op -> binop_integer_valuation op
-        | Ternop op -> ternop_integer_valuation op)
+  | Or | And -> equal_integer_valuation Truth valuation
   | Sub | Div | ToPowOf | Arg1 | Mod | Cmplt | Cmple | Cmpeq | Cmpne | Threefry4x32_crypto
   | Threefry4x32_light | Uint4x32_to_prec_uniform_lane ->
       false

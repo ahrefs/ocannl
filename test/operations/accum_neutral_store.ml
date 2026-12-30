@@ -12,9 +12,9 @@
    [Ops.interpret_binop] from the neutral element. The operators are the ones [Ops] gives an
    initializing spelling, so a new one without a case fails here.
 
-   Operands are dyadic, so results are exact. Not covered: a NaN operand of a maximum and the sign
-   of a zero, which [Ops.neutral_is_identity] leaves open, and an operand that is the target itself
-   (gh-ocannl-3244). *)
+   Operands are dyadic, so results are exact, but for the exponentials, whose truncations are. Not
+   covered: a NaN operand of a maximum and the sign of a zero, which [Ops.neutral_is_identity]
+   leaves open, and an operand that is the target itself (gh-ocannl-3244). *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -213,6 +213,24 @@ let () =
   List.iter cases ~f:(fun { code; int_rows; _ } ->
       Option.iter int_rows ~f:(fun rows ->
           ignore (reduction ~prec:Ops.int32 ~rows code : Ops.binop)));
+  (* The operand's value can lie outside an integer slot, being computed in C's [int] or in float,
+     and the neutral element of an extremum is the end of the slot's range. [exp]'s probes stay
+     clear of the integers, where a backend's rounding would decide the truncation. *)
+  List.iter
+    [ (Ops.byte, 200., [| 6.; 1.; 7.; 2. |]); (Ops.uint16, 40000., [| 12.; 1.; 13.; 2. |]) ]
+    ~f:(fun (prec, big, exponents) ->
+      let rows = ([| big; 100.; 3.; big |], [| 7.; big; 1.; big |]) in
+      List.iter
+        [
+          (" of a sum", (fun e -> e +. e), rows, fun x w -> [%cd x =:@- w + w ~logic:"ji; ji => i"]);
+          (" of a negative", Float.neg, rows, fun x w -> [%cd x =:@^ neg w ~logic:"ji => i"]);
+          ( " of an exponential",
+            Float.exp,
+            (exponents, [| 1.; 7.; 2.; 2. |]),
+            fun x w -> [%cd x =:@- exp w ~logic:"ji => i"] );
+        ]
+        ~f:(fun (suffix, value, rows, code) ->
+          ignore (reduction ~suffix ~value ~prec ~rows code : Ops.binop)));
   (* A truth value is stored as it is. *)
   let truth e = if Float.(e = 0.) then 1. else 0. in
   List.iter

@@ -582,6 +582,12 @@ val neutral_is_identity : prec -> binop -> operand:op -> bool
     the right, and [0 - e], [1 / e] and [1 ** e] are not [e]. [Or] and [And] return a truth value,
     so they keep [e] only where it is one already, which {!integer_valuation} says of [operand].
 
+    [e] is the operator's result before the store converts it to [prec]. At an integer precision
+    [Max] and [Min] start from the end of the slot's range, so they clamp an [e] outside it, which
+    the conversion would wrap: they keep [e] only where it cannot be outside. A [Real_valued]
+    operator's result can, and so can one computed in C's [int] ({!promoted_to_int}). The other
+    accumulations give the same converted value with or without their neutral element.
+
     Equality is of numbers. The two exceptions are accepted, as a store is what the library's sums
     and maxima compile to: a stored [-0.] stays [-0.], where [0. +. -0.] is [+0.], and a stored NaN
     stays NaN, where a backend's [fmax]/[fmin] may return the infinity. *)

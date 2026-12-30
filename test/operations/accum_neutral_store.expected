@@ -137,6 +137,42 @@ int32 =:@-, j=1: the value is the documented one: true
 int32 =:@-, j=2: documented [5.0000 -3.0000 -7.0000 1.0000]
 int32 =:@-, j=2: each cell is written once exactly when j has size 1: true
 int32 =:@-, j=2: the value is the documented one: true
+byte =:@- of a sum, j=1: documented [255.0000 200.0000 6.0000 255.0000]
+byte =:@- of a sum, j=1: each cell is written once exactly when j has size 1: true
+byte =:@- of a sum, j=1: the value is the documented one: true
+byte =:@- of a sum, j=2: documented [14.0000 200.0000 2.0000 255.0000]
+byte =:@- of a sum, j=2: each cell is written once exactly when j has size 1: true
+byte =:@- of a sum, j=2: the value is the documented one: true
+byte =:@^ of a negative, j=1: documented [0.0000 0.0000 0.0000 0.0000]
+byte =:@^ of a negative, j=1: each cell is written once exactly when j has size 1: true
+byte =:@^ of a negative, j=1: the value is the documented one: true
+byte =:@^ of a negative, j=2: documented [0.0000 0.0000 0.0000 0.0000]
+byte =:@^ of a negative, j=2: each cell is written once exactly when j has size 1: true
+byte =:@^ of a negative, j=2: the value is the documented one: true
+byte =:@- of an exponential, j=1: documented [255.0000 2.0000 255.0000 7.0000]
+byte =:@- of an exponential, j=1: each cell is written once exactly when j has size 1: true
+byte =:@- of an exponential, j=1: the value is the documented one: true
+byte =:@- of an exponential, j=2: documented [2.0000 2.0000 7.0000 7.0000]
+byte =:@- of an exponential, j=2: each cell is written once exactly when j has size 1: true
+byte =:@- of an exponential, j=2: the value is the documented one: true
+uint16 =:@- of a sum, j=1: documented [65535.0000 200.0000 6.0000 65535.0000]
+uint16 =:@- of a sum, j=1: each cell is written once exactly when j has size 1: true
+uint16 =:@- of a sum, j=1: the value is the documented one: true
+uint16 =:@- of a sum, j=2: documented [14.0000 200.0000 2.0000 65535.0000]
+uint16 =:@- of a sum, j=2: each cell is written once exactly when j has size 1: true
+uint16 =:@- of a sum, j=2: the value is the documented one: true
+uint16 =:@^ of a negative, j=1: documented [0.0000 0.0000 0.0000 0.0000]
+uint16 =:@^ of a negative, j=1: each cell is written once exactly when j has size 1: true
+uint16 =:@^ of a negative, j=1: the value is the documented one: true
+uint16 =:@^ of a negative, j=2: documented [0.0000 0.0000 0.0000 0.0000]
+uint16 =:@^ of a negative, j=2: each cell is written once exactly when j has size 1: true
+uint16 =:@^ of a negative, j=2: the value is the documented one: true
+uint16 =:@- of an exponential, j=1: documented [65535.0000 2.0000 65535.0000 7.0000]
+uint16 =:@- of an exponential, j=1: each cell is written once exactly when j has size 1: true
+uint16 =:@- of an exponential, j=1: the value is the documented one: true
+uint16 =:@- of an exponential, j=2: documented [2.0000 2.0000 7.0000 7.0000]
+uint16 =:@- of an exponential, j=2: each cell is written once exactly when j has size 1: true
+uint16 =:@- of an exponential, j=2: the value is the documented one: true
 single =:|| of a negation, j=1: documented [0.0000 1.0000 0.0000 1.0000]
 single =:|| of a negation, j=1: each cell is written once exactly when j has size 1: true
 single =:|| of a negation, j=1: the value is the documented one: true
