@@ -7153,7 +7153,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   The sweep itself is tested by three rules (gh-ocannl-2994), each with an alias of its own so that
   dune runs them beside one another. `runtest-sweep_aggregators` holds the contracts of the two
   aggregators and the streak checker over records alone: seconds, and the alias to iterate on
-  (gh-ocannl-2603). `runtest-sweep_harness` is the integration check. `runtest-sweep_remote`
+  (gh-ocannl-2603). `runtest-sweep_harness` is the integration check. Its cases are groups, each a
+  `harness_leg` gate that passes alone (gh-ocannl-3206): `bash test/operations/sweep_harness.sh
+  --only '^cancel$'` runs one in seconds over the sources as they are, `--list-legs` names them, and
+  `tools/harness-legs-alone.sh test/operations/sweep_harness.sh` runs each alone. A case goes into a
+  group, or a new one before `matrix`; what two groups read goes above the first gate.
+  `runtest-sweep_remote`
   (`sweep_remote_fixture.sh`) executes the emitted remote commands with isolated
   homes and cloned repos: prep and real locks, boot-specific PATH and widths, collected kernel
   evidence, guest-identity retries and serial reruns, then the mutants those cases must reject;
