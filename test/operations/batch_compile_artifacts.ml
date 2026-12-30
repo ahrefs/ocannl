@@ -12,7 +12,6 @@ module Generated = Test_utils.Generated
 let gpu : BC.conventions =
   {
     facts = Ir.Backend_intf.cc_facts;
-    empty_prefix_name = "";
     compiler_writes_sources = false;
     uncached_compile_locks = true;
     always_lock = true;
@@ -23,10 +22,10 @@ let gpu : BC.conventions =
 let driver conventions : unit BC.t = BC.create conventions ~capacity_bytes:(fun () -> 1024)
 
 (* A batch of kernels named [<name>_a], [<name>_b], ..., each with a one-line text. *)
-let prepare t name texts =
+let prepare name texts =
   let text = Array.of_list texts in
   let launch : Ir.Low_level.launch_dims = { grid = [| 1; 1; 1 |]; block = [| 1; 1; 1 |] } in
-  BC.prepare t ~batch:true ~render:(fun () ->
+  BC.prepare ~batch:true ~render:(fun () ->
       {
         Ir.C_syntax.entries =
           Array.mapi text ~f:(fun i _ ->
@@ -53,11 +52,11 @@ let exists ?suffix ?ext name = Stdlib.Sys.file_exists (Generated.path ?suffix ?e
    and whether it is told where that is. *)
 let found_by_compiler conventions name =
   let t = driver conventions in
-  compile t (prepare t name [ "a text" ]);
+  compile t (prepare name [ "a text" ]);
   Generated.arm name;
   let found = ref None in
   compile t
-    (prepare t name [ "a text"; "b text" ])
+    (prepare name [ "a text"; "b text" ])
     ~on_call:(fun job ->
       found := Some [ exists name; exists ~suffix:job.suffix name; Option.is_some job.source_path ]);
   Option.value_exn !found
@@ -94,7 +93,7 @@ let planted =
 
 let left conventions name =
   let t = driver conventions in
-  let batch = prepare t name [ "a text"; "b text" ] in
+  let batch = prepare name [ "a text"; "b text" ] in
   compile t batch;
   List.iter planted ~f:(fun (suffix, ext) ->
       Stdio.Out_channel.write_all (Generated.path ~suffix ~ext name) ~data:"stale");

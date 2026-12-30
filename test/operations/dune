@@ -8355,6 +8355,22 @@
  (modules discriminating_values)
  (libraries base ocannl stdio arrayjit.verdict ll_test))
 
+(test
+ ; ocannl-backend: cc -- calls Cc_backend.compile_batch, the one compile that takes unrelated names
+ (name disjoint_batch_artifact)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules disjoint_batch_artifact)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context
+  test_utils))
+
 ; gh-ocannl-2034: a total reduced over a row repeating a variable its divided_by already lists keeps
 ; the equation (divided_by is a multiset), and a closed row cancels two or more divided_by variables.
 

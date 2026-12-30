@@ -7,7 +7,6 @@ type stale_artifacts =
 
 type conventions = {
   facts : Backend_intf.backend_facts;
-  empty_prefix_name : string;
   compiler_writes_sources : bool;
   uncached_compile_locks : bool;
   always_lock : bool;
@@ -35,7 +34,7 @@ type 'kparams batch = {
 }
 [@@deriving sexp_of]
 
-let prepare t ~batch ~render =
+let prepare ~batch ~render =
   Compile_cost.record_reuse_capable ();
   let rendered : _ C_syntax.rendered_batch = render () in
   let n = Array.length rendered.entries in
@@ -44,7 +43,7 @@ let prepare t ~batch ~render =
   let artifact_name =
     if batch then
       match String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list symbols)) with
-      | "" -> t.conventions.empty_prefix_name
+      | "" -> "batch"
       | prefix -> prefix
     else symbols.(0)
   in

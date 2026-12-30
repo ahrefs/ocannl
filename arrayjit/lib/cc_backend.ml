@@ -354,7 +354,6 @@ let kernel_cache : Cc_compile.library Batch_compile.t =
   Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
     {
       facts = Backend_intf.cc_facts;
-      empty_prefix_name = "";
       compiler_writes_sources = true;
       uncached_compile_locks = false;
       always_lock = false;
@@ -367,7 +366,7 @@ let kernel_cache_stats () = Batch_compile.stats kernel_cache
 let compile_kernels ~batch ~names bindings (lowereds : Low_level.sealed_routine array) :
     procedure array =
   let b =
-    Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+    Batch_compile.prepare ~batch ~render:(fun () ->
         Compile.render_batch ~names bindings lowereds ~includes:Builtins_cc.includes
           ~builtins:Builtins_cc.builtins ())
   in
