@@ -70,6 +70,14 @@
 # closing `harnesses:` summary or interruption exit. Without --timings, stdout
 # stays timing-free so merge-build shared-red comparisons stay line-stable.
 # --list runs no member and prints no timings.
+# A run that starts a member prints, before the first and after the last, the
+# checkout it ran on as tools/test-run.sh's digest does (`source:  COMMIT
+# (clean)` or `+ N uncommitted paths`; tools/checkout-record.sh): this tool keeps
+# no run directory that could hold it. The two differ where the checkout moved
+# while the run was on; an interrupted run has the first alone, and a root that
+# is no checkout's top level has neither. A caller that collects timings through
+# OCANNL_TOOL_HARNESS_TIMINGS_FILE gets no source line: that is the merge build,
+# whose output ship-pr compares line by line with a build of another commit.
 # In serial, each member writes its captured stderr (and stdout under
 # --ci-real-dune) directly to its per-member output file while a dispatcher-
 # owned live relay streams that file to stderr (and stdout). Verdict scans
@@ -686,6 +694,10 @@ while read -r tier script; do
 done < <(manifest)
 [ "$total" -gt 0 ] || { echo "no harnesses selected" >&2; exit_with 2; }
 [ "$list" = 1 ] && exit_with 0
+[ -r "$root/tools/checkout-record.sh" ] ||
+  { echo "test-harnesses.sh: cannot read $root/tools/checkout-record.sh" >&2; exit_with 2; }
+# shellcheck source=checkout-record.sh
+. "$root/tools/checkout-record.sh"
 # Pin both member interpreters and nested subjects, including env shebangs.
 member_bash=${BASH:-bash}
 if /bin/bash -c '[ "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}" = 3.2 ]' 2>/dev/null; then
@@ -705,6 +717,13 @@ outputs=$(mktemp -d "${TMPDIR:-/tmp}/test-harnesses-output.XXXXXX") ||
 scratch+=("$outputs")
 member_output() { # SCRIPT: sets output
   output=$outputs/${1//\//_}.out
+}
+say_source() { # the checkout as it is now (see the header)
+  local dir
+  [ -z "$timing_file" ] || return 0
+  dir=$(mktemp -d "$outputs/source.XXXXXX") && record_checkout "$dir" ||
+    { echo "test-harnesses.sh: cannot record the source" >&2; exit_with 2; }
+  source_line "$dir"
 }
 command_not_found='^(.+: line [0-9]+: .+|[^:]+: [^:]+): command not found$'
 capture_status() { # SCRIPT COMMAND_RC RELAY_RC
@@ -892,6 +911,7 @@ member_argv() { # INDEX: sets args
   args=()
   [ -z "${run_selectors[$1]}" ] || args=(--only "${run_selectors[$1]}")
 }
+say_source
 if [ "$jobs" = 1 ]; then
   for ((i = 0; i < total; i++)); do
     script=${run_scripts[i]}
@@ -1014,6 +1034,7 @@ if [ "$ci_real_dune" = 1 ]; then
     unreached=$((unreached + 1))
   done <"$dune_list"
 fi
+say_source
 print_timings
 printf '\nharnesses: %s run, %s failed' "$total" "$failures"
 [ -z "$expected" ] || printf '; %s expected skip(s) did not occur' "$stale"

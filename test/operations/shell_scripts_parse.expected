@@ -806,6 +806,7 @@ tools/api-drift.sh parses: true
 tools/batch-backends.sh parses: true
 tools/bisect-steps.sh parses: true
 tools/box-jobs.sh parses: true
+tools/checkout-record.sh parses: true
 tools/ci-aarch64-cross.sh parses: true
 tools/ci-compiler-test.sh parses: true
 tools/ci-durations.sh parses: true

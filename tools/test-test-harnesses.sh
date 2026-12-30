@@ -88,7 +88,7 @@ empty_array_expands "$expected_member_version" || empty_array_rc=1
 # the knobs fresh_fixture clears select. Built once, by the first leg to run.
 build_template() {
   mkdir -p "$fixture/tools" || return 1
-  cp "$here/test-harnesses.sh" "$here/fleet-worker-candidates.sh" "$fixture/tools/" || return 1
+  cp "$here/test-harnesses.sh" "$here/fleet-worker-candidates.sh" "$here/checkout-record.sh" "$fixture/tools/" || return 1
   # Derive fixture membership through the public interface, rather than keeping
   # another list that would go stale as CI gains a harness.
   "$subject" --list >"$TMP/all" || return 1
@@ -834,7 +834,7 @@ slot_name_leg() {
   leg_fixture slot_stage || return
   slot_name_fx=$TMP/slot-name-fixture
   mkdir -p "$slot_name_fx/tools"
-  cp "$here/fleet-worker-candidates.sh" "$slot_name_fx/tools/" || { harness_abandon 'the slot-name fixture was not staged'; return; }
+  cp "$here/fleet-worker-candidates.sh" "$here/checkout-record.sh" "$slot_name_fx/tools/" || { harness_abandon 'the slot-name fixture was not staged'; return; }
   awk '
   /^manifest\(\) \{/ {
     print "manifest() {"
@@ -2145,5 +2145,47 @@ PLANTED_2244
   fi
 }
 harness_leg_run '37: planted #2244 control fails under pinned mawk' planted_2244_leg
+
+# The run names the checkout it ran on at both ends (gh-ocannl-3189): the end one
+# is read after the members, so a checkout that moved meanwhile shows. A caller
+# collecting timings, whose output is compared with another commit's, gets none.
+source_leg() {
+  leg_fixture || return
+  local width head moved want
+  src_git() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null harness_git -C "$fixture" -c user.name=t -c user.email=t@example.invalid "$@"; }
+  { src_git init -q && src_git add -A && src_git commit -qm one; } >/dev/null 2>&1 ||
+    { harness_abandon 'the fixture checkout could not be committed'; return; }
+  head=$(src_git rev-parse HEAD)
+  for width in 1 2; do
+    run --promotion --jobs "$width"
+    want="source:  $head (clean)"
+    if [ "$got" = 0 ] && [ "$(grep '^source:' "$TMP/out")" = "$want
+$want" ] && [ "$(sed -n 1p "$TMP/out")" = "$want" ] && [ "$(tail -n 3 "$TMP/out" | sed -n 1p)" = "$want" ]; then
+      report 0 "--jobs $width names the checkout before the first member and after the last"
+    else report 1 "--jobs $width names the checkout before the first member and after the last" "exit $got; $(cat "$TMP/out")"; fi
+    OCANNL_TOOL_HARNESS_TIMINGS_FILE=$TMP/source-timings run --promotion --jobs "$width"
+    if [ "$got" = 0 ] && ! grep -q '^source:' "$TMP/out"; then
+      report 0 "--jobs $width prints no source line where a caller collects the timings"
+    else report 1 "--jobs $width prints no source line where a caller collects the timings" "exit $got; $(cat "$TMP/out")"; fi
+  done
+  # A member that commits and leaves a file: the two lines differ.
+  moved=$(sed -n 1p "$TMP/promotion")
+  # Isolated as src_git is: a caller's GIT_DIR or signing key is not the fixture's.
+  cat >"$fixture/$moved" <<'MOVES'
+#!/usr/bin/env bash
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m two && : >left
+MOVES
+  src_git commit -qam moving >/dev/null 2>&1
+  head=$(src_git rev-parse HEAD)
+  run --promotion
+  if [ "$got" = 0 ] && [ "$(src_git rev-parse HEAD~1)" = "$head" ] &&
+     [ "$(grep '^source:' "$TMP/out")" = "source:  $head (clean)
+source:  $(src_git rev-parse HEAD) + 1 uncommitted path" ]; then
+    report 0 'a checkout that moves during the run is named as it was at each end'
+  else report 1 'a checkout that moves during the run is named as it was at each end' "exit $got; $(grep '^source:' "$TMP/out")"; fi
+}
+harness_leg_run '38: the run names its checkout at both ends' source_leg
 
 finish

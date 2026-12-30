@@ -2425,7 +2425,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   runs with `GIT_OPTIONAL_LOCKS=0`, so the launch never rewrites the index. HEAD is read on both
   sides of the status and the pair retaken while it moves, so a commit landing in between cannot
   pair the old commit with the new tree's clean status. An edit made after the launch — during a
-  fleet slot's wait, or while dune runs — is in neither. Legs 59–63 of `tools/test-test-run.sh` pin
+  fleet slot's wait, or while dune runs — is in neither. The functions are
+  `tools/checkout-record.sh`'s, which `tools/test-harnesses.sh` sources too: it keeps no run
+  directory, so it prints the same `source:` line before its first member and after its last
+  (gh-ocannl-3189), except under the merge build, whose output ship-pr compares literally with
+  a build of another commit. Legs 59–63 of `tools/test-test-run.sh` pin
   clean, dirty, an inherited `GIT_DIR`, the absent cases and that mid-record commit.
 - **A checkout with unmerged paths is refused: `UNMERGED REFUSED`, exit 2, nothing ran**
   (gh-ocannl-1991). Mid-merge or mid-rebase, HEAD is one side of an operation still in progress, so
