@@ -1202,10 +1202,6 @@ end = struct
   let local_memory_reset_share = 16
   let local_memory_resets = Atomic.make 0
 
-  (* Graph launches refused device memory, whose exec was dropped for a plain run (see
-     [sequence_segments]'s [launch_graph]). *)
-  let graph_launch_memory_drops = Atomic.make 0
-
   let passes_reset_share ~(device : device) ~depot =
     let reservation = depot * device.dev.resident_threads in
     reservation > 0 && reservation > device.dev.total_memory / local_memory_reset_share
@@ -1453,132 +1449,25 @@ end = struct
     in
     (lowered_bindings, procs)
 
-  (* gh-ocannl-1445: a graph-captured routine's instantiated graphs, by capture key, in FIFO order
-     for eviction. Destroyed when each release unit of the routine's context is released
-     ([destroy_graphs], one of its [routine_releases]) and at process exit (below), not only on
-     eviction: a cached exec otherwise lived as long as its routine's task, and to the end of the
-     process for a routine nobody dropped. *)
-  type graph_cache = {
-    graphs_device : device;
-    routine_name : string;
-    uses_merge_buffer : bool;
-    cache : (string, Cu.Graph.exec) Hashtbl.t;
-    order : string Queue.t;
-    mutable undestroyed : (string * Cu.Graph.exec) list;
-        (** Execs whose destruction raised, with their capture keys, awaiting the next
-            [destroy_graphs] (gh-ocannl-2727). Never replayed, and apart from [cache]: a sibling
-            upload fork can recapture the same key while the destruction is in flight, and the
-            replacement must not shadow the failed exec. *)
-    lock : Stdlib.Mutex.t;
-        (** Held by every run of the routine and by [destroy_graphs]: upload forks share their
-            context's release hooks and can be released from different domains. *)
-  }
-
-  let graph_caches : graph_cache Backend_impl.Weak_registry.t = Backend_impl.Weak_registry.create ()
-  let graph_execs_created = Atomic.make 0
-  let graph_execs_destroyed = Atomic.make 0
-
-  let live_graph_execs () =
-    List.sum
-      (module Int)
-      (Backend_impl.Weak_registry.live graph_caches)
-      ~f:(fun g ->
-        Stdlib.Mutex.protect g.lock (fun () -> Hashtbl.length g.cache + List.length g.undestroyed))
-
-  (* Idempotent, and the routine stays runnable: its next run captures afresh. The stream is
-     synchronized first, since a cached exec may still have a launch pending on it; the cache and
-     [g.undestroyed] are emptied under its lock, and every exec taken out of them is attempted
-     outside it, with any exec whose destruction raised moved to [g.undestroyed] so a retry release
-     destroys it without double-destroying already-freed handles, and the first failure re-raised.
-     Not back into [g.cache] (gh-ocannl-2727): a run on a sibling upload fork can capture under the
-     same key meanwhile. *)
-  let destroy_graphs g =
-    let execs =
-      Stdlib.Mutex.protect g.lock (fun () ->
-          if Hashtbl.is_empty g.cache && List.is_empty g.undestroyed then []
-          else (
-            set_ctx g.graphs_device.dev.primary_context;
-            Cu.Stream.synchronize g.graphs_device.runner;
-            let execs = g.undestroyed @ Hashtbl.to_alist g.cache in
-            Hashtbl.clear g.cache;
-            Queue.clear g.order;
-            g.undestroyed <- [];
-            execs))
-    in
-    let failed = ref [] in
-    let destroy_one (key, exec) () =
-      try
-        Resource_fault_injection.hit
-          ~artifact:
-            (Graph_capture
-               { device_id = g.graphs_device.device_id; routine = g.routine_name; key = Some key })
-          Graph_exec_before_destroy;
-        Cu.Graph.exec_destroy exec;
-        Atomic.incr graph_execs_destroyed
-      with exn ->
-        let bt = Stdlib.Printexc.get_raw_backtrace () in
-        failed := (key, exec) :: !failed;
-        Stdlib.Printexc.raise_with_backtrace exn bt
-    in
-    Exn.protect
-      ~f:(fun () -> Backend_impl.attempt_each (List.map execs ~f:destroy_one))
-      ~finally:(fun () ->
-        if not (List.is_empty !failed) then
-          Stdlib.Mutex.protect g.lock (fun () -> g.undestroyed <- g.undestroyed @ List.rev !failed))
-
-  let () =
-    Slab.set_on_invalidate_merge_slab (fun device ->
-        Backend_impl.Weak_registry.live graph_caches
-        |> List.filter ~f:(fun g -> g.uses_merge_buffer && phys_equal g.graphs_device device)
-        |> List.map ~f:(fun g () -> destroy_graphs g)
-        |> Backend_impl.attempt_each)
+  module Graph_capture = Cuda_like_graph_capture.Make (Driver_backend) (Slab)
 
   (* gh-ocannl-1048: destroy each opened device's stream at process exit, as HIP does
      (gh-ocannl-1036), under the one [exit_stream_teardown_timeout] bound
      ([Utils.bounded_exit_teardown]): [Cu.Stream.destroy] synchronizes unboundedly, so it is called
      only once [is_ready] says there is nothing to wait for, and a hung device cannot hold the
-     process. The device's cached graph execs go first (gh-ocannl-1445): [destroy_graphs]
-     synchronizes the stream, which must still be alive then. Registered at module initialization
-     for the same reason as HIP's: [at_exit] handlers run most-recent first, so every program
-     handler that might still run a routine runs before this. The device records stay in [devices],
-     so no finalizer reaches a destroyed stream through [finalize_device], [Cu.Stream.destroy] is
-     idempotent (cudajit 0.9.0), and a buffer finalized later still frees: cudajit defers a
-     [mem_free] on a destroyed stream to [cuMemFree]. Unlike HIP's, the CUDA driver reports nothing
-     when a stream outlives the process, so this is parity, not a leak fix. *)
+     process. The device's graph execs go first ([Cuda_like_graph_capture]). Registered at module
+     initialization for the same reason as HIP's: [at_exit] handlers run most-recent first, so every
+     program handler that might still run a routine runs before this. The device records stay in
+     [devices], so no finalizer reaches a destroyed stream through [finalize_device],
+     [Cu.Stream.destroy] is idempotent (cudajit 0.9.0), and a buffer finalized later still frees:
+     cudajit defers a [mem_free] on a destroyed stream to [cuMemFree]. Unlike HIP's, the CUDA driver
+     reports nothing when a stream outlives the process, so this is parity, not a leak fix. *)
   let () =
     Stdlib.at_exit (fun () ->
         let devs = open_devices () in
         let outcomes =
           Utils.bounded_exit_teardown
-            (List.map devs ~f:(fun (device : device) : Utils.exit_teardown_resource ->
-                 {
-                   what = [%string "the CUDA stream of device %{device.ordinal#Int}"];
-                   is_idle =
-                     (fun () ->
-                       set_ctx device.dev.primary_context;
-                       Cu.Stream.is_ready device.runner);
-                   teardown =
-                     (fun () ->
-                       (* gh-ocannl-3100: a launch can outlive its cache, and template cleanup can
-                          raise before caching. cudajit's [Gc.finalise] keeps the weak cell visible
-                          until finalization, and [exec_destroy] is idempotent for execs already
-                          destroyed through a cache. *)
-                       Exn.protect
-                         ~f:(fun () ->
-                           let cache_teardowns =
-                             Backend_impl.Weak_registry.live graph_caches
-                             |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
-                             |> List.map ~f:(fun g () -> destroy_graphs g)
-                           in
-                           let exec_teardowns =
-                             Backend_impl.Weak_registry.live device.dev.graph_execs
-                             |> List.map ~f:(fun exec () ->
-                                 set_ctx device.dev.primary_context;
-                                 Cu.Graph.exec_destroy exec)
-                           in
-                           Backend_impl.attempt_each (cache_teardowns @ exec_teardowns))
-                         ~finally:(fun () -> Cu.Stream.destroy device.runner));
-                 }))
+            (List.map devs ~f:(Graph_capture.exit_teardown_resource ~after_stream:ignore))
         in
         (* gh-ocannl-1854: unregister any still-live page-locked host arrays once every CUDA stream
            is drained and destroyed; if one was still busy past [exit_stream_teardown_timeout] (or
@@ -1599,206 +1488,36 @@ end = struct
                ]
               : Utils.exit_teardown_outcome list))
 
-  (* One CUDA graph for a fissioned routine's whole segment batch (gh-ocannl-488): stream-capture
-     the segment launch loop once per distinct set of launch-time-varying arguments — static-index
-     binding values, plus the merge-buffer position when the routine reads it — instantiate, and
-     replay with a single cuGraphLaunch per step instead of one cuLaunchKernel per segment. Baking
-     kernel arguments into the graph is sound because context buffer bases are pre-resolved at link
-     time (tnode pools are never reallocated in place while their routines are live; the merge pool,
-     which can be, is part of the key by pointer identity) and every other varying argument is part
-     of the key. The same-stream linear dependency chain the capture records is exactly the FIFO
-     ordering the per-segment launch loop relies on. Instantiated graphs are retained in a bounded
-     FIFO cache, so a training loop cycling through batch-index bindings replays cached graphs from
-     the second epoch on. Transparent fallback to per-segment launches: when kernel logging is on
-     (the log id is a fresh kernel argument every run), when disabled via [gpu_graph_capture=false],
-     or permanently for this routine if the driver rejects capture. *)
-  let sequence_segments (context : context) ~name ~(bindings : Indexing.lowered_bindings)
-      ~uses_merge_buffer (tasks : Task.t list) : (Task.t * (unit -> unit)) option =
-    let use_capture = List.length tasks > 1 && Cuda_like_config.graph_capture_enabled () in
-    if not use_capture then None
-    else
-      let device = context.device in
-      let max_cached_graphs = 128 in
-      let graphs =
-        {
-          graphs_device = device;
-          routine_name = name;
-          uses_merge_buffer;
-          cache = Hashtbl.create (module String);
-          order = Queue.create ();
-          undestroyed = [];
-          lock = Stdlib.Mutex.create ();
-        }
-      in
-      Backend_impl.Weak_registry.register graph_caches graphs;
-      let cache = graphs.cache and order = graphs.order in
-      let broken = ref false in
-      let run_plain () = List.iter tasks ~f:Task.run in
-      (* The largest local depot of the captured kernels (gh-ocannl-1872): every capture key records
-         the same kernels, so one value serves the routine, for the instantiation's back-off and the
-         reservation's reset after a graph launch. *)
-      let graph_depot = ref 0 in
-      let drop_exec_and_run_plain ~key ~message exec =
-        Atomic.incr graph_launch_memory_drops;
-        Stdio.eprintf
-          "cuda: launching the graph of %s was refused device memory (%s): dropping its exec and \
-           running its segments plainly this time (gh-ocannl-1872)\n\
-           %!"
-          name message;
-        Cu.Context.set_limit Cu.Context.STACK_SIZE device.dev.stack_size_baseline;
-        Hashtbl.remove cache key;
-        Queue.filter_inplace order ~f:(fun k -> not (String.equal k key));
-        Cu.Stream.synchronize device.runner;
-        Cu.Graph.exec_destroy exec;
-        Atomic.incr graph_execs_destroyed;
-        run_plain ()
-      in
-      (* A graph launch refused device memory is NEVER retried on its exec (gh-ocannl-1872).
-         Measured on rog-nv under a neighbour's hold: after a refused [cuGraphLaunch] of a cached
-         exec, the retry was accepted although the memory was still held, and the replay then
-         faulted ([CUDA_ERROR_LAUNCH_FAILED], sticky): the driver relaunched without regrowing the
-         reservation. So the refusal sets the stack limit back to the baseline, which puts the
-         driver's view of the reservation back in step, drops and destroys the exec, and runs the
-         segments plainly this time -- where each kernel launch backs off correctly, and a lasting
-         refusal surfaces as its own -- and the next run captures afresh. Called under
-         [graphs.lock]. *)
-      let launch_graph ~key exec =
-        let artifact =
-          Resource_fault_injection.Graph_capture
-            { device_id = device.device_id; routine = name; key = Some key }
-        in
-        match
-          Resource_fault_injection.hit ~artifact Graph_capture_replay;
-          Cu.Graph.launch exec device.runner
-        with
-        | () -> bound_local_memory ~device ~depot:!graph_depot
-        | exception (Cu.Cuda_error { message; _ } as exn) when is_out_of_memory exn ->
-            drop_exec_and_run_plain ~key ~message exec
-        | exception Resource_fault_injection.Simulated_graph_replay_oom message ->
-            drop_exec_and_run_plain ~key ~message exec
-      in
-      let current_key () =
-        let idx = List.map bindings ~f:(fun (_, r) -> Int.to_string !r) in
-        let merge =
-          if not uses_merge_buffer then []
-          else
-            match !(device.merge_buffer) with
-            | Some loc ->
-                [ Cu.Deviceptr.string_of (Slab.resolve_pool device loc); Int.to_string loc.offset ]
-            | None -> [ "no-merge" ]
-        in
-        String.concat ~sep:";" (idx @ merge)
-      in
-      let capture ~key () =
-        let artifact =
-          Resource_fault_injection.Graph_capture
-            { device_id = device.device_id; routine = name; key = Some key }
-        in
-        (* RELAXED, not THREAD_LOCAL: GC finalizers (module unloads, buffer frees of dead handles)
-           can fire at any allocation point on the capturing thread, and stricter modes make the
-           driver reject such "potentially unsafe" calls mid-capture — with the exception then
-           escaping [Gc.finalise] at an arbitrary program point. The finalizers only release dead
-           handles, so they are genuinely safe to run concurrently with capture. *)
-        Resource_fault_injection.hit ~artifact Graph_capture_begin;
-        Cu.Graph.begin_capture ~mode:Cu.Graph.RELAXED device.runner;
-        let graph =
-          try
-            let largest = ref 0 in
-            let prior = Stdlib.Domain.DLS.get capture_depot in
-            Stdlib.Domain.DLS.set capture_depot (Some largest);
-            Exn.protect
-              ~f:(fun () ->
-                Resource_fault_injection.hit ~artifact Graph_capture_launch;
-                run_plain ())
-              ~finally:(fun () -> Stdlib.Domain.DLS.set capture_depot prior);
-            graph_depot := max !graph_depot !largest;
-            Resource_fault_injection.hit ~artifact Graph_capture_end;
-            Cu.Graph.end_capture device.runner
-          with exn ->
-            (* Terminate the capture before propagating, else the stream stays in capture mode. *)
-            (try Cu.Graph.destroy (Cu.Graph.end_capture device.runner) with Cu.Cuda_error _ -> ());
-            raise exn
-        in
-        (* Instantiation is where a graph's kernels first reserve their local memory (measured on
-           rog-nv: a hopeless frame is refused by [cu_graph_instantiate_with_flags], not by the
-           launch), so it gets the launch's back-off too. *)
-        Exn.protect
-          ~f:(fun () ->
-            Resource_fault_injection.hit ~artifact Graph_capture_instantiate;
-            launch_with_memory_backoff ~verb:"instantiating" ~device ~name:("the graph of " ^ name)
-              ~reservation:(Depot (lazy !graph_depot))
-              (fun () ->
-                let exec = Cu.Graph.instantiate graph in
-                Atomic.incr graph_execs_created;
-                Backend_impl.Weak_registry.register device.dev.graph_execs exec;
-                exec))
-          ~finally:(fun () -> Cu.Graph.destroy graph)
-      in
-      Some
-        ( Task.Task
-            {
-              (* Holding [graphs] here keeps the registry's weak pointer alive exactly as long as
-                 the routine's schedule. *)
-              context_lifetime = (tasks, graphs);
-              description = "graph-captured segments of " ^ name ^ " on " ^ get_name device;
-              work =
-                (fun () ->
-                  if !broken then run_plain ()
-                  else
-                    Stdlib.Mutex.protect graphs.lock (fun () ->
-                        set_ctx @@ ctx_of context;
-                        let key = current_key () in
-                        match Hashtbl.find cache key with
-                        | Some exec -> launch_graph ~key exec
-                        | None -> (
-                            match capture ~key () with
-                            | exec ->
-                                if Queue.length order >= max_cached_graphs then (
-                                  let victim = Queue.dequeue_exn order in
-                                  (* The evicted exec may still have a pending launch on the
-                                     stream. *)
-                                  Cu.Stream.synchronize device.runner;
-                                  Cu.Graph.exec_destroy (Hashtbl.find_exn cache victim);
-                                  Atomic.incr graph_execs_destroyed;
-                                  Hashtbl.remove cache victim);
-                                Hashtbl.set cache ~key ~data:exec;
-                                Queue.enqueue order key;
-                                launch_graph ~key exec
-                            | exception (Cu.Cuda_error { message; _ } as exn)
-                              when is_out_of_memory exn ->
-                                (* Refused device memory after the back-off, which says nothing
-                                   about capture: run the segments plainly this time, where a
-                                   lasting refusal surfaces as the kernel launch's own, and capture
-                                   again on the next run (gh-ocannl-1872). *)
-                                Stdio.eprintf
-                                  "ocannl: the CUDA graph of routine %s was refused device memory \
-                                   (%s); running its segments plainly this time\n\
-                                   %!"
-                                  name message;
-                                run_plain ()
-                            | exception
-                                (( Resource_fault_injection.Simulated_capture_error _
-                                 | Cu.Cuda_error _ ) as exn) ->
-                                (* E.g. capture unsupported on this driver: fall back to per-segment
-                                   launches for this routine (same-stream FIFO supplies the segment
-                                   ordering), and re-run outside capture so a genuine launch failure
-                                   surfaces on the plain path. Both real driver errors and simulated
-                                   fault-injection errors flow through this single handler. *)
-                                let reason =
-                                  match exn with
-                                  | Resource_fault_injection.Simulated_capture_error msg -> msg
-                                  | Cu.Cuda_error { status; message } ->
-                                      Printf.sprintf "%s: %s" message
-                                        (Sexp.to_string_hum @@ Cu.sexp_of_result status)
-                                  | _ -> assert false
-                                in
-                                broken := true;
-                                Stdio.eprintf
-                                  "ocannl: disabling CUDA graph capture for routine %s (%s)\n%!"
-                                  name reason;
-                                run_plain ())));
-            },
-          fun () -> destroy_graphs graphs )
+  let sequence_segments (context : context) ~name ~bindings ~uses_merge_buffer tasks =
+    let device = context.device in
+    (* The largest local depot of the captured kernels (gh-ocannl-1872): every capture key records
+       the same kernels, so one value serves the routine, for the instantiation's back-off and the
+       reservation's reset after a graph launch. *)
+    let graph_depot = ref 0 in
+    let recording run =
+      let largest = ref 0 in
+      let prior = Stdlib.Domain.DLS.get capture_depot in
+      Stdlib.Domain.DLS.set capture_depot (Some largest);
+      Exn.protect ~f:run ~finally:(fun () -> Stdlib.Domain.DLS.set capture_depot prior);
+      graph_depot := max !graph_depot !largest
+    in
+    (* Measured on rog-nv: a hopeless frame is refused by [cu_graph_instantiate_with_flags], not by
+       the graph's launch. *)
+    let instantiating instantiate =
+      launch_with_memory_backoff ~verb:"instantiating" ~device ~name:("the graph of " ^ name)
+        ~reservation:(Depot (lazy !graph_depot))
+        instantiate
+    in
+    let after_launch () = bound_local_memory ~device ~depot:!graph_depot in
+    (* A graph launch refused device memory leaves the driver's view of the local-memory reservation
+       out of step (gh-ocannl-1872): setting the stack limit back to the baseline restores it. *)
+    let before_drop () =
+      Cu.Context.set_limit Cu.Context.STACK_SIZE device.dev.stack_size_baseline
+    in
+    Graph_capture.sequence_segments device ~stream_name:(get_name device) ~name ~bindings
+      ~uses_merge_buffer
+      ~policy:{ recording; instantiating; after_launch; before_drop }
+      tasks
 
   (* The stream-ordered allocator's and the graph allocator's reserved backing, summed over the
      devices ([Cu.Mem_pool], [Cu.Graph.get_mem_attribute]). Graph allocation nodes have a separate
@@ -1830,15 +1549,16 @@ end = struct
 
   let get_global_debug_info () =
     let hp = Host_register.stats () in
+    let graphs = Graph_capture.counts () in
     let eligible_devices =
       List.count (open_devices ()) ~f:(fun (d : device) -> d.dev.host_register_eligible)
     in
     Sexp.message "cuda_global_debug"
       [
         ("live_streams", [%sexp_of: int] @@ Cu.Stream.get_total_live_streams ());
-        ("live_graph_execs", [%sexp_of: int] @@ live_graph_execs ());
-        ("graph_execs_created", [%sexp_of: int] @@ Atomic.get graph_execs_created);
-        ("graph_execs_destroyed", [%sexp_of: int] @@ Atomic.get graph_execs_destroyed);
+        ("live_graph_execs", [%sexp_of: int] graphs.live);
+        ("graph_execs_created", [%sexp_of: int] graphs.created);
+        ("graph_execs_destroyed", [%sexp_of: int] graphs.destroyed);
         ("events_recorded", [%sexp_of: int] @@ Atomic.get events_recorded);
         (* gh-ocannl-1773: launches refused device memory, retried and given up on. *)
         ("launch_memory_retries", [%sexp_of: int] @@ Atomic.get launch_memory_retries);
@@ -1850,7 +1570,7 @@ end = struct
         ("local_memory_reset_share", [%sexp_of: int] local_memory_reset_share);
         ( "serial_device_scratch_budget",
           [%sexp_of: int] (Option.value (serial_scratch_budget ()) ~default:0) );
-        ("graph_launch_memory_drops", [%sexp_of: int] @@ Atomic.get graph_launch_memory_drops);
+        ("graph_launch_memory_drops", [%sexp_of: int] graphs.launch_drops);
         (* gh-ocannl-1854: automatic page-locking of recurring host arrays. *)
         ("host_registrations", [%sexp_of: int] hp.registered);
         ("host_unregistrations", [%sexp_of: int] hp.unregistered);

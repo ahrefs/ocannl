@@ -912,86 +912,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                     (get_name device)));
             Some (Ok { Hip_timing_phase.ids; padding }))
 
-  (* gh-ocannl-1445: a graph-captured routine's instantiated graphs, by capture key, in FIFO order
-     for eviction (see [sequence_segments]). Destroyed when each release unit of the routine's
-     context is released ([destroy_graphs], one of its [routine_releases]) and at process exit,
-     before the device's stream (below), not only on eviction: an undestroyed [hipGraphExec] at exit
-     is what kept ROCr's [SharedSignalPool] leak report coming back with graph capture on
-     (gh-ocannl-1370). *)
-  type graph_cache = {
-    graphs_device : device;
-    routine_name : string;
-    uses_merge_buffer : bool;
-    cache : (string, H.Graph.exec) Hashtbl.t;
-    order : string Queue.t;
-    mutable undestroyed : (string * H.Graph.exec) list;
-        (** Execs whose destruction raised, with their capture keys, awaiting the next
-            [destroy_graphs] (gh-ocannl-2727). Never replayed, and apart from [cache]: a sibling
-            upload fork can recapture the same key while the destruction is in flight, and the
-            replacement must not shadow the failed exec. *)
-    lock : Stdlib.Mutex.t;
-        (** Held by every run of the routine and by [destroy_graphs]: upload forks share their
-            context's release hooks and can be released from different domains. *)
-  }
-
-  let graph_caches : graph_cache Backend_impl.Weak_registry.t = Backend_impl.Weak_registry.create ()
-  let graph_execs_created = Atomic.make 0
-  let graph_execs_destroyed = Atomic.make 0
-
-  let live_graph_execs () =
-    List.sum
-      (module Int)
-      (Backend_impl.Weak_registry.live graph_caches)
-      ~f:(fun g ->
-        Stdlib.Mutex.protect g.lock (fun () -> Hashtbl.length g.cache + List.length g.undestroyed))
-
-  (* Idempotent, and the routine stays runnable: its next run captures afresh. The stream is
-     synchronized first, since a cached exec may still have a launch pending on it; the cache and
-     [g.undestroyed] are emptied under its lock, and every exec taken out of them is attempted
-     outside it, with any exec whose destruction raised moved to [g.undestroyed] so a retry release
-     destroys it without double-destroying already-freed handles, and the first failure re-raised.
-     Not back into [g.cache] (gh-ocannl-2727): a run on a sibling upload fork can capture under the
-     same key meanwhile. *)
-  let destroy_graphs g =
-    let execs =
-      Stdlib.Mutex.protect g.lock (fun () ->
-          if Hashtbl.is_empty g.cache && List.is_empty g.undestroyed then []
-          else (
-            set_ctx g.graphs_device.dev.primary_context;
-            H.Stream.synchronize g.graphs_device.runner;
-            let execs = g.undestroyed @ Hashtbl.to_alist g.cache in
-            Hashtbl.clear g.cache;
-            Queue.clear g.order;
-            g.undestroyed <- [];
-            execs))
-    in
-    let failed = ref [] in
-    let destroy_one (key, exec) () =
-      try
-        Resource_fault_injection.hit
-          ~artifact:
-            (Graph_capture
-               { device_id = g.graphs_device.device_id; routine = g.routine_name; key = Some key })
-          Graph_exec_before_destroy;
-        H.Graph.exec_destroy exec;
-        Atomic.incr graph_execs_destroyed
-      with exn ->
-        let bt = Stdlib.Printexc.get_raw_backtrace () in
-        failed := (key, exec) :: !failed;
-        Stdlib.Printexc.raise_with_backtrace exn bt
-    in
-    Exn.protect
-      ~f:(fun () -> Backend_impl.attempt_each (List.map execs ~f:destroy_one))
-      ~finally:(fun () ->
-        if not (List.is_empty !failed) then
-          Stdlib.Mutex.protect g.lock (fun () -> g.undestroyed <- g.undestroyed @ List.rev !failed))
-
-  let () =
-    Slab.set_on_invalidate_merge_slab (fun device ->
-        Backend_impl.Weak_registry.live graph_caches
-        |> List.filter ~f:(fun g -> g.uses_merge_buffer && phys_equal g.graphs_device device)
-        |> List.map ~f:(fun g () -> destroy_graphs g)
-        |> Backend_impl.attempt_each)
+  module Graph_capture = Cuda_like_graph_capture.Make (Driver_backend) (Slab)
 
   (* gh-ocannl-1036: destroy each device's stream at process exit. A HIP stream that is never
      destroyed makes the ROCm runtime report its 77 signals as leaked on stderr when the process
@@ -1009,48 +930,13 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         if not (List.is_empty devs) then
           ignore
             (Utils.bounded_exit_teardown
-               (List.map devs ~f:(fun (device : device) : Utils.exit_teardown_resource ->
-                    {
-                      what = [%string "the HIP stream of device %{device.ordinal#Int}"];
-                      is_idle =
-                        (fun () ->
-                          set_ctx device.dev.primary_context;
-                          H.Stream.is_ready device.runner);
-                      teardown =
-                        (fun () ->
-                          (* gh-ocannl-1445, gh-ocannl-3073: destroy the device's cached graphs
-                             first, then any instantiated [hipGraphExec] whose [graph_cache] was
-                             already garbage-collected while the exec survived on the heap (e.g.
-                             promoted across a minor GC via [stream.args_lifetimes] and never
-                             finalized before exit), then the device's stream. Because [hipjit]
-                             registers [Gc.finalise exec_destroy] on each exec, OCaml keeps the exec
-                             reachable in the finalizer queue until its finalizer runs, so
-                             [device.dev.graph_execs] cannot clear its weak cell before
-                             [hipGraphExecDestroy] has been invoked; [H.Graph.exec_destroy] is
-                             idempotent for execs already destroyed by [destroy_graphs] or earlier
-                             eviction. Every cache and exec is attempted, and the stream is
-                             destroyed whatever they raise. *)
-                          Exn.protect
-                            ~f:(fun () ->
-                              let cache_teardowns =
-                                Backend_impl.Weak_registry.live graph_caches
-                                |> List.filter ~f:(fun g -> phys_equal g.graphs_device device)
-                                |> List.map ~f:(fun g () -> destroy_graphs g)
-                              in
-                              let exec_teardowns =
-                                Backend_impl.Weak_registry.live device.dev.graph_execs
-                                |> List.map ~f:(fun exec () ->
-                                    set_ctx device.dev.primary_context;
-                                    H.Graph.exec_destroy exec)
-                              in
-                              Backend_impl.attempt_each (cache_teardowns @ exec_teardowns))
-                            ~finally:(fun () ->
-                              H.Stream.destroy device.runner;
-                              if Lazy.is_val device.dev.timing_phase_probe then
-                                Option.iter
-                                  (Lazy.force device.dev.timing_phase_probe)
-                                  ~f:(Result.iter ~f:(fun probe -> probe.release_host_ids ()))));
-                    }))
+               (List.map devs
+                  ~f:
+                    (Graph_capture.exit_teardown_resource ~after_stream:(fun (device : device) ->
+                         if Lazy.is_val device.dev.timing_phase_probe then
+                           Option.iter
+                             (Lazy.force device.dev.timing_phase_probe)
+                             ~f:(Result.iter ~f:(fun probe -> probe.release_host_ids ())))))
               : Utils.exit_teardown_outcome list))
 
   let%track3_sexp get_device ~(ordinal : int) : device =
@@ -1711,7 +1597,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   let launch_memory_backoff_seconds = [ 0.5; 1.; 2.; 4.; 8. ]
   let launch_memory_retries = Atomic.make 0
   let launch_memory_refusals = Atomic.make 0
-  let graph_launch_memory_drops = Atomic.make 0
 
   let is_out_of_memory = function
     | H.Hip_error { status; _ } -> (
@@ -1893,211 +1778,36 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     in
     (lowered_bindings, procs)
 
-  (* One HIP graph for a fissioned routine's whole segment batch (gh-ocannl-488), mirroring the CUDA
-     backend: stream-capture the segment launch loop once per distinct set of launch-time-varying
-     arguments — static-index binding values, plus the merge-buffer position when the routine reads
-     it — instantiate, and replay with a single hipGraphLaunch per step instead of one launch per
-     segment. Baking kernel arguments into the graph is sound because context buffer bases are
-     pre-resolved at link time (tnode pools are never reallocated in place while their routines are
-     live; the merge pool, which can be, is part of the key by pointer identity) and every other
-     varying argument is part of the key. Instantiated graphs are retained in a bounded FIFO cache,
-     so a training loop cycling through batch-index bindings replays cached graphs from the second
-     epoch on. Transparent fallback to per-segment launches: when kernel logging is on (the log id
-     is a fresh kernel argument every run), when disabled via [gpu_graph_capture=false], or
-     permanently for this routine if the runtime rejects capture. *)
-  let sequence_segments (context : context) ~name ~(bindings : Indexing.lowered_bindings)
-      ~uses_merge_buffer (tasks : Task.t list) : (Task.t * (unit -> unit)) option =
-    let use_capture = List.length tasks > 1 && Cuda_like_config.graph_capture_enabled () in
-    if not use_capture then None
-    else
-      let device = context.device in
-      let max_cached_graphs = 128 in
-      let graphs =
-        {
-          graphs_device = device;
-          routine_name = name;
-          uses_merge_buffer;
-          cache = Hashtbl.create (module String);
-          order = Queue.create ();
-          undestroyed = [];
-          lock = Stdlib.Mutex.create ();
-        }
-      in
-      Backend_impl.Weak_registry.register graph_caches graphs;
-      let cache = graphs.cache and order = graphs.order in
-      let broken = ref false in
-      let run_plain () = List.iter tasks ~f:Task.run in
-      let current_key () =
-        let idx = List.map bindings ~f:(fun (_, r) -> Int.to_string !r) in
-        let merge =
-          if not uses_merge_buffer then []
-          else
-            match !(device.merge_buffer) with
-            | Some loc ->
-                [ H.Deviceptr.string_of (Slab.resolve_pool device loc); Int.to_string loc.offset ]
-            | None -> [ "no-merge" ]
-        in
-        String.concat ~sep:";" (idx @ merge)
-      in
-      let drop_exec_and_run_plain ~key ~message exec =
-        Atomic.incr graph_launch_memory_drops;
-        Stdio.eprintf
-          "hip: launching the graph of %s was refused device memory (%s): dropping its exec and \
-           running its segments plainly this time (gh-ocannl-1872)\n\
-           %!"
-          name message;
-        Hashtbl.remove cache key;
-        Queue.filter_inplace order ~f:(fun k -> not (String.equal k key));
-        H.Stream.synchronize device.runner;
-        H.Graph.exec_destroy exec;
-        Atomic.incr graph_execs_destroyed;
-        run_plain ()
-      in
-      (* A graph launch refused device memory is never retried on its exec: on CUDA such a retry was
-         accepted with the memory still held and the replay then faulted (gh-ocannl-1872), and HIP
-         is held to the same shape. The exec is dropped and destroyed, the segments run plainly this
-         time, where each kernel launch backs off, and the next run captures afresh. Called under
-         [graphs.lock]. *)
-      let launch_graph ~key exec =
-        let artifact =
-          Resource_fault_injection.Graph_capture
-            { device_id = device.device_id; routine = name; key = Some key }
-        in
-        match
-          Resource_fault_injection.hit ~artifact Graph_capture_replay;
-          H.Graph.launch exec device.runner
-        with
-        | () -> ()
-        | exception (H.Hip_error { message; _ } as exn) when is_out_of_memory exn ->
-            drop_exec_and_run_plain ~key ~message exec
-        | exception Resource_fault_injection.Simulated_graph_replay_oom message ->
-            drop_exec_and_run_plain ~key ~message exec
-      in
-      let capture ~key () =
-        let artifact =
-          Resource_fault_injection.Graph_capture
-            { device_id = device.device_id; routine = name; key = Some key }
-        in
-        (* RELAXED, not THREAD_LOCAL: GC finalizers (module unloads, buffer frees of dead handles)
-           can fire at any allocation point on the capturing thread, and stricter modes make the
-           runtime reject such "potentially unsafe" calls mid-capture — with the exception then
-           escaping [Gc.finalise] at an arbitrary program point. The finalizers only release dead
-           handles, so they are genuinely safe to run concurrently with capture. *)
-        Resource_fault_injection.hit ~artifact Graph_capture_begin;
-        H.Graph.begin_capture ~mode:H.Graph.RELAXED device.runner;
-        let graph =
-          try
-            let prior = Stdlib.Domain.DLS.get capturing in
-            Stdlib.Domain.DLS.set capturing true;
-            Exn.protect
-              ~f:(fun () ->
-                Resource_fault_injection.hit ~artifact Graph_capture_launch;
-                run_plain ())
-              ~finally:(fun () -> Stdlib.Domain.DLS.set capturing prior);
-            Resource_fault_injection.hit ~artifact Graph_capture_end;
-            H.Graph.end_capture device.runner
-          with exn ->
-            (* Terminate the capture before propagating, else the stream stays in capture mode. *)
-            (try H.Graph.destroy (H.Graph.end_capture device.runner) with H.Hip_error _ -> ());
-            raise exn
-        in
-        (* Instantiation gets the launches' back-off too: on CUDA it is where a graph's kernels
-           first reserve their local memory (gh-ocannl-1872), and HIP is held to the same shape. *)
-        Exn.protect
-          ~f:(fun () ->
-            Resource_fault_injection.hit ~artifact Graph_capture_instantiate;
-            launch_with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
-              ~scratch:(lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks)))
-              (fun () ->
-                let exec = H.Graph.instantiate graph in
-                (* gh-ocannl-3073: count and register the instantiated exec immediately, before
-                   [H.Graph.destroy graph] in [finally] can raise (e.g. [Sys.Break]), so an
-                   interrupted template destroy cannot orphan the exec outside
-                   [device.dev.graph_execs]. *)
-                Atomic.incr graph_execs_created;
-                Backend_impl.Weak_registry.register device.dev.graph_execs exec;
-                exec))
-          ~finally:(fun () -> H.Graph.destroy graph)
-      in
-      Some
-        ( Task.Task
-            {
-              (* Holding [graphs] here keeps the registry's weak pointer alive exactly as long as
-                 the routine's schedule. *)
-              context_lifetime = (tasks, graphs);
-              description = "graph-captured segments of " ^ name ^ " on " ^ get_name device;
-              work =
-                (fun () ->
-                  if !broken then run_plain ()
-                  else
-                    Stdlib.Mutex.protect graphs.lock (fun () ->
-                        set_ctx @@ ctx_of context;
-                        let key = current_key () in
-                        match Hashtbl.find cache key with
-                        | Some exec -> launch_graph ~key exec
-                        | None -> (
-                            match capture ~key () with
-                            | exec ->
-                                if Queue.length order >= max_cached_graphs then (
-                                  let victim = Queue.dequeue_exn order in
-                                  (* The evicted exec may still have a pending launch on the
-                                     stream. *)
-                                  H.Stream.synchronize device.runner;
-                                  H.Graph.exec_destroy (Hashtbl.find_exn cache victim);
-                                  Atomic.incr graph_execs_destroyed;
-                                  Hashtbl.remove cache victim);
-                                Hashtbl.set cache ~key ~data:exec;
-                                Queue.enqueue order key;
-                                launch_graph ~key exec
-                            | exception (H.Hip_error { message; _ } as exn)
-                              when is_out_of_memory exn ->
-                                (* Refused device memory after the back-off, which says nothing
-                                   about capture: run the segments plainly this time, where a
-                                   lasting refusal surfaces as the kernel launch's own, and capture
-                                   again on the next run (gh-ocannl-1872). *)
-                                Stdio.eprintf
-                                  "ocannl: the HIP graph of routine %s was refused device memory \
-                                   (%s); running its segments plainly this time\n\
-                                   %!"
-                                  name message;
-                                run_plain ()
-                            | exception
-                                ((Resource_fault_injection.Simulated_capture_error _ | H.Hip_error _)
-                                 as exn) ->
-                                (* E.g. capture unsupported on this runtime: fall back to
-                                   per-segment launches for this routine (same-stream FIFO supplies
-                                   the segment ordering), and re-run outside capture so a genuine
-                                   launch failure surfaces on the plain path. Both real driver
-                                   errors and simulated fault-injection errors flow through this
-                                   single handler. *)
-                                let reason =
-                                  match exn with
-                                  | Resource_fault_injection.Simulated_capture_error msg -> msg
-                                  | H.Hip_error { status; message } ->
-                                      Printf.sprintf "%s: %s" message
-                                        (Sexp.to_string_hum @@ H.sexp_of_result status)
-                                  | _ -> assert false
-                                in
-                                broken := true;
-                                Stdio.eprintf
-                                  "ocannl: disabling HIP graph capture for routine %s (%s)\n%!" name
-                                  reason;
-                                run_plain ())));
-            },
-          fun () -> destroy_graphs graphs )
+  let sequence_segments (context : context) ~name ~bindings ~uses_merge_buffer tasks =
+    let device = context.device in
+    let recording run =
+      let prior = Stdlib.Domain.DLS.get capturing in
+      Stdlib.Domain.DLS.set capturing true;
+      Exn.protect ~f:run ~finally:(fun () -> Stdlib.Domain.DLS.set capturing prior)
+    in
+    let instantiating instantiate =
+      launch_with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
+        ~scratch:(lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks)))
+        instantiate
+    in
+    Graph_capture.sequence_segments device ~stream_name:(get_name device) ~name ~bindings
+      ~uses_merge_buffer
+      ~policy:{ recording; instantiating; after_launch = ignore; before_drop = ignore }
+      tasks
 
   let get_global_debug_info () =
+    let graphs = Graph_capture.counts () in
     Sexp.message "hip_global_debug"
       [
         ("live_streams", [%sexp_of: int] @@ H.Stream.get_total_live_streams ());
-        ("live_graph_execs", [%sexp_of: int] @@ live_graph_execs ());
-        ("graph_execs_created", [%sexp_of: int] @@ Atomic.get graph_execs_created);
-        ("graph_execs_destroyed", [%sexp_of: int] @@ Atomic.get graph_execs_destroyed);
+        ("live_graph_execs", [%sexp_of: int] graphs.live);
+        ("graph_execs_created", [%sexp_of: int] graphs.created);
+        ("graph_execs_destroyed", [%sexp_of: int] graphs.destroyed);
         ("events_recorded", [%sexp_of: int] @@ Atomic.get events_recorded);
         (* gh-ocannl-1872: launches refused device memory, retried and given up on. *)
         ("launch_memory_retries", [%sexp_of: int] @@ Atomic.get launch_memory_retries);
         ("launch_memory_refusals", [%sexp_of: int] @@ Atomic.get launch_memory_refusals);
-        ("graph_launch_memory_drops", [%sexp_of: int] @@ Atomic.get graph_launch_memory_drops);
+        ("graph_launch_memory_drops", [%sexp_of: int] graphs.launch_drops);
       ]
 
   let static_properties () =
