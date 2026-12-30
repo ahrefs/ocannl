@@ -11,7 +11,6 @@ let transform_dsl_binding ~loc ~dsl_name binding =
            ~is_primitive:Ppx_op.is_op_primitive
       @@ mark_own_names expr
     in
-    let result = unmark_own_names#expression result in
     if List.is_empty vbs then result
     else
       Ast_builder.Default.pexp_extension ~loc

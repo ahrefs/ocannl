@@ -266,6 +266,17 @@ When there is a function directly under the `%op` extension point, like in the e
 
 When the declaration is followed by a literal float, the float provides the initial value to initialize the tensor. Otherwise, the tensor value cells are initialized with the default parameter initialization: a centered, scaled packed `uniform ()` over `[-0.25, 0.25)` (`Operation.centered_uniform_param_init` with `scale = 0.5`), configurable by setting the reference `TDSL.default_param_init`.
 
+### Operators that the definition binds itself
+
+Where a definition binds an operator or a function under a name that the DSL has, its calls below that binding are the definition's own, in the result and in operands. This holds for `%op` and for `%%extend_dsls`.
+
+- `**.`, `!.`, `!..`, `|>`, and the einsum operators (`++`, `@^^`, `+*`, `@^+`, `+++`, `++^`) where their right operand reads as a spec: such a call is made as written, like a call of a function with any other name (gh-ocannl-3223). In `let ( **. ) b _ = relu b in neg (a **. 2.0)` the operand is `relu a`. A literal argument is therefore a tensor, as everywhere in `%op`: if your `**.` takes an OCaml float, write `a **. [%oc 2.0]`.
+- Any other operator, and any function named like a primitive operation (`+`, `!%`, `add`, `relu`): the call goes to your function too, but outside a result that would be prefixed (see [initializers](#implementation-strategy-for-the-initialization-syntax) and [`%%extend_dsls`](#the-syntax-extension-extend_dsls)) an operand passes `?label`, so the function must accept `?label`, or the program does not compile. (The result of a function without `()` passes `?node_label` instead, see [Label from function argument](#label-from-function-argument).) It also must take its operands curried: `add (a, b)` is read as `add a b`.
+
+The binders are `let`, `let rec`, binding operators such as `let*`, function parameters, and `match`, `function` and `try` patterns, each in its usual OCaml scope. An `open` is not among them: `%op` cannot see which names it brings in, so in `let open M in neg (a **. 2.0)` the power is the DSL's, whatever `M` binds. Write `M.( **. ) a 2.0`. If the definition also binds `**.` outside the `open`, the call is left as written and OCaml resolves it. A name bound outside the definition is hidden, because the DSL's operators are opened around the definition.
+
+An inline declaration is created outside the body of the definition, so its initializer cannot call an operator that the body binds: `%op` refuses it with an error that names the operator. A parameter before the `()` is in scope there, and `{ w = a **. 2.0 }` calls it.
+
 ## The syntax for %cd
 
 The basic building blocks of the `%cd` syntax are individual assignments, separated by semicolons. The assignments, represented via `Assignments.Accum_binop` and `Assignments.Accum_unop`, are in full generality accumulating:
@@ -517,9 +528,9 @@ The initializer's result is found through these forms only: the function of an a
 
 Not covered:
 
-- A function bound outside the initializer, such as a parameter of the `%op` function. Its call is prefixed like any other: escape the whole initializer, `{ w = [%oc make_init ()] }`.
+- A function bound outside the initializer, such as a parameter of the `%op` function. Its call is prefixed like any other: escape the whole initializer, `{ w = [%oc make_init ()] }`. The [operators that are called as written](#operators-that-the-definition-binds-itself), such as `**.`, are not prefixed.
 - An `open` inside the initializer. `%op` cannot see which names it brings in, so an unqualified function under it is still prefixed with `NTDSL`: in `{ w = (let open M in add a b) }` the call is `NTDSL.add`, whatever `M` binds. Write `M.add a b`. If the initializer also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
-- Calls that are not the initializer's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
+- Calls that are not the initializer's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow [the rule for the rest of a `%op` body](#operators-that-the-definition-binds-itself): a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
 - Two combinations that are compile errors. An application written with `@@`: apply the function directly, or with `|>`. And a local `!%` under `let exception`: give it an alphabetic name.
 
 A type constraint does not stop the prefixing of a function that `TDSL.O` binds: `{ w = (uniform () : _) }` is `NTDSL.uniform ()`, unless `uniform` is a parameter before the `()`, which the call then uses. The call of any other function under a constraint is left as written, because it may be your own: `{ w = (my_init () : _) }` calls the `my_init` in scope. That includes the initializers that `Nn_blocks` adds, which need their qualifier under a constraint: `{ w = (NTDSL.kaiming uniform () : _) }`.
@@ -972,7 +983,7 @@ Only the result's label changes. Inline declarations never take the binding's na
 Two uses of a parameter cannot work where a new user is likely to write them, and `%op` refuses them with an error naming the fix (gh-ocannl-1987):
 
 - An inline declaration field that names a parameter bound after the declaration is created: `let%op layer ~hid_dim x = ({ w } * x) + { b; o = [ hid_dim ] }` creates `b` once, at definition, where `hid_dim` is not bound. Give the function a unit parameter, with the configuration before it: `let%op layer ~hid_dim () x = ...`. The same holds for a parameter after the `()`, for the parameters of a function nested in the body, and for any name the body binds -- a `let`, a `match` or `function` case, a `for` loop (gh-ocannl-2058): `let%op layer ~dims () x = let n = List.length dims in x + { b; o = [ n ] }` creates `b` above the `let`. Bind the name before the unit parameter, or outside `%op`. A body binding that shadows a parameter bound before the `()` (`let n = [%oc n + 1] in ... { b; o = [ n ] }`) is refused too: the lifted declaration would silently read the parameter.
-- An unlabelled parameter that the body uses as an integer or a float -- a stride or dilation in a literal einsum spec (`"stride*o+k"`) of an operator or of a named form (`einsum "stride*o<+k; k => o" x w`, gh-ocannl-2060), the operand of `!.` or `!..`, the exponent of `**.`, the argument of `Float.of_int`, `float_of_int` or `Int.to_float` (spelled so): an unlabelled parameter is taken for a tensor, both as a label source and as an argument of the function's [shape scheme](#automatic-shape-schemes). Label it (`~stride`) or bind it before a unit parameter. Other non-tensor uses of an unlabelled parameter are not detected and remain type errors at the use.
+- An unlabelled parameter that the body uses as an integer or a float -- a stride or dilation in a literal einsum spec (`"stride*o+k"`) of an operator or of a named form (`einsum "stride*o<+k; k => o" x w`, gh-ocannl-2060), the operand of `!.` or `!..`, the exponent of `**.`, the argument of `Float.of_int`, `float_of_int` or `Int.to_float` (spelled so): an unlabelled parameter is taken for a tensor, both as a label source and as an argument of the function's [shape scheme](#automatic-shape-schemes). Label it (`~stride`) or bind it before a unit parameter. An operator that the definition binds itself does not count. Other non-tensor uses of an unlabelled parameter are not detected and remain type errors at the use.
 
 ### Configuring inline declarations: inline output dimensions, initial values
 
@@ -1097,7 +1108,7 @@ A name that the definition binds itself is not prefixed: where it heads the defi
 Not covered, as for an initializer:
 
 - An `open` inside the definition. The names it brings in are not visible to the syntax extension, so a function that would be prefixed without the `open` still is: write `M.add a b`. If the definition also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
-- Calls that are not the definition's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there, and `**.` is always the DSL's.
+- Calls that are not the definition's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow [the rule for the rest of a `%op` body](#operators-that-the-definition-binds-itself): a local `**.` is called as written, and a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
 - An application written with `@@`, which is a compile error: apply the function directly. So is one with `|>`, unless its function is a name that the definition binds, bare, applied (`a |> sub b`) or constrained. A larger expression after the `|>` (`let`, `if`, `match`, `fun`, a sequence, an `open`) is refused even where each of its results is such a name (gh-ocannl-3218): bind the function to a name first.
 
 The DSL modules expose the value `grad_spec` that can be useful for defining operators via a "scheme" function. See the example using the `box_muller` helper at the beginning of `lib/nn_blocks.ml`. The definitions there use the `%oc` escape extension to avoid the prefixing mentioned above.
@@ -1130,7 +1141,7 @@ let rec pointpow ?(label : string list = []) ~grad_spec p t1 : Tensor.t =
   Tensor.binop ~label:("**." :: label) ~compose_op:Pointwise_bin ~op_asn ~grad_asn ~grad_spec t1 p_t
 ```
 
-On the `Tensor` level, this is implemented as a binary tensor operation, but it is exposed as a unary tensor operation! To avoid the complexities of propagating gradient into the exponent, `Operation.pointpow` is implemented as a function of only one tensor, the exponent is a number. The `%cd` syntax uses `NTDSL.O.( **. )`. Pointwise power in `%op` uses the active DSL. In `%extend_dsls`, the NTDSL variant therefore produces powers without gradients. An exponent is an OCaml float expression, and a bare integer literal is converted to a float. A whole-exponent escape such as `x **. [%oc Float.of_int !n]` also supplies an OCaml float.
+On the `Tensor` level, this is implemented as a binary tensor operation, but it is exposed as a unary tensor operation! To avoid the complexities of propagating gradient into the exponent, `Operation.pointpow` is implemented as a function of only one tensor, the exponent is a number. The `%cd` syntax uses `NTDSL.O.( **. )`. Pointwise power in `%op` uses the active DSL, unless the definition [binds `**.` itself](#operators-that-the-definition-binds-itself). In `%extend_dsls`, the NTDSL variant therefore produces powers without gradients. An exponent is an OCaml float expression, and a bare integer literal is converted to a float. A whole-exponent escape such as `x **. [%oc Float.of_int !n]` also supplies an OCaml float.
 
 ### Intricacies of the syntax extension %cd
 
