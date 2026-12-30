@@ -663,14 +663,16 @@ absent '@runtest' "$remote_root/commands"
 # start and after its suite, as the box's `fleet-worker.sh execution slot --holders` lists them
 # (gh-ocannl-1417): the fake one tests the slot files' real flocks and names the holder each fixture
 # batch records beside its slot file; sweep_components.sh holds the reader to the fleet's format.
-# The holder outlives however many units run before it is killed: how long those take is the
-# runner's, and a fixed sleep freed the slot under a later case on a slow Windows runner. It ends
-# itself once the scratch directory is gone, or after an hour, if nothing killed it.
+# A holder lives as long as this harness, not for a fixed time: how long the units before its kill
+# take is the runner's, and a holder that ended first freed its slot under a later case
+# (gh-ocannl-3224). So a failed or killed run leaves none behind. The hour bounds what that misses:
+# a harness killed before its holder has read its parent, and a host that does not reparent.
 token_holder() { # slot-file -- a batch holding that slot until killed; its pid in token_holder_pid
   perl -e 'use Fcntl ":flock"; open(my $h, ">>", $ARGV[0]) or die; flock($h, LOCK_EX) or die;
     open(my $p, ">", "$ARGV[0].holder") or die; print $p "$$\n"; close $p;
+    my ($parent, $end) = (getppid, time + 3600);
     open(my $r, ">", "$ARGV[0].ready") or die; close $r;
-    my $end = time + 3600; sleep 1 while -e $ARGV[0] && time < $end' "$1" &
+    sleep 1 while getppid == $parent && time < $end' "$1" &
   token_holder_pid=$!
   local waited=0
   until [ -e "$1.ready" ]; do

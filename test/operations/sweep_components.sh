@@ -204,9 +204,12 @@ case $* in
 esac
 FW
   chmod +x "$fw"
+  # It lives as long as this harness, for sweep_remote_fixture.sh's token_holder's reasons.
   holder() { # slot -- a batch holding that slot file's flock until killed; its pid in holder_pid
     perl -e 'use Fcntl ":flock"; my $f = shift; open(my $h, ">>", $f) or die; flock($h, LOCK_EX) or die;
-      open(my $r, ">", "$f.ready") or die; close $r; sleep 60' "$dir/slot.$1" &
+      my ($parent, $end) = (getppid, time + 3600);
+      open(my $r, ">", "$f.ready") or die; close $r;
+      sleep 1 while getppid == $parent && time < $end' "$dir/slot.$1" &
     holder_pid=$!
     local n=0
     until [ -e "$dir/slot.$1.ready" ] || [ "$n" -ge 200 ]; do sleep 0.05; n=$((n + 1)); done
