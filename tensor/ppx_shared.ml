@@ -739,7 +739,8 @@ let named_form_spec_replacement (spec : expression) =
       | Ok substituted -> Some substituted)
   | _ -> None
 
-(* The mark [mark_own_names] leaves on a name that an inline initializer binds itself. *)
+(* The mark [mark_own_names] leaves on a name that an inline initializer, or a definition of
+   [%extend_dsls], binds itself. *)
 let own_name_attr = "ocannl.own_name"
 let is_own_name_attr a = String.equal a.attr_name.txt own_name_attr
 let is_own_name e = List.exists e.pexp_attributes ~f:is_own_name_attr
@@ -1339,12 +1340,14 @@ let qualify_ident ~module_name fn =
   | _ -> fn
 
 (* Where a name that an initializer binds itself heads its result, it is the user's function and not
-   the DSL's (gh-ocannl-3200). This is read on the source, before [translate] adds a label to the
-   head, uncurries its tuple or replaces the head of [**.]: [[%oc]] prevents all three. The
-   attribute outlives it and keeps the head from being qualified, or read as a named einsum form.
-   Under the user's own [[%oc]] the attribute is enough: nothing there is translated. Calls
-   elsewhere, in an operand or in a binding's right-hand side, are never qualified and get the
-   ordinary translation.
+   the DSL's (gh-ocannl-3200), and so it is in a definition of [%extend_dsls] (gh-ocannl-3212). This
+   is read on the source, before [translate] adds a label to the head, uncurries its tuple or
+   replaces the head of [**.]: [[%oc]] prevents all three. The attribute outlives it and keeps the
+   head from being qualified, or read as a named einsum form. Under the user's own [[%oc]] the head
+   gets one too, as the qualifier removes the user's from the result of a definition before
+   [translate] runs; [unmark_own_names] drops the one that is left over otherwise. Calls elsewhere,
+   in an operand or in a binding's right-hand side, are never qualified and get the ordinary
+   translation.
 
    The binders are [let], [let rec], binding operators, function parameters, and [match], [function]
    and [try] patterns, each in its own scope. The names an [open] brings in are unknown here. A name
@@ -1354,22 +1357,23 @@ let qualify_ident ~module_name fn =
    function of a [|>], a type constraint, the bodies of functions, [let], [let open], [let module]
    and binding operators, the last expression of a sequence, the branches of [if], the cases of
    [match], [function] and [try] with the latter's body, and [[%oc]]. Not covered, and a compile
-   error: an application by [|>] or [@@] inside [[%oc]], which is qualified as an operator of the
-   DSL, and a local [!%] under [let exception], which is refused as raw bits. *)
+   error: an application by [@@], and in an initializer one by [|>] inside [[%oc]], which are
+   qualified as operators of the DSL, and in an initializer a local [!%] under [let exception],
+   which is refused as raw bits. *)
 let mark_own_names expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
-  let rec mark ~escaped own e =
+  let rec mark own e =
     let desc =
       match e.pexp_desc with
       | Pexp_apply
           (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (label, fn) ])
         when not (Set.mem own "|>") ->
-          Pexp_apply (pipe, [ arg; (label, mark ~escaped own fn) ])
-      | Pexp_apply (fn, args) -> Pexp_apply (mark ~escaped own fn, args)
-      | Pexp_constraint (inner, typ) -> Pexp_constraint (mark ~escaped own inner, typ)
+          Pexp_apply (pipe, [ arg; (label, mark own fn) ])
+      | Pexp_apply (fn, args) -> Pexp_apply (mark own fn, args)
+      | Pexp_constraint (inner, typ) -> Pexp_constraint (mark own inner, typ)
       | Pexp_let (recflag, bindings, body) ->
           let own = bind own (List.map bindings ~f:(fun vb -> vb.pvb_pat)) in
-          Pexp_let (recflag, bindings, mark ~escaped own body)
+          Pexp_let (recflag, bindings, mark own body)
       | Pexp_function (params, typ, body) ->
           let own =
             bind own
@@ -1380,26 +1384,25 @@ let mark_own_names expr =
           in
           let body =
             match body with
-            | Pfunction_body body -> Pfunction_body (mark ~escaped own body)
+            | Pfunction_body body -> Pfunction_body (mark own body)
             | Pfunction_cases (cases, loc, attrs) ->
-                Pfunction_cases (mark_cases ~escaped own cases, loc, attrs)
+                Pfunction_cases (mark_cases own cases, loc, attrs)
           in
           Pexp_function (params, typ, body)
-      | Pexp_match (scrutinee, cases) -> Pexp_match (scrutinee, mark_cases ~escaped own cases)
+      | Pexp_match (scrutinee, cases) -> Pexp_match (scrutinee, mark_cases own cases)
       | Pexp_ifthenelse (cond, then_, else_) ->
-          Pexp_ifthenelse (cond, mark ~escaped own then_, Option.map else_ ~f:(mark ~escaped own))
-      | Pexp_sequence (first, body) -> Pexp_sequence (first, mark ~escaped own body)
-      | Pexp_open (decl, body) -> Pexp_open (decl, mark ~escaped own body)
-      | Pexp_letmodule (name, module_expr, body) ->
-          Pexp_letmodule (name, module_expr, mark ~escaped own body)
+          Pexp_ifthenelse (cond, mark own then_, Option.map else_ ~f:(mark own))
+      | Pexp_sequence (first, body) -> Pexp_sequence (first, mark own body)
+      | Pexp_open (decl, body) -> Pexp_open (decl, mark own body)
+      | Pexp_letmodule (name, module_expr, body) -> Pexp_letmodule (name, module_expr, mark own body)
       | Pexp_letop { let_; ands; body } ->
           let own = bind own (List.map (let_ :: ands) ~f:(fun binding -> binding.pbop_pat)) in
-          Pexp_letop { let_; ands; body = mark ~escaped own body }
-      | Pexp_try (body, cases) -> Pexp_try (mark ~escaped own body, mark_cases ~escaped own cases)
+          Pexp_letop { let_; ands; body = mark own body }
+      | Pexp_try (body, cases) -> Pexp_try (mark own body, mark_cases own cases)
       | Pexp_extension
           (({ txt = "oc"; _ } as oc), PStr [ ({ pstr_desc = Pstr_eval (body, attrs); _ } as item) ])
         ->
-          let body = mark ~escaped:true own body in
+          let body = mark own body in
           Pexp_extension (oc, PStr [ { item with pstr_desc = Pstr_eval (body, attrs) } ])
       | desc -> desc
     in
@@ -1409,18 +1412,23 @@ let mark_own_names expr =
         let attr =
           Ast_builder.Default.attribute ~loc ~name:{ txt = own_name_attr; loc } ~payload:(PStr [])
         in
-        let marked = { e with pexp_attributes = attr :: e.pexp_attributes } in
-        if escaped then marked else [%expr [%oc [%e marked]]]
+        [%expr [%oc [%e { e with pexp_attributes = attr :: e.pexp_attributes }]]]
     | _ -> { e with pexp_desc = desc }
-  and mark_cases ~escaped own cases =
+  and mark_cases own cases =
     List.map cases ~f:(fun case ->
-        { case with pc_rhs = mark ~escaped (bind own [ case.pc_lhs ]) case.pc_rhs })
+        { case with pc_rhs = mark (bind own [ case.pc_lhs ]) case.pc_rhs })
   in
-  mark ~escaped:false (Set.empty (module String)) expr
+  mark (Set.empty (module String)) expr
 
 let unmark_own_names =
   object
-    inherit Ast_traverse.map
+    inherit Ast_traverse.map as super
+
+    method! expression e =
+      match e with
+      | [%expr [%oc [%e? name]]] when is_own_name name -> super#expression name
+      | _ -> super#expression e
+
     method! attributes attrs = List.filter attrs ~f:(Fn.non is_own_name_attr)
   end
 
@@ -1549,6 +1557,16 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
               | _ -> expr)
         | _ -> expr)
     | Pexp_apply _ when is_own_name (fst (decompose_app expr [])) -> expr
+    (* No DSL has a [|>]: it is [translate]'s to apply, which it has already done in an
+       initializer. *)
+    | Pexp_apply (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (l, fn) ])
+      when before_translation ->
+        let fn =
+          match fn.pexp_desc with
+          | Pexp_ident _ -> qualify_ident ~module_name fn
+          | _ -> process_expr fn
+        in
+        { expr with pexp_desc = Pexp_apply (pipe, [ arg; (l, fn) ]) }
     | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
         let qualified_fn = qualify_ident ~module_name fn in
@@ -1601,7 +1619,9 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
           List.map cases ~f:(fun case -> { case with pc_rhs = process_expr case.pc_rhs })
         in
         Ast_builder.Default.pexp_function ~loc params cnstr (Pfunction_cases (cases, loc, attrs))
-    | Pexp_extension ({ txt = "oc"; _ }, PStr [ { pstr_desc = Pstr_eval (e, _); _ } ]) -> e
+    | Pexp_extension ({ txt = "oc"; _ }, PStr [ { pstr_desc = Pstr_eval (e, _); _ } ])
+      when not (is_own_name e) ->
+        e
     | _ -> expr
   in
   (* A type constraint around an initializer, or along its operator's head, keeps its place

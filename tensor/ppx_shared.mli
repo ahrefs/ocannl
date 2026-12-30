@@ -239,8 +239,13 @@ val qualify_primitive_application :
     source head. Extensions leave constraints on a head or call to [O]. *)
 
 val mark_own_names : expression -> expression
-(** An inline initializer, before translation, with the names that it binds itself marked where they
-    head its result, for {!add_module_qualifier_to_applied_function} to leave as written. *)
+(** An inline initializer, or a definition of [%extend_dsls], before translation, with the names
+    that it binds itself marked where they head its result, for
+    {!add_module_qualifier_to_applied_function} to leave as written. *)
+
+val unmark_own_names : Ast_traverse.map
+(** Removes what {!mark_own_names} left, after translation. An initializer needs no call of it:
+    {!add_module_qualifier_to_applied_function} is its last step. *)
 
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->
@@ -258,4 +263,5 @@ val add_module_qualifier_to_applied_function :
     initializer, or along the head of its operator application, are kept in place and seen through;
     those deeper in it, and an extension's, leave their expression to [O]. [before_translation]
     (default [false]: [%extend_dsls] sets it) does the same for a bare [**.] one, and wraps the
-    exponent in [%oc], so that the [translate] run afterwards keeps it a float. *)
+    exponent in [%oc], so that the [translate] run afterwards keeps it a float. It also leaves a
+    [|>] to that run and qualifies its function. *)

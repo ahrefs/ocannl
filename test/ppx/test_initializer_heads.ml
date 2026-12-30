@@ -482,3 +482,90 @@ let _ =
     constrained_slice,
     constrained_shadowed,
     constrained_function_body )
+
+(* The same calls in definitions of [%extend_dsls] (gh-ocannl-3212). The forms that type-check
+   either way are in [test_extend_dsls_own_names]. *)
+module Extended_own = struct
+  (* Only their types are checked. *)
+  [@@@warning "-unused-value-declaration"]
+
+  let ( let* ) x f = f x
+
+  [%%extend_dsls
+  let own_function a =
+    let my_init a = NTDSL.neg a in
+    my_init a
+
+  let own_pipeline a b =
+    let sub b a = NTDSL.sub a b in
+    a |> sub b
+
+  let own_constrained_pipeline a b =
+    let sub b a = NTDSL.sub a b in
+    a |> (sub b : _)
+
+  (* The [sub] of the other branch is the DSL's, as it is in a pipeline without a binding. *)
+  let own_pipeline_branch ~own a b =
+    a
+    |>
+    if own then
+      let sub b a = NTDSL.sub a b in
+      sub b
+    else sub b
+
+  let pipeline_to_dsl a = a |> relu
+
+  let own_constrained a b =
+    let add a b = NTDSL.sub a b in
+    (add a b : Tensor.op_fun)
+
+  let own_pair a b =
+    let add (a, b) = NTDSL.sub a b in
+    add (a, b)
+
+  let own_named_form a =
+    let einsum1 (_ : string) a = NTDSL.neg a in
+    einsum1 "stride*o => o" a
+
+  let own_comparison a b =
+    let ( > ) a b = NTDSL.sub a b in
+    a > b
+
+  let own_match ~f a b = match f with Some add -> add a b | None -> NTDSL.sub a b
+
+  let own_try a b =
+    let add a b = NTDSL.sub a b in
+    try add a b with _ -> add b a
+
+  let own_local_module a b =
+    let add a b = NTDSL.sub a b in
+    let module M = NTDSL.O in
+    add a (M.relu b)
+
+  let own_binding_operator a b =
+    let add a b = NTDSL.sub a b in
+    let* sub = [%oc add] in
+    sub a b
+
+  let own_inner_parameter a b = (fun add -> add a b) (fun a b -> NTDSL.sub a b)
+
+  let own_value a b =
+    let add = NTDSL.sub a b in
+    add
+
+  let own_escaped a b =
+    let add a b = NTDSL.sub a b in
+    [%oc add a b]
+
+  let own_escaped_power a =
+    let ( **. ) base _ = NTDSL.relu base in
+    [%oc a **. 2.0]
+
+  let own_under_escape a b =
+    [%oc
+      let add a b = NTDSL.sub a b in
+      add a b]
+
+  (* The qualifier does not enter a [match]: this escape reaches the translation. *)
+  let own_escaped_case ~f a b = match f with add -> [%oc add a b]]
+end
