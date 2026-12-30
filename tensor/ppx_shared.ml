@@ -752,6 +752,27 @@ let mark_own_name e =
 
 let is_own_name e = List.exists e.pexp_attributes ~f:is_own_name_attr
 
+(* The mark on a name that heads an initializer's result and that the definition binds outside the
+   initializer. Its payload is the error that takes the head's place where the qualifier would
+   prefix it with the DSL. *)
+let shadowed_head_attr = "ocannl.shadowed_head"
+let is_shadowed_head_attr a = String.equal a.attr_name.txt shadowed_head_attr
+
+let mark_shadowed_head ~refusal e =
+  let loc = e.pexp_loc in
+  let attr =
+    Ast_builder.Default.attribute ~loc ~name:{ txt = shadowed_head_attr; loc }
+      ~payload:(PStr [ Ast_builder.Default.pstr_eval ~loc refusal [] ])
+  in
+  { e with pexp_attributes = attr :: e.pexp_attributes }
+
+let shadowed_head_refusal e =
+  List.find_map e.pexp_attributes ~f:(function
+    | { attr_payload = PStr [ { pstr_desc = Pstr_eval (refusal, _); _ } ]; _ } as attr
+      when is_shadowed_head_attr attr ->
+        Some refusal
+    | _ -> None)
+
 let is_named_spec_function (fn : expression) =
   match fn.pexp_desc with
   | Pexp_ident { txt = Lident name; _ } when not (is_own_name fn) ->
@@ -1389,8 +1410,9 @@ let rec tuple_arity expr =
   | _ -> None
 
 let qualify_ident ~module_name fn =
-  match fn.pexp_desc with
-  | Pexp_ident { txt = Lident name; loc } ->
+  match (shadowed_head_refusal fn, fn.pexp_desc) with
+  | Some refusal, _ -> refusal
+  | None, Pexp_ident { txt = Lident name; loc } ->
       let op_name = Option.value ~default:name @@ Hashtbl.find operators name in
       Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
   | _ -> fn
@@ -1416,17 +1438,31 @@ let qualify_ident ~module_name fn =
    error: an application by [@@], which is qualified as an operator of the DSL; in [%extend_dsls],
    also one by [|>] whose function is any larger expression than a marked name, bare, applied or
    constrained, even where each of its results is a marked name (gh-ocannl-3218); and in an
-   initializer, a local [!%] under [let exception], which is refused as raw bits. *)
-let mark_own_names expr =
+   initializer, a local [!%] under [let exception], which is refused as raw bits.
+
+   An applied name that the initializer does not bind but the definition around it does is ambiguous
+   where the qualifier would prefix it: [refuse_shadowed] gives the error for it, which the name
+   carries to the qualifier (gh-ocannl-3219). Only the qualifier knows whether it prefixes a name --
+   in a [match] it does not -- and a name that the translation generates, such as the [einsum1] of a
+   [++], carries no error, as the user did not write it. A [replaced_operator] is called as written
+   instead, but not under an [[%oc]]: [translate] does not enter that one, and the qualifier
+   does. *)
+let mark_own_names ?(refuse_shadowed = fun ~loc:_ _ -> None) expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
-  let rec mark own e =
+  let rec mark ~applied ~escaped own e =
+    let mark_applied = mark ~applied:true ~escaped in
+    let mark_escaped = mark ~applied ~escaped:true in
+    let mark_cases = mark_cases ~applied ~escaped in
+    let mark = mark ~applied ~escaped in
     let desc =
       match e.pexp_desc with
       | Pexp_apply
           (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (label, fn) ])
         when not (Set.mem own "|>") ->
-          Pexp_apply (pipe, [ arg; (label, mark own fn) ])
-      | Pexp_apply (fn, args) -> Pexp_apply (mark own fn, args)
+          Pexp_apply (pipe, [ arg; (label, mark_applied own fn) ])
+      | Pexp_apply (fn, args) when (not escaped) && Option.is_some (replaced_operator e) ->
+          Pexp_apply (mark own fn, args)
+      | Pexp_apply (fn, args) -> Pexp_apply (mark_applied own fn, args)
       | Pexp_constraint (inner, typ) -> Pexp_constraint (mark own inner, typ)
       | Pexp_let (recflag, bindings, body) ->
           let own = bind own (List.map bindings ~f:(fun vb -> vb.pvb_pat)) in
@@ -1459,18 +1495,21 @@ let mark_own_names expr =
       | Pexp_extension
           (({ txt = "oc"; _ } as oc), PStr [ ({ pstr_desc = Pstr_eval (body, attrs); _ } as item) ])
         ->
-          let body = mark own body in
+          let body = mark_escaped own body in
           Pexp_extension (oc, PStr [ { item with pstr_desc = Pstr_eval (body, attrs) } ])
       | desc -> desc
     in
     match desc with
     | Pexp_ident { txt = Lident name; _ } when Set.mem own name -> mark_own_name e
+    | Pexp_ident { txt = Lident name; loc } when applied ->
+        Option.value_map (refuse_shadowed ~loc name) ~default:e ~f:(fun refusal ->
+            mark_shadowed_head ~refusal e)
     | _ -> { e with pexp_desc = desc }
-  and mark_cases own cases =
+  and mark_cases ~applied ~escaped own cases =
     List.map cases ~f:(fun case ->
-        { case with pc_rhs = mark (bind own [ case.pc_lhs ]) case.pc_rhs })
+        { case with pc_rhs = mark ~applied ~escaped (bind own [ case.pc_lhs ]) case.pc_rhs })
   in
-  mark (Set.empty (module String)) expr
+  mark ~applied:false ~escaped:false (Set.empty (module String)) expr
 
 (* Whether a marked name is the function that an application applies, directly or by [|>]. *)
 let rec calls_own_name e =
@@ -1489,13 +1528,14 @@ let unmark_own_names =
       | [%expr [%oc [%e? name]]] when is_own_name name -> super#expression name
       | _ -> super#expression e
 
-    method! attributes attrs = List.filter attrs ~f:(Fn.non is_own_name_attr)
+    method! attributes attrs =
+      List.filter attrs ~f:(fun a -> not (is_own_name_attr a || is_shadowed_head_attr a))
   end
 
-(* After translation the head of a destructured tuple call is a local binder, and the late-binding
-   guard has read a constrained call's head as any later binding of its name. Qualify these
-   primitives on the source instead. A constrained tuple stays a single application argument so
-   [loop_grouping] translates its elements and OCaml checks its type before the curried call. *)
+(* After translation the head of a destructured tuple call is a local binder. Qualify the primitives
+   of such calls on the source instead, and those of constrained calls with them. A constrained
+   tuple stays a single application argument so [loop_grouping] translates its elements and OCaml
+   checks its type before the curried call. *)
 let qualify_primitive_application ~target ~is_primitive expr =
   (* An extension can return a closure whose body needs a tensor. A constraint on its call or head
      has always left that call to [O], even in tail position. *)

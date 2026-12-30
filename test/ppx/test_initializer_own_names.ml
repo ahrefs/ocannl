@@ -125,6 +125,10 @@ let escaped_head a b =
 let%op parameter_before_unit (uniform : unit -> Tensor.op_fun) () = { w = (uniform () : _) }
 let%op labelled_before_unit ~(stretch : Tensor.t -> Tensor.op_fun) a () = { w = (stretch a : _) }
 
+(* An unconstrained call of one is refused (gh-ocannl-3219, [test_param_errors]), and this is the
+   way that the error shows to make it. *)
+let%op escaped_parameter add a b () = { w = [%oc add a b] }
+
 module Own_add = struct
   let add a b = NTDSL.sub a b
 end
@@ -186,6 +190,9 @@ let () =
         difference );
       ( "constrained call of a labelled parameter before ()",
         labelled_before_unit ~stretch:(fun a -> NTDSL.sub a other) source (),
+        difference );
+      ( "escaped call of a parameter before ()",
+        escaped_parameter (fun a b -> NTDSL.sub a b) source other (),
         difference );
       ("name from an open", name_from_open source other, sum);
       ("name qualified by its module", name_through_open source other, difference);

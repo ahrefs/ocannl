@@ -380,3 +380,82 @@ let%op binding_label_returned_cases () =
   | x ->
       ignore binding_label;
       relu x
+
+(* gh-ocannl-3219: an initializer's function is prefixed with [NTDSL], which ignored a parameter or
+   a local value of the same name. Refused, with the escape that calls the user's own. *)
+let%op shadowed_parameter uniform () x = { w = uniform () } * x
+let%op shadowed_labelled ~uniform_at () x = { w = uniform_at 2.0 () } * x
+let%op shadowed_no_unit ~uniform x = { w = uniform () } * x
+
+let%op shadowed_nested () x =
+  let layer uniform y = { w = uniform () } * y in
+  layer [%oc NTDSL.uniform] x
+
+let%op shadowed_let () x =
+  let uniform = [%oc NTDSL.uniform1] in
+  { w = uniform () } * x
+
+let%op shadowed_case ~init () x =
+  match init with Some uniform -> { w = uniform () } * x | None -> x
+
+(* Every name that would be prefixed is refused: a primitive, an operator, and one that only an
+   extension of the DSL may have. *)
+let%op shadowed_primitive add a b () x = { w = add a b } * x
+let%op shadowed_operator ( - ) a b () x = { w = a - b } * x
+let%op shadowed_negation ( ~- ) a () x = { w = -a } * x
+let%op shadowed_slice ( @| ) a i () x = { w = a @| i } * x
+let%op shadowed_unknown make_init () x = { w = make_init 3 () } * x
+
+(* And every form in which it would be. *)
+let%op shadowed_pipeline sub a b () x = { w = a |> sub b } * x
+let%op shadowed_pair add a b () x = { w = add (a, b) } * x
+let%op shadowed_constrained add a b () x = { w = (add a b : _) } * x
+let%op shadowed_constrained_late a b () (add : Tensor.t) = { w = (add a b : _) } + [%oc add]
+let%op shadowed_constrained_head_late a b () (add : Tensor.t) = { w = (add : _) a b } + [%oc add]
+let%op shadowed_branch ~flag uniform () x = { w = (if flag then uniform () else uniform1 ()) } * x
+
+(* The escape must hold the whole initializer: this one is within it. *)
+let%op shadowed_inner_escape uniform () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc uniform ()]);
+  }
+  * x
+
+(* Under such an escape an operator that is otherwise called as written would be prefixed too. *)
+let%op shadowed_inner_power a ( **. ) () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc a **. 2.0]);
+  }
+  * x
+
+(* The error shows the arguments as they are. *)
+let%op shadowed_string make_init () x = { w = make_init "a  b" () } * x
+
+(* Accepted, and expanded as without the check: no binding of the applied name; the whole
+   initializer escaped; calls that are not prefixed, and so reach the parameter -- constrained, in a
+   [match], not applied, an argument, an operand, an operator called as written; a name that the
+   initializer binds again; and an operator that expands to a function of the parameter's name. *)
+let%op unshadowed init () x = ({ w = uniform () } * x) + { b = init }
+let%op unshadowed_escaped uniform () x = { w = [%oc uniform ()] } * x
+let%op unshadowed_constrained uniform () x = { w = (uniform () : _) } * x
+
+let%op unshadowed_match ~init uniform () x =
+  { w = (match init with Some init -> init | None -> uniform ()) } * x
+
+let%op unshadowed_argument uniform () x = { w = kaiming uniform () } * x
+let%op unshadowed_operand a uniform () x = { w = a + uniform () } * x
+let%op unshadowed_power a ( **. ) () x = { w = a **. 2.0 } * x
+
+let%op unshadowed_rebound uniform () x =
+  {
+    w =
+      (let uniform () = NTDSL.uniform1 () in
+       uniform ());
+  }
+  * x
+
+let%op unshadowed_generated a einsum1 () x = { w = a ++ "i => i" } * einsum1 x

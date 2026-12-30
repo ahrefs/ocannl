@@ -107,6 +107,13 @@ let labelled_before_unit =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some (stretch a : _)) "w") () in
       w
+let escaped_parameter =
+  let open! TDSL.O in
+    fun add a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (add a b)) "w") () in
+      w
 module Own_add = struct let add a b = NTDSL.sub a b end
 let name_from_open a b =
   let open! TDSL.O in
@@ -162,6 +169,9 @@ let () =
       difference);
     ("constrained call of a labelled parameter before ()",
       (labelled_before_unit ~stretch:(fun a -> NTDSL.sub a other) source ()),
+      difference);
+    ("escaped call of a parameter before ()",
+      (escaped_parameter (fun a b -> NTDSL.sub a b) source other ()),
       difference);
     ("name from an open", (name_from_open source other), sum);
     ("name qualified by its module", (name_through_open source other),

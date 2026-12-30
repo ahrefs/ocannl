@@ -443,7 +443,11 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                 (* An initializer is no schemed application, and [make_p] reads its applied function
                    to qualify it: not wrapped. *)
                 let first_value =
-                  refuse_bits_initializer ~decl:tensor_name (mark_own_names first_value)
+                  refuse_bits_initializer ~decl:tensor_name
+                    (mark_own_names
+                       ~refuse_shadowed:
+                         (refuse_shadowed_head ~late ~decl:tensor_name ~source:first_value)
+                       first_value)
                 in
                 let source =
                   qualify_primitive_application ~target:`Initializer ~is_primitive:is_op_primitive
