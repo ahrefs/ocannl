@@ -8,7 +8,7 @@
 # absent paths under fresh scratch. Fixture edits replace the regular files
 # created there. The harness takes no caller-supplied output path. Keep
 # single-member fixtures and their inputs with the member that uses them.
-# affected-reads: tools/owed-run.sh tools/traced-check.sh
+# affected-reads: tools/owed-run.sh tools/traced-check.sh tools/ci-shard.sh tools/credential-env.sh
 # affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -153,7 +153,7 @@ fixture() {
   cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
     "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
     "$HERE/opam-env.sh" "$HERE/owed-run.sh" "$HERE/fleet-worker-candidates.sh" \
-    "$HERE/traced-check.sh" "$R/tools/"
+    "$HERE/traced-check.sh" "$HERE/ci-shard.sh" "$HERE/credential-env.sh" "$R/tools/"
   # The ask (--list) answers each path after --files from FAKE_REACH's `PATH<TAB>COMMAND` lines,
   # no such file reaching nothing, or fails: always with FAKE_ASK_RC, or naming FAKE_ASK_FAILS_ON.
   cat >"$R/tools/test-harnesses.sh" <<'FAKE'
@@ -320,6 +320,12 @@ range_of() { # the head side's change, as the script asks it: MERGE_BASE..HEAD_S
     printf '%s..%s' "$(git -C "$R" merge-base "$b" "$h")" "$h"
 }
 tiers() { cat "$TMP/record.tiers"; }
+# weigh_fixture SECONDS: R's cost table gives the alias @test/operations/runtest-fixture_costly
+# SECONDS, uncommitted; unweigh_fixture restores the table.
+weigh_fixture() {
+  perl -pe "s/^(WEIGHTS=')\$/\$1\nfixture_costly $1/" "$HERE/ci-shard.sh" >"$R/tools/ci-shard.sh"
+}
+unweigh_fixture() { cp "$HERE/ci-shard.sh" "$R/tools/"; }
 # The owed-run records (tools/owed-run.sh): local bare repositories stand for the PR repository,
 # so no fixture reads or writes the real one. OWED_EMPTY holds no record; OWED_FULL a full-suite
 # and @train run for APART's head.

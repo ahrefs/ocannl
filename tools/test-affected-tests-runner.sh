@@ -8,7 +8,7 @@
 # One member of the harness `tools/test-affected-tests.sh` runs whole; the
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
-# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
+# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl tools/ci-shard.sh
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 stage_runner "$HERE/test-run.sh" && git_q add -A && git_q commit -qm runner || exit 2
@@ -154,7 +154,7 @@ DUNE
 (rule (alias train-fixture) (action (diff fixture.expected fixture.actual)))
 DUNE
   : >"$repo/test/training/fixture.expected"
-  cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
+  cp "$HERE/ci-shard.sh" "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
     "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
     "$HERE/owed-run.sh" "$repo/tools/" || exit 2
   # Use real Dune with an empty shell harness manifest.

@@ -517,7 +517,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   default list's trailer before the tier's, so one trailer is the default list's `cross-cutting`
   again and not a wide tier. A list both cross-cutting and incomplete fails too, since `prepush`
   asks no first tier of it and its refusal has the status of every other refusal. A list of more than 200 aliases (`TESTS_MAX`) does not run either and is OWED,
-  a cross-cutting change's first tier included: that is the bound's share. Timed on 2026-11-13,
+  a cross-cutting change's first tier included: that is the bound's share. So is a list that costs
+  more than 3000 recorded CPU seconds (`TESTS_CPU_MAX`, by `tools/ci-shard.sh cost`, which sums CI's
+  `WEIGHTS`): the count hid the few tests that take minutes, and 172 aliases of 4448 s overran the
+  bound on a loaded box (gh-ocannl-3194). `prepush` refuses to launch over either limit. Timed on 2026-11-13,
   each tier from a fresh clone under a `--cpu` slot, on mac-studio at load 5 to 8 and on an idle
   minix-amd-linux: format 4 s and 3 s, compile 136 s and 137 s, the whole shell tier 422 s and
   344 s, and the tests tier on `low_level.ml`'s first tier, 411 aliases and the widest list
@@ -6836,7 +6839,7 @@ pin is a note, and so is one that cannot be told. When it refuses:
 
 What the merge build does not run itself is OWED, and since gh-ocannl-2218 the tests tier reads a
 record of it instead of trusting a PR-body citation: a CROSS-CUTTING change's full suite (also a
-list over 200 aliases, and an INCOMPLETE one, which owes `@train` too), and every `train-` alias
+list over 200 aliases or 3000 recorded CPU seconds, and an INCOMPLETE one, which owes `@train` too), and every `train-` alias
 the change reaches (they serialize on the training lock and never fit the 1800 s bound). Until
 2026-11-13 the per-PR matrix ran that suite; from then until this landed a cross-cutting change
 merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundary; in brief:
@@ -6984,7 +6987,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   first tier within `TESTS_MAX`, so the merge build runs that first tier itself (wide first tiers
   `cross-cutting/owed/*`, empty first tiers classified as `tests=owed` before supplemental
   sweep-driver aliases are added — closing the zero-test cross-cutting case of staging#2750 —
-  over-`TESTS_MAX` lists including sweep-union overflow, `INCOMPLETE` lists, over-long narrow
+  lists over `TESTS_MAX` or `TESTS_CPU_MAX` including sweep-union overflow, `INCOMPLETE` lists, over-long narrow
   lists, and narrow changes reaching `train-` aliases are ineligible and never query the loop
   statement);
   (2) only `runtest` and canonical `@test/training/train-NAME` needs are eligible, while `linux:*`
@@ -7100,8 +7103,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   owe nothing new unless they reach the whole harness manifest (next sentence). Validated reached
   sweep-driver aliases are merged into
   the effective tests-tier list within `TESTS_MAX` even when the ordinary tests list is OWED
-  (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
-  if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
+  (taking priority over the ordinary list if their union exceeds it or `TESTS_CPU_MAX`, and failing closed
+  if sweep-driver aliases alone exceed either limit), so the merged tree runs those Dune shell tests
   and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
   the whole manifest. Linux refuses the tests tier when either side's Git path read or the
   quoted-path fallback fails, while a failed sort still supplies the unsorted paths for

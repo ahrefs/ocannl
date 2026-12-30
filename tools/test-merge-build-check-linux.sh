@@ -1277,6 +1277,18 @@ shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
   else report 1 'combined TESTS_MAX overflow gives verified sweep-driver aliases priority over ordinary list' \
     "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
+  #    The recorded cost likewise: an ordinary alias within TESTS_CPU_MAX, over it with the sweep's.
+  printf '%s\n' @test/operations/runtest-fixture_costly >"$TMP/cs-costly"
+  weigh_fixture 3000
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
+    FAKE_LIST=$TMP/cs-costly FAKE_NAMED=$cs_named run "$linux_bin"
+  unweigh_fixture
+  if [ "$rc" = 0 ] && has 'the list with reached sweep-driver aliases is costlier than the 3000 recorded CPU seconds' &&
+     [ "$(sed -n 2p "$TMP/record")" = "build --root . -j 4 $ALIAS_A $ALIAS_B" ]; then
+    report 0 'sweep-driver aliases over the recorded cost take priority over the ordinary list'
+  else report 1 'sweep-driver aliases over the recorded cost take priority over the ordinary list' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
   # 4. Sweep-driver aliases alone exceeding TESTS_MAX (201) fail closed (tests=unread, no verdict).
   cs_extra_aliases=$TMP/cs-extra-op-aliases
   cs_many_named=$TMP/cs-many-named
@@ -1292,10 +1304,23 @@ shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
     FAKE_NAMED=$cs_many_named run "$linux_bin" --plan-merge
   if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
-     has 'reached sweep-driver aliases (201) exceed the 200-alias merge build limit'; then
+     has 'the list of reached sweep-driver aliases (201) is longer than the 200 aliases this build runs'; then
     report 0 'sweep-driver aliases alone exceeding TESTS_MAX fail closed with an explicit diagnostic'
   else report 1 'sweep-driver aliases alone exceeding TESTS_MAX fail closed with an explicit diagnostic' \
     "exit $rc; $(cat "$TMP/out")"; fi
+
+  #    One alias over TESTS_CPU_MAX fails closed the same way.
+  echo runtest-fixture_costly >"$cs_extra_aliases"
+  printf 'affected: %s: reached by sweep driver alias @test/operations/runtest-fixture_costly\n' "$SWEEP_P" >"$cs_many_named"
+  weigh_fixture 3001
+  OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest FAKE_EXTRA_OP_ALIASES=$cs_extra_aliases \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting \
+    FAKE_NAMED=$cs_many_named run "$linux_bin" --plan-merge
+  unweigh_fixture
+  if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
+     has 'the list of reached sweep-driver aliases (1) is costlier than the 3000 recorded CPU seconds this build runs'; then
+    report 0 'sweep-driver aliases alone over the recorded cost fail closed'
+  else report 1 'sweep-driver aliases alone over the recorded cost fail closed' "exit $rc; $(cat "$TMP/out")"; fi
 
   # 5. Reach-cache parity: cold --plan-merge -> warm full build reuses cached effective targets,
   #    builds both sweep aliases, scopes harnesses identically, and checks owed records afresh.

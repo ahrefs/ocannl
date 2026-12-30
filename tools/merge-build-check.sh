@@ -43,17 +43,18 @@
 #                is OWED the same way, with every `train-` alias too: what the unmapped path
 #                reaches is unknown. A mapping gap is `affected`'s to close; a record covers it
 #                meanwhile;
-#              - a list of more than TESTS_MAX aliases (200, sized below): it does not run, and
-#                is OWED: such a build would not fit the bound. A cross-cutting change's first
-#                tier is held to the same length.
+#              - a list of more than TESTS_MAX aliases, or whose tests cost more than
+#                TESTS_CPU_MAX CPU seconds by CI's record (200 and 3000, sized below): it does not
+#                run, and is OWED: such a build would not fit the bound. A cross-cutting change's
+#                first tier is held to the same limits.
 #            Whenever the head side changed any path matching SHELL_GLOBS (`*.sh`, `tools/*.pl`,
 #            `tools/*.py`, including base-side renames) reached by a sweep-driver Dune rule
 #            (`affected: PATH: reached by sweep driver alias @ALIAS`),
 #            those validated aliases are merged into the effective tests-tier list within
 #            `TESTS_MAX` even when the ordinary list is OWED (gh-ocannl-2541): when the ordinary
-#            list plus missing sweep-driver aliases exceeds `TESTS_MAX`, the verified sweep-driver
+#            list plus missing sweep-driver aliases exceeds either limit, the verified sweep-driver
 #            aliases take priority and the ordinary list becomes OWED; if the sweep-driver aliases
-#            alone exceed `TESTS_MAX`, the tier fails (`tests=unread`) rather than substituting the
+#            alone exceed one, the tier fails (`tests=unread`) rather than substituting the
 #            shell harness manifest for unrun Dune actions.
 #            The `train-` aliases the change reaches (prepush leaves them off its list) never
 #            run here: they serialize on the training lock, and a cross-cutting change reaches
@@ -393,6 +394,14 @@ TEST_JOBS=4
 # narrow, took 661 s on mac-studio and 731 s on minix-amd-linux, about 1.7 s an alias, which alone
 # is most of a 30-minute bound. 200 aliases is under six minutes, and a longer list is OWED.
 TESTS_MAX=200
+# The most recorded CPU seconds that list may cost (`tools/ci-shard.sh cost`, CI's own table): the
+# count hides the few members that take minutes, and 172 aliases overran the bound (gh-ocannl-3194).
+# Over the kept uncached batches of 100 to 301 aliases on tuf-amd-linux (16 threads), a list took
+# 0.8 to 1.0 times cost / TEST_JOBS seconds on an ordinarily loaded box, and 1.6 times at load 20
+# to 60. So 3000 is about 750 s, and 1215 s at that load, beside the 480 s the format and compile
+# tiers took on a loaded box. The harness tier is not in this sum: at that load a change that also
+# reaches most harnesses can still overrun.
+TESTS_CPU_MAX=3000
 
 # read_side SIDE FROM TO sets side_names (every path the diff names, both names of a rename, one per
 # line) and side_pairs (each rename as OLD<TAB>NEW, one per line). Status 1: git did not answer,
@@ -779,6 +788,24 @@ list_ask() {
   if [ -f "$tests_dir/ask-first" ]; then echo "$tests_dir/ask-first"; else echo "$tests_dir/ask"; fi
 }
 
+# list_over FILE sets `over` to what the alias list in FILE exceeds of what this build runs, or to
+# nothing. Status 1: the list's cost was not read, and `tests` is unread.
+list_over() {
+  local cost
+  over=
+  if [ "$(grep -c . "$1")" -gt "$TESTS_MAX" ]; then
+    over="longer than the $TESTS_MAX aliases"
+    return 0
+  fi
+  cost=$("${BASH:-bash}" "$root/tools/ci-shard.sh" cost "$1" 2>/dev/null </dev/null) || cost=
+  case $cost in
+    '' | *[!0-9]*)
+      tests=unread tests_why="tools/ci-shard.sh did not read the recorded cost of the tests-tier list"
+      return 1 ;;
+  esac
+  [ "$cost" -le "$TESTS_CPU_MAX" ] || over="costlier than the $TESTS_CPU_MAX recorded CPU seconds"
+}
+
 # ask_tests asks the pre-push list of the head's change and sets `tests`: `list` (run
 # $tests_dir/list, with `tests_owed` saying what it leaves out, if anything), `owed` (nothing to
 # run here), or `unread`, with `tests_why`; `tests_incomplete` 1 when a list read was INCOMPLETE. The change is the two revisions' (MERGE_BASE..HEAD_SIDE),
@@ -833,11 +860,14 @@ ask_tests() {
       esac ;;
     *) tests=unread tests_why="tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list exited $rc with no verdict this script reads" ;;
   esac
-  # The bound's share: a list longer than TESTS_MAX does not run, whichever answer it came from.
-  if [ "$tests" = list ] && [ "$(grep -c . "$tests_dir/list")" -gt "$TESTS_MAX" ]; then
+  # The bound's share: a list over either limit does not run, whichever answer it came from.
+  if [ "$tests" = list ]; then
+    list_over "$tests_dir/list" || return 0
+  fi
+  if [ "$tests" = list ] && [ -n "$over" ]; then
     case $tests_owed in
-      *CROSS-CUTTING*) tests_owed="the change is CROSS-CUTTING and its first tier is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
-      *) tests_owed="the list is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
+      *CROSS-CUTTING*) tests_owed="the change is CROSS-CUTTING and its first tier is $over this build runs, so the whole list" ;;
+      *) tests_owed="the list is $over this build runs, so the whole list" ;;
     esac
     tests=owed
   fi
@@ -939,13 +969,13 @@ owed_needs() {
 # read_sweep_aliases extracts and validates sweep-driver Dune aliases reached by head-side
 # SHELL_GLOBS script changes (including base-side renames), sets `sweep_all` (sorted unique
 # `sweep_pairs` (`SCRIPT<TAB>ALIAS` for each validated reach), and merges missing aliases into the
-# effective `$tests_dir/list` within `TESTS_MAX` (gh-ocannl-2541). When the ordinary list plus
-# missing sweep-driver aliases exceeds `TESTS_MAX`, verified sweep-driver aliases take priority and
-# the ordinary list becomes OWED (before `owed_needs` runs, so `runtest` is owed). Fails closed
+# effective `$tests_dir/list` within `TESTS_MAX` and `TESTS_CPU_MAX` (gh-ocannl-2541). When the
+# ordinary list plus missing sweep-driver aliases exceeds either, verified sweep-driver aliases take
+# priority and the ordinary list becomes OWED (before `owed_needs` runs, so `runtest` is owed). Fails closed
 # (`tests=unread`) on Linux when the side paths could not be read, and on any host on unavailable
 # sweep reach, a failed rename ask, an invalid/absent alias or an oversized sweep-driver set.
 read_sweep_aliases() {
-  local s line a dir last_dir= name sorted_d af rrc=0 ordinary_n=0
+  local s line a dir last_dir= name sorted_d af rrc=0
   local ask_files=() sweep_aliases=() extra_sweep=()
   sweep_all=() sweep_pairs=()
   if [ "$host_os" = Linux ] && [ -n "$shell_paths_err" ]; then
@@ -1014,8 +1044,13 @@ EOF
     tests=unread tests_why='reached sweep-driver aliases produced no valid target'
     return
   fi
-  if [ ${#sweep_all[@]} -gt "$TESTS_MAX" ]; then
-    tests=unread tests_why="reached sweep-driver aliases (${#sweep_all[@]}) exceed the $TESTS_MAX-alias merge build limit"
+  if ! printf '%s\n' "${sweep_all[@]}" >"$tests_dir/sweep-list"; then
+    tests=unread tests_why='could not write the reached sweep-driver aliases'
+    return
+  fi
+  list_over "$tests_dir/sweep-list" || return 0
+  if [ -n "$over" ]; then
+    tests=unread tests_why="the list of reached sweep-driver aliases (${#sweep_all[@]}) is $over this build runs"
     return
   fi
   if [ "$tests" = list ]; then
@@ -1025,12 +1060,16 @@ EOF
       fi
       extra_sweep+=("$a")
     done
-    [ ! -s "$tests_dir/list" ] || ordinary_n=$(grep -c . "$tests_dir/list" || true)
-    if [ $((ordinary_n + ${#extra_sweep[@]})) -gt "$TESTS_MAX" ]; then
+    if ! { cat "$tests_dir/list" && printf '%s\n' ${extra_sweep[@]+"${extra_sweep[@]}"}; } >"$tests_dir/union"; then
+      tests=unread tests_why='could not write the tests-tier list with its sweep-driver aliases'
+      return
+    fi
+    list_over "$tests_dir/union" || return 0
+    if [ -n "$over" ]; then
       case $tests_owed in
-        *CROSS-CUTTING*) tests_owed="the change is CROSS-CUTTING and its first tier with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
-        *INCOMPLETE*) tests_owed="the list is INCOMPLETE and with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
-        '') tests_owed="the list with reached sweep-driver aliases is longer than the $TESTS_MAX aliases this build runs, so the whole list" ;;
+        *CROSS-CUTTING*) tests_owed="the change is CROSS-CUTTING and its first tier with reached sweep-driver aliases is $over this build runs, so the whole list" ;;
+        *INCOMPLETE*) tests_owed="the list is INCOMPLETE and with reached sweep-driver aliases is $over this build runs, so the whole list" ;;
+        '') tests_owed="the list with reached sweep-driver aliases is $over this build runs, so the whole list" ;;
       esac
       tests=owed
       printf '%s\n' "${sweep_all[@]}" >"$tests_dir/list" || {
@@ -2074,7 +2113,12 @@ merged_plan() (
     cross-cutting/list/1) echo "$me: tests plan: CROSS-CUTTING (first tier selected, INCOMPLETE)" ;;
     cross-cutting/owed/*) echo "$me: tests plan: CROSS-CUTTING -- $tests_owed is owed" ;;
     incomplete/*) echo "$me: tests plan: INCOMPLETE" ;;
-    ok/owed/*) echo "$me: tests plan: narrow, over the $TESTS_MAX-alias merge build limit" ;;
+    ok/owed/*)
+      # Read off `tests_owed`, which a reused reach restores.
+      case $tests_owed in
+        *' recorded CPU seconds '*) echo "$me: tests plan: narrow, over the merge build limit of $TESTS_CPU_MAX recorded CPU seconds" ;;
+        *) echo "$me: tests plan: narrow, over the $TESTS_MAX-alias merge build limit" ;;
+      esac ;;
     ok/list/*) echo "$me: tests plan: narrow" ;;
   esac
   show_cross_reason

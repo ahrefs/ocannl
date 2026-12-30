@@ -3,7 +3,8 @@
 # rewrite `prepush` into a `run` or `start` over `affected`'s default list
 # without its slow- and train- members. For launch, the merge-build limit
 # reader accepts exactly one column-zero TESTS_MAX=<positive decimal integer>
-# line in tools/merge-build-check.sh. It reads the assignment as text, without
+# line in tools/merge-build-check.sh, and one of TESTS_CPU_MAX, which it holds
+# `tools/ci-shard.sh cost` of the list to. It reads each assignment as text, without
 # evaluating shell expressions or reading merge-plan output. --list skips it.
 # The full-suite advice uses only the collected train- aliases in the full
 # list, including in first-tier mode. Refusals print it before any launch.
@@ -204,16 +205,32 @@ prepush_rewrite() {
     echo "test-run: prepush: the list is INCOMPLETE (UNMAPPED above): a changed path reaches what this build cannot place, so this is not the pre-push list; nothing run. prepush --since $pp_base --list prints what was found, to extend (the OFF-BUILD aliases, on a box that builds them) and run as run --targets-file F" >&2
     exit 3
   fi
-  local pp_merge_build=tools/merge-build-check.sh pp_limit
-  if ! [ -f "$pp_merge_build" ] ||
-     ! pp_limit=$(sed -n '/^TESTS_MAX=/p' "$pp_merge_build" 2>/dev/null) ||
-     ! [[ $pp_limit =~ ^TESTS_MAX=[1-9][0-9]*$ ]] ||
-     ! [ "${pp_limit#TESTS_MAX=}" -gt 0 ] 2>/dev/null; then
-    die "prepush: cannot read a single positive decimal TESTS_MAX from $pp_merge_build; nothing run"
+  local pp_merge_build=tools/merge-build-check.sh pp_name pp_limit pp_max pp_cpu_max pp_cost pp_over=
+  for pp_name in TESTS_MAX TESTS_CPU_MAX; do
+    if ! [ -f "$pp_merge_build" ] ||
+       ! pp_limit=$(sed -n "/^$pp_name=/p" "$pp_merge_build" 2>/dev/null) ||
+       ! [[ $pp_limit =~ ^$pp_name=[1-9][0-9]*$ ]] ||
+       ! [ "${pp_limit#"$pp_name="}" -gt 0 ] 2>/dev/null; then
+      die "prepush: cannot read a single positive decimal $pp_name from $pp_merge_build; nothing run"
+    fi
+    case $pp_name in
+      TESTS_MAX) pp_max=${pp_limit#"$pp_name="} ;;
+      TESTS_CPU_MAX) pp_cpu_max=${pp_limit#"$pp_name="} ;;
+    esac
+  done
+  if [ "${#pp_keep[@]}" -gt "$pp_max" ]; then
+    pp_over="${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_max"
+  elif [ ${#pp_keep[@]} -gt 0 ]; then
+    printf '%s\n' "${pp_keep[@]}" >"$pp_dir/list" || die "cannot write the list in $pp_dir"
+    if ! pp_cost=$("${BASH:-bash}" tools/ci-shard.sh cost "$pp_dir/list" 2>/dev/null </dev/null) ||
+       ! [[ $pp_cost =~ ^[0-9]+$ ]]; then
+      die "prepush: tools/ci-shard.sh did not read the list's recorded cost; nothing run"
+    fi
+    [ "$pp_cost" -le "$pp_cpu_max" ] ||
+      pp_over="${#pp_keep[@]} kept aliases cost $pp_cost recorded CPU seconds, over the merge build's limit of $pp_cpu_max"
   fi
-  pp_limit=${pp_limit#TESTS_MAX=}
-  if [ "${#pp_keep[@]}" -gt "$pp_limit" ]; then
-    die "prepush: ${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_limit. The merge owes a recorded full-suite run on the head, on a CPU-only box ($pp_owed). Run the tests that exercise the change, the applicable slow- aliases and dune build @check before pushing. Nothing run"
+  if [ -n "$pp_over" ]; then
+    die "prepush: $pp_over. The merge owes a recorded full-suite run on the head, on a CPU-only box ($pp_owed). Run the tests that exercise the change, the applicable slow- aliases and dune build @check before pushing. Nothing run"
   fi
   if [ ${#pp_keep[@]} -eq 0 ]; then
     [ "$pp_mode" != start ] ||
@@ -221,7 +238,6 @@ prepush_rewrite() {
     echo "test-run: prepush: no runtest- alias to run; nothing run" >&2
     exit 0
   fi
-  printf '%s\n' "${pp_keep[@]}" >"$pp_dir/list" || die "cannot write the list in $pp_dir"
   # The aggregate owns membership. Resolve its relative alias deps in the
   # same directory as Dune does, then intersect with affected's kept operands
   # and exact alias words before Dune's own `--`.

@@ -202,6 +202,8 @@ tools/test-affected-tests-runner.sh	tools/affected-tests.sh
 tools/test-affected-tests-runner.sh	tools/batch-backends.sh
 tools/test-affected-tests-runner.sh	tools/box-jobs.sh
 tools/test-affected-tests-runner.sh	tools/checkout-record.sh
+tools/test-affected-tests-runner.sh	tools/ci-shard.sh
+tools/test-affected-tests-runner.sh	tools/ci-shard.sh	declares	-
 tools/test-affected-tests-runner.sh	tools/credential-env.sh
 tools/test-affected-tests-runner.sh	tools/device-probe.sh
 tools/test-affected-tests-runner.sh	tools/dune-golden-families.sh
@@ -392,6 +394,7 @@ tools/test-merge-build-check-compile.sh	scripts/process-group.sh
 tools/test-merge-build-check-compile.sh	tools/batch-backends.sh
 tools/test-merge-build-check-compile.sh	tools/box-jobs.sh
 tools/test-merge-build-check-compile.sh	tools/checkout-record.sh
+tools/test-merge-build-check-compile.sh	tools/ci-shard.sh
 tools/test-merge-build-check-compile.sh	tools/credential-env.sh
 tools/test-merge-build-check-compile.sh	tools/device-probe.sh
 tools/test-merge-build-check-compile.sh	tools/dune-golden-families.sh
@@ -418,6 +421,7 @@ tools/test-merge-build-check-linux.sh	tools/batch-backends.sh
 tools/test-merge-build-check-linux.sh	tools/bisect-steps.sh
 tools/test-merge-build-check-linux.sh	tools/box-jobs.sh
 tools/test-merge-build-check-linux.sh	tools/checkout-record.sh
+tools/test-merge-build-check-linux.sh	tools/ci-shard.sh
 tools/test-merge-build-check-linux.sh	tools/credential-env.sh
 tools/test-merge-build-check-linux.sh	tools/device-probe.sh
 tools/test-merge-build-check-linux.sh	tools/dune-golden-families.sh
@@ -445,6 +449,7 @@ tools/test-merge-build-check-loop.sh	scripts/process-group.sh
 tools/test-merge-build-check-loop.sh	tools/batch-backends.sh
 tools/test-merge-build-check-loop.sh	tools/box-jobs.sh
 tools/test-merge-build-check-loop.sh	tools/checkout-record.sh
+tools/test-merge-build-check-loop.sh	tools/ci-shard.sh
 tools/test-merge-build-check-loop.sh	tools/credential-env.sh
 tools/test-merge-build-check-loop.sh	tools/device-probe.sh
 tools/test-merge-build-check-loop.sh	tools/dune-golden-families.sh
@@ -470,6 +475,7 @@ tools/test-merge-build-check-owed.sh	scripts/process-group.sh
 tools/test-merge-build-check-owed.sh	tools/batch-backends.sh
 tools/test-merge-build-check-owed.sh	tools/box-jobs.sh
 tools/test-merge-build-check-owed.sh	tools/checkout-record.sh
+tools/test-merge-build-check-owed.sh	tools/ci-shard.sh
 tools/test-merge-build-check-owed.sh	tools/credential-env.sh
 tools/test-merge-build-check-owed.sh	tools/device-probe.sh
 tools/test-merge-build-check-owed.sh	tools/dune-golden-families.sh
@@ -494,6 +500,7 @@ tools/test-merge-build-check-plan.sh	scripts/process-group.sh
 tools/test-merge-build-check-plan.sh	tools/batch-backends.sh
 tools/test-merge-build-check-plan.sh	tools/box-jobs.sh
 tools/test-merge-build-check-plan.sh	tools/checkout-record.sh
+tools/test-merge-build-check-plan.sh	tools/ci-shard.sh
 tools/test-merge-build-check-plan.sh	tools/credential-env.sh
 tools/test-merge-build-check-plan.sh	tools/device-probe.sh
 tools/test-merge-build-check-plan.sh	tools/dune-golden-families.sh
@@ -518,6 +525,7 @@ tools/test-merge-build-check-scope.sh	tools/affected-tests.sh
 tools/test-merge-build-check-scope.sh	tools/batch-backends.sh
 tools/test-merge-build-check-scope.sh	tools/box-jobs.sh
 tools/test-merge-build-check-scope.sh	tools/checkout-record.sh
+tools/test-merge-build-check-scope.sh	tools/ci-shard.sh
 tools/test-merge-build-check-scope.sh	tools/credential-env.sh
 tools/test-merge-build-check-scope.sh	tools/device-probe.sh
 tools/test-merge-build-check-scope.sh	tools/dune-golden-families.sh
@@ -862,6 +870,7 @@ tools/test-test-run-lifecycle.sh	tools/batch-backends.sh
 tools/test-test-run-lifecycle.sh	tools/bisect-steps.sh
 tools/test-test-run-lifecycle.sh	tools/box-jobs.sh
 tools/test-test-run-lifecycle.sh	tools/checkout-record.sh
+tools/test-test-run-lifecycle.sh	tools/ci-shard.sh
 tools/test-test-run-lifecycle.sh	tools/credential-env.sh
 tools/test-test-run-lifecycle.sh	tools/device-probe.sh
 tools/test-test-run-lifecycle.sh	tools/dune-golden-families.sh
@@ -895,6 +904,7 @@ tools/test-test-run-options.sh	tools/batch-backends.sh
 tools/test-test-run-options.sh	tools/bisect-steps.sh
 tools/test-test-run-options.sh	tools/box-jobs.sh
 tools/test-test-run-options.sh	tools/checkout-record.sh
+tools/test-test-run-options.sh	tools/ci-shard.sh
 tools/test-test-run-options.sh	tools/credential-env.sh
 tools/test-test-run-options.sh	tools/device-probe.sh
 tools/test-test-run-options.sh	tools/dune-golden-families.sh

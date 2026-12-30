@@ -943,6 +943,12 @@ if sys.argv[2] == "duplicate":
 print(json.dumps([{"jobs": [other, first]}, {"jobs": tail}]))
 PY_GAP_FIXTURE
 }
+# cost: heavy (10), a unit the table lacks (1), another directory's alias of a listed name (1).
+printf '%s\n' @test/operations/runtest-heavy @test/operations/runtest-a '' @core/runtest-heavy >"$TMP/cost-list"
+out=$(subject cost "$TMP/cost-list") && [ "$out" = 12 ]
+report $? "cost sums the table's CPU seconds of a list, the default for what it does not list" "$out"
+refused "cost of a list that is not there" 'usage: tools/ci-shard.sh cost LIST' subject cost "$TMP/no-such-list"
+
 gap_fixture 00Z complete >"$TMP/gap.json"
 out=$(subject check-gap "$TMP/gap.json") && [[ $out == "ci-shard: "*"(gap 180s)" ]]
 report $? "main shard balance accepts exactly three minutes" "$out"

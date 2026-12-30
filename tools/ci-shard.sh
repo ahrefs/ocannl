@@ -60,8 +60,15 @@
 #   tools/ci-shard.sh weigh [--wall] TRACE # per-unit CPU (wall-clock) seconds from a dune trace
 #   tools/ci-shard.sh merge-weights [--wall] [LOG...]
 #                                          # a WEIGHTS (WALL_WEIGHTS) block from CI runs' logs, one per run
+#   tools/ci-shard.sh cost LIST            # recorded CPU seconds of LIST's per-test aliases, summed
 #   tools/ci-shard.sh check-gap JOBS_JSON # report a scheduled main build gap over 3 minutes
 # SUITE is `main` (the default) or `train`.
+#
+# `cost LIST` reads a file of dune alias operands, one per line, and prints the sum of their
+# WEIGHTS rounded up: what the merge build and `prepush` hold a list of tests to (gh-ocannl-3194).
+# An alias weighs its table entry only as `@SPLIT_DIR/runtest-UNIT`; any other line, `@rest`'s
+# members included, weighs DEFAULT_WEIGHT. It runs no dune and does not check that a line names
+# an alias.
 #
 # `check-gap JOBS_JSON` reads a slurped GitHub Actions jobs response for one
 # run attempt. Its allowlist is the ubuntu 5.5.x main jobs named K/N and their
@@ -955,6 +962,22 @@ case ${1-} in
       [ $# -eq 2 ] && [ -f "$2" ] || die "usage: tools/ci-shard.sh weigh [--wall] TRACE"
       weigh "$2"
     fi
+    ;;
+  cost)
+    [ $# -eq 2 ] && [ -f "$2" ] || die "usage: tools/ci-shard.sh cost LIST"
+    # ENVIRON, not -v: BWK awk refuses a newline in a -v value.
+    table=$WEIGHTS awk -v prefix="@$SPLIT_DIR/runtest-" -v light="$DEFAULT_WEIGHT" '
+      BEGIN {
+        n = split(ENVIRON["table"], rows, "\n")
+        for (i = 1; i <= n; i++) if (split(rows[i], f, " ") == 2) weight[f[1]] = f[2]
+      }
+      NF == 0 { next }
+      {
+        unit = index($0, prefix) == 1 ? substr($0, length(prefix) + 1) : ""
+        sum += (unit in weight) ? weight[unit] : light
+      }
+      END { printf "%d\n", sum == int(sum) ? sum : int(sum) + 1 }
+    ' <"$2"
     ;;
   check-gap)
     [ $# -eq 2 ] && [ -f "$2" ] || die "usage: tools/ci-shard.sh check-gap JOBS_JSON"
