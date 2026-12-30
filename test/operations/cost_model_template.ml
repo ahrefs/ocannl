@@ -757,7 +757,7 @@ let () =
   in
   p "footprint: by default the consumer reads the producer through a scratch"
     (Map.existsi o.LL.traced_store ~f:(fun ~key ~data:_ ->
-         String.equal key.Tn.namespace LL.footprint_namespace))
+         Test_utils.Node_lookup.in_namespace key LL.footprint_namespace))
 
 (* The flip pricer draws nothing from the counters generated code is numbered by, however it prices
    — including the walk it re-runs for a cap-materialized node: optimizing a program with such a

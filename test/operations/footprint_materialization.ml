@@ -47,7 +47,7 @@ let () = assert (LL.virtualize_settings ()).footprint_materialization
 
 let scratches (o : LL.optimized) =
   Map.keys o.LL.traced_store
-  |> List.filter ~f:(fun tn -> String.equal tn.Tn.namespace LL.footprint_namespace)
+  |> List.filter ~f:(fun tn -> Test_utils.Node_lookup.in_namespace tn LL.footprint_namespace)
   |> List.sort ~compare:Tn.compare
 
 let scratch_dims (o : LL.optimized) =

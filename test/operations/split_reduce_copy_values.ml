@@ -37,7 +37,8 @@ let exact_tol _ = 0.
 let snapshot (opt : LL.optimized) =
   ( Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements),
     Map.keys opt.LL.traced_store
-    |> List.map ~f:(fun (tn : Tn.t) -> tn.Tn.namespace ^ "/" ^ Int.to_string tn.Tn.id)
+    |> List.map ~f:(fun (tn : Tn.t) ->
+        Test_utils.Node_lookup.namespace tn ^ "/" ^ Int.to_string tn.Tn.id)
     |> List.sort ~compare:String.compare )
 
 let make_program ~top_j ~first_id name =

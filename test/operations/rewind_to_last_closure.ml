@@ -481,7 +481,8 @@ let exact_allocated_nodes () =
   in
   p "the hand-made node shares an open tensor's id and namespace"
     (hand_made.Ir.Tnode.id = open_t.value.id
-    && String.equal hand_made.namespace open_t.value.namespace);
+    && Test_utils.Node_lookup.in_namespace hand_made (Test_utils.Node_lookup.namespace open_t.value)
+    );
   Tensor.rewind_to_last_closure ~reason:"rw: discarding beside a hand-made node" ();
   p "the open tensors' nodes are discarded"
     (refused_with

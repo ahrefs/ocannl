@@ -95,10 +95,7 @@ module Make (D : Driver) = struct
             (Outcome.Wait_bound_expired
                {
                  backend =
-                   D.backend_name ctx
-                   [@label_read
-                     "names the decline's rejection key and its message, as a backend classifier \
-                      names its own; nothing is decided on it"];
+                   Stdlib.Format.asprintf "%a" Ir.Backend_intf.Backend_name.pp (D.backend_name ctx);
                  bound_s;
                  depth;
                  reference_ms;
@@ -558,8 +555,9 @@ module Make (D : Driver) = struct
     if not (Ir.Backend_intf.binds_hardware_grid (D.backend_facts ctx)) then
       raise
         (Utils.User_error
-           (Printf.sprintf "Autotune.pinned_sketch_transform: backend %s has no GPU sketch family"
-              (D.backend_name ctx)));
+           (Stdlib.Format.asprintf
+              "Autotune.pinned_sketch_transform: backend %a has no GPU sketch family"
+              Ir.Backend_intf.Backend_name.pp (D.backend_name ctx)));
     let limits = D.hardware_limits ctx in
     let capabilities = D.codegen_capabilities ctx in
     let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
@@ -943,7 +941,7 @@ module Make (D : Driver) = struct
     name : string option;
     static_indices : Idx.static_symbol list;
     facts : Ir.Backend_intf.backend_facts;
-    backend : string;
+    backend : Ir.Backend_intf.Backend_name.t;
     device : int;
     settings_guard : SC.settings_guard;
     abandon : abandon_rule option;
@@ -1482,10 +1480,11 @@ module Make (D : Driver) = struct
     Option.iter timing_ctx ~f:(fun tctx ->
         if (not (D.same_backend tctx ctx)) || D.ordinal tctx <> D.ordinal ctx then
           invalid_arg
-            (Printf.sprintf
+            (Stdlib.Format.asprintf
                "Autotune.tune: timing_ctx must be on the same backend and device as the target \
-                context (timing: %s device %d, target: %s device %d)"
-               (D.backend_name tctx) (D.ordinal tctx) backend (D.ordinal ctx)));
+                context (timing: %a device %d, target: %a device %d)"
+               Ir.Backend_intf.Backend_name.pp (D.backend_name tctx) (D.ordinal tctx)
+               Ir.Backend_intf.Backend_name.pp backend (D.ordinal ctx)));
     (* Device work, not a pure query: the GPU backends lazily initialize the device and read driver
        attributes here, so a driver or enumeration error surfaces at this line — the first thing
        this call does that can fail, and squarely inside the reporting contract. *)
@@ -1768,7 +1767,9 @@ module Make (D : Driver) = struct
     let base_report = { base_report with source_digest = lowered.lb_digest } in
     let regime =
       SC.resolve_regime ~objective:(timing_string cfg.timing) ~facts ~limits:lowered.lb_limits
-        ~capabilities:lowered.lb_capabilities ~backend ()
+        ~capabilities:lowered.lb_capabilities
+        ~backend:(Stdlib.Format.asprintf "%a" Ir.Backend_intf.Backend_name.pp backend)
+        ()
     in
     (* One identity per search (gh-ocannl-1026): discovering it can compile header probes and, on
        HIP, starts a new kernel-cache generation, so every key this search derives shares one. When
@@ -1869,7 +1870,8 @@ module Make (D : Driver) = struct
         (Lazy.force routine_name) base_digest
         (Option.value (SC.incomplete_reason canon) ~default:"no reason recorded");
     if Option.is_none key then
-      logf "persistent timed cache disabled for %s: concrete device identity unavailable" backend;
+      logf "persistent timed cache disabled for %s: concrete device identity unavailable"
+        (Stdlib.Format.asprintf "%a" Ir.Backend_intf.Backend_name.pp backend);
     (* gh-ocannl-1438: the privatized presets' dropped proposals, by the same aggregation, in a
        table of their own: a drop costs a proposal inside a candidate that still compiles, so
        counting it in [declines] would break that census's sum to [candidates_failed]. *)
@@ -2493,11 +2495,13 @@ module Make (D : Driver) = struct
           logf
             "baseline: NOT DISPATCHED, binds no hardware dimension on %s -- the whole routine \
              would run in one work-item (gh-ocannl-532); refused before codegen (digest %s)"
-            env.backend (dshort env.base.base_digest);
+            (Stdlib.Format.asprintf "%a" Ir.Backend_intf.Backend_name.pp env.backend)
+            (dshort env.base.base_digest);
           record_not_dispatched env.base.declines ~origin:"baseline"
             ~detail:
-              (Printf.sprintf
-                 "the serial baseline binds no hardware dimension on %s (gh-ocannl-532)" env.backend)));
+              (Stdlib.Format.asprintf
+                 "the serial baseline binds no hardware dimension on %a (gh-ocannl-532)"
+                 Ir.Backend_intf.Backend_name.pp env.backend)));
     { bo_summary; bo_compiled = baseline; bo_timing_result = !baseline_timing_result }
 
   (* Phase 2 of the searching arm: budget, progress, abandonment, run-failure settlement, and
@@ -4519,12 +4523,7 @@ module Make (D : Driver) = struct
     let cfg = finish_settings ~cache_dir ~facts in
     let base_report = base_report_of_settings cfg in
     let static_indices = Idx.bound_symbols bindings in
-    let backend =
-      (D.backend_name ctx
-       [@label_read
-         "keys calibration rows and log lines, and is compared for equality with the timing \
-          context's; backend capabilities come from the facts below"])
-    in
+    let backend = D.backend_name ctx in
     let device = D.ordinal ctx in
     (* The tuned computation's name, for the calibration rows and log lines of every candidate
        (gh-ocannl-635). READ from [name] rather than re-derived (gh-ocannl-669): every compile below

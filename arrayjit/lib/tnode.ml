@@ -459,6 +459,12 @@ module Label = struct
   let pp ?(sep = "_") fmt l = Stdlib.Format.pp_print_string fmt (String.concat ~sep l)
 end
 
+module Namespace = struct
+  type t = string [@@deriving sexp_of]
+
+  let pp = Stdlib.Format.pp_print_string
+end
+
 module Debug_name = struct
   type t = string [@@deriving sexp_of]
 
@@ -480,7 +486,7 @@ type t = {
   precision_from_data : (bool[@sexp_drop_if fun _ -> true]);
   layout_at_creation : (bool[@sexp_drop_if fun _ -> true]);
   id : int;
-  namespace : (string[@sexp_drop_if String.equal default_namespace]);
+  namespace : (Namespace.t[@sexp_drop_if String.equal default_namespace]);
   uid : (int[@sexp_drop_if fun _ -> true]);
   label : Label.t;
   delayed_prec_unsafe : Prec_cell.t;
@@ -550,9 +556,7 @@ let ndarray_backed tn = tn.precision_from_data
 let ident_prefix namespace =
   if String.equal namespace default_namespace then "n" else namespace ^ "__n"
 
-let id tn =
-  ident_prefix (tn.namespace [@label_read "the namespace prefixes the node's display identifier"])
-  ^ Int.to_string tn.id
+let id tn = ident_prefix tn.namespace ^ Int.to_string tn.id
 
 let in_id_ident_namespace name =
   let numbered pos =
@@ -607,14 +611,10 @@ let pp_label_name_of ?(namespace = default_namespace) ~id fmt label =
 
 let pp_label_name fmt tn =
   Stdlib.Format.pp_print_string fmt
-    (get_debug_name
-       ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
-       ~id:tn.id ~label:tn.label ())
+    (get_debug_name ~namespace:tn.namespace ~id:tn.id ~label:tn.label ())
 
 let debug_name tn =
-  get_debug_name ?code_name:tn.code_name
-    ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
-    ~id:tn.id ~label:tn.label ()
+  get_debug_name ?code_name:tn.code_name ~namespace:tn.namespace ~id:tn.id ~label:tn.label ()
 
 let styled_ident ~repeating_nograd_idents ~repeating_grad_idents style arr =
   let n = id arr in
@@ -632,9 +632,7 @@ let styled_ident ~repeating_nograd_idents ~repeating_grad_idents style arr =
         | (`Dot_grad | `Under_grad), _ -> ""
       in
       let n_id = if is_grad then arr.id - 1 else arr.id in
-      let np =
-        ident_prefix (arr.namespace [@label_read "minting a display identifier for the node"])
-      in
+      let np = ident_prefix arr.namespace in
       match ident with
       | Some ident ->
           if Hashtbl.mem (if is_grad then repeating_grad_idents else repeating_nograd_idents) ident
@@ -1828,16 +1826,8 @@ module Registry = Stdlib.Weak.Make (struct
   (* Deliberately keyed by the presentational ([namespace], [id]) pair, not [uid]: [find ~id]
      queries with a mock tnode carrying only the target pair (e.g. to resolve "n42" from debug
      output back to a live node). Note the id-reuse caveat on {!find}. *)
-  let equal a1 a2 =
-    equal_int a1.id a2.id
-    && equal_string
-         (a1.namespace [@label_read "the registry's presentational key, for debug lookup"])
-         (a2.namespace [@label_read "the registry's presentational key, for debug lookup"])
-
-  let hash nd =
-    Int.hash nd.id
-    lxor String.hash
-           (nd.namespace [@label_read "the registry's presentational key, for debug lookup"])
+  let equal a1 a2 = equal_int a1.id a2.id && equal_string a1.namespace a2.namespace
+  let hash nd = Int.hash nd.id lxor String.hash nd.namespace
 end)
 
 let registry = Registry.create 16
@@ -2125,10 +2115,7 @@ let print_accessible_headers ?(pred = fun _ -> true) () =
   Stdlib.Gc.full_major ();
   let results =
     Registry.fold
-      (fun arr acc ->
-        if pred arr then
-          (((arr.namespace [@label_read "orders the printed headers"]), arr.id), header arr) :: acc
-        else acc)
+      (fun arr acc -> if pred arr then ((arr.namespace, arr.id), header arr) :: acc else acc)
       registry []
   in
   List.sort results ~compare:(fun ((ns_a, a), _) ((ns_b, b), _) ->

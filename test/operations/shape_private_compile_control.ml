@@ -460,11 +460,10 @@ let () =
   rejected "Tnode.Registry is hidden" "module R = Ir.Tnode.Registry\n"
     [ "Unbound"; "module"; "Ir"; "Tnode"; "Registry" ];
   (* gh-ocannl-2846 (Y4c-1): Ir.Tnode.Label.t is abstract with no equality or string projection.
-     Composition, rendering, sexp serialization, and namespace comparison compile; matching tn.label
-     as a list, calling the retired label/label_name projections, or passing a debug name where a
-     Label.t is expected are rejected at compile time. *)
-  Compile_control.assert_compiles
-    ~name:"composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles"
+     Composition, rendering, and sexp serialization compile; matching tn.label as a list, calling
+     the retired label/label_name projections, or passing a debug name where a Label.t is expected
+     are rejected at compile time. *)
+  Compile_control.assert_compiles ~name:"composing, printing, serializing Ir.Tnode.Label.t compiles"
     (compile ~compiler ~include_dirs
        (prelude
       ^ "let compose (tn : tnode) =\n\
@@ -475,8 +474,7 @@ let () =
         \  let l5 = Ir.Tnode.Label.concat [ Ir.Tnode.Label.empty; l3; l4 ] in\n\
         \  let _s = Stdlib.Format.asprintf \"%a %a\" (Ir.Tnode.Label.pp ~sep:\"_\") l5 \
          Ir.Tnode.pp_label_name tn in\n\
-        \  let _sx = Ir.Tnode.Label.sexp_of_t l5 in\n\
-        \  Base.String.equal tn.namespace \"ocannl\"\n"));
+        \  Ir.Tnode.Label.sexp_of_t l5\n"));
   Compile_control.assert_compiles
     ~name:
       "NTDSL.offsets and partially applied Tensor.term preserve Tensor.op_fun for param \
@@ -555,6 +553,56 @@ let () =
   rejected "Ir.Tnode.Debug_name exports no to_string"
     "let s (d : Ir.Tnode.Debug_name.t) = Ir.Tnode.Debug_name.to_string d\n"
     [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "to_string" ];
+  (* gh-ocannl-2665: a node's namespace and the backend name the autotuner sees are abstract, with
+     nothing to decide by. The rejected bodies are the dispatches the retired label-dispatch scan
+     was written against: a role read off the namespace (gh-ocannl-1722), a backend's kind read off
+     its name (gh-ocannl-1723). *)
+  let driver body =
+    "module F (D : Autotune_core.Driver) = struct\n  let f (ctx : D.ctx) = " ^ body ^ "\nend\n"
+  in
+  Compile_control.assert_compiles
+    ~name:
+      "showing a node's namespace and looking a node up by one compiles, and so does showing the \
+       tuner's backend name beside asking the driver for its facts"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let show (tn : tnode) =\n\
+        \  let _sx = Ir.Tnode.Namespace.sexp_of_t tn.namespace in\n\
+        \  Stdlib.Format.asprintf \"%a\" Ir.Tnode.Namespace.pp tn.namespace\n\
+         let lookup id = Ir.Tnode.find_namespaced ~namespace:\"tile\" ~id\n"
+       ^ driver
+           "\n\
+           \    let _s = Stdlib.Format.asprintf \"%a\" Ir.Backend_intf.Backend_name.pp\n\
+           \      (D.backend_name ctx) in\n\
+           \    D.same_backend ctx ctx\n\
+           \    && Ir.Backend_intf.binds_hardware_grid (D.backend_facts ctx)"));
+  rejected ~anywhere:true "comparing tn.namespace with String.equal is rejected as a type error"
+    "let is_tile (tn : tnode) = Base.String.equal tn.namespace \"tile\"\n"
+    [ "has"; "type"; "Ir"; "Tnode"; "Namespace"; "t" ];
+  rejected ~anywhere:true "matching tn.namespace as a string is rejected as a type error"
+    "let is_tile (tn : tnode) = match tn.namespace with \"tile\" -> true | _ -> false\n"
+    [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Namespace"; "t" ];
+  rejected ~anywhere:true "keying a table by tn.namespace is rejected as a type error"
+    "let remember (table : (string, tnode) Base.Hashtbl.t) (tn : tnode) =\n\
+    \  Base.Hashtbl.set table ~key:tn.namespace ~data:tn\n"
+    [ "has"; "type"; "Ir"; "Tnode"; "Namespace"; "t" ];
+  List.iter [ "equal"; "compare"; "to_string"; "of_string" ] ~f:(fun value ->
+      rejected
+        ("Ir.Tnode.Namespace exports no " ^ value)
+        (Printf.sprintf "let f = Ir.Tnode.Namespace.%s\n" value)
+        [ "Unbound"; "value"; "Ir"; "Tnode"; "Namespace"; value ]);
+  rejected ~anywhere:true
+    "testing the tuner's backend name for a substring is rejected as a type error"
+    (driver "Base.String.is_substring (D.backend_name ctx) ~substring:\"cuda\"")
+    [ "has"; "type"; "Ir"; "Backend_intf"; "Backend_name"; "t" ];
+  rejected ~anywhere:true "matching the tuner's backend name is rejected as a type error"
+    (driver "match D.backend_name ctx with \"metal\" -> true | _ -> false")
+    [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Backend_intf"; "Backend_name"; "t" ];
+  List.iter [ "equal"; "compare"; "to_string" ] ~f:(fun value ->
+      rejected
+        ("Ir.Backend_intf.Backend_name exports no " ^ value)
+        (Printf.sprintf "let f = Ir.Backend_intf.Backend_name.%s\n" value)
+        [ "Unbound"; "value"; "Ir"; "Backend_intf"; "Backend_name"; value ]);
   let differing =
     {|let disagree (tn:tnode) (o:Ir.Low_level.optimized) =
       let place (mode:Ir.Tnode.memory_mode) = Ir.Low_level.with_placements o

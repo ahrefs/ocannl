@@ -323,7 +323,10 @@ let read_header ~path ic =
 
 (* The namespace charset excludes ':', so this key encoding is injective. *)
 let key_of ~namespace ~id = namespace ^ ":" ^ Int.to_string id
-let node_key tn = key_of ~namespace:tn.Tn.namespace ~id:tn.Tn.id
+
+(* A node's namespace as the header stores it. *)
+let namespace_text tn = Stdlib.Format.asprintf "%a" Tn.Namespace.pp tn.Tn.namespace
+let node_key tn = key_of ~namespace:(namespace_text tn) ~id:tn.Tn.id
 
 (* Pre-namespace checkpoints wrote namespace = "". *)
 let meta_namespace m = if String.is_empty m.namespace then Tn.default_namespace else m.namespace
@@ -519,7 +522,7 @@ let save ~ctx ~appending ?(alignment = default_alignment) ?(metadata = []) t_set
         let meta =
           {
             id = tn.Tn.id;
-            namespace = tn.Tn.namespace;
+            namespace = namespace_text tn;
             label = tn.Tn.label;
             prec;
             dims;

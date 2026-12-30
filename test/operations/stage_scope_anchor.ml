@@ -87,7 +87,7 @@ let exec ~name ~acc ~x ~n o =
   |> List.hd_exn |> Array.to_list
 
 let keys (o : LL.optimized) = List.sort (Map.keys o.LL.traced_store) ~compare:Tn.compare
-let is_tile tn = String.equal tn.Tn.namespace "tile"
+let is_tile tn = Test_utils.Node_lookup.in_namespace tn "tile"
 let writes_tile = function LL.Set { tn; _ } -> is_tile tn | _ -> false
 
 (* Nothing a [Stage] adds sits in a scope body: the scope grammar holds, and every tile write is a

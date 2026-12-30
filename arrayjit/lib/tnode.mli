@@ -332,6 +332,21 @@ module Label : sig
   (** Renders the raw label components joined by [sep] (default ["_"]). *)
 end
 
+(** The namespace a node carries, display-only (gh-ocannl-2665). Any caller can create a node under
+    any legal namespace, so it says nothing about which pass made the node: a role is a set the
+    minting pass fills, keyed by {!field-uid}. The type therefore has no equality, ordering, hashing
+    or [string] projection, and no constructor either: a caller names a namespace as a [string]
+    ({!Create.node}, {!find_namespaced}), and there is no value to hold a node's against.
+
+    The residuals are {!Debug_name}'s: polymorphic [Stdlib.(=)] between two nodes' namespaces, and
+    the text captured from {!Namespace.pp}, {!Namespace.sexp_of_t} or an identifier such as
+    {!val-id}. *)
+module Namespace : sig
+  type t [@@deriving sexp_of]
+
+  val pp : Stdlib.Format.formatter -> t -> unit
+end
+
 (** Display-only tensor debug name (gh-ocannl-2846). Renders for humans; exports no equality,
     ordering, hashing, [string] projection, or conversion to {!Label.t}, so code cannot branch on a
     node's debug name or minted code name.
@@ -382,7 +397,7 @@ type t = private {
           the current session, restarting at 0 on [Tensor.unsafe_reinitialize]. Full node identity
           for presentation and persistence is the pair ({!field-namespace}, [id]); in-memory
           identity is {!field-uid}. *)
-  namespace : string;
+  namespace : Namespace.t;
       (** The namespace qualifying {!field-id}, stamped at creation from the ambient namespace
           ({!get_current_namespace}) unless created with an explicit [?namespace] (persistence
           loads, schedule-internal nodes). Grads share their value node's session namespace. Elided

@@ -21,12 +21,13 @@ module Sched = Ir.Schedule
 module Outcome = Ir.Schedule_outcome
 open Verdict.Claims
 
-let is_tile (tn : Tn.t) = String.equal tn.Tn.namespace Sched.tile_namespace
+let is_tile (tn : Tn.t) = Test_utils.Node_lookup.in_namespace tn Sched.tile_namespace
 
 let snapshot (opt : LL.optimized) =
   ( Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements),
     Map.keys opt.LL.traced_store
-    |> List.map ~f:(fun (tn : Tn.t) -> tn.Tn.namespace ^ "/" ^ Int.to_string tn.Tn.id)
+    |> List.map ~f:(fun (tn : Tn.t) ->
+        Test_utils.Node_lookup.namespace tn ^ "/" ^ Int.to_string tn.Tn.id)
     |> List.sort ~compare:String.compare )
 
 let tiles (opt : LL.optimized) = Map.keys opt.LL.traced_store |> List.filter ~f:is_tile

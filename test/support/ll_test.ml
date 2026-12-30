@@ -1704,7 +1704,7 @@ let look_alike ~id (tn : Tn.t) =
             d - m.left - m.right)
   in
   Tn.Create.node ~kind:(Tn.kind tn) ~zero_valid:tn.zero_valid ?slice_of:tn.slice_of
-    ~namespace:tn.Tn.namespace
+    ~namespace:(Stdlib.Format.asprintf "%a" Tn.Namespace.pp tn.Tn.namespace)
     (Tn.Specified (Lazy.force tn.Tn.storage_prec))
     ~id ~label:tn.Tn.label
     ~unpadded_dims:(lazy unpadded)

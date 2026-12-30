@@ -619,7 +619,6 @@ half_unary_math 2
 hardware_axes_parity 2
 hosted_constant_fill 2
 inline_flip_tune 2
-label_dispatch_scan 2
 layer_norm_divided_mean 2
 ll_test_scan_cases 2
 local_host_access 2

@@ -194,9 +194,6 @@
   (alias runtest-harness_census)
   (alias runtest-harness_census_control)
   (alias runtest-harness_real_dune_legs)
-  (alias runtest-label_dispatch_scan)
-  (alias runtest-label_dispatch_scan_control)
-  (alias runtest-label_dispatch_scan_refusal_control)
   (alias runtest-limits_field_classes)
   (alias runtest-ll_test_ratchet)
   (alias runtest-ll_test_scan_cases)
@@ -542,9 +539,6 @@
   (alias runtest-harness_real_dune_legs)
   (alias runtest-heap_local_arrays-outlined)
   (alias runtest-kernel_attribution)
-  (alias runtest-label_dispatch_scan)
-  (alias runtest-label_dispatch_scan_control)
-  (alias runtest-label_dispatch_scan_refusal_control)
   (alias runtest-launch_predicate_parity-tf32)
   (alias runtest-limits_field_classes)
   (alias runtest-ll_test_ratchet)
@@ -9623,6 +9617,7 @@
   base
   ocannl
   stdio
+  test_utils
   arrayjit.verdict
   ll_test
   neural_nets_lib.context)
@@ -9644,6 +9639,7 @@
   base
   ocannl
   stdio
+  test_utils
   arrayjit.verdict
   ll_test
   neural_nets_lib.context
@@ -11755,98 +11751,6 @@
  (deps ocannl_config)
  (modules kernel_code_cache)
  (libraries base unix arrayjit.ir arrayjit.utils arrayjit.verdict gc_witness))
-
-; gh-ocannl-1783, narrowed by gh-ocannl-2846: the compiler under arrayjit/lib/ reads a node's
-; namespace and a backend's name only to show them or at a marked site -- never to decide
-; (gh-ocannl-1722, gh-ocannl-1723). A node's label, debug_name, and code_name are sealed by types
-; (Ir.Tnode.Label.t, Ir.Tnode.Debug_name.t). The reading states its closed list of accepted forms in
-; test/support/label_dispatch_scan.ml; the walker is Debug_name_scan's.
-
-(executable
- (name label_dispatch_scan)
- (modules label_dispatch_scan)
- (libraries base stdio test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- parses compiler sources without running a backend.
- (target label_dispatch_scan.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (sandbox always)
-  label_dispatch_scan.ml
-  (source_tree ../../arrayjit/lib)
-  (source_tree ../../context))
- (action
-  (with-stdout-to
-   %{target}
-   (run
-    %{dep:label_dispatch_scan.exe}
-    %{workspace_root}
-    %{dep:label_dispatch_scan.exe}
-    %{target}
-    %{dep:ocannl_config}))))
-
-(rule
- (alias runtest-label_dispatch_scan)
- (package neural_nets_lib)
- (action
-  (diff label_dispatch_scan.expected label_dispatch_scan.actual)))
-
-; The shipping scanner on a committed tree: each refused form beside the nearest accepted one,
-; the pre-gh-ocannl-1721 and pre-gh-ocannl-1722 dispatches among them. Its golden is the refusals, so
-; a scanner that stopped reading cannot pass.
-
-(rule
- ; ocannl-backend: none -- parses a committed fixture tree without running a backend.
- (target label_dispatch_scan_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (source_tree label_dispatch_scan_fixture))
- (action
-  (with-stdout-to
-   %{target}
-   (ignore-stderr
-    (with-accepted-exit-codes
-     1
-     (run
-      %{dep:label_dispatch_scan.exe}
-      --fixture
-      label_dispatch_scan_fixture))))))
-
-(rule
- (alias runtest-label_dispatch_scan_control)
- (package neural_nets_lib)
- (action
-  (diff
-   label_dispatch_scan_control.expected
-   label_dispatch_scan_control.actual)))
-
-; Each of the scanner's own refusals, reached through a synthetic input (gh-ocannl-800).
-
-(rule
- ; ocannl-backend: none -- feeds synthetic sources to the scanner without running a backend.
- (target label_dispatch_scan_refusal_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  label_dispatch_scan.ml)
- (action
-  (with-stdout-to
-   %{target}
-   (run %{dep:label_dispatch_scan.exe} --refusal-control))))
-
-(rule
- (alias runtest-label_dispatch_scan_refusal_control)
- (package neural_nets_lib)
- (action
-  (diff
-   label_dispatch_scan_refusal_control.expected
-   label_dispatch_scan_refusal_control.actual)))
 
 ; wave-20261031 post-1-task-7 (from lukstafi/ocannl-staging#1558): a link refusal over a gradient
 ; the computation accumulates into, with no zeroing in its lineage, names the missing reset and its
@@ -15642,7 +15546,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules read_observations)
- (libraries base ocannl arrayjit.verdict ll_test))
+ (libraries base ocannl test_utils arrayjit.verdict ll_test))
 
 ; The shell driver compares reader outputs. Dune checks one golden for each result (gh-ocannl-2511).
 
@@ -15999,10 +15903,6 @@
   sweep_owner_scan.expected
   sweep_owner_scan_refusal_control.expected
   sweep_owner_scan_cases.expected
-  label_dispatch_scan.ml
-  label_dispatch_scan.expected
-  label_dispatch_scan_control.expected
-  label_dispatch_scan_refusal_control.expected
   render_decline_inventory.ml
   render_decline_inventory.expected
   ocamlformat_ignore_scan.ml
@@ -16093,8 +15993,6 @@
    resource_fault_inventory_scan.expected
    sweep_owner_scan.ml
    sweep_owner_scan.expected,sweep_owner_scan_refusal_control.expected,sweep_owner_scan_cases.expected
-   label_dispatch_scan.ml
-   label_dispatch_scan.expected,label_dispatch_scan_control.expected,label_dispatch_scan_refusal_control.expected
    render_decline_inventory.ml
    render_decline_inventory.expected
    ocamlformat_ignore_scan.ml
@@ -16482,6 +16380,7 @@
   stdio
   unix
   fresh_process
+  test_utils
   arrayjit.verdict
   arrayjit.utils
   neural_nets_lib.context
@@ -17811,7 +17710,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules schedule_op_scope_purity)
- (libraries base ocannl stdio arrayjit.verdict ll_test)
+ (libraries base ocannl stdio test_utils arrayjit.verdict ll_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18002,7 +17901,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules schedule_refusal_mints)
- (libraries base ocannl stdio arrayjit.verdict ll_test)
+ (libraries base ocannl stdio test_utils arrayjit.verdict ll_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -18810,6 +18709,9 @@
   %{lib:neural_nets_lib.context:context.cmi}
   %{lib:arrayjit.backends:backends.cmi}
   %{lib:arrayjit.backends:backends__.cmi}
+  %{lib:arrayjit.autotune_core:autotune_core.cmi}
+  %{lib:arrayjit.autotune_core:autotune_core__.cmi}
+  (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
   %{dep:../../tensor/row.pp.ml}
   %{dep:../../tensor/shape.pp.ml}
   %{dep:../../tensor/tensor.pp.ml}
@@ -18836,6 +18738,8 @@
    %{lib:arrayjit.ir:ir.cmi}
    %{lib:arrayjit.backends:backends.cmi}
    %{lib:neural_nets_lib.context:context.cmi}
+   %{lib:arrayjit.autotune_core:autotune_core.cmi}
+   ../../arrayjit/lib/.autotune_core.objs/byte/autotune_core.cmi
    %{lib:base:base.cmi})))
 
 ;; gh-ocannl-2181: a seeded sweep of small tensor-expression DAGs through shape inference, judged
@@ -19469,7 +19373,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules split_reduce_copy_forms)
- (libraries base ocannl arrayjit.verdict ll_test)
+ (libraries base ocannl test_utils arrayjit.verdict ll_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -19549,6 +19453,7 @@
   base
   ocannl
   stdio
+  test_utils
   arrayjit.verdict
   ll_test
   arrayjit.ir
@@ -21080,7 +20985,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules test_tnode_namespaces)
- (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  test_utils
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -22757,6 +22668,7 @@
   base
   ocannl
   stdio
+  test_utils
   arrayjit.verdict
   ll_test
   arrayjit.ir

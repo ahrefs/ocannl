@@ -81,7 +81,7 @@ Tnode.prec_write_hook is hidden: true
 Tnode.session_gate is hidden: true
 Tnode.validity_check is hidden: true
 Tnode.Registry is hidden: true
-composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles: true
+composing, printing, serializing Ir.Tnode.Label.t compiles: true
 NTDSL.offsets and partially applied Tensor.term preserve Tensor.op_fun for param initializers: true
 matching tn.label as a string list is rejected as a type error: true
 joining tn.label with String.concat is rejected as a type error: true
@@ -99,6 +99,19 @@ passing debug_name as a string component of Label.cons is a type error: true
 Ir.Tnode.Debug_name exports no equal: true
 Ir.Tnode.Debug_name exports no compare: true
 Ir.Tnode.Debug_name exports no to_string: true
+showing a node's namespace and looking a node up by one compiles, and so does showing the tuner's backend name beside asking the driver for its facts: true
+comparing tn.namespace with String.equal is rejected as a type error: true
+matching tn.namespace as a string is rejected as a type error: true
+keying a table by tn.namespace is rejected as a type error: true
+Ir.Tnode.Namespace exports no equal: true
+Ir.Tnode.Namespace exports no compare: true
+Ir.Tnode.Namespace exports no to_string: true
+Ir.Tnode.Namespace exports no of_string: true
+testing the tuner's backend name for a substring is rejected as a type error: true
+matching the tuner's backend name is rejected as a type error: true
+Ir.Backend_intf.Backend_name exports no equal: true
+Ir.Backend_intf.Backend_name exports no compare: true
+Ir.Backend_intf.Backend_name exports no to_string: true
 a transform cannot return kernels with independent placements: true
 routine construction and kernel code update compile: true
 a kernel cannot carry a placement context: true

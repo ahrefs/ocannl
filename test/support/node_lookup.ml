@@ -4,6 +4,8 @@ module Tn = Ir.Tnode
 let stable_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
 let code_name tn = Option.map tn.Tn.code_name ~f:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp)
 let raw_label ?(sep = "_") tn = Stdlib.Format.asprintf "%a" (Tn.Label.pp ~sep) tn.Tn.label
+let namespace tn = Stdlib.Format.asprintf "%a" Tn.Namespace.pp tn.Tn.namespace
+let in_namespace tn name = String.equal (namespace tn) name
 
 let components tn =
   match Tn.Label.sexp_of_t tn.Tn.label with

@@ -70,7 +70,7 @@ let () =
   let applied = Sched.or_raise_transform (Sched.apply_classified [ stage ] opt) in
   let tile_writes =
     count_stmt ~in_scopes:false applied.llc ~f:(function
-      | LL.Set { tn; _ } -> String.equal tn.namespace Sched.tile_namespace
+      | LL.Set { tn; _ } -> Test_utils.Node_lookup.in_namespace tn Sched.tile_namespace
       | _ -> false)
   in
   p "with a distinct scope-loop binder, Stage writes a tile outside the scope and leaves it pure"

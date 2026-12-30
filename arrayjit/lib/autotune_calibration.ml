@@ -104,7 +104,7 @@ let append_calibration ~file ~backend ~routine ~label ~digest ~measured_ms ~admi
     (flops, bytes, opaque, flops_approx, bytes_approx, model_ms, kernels) =
   append_calibration_row file
     {
-      Ir.Calibration.backend;
+      Ir.Calibration.backend = Stdlib.Format.asprintf "%a" Ir.Backend_intf.Backend_name.pp backend;
       digest = dshort digest;
       routine;
       label;
@@ -149,6 +149,7 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
      let bytes_leg = leg_exceeds (not bytes_approx) bytes peak_memory_bandwidth in
      let bound_exceeds = match model_ms with Some m -> Float.(m > measured_ms) | None -> false in
      if flops_leg || bytes_leg || (bound_exceeds && (not flops_approx) && not bytes_approx) then
+       let backend = Stdlib.Format.asprintf "%a" Ir.Backend_intf.Backend_name.pp backend in
        let warn_key = Printf.sprintf "%s|%d|%s" backend device dtag in
        if not (claim_warning warn_key) then ()
        else

@@ -1765,7 +1765,7 @@ let () =
     let precs = ref [] in
     Ll_test.walk llc ~on_stmt:(function
       | LL.Set { tn; llsc; _ }
-        when String.equal tn.Tn.namespace "tile"
+        when Test_utils.Node_lookup.in_namespace tn "tile"
              && LL.scalar_mentions_tn ~merge_buffer:false tn llsc ->
           precs := Lazy.force tn.Tn.storage_prec :: !precs
       | _ -> ());
