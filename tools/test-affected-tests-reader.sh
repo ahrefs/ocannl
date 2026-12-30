@@ -7,7 +7,7 @@
 # One member of the harness `tools/test-affected-tests.sh` runs whole; the
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
-# affected-reads: tools/dune-sexp.pl
+# affected-reads: tools/dune-sexp.pl tools/pin-depends.pl
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 dune_shim
@@ -128,6 +128,104 @@ if harness_leg 'dune-project'; then
       else report_mutant 1 "$local_slow_label" "exit $rc; $(tr '\n' '|' <"$err")"; fi
     fi
   else report 1 "$cross_label" "dune-project: exit $rc; $(tr '\n' '|' <"$err")"; fi
+fi
+
+# The pins an opam template moved (gh-ocannl-3208). The packages are ones every OCaml switch has a
+# library of; a pin of one reaches what names the library, wherever the package comes from.
+if harness_leg 'moved pins'; then
+  mkdir -p "$repo/pins" && cp "$HERE/pin-depends.pl" "$repo/tools/" || exit 2
+  cat >"$repo/pins/dune" <<'DUNE'
+(library (name wraps) (modules wraps) (libraries unix))
+(test (name p_direct) (modules p_direct) (libraries unix))
+(test (name p_via) (modules p_via) (libraries wraps))
+(test (name p_sub) (modules p_sub) (libraries compiler-libs.common))
+(test (name p_opt) (modules p_opt pick) (libraries (select pick.ml from (not_here.sub -> pick.a.ml) (-> pick.b.ml))))
+(test (name p_none) (modules p_none))
+DUNE
+  for f in wraps p_direct p_via p_sub p_opt pick.a pick.b p_none; do echo 'let () = ()' >"$repo/pins/$f.ml"; done
+  for f in p_direct p_via p_sub p_opt p_none; do : >"$repo/pins/$f.expected"; done
+  template=$repo/fx.opam.template
+  pins() { # PACKAGE=REF...: the template that pins these
+    local p
+    { echo 'pin-depends: ['
+      for p in "$@"; do printf '  ["%s.dev" "git+https://example.invalid/%s.git#%s"]\n' "${p%%=*}" "${p%%=*}" "${p#*=}"; done
+      printf ']'; } >"$template"
+  }
+  c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222
+  pins unix=$c1 compiler-libs=0.1 not_here=$c1 nobody=$c1
+  git_q add -A && git_q commit -qm pins || exit 2
+  # Any changed template is data that an action not dumped here may read, so $opaque_all is listed
+  # for each: what a moved pin adds stands beside it.
+  pins unix=$c2 compiler-libs=0.1 not_here=$c1 nobody=$c1
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'a moved pin reaches the tests that name its package, and those linking a library that does' 0 \
+    @pins/runtest-p_direct @pins/runtest-p_via $opaque_all
+  if [ "$(tail -n 1 "$out")" = @pins/runtest-p_via ] && grep -qx 'affected: link-only: @pins/runtest-p_via' "$err"; then
+    report 0 'the latter only link it, so they are listed last'
+  else report 1 'the latter only link it, so they are listed last' "$(tail -n 2 "$out" | tr '\n' ' '); $(tr '\n' '|' <"$err")"; fi
+  affected --referenced-only HEAD
+  # shellcheck disable=SC2086
+  expect '--referenced-only keeps those that name it' 0 @pins/runtest-p_direct $opaque_all
+  affected --why @pins/runtest-p_via --why @pins/runtest-p_direct HEAD
+  if grep -qF 'fx.opam.template (it moved the pin of unix, whose library the stanza names)' "$err" &&
+     grep -qF 'link-only on its account: it links only a library naming a package whose pin moved: tests p_via (pins) -> library wraps (pins)' "$err"; then
+    report 0 '--why names the template, the package and the library between'
+  else report 1 '--why names the template, the package and the library between' "$(grep 'why' "$err" | tr '\n' '|')"; fi
+  # shellcheck disable=SC2086
+  reach_control 'without the external edges a moved pin reaches no test' \
+    'for my $package (moved_pins($p)) {' 'for my $package (()) {' HEAD \
+    -- @pins/runtest-p_direct @pins/runtest-p_via $opaque_all -- $opaque_all
+  # A module change beside it is ranked by its names as ever, and the pin's direct users stay first.
+  printf 'let used = 1\nlet unused = 3\n' >"$repo/lib/helper.ml"
+  affected --referenced-only HEAD
+  # shellcheck disable=SC2086
+  expect 'a library edit beside it leaves the direct users first and the indirect ones link-only' 0 \
+    @pins/runtest-p_direct @t2/runtest-scan $opaque_all
+  git_q checkout -q -- lib/helper.ml
+  pins unix=$c1 compiler-libs=0.2 not_here=$c1 nobody=$c1
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'a moved tag reaches the users of PACKAGE.SUB' 0 @pins/runtest-p_sub $opaque_all
+  pins unix=$c1 compiler-libs=0.1 not_here=$c2 nobody=$c1
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'a package this switch lacks reaches its optional users' 0 @pins/runtest-p_opt $opaque_all
+  pins unix=$c1 compiler-libs=0.1 not_here=$c1 nobody=$c2
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'one no stanza names reaches none' 0 $opaque_all
+  if grep -qF 'the pin of nobody moved: no stanza names a library of it' "$err"; then report 0 'and stderr says so'
+  else report 1 'and stderr says so' "$(tr '\n' '|' <"$err")"; fi
+  pins not_here=$c1 nobody=$c1 compiler-libs=0.1 unix=$c1
+  perl -pi -e 's/^  /  # moved\n  /' "$template"
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'another order and a comment move no pin' 0 $opaque_all
+  pins unix=$c1 compiler-libs=0.1 not_here=$c1 nobody=$c1
+  perl -pi -e 's/compiler-libs[.]dev/compiler-libs.1.0/' "$template"
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'the version a package is pinned as is part of its pin' 0 @pins/runtest-p_sub $opaque_all
+  pins compiler-libs=0.1 not_here=$c1 nobody=$c1
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'a pin that is gone moved' 0 @pins/runtest-p_direct @pins/runtest-p_via $opaque_all
+  git_q commit -qam gone && git_q checkout -q HEAD~1 -- fx.opam.template
+  affected HEAD~1..HEAD
+  # shellcheck disable=SC2086
+  expect 'a range compares its two ends, whatever the worktree holds' 0 \
+    @pins/runtest-p_direct @pins/runtest-p_via $opaque_all
+  affected --files fx.opam.template
+  # shellcheck disable=SC2086
+  expect '--files has no old side, so every pin counts' 0 \
+    @pins/runtest-p_direct @pins/runtest-p_via @pins/runtest-p_sub @pins/runtest-p_opt $opaque_all
+  if grep -qF 'no old side to compare its pins with, so every pin in it counts as moved' "$err"; then report 0 'and says so'
+  else report 1 'and says so' "$(tr '\n' '|' <"$err")"; fi
+  echo 'pin-depends: "x"' >"$template"
+  affected --files fx.opam.template
+  if [ "$rc" = 0 ] && grep -qF 'its pins are unread on one side' "$err"; then report 0 'a field that is not read is said'
+  else report 1 'a field that is not read is said' "exit $rc; $(tr '\n' '|' <"$err")"; fi
 fi
 
 if harness_leg 'dune file elsewhere'; then

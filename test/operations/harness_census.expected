@@ -151,6 +151,8 @@ tools/test-affected-tests-probe.sh	scripts/harness-support.sh
 tools/test-affected-tests-probe.sh	tools/affected-tests.sh
 tools/test-affected-tests-probe.sh	tools/dune-sexp.pl
 tools/test-affected-tests-probe.sh	tools/opam-env.sh
+tools/test-affected-tests-probe.sh	tools/pin-depends.pl
+tools/test-affected-tests-probe.sh	tools/pin-depends.pl	declares	--only '^moved pins beside a dune edit$'
 tools/test-affected-tests-probe.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-probe.sh	tools/test-affected-tests-probe.sh
 tools/test-affected-tests-reader.sh	scripts/harness-support.sh
@@ -158,6 +160,8 @@ tools/test-affected-tests-reader.sh	tools/affected-tests.sh
 tools/test-affected-tests-reader.sh	tools/dune-sexp.pl
 tools/test-affected-tests-reader.sh	tools/dune-sexp.pl	declares	-
 tools/test-affected-tests-reader.sh	tools/opam-env.sh
+tools/test-affected-tests-reader.sh	tools/pin-depends.pl
+tools/test-affected-tests-reader.sh	tools/pin-depends.pl	declares	-
 tools/test-affected-tests-reader.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-reader.sh	tools/test-affected-tests-reader.sh
 tools/test-affected-tests-repository.sh	benchmarks/box-gate.sh
@@ -658,6 +662,8 @@ tools/test-switch-floors.sh	tools/merge-build-check-linux-scripts.pl	declares	-
 tools/test-switch-floors.sh	tools/merge-build-check.sh
 tools/test-switch-floors.sh	tools/opam-env.sh
 tools/test-switch-floors.sh	tools/per-test-cap.sh
+tools/test-switch-floors.sh	tools/pin-depends.pl
+tools/test-switch-floors.sh	tools/pin-depends.pl	declares	-
 tools/test-switch-floors.sh	tools/prepush-rewrite.sh
 tools/test-switch-floors.sh	tools/repeat-steps.sh
 tools/test-switch-floors.sh	tools/switch-floors.pl

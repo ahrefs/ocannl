@@ -451,6 +451,19 @@
 #     alias elsewhere whose own targets' rules read a file or glob of those
 #     directories (a file their rules make). Reach then spreads to each stanza
 #     requiring a reached library, to a fixpoint.
+#   - A changed `*.opam.template` at the root (gh-ocannl-3208) also reaches what
+#     links a package whose pin it moved: the `pin-depends` entries that
+#     tools/pin-depends.pl reads on its two sides, a package counting as moved
+#     when its entry was added, removed or altered (a comment or another order
+#     moves none). `--files` names no old side, so every pin of the file counts,
+#     and stderr says so. A stanza is reached when `dune describe
+#     external-lib-deps` has it name the library PACKAGE or PACKAGE.SUB, optional
+#     ones included. An executable, a test or a library with its own alias ranks
+#     first for it; what only links a library naming the package is link-only,
+#     since no name says what moved. NOT read: a library whose name does not
+#     begin with its package's, a link through another opam package, and the
+#     generated `*.opam` files, which dune writes from the templates. A moved
+#     package no stanza names, and a field that is not read, are said on stderr.
 #   - An alias is printed when its directory's `dune` file changed, when an
 #     owner is reached, or when a rule of its own targets reads a changed path
 #     (a file, or a glob over source files): the repository scans are found
@@ -1038,7 +1051,7 @@ else
   git diff --name-only --no-renames --diff-filter=D "${revs[0]}" -- ${paths[@]+"${paths[@]}"} >"$tmp/deleted" ||
     die "git diff ${revs[0]} failed"
   # Both sides of each changed `.ml` and `.mli` file: a module edit is ranked by
-  # the definitions it touched (the hunks, below). OLD is the revision compared
+  # the definitions it touched (the hunks, below). Of an opam template too: the pins it moved. OLD is the revision compared
   # with; NEW the right-hand revision of a range, else the worktree.
   old_rev= new_rev=
   case ${revs[0]} in
@@ -1048,7 +1061,7 @@ else
     *) old_rev=${revs[0]} ;;
   esac
   while IFS= read -r f; do
-    case $f in *.ml | *.mli) ;; *) continue ;; esac
+    case $f in *.ml | *.mli) ;; */*) continue ;; *.opam.template) ;; *) continue ;; esac
     mkdir -p "$tmp/old/$(dirname -- "$f")" "$tmp/new/$(dirname -- "$f")" || die "cannot create $tmp/old"
     # A file the old side does not have is new: it gets no scoping.
     git show "$old_rev:$f" >"$tmp/old/$f" 2>/dev/null || rm -f "$tmp/old/$f"
@@ -4414,6 +4427,7 @@ my $ext = parse_sexp(slurp("$tmp/lib-deps"), "dune describe external-lib-deps");
 my (undef, $entries) = pair($ext->[0], "dune describe external-lib-deps");
 my %described = map { join("\0", $st[$_]{kind}, $st[$_]{dir}, sort @{$st[$_]{names}}) => $_ } 0 .. $#st;
 my @edges;   # [stanza index, internal_deps]
+my %names_package;   # root of an installed library's name -> {stanza index naming one => 1}
 for my $e (@$entries) {
   my ($kind, $v) = pair($e, "dune describe external-lib-deps");
   $kind =~ /^(executables|tests|library)$/
@@ -4432,6 +4446,10 @@ for my $e (@$entries) {
     }
   }
   push @edges, [$i, field($v, "internal_deps")];
+  for my $d (items(field($v, "external_deps"))) {
+    my ($n) = pair($d, "external_deps");
+    $names_package{$n =~ s/\..*//sr}{$i} = 1;
+  }
 }
 my (%skipped_optional, %skipped_off_build);
 for my $edge (@edges) {
@@ -5704,6 +5722,24 @@ sub disabled_stanzas {
   return $disabled_here{$d} = \@forms;
 }
 
+# The packages whose pin a changed opam template moved (the header's boundary).
+my %pin_lib;   # library stanza naming one -> the packages: hit, but as a whole only by another path
+sub moved_pins {   # FILE -> (PACKAGE...)
+  my ($p) = @_;
+  require "$script_dir/pin-depends.pl";
+  my @sides = -d "$tmp/old" ? ("$tmp/old/$p", "$tmp/new/$p") : ($p);
+  print STDERR "affected: $p: no old side to compare its pins with, so every pin in it counts as moved\n" if @sides == 1;
+  my @pins;   # per side, package -> its entries
+  for my $f (@sides) {
+    my ($pins, $why) = -f $f ? PinDepends::read_pins(slurp($f)) : ([]);
+    print STDERR "affected: $p: its pins are unread on one side, so what they moved is not known: $why\n" unless $pins;
+    my %by;
+    push @{$by{$_->{name}}}, $_->{id} for @{$pins // []};
+    push @pins, \%by;
+  }
+  my ($old, $new) = @sides == 1 ? ({}, @pins) : @pins;
+  return grep { join("\0", sort @{$old->{$_} // []}) ne join("\0", sort @{$new->{$_} // []}) } sort keys %{{ %$old, %$new }};
+}
 my (%library_module, %ppx_driver_changed, %pending_eager);
 my $eager_copy = "arrayjit/lib/gen_config_keys/config_key_reader.ml";
 for my $p (@changed) {
@@ -5742,6 +5778,18 @@ for my $p (@changed) {
     hit_reason($_, $p, "$p (compiled into the stub object $o)") for @o;
     push @parts, "compiled into $o, " . (@libs ? "bundled by " . join(", ", map { label($_) } @libs)
       : "which no stub archive bundles, so every executable and test stanza of its directory (" . scalar(@o) . ")");
+  }
+  if ($d eq "." && $b =~ /\.opam\.template\z/) {
+    for my $package (moved_pins($p)) {
+      my @naming = nsort(keys %{$names_package{$package} // {}});
+      push @parts, "the pin of $package moved: " . (!@naming ? "no stanza names a library of it, and a link through another package is not read"
+        : "named by " . (@naming > 3 ? scalar(@naming) . " stanzas" : join(", ", map { label($_) } @naming)));
+      for my $i (@naming) {
+        $hit{$i} = $other_hit{$i} = 1;
+        if ($st[$i]{kind} eq "library") { $pin_lib{$i}{$package} = 1 } else { $whole_hit{$i} = 1 }
+        hit_reason($i, $p, "$p (it moved the pin of $package, whose library the stanza names)");
+      }
+    }
   }
   # An included fragment counts as the dune file of every directory including it.
   my @frag_of = @{$fragment_dirs{$p} // []};
@@ -6797,6 +6845,8 @@ for my $i (keys %pending_eager) {
   }
 }
 my %reached = reach_closure(%hit);
+# Reached by more than a library that names a package whose pin moved.
+my %reached_past_pins = %pin_lib ? reach_closure(map { $_ => 1 } grep { !$pin_lib{$_} || $whole_hit{$_} || exists $mod_hit{$_} } keys %hit) : ();
 
 # Read a source file's For_testing structure on demand (cached for unchanged siblings).
 my %disk_ft_cache;
@@ -6928,7 +6978,7 @@ if ($rank_links) {
     my @p = keys %{$mod_paths{$m}};
     $mod_defs{$m} = (grep { !$rank_defs{$_} } @p) ? undef : { map { %{$rank_defs{$_}} } @p };
   }
-  $rank_links = 0 unless @libs;
+  $rank_links = 0 unless @libs || %pin_lib;
 }
 if ($rank_links) {
   # M -> {name some library module re-exports M under => {that module => 1}}. A
@@ -7356,6 +7406,10 @@ sub read_owner_names {
         [$code_hit_path{$gc[-1] // $g} // $hit_path{$gc[-1] // $g}]);
     }
     return (1, "it links what a changed path reached as a whole (a stub, a generated module), under no name it would show");
+  }
+  if (%pin_lib && !$reached_past_pins{$o}) {
+    my @c = reach_chain($o, sub { $pin_lib{$_[0]} });
+    return (0, "it links only a library naming a package whose pin moved: " . chain_text(@c));
   }
   my $tok = own_tokens($o);
   if (!defined $tok) {
@@ -8095,7 +8149,7 @@ if (@link_only) {
   my $what = join("; ", map { $_ . (!$mod_defs{$_} ? "" : %{$mod_defs{$_}} ? " (" . join(", ", sort keys %{$mod_defs{$_}}) . ")"
                                     : " (no definition: only comments or blank lines changed)") }
                         sort keys %mod_defs);
-  $what = "no names changed in the library membership edit" unless %mod_defs;
+  $what = %pin_lib ? "or a library naming a package whose pin moved" : "no names changed in the library membership edit" unless %mod_defs;
   my $link_disp = $referenced_only ? "NOT printed (--referenced-only)"
     : $for_prepush && @comment_link_only && !@code_link_only ? "NOT printed (--for-prepush)"
     : $for_prepush && @comment_link_only ? sprintf("%d printed LAST, %d NOT printed (--for-prepush, comment-only)", scalar(@code_link_only), scalar(@comment_link_only))

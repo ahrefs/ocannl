@@ -5,6 +5,7 @@ Perl programs compiled:
   tools/merge-build-check-cache-key.pl
   tools/merge-build-check-linux-scripts.pl
   tools/mutation-run.pl
+  tools/pin-depends.pl
   tools/sweep-streaks.pl
   tools/switch-floors.pl
 Python programs compiled:
