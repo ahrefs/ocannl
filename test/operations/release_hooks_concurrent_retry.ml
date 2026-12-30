@@ -1239,11 +1239,7 @@ let () =
     let on_cuda = String.equal backend "cuda" in
     let on_hip = String.equal backend "hip" in
     let on_cuda_or_hip = on_cuda || on_hip in
-    let capture_on =
-      lazy
-        (Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-        && not (Utils.debug_log_from_routines ()))
-    in
+    let capture_on = lazy (Ir.Cuda_like_config.graph_capture_enabled ()) in
     let gpu_graph_leg =
       Verdict.sub_leg
         (Verdict.leg ~when_:on_cuda_or_hip ~on:backend ())

@@ -321,13 +321,8 @@ let () =
   let cuda = Verdict.leg ~when_:on_cuda ~on:backend_name () in
   let hip = Verdict.leg ~when_:on_hip ~on:backend_name () in
   let gpu = Verdict.leg ~when_:(on_cuda || on_hip) ~on:backend_name () in
-  (* Graph claims need [sequence_segments] to capture: it skips capture under
-     [gpu_graph_capture=false] and while routines log, as [graph_exec_release] gates too. *)
-  let capturing =
-    lazy
-      (Utils.get_global_flag ~default:true ~arg_name:"gpu_graph_capture"
-      && not (Utils.debug_log_from_routines ()))
-  in
+  (* Graph claims need [sequence_segments] to capture, so their legs ask the predicate it asks. *)
+  let capturing = lazy (Ir.Cuda_like_config.graph_capture_enabled ()) in
   let resident =
     lazy
       (Option.value ~default:0 (Context.hardware_limits ctx).Ir.Backend_intf.max_resident_threads)
