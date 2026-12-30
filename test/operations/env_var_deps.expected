@@ -491,6 +491,7 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/ppx/dune                            @runtest-test_extend_dsls_label-ppx
   test/ppx/dune                            @runtest-test_extend_dsls_newtype-ppx
   test/ppx/dune                            @runtest-test_extend_dsls_optional-ppx
+  test/ppx/dune                            @runtest-test_extend_dsls_own_names-ppx
   test/ppx/dune                            @runtest-test_extend_dsls_power-ppx
   test/ppx/dune                            @runtest-test_initializer_heads-ppx
   test/ppx/dune                            @runtest-test_initializer_own_names-ppx

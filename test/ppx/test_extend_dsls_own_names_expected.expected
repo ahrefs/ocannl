@@ -1,0 +1,21 @@
+TDSL, other name: the definition computes its expected values: true
+TDSL, let: the definition computes its expected values: true
+TDSL, let with a tuple pattern: the definition computes its expected values: true
+TDSL, let rec, swapping once: the definition computes its expected values: true
+TDSL, let over the outer name: the definition computes its expected values: true
+TDSL, parameter: the definition computes its expected values: true
+TDSL, branch with its own binding: the definition computes its expected values: true
+TDSL, branch without one: the definition computes its expected values: true
+TDSL, sequence: the definition computes its expected values: true
+TDSL, infix operator: the definition computes its expected values: true
+TDSL, power operator: the definition computes its expected values: true
+TDSL, escaped head: the definition computes its expected values: true
+TDSL, name from an open: the definition computes its expected values: true
+TDSL, let, then an open: the definition computes its expected values: true
+TDSL, the definition's own name: the definition computes its expected values: true
+NTDSL, other name: the definition computes its expected values: true
+NTDSL, let: the definition computes its expected values: true
+NTDSL, parameter: the definition computes its expected values: true
+NTDSL, infix operator: the definition computes its expected values: true
+NTDSL, power operator: the definition computes its expected values: true
+a local add computes what the same function of another name does: true

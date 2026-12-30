@@ -73,6 +73,19 @@ module DSL_modules =
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
                    TDSL.pointpow __exponent1 (TDSL.number ?label:None 2.0))
+        and piped_open =
+          let open! TDSL.O in
+            let __ocannl_body x =
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () -> TDSL.(|>) x (let open! M in relu ?label:None)) in
+            let __ocannl_scheme =
+              Tensor.Scheme.For_ppx.deferred
+                ~name:"%op function at ./test_extend_dsls_power.ml:26"
+                ~arity:1
+                (function | x::[] -> __ocannl_body x | _ -> assert false) in
+            fun x ->
+              Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                (fun () -> __ocannl_body x)
         module O =
           struct
             open
@@ -84,6 +97,7 @@ module DSL_modules =
                     and ext_2 = escaped_power
                     and ext_3 = nested_power
                     and ext_4 = power_of_two
+                    and ext_5 = piped_open
                   end
               end
             include TDSL.O
@@ -97,6 +111,8 @@ module DSL_modules =
               Ocannl_ext_callees.ext_3 x ?label ?node_label ()
             and power_of_two ?label ?node_label () =
               Ocannl_ext_callees.ext_4 () ?label ?node_label ()
+            and piped_open ?label ?node_label x =
+              Ocannl_ext_callees.ext_5 x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -136,6 +152,11 @@ module DSL_modules =
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
                    NTDSL.pointpow __exponent1 (NTDSL.number ?label:None 2.0))
+        and piped_open =
+          let open! NTDSL.O in
+            fun x ->
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () -> NTDSL.(|>) x (let open! M in relu ?label:None))
         module O =
           struct
             open
@@ -147,6 +168,7 @@ module DSL_modules =
                     and ext_2 = escaped_power
                     and ext_3 = nested_power
                     and ext_4 = power_of_two
+                    and ext_5 = piped_open
                   end
               end
             include NTDSL.O
@@ -160,6 +182,8 @@ module DSL_modules =
               Ocannl_ext_callees.ext_3 x ?label ?node_label ()
             and power_of_two ?label ?node_label () =
               Ocannl_ext_callees.ext_4 () ?label ?node_label ()
+            and piped_open ?label ?node_label x =
+              Ocannl_ext_callees.ext_5 x ?label ?node_label ()
           end
       end
   end

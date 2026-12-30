@@ -239,8 +239,13 @@ val qualify_primitive_application :
     source head. Extensions leave constraints on a head or call to [O]. *)
 
 val mark_own_names : expression -> expression
-(** An inline initializer, before translation, with the names that it binds itself marked where they
-    head its result, for {!add_module_qualifier_to_applied_function} to leave as written. *)
+(** An inline initializer, or a definition of [%extend_dsls], before translation, with the names
+    that it binds itself marked where they head its result, for
+    {!add_module_qualifier_to_applied_function} to leave as written. *)
+
+val unmark_own_names : Ast_traverse.map
+(** Removes what {!mark_own_names} left, after translation. An initializer needs no call of it:
+    {!add_module_qualifier_to_applied_function} is its last step. *)
 
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->
