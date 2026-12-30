@@ -49,6 +49,9 @@
 #      `prepush`, its list made, refuses one instead of waiting. A query that
 #      has the lock and has not yet named itself its owner is refused, the
 #      accepted limit; so is a run there. A query is live by its start token.
+#      `list` and `status`, by name and as `last`, say the waiting launch is
+#      queued, and a launch whose launcher went is not, even where the pid is
+#      another process's now.
 #  74. fork TERM is deferred until the parent owns its child pid and the child
 #      resets its handlers; no-mask and inherited-handler controls prove both.
 #  65. a `stop`, or a signal to the launcher alone, while the backends
@@ -1279,6 +1282,29 @@ wait_cancelled() { # MODE
     [ "$(wait_runs)" = "$before" ] && [ "$(life lock-status)" = idle ] && ok=0
   wait_check "$ok" "a TERM ends the wait with nothing launched (exit 143): $mode"
 }
+# What the readers say of the launch in $waiter, whose directory is the one
+# named after its pid, and of a copy of it whose launcher is gone. The control's
+# pid is the waiter's own under another start token, as a recycled one is.
+wait_states() {
+  local dir gone ok
+  dir=$(find "$life_runs" -mindepth 1 -maxdepth 1 -type d -name "2*Z-$waiter")
+  gone=$life_runs/20000101T000000Z-$waiter
+  cp -R "$dir" "$gone" && sed "1s/^$waiter .* /$waiter another-start /" "$dir/launchers" >"$gone/launchers"
+  life_capture list
+  ok=1
+  grep -q "^${dir##*/}  queued  " "$TMP/lifecycle.out" && ok=0
+  report "$ok" 'query wait: list says the waiting launch is queued' "$(cat "$TMP/lifecycle.out")"
+  ok=1
+  grep -q "^${gone##*/}  dead  " "$TMP/lifecycle.out" && ok=0
+  report "$ok" 'query wait: list says a launch whose launcher went is dead' "$(cat "$TMP/lifecycle.out")"
+  life_capture status last
+  life_check 3 '^queued: ' 'status last says the waiting launch is queued'
+  life_capture status "${dir##*/}"
+  life_check 3 '^queued: ' 'status of the waiting launch says it is queued'
+  life_capture status "${gone##*/}"
+  life_check 1 '^launch interrupted' 'status of a launch whose launcher went says it was interrupted'
+  rm -rf "$gone"
+}
 wait_legs() {
   local before began ok owner n want retries
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
@@ -1327,6 +1353,7 @@ EOF
   ok=1
   wait_notice && [ ! -s "$wait_out" ] && [ "$(life paths run last)" = "$before" ] && ok=0
   wait_check "$ok" 'a launch meeting a live query waits, naming it'
+  wait_states
   if command -v git >/dev/null 2>&1; then
     { wait_git init -q && wait_git -c user.name=t -c user.email=t@example.invalid \
       commit -q --allow-empty -m during-the-wait; } >/dev/null 2>&1 ||

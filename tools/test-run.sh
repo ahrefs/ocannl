@@ -260,7 +260,9 @@
 # held) leaves `last` on the run before it: then both refuse to answer for that
 # run (`unpublished:`; status 1, wait 2), which stays readable by name. A named
 # run (`wait RUN`) is waited for alone, as before. `list` lists this
-# worktree's runs only (`--all`: the whole state root's).
+# worktree's runs only (`--all`: the whole state root's), a launch whose
+# directory waits unpublished (for a query's lock) as `queued`, as `status` says
+# (run_state). A launch still behind an outer wrapper has no directory to list.
 # Each queued census line is PID [worktree and state-root provenance] ARGV.
 # Its boundary is exec argv plus cwd: script path, env -C and env assignments
 # are recognized; shell text and process environments are never interpreted.
@@ -1762,6 +1764,11 @@ fi
 [ -r tools/device-probe.sh ] || die "cannot read tools/device-probe.sh"
 # shellcheck source=device-probe.sh
 . tools/device-probe.sh
+# The source a run tested: record_checkout, unmerged_paths and source_line,
+# shared with tools/test-harnesses.sh.
+[ -r tools/checkout-record.sh ] || die "cannot read tools/checkout-record.sh"
+# shellcheck source=checkout-record.sh
+. tools/checkout-record.sh
 # Which backends a batch holds -- the resolution the width and the fleet slot
 # both read (plan_batch).
 [ -r tools/batch-backends.sh ] || die "cannot read tools/batch-backends.sh"
@@ -2703,87 +2710,7 @@ take_lock() {
       ;;
   esac
   # After the wait above, which an edit or a commit may have crossed.
-  record_checkout || { rm -rf "$run_dir"; die "cannot record the source in $run_dir"; }
-}
-
-# The revision a run tests, as a launch-time fact (gh-ocannl-992): `head` holds
-# the checkout's HEAD commit and `dirty` its `git status --porcelain` -- empty
-# for a clean tree, otherwise one line per uncommitted path, untracked ones
-# included. Without them a run directory said what ran and how it ended but not
-# on which source, and a reader had to infer it: from the worktree's HEAD now
-# (which a reset or a later commit moves, and a commit-time guard cannot tell
-# apart), or from a worker's transcript. Written in that order, so `head`'s
-# presence means both are on record; they are optional for every reader, since
-# a run outside a Git checkout, or one git cannot describe, records neither and
-# launches as before. What they cannot say: an edit made after the launch --
-# during a fleet slot's wait, or while dune runs -- is not in them; nor is
-# anything git does not track or would not: an ignored file (a root
-# `ocannl_config`, whose settings a test can pick up through the ancestor
-# search) and the environment (`OCANNL_*`) are configuration, not source, and
-# a report that depends on them states them itself.
-#
-# Recorded only where this script's root IS the checkout's top level: a copy
-# sitting inside some other repository (a harness fixture under a checkout)
-# would otherwise record that repository's HEAD for a tree it does not
-# describe. The repository-selecting environment (GIT_DIR, GIT_WORK_TREE,
-# GIT_INDEX_FILE, ...: git's own --local-env-vars list) is dropped for the
-# same reason -- a launch from inside a git hook inherits them. Untracked files
-# are listed whatever `status.showUntrackedFiles` says: a new test source is
-# exactly the edit a dirty record exists to show. And the status takes no
-# optional lock: git would otherwise rewrite the index to refresh its stat
-# cache, which is a write into the checkout (and a transient index.lock that
-# can fail the caller's own concurrent `git commit`).
-#
-# HEAD is read on both sides of the status, and the pair retaken while it
-# moved: a commit or reset landing in between would otherwise pair the OLD
-# commit with the NEW tree's clean status -- a record certifying a revision
-# that did not run. Three attempts, then neither file (a checkout committing
-# that fast is not one a launch-time fact can describe).
-record_checkout() {
-  (
-    command -v git >/dev/null 2>&1 || exit 0
-    # shellcheck disable=SC2046 # a list of variable names, split on purpose
-    unset $(git rev-parse --local-env-vars 2>/dev/null)
-    [ "$(git rev-parse --is-inside-work-tree --show-prefix 2>/dev/null)" = true ] || exit 0
-    attempt=1
-    while :; do
-      head=$(git rev-parse --verify --quiet HEAD 2>/dev/null) || exit 0
-      case $head in '' | *[!0-9a-f]*) exit 0 ;; esac
-      if ! GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 --untracked-files=normal \
-           >"$run_dir/dirty" 2>/dev/null; then
-        rm -f "$run_dir/dirty"
-        exit 0
-      fi
-      [ "$(git rev-parse --verify --quiet HEAD 2>/dev/null)" = "$head" ] && break
-      [ "$attempt" -lt 3 ] || { rm -f "$run_dir/dirty"; exit 0; }
-      attempt=$((attempt + 1))
-    done
-    printf '%s\n' "$head" >"$run_dir/head"
-  )
-}
-
-# The unmerged paths of the launch-time record above, as its own lines (`UU
-# docs/notes.md`): the seven XY pairs porcelain v1 gives an unmerged entry and
-# no other. A launch that found any is refused in `_resolve`, before anything
-# is built (gh-ocannl-1991, UNMERGED REFUSED, exit 2): mid-merge or mid-rebase
-# HEAD is one side of an operation still in progress, so the `source:` commit
-# of a verdict would name a tree that is not the one that ran -- and `dune
-# build @check` passing says nothing, when the conflict sits in a file no rule
-# compiles (the case that filed this: a Markdown file, a GPU run launched
-# mid-rebase). It reads the record, not the checkout again, so the refusal and
-# the digest's `source:` line state one launch-time fact, and it has the
-# record's scope: no refusal where none was taken (outside Git, a root that is
-# not the checkout's top level). A conflict resolved and staged is no longer
-# unmerged, and that launch runs with its paths counted as uncommitted.
-#
-# OCANNL_TOOL_TEST_UNMERGED=allow runs the batch anyway, for the one drill
-# that needs it: regenerating a golden that is itself the conflict, which
-# tools/promote.sh then promotes and deliberately leaves unstaged. The digest
-# of such a run counts the unmerged paths on its `source:` line, so the
-# verdict cannot be quoted as a commit's.
-unmerged_paths() { # <run dir>
-  [ -s "$1/head" ] && [ -s "$1/dirty" ] || return 0
-  sed -n -E '/^(DD|AU|UD|UA|DU|AA|UU) /p' "$1/dirty"
+  record_checkout "$run_dir" || { rm -rf "$run_dir"; die "cannot record the source in $run_dir"; }
 }
 
 # Dune's own promotion list, recorded at the run's end (gh-ocannl-1087): the
@@ -3997,8 +3924,8 @@ for my $p (sort { $a <=> $b } keys %args) {
 # pending_out empty, when the table cannot be read -- said once on stderr, and
 # then nothing is in flight: the reader degrades to the answer it gave before.
 pending_warned=
-pending_launches() { # [the run `last` names, published whether or not it has started]
-  pending_out=$(perl -e "$proc_table_perl" pending "$PWD" "$(id -u)" "$RUNS" "${1:-}" 2>/dev/null) && return 0
+pending_launches() { # [the run `last` names, published whether or not it has started] [worktree, this one by default]
+  pending_out=$(perl -e "$proc_table_perl" pending "${2:-$PWD}" "$(id -u)" "$RUNS" "${1:-}" 2>/dev/null) && return 0
   pending_out=
   [ -n "$pending_warned" ] ||
     echo "test-run: cannot read the process table here; a launch of this worktree still queued would not be seen" >&2
@@ -4063,6 +3990,47 @@ status_over() { # <run dir, empty for none>; 0 iff no run of it is still in flig
 }
 pending_report() { # the first launch in flight, for a reader's message
   printf '%s' "${pending_out%%$'\n'*}"
+}
+
+# The state of one run directory, for `status` and `list` alike, in `state`:
+#   exit         it has a verdict
+#   running      its supervisor is alive
+#   launching    it holds its worktree's lock with no supervisor on record yet:
+#                the milliseconds around a launcher's publication, before its
+#                supervisor's first write
+#   queued       its launcher waits, for a query's lock say, and has not
+#                published it (launch_queued)
+#   interrupted  its launcher went before any supervisor started
+#   dead         its supervisor went without a verdict
+# Ordered by LIVENESS, never by pid-file presence: a supervisor killed after
+# recording itself must read as dead, not as running forever.
+run_state() { # <run dir>
+  run_state_recorded "$1" && return 0
+  if [ ! -f "$1/pid" ] && launch_queued "$1"; then state=queued; return 0; fi
+  # Asked again: a launch not in flight any more may have published meanwhile.
+  run_state_recorded "$1" && return 0
+  if [ -f "$1/pid" ]; then state=dead; else state=interrupted; fi
+}
+run_state_recorded() { # <run dir>; 1 when neither a verdict nor a live owner is on record
+  if [ -f "$1/exit" ]; then state=exit
+  elif sup_alive "$1"; then state=running
+  elif [ -f "$1/exit" ]; then state=exit # published between the checks above
+  elif [ ! -f "$1/pid" ] && lock_still_owned "$1"; then state=launching
+  else return 1
+  fi
+}
+# Whether the launcher that made this directory is a launch in flight, on the
+# evidence `status last` answers `queued:` by (pending_launches), asked of the
+# worktree the directory names. The launcher is the first line of its
+# `launchers`, and is matched by start token too: a recycled pid is another
+# launch, with a directory of its own.
+launch_queued() { # <run dir>
+  local pid token pending_out=
+  read -r pid token 2>/dev/null <"$1/launchers" || return 1
+  [ "$(ps_token "$pid")" = "${token% *}" ] || return 1
+  pending_launches "" "$(cat "$1/wt" 2>/dev/null)" || return 1
+  case $'\n'$pending_out in *$'\n'"$pid ["*) return 0 ;; esac
+  return 1
 }
 
 # "Is anything in this process group still RUNNING?" -- the group-scale twin of
@@ -4566,7 +4534,12 @@ digest() {
       elif [ -s "$dir/marker-refused" ]; then
         verdict="MARKER REFUSED (a backend marker env_var_deps refuses; nothing ran)"
       elif [ -s "$dir/backend-refused" ]; then
-        verdict="BACKEND REFUSED (the batch does not hold the backend --expect-backend names; nothing ran)"
+        # Unread backends are no evidence of what the batch holds: say why they are.
+        if [ -s "$dir/backend-unread" ]; then
+          verdict="BACKEND REFUSED (the batch's backends are unread: $(sed -n 1p "$dir/backend-unread"); nothing ran)"
+        else
+          verdict="BACKEND REFUSED (the batch does not hold the backend --expect-backend names; nothing ran)"
+        fi
       else
         verdict=FAIL
       fi ;;
@@ -4642,25 +4615,7 @@ digest() {
   # The source the run tested, from the launch-time record (record_checkout),
   # so a digest quoted as evidence carries its revision. Nothing is printed
   # for a run that recorded none (outside Git, or launched before the record).
-  if [ -s "$dir/head" ]; then
-    local src_head src_n src_unmerged
-    src_head=$(sed -n 1p "$dir/head")
-    if [ ! -f "$dir/dirty" ]; then
-      echo "source:  $src_head (uncommitted state not recorded)"
-    elif [ ! -s "$dir/dirty" ]; then
-      echo "source:  $src_head (clean)"
-    else
-      src_n=$(grep -c '' "$dir/dirty")
-      # An unmerged path is said so: this tree is no commit's (unmerged_paths).
-      src_unmerged=$(unmerged_paths "$dir" | grep -c '')
-      [ "$src_unmerged" != 0 ] && src_unmerged=", $src_unmerged of them unmerged" || src_unmerged=
-      if [ "$src_n" = 1 ]; then
-        echo "source:  $src_head + 1 uncommitted path${src_unmerged:+, unmerged}"
-      else
-        echo "source:  $src_head + $src_n uncommitted paths$src_unmerged"
-      fi
-    fi
-  fi
+  source_line "$dir"
   [ ! -s "$dir/unmerged-refused" ] || sed 's/^/unmerged refused: /' "$dir/unmerged-refused"
   if [ -s "$dir/disabled-aliases" ]; then
     printf 'disabled aliases skipped: %s\n' "$(wc -l <"$dir/disabled-aliases" | tr -d ' ')"
@@ -5368,6 +5323,8 @@ case $sub in
     plan_backend_check
     if [ -n "$backend_refusal" ] && [ "$mode" != plan ]; then
       # Before the slot, the probe and dune: nothing ran, and the digest says why.
+      [ -z "$batch_unknown" ] || printf '%s\n' "$batch_unknown" >"$run_dir/backend-unread" ||
+        { echo "test-run: cannot record the backend refusal in $run_dir"; exit 126; }
       { printf '%s\n' "$backend_refusal" >"$run_dir/backend-refused.tmp" &&
           mv -f "$run_dir/backend-refused.tmp" "$run_dir/backend-refused"; } ||
         { echo "test-run: cannot record the backend refusal in $run_dir"; exit 126; }
@@ -6052,36 +6009,33 @@ case $sub in
     fi
     [ -f "$run_dir/runs" ] && [ -n "$(cat "$run_dir/runs" 2>/dev/null)" ] ||
       die "run has no state root (not a managed run): $run_dir"
-    # One-shot and honest -- no sleeping in `status`. Ordered by LIVENESS,
-    # never by pid-file presence: a supervisor killed after recording itself
-    # must read as dead, not as running forever. The explicit `exit 0` on the
-    # finished paths is the header contract: `status` reports PUBLICATION,
+    # One-shot and honest -- no sleeping in `status`. The explicit `exit 0` on
+    # the finished path is the header contract: `status` reports PUBLICATION,
     # not the run's verdict, so it must not inherit whatever `digest`'s last
-    # command happened to return.
-    if [ -f "$run_dir/exit" ]; then
-      digest "$run_dir"
-      exit 0
-    elif sup_alive "$run_dir"; then
-      prepush_scan_alert "$run_dir"
-      echo "running: dune $(cat "$run_dir/cmd")  (log: $run_dir/log)"
-      exit 3
-    elif [ -f "$run_dir/exit" ]; then
-      digest "$run_dir" # published between the checks above
-      exit 0
-    elif [ ! -f "$run_dir/pid" ] && lock_still_owned "$run_dir"; then
-      # Published, but no supervisor on record, and the run holds its
-      # worktree lock: the milliseconds between a launcher's publication and
-      # its supervisor's first write. In flight -- the launcher is alive and
-      # holding the lock -- so the running code, not the dead one.
-      echo "launch in progress (supervisor not yet recorded): $run_dir"
-      exit 3
-    elif [ ! -f "$run_dir/pid" ]; then
-      echo "launch interrupted before its supervisor started: $run_dir"
-      exit 1
-    else
-      echo "run died without recording a verdict (killed externally?): $run_dir"
-      exit 1
-    fi
+    # command happened to return. Every state still in flight is 3.
+    run_state "$run_dir"
+    case $state in
+      exit)
+        digest "$run_dir"
+        exit 0
+        ;;
+      running)
+        prepush_scan_alert "$run_dir"
+        echo "running: dune $(cat "$run_dir/cmd")  (log: $run_dir/log)"
+        exit 3
+        ;;
+      launching)
+        echo "launch in progress (supervisor not yet recorded): $run_dir"
+        exit 3
+        ;;
+      queued)
+        echo "queued: this launch has not published its run yet: $run_dir"
+        exit 3
+        ;;
+      interrupted) echo "launch interrupted before its supervisor started: $run_dir" ;;
+      dead) echo "run died without recording a verdict (killed externally?): $run_dir" ;;
+    esac
+    exit 1
     ;;
   wait)
     ref=last budget=
@@ -6394,10 +6348,12 @@ case $sub in
       d=${d%/}
       [ -n "$list_all" ] || [ "$(cat "$d/wt" 2>/dev/null)" = "$PWD" ] || continue
       found=1
-      if [ -f "$d/exit" ]; then state="exit $(cat "$d/exit")"
-      elif sup_alive "$d"; then state=running
-      else state=dead
-      fi
+      run_state "$d"
+      case $state in
+        exit) state="exit $(cat "$d/exit")" ;;
+        launching) state=running ;;
+        interrupted) state=dead ;;
+      esac
       printf '%s  %-8s  dune %s\n' "$(basename "$d")" "$state" "$(cat "$d/cmd" 2>/dev/null)"
     done
     if [ "$found" != 1 ]; then

@@ -2325,6 +2325,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   attempt it lands: a launch's traps set `cancelled` before `take_lock` (`repeat`'s too),
   and every attempt's answer is read after it. `head`/`dirty` are read once the lock is held. The wait is outside
   `--cap`, but inside `elapsed` and inside any slot or shell-tool limit around the launch.
+  Until it publishes, the waiting launch is `queued` to `list` and `status` alike: both ask
+  `run_state`, on the evidence of `status last` (gh-ocannl-3189).
   Lifecycle leg 131 pins these. The lock is this script's: a `dune` run by hand, or a
   harness building in the checkout, is excluded by dune's own `_build` lock alone.
   A run with an `exit` verdict can still have inherited lock holders; its refusal
@@ -2425,7 +2427,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   runs with `GIT_OPTIONAL_LOCKS=0`, so the launch never rewrites the index. HEAD is read on both
   sides of the status and the pair retaken while it moves, so a commit landing in between cannot
   pair the old commit with the new tree's clean status. An edit made after the launch — during a
-  fleet slot's wait, or while dune runs — is in neither. Legs 59–63 of `tools/test-test-run.sh` pin
+  fleet slot's wait, or while dune runs — is in neither. The functions are
+  `tools/checkout-record.sh`'s, which `tools/test-harnesses.sh` sources too: it keeps no run
+  directory, so it prints the same `source:` line before its first member and after its last
+  (gh-ocannl-3189), except under the merge build, whose output ship-pr compares literally with
+  a build of another commit. Legs 59–63 of `tools/test-test-run.sh` pin
   clean, dirty, an inherited `GIT_DIR`, the absent cases and that mid-record commit.
 - **A checkout with unmerged paths is refused: `UNMERGED REFUSED`, exit 2, nothing ran**
   (gh-ocannl-1991). Mid-merge or mid-rebase, HEAD is one side of an operation still in progress, so
@@ -7824,7 +7830,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   and the digest, and `plan` prints it too. `--expect-backend B` (repeatable, before the dune
   arguments) makes `run` resolve the batch on any box. A batch with unread backends (`exec`) or
   a nonempty set missing any expected backend is refused before the slot, the probe and dune
-  with verdict `BACKEND REFUSED`, exit 2, and the reason in the digest. A satisfied expectation,
+  with verdict `BACKEND REFUSED`, exit 2, and the reason in the digest; for unread backends the
+  verdict line gives the cause itself, such as another dune holding the build lock
+  (gh-ocannl-3189). A satisfied expectation,
   cc included, silences the warning. A resolved backend-free batch (scans, `@check`) with no
   skipped aliases runs and keeps dune's verdict. If pinned, it prints a one-line note that the pin
   is vacuous in the announcements, the log, the digest and `plan` (gh-ocannl-2309). If the runner

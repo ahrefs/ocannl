@@ -112,7 +112,9 @@
 #      BATCH_CONFIG_DIRS.
 # 130. only a located compiler error building the backend readers ends a
 #      run before the slot. A lock or signal still requires a GPU token.
-#      Neither a plan nor a repeat takes a slot, so both continue.
+#      Neither a plan nor a repeat takes a slot, so both continue. With
+#      --expect-backend a held build lock is the verdict's own cause, where a
+#      reader that failed otherwise says it did not build.
 # 128. the constructor probe's OCAMLPARAM reaches the batch's build and the
 #      reachability tool only; the backend readers and device probe build
 #      with it unset, and a helper the probe's edit breaks is rebuilt once
@@ -1611,7 +1613,9 @@ harness_leg_run '76: the device probe #device' leg_76
 leg_130() {
   local failure label="backend reader build" readers="build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe"
   local OCANNL_TOOL_READ_CONFIG= OCANNL_TOOL_SLOT_KIND= FLEET_SLOT_HELD="fakebox 4 4 cpu"
-  export OCANNL_TOOL_READ_CONFIG OCANNL_TOOL_SLOT_KIND FLEET_SLOT_HELD
+  # The caller's would move the build directory named below, and retry the build.
+  local DUNE_BUILD_DIR= OCAMLPARAM=
+  export OCANNL_TOOL_READ_CONFIG OCANNL_TOOL_SLOT_KIND FLEET_SLOT_HELD DUNE_BUILD_DIR OCAMLPARAM
   for failure in compile lock config signal; do
     REPEAT_TEST_READER_FAILURE=$failure slot_probe "reader-$failure" hold cc cc run build @cheap
     if [ "$failure" = compile ]; then
@@ -1628,6 +1632,30 @@ leg_130() {
       report 1 "$label: $failure still needs a GPU token" "exit $argv_rc; slot: $slot_calls; digest: $argv_out"
     fi
   done
+  local lock want fails held="another dune holds the lock of "
+  for lock in lock forwarded relocated config; do
+    fails=$lock DUNE_BUILD_DIR=
+    [ "$lock" != relocated ] || fails=lock DUNE_BUILD_DIR=elsewhere
+    REPEAT_TEST_READER_FAILURE=$fails slot_probe "reader-expect-$lock" hold cc cc run --expect-backend cc build @cheap
+    case $lock in
+      config) want="verdict: BACKEND REFUSED (the batch's backends are unread: the backend readers did not build " ;;
+      *) want="verdict: BACKEND REFUSED (the batch's backends are unread: $held$(cd "$repeat_root" && pwd -P)/${DUNE_BUILD_DIR:-_build}; " ;;
+    esac
+    if [ "$argv_rc" = 2 ] && [ -z "$slot_calls" ] && [ "$argv_calls" = "$readers" ] && grep -qF -- "$want" <<<"$argv_out" &&
+       { [ "$lock" != config ] || ! grep -qF -- "$held" <<<"$argv_out"; }; then
+      report 0 "$label: --expect-backend names the cause in its verdict ($lock)"
+    else
+      report 1 "$label: --expect-backend names the cause in its verdict ($lock)" "exit $argv_rc; slot: $slot_calls; dune: $argv_calls; digest: $argv_out"
+    fi
+  done
+  DUNE_BUILD_DIR=
+  # The wordings are one set, which the harnesses of the other two tools hold
+  # against a real dune.
+  want=$(grep -hoE "grep -qE 'Another Dune instance[^']*'" "$subject_root/tools/batch-backends.sh" \
+    "$HERE/typecheck-scan-cases.sh" "$HERE/comment-only-check.sh")
+  if [ "$(grep -c '' <<<"$want")" = 3 ] && [ "$(sort -u <<<"$want" | grep -c '')" = 1 ]; then
+    report 0 "$label: the lock's wordings are those the other tools match"
+  else report 1 "$label: the lock's wordings are those the other tools match" "$want"; fi
   REPEAT_TEST_READER_FAILURE=compile slot_probe reader-plan hold cc cc plan build @cheap
   if [ "$argv_rc" = 0 ] && [ -z "$slot_calls" ] &&
      grep -q 'backends: any backend .*backend readers did not build' <<<"$argv_out"; then

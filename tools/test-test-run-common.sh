@@ -1026,7 +1026,11 @@ if [[ " $* " == *' ./test/config/ocannl_slot_kind.exe '* ]]; then
       printf '3 | let x = y\n            ^\n\033[31mError\033[0m: Unbound value y\n' >&2
       [ "$REPEAT_TEST_READER_FAILURE" != signal ] || kill -TERM "$$"
       exit 1 ;;
-    lock) echo 'Error: Another instance of dune has locked the build directory.' >&2; exit 1 ;;
+    # Dune's own words, of 3.24 and of 3.25.
+    lock) echo 'Error: Another Dune instance is currently running. Aborting...' >&2; exit 1 ;;
+    forwarded)
+      printf 'Error: Server returned error: \nBuild requests require a watch-mode server. (error kind: Invalid_request)\n' >&2
+      exit 1 ;;
     config) printf 'File "dune", line 3:\nError: Unknown field\n' >&2; exit 1 ;;
   esac
 fi

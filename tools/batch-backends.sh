@@ -150,11 +150,19 @@ batch_helper_build() { # <out> <dune> build <target>...; dune's output to <out>
   OCAMLPARAM=_,warn-error=-a "$@" </dev/null >"$out" 2>&1
 }
 
-batch_build_readers() { # <dune> <log>
+# Whether the dune output in FILE is its refusal to start beside another dune
+# holding the build directory's lock, in the wordings
+# tools/typecheck-scan-cases.sh explains.
+batch_dune_lock_held() { # FILE
+  grep -qE 'Another Dune instance is currently running|instance has locked the (_build|build) directory|Build requests require a watch-mode server' "$1"
+}
+
+batch_build_readers() { # <dune> <log>; dune's status, 75 when another dune holds the lock
   local dune=$1 out=$2.readers rc=0
   batch_helper_build "$out" "$dune" build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe \
     || rc=$?
   [ "$rc" = 0 ] || cat "$out" >>"$2"
+  [ "$rc" = 0 ] || ! batch_dune_lock_held "$out" || rc=75
   if [ "$rc" = 1 ] && [ -n "$batch_reader_failure" ]; then
     mv "$out" "$batch_reader_failure"
   else
@@ -188,18 +196,23 @@ batch_resolve() { # <dune> <log> dune-argv...
     fi
   done
   if [ -z "$batch_unknown" ]; then
+    # Where dune puts the readers: DUNE_BUILD_DIR moves the build tree (as
+    # tools/ci-compiler-test.sh does), and a copy left under _build/default
+    # would be missing -- or stale (Codex review round 4 on PR #803).
+    local build_dir=${DUNE_BUILD_DIR:-_build}
+    local built=0
+    case $build_dir in /*) ;; *) build_dir=$PWD/$build_dir ;; esac
     if [ -n "${OCANNL_TOOL_READ_CONFIG:-}" ] && [ -n "${OCANNL_TOOL_SLOT_KIND:-}" ]; then
       reader=$OCANNL_TOOL_READ_CONFIG reach=$OCANNL_TOOL_SLOT_KIND
-    elif batch_build_readers "$dune" "$log"; then
-      # Where dune just put them: DUNE_BUILD_DIR moves the build tree (as
-      # tools/ci-compiler-test.sh does), and a copy left under _build/default
-      # would be missing -- or stale (Codex review round 4 on PR #803).
-      local build_dir=${DUNE_BUILD_DIR:-_build}
-      case $build_dir in /*) ;; *) build_dir=$PWD/$build_dir ;; esac
+    else
       reader=$build_dir/default/test/config/ocannl_read_config.exe
       reach=$build_dir/default/test/config/ocannl_slot_kind.exe
-    else
-      batch_unknown="the backend readers did not build (the run's log has dune's output)"
+      batch_build_readers "$dune" "$log" || built=$?
+      case $built in
+        0) ;;
+        75) batch_unknown="another dune holds the lock of $build_dir; run this again once it is done" ;;
+        *) batch_unknown="the backend readers did not build (the run's log has dune's output)" ;;
+      esac
     fi
   fi
   if [ -z "$batch_unknown" ]; then
