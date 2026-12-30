@@ -20,49 +20,45 @@ let sexp_of_timing_identity_key { device_signature; toolchain_signature } =
   Printed.sexp_of_t
     { device_signature; toolchain_signature = Option.map toolchain_signature ~f:text }
 
-let hip_device_workgroup_residency (q : hip_device_residency_query) : mp_residency_limits option =
+let hip_device_workgroup_residency (q : Hip_limits.device_summary) : mp_residency_limits option =
   if
-    q.hip_multiprocessor_count <= 0
-    || q.hip_max_threads_per_multiprocessor <= 0
-    || q.hip_shared_mem_per_multiprocessor <= 0
+    q.multiprocessor_count <= 0
+    || q.max_threads_per_multiprocessor <= 0
+    || q.shared_mem_per_multiprocessor <= 0
   then None
-  else if
-    (String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx11"
-    || String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx12")
-    && q.hip_warp_size = 32
-  then
+  else if Hip_limits.is_rdna_wave32 q then
     (* RDNA3/4 wave32: HIP reports WGPs in [multiprocessor_count] and
        [max_threads_per_multiprocessor], with 128 KiB LDS and 32 workgroups per WGP, while
        [shared_mem_per_multiprocessor] reports only the 64 KiB per-CU slice. *)
     Some
       {
-        mp_count = q.hip_multiprocessor_count;
-        mp_max_threads = q.hip_max_threads_per_multiprocessor;
+        mp_count = q.multiprocessor_count;
+        mp_max_threads = q.max_threads_per_multiprocessor;
         mp_max_blocks = Some 32;
         mp_warp_size = Some 32;
         mp_workgroup_memory_bytes = 131072;
         mp_workgroup_memory_reserve_bytes = 0;
-        mp_integrated = q.hip_integrated;
+        mp_integrated = q.integrated;
       }
-  else if String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx9" && q.hip_warp_size = 64 then
+  else if String.is_prefix q.gcn_arch_name ~prefix:"gfx9" && q.warp_size = 64 then
     (* CDNA / GCN wave64: HIP reports CUs consistently across count, resident threads and
        [shared_mem_per_multiprocessor]. *)
     Some
       {
-        mp_count = q.hip_multiprocessor_count;
-        mp_max_threads = q.hip_max_threads_per_multiprocessor;
+        mp_count = q.multiprocessor_count;
+        mp_max_threads = q.max_threads_per_multiprocessor;
         mp_max_blocks = None;
         mp_warp_size = Some 64;
-        mp_workgroup_memory_bytes = q.hip_shared_mem_per_multiprocessor;
+        mp_workgroup_memory_bytes = q.shared_mem_per_multiprocessor;
         mp_workgroup_memory_reserve_bytes = 0;
-        mp_integrated = q.hip_integrated;
+        mp_integrated = q.integrated;
       }
   else
     (* Unverified or unknown LDS accounting unit (including RDNA1/2 [gfx10*], whose WGP vs CU
        attribute reporting is unmeasured here): fail closed to [None] rather than assuming CU. *)
     None
 
-let hip_workgroup_residency_of_devices (devices : hip_device_residency_query list) :
+let hip_workgroup_residency_of_devices (devices : Hip_limits.device_summary list) :
     mp_residency_limits list =
   List.filter_map devices ~f:hip_device_workgroup_residency
   |> List.dedup_and_sort ~compare:compare_mp_residency_limits
@@ -71,8 +67,8 @@ let device_wavefronts_of_warp_sizes (warp_sizes : int list) : int option list =
   List.map warp_sizes ~f:(fun w -> if w > 0 then Some w else None)
   |> List.dedup_and_sort ~compare:(Option.compare Int.compare)
 
-let hip_device_wavefronts_of_devices (devices : hip_device_residency_query list) : int option list =
-  device_wavefronts_of_warp_sizes (List.map devices ~f:(fun q -> q.hip_warp_size))
+let hip_device_wavefronts_of_devices (devices : Hip_limits.device_summary list) : int option list =
+  device_wavefronts_of_warp_sizes (List.map devices ~f:(fun q -> q.Hip_limits.warp_size))
 
 let resident_blocks_per_mp ?simdgroup_width ~workgroup_bytes ~wg_threads (r : mp_residency_limits) :
     int option =

@@ -657,36 +657,36 @@ let () =
      or unknown units (gfx1030, gfx803, mismatched warp size) return None. *)
   let hip_gfx1102 =
     {
-      BI.hip_gcn_arch_name = "gfx1102";
-      hip_warp_size = 32;
-      hip_multiprocessor_count = 16;
-      hip_max_threads_per_multiprocessor = 2048;
-      hip_shared_mem_per_multiprocessor = 65536;
-      hip_integrated = false;
+      Ir.Hip_limits.gcn_arch_name = "gfx1102";
+      warp_size = 32;
+      multiprocessor_count = 16;
+      max_threads_per_multiprocessor = 2048;
+      shared_mem_per_multiprocessor = 65536;
+      integrated = false;
     }
   in
   let hip_gfx90a =
     {
-      BI.hip_gcn_arch_name = "gfx90a";
-      hip_warp_size = 64;
-      hip_multiprocessor_count = 104;
-      hip_max_threads_per_multiprocessor = 2048;
-      hip_shared_mem_per_multiprocessor = 65536;
-      hip_integrated = false;
+      Ir.Hip_limits.gcn_arch_name = "gfx90a";
+      warp_size = 64;
+      multiprocessor_count = 104;
+      max_threads_per_multiprocessor = 2048;
+      shared_mem_per_multiprocessor = 65536;
+      integrated = false;
     }
   in
   let hip_gfx1030 =
     {
-      BI.hip_gcn_arch_name = "gfx1030";
-      hip_warp_size = 32;
-      hip_multiprocessor_count = 36;
-      hip_max_threads_per_multiprocessor = 2048;
-      hip_shared_mem_per_multiprocessor = 65536;
-      hip_integrated = false;
+      Ir.Hip_limits.gcn_arch_name = "gfx1030";
+      warp_size = 32;
+      multiprocessor_count = 36;
+      max_threads_per_multiprocessor = 2048;
+      shared_mem_per_multiprocessor = 65536;
+      integrated = false;
     }
   in
-  let hip_unknown = { hip_gfx90a with hip_gcn_arch_name = "gfx803" } in
-  let hip_wrong_wave = { hip_gfx1102 with hip_warp_size = 64 } in
+  let hip_unknown = { hip_gfx90a with gcn_arch_name = "gfx803" } in
+  let hip_wrong_wave = { hip_gfx1102 with warp_size = 64 } in
   p "residency: HIP gfx1102 wave32 classifies as 128 KiB WGP with 32-block cap"
     (match BI.hip_device_workgroup_residency hip_gfx1102 with
     | Some m -> BI.compare_mp_residency_limits m tuf_mp = 0
@@ -739,7 +739,7 @@ let () =
   (* Per-device wave64 rounding on CDNA even when backend simdgroup_width is 32. *)
   let cdna_limits = hip_limits_of [ hip_gfx90a ] in
   let hip_missing_wave_cdna_limits =
-    hip_limits_of [ { hip_gfx1030 with hip_warp_size = 0 }; hip_gfx90a ]
+    hip_limits_of [ { hip_gfx1030 with warp_size = 0 }; hip_gfx90a ]
   in
   let hip_unclassified_wave64_limits = hip_limits_of [ hip_unknown ] in
   let cdna_without_mp_warp =
@@ -939,14 +939,12 @@ let () =
       List.equal Bool.equal (twins ~limits:rog_limits opt_b256 tile) [ false ]);
   p_all "residency: tuf b256 prunes all narrow siblings including the 1/3 gains" hip_narrow
     ~f:(fun tile -> List.equal Bool.equal (twins ~limits:tuf_limits opt_b256 tile) [ false ]);
-  let integrated = { hip_gfx1102 with hip_integrated = true } in
+  let integrated = { hip_gfx1102 with integrated = true } in
   let unified_limits = hip_limits_of [ integrated ] in
   p_all "residency: integrated HIP b256 retains all narrow siblings" hip_narrow ~f:(fun tile ->
       List.equal Bool.equal (twins ~limits:unified_limits opt_b256 tile) [ false; true ]);
   p "residency: a mixed host cannot borrow saturation from a discrete device"
-    (let mixed =
-       hip_limits_of [ hip_gfx1102; { integrated with hip_multiprocessor_count = 100 } ]
-     in
+    (let mixed = hip_limits_of [ hip_gfx1102; { integrated with multiprocessor_count = 100 } ] in
      List.equal Bool.equal (twins ~limits:mixed opt_b8 (32, 64)) [ false ]
      && List.equal Bool.equal (twins ~limits:mixed opt_b256 (32, 64)) [ false; true ]);
   p "residency: tuf b256 keeps both wide twins and the forced exact fit"

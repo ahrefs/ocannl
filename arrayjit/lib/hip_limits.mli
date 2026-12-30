@@ -3,11 +3,23 @@
     present in the hardware fleet) can be pinned without the [hipjit] toolkit or hardware
     ([test/operations/hip_ranking_rates], gh-ocannl-2532). *)
 
-type device_summary = { integrated : bool; gcn_arch_name : string; warp_size : int }
+type device_summary = {
+  integrated : bool;
+  gcn_arch_name : string;
+  warp_size : int;
+  multiprocessor_count : int;
+  max_threads_per_multiprocessor : int;
+  shared_mem_per_multiprocessor : int;
+}
 [@@deriving sexp_of, equal]
+(** The attributes of one HIP device that its class is decided from, as the driver reports them. The
+    last three size its workgroup residency ({!Device_description.hip_device_workgroup_residency})
+    and no ranking rate reads them. *)
 
 val is_rdna_wave32 : device_summary -> bool
-(** Whether a single HIP device is an RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 part. *)
+(** Whether a single HIP device is an RDNA3/RDNA3.5+ (gfx11/gfx12) wave32 part. Tile-MMA
+    eligibility, the ranking rates and {!Device_description.hip_device_workgroup_residency} all ask
+    this function, so that an architecture is added to all of them at once (gh-ocannl-3190). *)
 
 val all_rdna_wave32 : device_summary array -> bool
 (** Whether a device set is non-empty and {!is_rdna_wave32} throughout. *)

@@ -1,9 +1,16 @@
 open Base
 
-type device_summary = { integrated : bool; gcn_arch_name : string; warp_size : int }
+type device_summary = {
+  integrated : bool;
+  gcn_arch_name : string;
+  warp_size : int;
+  multiprocessor_count : int;
+  max_threads_per_multiprocessor : int;
+  shared_mem_per_multiprocessor : int;
+}
 [@@deriving sexp_of, equal]
 
-let is_rdna_wave32 { gcn_arch_name; warp_size; integrated = _ } =
+let is_rdna_wave32 { gcn_arch_name; warp_size; _ } =
   (String.is_prefix gcn_arch_name ~prefix:"gfx11" || String.is_prefix gcn_arch_name ~prefix:"gfx12")
   && warp_size = 32
 

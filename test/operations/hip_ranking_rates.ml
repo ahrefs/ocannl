@@ -13,11 +13,22 @@ open Base
 open Verdict.Claims
 module HL = Ir.Hip_limits
 
-let unified_rdna3 = { HL.integrated = true; gcn_arch_name = "gfx1151"; warp_size = 32 }
-let discrete_rdna3 = { HL.integrated = false; gcn_arch_name = "gfx1102"; warp_size = 32 }
-let discrete_gfx12 = { HL.integrated = false; gcn_arch_name = "gfx1200"; warp_size = 32 }
-let rdna3_wave64 = { HL.integrated = false; gcn_arch_name = "gfx1102"; warp_size = 64 }
-let cdna_wave64 = { HL.integrated = false; gcn_arch_name = "gfx90a"; warp_size = 64 }
+(* The residency sizes stay 0: [HL.ranking_rates] reads none of them. *)
+let summary ~integrated ~gcn_arch_name ~warp_size =
+  {
+    HL.integrated;
+    gcn_arch_name;
+    warp_size;
+    multiprocessor_count = 0;
+    max_threads_per_multiprocessor = 0;
+    shared_mem_per_multiprocessor = 0;
+  }
+
+let unified_rdna3 = summary ~integrated:true ~gcn_arch_name:"gfx1151" ~warp_size:32
+let discrete_rdna3 = summary ~integrated:false ~gcn_arch_name:"gfx1102" ~warp_size:32
+let discrete_gfx12 = summary ~integrated:false ~gcn_arch_name:"gfx1200" ~warp_size:32
+let rdna3_wave64 = summary ~integrated:false ~gcn_arch_name:"gfx1102" ~warp_size:64
+let cdna_wave64 = summary ~integrated:false ~gcn_arch_name:"gfx90a" ~warp_size:64
 
 let expected_unified_rdna3 =
   {
@@ -115,11 +126,8 @@ let device_summary_of_fields fields =
   | Some integrated_s, Some gcn_arch_s, Some warp_s -> (
       try
         Some
-          {
-            HL.integrated = Bool.t_of_sexp integrated_s;
-            gcn_arch_name = String.t_of_sexp gcn_arch_s;
-            warp_size = Int.t_of_sexp warp_s;
-          }
+          (summary ~integrated:(Bool.t_of_sexp integrated_s)
+             ~gcn_arch_name:(String.t_of_sexp gcn_arch_s) ~warp_size:(Int.t_of_sexp warp_s))
       with _ -> None)
   | _ -> None
 
