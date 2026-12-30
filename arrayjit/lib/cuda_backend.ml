@@ -67,15 +67,16 @@ let set_ctx ctx = Cu.Context.set_current ctx
 module Driver = struct
   include Cu
 
+  let out_of_memory_status = "CUDA_ERROR_OUT_OF_MEMORY"
+
   let error_of_exn = function
     | Cuda_error { status; message } ->
-        let status = sexp_of_result status in
+        let status = Sexp.to_string_hum (sexp_of_result status) in
         Some
           {
-            Cuda_like_driver.status = Sexp.to_string_hum status;
+            Cuda_like_driver.status;
             message;
-            out_of_memory =
-              (match status with Sexp.Atom "CUDA_ERROR_OUT_OF_MEMORY" -> true | _ -> false);
+            out_of_memory = String.equal status out_of_memory_status;
           }
     | _ -> None
 end
@@ -86,6 +87,7 @@ module Driver_backend = struct
 
   let set_current dev = set_ctx dev.primary_context
   let display_name = Cuda_like_config.Cuda.name
+  let error_prefix = Cuda_like_config.Cuda.error_prefix
   let graph_execs dev = dev.graph_execs
 end
 
@@ -1121,70 +1123,28 @@ end = struct
      back-off gives up: its text is what the sweep's serial-rerun table keys on ([tools/sweep.sh]
      [ENVIRONMENT_REFUSALS]), and [classify_failure] already contains it in a search as a
      [No_device_writes] decline. *)
-  let launch_memory_backoff_seconds = [ 0.5; 1.; 2.; 4.; 8. ]
-  let launch_memory_retries = Atomic.make 0
-  let launch_memory_refusals = Atomic.make 0
+  module Launch =
+    Cuda_like_launch.Make (Driver_backend) (Slab)
+      (struct
+        let issue = "gh-ocannl-1773"
+        let sleep = Unix.sleepf
+      end)
 
-  let is_out_of_memory = function
-    | Cu.Cuda_error { status; _ } -> (
-        match Cu.sexp_of_result status with
-        | Sexp.Atom "CUDA_ERROR_OUT_OF_MEMORY" -> true
-        | _ -> false)
-    | Resource_fault_injection.Simulated_launch_oom _ -> true
-    | _ -> false
+  (* The depot is the kernel's [CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES], read at link
+     ({!check_linked_kernel}). *)
+  let depot_demand ~(device : device) depot =
+    Cuda_like_launch.Sized
+      (lazy
+        (let resident = device.dev.resident_threads in
+         let depot = Lazy.force depot in
+         let bytes = depot * resident in
+         ( bytes,
+           Printf.sprintf
+             "its local memory reservation is %d B per thread x %d resident threads = %d B" depot
+             resident bytes )))
 
-  type memory_reservation = Depot of int Lazy.t | Scratch of int
-
-  (* Retry one driver call that can refuse memory before submitting work. A plain scratch allocation
-     precedes the kernel and has its own retry. For a launch or graph instantiation, the depot is
-     the kernel's [CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES], read at link ({!check_linked_kernel}).
-     Cleanup and the stack reset stay outside every retry because they can surface a failure after
-     successful submission. *)
-  let launch_with_memory_backoff ?(verb = "launching") ~(device : device) ~name ~reservation call =
-    let artifact = Resource_fault_injection.Routine { name } in
-    let rec attempt pauses =
-      try
-        Resource_fault_injection.hit ~artifact Gpu_launch_before_submit;
-        call ()
-      with exn when is_out_of_memory exn ->
-        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        let bytes, detail =
-          match reservation with
-          | Depot depot ->
-              let resident = device.dev.resident_threads in
-              let depot = Lazy.force depot in
-              let bytes = depot * resident in
-              ( bytes,
-                Printf.sprintf
-                  "its local memory reservation is %d B per thread x %d resident threads = %d B"
-                  depot resident bytes )
-          | Scratch bytes -> (bytes, Printf.sprintf "its serial scratch request is %d B" bytes)
-        in
-        let free, total =
-          try
-            Resource_fault_injection.hit ~artifact Gpu_launch_backoff_before_mem_query;
-            Cu.Device.get_free_and_total_mem ()
-          with Cu.Cuda_error _ -> (-1, -1)
-        in
-        let hopeless = total >= 0 && bytes > total in
-        let give_up = hopeless || List.is_empty pauses in
-        Stdio.eprintf
-          "cuda: %s %s was refused device memory (CUDA_ERROR_OUT_OF_MEMORY): %s, with %d of %d B \
-           free; %s (gh-ocannl-1773)\n\
-           %!"
-          verb name detail free total
-          (if hopeless then "more than the device holds, so not retried"
-           else if give_up then "giving up after the back-off"
-           else Printf.sprintf "retrying in %gs" (List.hd_exn pauses));
-        if give_up then (
-          Atomic.incr launch_memory_refusals;
-          Stdlib.Printexc.raise_with_backtrace exn backtrace)
-        else (
-          Atomic.incr launch_memory_retries;
-          Unix.sleepf (List.hd_exn pauses);
-          attempt (List.tl_exn pauses))
-    in
-    attempt launch_memory_backoff_seconds
+  let scratch_demand bytes =
+    Cuda_like_launch.Sized (lazy (bytes, Printf.sprintf "its serial scratch request is %d B" bytes))
 
   (* gh-ocannl-1872: bound the reservation's LIFETIME. The driver grows the context's per-thread
      local memory to the largest frame launched so far and never shrinks it on its own, so one
@@ -1284,9 +1244,7 @@ end = struct
     in
     let device = prior_context.device in
     let stream_name = get_name device in
-    (* Pre-resolve slab bases to keep the owning [Deviceptr.t]'s alive for the lifetime of the task
-       closure; region views ([Tensor_at]) are non-owning and must not outlive the slab base. *)
-    let ctx_bases = Map.map ctx_buffers ~f:(Slab.resolve_pool device) in
+    let buffers = Launch.resolve_buffers device ctx_buffers in
     let scratch, params =
       List.partition_map kparams ~f:(function
         | _, Kparam_serial_scratch bytes -> First bytes
@@ -1300,7 +1258,6 @@ end = struct
     in
     let%diagn3_sexp work () : unit =
       let log_id = Utils.get_global_run_id () in
-      let log_id_prefix = Int.to_string log_id ^ ": " in
       [%log_result
         "Launching",
         name,
@@ -1308,49 +1265,18 @@ end = struct
         stream_name,
         (log_id : int),
         (kparams : (string * kparam_source) list)];
-      let module S = Cu.Stream in
-      let args : S.kernel_param list =
-        (* TODO: should we prohibit or warn about local-only tensors that are in
-           prior_context.ctx_buffers? *)
-        List.map params ~f:(function
-          | _name, Kparam_serial_scratch _ -> assert false
-          | _name, Kparam_ptr tn ->
-              let loc = Option.value_exn ~here:[%here] @@ Map.find ctx_buffers tn in
-              let base = Map.find_exn ctx_bases tn in
-              S.Tensor_at (Cu.Deviceptr.offset base ~bytes:loc.offset)
-          | _name, Log_file_name -> S.Int log_id
-          | _name, Merge_buffer ->
-              let loc = Option.value_exn ~here:[%here] !(device.merge_buffer) in
-              let base = Slab.resolve_pool device loc in
-              S.Tensor_at (Cu.Deviceptr.offset base ~bytes:loc.offset)
-          | _name, Static_idx s ->
-              let i = Indexing.find_exn lowered_bindings s in
-              (* Shared bind-time validation: negativity, range -- inclusive [0, range] for symbolic
-                 extents (gh-490), strict [0, range) for indices -- and index width. *)
-              Indexing.validate_bound_value ~width64:Utils.settings.large_models s !i;
-              S.Int !i
-          | _name, (Kparam_pool_slab _ | Kparam_pool_slots _) ->
-              Backend_intf.unexpected_pooled_kparam ~backend:"Cuda_backend")
-      in
+      let args = Launch.args device ~log_id buffers lowered_bindings params in
       set_ctx @@ ctx_of prior_context;
       [%log "launching the kernel"];
-      (* Stdio.printf "launching %s\n" name; *)
-      (* Launch dimensions derived from hardware-annotated loops (axis-types proposal §4);
-         all-Serial kernels launch 1x1x1, as before. Static [__shared__] declarations do not use the
-         dynamic pool, so [shared_mem_bytes] stays 0. *)
-      let submit args () =
-        S.launch_kernel func ~grid_dim_x:launch.Low_level.grid.(0)
-          ~grid_dim_y:launch.Low_level.grid.(1) ~grid_dim_z:launch.Low_level.grid.(2)
-          ~block_dim_x:launch.Low_level.block.(0) ~block_dim_y:launch.Low_level.block.(1)
-          ~block_dim_z:launch.Low_level.block.(2) ~shared_mem_bytes:0 device.runner args
-      in
       let launch_kernel () =
         let capture = Stdlib.Domain.DLS.get capture_depot in
+        let submit = Launch.submit device func ~launch in
         let launch args =
           match capture with
-          | Some _ -> submit args ()
+          | Some _ -> submit args
           | None ->
-              launch_with_memory_backoff ~device ~name ~reservation:(Depot depot) (submit args)
+              Launch.with_memory_backoff ~name ~demand:(depot_demand ~device depot) (fun () ->
+                  submit args)
         in
         (match scratch with
         | None -> launch args
@@ -1358,27 +1284,27 @@ end = struct
             (* An allocation and free in the same stream delimit this invocation. During capture
                they become graph nodes, so neither a cached graph nor shared PTX owns writable
                scratch outside an invocation. The free stays outside the launch retry. *)
-            let allocate () = S.mem_alloc device.runner ~size_in_bytes in
+            let allocate () = Cu.Stream.mem_alloc device.runner ~size_in_bytes in
             let ptr =
               match capture with
               | Some _ -> allocate ()
               | None ->
-                  launch_with_memory_backoff ~verb:"allocating scratch for" ~device ~name
-                    ~reservation:(Scratch size_in_bytes) allocate
+                  Launch.with_memory_backoff ~verb:"allocating scratch for" ~name
+                    ~demand:(scratch_demand size_in_bytes) allocate
             in
             let scratch_artifact =
               Resource_fault_injection.Scratch_frame
                 { device_id = device.device_id; bytes = size_in_bytes }
             in
             let free () =
-              S.mem_free device.runner ptr;
+              Cu.Stream.mem_free device.runner ptr;
               Resource_fault_injection.hit ~artifact:scratch_artifact Cuda_scratch_freed
             in
             (* CUDA submits on the caller's domain. The hooks count successful driver calls,
                including construction of graph nodes, before an injected failure can escape. *)
             match
               Resource_fault_injection.hit ~artifact:scratch_artifact Cuda_scratch_allocated;
-              launch (args @ [ S.Tensor ptr ])
+              launch (args @ [ Cu.Stream.Tensor ptr ])
             with
             | () -> free ()
             | exception exn ->
@@ -1394,22 +1320,12 @@ end = struct
         | Some largest -> largest := max !largest (Lazy.force depot)
         | None -> bound_local_memory ~device ~depot:(Lazy.force depot)
       in
-      if Utils.debug_log_from_routines () then
-        (* The routine's log lines are device-side [printf]: under [debug_log_to_stream_files] the
-           window keeps them off stdout even when no caller opened one, draining the device before
-           it closes (the debug-only synchronization [await] uses, gh-ocannl-1636). *)
-        Utils.routine_log_window
-          ~drain:(fun () -> Cu.Context.synchronize ())
-          (fun () ->
-            Utils.add_log_processor ~prefix:log_id_prefix (fun log_contents ->
-                Utils.log_debug_routine_logs ~log_contents ~stream_name);
-            launch_kernel ())
-      else launch_kernel ();
+      Launch.with_routine_log ~log_id ~stream_name launch_kernel;
       [%log "kernel launched"]
     in
     Task.Task
       {
-        context_lifetime = (run_module, ctx_bases);
+        context_lifetime = (run_module, buffers);
         description = "launches " ^ name ^ " on " ^ stream_name;
         work;
       }
@@ -1505,8 +1421,8 @@ end = struct
     (* Measured on rog-nv: a hopeless frame is refused by [cu_graph_instantiate_with_flags], not by
        the graph's launch. *)
     let instantiating instantiate =
-      launch_with_memory_backoff ~verb:"instantiating" ~device ~name:("the graph of " ^ name)
-        ~reservation:(Depot (lazy !graph_depot))
+      Launch.with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
+        ~demand:(depot_demand ~device (lazy !graph_depot))
         instantiate
     in
     let after_launch () = bound_local_memory ~device ~depot:!graph_depot in
@@ -1551,6 +1467,7 @@ end = struct
   let get_global_debug_info () =
     let hp = Host_register.stats () in
     let graphs = Graph_capture.counts () in
+    let launches = Launch.counts () in
     let eligible_devices =
       List.count (open_devices ()) ~f:(fun (d : device) -> d.dev.host_register_eligible)
     in
@@ -1562,8 +1479,8 @@ end = struct
         ("graph_execs_destroyed", [%sexp_of: int] graphs.destroyed);
         ("events_recorded", [%sexp_of: int] @@ Atomic.get events_recorded);
         (* gh-ocannl-1773: launches refused device memory, retried and given up on. *)
-        ("launch_memory_retries", [%sexp_of: int] @@ Atomic.get launch_memory_retries);
-        ("launch_memory_refusals", [%sexp_of: int] @@ Atomic.get launch_memory_refusals);
+        ("launch_memory_retries", [%sexp_of: int] launches.retries);
+        ("launch_memory_refusals", [%sexp_of: int] launches.refusals);
         (* gh-ocannl-1872: local-memory reservations released after a gated launch. *)
         ("local_memory_resets", [%sexp_of: int] @@ Atomic.get local_memory_resets);
         (* The gate's denominator: a reservation past [total memory / this] is reset. Reported so

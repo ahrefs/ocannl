@@ -564,7 +564,8 @@ files.
   `cu_launch_kernel` answered `CUDA_ERROR_OUT_OF_MEMORY` (the 2026-10-02 and 10-31 flakes). The
   kernel launch, and since gh-ocannl-1872 CUDA and HIP graph instantiation (where a graph's
   kernels first reserve) and HIP's kernel launch, back off over 15.5 s
-  (`launch_with_memory_backoff`; a stderr line per refusal states the reservation), CUDA at once
+  (`Cuda_like_launch.Make`'s `with_memory_backoff`, which `cuda_like_launch` drives over a fake driver;
+  a stderr line per refusal states the reservation), CUDA at once
   re-raising when the reservation exceeds total memory. Since gh-ocannl-2515 a CUDA frame that can
   never fit is declined before that, at link: `check_linked_kernel` reads the linked kernel's
   `CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES` (cudajit 0.9's `Cu.Module.get_function_attribute`) and
