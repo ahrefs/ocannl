@@ -482,9 +482,10 @@ fi
 if harness_leg 'probe old sources'; then
   # The old dune files are asked about beside the old sources (gh-ocannl-3233): a deleted module
   # leaves its stanza loadable there, and a rule dune must build for finds the modules it had.
-  mkdir -p "$repo/p10/l" || exit 2
+  mkdir -p "$repo/p10/l" "$repo/p10/check" || exit 2
   cat >"$repo/p10/dune" <<'DUNE'
-(test (name gone10) (modules gone10))
+(test (name gone10) (modules gone10) (preprocess (action (cat %{input-file}))))
+(rule (target bundle10.js) (action (with-stdout-to %{target} (echo b))))
 (test (name kept10) (modules kept10))
 (test (name loses10) (modules loses10 help10))
 (executable (name ran10) (modules ran10 aid10))
@@ -498,6 +499,12 @@ DUNE
 (executable (name say10) (modules say10) (libraries lib10))
 (rule (target said10.txt) (action (with-stdout-to %{target} (run %{exe:say10.exe}))))
 DUNE
+  # Readers, in a directory no edit touches, of what the deleted test and rule were built into.
+  cat >"$repo/p10/check/dune" <<'DUNE'
+(rule (alias runtest-exes10) (deps (glob_files ../gone*.exe)) (action (progn)))
+(rule (alias runtest-pps10) (deps (glob_files ../gone*.pp.ml)) (action (progn)))
+(rule (alias runtest-js10) (deps (glob_files ../bundle*.js)) (action (progn)))
+DUNE
   for m in gone10 kept10 loses10 help10 ran10 aid10; do printf 'let () = ()\n' >"$repo/p10/$m.ml"; done
   printf 'let say = "s"\n' >"$repo/p10/l/one10.ml"
   printf 'let () = print_string One10.say\n' >"$repo/p10/l/say10.ml"
@@ -505,16 +512,22 @@ DUNE
   printf 's' >"$repo/p10/said10.expected"
   for t in gone10 kept10 loses10 links10; do : >"$repo/p10/$t.expected"; done
   git_q add -A p10 && git_q commit -qm old-sources || exit 2
-  all10='@p10/runtest-kept10 @p10/runtest-loses10 @p10/runtest-runs10 @p10/runtest-links10 @p10/runtest-said10'
+  watch10='@p10/check/runtest-exes10 @p10/check/runtest-pps10 @p10/check/runtest-js10'
+  all10="$watch10 @p10/runtest-kept10 @p10/runtest-loses10 @p10/runtest-runs10 @p10/runtest-links10 @p10/runtest-said10"
   restoring='restore_old_sources 2>>"$tmp/err" || return 1'
 
-  # A deleted test beside two stanzas that lose a module each: what is left of the change is the
-  # test that lost one, and the alias running the executable that did.
-  perl -0pi -e 's/\(test \(name gone10\)[^\n]*\n//; s/ help10\)/)/; s/ aid10\)/)/' "$repo/p10/dune"
+  # A deleted test and rule beside two stanzas that lose a module each: what is left of the change
+  # is the test that lost one, the alias running the executable that did, and what globbed for
+  # the products that are gone.
+  perl -0pi -e 's/\(test \(name gone10\)[^\n]*\n\(rule \(target bundle10[^\n]*\n//; s/ help10\)/)/; s/ aid10\)/)/' "$repo/p10/dune"
   rm -f "$repo"/p10/gone10.* "$repo/p10/help10.ml" "$repo/p10/aid10.ml"
   # shellcheck disable=SC2086
   reach_control 'the deleted sources beside the old dune file are what scopes a deleted test' "$restoring" ':' \
-    HEAD -- @p10/runtest-loses10 @p10/runtest-runs10 $probe_blind -- $all10 $probe_blind
+    HEAD -- @p10/runtest-loses10 @p10/runtest-runs10 $watch10 $probe_blind -- $all10 $probe_blind
+  # shellcheck disable=SC2086
+  reach_control 'looking up what only the old side made is what lists its readers' \
+    'push @paths, $t if !$new_side && $tb !~ /^__affected_probe_/;' '' \
+    HEAD -- @p10/runtest-loses10 @p10/runtest-runs10 $watch10 $probe_blind -- @p10/runtest-loses10 @p10/runtest-runs10 $probe_blind
   git_q checkout -q -- p10 || exit 2
 
   # A module of a library starts naming one its dune file adds, and the directory whose rule
@@ -547,8 +560,9 @@ leg_probe_old_symlinks() {
   printf '(test (name t11) (modules t11))\n' >"$repo/p11/dune"
   printf 'let () = ()\n' | tee "$repo/p11/t11.ml" >"$repo/p12/t12.ml"
   printf 'old\n' >"$repo/p11/d/x.txt"
+  printf '; ours\n' >"$repo/p11/d/dune"
   ln -s "$outside/f/dune" "$repo/p12/dune"
-  put_outside() { printf 'theirs\n' >"$outside/d/x.txt" && printf '(test (name t12) (modules t12))\n' >"$outside/f/dune"; }
+  put_outside() { printf 'theirs\n' >"$outside/d/x.txt" && printf '; theirs\n' >"$outside/d/dune" && printf '(test (name t12) (modules t12))\n' >"$outside/f/dune"; }
   put_outside && git_q add -A p11 p12 && git_q commit -qm symlinks || { harness_abandon 'fixture commit failed'; return; }
   # The directory became a symlink, and the dune file that was one a file.
   rm -rf "$repo/p11/d" "$repo/p12/dune" && ln -s "$outside/d" "$repo/p11/d" || { harness_abandon 'fixture edit failed'; return; }
@@ -559,6 +573,11 @@ leg_probe_old_symlinks() {
   if grep -q '^affected: p11/dune: compared with the old revision' "$err" && [ "$(cat "$outside/d/x.txt" 2>/dev/null)" = theirs ]; then
     report 0 'a file behind a symlink that replaced its directory is left as it was'
   else report 1 'a file behind a symlink that replaced its directory is left as it was' "$(ls -la "$outside/d"); $(tr '\n' '|' <"$err")"; fi
+  affected HEAD -- p11/dune p11/d/dune
+  if grep -q '^affected: p11/dune: its whole directory, because the old probe failed: p11/d/dune lies beneath the symlink p11/d$' "$err" &&
+     [ "$(cat "$outside/d/dune" 2>/dev/null)" = '; theirs' ]; then
+    report 0 'a dune file behind such a symlink is left as it was, and nothing is compared'
+  else report 1 'a dune file behind such a symlink is left as it was, and nothing is compared' "$(cat "$outside/d/dune"); $(tr '\n' '|' <"$err")"; fi
   affected HEAD -- p12/dune
   if grep -q '^affected: p12/dune: ' "$err" && grep -qx '(test (name t12) (modules t12))' "$outside/f/dune"; then
     report 0 'the target of a dune file that was a symlink is left as it was'
@@ -566,6 +585,11 @@ leg_probe_old_symlinks() {
   label='negative control: not following a copied symlink is what leaves the file behind it'
   if run_affected_mutant "$label" 'if -l "$root/" . substr($p, 0, $at)' 'if 0' HEAD -- p11/dune p11/d/x.txt; then
     [ ! -e "$outside/d/x.txt" ]
+    report_mutant "$?" "$label" "$(tr '\n' '|' <"$err")"
+  fi
+  label='negative control: refusing a dune file beneath a symlink is what leaves the one behind it'
+  if run_affected_mutant "$label" 'if [ -L "$tmp/probe-old/$d" ]; then' 'if false; then' HEAD -- p11/dune p11/d/dune; then
+    [ "$(cat "$outside/d/dune" 2>/dev/null)" != '; theirs' ]
     report_mutant "$?" "$label" "$(tr '\n' '|' <"$err")"
   fi
   put_outside

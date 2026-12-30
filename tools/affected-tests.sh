@@ -4265,14 +4265,19 @@ restore_old_sources() {
     GIT_INDEX_FILE=$tmp/old-index git checkout-index -q -f -z --stdin --prefix="$tmp/probe-old/" <"$tmp/old-restore"
 }
 populate_old_probe() {
-  local i f r
+  local i f r d
   restore_old_sources 2>>"$tmp/err" || return 1
   : >"$tmp/scoped-sides"
   for ((i = 0; i < ${#scoped[@]}; i++)); do
     f=${scoped[i]}
     r=${scoped_rev[i]}
     printf '%s\t%s\n' "$f" "${scoped_side[i]}" >>"$tmp/scoped-sides" || return 1
-    # A compared side can hold a symlink here: the write is to a file of the probe's own.
+    # The write stays in the probe: not beneath a symlink, nor through one the compared side had.
+    d=$f
+    while [ "$d" != "${d%/*}" ]; do
+      d=${d%/*}
+      if [ -L "$tmp/probe-old/$d" ]; then echo "$f lies beneath the symlink $d" >>"$tmp/err"; return 1; fi
+    done
     rm -f "$tmp/probe-old/$f" || return 1
     git cat-file blob "$r:$f" >"$tmp/probe-old/$f" 2>>"$tmp/err" || return 1
     # The generator rejects Sexplib comment markers even in comments the
@@ -5558,6 +5563,9 @@ if (@scoped) {
       for my $t (@why ? () : @delta) {
         my ($td, $tb) = dir_of($t);
         my $new_side = exists $text{new}{$t};
+        # What only the old side makes may have a reader left here, by a glob or by name, and
+        # no owner here that would list it, a deleted test's executable included.
+        push @paths, $t if !$new_side && $tb !~ /^__affected_probe_/;
         if ($tb =~ /^__affected_probe_/) {
           $direct_here{in_dir($td, $_)} = "a rule of it changed" for @{$twin_of{$t} // []};
         } elsif ($new_side && $user_target{$t} && $tb !~ /\.pp\.mli?$/) {
@@ -5594,10 +5602,10 @@ if (@scoped) {
         } elsif ($tb =~ $artifact) {
           push @why, "a changed rule for $t, an artifact this reader does not map" if $new_side;
         } else {
-          push @paths, $t;
-          # A target only the old side makes is read nowhere in this side's graph:
-          # the aliases that may have owned it there (named after it, or made to
-          # depend on files by an old stanza) are listed.
+          push @paths, $t if $new_side;
+          # For a target only the old side makes, also the aliases that may have
+          # owned it there (named after it, or made to depend on files by an old
+          # stanza) are listed.
           unless ($new_side) {
             my $near = $old_near{$td} //= near_units($old_aliases->{$td} // [], $old_targets->{$td} // []);
             for my $a (grep { $_->{dir} eq $td && !$_->{hidden} } @al) {
