@@ -41,7 +41,7 @@ let n = 32
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let input l =
+let input ?(n = n) l =
   TDSL.init ~l ~prec:Ir.Ops.single ~o:[ n; n ] ~f:(fun i -> Float.of_int (i.(0) + (2 * i.(1)))) ()
 
 type program = { comp : Asgns.comp; promoted : Tn.t; output : Tensor.t }
@@ -506,11 +506,15 @@ let () =
         (replayed o && right o program))
 
 (* A GPU backend drops a kernel that only zeroes what the next one accumulates into, after the
-   schedule's transform: the kernels shipped are then fewer than the segments the entry stores. *)
+   schedule's transform: the kernels shipped are then fewer than the segments the entry stores. The
+   spec spells the matrix product out: both axes of [d] are output axes, over which [*] is not one
+   but a nest of six loops, a billion updates of an extent of 32 for every sample of every timing
+   window. The extent is the least power of two at which [d]'s own nest reaches
+   [cc_grid_min_updates]: below it the CPU backend keeps the zeroing in [d]'s serial segment. *)
 let accumulating () =
-  let a = input "afi_ma" in
+  let a = input ~n:128 "afi_ma" in
   let%op d = a + 1 in
-  let%op c = (d ++ "ij=>ji") * d in
+  let%op c = d +* "ki; kj => ij" d in
   {
     comp =
       named "afi_accumulating"
@@ -535,8 +539,9 @@ let () =
     | _ -> (0, 0)
   in
   Stdlib.Printf.eprintf "segments %d kernels %d (not part of the golden)\n%!" segments kernels;
+  (* The producer, the zeroing and the accumulation. *)
   claim [ first ] "a zeroing segment: (premise) the stored winner has one"
-    (searched first && segments >= 2);
+    (searched first && segments = 3);
   claim [ first ] "a zeroing segment: (premise) its kernel ships on a CPU backend, not on a GPU"
     (if is_gpu then kernels < segments else kernels = segments);
   let second = tune ~aliasing:false (accumulating ()) in
