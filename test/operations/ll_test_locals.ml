@@ -40,41 +40,46 @@ let names msg parts =
   Option.exists msg ~f:(fun msg ->
       List.for_all parts ~f:(fun substring -> String.is_substring msg ~substring))
 
+(* A case each, so that one unexpected refusal does not hide the others' claims. *)
 let () =
-  let n = at_limit + 1 in
-  let scratch, out, llc = program "over" n in
-  let msg =
-    refusal (fun () ->
-        L.optimize ~requests:(L.stored out) ~locals:[ scratch ] ~never_virtual:[ scratch ]
-          ~name:"ltl_over" llc)
-  in
-  p "a node over the stack threshold that loses its Local proposal is refused" (Option.is_some msg);
-  p "the refusal names the node, the routine and the placement"
-    (names msg [ "over_scratch"; "ltl_over"; "On_device"; "not Local" ]);
-  p "the refusal gives the reason, with the size and the threshold"
-    (names msg
-       [
-         "~never_virtual replaced the Local proposal";
-         Printf.sprintf "%d bytes" (Tn.size_in_bytes_peek scratch);
-         Printf.sprintf "stack_threshold_in_bytes=%d" limit;
-       ]);
-  p "(control) in ~locals alone the same node is Local"
-    (sealed_local
-       (L.optimize ~requests:(L.stored out) ~locals:[ scratch ] ~name:"ltl_alone" llc)
-       scratch)
-
-let () =
-  let scratch, out, llc = program "within" at_limit in
-  p "(control) at the threshold both requests leave the node Local"
-    (sealed_local
-       (L.optimize ~requests:(L.stored out) ~locals:[ scratch ] ~never_virtual:[ scratch ]
-          ~name:"ltl_within" llc)
-       scratch);
-  let msg =
-    refusal (fun () ->
-        L.optimize
-          ~requests:((scratch, Tn.Observe) :: L.stored out)
-          ~locals:[ scratch ] ~never_virtual:[ scratch ] ~name:"ltl_observed" llc)
-  in
-  p "an observed node is refused at any size, for that reason"
-    (names msg [ "within_scratch"; "On_device"; "the node is observed" ])
+  case "over" (fun () ->
+      let scratch, out, llc = program "over" (at_limit + 1) in
+      let msg =
+        refusal (fun () ->
+            L.optimize ~requests:(L.stored out) ~locals:[ scratch ] ~never_virtual:[ scratch ]
+              ~name:"ltl_over" llc)
+      in
+      p "a node over the stack threshold that loses its Local proposal is refused"
+        (Option.is_some msg);
+      p "the refusal names the node, the routine and the placement"
+        (names msg [ "over_scratch"; "ltl_over"; "On_device"; "not Local" ]);
+      p "the refusal gives the reason, with the size and the threshold"
+        (names msg
+           [
+             "~never_virtual replaced the Local proposal";
+             Printf.sprintf "%d bytes" (Tn.size_in_bytes_peek scratch);
+             Printf.sprintf "stack_threshold_in_bytes=%d" limit;
+           ]));
+  case "alone" (fun () ->
+      let scratch, out, llc = program "alone" (at_limit + 1) in
+      p "(control) in ~locals alone a node over the threshold is Local"
+        (sealed_local
+           (L.optimize ~requests:(L.stored out) ~locals:[ scratch ] ~name:"ltl_alone" llc)
+           scratch));
+  case "within" (fun () ->
+      let scratch, out, llc = program "within" at_limit in
+      p "(control) at the threshold both requests leave the node Local"
+        (sealed_local
+           (L.optimize ~requests:(L.stored out) ~locals:[ scratch ] ~never_virtual:[ scratch ]
+              ~name:"ltl_within" llc)
+           scratch));
+  case "observed" (fun () ->
+      let scratch, out, llc = program "observed" at_limit in
+      let msg =
+        refusal (fun () ->
+            L.optimize
+              ~requests:((scratch, Tn.Observe) :: L.stored out)
+              ~locals:[ scratch ] ~never_virtual:[ scratch ] ~name:"ltl_observed" llc)
+      in
+      p "an observed node is refused at any size, for that reason"
+        (names msg [ "observed_scratch"; "On_device"; "the node is observed" ]))
