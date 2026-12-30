@@ -4968,8 +4968,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `runtest-kernel_attribution` (a run-and-diff rule, gh-ocannl-1431) and every `(test)` without a
   golden were blind, and every golden pair needing the blind `runtest-env_spelling_gate` came with
   them: 184 aliases for a docs edit. A `dune` file edit is compared across revisions in an OLD
-  probe (that file at the old revision — or at `HEAD^1` on a verified conflict-free two-parent
-  merge of `OLD..NEW` where `NEW` is `HEAD^2`, `OLD` is the unique merge base, `HEAD^{tree}`
+  probe (that file and every other changed path at the old revision — or at `HEAD^1` on a
+  verified conflict-free two-parent merge of `OLD..NEW` where `NEW` is `HEAD^2`, `OLD` is the unique merge base, `HEAD^{tree}`
   equals `git merge-tree --write-tree HEAD^1 HEAD^2` and differs from `HEAD^1^{tree}` to exclude
   both ship-pr's synthetic base-alone shared-red commit and conflict-resolved/hand-edited merges,
   and the worktree copy matches `HEAD:f`, keeping per-stanza reach on merged candidate trees;
@@ -4981,8 +4981,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   reaches its own aliases; a module added to an existing test reaches that whole stanza.
   Nonliteral module sets stay unknown, and unexplained rules keep the directory fallback;
   a changed form of another kind (`env`,
-  `subdir`, `include`, ...), a renamed module the old file cannot describe, or `--files` (no
-  revision) keeps the whole directory, and says why. A hand parser of `(deps)` and stanzas
+  `subdir`, `include`, ...), an old side dune does not load, or `--files` (no
+  revision) keeps the whole directory, and says why. The old probe needs the old sources, not the
+  old dune files alone (gh-ocannl-3233): beside the new ones, a test deleted or renamed left the old
+  stanza naming no module, so dune loaded nothing of the directory (staging#3321: 1,082 aliases in the
+  first tier, 236 since); and with two dune files changed, a changed module naming one that only the
+  new `arrayjit/lib/dune` lists did not compile when dune had to build for a rule it was printing
+  (staging#3312: 1,085, 104 since, while each of its three `test/operations/dune` edits alone gave
+  34 to 44). A PATHSPEC puts back only the paths it selects. A hand parser of `(deps)` and stanzas
   (staging#1336) did not converge in review: five rounds of missed forms, each an under-reach; the
   twins leave every dependency form to dune. The probe costs about 10 s a run (cold build
   directory, compiles served by the dune cache) and a compared dune edit about 30 s;

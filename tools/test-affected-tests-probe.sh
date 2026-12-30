@@ -106,8 +106,7 @@ if harness_leg 'probe dune edits'; then
     probe_leg 'a visible rule edit beside an alias-action edit lists both' "@p3/runtest-act3 @p3/runtest-reads3 @p3/runtest-lk $p3_scan"
   probe_edit 's/\(test \(name pb\) \(modules pb\)\)/(test (name pd) (modules pd))/' && git_q mv p3/pb.ml p3/pd.ml &&
     git_q mv p3/pb.expected p3/pd.expected &&
-    probe_leg 'a renamed test, which the old dune file cannot describe beside the new sources, keeps the whole directory' \
-      "$(echo "$p3_all" | sed 's|@p3/runtest-pb|@p3/runtest-pd|') $p3_scan $probe_blind"
+    probe_leg 'a renamed test lists the new name and the scan reading the dune file' "@p3/runtest-pd $p3_scan $probe_blind"
   probe_edit 's/\(rule \(alias runtest-two\) \(targets two2\.txt\)[^\n]*\n//' &&
     probe_leg 'a removed target rule lists the alias that owned it on the old side' "@p3/runtest-two $p3_scan"
   perl -0pi -e 's/\(echo ok\)/(echo okay)/; s/\(action \(progn\)\)\)/(action (echo i)))/' "$repo/p5/dune"
@@ -479,6 +478,128 @@ if harness_leg 'moved pins beside a dune edit'; then
     '|| exists $mod_hit{$_} } keys %hit) : ();' '} keys %hit) : ();' --referenced-only HEAD \
     -- @p9/t/runtest-t_added9 $probe_blind -- $probe_blind
 fi
+
+if harness_leg 'probe old sources'; then
+  # The old dune files are asked about beside the old sources (gh-ocannl-3233): a deleted module
+  # leaves its stanza loadable there, and a rule dune must build for finds the modules it had.
+  mkdir -p "$repo/p10/l" "$repo/p10/check" || exit 2
+  cat >"$repo/p10/dune" <<'DUNE'
+(test (name gone10) (modules gone10) (preprocess (action (cat %{input-file}))))
+(rule (target bundle10.js) (action (with-stdout-to %{target} (echo b))))
+(test (name kept10) (modules kept10))
+(test (name loses10) (modules loses10 help10))
+(executable (name ran10) (modules ran10 aid10))
+(rule (alias runtest-runs10) (action (run %{exe:ran10.exe})))
+(test (name links10) (modules links10) (libraries lib10))
+(rule (target said10.actual) (action (with-stdout-to %{target} (echo %{read:l/said10.txt}))))
+(rule (alias runtest-said10) (action (diff said10.expected said10.actual)))
+DUNE
+  cat >"$repo/p10/l/dune" <<'DUNE'
+(library (name lib10) (wrapped false) (modules one10))
+(executable (name say10) (modules say10) (libraries lib10))
+(rule (target said10.txt) (action (with-stdout-to %{target} (run %{exe:say10.exe}))))
+DUNE
+  # Readers, in a directory no edit touches, of what the deleted test and rule were built into.
+  cat >"$repo/p10/check/dune" <<'DUNE'
+(rule (alias runtest-exes10) (deps (glob_files ../gone*.exe)) (action (progn)))
+(rule (alias runtest-pps10) (deps (glob_files ../gone*.pp.ml)) (action (progn)))
+(rule (alias runtest-js10) (deps (glob_files ../bundle*.js)) (action (progn)))
+DUNE
+  for m in gone10 kept10 loses10 help10 ran10 aid10; do printf 'let () = ()\n' >"$repo/p10/$m.ml"; done
+  printf 'let say = "s"\n' >"$repo/p10/l/one10.ml"
+  printf 'let () = print_string One10.say\n' >"$repo/p10/l/say10.ml"
+  printf 'let () = ignore One10.say\n' >"$repo/p10/links10.ml"
+  printf 's' >"$repo/p10/said10.expected"
+  for t in gone10 kept10 loses10 links10; do : >"$repo/p10/$t.expected"; done
+  git_q add -A p10 && git_q commit -qm old-sources || exit 2
+  watch10='@p10/check/runtest-exes10 @p10/check/runtest-pps10 @p10/check/runtest-js10'
+  all10="$watch10 @p10/runtest-kept10 @p10/runtest-loses10 @p10/runtest-runs10 @p10/runtest-links10 @p10/runtest-said10"
+  restoring='restore_old_sources 2>>"$tmp/err" || return 1'
+
+  # A deleted test and rule beside two stanzas that lose a module each: what is left of the change
+  # is the test that lost one, the alias running the executable that did, and what globbed for
+  # the products that are gone.
+  perl -0pi -e 's/\(test \(name gone10\)[^\n]*\n\(rule \(target bundle10[^\n]*\n//; s/ help10\)/)/; s/ aid10\)/)/' "$repo/p10/dune"
+  rm -f "$repo"/p10/gone10.* "$repo/p10/help10.ml" "$repo/p10/aid10.ml"
+  # shellcheck disable=SC2086
+  reach_control 'the deleted sources beside the old dune file are what scopes a deleted test' "$restoring" ':' \
+    HEAD -- @p10/runtest-loses10 @p10/runtest-runs10 $watch10 $probe_blind -- $all10 $probe_blind
+  # shellcheck disable=SC2086
+  reach_control 'looking up what only the old side made is what lists its readers' \
+    'push @paths, $t if !$new_side && $tb !~ /^__affected_probe_/;' '' \
+    HEAD -- @p10/runtest-loses10 @p10/runtest-runs10 $watch10 $probe_blind -- @p10/runtest-loses10 @p10/runtest-runs10 $probe_blind
+  git_q checkout -q -- p10 || exit 2
+
+  # A module of a library starts naming one its dune file adds, and the directory whose rule
+  # reads what that library prints gains a test. Every consumer of the library is still listed,
+  # the reader by the text its rule has on each side: dune prints no dependency for a `%{read:}`.
+  perl -pi -e 's/\(modules one10\)/(modules one10 two10)/' "$repo/p10/l/dune"
+  printf 'let say = Two10.word\n' >"$repo/p10/l/one10.ml"
+  printf 'let word = "t"\n' >"$repo/p10/l/two10.ml"
+  printf '(test (name new10) (modules new10))\n' >>"$repo/p10/dune"
+  printf 'let () = ()\n' >"$repo/p10/new10.ml"
+  # shellcheck disable=SC2086
+  reach_control 'the old text of a changed source is what lets dune print the old rules' "$restoring" ':' \
+    HEAD -- @p10/runtest-links10 @p10/runtest-said10 @p10/runtest-new10 -- $all10 @p10/runtest-gone10 @p10/runtest-new10
+  git_q checkout -q -- p10 && git_q clean -qfd p10 || exit 2
+
+  # A directory the change adds has no old side, and leaves the comparison of another alone.
+  mkdir -p "$repo/p11" && printf '(test (name fresh11) (modules fresh11))\n' >"$repo/p11/dune" || exit 2
+  printf 'let () = ()\n' >"$repo/p11/fresh11.ml"
+  perl -pi -e 's/\(modules kept10\)/(modules kept10) (flags (:standard -w -a))/' "$repo/p10/dune"
+  affected HEAD
+  expect 'a new directory beside a compared dune edit adds only its own test' 0 @p10/runtest-kept10 @p11/runtest-fresh11
+fi
+
+leg_probe_old_symlinks() {
+  # The old side is written inside the probe only, whatever symlinks the tree holds (gh-ocannl-3233).
+  local outside=$TMP/outside label
+  mkdir -p "$repo/p11/d" "$repo/p12" "$outside/d" "$outside/f" && ln -s "$outside" "$TMP/link-check" || { harness_abandon 'mkdir failed'; return; }
+  # Git Bash's default `ln -s` copies.
+  if [ ! -L "$TMP/link-check" ]; then harness_not_applicable 'this host makes no symlinks'; return; fi
+  printf '(test (name t11) (modules t11))\n' >"$repo/p11/dune"
+  printf 'let () = ()\n' | tee "$repo/p11/t11.ml" >"$repo/p12/t12.ml"
+  printf 'old\n' >"$repo/p11/d/x.txt"
+  printf '; ours\n' >"$repo/p11/d/dune"
+  ln -s "$outside/f/dune" "$repo/p12/dune"
+  put_outside() { printf 'theirs\n' >"$outside/d/x.txt" && printf '; theirs\n' >"$outside/d/dune" && printf '(test (name t12) (modules t12))\n' >"$outside/f/dune"; }
+  put_outside && git_q add -A p11 p12 && git_q commit -qm symlinks || { harness_abandon 'fixture commit failed'; return; }
+  # The directory became a symlink, and the dune file that was one a file.
+  rm -rf "$repo/p11/d" "$repo/p12/dune" && ln -s "$outside/d" "$repo/p11/d" || { harness_abandon 'fixture edit failed'; return; }
+  printf '(test (name t12) (modules t12) (flags (:standard -w -a)))\n' >"$repo/p12/dune"
+  printf '(test (name t11) (modules t11) (flags (:standard -w -a)))\n' >"$repo/p11/dune"
+  git_q add -A p11 p12 || { harness_abandon 'staging failed'; return; }
+  affected HEAD -- p11/dune p11/d/x.txt
+  if grep -q '^affected: p11/dune: compared with the old revision' "$err" && [ "$(cat "$outside/d/x.txt" 2>/dev/null)" = theirs ]; then
+    report 0 'a file behind a symlink that replaced its directory is left as it was'
+  else report 1 'a file behind a symlink that replaced its directory is left as it was' "$(ls -la "$outside/d"); $(tr '\n' '|' <"$err")"; fi
+  affected HEAD -- p11/dune p11/d/dune
+  if grep -q '^affected: p11/dune: its whole directory, because the old probe failed: p11/d/dune lies beneath the symlink p11/d$' "$err" &&
+     [ "$(cat "$outside/d/dune" 2>/dev/null)" = '; theirs' ]; then
+    report 0 'a dune file behind such a symlink is left as it was, and nothing is compared'
+  else report 1 'a dune file behind such a symlink is left as it was, and nothing is compared' "$(cat "$outside/d/dune"); $(tr '\n' '|' <"$err")"; fi
+  affected HEAD -- p12/dune
+  if grep -q '^affected: p12/dune: ' "$err" && grep -qx '(test (name t12) (modules t12))' "$outside/f/dune"; then
+    report 0 'the target of a dune file that was a symlink is left as it was'
+  else report 1 'the target of a dune file that was a symlink is left as it was' "$(cat "$outside/f/dune"); $(tr '\n' '|' <"$err")"; fi
+  label='negative control: not following a copied symlink is what leaves the file behind it'
+  if run_affected_mutant "$label" 'if -l "$root/" . substr($p, 0, $at)' 'if 0' HEAD -- p11/dune p11/d/x.txt; then
+    [ ! -e "$outside/d/x.txt" ]
+    report_mutant "$?" "$label" "$(tr '\n' '|' <"$err")"
+  fi
+  label='negative control: refusing a dune file beneath a symlink is what leaves the one behind it'
+  if run_affected_mutant "$label" 'if [ -L "$tmp/probe-old/$d" ]; then' 'if false; then' HEAD -- p11/dune p11/d/dune; then
+    [ "$(cat "$outside/d/dune" 2>/dev/null)" != '; theirs' ]
+    report_mutant "$?" "$label" "$(tr '\n' '|' <"$err")"
+  fi
+  put_outside
+  label='negative control: removing the restored symlink is what leaves its target'
+  if run_affected_mutant "$label" 'rm -f "$tmp/probe-old/$f" || return 1' ':' HEAD -- p12/dune; then
+    ! grep -qx '(test (name t12) (modules t12))' "$outside/f/dune"
+    report_mutant "$?" "$label" "$(tr '\n' '|' <"$err")"
+  fi
+}
+harness_leg_run 'probe old symlinks' leg_probe_old_symlinks
 
 if harness_leg 'private membership'; then
   # A private library can forward an edit even when its module list

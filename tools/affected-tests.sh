@@ -386,9 +386,9 @@
 #     action read blind (and the reach only a twin shows, such as an
 #     executable of another name a run-and-diff rule runs); a probe dune does
 #     not load falls back the same way, and says so.
-#   - For a changed `dune` file, the old probe: the probe with that file at
-#     the old revision (or at `HEAD^1` on a verified conflict-free two-parent
-#     merge of the requested range's right-hand side into `HEAD^1`, where `HEAD`
+#   - For a changed `dune` file, the old probe: the probe with that file, and
+#     every other changed path, at the old revision (or at `HEAD^1` on a
+#     verified conflict-free two-parent merge of the requested range's right-hand side into `HEAD^1`, where `HEAD`
 #     equals `git merge-tree --write-tree HEAD^1 HEAD^2`, differs from `HEAD^1`,
 #     and the worktree matches `HEAD:f`).
 #     Both answer `dune show aliases`/`targets` and `dune rules` for every
@@ -4243,13 +4243,42 @@ while IFS= read -r f; do
   if [ -n "$why" ]; then printf '%s\t%s\n' "$f" "$why" >>"$tmp/unscoped"; else scoped+=("$f"); fi
   if [ -z "$why" ]; then scoped_rev+=("$cmp_rev"); scoped_side+=("$cmp_side"); fi
 done <"$tmp/changed"
+# The old dune files describe the old sources, and dune answers for them only beside those: it
+# loads no stanza naming a deleted module, and a rule it must build for (a `%{read:...}`) fails
+# on a changed module that names one the old file does not list (gh-ocannl-3233). So each changed
+# path is put back as the compared side had it, or removed where that side had none.
+restore_old_sources() {
+  local rev=${merge_p1:-$old_rev}
+  GIT_INDEX_FILE=$tmp/old-index git read-tree "$rev" &&
+    GIT_INDEX_FILE=$tmp/old-index git ls-files -z >"$tmp/old-tracked" &&
+    perl -e '
+      my ($root, $changed, $tracked) = @ARGV;
+      open my $th, "<", $tracked or die "cannot read $tracked\n";
+      my %had = do { local $/ = "\0"; map { chomp; $_ => 1 } <$th> };
+      open my $ch, "<", $changed or die "cannot read $changed\n";
+      PATH: for my $p (sort map { s/\r?\n\z//r } <$ch>) {
+        # Never through a symlink the probe copied: it can lead out of the probe.
+        for (my $at = 0; ($at = index($p, "/", $at)) >= 0; $at++) { next PATH if -l "$root/" . substr($p, 0, $at) }
+        unlink "$root/$p";
+        print "$p\0" if $had{$p};
+      }' "$tmp/probe-old" "$tmp/changed" "$tmp/old-tracked" >"$tmp/old-restore" &&
+    GIT_INDEX_FILE=$tmp/old-index git checkout-index -q -f -z --stdin --prefix="$tmp/probe-old/" <"$tmp/old-restore"
+}
 populate_old_probe() {
-  local i f r
+  local i f r d
+  restore_old_sources 2>>"$tmp/err" || return 1
   : >"$tmp/scoped-sides"
   for ((i = 0; i < ${#scoped[@]}; i++)); do
     f=${scoped[i]}
     r=${scoped_rev[i]}
     printf '%s\t%s\n' "$f" "${scoped_side[i]}" >>"$tmp/scoped-sides" || return 1
+    # The write stays in the probe: not beneath a symlink, nor through one the compared side had.
+    d=$f
+    while [ "$d" != "${d%/*}" ]; do
+      d=${d%/*}
+      if [ -L "$tmp/probe-old/$d" ]; then echo "$f lies beneath the symlink $d" >>"$tmp/err"; return 1; fi
+    done
+    rm -f "$tmp/probe-old/$f" || return 1
     git cat-file blob "$r:$f" >"$tmp/probe-old/$f" 2>>"$tmp/err" || return 1
     # The generator rejects Sexplib comment markers even in comments the
     # converter strips. Keep the actual comparison side (possibly HEAD^1).
@@ -4265,7 +4294,7 @@ for x in manifest forms manifest-old forms-old old-targets old-aliases scoped sc
 if [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" = 0 ]; then
   echo "affected: OCANNL_TOOL_AFFECTED_PROBE=0: no probe, so every alias action dune does not dump stays blind" >&2
 elif make_tree "$tmp/probe"; then
-  # The old probe: this one with each compared dune file at its comparison revision.
+  # The old probe: this one with every changed path as the comparison revision had it.
   if [ ${#scoped[@]} -gt 0 ]; then
     if cp -R "$tmp/probe" "$tmp/probe-old" && printf '%s\n' "${scoped[@]}" >"$tmp/scoped" &&
        populate_old_probe &&
@@ -5277,7 +5306,7 @@ sub reads {
 sub under { my ($x, $root) = @_; $root eq "." || $x eq $root || index($x, "$root/") == 0 }
 
 # A changed dune file compared across revisions (gh-ocannl-1541): the old
-# probe is this one with the file at the old revision. What it changed is
+# probe is this one with the changed paths at the old revision. What it changed is
 # what dune says changed -- the rules of its directory's targets, twins
 # included, that differ between the probes -- plus, from dune's canonical text
 # of both sides, the stanzas whose compilation the rules shown do not cover
@@ -5296,7 +5325,7 @@ if (@scoped) {
   my ($old_aliases, $old_targets);
   { local $listing_soft = 1; $old_aliases = listing("old-aliases", @sdirs); $old_targets = listing("old-targets", @sdirs) }
   unless ($old_aliases && $old_targets) {
-    $unscoped{$_} = "dune does not load " . ($scoped_side{$_} // "the old revision") . "'s dune file beside these sources (see dune show in the old probe)" for @scoped;
+    $unscoped{$_} = "dune does not load the tree of " . ($scoped_side{$_} // "the old revision") . " (see dune show in the old probe)" for @scoped;
     @scoped = ();
   }
   my %twin_of;   # twin path -> [aliases], either side
@@ -5534,6 +5563,9 @@ if (@scoped) {
       for my $t (@why ? () : @delta) {
         my ($td, $tb) = dir_of($t);
         my $new_side = exists $text{new}{$t};
+        # What only the old side makes may have a reader left here, by a glob or by name, and
+        # no owner here that would list it, a deleted test's executable included.
+        push @paths, $t if !$new_side && $tb !~ /^__affected_probe_/;
         if ($tb =~ /^__affected_probe_/) {
           $direct_here{in_dir($td, $_)} = "a rule of it changed" for @{$twin_of{$t} // []};
         } elsif ($new_side && $user_target{$t} && $tb !~ /\.pp\.mli?$/) {
@@ -5570,10 +5602,10 @@ if (@scoped) {
         } elsif ($tb =~ $artifact) {
           push @why, "a changed rule for $t, an artifact this reader does not map" if $new_side;
         } else {
-          push @paths, $t;
-          # A target only the old side makes is read nowhere in this side's graph:
-          # the aliases that may have owned it there (named after it, or made to
-          # depend on files by an old stanza) are listed.
+          push @paths, $t if $new_side;
+          # For a target only the old side makes, also the aliases that may have
+          # owned it there (named after it, or made to depend on files by an old
+          # stanza) are listed.
           unless ($new_side) {
             my $near = $old_near{$td} //= near_units($old_aliases->{$td} // [], $old_targets->{$td} // []);
             for my $a (grep { $_->{dir} eq $td && !$_->{hidden} } @al) {
