@@ -43,7 +43,8 @@ open Base
 include Ll_builders
 
 (** Propose routine-local scratch or forbid virtualization for this computation only. The proposals
-    stay revisable until sealing, including during fission. *)
+    stay revisable until sealing, including during fission. A node asked for both, here or over
+    several calls, is proposed [Local]. *)
 let with_scratch_proposals ?(locals = []) ?(never_virtual = []) comp =
   let seeds mode nodes = List.map nodes ~f:(fun tn -> (tn, mode, Ir.Tnode.Site "99:test-setup")) in
   Assignments.For_tests.with_seed_proposals
@@ -528,33 +529,6 @@ let with_virtualize_settings settings f =
   install_virtualize_settings settings;
   Exn.protect ~f ~finally:(fun () -> install_virtualize_settings saved)
 
-(* Refuses a [~locals] node the seal would not leave [Local]. A node also in [~never_virtual] keeps
-   only that seed, which leaves its storage to the default policy: on the device when the node is
-   observed or exceeds the stack threshold. *)
-let refuse_lost_local ~name (o : LL.optimized) tn =
-  let placements = o.LL.optimize_ctx.placements in
-  let decision = Tn.Placements.seal_node placements tn in
-  if not (Tn.equal_decision decision Tn.Local) then
-    let entry = Tn.Placements.get placements tn in
-    let reason =
-      match entry with
-      | Some (Never_virtual, _) when Tn.Placements.is_observed_open placements tn ->
-          ": ~never_virtual replaced the Local proposal, and the node is observed"
-      | Some (Never_virtual, _) ->
-          Printf.sprintf
-            ": ~never_virtual replaced the Local proposal, and %d bytes exceed \
-             stack_threshold_in_bytes=%d"
-            (Tn.size_in_bytes_peek tn)
-            (Utils.registered_int ~arg_name:"stack_threshold_in_bytes")
-      | _ -> ""
-    in
-    invalid_arg
-      (Stdlib.Format.asprintf
-         "Ll_test.optimize: ~locals node %a of %s is placed %s, not Local (%s)%s" Tn.Debug_name.pp
-         (Tn.debug_name tn) name
-         (Sexp.to_string (Tn.sexp_of_decision decision))
-         (Tn.debug_memory_mode entry) reason)
-
 (** [optimize_in ctx ~name llc] runs the backends' own pipeline ([analyze_proc] ->
     [specialize_proc]: structural facts -> placements -> [virtual_llc] -> cleanup -> simplify -> CSE
     -> hoist) over hand-built code. Updated stored computations are returned functionally on the
@@ -572,12 +546,10 @@ let refuse_lost_local ~name (o : LL.optimized) tn =
     cell for cell, which is what pins a guard.
 
     [~requests] carries per-compile requests such as {!stored} and {!inlined}. [~locals] proposes
-    local scratch and [~never_virtual] leaves the storage choice open while forbidding inlining. A
-    [~locals] node that would not be sealed [Local] is refused by name, so that a claim about
-    scratch is never made of a kernel parameter. This judges the optimizer's result alone: what a
-    later schedule, fission or {!place_all} does to the node is the test's to check
-    ({!linked_local}), and {!admit} and {!with_scratch_proposals} judge nothing. Only one routine
-    can seed an unlinked chain. Link before seeding a successor.
+    local scratch and [~never_virtual] leaves the storage choice open while forbidding inlining; a
+    node in both is proposed [Local]. No optimizer pass moves a [Local] proposal, but a later
+    schedule, fission or {!place_all} can: what they do to the node is the test's to check
+    ({!linked_local}). Only one routine can seed an unlinked chain. Link before seeding a successor.
 
     [~static_indices] are the launch parameters the code may mention outside every loop: the bound
     symbols of the [Indexing.bindings] the routine will be compiled with. Hand-built IR carrying a
@@ -611,12 +583,8 @@ let optimize_in ?requests ?(locals = []) ?never_virtual ?(materialized = []) ?(s
         Utils.output_to_build_file ~extension:".ll" name )
     else (None, None)
   in
-  let o =
-    LL.optimize ?blends_value_selects ?accum_prec ctx ~unoptim_ll_source ~ll_source ~name
-      static_indices llc
-  in
-  List.iter locals ~f:(refuse_lost_local ~name o);
-  o
+  LL.optimize ?blends_value_selects ?accum_prec ctx ~unoptim_ll_source ~ll_source ~name
+    static_indices llc
 
 (** Lower a frontend computation before a test-specific rewrite. Resolving once keeps view
     redirections, requests and scratch proposals in agreement between lowering and optimization.

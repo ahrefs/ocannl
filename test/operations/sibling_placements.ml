@@ -627,16 +627,16 @@ let () =
       let c_two = source_digest ~name:"y1f_seed_two" comp_seed_two_calls in
       let ctx_one, _ = Context.compile ~name:"y1f_seed_one_c" root comp_seed_one_list Idx.Empty in
       let ctx_two, _ = Context.compile ~name:"y1f_seed_two_c" root comp_seed_two_calls Idx.Empty in
-      p "Y1f: single-list [Local; Never_virtual] seed normalizes identically to two-call form"
+      p "Y1f: single-list [Local; Never_virtual] seed normalizes to `Local, as the two-call form"
         (SC.complete c_one && SC.complete c_two
         && String.equal (SC.digest c_one) (SC.digest c_two)
-        && String.equal (SC.digest c_one) (SC.digest c_nv_small_thr)
+        && String.equal (SC.digest c_one) (SC.digest c_seed_local)
         && Option.equal Tn.equal_decision
              (Tn.Placements.peek (Context.placements ctx_one) smid.Tensor.value)
-             (Some Tn.On_device)
+             (Some Tn.Local)
         && Option.equal Tn.equal_decision
              (Tn.Placements.peek (Context.placements ctx_two) smid.Tensor.value)
-             (Some Tn.On_device));
+             (Some Tn.Local));
       let comp_seed_local =
         Asgns.For_tests.with_seed_proposals [ (smid.Tensor.value, `Local, seed_prov) ] mat_base
       in

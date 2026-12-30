@@ -176,22 +176,7 @@ let merge_request_lists a b =
       Tn.Request_map.merge (Tn.Request_map.of_list a) (Tn.Request_map.of_list b)
       |> Tn.Request_map.to_list
 
-let normalize_seed_list seeds =
-  if List.is_empty seeds then []
-  else
-    let map =
-      List.fold seeds
-        ~init:(Map.empty (module Tn))
-        ~f:(fun acc (tn, seed, prov) -> Map.set acc ~key:tn ~data:(seed, prov))
-    in
-    Map.to_alist map |> List.map ~f:(fun (tn, (seed, prov)) -> (tn, seed, prov))
-
-let merge_seed_lists a b =
-  match (a, b) with
-  | [], [] -> []
-  | a, [] -> normalize_seed_list a
-  | [], b -> normalize_seed_list b
-  | a, b -> normalize_seed_list (a @ b)
+let merge_seed_lists a b = Tn.normalize_seed_proposals (a @ b)
 
 let comp ?(owned = no_fragments) ?(requires = no_fragments) ?(zeroes = no_nodes)
     ?(accumulates = no_nodes) ?(accumulation_runs = Map.empty (module Tn)) ?(persists = no_nodes)

@@ -44,6 +44,11 @@ type node_requests = { observe : bool; hard : hard_request option; soft : soft_p
     preference, making [Materialize]/[Require_virtual] and [Inline]/[Footprint] conflicts
     unrepresentable by type. *)
 
+val merge_seed_proposals : seed_proposal -> seed_proposal -> seed_proposal
+(** The one seed that grants both: [`Local] places the node outside [Virtual] too, so it wins over
+    [`Never_virtual] in either order. No two seeds contradict each other; a seed that contradicts a
+    {!type-request} is refused by {!Placements.admit_computation}. *)
+
 type memory_mode =
   | Effectively_constant  (** A constant, or a subset of [Virtual]. *)
   | Virtual
@@ -646,6 +651,11 @@ module Request_map : sig
 end
 with type node := t
 
+val normalize_seed_proposals :
+  (t * seed_proposal * provenance) list -> (t * seed_proposal * provenance) list
+(** One entry per node, in node order, combined by {!merge_seed_proposals}. The provenance is that
+    of the last entry asking for the seed kept. *)
+
 (** {2 Per-context placement resolution}
 
     {!declared_mode} comes from the node kind. Requests and decisions are recorded here, per
@@ -705,9 +715,10 @@ module Placements : sig
   module For_internal : sig
     val apply_seed_proposals :
       open_ -> (node * seed_proposal * provenance) list -> (open_, refusal) Result.t
-    (** Internal to [Assignments.resolve_comp]: applies normalized test-only scratch seed proposals
-        once per open placement. Raises [Invalid_argument] when [seed_proposals] is non-empty and
-        the open placement already carries seed proposals. *)
+    (** Internal to [Assignments.resolve_comp]: applies the test-only scratch seed proposals,
+        normalized by {!normalize_seed_proposals}, once per open placement. Raises
+        [Invalid_argument] when [seed_proposals] is non-empty and the open placement already carries
+        seed proposals. *)
   end
 
   val admit_computation :

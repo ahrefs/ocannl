@@ -59,7 +59,7 @@ Y1f: distinct effective observation separates canonicalize_source keys: true
 Y1f: `Local and `Never_virtual seeds produce distinct canonicalize_source keys: true
 Y1f: `Never_virtual seed keys separate across stack_threshold_in_bytes (On_device vs Local): true
 Y1f: `Never_virtual seed keys distinguish cap provenance (Visit_cap vs Site): true
-Y1f: single-list [Local; Never_virtual] seed normalizes identically to two-call form: true
+Y1f: single-list [Local; Never_virtual] seed normalizes to `Local, as the two-call form: true
 Y1f: reseeding an already-seeded open placement (Local -> Never_virtual) is refused: true
 Y1f: reseeding an already-seeded open placement (Site -> Visit_cap) is refused: true
 Y1f: `Local seed seals Local in a single kernel: true
