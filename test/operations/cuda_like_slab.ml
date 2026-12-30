@@ -267,7 +267,8 @@ let () =
   case "two devices" (fun () ->
       let open Setup () in
       let second = Device.make_device 2 20 ~ordinal:1 in
-      let on_first = alloc 1 8 and on_second = alloc 1 0 ~device:second in
+      let on_first = alloc 1 8 in
+      let on_second = alloc 1 0 ~device:second in
       p "each allocation is made in its own device's context, and of at least one byte"
         ~detail:(show (snd on_first @ snd on_second))
         (events_are on_first [ "current 1"; "alloc 8" ]
