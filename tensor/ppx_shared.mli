@@ -258,13 +258,21 @@ val mark_own_name : expression -> expression
 (** Marks an applied name as the user's: the translation and
     {!add_module_qualifier_to_applied_function} leave it as written. *)
 
-val mark_own_names : expression -> expression
+val shadowed_head_refusal : expression -> expression option
+(** The error that {!mark_own_names} attached to a name. *)
+
+val mark_own_names :
+  ?refuse_shadowed:(applied:bool -> loc:location -> string -> expression option) ->
+  expression ->
+  expression
 (** An inline initializer, or a definition of [%extend_dsls], before translation, with the names
     that it binds itself marked where they head its result, for
-    {!add_module_qualifier_to_applied_function} to leave as written. *)
+    {!add_module_qualifier_to_applied_function} to leave as written. Another name there gets the
+    error that [refuse_shadowed] (default: none) gives for it, which replaces the name where it
+    would be prefixed with the DSL; [applied] tells whether the source applies the name. *)
 
 val unmark_own_names : Ast_traverse.map
-(** Removes the marks of {!mark_own_name} and {!mark_own_names}: the last step of [%op]'s
+(** Removes what {!mark_own_name} and {!mark_own_names} attached: the last step of [%op]'s
     translation. *)
 
 val add_module_qualifier_to_applied_function :

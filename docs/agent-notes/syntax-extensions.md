@@ -109,6 +109,16 @@ files.
   marked by it, as they are never qualified.
   The cases that type-check either way are in `test_initializer_own_names`, by value; the others are
   in `test_initializer_heads`.
+- A name that the definition binds *around* the initializer is refused where the qualifier would prefix it
+  (gh-ocannl-3219): `let%op m uniform () x = { w = uniform () } * x` used to ignore the parameter.
+  `mark_own_names ~refuse_shadowed` attaches the error (`Ppx_op_late.refuse_shadowed_head`, from
+  `late`) to the head as an attribute, also to a bare primitive (`{ w = relu }`), which `translate`
+  applies to a label, and `qualify_ident` returns it instead of the
+  qualified name. The two steps are needed: only the source tells a name the user wrote from one that
+  `translate` generates (`einsum1` for `++`), and only the qualifier tells which heads it prefixes (not
+  those in a `match`). `guard_late` runs between them and gives the same error for a name bound too
+  late. A `replaced_operator` such as `**.` gets no mark, as it is called as written. Pinned by the
+  `shadowed_` and `unshadowed_` cases of `test_param_errors`.
 - `%extend_dsls` marks its definitions the same way (gh-ocannl-3212), parameters included: `let f a b =
   let add a b = NTDSL.sub a b in add a b` used to compute the sum. Three things differ from an
   initializer, because there the qualifier runs before `translate`. It removes the user's own

@@ -134,6 +134,39 @@ class scoped_iter =
       | desc -> super#module_expr_desc desc
   end
 
+(* A parameter that takes the name [n], in an error's example. *)
+let parameter n = if is_operator n then Printf.sprintf "~f:( %s )" n else "~" ^ n
+
+(* The error for the function [n] of an initializer [source], where the definition binds [n] in
+   [late]: prefixing it with the DSL would ignore that binding without a word (gh-ocannl-3219). The
+   suggested escape turns the whole initializer into plain OCaml, so it is spelled out only for [n
+   ()], which has nothing to translate: any argument can hold what [%op] rewrites. *)
+let refuse_shadowed_head ~late ~decl ~source ~loc n =
+  Option.map (List.Assoc.find late ~equal:String.equal n) ~f:(fun kind ->
+      let binding, bind_early =
+        let early = Printf.sprintf " bind it before a unit parameter -- fun %s () ... -- and" in
+        match kind with
+        | Before_unit -> ("the parameter " ^ n, "")
+        | No_unit | Under_function -> ("the parameter " ^ n, early (parameter n))
+        | Body_binder construct ->
+            (Printf.sprintf "the %s that the %s binds" n construct, early (parameter n))
+      in
+      let escaped, conversions =
+        match source with
+        | [%expr [%e? { pexp_desc = Pexp_ident { txt = Lident _; _ }; _ }] ()] ->
+            (Pprintast.string_of_expression source, "")
+        | _ ->
+            ( "...",
+              " Nothing in it is translated: prefix the DSL's functions with NTDSL, embed numbers \
+               with ( !. ) or ( !.. ), and build a spec with runtime sizes as a string." )
+      in
+      Ast_builder.Default.pexp_extension ~loc
+      @@ Location.error_extensionf ~loc
+           "ppx_ocannl %%op: the initializer of { %s } calls %s, which stands for the DSL's \
+            function there and not for %s. To call your own,%s escape the whole initializer: { %s \
+            = [%%oc %s] }.%s To call the DSL's, rename your own"
+           decl n binding bind_early decl escaped conversions)
+
 (* An inline declaration is lifted: bound where the enclosing [()] is applied, or without one where
    the function is defined. A field of it that names a parameter bound later than that would be
    OCaml's "Unbound value" at the parameter's use, or a silent capture of an outer value of the same
@@ -145,22 +178,22 @@ let guard_late ~late ~decl (e : expression) =
     object
       inherit scoped_iter as super
 
-      method! expression_desc desc =
+      method! expression e =
         if Option.is_none !found then
-          match desc with
+          match e.pexp_desc with
           | Pexp_ident { txt = Lident n; loc } when not (Set.mem bound n) ->
               found :=
                 Option.bind (List.Assoc.find late ~equal:String.equal n) ~f:(function
                   | Before_unit -> None
-                  | kind -> Some (n, kind, loc))
-          | _ -> super#expression_desc desc
+                  | kind -> Some (n, kind, loc, shadowed_head_refusal e))
+          | _ -> super#expression e
     end
   in
   if not (List.is_empty late) then visitor#expression e;
-  let parameter n = if is_operator n then Printf.sprintf "~f:( %s )" n else "~" ^ n in
   match !found with
-  | None | Some (_, Before_unit, _) -> e
-  | Some (n, No_unit, loc) ->
+  | None | Some (_, Before_unit, _, _) -> e
+  | Some (_, _, _, Some refusal) -> refusal
+  | Some (n, No_unit, loc, None) ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%op: the inline declaration { %s } is created once, when the function is \
@@ -168,14 +201,14 @@ let guard_late ~late ~decl (e : expression) =
             %s before it -- fun %s () ... -- so that the declaration is created at each () \
             application"
            decl n n (parameter n)
-  | Some (n, Under_function, loc) ->
+  | Some (n, Under_function, loc, None) ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%op: the inline declaration { %s } is created where the enclosing () is \
             applied (without a unit parameter: when the function is defined), where the parameter \
             %s is not bound yet. Bind %s before the unit parameter: fun %s () ..."
            decl n n (parameter n)
-  | Some (n, Body_binder construct, loc) ->
+  | Some (n, Body_binder construct, loc, None) ->
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%op: the inline declaration { %s } is created where the enclosing () is \

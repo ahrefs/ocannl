@@ -450,10 +450,6 @@ let constrained_stretch a = [%op { w = (stretch a : _) }]
 let constrained_user_function () = [%op { w = (my_init () : _) }]
 let constrained_block_function () = [%op { w = (NTDSL.kaiming uniform () : _) }]
 
-(* A later binding of a constrained primitive's name is no use of it: the head is the DSL's. *)
-let%op constrained_call_late_name a b () (add : Tensor.t) = { w = (add a b : _) } + [%oc add]
-let%op constrained_head_late_name a b () (add : Tensor.t) = { w = (add : _) a b } + [%oc add]
-
 let _ =
   ( own_function,
     own_constrained,
@@ -478,9 +474,7 @@ let _ =
     constrained_block_function )
 
 let _ =
-  ( constrained_call_late_name,
-    constrained_head_late_name,
-    constrained_pointmul,
+  ( constrained_pointmul,
     constrained_pointdiv,
     constrained_partial,
     constrained_partial_type,

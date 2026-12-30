@@ -125,6 +125,17 @@ let escaped_head a b =
 let%op parameter_before_unit (uniform : unit -> Tensor.op_fun) () = { w = (uniform () : _) }
 let%op labelled_before_unit ~(stretch : Tensor.t -> Tensor.op_fun) a () = { w = (stretch a : _) }
 
+(* An unconstrained call of one is refused (gh-ocannl-3219, [test_param_errors]), and this is the
+   way that the error shows to make it. *)
+let%op escaped_parameter add a b () = { w = [%oc add a b] }
+
+(* In a larger initializer the rest of it is plain OCaml too. *)
+let%op escaped_branch ~own add a b () = { w = [%oc if own then add a b else NTDSL.add a b] }
+let%op escaped_literal add a () = { w = [%oc add a !.1.0] }
+
+(* An operator that is called as written needs no escape. *)
+let%op parameter_pipeline ( |> ) a b () = { w = a |> b }
+
 module Own_add = struct
   let add a b = NTDSL.sub a b
 end
@@ -186,6 +197,21 @@ let () =
         difference );
       ( "constrained call of a labelled parameter before ()",
         labelled_before_unit ~stretch:(fun a -> NTDSL.sub a other) source (),
+        difference );
+      ( "escaped call of a parameter before ()",
+        escaped_parameter (fun a b -> NTDSL.sub a b) source other (),
+        difference );
+      ( "escaped branch calling the parameter",
+        escaped_branch ~own:true (fun a b -> NTDSL.sub a b) source other (),
+        difference );
+      ( "escaped branch calling the DSL",
+        escaped_branch ~own:false (fun a b -> NTDSL.sub a b) source other (),
+        sum );
+      ( "escaped call with an embedded number",
+        escaped_literal (fun a b -> NTDSL.sub a b) source (),
+        [| 1.; -5.; 7.; -17. |] );
+      ( "pipeline operator before ()",
+        parameter_pipeline (fun a b -> NTDSL.sub a b) source other (),
         difference );
       ("name from an open", name_from_open source other, sum);
       ("name qualified by its module", name_through_open source other, difference);
