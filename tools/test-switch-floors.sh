@@ -519,6 +519,13 @@ leg_commit_pin() {
   switch_has binding.1.0
   check; says 'a release where a commit is pinned is a note' 0 \
     "$(pinned "unknown beside the pin $(s7 "$MID"), cannot tell: release 1.0")"
+  # opam records a branch install by the version the package's own opam file states, where it does.
+  fetched_at binding.1.0 'git+https://example.invalid/b.git#main'
+  check; says 'a branch install that opam records by a version is read like any other' 1 \
+    "$(pin_lag "was built from $(s7 "$OLD"), which does not contain the pinned $(s7 "$MID")")"
+  installed_at "$MID"
+  check; says 'and is at the pin once upgraded' 0 "$(pinned "$(s7 "$MID"), at the pin")"
+  rm -rf "$SW/.opam-switch/packages/binding.1.0"
   switch_has other.1.0
   check; says 'a pinned package that is not installed is not named' 0
   switch_has binding.dev
@@ -554,9 +561,9 @@ leg_tag_pin() {
     "$(pin_lag "was built from $(s7 "$NEW"), which states 1.1, older than the pinned 1.10")"
   pin_to 1.1
   switch_has binding.1.0
-  check; says 'an older release is a lag' 1 "$(pin_lag 'has release 1.0, older than the pinned 1.1')"
+  check; says 'an older release is a lag' 1 "$(pin_lag 'has version 1.0, older than the pinned 1.1')"
   switch_has binding.1.2
-  check; says 'a newer one is a note' 0 "$(pinned 'release 1.2, beside the pin 1.1')"
+  check; says 'a newer one is a note' 0 "$(pinned 'version 1.2, beside the pin 1.1')"
 }
 harness_leg_run '12: a pin to a version tag' leg_tag_pin
 

@@ -45,7 +45,8 @@
 # Pins read (closed): the entries tools/pin-depends.pl reads in TREE/*.opam.template. A package two
 # templates pin differently is reported and not compared, and so is a pin of another form.
 #
-# The installed source of a `dev` package (closed). Every `version` in PREFIX/lib/NAME/META has to
+# The installed source of a package built from git (closed), one opam records as `dev` or, where the
+# package's own opam file states a version, one whose source is `git+...`. Every `version` in PREFIX/lib/NAME/META has to
 # be the same one, V, which `dune subst` wrote there when the package was built. The commit is
 #   - the one V names, when V is an abbreviated hash or ends in `-gHASH`; or
 #   - the HEAD of opam's clone, when V is a tag of that commit.
@@ -61,7 +62,7 @@
 #     a merge ahead;
 #   - it does not contain it: a lag, also where upstream rewrote its history;
 #   - a pin to a tag the clone has is a pin to the tag's commit. With any other tag, a stated
-#     version (or the opam version of a release) below it is a lag. A tag that only extends the
+#     version (or the version opam records) below it is a lag. A tag that only extends the
 #     stated version, 0.9.0.1 for 0.9.0, is no evidence: the packages are tagged so with their
 #     dune-project unchanged;
 #   - cannot tell, and a release where a commit is pinned: a note.
@@ -360,7 +361,7 @@ sub compare_pin {
   }
   if (!$p->{commit} && defined $b->{stated}) {
     my ($stated, $tag) = map { s/\Av//r } $b->{stated}, $p->{ref};
-    my $source = defined $at ? "$at, which states $b->{stated}" : "release $b->{stated}";
+    my $source = defined $at ? "$at, which states $b->{stated}" : "version $b->{stated}";
     return ("lag", (defined $at ? "was built from $source" : "has $source") . ", older than the pinned $ref")
       if version_cmp($stated, $tag) < 0 && index($tag, "$stated.") != 0;
     return ("note", "$source, beside the pin $ref" . (defined $at ? ", a tag opam's clone does not have" : ""));
@@ -377,8 +378,8 @@ for my $name (sort keys %{{ %floor, %pin }}) {
   if (defined $dir) { push @unsettled, "$named from OCAMLPATH $dir"; next }
   if (!defined $have{$name}) { push @absent, $named if defined $need && $required{$name} && $name ne "dune"; next }
   my $version = $have{$name};
-  my $built = $version eq "dev" ? built_from($name)
-    : { why => "release $version", $version =~ /\Av?[0-9]/ ? (stated => $version) : () };
+  my $built = $version eq "dev" || (source_of($name) // "") =~ /\Agit\+/ ? built_from($name) : { why => "release $version" };
+  $built->{stated} //= $version if $version =~ /\Av?[0-9]/;
   if (defined $pin{$name}) {
     my ($verdict, $what) = compare_pin($pin{$name}, $built);
     if ($verdict eq "lag") {

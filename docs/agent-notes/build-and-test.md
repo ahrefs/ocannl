@@ -5470,10 +5470,14 @@ refuses:
   `OCAMLPATH` on each command, by the recipe above. A package found there is what dune links, so the
   check accepts it and says so.
 - **Updating a shared switch is the coordinator's or the maintainer's call**: it changes every
-  worktree on the box. A released package takes `opam update && opam install 'NAME>=VERSION'`. A
-  pinned one takes the ref listed under `pin-depends` in `arrayjit.opam.template` or
-  `neural_nets_lib.opam.template`, where there is one: `opam pin add NAME.dev "git+https://...#REF"`. Repeat it for each switch of the
-  box that builds this repository, the OCaml floor's included.
+  worktree on the box. The switches follow the main branch of the packages developed beside this
+  repository (`dataprep`, `notty-community`, `ppx_minidebug`, `cudajit`, `hipjit`, `metal`), not the
+  ref a template pins, so the usual update is `opam update NAME... && opam upgrade NAME...`; name
+  the packages, or opam upgrades the whole switch. Where a switch has no such pin, or one to a tag,
+  a commit or a local clone, `opam pin add NAME "git+https://github.com/lukstafi/REPOSITORY.git#main"`
+  comes first (`#master` for `notty-community`). A released package takes
+  `opam update && opam install 'NAME>=VERSION'`. Repeat it for each switch of the box that builds
+  this repository, the OCaml floor's included.
 - **A PR that raises a floor** says so in its body, since each box whose switch holds the package
   has to be updated before a merge build can pass there.
 - **So does a PR that moves a pin forward**: until a box's switch holds the new revision, `affected`,
