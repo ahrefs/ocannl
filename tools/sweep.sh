@@ -2606,6 +2606,11 @@ serial_rerun() { # backend host wt log label [path_prefix]
     case $line in
       "") completion='serial rerun: suite completion unjudged' ;;
       *": exit 0 ==="*) completion='serial rerun: suite completed' ;;
+      # Its shell could not start dune: no verdict on the suite, as for a stanza above.
+      *": exit 126 ==="* | *": exit 127 ==="*)
+        completion="serial rerun: suite completion did not start (${line#=== suite completion: }"
+        completion="${completion% ===}), no stanza ran"
+        ;;
       *) completion="serial rerun: suite completion red (${line#=== suite completion: }"
          completion="${completion% ===})" ;;
     esac

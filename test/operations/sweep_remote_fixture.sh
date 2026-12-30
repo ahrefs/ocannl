@@ -155,6 +155,10 @@ set -eu
 case \$1 in var) exit 1 ;; esac
 # A box whose switch has no dune left by the time of the rerun.
 case \$SWEEP_TEST_REMOTE_CASE:\$* in no-dune:*' dune build -j 1 '*) exit 127 ;; esac
+# ...or by the time of the completion pass alone, which the case's name gives its status.
+case \$SWEEP_TEST_REMOTE_CASE:\$* in
+  no-dune-completion-*:*' dune build -j 1 @runtest '*) exit "\${SWEEP_TEST_REMOTE_CASE##*-}" ;;
+esac
 # The scrubbing \`opam exec -- sh -c\` form: the fake opam plays opam's half and comes back here.
 if [ "\$1" = exec ] && [ "\$#" -ge 4 ] && [ "\$3" = sh ] && [ "\$4" = -c ]; then
   SWEEP_TEST_OPAM_SELF=\$0 exec "$fake_bin/opam" "\$@"
@@ -713,6 +717,18 @@ for unstarted in no-cap-dir:126 no-dune:127; do
   grep -qx "  rog-nv/cuda: serial rerun: unjudged (exit ${unstarted#*:}): @test/runtest-state-probe" \
     <<<"$local_tokens"
   absent 'serial rerun: still red' <<<"$local_tokens"
+done
+# Nor does a completion pass that could not start dune read as a red suite (gh-ocannl-3205), and the
+# unit stays out of the skip evidence, as after a red one.
+for unstarted in 126 127; do
+  local_tokens=$(SWEEP_TEST_REMOTE_CASE=no-dune-completion-$unstarted SWEEP_TEST_OPAM_RC=1 \
+    SWEEP_TEST_OPAM_OUT="$remote_failure" remote_sweep --only rog-nv:cuda --force)
+  grep -qx '  rog-nv/cuda: serial rerun: all clean' <<<"$local_tokens"
+  grep -qx "  rog-nv/cuda: serial rerun: suite completion did not start (exit $unstarted), no stanza ran" \
+    <<<"$local_tokens"
+  absent 'suite completion red' <<<"$local_tokens"
+  local_report=$(sed -n 's/^skip coverage: .* -- //p' <<<"$local_tokens" | tail -1)
+  grep -qx 'completed backends: <none>' "$local_report"
 done
 
 # Both tokens held past the unit's wait: a `skip` naming the holders, and no suite started.
