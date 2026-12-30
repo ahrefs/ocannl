@@ -1188,9 +1188,9 @@ let () =
     staged;
   let grid upto =
     let llc =
-      loop ~axis:LL.Grid ~upto i (seq (set out [| iter i |] (tick i)) LL.Workgroup_barrier)
+      loop ~axis:LL.Grid ~upto i (seq (set two [| iter i |] (tick i)) LL.Workgroup_barrier)
     in
-    Width_syntax.check_kernel ~name:"crf_grid" [] (sealed (proc llc))
+    Width_syntax.check_kernel ~name:"crf_grid" [] (sealed { staged_opt with LL.llc })
   in
   claim "an overflowing Grid loop over a serialized barrier is refused"
     (match grid m with verdict -> overflows verdict | exception Invalid_argument _ -> false);
