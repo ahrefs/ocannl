@@ -869,8 +869,11 @@ configuration.
   rendering until link time, while cc/CUDA/HIP compile once per batch. The cached compile is
   `Batch_compile`'s on every backend: the artifact names, the `.part<k>` sources, the keys, the
   census and failure attribution, with each backend's differences in one `conventions` record
-  (ahrefs/ocannl#2666, row H4). `test_backend_compile_driver` and `batch_compile_artifacts` pin
-  every field with a fake compiler. A change to one of these is made there, once.
+  (ahrefs/ocannl#2666, row H4). With debug files on, every compile of a name clears the `.part<k>`
+  views an earlier one left, an all-hit compile too, which therefore takes the compile lock
+  (ahrefs/ocannl#2639); cc's owner-named `.part<k>_pid…` copies and libraries stay.
+  `test_backend_compile_driver` and `batch_compile_artifacts` pin every field with a fake compiler.
+  A change to one of these is made there, once.
 - Conditional vendor headers and builtin selection share `C_syntax.Source_tokens` (gh-ocannl-770).
   Qualified markers match across whitespace/comments, while longer identifiers and quoted literals
   cannot activate a header. Direct CUDA/HIP compiler seams prepare headers idempotently too, so

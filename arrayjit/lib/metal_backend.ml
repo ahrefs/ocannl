@@ -1535,7 +1535,6 @@ module Impl = struct
         facts = Backend_intf.metal_facts;
         compiler_writes_sources = false;
         uncached_compile_locks = true;
-        always_lock = true;
         stale_artifacts = Stale_parts_cleared;
         at_link = true;
       }

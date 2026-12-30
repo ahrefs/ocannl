@@ -117,7 +117,6 @@ let gpu : BC.conventions =
     facts = Ir.Backend_intf.cc_facts;
     compiler_writes_sources = false;
     uncached_compile_locks = true;
-    always_lock = true;
     stale_artifacts = Stale_outputs_cleared { code = ".fakecode"; log = ".fakelog" };
     at_link = false;
   }

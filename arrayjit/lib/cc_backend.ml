@@ -356,8 +356,7 @@ let kernel_cache : Cc_compile.library Batch_compile.t =
       facts = Backend_intf.cc_facts;
       compiler_writes_sources = true;
       uncached_compile_locks = false;
-      always_lock = false;
-      stale_artifacts = Stale_kept;
+      stale_artifacts = Stale_parts_cleared;
       at_link = false;
     }
 

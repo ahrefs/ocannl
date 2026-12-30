@@ -1,0 +1,6 @@
+a compile of the whole batch writes no part: true
+a partial compile leaves the view of its part: true
+a compile that misses every kernel clears it: true
+another partial compile leaves its own: true
+and one that misses none clears it: true
+the first part's owner-named files all stay: true

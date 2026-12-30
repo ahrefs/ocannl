@@ -1,7 +1,6 @@
 open Base
 
 type stale_artifacts =
-  | Stale_kept
   | Stale_parts_cleared
   | Stale_outputs_cleared of { code : string; log : string }
 
@@ -9,7 +8,6 @@ type conventions = {
   facts : Backend_intf.backend_facts;
   compiler_writes_sources : bool;
   uncached_compile_locks : bool;
-  always_lock : bool;
   stale_artifacts : stale_artifacts;
   at_link : bool;
 }
@@ -80,16 +78,24 @@ let clear_stale conventions ~name ?log_header () =
             try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
     with Sys_error _ -> ()
   in
-  let is_part file =
-    String.is_prefix file
-      ~prefix:(Utils.routine_artifact_name ~suffix:part_suffix ~extension:"" name)
+  let part_prefix = Utils.routine_artifact_name ~suffix:part_suffix ~extension:"" name in
+  let is_part file = String.is_prefix file ~prefix:part_prefix in
+  (* [<k>] or [<k>.tu<j>] and nothing else: cc's compilers read copies of the parts named
+     [<name>.part<k>_pid...] ([Utils.owned_artifact_file]), and one may be running in another
+     process, which [lock] does not reach. *)
+  let is_part_source file =
+    let number s = (not (String.is_empty s)) && String.for_all s ~f:Char.is_digit in
+    String.chop_prefix file ~prefix:part_prefix
+    |> Option.bind ~f:(String.chop_suffix ~suffix:conventions.facts.source_extension)
+    |> Option.exists ~f:(fun part ->
+        match String.split part ~on:'.' with
+        | [ k ] -> number k
+        | [ k; unit ] -> number k && Option.exists (String.chop_prefix unit ~prefix:"tu") ~f:number
+        | _ -> false)
   in
   if Utils.settings.output_debug_files_in_build_directory then
     match conventions.stale_artifacts with
-    | Stale_kept -> ()
-    | Stale_parts_cleared ->
-        clear ~ours:(fun file ->
-            is_part file && String.is_suffix file ~suffix:conventions.facts.source_extension)
+    | Stale_parts_cleared -> clear ~ours:is_part_source
     | Stale_outputs_cleared { code; log } ->
         clear ~ours:(fun file ->
             is_part file
@@ -204,8 +210,7 @@ let compile t (b : _ batch) ?(cacheable = fun () -> true) ~options ?(extra_key_p
     in
     let resolved =
       Kernel_code_cache.resolve cache ~lock ~keys ~options ~symbols:b.symbols
-        ~always_lock:
-          (conventions.always_lock && Utils.settings.output_debug_files_in_build_directory)
+        ~always_lock:Utils.settings.output_debug_files_in_build_directory
         ~before_compile:(fun ~n_compiled ~n_groups ->
           header := log_header n_compiled;
           clear_stale conventions ~name ?log_header:(Option.some_if (n_groups = 0) !header) ())

@@ -1681,7 +1681,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         facts = Backend_intf.hip_facts;
         compiler_writes_sources = false;
         uncached_compile_locks = true;
-        always_lock = true;
         stale_artifacts = Stale_outputs_cleared { code = ".hsaco"; log = ".hip_log" };
         at_link = false;
       }
