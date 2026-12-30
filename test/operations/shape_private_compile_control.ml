@@ -317,28 +317,37 @@ let () =
   rejected "a tensor node's before_accessibility_snapshot ref is hidden"
     "let hook = Ir.Tnode.before_accessibility_snapshot\n"
     [ "Unbound"; "value"; "Ir"; "Tnode"; "before_accessibility_snapshot" ];
-  (* gh-ocannl-2846: the node creators carry the [frontend_unrecorded] alert, which the frontend
+  (* gh-ocannl-2846: [Tnode.Create] carries the [frontend_unrecorded] alert, which the frontend
      library compiles as an error, so a frontend node is created only by Tensor's recording
      constructor, the one site that waives it. The probes compile under the root dune's silencing
-     followed by the flags the frontend library includes from [tensor/frontend_alert_flags.sexp]. A
-     reference applied or not is refused; the waived reference compiles under the same flags. *)
+     followed by the flags the frontend library includes from [tensor/frontend_alert_flags.sexp].
+     The alert is on the module, so no creator in it is reached without it: not applied, not
+     aliased, not through an alias or an open of the module. The waived reference compiles under the
+     same flags. *)
   let frontend = [ "-alert"; "-frontend_unrecorded" ] @ frontend_flags in
   Compile_control.assert_compiles
     ~name:"a waived reference to each node creator compiles under the frontend's alert flags"
     (compile ~flags:frontend ~compiler ~include_dirs
        (prelude
-      ^ "let create = (Ir.Tnode.create [@alert \"-frontend_unrecorded\"])\n\
-         let padded = (Ir.Tnode.create_from_padded [@alert \"-frontend_unrecorded\"])\n\
-         let reshaped = (Ir.Tnode.create_with_reshape [@alert \"-frontend_unrecorded\"])\n"));
+      ^ "let create = (Ir.Tnode.Create.node [@alert \"-frontend_unrecorded\"])\n\
+         let padded = (Ir.Tnode.Create.from_padded [@alert \"-frontend_unrecorded\"])\n\
+         let reshaped = (Ir.Tnode.Create.with_reshape [@alert \"-frontend_unrecorded\"])\n"));
   rejected ~flags:frontend "an applied node creator is refused by the frontend's alert"
-    "let make d = Ir.Tnode.create d ~id:0 ~label:Ir.Tnode.Label.empty ~unpadded_dims:(lazy [||]) \
-     ~padding:(lazy None) ()\n"
-    [ "alert"; "frontend_unrecorded"; "Ir"; "Tnode"; "create" ];
-  List.iter [ "create_from_padded"; "create_with_reshape" ] ~f:(fun creator ->
+    "let make d = Ir.Tnode.Create.node d ~id:0 ~label:Ir.Tnode.Label.empty ~unpadded_dims:(lazy \
+     [||]) ~padding:(lazy None) ()\n"
+    [ "alert"; "frontend_unrecorded"; "module"; "Ir"; "Tnode"; "Create" ];
+  List.iter
+    [
+      ("an unapplied node creator", "let alias = Ir.Tnode.Create.from_padded\n");
+      ( "an alias of the creators' module",
+        "module C = Ir.Tnode.Create\nlet alias = C.with_reshape\n" );
+      ("an open of the creators' module", "let alias = Ir.Tnode.Create.(node)\n");
+    ]
+    ~f:(fun (what, source) ->
       rejected ~flags:frontend
-        (Printf.sprintf "an unapplied Tnode.%s is refused by the frontend's alert" creator)
-        (Printf.sprintf "let alias = Ir.Tnode.%s\n" creator)
-        [ "alert"; "frontend_unrecorded"; "Ir"; "Tnode"; creator ]);
+        (what ^ " is refused by the frontend's alert")
+        source
+        [ "alert"; "frontend_unrecorded"; "module"; "Ir"; "Tnode"; "Create" ]);
   (* The inference session's uncounted writers carry the [session_boundary] alert, an error in the
      frontend library: an ordinary writer that reaches for one in place of [Session.set] does not
      compile, and a boundary that waives it does. *)

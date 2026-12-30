@@ -32,7 +32,7 @@ let doc_to_string doc =
   Buffer.contents b
 
 let mk ~id ~label ~dims =
-  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+  Tn.Create.node (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

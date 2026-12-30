@@ -22,7 +22,7 @@ let () =
   (* Two local (non-virtual, non-materialized) tensor nodes. Local nodes are the ones whose
      declaration gets [= {0}] when [zero_initialized_by_code] is set. *)
   let make_local id label =
-    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+    Tn.Create.node (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy [| 2 |])
       ~padding:(lazy None)
       ()

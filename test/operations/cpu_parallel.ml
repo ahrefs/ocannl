@@ -193,7 +193,7 @@ let () =
   phase "interleaved hazard";
   let hazard_transform ~interleaved out_tn (opt : LL.optimized) : LL.optimized =
     let scratch =
-      Ir.Tnode.create ~namespace:"cptest"
+      Ir.Tnode.Create.node ~namespace:"cptest"
         (Ir.Tnode.Specified (Lazy.force out_tn.Ir.Tnode.storage_prec))
         ~id:0
         ~label:(Ir.Tnode.Label.of_list [ "hazard"; "scratch" ])

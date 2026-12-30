@@ -2,6 +2,12 @@ open Base
 module Lazy = Utils.Lazy
 module Nd = Ndarray
 
+(* An error in this file, whatever the build's flags say: outside {!Create}, nothing here may reach
+   a creator, so no other exported value can create a node without the alert. `@` and not `++`:
+   after the root dune's `-alert -frontend_unrecorded`, `++` reports nothing once a file holds a
+   waiver. *)
+[@@@alert "@frontend_unrecorded"]
+
 let _get_local_debug_runtime = Utils.get_local_debug_runtime
 
 [%%global_debug_log_level 0]
@@ -392,19 +398,6 @@ type t = {
 [@@deriving sexp_of]
 
 let compare a1 a2 = compare_int a1.uid a2.uid
-
-(* The [uid] counter deliberately lives outside any reinitializable session state: uids are never
-   reused, so a node-keyed cache entry cannot alias a fresh node. Uids are identity, not data: the
-   compiler's choices do not depend on their values or on the gaps between them (gh-ocannl-2053;
-   [flip_order_minting] and [build_order_programs] shift them and compare what compiles), so an
-   id-neutral window (the frontend's shape-scheme traces, gh-ocannl-1751) mints its discarded nodes
-   from this counter too. *)
-let fresh_uid =
-  let next_uid = ref 0 in
-  fun () ->
-    let uid = !next_uid in
-    next_uid := uid + 1;
-    uid
 
 (* Session hooks installed by the tensor frontend (gh-ocannl-1301), so the context API can refuse
    work the frontend no longer stands behind without arrayjit depending on it. [session_gate] runs
@@ -1807,9 +1800,8 @@ let validate_padded_numel_contract ~id ~label (dims : Indexing.Dims.t) =
                     %{Indexing.Dims.to_string dims} overflows int (exceeds the int32 index range)"])
 
 (* The one construction of a node record: every mutable field starts at its fresh-node value. [uid]
-   is a parameter rather than minted here: each public creator calls [fresh_uid ()] itself, which is
-   how [test/support/open_node_scan.ml] derives the creators it holds to the [frontend_unrecorded]
-   alert, and [find_namespaced]'s lookup probe takes no uid at all. *)
+   is a parameter rather than minted here: only {!Create} can mint one, and [find_namespaced]'s
+   lookup probe is no node. *)
 let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~frontend ~kind
     ~zero_valid ?slice_of ~id ~namespace ~uid ~label () =
   let storage_prec = Prec_cell.storage prec_cell in
@@ -1873,110 +1865,134 @@ let padded_dims ~id ~label ~unpadded_dims ~padding =
      validate_padded_numel_contract ~id ~label padded;
      padded)
 
-let create ?(frontend = false) ?(kind = Computed) ?(zero_valid = false) ?slice_of ?namespace ?stated
-    delayed_prec ~id ~label ~unpadded_dims ~padding () =
-  let namespace = namespace_or_current namespace in
-  let padding = freeze_lazy_padding padding in
-  let tn =
-    make
-      ~prec_cell:(Prec_cell.make ?stated delayed_prec)
-      ~dims:(padded_dims ~id ~label ~unpadded_dims ~padding)
-      ~padding ~precision_from_data:false ~layout_at_creation:false ~frontend ~kind ~zero_valid
-      ?slice_of ~id ~namespace ~uid:(fresh_uid ()) ~label ()
-  in
-  (* Note: if tensor nodes get non-trivial finalizers, remember to either add an is_finalized flag
-     that is checked in the find function, or to convert it to a find_exn function that should never
-     be called on potentially GCed nodes. *)
-  Registry.add registry tn;
-  tn
+(* The creators, and the only code that can mint a [uid]: [fresh_uid] is defined in here and not
+   exported. The alert is on the module, so it covers a creator by the creator being in here; the
+   head of this file makes it an error, so a wrapper or alias of a creator outside this module does
+   not compile. Add a creator here and to {!Create}'s signature. *)
+module Create = struct
+  (* The [uid] counter deliberately lives outside any reinitializable session state: uids are never
+     reused, so a node-keyed cache entry cannot alias a fresh node. Uids are identity, not data: the
+     compiler's choices do not depend on their values or on the gaps between them (gh-ocannl-2053;
+     [flip_order_minting] and [build_order_programs] shift them and compare what compiles), so an
+     id-neutral window (the frontend's shape-scheme traces, gh-ocannl-1751) mints its discarded
+     nodes from this counter too. *)
+  let fresh_uid =
+    let next_uid = ref 0 in
+    fun () ->
+      let uid = !next_uid in
+      next_uid := uid + 1;
+      uid
 
-(* [create_from_padded] and [create_with_reshape] return the tensor node together with a lazy host
-   buffer holding the node's initialization data. The buffer is no longer stored on the node; the
-   caller (e.g. [Tensor.term], [Persistence.load]) records it in the computation's [host_inits] map
-   so each [Context.compile] can upload it into its own context. The laziness is preserved so the
-   buffer is shaped only after shape inference completes. *)
-let create_from_padded ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ?namespace ~id
-    ~label ~ndarray ~padding () =
-  let namespace = namespace_or_current namespace in
-  let dims_val = Indexing.Dims.of_array (Nd.dims ndarray) in
-  validate_padded_numel_contract ~id ~label dims_val;
-  let padding = freeze_padding padding in
-  let tn =
-    make
-      ~prec_cell:(Prec_cell.make (Specified (Nd.get_prec ndarray)))
-      ~dims:(lazy dims_val)
-      ~padding:(lazy padding)
-      ~precision_from_data:true ~layout_at_creation:true ~frontend
-      ~kind:(Host_data { mutable_ })
-      ~zero_valid ~id ~namespace ~uid:(fresh_uid ()) ~label ()
-  in
-  Registry.add registry tn;
-  (tn, lazy ndarray)
+  let node ?(frontend = false) ?(kind = Computed) ?(zero_valid = false) ?slice_of ?namespace ?stated
+      delayed_prec ~id ~label ~unpadded_dims ~padding () =
+    let namespace = namespace_or_current namespace in
+    let padding = freeze_lazy_padding padding in
+    let tn =
+      make
+        ~prec_cell:(Prec_cell.make ?stated delayed_prec)
+        ~dims:(padded_dims ~id ~label ~unpadded_dims ~padding)
+        ~padding ~precision_from_data:false ~layout_at_creation:false ~frontend ~kind ~zero_valid
+        ?slice_of ~id ~namespace ~uid:(fresh_uid ()) ~label ()
+    in
+    (* Note: if tensor nodes get non-trivial finalizers, remember to either add an is_finalized flag
+       that is checked in the find function, or to convert it to a find_exn function that should
+       never be called on potentially GCed nodes. *)
+    Registry.add registry tn;
+    tn
 
-let create_with_reshape ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ~id ~label
-    ~base_ndarray ~unpadded_dims ~padding ~from_padded () =
-  let namespace = !current_namespace in
-  let node_name = get_debug_name ~namespace ~id ~label () in
-  let debug = "Host array for " ^ node_name in
-  let prec_val = Nd.get_prec base_ndarray in
-  let padding = freeze_lazy_padding padding in
-  let dims = padded_dims ~id ~label ~unpadded_dims ~padding in
-  let checked_count ~what d =
-    match checked_numel_list (Array.to_list d) with
-    | Some n -> n
-    | None ->
-        raise
-        @@ Utils.User_error
-             [%string
-               "Tensor node %{node_name}: %{what} element count for dims %{Indexing.dims_to_string \
-                d} overflows int or is negative"]
-  in
-  let init_buffer =
-    lazy
-      (let semantic_dims = Lazy.force unpadded_dims in
-       let padded_dims = Indexing.Dims.to_array (Lazy.force dims) in
-       let target_padding = Lazy.force padding in
-       match (target_padding, from_padded) with
-       | None, _ | _, true ->
-           (* Use reshape to conform to inferred dims. [Nd.reshape] rather than a bare
-              [Bigarray.reshape]: the view shares the source's bytes, and only the former keeps the
-              source -- and hence its host-memory accounting -- alive for the view's lifetime. *)
-           let total_elems = checked_count ~what:"target" padded_dims in
-           let source_total = checked_count ~what:"source" (Nd.dims base_ndarray) in
-           if total_elems <> source_total then
-             raise
-             @@ Utils.User_error
-                  [%string
-                    "create_with_reshape: target dims %{Nd.int_dims_to_string padded_dims} require \
-                     %{total_elems#Int} elements but source has %{source_total#Int} elements"];
-           Nd.reshape base_ndarray padded_dims
-       | Some _, false ->
-           (* Check total elements match, allowing shape differences, before allocating target. *)
-           let source_dims = Nd.dims base_ndarray in
-           let source_total = checked_count ~what:"source" source_dims in
-           let data_total = checked_count ~what:"target data" semantic_dims in
-           if source_total <> data_total then
-             invalid_arg
+  (* [from_padded] and [with_reshape] return the tensor node together with a lazy host buffer
+     holding the node's initialization data. The buffer is no longer stored on the node; the caller
+     (e.g. [Tensor.term], [Persistence.load]) records it in the computation's [host_inits] map so
+     each [Context.compile] can upload it into its own context. The laziness is preserved so the
+     buffer is shaped only after shape inference completes. *)
+  let from_padded ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ?namespace ~id ~label
+      ~ndarray ~padding () =
+    let namespace = namespace_or_current namespace in
+    let dims_val = Indexing.Dims.of_array (Nd.dims ndarray) in
+    validate_padded_numel_contract ~id ~label dims_val;
+    let padding = freeze_padding padding in
+    let tn =
+      make
+        ~prec_cell:(Prec_cell.make (Specified (Nd.get_prec ndarray)))
+        ~dims:(lazy dims_val)
+        ~padding:(lazy padding)
+        ~precision_from_data:true ~layout_at_creation:true ~frontend
+        ~kind:(Host_data { mutable_ })
+        ~zero_valid ~id ~namespace ~uid:(fresh_uid ()) ~label ()
+    in
+    Registry.add registry tn;
+    (tn, lazy ndarray)
+
+  let with_reshape ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ~id ~label
+      ~base_ndarray ~unpadded_dims ~padding ~from_padded () =
+    let namespace = !current_namespace in
+    let node_name = get_debug_name ~namespace ~id ~label () in
+    let debug = "Host array for " ^ node_name in
+    let prec_val = Nd.get_prec base_ndarray in
+    let padding = freeze_lazy_padding padding in
+    let dims = padded_dims ~id ~label ~unpadded_dims ~padding in
+    let checked_count ~what d =
+      match checked_numel_list (Array.to_list d) with
+      | Some n -> n
+      | None ->
+          raise
+          @@ Utils.User_error
                [%string
-                 "create_with_reshape: source has %{source_total#Int} elements but target data \
-                  area has %{data_total#Int} elements"];
-           (* Create new bigarray with padding and copy source into non-padding parts. semantic_dims
-              are the data area dimensions (without padding). *)
-           let target = Nd.create_array ~debug prec_val ~dims:padded_dims ~padding:target_padding in
-           (* Use C function for efficient copying *)
-           let source = Nd.reshape base_ndarray semantic_dims in
-           Nd.copy_with_padding ~source ~target ~padding:(Option.value_exn target_padding |> fst);
-           target)
-  in
-  let tn =
-    make
-      ~prec_cell:(Prec_cell.make (Specified prec_val))
-      ~dims ~padding ~precision_from_data:true ~layout_at_creation:false ~frontend
-      ~kind:(Host_data { mutable_ })
-      ~zero_valid ~id ~namespace ~uid:(fresh_uid ()) ~label ()
-  in
-  Registry.add registry tn;
-  (tn, init_buffer)
+                 "Tensor node %{node_name}: %{what} element count for dims \
+                  %{Indexing.dims_to_string d} overflows int or is negative"]
+    in
+    let init_buffer =
+      lazy
+        (let semantic_dims = Lazy.force unpadded_dims in
+         let padded_dims = Indexing.Dims.to_array (Lazy.force dims) in
+         let target_padding = Lazy.force padding in
+         match (target_padding, from_padded) with
+         | None, _ | _, true ->
+             (* Use reshape to conform to inferred dims. [Nd.reshape] rather than a bare
+                [Bigarray.reshape]: the view shares the source's bytes, and only the former keeps
+                the source -- and hence its host-memory accounting -- alive for the view's
+                lifetime. *)
+             let total_elems = checked_count ~what:"target" padded_dims in
+             let source_total = checked_count ~what:"source" (Nd.dims base_ndarray) in
+             if total_elems <> source_total then
+               raise
+               @@ Utils.User_error
+                    [%string
+                      "Tnode.Create.with_reshape: target dims %{Nd.int_dims_to_string padded_dims} \
+                       require %{total_elems#Int} elements but source has %{source_total#Int} \
+                       elements"];
+             Nd.reshape base_ndarray padded_dims
+         | Some _, false ->
+             (* Check total elements match, allowing shape differences, before allocating target. *)
+             let source_dims = Nd.dims base_ndarray in
+             let source_total = checked_count ~what:"source" source_dims in
+             let data_total = checked_count ~what:"target data" semantic_dims in
+             if source_total <> data_total then
+               invalid_arg
+                 [%string
+                   "Tnode.Create.with_reshape: source has %{source_total#Int} elements but target \
+                    data area has %{data_total#Int} elements"];
+             (* Create new bigarray with padding and copy source into non-padding parts.
+                semantic_dims are the data area dimensions (without padding). *)
+             let target =
+               Nd.create_array ~debug prec_val ~dims:padded_dims ~padding:target_padding
+             in
+             (* Use C function for efficient copying *)
+             let source = Nd.reshape base_ndarray semantic_dims in
+             Nd.copy_with_padding ~source ~target ~padding:(Option.value_exn target_padding |> fst);
+             target)
+    in
+    let tn =
+      make
+        ~prec_cell:(Prec_cell.make (Specified prec_val))
+        ~dims ~padding ~precision_from_data:true ~layout_at_creation:false ~frontend
+        ~kind:(Host_data { mutable_ })
+        ~zero_valid ~id ~namespace ~uid:(fresh_uid ()) ~label ()
+    in
+    Registry.add registry tn;
+    (tn, init_buffer)
+end
+[@@alert frontend_unrecorded "a value that creates a node belongs in module Create"]
 
 let initial_default_prec =
   Ops.prec_of_string (Utils.get_global_arg ~default:"single" ~arg_name:"default_prec")

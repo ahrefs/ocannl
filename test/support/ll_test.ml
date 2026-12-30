@@ -1693,8 +1693,8 @@ let substitute ~(from : Tn.t) ~(to_ : Tn.t) (llc : LL.t) : LL.t =
   stmt llc
 
 (** [look_alike ~id tn] is a fresh node with [tn]'s namespace, label, storage precision, unpadded
-    shape and padding, under the caller's [id]: every field a client can pass to [Tn.create], so
-    nothing but its identity (its [uid]) tells it from [tn]. The forgery {!substitute} plants. *)
+    shape and padding, under the caller's [id]: every field a client can pass to [Tn.Create.node],
+    so nothing but its identity (its [uid]) tells it from [tn]. The forgery {!substitute} plants. *)
 let look_alike ~id (tn : Tn.t) =
   let padding = Tn.get_padding tn in
   let unpadded =
@@ -1704,7 +1704,7 @@ let look_alike ~id (tn : Tn.t) =
         Array.map2_exn (Tn.dims_array tn) margins ~f:(fun d (m : Ops.axis_padding) ->
             d - m.left - m.right)
   in
-  Tn.create ~kind:(Tn.kind tn) ~zero_valid:tn.zero_valid ?slice_of:tn.slice_of
+  Tn.Create.node ~kind:(Tn.kind tn) ~zero_valid:tn.zero_valid ?slice_of:tn.slice_of
     ~namespace:tn.Tn.namespace
     (Tn.Specified (Lazy.force tn.Tn.storage_prec))
     ~id ~label:tn.Tn.label

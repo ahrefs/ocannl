@@ -671,7 +671,7 @@ let load ~ctx ?prefix_namespace ?mmap path =
             (* Create the tnode (no host data is stored on it); register the loaded buffer so it is
                uploaded into the context below (gh-ocannl-333). *)
             let tn, init =
-              Tn.create_from_padded ~namespace:(target_namespace meta) ~id:meta.id ~label:meta.label
+              Tn.Create.from_padded ~namespace:(target_namespace meta) ~id:meta.id ~label:meta.label
                 ~ndarray:nd ~padding:meta.padding ()
             in
             Ir.Host_inits.register tn init;

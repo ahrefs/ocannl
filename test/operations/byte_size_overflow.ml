@@ -30,7 +30,7 @@ let make_node ?(prec = Ops.single) ~name dims =
   let id = !next_id in
   Int.incr next_id;
   let tn =
-    Tn.create (Tn.Default prec) ~id ~label:(Tn.Label.of_string name)
+    Tn.Create.node (Tn.Default prec) ~id ~label:(Tn.Label.of_string name)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

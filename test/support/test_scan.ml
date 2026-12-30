@@ -127,10 +127,6 @@ module Exact_partials_scan = Exact_partials_scan
 module Premise_scan = Premise_scan
 (** Checked operand and executed-reference provenance for exactness-premise applications. *)
 
-module Open_node_scan = Open_node_scan
-(** Holding every tensor node a module of [tensor/] creates to [Tensor.note_open_node], the uid list
-    a rewind discards by (gh-ocannl-1579). *)
-
 module Sweep_owner_scan = Sweep_owner_scan
 (** Holding every [`Outside_sweep] skip to an owner that still resolves: a CI step building the
     test's alias, or the plain run of the forced executable (gh-ocannl-926). *)

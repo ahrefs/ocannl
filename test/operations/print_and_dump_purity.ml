@@ -270,14 +270,14 @@ let () =
   (* Precision settling inside unoptim_ll_source and ll_source under
      output_prec_in_ll_files=true. *)
   let unsettled_zero =
-    Tn.create (Tn.Default Ops.single) ~id:2854101
+    Tn.Create.node (Tn.Default Ops.single) ~id:2854101
       ~label:(Tn.Label.of_string "pdp_unsettled_zero")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()
   in
   let specified_zero =
-    Tn.create (Tn.Specified Ops.half) ~id:2854102
+    Tn.Create.node (Tn.Specified Ops.half) ~id:2854102
       ~label:(Tn.Label.of_string "pdp_specified_zero")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
@@ -322,7 +322,7 @@ let () =
   (* Dedicated Set probe: optimize_proc will later force storage_prec, so check INSIDE
      unoptim_ll_source before optimize_proc runs. *)
   let set_unsettled =
-    Tn.create (Tn.Default Ops.single) ~id:2854103
+    Tn.Create.node (Tn.Default Ops.single) ~id:2854103
       ~label:(Tn.Label.of_string "pdp_set_unsettled")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
@@ -367,7 +367,7 @@ let () =
     (* [unused_zero] has unsettled [Default] precision and is written by a [Zero_out] that
        virtualizes away, so neither [optimize_proc] nor [C_syntax] forces its precision. *)
     let unused_zero =
-      Tn.create (Tn.Default Ops.single) ~id:(first_id + 100)
+      Tn.Create.node (Tn.Default Ops.single) ~id:(first_id + 100)
         ~label:(Tn.Label.of_string "pdp_twin_unused")
         ~unpadded_dims:(lazy [| n |])
         ~padding:(lazy None)

@@ -13,7 +13,7 @@ let next_id = ref 7000
 
 let mk label =
   Int.incr next_id;
-  Tn.create (Tn.Specified Ir.Ops.single) ~id:!next_id ~label:(Tn.Label.of_list label)
+  Tn.Create.node (Tn.Specified Ir.Ops.single) ~id:!next_id ~label:(Tn.Label.of_list label)
     ~unpadded_dims:(lazy [| 1 |])
     ~padding:(lazy None)
     ()

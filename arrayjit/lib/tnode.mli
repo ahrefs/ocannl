@@ -318,7 +318,7 @@ type t = private {
       (** Storage precision was fixed by an initialization array at construction. An ndarray-backed
           node has no defining fetch and may still infer its layout. *)
   layout_at_creation : bool;
-      (** The node keeps an array it was given ({!create_from_padded}: [wrap], [wrap_padded],
+      (** The node keeps an array it was given ({!Create.from_padded}: [wrap], [wrap_padded],
           [wrap_param], a loaded checkpoint), so {!field-padding} committed at creation rather than
           at the node's first compilation or host access. Read by shape inference to say, when a
           padded consumer demands more margins than the committed layout has, which remedy applies
@@ -834,71 +834,61 @@ val clear_registry : unit -> unit
 (** Empties the weak registry the creators enter every node in, which {!find} and {!find_namespaced}
     look up: part of the frontend's session reset. *)
 
-(** {2 Creators}
+(** The creators: every value that creates a node is in this module.
 
-    Each creator mints a fresh [uid] and enters the node in the weak registry. They carry the
-    [frontend_unrecorded] alert, which the frontend library [ocannl_tensor] (the only library under
-    [tensor/] that links this one) compiles as an error and every other library silences (the root
-    [dune]'s [env]; a library outside this repository silences it the same way). A node the frontend
-    creates belongs to the open inference work, which a rewind discards, and [Tensor]'s recording
-    constructor, the one site that waives the alert, enters it there. A node a compiler pass, a
-    persistence load or a test creates is no open work and stays valid across a rewind. Every
-    exported value that creates a node carries the alert ([test/operations/open_node_scan] derives
-    the creators from [fresh_uid] and checks it).
+    Each one mints a fresh [uid] and enters the node in the weak registry. The module carries the
+    [frontend_unrecorded] alert, so a creator added here carries it too. The frontend library
+    [ocannl_tensor] (the only library under [tensor/] that links this one) compiles the alert as an
+    error, and every other library silences it (the root [dune]'s [env]; a library outside this
+    repository silences it the same way). A node the frontend creates belongs to the open inference
+    work, which a rewind discards, and [Tensor]'s recording constructor, the one site of that
+    library that waives the alert, enters it there. A node a compiler pass, a persistence load or a
+    test creates is no open work and stays valid across a rewind.
 
     Only the recording constructor passes [~frontend:true] to allow parameter promotion until shape
     closure. Raw nodes default to [Computed] and data-backed creators to mutable host data.
     [~zero_valid:true] declares allocation-time zero a valid initial value. *)
+module Create : sig
+  val node :
+    ?frontend:bool ->
+    ?kind:kind ->
+    ?zero_valid:bool ->
+    ?slice_of:t * Indexing.static_symbol ->
+    ?namespace:string ->
+    ?stated:Ops.prec option Utils.Lazy.t ->
+    delayed_prec ->
+    id:int ->
+    label:Label.t ->
+    unpadded_dims:int array Utils.Lazy.t ->
+    padding:(Ops.axis_padding array * float) option Utils.Lazy.t ->
+    unit ->
+    t
 
-val create :
-  ?frontend:bool ->
-  ?kind:kind ->
-  ?zero_valid:bool ->
-  ?slice_of:t * Indexing.static_symbol ->
-  ?namespace:string ->
-  ?stated:Ops.prec option Utils.Lazy.t ->
-  delayed_prec ->
-  id:int ->
-  label:Label.t ->
-  unpadded_dims:int array Utils.Lazy.t ->
-  padding:(Ops.axis_padding array * float) option Utils.Lazy.t ->
-  unit ->
-  t
-[@@alert
-  frontend_unrecorded
-    "OCANNL's frontend (tensor/) creates nodes only through Tensor's recording constructor, so \
-     that a rewind discards them; any other caller may silence this alert with -alert \
-     -frontend_unrecorded"]
+  val from_padded :
+    ?frontend:bool ->
+    ?mutable_:bool ->
+    ?zero_valid:bool ->
+    ?namespace:string ->
+    id:int ->
+    label:Label.t ->
+    ndarray:Ndarray.t ->
+    padding:(Ops.axis_padding array * float) option ->
+    unit ->
+    t * Ndarray.t Utils.Lazy.t
 
-val create_from_padded :
-  ?frontend:bool ->
-  ?mutable_:bool ->
-  ?zero_valid:bool ->
-  ?namespace:string ->
-  id:int ->
-  label:Label.t ->
-  ndarray:Ndarray.t ->
-  padding:(Ops.axis_padding array * float) option ->
-  unit ->
-  t * Ndarray.t Utils.Lazy.t
-[@@alert
-  frontend_unrecorded
-    "OCANNL's frontend (tensor/) creates nodes only through Tensor's recording constructor, so \
-     that a rewind discards them; any other caller may silence this alert with -alert \
-     -frontend_unrecorded"]
-
-val create_with_reshape :
-  ?frontend:bool ->
-  ?mutable_:bool ->
-  ?zero_valid:bool ->
-  id:int ->
-  label:Label.t ->
-  base_ndarray:Ndarray.t ->
-  unpadded_dims:int array Utils.Lazy.t ->
-  padding:(Ops.axis_padding array * float) option Utils.Lazy.t ->
-  from_padded:bool ->
-  unit ->
-  t * Ndarray.t Utils.Lazy.t
+  val with_reshape :
+    ?frontend:bool ->
+    ?mutable_:bool ->
+    ?zero_valid:bool ->
+    id:int ->
+    label:Label.t ->
+    base_ndarray:Ndarray.t ->
+    unpadded_dims:int array Utils.Lazy.t ->
+    padding:(Ops.axis_padding array * float) option Utils.Lazy.t ->
+    from_padded:bool ->
+    unit ->
+    t * Ndarray.t Utils.Lazy.t
+end
 [@@alert
   frontend_unrecorded
     "OCANNL's frontend (tensor/) creates nodes only through Tensor's recording constructor, so \

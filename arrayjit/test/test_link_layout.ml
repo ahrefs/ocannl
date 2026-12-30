@@ -4,7 +4,7 @@ open Verdict.Claims
 
 let node id words =
   let tn =
-    Tnode.create (Tnode.Default Ops.single) ~id ~label:(Tnode.Label.of_string "layout")
+    Tnode.Create.node (Tnode.Default Ops.single) ~id ~label:(Tnode.Label.of_string "layout")
       ~unpadded_dims:(lazy [| words |])
       ~padding:(lazy None)
       ()

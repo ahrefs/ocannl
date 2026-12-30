@@ -412,7 +412,7 @@ let () =
   (* The marker is the minting, not the node's public fields: a look-alike built with the rewrite's
      namespace and label is an ordinary local. *)
   let forged =
-    Ir.Tnode.create ~namespace:single.Ir.Tnode.namespace (Ir.Tnode.Specified Ir.Ops.single)
+    Ir.Tnode.Create.node ~namespace:single.Ir.Tnode.namespace (Ir.Tnode.Specified Ir.Ops.single)
       ~id:1124999 ~label:single.Ir.Tnode.label
       ~unpadded_dims:(lazy [| 1 |])
       ~padding:(lazy None)

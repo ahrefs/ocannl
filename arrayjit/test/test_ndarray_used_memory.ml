@@ -49,7 +49,7 @@ let () =
   check "init_array" ~n:3 ~bytes_per_array:(bytes_of init_dims) ~alloc:(fun () ->
       Nd.init_array ~debug:"used_memory" prec ~dims:init_dims ~padding:None ~f:(fun _ -> 1.0));
   (* A reshaped view shares the source's bytes, so accounting must outlive the source wrapper: the
-     bytes are still held while only the view is reachable. [Tnode.create_with_reshape] is exactly
+     bytes are still held while only the view is reachable. [Tnode.Create.with_reshape] is exactly
      that situation -- it hands out the view and drops the array it reshaped. *)
   Verdict.case "reshape" (fun () ->
       Stdlib.Gc.full_major ();

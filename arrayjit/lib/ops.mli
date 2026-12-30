@@ -101,8 +101,8 @@ val index_prec : unit -> prec
     unsigned. Unsigned precisions remain for {e data} domains only (uint4x32 RNG state, uint8/uint32
     stored values such as class IDs). Int32 overflow is excluded by contract, not by widening: every
     per-node (padded) element count must fit int32 unless 64-bit indices are in use -- enforced once
-    per node by {!Tnode.create} forcing dims. [large_models] still selects the 64-bit width here
-    pending the tnode-granular, interval-driven codegen resolution (which also needs a separate
+    per node by {!Tnode.Create.node} forcing dims. [large_models] still selects the 64-bit width
+    here pending the tnode-granular, interval-driven codegen resolution (which also needs a separate
     resolution for the Metal pool-slot width before the flag can be retired). *)
 
 val is_up_to_fp16 : prec -> bool

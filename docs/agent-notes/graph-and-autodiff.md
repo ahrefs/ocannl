@@ -182,12 +182,13 @@ files.
   `Tensor.open_nodes` holds them): the frontend creates a node only through
   `Tensor.create_node`, which enters it there, so no node of the open work outlives the rewind as a
   live handle (an id or uid range would refuse nodes other code created in the window). The
-  compiler holds it (gh-ocannl-2846): the Tnode creators carry the `frontend_unrecorded` alert,
-  which `tensor/dune` compiles as an error and `create_node` alone waives (spell it with `@`, not
-  `++`: after the root's `-alert -frontend_unrecorded`, `++` reports nothing once a file holds a
-  waiver). `open_node_scan` keeps the half no type holds: every creator `tnode.mli` exports, derived
-  from `tnode.ml` (the values minting a `fresh_uid`), carries that alert. A new `Context` entry point over a
-  node runs `check_node_valid` (or, over a program, `frontend_gate`) before it forces anything: a
+  compiler holds it (gh-ocannl-2846): the creators are the module `Tnode.Create`, which carries the
+  `frontend_unrecorded` alert; `tensor/dune` compiles it as an error and `create_node` alone waives
+  it (spell it with `@`, not `++`: after the root's `-alert -frontend_unrecorded`, `++` reports
+  nothing once a file holds a waiver). A new creator goes into `Tnode.Create` and has the alert by
+  being there: only that module can mint a uid, and `tnode.ml` compiles the alert as an error too, so
+  a wrapper outside the module does not build (gh-ocannl-2665). A waiver in `tnode.ml` is not
+  caught: do not write one. A new `Context` entry point over a node runs `check_node_valid` (or, over a program, `frontend_gate`) before it forces anything: a
   discarded node's dims otherwise fail as an unrelated shape error. For the prelowered registry,
   the gate checks nodes in raw source access order, with registry-only nodes following in uid
   order (gh-ocannl-1877). `prelowered_seam` reverses two rejected nodes in the source with the

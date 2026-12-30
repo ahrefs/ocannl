@@ -736,7 +736,7 @@ let footprint_prologue env ~opaque ~process_for tn (indices : Indexing.Index_vec
             | _ -> Array.of_list_map fresh ~f:(fun (_, _, to_) -> to_ + 1)
           in
           let scratch =
-            Tn.create ~namespace:footprint_namespace
+            Tn.Create.node ~namespace:footprint_namespace
               ~kind:(Minted { role = Minted_scratch; by = Site "153:footprint-scratch" })
               (Tn.Specified (Lazy.force tn.Tn.storage_prec))
               ~id:(fresh_footprint_id ())

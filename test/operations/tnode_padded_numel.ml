@@ -1,6 +1,6 @@
 (* Overflow-checked padded dimensions, element counts, and byte sizes in [Tnode.padded_dims],
    [Tnode.validate_padded_numel_contract], [Tnode.num_elems], [Tnode.size_in_bytes_peek],
-   [Tnode.header], and [Tnode.create_with_reshape] (ahrefs/ocannl#2867, ahrefs/ocannl#2931).
+   [Tnode.header], and [Tnode.Create.with_reshape] (ahrefs/ocannl#2867, ahrefs/ocannl#2931).
 
    Plain [Array.fold dims ~init:1 ~f:( * )] wraps silently in 63-bit OCaml [int]: for instance, [[|
    4; 4; Int.max_value; 2; 2; 2 |]] wraps to [-128], [[| 1 lsl 21; 1 lsl 21; 1 lsl 21 |]] wraps to
@@ -17,7 +17,7 @@
    acceptance when peer axes are in range, refusal when a peer axis exceeds [int32_max] under
    [large_models = false]), - negative extents and negative padding refused, -
    [Tnode.size_in_bytes_peek] refusing byte-count overflow under [large_models = true] (and
-   [Tnode.header] rendering [<overflow>] without raising), - [Tnode.create_with_reshape] inheriting
+   [Tnode.header] rendering [<overflow>] without raising), - [Tnode.Create.with_reshape] inheriting
    the dims guard and using exact checked counts in [init_buffer]. *)
 
 open Base
@@ -37,7 +37,7 @@ let make_node ?(prec = Ops.single) ?padding ~name dims =
   let id = !next_id in
   Int.incr next_id;
   let padding = Option.map padding ~f:(fun ps -> (ps, 0.0)) in
-  Tn.create (Tn.Default prec) ~id ~label:(Tn.Label.of_string name)
+  Tn.Create.node (Tn.Default prec) ~id ~label:(Tn.Label.of_string name)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy padding)
     ()
@@ -334,14 +334,14 @@ let () =
   expect_bytes_accepted ~what:"control: double [Int.max_value; 0] has 0 bytes" ~prec:Ops.double
     ~expected_bytes:0 [| m; 0 |];
 
-  Stdio.printf "\n=== create_with_reshape dims guard ===\n";
+  Stdio.printf "\n=== Create.with_reshape dims guard ===\n";
   let base_ndarray = Nd.create_array ~debug:"reshape_src" Ops.single ~dims:[| 1 |] ~padding:None in
   List.iter [ false; true ] ~f:(fun large_models ->
       with_large_models large_models (fun () ->
           let id = !next_id in
           Int.incr next_id;
           let tn, init_buffer =
-            Tn.create_with_reshape ~id
+            Tn.Create.with_reshape ~id
               ~label:(Tn.Label.of_string "reshape_bad")
               ~base_ndarray
               ~unpadded_dims:(lazy wino_dims)
@@ -362,14 +362,14 @@ let () =
                 String.is_substring msg ~substring:"reshape_bad"
                 && String.is_substring msg ~substring:"overflows int"
           in
-          pf "create_with_reshape refuses wrapping dims (large_models=%b)" large_models dims_refused;
-          pf "create_with_reshape init_buffer refuses wrapping dims (large_models=%b)" large_models
+          pf "Create.with_reshape refuses wrapping dims (large_models=%b)" large_models dims_refused;
+          pf "Create.with_reshape init_buffer refuses wrapping dims (large_models=%b)" large_models
             buf_refused));
   with_large_models true (fun () ->
       let id1 = !next_id in
       Int.incr next_id;
       let tn_unpadded, buf_unpadded =
-        Tn.create_with_reshape ~id:id1
+        Tn.Create.with_reshape ~id:id1
           ~label:(Tn.Label.of_string "reshape_huge_unpadded")
           ~base_ndarray
           ~unpadded_dims:(lazy [| half_m |])
@@ -390,14 +390,14 @@ let () =
             String.is_substring msg ~substring:(Int.to_string half_m)
             && String.is_substring msg ~substring:"source has 1 elements"
       in
-      p "create_with_reshape (unpadded): size_in_bytes_peek refuses byte overflow"
+      p "Create.with_reshape (unpadded): size_in_bytes_peek refuses byte overflow"
         unpadded_bytes_refused;
-      p "create_with_reshape (unpadded): init_buffer reports exact mismatch without allocating"
+      p "Create.with_reshape (unpadded): init_buffer reports exact mismatch without allocating"
         unpadded_mismatch_refused;
       let id2 = !next_id in
       Int.incr next_id;
       let tn_padded, buf_padded =
-        Tn.create_with_reshape ~id:id2
+        Tn.Create.with_reshape ~id:id2
           ~label:(Tn.Label.of_string "reshape_huge_padded")
           ~base_ndarray
           ~unpadded_dims:(lazy [| half_m |])
@@ -418,21 +418,21 @@ let () =
             String.is_substring msg ~substring:"source has 1 elements"
             && String.is_substring msg ~substring:(Int.to_string half_m)
       in
-      p "create_with_reshape (padded): size_in_bytes_peek refuses byte overflow"
+      p "Create.with_reshape (padded): size_in_bytes_peek refuses byte overflow"
         padded_bytes_refused;
-      p "create_with_reshape (padded): init_buffer reports exact mismatch without allocating"
+      p "Create.with_reshape (padded): init_buffer reports exact mismatch without allocating"
         padded_mismatch_refused;
       let id3 = !next_id in
       Int.incr next_id;
       let _, buf_scalar =
-        Tn.create_with_reshape ~id:id3
+        Tn.Create.with_reshape ~id:id3
           ~label:(Tn.Label.of_string "reshape_scalar")
           ~base_ndarray
           ~unpadded_dims:(lazy [||])
           ~padding:(lazy None)
           ~from_padded:false ()
       in
-      p "create_with_reshape (rank-0 scalar): init_buffer accepts 1-element source"
+      p "Create.with_reshape (rank-0 scalar): init_buffer accepts 1-element source"
         (Array.equal Int.equal (Nd.dims (Lazy.force buf_scalar)) [||]))
 
 (* The shape owns the input until the first force. From then on no array a caller can write may
@@ -449,7 +449,7 @@ let () =
   let dims = [| 2; 3 |] in
   let ndarray = Nd.create_array ~debug:"dims" Ops.single ~dims ~padding:None in
   let host, _ =
-    Tn.create_from_padded ~id:!next_id ~label:Tn.Label.empty ~ndarray ~padding:None ()
+    Tn.Create.from_padded ~id:!next_id ~label:Tn.Label.empty ~ndarray ~padding:None ()
   in
   dims.(0) <- 5;
   (Nd.dims ndarray).(1) <- 7;
