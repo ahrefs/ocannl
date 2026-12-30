@@ -176,7 +176,7 @@ let is_unwrapped_assert_or_stack = function Assert_failure _ | Stack_overflow ->
 
 let is_unwrapped_process_fatal exn =
   is_unwrapped_oom_or_interrupt exn || is_unwrapped_assert_or_stack exn
-  || match exn with Link_floor_violation _ -> true | _ -> false
+  || match exn with Link_floor_violation _ | Affine.Crosscheck_divergence _ -> true | _ -> false
 
 let is_unwrapped_must_propagate exn =
   is_unwrapped_process_fatal exn

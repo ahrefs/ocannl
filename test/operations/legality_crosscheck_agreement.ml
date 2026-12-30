@@ -10,10 +10,15 @@
    it; the procedural one did not see the read.
 
    3. The affine query accepts more than the agreement rules, for the one reason
-   {!Ir.Affine.pinned_by_position} states: such an acceptance is silent, and any other still prints.
-   The accepted programs are executed against their unscheduled form. *)
+   {!Ir.Affine.pinned_by_position} states: such an acceptance is silent, and any other raises. The
+   accepted programs are executed against their unscheduled form.
+
+   4. gh-ocannl-3188: a difference met inside a tuner search leaves the search, also where an
+   ordinary exception raised at the same place is one candidate's decline. *)
 
 open Base
+open Ocannl
+open Ocannl.Operation.DSL_modules
 module LL = Ir.Low_level
 module Sched = Ir.Schedule
 module Tn = Ir.Tnode
@@ -23,37 +28,28 @@ open Verdict.Claims
 
 let backend_name = "cc"
 let () = Unix.putenv "OCANNL_LEGALITY_CROSSCHECK" "true"
+
+(* The mode in which a search contains an exception nothing classifies: section 4. *)
+let () = Unix.putenv "OCANNL_STRICT_FAILURE_CLASSIFICATION" "false"
 let () = Utils.settings.output_debug_files_in_build_directory <- true
 let () = Generated.init ~backend_name
 let () = p "the crosscheck is active" (Lazy.force Ir.Affine.crosscheck_enabled)
 let mk = node_factory ~first_id:3166000 ~dims:[| 1 |] ()
 let node label dims = mk ~dims label
 
-(* [f]'s result with the number of differences the crosscheck reported meanwhile. *)
-let reported f =
-  let result, lines = Stderr_capture.lines f in
-  (result, List.count lines ~f:(String.is_prefix ~prefix:"[legality_crosscheck]"))
-
-(* [f]'s result, and whether it reported [node]'s cross-nest difference. That line is kept out of
-   the log, where it would read as a new disagreement; every other line is passed on. *)
-let provoked ~node f =
-  let result, lines = Stderr_capture.lines ~echo:false (fun () -> Result.try_with f) in
-  let expected, others =
-    List.partition_tf lines ~f:(fun line ->
-        String.is_prefix line ~prefix:"[legality_crosscheck] schedule cross-nest alignment: "
-        && String.is_suffix line ~suffix:("; context: " ^ node))
-  in
-  List.iter others ~f:(Stdio.eprintf "%s\n%!");
-  (Result.ok_exn result, not (List.is_empty expected))
+(* The difference [f] raised, if any; its text goes to the log. *)
+let divergence f =
+  match f () with
+  | _ -> None
+  | exception Ir.Affine.Crosscheck_divergence msg ->
+      Stdio.eprintf "%s (not part of the golden)\n%!" msg;
+      Some msg
 
 (* The one divergence section 1 is about, by its site and witness. *)
 let containment_divergence f =
-  match f () with
-  | _ -> false
-  | exception Invalid_argument msg ->
-      Stdio.eprintf "%s (not part of the golden)\n%!" msg;
+  Option.exists (divergence f) ~f:(fun msg ->
       String.is_substring msg ~substring:"schedule per-thread scratch containment"
-      && String.is_substring msg ~substring:"no prior writes"
+      && String.is_substring msg ~substring:"no prior writes")
 
 let () =
   Stdio.printf "\n=== scratch containment: fission's probes are not kernels ===\n";
@@ -172,8 +168,8 @@ let () =
     (Option.is_none (Autotune.detect_conv (conv ~scoped:true)))
 
 (* [llc] scheduled by [schedule], executed against its unscheduled form: the scheduled code, its
-   generated source, those of [locals] it kept as scratch, and the number of differences reported
-   while scheduling and compiling it. *)
+   generated source, and those of [locals] it kept as scratch. A difference met while scheduling or
+   compiling it raises. *)
 let executed ~leg ~name ~stored:nodes ?(locals = []) ~read ~schedule llc =
   let o =
     optimize ~requests:(List.concat_map nodes ~f:stored) ~materialized:nodes ~never_virtual:locals
@@ -184,26 +180,23 @@ let executed ~leg ~name ~stored:nodes ?(locals = []) ~read ~schedule llc =
     execute_then ~ctx:(Context.cpu ()) ~name o ~seed:[] ~read:[ read ] (fun ctx _ got ->
         (List.hd_exn got, List.filter locals ~f:(linked_local ctx)))
   in
-  let (scheduled, (got, scratch)), differences =
-    reported (fun () ->
-        let scheduled = Sched.apply (schedule o) o in
-        (scheduled, run name scheduled))
-  in
+  let scheduled = Sched.apply (schedule o) o in
+  let got, scratch = run name scheduled in
   let source = Generated.read name in
   let want, _ = run (name ^ "_serial") o in
   pf_all2 "%s: the scheduled kernel computes the unscheduled one's values" leg got want
     ~f:Float.equal;
-  (scheduled.LL.llc, source, scratch, differences)
+  (scheduled.LL.llc, source, scratch)
 
 let grids llc = count_stmt llc ~f:(function LL.For_loop { axis = Grid; _ } -> true | _ -> false)
 
 let () =
-  Stdio.printf "\n=== pinned acceptances are silent, others are reported ===\n";
+  Stdio.printf "\n=== pinned acceptances are silent, others raise ===\n";
   let gpu o = Sched.default_gpu ~min_parallel:1 ~limits:Ir.Backend_intf.no_hardware_limits o in
   (let n = 8 in
    let a = node "da" [| n; n |] and d = node "dd" [| n |] in
    let i = sym () and j = sym () and k = sym () in
-   let llc, _, _, differences =
+   let llc, _, _ =
      executed ~leg:"diagonal" ~name:"lca_diagonal" ~stored:[ a; d ] ~read:d ~schedule:gpu
        (LL.unflat_lines
           [
@@ -211,13 +204,12 @@ let () =
             loop_n k n (set d [| iter k |] (mul (get a [| iter k; iter k |]) (c 3.)));
           ])
    in
-   p "diagonal: both nests are annotated" (grids llc = 2);
-   p "diagonal: nothing is reported" (differences = 0));
+   p "diagonal: both nests are annotated" (grids llc = 2));
   (let n = 3 and m = 2 in
    let t = node "tt" [| n; n + m - 1 |] and r = node "tr" [| n; n + m - 1 |] in
    let i = sym () and j = sym () and k = sym () and l = sym () in
    let p' = sym () and q = sym () in
-   let llc, _, _, differences =
+   let llc, _, _ =
      executed ~leg:"triangular" ~name:"lca_triangular" ~stored:[ t; r ] ~read:r ~schedule:gpu
        (LL.unflat_lines
           [
@@ -230,15 +222,14 @@ let () =
                  (set r [| iter k; iter l |] (add (get t [| iter k; iter l |]) (c 1.))));
           ])
    in
-   p "triangular: all three nests are annotated" (grids llc = 3);
-   p "triangular: nothing is reported" (differences = 0));
+   p "triangular: all three nests are annotated" (grids llc = 3));
   (let blocks = 8 and size = 16 and m = 256 in
    let n = blocks * size in
    let s = node "bs" [| n; m |] and out = node "bo" [| n; m |] in
    let b = sym () and t = sym () and j = sym () and t' = sym () and j' = sym () in
    let row t = aff [ (size, b); (1, t) ] 0 in
    let value = add (c 1.) (add (mul (c 1000.) (embed_idx (row t))) (embed j)) in
-   let llc, source, scratch, differences =
+   let llc, source, scratch =
      executed ~leg:"split blocks" ~name:"lca_blocks" ~stored:[ out ] ~locals:[ s ] ~read:out
        ~schedule:(fun _ -> [ Sched.Retype { axis = b; ty = LL.Grid } ])
        (loop_n b blocks
@@ -257,8 +248,7 @@ let () =
    in
    p "split blocks: the row block is scratch" (List.mem scratch s ~equal:Tn.equal);
    in_leg ~leg "split blocks: the block loop renders on the pool" (fun label ->
-       p label (grids llc = 1 && String.is_substring source ~substring:"Pool-backed Grid rendering"));
-   in_leg ~leg "split blocks: nothing is reported" (fun label -> p label (differences = 0)));
+       p label (grids llc = 1 && String.is_substring source ~substring:"Pool-backed Grid rendering")));
   (* The writer fills columns 2 and 3, the reader takes 0 and 1 of the other row: no common cell, so
      the query is right, but no axis pins the thread. *)
   let a = node "ua" [| 2; 4 |] and b = node "ub" [| 2; 2 |] in
@@ -272,6 +262,64 @@ let () =
              (loop_n l 2 (set b [| iter k; iter l |] (get a [| aff [ (-1, k) ] 1; iter l |])));
          ])
   in
-  let chains, reported = provoked ~node:"ua" (fun () -> Sched.aligned_chains o) in
-  p "disjoint cells: the query accepts" (Option.is_some chains);
-  p "disjoint cells: the difference is reported" reported
+  p "disjoint cells: the query's acceptance raises, naming the site and the node"
+    (Option.exists
+       (divergence (fun () -> Sched.aligned_chains o))
+       ~f:(fun msg ->
+         String.is_substring msg ~substring:"schedule cross-nest alignment"
+         && String.is_substring msg ~substring:"the affine query accepts"
+         && String.is_suffix msg ~suffix:"; context: ua"))
+
+let () =
+  Stdio.printf "\n=== a difference leaves a tuner search ===\n";
+  let rows = 8 and cols = 128 in
+  let a =
+    TDSL.ndarray
+      (Array.init (rows * cols)
+         ~f:(cycle_flat ~dims:[| rows; cols |] ~modulus:11 ~offset:(-2.5) ~stride:0.5))
+      ~label:[ "lca_ta" ] ~output_dims:[ rows; cols ] ()
+  in
+  let%op y = a ++ "ij => i" in
+  let comp = Train.forward y in
+  (* How a search ends whose first candidate with a schedule op, past the baseline, runs [fault]
+     before that op. Only that one: the routine the search ships applies a schedule too. *)
+  let search fault =
+    let armed = ref false and reached = ref false in
+    let outcome =
+      Sched.with_transform_fault
+        (fun _ ->
+          if !armed && not !reached then (
+            reached := true;
+            fault ());
+          Ok ())
+        (fun () ->
+          Autotune.Seam.with_value Autotune.on_candidate_attempt
+            (fun label -> armed := not (String.equal label "baseline"))
+            (fun () ->
+              match
+                Autotune.tune ~name:"lca_tuned" ~log:false ~beam_width:1 ~rounds:0 ~repeats:1
+                  ~cache_dir:"" (Context.cpu ()) comp Ir.Indexing.Empty
+              with
+              | _ -> `Completed
+              | exception Ir.Affine.Crosscheck_divergence _ -> `Diverged
+              | exception Invalid_argument _ -> `Refused))
+    in
+    (!reached, outcome)
+  in
+  let differs ~explained () =
+    Ir.Affine.crosscheck ~site:"lca search"
+      ~context:(fun () -> "test")
+      ~procedural_safe:(fun () -> false)
+      ~explained:(fun () -> explained)
+      ~query_safe:true ~witness:""
+  in
+  let ends fault expected =
+    match (search fault, expected) with
+    | (true, `Completed), `Completed | (true, `Diverged), `Diverged -> true
+    | _ -> false
+  in
+  p "an ordinary exception in a candidate's transform is contained: the search completes"
+    (ends (fun () -> invalid_arg "an ordinary failure") `Completed);
+  p "an explained difference there: the search completes"
+    (ends (differs ~explained:true) `Completed);
+  p "an unexplained difference there leaves the search" (ends (differs ~explained:false) `Diverged)

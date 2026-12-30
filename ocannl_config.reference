@@ -509,10 +509,10 @@
 #schedule_log_declines=false
 
 # gh-494: run the legacy procedural schedule-legality analyses alongside the affine conflict
-# queries (arrayjit/lib/affine.ml) that replaced them, and compare. A query stricter than the
-# procedural answer raises (a query precision regression, or a latent unsoundness of the procedural
-# rule); a query more permissive than the procedural answer is logged to stderr unless a third,
-# independent rule explains it, so any [legality_crosscheck] line there is a new difference.
+# queries (arrayjit/lib/affine.ml) that replaced them, and compare. A difference raises, also out of
+# an autotuner search: a query stricter than the procedural answer (a query precision regression, or
+# a latent unsoundness of the procedural rule), and one more permissive than it unless a third,
+# independent rule explains it.
 # A debugging/soak switch: off by default, no effect on behavior beyond the comparison.
 #legality_crosscheck=false
 

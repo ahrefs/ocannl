@@ -5644,15 +5644,12 @@ pin is a note, and so is one that cannot be told. When it refuses:
   triage routine's prompt) have no `ci` push run to read: they read ci-env's runs, the schedule's,
   and the execution registry's integration records.
 - **The legality cross-check runs weekly** (gh-ocannl-2962): `legality-crosscheck.yml`, Saturday 13:17
-  UTC and by dispatch, runs `@test/operations/runtest` on cc with `OCANNL_LEGALITY_CROSSCHECK=true` and
-  fails on a red test or on any `[legality_crosscheck]` line, which fails no test by itself. A run by
-  hand needs the job's `--no-buffer` too: dune otherwise drops the middle of the longest outputs
-  (`...TRUNCATED BY DUNE...`), and a line there with it. The CI-red triage routine reads a scheduled
+  UTC and by dispatch, runs `@test/operations/runtest` on cc with `OCANNL_LEGALITY_CROSSCHECK=true`; a
+  difference fails the test that meets it (gh-ocannl-3188). The CI-red triage routine reads a scheduled
   red, as for the nightly; it blocks no merge, since ship-pr's base verdict reads push runs only. The
   wave launch gate leaves out a workflow whose file declares no `push` and that has no push run
-  (lukstafi/ludics#2344), so a new one needs no line in `.github/ship-pr-advisory-checks`. The
-  routine's backstop sweep does not list this workflow, so a lost fire waits for a reader. Whoever
-  dispatches it reads the result. What a new line means: scheduling-and-autotune.md.
+  (lukstafi/ludics#2344), so a new one needs no line in `.github/ship-pr-advisory-checks`. Whoever
+  dispatches it reads the result. What a difference means: scheduling-and-autotune.md.
 - **Per-PR-only dispatch** (gh-ocannl-2708): to run only the per-PR jobs described above (pinned in
   `test/operations/ci_matrix.sh`) without the remaining workflow jobs or triage notification,
   dispatch `gh workflow run ci.yml --repo lukstafi/ocannl-staging --ref <branch> -f per_pr_only=true [-f expected_sha=<full head SHA>]`.

@@ -12021,6 +12021,7 @@
 
 (test
  ; ocannl-backend: cc -- every execution context is an explicit Context.cpu ().
+ ; cc-vector-width: independent -- it claims only whether a search returns or raises.
  (name legality_crosscheck_agreement)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -12031,12 +12032,13 @@
   unix
   neural_nets_lib.context
   arrayjit.verdict
-  stderr_capture
   test_utils
   ll_test
   arrayjit.ir
   arrayjit.utils
-  stdio))
+  stdio)
+ (preprocess
+  (pps ppx_ocannl)))
 
 ; gh-ocannl-1253: every hardware_limits field has a cache-identity class; the cache key hashes the
 ; Key-class projection, byte-identical to the pre-classification record; nothing Autotune.tune

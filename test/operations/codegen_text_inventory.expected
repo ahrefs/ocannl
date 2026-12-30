@@ -306,7 +306,7 @@ test/operations/integer_power_domain.ml [run by @test/operations/runtest-integer
     "pow("
     "powf("
 test/operations/lane_bounds_check.ml [run by @test/operations/runtest-lane_bounds_check; also pins text this scan cannot name: opaque aggregate component]
-test/operations/legality_crosscheck_agreement.ml [run by @test/operations/runtest-legality_crosscheck_agreement; also pins text this scan cannot name: opaque aggregate component]
+test/operations/legality_crosscheck_agreement.ml [run by @test/operations/runtest-legality_crosscheck_agreement; also pins text this scan cannot name: untraced callback, opaque aggregate component]
     "Pool-backed Grid rendering"
 test/operations/ll_printer_constants.ml [renders generated text in memory; run by @test/operations/runtest-ll_printer_constants; also pins text this scan cannot name: mutation or unseen buffer write]
     " := "
