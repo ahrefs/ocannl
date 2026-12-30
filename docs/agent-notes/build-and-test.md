@@ -7822,7 +7822,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   and the digest, and `plan` prints it too. `--expect-backend B` (repeatable, before the dune
   arguments) makes `run` resolve the batch on any box. A batch with unread backends (`exec`) or
   a nonempty set missing any expected backend is refused before the slot, the probe and dune
-  with verdict `BACKEND REFUSED`, exit 2, and the reason in the digest. A satisfied expectation,
+  with verdict `BACKEND REFUSED`, exit 2, and the reason in the digest; for unread backends the
+  verdict line gives the cause itself, such as another dune holding the build lock
+  (gh-ocannl-3189). A satisfied expectation,
   cc included, silences the warning. A resolved backend-free batch (scans, `@check`) with no
   skipped aliases runs and keeps dune's verdict. If pinned, it prints a one-line note that the pin
   is vacuous in the announcements, the log, the digest and `plan` (gh-ocannl-2309). If the runner

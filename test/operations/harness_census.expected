@@ -740,6 +740,7 @@ tools/test-test-run-devices.sh	tools/batch-backends.sh
 tools/test-test-run-devices.sh	tools/bisect-steps.sh
 tools/test-test-run-devices.sh	tools/box-jobs.sh
 tools/test-test-run-devices.sh	tools/checkout-record.sh
+tools/test-test-run-devices.sh	tools/comment-only-check.sh
 tools/test-test-run-devices.sh	tools/credential-env.sh
 tools/test-test-run-devices.sh	tools/device-probe.sh
 tools/test-test-run-devices.sh	tools/dune-golden-families.sh
@@ -761,6 +762,7 @@ tools/test-test-run-devices.sh	tools/sweep.sh
 tools/test-test-run-devices.sh	tools/test-run.sh
 tools/test-test-run-devices.sh	tools/test-test-run-common.sh
 tools/test-test-run-devices.sh	tools/test-test-run-devices.sh
+tools/test-test-run-devices.sh	tools/typecheck-scan-cases.sh
 tools/test-test-run-digest.sh	docs/agent-notes/build-and-test.md
 tools/test-test-run-digest.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-digest.sh	scripts/harness-support.sh

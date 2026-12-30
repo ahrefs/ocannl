@@ -4491,7 +4491,12 @@ digest() {
       elif [ -s "$dir/marker-refused" ]; then
         verdict="MARKER REFUSED (a backend marker env_var_deps refuses; nothing ran)"
       elif [ -s "$dir/backend-refused" ]; then
-        verdict="BACKEND REFUSED (the batch does not hold the backend --expect-backend names; nothing ran)"
+        # Unread backends are no evidence of what the batch holds: say why they are.
+        if [ -s "$dir/backend-unread" ]; then
+          verdict="BACKEND REFUSED (the batch's backends are unread: $(sed -n 1p "$dir/backend-unread"); nothing ran)"
+        else
+          verdict="BACKEND REFUSED (the batch does not hold the backend --expect-backend names; nothing ran)"
+        fi
       else
         verdict=FAIL
       fi ;;
@@ -5275,6 +5280,8 @@ case $sub in
     plan_backend_check
     if [ -n "$backend_refusal" ] && [ "$mode" != plan ]; then
       # Before the slot, the probe and dune: nothing ran, and the digest says why.
+      [ -z "$batch_unknown" ] || printf '%s\n' "$batch_unknown" >"$run_dir/backend-unread" ||
+        { echo "test-run: cannot record the backend refusal in $run_dir"; exit 126; }
       { printf '%s\n' "$backend_refusal" >"$run_dir/backend-refused.tmp" &&
           mv -f "$run_dir/backend-refused.tmp" "$run_dir/backend-refused"; } ||
         { echo "test-run: cannot record the backend refusal in $run_dir"; exit 126; }
