@@ -18,6 +18,9 @@
    write removes nothing. Each is observed by a child started in a directory where this process
    planted stale artifacts, which reports its observations in a file.
 
+   ahrefs/ocannl#2639: [Utils.remove_build_files] removes nothing where this process cannot open the
+   lock file, which another account's process may hold. [cc_stale_parts] has the lock itself held.
+
    The probes and the starting processes are this executable, re-run in a mode named by its first
    argument. Coverage of existing behavior (fork, chdir) and of the new key (force). *)
 
@@ -87,6 +90,9 @@ let () =
       ignore (Utils.diagn_log_file "starter.log" : string);
       Stdlib.exit 0
   | _ :: "first-write" :: report :: _ -> first_write_mode report
+  | _ :: "remove" :: _ ->
+      Utils.remove_build_files ~f:(String.equal "stale.c");
+      Stdlib.exit 0
   | _ -> ()
 
 let wait_status pid = match snd (Unix.waitpid [] pid) with Unix.WEXITED n -> n | _ -> -1
@@ -300,5 +306,37 @@ let () =
   pf "first write: with the cleanup off, the child ran and reported" (Option.is_some seen);
   pf "first write: with the cleanup off, the writes removed nothing"
     (observed seen "stale_kept_after_writes")
+
+let () =
+  Verdict.case "remove" @@ fun () ->
+  let dir = fresh_dir "remove" in
+  let in_dir = Stdlib.Filename.concat dir in
+  Unix.mkdir (in_dir "build_files") 0o777;
+  Unix.mkdir (in_dir build_dir) 0o777;
+  let stale = in_dir (Stdlib.Filename.concat build_dir "stale.c") in
+  let lock = in_dir (lock_file "build_files") in
+  write stale;
+  write lock;
+  (* Whether the file is left by a child that removes it, under this mode of the lock file. *)
+  let left mode =
+    Unix.chmod lock mode;
+    Stdlib.Sys.chdir dir;
+    let status =
+      Exn.protect
+        ~f:(fun () -> run_self [ "remove"; "--ocannl_clean_up_build_files_on_startup=false" ])
+        ~finally:(fun () -> Stdlib.Sys.chdir home)
+    in
+    Option.some_if (status = 0) (Stdlib.Sys.file_exists stale)
+  in
+  (* File modes bind neither Windows nor root. *)
+  let leg =
+    Verdict.leg ~aggregation:`Environment
+      ~when_:((not Stdlib.Sys.win32) && Unix.geteuid () <> 0)
+      ~on:"windows or root" ()
+  in
+  in_leg ~leg "remove: under a lock file it cannot open, a process removes nothing" (fun label ->
+      p label (Option.equal Bool.equal (left 0o000) (Some true)));
+  pf "remove: under one it can, it removes the file"
+    (Option.equal Bool.equal (left 0o644) (Some false))
 
 let () = List.iter !made_dirs ~f:remove_tree

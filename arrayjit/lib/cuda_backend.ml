@@ -1010,7 +1010,6 @@ end = struct
         facts = Backend_intf.cuda_facts;
         compiler_writes_sources = false;
         uncached_compile_locks = true;
-        always_lock = true;
         stale_artifacts = Stale_outputs_cleared { code = ".ptx"; log = ".cu_log" };
         at_link = false;
       }

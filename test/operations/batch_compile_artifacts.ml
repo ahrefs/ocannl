@@ -14,7 +14,6 @@ let gpu : BC.conventions =
     facts = Ir.Backend_intf.cc_facts;
     compiler_writes_sources = false;
     uncached_compile_locks = true;
-    always_lock = true;
     stale_artifacts = Stale_outputs_cleared { code = ".fakecode"; log = ".fakelog" };
     at_link = false;
   }
@@ -119,7 +118,47 @@ let () =
     { gpu with stale_artifacts = Stale_parts_cleared }
     "parts"
     [ ".fakecode"; ".fakelog"; ".part7.fakecode"; ".unrelated" ];
-  let everything = [ ".fakecode"; ".fakelog"; ".part7.c"; ".part7.fakecode"; ".unrelated" ] in
-  p_left "nothing is cleared" { gpu with stale_artifacts = Stale_kept } "kept" everything;
-  p_left "an all-hit compile that does not take the lock clears nothing"
-    { gpu with always_lock = false } "unlocked" everything
+  (* Processes on different backends can share the directory, so neither rule may take the files of
+     a cc compile that is running in another. *)
+  List.iter
+    [
+      ("source parts", BC.Stale_parts_cleared, "owned_cc");
+      ("outputs", gpu.stale_artifacts, "owned_gpu");
+    ]
+    ~f:(fun (rule, stale_artifacts, name) ->
+      let t = driver { gpu with stale_artifacts } in
+      let batch = prepare name [ "a text"; "b text" ] in
+      compile t batch;
+      let plant path =
+        Stdio.Out_channel.write_all path ~data:"planted";
+        path
+      in
+      let unit_view = plant (Generated.path ~suffix:".part7.tu1" name) in
+      let owned =
+        List.map
+          (List.cartesian_product [ ".part7"; ".part7.tu1" ]
+             [ ".c"; Utils.dynamic_library_extension ])
+          ~f:(fun (suffix, extension) ->
+            plant (Utils.owned_artifact_file ~run_id:1 ~extension (name ^ suffix)))
+      in
+      compile t batch;
+      p (rule ^ ": a part's compilation unit is cleared") (not (Stdlib.Sys.file_exists unit_view));
+      p_all (rule ^ ": a cc compile's owner-named files are not") owned ~f:Stdlib.Sys.file_exists)
+
+(* The locks taken by [n] all-hit compiles. The lock is held meanwhile, and a [Mutex] refuses its
+   holder a second time. *)
+let () =
+  let locks ~debug_files n =
+    let t = driver { gpu with stale_artifacts = Stale_parts_cleared } in
+    let batch = prepare "locks" [ "a text"; "b text" ] in
+    compile t batch;
+    Utils.settings.output_debug_files_in_build_directory <- debug_files;
+    Exn.protect
+      ~f:(fun () ->
+        Stdlib.Mutex.protect (BC.compile_lock t) (fun () ->
+            List.count (List.range 0 n) ~f:(fun _ ->
+                match compile t batch with () -> false | exception Sys_error _ -> true)))
+      ~finally:(fun () -> Utils.settings.output_debug_files_in_build_directory <- true)
+  in
+  p "with debug files on, every all-hit compile takes the lock" (locks ~debug_files:true 3 = 3);
+  p "with them off, none does" (locks ~debug_files:false 3 = 0)

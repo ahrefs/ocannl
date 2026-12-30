@@ -5389,6 +5389,23 @@
    "--ocannl_log_file_stem=cc_routine_log_dir_refusal"
    "--ocannl_build_files_prefix=cc_routine_log_dir_refusal")))
 
+(test
+ ; ocannl-backend: cc -- calls Cc_backend.compile_batch on hand-built kernels
+ (name cc_stale_parts)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cc_stale_parts)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context
+  test_utils
+  unix))
+
 ; gh-ocannl-1268: a process's startup removes the temporary cc libraries of processes that are gone
 ; (Windows keeps a loaded DLL past its routine's exit) and keeps those of running processes. Two
 ; child processes run with a private temp directory.

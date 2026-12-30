@@ -1,7 +1,6 @@
 open Base
 
 type stale_artifacts =
-  | Stale_kept
   | Stale_parts_cleared
   | Stale_outputs_cleared of { code : string; log : string }
 
@@ -9,7 +8,6 @@ type conventions = {
   facts : Backend_intf.backend_facts;
   compiler_writes_sources : bool;
   uncached_compile_locks : bool;
-  always_lock : bool;
   stale_artifacts : stale_artifacts;
   at_link : bool;
 }
@@ -71,28 +69,29 @@ let part_suffix = ".part"
 (* Removes what an earlier compile of [name] left; an all-hit compile passes the [log_header] it has
    no compiler call to write. *)
 let clear_stale conventions ~name ?log_header () =
-  let clear ~ours =
-    let extension = conventions.facts.source_extension in
-    let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension name) in
-    try
-      Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
-          if ours file then
-            try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
-    with Sys_error _ -> ()
+  let part_prefix = Utils.routine_artifact_name ~suffix:part_suffix ~extension:"" name in
+  (* [<k>] or [<k>.tu<j>] before the extension and nothing else: [<name>.part<k>_pid...] is a source
+     copy or a library of a cc compile ([Utils.owned_artifact_file]), which may be running in
+     another process, on whatever backend this one is; [lock] does not reach it. *)
+  let is_part ~extensions file =
+    let number s = (not (String.is_empty s)) && String.for_all s ~f:Char.is_digit in
+    let is_index part =
+      match String.split part ~on:'.' with
+      | [ k ] -> number k
+      | [ k; unit ] -> number k && Option.exists (String.chop_prefix unit ~prefix:"tu") ~f:number
+      | _ -> false
+    in
+    Option.exists (String.chop_prefix file ~prefix:part_prefix) ~f:(fun rest ->
+        List.exists extensions ~f:(fun suffix ->
+            Option.exists (String.chop_suffix rest ~suffix) ~f:is_index))
   in
-  let is_part file =
-    String.is_prefix file
-      ~prefix:(Utils.routine_artifact_name ~suffix:part_suffix ~extension:"" name)
-  in
+  let source = conventions.facts.source_extension in
   if Utils.settings.output_debug_files_in_build_directory then
     match conventions.stale_artifacts with
-    | Stale_kept -> ()
-    | Stale_parts_cleared ->
-        clear ~ours:(fun file ->
-            is_part file && String.is_suffix file ~suffix:conventions.facts.source_extension)
+    | Stale_parts_cleared -> Utils.remove_build_files ~f:(is_part ~extensions:[ source ])
     | Stale_outputs_cleared { code; log } ->
-        clear ~ours:(fun file ->
-            is_part file
+        Utils.remove_build_files ~f:(fun file ->
+            is_part ~extensions:[ source; code; log ] file
             || List.exists [ code; log ] ~f:(fun extension ->
                 String.equal file (Utils.routine_artifact_name ~extension name)));
         Option.iter log_header ~f:(fun data ->
@@ -204,8 +203,7 @@ let compile t (b : _ batch) ?(cacheable = fun () -> true) ~options ?(extra_key_p
     in
     let resolved =
       Kernel_code_cache.resolve cache ~lock ~keys ~options ~symbols:b.symbols
-        ~always_lock:
-          (conventions.always_lock && Utils.settings.output_debug_files_in_build_directory)
+        ~always_lock:Utils.settings.output_debug_files_in_build_directory
         ~before_compile:(fun ~n_compiled ~n_groups ->
           header := log_header n_compiled;
           clear_stale conventions ~name ?log_header:(Option.some_if (n_groups = 0) !header) ())

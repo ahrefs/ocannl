@@ -23,3 +23,5 @@ first write: the first build write emptied the build directory: true
 first write: the second build write removed nothing: true
 first write: with the cleanup off, the child ran and reported: true
 first write: with the cleanup off, the writes removed nothing: true
+remove: under a lock file it cannot open, a process removes nothing: true
+remove: under one it can, it removes the file: true
