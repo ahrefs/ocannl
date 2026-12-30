@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # The log of a benchmark driver that is complete when the driver returns (gh-ocannl-3169). Sourced,
-# by a driver run by /bin/bash (macOS's 3.2 included) under `set -e`:
+# by a driver run by /bin/bash (macOS's 3.2 included), under `set -e` or not:
 #
 #   . "$root/benchmarks/driver-log.sh"
 #   driver_log "$out/driver.log"      # everything printed from here on goes to that file
 #   driver_relay dune build ...       # each command that can run for long
+#
+# A driver with signal and EXIT traps of its own calls driver_redirect in place of driver_log, and
+# replays the log to descriptor $driver_stdout itself.
 #
 # The file is written synchronously, and replayed to the caller's stdout when the driver exits:
 # everything printed after driver_log, while what came before went to the caller directly. An
@@ -22,14 +25,18 @@
 driver_child=
 driver_stopped=
 
-driver_log() { # LOG, absolute: the driver changes directory
+driver_redirect() { # LOG, absolute: the driver changes directory
   driver_log_file=$1
   # The caller's stdout is kept on a descriptor that is free: one the driver inherited may hold a
   # fleet slot's lock, which has to reach the cells. Bash 3.2 has no {fd}>&1 to choose it.
   driver_stdout=3
   while { : >&"$driver_stdout"; } 2>/dev/null; do driver_stdout=$((driver_stdout + 1)); done
   eval "exec $driver_stdout>&1"
-  exec >>"$driver_log_file" 2>&1
+  exec >>"$driver_log_file" 2>&1 || exit 2
+}
+
+driver_log() { # LOG, as driver_redirect's
+  driver_redirect "$1"
   # Before the EXIT trap, so that a subshell keeps each signal's default (gh-ocannl-2332).
   trap 'driver_stop 129' HUP
   trap 'driver_stop 130' INT

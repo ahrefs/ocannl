@@ -91,8 +91,8 @@ out=$(cd "$out" && pwd -P) && case $out in /?*) ;; *) false ;; esac ||
 # Everything printed from here on is written to OUT/driver.log synchronously -- an asynchronous tee
 # could still be writing when the caller archives OUT, and its failures would go unobserved -- and
 # the whole log is replayed to the caller's stdout on exit. Follow a live run with tail -f.
-exec 3>&1
-exec >>"$out/driver.log" 2>&1 || exit 2
+. "$root/benchmarks/driver-log.sh"
+driver_redirect "$out/driver.log"
 # A session's CUDA driver cache (below) is scratch: whatever path ends the run -- an interrupt, a
 # survivor of the cap, a usage error mid-list -- leaves none of it in OUT.
 # The signals a step relays are pinned at their default before the EXIT trap
@@ -103,7 +103,7 @@ exec >>"$out/driver.log" 2>&1 || exit 2
 # skip the EXIT trap.
 trap '' HUP INT TERM
 trap - HUP INT TERM
-trap 'rm -rf "$out"/nvcache-*; cat "$out/driver.log" >&3' EXIT
+trap 'rm -rf "$out"/nvcache-*; cat "$out/driver.log" >&"$driver_stdout"' EXIT
 # The runners read the nearest ocannl_config; benchmarks/ has the suite's own.
 cd "$root/benchmarks" || exit 2
 # Every artifact is labelled by the commit, so the tracked tree must BE that commit: a locally edited

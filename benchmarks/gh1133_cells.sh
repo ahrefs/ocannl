@@ -125,7 +125,8 @@
 # so on stderr at startup when the table is on for more than three such cells
 # (benchmarks/test-gh1133-cells.sh holds its 600 s to the runner's default budget).
 #
-# Exit: 0 all steps complete; 1 a cell or step failed; 2 usage; 130 interrupted.
+# Exit: 0 all steps complete; 1 a cell or step failed; 2 usage; 128+N interrupted by
+# signal N, once the running cell has ended (driver-log.sh).
 # The environment is cleared of OCANNL_*, BENCH_* and the OpenMP controls: every treatment is
 # pinned on the command line.
 set -u
@@ -188,10 +189,13 @@ case $fixture_dir in /*) gate_dir=$fixture_dir ;; *) gate_dir=$root/benchmarks/$
 mkdir -p "$out" || exit 2
 out=$(cd "$out" && pwd -P) || exit 2
 base=$(cd "$base" && pwd -P) || exit 2
-exec 3>&1
-exec >>"$out/driver.log" 2>&1 || exit 2
-trap 'echo "gh1133: interrupted"; exit 130' INT TERM
-trap 'cat "$out/driver.log" >&3' EXIT
+. "$root/benchmarks/driver-log.sh"
+driver_log "$out/driver.log"
+# An interrupt ends the driver before `cell` stops its clock sampler, the one job this driver starts,
+# which would run on and hold the reservation it inherited. From the job table, which names the
+# sampler from its fork on: a signal can arrive before `cell` has its pid.
+trap 'for job in $(jobs -pr); do kill "$job"; wait "$job"; done 2>/dev/null
+  cat "$out/driver.log" >&"$driver_stdout" || :' EXIT
 # The runners read the nearest ocannl_config; benchmarks/ has the suite's own.
 cd "$root/benchmarks" || exit 2
 echo "gh1133: $(date -u +%FT%TZ) root=$root base=$base out=$out cap=$cap backend=$backend repeats=$repeats"

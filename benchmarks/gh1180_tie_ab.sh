@@ -47,7 +47,9 @@
 # The control measures drift visible across processes. It cannot identify their core placement.
 #
 # Exit: 0 every cell valid; 1 a cell failed or failed a check (this outranks a refusal); 2 usage;
-# 3 the only faults are cells refusing their measurement for host contention (bin_cells' exit 3).
+# 3 the only faults are cells refusing their measurement for host contention (bin_cells' exit 3);
+# 125 a cell's process outlived its cleanup, and no later case ran beside it; 128+N interrupted by
+# signal N, once the running cell has ended (driver-log.sh).
 set -u
 usage() { sed -n '/^# Usage/,/^# Exit/p' "$0" | sed '$d' >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -259,9 +261,9 @@ if [ -e "$out" ] && [ -n "$(ls -A "$out" 2>/dev/null)" ]; then
 fi
 mkdir -p "$out" || exit 2
 out=$(cd "$out" && pwd -P) || exit 2
-exec 3>&1
-exec >>"$out/driver.log" 2>&1 || exit 2
-trap 'cat "$out/driver.log" >&3' EXIT
+. "$HERE/driver-log.sh"
+driver_log "$out/driver.log"
+bench_launch=driver_relay
 echo "gh1180: $(date -u +%FT%TZ) host=$(hostname) root=$root sha=$(git -C "$root" rev-parse HEAD 2>&1) rounds=$rounds"
 echo "gh1180: cases: $*"
 echo "gh1180: control: duplicate A"
@@ -278,6 +280,8 @@ for c in "$@"; do
     --arm "control=--rn=$rna" -- "${common[@]}" >/dev/null
   st=$?
   echo "case=$c bin_cells exit=$st"
+  # driver_relay returns a 125 even when a signal arrived: going on would also ignore that signal.
+  if ((st == 125)); then echo "gh1180: a process outlived its cleanup; stopping"; exit 125; fi
   # A failure (any nonzero status but 3) outranks a refusal (3), whichever case came last.
   if ((st != 0 && (worst == 0 || worst == 3))); then worst=$st; fi
 done

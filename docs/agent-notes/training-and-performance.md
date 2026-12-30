@@ -1314,7 +1314,9 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   written synchronously and replayed on exit, and `driver_relay` forwards a signal to the running
   cell and waits for its last words. What the driver prints from `driver_log` on reaches
   the caller's stdout only at the end, so follow a live run with `tail -f OUT/driver.log`. The
-  helper keeps that stdout on a free descriptor: an inherited one may be a fleet slot's lock.
+  helper keeps that stdout on a free descriptor: an inherited one may be a fleet slot's lock, which
+  a fixed `exec 3>&1` would take from every cell (gh-ocannl-3184). A driver with traps of its own
+  takes that part alone, `driver_redirect`.
 
 - Two traps in that handler, both paid for in gh-ocannl-760's review. A cancellation must be
   DEFERRED across the spawn and across the kill — between `_execute_child` and `Popen` returning
