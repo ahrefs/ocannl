@@ -905,6 +905,11 @@ val create_with_reshape :
      that a rewind discards them; any other caller may silence this alert with -alert \
      -frontend_unrecorded"]
 
+val validate_padded_numel_contract : id:int -> label:Label.t -> Indexing.Dims.t -> unit
+(** Refuses with {!Utils.User_error} the padded dimensions that no node can have under the current
+    [large_models] setting. The creators check it themselves; a caller creating several nodes can
+    check them all before the first is registered. *)
+
 val find_namespaced : namespace:string -> id:int -> t option
 val find : id:int -> t option
 

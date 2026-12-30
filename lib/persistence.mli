@@ -11,11 +11,11 @@
 
     Every function reading a checkpoint ({!load}, {!restore}, {!metadata} and an appending {!save})
     refuses a damaged header -- a length the file cannot hold, text that does not parse or is no
-    checkpoint header, invalid fields -- with a [Failure] whose message starts with
-    [checkpoint <path>:]. {!load} and {!restore} name the file the same way when they refuse a
-    readable one: their own refusals (listed with each) are [Failure]s, and a [Failure],
-    [Invalid_argument] or {!Utils.User_error} raised while a payload is read or uploaded keeps its
-    constructor, its message prefixed. *)
+    checkpoint header, invalid fields (a namespace {!Ir.Tnode.validate_namespace} refuses, say) --
+    with a [Failure] whose message starts with [checkpoint <path>:]. {!load} and {!restore} name the
+    file the same way when they refuse a readable one: their own refusals (listed with each) are
+    [Failure]s, and a [Failure], [Invalid_argument] or {!Utils.User_error} raised while a payload is
+    read or uploaded keeps its constructor, its message prefixed. *)
 
 val max_header_bytes : int
 (** The largest padded header length the 4-byte signed length prefix can encode ([2^31 - 1] on
@@ -124,6 +124,12 @@ val load :
     Raises if any loaded tensor's (namespace, id) pair clashes with an existing tnode in the
     registry. After loading, bumps the session ID floor so that subsequently created tensors get IDs
     strictly above any loaded ID that landed in the ambient namespace.
+
+    A load refused before its uploads registers no tensor, so a good file with the same ids can be
+    loaded next (gh-ocannl-3217): the header, the clashes and every payload are checked or read
+    first. An upload that fails comes after that. It returns no context, and leaves all the file's
+    tensors registered until they are collected, which nothing bounds: until then, loading the same
+    ids again is refused as a clash, unless under another [?prefix_namespace].
 
     [?prefix_namespace] (gh-ocannl-372) rewrites each loaded tensor's namespace to
     [prefix ^ "__" ^ file_namespace], preserving the file's internal namespace structure and the

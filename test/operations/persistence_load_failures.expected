@@ -1,0 +1,17 @@
+=== A second payload that cannot be read ===
+the load is refused while reading the second payload: true
+the refused load creates no tensor: true
+the refused load leaves no tensor registered: true
+the good file with the same ids then loads its values: true
+=== A second tensor whose namespace is no identifier ===
+the load is refused with the header, naming the file: true
+the refused load creates no tensor: true
+the refused load leaves no tensor registered: true
+the good file with the same ids then loads its values: true
+=== A second tensor past the int32 index range ===
+the load is refused before any payload is read, naming the file: true
+the refused load creates no tensor: true
+the refused load leaves no tensor registered: true
+the good file with the same ids then loads its values: true
+=== The other readers of a header with that namespace ===
+metadata, restore and an appending save refuse it with a Failure naming the file: true

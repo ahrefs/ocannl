@@ -360,6 +360,10 @@ let validate_header ~path header =
     refuse ("unsupported checkpoint version: " ^ Int.to_string header.version);
   if header.alignment < 1 then
     refuse ("invalid checkpoint payload alignment: " ^ Int.to_string header.alignment);
+  (* What creating the tensors would refuse, and what keeps the keys compared next injective. *)
+  List.iter header.tensors ~f:(fun meta ->
+      try Tn.validate_namespace (meta_namespace meta)
+      with Invalid_argument reason -> refuse [%string "tensor with id %{meta.id#Int}: %{reason}"]);
   (* Check for duplicate (namespace, id) pairs *)
   let ids = List.map header.tensors ~f:meta_key in
   let unique_ids = Set.of_list (module String) ids in
@@ -647,8 +651,12 @@ let load ~ctx ?prefix_namespace ?mmap path =
     ~f:(fun ~ic ~data_start mmap header ->
       naming_checkpoint path @@ fun () ->
       let reader = { ic; data_start; mmap } in
-      (* Pre-check: verify no ID clashes before creating anything *)
+      (* Creating a node registers it, and one registered by a load that then fails makes a retry
+         clash with it (gh-ocannl-3217). So everything that can be refused short of the uploads
+         comes first: ID clashes, dimensions no node can have, then the payloads. *)
       List.iter header.tensors ~f:(fun meta ->
+          Tn.validate_padded_numel_contract ~id:meta.id ~label:meta.label
+            (Ir.Indexing.Dims.of_array meta.dims);
           match Tn.find_namespaced ~namespace:(target_namespace meta) ~id:meta.id with
           | Some _ ->
               failwith
@@ -656,10 +664,10 @@ let load ~ctx ?prefix_namespace ?mmap path =
                 ^ Tn.ident_prefix (target_namespace meta)
                 ^ Int.to_string meta.id ^ " already exists in registry")
           | None -> ());
+      let payloads = List.map header.tensors ~f:(ingest_payload reader ~debug:"loaded") in
       let max_id = ref (-1) in
       let loaded =
-        List.map header.tensors ~f:(fun meta ->
-            let nd = ingest_payload reader ~debug:"loaded" meta in
+        List.map2_exn header.tensors payloads ~f:(fun meta nd ->
             (* Create the tnode (no host data is stored on it); register the loaded buffer so it is
                uploaded into the context below (gh-ocannl-333). *)
             let tn, init =
