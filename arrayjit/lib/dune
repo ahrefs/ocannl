@@ -218,6 +218,8 @@
   vendor_idents_cuda
   vendor_idents_hip
   cuda_like_config
+  cuda_like_driver
+  cuda_like_slab
   cuda_mma
   cuda_limits
   metal_mma

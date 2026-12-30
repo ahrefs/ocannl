@@ -1,0 +1,27 @@
+a first merge allocation calls no graph callback and frees nothing: true
+replacing it drops the graphs, frees the old slab, then allocates the new one: true
+the replacement commits its pointer, size, location and capacity, and clears the writer: true
+the old slab is held and counted until the graphs are dropped: true
+and is gone from the table and the count from then on: true
+another pool runs neither the graph callback nor the merge fault point: true
+and leaves the merge claims alone: true
+a second replacement drops the graphs again: true
+a graph callback that raises leaves the old slab and every merge claim in place: true
+a slab whose free the driver refuses stays held and counted, and a retry frees it once: true
+a refused free in a merge replacement keeps the old slab but none of the merge claims: true
+and the retry drops the graphs again, frees the old slab once and commits the new one: true
+a slab installed while the old one's free is refused is not replaced by the old one: true
+an exception after a successful free leaves nothing held, and a retry frees nothing: true
+a replacement that fails after the free leaves no merge slab and no claim: true
+out of memory is typed with the backend, the request, the free bytes and the status: true
+and without the free bytes when the driver refuses to tell them: true
+an exception in that query which is no driver error passes: true
+any other failure of the allocation passes unchanged, and queries nothing: true
+each allocation is made in its own device's context, and of at least one byte: true
+one pool id on two devices is two slabs, counted and freed apart: true
+freeing a pool that is not held does nothing: true
+a location resolves to its slab's base, whatever its offset: true
+zeroing passes the stream, the offset and the length, and skips an empty range: true
+zeroing a pool that is not held raises, even for an empty range: true
+the slab can be read from inside every driver call, fault point and graph callback: true
+and the cases reached every kind of them: true
