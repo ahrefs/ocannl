@@ -17,13 +17,13 @@
     file named [<name>.part<k>] or [<name>.part<k>.tu<j>] and an extension, a spelling no routine
     name takes.
 
-    The compile lock is this process's alone. What protects a compile running in another process is
-    that no compiler reads a file removed here: it reads its source from memory or, on cc, from an
-    owner-named copy, which is never removed, nor is an owner-named library.
+    Nothing is removed while another process that writes to the directory is running
+    ({!Utils.remove_build_files}, which says where that cannot be told): the files are named for the
+    routine alone and may be that process's. They then stay until a compile of the name that finds
+    no such process. cc's owner-named source copies and libraries are never removed.
 
-    {b Boundary.} The files removed are debug views named for the routine alone. Processes that
-    share the directory are not coordinated: each overwrites, and removes, the views of a name the
-    other compiled, so they can show a mixture of the two. *)
+    {b Boundary.} Writes are not coordinated: processes that compile one name in one directory
+    overwrite each other's files, which can then show a mixture of the two. *)
 type stale_artifacts =
   | Stale_parts_cleared  (** The source parts of an earlier compile of the name (cc, Metal). *)
   | Stale_outputs_cleared of { code : string; log : string }

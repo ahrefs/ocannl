@@ -142,33 +142,53 @@ module Artifacts_lock = struct
      holds the lock exclusively only while it empties the directory, and what this process is about
      to write there must not land in the middle of that. The descriptors are kept, not just the
      fact: an unreachable descriptor would be free to close. *)
-  let hold =
-    let mutex = Stdlib.Mutex.create () in
-    let holds : (string, Unix.file_descr option) Hashtbl.t = Hashtbl.create (module String) in
-    fun ~scope base ->
-      (* With this process's id: POSIX does not carry record locks across [fork], so a forked child,
-         inheriting the table, takes the lock afresh. *)
-      let key = Printf.sprintf "%d:%s" (os_process_id ()) (path_in ~scope base) in
-      Stdlib.Mutex.protect mutex (fun () ->
-          if not (Hashtbl.mem holds key) then
-            let fd =
+  let mutex = Stdlib.Mutex.create ()
+  let holds : (string, Unix.file_descr option) Hashtbl.t = Hashtbl.create (module String)
+
+  (* With this process's id: POSIX does not carry record locks across [fork], so a forked child,
+     inheriting the table, takes the lock afresh. *)
+  let key ~scope base = Printf.sprintf "%d:%s" (os_process_id ()) (path_in ~scope base)
+
+  let hold ~scope base =
+    let key = key ~scope base in
+    Stdlib.Mutex.protect mutex (fun () ->
+        if not (Hashtbl.mem holds key) then
+          let fd =
+            try
+              let fd =
+                (* A shared lock needs only read access: an account that cannot write another's lock
+                   file still holds it. *)
+                try open_ ~scope base
+                with Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
+                  Unix.openfile (path_in ~scope base) [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0
+              in
               try
-                let fd =
-                  (* A shared lock needs only read access: an account that cannot write another's
-                     lock file still holds it. *)
-                  try open_ ~scope base
-                  with Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
-                    Unix.openfile (path_in ~scope base) [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0
-                in
-                try
-                  Unix.lockf fd Unix.F_RLOCK 0;
-                  Some fd
-                with Unix.Unix_error _ ->
-                  Unix.close fd;
-                  None
-              with Unix.Unix_error _ -> None
-            in
-            Hashtbl.set holds ~key ~data:fd)
+                Unix.lockf fd Unix.F_RLOCK 0;
+                Some fd
+              with Unix.Unix_error _ ->
+                Unix.close fd;
+                None
+            with Unix.Unix_error _ -> None
+          in
+          Hashtbl.set holds ~key ~data:fd)
+
+  (* Runs [f] while no other process holds the lock of [base], and not at all while one does. The
+     lock this process holds is made exclusive without waiting, through the descriptor that holds it
+     (a second one would drop it on closing), and shared again whatever [f] does: a sibling that is
+     starting waits for it in {!hold}. A refused conversion leaves the shared lock as it was. Any
+     refusal counts as a sibling, one for a descriptor opened read-only too.
+
+     Unprotected where there is no lock to convert, and on Windows, where the conversion is expected
+     to be refused even without a sibling (untested): [f] runs whether or not a sibling does. *)
+  let unless_sibling ~scope base f =
+    hold ~scope base;
+    Stdlib.Mutex.protect mutex (fun () ->
+        match Option.join (Hashtbl.find holds (key ~scope base)) with
+        | Some fd when not Sys.win32 -> (
+            match Unix.lockf fd Unix.F_TLOCK 0 with
+            | () -> Exn.protect ~f ~finally:(fun () -> Unix.lockf fd Unix.F_RLOCK 0)
+            | exception Unix.Unix_error _ -> ())
+        | Some _ | None -> f ())
 end
 
 (** The file extension of a dynamically loaded library on this platform. *)
@@ -562,6 +582,17 @@ let build_file fname =
   let dir = ensure_artifacts_dir ~scope "build_files" in
   Artifacts_lock.hold ~scope "build_files";
   filename_concat dir @@ clean_filename fname
+
+(** [remove_build_files ~f] removes the files of {!build_files_dir} whose names satisfy [f], unless
+    another process that writes there is running: they may be its own ({!Artifacts_lock}). *)
+let remove_build_files ~f =
+  let scope = artifacts_subdir () in
+  let dir = build_files_dir () in
+  Artifacts_lock.unless_sibling ~scope "build_files" (fun () ->
+      try
+        Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
+            if f file then try Stdlib.Sys.remove (filename_concat dir file) with Sys_error _ -> ())
+      with Sys_error _ -> ())
 
 let routine_artifact_path ?suffix ~extension name =
   build_file (routine_artifact_name ?suffix ~extension name)

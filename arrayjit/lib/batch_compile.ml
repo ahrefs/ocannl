@@ -69,15 +69,6 @@ let part_suffix = ".part"
 (* Removes what an earlier compile of [name] left; an all-hit compile passes the [log_header] it has
    no compiler call to write. *)
 let clear_stale conventions ~name ?log_header () =
-  let clear ~ours =
-    let extension = conventions.facts.source_extension in
-    let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension name) in
-    try
-      Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
-          if ours file then
-            try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
-    with Sys_error _ -> ()
-  in
   let part_prefix = Utils.routine_artifact_name ~suffix:part_suffix ~extension:"" name in
   (* [<k>] or [<k>.tu<j>] before the extension and nothing else: [<name>.part<k>_pid...] is a source
      copy or a library of a cc compile ([Utils.owned_artifact_file]), which may be running in
@@ -97,9 +88,9 @@ let clear_stale conventions ~name ?log_header () =
   let source = conventions.facts.source_extension in
   if Utils.settings.output_debug_files_in_build_directory then
     match conventions.stale_artifacts with
-    | Stale_parts_cleared -> clear ~ours:(is_part ~extensions:[ source ])
+    | Stale_parts_cleared -> Utils.remove_build_files ~f:(is_part ~extensions:[ source ])
     | Stale_outputs_cleared { code; log } ->
-        clear ~ours:(fun file ->
+        Utils.remove_build_files ~f:(fun file ->
             is_part ~extensions:[ source; code; log ] file
             || List.exists [ code; log ] ~f:(fun extension ->
                 String.equal file (Utils.routine_artifact_name ~extension name)));

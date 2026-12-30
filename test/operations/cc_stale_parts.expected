@@ -4,3 +4,6 @@ a compile that misses every kernel clears it: true
 another partial compile leaves its own: true
 and one that misses none clears it: true
 the first part's library stays: true
+a process that starts after a clearing that raised is not held up by it: true
+while it runs, a compile that misses none leaves its part: true
+and once it has ended, the next one clears it: true

@@ -5409,7 +5409,8 @@
   arrayjit.verdict
   ll_test
   neural_nets_lib.context
-  test_utils))
+  test_utils
+  unix))
 
 ; gh-ocannl-1268: a process's startup removes the temporary cc libraries of processes that are gone
 ; (Windows keeps a loaded DLL past its routine's exit) and keeps those of running processes. Two

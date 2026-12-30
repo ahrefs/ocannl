@@ -794,7 +794,11 @@ configuration.
   locks into a forked child, so the table of held locks is keyed by OS pid too and a child
   re-takes them; that, and holding each directory's lock across `chdir`, are pinned by
   `test/operations/artifacts_lock_lifecycle` (gh-ocannl-1462), which observes every lock from a
-  separate process (record locks never conflict within one). A long-running holder blocks every
+  separate process (record locks never conflict within one). A compile that clears an earlier one's
+  files (`Batch_compile`, through `Utils.remove_build_files`; ahrefs/ocannl#2639) follows the same
+  rule: it converts the shared lock this process holds to exclusive without waiting, on the
+  descriptor that holds it, and back, and removes nothing when refused. On Windows, where the
+  conversion is expected to be refused even without a sibling (untested), it removes unprotected. A long-running holder blocks every
   later cleanup: `force_clean_up_artifacts_on_startup=true` empties a held directory anyway and
   names a holder pid on stderr (`fcntl(F_GETLK)`, `Utils.lock_holder_pid`: one of possibly several
   shared holders; unknown on Windows). It overrides the lock's gate only: the lock file stays
@@ -871,7 +875,8 @@ configuration.
   census and failure attribution, with each backend's differences in one `conventions` record
   (ahrefs/ocannl#2666, row H4). With debug files on, every compile of a name clears the `.part<k>`
   views an earlier one left, an all-hit compile too, which therefore takes the compile lock
-  (ahrefs/ocannl#2639); cc's owner-named `.part<k>_pid…` copies and libraries stay.
+  (ahrefs/ocannl#2639), unless a sibling process holds the directory (the startup cleanup's lock,
+  above); cc's owner-named `.part<k>_pid…` copies and libraries stay.
   `test_backend_compile_driver` and `batch_compile_artifacts` pin every field with a fake compiler.
   A change to one of these is made there, once.
 - Conditional vendor headers and builtin selection share `C_syntax.Source_tokens` (gh-ocannl-770).
