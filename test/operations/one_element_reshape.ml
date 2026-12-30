@@ -1,6 +1,6 @@
 (* Regression test for gh-460: a 1-element Reshape/rebatch terminal must keep a single dim-1 axis
    instead of collapsing to a scalar (identity-reshape preference), and rank-0 tensors must not
-   crash [Tnode.create_with_reshape]. *)
+   crash [Tnode.Create.with_reshape]. *)
 
 open Base
 open Ocannl
@@ -43,7 +43,7 @@ let () =
   let _ctx = Train.forward_once (Context.auto ()) t6 in
   printf "reshape 6 elements ~o:[2;3] dims: %s\n" (dims_string t6);
 
-  (* An explicitly requested scalar reshape still works; exercises rank-0 create_with_reshape. *)
+  (* An explicitly requested scalar reshape still works; exercises rank-0 Create.with_reshape. *)
   let t0 = TDSL.reshape ~l:"one_scalar" ~b:[] ~o:[] (nd_of_floats [| 3. |]) () in
   let ctx = Train.forward_once (Context.auto ()) t0 in
   printf "reshape 1 element ~b:[] ~o:[] dims: %s\n" (dims_string t0);

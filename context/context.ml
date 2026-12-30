@@ -1807,7 +1807,7 @@ let check_lineage_runnable ctx routine =
               Context.set_values, or a routine writing them run first) before running; a read-only \
               input whose allocation-time zeros are its correct value can instead be declared so \
               with { x; zero_valid = true } in %%cd or ~zero_valid:true at creation \
-              (Tensor.zero_valid_term or Ir.Tnode.create)."
+              (Tensor.zero_valid_term or Ir.Tnode.Create.node)."
              routine.name missing_names));
   (* gh-ocannl-1623: a host literal this lineage did write or reads as its host init, but whose
      device-wide buffer another root has written since: the bytes are that root's, not this
@@ -1831,7 +1831,7 @@ let check_lineage_runnable ctx routine =
               last wrote or copied it, so they no longer hold this lineage's values. Re-seed them \
               in this lineage (e.g. Context.set_values), copy them from the writer with \
               Context.copy, or give each context its own buffer by making the node a parameter \
-              (TDSL.param or Ir.Tnode.create ~kind:Parameter) before compiling."
+              (TDSL.param or Ir.Tnode.Create.node ~kind:Parameter) before compiling."
              routine.name stale_names));
 
   (* Check execution dependencies *)
@@ -2948,7 +2948,7 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
   let reads =
     List.map reads ~f:(fun (tn, nd) ->
         let proxy =
-          Tn.create ~namespace:recompute_namespace
+          Tn.Create.node ~namespace:recompute_namespace
             ~kind:(Minted { role = Minted_device; by = recompute_provenance })
             (Tn.Specified (Lazy.force tn.Tn.storage_prec))
             ~id:(recompute_id ())

@@ -235,14 +235,6 @@ let raw_entries =
         "[scanner-refusal:6cd996e65b0a28170b37d4a74708cfee] every fault-injection point";
         "[scanner-refusal:447f7c001c116f0a1024960ad41387e6] scanned interfaces resolves";
       ] );
-    ( "open_node_scan.ml",
-      [
-        "[scanner-refusal:711d809f4d4feea282895ee9f48739c9] does not parse";
-        "[scanner-refusal:53596805b743d859cfe3bcff6c3f4cef] open-node reader raised";
-        "[scanner-refusal:732568e82fcce0126b958241ab5f312f] creators went unchecked";
-        "[scanner-refusal:69cf046689c576d9dca494c4b411d591] Tnode.create";
-        "[scanner-refusal:fa8464cec01fbb546427c3e34f0078e6] Tnode.create's";
-      ] );
     ( "sweep_owner_scan.ml",
       [
         "[scanner-refusal:ccfbd7919a1ffc7c1e052d9d49911b39] does not parse";

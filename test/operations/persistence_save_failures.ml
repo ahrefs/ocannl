@@ -26,7 +26,7 @@ let make_tn ?(upload = true) ctx ~id ~label values =
   let nd = Nd.create_array ~debug:"test" Ops.single ~dims:[| Array.length values |] ~padding:None in
   Nd.set_flat_values nd values;
   let tn, _init =
-    Tn.create_from_padded ~id ~label:(Tn.Label.of_list label) ~ndarray:nd ~padding:None ()
+    Tn.Create.from_padded ~id ~label:(Tn.Label.of_list label) ~ndarray:nd ~padding:None ()
   in
   ((if upload then Context.from_host ctx tn nd else ctx), tn)
 

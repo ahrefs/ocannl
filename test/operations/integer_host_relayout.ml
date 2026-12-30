@@ -51,7 +51,7 @@ let host (t : Tensor.t) = Lazy.force (Option.value_exn (Ir.Host_inits.find t.val
 let packing prec id =
   let nd = raw prec ~padded:false in
   let source, init =
-    Tn.create_from_padded ~mutable_:false ~id
+    Tn.Create.from_padded ~mutable_:false ~id
       ~label:(Tn.Label.of_string "pack_literal")
       ~ndarray:nd ~padding:None ()
   in
@@ -102,7 +102,7 @@ let device prec id =
   let node = Ll_test.node_factory ~prec ~first_id:id ~dims () in
   let source = node "relayout_source" in
   let v =
-    Tn.create (Tn.Specified prec) ~id:(id + 3)
+    Tn.Create.node (Tn.Specified prec) ~id:(id + 3)
       ~label:(Tn.Label.of_string "relayout_virtual")
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy (Some (pads, 5.)))

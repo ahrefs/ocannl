@@ -66,7 +66,7 @@ let next_id = ref 26860
 
 let mk_node ?kind ~prec ~dims name =
   Int.incr next_id;
-  Tn.create ?kind (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string name)
+  Tn.Create.node ?kind (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string name)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

@@ -61,7 +61,7 @@ let () =
       let next_id = ref 29210 in
       let mk_node ?kind name =
         Int.incr next_id;
-        Tn.create ?kind
+        Tn.Create.node ?kind
           (Tn.Inferred (unforced "prec"))
           ~id:!next_id ~label:(Tn.Label.of_list [ name ]) ~unpadded_dims:(unforced "dims")
           ~padding:(unforced "padding") ()

@@ -13,7 +13,7 @@ let known_dims (tn : Tn.t) =
   let id = Tensor.get_next_id () in
   Tensor.bump_next_id id;
   let tn' =
-    Tn.create
+    Tn.Create.node
       (Tn.Prec_cell.get tn.delayed_prec_unsafe)
       ~id ~label:tn.label ~unpadded_dims:(Lazy.from_val [| 2 |]) ~padding:(Lazy.from_val None) ()
   in

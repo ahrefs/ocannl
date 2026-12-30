@@ -410,7 +410,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
   let m =
     if padded_mask then
       (* Keep the writer covering the physical grid so only the padding disqualifies it. *)
-      Tn.create (Tn.Specified Ir.Ops.single) ~id:(base + 1) ~label:(Tn.Label.of_string "m")
+      Tn.Create.node (Tn.Specified Ir.Ops.single) ~id:(base + 1) ~label:(Tn.Label.of_string "m")
         ~unpadded_dims:(lazy [| mr - 1; mq |])
         ~padding:
           (lazy (Some ([| Ir.Ops.{ left = 0; right = 1 }; Ir.Ops.{ left = 0; right = 0 } |], 0.)))

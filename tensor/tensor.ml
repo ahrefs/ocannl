@@ -449,9 +449,9 @@ let discarded_message (tn : Tn.t) provenance =
     each open node ({!Tn.snapshot_open}). A rewind restores them and enters the nodes the window
     allocated in [discarded_nodes], a weak registry; every use of a discarded tensor or node is
     refused with the rewind's provenance. The nodes are tracked exactly rather than by an id/uid
-    range (gh-ocannl-1505): a node created in the window by anyone else -- a hand-made [Tn.create],
-    a [Persistence.load] -- may carry an id inside the window's range, and is not open inference
-    work.
+    range (gh-ocannl-1505): a node created in the window by anyone else -- a hand-made
+    [Tn.Create.node], a [Persistence.load] -- may carry an id inside the window's range, and is not
+    open inference work.
 
     [last_closure] is recorded at the end of every successful [Shape.finish_inference] (through
     [Shape.set_on_closure]): with an empty frontier, it is the base checkpoint
@@ -530,7 +530,7 @@ let restate_closure_globals f =
    rewinds -- a scheme traced per closure, a REPL re-running cells -- accumulate nothing beyond the
    stale handles its caller still holds. Keyed by uid (never reused, across namespaces and
    reinitializations alike). Only the nodes the frontend allocated are entered (a node made with
-   [Tn.create] directly, whatever its id, is not the frontend's). *)
+   [Tn.Create.node] directly, whatever its id, is not the frontend's). *)
 module Weak_discards = Stdlib.Ephemeron.K1.Make (struct
   type t = Tn.t
 
@@ -1207,10 +1207,10 @@ let debug_gc_backprop_roots =
 
 (* The frontend's one node creator (gh-ocannl-2846): a node the frontend creates is open inference
    work, so after its creator's own setup it is entered in the open work a rewind discards
-   ([note_open_node]). The Tnode creators' [frontend_unrecorded] alert is an error in this library
-   and waived only here, so no other site of it can create a node that a rewind would miss. [init]
-   is a value node's terminal data: it picks the creator and the host initialization. [zero_valid]
-   marks a gradient or a declared accumulator whose correct entry value is zero. *)
+   ([note_open_node]). [Tn.Create]'s [frontend_unrecorded] alert is an error in this library and
+   waived only here, so no other site of it can create a node that a rewind would miss. [init] is a
+   value node's terminal data: it picks the creator and the host initialization. [zero_valid] marks
+   a gradient or a declared accumulator whose correct entry value is zero. *)
 let create_node ?(kind = Tn.Computed) ?slice_of ?stated delayed_prec ~id ~label ~unpadded_dims
     ~padding ?(zero_valid = false) ~init () =
   let mutable_ = match kind with Tn.Host_data { mutable_ } -> mutable_ | _ -> true in
@@ -1221,21 +1221,21 @@ let create_node ?(kind = Tn.Computed) ?slice_of ?stated delayed_prec ~id ~label 
            (gh-ocannl-333): it is registered in [Host_inits], so each context uploads it at link
            time. *)
         let tn =
-          (Tn.create [@alert "-frontend_unrecorded"]) ~frontend:true ~kind ~zero_valid ?slice_of
-            ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
+          (Tn.Create.node [@alert "-frontend_unrecorded"]) ~frontend:true ~kind ~zero_valid
+            ?slice_of ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
         in
         register_constant_host_init tn [| value |];
         tn
     | Some (Reshape data) ->
         let tn, init =
-          (Tn.create_with_reshape [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
+          (Tn.Create.with_reshape [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
             ~zero_valid ~id ~label ~unpadded_dims ~padding ~from_padded:false ~base_ndarray:data ()
         in
         Ir.Host_inits.register tn init;
         tn
     | Some (Keep_shape_no_padding data) ->
         let tn, init =
-          (Tn.create_from_padded [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
+          (Tn.Create.from_padded [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
             ~zero_valid ~id ~label ~ndarray:data ~padding:None ()
         in
         Ir.Host_inits.register tn init;
@@ -1243,13 +1243,13 @@ let create_node ?(kind = Tn.Computed) ?slice_of ?stated delayed_prec ~id ~label 
     | Some (Padded { data; padding = padding_spec; padded_value }) ->
         let padding = Some (padding_spec, padded_value) in
         let tn, init =
-          (Tn.create_from_padded [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
+          (Tn.Create.from_padded [@alert "-frontend_unrecorded"]) ~frontend:true ~mutable_
             ~zero_valid ~id ~label ~ndarray:data ~padding ()
         in
         Ir.Host_inits.register tn init;
         tn
     | None ->
-        (Tn.create [@alert "-frontend_unrecorded"]) ~frontend:true ~kind ~zero_valid ?slice_of
+        (Tn.Create.node [@alert "-frontend_unrecorded"]) ~frontend:true ~kind ~zero_valid ?slice_of
           ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
   in
   note_open_node tn;

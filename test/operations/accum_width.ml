@@ -1634,7 +1634,7 @@ let () =
       let beside_scatter =
         let acc = node "aw_pg_scat" in
         let partials =
-          Tn.create ~namespace:"tile" (Tn.Specified bf16) ~id:9995
+          Tn.Create.node ~namespace:"tile" (Tn.Specified bf16) ~id:9995
             ~label:(Tn.Label.of_string "aw_pg_scat_part")
             ~unpadded_dims:(lazy [| 1 |])
             ~padding:(lazy None)
@@ -1998,7 +1998,7 @@ let () =
       (* The final re-check, over a tile's statements. *)
       let target = node "aw_prc_target" in
       let tile =
-        Tn.create ~namespace:"tile" (Tn.Specified Ir.Ops.single) ~id:11540
+        Tn.Create.node ~namespace:"tile" (Tn.Specified Ir.Ops.single) ~id:11540
           ~label:(Tn.Label.of_string "aw_prc_tile")
           ~unpadded_dims:(lazy [| 2 |])
           ~padding:(lazy None)

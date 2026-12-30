@@ -296,9 +296,9 @@ let () =
    (docs/design/signed-index-precision.md). An out-of-range id never reaches the cast: the in-range
    guard's ternary short-circuits (here 2_200_000_000 >= vocab, so the row is zero), and tables
    genuinely needing indices past 2^31 require [large_models] by the per-node element-count contract
-   enforced in [Tnode.create]. Mutation evidence: (1) fails if [Tensor.default_value_prec] is left
-   at single/float32 (ids_wide.value.storage_prec = single → iprec = single → inner cast is (float)
-   not (double)). Note: a 1-element IDs array is always inlined as a [Constant] literal by
+   enforced in [Tnode.Create.node]. Mutation evidence: (1) fails if [Tensor.default_value_prec] is
+   left at single/float32 (ids_wide.value.storage_prec = single → iprec = single → inner cast is
+   (float) not (double)). Note: a 1-element IDs array is always inlined as a [Constant] literal by
    [low_level.scalar_precision], whose [Constant] arm defaults to [single]. We use 2 elements so
    [ids_wide] has backing storage and [Get(ids_tn)] carries its declared [double] prec. *)
 let () =

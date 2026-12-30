@@ -618,7 +618,7 @@ let () =
   let module Tn = Ir.Tnode in
   let module LL = Ir.Low_level in
   let mk_node ?namespace ~id ~label dims =
-    Tn.create ?namespace (Tn.Specified Ir.Ops.single) ~id ~label
+    Tn.Create.node ?namespace (Tn.Specified Ir.Ops.single) ~id ~label
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

@@ -48,8 +48,9 @@ a record literal of a tensor node is rejected as a private-type construction: tr
 a tensor node's before_accessibility_snapshot ref is hidden: true
 a waived reference to each node creator compiles under the frontend's alert flags: true
 an applied node creator is refused by the frontend's alert: true
-an unapplied Tnode.create_from_padded is refused by the frontend's alert: true
-an unapplied Tnode.create_with_reshape is refused by the frontend's alert: true
+an unapplied node creator is refused by the frontend's alert: true
+an alias of the creators' module is refused by the frontend's alert: true
+an open of the creators' module is refused by the frontend's alert: true
 a boundary waiving the alert writes the session uncounted under the frontend's alert flags: true
 an ordinary writer's uncounted write is refused by the frontend's alert: true
 an unwaived Session.restore is refused by the frontend's alert: true

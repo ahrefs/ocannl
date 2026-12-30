@@ -1745,7 +1745,7 @@ let fresh_tile_id =
 (* A fresh schedule-minted node of precision [prec] with unpadded [dims], labelled [label] ahead of
    [owner]'s label. *)
 let new_tile ~role ~site prec ~label ~owner dims =
-  Tn.create ~namespace:tile_namespace
+  Tn.Create.node ~namespace:tile_namespace
     ~kind:(Minted { role; by = site })
     prec ~id:(fresh_tile_id ())
     ~label:(Tn.Label.cons label owner.Tn.label)

@@ -1168,7 +1168,7 @@ let () =
      way [hardware_workgroup_reduce] registers its tile. Per-lane, so the sibling itself is no race;
      it is what keeps the level from being a single accumulation statement. *)
   let side =
-    Tn.create (Tn.Specified single) ~id:999005 ~label:(Tn.Label.of_string "race_side")
+    Tn.Create.node (Tn.Specified single) ~id:999005 ~label:(Tn.Label.of_string "race_side")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()
@@ -1274,7 +1274,7 @@ let () =
      per lane, so it is not a race. The scratch is written, then self-updated, then folded into [s]
      by lane 0 alone with a plain store: [2 * x[0]] on every backend. *)
   let scratch =
-    Tn.create (Tn.Specified single) ~id:999006
+    Tn.Create.node (Tn.Specified single) ~id:999006
       ~label:(Tn.Label.of_string "race_scratch")
       ~unpadded_dims:(lazy [| 1 |])
       ~padding:(lazy None)
@@ -1330,7 +1330,7 @@ let () =
      cell's by the pin), so both the GPU hardware binding and cc's serial barrier-fission lowering
      (gh-ocannl-678) render and execute it. *)
   let tile =
-    Tn.create (Tn.Specified single) ~id:999007 ~label:(Tn.Label.of_string "race_tile")
+    Tn.Create.node (Tn.Specified single) ~id:999007 ~label:(Tn.Label.of_string "race_tile")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()

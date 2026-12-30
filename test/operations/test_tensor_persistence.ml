@@ -23,7 +23,7 @@ let make_tn ctx ~id ~label ?(padding = None) prec dims values =
   let nd = Nd.create_array ~debug:"test" prec ~dims ~padding in
   Nd.set_flat_values nd values;
   let tn, _init =
-    Tn.create_from_padded ~id ~label:(Tn.Label.of_list label) ~ndarray:nd ~padding ()
+    Tn.Create.from_padded ~id ~label:(Tn.Label.of_list label) ~ndarray:nd ~padding ()
   in
   (Context.from_host ctx tn nd, tn)
 

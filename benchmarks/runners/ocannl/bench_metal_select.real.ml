@@ -223,7 +223,8 @@ let serial_relu_accum () =
   let outer_n = 8192 in
   let total = outer_n * channels in
   let mk ~id ~dims label =
-    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id ~label:(Ir.Tnode.Label.of_string label)
+    Ir.Tnode.Create.node (Ir.Tnode.Specified Ir.Ops.single) ~id
+      ~label:(Ir.Tnode.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

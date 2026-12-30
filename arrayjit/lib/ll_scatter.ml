@@ -32,7 +32,7 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
   in
   Hashtbl.find_or_add bucket (Ops.prec_string acc_prec) ~default:(fun () ->
       let tn =
-        Tn.create ~namespace:scatter_accum_namespace
+        Tn.Create.node ~namespace:scatter_accum_namespace
           ~kind:(Minted { role = Minted_device; by = Site "2444:scatter-accum" })
           (Tn.Specified acc_prec) ~id:(fresh_scatter_accum_id ())
           ~label:(Tn.Label.cons "scatter_acc" target.Tn.label)

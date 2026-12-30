@@ -74,16 +74,16 @@ control: byte [Int.max_value] fits in int bytes: size_in_bytes_peek and header r
 control: void [Int.max_value] has 0 bytes: size_in_bytes_peek and header report exact bytes: true
 control: double [Int.max_value; 0] has 0 bytes: size_in_bytes_peek and header report exact bytes: true
 
-=== create_with_reshape dims guard ===
-create_with_reshape refuses wrapping dims (large_models=false): true
-create_with_reshape init_buffer refuses wrapping dims (large_models=false): true
-create_with_reshape refuses wrapping dims (large_models=true): true
-create_with_reshape init_buffer refuses wrapping dims (large_models=true): true
-create_with_reshape (unpadded): size_in_bytes_peek refuses byte overflow: true
-create_with_reshape (unpadded): init_buffer reports exact mismatch without allocating: true
-create_with_reshape (padded): size_in_bytes_peek refuses byte overflow: true
-create_with_reshape (padded): init_buffer reports exact mismatch without allocating: true
-create_with_reshape (rank-0 scalar): init_buffer accepts 1-element source: true
+=== Create.with_reshape dims guard ===
+Create.with_reshape refuses wrapping dims (large_models=false): true
+Create.with_reshape init_buffer refuses wrapping dims (large_models=false): true
+Create.with_reshape refuses wrapping dims (large_models=true): true
+Create.with_reshape init_buffer refuses wrapping dims (large_models=true): true
+Create.with_reshape (unpadded): size_in_bytes_peek refuses byte overflow: true
+Create.with_reshape (unpadded): init_buffer reports exact mismatch without allocating: true
+Create.with_reshape (padded): size_in_bytes_peek refuses byte overflow: true
+Create.with_reshape (padded): init_buffer reports exact mismatch without allocating: true
+Create.with_reshape (rank-0 scalar): init_buffer accepts 1-element source: true
 unpadded dimensions snapshot the shape at first force: true
 writing returned semantic dimensions leaves the node unchanged: true
 host dimensions are independent of the node: true

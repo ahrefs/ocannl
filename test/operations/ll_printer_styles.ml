@@ -12,7 +12,7 @@ module Tn = Ir.Tnode
 open Verdict.Claims
 
 let make_node ~id ~prec label =
-  Tn.create prec ~id ~label:(Tn.Label.of_string label)
+  Tn.Create.node prec ~id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy [| 4 |])
     ~padding:(lazy None)
     ()

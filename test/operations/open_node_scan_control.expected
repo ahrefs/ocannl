@@ -1,1 +1,0 @@
-FAIL: arrayjit/lib/tnode.mli:4: Tnode.wrap creates a node (it reaches fresh_uid) but carries no [@@alert frontend_unrecorded], so the frontend can create a node a rewind would miss
