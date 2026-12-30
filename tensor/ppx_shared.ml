@@ -1348,7 +1348,14 @@ let qualify_ident ~module_name fn =
 
    The binders are [let], [let rec], binding operators, function parameters, and [match], [function]
    and [try] patterns, each in its own scope. The names an [open] brings in are unknown here. A name
-   bound outside the [open] stays marked under it, so that OCaml picks between the two. *)
+   bound outside the [open] stays marked under it, so that OCaml picks between the two.
+
+   The result is followed through a closed list of forms: the head of an application and the
+   function of a [|>], a type constraint, the bodies of functions, [let], [let open], [let module]
+   and binding operators, the last expression of a sequence, the branches of [if], the cases of
+   [match], [function] and [try] with the latter's body, and [[%oc]]. Not covered, and a compile
+   error: an application by [|>] or [@@] inside [[%oc]], which is qualified as an operator of the
+   DSL, and a local [!%] under [let exception], which is refused as raw bits. *)
 let mark_own_names expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
   let rec mark ~escaped own e =

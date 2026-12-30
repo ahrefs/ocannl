@@ -102,7 +102,9 @@ files.
   call alone (no `?label:None`, no uncurried tuple, no `pointpow` for a local `**.`), and the
   attribute makes the qualifier skip it. Marking after `translate` would be too late for the last two.
   The binders are a closed list: `let`, `let rec`, binding operators, parameters, `match`,
-  `function` and `try` patterns. Under the user's own `[%oc ...]` only the attribute is added. An
+  `function` and `try` patterns. The result forms followed are a closed list too, in the comment on
+  `mark_own_names`; an escaped `|>` or `@@`, and a local `!%` under `let exception`, are outside it
+  and fail to compile. Under the user's own `[%oc ...]` only the attribute is added. An
   `open` binds nothing the PPX knows, so a name under it is still qualified; the user-facing rule is
   in `docs/syntax_extensions.md`. Operands and right-hand sides are not marked, as they are never
   qualified. `%extend_dsls` does not mark: its tail call of a local `add` still goes to the DSL.
