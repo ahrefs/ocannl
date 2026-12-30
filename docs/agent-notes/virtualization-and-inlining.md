@@ -647,10 +647,10 @@ files.
   `test/operations/virtual_rejection_boundary.ml`): `decide_placements` applies the heuristic caps
   (`Visit_cap` / uncovered read, `Inline_reduction_cap`, `Inline_fanin_cap`) BEFORE any legality
   question, so a shape capped there may be perfectly inlineable; `check_and_store_virtual` rejects
-  at store time and `inline_computation` at consumption time — which codes each one mints is
-  derived, not listed: `test/operations/provenance_tag_inventory.expected` groups them by function,
-  and refuses a tag minted in two (the consumption-time backstop behind `148:scan-recurrence` is
-  `149:scan-at-inline`, so the provenance says which phase spoke) — which is why two setters with
+  at store time and `inline_computation` at consumption time — each with its own closed type,
+  `Tnode.capture_rejection` and `Tnode.instantiation_rejection`, so a code reported by the wrong
+  stage does not compile (gh-ocannl-2665; the consumption-time backstop behind
+  `148:scan-recurrence` is therefore a code of its own, `149:scan-at-inline`) — which is why two setters with
   different index maps as separate statements store fine as components and only fail once a read
   site cannot be served; and `cleanup_virtual_llc` commits a surviving read as `Surviving_read`,
   which is the absence of a rejection rather than one.
@@ -681,12 +681,12 @@ files.
   covers a scan the candidate merely reads from or sits beside (gh-ocannl-696).
   Pipeline order is what falsified 19's "cannot fire", and nothing tied the claim's copies
   together. So before moving a pass across `virtual_llc`, or adding one ahead of
-  `Low_level.optimize`, read the golden of `dune build
-  @test/operations/runtest-provenance_tag_inventory`: it lists every file that names a code — the
-  raise-site comments, `docs/lowering_and_inlining.md`, this note, the tests — which is the
-  checklist that change lacked (gh-ocannl-1015). Cite a code as `Non_virtual N` or by its tag, and
-  any provenance by its tag or as `provenance N` — the spellings the inventory reads, and refuses
-  when no source mints what they name (gh-ocannl-1081). `Non_virtual 52` is enforced earlier still (`trace_node_facts`
+  `Low_level.optimize`, list what cites the codes it affects, the checklist that change lacked
+  (gh-ocannl-1015): `git grep -nE '19:declare-local|(Non_virtual|provenance) \W*19\b|Declare_local'`,
+  say. Cite a code as `Non_virtual N` or by its tag, and any provenance by its tag or as
+  `provenance N` — the spellings `provenance_tag_inventory` reads, and refuses when nothing has
+  the tag they name: `Non_virtual N` a rejection code, `provenance N` any library tag
+  (gh-ocannl-1081). `Non_virtual 52` is enforced earlier still (`trace_node_facts`
   raises `invalid_arg` on a `Concat` write index, so the virtualizer's arm never sees one). The
   tags themselves, and how they compose, are the TAG entry below.
 - **A placement provenance is a TAG, and which kind it is tells you whether code reads it**
@@ -694,7 +694,8 @@ files.
   `Site "<code>:<kebab-reason>"` explaining itself — some sixty of those, minted across nine modules
   from the C renderer's storage queries to the scheduler's tile placements. A tag some other code
   reads back is a `provenance` CONSTRUCTOR: `Visit_cap`, `Inline_reduction_cap`,
-  `Inline_fanin_cap`, `Read_before_write`, `Scope_local`, `Surviving_read`. The split is a layering
+  `Inline_fanin_cap`, `Read_before_write`, `Scope_local`, `Surviving_read`, and `Rejected`, which
+  carries the virtualizer's rejection code. The split is a layering
   decision, not a style one — the type lives in `tnode.ml` (that is where `Placements` is), so a
   constructor per site would make the bottom module enumerate the vocabulary of every module above
   it, which is why the field was an unstructured `int` for years in the first place. The rule for a
@@ -704,7 +705,10 @@ files.
     two different schedule sites, told apart by their reasons — collisions that predate
     `provenance_tag_inventory`, which pins them and refuses a new one (gh-ocannl-1081). A new tag
     takes a number its golden does not list; a test's own tag is spelled `N:test-<reason>`, the
-    one spelling allowed to reuse a library number.
+    one spelling allowed to reuse a library number, and may be cited while a test applies `Site`
+    to it.
+  - `Rejected` keeps the s-expression of a `Site` with the same tag, because the recompute-price
+    memo keys on it (`Ll_pricing.recompute_price_key`).
   - They compose STRUCTURALLY: `Placements.seal` records
     `Refined (Inline_reduction_cap, Site "1000:routine-settlement")`, rendered
     `39:inline-reduction-cap -> 1000:routine-settlement`. `Tnode.leading_provenance` walks back to the first tag (what `Ll_test.rejection_code`

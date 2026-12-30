@@ -15580,16 +15580,13 @@
   arrayjit.verdict
   neural_nets_lib.context))
 
-; gh-ocannl-1015: every file naming one of the virtualizer's rejection codes, the checklist a change
-; to pipeline order reads -- whether a code can fire is decided by the passes ahead of its raise
-; site, and a stale "cannot fire" once had six copies nobody could list. The codes are derived from
-; the library sources; the boundary test's phase table is held to the functions minting them.
-; Same arrangement as ll_test_ratchet.
+; gh-ocannl-1015: every placement-provenance tag the library mints, and a refusal of any file citing
+; one that does not exist. Same arrangement as ll_test_ratchet.
 
 (executable
  (name provenance_tag_inventory)
  (modules provenance_tag_inventory)
- (libraries base stdio test_scan arrayjit.verdict))
+ (libraries base arrayjit.ir stdio test_scan arrayjit.verdict))
 
 (rule
  ; ocannl-backend: none -- reads library sources, docs and tests without running a backend.
@@ -15617,14 +15614,12 @@
   (diff provenance_tag_inventory.expected provenance_tag_inventory.actual)))
 
 (test
- ; ocannl-backend: none -- synthetic source cases and child scanner invocations.
+ ; ocannl-backend: none -- synthetic source cases.
  (name provenance_tag_scan_cases)
  (package neural_nets_lib)
  (modules provenance_tag_scan_cases)
- (libraries base stdio unix ppxlib test_scan test_utils arrayjit.verdict)
- (deps ocannl_config provenance_tag_inventory.exe)
- (action
-  (run %{test} %{dep:provenance_tag_inventory.exe})))
+ (libraries base test_scan arrayjit.verdict)
+ (deps ocannl_config))
 
 (test
  ; gh-ocannl-1674: CUDA kernels compiled at the floor PTX and at the device's own arch compute the

@@ -313,13 +313,13 @@ falls back to materialization via `Non_virtual 13` if a particular site cannot b
 
 #### Non_virtual Exit Tags
 
-When validation fails, `check_and_store_virtual` (or `inline_computation`) raises `Non_virtual i`,
-and the handler commits the tensor to `Never_virtual i` (the provenance `i` records *why*), so a
-refusal is self-describing wherever it is printed. What a provenance is, and how provenances
-compose, is under Memory Mode Management below. Which function mints each code is derived rather
-than described: `test/operations/provenance_tag_inventory.expected` groups the codes by the
-function raising them, and lists every file that names one — the checklist for a change to pipeline
-order, which is what decides whether a code can fire. The exit codes:
+When validation fails, the tensor is committed `Never_virtual` with a `Rejected` provenance that
+records *why*, so a refusal is self-describing wherever it is printed. What a provenance is, and how
+provenances compose, is under Memory Mode Management below. Each code is a constructor of the stage
+that reports it: `Tnode.capture_rejection` for `check_and_store_virtual`,
+`Tnode.instantiation_rejection` for `inline_computation`, so neither can report the other's reason
+(gh-ocannl-2665). Whether a code can fire is decided by pipeline order. The codes, as printed (cited
+as `Non_virtual N` too):
 
 - `4:lhs-idcs-differ` — Inconsistent index patterns between accesses (including a self-gather
   `Get_dynamic` of the candidate).
@@ -553,9 +553,9 @@ be, kept so older references still resolve) — some sixty of those are minted a
 a `provenance` constructor apiece would make `Tnode`, which sits at the bottom of the dependency
 graph, enumerate the vocabulary of every module above it — while a tag some other code *reads back*
 is a `provenance` constructor (`Visit_cap`, `Inline_reduction_cap`, `Inline_fanin_cap`,
-`Read_before_write`, `Scope_local`, `Surviving_read`), so the reading is an exhaustive match rather
-than a comparison that can silently stop matching. `Low_level.is_cap_provenance` and
-`cap_provenance_setting` are the two such readers.
+`Read_before_write`, `Scope_local`, `Surviving_read`, and `Rejected` with the virtualizer's
+rejection code), so the reading is an exhaustive match rather than a comparison that can silently
+stop matching. `Low_level.is_cap_provenance` and `cap_provenance_setting` are the two such readers.
 
 Tags COMPOSE when a decision refines an earlier one: resolving a `Never_virtual` request into a
 concrete placement records `Refined (Inline_reduction_cap, Site "1000:routine-settlement")`,

@@ -66,8 +66,8 @@ let missing_computation_rejection (plc : Tn.Placements.open_) ~written_here (tn 
      to inline at its reads. %{cause} Drop the placement that made it virtual or request \
      persistent storage. %{materialize_remedy}"]
 
-(* Why [instantiate_computations] can refuse a read site, for the two refusals below: they relay its
-   code and cannot dispatch on it. *)
+(* Why [instantiate_computations] can refuse a read site, for the two refusals below, which name
+   every cause beside the code. *)
 let uninlinable_causes =
   "unsupported indexing or vector form for inlining, a guard of the computation that would fall \
    back, at a cell no write of it reaches, on a value no write put there, or a first write that \
@@ -75,34 +75,38 @@ let uninlinable_causes =
 
 (* gh-ocannl-1551: the refusal of an INHERITED computation that cannot be instantiated at a read
    site ([code] is [instantiate_computations]' rejection), shared like the one above. *)
-let inherited_uninlinable_rejection (tn : Tn.t) ~(code : string) : string =
+let inherited_uninlinable_rejection (tn : Tn.t) ~(code : Tn.rejection) : string =
   Stdlib.Format.asprintf
     "the deferred computation of %a, stored by an earlier routine of this compilation lineage, \
      could not be inlined at a read site of this routine (rejection %s: %s): no routine writes the \
      node's buffer, so the read cannot fall back to a materialized access. %s"
-    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes materialize_remedy
+    Tn.Debug_name.pp (Tn.debug_name tn) (Tn.rejection_to_string code) uninlinable_causes
+    materialize_remedy
 
 (* gh-ocannl-1897: the same refusal for a node DECLARED virtual, which has no materialization to
    decline to either -- before, it surfaced as the placement table's "already virtual" collision. *)
-let declared_uninlinable_rejection (tn : Tn.t) ~(code : string) : string =
+let declared_uninlinable_rejection (tn : Tn.t) ~(code : Tn.instantiation_rejection) : string =
   Stdlib.Format.asprintf
     "%a is declared virtual, but its computation could not be inlined at a read site of this \
      routine (rejection %s: %s), and a node declared virtual has no buffer to read instead. \
      Initialize every cell the routine reads (e.g. with an =: assignment covering the node). Or \
      request a stored result. %s"
-    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes materialize_remedy
+    Tn.Debug_name.pp (Tn.debug_name tn)
+    (Tn.rejection_to_string (At_instantiation code))
+    uninlinable_causes materialize_remedy
 
 (* Storage refuses before any read site is considered. A virtual decision may be declared intent or
    an earlier routine's commitment; retain its provenance and give only the materialization remedy,
    since initializing cells cannot repair a store-time legality refusal (gh-ocannl-2048). *)
-let virtual_unstorable_rejection (tn : Tn.t) ~(decided_by : Tn.provenance) ~(code : string) : string
-    =
+let virtual_unstorable_rejection (tn : Tn.t) ~(decided_by : Tn.provenance)
+    ~(code : Tn.capture_rejection) : string =
   Stdlib.Format.asprintf
     "%a is virtual in this compilation lineage (decision %s), but its computation could not be \
      stored for inlining (rejection %s: store-time inlining check failed). %s"
     Tn.Debug_name.pp (Tn.debug_name tn)
     (Tn.provenance_to_string decided_by)
-    code materialize_remedy
+    (Tn.rejection_to_string (At_capture code))
+    materialize_remedy
 
 let virtual_replay_remedy (tn : Tn.t) ~(placement : string) : string =
   Stdlib.Format.asprintf "%a is virtual (%s) and has no buffer. %s" Tn.Debug_name.pp
@@ -129,7 +133,7 @@ let shared_loop_mid_write_rejection (tn : Tn.t) ~(placement : string) : string =
 type capture_hit =
   | Capture_reads_merge of Tn.t
   | Capture_reads_local of Tn.t
-  | Capture_read_uninlinable of Tn.t * string
+  | Capture_read_uninlinable of Tn.t * Tn.rejection
   | Capture_cyclic_replay of Tn.t * string
   | Capture_mid_write_read of Tn.t * string
 [@@deriving sexp_of]
@@ -429,7 +433,7 @@ let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     ~(capture_hit : capture_hit option) ~guarded ~in_scan ~enclosing ~enclosing_locals top_tn
     static_indices top_llc =
-  let exception Non_virtual of string in
+  let exception Non_virtual of Tn.capture_rejection in
   let statics_set = Indexing.statics_set static_indices in
   let at_idcs = ref None in
   let has_setter = ref false in
@@ -438,7 +442,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     | None -> at_idcs := Some indices
     | Some at ->
         if not @@ [%equal: Indexing.Index_vec.t] at indices then
-          raise @@ Non_virtual "4:lhs-idcs-differ");
+          raise @@ Non_virtual Lhs_idcs_differ);
     (* gh-133 Stage A: repeated non-static symbols (diagonal [i;i] / partially-diagonal [i;j;i]) and
        covered single-symbol affine positions are supported. gh-133 Stage B: multi-symbol affine
        positions ([stride*oh+kh], [K*i+k], triangular [(s1, s1+s2)]) are also supported, but only
@@ -464,12 +468,12 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
               List.fold nonstatic ~init:acc ~f:Set.add
           | Indexing.Concat _syms ->
               (* Concat indices should be eliminated before virtualization *)
-              raise @@ Non_virtual "52:concat-index")
+              raise @@ Non_virtual Concat_index)
     in
     let injective = lazy (Indexing.Index_vec.affine_injective ~symbol_range indices) in
     (* A multi-symbol affine position is sound to drop only if the LHS map is injective. *)
     if !has_multi_affine && not (Lazy.force injective) then
-      raise @@ Non_virtual "51:affine-not-injective";
+      raise @@ Non_virtual Affine_not_injective;
     (* Non-static symbols appearing in a bare [Iterator] position. [inline_computation]'s pass 1
        binds only such positions from the call args; pass 2 grounds any affine occurrence via
        [subst]. *)
@@ -487,7 +491,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
        re-validates per call site, so over-accepting here only risks a later [Non_virtual 13] fall
        back to materialization. *)
     if (not (Lazy.force injective)) && not (Set.is_subset syms ~of_:iter_syms) then
-      raise @@ Non_virtual "5:index-not-groundable"
+      raise @@ Non_virtual Index_not_groundable
   in
   (* A sibling tensor's access is fine as long as its indices are bound within the candidate's
      computation; only an escaping (unbound) non-static symbol disqualifies (see #134). gh-133 Stage
@@ -524,13 +528,13 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
              same recurrence one level down, and a sibling scan is dropped by the inline filter,
              which cannot keep it without re-minting its carried locals per replay. One verdict for
              the three, decided where the computation is captured. *)
-          raise @@ Non_virtual "148:scan-recurrence"
+          raise @@ Non_virtual Scan_recurrence
       | Zero_write tn -> if Tn.equal tn top_tn then has_setter := true
       | Indexed_write (tn, idcs) ->
           if Tn.equal tn top_tn then (
             check_idcs (binder_widths ctx) idcs;
             has_setter := true)
-          else check_sibling_escaping ~ctx ~code:"7:sibling-escaping-write-index" idcs
+          else check_sibling_escaping ~ctx ~code:Sibling_escaping_write_index idcs
       (* #296, revised for gh-ocannl-483: this arm is LIVE, not defensive. Within [optimize_proc]
          nothing reaches it -- [hoist_cross_statement_cse] is the only pass here that mints
          [Declare_local] and it runs last, whereas capture happens during [virtual_llc] -- but the
@@ -543,23 +547,23 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
          captured nest does it ([row_hoisted_local] in
          test/operations/virtual_rejection_boundary.ml). It also still guards a hoisted program
          re-entering virtualization. *)
-      | Local_decl -> raise @@ Non_virtual "19:declare-local"
-      | Opaque_effect -> raise @@ Non_virtual "8:staged-compilation"
+      | Local_decl -> raise @@ Non_virtual Declare_local
+      | Opaque_effect -> raise @@ Non_virtual Staged_compilation
       (* A barrier is an opaque effect: a computation containing one cannot be inlined/recomputed.
          Defensive: schedule transforms run after virtualization, so this should be unreachable. *)
-      | Sync_effect -> raise @@ Non_virtual "141:workgroup-barrier"
+      | Sync_effect -> raise @@ Non_virtual Workgroup_barrier
       (* Cooperative statements are barrier-strength opaque effects; defensive like the barrier. *)
-      | Cooperative_write _ -> raise @@ Non_virtual "143:tile-mma"
+      | Cooperative_write _ -> raise @@ Non_virtual Tile_mma
       (* gh-466: a dynamically-indexed write is never a definite write of a virtual candidate.
          Defensive: [rewrite_one_hot_reductions] runs after virtualization. *)
-      | Dynamic_write _ -> raise @@ Non_virtual "144:dynamic-write"
+      | Dynamic_write _ -> raise @@ Non_virtual Dynamic_write
       (* Conservative in v1: a guarded computation is not inlined (a conditional write is not a
          definite write, so recomputing it at the read site could read an unset scope). This arm
          sees guards INTERIOR to the captured subtree; a guard ENCLOSING it is reported by the
          caller via [~guarded] (gh-651). Reachable pre-virtualization: [Assignments.to_low_level]
          emits interval guards for clamped-window pooling (gh-504) and extent guards for symbolic
          extents (gh-490), besides the launch-extent guards introduced at backend-compile time. *)
-      | Guard -> raise @@ Non_virtual "142:guarded-computation"
+      | Guard -> raise @@ Non_virtual Guarded_computation
       | Local_write | Benign | Structural -> ());
       Continue ()
     in
@@ -567,17 +571,16 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
       (match llsc with
       | Get (tn, idcs) | Get_merge_buffer (tn, idcs) ->
           if Tn.equal tn top_tn then check_idcs (binder_widths ctx) idcs
-          else check_sibling_escaping ~ctx ~code:"9:sibling-escaping-read-index" idcs
+          else check_sibling_escaping ~ctx ~code:Sibling_escaping_read_index idcs
       | Get_dynamic { tn; idcs; dyn_axis; _ } ->
           (* gh-ocannl-1628: a dynamic gather's static coordinates ([i <> dyn_axis]) are rendered at
              the replay site like [Get], so an escaping loop symbol there would become unbound (e.g.
              under a width-1 enclosing loop exempt from rule 147); [Access_fold] descends into
              [dyn_value] next. A gather of the candidate itself never matches its static write
              position ([4:lhs-idcs-differ]). *)
-          if Tn.equal tn top_tn then raise @@ Non_virtual "4:lhs-idcs-differ"
+          if Tn.equal tn top_tn then raise @@ Non_virtual Lhs_idcs_differ
           else
-            check_sibling_escaping ~skip_axis:dyn_axis ~ctx ~code:"9:sibling-escaping-read-index"
-              idcs
+            check_sibling_escaping ~skip_axis:dyn_axis ~ctx ~code:Sibling_escaping_read_index idcs
       | Embed_index idx ->
           List.iter (Indexing.symbols_of_index idx) ~f:(fun s ->
               if not (in_env_dom ctx s) then (
@@ -585,7 +588,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
                   "Inlining candidate has an escaping variable",
                   (s : Indexing.symbol),
                   (top_llc : t)];
-                raise @@ Non_virtual "10:escaping-index-symbol"))
+                raise @@ Non_virtual Escaping_index_symbol))
       | _ -> ());
       Continue ()
     in
@@ -593,7 +596,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
   in
   try
     if Tn.Placements.known_non_virtual optim_ctx.placements top_tn then
-      raise @@ Non_virtual "11:already-non-virtual";
+      raise @@ Non_virtual Already_non_virtual;
     (* gh-ocannl-1514, gh-ocannl-1551: the capture met, in the candidate's own code, an inherited
        read that refuses the routine where it executes, in an arm the template cannot decide (its
        write-index loops are opaque to the capture). The candidate materializes instead, and the
@@ -607,20 +610,20 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
         if Tn.Placements.known_virtual optim_ctx.placements top_tn then
           raise @@ Utils.User_error (capture_hit_rejection hit);
         match hit with
-        | Capture_reads_merge _ -> raise @@ Non_virtual "154:capture-reads-merge"
-        | Capture_reads_local _ -> raise @@ Non_virtual "155:capture-reads-local"
-        | Capture_read_uninlinable _ -> raise @@ Non_virtual "156:capture-read-uninlinable"
-        | Capture_cyclic_replay _ -> raise @@ Non_virtual "164:capture-cyclic-replay"
-        | Capture_mid_write_read _ -> raise @@ Non_virtual "165:capture-mid-write-read");
+        | Capture_reads_merge _ -> raise @@ Non_virtual Capture_reads_merge
+        | Capture_reads_local _ -> raise @@ Non_virtual Capture_reads_local
+        | Capture_read_uninlinable _ -> raise @@ Non_virtual Capture_read_uninlinable
+        | Capture_cyclic_replay _ -> raise @@ Non_virtual Capture_cyclic_replay
+        | Capture_mid_write_read _ -> raise @@ Non_virtual Capture_mid_write_read);
     (* gh-651: the candidate's whole nest sits inside an enclosing [If], which is NOT part of
        [top_llc] — the walk below would never see it, and the stored computation would replay
        unguarded at every read site. Same verdict as the interior-guard arm, decided here because
        only the caller knows the context the subtree was captured from. *)
-    if guarded then raise @@ Non_virtual "142:guarded-computation";
+    if guarded then raise @@ Non_virtual Guarded_computation;
     (* gh-ocannl-696: the candidate's setter sits inside a [Scan_loop], which is outside [top_llc]
        like an enclosing guard, so only the caller can report it. Same verdict as a scan met inside
        the nest by the walk above. *)
-    if in_scan then raise @@ Non_virtual "148:scan-recurrence";
+    if in_scan then raise @@ Non_virtual Scan_recurrence;
     check_legality top_llc;
     (* gh-ocannl-2551: block-scoped locals declared in an enclosing [For_loop]/[If]/[Scan_loop] are
        never in scope outside that block. Check only [top_tn]'s retained statements (via
@@ -637,8 +640,8 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
          Set.exists
            (computation_free_locals ~scope_retracts ~self:top_tn top_llc)
            ~f:(Set.mem enclosing_locals)
-       then raise @@ Non_virtual "19:declare-local");
-    if not !has_setter then raise @@ Non_virtual "12:no-setter";
+       then raise @@ Non_virtual Declare_local);
+    if not !has_setter then raise @@ Non_virtual No_setter;
     (* gh-651 (loop half): an enclosing [For_loop] whose symbol the candidate's index map does not
        mention replays the whole captured nest into the SAME cells — it is a reduction/repetition
        loop, and it is outside [top_llc], so inlining would replay the setter once instead of
@@ -654,7 +657,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
           && not
                (Option.exists !at_idcs
                   ~f:(Indexing.Index_vec.exists ~f:(axis_index_mentions_symbol s)))
-        then raise @@ Non_virtual "147:enclosing-repetition-loop");
+        then raise @@ Non_virtual Enclosing_repetition_loop);
     let current_computations = Map.find optim_ctx.computations top_tn |> Option.value ~default:[] in
     let stored =
       elide_unevaluated_operands static_indices
@@ -672,13 +675,13 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     match Tn.Placements.get optim_ctx.placements top_tn with
     | Some (Virtual, decided_by) ->
         raise (Utils.User_error (virtual_unstorable_rejection top_tn ~decided_by ~code:i))
-    | _ -> place optim_ctx top_tn Never_virtual (Site i))
+    | _ -> place optim_ctx top_tn Never_virtual (Rejected (At_capture i)))
 
 module For_low_level = struct
   type nonrec capture_hit = capture_hit =
     | Capture_reads_merge of Tn.t
     | Capture_reads_local of Tn.t
-    | Capture_read_uninlinable of Tn.t * string
+    | Capture_read_uninlinable of Tn.t * Tn.rejection
     | Capture_cyclic_replay of Tn.t * string
     | Capture_mid_write_read of Tn.t * string
 

@@ -77,4 +77,5 @@ row_virtual_gather_valid: the case ran to completion (raised Failure("injected b
 row_escaping_where_arm: the case ran to completion (raised Failure("injected by --raise-every-row")): false
 row_escaping_scope_embed: the case ran to completion (raised Failure("injected by --raise-every-row")): false
 row_escaping_write_before_read: the case ran to completion (raised Failure("injected by --raise-every-row")): false
-every phase-table entry is exercised by a row: false
+every rejection code prints its own tag: true
+a rejection serializes as a Site of its tag, on its own and refined: true

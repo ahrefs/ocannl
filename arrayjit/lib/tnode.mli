@@ -73,6 +73,58 @@ type memory_mode =
           node. *)
 [@@deriving sexp_of, equal]
 
+(** Why the virtualizer refused to store a computation for inlining, decided where the computation
+    is captured ([Ll_capture.For_low_level.check_and_store_virtual]). *)
+type capture_rejection =
+  | Lhs_idcs_differ
+  | Index_not_groundable
+  | Sibling_escaping_write_index
+  | Staged_compilation
+  | Sibling_escaping_read_index
+  | Escaping_index_symbol
+  | Already_non_virtual
+  | No_setter
+  | Declare_local
+  | Affine_not_injective
+  | Concat_index
+  | Workgroup_barrier
+  | Guarded_computation
+  | Tile_mma
+  | Dynamic_write
+  | Enclosing_repetition_loop
+  | Scan_recurrence
+  | Capture_reads_merge
+  | Capture_reads_local
+  | Capture_read_uninlinable
+  | Capture_cyclic_replay
+  | Capture_mid_write_read
+[@@deriving equal, enumerate]
+
+(** Why a stored computation could not be instantiated at a read site
+    ([Ll_replay.For_low_level.instantiate_computations]). *)
+type instantiation_rejection =
+  | Call_site_index_mismatch
+  | Empty_inlined_body
+  | Vector_setter_unsupported
+  | Lane_extract_layout
+  | Lane_extract_counter
+  | Scan_at_inline
+  | Guard_fallback_unproven
+  | Accumulation_without_init
+  | Guard_bound_overflow
+[@@deriving equal, enumerate]
+
+(** A rejection code, typed by the stage that decides it (gh-ocannl-2665): each stage raises or
+    returns its own variant, so neither can report the other's reason. *)
+type rejection = At_capture of capture_rejection | At_instantiation of instantiation_rejection
+[@@deriving equal, enumerate]
+
+val rejection_to_string : rejection -> string
+(** The code's tag, ["<code>:<kebab-case-reason>"] as for {!provenance}. *)
+
+val sexp_of_rejection : rejection -> Sexp.t
+(** The atom {!rejection_to_string} spells. *)
+
 (** Why a memory mode was requested or decided (gh-ocannl-609).
 
     Two kinds of tag, and the split is a layering decision, not a convenience. A decision that only
@@ -87,9 +139,8 @@ type memory_mode =
     rendering: the numeric code is the integer this used to be, kept so that issues, comments and
     goldens citing e.g. [Non_virtual 13] or "provenance 39" still resolve. Codes are not unique --
     two sites that were the same integer stay the same integer and are told apart by their reasons.
-    Those collisions are pinned by [test/operations/provenance_tag_inventory], which derives every
-    tag from this type and its minting sites and refuses a new collision: a new tag takes a number
-    that inventory's golden does not list. *)
+    Those collisions are pinned by [test/operations/provenance_tag_inventory], which refuses a new
+    one: a new tag takes a number that inventory's golden does not list. *)
 type provenance =
   | Visit_cap
       (** Per-cell visits above [virtualize_max_visits], or an uncovered read. One of the three
@@ -111,6 +162,9 @@ type provenance =
       (** A read that survived inlining, so its target must be materialized. Cleanup is the
           commitment point, not a re-assertion: a node read here but written only under a
           virtualized setter is decided right now. *)
+  | Rejected of rejection
+      (** The virtualizer refused to inline the node, which is therefore [Never_virtual]. Its
+          s-expression is that of a {!Site} carrying the code's tag. *)
   | Site of string
       (** A decision no other code reads back, explained by its own tag. Keeping these out of the
           constructor list is what stops this type from growing a case per backend query site. *)

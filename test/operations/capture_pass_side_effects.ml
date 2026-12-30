@@ -596,7 +596,8 @@ let case_nested_enclosing_local () =
   let o = optimize ~requests ~name:"cpse_nel" llc in
   p
     (label ^ ": y falls back to buffer with 19:declare-local")
-    (Option.equal Tn.equal_provenance (rejection_code o y) (Some (Tn.Site "19:declare-local")));
+    (Option.equal Tn.equal_provenance (rejection_code o y)
+       (Some (Tn.Rejected (At_capture Declare_local))));
   let got = execute ~name:"cpse_nel" o ~seed ~read in
   let requests, llc_w, y_w, seed_w, read_w =
     build ~tag:"nelw" ~materialize_w:true ~materialize_y:false
@@ -604,7 +605,8 @@ let case_nested_enclosing_local () =
   let o_w = optimize ~requests ~name:"cpse_nelw" llc_w in
   p
     (label ^ ": with w materialized, y still falls back with 19:declare-local")
-    (Option.equal Tn.equal_provenance (rejection_code o_w y_w) (Some (Tn.Site "19:declare-local")));
+    (Option.equal Tn.equal_provenance (rejection_code o_w y_w)
+       (Some (Tn.Rejected (At_capture Declare_local))));
   let got_w = execute ~name:"cpse_nelw" o_w ~seed:seed_w ~read:read_w in
   let requests, llc_m, _, seed_m, read_m =
     build ~tag:"nelm" ~materialize_w:false ~materialize_y:true
