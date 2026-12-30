@@ -9,7 +9,7 @@ let replacement = Ops.{ left = 0; right = 0 }
 
 let make_node ~id margins =
   let ndarray = Nd.create_array ~debug:"padding ownership" Ops.single ~dims:[| 7 |] ~padding:None in
-  fst (Tn.create_from_padded ~id ~label:Tn.Label.empty ~ndarray ~padding:(Some (margins, 0.)) ())
+  fst (Tn.Create.from_padded ~id ~label:Tn.Label.empty ~ndarray ~padding:(Some (margins, 0.)) ())
 
 let check_layout source tn =
   p
@@ -34,7 +34,7 @@ let () =
   let margins = [| original |] in
   let padding = Lazy.from_fun (fun () -> Some (margins, 0.)) in
   let tn =
-    Tn.create (Tn.Specified Ops.single) ~id:3 ~label:Tn.Label.empty
+    Tn.Create.node (Tn.Specified Ops.single) ~id:3 ~label:Tn.Label.empty
       ~unpadded_dims:(lazy [| 4 |])
       ~padding ()
   in
@@ -47,7 +47,7 @@ let () =
   in
   Nd.set_flat_values base_ndarray [| 1.; 2.; 3.; 4. |];
   let tn, init =
-    Tn.create_with_reshape ~id:4 ~label:Tn.Label.empty ~base_ndarray
+    Tn.Create.with_reshape ~id:4 ~label:Tn.Label.empty ~base_ndarray
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(Lazy.from_val (Some (margins, 0.)))
       ~from_padded:false ()

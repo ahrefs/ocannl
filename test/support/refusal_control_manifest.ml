@@ -235,14 +235,6 @@ let raw_entries =
         "[scanner-refusal:6cd996e65b0a28170b37d4a74708cfee] every fault-injection point";
         "[scanner-refusal:447f7c001c116f0a1024960ad41387e6] scanned interfaces resolves";
       ] );
-    ( "open_node_scan.ml",
-      [
-        "[scanner-refusal:711d809f4d4feea282895ee9f48739c9] does not parse";
-        "[scanner-refusal:53596805b743d859cfe3bcff6c3f4cef] open-node reader raised";
-        "[scanner-refusal:732568e82fcce0126b958241ab5f312f] creators went unchecked";
-        "[scanner-refusal:69cf046689c576d9dca494c4b411d591] Tnode.create";
-        "[scanner-refusal:fa8464cec01fbb546427c3e34f0078e6] Tnode.create's";
-      ] );
     ( "sweep_owner_scan.ml",
       [
         "[scanner-refusal:ccfbd7919a1ffc7c1e052d9d49911b39] does not parse";
@@ -510,9 +502,8 @@ let raw_entries =
         "[scanner-refusal:4166c0bca69640c175777244011fc4e2] that allows nothing";
         "[scanner-refusal:5aac880a61d2880852d33a0856daa83f] behind a member's";
         "[scanner-refusal:396ecaa5128a1569c6279921019721c1] directory the action";
-        "[scanner-refusal:c5c4846ab3c1d492a14be62c4ecbdc6c] allow constructor suffixes";
-        "[scanner-refusal:69eae464e65486966fad9baf77c30d51] provenance constructor allowances";
-        "[scanner-refusal:f9313f61cc480e2fb8d0b3cd6b1ae843] provenance constructor allowances";
+        "[scanner-refusal:36c42e4587e2ee60dfe53b8ef175e327] provenance tag is";
+        "[scanner-refusal:7a054094b4e6a99327dc1f3e7fefb96a] provenance tag allowance";
         "[scanner-refusal:ac43499e46e4fb95bbea30412af203b6] counts remain review-visible";
         "[scanner-refusal:84d226496601429f470c41aba20a39c2] adopted-count allowance cannot";
         "[scanner-refusal:992a8057c2edff63b85a6a203b6b5701] harness census allows";
@@ -1036,13 +1027,6 @@ let raw_entries =
         "[scanner-refusal:c223f8813d0c15a9a59ea92bcfa4b2e8] test reference without";
         "[scanner-refusal:2c815f3192c897e5f51220a7b538a931] in command arguments";
         "[scanner-refusal:5592d35c9de1404b0763bd99eb0cf0ab] malformed spawning action";
-      ] );
-    ( "optional_arg_inventory.ml",
-      [
-        "[scanner-refusal:924efa1e307f7c5a40712dd66311abe1] the inventory nothing";
-        "[scanner-refusal:52e64fbae740ca90c4066b7840e926ae] source hand-over reaches";
-        "[scanner-refusal:8827ebeb8572d08d2dd427695c19c0f4] lib/ optional arguments";
-        "[scanner-refusal:69241f287bacdd3e1e418debbdc13d3d] every unimplemented option";
       ] );
     ( "shell_scripts_parse.ml",
       [

@@ -300,7 +300,7 @@ let scatter_index_carrier ~(like : Tn.t) : Tn.t =
   | Some tn -> tn
   | None ->
       let tn =
-        Tn.create ~namespace:scatter_index_carrier_namespace
+        Tn.Create.node ~namespace:scatter_index_carrier_namespace
           ~kind:(Minted { role = Minted_virtual; by = Site "2816:scatter-index-carrier" })
           (Tn.Specified Ops.single)
           ~id:(fresh_scatter_index_carrier_id ())

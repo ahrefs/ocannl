@@ -30,8 +30,7 @@
    them are unreachable through [Assignments], which gives each assignment its own loop nest.
 
    Codes with no minimal shape here, and why — each of these was tried, not assumed. They are cited
-   by tag, which is a spelling test/operations/provenance_tag_inventory reads, so a change to where
-   one can fire finds this list on its checklist.
+   by tag, so a search for one finds this list.
 
    - [5:index-not-groundable] (a symbol no call site can ground) is preempted: a single-symbol
    affine position is injective unless its coefficient is zero, so a non-injective map arrives as
@@ -68,57 +67,22 @@ let mk = node_factory ~first_id:2700 ~dims:[| 4 |] ()
 let n = 4
 
 type phase = Cap | Coverage | Store | Consumption
+type verdict = Refused of Ir.Tnode.provenance | Accepted
 
-let equal_phase a b =
-  match (a, b) with
-  | Cap, Cap | Coverage, Coverage | Store, Store | Consumption, Consumption -> true
-  | (Cap | Coverage | Store | Consumption), _ -> false
-
-type verdict = Rejected of phase * Ir.Tnode.provenance | Accepted
-
-(* The phase table: where each tag a row exercises is decided. Written down here because the phase
-   has no exported owner a test could ask -- the store- and consumption-time tags are [Site]
-   literals at their raise sites, in two functions of [low_level.ml] -- and held to those raise
-   sites from outside: test/operations/provenance_tag_inventory reads this binding and refuses an
-   entry whose phase's function does not mint its tag (Store is [check_and_store_virtual],
-   Consumption is [instantiate_computations], [inline_computation]'s core), as it refuses a tag
-   minted in both. Keep it a list of literal pairs, which is what that reader accepts.
-
-   An entry no row exercises is refused below, so the table cannot double as documentation of the
-   codes this test does not reach: the header lists those, and the inventory's golden lists every
-   code by the function minting it. A new row adds its entry here; a row removed takes its entry.
-
-   The Cap arm is not in the table: [Low_level] owns the cap set and answers for it exhaustively
-   ([is_cap_provenance]), so a fourth cap is classified here without an edit -- and cannot be
-   classified as anything else. Since gh-ocannl-609 each tag also carries its own reason, so what is
-   left to pin is the PHASE that minted it. Nor is the Coverage arm: [36:read-before-write] is a
-   constructor, not a [Site], and [decide_placements] alone commits it -- a node whose reads the
-   routine's own earlier writes do not cover owns a buffer with its entry values, so no candidate
-   question is asked of it at all. *)
-let phase_table =
-  [
-    ("4:lhs-idcs-differ", Store);
-    ("7:sibling-escaping-write-index", Store);
-    ("9:sibling-escaping-read-index", Store);
-    ("10:escaping-index-symbol", Store);
-    ("19:declare-local", Store);
-    ("51:affine-not-injective", Store);
-    ("142:guarded-computation", Store);
-    ("147:enclosing-repetition-loop", Store);
-    ("148:scan-recurrence", Store);
-    ("13:call-site-index-mismatch", Consumption);
-  ]
-
-let phase_of_code tag =
-  if Ir.Low_level.is_cap_provenance tag then Some Cap
+(* Which phase a recorded provenance speaks for. A rejection code carries its stage in its type
+   ([Ir.Tnode.rejection]); [Low_level] owns the cap set and answers for it exhaustively
+   ([is_cap_provenance]), so a fourth cap is classified here without an edit; and
+   [36:read-before-write] is [decide_placements]' alone -- a node whose reads the routine's own
+   earlier writes do not cover owns a buffer with its entry values, so no candidate question is
+   asked of it at all. *)
+let phase_of_code code =
+  if Ir.Low_level.is_cap_provenance code then Some Cap
   else
-    match tag with
+    match code with
     | Ir.Tnode.Read_before_write -> Some Coverage
-    | Ir.Tnode.Site site -> List.Assoc.find phase_table ~equal:String.equal site
+    | Rejected (At_capture _) -> Some Store
+    | Rejected (At_instantiation _) -> Some Consumption
     | _ -> None
-
-(* The tags some row's verdict named, for the exercised-only rule. *)
-let exercised = Hash_set.create (module String)
 
 let phase_name = function
   | Cap -> "by a heuristic cap"
@@ -128,23 +92,21 @@ let phase_name = function
 
 let claim = function
   | Accepted -> "inlined"
-  | Rejected (ph, code) ->
-      Printf.sprintf "rejected %s as %s" (phase_name ph) (Ir.Tnode.provenance_to_string code)
+  | Refused code ->
+      Printf.sprintf "rejected %s as %s"
+        (Option.value_map (phase_of_code code) ~default:"by no phase" ~f:phase_name)
+        (Ir.Tnode.provenance_to_string code)
 
 (* One row: assert where the verdict was decided, then execute both readings of the same program. *)
 let row ~requests ~label ~llc ~cand ~out ~seed ~expected ~verdict =
   let o = optimize ~requests ~name:label llc in
-  (match verdict with
-  | Rejected (_, Ir.Tnode.Site site) -> Hash_set.add exercised site
-  | Rejected _ | Accepted -> ());
   let placed =
     match verdict with
     | Accepted -> known_virtual o cand && count_get o cand = 0
-    | Rejected (ph, code) ->
+    | Refused code ->
         known_non_virtual o cand
         && count_get o cand >= 1
         && Option.equal Ir.Tnode.equal_provenance (rejection_code o cand) (Some code)
-        && Option.equal equal_phase (phase_of_code code) (Some ph)
   in
   p (label ^ ": " ^ claim verdict) placed;
   let len = Array.length expected in
@@ -175,8 +137,7 @@ let row_visit_cap () =
     ~requests:(stored a @ stored out)
     ~label:"visit_cap" ~llc ~cand:x ~out
     ~seed:[ (a, [| 1.; 2.; 3.; 4. |]) ]
-    ~expected:(Array.create ~len:n 10.)
-    ~verdict:(Rejected (Cap, Ir.Tnode.Visit_cap))
+    ~expected:(Array.create ~len:n 10.) ~verdict:(Refused Ir.Tnode.Visit_cap)
 
 (* === Store-time rejections === *)
 
@@ -197,7 +158,7 @@ let row_guarded_enclosing () =
     ~label:"guard_enclosing" ~llc ~cand:x ~out
     ~seed:[ (flag, [| 0. |]) ]
     ~expected:(Array.create ~len:n 0.)
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "142:guarded-computation"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Guarded_computation)))
 
 (* The guard is INTERIOR to the captured subtree, so the walk's own [If] arm finds it. Same code,
    different arm. *)
@@ -215,7 +176,7 @@ let row_guarded_interior () =
     ~label:"guard_interior" ~llc ~cand:x ~out
     ~seed:[ (mask, Array.init n ~f:(fun i -> Float.of_int (i % 2))) ]
     ~expected:(Array.init n ~f:(fun i -> if i % 2 = 1 then 1. +. Float.of_int i else 0.))
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "142:guarded-computation"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Guarded_computation)))
 
 (* An enclosing loop whose symbol the index map does not mention replays the nest into the same
    cells. Capture happens at the outermost loop whose symbol DOES occur, so this repetition loop
@@ -231,7 +192,7 @@ let row_repetition_above () =
   in
   row ~requests:(stored out) ~label:"repetition_above_capture" ~llc ~cand:x ~out ~seed:[]
     ~expected:(Array.create ~len:n 2.)
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "147:enclosing-repetition-loop"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Enclosing_repetition_loop)))
 
 (* gh-ocannl-2149: a symbol-free index map now captures at the outermost enclosing loop, retaining
    the whole reduction. The producer varies with its iterator, clear of the zero init. *)
@@ -268,7 +229,7 @@ let row_symbol_free_observer () =
     ~f:(fun () ->
       row ~requests:(stored out) ~label:"symbol_free_intermediate_observer" ~llc ~cand:x ~out
         ~seed:[] ~expected:[| 1.; 3.; 6.; 10. |]
-        ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol"));
+        ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Escaping_index_symbol)));
       (* A statement-local accumulator is also an observer: sum the prefixes in a register, then
          expose that sum after the loop. A census of tensor-buffer writers alone misses it. *)
       let local_tn = mk ~dims:[| 1 |] "sfo_local"
@@ -289,7 +250,7 @@ let row_symbol_free_observer () =
       row
         ~requests:(inlined local_tn @ stored local_out)
         ~label:"symbol_free_local_observer" ~llc ~cand:x ~out:local_out ~seed:[] ~expected:[| 20. |]
-        ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol")))
+        ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Escaping_index_symbol))))
 
 (* Two setters at different index maps WITHIN one captured subtree. The per-invocation index map is
    what [Non_virtual 4] compares, so this rejects while the same two setters as separate statements
@@ -304,7 +265,7 @@ let row_two_setters_one_subtree () =
   in
   row ~requests:(stored out) ~label:"two_setters_one_subtree" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 9.; 2.; 3.; 4. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "4:lhs-idcs-differ"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Lhs_idcs_differ)))
 
 (* A sibling READ at a symbol bound outside the captured subtree: inlining would move the read to a
    site where that symbol does not exist. Note this arm fires BEFORE the enclosing-loop check, which
@@ -324,7 +285,7 @@ let row_escaping_read () =
     ~label:"escaping_sibling_read" ~llc ~cand:x ~out
     ~seed:[ (b, [| 1.; 10.; 0.; 0. |]) ]
     ~expected:(Array.create ~len:n 11.)
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Sibling_escaping_read_index)))
 
 (* The same escape through a sibling SETTER rather than a sibling read: a distinct arm, and the
    reason it exists is the same — the write would move to a site where its symbol does not exist. *)
@@ -342,7 +303,7 @@ let row_escaping_setter () =
     ~label:"escaping_sibling_setter" ~llc ~cand:x ~out
     ~seed:[ (side, blank 2) ]
     ~expected:(Array.init n ~f:(fun i -> 1. +. Float.of_int i))
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "7:sibling-escaping-write-index"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Sibling_escaping_write_index)))
 
 (* The same escape through an [Embed_index] rather than an array read. *)
 let row_escaping_embed () =
@@ -357,7 +318,7 @@ let row_escaping_embed () =
   in
   row ~requests:(stored out) ~label:"escaping_embed_index" ~llc ~cand:x ~out ~seed:[]
     ~expected:(Array.create ~len:n 3.)
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Escaping_index_symbol)))
 
 (* A multi-symbol affine LHS position that is not injective: dropping the producer loops would fold
    a fiber away. The injective siblings of this shape are [virtual_affine.ml]'s accepted cases. *)
@@ -374,7 +335,7 @@ let row_noninjective () =
   in
   row ~requests:(stored out) ~label:"noninjective_multiaffine" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 11.; 21.; 22.; 23. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "51:affine-not-injective"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Affine_not_injective)))
 
 (* === Fixed-index producer components (gh-ocannl-1735) === *)
 
@@ -498,8 +459,7 @@ let row_fixed_component_uninitialized () =
   in
   row ~requests:(stored out) ~label:"fixed_component_uninitialized" ~llc ~cand:x ~out
     ~seed:[ (x, [| 101.; 102.; 103.; 104. |]) ]
-    ~expected:[| 101.; 102.; 9.; 104. |]
-    ~verdict:(Rejected (Coverage, Ir.Tnode.Read_before_write))
+    ~expected:[| 101.; 102.; 9.; 104. |] ~verdict:(Refused Ir.Tnode.Read_before_write)
 
 (* The proof is what a DECLARED-virtual node leans on: it has no materialization to fall back on and
    skips the coverage rule, so a guard over an uncovered cell would print a zero no write put there.
@@ -592,7 +552,7 @@ let row_fixed_component_literal_table () =
   in
   row ~requests:(stored out) ~label:"fixed_component_literal_table" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 31.; 32.; 33.; 34. |]
-    ~verdict:(Rejected (Consumption, Ir.Tnode.Site "13:call-site-index-mismatch"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_instantiation Call_site_index_mismatch)))
 
 (* Overlaps in both orders over a piecewise cover: [x[1] := 9] is overwritten by the later loop over
    cells 0..1; [x[0] += 100] after the loop accumulates onto its value; cell 3 is stored, then
@@ -673,7 +633,7 @@ let row_fixed_component_read_covered_only () =
   in
   row ~requests:(stored out) ~label:"fixed_component_read_covered_only" ~llc ~cand:x ~out ~seed:[]
     ~expected:[| 1.; 2.; 9. |]
-    ~verdict:(Rejected (Consumption, Ir.Tnode.Site "13:call-site-index-mismatch"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_instantiation Call_site_index_mismatch)))
 
 (* Declared-virtual nodes skip the coverage rule and have no materialization to fall back on, so
    they are where the union proof alone decides: a complete union inlines, and every way of not
@@ -1448,9 +1408,8 @@ let flattened_read_partial_write ~label ~read_from ~verdict ~expected ~entry =
 
 let row_flattened_read_past_partial () =
   flattened_read_partial_write ~label:"flattened_read_past_partial" ~read_from:0
-    ~verdict:(Rejected (Coverage, Ir.Tnode.Read_before_write))
-    ~expected:[| 50.; 51.; 1.; 2. |]
-    ~entry:(fun x -> [ (x, [| 50.; 51.; 52.; 53. |]) ])
+    ~verdict:(Refused Ir.Tnode.Read_before_write) ~expected:[| 50.; 51.; 1.; 2. |] ~entry:(fun x ->
+      [ (x, [| 50.; 51.; 52.; 53. |]) ])
 
 let row_flattened_read_written_cells () =
   flattened_read_partial_write ~label:"flattened_read_written_cells" ~read_from:2 ~verdict:Accepted
@@ -1481,7 +1440,7 @@ let row_uncovered_iterator ~span () =
   row ~requests:(stored out) ~label ~llc ~cand:x ~out
     ~seed:(if span > 2 then [ (x, uncovered_entries ~dims:4) ] else [])
     ~expected:(Array.init span ~f:(fun t -> written t +. Float.of_int (t + 1)))
-    ~verdict:(if span > 2 then Rejected (Coverage, Ir.Tnode.Read_before_write) else Accepted)
+    ~verdict:(if span > 2 then Refused Ir.Tnode.Read_before_write else Accepted)
 
 let row_uncovered_single_term ~span () =
   let label = Printf.sprintf "uncovered_single_term_%d" span in
@@ -1491,7 +1450,7 @@ let row_uncovered_single_term ~span () =
   row ~requests:(stored out) ~label ~llc ~cand:x ~out
     ~seed:(if span > 2 then [ (x, uncovered_entries ~dims:6) ] else [])
     ~expected:(Array.init span ~f:(fun t -> written t +. Float.of_int (t + 1)))
-    ~verdict:(if span > 2 then Rejected (Coverage, Ir.Tnode.Read_before_write) else Accepted)
+    ~verdict:(if span > 2 then Refused Ir.Tnode.Read_before_write else Accepted)
 
 (* The nested template: the wide read of [x] sits in the stored computation of an intermediate [y],
    replayed at [y]'s own read, so the coverage rule has to judge [x] by a read that reaches no read
@@ -1513,7 +1472,7 @@ let row_uncovered_nested_template ~span () =
   row ~requests:(stored out) ~label ~llc ~cand:x ~out
     ~seed:(if span > 2 then [ (x, uncovered_entries ~dims:4) ] else [])
     ~expected:(Array.init span ~f:(fun t -> written t +. (2. *. Float.of_int (t + 1))))
-    ~verdict:(if span > 2 then Rejected (Coverage, Ir.Tnode.Read_before_write) else Accepted)
+    ~verdict:(if span > 2 then Refused Ir.Tnode.Read_before_write else Accepted)
 
 (* A pair normalized through a trailing [Sub_axis] comes back in the node's axis order, which is
    what gives the unit-extent test the coordinate it asks about (gh-ocannl-1964, found by
@@ -1612,7 +1571,7 @@ let row_constexpr_guarded_setter ~flag_value =
   row ~requests ~label ~llc ~cand:x ~out
     ~seed:[ (flag, [| flag_value |]) ]
     ~expected:(Array.init n ~f:(fun i -> (7. *. flag_value) +. 1. +. Float.of_int i))
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "142:guarded-computation"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Guarded_computation)))
 
 (* The one cell of a [1; 1] scalar read through a flattened [Sub_axis] run. Until gh-ocannl-1898 a
    [Fixed_idx] producer position had no value to compare with a run placeholder, and the read site
@@ -1801,7 +1760,7 @@ let row_hoisted_local () =
     ~requests:(inlined p_st @ stored out)
     ~label:"hoisted_local" ~llc ~cand:x ~out ~seed:[]
     ~expected:(Array.init n ~f:(fun i -> 1. +. Float.of_int i))
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "19:declare-local"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Declare_local)))
 
 (* 148, the remaining store-time constructor arm that fires on ordinary code. This row exists for
    the PHASE: [scan_loop.ml] pins the provenance and the executed values of this shape already, but
@@ -1826,7 +1785,7 @@ let row_scan_recurrence () =
     ~label:"scan_recurrence" ~llc ~cand:x ~out
     ~seed:[ (a, [| 1.; 2.; 3.; 4. |]) ]
     ~expected:[| 1.; 3.; 6.; 10. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "148:scan-recurrence"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Scan_recurrence)))
 
 (* The outer repetition loop is above the output-index capture. Its embedded index escapes, so
    storage must refuse before a read site is considered. *)
@@ -1911,7 +1870,7 @@ let row_escaping_gather_read_width1 () =
     ~label:"escaping_gather_read_width1" ~llc ~cand:x ~out
     ~seed:[ (tbl, [| 10.; 100.; 20.; 200.; 30.; 300.; 40.; 400. |]); (idx, [| 2.; 0.; 3.; 1. |]) ]
     ~expected:[| 300.; 100.; 400.; 200. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Sibling_escaping_read_index)))
 
 (* Same gather escape under a width-2 enclosing loop: previously fell through to
    [147:enclosing-repetition-loop] because the walk missed [Get_dynamic.idcs]. *)
@@ -1941,7 +1900,7 @@ let row_escaping_gather_read_width2 () =
     ~label:"escaping_gather_read_width2" ~llc ~cand:x ~out
     ~seed:[ (tbl, [| 10.; 100.; 20.; 200.; 30.; 300.; 40.; 400. |]); (idx, [| 2.; 0.; 3.; 1. |]) ]
     ~expected:[| 330.; 110.; 440.; 220. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Sibling_escaping_read_index)))
 
 (* Control for the gather check: a gather whose static coordinates mention no escaping symbol still
    inlines and matches the materialized baseline cell for cell. *)
@@ -1988,7 +1947,7 @@ let row_escaping_where_arm () =
     ~label:"escaping_where_arm" ~llc ~cand:x ~out
     ~seed:[ (flag, [| 1. |]); (b, [| 5.; 50. |]) ]
     ~expected:[| 1.; 2.; 3.; 4. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "9:sibling-escaping-read-index"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Sibling_escaping_read_index)))
 
 let row_escaping_scope_embed () =
   let st = mk ~dims:[| 1 |] "ese_st" and x = mk "ese_x" and out = mk "ese_out" in
@@ -2002,7 +1961,7 @@ let row_escaping_scope_embed () =
   row
     ~requests:(inlined st @ stored out)
     ~label:"escaping_scope_embed" ~llc ~cand:x ~out ~seed:[] ~expected:[| 2.; 3.; 4.; 5. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "10:escaping-index-symbol"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Escaping_index_symbol)))
 
 let row_escaping_write_before_read () =
   let side = mk ~dims:[| 2 |] "ewr_side"
@@ -2022,7 +1981,7 @@ let row_escaping_write_before_read () =
     ~label:"escaping_write_before_read" ~llc ~cand:x ~out
     ~seed:[ (side, blank 2); (b, [| 5.; 50. |]) ]
     ~expected:[| 1.; 2.; 3.; 4. |]
-    ~verdict:(Rejected (Store, Ir.Tnode.Site "7:sibling-escaping-write-index"))
+    ~verdict:(Refused (Ir.Tnode.Rejected (At_capture Sibling_escaping_write_index)))
 
 let () =
   case "row_visit_cap" row_visit_cap;
@@ -2110,8 +2069,20 @@ let () =
   case "row_escaping_where_arm" row_escaping_where_arm;
   case "row_escaping_scope_embed" row_escaping_scope_embed;
   case "row_escaping_write_before_read" row_escaping_write_before_read;
-  p_all "every phase-table entry is exercised by a row" phase_table ~f:(fun (site, _) ->
-      Hash_set.mem exercised site);
+  (* The types keep the codes apart, not their spellings: a message shows only the tag. *)
+  p "every rejection code prints its own tag"
+    (not
+       (List.contains_dup ~compare:String.compare
+          (List.map Ir.Tnode.all_of_rejection ~f:Ir.Tnode.rejection_to_string)));
+  (* The price memo's key holds this s-expression; it is spelled as before the codes were typed. *)
+  p_all "a rejection serializes as a Site of its tag, on its own and refined"
+    Ir.Tnode.all_of_rejection ~f:(fun code ->
+      let site = "(Site " ^ Ir.Tnode.rejection_to_string code ^ ")" in
+      let spelled p = Sexp.to_string (Ir.Tnode.sexp_of_provenance p) in
+      String.equal (spelled (Rejected code)) site
+      && String.equal
+           (spelled (Refined (Refined (Visit_cap, Rejected code), Rejected code)))
+           ("(Refined(Refined Visit_cap" ^ site ^ ")" ^ site ^ ")"));
   Stdio.printf "%!"
 
 (* Ask the capture check directly through placement: executing this many repetitions is unnecessary,
@@ -2136,10 +2107,10 @@ let () =
   let opt, a = repetition ~name:"crf_repetition_overflow" ~upto:m in
   Verdict.claim "an overflowing enclosing repetition is refused at capture"
     (Option.equal Ir.Tnode.equal_provenance (rejection_code opt a)
-       (Some (Ir.Tnode.Site "147:enclosing-repetition-loop")));
+       (Some (Ir.Tnode.Rejected (At_capture Enclosing_repetition_loop))));
   let opt, a = repetition ~name:"crf_repetition_twice" ~upto:1 in
   Verdict.claim "an in-range enclosing repetition is refused at capture"
     (Option.equal Ir.Tnode.equal_provenance (rejection_code opt a)
-       (Some (Ir.Tnode.Site "147:enclosing-repetition-loop")));
+       (Some (Ir.Tnode.Rejected (At_capture Enclosing_repetition_loop))));
   let opt, a = repetition ~name:"crf_repetition_once" ~upto:0 in
   Verdict.claim "a singleton enclosing loop can be inlined" (known_virtual opt a)

@@ -1533,7 +1533,6 @@ module Impl = struct
     Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
       {
         facts = Backend_intf.metal_facts;
-        empty_prefix_name = "batch";
         compiler_writes_sources = false;
         uncached_compile_locks = true;
         always_lock = true;
@@ -1545,7 +1544,7 @@ module Impl = struct
      can compile any subset of the kernels (gh-ocannl-1605). *)
   let render ~batch ~names bindings lowereds =
     let batch =
-      Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+      Batch_compile.prepare ~batch ~render:(fun () ->
           Compile.render_batch ~names bindings lowereds ~includes:(metal_includes ())
             ~builtins:Builtins_metal.builtins ~conditional_includes ())
     in

@@ -45,7 +45,7 @@ let single = Ir.Ops.single
 (* Replace the lowered serial sum with the hand-built workgroup tree reduction. *)
 let group_reduce ~(v : Tn.t) ~(s : Tn.t) (opt : LL.optimized) : LL.optimized =
   let partial =
-    Tn.create (Tn.Specified single) ~id:999001
+    Tn.Create.node (Tn.Specified single) ~id:999001
       ~label:(Tn.Label.of_string "partial_sums")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)

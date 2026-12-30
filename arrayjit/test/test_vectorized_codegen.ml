@@ -50,7 +50,7 @@ let make_optimized ?(placements = Tn.Placements.empty) ?(locals = []) llc tns =
     }
 
 let make_on_device id label =
-  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+  Tn.Create.node (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy [| 8 |])
     ~padding:(lazy None)
     ()
@@ -97,7 +97,7 @@ let () =
 
   (* --- A local (stack-array) node picks up the SIMD alignment attribute. --- *)
   let local =
-    Tn.create (Tn.Default Ops.single) ~id:3 ~label:(Tn.Label.of_string "scratch")
+    Tn.Create.node (Tn.Default Ops.single) ~id:3 ~label:(Tn.Label.of_string "scratch")
       ~unpadded_dims:(lazy [| 8 |])
       ~padding:(lazy None)
       ()
@@ -193,7 +193,7 @@ let () =
      blocks, a fused main loop advancing by 32, a register + lane fold into the accumulator, and a
      serial tail. --- *)
   let make_sized id label dims =
-    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
+    Tn.Create.node (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

@@ -158,7 +158,7 @@ let next_id = ref 25000
 let node dims label =
   Int.incr next_id;
   let n =
-    Tn.create (Tn.Specified Ir.Ops.single) ~id:!next_id ~label:(Tn.Label.of_string label)
+    Tn.Create.node (Tn.Specified Ir.Ops.single) ~id:!next_id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()
@@ -275,7 +275,7 @@ let () =
   let src = node [| 6 |] "padded_flat_src" in
   Int.incr next_id;
   let dst =
-    Tn.create (Tn.Specified Ir.Ops.single) ~id:!next_id
+    Tn.Create.node (Tn.Specified Ir.Ops.single) ~id:!next_id
       ~label:(Tn.Label.of_string "padded_flat_dst")
       ~unpadded_dims:(lazy [| 2; 3 |])
       ~padding:

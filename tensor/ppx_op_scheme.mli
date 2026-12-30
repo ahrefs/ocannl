@@ -11,7 +11,8 @@ val opt_out_binding : rec_flag -> value_binding -> value_binding
 val tensor_operand_op_names : string list
 val tensor_operand_evidence : string -> expression -> bool
 
-val unlabelled_non_tensor : function_param list -> expression -> expression option
+val unlabelled_non_tensor :
+  own:(string -> bool) -> function_param list -> expression -> expression option
 (** The refusal for the first unlabelled variable used as a non-tensor, if any. *)
 
 type param_kind = Required | Option_valued

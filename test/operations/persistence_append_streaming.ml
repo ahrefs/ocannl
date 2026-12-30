@@ -30,7 +30,7 @@ let make_tn ctx ~id values =
   let nd = Nd.create_array ~debug:"test" Ops.single ~dims:[| Array.length values |] ~padding:None in
   Nd.set_flat_values nd values;
   let tn, _init =
-    Tn.create_from_padded ~id
+    Tn.Create.from_padded ~id
       ~label:(Tn.Label.of_string ("t" ^ Int.to_string id))
       ~ndarray:nd ~padding:None ()
   in

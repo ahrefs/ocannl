@@ -8,7 +8,7 @@ module For_low_level : sig
   type capture_hit =
     | Capture_reads_merge of Tnode.t
     | Capture_reads_local of Tnode.t
-    | Capture_read_uninlinable of Tnode.t * string
+    | Capture_read_uninlinable of Tnode.t * Tnode.rejection
     | Capture_cyclic_replay of Tnode.t * string
     | Capture_mid_write_read of Tnode.t * string
 
@@ -18,9 +18,12 @@ module For_low_level : sig
   val missing_computation_rejection :
     Tnode.Placements.open_ -> written_here:bool -> Tnode.t -> string
 
-  val inherited_uninlinable_rejection : Tnode.t -> code:string -> string
-  val declared_uninlinable_rejection : Tnode.t -> code:string -> string
-  val virtual_unstorable_rejection : Tnode.t -> decided_by:Tnode.provenance -> code:string -> string
+  val inherited_uninlinable_rejection : Tnode.t -> code:Tnode.rejection -> string
+  val declared_uninlinable_rejection : Tnode.t -> code:Tnode.instantiation_rejection -> string
+
+  val virtual_unstorable_rejection :
+    Tnode.t -> decided_by:Tnode.provenance -> code:Tnode.capture_rejection -> string
+
   val cyclic_virtual_replay_rejection : Tnode.t -> placement:string -> string
   val shared_loop_mid_write_rejection : Tnode.t -> placement:string -> string
   val keeps_observable_scope : Tnode.Placements.open_ -> Tnode.t -> bool

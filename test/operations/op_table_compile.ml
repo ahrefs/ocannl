@@ -675,7 +675,7 @@ let () =
   let leg ~label ~tag ~producer_prec ~producer ~inputs ~k ~want =
     let fresh ?(prec = byte) suffix =
       Int.incr next_id;
-      Tn.create (Tn.Specified prec) ~id:!next_id
+      Tn.Create.node (Tn.Specified prec) ~id:!next_id
         ~label:(Tn.Label.of_string ("realv_" ^ tag ^ "_" ^ suffix))
         ~unpadded_dims:(lazy [| n |])
         ~padding:(lazy None)

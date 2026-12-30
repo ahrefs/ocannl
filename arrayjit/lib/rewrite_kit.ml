@@ -39,7 +39,7 @@ module Minted = struct
         (Tn.memo_bucket memo like ~create:(fun () -> Hashtbl.create (module Member.Key)))
         key
         ~default:(fun () ->
-          Tn.create ~kind ~namespace:Member.own_namespace (Tn.Specified prec) ~id:(fresh_id ())
+          Tn.Create.node ~kind ~namespace:Member.own_namespace (Tn.Specified prec) ~id:(fresh_id ())
             ~label:(Tn.Label.cons label like.Tn.label)
             ~unpadded_dims:dims
             ~padding:(lazy None)

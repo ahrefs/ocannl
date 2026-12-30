@@ -47,7 +47,7 @@ let capture ?(ctx = Context.auto ()) comp =
 (* A record as it reads, its node left out: every copy shares the node, record-level copies
    included, so the node is not what the invariant is about. *)
 let placeholder =
-  Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_000
+  Ir.Tnode.Create.node (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_000
     ~label:(Ir.Tnode.Label.of_string "pri")
     ~unpadded_dims:(lazy [| 1 |])
     ~padding:(lazy None)
@@ -325,7 +325,7 @@ let () =
      written under a [Zero_out], so a check that published the placements it seals would show it
      settled in the caller's. *)
   let unsettled =
-    Ir.Tnode.create
+    Ir.Tnode.Create.node
       ~kind:(Minted { role = Minted_scratch; by = Site "999:test-setup" })
       (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
       ~label:(Ir.Tnode.Label.of_string "pri_unsettled")

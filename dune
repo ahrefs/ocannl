@@ -29,8 +29,8 @@
 ; bare `-w -40`, where it stays an ordinary warning and cannot fail an opam
 ; consumer's build.
 
-; The Tnode creators carry the `frontend_unrecorded` alert, which only the frontend library
-; (tensor/dune) compiles as an error: every other library creates nodes that are no open inference
+; `Tnode.Create` carries the `frontend_unrecorded` alert, which only the frontend library
+; (tensor/dune) and tnode.ml itself compile as an error: every other library creates nodes that are no open inference
 ; work, so the alert is silenced here for all of them. Likewise `session_boundary`, on the inference
 ; session's uncounted writers: every session cell belongs to the frontend library, so outside it a
 ; caller writes only cells it made itself.

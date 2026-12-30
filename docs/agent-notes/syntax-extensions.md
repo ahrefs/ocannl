@@ -106,7 +106,7 @@ files.
   `mark_own_names`; `@@`, and a local `!%` under `let exception`, are outside it
   and fail to compile. An `open` binds nothing the PPX knows, so a name under it is still qualified;
   the user-facing rule is in `docs/syntax_extensions.md`. Operands and right-hand sides are not
-  marked, as they are never qualified.
+  marked by it, as they are never qualified.
   The cases that type-check either way are in `test_initializer_own_names`, by value; the others are
   in `test_initializer_heads`.
 - `%extend_dsls` marks its definitions the same way (gh-ocannl-3212), parameters included: `let f a b =
@@ -121,6 +121,23 @@ files.
   is wrong: `a |> (let open! M in relu)` would silently call `M.relu`, where `relu a` under the same
   `open` is the DSL's. And `let exception`, which neither pass enters, leaves a local `!%` as written. Values are in `test_extend_dsls_own_names`,
   the forms that never compiled before in `test_initializer_heads` (`Extended_own`).
+- In an operand, `translate` used to call the DSL's operator whatever its name was bound to, where it
+  matches the operator by name and replaces it: `!.`, `!..`, `**.`, `|>`, `++^` and the einsum forms
+  (`Ppx_shared.replaced_operator`). A local `**.` was ignored, with wrong values and no error
+  (gh-ocannl-3223). The first arm of `translate` for an application now tests the name against `late`,
+  which already lists every name bound around the expression, and marks the head with
+  `mark_own_name`; the call then expands as one of any other local function, its literals becoming
+  tensors. A new arm that replaces an operator must be added to `replaced_operator`. The remaining
+  operators and primitives keep their name in the expansion, so OCaml finds the local function; it
+  gets a `?label`, a compile error if it takes none. `unmark_own_names` runs once, at the end of
+  `Ppx_op.translate`, for all marks. The mark also stops the qualifier for `{ w = a **. 2.0 }` where
+  `**.` is a parameter before `()`; one that the body binds is refused by `guard_late`, which saw
+  only the DSL's name before. `non_tensor_evidence` discounts the operand of an own operator, in the
+  operator's scope (`Ppx_op_late.scoped_iter`, which `guard_late` shares).
+  `tensor_operand_evidence` does not: a labelled non-tensor passed as the left operand of an own `**.`
+  is taken for a tensor and fails to type-check. The reverse is not covered: `a ++ "i => i"` expands to
+  the bare name `einsum1`, and a block tensor to `stack`, so a local function of that name that takes
+  `?label` captures the DSL's operator. Values are in `test_operand_own_names`.
 - Unary minus in an inline initializer qualifies to `NTDSL.neg` (gh-ocannl-2201), leaving
   its final `()` for parameter construction. Qualification drops the translated operator's
   generated `?label:None`, so the initializer retains the full `Tensor.op_fun` label argument.

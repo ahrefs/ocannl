@@ -29,7 +29,8 @@ and outside it where they do not: true
 a compile its backend calls not cacheable is one of these: true
 none of them asks for key material: true
 a cached compile holds the lock whatever the uncached rule: true
-names without a common prefix take the conventions' name: true
+names without a common prefix take the name batch: true
+and so do names that share only underscores: true
 compiler failure crosses the driver without replacing its identity: true
 a failure that names a routine is attributed to it: true
 but at link it is the backend's to attribute: true

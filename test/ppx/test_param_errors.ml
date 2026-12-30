@@ -100,6 +100,21 @@ let%op exponent_rebound n x =
 
 let%op stride_unschemed () stride x = x +* "stride*o<+k; k => o" { kernel } [@@ocannl.no_scheme]
 
+(* Not refused: the operator that takes the name is the definition's own, not the DSL's
+   (gh-ocannl-3223). *)
+let%op own_exponent n x =
+  let ( **. ) a b = a - b in
+  x + (x **. n)
+
+let%op own_embedding ~embed:( !. ) n x = x *. !.n
+
+(* Refused: this power is outside the scope of the definition's own. *)
+let%op own_operator_elsewhere n x =
+  (x **. n)
+  +
+  let ( **. ) a b = a - b in
+  x **. x
+
 (* gh-ocannl-2060: a named einsum form reads the identifiers of its literal spec as an operator
    does, and an integer-to-float conversion takes an integer. *)
 let%op named_einsum stride x = einsum "stride*o<+k; k => o" x { kernel }
@@ -127,6 +142,16 @@ let%op named_no_identifier x = einsum1 "o => o" x
 let%op conversion_in_oc n x = x *. !.[%oc Float.of_int n]
 let%op conversion_qualified n x = x *. !.(Stdlib.Float.of_int n)
 let%op forwarded n x = x *. !.(Float.of_string (Int.to_string n))
+
+(* An operator that the body binds is not in scope where the declaration is created: refused, not
+   replaced by the DSL's (gh-ocannl-3223). *)
+let%op own_power_in_declaration () x =
+  let ( **. ) a _ = relu a in
+  x + { p = x **. 2.0 }
+
+let%op own_embedding_in_declaration () x =
+  let ( !. ) _ = x in
+  x + { q = !.2.0 }
 
 (* Newly traversed binders still cannot supply a hoisted declaration. *)
 let%op field_try_case () x = try x with Failure n -> x + { caught; label = [ n ] }

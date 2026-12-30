@@ -74,7 +74,7 @@ let computations_at_reads ~placements ~static_indices ~raw self computations =
                ~coverage_exempt:false ~id:(pricing_scope self) self computations static_indices
                a.a_map))
       |> Result.map ~f:(fun () -> (placements, computations))
-      |> Result.map_error ~f:(fun code -> `Read code)
+      |> Result.map_error ~f:(fun code -> `Read (Tn.rejection_to_string (At_instantiation code)))
   with Utils.User_error m | Invalid_argument m | Failure m -> Error (`Read m)
 
 (* gh-ocannl-1011: the computations the virtualizer stores for [self] when it is NOT materialized —
@@ -103,8 +103,9 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
     ( Tn.Placements.open_ * (Indexing.Index_vec.t option * t) list,
       [ `Store of string | `Read of string ] )
     Result.t =
+  let no_setter = `Store (Tn.rejection_to_string (At_capture No_setter)) in
   match List.filter (flat_lines [ raw ]) ~f:(writes_node self) with
-  | [] -> Error (`Store "12:no-setter")
+  | [] -> Error no_setter
   | stmts -> (
       let scratch =
         {
@@ -130,9 +131,8 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
           computations_at_reads ~placements:plc ~static_indices ~raw self computations
       | _ -> (
           match Tn.Placements.get plc self with
-          | Some (_, Site code) -> Error (`Store code)
           | Some (_, prov) -> Error (`Store (Tn.provenance_to_string prov))
-          | None -> Error (`Store "12:no-setter")))
+          | None -> Error no_setter))
 
 (* gh-ocannl-1011: what ONE read of [self] executes, as code — [computations] instantiated by the
    inliner itself ({!Ll_replay.For_low_level.instantiate_computations}, the core of
@@ -186,12 +186,13 @@ let instantiate_at_synthetic_read ~(placements : Tn.Placements.open_) ~static_in
          (gh-ocannl-1896). A range guard from an unknown range is no false price: the pipeline below
          folds it against the reader's static ranges where the write sweeps the coordinate
          (gh-ocannl-1953). *)
-      (instantiate_computations ~fresh_symbol:pricing_symbol ~placements:plc
-         ~call_range:(fun _ -> None)
-           (* [self] is virtual in [plc] only as the reading priced, so it is not taken for a
-              coverage-exempt node: pricing prices the inlining, and legality stays with the walk
-              (gh-ocannl-1897). *)
-         ~coverage_exempt:false ~id self computations static_indices call_args)
+      (Result.map_error ~f:(fun code -> Tn.rejection_to_string (At_instantiation code))
+      @@ instantiate_computations ~fresh_symbol:pricing_symbol ~placements:plc
+           ~call_range:(fun _ -> None)
+             (* [self] is virtual in [plc] only as the reading priced, so it is not taken for a
+                coverage-exempt node: pricing prices the inlining, and legality stays with the walk
+                (gh-ocannl-1897). *)
+           ~coverage_exempt:false ~id self computations static_indices call_args)
       ~f:(fun { body; counter; active = _ } ->
         (* The commitment [inline_computation] makes for the body it keeps, so the pipeline below
            sees the placements the emitted code's does. *)

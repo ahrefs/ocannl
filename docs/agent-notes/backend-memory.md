@@ -229,7 +229,7 @@ files.
   input, embedded or not (gh-ocannl-2023), must be written the same way unless
   `Tnode.zero_valid` declares zero its correct value
   (gh-ocannl-1462): `Tensor` marks every gradient at creation (both sites, `op` and
-  `force_param_diff`), `Tnode.create ~zero_valid:true` declares any other read-only accumulator, and the mark
+  `force_param_diff`), `Tnode.Create.node ~zero_valid:true` declares any other read-only accumulator, and the mark
   never excuses read-before-write state. Before, a read-only input passed once merely allocated, and
   since `compile` allocates every input a forgotten data input read zeros. A node every routine only
   reads may live in a constant pool of its root that compile siblings SHARE, so a sibling-seeding

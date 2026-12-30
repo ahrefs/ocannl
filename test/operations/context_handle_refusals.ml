@@ -494,7 +494,7 @@ let literal name =
   h
 
 let stale_refused name f =
-  refused ~remedy:"Ir.Tnode.create ~kind:Parameter"
+  refused ~remedy:"Ir.Tnode.Create.node ~kind:Parameter"
     ~needle:(name ^ " are host-initialized literals, whose one device-wide buffer another")
     f
 

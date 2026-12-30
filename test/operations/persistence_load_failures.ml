@@ -28,7 +28,7 @@ let make_tn ctx (namespace, id) prec ~dims ~padding values =
   let nd = Nd.create_array ~debug:"test" prec ~dims ~padding in
   Nd.set_flat_values ?padding:(Option.map padding ~f:fst) nd values;
   let tn, _init =
-    Tn.create_from_padded ~namespace ~id ~label:(Tn.Label.of_list [ "t" ]) ~ndarray:nd ~padding ()
+    Tn.Create.from_padded ~namespace ~id ~label:(Tn.Label.of_list [ "t" ]) ~ndarray:nd ~padding ()
   in
   (Context.from_host ctx tn nd, tn)
 
@@ -54,7 +54,7 @@ let refusal f =
 let next_uid () =
   let nd = Nd.create_array ~debug:"probe" Ops.single ~dims:[| 1 |] ~padding:None in
   let tn, _init =
-    Tn.create_from_padded ~namespace:"probe" ~id:0 ~label:(Tn.Label.of_list [ "probe" ]) ~ndarray:nd
+    Tn.Create.from_padded ~namespace:"probe" ~id:0 ~label:(Tn.Label.of_list [ "probe" ]) ~ndarray:nd
       ~padding:None ()
   in
   tn.Tn.uid

@@ -1,5 +1,0 @@
-(* A planted tnode.mli for the open_node_scan control: [create] carries the alert, [wrap] -- a
-   creator only by derivation -- is exported without it, and [find] creates nothing. *)
-val create : id:int -> int * int [@@alert frontend_unrecorded "the frontend records its nodes"]
-val wrap : id:int -> int * int
-val find : id:int -> int * int

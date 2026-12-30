@@ -149,6 +149,22 @@ val recognize_einsum : expression -> einsum_form option
     to a capture list where present. A literal spec counts only if it contains [>]. Recognition has
     no effects. *)
 
+type concat_form = {
+  concat_rhses : expression list;
+  concat_spec : string;
+  concat_spec_loc : location;
+  concat_captures : (expression * expression) option;
+}
+(** An application of [++^] to one operand, or a tuple of them, and a literal spec. *)
+
+val recognize_concat : expression -> concat_form option
+(** The surface forms of [++^] in [%op]: [(e1, e2) ++^ spec], with the literal applied to a capture
+    list where present. The spec counts only if it contains [>]. *)
+
+val replaced_operator : expression -> string option
+(** The operator that an application applies, if [%op] replaces it by the DSL's own whatever the
+    name is bound to: an einsum form's, [!.], [!..], [**.], [|>] or [++^]. *)
+
 val einsum_captures : loc:location -> einsum_form -> value_binding list * expression option
 (** {!collect_capture_labels} of the form's capture list, if any; call it before translating the
     operands, which keeps the captures' references in source order. *)
@@ -238,14 +254,18 @@ val qualify_primitive_application :
 (** Qualify constrained initializer calls and tupled primitive calls before translation obscures the
     source head. Extensions leave constraints on a head or call to [O]. *)
 
+val mark_own_name : expression -> expression
+(** Marks an applied name as the user's: the translation and
+    {!add_module_qualifier_to_applied_function} leave it as written. *)
+
 val mark_own_names : expression -> expression
 (** An inline initializer, or a definition of [%extend_dsls], before translation, with the names
     that it binds itself marked where they head its result, for
     {!add_module_qualifier_to_applied_function} to leave as written. *)
 
 val unmark_own_names : Ast_traverse.map
-(** Removes what {!mark_own_names} left, after translation. An initializer needs no call of it:
-    {!add_module_qualifier_to_applied_function} is its last step. *)
+(** Removes the marks of {!mark_own_name} and {!mark_own_names}: the last step of [%op]'s
+    translation. *)
 
 val add_module_qualifier_to_applied_function :
   ?module_name:string ->

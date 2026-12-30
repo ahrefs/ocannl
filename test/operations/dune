@@ -205,14 +205,8 @@
   (alias runtest-marker_backend_vocabulary)
   (alias runtest-measured_callback_scope_scan)
   (alias runtest-ocamlformat_ignore_scan)
-  (alias runtest-open_node_scan)
-  (alias runtest-open_node_scan_cases)
-  (alias runtest-open_node_scan_control)
-  (alias runtest-open_node_scan_refusal_control)
   (alias runtest-operand_key_ratchet)
   (alias runtest-operand_key_scan_cases)
-  (alias runtest-optional_arg_inventory)
-  (alias runtest-optional_arg_inventory_control)
   (alias runtest-ppx_dsl_operators)
   (alias runtest-premise_ratchet)
   (alias runtest-premise_scan_cases)
@@ -569,12 +563,7 @@
   (alias runtest-online_softmax_block_fast_math)
   (alias runtest-online_softmax_fast_math)
   (alias runtest-online_softmax_fp_licences)
-  (alias runtest-open_node_scan)
-  (alias runtest-open_node_scan_control)
-  (alias runtest-open_node_scan_refusal_control)
   (alias runtest-operand_key_ratchet)
-  (alias runtest-optional_arg_inventory)
-  (alias runtest-optional_arg_inventory_control)
   (alias runtest-placement_search_parity)
   (alias runtest-placement_surface)
   (alias runtest-prefix_scan_fp_licences)
@@ -8374,6 +8363,22 @@
  (modules discriminating_values)
  (libraries base ocannl stdio arrayjit.verdict ll_test))
 
+(test
+ ; ocannl-backend: cc -- calls Cc_backend.compile_batch, the one compile that takes unrelated names
+ (name disjoint_batch_artifact)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules disjoint_batch_artifact)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test
+  neural_nets_lib.context
+  test_utils))
+
 ; gh-ocannl-2034: a total reduced over a row repeating a variable its divided_by already lists keeps
 ; the equation (divided_by is a multiset), and a closed row cancels two or more divided_by variables.
 
@@ -14479,101 +14484,6 @@
   arrayjit.utils
   neural_nets_lib.context))
 
-; gh-ocannl-1579, narrowed by gh-ocannl-2846: every value arrayjit/lib/tnode.mli exports that
-; creates a node carries the frontend_unrecorded alert, which tensor/dune compiles as an error, so
-; the frontend creates nodes only through Tensor's recording constructor and a rewind discards them
-; (gh-ocannl-1505). The creators are derived from arrayjit/lib/tnode.ml (its top-level values
-; minting a uid), not listed; the reader's rules are in test/support/open_node_scan.ml. It reads
-; arrayjit/lib as a source tree and selects those two files from it.
-
-(executable
- (name open_node_scan)
- (modules open_node_scan)
- (libraries base stdio test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- parses library sources without running a backend.
- (target open_node_scan.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (sandbox always)
-  (source_tree ../../arrayjit/lib)
-  open_node_scan.ml)
- (action
-  (with-stdout-to
-   %{target}
-   (run
-    %{dep:open_node_scan.exe}
-    %{workspace_root}
-    %{dep:open_node_scan.exe}
-    %{target}
-    %{dep:ocannl_config}))))
-
-(rule
- (alias runtest-open_node_scan)
- (package neural_nets_lib)
- (action
-  (diff open_node_scan.expected open_node_scan.actual)))
-
-(test
- ; ocannl-backend: none -- parses synthetic OCaml sources through ppxlib and links no backend.
- (name open_node_scan_cases)
- (package neural_nets_lib)
- (modules open_node_scan_cases)
- (libraries base stdio test_scan arrayjit.verdict)
- (deps ocannl_config))
-
-; The shipping scanner on a committed tree: a tnode.ml whose wrapper is a creator only by
-; derivation, and a tnode.mli exporting that wrapper without the alert. It must refuse it, and its
-; golden is the refusal, so a scanner that stopped reading cannot pass.
-
-(rule
- ; ocannl-backend: none -- parses a committed fixture tree without running a backend.
- (target open_node_scan_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (source_tree open_node_scan_fixture))
- (action
-  (with-stdout-to
-   %{target}
-   (ignore-stderr
-    (with-accepted-exit-codes
-     1
-     (run %{dep:open_node_scan.exe} --fixture open_node_scan_fixture))))))
-
-(rule
- (alias runtest-open_node_scan_control)
- (package neural_nets_lib)
- (action
-  (diff open_node_scan_control.expected open_node_scan_control.actual)))
-
-; Each of the scanner's own refusals, reached through a synthetic input (gh-ocannl-800).
-
-(rule
- ; ocannl-backend: none -- feeds synthetic sources to the scanner without running a backend.
- (target open_node_scan_refusal_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  open_node_scan.ml)
- (action
-  (with-stdout-to
-   %{target}
-   (run %{dep:open_node_scan.exe} --refusal-control))))
-
-(rule
- (alias runtest-open_node_scan_refusal_control)
- (package neural_nets_lib)
- (action
-  (diff
-   open_node_scan_refusal_control.expected
-   open_node_scan_refusal_control.actual)))
-
 ; gh-ocannl-1018: operand fixtures minting values from a hand-rolled multi-axis key under a
 ; modulus, which bypasses Ll_test.cycle's blind-axis guard. Same arrangement as ll_test_ratchet.
 
@@ -14684,72 +14594,6 @@
  (preprocess
   (pps ppx_here ppx_expect ppx_inline_test ppx_ocannl))
  (modes best))
-
-; gh-ocannl-811: every optional argument accepted by a lib/ entry point either affects the body or
-; exposes its not-yet-implemented status in the caller-visible label (`?_feature`). The recursive
-; globs are the inventory boundary: a new lib source joins on the same change that creates it, and
-; an adjacent interface restricts the census to the entries callers can actually name.
-
-(executable
- (name optional_arg_inventory)
- (modules optional_arg_inventory)
- (libraries base stdio test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- links no backend: it parses lib/ sources handed over by the glob.
- (targets optional_arg_inventory.actual optional_arg_inventory.filelist)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (glob_files_rec ../../lib/*.ml)
-  (glob_files_rec ../../lib/*.mli))
- (action
-  (progn
-   (with-stdout-to
-    optional_arg_inventory.filelist
-    (echo "%{deps}"))
-   (with-stdout-to
-    optional_arg_inventory.actual
-    (run
-     %{dep:optional_arg_inventory.exe}
-     %{workspace_root}
-     @optional_arg_inventory.filelist)))))
-
-(rule
- (alias runtest-optional_arg_inventory)
- (package neural_nets_lib)
- (action
-  (diff optional_arg_inventory.expected optional_arg_inventory.actual)))
-
-(rule
- ; ocannl-backend: none -- runs the inventory's synthetic empty-source refusal branch.
- (target optional_arg_inventory_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  optional_arg_inventory.ml)
- (action
-  (with-stdout-to
-   %{target}
-   (run %{dep:optional_arg_inventory.exe} --refusal-control))))
-
-(rule
- (alias runtest-optional_arg_inventory_control)
- (package neural_nets_lib)
- (action
-  (diff
-   optional_arg_inventory_control.expected
-   optional_arg_inventory_control.actual)))
-
-(test
- ; ocannl-backend: none -- links no backend: it parses embedded OCaml snippets.
- (name optional_arg_scan_cases)
- (package neural_nets_lib)
- (deps ocannl_config)
- (modules optional_arg_scan_cases)
- (libraries base test_scan arrayjit.verdict))
 
 (test
  (name overlapping_window_grads)
@@ -15653,16 +15497,13 @@
   arrayjit.verdict
   neural_nets_lib.context))
 
-; gh-ocannl-1015: every file naming one of the virtualizer's rejection codes, the checklist a change
-; to pipeline order reads -- whether a code can fire is decided by the passes ahead of its raise
-; site, and a stale "cannot fire" once had six copies nobody could list. The codes are derived from
-; the library sources; the boundary test's phase table is held to the functions minting them.
-; Same arrangement as ll_test_ratchet.
+; gh-ocannl-1015: every placement-provenance tag the library mints, and a refusal of any file citing
+; one that does not exist. Same arrangement as ll_test_ratchet.
 
 (executable
  (name provenance_tag_inventory)
  (modules provenance_tag_inventory)
- (libraries base stdio test_scan arrayjit.verdict))
+ (libraries base arrayjit.ir stdio test_scan arrayjit.verdict))
 
 (rule
  ; ocannl-backend: none -- reads library sources, docs and tests without running a backend.
@@ -15690,14 +15531,12 @@
   (diff provenance_tag_inventory.expected provenance_tag_inventory.actual)))
 
 (test
- ; ocannl-backend: none -- synthetic source cases and child scanner invocations.
+ ; ocannl-backend: none -- synthetic source cases.
  (name provenance_tag_scan_cases)
  (package neural_nets_lib)
  (modules provenance_tag_scan_cases)
- (libraries base stdio unix ppxlib test_scan test_utils arrayjit.verdict)
- (deps ocannl_config provenance_tag_inventory.exe)
- (action
-  (run %{test} %{dep:provenance_tag_inventory.exe})))
+ (libraries base test_scan arrayjit.verdict)
+ (deps ocannl_config))
 
 (test
  ; gh-ocannl-1674: CUDA kernels compiled at the floor PTX and at the device's own arch compute the
@@ -16175,11 +16014,6 @@
   resource_fault_inventory_scan.ml
   resource_fault_inventory_scan.expected
   provenance_tag_scan_cases.expected
-  open_node_scan.ml
-  open_node_scan.expected
-  open_node_scan_control.expected
-  open_node_scan_refusal_control.expected
-  open_node_scan_cases.expected
   sweep_owner_scan.ml
   sweep_owner_scan.expected
   sweep_owner_scan_refusal_control.expected
@@ -16194,9 +16028,6 @@
   ocamlformat_ignore_scan.expected
   command_line_length_scan.ml
   command_line_length_scan.expected
-  optional_arg_inventory.ml
-  optional_arg_inventory.expected
-  optional_arg_inventory_control.expected
   shell_scripts_parse.ml
   shell_scripts_parse.expected
   test_config_consistency.ml
@@ -16279,8 +16110,6 @@
    provenance_tag_inventory.expected,provenance_tag_scan_cases.expected
    resource_fault_inventory_scan.ml
    resource_fault_inventory_scan.expected
-   open_node_scan.ml
-   open_node_scan.expected,open_node_scan_control.expected,open_node_scan_refusal_control.expected,open_node_scan_cases.expected
    sweep_owner_scan.ml
    sweep_owner_scan.expected,sweep_owner_scan_refusal_control.expected,sweep_owner_scan_cases.expected
    label_dispatch_scan.ml
@@ -16291,8 +16120,6 @@
    ocamlformat_ignore_scan.expected
    command_line_length_scan.ml
    command_line_length_scan.expected
-   optional_arg_inventory.ml
-   optional_arg_inventory.expected,optional_arg_inventory_control.expected
    shell_scripts_parse.ml
    shell_scripts_parse.expected
    test_config_consistency.ml
@@ -19746,6 +19573,24 @@
   arrayjit.ir
   arrayjit.utils
   neural_nets_lib.context))
+
+(test
+ (name stage_thread_slice)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules stage_thread_slice)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.ir
+  neural_nets_lib.context)
+ (preprocess
+  (pps ppx_ocannl)))
 
 ; gh-ocannl-2193: test stanzas stay in order of test name below this file's marker comment, and
 ; every aggregate alias lists its members in order, so two branches that each add a test meet only

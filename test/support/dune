@@ -174,14 +174,12 @@
   refusal_section_heads
   refusal_control_manifest
   refusal_manifest_sync
-  optional_arg_scan
   source_inventory
   lexical_scope
   ll_test_scan
   operand_key_scan
   exact_partials_scan
   premise_scan
-  open_node_scan
   sweep_owner_scan
   debug_name_scan
   label_dispatch_scan
@@ -210,7 +208,6 @@
   arrayjit.utils
   arrayjit.ir
   arrayjit.verdict
-  einsum_parser
   ppxlib
   prose_lexemes
   sexplib)

@@ -25,8 +25,6 @@ type stale_artifacts =
 
 type conventions = {
   facts : Backend_intf.backend_facts;  (** Whose [source_extension] the sources take. *)
-  empty_prefix_name : string;
-      (** The artifact name of a batch whose kernel names share no prefix (ahrefs/ocannl#2638). *)
   compiler_writes_sources : bool;
       (** The compiler callback writes the sources it is given; the routine's full source is then
           written once a cached compile succeeded. Otherwise {!compile} writes the full source first
@@ -65,12 +63,12 @@ type 'kparams batch = {
 [@@deriving sexp_of]
 (** A rendered batch, not yet compiled. *)
 
-val prepare :
-  'p t -> batch:bool -> render:(unit -> 'kparams C_syntax.rendered_batch) -> 'kparams batch
+val prepare : batch:bool -> render:(unit -> 'kparams C_syntax.rendered_batch) -> 'kparams batch
 (** Renders and counts the kernels as rendered. The artifact name is the kernels' common prefix
-    without its outer underscores, or, unless [batch], the only kernel's name. The compile is marked
-    as going through a kernel code cache whether or not the cache is enabled: a test gated on that
-    mark must then see reuse fail. *)
+    without its outer underscores, or ["batch"] where that leaves nothing (ahrefs/ocannl#2638): two
+    such batches of one process write the same files. Unless [batch], it is the only kernel's name.
+    The compile is marked as going through a kernel code cache whether or not the cache is enabled:
+    a test gated on that mark must then see reuse fail. *)
 
 type job = {
   suffix : string;

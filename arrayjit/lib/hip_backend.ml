@@ -1570,7 +1570,6 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
     Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
       {
         facts = Backend_intf.hip_facts;
-        empty_prefix_name = "";
         compiler_writes_sources = false;
         uncached_compile_locks = true;
         always_lock = true;
@@ -1580,7 +1579,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 
   let compile_kernels ~batch ~names bindings lowereds =
     let b =
-      Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+      Batch_compile.prepare ~batch ~render:(fun () ->
           Compile.render_batch ~names bindings lowereds
             ~includes:Cuda_like_config.Hip.header_prelude ~builtins:Builtins_hip.builtins
             ~conditional_includes:Cuda_like_config.Hip.conditional_includes ())

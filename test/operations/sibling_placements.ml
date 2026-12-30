@@ -17,7 +17,7 @@ let next_id = ref 5000
 
 let mk ?kind ~dims label =
   Int.incr next_id;
-  Tn.create ?kind (Tn.Specified single) ~id:!next_id ~label:(Tn.Label.of_string label)
+  Tn.Create.node ?kind (Tn.Specified single) ~id:!next_id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

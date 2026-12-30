@@ -181,7 +181,7 @@ let next_id = ref 17_310_000
 
 let node ~prec ?(dims = [| 1 |]) label =
   Int.incr next_id;
-  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
+  Tn.Create.node (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

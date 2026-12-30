@@ -52,10 +52,6 @@ module Refusal_manifest_sync = Refusal_manifest_sync
 (** Rewriting [Refusal_control_manifest]'s stale rows, keys and labels after a diagnostic is
     reworded: tools/refusal-manifest-sync.sh's engine (gh-ocannl-1429). *)
 
-module Optional_arg_scan = Optional_arg_scan
-(** Classifying whether [lib/] optional arguments affect their function bodies or are deliberately
-    unimplemented, in which case the caller-visible label must begin with an underscore. *)
-
 module Verdict_callee = Verdict_callee
 (** Whose a claim name is -- [Verdict]'s, ambiguously so past an [open] of another module, or not:
     the one resolver every [Verdict] reader asks (gh-ocannl-1361). *)
@@ -130,10 +126,6 @@ module Exact_partials_scan = Exact_partials_scan
 
 module Premise_scan = Premise_scan
 (** Checked operand and executed-reference provenance for exactness-premise applications. *)
-
-module Open_node_scan = Open_node_scan
-(** Holding every tensor node a module of [tensor/] creates to [Tensor.note_open_node], the uid list
-    a rewind discards by (gh-ocannl-1579). *)
 
 module Sweep_owner_scan = Sweep_owner_scan
 (** Holding every [`Outside_sweep] skip to an owner that still resolves: a CI step building the

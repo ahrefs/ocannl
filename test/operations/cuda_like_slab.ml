@@ -32,7 +32,7 @@ let call_name : Fake.call -> string = function
 
 let stale_writer =
   lazy
-    (Ir.Tnode.create (Ir.Tnode.Default Ir.Ops.single) ~id:571
+    (Ir.Tnode.Create.node (Ir.Tnode.Default Ir.Ops.single) ~id:571
        ~label:(Ir.Tnode.Label.of_string "stale merge writer")
        ~unpadded_dims:(lazy [| 1 |])
        ~padding:(lazy None)

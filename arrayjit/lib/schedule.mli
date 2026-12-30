@@ -178,9 +178,12 @@ type optop =
           unanchored shared stage whose outermost tile loop is bound inside a scope body wraps the
           statement holding the scope instead of that loop. Note that [Split]'s whole-body remainder
           guards would place the inserted barriers under divergent control flow (rejected by
-          [validate_parallel]), so v1 shared staging requires tile sizes dividing the extents. With
-          [shared = false] (CPU operand packing) all tile loops must be [Serial] and a plain serial
-          copy nest is inserted, no barriers. The source must not be written in the routine.
+          [validate_parallel]), so v1 shared staging requires tile sizes dividing the extents. A
+          [Workgroup] loop of several iterations that moves the staged slice without being a tile
+          loop is refused (gh-ocannl-3107, gh-ocannl-3220): each thread would need a slice of its
+          own, and the tile is one per workgroup. With [shared = false] (CPU operand packing) all
+          tile loops must be [Serial] and a plain serial copy nest is inserted, no barriers. The
+          source must not be written in the routine.
 
           [cooperative = Some w] is the lane-aware mode for composing with {!constructor-Tensorize}
           (docs/design/tensorize-mma.md, "Lane-aware Stage"): shared staging whose load nest is
@@ -195,8 +198,7 @@ type optop =
           staging-point coverage rule by construction. Enclosing [Workgroup] loops are warp loops,
           in slots 1 and up (gh-ocannl-3107): one among [tile_loops] is reused as the index of the
           part it names; any other divides a copy loop its extent divides into contiguous shares,
-          never the innermost, which is the lanes'. One that moves the staged slice without being a
-          tile loop is refused.
+          never the innermost, which is the lanes'.
 
           [swizzle = Some kind] stores the tile in an XOR-swizzled layout (the
           bank-conflict-avoidance follow-up of docs/design/tensorize-mma.md): the tile node is

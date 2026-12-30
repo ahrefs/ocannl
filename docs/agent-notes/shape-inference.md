@@ -831,17 +831,17 @@ files.
 ## Padding margins and padded windows
 
 - Which leaves take margins (gh-ocannl-1982): `Keep_shape_no_padding` commits an unpadded layout at
-  birth (`Tnode.create_from_padded` forces `padding`, and `Shape.fresh_proj_ids` then registers
+  birth (`Tnode.Create.from_padded` forces `padding`, and `Shape.fresh_proj_ids` then registers
   zeros as resolved), so `wrap`, `wrap_param` and a loaded node refuse a margin demand. Everything
   whose `padding` is a lazy over the shape takes margins: `init` and `reshape` copy their array
-  into the padded buffer at link time (`Tnode.create_with_reshape`), `range_of_shape` and params
+  into the padded buffer at link time (`Tnode.Create.with_reshape`), `range_of_shape` and params
   fetch into it. The price of the lazy is that reading the node's `dims` or `padding` closes the
   session, as for any other leaf, so `init` sits on the `Reshape` route only because it owns its
   array; `test/operations/padded_conv_init_leaf` holds the executed values and both refusals.
   The refusal ("exceeds resolved padding") names the operand and gives only the remedy for how
   its layout committed (gh-ocannl-2041): `Row` cannot see that, so `fresh_proj_ids` registers each
   locked axis as a `Row_proj.committed_padding` carrying the node's label and
-  `Tnode.layout_at_creation` (set only by `create_from_padded`), and the check keeps every entry
+  `Tnode.layout_at_creation` (set only by `Create.from_padded`), and the check keeps every entry
   of a class rather than their elementwise minimum, so it can name the one the demand exceeds.
 - Committed tensor-node margins are a snapshot (gh-ocannl-3082). `Tnode.Padding.t` hides the
   stored array, and `Tnode.get_padding` returns a copy. Physical dimensions and the reshape

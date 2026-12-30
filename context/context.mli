@@ -289,7 +289,7 @@ val run : t -> routine -> t
     {!field-written_first} and {!field-read_first_undeclared} buffers start from
     {!Ir.Ops.debug_fill_value} so missing writes show in results. This fill does not count as
     initialization. Declare embedded zero state with [Tensor.zero_valid_term ~zero_valid:true],
-    [Ir.Tnode.create ~zero_valid:true] or [{ x; zero_valid = true }] in [%cd]. *)
+    [Ir.Tnode.Create.node ~zero_valid:true] or [{ x; zero_valid = true }] in [%cd]. *)
 
 val sync : t -> unit
 (** Blocks until the context's device is idle. Host reads ({!to_host}, {!get_values}) synchronize on

@@ -115,7 +115,6 @@ let injected = Failure "injected compiler failure"
 let gpu : BC.conventions =
   {
     facts = Ir.Backend_intf.cc_facts;
-    empty_prefix_name = "";
     compiler_writes_sources = false;
     uncached_compile_locks = true;
     always_lock = true;
@@ -128,9 +127,9 @@ let driver ?(capacity = 1024) conventions : int ref BC.t =
 
 let proc text = optimized (LL.Comment text)
 
-let prepare ?(bindings = Idx.Empty) ?(batch = true) t kernels =
+let prepare ?(bindings = Idx.Empty) ?(batch = true) kernels =
   let names, texts = List.unzip kernels in
-  BC.prepare t ~batch ~render:(fun () ->
+  BC.prepare ~batch ~render:(fun () ->
       Driver.render_batch ~names:(Array.of_list names) bindings (Array.of_list_map texts ~f:proc)
         ~includes:"BASE" ~builtins:[] ())
 
@@ -158,7 +157,7 @@ let () =
   let first, bindings = Idx.get_static_symbol Idx.Empty in
   let second, bindings = Idx.get_static_symbol bindings in
   let t = driver gpu in
-  let b = prepare ~bindings ~batch:false t [ ("asm", "first procedure") ] in
+  let b = prepare ~bindings ~batch:false [ ("asm", "first procedure") ] in
   let programs, jobs = compile t b in
   p "single compiler receives the sanitized emitted symbol once"
     (List.length jobs = 1
@@ -174,7 +173,7 @@ let () =
 let () =
   let t = driver gpu in
   let kernels = [ ("batch_first", "first procedure"); ("batch_second", "second procedure") ] in
-  let b = prepare t kernels in
+  let b = prepare kernels in
   let (programs, jobs), cold = CC.with_census (fun () -> compile t b) in
   p "batch compiles one source and shares compiler ownership"
     (same_suffixes jobs [ "" ] && phys_equal (fst programs.(0)) (fst programs.(1)));
@@ -189,13 +188,13 @@ let () =
     < Option.value_exn (String.substr_index source ~pattern:"second procedure"));
   p "a cold compile is counted and timed"
     (cold.kernels_compiled = 2 && cold.kernels_reused = 0 && Option.is_some cold.device_s);
-  let (again, jobs), warm = CC.with_census (fun () -> compile t (prepare t kernels)) in
+  let (again, jobs), warm = CC.with_census (fun () -> compile t (prepare kernels)) in
   p_empty "a warm repeat calls no compiler" ~over:kernels jobs;
   p "and is counted as reuse" (warm.kernels_compiled = 0 && warm.kernels_reused = 2);
   p_all2 "and answers the programs of the first compile" programs again
     ~f:(fun (program, symbol) (program', symbol') ->
       phys_equal program program' && String.equal symbol symbol');
-  let partial, jobs = compile t (prepare t (kernels @ [ ("batch_third", "third procedure") ])) in
+  let partial, jobs = compile t (prepare (kernels @ [ ("batch_third", "third procedure") ])) in
   p "a partial hit compiles its misses as a part, although they are one group"
     (same_suffixes jobs [ ".part0" ]
     && List.equal Int.equal (List.hd_exn jobs).kernels [ 2 ]
@@ -212,7 +211,7 @@ let () =
   let t = driver gpu in
   let kernels = [ ("keyed_a", "alpha text"); ("keyed_b", "beta text") ] in
   let run ?options ?extra_key_parts () =
-    snd (compile ?options ?extra_key_parts t (prepare t kernels))
+    snd (compile ?options ?extra_key_parts t (prepare kernels))
   in
   p "options that only join the keys are not in the job"
     (List.equal (List.equal String.equal) (List.map (run ()) ~f:(fun job -> job.options)) [ [] ]);
@@ -252,8 +251,7 @@ let () =
   let uncached ?capacity ?cacheable conventions =
     let t = driver ?capacity conventions in
     let run on_call =
-      compile ?cacheable ~options:(Per_batch ask) ~extra_key_parts:ask ~on_call t
-        (prepare t kernels)
+      compile ?cacheable ~options:(Per_batch ask) ~extra_key_parts:ask ~on_call t (prepare kernels)
     in
     let locked = locked_during t run in
     (snd (run (fun _ -> ())), locked)
@@ -268,14 +266,14 @@ let () =
   p "none of them asks for key material" (!asked = 0);
   let t = driver { gpu with uncached_compile_locks = false } in
   p "a cached compile holds the lock whatever the uncached rule"
-    (locked_during t (fun on_call -> compile ~on_call t (prepare t kernels)))
+    (locked_during t (fun on_call -> compile ~on_call t (prepare kernels)))
 
 let () =
-  let name conventions kernels = (prepare (driver conventions) kernels).BC.artifact_name in
-  let disjoint = [ ("alpha", "a"); ("beta", "b") ] in
-  p "names without a common prefix take the conventions' name"
-    (String.equal (name gpu disjoint) ""
-    && String.equal (name { gpu with empty_prefix_name = "batch" } disjoint) "batch")
+  let name names = (prepare (List.map names ~f:(fun name -> (name, name)))).BC.artifact_name in
+  p "names without a common prefix take the name batch"
+    (String.equal (name [ "alpha"; "beta" ]) "batch");
+  p "and so do names that share only underscores"
+    (String.equal (name [ "_alpha"; "_beta" ]) "batch")
 
 let () =
   let failing ?diagnose ?concurrent conventions exn =
@@ -284,7 +282,7 @@ let () =
         compile ?diagnose ?concurrent
           ~on_call:(fun _ -> raise exn)
           t
-          (prepare t [ ("fails_a", "a text"); ("fails_b", "b text") ]))
+          (prepare [ ("fails_a", "a text"); ("fails_b", "b text") ]))
   in
   p "compiler failure crosses the driver without replacing its identity"
     (Option.exists (failing gpu injected) ~f:(phys_equal injected));
@@ -307,7 +305,7 @@ let () =
   let (programs, jobs), census =
     CC.with_census (fun () ->
         compile t
-          (prepare t [ ("split_a", "a text"); ("split_b", "b text") ])
+          (prepare [ ("split_a", "a text"); ("split_b", "b text") ])
           ~concurrent:
             (concurrent (fun job ->
                  workers := !workers @ [ job ];
@@ -319,7 +317,7 @@ let () =
     && not (phys_equal (fst programs.(0)) (fst programs.(1))));
   p "and are counted and timed" (census.kernels_compiled = 2 && Option.is_some census.device_s);
   let t = driver { gpu with at_link = true } in
-  let _, census = CC.with_census (fun () -> compile t (prepare t [ ("linked", "linked text") ])) in
+  let _, census = CC.with_census (fun () -> compile t (prepare [ ("linked", "linked text") ])) in
   p "a compile at link is counted and not timed"
     (census.kernels_compiled = 1 && Option.is_none census.device_s)
 

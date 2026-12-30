@@ -1745,7 +1745,7 @@ let fresh_tile_id =
 (* A fresh schedule-minted node of precision [prec] with unpadded [dims], labelled [label] ahead of
    [owner]'s label. *)
 let new_tile ~role ~site prec ~label ~owner dims =
-  Tn.create ~namespace:tile_namespace
+  Tn.Create.node ~namespace:tile_namespace
     ~kind:(Minted { role; by = site })
     prec ~id:(fresh_tile_id ())
     ~label:(Tn.Label.cons label owner.Tn.label)
@@ -2424,10 +2424,11 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
       refuse "Schedule.Stage: non-shared (packing) staging requires Serial tile loops"
     else Ok ()
   in
-  (* A cooperative tile is one per workgroup and its warps fill it together, so all of them must
-     mean the same slice of the source (gh-ocannl-3107). *)
+  (* A shared tile is one per workgroup and its threads fill it together, so all of them must mean
+     the same slice of the source (gh-ocannl-3107, gh-ocannl-3220). No later check can tell: a copy
+     of one thread's slice is well-formed and free of races. *)
   let* () =
-    if Option.is_none cooperative then Ok ()
+    if not shared then Ok ()
     else
       result_array_iteri decomp ~f:(fun _ (_, outer, _) ->
           result_list_iter outer ~f:(fun (_, s) ->
@@ -2436,8 +2437,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
               | Some (_, { axis = Workgroup | Workgroup_reduce; from_; to_; _ })
                 when Low_level.loop_trip_count_exn from_ to_ > 1 ->
                   refuse
-                    ("Schedule.Stage: cooperative staging: the Workgroup loop "
-                   ^ Indexing.symbol_ident s
+                    ("Schedule.Stage: shared staging: the Workgroup loop " ^ Indexing.symbol_ident s
                    ^ " moves the staged slice from one thread to another, and the tile is one per \
                       workgroup; make it a tile loop")
               | _ -> Ok ()))

@@ -157,18 +157,13 @@ let allowed =
     };
     {
       golden = Golden "test/operations/provenance_tag_inventory.expected";
-      pattern = {|^  [0-9]+:[a-z0-9-]+\( ([A-Z][A-Za-z0-9_']*)\)?$|};
+      pattern = {|^  [0-9]+:[a-z0-9-]+$|};
       reason = "a provenance tag as a source mints it; its digits name the tag";
     };
     {
       golden = Golden "test/operations/provenance_tag_inventory.expected";
       pattern = {|^  [0-9]+:[a-z0-9-]+\( [0-9]+:[a-z0-9-]+\)+ -- |};
       reason = "the tags of a pinned number collision, each an identifier rather than a quantity";
-    };
-    {
-      golden = Golden "test/operations/provenance_tag_inventory.expected";
-      pattern = {|^[^ ]+ --\( [0-9]+\)+$|};
-      reason = "the tag numbers a listed file cites, each an identifier rather than a quantity";
     };
     {
       golden = Golden "test/operations/operand_key_ratchet.expected";
@@ -448,22 +443,12 @@ let controls () =
   let refused_by golden text = refused ~entries:allowed (numbers_of ~golden text) in
   let tag_golden = "test/operations/provenance_tag_inventory.expected" in
   let tag_line = "  1131:" ^ "fixture-tag" in
-  p_all "provenance tags allow constructor suffixes with digits and apostrophes"
-    [ ""; " (Visit_cap)"; " (Visit_cap2)"; " (Visit_cap')"; " (V2_')" ] ~f:(fun suffix ->
-      let text = tag_line ^ suffix in
-      let numbers = numbers_of ~golden:tag_golden text in
-      (not (List.is_empty numbers)) && List.is_empty (refused_by tag_golden text));
-  p_all "provenance constructor allowances refuse invalid suffixes and trailing totals"
-    [
-      " (visit_cap)";
-      " (_Visit_cap)";
-      " (2Visit_cap)";
-      " (Visit-cap)";
-      " (Visit cap)";
-      " (Visit_cap2) total=170";
-    ] ~f:(fun suffix -> not (List.is_empty (refused_by tag_golden (tag_line ^ suffix))));
-  p "provenance constructor allowances stay in their own golden"
-    (not (List.is_empty (refused_by "x/a.expected" (tag_line ^ " (Visit_cap2)"))));
+  p_empty "a provenance tag is allowed in its own golden"
+    ~over:(numbers_of ~golden:tag_golden tag_line)
+    (refused_by tag_golden tag_line);
+  p "the provenance tag allowance hides no trailing total and reaches no other golden"
+    ((not (List.is_empty (refused_by tag_golden (tag_line ^ " total=170"))))
+    && not (List.is_empty (refused_by "x/a.expected" tag_line)));
   let adopted_row = "test/operations/new.ml -- records=19 traversals=12" in
   p_empty "per-source adopted IR counts remain review-visible in their own golden"
     ~over:(numbers_of ~golden:"test/operations/ll_test_ratchet.expected" adopted_row)

@@ -679,8 +679,8 @@ let affine_replay_cap_query ~static_indices ~live_accesses (accesses : Tn.t Affi
 
 let is_cap_provenance : Tn.provenance -> bool = function
   | Visit_cap | Inline_reduction_cap | Inline_fanin_cap -> true
-  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Site _
-  | Refined _ ->
+  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Rejected _
+  | Site _ | Refined _ ->
       false
 
 (* Total rather than defaulting through a wildcard, so a new cap has to say its key here. *)
@@ -688,8 +688,8 @@ let cap_provenance_setting : Tn.provenance -> string option = function
   | Visit_cap -> Some "virtualize_max_visits"
   | Inline_reduction_cap -> Some "virtualize_max_inline_reduction"
   | Inline_fanin_cap -> Some "virtualize_max_inline_fanin"
-  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Site _
-  | Refined _ ->
+  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Rejected _
+  | Site _ | Refined _ ->
       None
 
 (* Generic Tarjan strongly connected components over a node-keyed graph, returning components

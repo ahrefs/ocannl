@@ -459,6 +459,36 @@ let stride_unschemed =
              "k";
              " => ";
              "o"]) x kernel
+let own_exponent =
+  let open! TDSL.O in
+    let __ocannl_body n x =
+      let ( **. ) a b = (-) ?label:(Some ["**."]) a b in
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["own_exponent"];
+                            (n.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> x **. n)) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"own_exponent" ~arity:2
+        (function | n::x::[] -> __ocannl_body n x | _ -> assert false) in
+    fun n x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [n; x]
+        (fun () -> __ocannl_body n x)
+let own_embedding =
+  let open! TDSL.O in
+    fun ~embed:(!.) n x ->
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["own_embedding"];
+                            (n.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !. n))
+let own_operator_elsewhere =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter n is taken for a tensor, but it is the float exponent of **.. Label it (~n), or bind it before a unit parameter: fun n () ..."]
 let named_einsum =
   let open! TDSL.O in
     [%ocaml.error
@@ -607,6 +637,42 @@ let forwarded =
     fun n x ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [n; x]
         (fun () -> __ocannl_body n x)
+let own_power_in_declaration =
+  let open! TDSL.O in
+    fun () ->
+      let p =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: the inline declaration { p } is created where the enclosing () is applied (without a unit parameter: when the function is defined), outside the let that binds **.. Bind **. before the unit parameter -- fun ~f:( **. ) () ..."]))
+           "p") () in
+      let __ocannl_body x =
+        let ( **. ) a _ = relu ?label:(Some ["**."]) a in
+        (+) ?label:(Some ["own_power_in_declaration"]) x p in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"own_power_in_declaration"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let own_embedding_in_declaration =
+  let open! TDSL.O in
+    fun () ->
+      let q =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: the inline declaration { q } is created where the enclosing () is applied (without a unit parameter: when the function is defined), outside the let that binds !.. Bind !. before the unit parameter -- fun ~f:( !. ) () ..."]))
+           "q") () in
+      let __ocannl_body x =
+        let (!.) _ = x in
+        (+) ?label:(Some ["own_embedding_in_declaration"]) x q in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"own_embedding_in_declaration"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
 let field_try_case =
   let open! TDSL.O in
     fun () ->
