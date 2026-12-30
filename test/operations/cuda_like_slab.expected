@@ -25,3 +25,44 @@ zeroing passes the stream, the offset and the length, and skips an empty range: 
 zeroing a pool that is not held raises, even for an empty range: true
 the slab can be read from inside every driver call, fault point and graph callback: true
 and the cases reached every kind of them: true
+the first run captures, destroys the template and launches; the second only launches: true
+a release synchronizes the stream, then destroys the exec, once: true
+a released routine captures afresh: true
+one segment, none, or capture turned off leaves the segments to the caller: true
+releasing one routine leaves the graphs of another: true
+each value of each binding has a graph of its own, replayed when the value returns: true
+a routine that reads the merge buffer has a graph for each address and offset of it: true
+and one that does not keeps its one graph: true
+a graph past the bound destroys the oldest, after a synchronization and before its launch: true
+the evicted key is captured again, evicting the next oldest: true
+a refusal during an eviction is raised, and nothing is launched or run: true
+a driver error anywhere in a capture runs the segments plainly, now and from then on: true
+so does a simulated capture error at each fault point: true
+one refused memory runs them plainly once, and the next run captures: true
+any other exception is raised, runs nothing plainly, and the next run captures: true
+a capture that fails is ended and its template destroyed before the failure is raised: true
+a capture that never began is not ended: true
+a driver error of that cleanup does not hide the failure, and an interrupt is raised: true
+a graph launch refused memory drops its exec, runs plainly, and is not retried: true
+any other failure of a launch is raised, runs nothing plainly and keeps the exec: true
+a failure after the submission is raised, and the segments are not run again: true
+a refusal while an exec is dropped is raised, and the segments are not run: true
+a release that cannot synchronize destroys nothing, and a retry destroys all: true
+every exec is attempted, the failure is raised, and a retry destroys only the one left: true
+the first of two failures is the one raised: true
+a run during a destruction captures afresh, and its exec is the one replayed: true
+and the next release destroys both: true
+a merge slab whose graphs cannot be synchronized is not freed: true
+replacing the merge slab first destroys the graphs that read it, on its device only: true
+the exit teardown destroys the cached execs, then the others, then the stream: true
+an exec whose routine was collected is destroyed at exit all the same: true
+whatever fails among the execs, the others are attempted and the stream destroyed: true
+so with an exec that no cache holds, wherever its own destruction fails: true
+a teardown that is turned off touches no device: true
+each idle device has its exec, its stream and what follows it released once: true
+a busy device keeps its graphs and its stream, and the idle one is torn down: true
+a device that cannot be polled keeps everything, and the other is torn down: true
+a stream whose destruction fails keeps what the backend releases after it: true
+a failure of that release comes after the stream is gone, and spares the other device: true
+no case made the driver do what it would fault on: true
+no segment ran while the driver and the policy disagreed about recording: true

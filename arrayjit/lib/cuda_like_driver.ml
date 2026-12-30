@@ -36,12 +36,43 @@ module type S = sig
     val is_freed : t -> bool
     (** False after a {!mem_free} the driver refused, true after one that raised past a successful
         free (the binding's call hook can). *)
+
+    val string_of : t -> string
+    (** Names the address, so two slabs held at once differ. *)
   end
 
   module Stream : sig
     type t
 
     val memset_d8 : ?offset:int -> Deviceptr.t -> Unsigned.uchar -> length:int -> t -> unit
+
+    val synchronize : t -> unit
+    (** Waits for the stream's work, and lets go of what its launches retained. *)
+
+    val is_ready : t -> bool
+    val destroy : t -> unit
+  end
+
+  module Graph : sig
+    type t
+    (** A captured graph: a template, not yet executable. *)
+
+    type exec
+    (** An instantiated graph. A launch retains it until its stream is synchronized. *)
+
+    type capture_mode = GLOBAL | THREAD_LOCAL | RELAXED
+
+    val begin_capture : ?mode:capture_mode -> Stream.t -> unit
+    val end_capture : Stream.t -> t
+    val instantiate : t -> exec
+    val launch : exec -> Stream.t -> unit
+
+    val destroy : t -> unit
+    (** A no-op on a graph whose destruction was attempted before, refused or not. *)
+
+    val exec_destroy : exec -> unit
+    (** A no-op on an exec whose destruction was attempted before, refused or not. No launch of it
+        may be pending. *)
   end
 
   val error_of_exn : exn -> error option
@@ -55,4 +86,10 @@ module type Backend = sig
 
   val set_current : dev -> unit
   (** Makes the device's primary context current for the calling domain. *)
+
+  val display_name : string
+  (** The vendor's name in messages, where [name] is the backend's. *)
+
+  val graph_execs : dev -> Driver.Graph.exec Backend_impl.Weak_registry.t
+  (** Every graph instantiated on the device, for as long as it is alive. *)
 end

@@ -50,10 +50,10 @@ files.
   caches no separate byte count, and the dims, padding and precision it reads were forced when the
   contexts compiled the node). CUDA and HIP share one slab, `Cuda_like_slab.Make` over the adapter
   each backend states as `Driver` (`cuda_like_driver.ml` says where a vendor difference goes); its
-  table is hidden, so a backend file cannot reach it unlocked, and `cuda_like_slab` drives it over a
-  fake driver on any host. Pins: `slab_pools_race` (its stress leg runs on Metal too,
-  counting `live_pools` table entries since Metal's byte count drops only at GC finalization) and
-  `shared_lazies_domains`. A failed link's cleanup cannot replace its exception: `allocate_delta`'s
+  table is hidden, so a backend file cannot reach it unlocked, and `cuda_like_slab` drives it and
+  their graph capture over a fake driver on any host. Pins: `slab_pools_race` (its stress leg runs
+  on Metal too, counting `live_pools` table entries since Metal's byte count drops only at GC
+  finalization) and `shared_lazies_domains`. A failed link's cleanup cannot replace its exception: `allocate_delta`'s
   unwind and `with_delta`'s `free_delta` swallow every non-wedge cleanup failure, and `free_delta`
   runs its unheld-constant phase even when an owned free was refused (`resource_fault_injection`
   pins both through `Delta_unwind_before_free`; [the inventory](../resource-fault-injection-inventory.md)).
@@ -451,12 +451,14 @@ files.
 - Fissioned-step segment batches go through the `sequence_segments` seam
   (`Backend_impl.Lowered_backend`): Metal encodes one serial-dispatch command buffer; CUDA/HIP
   stream-capture the launch loop into a graph replayed as one `cuGraphLaunch`/`hipGraphLaunch`
-  per step (gh-ocannl-488, config `gpu_graph_capture`). Graph capture bakes kernel arguments, so
-  instantiated graphs are cached keyed on every launch-time-varying argument: static-index
-  binding values and the merge-buffer position. Two traps encoded there: the merge pool is the
-  one pool that can be REALLOCATED IN PLACE (same `pool_id`, new base), so its key component must
-  be pointer identity, not `buffer_loc`; and a failed capture leaves the stream in capture mode —
-  always terminate via `end_capture` before falling back or re-raising. The legacy NULL stream
+  per step (gh-ocannl-488, config `gpu_graph_capture`). CUDA and HIP share the capture, its cache
+  and its teardown, `Cuda_like_graph_capture.Make` (its interface states the order of release); a
+  backend passes a `policy` per routine for what differs, such as CUDA's depot. Graph capture bakes
+  kernel arguments, so instantiated graphs are cached keyed on every launch-time-varying argument:
+  static-index binding values and the merge-buffer position. Two traps encoded there: the merge pool
+  is the one pool that can be REALLOCATED IN PLACE (same `pool_id`, new base), so its key component
+  must be pointer identity, not `buffer_loc`; and a failed capture leaves the stream in capture mode
+  — always terminate via `end_capture` before falling back or re-raising. The legacy NULL stream
   cannot be captured (OCANNL streams are all non-default, so this only bites standalone repros).
   Fallback paths (logging on, capture rejected, config off) are plain per-segment launches —
   same-stream FIFO makes the generic event chain redundant on CUDA/HIP.
@@ -587,7 +589,7 @@ files.
   `CUDA_ERROR_OUT_OF_MEMORY`, its retry was accepted with the memory still held, and the replay
   faulted (`CUDA_ERROR_LAUNCH_FAILED`, sticky): the driver relaunched without regrowing the
   reservation, while plain launches and instantiation kept refusing until memory was free. So
-  `sequence_segments`' `launch_graph` sets the stack limit back to the baseline (re-syncing the
+  `sequence_segments`' `before_drop` sets the stack limit back to the baseline (re-syncing the
   driver's view of the reservation), drops and destroys the exec, runs the segments plainly that
   once, where each kernel launch backs off, and captures afresh on the next run. HIP drops the
   exec the same way, with no limit to reset. Counted as `graph_launch_memory_drops`; no

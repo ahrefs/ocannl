@@ -7748,16 +7748,22 @@
  (preprocess
   (pps ppx_sexp_conv)))
 
-; gh-ocannl-2666: the slab allocator CUDA and HIP share, run over a fake driver.
+; gh-ocannl-2666: the slab allocator and the graph capture CUDA and HIP share, run over a fake driver.
 
 (test
- ; ocannl-backend: none -- links arrayjit.ir alone and drives Ir.Cuda_like_slab over a fake driver.
- ; ocannl-lifecycle: cuda_like_slab -- checks allocation, replacement and free across the slab's fault points
+ ; ocannl-backend: none -- links arrayjit.ir alone and drives its shared CUDA and HIP modules over a fake driver.
+ ; ocannl-lifecycle: cuda_like_slab -- checks allocation, replacement, graph teardown and free across their fault points
  (name cuda_like_slab)
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules cuda_like_slab)
- (libraries base arrayjit.ir arrayjit.verdict cuda_like_fake_driver))
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  cuda_like_fake_driver
+  gc_witness))
 
 ; gh-ocannl-1232: CUDA's mma arms resolve once, in `Ir.Cuda_mma.resolve_arm`, which both hooks
 ; dispatch on. The table's shape -- where the scopes split a triple, which arms ever resolve -- as
