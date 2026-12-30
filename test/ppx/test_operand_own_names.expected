@@ -1,0 +1,38 @@
+%op, a power of another name: the definition computes its expected values: true
+%op, an embedding of another name: the definition computes its expected values: true
+%op, a pipeline of another name: the definition computes its expected values: true
+%op, an einsum of another name: the definition computes its expected values: true
+%op, **.: the definition computes its expected values: true
+%op, !.: the definition computes its expected values: true
+%op, !..: the definition computes its expected values: true
+%op, |>: the definition computes its expected values: true
+%op, ++: the definition computes its expected values: true
+%op, @^^: the definition computes its expected values: true
+%op, ++^: the definition computes its expected values: true
+%op, the result: the definition computes its expected values: true
+%op, a right-hand side: the definition computes its expected values: true
+%op, an operand of an initializer: the definition computes its expected values: true
+%op, let over the DSL's name: the definition computes its expected values: true
+%op, let rec, called again once: the definition computes its expected values: true
+%op, a use outside the let: the definition computes its expected values: true
+%op, parameter: the definition computes its expected values: true
+%op, inner parameter: the definition computes its expected values: true
+%op, match case: the definition computes its expected values: true
+%op, function case: the definition computes its expected values: true
+%op, try case: the definition computes its expected values: true
+%op, binding operator: the definition computes its expected values: true
+%op, **. before (), in an initializer: the definition computes its expected values: true
+%op, !. before (), in an initializer: the definition computes its expected values: true
+%op, a name from an open: the definition computes its expected values: true
+%op, let, then an open: the definition computes its expected values: true
+extended TDSL, a power of another name: the definition computes its expected values: true
+extended TDSL, **.: the definition computes its expected values: true
+extended TDSL, parameter: the definition computes its expected values: true
+extended TDSL, a right-hand side: the definition computes its expected values: true
+extended TDSL, !.: the definition computes its expected values: true
+extended TDSL, |>: the definition computes its expected values: true
+extended TDSL, ++: the definition computes its expected values: true
+extended TDSL, an escaped result: the definition computes its expected values: true
+extended NTDSL, a power of another name: the definition computes its expected values: true
+extended NTDSL, **.: the definition computes its expected values: true
+extended NTDSL, parameter: the definition computes its expected values: true

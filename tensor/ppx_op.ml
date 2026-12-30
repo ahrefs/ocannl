@@ -18,14 +18,15 @@ let dsl_open_o ~loc dsl_name expr =
 (* The value of an inline declaration whose initializer is a constant: a float or integer literal,
    or the float or integer a [!.] or [!..] embeds. The declaration is then [param]'s constant fill,
    whose shape is inferred: [<dsl>.O.( !. )] would be a [Tensor.t] of its own shape, not the
-   [Tensor.op_fun] an initializer must be. *)
-let constant_param_value = function
+   [Tensor.op_fun] an initializer must be. An embedding that the definition binds itself ([own]) is
+   not the DSL's. *)
+let constant_param_value ~own = function
   | { pexp_desc = Pexp_constant (Pconst_float _); _ } as value -> Some value
   | { pexp_desc = Pexp_constant (Pconst_integer (_, None)); _ } as int_val ->
       let loc = int_val.pexp_loc in
       Some [%expr Stdlib.Float.of_int [%e int_val]]
-  | [%expr !.[%e? value]] -> Some value
-  | [%expr !..[%e? int_val]] ->
+  | [%expr !.[%e? value]] when not (own "!.") -> Some value
+  | [%expr !..[%e? int_val]] when not (own "!..") ->
       let loc = int_val.pexp_loc in
       Some [%expr Stdlib.Float.of_int [%e int_val]]
   | _ -> None
@@ -325,6 +326,8 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
      tuple grouping). Used only for the operands of a block-tensor stack. *)
   let block_loop = translate ~dsl_name ~is_toplevel:false ~in_block:true ~opt_label ~late in
   let dsl_fn = dsl_fn ~loc dsl_name in
+  (* Whether the definition binds [name] around this expression. *)
+  let own name = List.Assoc.mem late ~equal:String.equal name in
   match expr with
   (* %oc anti-quotation: preserve the expression without transformation *)
   | [%expr [%oc [%e? oc_expr]]] -> (no_vbs, oc_expr)
@@ -332,6 +335,10 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       ( no_vbs,
         Ast_builder.Default.pexp_extension ~loc
         @@ Location.error_extensionf ~loc "%%oc expects a single expression" )
+  (* The arms below replace these operators by the DSL's: one that the definition binds is called as
+     written instead, like a function of any other name (gh-ocannl-3223). *)
+  | { pexp_desc = Pexp_apply (op, args); _ } when Option.exists (replaced_operator expr) ~f:own ->
+      loop ?label { expr with pexp_desc = Pexp_apply (mark_own_name op, args) }
   (* A numeric literal; a type annotation [(2.0 : rgb)] (a bare type constructor name) sets the
      output dimension basis (semantic tag) of its size-1 axis. A bare integer or bits literal passes
      no [?label]. *)
@@ -421,10 +428,10 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       (* Empty record - not a tensor definition *)
       (no_vbs, expr)
   | { pexp_desc = Pexp_record ((first_label, first_value) :: extra_args, None); _ }
-    when Option.is_some (constant_param_value first_value) -> (
+    when Option.is_some (constant_param_value ~own first_value) -> (
       match first_label.txt with
       | Lident tensor_name ->
-          let value = Option.value_exn (constant_param_value first_value) in
+          let value = Option.value_exn (constant_param_value ~own first_value) in
           let name = { loc = first_label.loc; txt = tensor_name } in
           let pat, vb = make_vb ~dsl_name ~opt_label ~late ~value ~extra_args ~loc name in
           ([ vb ], pat2expr pat)
@@ -962,7 +969,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                      (Ast_builder.Default.pexp_function ~loc [] None cases))
           in
           let fn = { expr with pexp_desc = Pexp_function (args, constr, body) } in
-          match unlabelled_non_tensor args orig_body with
+          match unlabelled_non_tensor ~own args orig_body with
           | Some error -> (no_vbs, error)
           | None ->
               let fn =
@@ -1023,7 +1030,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       ( vbs,
         match (scheme, orig_body) with
         | Some (name, params), Pfunction_body orig_body -> (
-            match unlabelled_non_tensor args orig_body with
+            match unlabelled_non_tensor ~own args orig_body with
             | Some error -> error
             | None -> wrap_schemed ~loc ~at_unit:true ~name ~params fn)
         | _ -> fn ))
@@ -1168,6 +1175,8 @@ let translate ?(dsl_name = "TDSL") ?ident_label ?(bind_vbs_under_open = true) ex
       ~label:(String_list (opt_pat2string_list ~loc:expr.pexp_loc ident_label))
       expr
   in
+  let vbs = List.map vbs ~f:unmark_own_names#value_binding in
+  let expr = unmark_own_names#expression expr in
   let loc = expr.pexp_loc in
   let wrap_in_dsl_open expr =
     match ident_label with

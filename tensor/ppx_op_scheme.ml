@@ -155,8 +155,10 @@ let tensor_operand_evidence name body =
 (* Why [name] cannot be a tensor, when [body] uses it directly as an integer or a float (outside
    [%oc]): a stride or dilation of a literal einsum spec, of an operator (gh-ocannl-1987) or of a
    named form (gh-ocannl-2060), the operand of a number embedding or the exponent of the pointwise
-   power (gh-ocannl-1987), or the argument of an integer-to-float conversion (gh-ocannl-2060). *)
-let non_tensor_evidence name body =
+   power (gh-ocannl-1987), or the argument of an integer-to-float conversion (gh-ocannl-2060). An
+   operator that the definition binds, around [body] ([own]) or in it, is not the DSL's and says
+   nothing of its operands (gh-ocannl-3223). *)
+let non_tensor_evidence ~own name body =
   let found = ref None in
   let note why = if Option.is_none !found then found := Some why in
   let positional args = List.filter_map args ~f:(function Nolabel, a -> Some a | _ -> None) in
@@ -166,13 +168,16 @@ let non_tensor_evidence name body =
   in
   let visitor =
     object
-      inherit Ast_traverse.iter as super
+      inherit Ppx_op_late.scoped_iter as super
 
       method! expression e =
         match e.pexp_desc with
         | Pexp_extension ({ txt = "oc"; _ }, _) -> ()
         | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; _ }; _ }, args) ->
             (match (fn, positional args) with
+            | _ when Option.exists (replaced_operator e) ~f:(fun op -> own op || Set.mem bound op)
+              ->
+                ()
             | Lident "!.", a :: _ when is_ident name a -> note "it is the float that !. embeds"
             | Lident "!..", a :: _ when is_ident name a -> note "it is the integer that !.. embeds"
             | Lident "**.", [ _; a ] when is_ident name a -> note "it is the float exponent of **."
@@ -204,11 +209,13 @@ let non_tensor_evidence name body =
 (* The first unlabelled, unannotated parameter with [non_tensor_evidence], as the error naming the
    fix. Such a parameter is read as a tensor -- a label source without [()], a scheme's argument
    after it -- which used to be a type error at its use, naming neither. *)
-let unlabelled_non_tensor params body =
+let unlabelled_non_tensor ~own params body =
+  let bound = Ppx_op_late.params_idents params in
+  let own op = own op || List.mem bound op ~equal:String.equal in
   List.find_map params ~f:(fun param ->
       match param.pparam_desc with
       | Pparam_val (Nolabel, None, { ppat_desc = Ppat_var { txt; loc }; _ }) ->
-          Option.map (non_tensor_evidence txt body) ~f:(fun why ->
+          Option.map (non_tensor_evidence ~own txt body) ~f:(fun why ->
               Ast_builder.Default.pexp_extension ~loc
               @@ Location.error_extensionf ~loc
                    "ppx_ocannl %%op: the unlabelled parameter %s is taken for a tensor, but %s. \

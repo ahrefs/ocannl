@@ -739,10 +739,17 @@ let named_form_spec_replacement (spec : expression) =
       | Ok substituted -> Some substituted)
   | _ -> None
 
-(* The mark [mark_own_names] leaves on a name that an inline initializer, or a definition of
-   [%extend_dsls], binds itself. *)
+(* The mark that [mark_own_name] leaves on a name that is the user's and not the DSL's. *)
 let own_name_attr = "ocannl.own_name"
 let is_own_name_attr a = String.equal a.attr_name.txt own_name_attr
+
+let mark_own_name e =
+  let loc = e.pexp_loc in
+  let attr =
+    Ast_builder.Default.attribute ~loc ~name:{ txt = own_name_attr; loc } ~payload:(PStr [])
+  in
+  [%expr [%oc [%e { e with pexp_attributes = attr :: e.pexp_attributes }]]]
+
 let is_own_name e = List.exists e.pexp_attributes ~f:is_own_name_attr
 
 let is_named_spec_function (fn : expression) =
@@ -1073,6 +1080,29 @@ let recognize_einsum expr =
       unary op_ident (literal ~captures:(head, rest) spec_str spec_loc) expr1
   | _ -> None
 
+(* The operator that [%op] calls the DSL's own for, whatever the name is bound to: the operator of
+   an einsum form, or of an application of [!.], [!..], [**.], [|>] or [++^] that [Ppx_op.translate]
+   rewrites. Every other operator or primitive keeps its name, which OCaml resolves. *)
+let replaced_operator expr =
+  match expr with
+  | [%expr !.[%e? _]] -> Some "!."
+  | [%expr !..[%e? _]] -> Some "!.."
+  | [%expr [%e? _] **. [%e? _]] -> Some "**."
+  | [%expr [%e? _] |> [%e? _]] -> Some "|>"
+  | [%expr
+      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
+        [%e? _]
+        [%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]]
+  | [%expr
+      [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
+        [%e? _]
+        ([%e? { pexp_desc = Pexp_constant (Pconst_string (spec_str, _, _)); _ }]
+           ([%e? { pexp_desc = Pexp_constant (Pconst_string _); _ }] :: [%e? _]))]
+    when String.contains spec_str '>'
+         && String.equal op_ident Einsum_parser.concat_operator_with_generated_specs ->
+      Some op_ident
+  | _ -> Option.map (recognize_einsum expr) ~f:(fun form -> form.op_ident)
+
 let einsum_captures ~loc = function
   | { spec = Spec_literal { spec_str; captures = Some (head, rest); _ }; _ } ->
       let vbs, capture_dims = collect_capture_labels ~loc ~spec:spec_str head rest in
@@ -1346,8 +1376,8 @@ let qualify_ident ~module_name fn =
    head from being qualified, or read as a named einsum form. Under the user's own [[%oc]] the head
    gets one too, as the qualifier removes the user's from the result of a definition before
    [translate] runs; [unmark_own_names] drops the one that is left over otherwise. Calls elsewhere,
-   in an operand or in a binding's right-hand side, are never qualified and get the ordinary
-   translation.
+   in an operand or in a binding's right-hand side, are never qualified: there [translate] marks the
+   [replaced_operator]s that the definition binds, and the other names get the ordinary translation.
 
    The binders are [let], [let rec], binding operators, function parameters, and [match], [function]
    and [try] patterns, each in its own scope. The names an [open] brings in are unknown here. A name
@@ -1408,12 +1438,7 @@ let mark_own_names expr =
       | desc -> desc
     in
     match desc with
-    | Pexp_ident { txt = Lident name; _ } when Set.mem own name ->
-        let loc = e.pexp_loc in
-        let attr =
-          Ast_builder.Default.attribute ~loc ~name:{ txt = own_name_attr; loc } ~payload:(PStr [])
-        in
-        [%expr [%oc [%e { e with pexp_attributes = attr :: e.pexp_attributes }]]]
+    | Pexp_ident { txt = Lident name; _ } when Set.mem own name -> mark_own_name e
     | _ -> { e with pexp_desc = desc }
   and mark_cases own cases =
     List.map cases ~f:(fun case ->
@@ -1669,5 +1694,4 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply _, Some _ when constrained_head expr -> qualify_head expr
     | _ -> process_expr expr
   in
-  if before_translation then process_expr expr
-  else unmark_own_names#expression (process_initializer expr)
+  if before_translation then process_expr expr else process_initializer expr
