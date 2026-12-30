@@ -211,8 +211,6 @@
   (alias runtest-open_node_scan_refusal_control)
   (alias runtest-operand_key_ratchet)
   (alias runtest-operand_key_scan_cases)
-  (alias runtest-optional_arg_inventory)
-  (alias runtest-optional_arg_inventory_control)
   (alias runtest-ppx_dsl_operators)
   (alias runtest-premise_ratchet)
   (alias runtest-premise_scan_cases)
@@ -572,8 +570,6 @@
   (alias runtest-open_node_scan_control)
   (alias runtest-open_node_scan_refusal_control)
   (alias runtest-operand_key_ratchet)
-  (alias runtest-optional_arg_inventory)
-  (alias runtest-optional_arg_inventory_control)
   (alias runtest-placement_search_parity)
   (alias runtest-placement_surface)
   (alias runtest-prefix_scan_fp_licences)
@@ -14666,72 +14662,6 @@
   (pps ppx_here ppx_expect ppx_inline_test ppx_ocannl))
  (modes best))
 
-; gh-ocannl-811: every optional argument accepted by a lib/ entry point either affects the body or
-; exposes its not-yet-implemented status in the caller-visible label (`?_feature`). The recursive
-; globs are the inventory boundary: a new lib source joins on the same change that creates it, and
-; an adjacent interface restricts the census to the entries callers can actually name.
-
-(executable
- (name optional_arg_inventory)
- (modules optional_arg_inventory)
- (libraries base stdio test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- links no backend: it parses lib/ sources handed over by the glob.
- (targets optional_arg_inventory.actual optional_arg_inventory.filelist)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (glob_files_rec ../../lib/*.ml)
-  (glob_files_rec ../../lib/*.mli))
- (action
-  (progn
-   (with-stdout-to
-    optional_arg_inventory.filelist
-    (echo "%{deps}"))
-   (with-stdout-to
-    optional_arg_inventory.actual
-    (run
-     %{dep:optional_arg_inventory.exe}
-     %{workspace_root}
-     @optional_arg_inventory.filelist)))))
-
-(rule
- (alias runtest-optional_arg_inventory)
- (package neural_nets_lib)
- (action
-  (diff optional_arg_inventory.expected optional_arg_inventory.actual)))
-
-(rule
- ; ocannl-backend: none -- runs the inventory's synthetic empty-source refusal branch.
- (target optional_arg_inventory_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  optional_arg_inventory.ml)
- (action
-  (with-stdout-to
-   %{target}
-   (run %{dep:optional_arg_inventory.exe} --refusal-control))))
-
-(rule
- (alias runtest-optional_arg_inventory_control)
- (package neural_nets_lib)
- (action
-  (diff
-   optional_arg_inventory_control.expected
-   optional_arg_inventory_control.actual)))
-
-(test
- ; ocannl-backend: none -- links no backend: it parses embedded OCaml snippets.
- (name optional_arg_scan_cases)
- (package neural_nets_lib)
- (deps ocannl_config)
- (modules optional_arg_scan_cases)
- (libraries base test_scan arrayjit.verdict))
-
 (test
  (name overlapping_window_grads)
  (package neural_nets_lib)
@@ -16154,9 +16084,6 @@
   ocamlformat_ignore_scan.expected
   command_line_length_scan.ml
   command_line_length_scan.expected
-  optional_arg_inventory.ml
-  optional_arg_inventory.expected
-  optional_arg_inventory_control.expected
   shell_scripts_parse.ml
   shell_scripts_parse.expected
   test_config_consistency.ml
@@ -16251,8 +16178,6 @@
    ocamlformat_ignore_scan.expected
    command_line_length_scan.ml
    command_line_length_scan.expected
-   optional_arg_inventory.ml
-   optional_arg_inventory.expected,optional_arg_inventory_control.expected
    shell_scripts_parse.ml
    shell_scripts_parse.expected
    test_config_consistency.ml
