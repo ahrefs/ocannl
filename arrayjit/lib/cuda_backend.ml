@@ -1113,7 +1113,6 @@ end = struct
     Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
       {
         facts = Backend_intf.cuda_facts;
-        empty_prefix_name = "";
         compiler_writes_sources = false;
         uncached_compile_locks = true;
         always_lock = true;
@@ -1153,7 +1152,7 @@ end = struct
   let compile_kernels ~batch ~names bindings lowereds =
     Kernel_code_cache.record_split_capable ();
     let b =
-      Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+      Batch_compile.prepare ~batch ~render:(fun () ->
           Compile.render_batch ~names bindings lowereds ~includes:(cuda_includes ())
             ~builtins:Builtins_cuda.builtins
             ~conditional_includes:Cuda_like_config.Cuda.conditional_includes ())
