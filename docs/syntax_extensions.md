@@ -1098,7 +1098,7 @@ Not covered, as for an initializer:
 
 - An `open` inside the definition. The names it brings in are not visible to the syntax extension, so a function that would be prefixed without the `open` still is: write `M.add a b`. If the definition also binds `add` outside the `open`, the call is left as written and OCaml resolves it.
 - Calls that are not the definition's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow the rule for the rest of a `%op` body: a local function named like a primitive operation (`add`, `relu`) must accept `?label` there, and `**.` is always the DSL's.
-- An application written with `@@`, which is a compile error: apply the function directly. So is one with `|>`, unless its function is a name that the definition binds, with or without arguments (`a |> sub b`).
+- An application written with `@@`, which is a compile error: apply the function directly. So is one with `|>`, unless its function is a name that the definition binds, bare, applied (`a |> sub b`) or constrained. A larger expression after the `|>` (`let`, `if`, `match`, `fun`, a sequence, an `open`) is refused even where each of its results is such a name (gh-ocannl-3218): bind the function to a name first.
 
 The DSL modules expose the value `grad_spec` that can be useful for defining operators via a "scheme" function. See the example using the `box_muller` helper at the beginning of `lib/nn_blocks.ml`. The definitions there use the `%oc` escape extension to avoid the prefixing mentioned above.
 

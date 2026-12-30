@@ -116,7 +116,8 @@ files.
   gets its `[%oc]` under the user's escape too, and `unmark_own_names`, run last, drops one that nothing
   consumed. It meets applications that `translate` has not read yet, and leaves one of a marked name whole
   (`calls_own_name`): flattening `(add 2.0) ()` would put the `2.0` before the `()`. A `|>` of any other
-  function still becomes `TDSL.( |> )`, which does not exist. Leaving every pipeline to `translate`
+  function, a larger expression whose results are all marked included (gh-ocannl-3218), still becomes
+  `TDSL.( |> )`, which does not exist. Leaving every pipeline to `translate`
   is wrong: `a |> (let open! M in relu)` would silently call `M.relu`, where `relu a` under the same
   `open` is the DSL's. And `let exception`, which neither pass enters, leaves a local `!%` as written. Values are in `test_extend_dsls_own_names`,
   the forms that never compiled before in `test_initializer_heads` (`Extended_own`).

@@ -1358,8 +1358,9 @@ let qualify_ident ~module_name fn =
    and binding operators, the last expression of a sequence, the branches of [if], the cases of
    [match], [function] and [try] with the latter's body, and [[%oc]]. Not covered, and a compile
    error: an application by [@@], which is qualified as an operator of the DSL; in [%extend_dsls],
-   also one by [|>] of a function that is more than a call of a marked name, such as an [if]; and in
-   an initializer, a local [!%] under [let exception], which is refused as raw bits. *)
+   also one by [|>] whose function is any larger expression than a marked name, bare, applied or
+   constrained, even where each of its results is a marked name (gh-ocannl-3218); and in an
+   initializer, a local [!%] under [let exception], which is refused as raw bits. *)
 let mark_own_names expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
   let rec mark own e =
