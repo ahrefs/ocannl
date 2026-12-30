@@ -754,10 +754,11 @@ end = struct
       H.Module.[ GENERATE_DEBUG_INFO true; GENERATE_LINE_INFO true ]
     else []
 
+  (* Counts with [finalise_last], as hipjit unloads: see [Cuda_backend]'s [load_module]. *)
   let load_module ~options code =
     let m = H.Module.load_data_ex code options in
     Alloc_census.count_module_loaded ();
-    Stdlib.Gc.finalise (fun _ -> Alloc_census.count_module_unloaded ()) m;
+    Stdlib.Gc.finalise_last Alloc_census.count_module_unloaded m;
     m
 
   let timing_phase_period (a : H.Device.attributes) =
@@ -1973,11 +1974,10 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
           Resource_fault_injection.Graph_capture
             { device_id = device.device_id; routine = name; key = Some key }
         in
-        (* RELAXED, not THREAD_LOCAL: GC finalizers (module unloads, buffer frees of dead handles)
-           can fire at any allocation point on the capturing thread, and stricter modes make the
-           runtime reject such "potentially unsafe" calls mid-capture — with the exception then
-           escaping [Gc.finalise] at an arbitrary program point. The finalizers only release dead
-           handles, so they are genuinely safe to run concurrently with capture. *)
+        (* RELAXED, not THREAD_LOCAL: GC finalizers can fire at any allocation point on the
+           capturing thread, and stricter modes make the runtime reject such "potentially unsafe"
+           calls mid-capture. The binding's finalizers leave module unloads and buffer frees to a
+           collection after the capture, but not the release of a context. *)
         Resource_fault_injection.hit ~artifact Graph_capture_begin;
         H.Graph.begin_capture ~mode:H.Graph.RELAXED device.runner;
         let graph =

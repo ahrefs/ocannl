@@ -569,10 +569,11 @@ let () =
             && Verdict.within ~what_ran:"fallback1" label got1 seg_expected ~tol
             && Verdict.within ~what_ran:"fallback2" label got2 seg_expected ~tol)));
 
-  (* 4b. RELAXED capture mode permits real driver-resource GC finalizers mid-capture without
-     aborting capture. Compile a disposable routine under [with_cold_caches] so its driver module is
-     rooted solely by [dead_slot], then drop [dead_slot] and settle GC inside
-     [Graph_capture_launch], witnessing [Alloc_census.modules_unloaded] advance mid-capture. *)
+  (* 4b. GC finalizers of driver resources can run mid-capture without aborting it: the bindings
+     leave the driver's release to a later collection. Compile a disposable routine under
+     [with_cold_caches] so its driver module is rooted solely by [dead_slot], then drop [dead_slot]
+     and settle GC inside [Graph_capture_launch], witnessing [Alloc_census.modules_unloaded], which
+     counts the finalized module and not the driver's unload, advance mid-capture. *)
   in_leg ~leg:gpu_graph_leg
     "gpu graph capture: RELAXED capture survives GC finalizers firing mid-capture" (fun label ->
       let live0 = count ctx0 "live_graph_execs" in

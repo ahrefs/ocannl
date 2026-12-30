@@ -42,7 +42,7 @@ The CUDA backend requires at least CUDA version 12.8. The Metal backend requires
 ```bash
 opam pin add -n --subpath packages/conf-hip-config/conf-hip-config.1 conf-hip-config.1 "git+https://github.com/lukstafi/opam-repository.git#hipjit-0.3.0"
 opam pin add -n --subpath packages/conf-hip/conf-hip.1 conf-hip.1 "git+https://github.com/lukstafi/opam-repository.git#hipjit-0.3.0"
-opam pin add -n hipjit.dev "git+https://github.com/lukstafi/ocaml-hipjit.git#bc00a2b480ee7cdf0d4d24d84f4dacd75dafe416"
+opam pin add -n hipjit.dev "git+https://github.com/lukstafi/ocaml-hipjit.git#c1f17947307f78d3da3bb8974637d6f498d4d2c9"
 ```
 
 [API documentation entry point](https://ahrefs.github.io/ocannl/dev/).
