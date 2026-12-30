@@ -757,8 +757,7 @@ let linked_local ctx tn =
     which after a full {!optimize} means it was never a candidate).
 
     Compare the result with {!Ir.Tnode.equal_provenance} rather than on its rendering: a rejection
-    the virtualizer records is a [Site], a heuristic cap is a constructor, and the two spell
-    themselves the same way only by convention. *)
+    code, a heuristic cap and a [Site] spell themselves the same way only by convention. *)
 let rejection_code (o : LL.optimized) tn =
   Option.map (Tn.Placements.get o.LL.optimize_ctx.placements tn) ~f:(fun (_, prov) ->
       Tn.leading_provenance prov)

@@ -63,7 +63,7 @@ let case_repetition_above () =
   p "repetition above the capture: candidate rejected (stays non-virtual)" (known_non_virtual o x);
   p "repetition above the capture: rejected as Non_virtual 147"
     (Option.equal Tn.equal_provenance (rejection_code o x)
-       (Some (Tn.Site "147:enclosing-repetition-loop")))
+       (Some (Tn.Rejected (At_capture Enclosing_repetition_loop))))
 
 (* === Case 2: a symbol-free map captures its entire reduction (gh-ocannl-2149). === *)
 let case_symbol_free_map () =

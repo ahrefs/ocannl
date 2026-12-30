@@ -37,13 +37,13 @@ module For_low_level : sig
     (Indexing.Index_vec.t option * t) list ->
     Indexing.static_symbol list ->
     Indexing.Index_vec.t ->
-    (instantiation, string) Result.t
+    (instantiation, Tnode.instantiation_rejection) Result.t
 
   val pin_lane_extract_counter : Tnode.t option -> Tnode.Placements.open_ -> Tnode.Placements.open_
 
   val inline_computation :
     fresh_symbol:(unit -> Indexing.symbol) ->
-    ?on_inherited_unservable:(string -> unit) ->
+    ?on_inherited_unservable:(Tnode.instantiation_rejection -> unit) ->
     call_range:(Indexing.symbol -> (int * int) option) ->
     id:scope_id ->
     inherited_merge_tainted:Tnode.t Hash_set.t ->

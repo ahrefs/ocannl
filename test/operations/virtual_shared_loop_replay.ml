@@ -716,7 +716,7 @@ let case_dead_arm_local_cycle () =
   in
   p "dead-arm local cycle: undecided capture falls back to 164 and compiles"
     (Option.equal Tn.equal_provenance (L.rejection_code o w)
-       (Some (Tn.Site "164:capture-cyclic-replay")));
+       (Some (Tn.Rejected (At_capture Capture_cyclic_replay))));
   let got = L.execute ~name:"vslr_dac" o ~seed:[ (x, x_vals) ] ~read:[ out ] in
   p "dead-arm local cycle: live arm executes to x + 7"
     (exact (List.hd_exn got) (Array.map x_vals ~f:(fun v -> v +. 7.)))
@@ -1070,7 +1070,7 @@ let case_dead_arm_mid_write_read () =
   in
   p "dead-arm mid-write read: undecided inner w falls back to 165 and compiles"
     (Option.equal Tn.equal_provenance (L.rejection_code o w)
-       (Some (Tn.Site "165:capture-mid-write-read")));
+       (Some (Tn.Rejected (At_capture Capture_mid_write_read))));
   p "dead-arm mid-write read: outer candidates a and b stay virtual"
     (L.known_virtual o a && L.known_virtual o b);
   let got = L.execute ~name:"vslr_dmw_dead" o ~seed:[ (x, x_vals) ] ~read:[ out_w; out_a; out_b ] in
@@ -1163,7 +1163,7 @@ let case_dead_arm_mid_write_read () =
   in
   p "nested inner loop (width-4 outer, no mid-write read): w is rejected with 147 (not 9)"
     (Option.equal Tn.equal_provenance (L.rejection_code o4 w4)
-       (Some (Tn.Site "147:enclosing-repetition-loop"))
+       (Some (Tn.Rejected (At_capture Enclosing_repetition_loop)))
     && L.known_virtual o4 a4 && L.known_virtual o4 b4);
   let got4 =
     L.execute ~name:"vslr_dmw_w4" o4 ~seed:[ (x4, x_vals) ] ~read:[ out_w4; out_a4; out_b4 ]

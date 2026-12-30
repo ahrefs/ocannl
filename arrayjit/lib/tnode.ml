@@ -49,6 +49,87 @@ type node_requests = { observe : bool; hard : hard_request option; soft : soft_p
 type memory_mode = Effectively_constant | Virtual | Never_virtual | Local | On_device
 [@@deriving sexp_of, equal]
 
+type capture_rejection =
+  | Lhs_idcs_differ
+  | Index_not_groundable
+  | Sibling_escaping_write_index
+  | Staged_compilation
+  | Sibling_escaping_read_index
+  | Escaping_index_symbol
+  | Already_non_virtual
+  | No_setter
+  | Declare_local
+  | Affine_not_injective
+  | Concat_index
+  | Workgroup_barrier
+  | Guarded_computation
+  | Tile_mma
+  | Dynamic_write
+  | Enclosing_repetition_loop
+  | Scan_recurrence
+  | Capture_reads_merge
+  | Capture_reads_local
+  | Capture_read_uninlinable
+  | Capture_cyclic_replay
+  | Capture_mid_write_read
+[@@deriving equal, enumerate]
+
+type instantiation_rejection =
+  | Call_site_index_mismatch
+  | Empty_inlined_body
+  | Vector_setter_unsupported
+  | Lane_extract_layout
+  | Lane_extract_counter
+  | Scan_at_inline
+  | Guard_fallback_unproven
+  | Accumulation_without_init
+  | Guard_bound_overflow
+[@@deriving equal, enumerate]
+
+type rejection = At_capture of capture_rejection | At_instantiation of instantiation_rejection
+[@@deriving equal, enumerate]
+
+let capture_rejection_to_string = function
+  | Lhs_idcs_differ -> "4:lhs-idcs-differ"
+  | Index_not_groundable -> "5:index-not-groundable"
+  | Sibling_escaping_write_index -> "7:sibling-escaping-write-index"
+  | Staged_compilation -> "8:staged-compilation"
+  | Sibling_escaping_read_index -> "9:sibling-escaping-read-index"
+  | Escaping_index_symbol -> "10:escaping-index-symbol"
+  | Already_non_virtual -> "11:already-non-virtual"
+  | No_setter -> "12:no-setter"
+  | Declare_local -> "19:declare-local"
+  | Affine_not_injective -> "51:affine-not-injective"
+  | Concat_index -> "52:concat-index"
+  | Workgroup_barrier -> "141:workgroup-barrier"
+  | Guarded_computation -> "142:guarded-computation"
+  | Tile_mma -> "143:tile-mma"
+  | Dynamic_write -> "144:dynamic-write"
+  | Enclosing_repetition_loop -> "147:enclosing-repetition-loop"
+  | Scan_recurrence -> "148:scan-recurrence"
+  | Capture_reads_merge -> "154:capture-reads-merge"
+  | Capture_reads_local -> "155:capture-reads-local"
+  | Capture_read_uninlinable -> "156:capture-read-uninlinable"
+  | Capture_cyclic_replay -> "164:capture-cyclic-replay"
+  | Capture_mid_write_read -> "165:capture-mid-write-read"
+
+let instantiation_rejection_to_string = function
+  | Call_site_index_mismatch -> "13:call-site-index-mismatch"
+  | Empty_inlined_body -> "14:empty-inlined-body"
+  | Vector_setter_unsupported -> "140:vector-setter-unsupported"
+  | Lane_extract_layout -> "145:lane-extract-layout"
+  | Lane_extract_counter -> "146:lane-extract-counter"
+  | Scan_at_inline -> "149:scan-at-inline"
+  | Guard_fallback_unproven -> "157:guard-fallback-unproven"
+  | Accumulation_without_init -> "158:accumulation-without-init"
+  | Guard_bound_overflow -> "166:guard-bound-overflow"
+
+let rejection_to_string = function
+  | At_capture code -> capture_rejection_to_string code
+  | At_instantiation code -> instantiation_rejection_to_string code
+
+let sexp_of_rejection code = Sexp.Atom (rejection_to_string code)
+
 type provenance =
   | Visit_cap
   | Inline_reduction_cap
@@ -57,6 +138,7 @@ type provenance =
   | Read_before_write
   | Scope_local
   | Surviving_read
+  | Rejected of rejection
   | Site of string
   | Refined of provenance * provenance
 [@@deriving sexp_of, equal]
@@ -69,6 +151,7 @@ let rec provenance_to_string = function
   | Read_before_write -> "36:read-before-write"
   | Scope_local -> "16:scope-local"
   | Surviving_read -> "17:surviving-read"
+  | Rejected code -> rejection_to_string code
   | Site s -> s
   | Refined (prior, refinement) ->
       provenance_to_string prior ^ " -> " ^ provenance_to_string refinement
@@ -76,7 +159,7 @@ let rec provenance_to_string = function
 let rec leading_provenance = function
   | Refined (prior, _) -> leading_provenance prior
   | ( Visit_cap | Inline_reduction_cap | Inline_fanin_cap | Observed_reader_reads_local
-    | Read_before_write | Scope_local | Surviving_read | Site _ ) as p ->
+    | Read_before_write | Scope_local | Surviving_read | Rejected _ | Site _ ) as p ->
       p
 
 type minted_role =

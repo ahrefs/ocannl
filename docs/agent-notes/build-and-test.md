@@ -4619,21 +4619,18 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   AND its golden holds something other than that test's own verdicts. That last condition is what
   keeps the rule useful rather than noisy: a boolean column does not move when codegen does, so a
   schedule test's all-`true` golden stays out while its source stays in.
-- `codegen_text_inventory` is one of a family of **checklist inventories**: a scan whose golden
-  lists every file a given kind of change must revisit, derived rather than hand-kept.
-  `provenance_tag_inventory` (gh-ocannl-1015, staging#836; every family since gh-ocannl-1081) is
-  the other, listing every file that cites a placement-provenance tag, for a change to a tag or to
-  pipeline order. The trap they share: a text inventory reads the whole tree, its own cases file
-  and golden included, so a fixture spelling the very text it matches becomes a member (or a
-  refusal) of the real run. Spell fixtures in pieces (`provenance_tag_scan_cases` still spells
-  its constructor so), and exclude the scan's own golden, as `codegen_text_inventory`'s `excluded` list does — else a
-  promote takes two rounds to converge. Where EVERY token of a shape is read, as the provenance
-  inventory reads every tag-shaped token so that a retired one is refused, pieces cannot hide an
-  invented fixture tag: that scan excludes its cases file and golden by name instead. That shape
-  (digits, a colon, a kebab-case reason of two or more words) is reserved for tags in every file
-  read, shell included: a `case` label of that shape reads as a stale citation, so spell such a
-  pair status last (`some-state/0`). The scan exempts no syntax, because a label branching on a real
-  tag is a citation a retirement has to find.
+- `codegen_text_inventory` is a **checklist inventory**: a scan whose golden lists every file a
+  given kind of change must revisit, derived rather than hand-kept. A text scan reads the whole
+  tree, its own cases file and golden included, so a fixture spelling the very text it matches
+  becomes a member (or a refusal) of the real run. Spell fixtures in pieces, and exclude the scan's
+  own golden, as `codegen_text_inventory`'s `excluded` list does — else a promote takes two rounds
+  to converge.
+- `provenance_tag_inventory` (gh-ocannl-1015, gh-ocannl-1081) refuses a citation of a
+  placement-provenance tag no library source mints. The tag shape (digits, a colon, a kebab-case
+  reason of two or more words) is reserved for tags in every file read, shell included: a `case`
+  label of that shape reads as a stale citation, so spell such a pair status last
+  (`some-state/0`). The scan exempts no syntax, because a label branching on a real tag is a
+  citation a retirement has to find.
 
 ## Aliases and goldens
 
@@ -5577,8 +5574,7 @@ takes for a package's version. When it refuses:
   fixture spelled in syntax newer than the floor fails only on the floor leg, as a bare
   `Syntaxerr.Error` from the scanner's `parse` (5.4's `let exception E = M.E in`, gh-ocannl-1271).
   The parse tree is version-stable where the grammar is not: to cover such a construct, parse a
-  floor-legal spelling and rewrite the tree (`local_rebinding` in
-  `test/operations/provenance_tag_scan_cases.ml`), with the scanner taking a structure.
+  floor-legal spelling and rewrite the tree, with the scanner taking a structure.
 - Deleting files under `_build` behind dune's back leaves its database believing the targets still
   exist, so it does not rebuild them. The next build fails on a missing artifact that it never
   tried to produce (gh-ocannl-2139: after an `rm -rf` of one `_build` directory, `@check` failed

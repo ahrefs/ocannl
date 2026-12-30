@@ -133,17 +133,6 @@ type instantiation = {
           component position equals but any other lane-extract replay of the node intersects. *)
 }
 
-type instantiation_rejection =
-  | Call_site_index_mismatch
-  | Empty_inlined_body
-  | Vector_setter_unsupported
-  | Lane_extract_layout
-  | Lane_extract_counter
-  | Scan_at_inline
-  | Guard_fallback_unproven
-  | Accumulation_without_init
-  | Guard_bound_overflow
-
 type set_from_vec_def = {
   idcs : Indexing.Index_vec.t;
   vec_unop : Ops.vec_unop;
@@ -175,8 +164,8 @@ let find_set_from_vec_def ~self (computations : (Indexing.Index_vec.t option * t
 let instantiate_lane_extract ~(placements : Tn.Placements.open_)
     ~(static_indices : Set.M(Indexing.Symbol).t) ~id ~(self : Tn.t)
     (call_args : Indexing.Index_vec.t) ({ idcs; vec_unop; arg_scalar } : set_from_vec_def) :
-    (instantiation, instantiation_rejection) Result.t =
-  let exception Lane_rejected of instantiation_rejection in
+    (instantiation, Tn.instantiation_rejection) Result.t =
+  let exception Lane_rejected of Tn.instantiation_rejection in
   try
     (* [Set_from_vec] assumes an unpadded dense target; lowering rejects padded targets, re-check
        defensively (the flat-offset arithmetic below would be wrong under padding). *)
@@ -503,7 +492,7 @@ let same_coordinate_layout (a : Indexing.Index_vec.t) (b : Indexing.Index_vec.t)
    [fallback_defined] (gh-ocannl-1897); a binding without a guard, by [needs_range_guard]. *)
 let normalize_component_layout ~(self : Tn.t) (def_args : Indexing.Index_vec.t option)
     (call_args : Indexing.Index_vec.t) :
-    (Indexing.Index_vec.t * Indexing.Index_vec.t, instantiation_rejection) Result.t =
+    (Indexing.Index_vec.t * Indexing.Index_vec.t, Tn.instantiation_rejection) Result.t =
   let def_args_arr = Option.value def_args ~default:Indexing.Index_vec.empty in
   let n = Indexing.Index_vec.length def_args_arr in
   if n > Indexing.Index_vec.length call_args then
@@ -516,7 +505,7 @@ let normalize_component_layout ~(self : Tn.t) (def_args : Indexing.Index_vec.t o
   else
     match Affine.common_layout ~dims:(Lazy.force self.Tn.dims) def_args_arr call_args with
     | Some (d, c) when same_coordinate_layout d c -> Ok (d, c)
-    | _ -> Error Call_site_index_mismatch
+    | _ -> Error Tn.Call_site_index_mismatch
 
 (* Per-symbol inclusive loop bounds of this producer computation, as [(from_, to_)], for range
    guards on solved symbols. A loop need not start at 0 (gh-ocannl-1795): a guard over [0, width)
@@ -541,7 +530,7 @@ let producer_loop_ranges (def : t) : (int * int) Map.M(Indexing.Symbol).t =
 let solve_component_bindings ~(facts : template_facts) ~(coverage_exempt : bool)
     ~(call_range : Indexing.symbol -> (int * int) option) ~(self : Tn.t)
     (def_args : Indexing.Index_vec.t option) (def : t) (call_args : Indexing.Index_vec.t) :
-    (binding_solution, instantiation_rejection) Result.t =
+    (binding_solution, Tn.instantiation_rejection) Result.t =
   Result.map (normalize_component_layout ~self def_args call_args)
     ~f:(fun (def_args_arr, call_args) ->
       let canon = Indexing.affine_terms in
@@ -766,7 +755,7 @@ type guard_derivation =
    disjoint component that never writes the read cell, and enforce the coverage-exempt fallback
    proof. Pure: reads [facts], [self.dims], and [solution]. *)
 let derive_component_guards ~(facts : template_facts) ~(coverage_exempt : bool) ~(self : Tn.t)
-    (solution : binding_solution) : (guard_derivation, instantiation_rejection) Result.t =
+    (solution : binding_solution) : (guard_derivation, Tn.instantiation_rejection) Result.t =
   let { def_args = def_args_arr; call_args; env; bound_pos; range_guards } = solution in
   let n = Indexing.Index_vec.length def_args_arr in
   (* gh-ocannl-1795: the disjointness test runs before the guard fold, so a position of an omitted
@@ -780,7 +769,7 @@ let derive_component_guards ~(facts : template_facts) ~(coverage_exempt : bool) 
     else if bound_pos.(i) then check_disjoint (i + 1)
     else
       match subst_index_fixpoint env (Indexing.Index_vec.get def_args_arr i) with
-      | None -> Error Call_site_index_mismatch
+      | None -> Error Tn.Call_site_index_mismatch
       | Some (Indexing.Fixed_idx a) -> (
           match Indexing.Index_vec.get call_args i with
           | Indexing.Fixed_idx b when a <> b -> Ok true
@@ -843,13 +832,13 @@ let derive_component_guards ~(facts : template_facts) ~(coverage_exempt : bool) 
         let lhs_ind = Indexing.Index_vec.get def_args_arr i in
         let rhs_ind = Indexing.Index_vec.get call_args i in
         match subst_index_fixpoint env lhs_ind with
-        | None -> Error Call_site_index_mismatch
+        | None -> Error Tn.Call_site_index_mismatch
         | Some lhs' ->
             if Indexing.equal_axis_index lhs' rhs_ind || same_unit_cell i lhs_ind rhs_ind then
               collect_eq_guards (i + 1) acc
             else if depends_on_symbol lhs_ind || fixed_guardable lhs_ind rhs_ind then
               collect_eq_guards (i + 1) ((lhs_ind, rhs_ind) :: acc)
-            else Error Call_site_index_mismatch
+            else Error Tn.Call_site_index_mismatch
     in
     let* eq_guards = collect_eq_guards 0 [] in
     (* gh-ocannl-1897: where a guard is false the replay carries the shared local on, which is the
@@ -866,7 +855,7 @@ let derive_component_guards ~(facts : template_facts) ~(coverage_exempt : bool) 
       coverage_exempt
       && (not (List.is_empty eq_guards && List.is_empty range_guards))
       && not (Lazy.force facts.fallback_defined)
-    then Error Guard_fallback_unproven
+    then Error Tn.Guard_fallback_unproven
     else Ok (Component_guards { eq_guards; range_guards })
 
 type replayed_component = { body : t option; needs_init : bool }
@@ -876,10 +865,12 @@ type replayed_component = { body : t option; needs_init : bool }
    with [Call_site_index_mismatch] and an overflowing range bound declines with
    [Guard_bound_overflow] rather than comparing against a wrapped host integer. *)
 let materialize_guard_conds ~index_prec ~eq_guards ~range_guards env :
-    (scalar_t list, instantiation_rejection) Result.t =
+    (scalar_t list, Tn.instantiation_rejection) Result.t =
   let ( let* ) x f = Result.bind x ~f in
-  let subst idx = Result.of_option (subst_index_fixpoint env idx) ~error:Call_site_index_mismatch in
-  let exact opt = Result.of_option opt ~error:Guard_bound_overflow in
+  let subst idx =
+    Result.of_option (subst_index_fixpoint env idx) ~error:Tn.Call_site_index_mismatch
+  in
+  let exact opt = Result.of_option opt ~error:Tn.Guard_bound_overflow in
   (* gh-133 Stage A: consistency (equality) guards for repeated / covered single-symbol affine
      positions -- the substituted producer index must equal the call-site index. Indices are
      resolved with the live (freshened) env so kept-loop symbols match the loop body. Index
@@ -900,7 +891,7 @@ let materialize_guard_conds ~index_prec ~eq_guards ~range_guards env :
      rest] & [rest < rhs+hi+1] -- one canonical shape per role, a direct [Cmple] lower bound and a
      strict [Cmplt] upper bound. *)
   let add_offset (idx : Indexing.axis_index) d :
-      (Indexing.axis_index, instantiation_rejection) Result.t =
+      (Indexing.axis_index, Tn.instantiation_rejection) Result.t =
     if d = 0 then Ok idx
     else
       match idx with
@@ -947,8 +938,8 @@ let replay_component ~(fresh_symbol : unit -> Indexing.symbol) ~(facts : templat
     ~(env : Indexing.axis_index Map.M(Indexing.Symbol).t)
     ~(eq_guards : (Indexing.axis_index * Indexing.axis_index) list)
     ~(range_guards : range_guard list) (def : t) :
-    (replayed_component, instantiation_rejection) Result.t =
-  let exception Replay_rejected of instantiation_rejection in
+    (replayed_component, Tn.instantiation_rejection) Result.t =
+  let exception Replay_rejected of Tn.instantiation_rejection in
   let subst_exn env idx =
     match subst_index_fixpoint env idx with
     | Some idx -> idx
@@ -1083,7 +1074,7 @@ type component_outcome =
    zero-init local when guarded updates lack a [Zero_out], and collect the active component
    positions. Pure. *)
 let assemble_instantiation ~(coverage_exempt : bool) ~id (facts : template_facts)
-    (outcomes : component_outcome list) : (instantiation, instantiation_rejection) Result.t =
+    (outcomes : component_outcome list) : (instantiation, Tn.instantiation_rejection) Result.t =
   let first_opening =
     List.find_map outcomes ~f:(function
       | Component_replayed { opening; _ } -> opening
@@ -1094,7 +1085,7 @@ let assemble_instantiation ~(coverage_exempt : bool) ~id (facts : template_facts
      prepended without a guard, so the read was an undeclared local and a backend compile failure. A
      [Zero_out] defines it, and so does a store opening the replay. *)
   if coverage_exempt && (not facts.has_zero_init) && Option.value ~default:false first_opening then
-    Error Accumulation_without_init
+    Error Tn.Accumulation_without_init
   else
     let body =
       List.filter_map outcomes ~f:(function
@@ -1104,8 +1095,8 @@ let assemble_instantiation ~(coverage_exempt : bool) ~id (facts : template_facts
     let omitted_any =
       List.exists outcomes ~f:(function Component_omitted -> true | Component_replayed _ -> false)
     in
-    if List.is_empty body && omitted_any then Error Call_site_index_mismatch
-    else if List.is_empty body then Error Empty_inlined_body
+    if List.is_empty body && omitted_any then Error Tn.Call_site_index_mismatch
+    else if List.is_empty body then Error Tn.Empty_inlined_body
     else
       let global_needs_init =
         List.exists outcomes ~f:(function
@@ -1135,70 +1126,52 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
     ~(coverage_exempt : bool) ~id (self : Tn.t)
     (computations : (Indexing.Index_vec.t option * t) list)
     (static_indices : Indexing.static_symbol list) (call_args : Indexing.Index_vec.t) :
-    (instantiation, string) Result.t =
-  let exception Non_virtual of string in
-  (* Mint every Consumption rejection code in one place inside [instantiate_computations] so
-     [provenance_tag_inventory] attributes the phase cleanly and no code is minted in two
-     functions. *)
-  let reject = function
-    | Call_site_index_mismatch -> raise @@ Non_virtual "13:call-site-index-mismatch"
-    | Empty_inlined_body -> raise @@ Non_virtual "14:empty-inlined-body"
-    | Vector_setter_unsupported -> raise @@ Non_virtual "140:vector-setter-unsupported"
-    | Lane_extract_layout -> raise @@ Non_virtual "145:lane-extract-layout"
-    | Lane_extract_counter -> raise @@ Non_virtual "146:lane-extract-counter"
-    | Scan_at_inline -> raise @@ Non_virtual "149:scan-at-inline"
-    | Guard_fallback_unproven -> raise @@ Non_virtual "157:guard-fallback-unproven"
-    | Accumulation_without_init -> raise @@ Non_virtual "158:accumulation-without-init"
-    | Guard_bound_overflow -> raise @@ Non_virtual "166:guard-bound-overflow"
-  in
+    (instantiation, Tn.instantiation_rejection) Result.t =
   let ( let* ) x f = Result.bind x ~f in
   let static_indices = Indexing.statics_set static_indices in
-  let result =
-    match find_set_from_vec_def ~self computations with
-    | Some def -> instantiate_lane_extract ~placements ~static_indices ~id ~self call_args def
-    | None ->
-        let facts = collect_template_facts ~coverage_exempt ~self ~static_indices computations in
-        let n_comps = List.length computations in
-        (* Replay components newest first (matching [computations]' storage order and preserving
-           freshened symbol numbering), consing outcomes into oldest-first order for assembly. *)
-        let rec instantiate_components idx acc = function
-          | [] -> Ok acc
-          | (def_args, def) :: rest ->
-              let* solution =
-                solve_component_bindings ~facts ~coverage_exempt ~call_range ~self def_args def
-                  call_args
-              in
-              let* derived = derive_component_guards ~facts ~coverage_exempt ~self solution in
-              let* outcome =
-                match derived with
-                | Omitted_component -> Ok Component_omitted
-                | Component_guards { eq_guards; range_guards } ->
-                    let opening = List.hd (self_accesses ~self def) in
-                    let* { body; needs_init } =
-                      replay_component ~fresh_symbol ~facts ~id ~self ~def_args ~env:solution.env
-                        ~eq_guards ~range_guards def
-                    in
-                    Ok
-                      (Component_replayed
-                         {
-                           position = n_comps - 1 - idx;
-                           has_def_args = Option.is_some def_args;
-                           opening;
-                           body;
-                           needs_init;
-                         })
-              in
-              instantiate_components (idx + 1) (outcome :: acc) rest
-        in
-        let* outcomes = instantiate_components 0 [] computations in
-        assemble_instantiation ~coverage_exempt ~id facts outcomes
-  in
-  try match result with Ok inst -> Ok inst | Error rej -> reject rej
-  with Non_virtual i -> Error i
+  match find_set_from_vec_def ~self computations with
+  | Some def -> instantiate_lane_extract ~placements ~static_indices ~id ~self call_args def
+  | None ->
+      let facts = collect_template_facts ~coverage_exempt ~self ~static_indices computations in
+      let n_comps = List.length computations in
+      (* Replay components newest first (matching [computations]' storage order and preserving
+         freshened symbol numbering), consing outcomes into oldest-first order for assembly. *)
+      let rec instantiate_components idx acc = function
+        | [] -> Ok acc
+        | (def_args, def) :: rest ->
+            let* solution =
+              solve_component_bindings ~facts ~coverage_exempt ~call_range ~self def_args def
+                call_args
+            in
+            let* derived = derive_component_guards ~facts ~coverage_exempt ~self solution in
+            let* outcome =
+              match derived with
+              | Omitted_component -> Ok Component_omitted
+              | Component_guards { eq_guards; range_guards } ->
+                  let opening = List.hd (self_accesses ~self def) in
+                  let* { body; needs_init } =
+                    replay_component ~fresh_symbol ~facts ~id ~self ~def_args ~env:solution.env
+                      ~eq_guards ~range_guards def
+                  in
+                  Ok
+                    (Component_replayed
+                       {
+                         position = n_comps - 1 - idx;
+                         has_def_args = Option.is_some def_args;
+                         opening;
+                         body;
+                         needs_init;
+                       })
+            in
+            instantiate_components (idx + 1) (outcome :: acc) rest
+      in
+      let* outcomes = instantiate_components 0 [] computations in
+      assemble_instantiation ~coverage_exempt ~id facts outcomes
 
 (* The commitment a kept lane-extract body needs ([instantiate_computations]): its counter is read
    at a runtime-computed block index, which recomputation cannot serve. The instantiation refused a
-   counter already committed virtual, so this commitment does not collide. *)
+   counter already committed virtual, so this commitment does not collide. It is no rejection of the
+   counter: it only prints the tag of [Lane_extract_counter], which is one. *)
 let pin_lane_extract_counter counter placements =
   Option.fold counter ~init:placements ~f:(fun placements ctr ->
       Tn.Placements.update placements ctr Never_virtual (Site "146:lane-extract-counter"))
@@ -1246,15 +1219,16 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
          stays a buffer read and nothing is committed. *)
       if Hash_set.mem inherited_tns tn then (
         match on_inherited_unservable with
-        | None -> raise (Utils.User_error (inherited_uninlinable_rejection tn ~code:i))
+        | None ->
+            raise (Utils.User_error (inherited_uninlinable_rejection tn ~code:(At_instantiation i)))
         | Some record ->
             record i;
             (None, optim_ctx))
       else if Tn.Placements.known_virtual optim_ctx.placements tn then
         (* Declared virtual: no materialization to decline to either ([Never_virtual] over [Virtual]
            is the placement table's "already virtual" collision). *)
-        raise (Utils.User_error (declared_uninlinable_rejection tn ~code:i))
-      else (None, place optim_ctx tn Never_virtual (Site i))
+        raise (Utils.User_error (declared_uninlinable_rejection tn ~code:(At_instantiation i)))
+      else (None, place optim_ctx tn Never_virtual (Rejected (At_instantiation i)))
 
 (* Unspecialized [Local] scratch-buffer dependency walk, matching [Context.observability]
    ([context/context.ml]), which walks every arm via [replay_facts] / [collect_replay_facts].
@@ -1443,7 +1417,8 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
   (match List.sort incompatible_virtuals ~compare:(fun (a, _) (b, _) -> Tn.compare a b) with
   | (tn, decided_by) :: _ ->
       raise
-        (Utils.User_error (virtual_unstorable_rejection tn ~decided_by ~code:"19:declare-local"))
+        (Utils.User_error
+           (virtual_unstorable_rejection tn ~decided_by ~code:(At_capture Declare_local)))
   | [] -> ());
   (readers, { optim_ctx with placements = planned_plc })
 

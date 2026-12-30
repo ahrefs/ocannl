@@ -803,7 +803,7 @@ let merge_lineage =
   {
     lineage = tainted_lineage;
     prelude = (fun _ -> None);
-    refusal = Tn.Site "154:capture-reads-merge";
+    refusal = Tn.Rejected (At_capture Capture_reads_merge);
     message = "reads a merge buffer";
   }
 
@@ -854,7 +854,7 @@ let local_lineage =
   {
     lineage = (fun ~label ~tag -> local_scratch ~label ~tag ());
     prelude = (fun _ -> None);
-    refusal = Tn.Site "155:capture-reads-local";
+    refusal = Tn.Rejected (At_capture Capture_reads_local);
     message = "routine-local scratch";
   }
 
@@ -879,7 +879,7 @@ let uninlinable_lineage =
   {
     lineage;
     prelude = (fun _ -> None);
-    refusal = Tn.Site "156:capture-read-uninlinable";
+    refusal = Tn.Rejected (At_capture Capture_read_uninlinable);
     message = "could not be inlined at a read site";
   }
 
@@ -1180,7 +1180,8 @@ let dead_then_covered_reader ~tag ~sfx ~v =
     [] )
 
 let refused_local o tn =
-  Option.equal Tn.equal_provenance (rejection_code o tn) (Some (Tn.Site "155:capture-reads-local"))
+  Option.equal Tn.equal_provenance (rejection_code o tn)
+    (Some (Tn.Rejected (At_capture Capture_reads_local)))
 
 (* A virtual candidate [w] whose own code reads the covered [v], captured at its loop: the read
    executes here, but [w]'s template would carry it to every routine that replays it. *)

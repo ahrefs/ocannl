@@ -315,4 +315,4 @@ escaping_scope_embed: the two placements agree: true
 escaping_write_before_read: rejected at store time as 7:sibling-escaping-write-index: true
 escaping_write_before_read: executed values are the reference: true
 escaping_write_before_read: the two placements agree: true
-every phase-table entry is exercised by a row: true
+every rejection code prints its own tag: true

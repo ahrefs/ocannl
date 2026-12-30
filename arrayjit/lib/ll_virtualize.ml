@@ -440,17 +440,19 @@ let check_inherited_free_locals env ?on_unbound_local ~opaque ~enclosing ~tn ~id
       | None -> (
           match env.capture with
           | Some _ ->
-              record_hit env (Capture_read_uninlinable (tn, "19:declare-local"));
+              record_hit env (Capture_read_uninlinable (tn, At_capture Declare_local));
               false
           | None ->
-              raise (Utils.User_error (inherited_uninlinable_rejection tn ~code:"19:declare-local"))
-          )
+              raise
+                (Utils.User_error
+                   (inherited_uninlinable_rejection tn ~code:(At_capture Declare_local))))
     else true
   else true
 
 let instantiate_read env ~tn indices ~enclosing ~id =
   let on_inherited_unservable =
-    Option.map env.capture ~f:(fun _ code -> record_hit env (Capture_read_uninlinable (tn, code)))
+    Option.map env.capture ~f:(fun _ code ->
+        record_hit env (Capture_read_uninlinable (tn, At_instantiation code)))
   in
   let call_range s = List.Assoc.find enclosing s ~equal:Indexing.equal_symbol in
   let written_here =

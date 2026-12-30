@@ -256,7 +256,7 @@ let () =
   p "appending the guarded setter commits the already-inlined node Never_virtual"
     (Option.equal Tn.equal_provenance
        (Ll_test.rejection_code retracted v)
-       (Some (Tn.Site "142:guarded-computation")));
+       (Some (Tn.Rejected (At_capture Guarded_computation))));
   p "the pass retracts the scope it minted rather than refusing its own program"
     (Ll_test.count_scopes retracted.LL.llc = 0 && Ll_test.count_get retracted v > 0);
   (* Executed parity against the materialized reading of the same program: [v] declared materialized
@@ -367,7 +367,7 @@ let () =
   p "a later unservable read commits the already-inlined node Never_virtual"
     (Option.equal Tn.equal_provenance
        (Ll_test.rejection_code retracted w)
-       (Some (Tn.Site "13:call-site-index-mismatch")));
+       (Some (Tn.Rejected (At_instantiation Call_site_index_mismatch))));
   p "consumption-time refusal retracts the minted scope too, rather than refusing the program"
     (Ll_test.count_scopes retracted.LL.llc = 0 && Ll_test.count_get retracted w > 0);
   let reference =
