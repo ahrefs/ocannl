@@ -41,6 +41,8 @@
 # leg 17 bounded STATUS failing-side dune log tails with and without --out. Leg 1 also pins
 # file-set-only changes, leg 8 the rewrite corpus, leg 16 an operator changed amid renumbering.
 # Leg 18 compares siblings directly and from their fork and checks the default refusal.
+# Leg 19 is the scratch directory: under /var/tmp by default, under an explicit TMPDIR otherwise,
+# and removed also after a signal at each step that makes something to remove.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 # affected-reads: tools/codegen-corpus-diff.pl
@@ -311,7 +313,7 @@ run_display() { # DISPLAY ARGS...; status in $rc, stdout in $out, stderr in $err
   local display=$1
   shift
   rc=0
-  TMPDIR="$TMP/subject-tmp" harness_dune_display "$display" "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
+  TMPDIR="${subject_tmpdir-$TMP/subject-tmp}" harness_dune_display "$display" "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
 }
 expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 always needs its reason
   if [ "$rc" = "$2" ] &&
@@ -1169,5 +1171,56 @@ leg18() {
   untouched
 }
 harness_leg_run '18: a sibling base requires the merge base or an explicit direct comparison' leg18
+
+scratch_is() { # LABEL PARENT: the run used, and removed, a directory of its own under PARENT
+  local dir
+  dir=$(sed -n 's/^codegen-corpus-diff: scratch directory: //p' "$err")
+  case $dir in
+    "$2"/codegen-corpus-diff.*)
+      if [ -e "$dir" ]; then report 1 "$1 builds under $2 and leaves nothing" "left: $dir"
+      else report 0 "$1 builds under $2 and leaves nothing"
+      fi ;;
+    *) report 1 "$1 builds under $2 and leaves nothing" "scratch directory: '$dir'" ;;
+  esac
+}
+leg19() {
+  fixture || return
+  local stub step subject=$subject subject_tmpdir=
+  if [ -d /var/tmp ] && [ -w /var/tmp ]; then
+    run base base
+    expect_rc "a run without TMPDIR" 0
+    scratch_is "it" /var/tmp
+  else
+    skip "the /var/tmp default: this host has no writable /var/tmp"
+  fi
+  subject_tmpdir=$TMP/subject-tmp
+  run base base
+  expect_rc "a run under an explicit TMPDIR" 0
+  scratch_is "it" "$TMP/subject-tmp"
+  # Cancelled at each step that makes something to remove, by a stand-in for the program that makes
+  # it: as mktemp returns, as the worktree is added, and during a build. The signal goes to the
+  # subject's own pid. TERM alone: a caller may have started this harness with INT or HUP ignored,
+  # which no child can undo.
+  stub="$TMP/stub-signal"
+  mkdir -p "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit"
+  printf '#!/bin/sh\necho $$ >"%s"\nexec "%s" "$@"\n' "$TMP/subject-pid" "$subject" >"$stub/subject"
+  printf '#!/bin/sh\n"%s" "$@"\nkill -TERM "$(cat "%s")"\n' "$(command -v mktemp)" "$TMP/subject-pid" >"$stub/mktemp/mktemp"
+  printf '#!/bin/sh\n"%s" "$@" || exit\ncase " $* " in *" worktree add "*) kill -TERM "$(cat "%s")" ;; esac\n' \
+    "$(command -v git)" "$TMP/subject-pid" >"$stub/worktree/git"
+  printf '#!/bin/sh\nkill -TERM "$(cat "%s")"\n' "$TMP/subject-pid" >"$stub/dune/dune"
+  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
+  chmod +x "$stub"/subject "$stub"/*/*
+  subject=$stub/subject
+  for step in mktemp worktree dune; do
+    PATH="$stub/$step:$PATH" run base base
+    expect_rc "a SIGTERM during $step" 143
+    untouched
+  done
+  scratch_is "it" "$TMP/subject-tmp"
+  PATH="$stub/nogit:$PATH" run base base
+  expect_rc "a repository whose git directory cannot be read" 2 "git directory"
+  untouched
+}
+harness_leg_run '19: the scratch directory is under /var/tmp or TMPDIR, and removed also after a signal' leg19
 
 finish

@@ -171,6 +171,15 @@
 # `--cache=enabled-except-user-rules` keeps a rule running a test from being restored from it
 # instead of run.
 #
+# Scratch space: both revisions build, one after the other, in a fresh directory named on stderr,
+# under TMPDIR when it is set, else under /var/tmp, else (no such writable directory) under /tmp.
+# It is removed on exit and after INT, TERM or HUP. After a SIGKILL the directory and its worktree
+# registration stay, and under /var/tmp they outlive a reboot. The room there is not checked, so a
+# TMPDIR in memory is the caller's to size. Over the whole inventory on cc, measured at 96b631144,
+# a plain run peaked at 5449 MiB and a --logged-only one at 19810, of which the routine logs of
+# the alias running, which dune deletes as the next one starts, were up to 16560. No count of
+# aliases predicts the need: one alias can write most of it.
+#
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
 # ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged or
 # --logged-only on a GPU backend without --allow-gpu-logged, a --base-corpus mismatch or
@@ -329,9 +338,15 @@ if [ "$list" = 0 ] && { [ "$logged" = 1 ] || [ "$logged_only" = 1 ]; } && [ "$al
   done
 fi
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
-wt=$tmp/tree
-wt_added=0 wt_admin=
+# /tmp is a tmpfs on a systemd box, shared with every other program there; /var/tmp is on disk.
+if [ -n "${TMPDIR:-}" ]; then
+  scratch=$TMPDIR
+elif [ -d /var/tmp ] && [ -w /var/tmp ]; then
+  scratch=/var/tmp
+else
+  scratch=/tmp
+fi
+tmp= wt= wt_added=0 wt_admin=
 git_common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "cannot find $repo's git directory"
 remove_tree() {
   [ "$wt_added" = 1 ] || return 0
@@ -346,11 +361,17 @@ remove_tree() {
 }
 cleanup() {
   remove_tree
-  rm -rf "${tmp:?}"
+  [ -z "$tmp" ] || rm -rf "${tmp:?}"
 }
+# Armed before there is anything to remove. A trapped signal waits for the command in the
+# foreground, so $tmp is assigned by the time one that arrives during mktemp is acted on.
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap cleanup EXIT
+tmp=$(mktemp -d "$scratch/$me.XXXXXX") || die "cannot create a temporary directory in $scratch"
+wt=$tmp/tree
+[ "$list" = 1 ] || echo "$me: scratch directory: $tmp" >&2
 
 nl='
 '
@@ -576,9 +597,10 @@ harvest() {
 # build ROLE SHA: build every alias of every mode at SHA, harvesting each into $out/ROLE/MODE/ALIAS.
 build() {
   local role=$1 sha=$2 mode alias bdir rc n total=0 k=0 per_mode
+  # Before the command: a signal during it is acted on as soon as it returns.
+  wt_added=1 wt_admin=
   git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
     >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-  wt_added=1
   wt_admin=$(cd "$(git -C "$wt" rev-parse --absolute-git-dir)" && pwd -P) 2>/dev/null || wt_admin=
   : >"$out/$role.status"
   for mode in $modes; do

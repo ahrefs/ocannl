@@ -4773,6 +4773,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   A changed copy count for a shared name counts as one `DIFFERS` group.
   It drives dune directly, with no device-health probe and no per-test cap: on a GPU backend a
   hung device stalls it.
+  It builds under `/var/tmp`, or under `TMPDIR` when set (gh-ocannl-3187): `/tmp` is often a tmpfs
+  every session shares, with a per-user limit `df` does not show, and a run there once turned the
+  integration loop red. The room there is not checked, so do not point `TMPDIR` at memory without
+  sizing it: over the whole inventory on cc a plain run peaked at 5.3 GiB and a logged one at 19.3,
+  up to 16.2 of it one alias's routine logs. A SIGKILLed run leaves
+  `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which a reboot does not clear.
   Harness: `tools/test-codegen-corpus-diff.sh`.
 - **A comment-only or doc-only change proves it with `tools/comment-only-check.sh BASE [HEAD]
   [-- PATHSPEC...]`** (gh-ocannl-2798). Each changed `.ml`/`.mli` is parsed at both revisions
