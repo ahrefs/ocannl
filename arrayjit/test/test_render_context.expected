@@ -49,4 +49,7 @@ a kernel judged before a census bracket is counted in the bracket each time it r
 a judged kernel that is refused or never rendered enters no Grid census: true
 nor does judging one say that the pool was available: true
 one judgment renders twice to the same text and launch geometry: true
-the launch arrays of two renderings of one judgment are not shared: true
+writing the launch arrays of one rendering leaves those of another alone: true
+the pool's chunks storing one cell are refused as a race: true
+a kernel refused after its pool loops are chosen enters no Grid census: true
+nor does that refusal say that the pool was available: true

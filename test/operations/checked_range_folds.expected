@@ -182,3 +182,5 @@ ienv_narrow_from_cond: coalescing overflow declines cleanly and keeps inner guar
 ienv_narrow_from_cond: coalescing overflow declined program writes t = 0 cells only: true
 control: ienv_narrow_from_cond in-range coalescing (s <= -s + 1) folds inner guard: true
 control: ienv_narrow_from_cond in-range narrowed program writes cell 0 only: true
+an overflowing loop beside a serialized barrier is refused, not failed on or dropped: true
+the same loops are legal when short: true

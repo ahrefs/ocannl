@@ -632,21 +632,24 @@ let check_entry ~(facts : Device_description.legality_facts) (opt : Low_level.se
        || Low_level.contains_explicit_barrier opt.Low_level.llc)
   in
   let fork_join = facts.fork_join_default && not serial_workgroup_staging in
-  match
+  let ( let* ) r f = Result.bind r ~f in
+  (* First, since what prepares the kernel for its launch computes with the iteration counts: the
+     serialization of workgroup staging would drop a loop whose count wraps, or fail on it. Whether
+     the index type holds a loop is asked of the loops that render. *)
+  let* () = check_loop_extents ~wide:true ~grid_loops:[] opt.Low_level.llc in
+  let* () =
     check_parallel ~warp_size:facts.warp_size ~reassociable:Online_softmax.reassociable_local
       ~fork_join opt.Low_level.optimize_ctx.placements opt.Low_level.llc
-  with
-  | Error _ as refused -> refused
-  | Ok () -> (
-      match pipeline_violation opt with
-      | Some pv -> Error (Pipeline_violation pv)
+  in
+  match pipeline_violation opt with
+  | Some pv -> Error (Pipeline_violation pv)
+  | None -> (
+      match privatize_tile_violation opt with
+      | Some pv -> Error (Privatize_tile_lifetime pv)
       | None -> (
-          match privatize_tile_violation opt with
-          | Some pv -> Error (Privatize_tile_lifetime pv)
-          | None -> (
-              match dynamic_access_of_transformed_tile opt with
-              | Some (tn, is_write) -> Error (Dynamic_access_of_transformed_tile { tn; is_write })
-              | None -> Ok serial_workgroup_staging)))
+          match dynamic_access_of_transformed_tile opt with
+          | Some (tn, is_write) -> Error (Dynamic_access_of_transformed_tile { tn; is_write })
+          | None -> Ok serial_workgroup_staging))
 
 let check_resolved ~(facts : Device_description.legality_facts) ~storage ?bindings ?parallel_grid
     ?loop_ranges ?inserted_collectives (opt : Low_level.sealed_routine) :

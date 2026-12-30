@@ -872,6 +872,42 @@ let () =
     && String.equal (fst first) (fst second)
     && LL.equal_launch_dims (snd first) (snd second));
   (* The launch arrays belong to the caller, who may write them. *)
-  p "the launch arrays of two renderings of one judgment are not shared"
-    (let grid launch = launch.LL.grid in
-     Array.length (grid (snd first)) > 0 && not (phys_equal (grid (snd first)) (grid (snd second))))
+  p "writing the launch arrays of one rendering leaves those of another alone"
+    (let before = snd second in
+     let kept = { LL.grid = Array.copy before.LL.grid; block = Array.copy before.LL.block } in
+     let clobber = Array.map_inplace ~f:(fun d -> d + 1) in
+     clobber (snd first).LL.grid;
+     clobber (snd first).LL.block;
+     Array.length kept.LL.grid > 0
+     && Array.length kept.LL.block > 0
+     && LL.equal_launch_dims (snd second) kept);
+  (* Refused by Stage B, once the pool loops are chosen: every chunk stores the same cell. The floor
+     on a pool launch's work is off, so that the short loop is chosen. *)
+  let on_pool f = Utils.with_stated_config [ ("cc_grid_min_updates", "0") ] f in
+  let race =
+    let k = B.sym () in
+    optimized
+      (B.loop ~upto:3 ~axis:LL.Grid k (B.set g_out [| B.fixed 0 |] (B.get g_src [| B.iter k |])))
+      [ g_out; g_src ]
+  in
+  let raced, race_census =
+    Cs.with_compile_census (fun () -> on_pool (fun () -> check_grid "grid_race" race))
+  in
+  let (), pool_census =
+    Cs.with_compile_census (fun () ->
+        on_pool (fun () ->
+            ignore
+              (Grid_syntax.compile_proc
+                 (Ir.Schedule.or_decline_kernel (check_grid "grid_pool" grid_opt)))))
+  in
+  p "the pool's chunks storing one cell are refused as a race"
+    (match raced with
+    | Error (Ir.Schedule.Hardware_binding_race { tn; _ }) -> Tn.equal tn g_out
+    | Ok _ | Error _ -> false);
+  let pooled =
+    List.filter pool_census.Cs.grid.loops ~f:(fun e ->
+        match e.Cs.site with Cs.Grid_pool _ -> true | Cs.Grid_serial _ -> false)
+  in
+  Verdict.p_empty "a kernel refused after its pool loops are chosen enters no Grid census"
+    ~over:pooled race_census.Cs.grid.loops;
+  p "nor does that refusal say that the pool was available" (not race_census.Cs.grid.pool)

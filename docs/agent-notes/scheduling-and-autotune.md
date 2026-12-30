@@ -1792,7 +1792,9 @@ files.
   met at the compile.
 - `loop_index_extent` (gh-ocannl-3157, gh-ocannl-3204): one value past each end of a loop must fit
   the index type that `large_models` chooses, since a loop whose last index is the type's largest
-  value never ends; and the number of iterations must fit OCaml's `int`. Inside that limit, a
+  value never ends; and the number of iterations must fit OCaml's `int`. The second is asked of the kernel as
+  scheduled too, ahead of the serialization of workgroup staging, which computes with the counts.
+  Inside the limit, a
   vectorized loop whose step would leave the index type renders serially. `cc_pool_chunk_bounds`
   pins the last accepted and the first refused extent of each rendering.
 - `hardware_warp_shuffle` checks the nested-accumulation refusal through both

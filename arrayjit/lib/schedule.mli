@@ -1383,10 +1383,11 @@ val check_entry :
   facts:Device_description.legality_facts ->
   Low_level.sealed_routine ->
   (bool, legality_violation) Result.t
-(** Stage A of finished-kernel validation: judges the pre-collapse scheduled kernel (parallel
-    validation with effective fork-join, pipeline invariants, persisted [Privatize] tile lifetimes,
-    and dynamic accesses of swizzled/pipelined tiles). Returns [Ok serial_workgroup_staging] when
-    every entry check passes. Side-effect free: leaves placements and traced records untouched. *)
+(** Stage A of finished-kernel validation: judges the pre-collapse scheduled kernel (iteration
+    counts that fit [int], which everything after it computes with, parallel validation with
+    effective fork-join, pipeline invariants, persisted [Privatize] tile lifetimes, and dynamic
+    accesses of swizzled/pipelined tiles). Returns [Ok serial_workgroup_staging] when every entry
+    check passes. Side-effect free: leaves placements and traced records untouched. *)
 
 val thread_storage :
   workgroup_shared:Set.M(Tnode).t ->

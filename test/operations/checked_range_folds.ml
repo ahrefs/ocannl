@@ -1136,6 +1136,65 @@ let () =
   let reduce = serialize LL.Workgroup_reduce update in
   claim "overflow refuses serial collective classification" (refused (reduce m));
   claim "short serial collective classification succeeds" (not (refused (reduce 1)));
+  (* The same loops through the kernel's judgment, which prepares the launch by that serialization:
+     a refusal, ahead of the code that would fail on the count, or lose the loop where the count
+     wraps. *)
+  let two = node_factory ~first_id:266_500_000 ~dims:[| 2 |] () "crf_width_lanes" in
+  let staged_opt =
+    optimize
+      ~requests:(stored out @ stored two)
+      ~name:"crf_judged"
+      (seq (set out [| fixed 0 |] (c 1.)) (set two [| fixed 0 |] (c 1.)))
+  in
+  let judge body upto =
+    let lane = sym () in
+    let llc = loop_n ~axis:LL.Workgroup lane 2 (body (set two [| iter lane |] (c 1.)) upto) in
+    let opt = { staged_opt with LL.llc } in
+    ( Width_syntax.check_kernel ~name:"crf_judged" [] (sealed opt),
+      Sched.Validated.check ~facts:(cc_legality_facts ()) opt )
+  in
+  let overflows = function
+    | Error (Sched.Loop_index_extent { index; limit = Trip_count_overflow; _ }) ->
+        Idx.equal_symbol index i
+    | Ok _ | Error _ -> false
+  in
+  let staged =
+    [
+      ( "a backward scan from -1",
+        fun store upto ->
+          scan ~direction:LL.Backward ~from_:(-1) ~upto i ~carried:[]
+            (seq store LL.Workgroup_barrier) );
+      ("a serial loop", fun store upto -> loop ~upto i (seq store LL.Workgroup_barrier));
+      ( "a Workgroup_reduce loop",
+        fun store upto -> loop ~axis:LL.Workgroup_reduce ~upto i (seq store LL.Workgroup_barrier) );
+    ]
+  in
+  p_all "an overflowing loop beside a serialized barrier is refused, not failed on or dropped"
+    ~f:(fun (_, body) ->
+      match judge body m with
+      | kernel, query -> overflows kernel && overflows query
+      | exception Invalid_argument _ -> false)
+    staged;
+  p_all "the same loops are legal when short"
+    ~f:(fun (what, body) ->
+      let kernel, query = judge body 1 in
+      List.iter
+        [ Result.error kernel; Result.error query ]
+        ~f:
+          (Option.iter ~f:(fun v ->
+               Stdio.eprintf "%s: %s (not part of the golden)\n" what
+                 (Sched.legality_violation_message v)));
+      Result.is_ok kernel && Result.is_ok query)
+    staged;
+  let grid upto =
+    let llc =
+      loop ~axis:LL.Grid ~upto i (seq (set out [| iter i |] (tick i)) LL.Workgroup_barrier)
+    in
+    Width_syntax.check_kernel ~name:"crf_grid" [] (sealed (proc llc))
+  in
+  claim "an overflowing Grid loop over a serialized barrier is refused"
+    (match grid m with verdict -> overflows verdict | exception Invalid_argument _ -> false);
+  claim "the short Grid loop is legal" (Result.is_ok (grid 1));
   let facts = cuda_like_legality_facts () in
   let warp upto =
     let llc = loop ~axis:LL.Workgroup_reduce ~upto i write in
