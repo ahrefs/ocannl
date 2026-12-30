@@ -222,12 +222,12 @@ my %pin;   # name -> its pin, or undef where it is not compared
 for my $file (@templates) {
   my ($pins, $why) = read_pins(slurp("$ARGV[0]/$file") // "");
   $pins or do { say_err("the pins of $file are unread, so not compared: $why"); next };
-  push @{$pin{$_->{name}}{$_->{source}}}, $_ for @$pins;
+  push @{$pin{$_->{name}}{$_->{id}}}, $_ for @$pins;
 }
 for my $name (sort keys %pin) {
   my ($p, $other) = map { $_->[0] } values %{$pin{$name}};
   $pin{$name} = !$other && defined $p->{ref} ? $p : undef;
-  say_err("the templates pin $name to " . ($other ? "different sources" : "something else than a commit or a version tag")
+  say_err("the templates pin $name " . ($other ? "differently" : "to something else than a commit or a version tag")
     . ", so the pin is not compared") unless defined $pin{$name};
 }
 exit 0 unless %floor || %pin;
@@ -339,7 +339,10 @@ sub compare_pin {
   my $ref = $p->{commit} ? short($p->{ref}) : $p->{ref};
   my $commit = $b->{commit};
   my $at = defined $commit ? short($commit) : undef;
-  return ("note", "$at, at the pin") if defined $commit && $p->{commit} && index($p->{ref}, $commit) == 0;
+  # An abbreviation was unique when the package was built, not for ever: it stands for the pinned
+  # commit only where no clone is kept to read it in.
+  return ("note", "$at, at the pin") if $p->{commit}
+    && (defined $b->{full} ? $b->{full} eq $p->{ref} : defined $commit && !defined $b->{clone} && index($p->{ref}, $commit) == 0);
   my $want = $p->{commit} ? $p->{ref} : undef;
   if (defined $b->{full}) {
     ($want) = grep { defined } map { commit_of($b->{clone}, $_) } "refs/tags/$p->{ref}", "refs/remotes/opam-ref-$p->{ref}"

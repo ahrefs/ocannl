@@ -6,6 +6,7 @@
 # One member of the harness `tools/test-affected-tests.sh` runs whole; the
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
+# affected-reads: tools/pin-depends.pl --only '^moved pins beside a dune edit$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 probe_fixture
@@ -436,6 +437,49 @@ if harness_leg 'probe library split'; then
       'if (@ix && $kind eq "library" && $membership_only->($r)) {' 'if (0) {' --referenced-only HEAD; then
     if [ "$rc" = 0 ] && grep -qx @p7/t/runtest-p7c "$out"; then report_mutant 0 "$membership_label"
     else report_mutant 1 "$membership_label" "exit $rc; $(cat "$out")"; fi
+  fi
+fi
+
+if harness_leg 'moved pins beside a dune edit'; then
+  # A library's dune edit is ranked by the modules it changes, also when a pin it names moved
+  # with it (gh-ocannl-3208).
+  mkdir -p "$repo/p9/t" && cp "$HERE/pin-depends.pl" "$repo/tools/" || exit 2
+  big9() { printf '(library (name big9) (modules %s) (libraries %s)%s)\n' "$1" "$2" "${3:-}" >"$repo/p9/dune"; }
+  pin9() { printf 'pin-depends: [["unix.dev" "git+https://example.invalid/unix.git#%s"]]\n' "$1" >"$repo/fx.opam.template"; }
+  big9 'big9 moved9' unix
+  for m in big9 moved9 added9; do
+    echo 'let f () = ()' >"$repo/p9/$m.ml"
+    printf 'let () = %s.f ()\n' "$(printf '%s' "${m:0:1}" | tr bma BMA)${m:1}" >"$repo/p9/t/t_$m.ml"
+    : >"$repo/p9/t/t_$m.expected"
+    printf '(test (name t_%s) (modules t_%s) (libraries big9))\n' "$m" "$m" >>"$repo/p9/t/dune"
+  done
+  pin9 0.1
+  git_q add -A && git_q commit -qm pins9 || exit 2
+  pin9 0.2
+  firsts() { # LABEL NAME...: of the tests linking big9, exactly these are first
+    local label=$1
+    shift
+    affected --referenced-only HEAD
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       [ "$(sed -n 's,^@p9/t/runtest-t_,,p' "$out" | tr '\n' ' ')" = "$(printf '%s ' "$@")" ]; then report 0 "$label"
+    else report 1 "$label" "exit $rc; $(tr '\n' ' ' <"$out"); $(tr '\n' '|' <"$err")"; fi
+  }
+  affected --referenced-only HEAD
+  if alias_reader_completed && ! grep -q '^@p9/' "$out" && grep -qx 'affected: link-only: @p9/t/runtest-t_moved9' "$err"; then
+    report 0 'a moved pin alone leaves the tests linking big9 link-only'
+  else report 1 'a moved pin alone leaves the tests linking big9 link-only' "$(tr '\n' '|' <"$err")"; fi
+  big9 'big9' unix
+  firsts 'beside a removed module, its user is first' moved9
+  big9 'big9 moved9' unix ' (private_modules moved9)'
+  firsts 'beside a hidden module too' moved9
+  big9 'big9 moved9' 'unix str'
+  firsts 'beside other libraries, the users of any module' big9 moved9
+  big9 'big9 moved9 added9' unix
+  firsts 'beside an added module, its user' added9
+  pin9_label='negative control: a membership edit is a hit beside the pin'
+  if run_affected_mutant "$pin9_label" '|| exists $mod_hit{$_} } keys %hit) : ();' '} keys %hit) : ();' --referenced-only HEAD; then
+    if [ "$rc" = 0 ] && ! grep -qx @p9/t/runtest-t_added9 "$out"; then report_mutant 0 "$pin9_label"
+    else report_mutant 1 "$pin9_label" "exit $rc; $(cat "$out")"; fi
   fi
 fi
 

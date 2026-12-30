@@ -480,6 +480,13 @@ leg_commit_pin() {
   git -C "$SRC" fetch -q --no-tags "file://$UP" main
   check; says 'also where the clone has both' 1 \
     "$(pin_lag "was built from $(s7 "$FORK"), which does not contain the pinned $(s7 "$MID")")"
+  # A commit made since can begin with the same digits as the installed one.
+  local alike=$(s7 "$OLD")000000000000000000000000000000000
+  installed_at "$OLD"
+  pin_to "$alike"
+  check; says 'a pin that shares the abbreviation of another installed commit is a lag' 1 \
+    "$(pin_lag "was built from $(s7 "$OLD"), which does not contain the pinned $(s7 "$alike")")"
+  pin_to "$MID"
   installed_at "$OLD"
   export GIT_DIR=$UP/.git GIT_OBJECT_DIRECTORY=$TMP/no-objects
   check; says "the caller's GIT_ variables do not choose what git reads" 1 "$behind"
@@ -601,10 +608,14 @@ leg_pin_forms() {
   check; says 'two templates with the same pin: one line' 1 "$behind"
   pin_to "$MID" "$NEW"
   check; says 'with different ones: reported, not compared' 0 \
-    'the templates pin binding to different sources, so the pin is not compared'
+    'the templates pin binding differently, so the pin is not compared'
   pin_to main "$MID"
   check; says 'also where one of them is a form that is not compared' 0 \
-    'the templates pin binding to different sources, so the pin is not compared'
+    'the templates pin binding differently, so the pin is not compared'
+  pin_to "$MID" "$MID"
+  sed 's/^  \["binding[.]dev"/  ["binding.0.2.4"/' "$template" >"$TMP/versioned" && mv "$TMP/versioned" "$template"
+  check; says 'and where they pin one source as two versions' 0 \
+    'the templates pin binding differently, so the pin is not compared'
   pin_to "$MID"
   cp "$template" "$TMP/tree/generated.opam"
   printf 'synopsis: "a # in a string"\ndescription: """\npin-depends: [ "text" ]\n"""\npin-depends: [["binding.dev" # why\n "git+https://example.invalid/b.git#%s"]]\n' "$MID" >"$template"

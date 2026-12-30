@@ -13,9 +13,10 @@
 #
 # API (exported into the caller via `PinDepends->import()`):
 #   read_pins($text)   (undef, WHY) when the field is not read; else ([PIN...]), empty with no
-#                      field. PIN: { name, version, source, ref, commit }: `source` the second string as
-#                      written, which may hold a credential, so for comparing and never for
-#                      printing; `ref` undef, or REF; `commit` true when REF is a commit.
+#                      field. PIN: { name, id, ref, commit }: `id` the version and the second
+#                      string as written, equal for two pins that say the same (it may hold a
+#                      credential, so for comparing and never for printing); `ref` undef, or REF;
+#                      `commit` true when REF is a commit.
 package PinDepends;
 use strict;
 use warnings;
@@ -61,7 +62,7 @@ sub read_pins {
     my ($name, $version) = ($1, $2);
     $i++;
     my ($ref) = $source =~ m{\Agit\+https://[^\s\@?#\\]+#([0-9a-f]{40}|v?[0-9]+(?:\.[0-9]+)+)\z};
-    push @pins, { name => $name, version => $version, source => $source, ref => $ref, commit => ($ref // "") =~ /\A[0-9a-f]{40}\z/ ? 1 : 0 };
+    push @pins, { name => $name, id => "$version $source", ref => $ref, commit => ($ref // "") =~ /\A[0-9a-f]{40}\z/ ? 1 : 0 };
   }
   return (\@pins);
 }

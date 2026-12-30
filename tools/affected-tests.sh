@@ -5734,7 +5734,7 @@ sub moved_pins {   # FILE -> (PACKAGE...)
     my ($pins, $why) = -f $f ? PinDepends::read_pins(slurp($f)) : ([]);
     print STDERR "affected: $p: its pins are unread on one side, so what they moved is not known: $why\n" unless $pins;
     my %by;
-    push @{$by{$_->{name}}}, "$_->{version} $_->{source}" for @{$pins // []};
+    push @{$by{$_->{name}}}, $_->{id} for @{$pins // []};
     push @pins, \%by;
   }
   my ($old, $new) = @sides == 1 ? ({}, @pins) : @pins;
@@ -6846,7 +6846,7 @@ for my $i (keys %pending_eager) {
 }
 my %reached = reach_closure(%hit);
 # Reached by more than a library that names a package whose pin moved.
-my %reached_past_pins = %pin_lib ? reach_closure(map { $_ => 1 } grep { !$pin_lib{$_} || $whole_hit{$_} || $lib_mod_hit{$_} } keys %hit) : ();
+my %reached_past_pins = %pin_lib ? reach_closure(map { $_ => 1 } grep { !$pin_lib{$_} || $whole_hit{$_} || exists $mod_hit{$_} } keys %hit) : ();
 
 # Read a source file's For_testing structure on demand (cached for unchanged siblings).
 my %disk_ft_cache;
