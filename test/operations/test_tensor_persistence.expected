@@ -15,15 +15,15 @@ Loaded 2 tensors after append
 Loaded 0 tensors from empty checkpoint
 Restore on empty set succeeded
 === Test 6: Missing tensor on restore ===
-Caught: restore: tensor n1 not found in checkpoint
+Caught: checkpoint <path>: tensor n1 not found
 === Test 7: Dimension mismatch on restore ===
-Caught: restore: dimension mismatch for tensor n0
+Caught: checkpoint <path>: dimension mismatch for tensor n0
 === Test 8: ID clash on load ===
-Caught: load: tensor with id n0 already exists in registry
+Caught: checkpoint <path>: tensor with id n0 already exists in registry
 === Test 9: ID floor after load ===
 next_id before load=0, after load=6 (should be >= 6)
 === Test 10: Padding mismatch on restore ===
-Caught: restore: padding mismatch for tensor n0
+Caught: checkpoint <path>: padding mismatch for tensor n0
 === Test 11: Payload alignment ===
   alignment=32, data_start mod alignment=0
   id=0 offset=0, offset mod alignment=0
@@ -81,4 +81,11 @@ the file on disk holds what the save wrote: true
 no checkpoint save left a staging file behind: true
 persistence round-trips exact label component lists: true
 persistence keeps ["a_b"] distinct from ["a"; "b"]: true
+=== Test 16: Precision mismatch on restore ===
+Caught: checkpoint <path>: precision mismatch for tensor n0
+=== Test 17: Values outside the settled bounds on restore ===
+the bounds refusal keeps its constructor and starts with the file's name: true
+=== Test 18: Refusals through Checkpoint.restore ===
+Caught: checkpoint <path>: precision mismatch for tensor n0
+Caught: Checkpoint.restore: <path>: the training state differs from the one saved, so the run would not continue as it was (derive it from the same model and routines). Saved only: ocannl:0; given only: ocannl:1
 === All persistence tests completed ===

@@ -4,6 +4,7 @@ module Nd = Ir.Ndarray
 module Ops = Ir.Ops
 module Tensor = Ocannl_tensor.Tensor
 module Persistence = Ocannl.Persistence
+module Checkpoint = Ocannl.Checkpoint
 
 (* Regression test for gh-ocannl-333 / gh-ocannl-373: tensor persistence is context-mediated. There
    is no host array on a tensor node; [save] reads each node's values from its device buffer via the
@@ -30,6 +31,11 @@ let show ctx tn =
   String.concat ~sep:"; "
     (Array.to_list
        (Array.map (Context.get_values ctx tn) ~f:(fun v -> Stdlib.Printf.sprintf "%.1f" v)))
+
+(* A refusal names the file, whose path is the machine's: every occurrence is replaced, so the
+   golden shows where the message names it and how often. *)
+let print_caught ~path msg =
+  Stdio.printf "Caught: %s\n" (String.substr_replace_all msg ~pattern:path ~with_:"<path>")
 
 let () =
   (* === Test 1: Round-trip save/load === *)
@@ -130,7 +136,7 @@ let () =
   (try
      let _ctx = Persistence.restore ~ctx (Set.of_list (module Tn) [ tn2 ]) path in
      Verdict.fail "should have raised"
-   with Failure msg -> Stdio.printf "Caught: %s\n" msg);
+   with Failure msg -> print_caught ~path msg);
   cleanup "missing";
 
   (* === Test 7: Error - dimension mismatch on restore === *)
@@ -151,7 +157,7 @@ let () =
   (try
      let _ctx = Persistence.restore ~ctx (Set.of_list (module Tn) [ tn_wrong ]) path in
      Verdict.fail "should have raised"
-   with Failure msg -> Stdio.printf "Caught: %s\n" msg);
+   with Failure msg -> print_caught ~path msg);
   cleanup "dimfail";
 
   (* === Test 8: Error - ID clash on load === *)
@@ -166,7 +172,7 @@ let () =
   (try
      let _ = Persistence.load ~ctx path in
      Verdict.fail "should have raised"
-   with Failure msg -> Stdio.printf "Caught: %s\n" msg);
+   with Failure msg -> print_caught ~path msg);
   cleanup "clash";
 
   (* === Test 9: ID floor after load === *)
@@ -206,7 +212,7 @@ let () =
   (try
      let _ctx = Persistence.restore ~ctx (Set.of_list (module Tn) [ tn_diff_pad ]) path in
      Verdict.fail "should have raised"
-   with Failure msg -> Stdio.printf "Caught: %s\n" msg);
+   with Failure msg -> print_caught ~path msg);
   cleanup "padmismatch";
 
   (* === Test 11: Aligned payload offsets (gh-ocannl-467) === *)
@@ -565,5 +571,52 @@ let () =
        (Sexp.equal
           (Tn.Label.sexp_of_t (Map.find_exn by_id 100))
           (Tn.Label.sexp_of_t (Map.find_exn by_id 101))));
+
+  (* === Test 16: Error - precision mismatch on restore (gh-ocannl-3202) === *)
+  Stdio.printf "=== Test 16: Precision mismatch on restore ===\n";
+  let one ?(id = 0) prec values =
+    Tensor.unsafe_reinitialize ();
+    make_tn (Context.cpu ()) ~id ~label:[ "q" ] prec [| 2 |] values
+  in
+  let path = tmp_file "precmismatch" in
+  let ctx, tn = one Ops.single [| 1.0; 2.0 |] in
+  Persistence.save ~ctx ~appending:false (Set.singleton (module Tn) tn) path;
+  let ctx, tn = one Ops.double [| 1.0; 2.0 |] in
+  (match Persistence.restore ~ctx (Set.singleton (module Tn) tn) path with
+  | _ -> Verdict.fail "a precision mismatch was accepted"
+  | exception Failure msg -> print_caught ~path msg);
+  cleanup "precmismatch";
+
+  (* === Test 17: Error - integer values the compiled code's bounds exclude === *)
+  Stdio.printf "=== Test 17: Values outside the settled bounds on restore ===\n";
+  let path = tmp_file "bounds" in
+  let ctx, tn = one Ops.int32 [| 1.0; 200.0 |] in
+  Persistence.save ~ctx ~appending:false (Set.singleton (module Tn) tn) path;
+  let ctx, tn = one Ops.int32 [| 1.0; 2.0 |] in
+  (* What compiling a reader of [tn] does. *)
+  Tn.settle_bounds tn;
+  (match Persistence.restore ~ctx (Set.singleton (module Tn) tn) path with
+  | _ -> Verdict.fail "values outside the settled bounds were accepted"
+  | exception Utils.User_error msg ->
+      Stdio.eprintf "Caught: %s\n" msg;
+      Verdict.p "the bounds refusal keeps its constructor and starts with the file's name"
+        (String.is_prefix msg ~prefix:("checkpoint " ^ path ^ ": ")
+        && String.is_substring msg ~substring:"do not fit the settled bounds"));
+  cleanup "bounds";
+
+  (* === Test 18: Checkpoint.restore names the file once in either layer's refusal === *)
+  Stdio.printf "=== Test 18: Refusals through Checkpoint.restore ===\n";
+  let path = tmp_file "progress" in
+  let progress = Checkpoint.{ step = 1; epoch = 0; position = 0; host_rng = None; extra = [] } in
+  let ctx, tn = one Ops.single [| 1.0; 2.0 |] in
+  Checkpoint.save ~ctx ~progress (Set.singleton (module Tn) tn) path;
+  let refused what (ctx, tn) =
+    match Checkpoint.restore ~ctx (Set.singleton (module Tn) tn) path with
+    | _ -> Verdict.fail (what ^ " was accepted")
+    | exception Failure msg -> print_caught ~path msg
+  in
+  refused "a precision mismatch" (one Ops.double [| 1.0; 2.0 |]);
+  refused "another state set" (one ~id:1 Ops.single [| 1.0; 2.0 |]);
+  cleanup "progress";
 
   Stdio.printf "=== All persistence tests completed ===\n"

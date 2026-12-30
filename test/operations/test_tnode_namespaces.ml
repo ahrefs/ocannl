@@ -83,7 +83,9 @@ let () =
   (try
      let _ = Persistence.load ~ctx ~prefix_namespace:"left" path in
      Verdict.fail "should have raised"
-   with Failure msg -> Stdio.printf "Caught: %s\n" msg);
+   with Failure msg ->
+     (* The message names the file, whose path is the machine's. *)
+     Stdio.printf "Caught: %s\n" (String.substr_replace_all msg ~pattern:path ~with_:"<path>"));
   (* Invalid prefixes are rejected up front. *)
   (try
      let _ = Persistence.load ~ctx ~prefix_namespace:"not ok" path in

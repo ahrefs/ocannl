@@ -12,7 +12,10 @@
     Every function reading a checkpoint ({!load}, {!restore}, {!metadata} and an appending {!save})
     refuses a damaged header -- a length the file cannot hold, text that does not parse or is no
     checkpoint header, invalid fields -- with a [Failure] whose message starts with
-    [checkpoint <path>:]. *)
+    [checkpoint <path>:]. {!load} and {!restore} name the file the same way when they refuse a
+    readable one: their own refusals (listed with each) are [Failure]s, and a [Failure],
+    [Invalid_argument] or {!Utils.User_error} raised while a payload is read or uploaded keeps its
+    constructor, its message prefixed. *)
 
 val max_header_bytes : int
 (** The largest padded header length the 4-byte signed length prefix can encode ([2^31 - 1] on
@@ -150,4 +153,4 @@ val restore :
 
     Raises if:
     - A tensor in [t_set] is missing from the file
-    - Precision or dimensions don't match between live tensor and file *)
+    - Precision, dimensions or padding don't match between live tensor and file *)
