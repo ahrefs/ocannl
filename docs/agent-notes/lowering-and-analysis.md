@@ -847,9 +847,10 @@ files.
   address coverage from component extents, sharing the arithmetic-progression image proof with
   access coverage. Repeated symbols remain correlated; complete concat components are cumulative
   coordinates. A bounded segment-choice proof also requires a viable RHS for every target block,
-  among the operands `Affine.block_selector` gives lowering, so a yes means the block is stored or
-  the assignment refused; a target of no operands is never covered (a hand-built `Block` of none
-  lost its initialization, gh-ocannl-3193);
+  the operand at the segment's position when there is one per segment: a subset of those lowering
+  lets take part, so a yes is sound, and permuted operands keep the initialization an operand
+  sharing the target's storage reads. A target of no operands is never covered: a hand-built
+  `Block` of none lost its initialization (gh-ocannl-3193);
   `Rev_sides` target queries carry the actual read map and retain inactive iterator identities.
   A selector target must select only its own segment before coverage can elide initialization;
   deleting other segments would misclassify unavailable source iterators as static. A width-1

@@ -397,9 +397,10 @@ let () =
   p_all2 (name ^ ": executed selected values") actual [| 0.; 0.; 31.; 42. |] ~f:Float.equal;
   p_all2 (name ^ ": explicit initialization agrees") actual reference ~f:Float.equal
 
-(* gh-ocannl-3193: the proof counts the operands lowering finds in each block. The assignments are
-   hand-built: the front end refuses permuted operands and a specification of none. *)
-let block_assignment ~op ~dst ~rhses projection =
+(* gh-ocannl-3193: an operand the proof counts for a block is one lowering finds there. The
+   assignments are hand-built: the front end refuses permuted operands and a specification of
+   none. *)
+let block_assignment ?(initialize_neutral = true) ~op ~dst ~rhses projection =
   let rhs =
     match (op, rhses) with
     | `Mul, [| rhs1; rhs2 |] -> A.Binop { op = Ir.Ops.Mul; rhs1; rhs2 }
@@ -409,7 +410,7 @@ let block_assignment ~op ~dst ~rhses projection =
   A.Leaf
     (A.Accum_op
        {
-         initialize_neutral = true;
+         initialize_neutral;
          accum = Ir.Ops.Add;
          lhs = dst;
          rhs;
@@ -424,59 +425,82 @@ let initializes dst llc =
     | _ -> ());
   !zeros
 
-(* Every cell of the target holds 7 before the assignment. *)
-let execute_blocks name projection ~srcs ~expected ~elide =
-  let dst = node projection.Idx.lhs_dims (name ^ "_dst") in
-  let srcs =
-    Array.mapi srcs ~f:(fun i values ->
-        (node projection.Idx.rhs_dims.(i) (name ^ "_src" ^ Int.to_string i), values))
+type operand = Values of float array | Target
+
+(* Every cell of the target holds 7 before the assignment. The reference zeroes it explicitly and
+   accumulates. *)
+let execute_blocks name projection ~operands ~expected ~elide =
+  let dims = projection.Idx.lhs_dims in
+  let run explicit_init =
+    let dst = node dims (name ^ "_dst") in
+    let srcs =
+      Array.mapi operands ~f:(fun i -> function
+        | Target -> (dst, None)
+        | Values values ->
+            (node projection.Idx.rhs_dims.(i) (name ^ "_src" ^ Int.to_string i), Some values))
+    in
+    let blocks =
+      block_assignment ~initialize_neutral:(not explicit_init) ~op:`Block ~dst
+        ~rhses:(Array.map srcs ~f:(fun (tn, _) -> A.Node tn))
+        projection
+    in
+    if not explicit_init then
+      p
+        (name ^ ": initialization decision")
+        (Bool.equal (not (initializes dst (A.to_low_level blocks))) elide);
+    let fill c = A.Leaf (A.Fetch { array = dst; fetch_op = Constant c; dims = lazy dims }) in
+    let asgns = A.Seq (fill 7., if explicit_init then A.Seq (fill 0., blocks) else blocks) in
+    let ctx = Context.auto () in
+    Stdio.eprintf "%s: backend=%s\n%!" name (Context.backend_name ctx);
+    let inputs =
+      Array.to_list srcs
+      |> List.filter_map ~f:(fun (tn, values) -> Option.map values ~f:(fun values -> (tn, values)))
+    in
+    let ctx =
+      List.fold inputs ~init:ctx ~f:(fun ctx (tn, values) -> Context.set_values ctx tn values)
+    in
+    let comp = A.comp ~embedded:(Set.singleton (module Tn) dst) asgns in
+    let ctx, routine =
+      Context.compile
+        ~requests:
+          ((dst, Tn.Materialize) :: (dst, Tn.Observe)
+          :: List.map inputs ~f:(fun (tn, _) -> (tn, Tn.Materialize)))
+        ~name:(name ^ if explicit_init then "_reference" else "_candidate")
+        ctx comp Idx.Empty
+    in
+    Context.get_values (Context.run ctx routine) dst
   in
-  let asgns =
-    block_assignment ~op:`Block ~dst
-      ~rhses:(Array.map srcs ~f:(fun (tn, _) -> A.Node tn))
-      projection
-  in
-  p
-    (name ^ ": initialization decision")
-    (Bool.equal (not (initializes dst (A.to_low_level asgns))) elide);
-  let ctx = Context.auto () in
-  Stdio.eprintf "%s: backend=%s\n%!" name (Context.backend_name ctx);
-  let ctx =
-    Array.fold srcs ~init:ctx ~f:(fun ctx (tn, values) -> Context.set_values ctx tn values)
-  in
-  let sentinel =
-    A.Leaf (A.Fetch { array = dst; fetch_op = Constant 7.; dims = lazy projection.Idx.lhs_dims })
-  in
-  let comp = A.comp ~embedded:(Set.singleton (module Tn) dst) (A.Seq (sentinel, asgns)) in
-  let ctx, routine =
-    Context.compile
-      ~requests:
-        ((dst, Tn.Materialize) :: (dst, Tn.Observe)
-        :: List.map (Array.to_list srcs) ~f:(fun (tn, _) -> (tn, Tn.Materialize)))
-      ~name ctx comp Idx.Empty
-  in
-  let ctx = Context.run ctx routine in
-  p_all2 (name ^ ": executed values") (Context.get_values ctx dst) expected ~f:Float.equal
+  let actual = run false and reference = run true in
+  p_all2 (name ^ ": executed values") actual expected ~f:Float.equal;
+  p_all2 (name ^ ": explicit initialization agrees") actual reference ~f:Float.equal
 
 let () =
   let a = sym () and b = sym () and c = sym () and d = sym () and e = sym () and i = sym () in
-  let operands rhs_dims project_rhs projection = { projection with Idx.rhs_dims; project_rhs } in
+  let reading rhs_dims project_rhs projection = { projection with Idx.rhs_dims; project_rhs } in
   execute_blocks "no_operand_concat"
-    (operands [||] [||] (proj [| [ (2, a); (2, b) ] |] [| 4 |] [| Idx.Concat [ a; b ] |]))
-    ~srcs:[||] ~expected:[| 0.; 0.; 0.; 0. |] ~elide:false;
+    (reading [||] [||] (proj [| [ (2, a); (2, b) ] |] [| 4 |] [| Idx.Concat [ a; b ] |]))
+    ~operands:[||] ~expected:[| 0.; 0.; 0.; 0. |] ~elide:false;
   execute_blocks "no_operand_plain"
-    (operands [||] [||] (proj [| [ (3, i) ] |] [| 3 |] [| Idx.Iterator i |]))
-    ~srcs:[||] ~expected:[| 0.; 0.; 0. |] ~elide:false;
+    (reading [||] [||] (proj [| [ (3, i) ] |] [| 3 |] [| Idx.Iterator i |]))
+    ~operands:[||] ~expected:[| 0.; 0.; 0. |] ~elide:false;
+  let permuted rhs_dims =
+    reading rhs_dims
+      [| [| Idx.Iterator b |]; [| Idx.Iterator a |] |]
+      (proj [| [ (2, a); (3, b) ] |] [| 5 |] [| Idx.Concat [ a; b ] |])
+  in
   execute_blocks "permuted_operands"
-    (operands [| [| 3 |]; [| 2 |] |]
-       [| [| Idx.Iterator b |]; [| Idx.Iterator a |] |]
-       (proj [| [ (2, a); (3, b) ] |] [| 5 |] [| Idx.Concat [ a; b ] |]))
-    ~srcs:[| [| 11.; 12.; 13. |]; [| 21.; 22. |] |]
-    ~expected:[| 21.; 22.; 11.; 12.; 13. |] ~elide:true;
-  (* [a^b, c^d; e, c; e, d => a^b^e]: covered with no operand at its segment's position, but
-     reduced, so the initialization stays. *)
+    (permuted [| [| 3 |]; [| 2 |] |])
+    ~operands:[| Values [| 11.; 12.; 13. |]; Values [| 21.; 22. |] |]
+    ~expected:[| 21.; 22.; 11.; 12.; 13. |] ~elide:false;
+  (* The second operand reads the target's own first cells, which hold the initialization. *)
+  execute_blocks "permuted_target_operand"
+    (permuted [| [| 3 |]; [| 5 |] |])
+    ~operands:[| Values [| 11.; 12.; 13. |]; Target |]
+    ~expected:[| 0.; 0.; 11.; 12.; 13. |] ~elide:false;
+  (* [a^b, c^d; e, c; e, d => a^b^e]: every cell is stored, not all by the operand at the segment's
+     position, and reduced. *)
   execute_blocks "reduced_blocks"
-    (operands
+    (reading
        [| [| 3; 3 |]; [| 2; 1 |]; [| 2; 2 |] |]
        [|
          [| Idx.Concat [ a; b ]; Idx.Concat [ c; d ] |];
@@ -487,8 +511,12 @@ let () =
           [| [ (1, a); (2, b); (2, e) ]; [ (1, c); (2, d) ] |]
           [| 5 |]
           [| Idx.Concat [ a; b; e ] |]))
-    ~srcs:
-      [| [| 1.; 2.; 3.; 4.; 5.; 6.; 7.; 8.; 9. |]; [| 10.; 20. |]; [| 100.; 200.; 300.; 400. |] |]
+    ~operands:
+      [|
+        Values [| 1.; 2.; 3.; 4.; 5.; 6.; 7.; 8.; 9. |];
+        Values [| 10.; 20. |];
+        Values [| 100.; 200.; 300.; 400. |];
+      |]
     ~expected:[| 6.; 15.; 24.; 310.; 720. |] ~elide:false
 
 (* The cells the lowered accumulation stores, enumerated over its loops; an initialization is a
@@ -496,12 +524,9 @@ let () =
 let stored_cells ~dims ~dst llc =
   let stored = Array.create ~len:(Array.fold dims ~init:1 ~f:( * )) false in
   let store idcs env =
-    let coordinate = function
-      | Idx.Fixed_idx k -> k
-      | Idx.Iterator s -> Map.find_exn env s
-      | Idx.Affine { symbols; offset } ->
-          List.fold symbols ~init:offset ~f:(fun n (k, s) -> n + (k * Map.find_exn env s))
-      | Idx.Sub_axis | Idx.Concat _ -> failwith "stored_cells: unexpected index"
+    let env = Map.to_alist env |> List.map ~f:(fun (s, v) -> (s, Int64.of_int v)) in
+    let coordinate idx =
+      Option.value_exn (LL.eval_axis_index ~prec:Ir.Ops.int64 ~env idx) |> Int64.to_int_exn
     in
     let cell = Array.fold2_exn dims idcs ~init:0 ~f:(fun n d idx -> (n * d) + coordinate idx) in
     stored.(cell) <- true
@@ -524,7 +549,7 @@ let stored_cells ~dims ~dst llc =
           ~f:(store (Idx.Index_vec.to_array access.a_map))));
   stored
 
-type verdict = { surjective : bool; elided : bool; complete : bool; permuted : bool; arity : int }
+type verdict = { surjective : bool; elided : bool; complete : bool; arity : int }
 
 let () =
   let a = sym () and b = sym () and e = sym () and c = sym () and d = sym () in
@@ -561,14 +586,6 @@ let () =
             surjective = Aff.is_surjective projection;
             elided = not (initializes dst llc);
             complete = Array.for_all (stored_cells ~dims:projection.lhs_dims ~dst llc) ~f:Fn.id;
-            permuted =
-              (match project_lhs.(0) with
-              | Idx.Concat segments ->
-                  Array.existsi project_rhs ~f:(fun i idcs ->
-                      match (idcs.(0), List.nth segments i) with
-                      | Idx.Iterator s, Some segment -> not (Idx.equal_symbol s segment)
-                      | _ -> false)
-              | _ -> false);
             arity = Array.length project_rhs;
           }
   in
@@ -615,8 +632,8 @@ let () =
       (not v.surjective) || v.complete);
   p_all "every target left uninitialized has every cell stored" lowered ~f:(fun v ->
       (not v.elided) || v.complete);
-  p_exists "some targets of permuted operands are left uninitialized" lowered ~f:(fun v ->
-      v.elided && v.permuted);
+  p_exists "some targets of several operands are left uninitialized" lowered ~f:(fun v ->
+      v.elided && v.arity > 1);
   p_exists "some targets with a cell no block stores are initialized" lowered ~f:(fun v ->
       v.arity > 0 && not v.complete);
   p_exists "some of the lowered assignments have no operands" lowered ~f:(fun v -> v.arity = 0)

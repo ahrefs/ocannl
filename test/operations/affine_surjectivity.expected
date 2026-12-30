@@ -60,14 +60,21 @@ coverage_dependent_reverse_selector: executed selected values: true
 coverage_dependent_reverse_selector: explicit initialization agrees: true
 no_operand_concat: initialization decision: true
 no_operand_concat: executed values: true
+no_operand_concat: explicit initialization agrees: true
 no_operand_plain: initialization decision: true
 no_operand_plain: executed values: true
+no_operand_plain: explicit initialization agrees: true
 permuted_operands: initialization decision: true
 permuted_operands: executed values: true
+permuted_operands: explicit initialization agrees: true
+permuted_target_operand: initialization decision: true
+permuted_target_operand: executed values: true
+permuted_target_operand: explicit initialization agrees: true
 reduced_blocks: initialization decision: true
 reduced_blocks: executed values: true
+reduced_blocks: explicit initialization agrees: true
 every target proved covered has every cell stored: true
 every target left uninitialized has every cell stored: true
-some targets of permuted operands are left uninitialized: true
+some targets of several operands are left uninitialized: true
 some targets with a cell no block stores are initialized: true
 some of the lowered assignments have no operands: true

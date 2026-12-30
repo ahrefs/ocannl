@@ -392,16 +392,19 @@ val segment_width : Indexing.projections -> Indexing.symbol -> int option
 val block_selector : arity:int -> Indexing.projections -> Indexing.symbol array option
 (** The segment each operand supplies of a single LHS concatenation, when there is one segment per
     operand and every operand agrees with its position; [None] when all operands take part. Lowering
-    and {!is_surjective} both choose a block's operands by it. *)
+    chooses a block's operands by it. *)
 
 val is_surjective : Indexing.projections -> bool
 (** Proves exact dense coverage of the row-major LHS buffer from the product-component extents.
     Handles signed affine sums, shared symbols, [Sub_axis] strides and independent complete
     concatenations. Returns [false] for holes, unknown/runtime extents, unsupported
     concat-coordinate mixtures or arithmetic outside the proof's safe integer range. Every target
-    block must have a viable producer among the operands {!block_selector} lets take part
-    (segment-choice proof capped at 1024 combinations), so [true] means that lowering stores every
-    cell or refuses the assignment. A nonempty target of no operands is never covered. *)
+    block must have a viable producer (segment-choice proof capped at 1024 combinations), so a
+    nonempty target of no operands is never covered. [true] means that lowering stores every cell or
+    refuses the assignment: where the LHS has one concatenation of a segment per operand, only the
+    operand at the segment's position counts as a producer, and lowering, which may let others take
+    part ({!block_selector}), always lets that one. So permuted operands that fill every segment are
+    declined, and keep an initialization that an operand sharing the target's storage reads. *)
 
 val is_injective : Indexing.projections -> bool
 
