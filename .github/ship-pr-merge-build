@@ -43,14 +43,16 @@
 #
 # Bound. `timeout` covers the command's slowest honest run: the format and compile tiers, the
 # widest list the tests tier can be handed, and the WHOLE harness set, which every fail-closed
-# fallback of tools/merge-build-check.sh runs, its members four at once (gh-ocannl-2002).
+# fallback of tools/merge-build-check.sh runs, its members eight at once (four when measured
+# here: gh-ocannl-2002, gh-ocannl-3194).
 # Measured on 2026-11-13, each tier from a fresh clone, on mac-studio (load 5 to 8) and on
 # minix-amd-linux (idle): format 4 s and 3 s; compile 136 s and 137 s; the tests tier on the 411
 # aliases of `arrayjit/lib/low_level.ml`'s first tier, the widest list `affected` still calls
 # narrow, 661 s and 731 s; the whole harness set, 35 members, 499 s (at load 5 to 11) and 347 s.
 # Unbounded, that is 1300 s and 1218 s, so the tests tier is capped: it builds at most 200 aliases (TESTS_MAX in the script),
 # about 320 s and 360 s at the measured 1.6 s and 1.8 s an alias, and a longer list is owed to
-# the PR's own recorded run. With the two asks of `affected` a cross-cutting change costs (about
+# the PR's own recorded run. So is a list whose members cost over 3000 CPU seconds by CI's record
+# (TESTS_CPU_MAX): 172 aliases, a few of them minutes long, overran the bound (gh-ocannl-3194). With the two asks of `affected` a cross-cutting change costs (about
 # 50 s each in that sample), those tier totals are about 1060 s and 950 s BEFORE the owed-record
 # reads. Current prepush names its omitted train- aliases even before a wide-tier refusal;
 # matching names replace the third affected ask with `dune show aliases DIR`. On 2026-11-16,

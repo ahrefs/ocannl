@@ -3313,12 +3313,14 @@ pp_src=${SRC%/*}/prepush-rewrite.sh
   harness_abandon "prepush-rewrite.sh is not staged beside $SRC; cannot cut leg 98 mutants"
   return
 }
-if [ -n "$subject_rev" ]; then
-  harness_git -C "$HERE" cat-file blob "${subject_commit}:tools/merge-build-check.sh" \
-    >"$repeat_root/tools/merge-build-check.sh" || { harness_abandon "cannot stage the revision's merge build"; return; }
-else
-  cp "$HERE/merge-build-check.sh" "$repeat_root/tools/" || { harness_abandon "cannot stage the merge build"; return; }
-fi
+for pp_tool in merge-build-check.sh ci-shard.sh credential-env.sh; do
+  if [ -n "$subject_rev" ]; then
+    harness_git -C "$HERE" cat-file blob "${subject_commit}:tools/$pp_tool" \
+      >"$repeat_root/tools/$pp_tool" || { harness_abandon "cannot stage the revision's $pp_tool"; return; }
+  else
+    cp "$HERE/$pp_tool" "$repeat_root/tools/" || { harness_abandon "cannot stage $pp_tool"; return; }
+  fi
+done
 pp_label="prepush: affected's list without slow-/train- reaches dune as run's; --list prints it"
 pp_refuse_label="prepush: usage errors, an incomplete verdict and an unknown line run nothing"
 pp_train_cmd='build @runtest @train -j 4'
@@ -3688,16 +3690,20 @@ pp_limit_source_checks() {
   local reason
   awk 'BEGIN {for (i = 1; i <= 8; i++) print "@a/runtest-limit-" i}' >"$pp_out"
   mv "$fixture" "$TMP/pp-merge-build.sh" || { harness_abandon "cannot move the fixture's merge build"; return; }
-  for scenario in missing alternate ambiguous; do
+  for scenario in missing alternate costly ambiguous; do
     reason=$unread
     case $scenario in
       missing) label="prepush refuses launch when the merge build's limit is unavailable" ;;
       alternate)
         # Eight aliases fit today's shipping limit. Only reading this fixture's
         # assignment can make the launcher refuse on the smaller limit.
-        printf '%s\n' 'TESTS_MAX=7' >"$fixture"
+        printf '%s\n' 'TESTS_MAX=7' 'TESTS_CPU_MAX=9' >"$fixture"
         label="prepush reads the alternate limit from the merge builder"
         reason="8 kept aliases exceed the merge build's limit of 7" ;;
+      costly)
+        printf '%s\n' 'TESTS_MAX=8' 'TESTS_CPU_MAX=7' >"$fixture"
+        label="prepush holds the list's recorded cost to the merge builder's limit"
+        reason="8 kept aliases cost 8 recorded CPU seconds, over the merge build's limit of 7" ;;
       ambiguous)
         printf '%s\n' 'TESTS_MAX=8' >>"$fixture"
         label="prepush refuses launch when the merge build's limit is ambiguous" ;;

@@ -168,7 +168,7 @@
 # UNMAPPED); `--list` then still prints what it found and exits 3. A list with
 # no `runtest-` alias runs nothing and exits 0. `--targets-file` is refused
 # (the list is affected's): name any further alias after `build`.
-# A launch whose kept list exceeds TESTS_MAX in tools/merge-build-check.sh
+# A launch whose kept list exceeds TESTS_MAX or TESTS_CPU_MAX in tools/merge-build-check.sh
 # exits 2 before the batch and gives the command for a recordable full suite.
 # This also applies to --start and --referenced-only. An unreadable limit
 # refuses launch. --list gives the same list and status regardless of the limit.

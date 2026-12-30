@@ -788,7 +788,7 @@ if harness_leg 'the tests tier builds the list prepush prints for the head side 
   FAKE_LIST=$TMP/list R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 @a/runtest-x @@runtest-root
-shell --jobs 4" ] && [ "$(tiers | sed -n 2p)" = "$want_ask" ] && has 'merge-build-check: tests tier passed'; then
+shell --jobs 8" ] && [ "$(tiers | sed -n 2p)" = "$want_ask" ] && has 'merge-build-check: tests tier passed'; then
     report 0 'the list is asked of the two revisions and built -j 4, after the compile tier and before the harness tier'
   else report 1 'the list is asked of the two revisions and built -j 4, after the compile tier and before the harness tier' \
     "exit $rc; record: $(cat "$TMP/record"); tiers: $(tiers) (want $want_ask); $(cat "$TMP/out")"; fi
@@ -799,7 +799,7 @@ shell --jobs 4" ] && [ "$(tiers | sed -n 2p)" = "$want_ask" ] && has 'merge-buil
   else report 1 'neither the list nor the ask'"'"'s counts are printed' "$(cat "$TMP/out")"; fi
   R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
-shell --jobs 4" ] && has 'tests tier: the change reaches no per-test alias' && has 'merge-build-check: tests tier passed'; then
+shell --jobs 8" ] && has 'tests tier: the change reaches no per-test alias' && has 'merge-build-check: tests tier passed'; then
     report 0 'a change reaching no per-test alias builds nothing and passes the tier'
   else report 1 'a change reaching no per-test alias builds nothing and passes the tier' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
   FAKE_LIST=$TMP/list FAKE_TESTS_RC=5 R=$BOTH_SCRIPT run "$TMP/dunebin"
@@ -855,6 +855,35 @@ build --root . -j 4 @a/runtest-x" ] && has 'tests tier: OWED -- the list is INCO
     esac && report 0 "a list of $n aliases: $([ "$n" = 200 ] && echo built || echo 'owed, nothing built')" ||
       report 1 "a list of $n aliases: $([ "$n" = 200 ] && echo built || echo 'owed, nothing built')" "exit $rc; built $built; $(grep 'tests tier' "$TMP/out")"
   done
+  # Two aliases, held to their recorded cost: 3000 CPU seconds build, 3001 do not.
+  printf '%s\n' @test/operations/runtest-fixture_costly @a/runtest-x >"$TMP/costly-list"
+  R=$APART weigh_fixture 2999
+  FAKE_LIST=$TMP/costly-list R=$APART run "$TMP/dunebin"
+  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-fixture_costly @a/runtest-x" ] && ! has 'OWED'; then
+    report 0 'a list of 3000 recorded CPU seconds: built'
+  else report 1 'a list of 3000 recorded CPU seconds: built' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  R=$APART weigh_fixture 3000
+  FAKE_LIST=$TMP/costly-list R=$APART run "$TMP/dunebin"
+  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
+     has 'tests tier: OWED -- the list is costlier than the 3000 recorded CPU seconds this build runs, so the whole list did not run here'; then
+    report 0 'a list of 3001 recorded CPU seconds: owed, nothing built'
+  else report 1 'a list of 3001 recorded CPU seconds: owed, nothing built' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  FAKE_LIST=$TMP/costly-list R=$APART run "$TMP/dunebin" --plan-merge
+  if has 'tests plan: narrow, over the merge build limit of 3000 recorded CPU seconds'; then
+    report 0 'the plan names the cost limit a narrow list is over'
+  else report 1 'the plan names the cost limit a narrow list is over' "exit $rc; $(cat "$TMP/out")"; fi
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/costly-list R=$APART run "$TMP/dunebin"
+  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
+     has 'tests tier: OWED -- the change is CROSS-CUTTING and its first tier is costlier than the 3000 recorded CPU seconds this build runs'; then
+    report 0 'a cross-cutting change whose first tier costs too much builds nothing and says so'
+  else report 1 'a cross-cutting change whose first tier costs too much builds nothing and says so' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  printf 'exit 3\n' >"$APART/tools/ci-shard.sh"
+  FAKE_LIST=$TMP/costly-list R=$APART run "$TMP/dunebin"
+  if [ "$rc" = 1 ] && has 'tools/ci-shard.sh did not read the recorded cost of the tests-tier list'; then
+    report 0 'a list whose cost is not read fails the tier'
+  else report 1 'a list whose cost is not read fails the tier' "exit $rc; $(cat "$TMP/out")"; fi
+  R=$APART unweigh_fixture
   FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/long-list R=$APART run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
      has 'tests tier: OWED -- the change is CROSS-CUTTING and its first tier is longer than the 200 aliases this build runs, so the whole list did not run here'; then

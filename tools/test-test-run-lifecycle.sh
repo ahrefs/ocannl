@@ -1420,7 +1420,8 @@ EOF
 
   # A query that begins once prepush has its list: refused, not waited for.
   wait_query_clear
-  echo TESTS_MAX=9 >"$life_root/tools/merge-build-check.sh"
+  printf '%s\n' TESTS_MAX=9 TESTS_CPU_MAX=9 >"$life_root/tools/merge-build-check.sh"
+  echo 'echo 1' >"$life_root/tools/ci-shard.sh"
   wait_refused "$life_prefix.query-release" prepush --since base
   query=$(cat "$life_prefix.query-ready" 2>/dev/null)
   if [ "$life_rc" = 2 ] && grep -qF "affected query (pid $query) holds this worktree's lock" "$TMP/lifecycle.err" &&
@@ -1542,7 +1543,8 @@ leg_131() {
   touch "$life_prefix.query-release" "$life_prefix.publish-release" "$life_prefix.read-release" "$life_prefix.release"
   [ -z "$waiter" ] || harness_wait_child "$waiter" life_dead 'query wait: the abandoned launch returns' 300
   [ -z "$query_pid" ] || wait "$query_pid"
-  rm -f "$life_root/tools/affected-tests.sh" "$life_root/tools/merge-build-check.sh"
+  rm -f "$life_root/tools/affected-tests.sh" "$life_root/tools/merge-build-check.sh" \
+    "$life_root/tools/ci-shard.sh"
   rm -rf "$life_root/.git"
   cp "$SRC" "$life_root/tools/test-run.sh"
 }

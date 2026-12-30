@@ -60,8 +60,15 @@
 #   tools/ci-shard.sh weigh [--wall] TRACE # per-unit CPU (wall-clock) seconds from a dune trace
 #   tools/ci-shard.sh merge-weights [--wall] [LOG...]
 #                                          # a WEIGHTS (WALL_WEIGHTS) block from CI runs' logs, one per run
+#   tools/ci-shard.sh cost LIST            # recorded CPU seconds of LIST's per-test aliases, summed
 #   tools/ci-shard.sh check-gap JOBS_JSON # report a scheduled main build gap over 3 minutes
 # SUITE is `main` (the default) or `train`.
+#
+# `cost LIST` reads a file of dune alias operands, one per line, and prints the sum of their
+# WEIGHTS rounded up: what the merge build and `prepush` hold a list of tests to (gh-ocannl-3194).
+# An alias weighs its table entry only as `@SPLIT_DIR/runtest-UNIT`; any other line, `@rest`'s
+# members included, weighs DEFAULT_WEIGHT. It runs no dune and does not check that a line names
+# an alias.
 #
 # `check-gap JOBS_JSON` reads a slurped GitHub Actions jobs response for one
 # run attempt. Its allowlist is the ubuntu 5.5.x main jobs named K/N and their
@@ -162,11 +169,12 @@ DEFAULT_WEIGHT=1
 # sweep_remote and sweep_harness to the shard with the dominant driver cost.
 # Apportion that 494s across those two aliases in their previous 104:78
 # CPU ratio. Leave the other unresolved program names at the default.
+# autotune_final_identity read 374 there. Its largest kernel has since shrunk (gh-ocannl-3194):
+# 75 is that reading scaled by the test's CPU on rog-nv-linux, 104 s before and 20 s after.
 WEIGHTS='
 virtual_inliner_oracle 660
 cc_compile_interrupt 529
 @rest 486
-autotune_final_identity 374
 slot_kind_live 350
 autotune_composite_playoff 300
 autotune_pin_dir 294
@@ -203,6 +211,7 @@ capture_pass_side_effects 80
 coalesce_numerics 80
 autotune_beam_finals 77
 online_softmax_fast_math 76
+autotune_final_identity 75
 fold_llc_types 74
 scheme_payoff 74
 autotune_device_memory 73
@@ -675,7 +684,6 @@ autotune_staffed_singles 312
 autotune_pin_dir 300
 sweep_remote 269
 op_table_compile 242
-autotune_final_identity 200
 env_var_deps 192
 padded_conv_cache 192
 schedule_coalesce 181
@@ -700,6 +708,7 @@ stored_template_elision 96
 integer_scope_collapse 94
 autotune_device_memory 90
 autotune_fission_sketch_scripted 90
+autotune_final_identity 90
 gebp_padded_parity 84
 capture_pass_side_effects 82
 coalesce_numerics 81
@@ -955,6 +964,22 @@ case ${1-} in
       [ $# -eq 2 ] && [ -f "$2" ] || die "usage: tools/ci-shard.sh weigh [--wall] TRACE"
       weigh "$2"
     fi
+    ;;
+  cost)
+    [ $# -eq 2 ] && [ -f "$2" ] || die "usage: tools/ci-shard.sh cost LIST"
+    # ENVIRON, not -v: BWK awk refuses a newline in a -v value.
+    table=$WEIGHTS awk -v prefix="@$SPLIT_DIR/runtest-" -v light="$DEFAULT_WEIGHT" '
+      BEGIN {
+        n = split(ENVIRON["table"], rows, "\n")
+        for (i = 1; i <= n; i++) if (split(rows[i], f, " ") == 2) weight[f[1]] = f[2]
+      }
+      NF == 0 { next }
+      {
+        unit = index($0, prefix) == 1 ? substr($0, length(prefix) + 1) : ""
+        sum += (unit in weight) ? weight[unit] : light
+      }
+      END { printf "%d\n", sum == int(sum) ? sum : int(sum) + 1 }
+    ' <"$2"
     ;;
   check-gap)
     [ $# -eq 2 ] && [ -f "$2" ] || die "usage: tools/ci-shard.sh check-gap JOBS_JSON"
