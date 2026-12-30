@@ -33,6 +33,8 @@ harness_scratch test-harnesses
 # No run reaches this host's fleet: the subject's slot (gh-ocannl-1576) is
 # driven by the fake fleet-worker.sh below, in the slot legs alone.
 export OCANNL_TOOL_FLEET_WORKER=none
+# A caller's would silence the lines the legs read; a leg that means it sets it.
+unset OCANNL_TOOL_HARNESS_TIMINGS_FILE
 
 fixture="$TMP/repository with spaces"
 mkdir -p "$fixture"
