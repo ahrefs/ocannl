@@ -60,8 +60,8 @@ for path_entry in $PATH; do
   remote_path=${remote_path}${remote_path:+:}$path_entry
 done
 IFS=$saved_ifs
-# A leg whose script comes on standard input (gh-ocannl-3176): its size is on record, and in one case
-# only its beginning arrives.
+# A leg whose script comes on standard input (gh-ocannl-3176): its size is on record, and only its
+# beginning arrives in the script-cut case, or for the completion pass alone in script-cut-completion.
 leg=argument
 case $1 in
   *'=$(cat)'*)
@@ -69,7 +69,12 @@ case $1 in
     script=$fixture_home/leg-script
     cat >"$script"
     wc -c <"$script" >>"$SWEEP_TEST_REMOTE_ROOT/script-sizes"
-    if [ "$SWEEP_TEST_REMOTE_CASE" = script-cut ]; then
+    cut_leg=
+    case $SWEEP_TEST_REMOTE_CASE in
+      script-cut) cut_leg=1 ;;
+      script-cut-completion) ! grep -qF '=== suite completion ===' "$script" || cut_leg=1 ;;
+    esac
+    if [ -n "$cut_leg" ]; then
       dd if="$script" of="$script.cut" bs=1000 count=1 2>/dev/null
       script=$script.cut
     fi
@@ -730,6 +735,26 @@ for unstarted in 126 127; do
   local_report=$(sed -n 's/^skip coverage: .* -- //p' <<<"$local_tokens" | tail -1)
   grep -qx 'completed backends: <none>' "$local_report"
 done
+# A completion pass whose leg did not arrive has no verdict, though the suite and the rerun before it
+# each printed a completed pass's lines, as this harness does (gh-ocannl-3221).
+completion_lines='=== suite completion ===
+=== suite completion: exit 0 ==='
+: >"$remote_root/commands"
+local_tokens=$(SWEEP_TEST_REMOTE_CASE=script-cut-completion SWEEP_TEST_OPAM_RC=1 \
+  SWEEP_TEST_OPAM_OUT="$completion_lines
+$remote_failure" SWEEP_TEST_OPAM_OUT_RETRY="$completion_lines" \
+  remote_sweep --only rog-nv:cuda --force)
+local_record=$(sed -n 's/^run:  *//p' <<<"$local_tokens")
+local_log=$(awk -F '\t' '$1 == "unit" && $3 == "cuda" {print $6}' "$local_record")
+awk '$0 == "=== suite completion: exit 0 ===" {n++} /^=== serial rerun: 1 stanzas / {suite=n}
+  END {exit !(suite && n > suite)}' "$local_log"
+grep -qx 'sweep: the script of this leg did not arrive whole, so none of it ran' "$local_log"
+absent 'dune build -j 1 @runtest ' "$remote_root/commands"
+grep -qx '  rog-nv/cuda: serial rerun: all clean' <<<"$local_tokens"
+absent 'serial rerun: suite completed' <<<"$local_tokens"
+grep -qx '  rog-nv/cuda: serial rerun: suite completion unjudged' <<<"$local_tokens"
+local_report=$(sed -n 's/^skip coverage: .* -- //p' <<<"$local_tokens" | tail -1)
+grep -qx 'completed backends: <none>' "$local_report"
 
 # Both tokens held past the unit's wait: a `skip` naming the holders, and no suite started.
 token_holder "$rog_slots/slot.2"

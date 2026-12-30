@@ -2533,7 +2533,7 @@ run_on_unit_host() { # host wt cmd log path_prefix [leg [gpu]]
 serial_rerun() { # backend host wt log label [path_prefix]
   local backend=$1 host=$2 wt=$3 log=$4 label=$5 path_prefix=${6:-}
   local line cmd started rc a entry site stanza_count inline_count fallback_suffix=s completion
-  local log_lines bound status ran_any= unstarted= did=rerun
+  local log_lines pass_lines bound status ran_any= unstarted= did=rerun
   local aliases=() fallback_aliases=() inline_entries=() inline_sites=()
   local unmapped=() red=() unjudged=()
   environment_red "$log" "$backend" || return 0
@@ -2601,8 +2601,11 @@ serial_rerun() { # backend host wt log label [path_prefix]
   completion=
   if [ ${#red[@]} -eq 0 ] && [ ${#unjudged[@]} -eq 0 ] && [ ${#aliases[@]} -gt 0 ] &&
     [ ${#unmapped[@]} -eq 0 ] && [ "$FORCE" = 1 ] && [ -z "$TARGET" ]; then
+    # Read from the pass's own part of the log alone, as above: the suite and the rerun may both
+    # have printed such a line, and a pass whose leg ran nothing must not read as that one.
+    pass_lines=$(wc -l <"$log" | tr -d ' ')
     run_on_unit_host "$host" "$wt" "$(suite_completion_cmd "$backend" "$wt")" "$log" "$path_prefix"
-    line=$(grep -hF -- '=== suite completion: exit ' "$log" | tail -1)
+    line=$(tail -n "+$((pass_lines + 1))" "$log" | grep -F -- '=== suite completion: exit ' | tail -1)
     case $line in
       "") completion='serial rerun: suite completion unjudged' ;;
       *": exit 0 ==="*) completion='serial rerun: suite completed' ;;
