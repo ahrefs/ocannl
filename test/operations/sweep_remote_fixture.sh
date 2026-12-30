@@ -37,10 +37,12 @@ if [ "$stage" = probe ]; then
   [ "$SWEEP_TEST_REMOTE_CASE" != clockless ] || : >"$fixture_home/probe-epoch"
 fi
 printf '%s\t%s\t%s\n' "$host" "$stage" "$(date +%s)" >>"$SWEEP_TEST_REMOTE_ROOT/transport"
-# A connection lost while the box's switch check runs on over there.
+# A connection lost while the box's switch check runs on over there. What runs on is another box's,
+# so it holds neither the sweep's worktree lock (fd 9) nor its lab reservation (fd 8): on macOS, with
+# no /proc for the lane to end it through, it outlives the sweep that started it.
 case $SWEEP_TEST_REMOTE_CASE:$1 in
   switch-lost:*tools/switch-floors.pl*)
-    SWEEP_TEST_REMOTE_CASE=switch-held "$0" "$host" "$1" </dev/null &
+    SWEEP_TEST_REMOTE_CASE=switch-held "$0" "$host" "$1" </dev/null 8>&- 9>&- &
     waited=0
     until grep -q 'tools/switch-floors.pl' "$SWEEP_TEST_REMOTE_ROOT/commands" 2>/dev/null; do
       sleep 0.05
