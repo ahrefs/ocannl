@@ -686,12 +686,19 @@ let resolved_placements r = r.optim_ctx.placements
 let resolved_code r = r.code
 
 let resolve_slices (ctx : Low_level.optimize_ctx) code =
+  (* Aliasing puts the parent on the device and gives the view no storage of its own. *)
+  let seeded_local plc tn =
+    match Tn.Placements.seed_proposal_of plc tn with
+    | Some (`Local, _) -> true
+    | Some (`Never_virtual, _) | None -> false
+  in
   let resolve_slice plc = function
     | Fetch { array; fetch_op = Slice { batch_idx; sliced }; _ }
       when slice_alias_eligible ~array ~sliced
            && (not (Tn.Placements.known_virtual plc sliced))
            && (not (Tn.Placements.is_require_virtual plc sliced))
-           && not (Tn.Placements.is_inline_preferred plc sliced) -> (
+           && (not (Tn.Placements.is_inline_preferred plc sliced))
+           && not (seeded_local plc sliced || seeded_local plc array) -> (
         (* A sealed Virtual or Local parent cannot back a view. The copy loop can inline a virtual
            parent's stored computation. A cross-routine Local read still fails. *)
         match

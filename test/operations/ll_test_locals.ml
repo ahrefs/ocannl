@@ -28,13 +28,28 @@ let program label =
   in
   (scratch, out, llc)
 
+(* [program] with the scratch declared a slice, whose storage requests the admission defers until
+   the views are resolved. It has none here, so they land on the slice itself. *)
+let slice_program label =
+  let parent = node ~dims:[| 2; n |] (label ^ "_parent") in
+  let batch, _ = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
+  let scratch =
+    Tn.Create.node ~slice_of:(parent, batch) (Tn.Specified Ir.Ops.single) ~id:3_166_900
+      ~label:(Tn.Label.of_string (label ^ "_scratch"))
+      ~unpadded_dims:(lazy [| n |])
+      ~padding:(lazy None)
+      ()
+  in
+  let i = L.sym () in
+  (scratch, L.loop_n i n (L.set_at scratch (L.iter i) (L.tick i)))
+
 let decision (ctx : LL.optimize_ctx) tn = Tn.Placements.seal_node ctx.placements tn
 let is_local ctx tn = Tn.equal_decision (decision ctx tn) Tn.Local
 let on_device ctx tn = Tn.equal_decision (decision ctx tn) Tn.On_device
 
 let refusal f =
   match f () with
-  | (_ : LL.optimized) -> None
+  | _ -> None
   | exception (Invalid_argument msg | Utils.User_error msg) ->
       Stdio.eprintf "%s (not part of the golden)\n%!" msg;
       Some msg
@@ -115,4 +130,18 @@ let () =
       p "an observed node is refused, naming the node and both requests"
         (names
            (refused ~requests:(fun tn -> [ (tn, Tn.Observe) ]) "observed")
-           [ "observed_scratch"; "observable"; "Local" ]))
+           [ "observed_scratch"; "observable"; "Local" ]);
+      let scratch, llc = slice_program "slice" in
+      let materialized = [ (scratch, Tn.Materialize) ] and seeds = [ scratch ] in
+      let both = [ "slice_scratch"; "Local"; "On_device" ] in
+      p "optimize: a slice whose Materialize is deferred is refused, naming the node and both"
+        (names
+           (refusal (fun () ->
+                L.optimize ~requests:materialized ~locals:seeds ~never_virtual:seeds
+                  ~name:"ltl_slice" llc))
+           both);
+      p "admit: the same slice is refused, asked to be stored"
+        (names
+           (refusal (fun () ->
+                L.admit ~requests:(L.stored scratch) ~locals:seeds (LL.empty_optimize_ctx ())))
+           both))

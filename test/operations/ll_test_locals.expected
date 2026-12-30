@@ -12,3 +12,5 @@ sequence: a ~locals member before a ~never_virtual one is Local: true
 sequence: a ~never_virtual member before a ~locals one is Local: true
 a node required virtual is refused, naming the node and both placements: true
 an observed node is refused, naming the node and both requests: true
+optimize: a slice whose Materialize is deferred is refused, naming the node and both: true
+admit: the same slice is refused, asked to be stored: true

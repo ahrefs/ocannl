@@ -1507,7 +1507,21 @@ module Placements = struct
         let* o =
           match nr.hard with
           | None -> Ok o
-          | Some Hard_materialize -> propose o tn On_device request_materialize_prov
+          | Some Hard_materialize -> (
+              match Map.find o.proposals tn with
+              | Some ((Local as prior), prior_by) ->
+                  (* {!propose} revises [Local -> On_device]; a request does not displace what the
+                     same compile was asked for. *)
+                  Error
+                    (Incompatible_constraint
+                       {
+                         node = tn;
+                         prior = `Fixed_intent prior;
+                         prior_by;
+                         proposed = `Decision On_device;
+                         proposed_by = request_materialize_prov;
+                       })
+              | _ -> propose o tn On_device request_materialize_prov)
           | Some Hard_virtual -> propose o tn Virtual request_virtual_prov
         in
         if nr.observe then

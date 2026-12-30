@@ -709,8 +709,8 @@ module Placements : sig
   (** Applies per-compile requests onto an open placement, normalizing requests through
       {!Request_map} (idempotent duplicates; order-independent [Footprint]-over-[Inline] on
       simultaneous soft preferences; {!Utils.User_error} on [Materialize] with [Require_virtual] on
-      one node). Incompatible inherited decisions or [Observe] on a [Local] node return
-      [Error refusal]. *)
+      one node). Incompatible inherited decisions, or [Materialize] or [Observe] on a node proposed
+      [Local], return [Error refusal]. *)
 
   module For_internal : sig
     val apply_seed_proposals :
