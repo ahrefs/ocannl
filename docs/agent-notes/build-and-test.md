@@ -5463,14 +5463,14 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
 ## A switch that lags the tree's version floors
 
 `tools/switch-floors.pl` compares the floors in `dune-project` (gh-ocannl-2611) and the `pin-depends`
-of the `*.opam.template` files (gh-ocannl-3208) with the active opam switch, and three callers name a
+of the `*.opam.template` files (gh-ocannl-3208) with the active opam switch, and four callers name a
 lag before anything meets it as a compile error or a red test: the merge build (on the merged tree,
 its `--plan-merge` and `--compile-only` included),
-`tools/test-run.sh affected` with `prepush`, both of which refuse, and `scripts/setup-ocaml-env.sh`,
-which prints it as a `todo`. The script's header lists the floor and pin spellings it reads and what
-it takes for a package's version and commit. A package whose installed commit does not contain the
-pinned one is refused, one ahead of its pin is a note, and so is one that cannot be told. When it
-refuses:
+`tools/test-run.sh affected` with `prepush`, both of which refuse, `scripts/setup-ocaml-env.sh`,
+which prints it as a `todo`, and `tools/sweep.sh`, which runs no unit on that box. The script's
+header lists the floor and pin spellings it reads and what it takes for a package's version and
+commit. A package whose installed commit does not contain the pinned one is refused, one ahead of its
+pin is a note, and so is one that cannot be told. When it refuses:
 
 - **Until the switch is updated**, install the version the tree needs into a scratch prefix and set
   `OCAMLPATH` on each command, by the recipe above. A package found there is what dune links, so the
@@ -7373,6 +7373,16 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   or prints anything but holder lines for the probed box is an `unread` reading, never zero holders.
   Only remote GPU units read, so the local metal unit records `-`; a token taken and released
   between two readings is not seen.
+- **Each lane asks whether its box's opam switch is behind the swept commit, before the box's first
+  build** (`switch_check`, gh-ocannl-3208): `tools/switch-floors.pl` of that commit, once per lane, in
+  the first worktree prepared there and through `opam exec`, so of the switch the units use. In every
+  mode of the sweep. A package below its floor or behind its pin is the box's failure: `<box>: switch
+  check: OPAM SWITCH BEHIND the swept commit` with the script's lines under it, and `error` for every
+  unit of the lane from there on, with no dune started, no fingerprint and the comparison cursor left
+  alone; the other lanes go on. Its remedy is in *A switch that lags the tree's version floors*. A check
+  that could not run (`could not run (exit N)`, `not at <sha>`, `compared nothing`) is said, and the
+  units run unchecked. It is bounded at 120 s (`OCANNL_TOOL_SWEEP_SWITCH_CAP`), and logged to
+  `logs/<stamp>-<box>-switch-check.log`, where the notes on packages ahead of their pin are.
 - **Each lane whose box has a measurement profile (`check-box.sh --profile <box>`; elite has none) runs
   `benchmarks/check-box.sh --box-only` once** (gh-ocannl-1062), after its first
   unit whose suite ran (`pass`, `incremental-pass` or `fail`; a `timeout` leaves it to the next

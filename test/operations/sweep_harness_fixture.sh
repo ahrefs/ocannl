@@ -108,6 +108,19 @@ fi
 # runs the swept ref's script itself, in opam's environment as the real one would.
 case "$1 $2 $3 ${4:-}" in
   "exec -- bash tools/"*) shift 2; exec "$@" ;;
+  # The box's switch check (gh-ocannl-3208): the swept ref's own script, over the switch planted at
+  # SWEEP_TEST_SWITCH and never the host's, unless SWEEP_TEST_SWITCH_CHECK has it hang or exit.
+  "exec -- perl tools/switch-floors.pl")
+    case ${SWEEP_TEST_SWITCH_CHECK:-} in
+      '') ;;
+      hang) exec sleep 60 ;;
+      *) exit "$SWEEP_TEST_SWITCH_CHECK" ;;
+    esac
+    unset OPAM_SWITCH_PREFIX OCAMLPATH
+    PATH=${SWEEP_TEST_SWITCH:?}/bin:$PATH
+    shift 2
+    exec "$@"
+    ;;
 esac
 # What the unit's test actions record (gh-ocannl-1114). Where the sweep names a
 # records directory, the fixture text's skip records are re-announced by the
@@ -735,6 +748,9 @@ run_sweep_args() {
     "SWEEP_TEST_PROBE_CALLS=${SWEEP_TEST_PROBE_CALLS:-$tmp/probe.calls}" \
     "SWEEP_TEST_PROBE_HANG_AT=${SWEEP_TEST_PROBE_HANG_AT:-}" \
     "SWEEP_TEST_PROBE_SILENT=${SWEEP_TEST_PROBE_SILENT:-}" \
+    "OCANNL_TOOL_SWEEP_SWITCH_CAP=${SWEEP_TEST_SWITCH_CAP:-}" \
+    "SWEEP_TEST_SWITCH=${SWEEP_TEST_SWITCH:-}" \
+    "SWEEP_TEST_SWITCH_CHECK=${SWEEP_TEST_SWITCH_CHECK:-}" \
     "OCANNL_TOOL_SWEEP_REPO=$main" \
     "OCANNL_TOOL_SWEEP_STATE=$state")
   # The cancellation controls need the sweep's own pid, and a process group
@@ -746,6 +762,51 @@ run_sweep_args() {
       env "${environment[@]}" "$sweep" "${args[@]}" 7>&-
   fi
   env "${environment[@]}" "$sweep" "${args[@]}" 7>&-
+}
+
+# A swept ref with the live tools/switch-floors.pl, and a template pinning `binding` to a commit of
+# an upstream planted here (gh-ocannl-3208). No other fixture ref has the script. plant_switch makes
+# the switch a box has: `binding` built from the pinned commit (`at`) or from its parent, by a clone
+# from before the pinned commit was made (`behind`).
+switch_upstream=$tmp/binding
+switch_old=
+switch_pinned=
+commit_switch_check() {
+  local tools file
+  tools=$(dirname "$sweep")
+  git init -q -b main "$switch_upstream"
+  git -C "$switch_upstream" config user.name sweep-test
+  git -C "$switch_upstream" config user.email sweep-test@example.invalid
+  printf '(lang dune 3.20)\n(name binding)\n(version 1.0)\n' >"$switch_upstream/dune-project"
+  git -C "$switch_upstream" add dune-project
+  git -C "$switch_upstream" commit -qm old
+  switch_old=$(git -C "$switch_upstream" rev-parse HEAD)
+  git clone -q "$switch_upstream" "$tmp/binding-before-the-pin"
+  git -C "$switch_upstream" commit -q --allow-empty -m pinned
+  switch_pinned=$(git -C "$switch_upstream" rev-parse HEAD)
+  mkdir -p "$main/tools"
+  for file in switch-floors.pl pin-depends.pl dune-sexp.pl; do cat "$tools/$file" >"$main/tools/$file"; done
+  printf '(lang dune 3.20)\n(package\n (name ours)\n (depends binding))\n' >"$main/dune-project"
+  printf 'pin-depends: [\n  ["binding.dev" "git+https://example.invalid/binding.git#%s"]\n]\n' \
+    "$switch_pinned" >"$main/ours.opam.template"
+  git -C "$main" add tools dune-project ours.opam.template
+  git -C "$main" commit -qm 'switch check'
+  git -C "$main" push -q origin master
+}
+drop_switch_check() {
+  git -C "$main" rm -qr tools dune-project ours.opam.template
+  git -C "$main" commit -qm 'drop the switch check'
+  git -C "$main" push -q origin master
+}
+plant_switch() { # dir at|behind
+  local from=$switch_upstream commit=$switch_pinned
+  [ "$2" = at ] || { from=$tmp/binding-before-the-pin commit=$switch_old; }
+  mkdir -p "$1/bin" "$1/lib/binding" "$1/.opam-switch/sources"
+  printf '#!/bin/sh\nexit 0\n' >"$1/bin/ocamlc"
+  chmod +x "$1/bin/ocamlc"
+  printf 'installed: [\n  "binding.dev"\n]\n' >"$1/.opam-switch/switch-state"
+  printf 'version = "%s"\n' "$(git -C "$from" rev-parse --short=7 "$commit")" >"$1/lib/binding/META"
+  git clone -q "$from" "$1/.opam-switch/sources/binding"
 }
 
 run_sweep_backend() {

@@ -168,6 +168,8 @@ esac
 if [ "\$1" = exec ] && [ "\$#" -ge 4 ] && [ "\$3" = sh ] && [ "\$4" = -c ]; then
   SWEEP_TEST_OPAM_SELF=\$0 exec "$fake_bin/opam" "\$@"
 fi
+# The box's own switch, for the sweep's switch check.
+[ ! -d "\$HOME/switch" ] || export SWEEP_TEST_SWITCH="\$HOME/switch"
 lock=\$(pwd).lock
 # A fresh open must be refused: the real far-side lock remains held during
 # clean, suite, serial rerun and completion, rather than only during prep.
@@ -330,6 +332,33 @@ awk -F '\t' '$1 == "elite-nv-wsl" && $6 == "exec -- dune runtest -j 2 test/opera
   "$remote_root/commands"
 [ "$(awk -F '\t' '$1 == "unit" && $2 == "elite" {print $4 ":" $9 ":" $10 ":" $11}' \
   "$(sed -n 's/^run:  *//p' <<<"$elite_unit")")" = 'incremental-pass:1:dxg:discrete/sm_86' ]
+# The switch check on the far side (gh-ocannl-3208), in the weekly sweep's own mode: minix's switch
+# is behind, so neither of its units starts dune and the second is not dialled at all; rog's is at
+# the pin, and its unit runs. The fixture opam holds the check to the worktree lock, as every leg.
+commit_switch_check
+remote_reset
+plant_switch "$remote_root/minix-amd-linux/switch" behind
+plant_switch "$remote_root/rog-nv-linux/switch" at
+switch_behind=$(remote_sweep --slow --force --only minix:hip --only multidev_cc --only rog-nv:cuda)
+grep -q "^  minix: switch check: OPAM SWITCH BEHIND the swept commit -- this box's failure" <<<"$switch_behind"
+grep -q "^    switch-floors: binding: switch switch was built from ${switch_old:0:7}, which does not contain the pinned ${switch_pinned:0:7}, " \
+  <<<"$switch_behind"
+for local_unit in hip multidev_cc; do
+  grep -q "^  minix/$local_unit: error (the box's opam switch is behind" <<<"$switch_behind"
+done
+# The unit that met it was dialled, so it has its kernel window, on a log that says why it ended.
+switch_record=$(sed -n 's/^run:  *//p' <<<"$switch_behind")
+[ "$(remote_row "$switch_record")" = "$(printf 'error:1:native\nerror:-:-')" ]
+grep -q '^switch-floors: binding: .*this tree needs it' \
+  "$(awk -F '\t' '$1 == "unit" && $2 == "minix" && $3 == "hip" {print $6}' "$switch_record")"
+grep -q '^  rog-nv: switch check: no package behind -- ' <<<"$switch_behind"
+grep -q '^  rog-nv/cuda: pass ' <<<"$switch_behind"
+[ "$(awk -F '\t' '$1 == "minix-amd-linux" {print $6}' "$remote_root/commands")" = \
+  'exec -- perl tools/switch-floors.pl .' ]
+[ "$(awk -F '\t' '$1 == "rog-nv-linux" {print $6; exit}' "$remote_root/commands")" = \
+  'exec -- perl tools/switch-floors.pl .' ]
+[ "$(awk -F '\t' '$1 == "minix-amd-linux" && $2 == "probe" {n++} END {print n+0}' "$remote_root/transport")" -eq 1 ]
+drop_switch_check
 # The reading's own bridge refusal is not the unit's: read before the window opens, it leaves the
 # count at zero and buys an ordinary red no serial rerun.
 remote_reset
@@ -923,6 +952,9 @@ def caught(control):
     shutil.copy2(sweep.parent.parent / 'benchmarks/check-box.sh', dest / 'benchmarks/check-box.sh')
     shutil.copy2(sweep.parent.parent / 'benchmarks/fixture_digest.py', dest / 'benchmarks/fixture_digest.py')
     shutil.copy2(harness.parent.parent.parent / 'bin/dune', dest / 'bin/dune')
+    # The script the fixture's swept ref gets for the switch check, with the modules it loads.
+    for script in ['switch-floors.pl', 'pin-depends.pl', 'dune-sexp.pl']:
+        shutil.copy2(sweep.parent / script, dest / 'tools' / script)
     for part in [harness.name] + parts:
         shutil.copy2(harness.parent / part, dest / 'test/operations' / part)
     for support in ['harness-support.sh', 'process-group.sh']:

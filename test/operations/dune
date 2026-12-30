@@ -19862,6 +19862,10 @@
   ../../tools/fleet-registry.sh
   ../../tools/sweep-fingerprint.sh
   ../../tools/sweep-unit-state.sh
+  ; the switch check a sweep runs at the swept ref, with its modules (gh-ocannl-3208)
+  ../../tools/switch-floors.pl
+  ../../tools/pin-depends.pl
+  ../../tools/dune-sexp.pl
   ; the shared width table sweep.sh sources (gh-ocannl-983)
   ../../tools/box-jobs.sh
   ; the per-test cap's default and watcher sweep.sh shares with test-run.sh (gh-ocannl-1211)
@@ -20089,6 +20093,10 @@
   ../../tools/fleet-registry.sh
   ../../tools/sweep-fingerprint.sh
   ../../tools/sweep-unit-state.sh
+  ; the switch check a sweep runs at the swept ref, with its modules (gh-ocannl-3208)
+  ../../tools/switch-floors.pl
+  ../../tools/pin-depends.pl
+  ../../tools/dune-sexp.pl
   ; the shared width table sweep.sh sources (gh-ocannl-983)
   ../../tools/box-jobs.sh
   ; the per-test cap's default and watcher sweep.sh shares with test-run.sh (gh-ocannl-1211)
