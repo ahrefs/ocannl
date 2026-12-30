@@ -446,7 +446,7 @@ let stride_unschemed =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:None "kernel") () in
       fun stride x ->
-        einsum ?label:(Some ["stride_unschemed"])
+        TDSL.O.einsum ?label:(Some ["stride_unschemed"])
           ~spec_source:"stride*o<+k; k => o"
           (Stdlib.String.concat ""
              [Stdlib.Int.to_string stride;

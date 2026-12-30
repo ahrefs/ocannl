@@ -33,7 +33,7 @@ let test_variable_capture =
       let b = Shape.get_variable_ref "b" in
       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
         (fun () -> Shape.set_equal a b);
-      einsum1
+      TDSL.O.einsum1
         ?node_label:(Some
                        (Ir.Tnode.Label.concat
                           [Ir.Tnode.Label.of_list ["test_variable_capture"];
@@ -60,7 +60,7 @@ let test_mixed =
           "ppx_ocannl: name clash for inline definition or variable capture 'b' - the name is already defined"] in
       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
         (fun () -> Shape.set_equal a b);
-      einsum
+      TDSL.O.einsum
         ?node_label:(Some
                        (Ir.Tnode.Label.concat
                           [Ir.Tnode.Label.of_list ["test_mixed"];
@@ -82,7 +82,7 @@ let test_capture_shadows_outer_param =
       let __ocannl_body x =
         let c = Shape.get_variable_ref "c" in
         (+) ?label:(Some ["test_capture_shadows_outer_param"]) p
-          (einsum1 ?label:None ~capture_dims:[c] "ac=>a" x) in
+          (TDSL.O.einsum1 ?label:None ~capture_dims:[c] "ac=>a" x) in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.closure
           ~name:"test_capture_shadows_outer_param" ~arity:1

@@ -90,7 +90,7 @@ let capture_callbacks xs =
     let* x = xs
      in
     let a = Shape.get_variable_ref "a" in
-    let y = einsum1 ?label:(Some ["y"]) ~capture_dims:[a] "a => a" x in
+    let y = TDSL.O.einsum1 ?label:(Some ["y"]) ~capture_dims:[a] "a => a" x in
     (y, a)
 let () =
   let outputs = capture_callbacks [TDSL.range 3; TDSL.range 5] in

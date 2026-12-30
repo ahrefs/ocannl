@@ -600,7 +600,7 @@ let mixed_einsum =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum "i; j => ij" t1 t2 in
+              let __cd_rhs1 = NTDSL.O.einsum "i; j => ij" t1 t2 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -1924,7 +1924,7 @@ let transpose =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum1 "ij => ji" t1 in
+              let __cd_rhs1 = NTDSL.O.einsum1 "ij => ji" t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -1984,7 +1984,7 @@ let contract =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum "ij; jk => ik" t1 t1 in
+              let __cd_rhs1 = NTDSL.O.einsum "ij; jk => ik" t1 t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2044,7 +2044,7 @@ let second_changes =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum "ij; ji => ij" t1 t1 in
+              let __cd_rhs1 = NTDSL.O.einsum "ij; ji => ij" t1 t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2104,7 +2104,7 @@ let computed =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum1 spec t1 in
+              let __cd_rhs1 = NTDSL.O.einsum1 spec t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2344,7 +2344,7 @@ let changed_row =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum1 "..a..i => ..b..i" t1 in
+              let __cd_rhs1 = NTDSL.O.einsum1 "..a..i => ..b..i" t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2404,7 +2404,7 @@ let preserved =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum1 "row, col => row,col" t1 in
+              let __cd_rhs1 = NTDSL.O.einsum1 "row, col => row,col" t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2459,7 +2459,7 @@ let preserved_binary =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum "ij; ij => ij" t1 t1 in
+              let __cd_rhs1 = NTDSL.O.einsum "ij; ij => ij" t1 t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2569,7 +2569,7 @@ let explicit_transpose =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum1 "ij => ji" t1 in
+              let __cd_rhs1 = NTDSL.O.einsum1 "ij => ji" t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2603,7 +2603,7 @@ let nested_transpose =
            (fun lhs ->
               let __cd_rhs1 =
                 (NTDSL.number (Stdlib.Float.of_int 2)) *.
-                  (einsum1 "ij => ji" t1) in
+                  (NTDSL.O.einsum1 "ij => ji" t1) in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2663,7 +2663,7 @@ let changed_kind =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum1 "i|j => ij" t1 in
+              let __cd_rhs1 = NTDSL.O.einsum1 "i|j => ij" t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
@@ -2723,7 +2723,7 @@ let computed_binary =
       Stdlib.Option.value
         (Stdlib.Option.map
            (fun lhs ->
-              let __cd_rhs1 = einsum spec t1 t1 in
+              let __cd_rhs1 = NTDSL.O.einsum spec t1 t1 in
               Ir.Assignments.sequence
                 (let __cd_fwd1 =
                    if Tensor.is_fwd_root __cd_rhs1
