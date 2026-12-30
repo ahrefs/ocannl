@@ -125,7 +125,8 @@
 # so on stderr at startup when the table is on for more than three such cells
 # (benchmarks/test-gh1133-cells.sh holds its 600 s to the runner's default budget).
 #
-# Exit: 0 all steps complete; 1 a cell or step failed; 2 usage; 130 interrupted.
+# Exit: 0 all steps complete; 1 a cell or step failed; 2 usage; 128+N interrupted by
+# signal N, once the running cell has ended (driver-log.sh).
 # The environment is cleared of OCANNL_*, BENCH_* and the OpenMP controls: every treatment is
 # pinned on the command line.
 set -u
@@ -188,10 +189,13 @@ case $fixture_dir in /*) gate_dir=$fixture_dir ;; *) gate_dir=$root/benchmarks/$
 mkdir -p "$out" || exit 2
 out=$(cd "$out" && pwd -P) || exit 2
 base=$(cd "$base" && pwd -P) || exit 2
-exec 3>&1
-exec >>"$out/driver.log" 2>&1 || exit 2
-trap 'echo "gh1133: interrupted"; exit 130' INT TERM
-trap 'cat "$out/driver.log" >&3' EXIT
+. "$root/benchmarks/driver-log.sh"
+driver_log "$out/driver.log"
+# The running kprof cell's clock sampler. An interrupt ends the driver before `cell` stops it, and
+# left running it would hold the reservation it inherited.
+smi=
+trap '[ -z "$smi" ] || { kill "$smi"; wait "$smi"; } 2>/dev/null
+  cat "$out/driver.log" >&"$driver_stdout" || :' EXIT
 # The runners read the nearest ocannl_config; benchmarks/ has the suite's own.
 cd "$root/benchmarks" || exit 2
 echo "gh1133: $(date -u +%FT%TZ) root=$root base=$base out=$out cap=$cap backend=$backend repeats=$repeats"
@@ -293,7 +297,7 @@ capped() {
 # cell's .err states KPROF_HEADER (the tracer and the memory model), and OUT/CELL.cotenants.jsonl
 # records the box's GPU co-tenants just before the cell and just after it (gh-ocannl-1521).
 cell() {
-  local fixture=$1 treatment=$2 tag=$3 exe=${4:-bench_gpt} profile=${5:-} flags r st smi= prec
+  local fixture=$1 treatment=$2 tag=$3 exe=${4:-bench_gpt} profile=${5:-} flags r st prec
   flags=$(flags_of "$treatment") || { failed=1; return 1; }
   prec=$(precision_of "$treatment")
   # A traced cell re-times its isolated kernels as synchronized singles (gh-ocannl-1694): the
@@ -337,6 +341,7 @@ cell() {
   if [ -n "$smi" ]; then
     kill "$smi" 2>/dev/null
     wait "$smi" 2>/dev/null
+    smi=
   fi
   # ...and after the cell and its sampler have ended.
   [ -z "$profile" ] || cotenants "$name" closed

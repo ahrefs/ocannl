@@ -59,7 +59,8 @@
 # as gh1133_cells.sh does and for the same reason: a fold A/B moves kernels, which one step-time
 # line cannot show; 0 turns it off; the seg step's bench_gpt_diag prints its own segment table).
 #
-# Exit: 0 all steps complete; 1 a cell or step failed; 2 usage; 130 interrupted.
+# Exit: 0 all steps complete; 1 a cell or step failed; 2 usage; 128+N interrupted by
+# signal N, once the running cell has ended (driver-log.sh).
 # The environment is cleared of OCANNL_*, BENCH_* and the OpenMP controls, as in gh834_cells.sh:
 # every treatment is pinned on the command line.
 set -u
@@ -125,10 +126,8 @@ case $fixture_dir in /*) gate_dir=$fixture_dir ;; *) gate_dir=$root/benchmarks/$
 [ -z "$gate_names" ] || box_gate gh1003 "$gate_dir" $gate_names
 mkdir -p "$out" || exit 2
 out=$(cd "$out" && pwd -P) || exit 2
-exec 3>&1
-exec >>"$out/driver.log" 2>&1 || exit 2
-trap 'echo "gh1003: interrupted"; exit 130' INT TERM
-trap 'cat "$out/driver.log" >&3' EXIT
+. "$root/benchmarks/driver-log.sh"
+driver_log "$out/driver.log"
 # The runners read the nearest ocannl_config; benchmarks/ has the suite's own.
 cd "$root/benchmarks" || exit 2
 gpt=$root/_build/default/benchmarks/runners/ocannl/bench_gpt.exe

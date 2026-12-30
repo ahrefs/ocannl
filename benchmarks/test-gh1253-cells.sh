@@ -4,7 +4,9 @@
 # The stock ranking report and its replay also join the incumbent by attribution.
 # The scratch driver uses the real cells.py and a synthetic runner. A dune
 # command recorder and the runner replace compilation, hardware and fixtures.
-# Leg 16 also runs gh1253_flip_cells.sh: driver.log is complete when either driver returns.
+# Leg 16 also runs gh1253_flip_cells.sh: driver.log is complete when either driver returns. It holds
+# gh1180_tie_ab.sh to that on an interrupt, and every driver that keeps its caller's stdout on a
+# descriptor of its own to leaving an inherited one alone.
 # Usage: benchmarks/test-gh1253-cells.sh [--keep|--only REGEX|--help]
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -1833,9 +1835,16 @@ print("model_peak_memory_bandwidth=1.000000e+11\nmodel_cache_capacity=4194304")
 print(json.dumps({"framework": "ocannl", "step_ms": {"p10": 4, "p50": 5, "p90": 6},
                   "losses": [1.0, 0.5]}))
 PY
-  chmod +x "$TMP/slow/tee" "$TMP/slow/runner"
+  # The build, held in SLOW_MODE=build: a driver whose cells and build go through one supervisor.
+  cat >"$TMP/slow/dune" <<SH
+#!/bin/sh
+[ "\$SLOW_MODE" != build ] || SLOW_MODE=hold exec '$TMP/slow/runner'
+exec '$TMP/shims/dune' "\$@"
+SH
+  chmod +x "$TMP/slow/tee" "$TMP/slow/runner" "$TMP/slow/dune"
   for target in tools/calibrate_bandwidth.exe tools/calibrate_cache_capacity.exe \
-    benchmarks/runners/ocannl/bench_gpt.exe; do
+    benchmarks/runners/ocannl/bench_gpt.exe bin/narrow_gebp_bench.exe; do
+    mkdir -p "$(dirname "$tree/_build/default/$target")"
     cp "$TMP/slow/runner" "$tree/_build/default/$target" || exit 2
   done
   mkdir -p "$TMP/fixtures" && : >"$TMP/fixtures/fx.safetensors"
@@ -1845,9 +1854,18 @@ PY
   launch() {
     local driver=$1 dir="$TMP/runs/$2" mode=$3
     local args=(cuda "$dir/out" 90)
-    if [[ $driver == gh1253_flip_cells.sh ]]; then args=(--skip-box-check "${args[@]}"); fi
+    case $driver in
+      gh1253_flip_cells.sh) args=(--skip-box-check "${args[@]}") ;;
+      gh834_cells.sh) args=(cc "$dir/out" "$TMP/fixtures/fx.safetensors" 90 build) ;;
+      gh1133_cells.sh)
+        args=(--skip-box-check "$dir/out" "$tree" 90 build)
+        if [[ $mode == hold ]]; then args+=(provenance kprof); fi
+        ;;
+      gh1003_fold_cells.sh) args=(--skip-box-check "$dir/out" 90 build) ;;
+      gh1180_tie_ab.sh) args=(measure "$tree" "$dir/out" 2 f32:8:8:8:1:2:4 f32:8:8:8:1:4:2) ;;
+    esac
     exec env -i PATH="$TMP/slow:$TMP/shims:$PATH" HOME="$HOME" LC_ALL=C CALLS="$dir/calls" \
-      SLOW_MODE="$mode" CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
+      SLOW_MODE="$mode" BACKEND=cuda CAPACITY_ONLY=1 FIXTURE_DIR="$TMP/fixtures" FIXTURES=fx \
       perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!\n"' \
       /bin/bash "$tree/benchmarks/$driver" "${args[@]}"
   }
@@ -1903,11 +1921,11 @@ PY
   }
   # A fleet slot's lock reaches a cell as an open descriptor of its runner. The runner itself is
   # asked: a lock that is merely still held may be the driver's, or its wait's.
-  keeps_descriptor() { # DRIVER RUN
+  keeps_descriptor() { # DRIVER RUN MODE
     local dir="$TMP/runs/$2" runner kept=1
     mkdir -p "$dir"
     cp "$here/$1" "$tree/benchmarks/$1" || return 2
-    launch "$1" "$2" hold 3>"$dir/lock" >"$dir/stdout" 2>&1 &
+    launch "$1" "$2" "$3" 3>"$dir/lock" >"$dir/stdout" 2>&1 &
     fixture=$!
     if await_held "$2"; then
       runner=$(cat "$dir/calls.held")
@@ -1956,7 +1974,7 @@ SH
       interrupted "$driver" "log-int-$driver" 130 INT group
     check "$driver: exit 0 when the caller stopped reading" unread "$driver" "log-unread-$driver"
     check "$driver: an inherited descriptor 3 reaches the cell runner" \
-      keeps_descriptor "$driver" "log-inherit-$driver"
+      keeps_descriptor "$driver" "log-inherit-$driver" hold
     teed="$TMP/teed-$driver"
     sed -e 's|^driver_log .*|exec > >(tee -a "$out/driver.log") 2>\&1|' -e '/^bench_launch=/d' \
       -e 's/driver_relay dune/dune/' "$here/$driver" >"$teed"
@@ -1969,5 +1987,51 @@ SH
         test "$got|$(tail -n 1 "$late/returned.log")|$(tail -n 1 "$late/out/driver.log")" = "0||$when_done"
     fi
   done
+  for spec in 'gh1180_tie_ab.sh hold' 'gh834_cells.sh build' 'gh1133_cells.sh build' \
+    'gh1003_fold_cells.sh build'; do
+    read -r driver mode <<<"$spec"
+    check "$driver: an inherited descriptor 3 reaches the cell runner" \
+      keeps_descriptor "$driver" "log-inherit-$driver" "$mode"
+  done
+  driver=gh1180_tie_ab.sh
+  check "$driver: complete on a TERM to the driver alone, exit 143" \
+    interrupted "$driver" "log-term-$driver" 143 TERM driver
+  check "$driver: complete on an INT to its group, exit 130" \
+    interrupted "$driver" "log-int-$driver" 130 INT group
+  # The sampler of a profiled cell is the driver's own job. The stand-ins get the driver to that
+  # cell: a clean tree, a verified fixture, one device, a tracer and a sampler that never ends.
+  sampler_ends() { # RUN
+    local run=$1
+    printf '#!/bin/sh\n' | tee "$TMP/slow/git" "$TMP/slow/nsys" "$TMP/slow/nvidia-smi" \
+      "$tree/_build/default/bin/device_props.exe" >/dev/null
+    cat >>"$TMP/slow/nsys" <<'SH'
+[ "$1" = profile ] || exit 0
+while [ "$1" != -o ]; do shift; done
+shift 2
+exec "$@"
+SH
+    printf 'echo $$ >"$CALLS.sampler"\nexec sleep 60\n' >>"$TMP/slow/nvidia-smi"
+    printf 'echo "static.device_count = 1"\necho "static.device[0].integrated = false"\n' \
+      >>"$tree/_build/default/bin/device_props.exe"
+    chmod +x "$TMP/slow/git" "$TMP/slow/nsys" "$TMP/slow/nvidia-smi" \
+      "$tree/_build/default/bin/device_props.exe"
+    : >"$tree/benchmarks/fixture_digest.py"
+    # `returned` fails when a member of the driver's process group, as the sampler is, outlives it.
+    returned gh1133_cells.sh "$here/gh1133_cells.sh" "$run" hold TERM driver &&
+      [[ $got == 143 && -s "$TMP/runs/$run/calls.sampler" ]]
+    local ok=$?
+    cleanup_fixture
+    return "$ok"
+  }
+  check 'gh1133_cells.sh: a TERM during a profiled cell ends its sampler too' \
+    sampler_ends log-sampler
+  # Last: the stand-in replaces the scratch tree's runner.
+  stops_at_survivor() { # DRIVER RUN
+    printf 'import sys\nsys.exit(125)\n' >"$tree/benchmarks/bin_cells.py"
+    returned "$1" "$here/$1" "$2" ok
+    [[ $got == 125 && $(grep -c '^case=' "$TMP/runs/$2/returned.log") == 1 ]]
+  }
+  check "$driver: a survivor stops the run before the next case, exit 125" \
+    stops_at_survivor "$driver" "log-survivor-$driver"
 fi
 finish
