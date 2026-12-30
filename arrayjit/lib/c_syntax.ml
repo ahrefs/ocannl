@@ -6740,10 +6740,48 @@ module C_syntax (Raw : C_syntax_config) = struct
 
   let compile_main ctx llc : PPrint.document = (pp_ll ctx) llc
 
+  (* A loop tests its index one past the last iteration before it ends: [i <= last] is always true
+     at the index type's largest value, and [i >= first] at its smallest, which a backward scan
+     counts down to. So one value past each end must fit too, whichever rendering a loop takes. The
+     node contract ([Tnode]'s padded element count) does not bound this: [Schedule.Pad] can round a
+     loop past the node it indexes. Whatever the index type, the renderings compute with the number
+     of iterations, so OCaml's [int] must hold that. Each loop is judged alone: sibling loops can
+     share a symbol, and {!Low_level.loop_ranges} joins their bounds. *)
+  let refuse_uncountable_loops ~grid_loops llc =
+    let check i ~from_ ~to_ =
+      let refuse why =
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Unsupported
+                 {
+                   feature = "loop_index_extent";
+                   detail =
+                     Printf.sprintf "C_syntax: the extent of the loop %s (indices %d to %d) %s"
+                       (symbol_ident i) from_ to_ why;
+                 } ))
+      in
+      if Option.is_none (Low_level.loop_trip_count from_ to_) then
+        refuse "overflows the compiler's integers"
+      else if not (index_can_step from_ (-1) && index_can_step to_ 1) then
+        refuse "exceeds the 32-bit loop index type; set large_models=true to use 64-bit indices"
+    in
+    List.iter grid_loops ~f:(fun (i, extent) -> check i ~from_:0 ~to_:(extent - 1));
+    let open Low_level.Access_fold in
+    let statement _ () stmt =
+      (match stmt with
+      | Low_level.For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
+          check index ~from_ ~to_
+      | _ -> ());
+      Continue ()
+    in
+    fold ~policy:structural ~hooks:{ (hooks ()) with statement } ~init:() llc
+
   (** Construct a complete, independent context before any rendering begins. The argument's
       placements and traced store are mandatory, including for body-only rendering. [grid_loops],
       with their extents, are the Grid loops a serialized workgroup staging wraps the kernel in; the
-      loop ranges bind them too. *)
+      loop ranges bind them too. Every rendering starts here, body-only ones included, so this is
+      where a loop its index cannot count is refused, ahead of the choice of the pool loops. *)
   let render_ctx_of ~grid_loops ~minted_locals ~name (proc : Low_level.sealed_routine) =
     let {
       Low_level.traced_store;
@@ -6757,6 +6795,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     } =
       proc
     in
+    refuse_uncountable_loops ~grid_loops llc;
     let touched_tns = Low_level.touched_tns_in_order llc in
     let store_order = store_order ~touched_tns ~traced_store in
     let lane_selected_writes = Low_level.lane_selected_writes ~shared:workgroup_shared llc in
@@ -7163,44 +7202,6 @@ module C_syntax (Raw : C_syntax_config) = struct
         lp_minted_bound_names = [];
       }
 
-  (* A loop tests its index one past the last iteration before it ends: [i <= last] is always true
-     at the index type's largest value, and [i >= first] at its smallest, which a backward scan
-     counts down to. So one value past each end must fit too, whichever rendering a loop takes. The
-     node contract ([Tnode]'s padded element count) does not bound this: [Schedule.Pad] can round a
-     loop past the node it indexes. Whatever the index type, the renderings compute with the number
-     of iterations, so OCaml's [int] must hold that. Each loop is judged alone: sibling loops can
-     share a symbol, and {!Low_level.loop_ranges} joins their bounds. *)
-  let refuse_uncountable_loops ~grid_loops llc =
-    let check i ~from_ ~to_ =
-      let refuse why =
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule_outcome.Unsupported
-                 {
-                   feature = "loop_index_extent";
-                   detail =
-                     Printf.sprintf
-                       "C_syntax.compile_proc: the extent of the loop %s (indices %d to %d) %s"
-                       (symbol_ident i) from_ to_ why;
-                 } ))
-      in
-      if Option.is_none (Low_level.loop_trip_count from_ to_) then
-        refuse "overflows the compiler's integers"
-      else if not (index_can_step from_ (-1) && index_can_step to_ 1) then
-        refuse "exceeds the 32-bit loop index type; set large_models=true to use 64-bit indices"
-    in
-    List.iter grid_loops ~f:(fun (i, extent) -> check i ~from_:0 ~to_:(extent - 1));
-    let open Low_level.Access_fold in
-    let statement _ () stmt =
-      (match stmt with
-      | Low_level.For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
-          check index ~from_ ~to_
-      | _ -> ());
-      Continue ()
-    in
-    fold ~policy:structural ~hooks:{ (hooks ()) with statement } ~init:() llc
-
   (* Step 4: render context, Stage B finished-kernel legality ({!Schedule.check_resolved}), and
      kernel parameters. *)
   let prepare_render ~name ~merge_node ~idx_params (launch_plan : launch_plan) =
@@ -7209,7 +7210,6 @@ module C_syntax (Raw : C_syntax_config) = struct
       render_ctx_of ~grid_loops:launch_plan.lp_grid_loops
         ~minted_locals:launch_plan.lp_minted_locals ~name proc
     in
-    refuse_uncountable_loops ~grid_loops:launch_plan.lp_grid_loops proc.Low_level.llc;
     (match
        Schedule.check_resolved ~facts:backend_legality_facts ~storage:(thread_storage ctx)
          ~bindings:ctx.current_resolved_bindings ~loop_ranges:ctx.current_loop_ranges

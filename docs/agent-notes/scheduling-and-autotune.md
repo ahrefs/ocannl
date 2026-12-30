@@ -1822,7 +1822,7 @@ files.
   and routine-logging state are adjudicated once over the finished kernel (`apply_split` can change
   a `Workgroup_reduce` loop's extent mid-chain, and `debug_log_from_routines` is a process setting;
   `try_warp_reduce` keeps `invalid_arg` as an internal-invariant backstop).
-- `loop_index_extent` (`C_syntax.compile_proc`, in `refuse_uncountable_loops`): render-only, because
+- `loop_index_extent` (`C_syntax.render_ctx_of`, in `refuse_uncountable_loops`): render-only, because
   the width of a loop index is the `large_models` setting, and every rendering of every loop of the
   finished kernel shares it (gh-ocannl-3157, gh-ocannl-3204). One value past each end of a loop must
   fit the index type, since a loop whose last index is the type's largest value never ends; and the

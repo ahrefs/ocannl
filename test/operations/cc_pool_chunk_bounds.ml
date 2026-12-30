@@ -95,6 +95,9 @@ let eval ~range:(lo, hi) ~env text =
         let lo, hi = index_range (if String.equal ty "int32_t" then Narrow else Wide) in
         let value, toks = operand toks in
         ((fun () -> Option.bind (value ()) ~f:(Checked.in_range ~lo ~hi)), toks)
+    | "-" :: toks ->
+        let value, toks = operand toks in
+        ((fun () -> Option.bind (value ()) ~f:(Checked.neg ~lo ~hi)), toks)
     | "(" :: toks -> (
         let inner, toks = cond toks in
         match toks with ")" :: toks -> (inner, toks) | _ -> raise (Unread text))
@@ -133,7 +136,7 @@ let opt = optimize ~requests:(stored out) ~name:"pool_bounds" (snd (grid 22))
 type rendered = { ident : string; nchunks : int; lo : string; hi : string; header : string }
 
 (* Only the loop's bound is widened: nothing here is compiled or run. *)
-let render_lines ?(opt = opt) ?(vector_bytes = 0) ~width ~syntax ~chunks llc =
+let render_lines ?(opt = opt) ?(vector_bytes = 0) ?(entry = `Routine) ~width ~syntax ~chunks llc =
   with_width width (fun () ->
       let module Pool = Ir.C_syntax.C_syntax (struct
         include Ir.C_syntax.Pure_C_config (struct
@@ -145,7 +148,14 @@ let render_lines ?(opt = opt) ?(vector_bytes = 0) ~width ~syntax ~chunks llc =
         let parallel_grid_chunks = chunks
         let vector_file = { Ir.Vector_file.bytes = vector_bytes; registers = 0 }
       end) in
-      let _, doc, _ = Pool.compile_proc ~name:"pool_bounds" [] (sealed { opt with LL.llc }) in
+      let proc = sealed { opt with LL.llc } in
+      let doc =
+        match entry with
+        | `Routine ->
+            let _, doc, _ = Pool.compile_proc ~name:"pool_bounds" [] proc in
+            doc
+        | `Body -> Pool.compile_main (Pool.create_render_ctx ~name:"pool_bounds" proc) llc
+      in
       List.map (String.split_lines (Pool.doc_to_string doc)) ~f:String.strip)
 
 let c_type = function Narrow -> "int32_t" | Wide -> "int64_t"
@@ -187,8 +197,8 @@ let tiles ~width ~extent r =
   in
   from 0 0
 
-let refused ?vector_bytes ~width ~syntax ~why (i, llc) =
-  match render_lines ?vector_bytes ~width ~syntax ~chunks:2 llc with
+let refused ?vector_bytes ?entry ~width ~syntax ~why (i, llc) =
+  match render_lines ?vector_bytes ?entry ~width ~syntax ~chunks:2 llc with
   | (_ : string list) -> false
   | exception
       Ir.Schedule_outcome.Cause_at
@@ -277,29 +287,32 @@ let scan_state =
     ~kind:(Minted { role = Minted_virtual; by = Site "99:test-setup" })
     "pool_bounds_state"
 
-let counted kind to_ =
+let counted ?(from_ = 0) kind to_ =
   let i = sym () in
   ( i,
     match kind with
-    | Serial -> loop ~upto:to_ i (set_at out (iter i) (tick i))
+    | Serial -> loop ~from_ ~upto:to_ i (set_at out (iter i) (tick i))
     | (Forward | Backward) as kind ->
         let cr = carry ~init:(c 0.) scan_state in
         let direction = match kind with Backward -> LL.Backward | _ -> LL.Forward in
-        scan ~direction ~upto:to_ i ~carried:[ cr ]
+        scan ~direction ~from_ ~upto:to_ i ~carried:[ cr ]
           (seq (set_next cr (add (prev cr) (tick i))) (set_at out (iter i) (next cr))) )
 
-let ends ~width kind to_ =
-  let i, llc = counted kind to_ in
-  let ident = Ir.Indexing.symbol_ident i in
-  let first, last, by, step =
-    match kind with Serial | Forward -> (0, to_, 1, "++") | Backward -> (to_, 0, -1, "--")
-  in
-  match headers ~ident (render_lines ~width ~syntax:`None ~chunks:2 llc) with
+(* The only loop over [ident] is a scalar one from [first] to [last]. *)
+let one_scalar_loop ~width ~first ~last ident lines =
+  let by, step = if last < first then (-1, "--") else (1, "++") in
+  match headers ~ident lines with
   | [ (start, test, stepping) ] ->
       String.equal start (Printf.sprintf "%s %s = %d" (c_type width) ident first)
       && String.equal stepping (step ^ ident)
       && stops_after ~width ~last ~by test ident
   | _ -> false
+
+let ends ~width ?(from_ = 0) kind to_ =
+  let i, llc = counted ~from_ kind to_ in
+  let first, last = match kind with Serial | Forward -> (from_, to_) | Backward -> (to_, from_) in
+  one_scalar_loop ~width ~first ~last (Ir.Indexing.symbol_ident i)
+    (render_lines ~width ~syntax:`None ~chunks:2 llc)
 
 let () =
   let widest = snd (index_range Narrow) in
@@ -315,6 +328,12 @@ let () =
         (refused ~width:Narrow ~syntax:`None ~why:past_int32 (counted kind widest));
       claim "an extent past the compiler's integers is refused as that"
         (refused ~width:Wide ~syntax:`None ~why:past_int (counted kind Int.max_value)));
+  let lowest = fst (index_range Narrow) in
+  p "a backward scan ends one above the smallest index"
+    (ends ~width:Narrow ~from_:(lowest + 1) Backward (lowest + 3));
+  p "a backward scan down to the smallest index is refused"
+    (refused ~width:Narrow ~syntax:`None ~why:past_int32
+       (counted ~from_:lowest Backward (lowest + 2)));
   p "sibling loops that share an index are counted one by one"
     (let i = sym () in
      let once at = loop ~from_:at ~upto:at i (set_at out (fixed 0) (tick i)) in
@@ -323,6 +342,24 @@ let () =
      List.length (headers ~ident (render_lines ~width:Wide ~syntax:`None ~chunks:2 llc)) = 2);
   p "a loop padded past the 32-bit index type is refused when it stays serial"
     (refused ~width:Narrow ~syntax:`None ~why:past_int32 (padded_past_int32 LL.Serial))
+
+(* A body rendered on its own, without [compile_proc], meets the same refusal. *)
+let () =
+  let widest = snd (index_range Narrow) and lowest = fst (index_range Narrow) in
+  let refused = refused ~entry:`Body in
+  p "body only: a loop padded past the 32-bit index type is refused when it stays serial"
+    (refused ~width:Narrow ~syntax:`None ~why:past_int32 (padded_past_int32 LL.Serial));
+  p "body only: a loop padded past the 32-bit index type is refused on the pool"
+    (refused ~width:Narrow ~syntax:`Openmp ~why:past_int32 (padded_past_int32 LL.Grid));
+  p "body only: a pool extent past the compiler's integers is refused as that"
+    (refused ~width:Wide ~syntax:`Openmp ~why:past_int (grid Int.max_value));
+  p "body only: a backward scan down to the smallest index is refused"
+    (refused ~width:Narrow ~syntax:`None ~why:past_int32
+       (counted ~from_:lowest Backward (lowest + 2)));
+  let i, llc = counted Serial (widest - 1) in
+  p "body only: the largest accepted serial loop ends"
+    (one_scalar_loop ~width:Narrow ~first:0 ~last:(widest - 1) (Ir.Indexing.symbol_ident i)
+       (render_lines ~entry:`Body ~width:Narrow ~syntax:`None ~chunks:2 llc))
 
 (* A vectorized main loop tests [index + step <= extent], so its last test reaches past the extent
    by up to a step. Where that leaves the index type the loop renders serially. *)
@@ -342,13 +379,14 @@ let () =
   List.iter
     [ ("elementwise", elementwise, 4); ("reduction", reduction, 16) ]
     ~f:(fun (name, build, step) ->
-      let main_loop extent =
+      let lines extent =
         let i, llc = build (extent - 1) in
-        let ident = Ir.Indexing.symbol_ident i in
-        List.find_map
-          (headers ~ident
-             (render_lines ~opt ~vector_bytes:16 ~width:Narrow ~syntax:`None ~chunks:2 llc))
-          ~f:(fun (_, test, stepping) ->
+        ( Ir.Indexing.symbol_ident i,
+          render_lines ~opt ~vector_bytes:16 ~width:Narrow ~syntax:`None ~chunks:2 llc )
+      in
+      let main_loop extent =
+        let ident, lines = lines extent in
+        List.find_map (headers ~ident lines) ~f:(fun (_, test, stepping) ->
             Option.some_if
               (String.equal stepping (Printf.sprintf "%s += %d" ident step))
               (test, ident))
@@ -363,7 +401,9 @@ let () =
         [ 23; widest - step ];
       p
         ("vectorized " ^ name ^ ": an extent within a step of the limit renders serially")
-        (Option.is_none (main_loop (widest - step + 1))));
+        (let last = widest - step in
+         let ident, lines = lines (last + 1) in
+         one_scalar_loop ~width:Narrow ~first:0 ~last ident lines));
   let i = sym () in
   p "a Vectorized loop's extent past the 32-bit index type is refused"
     (refused ~vector_bytes:16 ~width:Narrow ~syntax:`None ~why:past_int32
