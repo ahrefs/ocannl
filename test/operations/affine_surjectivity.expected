@@ -22,9 +22,9 @@ repeated concat axis preserves diagonal dependence: true
 partial and complete concat coordinates cannot be mixed: true
 two diagonal RHS blocks do not cover the off-diagonal blocks: true
 four RHS blocks cover two concatenated axes: true
-operands naming each other's segments prove no coverage: true
-an operand naming no segment does not supply another position's: true
-the same positions are covered once their own operand is available: true
+a target of no operands is not covered: true
+a width-1 segment's operand does not supply another segment: true
+the same segments are covered once each has its own operand available: true
 runtime extent guard cannot justify full-buffer init elision: true
 every admitted bounded affine image covers its target: true
 coverage_reverse: initialization decision: true
@@ -58,3 +58,23 @@ coverage_sparse_reverse: elision agrees with explicit initialization: true
 coverage_dependent_reverse_selector: unavailable source retains initialization: true
 coverage_dependent_reverse_selector: executed selected values: true
 coverage_dependent_reverse_selector: explicit initialization agrees: true
+no_operand_concat: initialization decision: true
+no_operand_concat: executed values: true
+no_operand_concat: explicit initialization agrees: true
+no_operand_plain: initialization decision: true
+no_operand_plain: executed values: true
+no_operand_plain: explicit initialization agrees: true
+permuted_operands: initialization decision: true
+permuted_operands: executed values: true
+permuted_operands: explicit initialization agrees: true
+permuted_target_operand: initialization decision: true
+permuted_target_operand: executed values: true
+permuted_target_operand: explicit initialization agrees: true
+reduced_blocks: initialization decision: true
+reduced_blocks: executed values: true
+reduced_blocks: explicit initialization agrees: true
+every target proved covered has every cell stored: true
+every target left uninitialized has every cell stored: true
+some targets of several operands are left uninitialized: true
+some targets with a cell no block stores are initialized: true
+some of the lowered assignments have no operands: true

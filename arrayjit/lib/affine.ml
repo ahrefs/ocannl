@@ -1109,40 +1109,40 @@ let is_surjective (proj : Idx.projections) =
       (* A product block with no available RHS emits no store. Complete independent concat
          coordinates alone therefore do not prove coverage of a sparse block matrix. Quantify over
          the bounded segment choices (not over cells): each target-coordinate choice needs an
-         available producer; unused reduction components may provide an existential witness. *)
-      if not (Array.is_empty proj.project_rhs) then begin
-        let blocks =
-          Option.value_or_thunk (product_blocks ~max:1024 proj.components) ~default:(fun () ->
-              raise Unknown)
-          |> List.map ~f:(fun block -> Array.of_list_rev block)
-          |> List.filter ~f:(fun block ->
-              Hashtbl.for_alli choices ~f:(fun ~key:i ~data:syms ->
-                  List.mem syms block.(i) ~equal:Idx.equal_symbol))
-        in
-        let signature block =
-          Array.to_list block |> List.filteri ~f:(fun i _ -> Hashtbl.mem choices i)
-        in
-        (* The position rule without [block_selector]'s check of the operands: where they differ
-           this proof declines more, and an accepted proof removes an initialization. *)
-        let selector = operand_segments ~arity:(Array.length proj.project_rhs) proj in
-        let available block =
-          let active s = Array.mem block s ~equal:Idx.equal_symbol in
-          let bound s = (not (Map.mem !owner s)) || active s in
-          Array.existsi proj.project_rhs ~f:(fun i idcs ->
-              (match selector with None -> true | Some syms -> active syms.(i))
-              && Array.for_all idcs ~f:(function
-                | Idx.Iterator s -> bound s
-                | Idx.Affine { symbols; _ } -> List.for_all symbols ~f:(fun (_, s) -> bound s)
-                | Idx.Concat syms -> List.exists syms ~f:active
-                | Idx.Fixed_idx _ | Idx.Sub_axis -> true))
-        in
-        let covered = List.filter blocks ~f:available |> List.map ~f:signature in
-        if
-          not
-            (List.for_all blocks ~f:(fun block ->
-                 List.mem covered (signature block) ~equal:(List.equal Idx.equal_symbol)))
-        then raise Unknown
-      end;
+         available producer; unused reduction components may provide an existential witness. With no
+         operand there is no producer, and the target keeps its initialization. *)
+      let blocks =
+        Option.value_or_thunk (product_blocks ~max:1024 proj.components) ~default:(fun () ->
+            raise Unknown)
+        |> List.map ~f:(fun block -> Array.of_list_rev block)
+        |> List.filter ~f:(fun block ->
+            Hashtbl.for_alli choices ~f:(fun ~key:i ~data:syms ->
+                List.mem syms block.(i) ~equal:Idx.equal_symbol))
+      in
+      let signature block =
+        Array.to_list block |> List.filteri ~f:(fun i _ -> Hashtbl.mem choices i)
+      in
+      (* The operand at the segment's position, even where lowering lets every operand take part
+         ([block_selector] is [None]): it is one of those, so the proof is sound. The interface says
+         why the others do not count. *)
+      let selector = operand_segments ~arity:(Array.length proj.project_rhs) proj in
+      let available block =
+        let active s = Array.mem block s ~equal:Idx.equal_symbol in
+        let bound s = (not (Map.mem !owner s)) || active s in
+        Array.existsi proj.project_rhs ~f:(fun i idcs ->
+            (match selector with None -> true | Some syms -> active syms.(i))
+            && Array.for_all idcs ~f:(function
+              | Idx.Iterator s -> bound s
+              | Idx.Affine { symbols; _ } -> List.for_all symbols ~f:(fun (_, s) -> bound s)
+              | Idx.Concat syms -> List.exists syms ~f:active
+              | Idx.Fixed_idx _ | Idx.Sub_axis -> true))
+      in
+      let covered = List.filter blocks ~f:available |> List.map ~f:signature in
+      if
+        not
+          (List.for_all blocks ~f:(fun block ->
+               List.mem covered (signature block) ~equal:(List.equal Idx.equal_symbol)))
+      then raise Unknown;
       let ranged =
         Map.to_alist !terms
         |> List.filter_map ~f:(fun (sym, c) ->
