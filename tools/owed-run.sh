@@ -44,10 +44,12 @@
 # Refused otherwise, nothing published.
 # `preflight` reads only the literal argv after `tools/test-run.sh` in a proposed fleet
 # request, in the spaced `run --expect-backend cc` form followed by the Dune allowlist below.
-# It prints the eligible coverage (exit 0), or a diagnostic (exit 1, or 2 for a missing command).
-# It runs nothing, writes nothing, and reads no targets file, environment prefix or wrapper
-# command. It checks command eligibility only. Alias availability, backend selection, receipt
-# binding, checkout state and the test result are determined when the run takes place.
+# It prints the eligible coverage (exit 0) or a diagnostic (exit 1), a command too short to count
+# included: the fleet reads 2 as "could not say" and starts the run (.github/fleet-leg). Exit 2 is
+# left for a call that gives no command at all. It runs nothing, writes nothing, and reads no
+# targets file, environment prefix or wrapper command. It checks command eligibility only. Alias
+# availability, backend selection, receipt binding, checkout state and the test result are
+# determined when the run takes place.
 # `leg-record` (invoked by `tools/owed-run-report.sh`, gh-ocannl-2359, gh-ocannl-2468,
 # gh-ocannl-2504) reads `FLEET_LEG_RECEIPT_DIR` (supplied by the fleet from
 # `FLEET_LEG_RECEIPT_LINK`) and never falls back to `tools/test-run.sh paths run last` or the
@@ -1477,13 +1479,14 @@ case $verb in
     [ $# -le 1 ] || die "linux-shell-pointer: at most one WORKTREE"
     linux_shell_last_pointer "${1:-$root}" || die "linux-shell-pointer: cannot determine receipt pointer (set HOME or OCANNL_TOOL_TEST_RUNS)" ;;
   preflight)
-    [ $# -ge 3 ] || die "preflight: expected run --expect-backend cc DUNE_ARGS..."
-    if [ "$1" != run ] || [ "$2" != --expect-backend ] || [ "$3" != cc ]; then
+    [ $# -gt 0 ] || die "preflight: expected run --expect-backend cc DUNE_ARGS..."
+    # DUNE_ARGS are required though `run` defaults them to `runtest`: tools/test-run.sh binds no
+    # creditable request to a leg that leaves them out (its `fleet_leg_cmd`).
+    if [ $# -lt 4 ] || [ "$1" != run ] || [ "$2" != --expect-backend ] || [ "$3" != cc ]; then
       printf '%s\n' "$me: preflight: use the spaced 'run --expect-backend cc DUNE_ARGS...' form" >&2
       exit 1
     fi
     shift 3
-    [ $# -gt 0 ] || die "preflight: expected DUNE_ARGS after run --expect-backend cc"
     if ! cmd_cover "$(printf '%q ' "$@")"; then
       if [ -n "$directory_slow" ]; then
         printf "%s\n" "$me: preflight: $directory_slow is ineligible. Use @slow or explicit ${directory_slow}-NAME aliases." >&2
