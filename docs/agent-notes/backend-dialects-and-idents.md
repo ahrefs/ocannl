@@ -797,7 +797,8 @@ configuration.
   separate process (record locks never conflict within one). A compile that clears an earlier one's
   files (`Batch_compile`, through `Utils.remove_build_files`; ahrefs/ocannl#2639) follows the same
   rule: it converts the shared lock this process holds to exclusive without waiting, on the
-  descriptor that holds it, and back, and removes nothing when refused. On Windows, where the
+  descriptor that holds it, and back, and removes nothing when refused or when this process could not take the shared lock (no
+  access to the file, no descriptor left); only a file system without locks goes unprotected. On Windows, where the
   conversion is expected to be refused even without a sibling (untested), it removes unprotected. A long-running holder blocks every
   later cleanup: `force_clean_up_artifacts_on_startup=true` empties a held directory anyway and
   names a holder pid on stderr (`fcntl(F_GETLK)`, `Utils.lock_holder_pid`: one of possibly several

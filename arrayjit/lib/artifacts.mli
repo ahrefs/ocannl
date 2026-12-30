@@ -21,9 +21,9 @@ val build_file : String.t -> String.t
 
 val remove_build_files : f:(String.t -> bool) -> unit
 (** Removes the files of {!build_files_dir} whose names satisfy the predicate, unless another
-    process that writes there is running, whose files they may be: then it removes nothing. On
-    Windows, and where the file system has no locks, it cannot tell and removes them all the same.
-*)
+    process that writes there is running, whose files they may be: then it removes nothing, nor when
+    it cannot take the lock that tells. On Windows, and where the file system has no locks, it
+    cannot tell and removes them all the same. *)
 
 val dynamic_library_extension : string
 (** The file extension of a dynamically loaded library on this platform. *)

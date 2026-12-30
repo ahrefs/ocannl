@@ -143,7 +143,11 @@ module Artifacts_lock = struct
      to write there must not land in the middle of that. The descriptors are kept, not just the
      fact: an unreachable descriptor would be free to close. *)
   let mutex = Stdlib.Mutex.create ()
-  let holds : (string, Unix.file_descr option) Hashtbl.t = Hashtbl.create (module String)
+
+  (* [Not_taken]: for want of access or of descriptors, say, so another process may hold it. *)
+  type held = Held of Unix.file_descr | No_locks | Not_taken
+
+  let holds : (string, held) Hashtbl.t = Hashtbl.create (module String)
 
   (* With this process's id: POSIX does not carry record locks across [fork], so a forked child,
      inheriting the table, takes the lock afresh. *)
@@ -164,11 +168,13 @@ module Artifacts_lock = struct
               in
               try
                 Unix.lockf fd Unix.F_RLOCK 0;
-                Some fd
-              with Unix.Unix_error _ ->
+                Held fd
+              with Unix.Unix_error (error, _, _) -> (
                 Unix.close fd;
-                None
-            with Unix.Unix_error _ -> None
+                match error with
+                | Unix.ENOLCK | Unix.EOPNOTSUPP | Unix.ENOSYS | Unix.EINVAL -> No_locks
+                | _ -> Not_taken)
+            with Unix.Unix_error _ -> Not_taken
           in
           Hashtbl.set holds ~key ~data:fd)
 
@@ -176,19 +182,22 @@ module Artifacts_lock = struct
      lock this process holds is made exclusive without waiting, through the descriptor that holds it
      (a second one would drop it on closing), and shared again whatever [f] does: a sibling that is
      starting waits for it in {!hold}. A refused conversion leaves the shared lock as it was. Any
-     refusal counts as a sibling, one for a descriptor opened read-only too.
+     refusal counts as a sibling, one for a descriptor opened read-only too, and so does a lock this
+     process could not take.
 
-     Unprotected where there is no lock to convert, and on Windows, where the conversion is expected
-     to be refused even without a sibling (untested): [f] runs whether or not a sibling does. *)
+     Unprotected where the file system has no locks, and on Windows, where the conversion is
+     expected to be refused even without a sibling (untested): [f] runs whether or not a sibling
+     does. *)
   let unless_sibling ~scope base f =
     hold ~scope base;
     Stdlib.Mutex.protect mutex (fun () ->
-        match Option.join (Hashtbl.find holds (key ~scope base)) with
-        | Some fd when not Sys.win32 -> (
+        match Hashtbl.find_exn holds (key ~scope base) with
+        | Held fd when not Sys.win32 -> (
             match Unix.lockf fd Unix.F_TLOCK 0 with
             | () -> Exn.protect ~f ~finally:(fun () -> Unix.lockf fd Unix.F_RLOCK 0)
             | exception Unix.Unix_error _ -> ())
-        | Some _ | None -> f ())
+        | Not_taken when not Sys.win32 -> ()
+        | Held _ | No_locks | Not_taken -> f ())
 end
 
 (** The file extension of a dynamically loaded library on this platform. *)
