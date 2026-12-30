@@ -75,12 +75,16 @@ module Driver = struct
     | _ -> None
 end
 
-module Slab = Cuda_like_slab.Make (struct
+module Driver_backend = struct
   module Driver = Driver
   include Device_stream
 
   let set_current dev = set_ctx dev.primary_context
-end)
+  let display_name = Cuda_like_config.Hip.name
+  let graph_execs dev = dev.graph_execs
+end
+
+module Slab = Cuda_like_slab.Make (Driver_backend)
 
 (* The HIP SDK include dir (no-spaces junction on Windows / HIP_PATH / /opt/rocm / /usr),
    forward-slashed for the clang command line. [None] when no SDK is found (the Linux

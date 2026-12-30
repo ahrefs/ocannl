@@ -1,10 +1,11 @@
-(* gh-ocannl-2666: the slab allocator CUDA and HIP share ([Ir.Cuda_like_slab]), over a fake driver.
+(* gh-ocannl-2666: the runtime code CUDA and HIP share, over a fake driver: the slab allocator
+   ([Ir.Cuda_like_slab]), then the graph capture ([Ir.Cuda_like_graph_capture]).
 
-   The hardware tests ([gpu_resource_fault_injection], [slab_pools_race], [device_memory_refused])
-   run the same code over the real bindings. Here every driver call, fault point and graph callback
-   is one event, in order, and can fail on demand. From inside each event the test reads the slab:
-   the table's mutex refuses a second lock by its owner, so an event that ran while the slab held it
-   shows as a read that raised. *)
+   The hardware tests ([gpu_resource_fault_injection], [slab_pools_race], [device_memory_refused],
+   [graph_exec_release], [exit_stream_teardown]) run the same code over the real bindings. Here
+   every driver call, fault point and callback is one event, in order, and can fail on demand. From
+   inside each event of the slab's cases the test reads the slab: the table's mutex refuses a second
+   lock by its owner, so an event that ran while the slab held it shows as a read that raised. *)
 
 open Base
 open Verdict.Claims
@@ -29,6 +30,16 @@ let call_name : Fake.call -> string = function
   | Free ptr -> Printf.sprintf "free #%d" ptr
   | Memset { stream; ptr; offset; length } ->
       Printf.sprintf "memset stream %d #%d+%d for %d" stream ptr offset length
+  | Synchronize stream -> Printf.sprintf "synchronize %d" stream
+  | Query_stream stream -> Printf.sprintf "ready? %d" stream
+  | Destroy_stream stream -> Printf.sprintf "destroy stream %d" stream
+  | Begin_capture { stream; relaxed } ->
+      Printf.sprintf "begin %d%s" stream (if relaxed then " relaxed" else "")
+  | End_capture stream -> Printf.sprintf "end %d" stream
+  | Instantiate graph -> Printf.sprintf "instantiate graph %d" graph
+  | Launch_graph { exec; stream } -> Printf.sprintf "launch exec %d on %d" exec stream
+  | Destroy_graph graph -> Printf.sprintf "destroy graph %d" graph
+  | Destroy_exec exec -> Printf.sprintf "destroy exec %d" exec
 
 let stale_writer =
   lazy
@@ -43,7 +54,7 @@ module Setup () = struct
   module Slab = Ir.Cuda_like_slab.Make (Driver.Backend)
   module Device = Ir.Backend_impl.Device (Driver.Device_types) (Slab)
 
-  let device = Device.make_device 1 10 ~ordinal:0
+  let device = Device.make_device (Driver.dev 1) 10 ~ordinal:0
   let events : seen list ref = ref []
 
   (* What the current step does at an event besides recording it: raise, or use the slab. *)
@@ -293,7 +304,7 @@ let () =
 
   case "two devices" (fun () ->
       let open Setup () in
-      let second = Device.make_device 2 20 ~ordinal:1 in
+      let second = Device.make_device (Driver.dev 2) 20 ~ordinal:1 in
       let on_first = alloc 1 8 in
       let on_second = alloc 1 0 ~device:second in
       p "each allocation is made in its own device's context, and of at least one byte"
@@ -352,3 +363,669 @@ let () =
       point Merge_slab_before_allocate;
     ]
     ~f:(fun prefix -> List.exists !all_seen ~f:(fun seen -> String.is_prefix seen.name ~prefix))
+
+(* The graph capture over the same driver and the shared slab. Not covered, because they are the
+   backends': the back-off, the depot CUDA's policy carries, and what a kernel launch does while it
+   is only recorded. *)
+module Graph_capture = struct
+  module Capture = Ir.Cuda_like_graph_capture
+
+  (* What the drivers of all the cases below saw. *)
+  let all_events : string list ref = ref []
+  let all_violations : (unit -> string list) list ref = ref []
+
+  type routine = { run : unit -> unit; release : unit -> unit }
+
+  (* The module finds a cache through a weak registry, so a routine that a case no longer mentions
+     could be collected before the merge slab grows or the device exits. *)
+  let held : routine list ref = ref []
+
+  module Setup () = struct
+    module Driver = Fake.Make ()
+    module Slab = Ir.Cuda_like_slab.Make (Driver.Backend)
+    module Graphs = Capture.Make (Driver.Backend) (Slab)
+    module Device = Ir.Backend_impl.Device (Driver.Device_types) (Slab)
+
+    let device = Device.make_device (Driver.dev 1) 10 ~ordinal:0
+    let events : string list ref = ref []
+
+    (* What the current step does at an event besides recording it: raise, or use the module. *)
+    let at_event : (string -> unit) ref = ref (fun _ -> ())
+
+    let event name =
+      events := name :: !events;
+      all_events := name :: !all_events;
+      !at_event name
+
+    let () =
+      all_violations := (fun () -> !Driver.violations) :: !all_violations;
+      Driver.on_call := fun c -> event (call_name c)
+
+    (** Runs [f] with [at] at every event, and answers its outcome and the events it made. *)
+    let step ?(at = fun _ -> ()) f =
+      events := [];
+      at_event := at;
+      let outcome = Result.try_with (fun () -> FI.with_callback (fun pt -> event (point pt)) ~f) in
+      at_event := Fn.const ();
+      (outcome, List.rev !events)
+
+    (** A segment says whether it was recorded or run, by the policy and by the driver at once. *)
+    let routine ?(device = device) ?(segments = 2) ?(merge = false) ?(bindings = []) name =
+      let recording = ref false in
+      let segment i =
+        Ir.Task.Task
+          {
+            context_lifetime = ();
+            description = "segment";
+            work =
+              (fun () ->
+                event
+                  (Printf.sprintf "%s %d"
+                     (match (!recording, Driver.is_capturing device.BI.runner) with
+                     | true, true -> "record"
+                     | false, false -> "run"
+                     | _ -> "MISMATCHED")
+                     (i + 1)));
+          }
+      in
+      let policy =
+        {
+          Capture.recording =
+            (fun run ->
+              recording := true;
+              Exn.protect ~f:run ~finally:(fun () -> recording := false);
+              event "recorded");
+          instantiating =
+            (fun instantiate ->
+              event "back-off";
+              instantiate ());
+          after_launch = (fun () -> event "after launch");
+          before_drop = (fun () -> event "before drop");
+        }
+      in
+      Graphs.sequence_segments device ~stream_name:"fake stream" ~name ~bindings
+        ~uses_merge_buffer:merge ~policy (List.init segments ~f:segment)
+      |> Option.map ~f:(fun (task, release) -> { run = (fun () -> Ir.Task.run task); release })
+
+    let captured ?device ?merge ?bindings name =
+      let r = Option.value_exn (routine ?device ?merge ?bindings name) in
+      held := r :: !held;
+      r
+
+    let run ?at r = step ?at r.run
+    let release ?at r = step ?at r.release
+
+    (** Live, created, destroyed, dropped at a refused launch. *)
+    let counts_are ?(drops = 0) live created destroyed =
+      let c = Graphs.counts () in
+      c.live = live && c.created = created && c.destroyed = destroyed && c.launch_drops = drops
+
+    let show_counts () =
+      let c = Graphs.counts () in
+      Printf.sprintf "live %d created %d destroyed %d drops %d" c.live c.created c.destroyed
+        c.launch_drops
+
+    let destroyed_once execs =
+      List.equal Int.equal (List.sort !Driver.destroyed_execs ~compare:Int.compare) execs
+
+    let teardown (device : Device.device) =
+      Graphs.exit_teardown_resource device ~after_stream:(fun d ->
+          event (Printf.sprintf "after stream %d" d.runner))
+
+    (** As at exit: polled first, which settles the launches of an idle stream. *)
+    let tear_down ?at device =
+      let resource = teardown device in
+      if not (resource.is_idle ()) then failwith "a busy stream";
+      step ?at resource.teardown
+  end
+
+  let ok (outcome, _) = Result.is_ok outcome
+  let events_are (_, events) expected = List.equal String.equal events expected
+
+  let raises (outcome, _) exn =
+    match outcome with Ok () -> false | Error raised -> phys_equal raised exn
+
+  let show steps () =
+    String.concat ~sep:" | "
+      (List.map steps ~f:(fun (outcome, events) ->
+           String.concat ~sep:"; " events
+           ^ match outcome with Ok () -> "" | Error exn -> " RAISED " ^ Exn.to_string exn))
+
+  let refused = Fake.Driver_error { status = Invalid_value; message = "fake_call" }
+  let exhausted = Fake.Driver_error { status = Out_of_memory; message = "fake_call" }
+  let foreign = Failure "not the driver"
+
+  (* Raises at the first event of that name only. *)
+  let raise_at name exn =
+    let armed = ref true in
+    fun at ->
+      if !armed && String.equal name at then (
+        armed := false;
+        raise exn)
+
+  let both f g name =
+    f name;
+    g name
+
+  (* The events of a capture that instantiates exec [n] from graph [n], and of a launch of it. *)
+  let capture n =
+    [
+      point Graph_capture_begin;
+      "begin 10 relaxed";
+      point Graph_capture_launch;
+      "record 1";
+      "record 2";
+      "recorded";
+      point Graph_capture_end;
+      "end 10";
+      point Graph_capture_instantiate;
+      "back-off";
+      Printf.sprintf "instantiate graph %d" n;
+      Printf.sprintf "destroy graph %d" n;
+    ]
+
+  let launch n =
+    [ point Graph_capture_replay; Printf.sprintf "launch exec %d on 10" n; "after launch" ]
+
+  let destroy n = [ point Graph_exec_before_destroy; Printf.sprintf "destroy exec %d" n ]
+  let plain = [ "run 1"; "run 2" ]
+  let current = [ "current 1" ]
+  let synchronize = [ "synchronize 10" ]
+  let with_capture on f = Utils.with_stated_config [ ("gpu_graph_capture", Bool.to_string on) ] f
+
+  let capture_and_release () =
+    case "capture, replay, release" (fun () ->
+        let open Setup () in
+        let r = captured "r" in
+        let first = run r in
+        let second = run r in
+        p "the first run captures, destroys the template and launches; the second only launches"
+          ~detail:(show [ first; second ])
+          (events_are first (current @ capture 1 @ launch 1)
+          && events_are second (current @ launch 1)
+          && counts_are 1 1 0);
+        let released = release r in
+        let again = release r in
+        p "a release synchronizes the stream, then destroys the exec, once"
+          ~detail:(show [ released; again ])
+          (events_are released (current @ synchronize @ destroy 1)
+          && events_are again [] && destroyed_once [ 1 ] && counts_are 0 1 1);
+        let after = run r in
+        p "a released routine captures afresh" ~detail:(show [ after ])
+          (events_are after (current @ capture 2 @ launch 2));
+        p "one segment, none, or capture turned off leaves the segments to the caller"
+          (Option.is_none (routine ~segments:1 "one")
+          && Option.is_none (routine ~segments:0 "none")
+          && with_capture false (fun () -> Option.is_none (routine "off"))));
+
+    case "two routines" (fun () ->
+        let open Setup () in
+        let a = captured "a" and b = captured "b" in
+        ignore (run a);
+        ignore (run b);
+        ignore (release a);
+        let survivor = run b in
+        p "releasing one routine leaves the graphs of another" ~detail:(show [ survivor ])
+          (events_are survivor (current @ launch 2) && destroyed_once [ 1 ] && counts_are 1 2 1))
+
+  let keys () =
+    case "keys" (fun () ->
+        let open Setup () in
+        let symbol () = fst (Ir.Indexing.get_static_symbol Ir.Indexing.Empty) in
+        let i = ref 0 and j = ref 0 in
+        let bindings = [ (symbol (), i); (symbol (), j) ] in
+        let created r =
+          let before = (Graphs.counts ()).created in
+          ignore (run r);
+          (Graphs.counts ()).created - before
+        in
+        let r = captured ~bindings "bound" in
+        let at (vi, vj) =
+          i := vi;
+          j := vj;
+          created r
+        in
+        p "each value of each binding has a graph of its own, replayed when the value returns"
+          (List.equal Int.equal
+             (List.map [ (0, 0); (1, 0); (0, 1); (0, 0); (1, 0); (0, 1) ] ~f:at)
+             [ 1; 1; 1; 0; 0; 0 ]);
+        let merge = captured ~merge:true "merge" and other = captured "no merge" in
+        let place loc = device.merge_buffer := loc in
+        let slab pool_id = Slab.alloc_pool device ~pool_id ~size_in_bytes:8 in
+        slab 1;
+        let with_merge loc =
+          place loc;
+          let of_merge = created merge in
+          (of_merge, created other)
+        in
+        let absent = with_merge None in
+        let first = with_merge (Some { pool_id = 1; offset = 0 }) in
+        let shifted = with_merge (Some { pool_id = 1; offset = 4 }) in
+        (* An ordinary pool, so its replacement drops no graph, and the key alone tells them
+           apart. *)
+        slab 1;
+        let moved = with_merge (Some { pool_id = 1; offset = 4 }) in
+        let back = with_merge None in
+        p "a routine that reads the merge buffer has a graph for each address and offset of it"
+          (List.equal Int.equal
+             (List.map [ absent; first; shifted; moved; back ] ~f:fst)
+             [ 1; 1; 1; 1; 0 ]);
+        p "and one that does not keeps its one graph"
+          (List.equal Int.equal
+             (List.map [ absent; first; shifted; moved; back ] ~f:snd)
+             [ 1; 0; 0; 0; 0 ]));
+
+    case "eviction" (fun () ->
+        let open Setup () in
+        let i = ref 0 in
+        let bindings = [ (fst (Ir.Indexing.get_static_symbol Ir.Indexing.Empty), i) ] in
+        let r = captured ~bindings "bound" in
+        let at v =
+          i := v;
+          run r
+        in
+        let kept = 128 in
+        List.iter (List.range 0 kept) ~f:(fun v -> ignore (at v));
+        let full = counts_are kept kept 0 in
+        let hit = at 0 in
+        let next = kept + 1 in
+        let over = at kept in
+        p
+          "a graph past the bound destroys the oldest, after a synchronization and before its \
+           launch"
+          ~detail:(show [ hit; over ])
+          (full
+          && events_are hit (current @ launch 1)
+          && events_are over
+               (current @ capture next @ synchronize @ [ "destroy exec 1" ] @ launch next)
+          && counts_are kept next 1);
+        let evicted = at 0 in
+        let recent = at kept in
+        p "the evicted key is captured again, evicting the next oldest"
+          ~detail:(show [ evicted; recent ])
+          (events_are evicted
+             (current @ capture (next + 1) @ synchronize @ [ "destroy exec 2" ] @ launch (next + 1))
+          && events_are recent (current @ launch next)));
+
+    p_all ~min:2 "a refusal during an eviction is raised, and nothing is launched or run"
+      [ "synchronize"; "destroy exec" ] ~f:(fun prefix ->
+        let open Setup () in
+        let i = ref 0 in
+        let r =
+          captured ~bindings:[ (fst (Ir.Indexing.get_static_symbol Ir.Indexing.Empty), i) ] "r"
+        in
+        List.iter (List.range 0 128) ~f:(fun v ->
+            i := v;
+            ignore (run r));
+        i := 128;
+        let failed = run r ~at:(fun name -> if String.is_prefix name ~prefix then raise refused) in
+        raises failed refused
+        && not
+             (List.exists (snd failed) ~f:(fun e ->
+                  String.is_prefix e ~prefix:"launch" || String.is_prefix e ~prefix:"run")))
+
+  (* One capture that fails at [failing] with [exn], then a second run with no failure. *)
+  let failed_capture ?(also = fun _ -> ()) failing exn =
+    let open Setup () in
+    let r = captured "r" in
+    let first = run r ~at:(both (raise_at failing exn) also) in
+    let open_after = Driver.is_capturing 10 in
+    let created = (Graphs.counts ()).created and live = (Graphs.counts ()).live in
+    let second = run r in
+    (first, second, `Capturing open_after, `Created created, `Live live, show_counts ())
+
+  let capture_failures () =
+    let driver_steps =
+      [
+        "begin 10 relaxed";
+        "record 1";
+        "record 2";
+        "end 10";
+        "instantiate graph 1";
+        "destroy graph 1";
+      ]
+    in
+    let points : FI.point list =
+      [ Graph_capture_begin; Graph_capture_launch; Graph_capture_end; Graph_capture_instantiate ]
+    in
+    let ends_plain (_, events) =
+      List.equal String.equal (List.drop events (List.length events - 2)) plain
+      && List.count events ~f:(fun e -> String.is_prefix e ~prefix:"run") = 2
+    in
+    let created_iff_instantiated failing created =
+      created = if String.equal failing "destroy graph 1" then 1 else 0
+    in
+    p_all ~min:6
+      "a driver error anywhere in a capture runs the segments plainly, now and from then on"
+      driver_steps ~f:(fun failing ->
+        let first, second, `Capturing capturing, `Created created, `Live live, _ =
+          failed_capture failing refused
+        in
+        ok first && ends_plain first && (not capturing) && live = 0
+        && created_iff_instantiated failing created
+        && events_are second plain);
+    p_all ~min:4 "so does a simulated capture error at each fault point" points ~f:(fun failing ->
+        let first, second, `Capturing capturing, `Created created, `Live live, _ =
+          failed_capture (point failing) (FI.Simulated_capture_error "simulated")
+        in
+        ok first && ends_plain first && (not capturing) && created = 0 && live = 0
+        && events_are second plain);
+    let captures_again (outcome, events) =
+      Result.is_ok outcome
+      && List.mem events "begin 10 relaxed" ~equal:String.equal
+      && List.mem events "after launch" ~equal:String.equal
+      && not (List.mem events "run 1" ~equal:String.equal)
+    in
+    p_all ~min:6 "one refused memory runs them plainly once, and the next run captures" driver_steps
+      ~f:(fun failing ->
+        let first, second, `Capturing capturing, `Created created, `Live live, _ =
+          failed_capture failing exhausted
+        in
+        ok first && ends_plain first && (not capturing) && live = 0
+        && created_iff_instantiated failing created
+        && captures_again second);
+    p_all ~min:10 "any other exception is raised, runs nothing plainly, and the next run captures"
+      (driver_steps @ List.map points ~f:point)
+      ~f:(fun failing ->
+        let first, second, `Capturing capturing, `Created created, `Live live, _ =
+          failed_capture failing foreign
+        in
+        raises first foreign
+        && (not (List.mem (snd first) "run 1" ~equal:String.equal))
+        && (not capturing) && live = 0
+        && created_iff_instantiated failing created
+        && captures_again second);
+    case "failures while a capture is ended" (fun () ->
+        let first, _, `Capturing capturing, _, _, _ = failed_capture "record 2" foreign in
+        p "a capture that fails is ended and its template destroyed before the failure is raised"
+          ~detail:(show [ first ])
+          ((not capturing)
+          && events_are first
+               (current
+               @ [
+                   point Graph_capture_begin;
+                   "begin 10 relaxed";
+                   point Graph_capture_launch;
+                   "record 1";
+                   "record 2";
+                   "end 10";
+                   "destroy graph 1";
+                 ]));
+        let begun, _, _, _, _, _ = failed_capture "begin 10 relaxed" foreign in
+        p "a capture that never began is not ended" ~detail:(show [ begun ])
+          (events_are begun (current @ [ point Graph_capture_begin; "begin 10 relaxed" ]));
+        let during cleanup =
+          let first, _, _, _, _, _ =
+            failed_capture "record 2" foreign ~also:(raise_at "destroy graph 1" cleanup)
+          in
+          first
+        in
+        let by_driver = during refused and by_user = during Stdlib.Sys.Break in
+        p "a driver error of that cleanup does not hide the failure, and an interrupt is raised"
+          ~detail:(show [ by_driver; by_user ])
+          (raises by_driver foreign && raises by_user Stdlib.Sys.Break))
+
+  let launch_failures () =
+    p_all ~min:2 "a graph launch refused memory drops its exec, runs plainly, and is not retried"
+      [
+        ("launch exec 1 on 10", exhausted);
+        (point Graph_capture_replay, FI.Simulated_graph_replay_oom "simulated");
+      ]
+      ~f:(fun (failing, exn) ->
+        let open Setup () in
+        let r = captured "r" in
+        ignore (run r);
+        let dropped = run r ~at:(raise_at failing exn) in
+        let through_failure =
+          List.take_while (launch 1) ~f:(fun e -> not (String.equal e failing))
+        in
+        let expected =
+          current @ through_failure @ [ failing; "before drop" ] @ synchronize
+          @ [ "destroy exec 1" ] @ plain
+        in
+        let counted = counts_are 0 1 1 ~drops:1 in
+        let again = run r in
+        ok dropped && events_are dropped expected && counted
+        && events_are again (current @ capture 2 @ launch 2));
+    case "a launch that fails otherwise" (fun () ->
+        p_all ~min:2
+          "any other failure of a launch is raised, runs nothing plainly and keeps the exec"
+          [ refused; foreign ] ~f:(fun exn ->
+            let open Setup () in
+            let r = captured "r" in
+            let failed = run r ~at:(raise_at "launch exec 1 on 10" exn) in
+            let again = run r in
+            raises failed exn
+            && events_are failed
+                 (current @ capture 1 @ [ point Graph_capture_replay; "launch exec 1 on 10" ])
+            && events_are again (current @ launch 1));
+        p_all ~min:3 "a failure after the submission is raised, and the segments are not run again"
+          [ exhausted; refused; foreign ] ~f:(fun exn ->
+            let open Setup () in
+            let r = captured "r" in
+            let failed = run r ~at:(raise_at "after launch" exn) in
+            raises failed exn && events_are failed (current @ capture 1 @ launch 1));
+        p_all ~min:3 "a refusal while an exec is dropped is raised, and the segments are not run"
+          [ "before drop"; "synchronize 10"; "destroy exec 1" ] ~f:(fun failing ->
+            let open Setup () in
+            let r = captured "r" in
+            ignore (run r);
+            let failed =
+              run r ~at:(both (raise_at "launch exec 1 on 10" exhausted) (raise_at failing refused))
+            in
+            raises failed refused && not (List.mem (snd failed) "run 1" ~equal:String.equal)))
+
+  let release_failures () =
+    let one_binding () =
+      let i = ref 0 in
+      (i, [ (fst (Ir.Indexing.get_static_symbol Ir.Indexing.Empty), i) ])
+    in
+    p_all ~min:2 "a release that cannot synchronize destroys nothing, and a retry destroys all"
+      [ "current 1"; "synchronize 10" ] ~f:(fun failing ->
+        let open Setup () in
+        let r = captured "r" in
+        ignore (run r);
+        let failed = release r ~at:(raise_at failing refused) in
+        let kept = counts_are 1 1 0 && destroyed_once [] in
+        let retried = release r in
+        raises failed refused && kept && ok retried && destroyed_once [ 1 ] && counts_are 0 1 1);
+    case "an exec whose destruction fails" (fun () ->
+        let open Setup () in
+        let i, bindings = one_binding () in
+        let r = captured ~bindings "r" in
+        List.iter [ 0; 1; 2 ] ~f:(fun v ->
+            i := v;
+            ignore (run r));
+        let failed = release r ~at:(raise_at (point Graph_exec_before_destroy) foreign) in
+        let two_gone = List.length !Driver.destroyed_execs = 2 && counts_are 1 3 2 in
+        let retried = release r in
+        p "every exec is attempted, the failure is raised, and a retry destroys only the one left"
+          ~detail:(show [ failed; retried ])
+          (raises failed foreign && two_gone && ok retried
+          && List.length (snd retried) = 4
+          && destroyed_once [ 1; 2; 3 ]
+          && counts_are 0 3 3);
+        let j, bindings = one_binding () in
+        let r = captured ~bindings "two failures" in
+        List.iter [ 0; 1 ] ~f:(fun v ->
+            j := v;
+            ignore (run r));
+        let seen = ref 0 in
+        let at name =
+          if String.equal name (point Graph_exec_before_destroy) then (
+            Int.incr seen;
+            raise (if !seen = 1 then foreign else refused))
+        in
+        let failed = release r ~at in
+        p "the first of two failures is the one raised" (raises failed foreign && !seen = 2));
+    case "recapture during a release" (fun () ->
+        let open Setup () in
+        let r = captured "r" in
+        ignore (run r);
+        (* As a sibling upload fork would: its run takes the routine's lock, so the release must not
+           hold it, and captures under the key of the exec being destroyed. *)
+        let armed = ref true in
+        let at name =
+          if !armed && String.equal name (point Graph_exec_before_destroy) then (
+            armed := false;
+            r.run ();
+            raise foreign)
+        in
+        let failed = release r ~at in
+        let both_held = counts_are 2 2 0 in
+        let replayed = run r in
+        let released = release r in
+        p "a run during a destruction captures afresh, and its exec is the one replayed"
+          ~detail:(show [ failed; replayed ])
+          (raises failed foreign && both_held && events_are replayed (current @ launch 2));
+        p "and the next release destroys both" ~detail:(show [ released ])
+          (events_are released (current @ synchronize @ destroy 1 @ destroy 2)
+          && destroyed_once [ 1; 2 ]
+          && counts_are 0 2 2))
+
+  let merge_growth () =
+    case "merge growth" (fun () ->
+        let open Setup () in
+        let second = Device.make_device (Driver.dev 2) 20 ~ordinal:1 in
+        let merge = BI.merge_buffer_pool_id in
+        let grow size_in_bytes =
+          step (fun () -> Slab.alloc_pool device ~pool_id:merge ~size_in_bytes)
+        in
+        Slab.alloc_pool second ~pool_id:merge ~size_in_bytes:16;
+        ignore (grow 16);
+        let reader = captured ~merge:true "reader" and bystander = captured "bystander" in
+        let elsewhere = captured ~merge:true ~device:second "elsewhere" in
+        List.iter [ reader; bystander; elsewhere ] ~f:(fun r -> ignore (run r));
+        Gc_witness.settle ();
+        let refused_growth =
+          step
+            (fun () -> Slab.alloc_pool device ~pool_id:merge ~size_in_bytes:24)
+            ~at:(raise_at "synchronize 10" refused)
+        in
+        p "a merge slab whose graphs cannot be synchronized is not freed"
+          ~detail:(show [ refused_growth ])
+          (raises refused_growth refused
+          && events_are refused_growth (current @ current @ synchronize)
+          && counts_are 3 3 0);
+        let grown = grow 32 in
+        p "replacing the merge slab first destroys the graphs that read it, on its device only"
+          ~detail:(show [ grown ])
+          (events_are grown
+             (current @ current @ synchronize @ destroy 1
+             @ [
+                 point Gpu_slab_before_free;
+                 "free #2";
+                 point Gpu_slab_freed;
+                 point Merge_slab_before_allocate;
+                 "alloc 32";
+               ])
+          && destroyed_once [ 1 ] && counts_are 2 3 1))
+
+  let exit () =
+    case "exit" (fun () ->
+        let open Setup () in
+        let r = captured "cached" and interrupted = captured "interrupted" in
+        ignore (run r);
+        (* Instantiated, but interrupted before it reached its routine's cache. *)
+        let broke = run interrupted ~at:(raise_at "destroy graph 2" Stdlib.Sys.Break) in
+        let uncached = raises broke Stdlib.Sys.Break && counts_are 1 2 0 in
+        let gone = tear_down device in
+        p "the exit teardown destroys the cached execs, then the others, then the stream"
+          ~detail:(show [ broke; gone ])
+          (uncached
+          && events_are gone
+               (current @ synchronize @ destroy 1 @ current @ [ "destroy exec 2" ] @ current
+               @ [ "destroy stream 10"; "after stream 10" ])
+          && destroyed_once [ 1; 2 ]));
+
+    case "exit after a collection" (fun () ->
+        let open Setup () in
+        let[@inline never] run_and_drop () = ignore (run (Option.value_exn (routine "dropped"))) in
+        run_and_drop ();
+        Gc_witness.settle ();
+        let collected = counts_are 0 1 0 in
+        let gone = tear_down device in
+        p "an exec whose routine was collected is destroyed at exit all the same"
+          ~detail:(show [ gone ])
+          (collected
+          && events_are gone (current @ [ "destroy exec 1"; "destroy stream 10"; "after stream 10" ])
+          ));
+
+    p_all ~min:4 "whatever fails among the execs, the others are attempted and the stream destroyed"
+      [
+        ("current 1", [ 1; 2 ]);
+        ("synchronize 10", [ 1; 2 ]);
+        (point Graph_exec_before_destroy, [ 1; 2 ]);
+        ("destroy exec 1", [ 2 ]);
+      ]
+      ~f:(fun (failing, destroyed) ->
+        let open Setup () in
+        let a = captured "a" and b = captured "b" in
+        ignore (run a);
+        ignore (run b);
+        let gone = tear_down device ~at:(raise_at failing foreign) in
+        raises gone foreign
+        && List.equal String.equal
+             (List.drop (snd gone) (List.length (snd gone) - 2))
+             [ "destroy stream 10"; "after stream 10" ]
+        && destroyed_once destroyed);
+
+    case "exit of two devices" (fun () ->
+        let open Setup () in
+        let second = Device.make_device (Driver.dev 2) 20 ~ordinal:1 in
+        let on_first = captured "first" and on_second = captured ~device:second "second" in
+        ignore (run on_first);
+        ignore (run on_second);
+        Gc_witness.settle ();
+        let exit_all ?at ~timeout () =
+          let outcomes = ref [] in
+          let stepped =
+            step ?at (fun () ->
+                Utils.with_stated_config
+                  [ ("exit_stream_teardown_timeout", timeout) ]
+                  (fun () ->
+                    outcomes := Utils.bounded_exit_teardown [ teardown device; teardown second ]))
+          in
+          (snd stepped, !outcomes)
+        in
+        let off, disabled = exit_all ~timeout:"0" () in
+        p "a teardown that is turned off touches no device"
+          (events_are (Ok (), off) []
+          && match disabled with [ Utils.Disabled; Utils.Disabled ] -> true | _ -> false);
+        Driver.busy_streams := [ 10 ];
+        let busy, still = exit_all ~timeout:"0.02" () in
+        p "a busy device keeps its graphs and its stream, and the idle one is torn down"
+          ((match still with [ Utils.Still_busy; Utils.Torn_down ] -> true | _ -> false)
+          && destroyed_once [ 2 ]
+          && List.mem busy "destroy stream 20" ~equal:String.equal
+          && not (List.mem busy "destroy stream 10" ~equal:String.equal));
+        Driver.busy_streams := [];
+        let last, failed = exit_all ~timeout:"5" ~at:(raise_at "destroy stream 10" foreign) () in
+        p "a stream whose destruction fails keeps what the backend releases after it"
+          ((match failed with
+             | [ Utils.Failed exn; Utils.Torn_down ] -> phys_equal exn foreign
+             | _ -> false)
+          && destroyed_once [ 1; 2 ]
+          && (not (List.mem last "after stream 10" ~equal:String.equal))
+          && List.mem last "after stream 20" ~equal:String.equal))
+
+  let run_all () =
+    (* Routine logging turns the capture off too, and the environment may ask for it. Not restored:
+       these are the last cases of the program. *)
+    Utils.settings.debug_log_from_routines <- false;
+    with_capture true (fun () ->
+        capture_and_release ();
+        keys ();
+        capture_failures ();
+        launch_failures ();
+        release_failures ();
+        merge_growth ();
+        exit ());
+    p_empty ~min:15 "no case made the driver do what it would fault on" ~over:!all_violations
+      (List.concat_map !all_violations ~f:(fun violations -> violations ()));
+    p_none ~min:500 "no segment ran while the driver and the policy disagreed about recording"
+      !all_events
+      ~f:(String.is_prefix ~prefix:"MISMATCHED")
+end
+
+let () = Graph_capture.run_all ()

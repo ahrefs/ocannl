@@ -80,12 +80,16 @@ module Driver = struct
     | _ -> None
 end
 
-module Slab = Cuda_like_slab.Make (struct
+module Driver_backend = struct
   module Driver = Driver
   include Device_stream
 
   let set_current dev = set_ctx dev.primary_context
-end)
+  let display_name = Cuda_like_config.Cuda.name
+  let graph_execs dev = dev.graph_execs
+end
+
+module Slab = Cuda_like_slab.Make (Driver_backend)
 
 (* The [-I] nvrtc needs to find <cuda_fp8.h> and friends, discovered from the environment: CUDA_PATH
    where it is set, the no-spaces junction ocaml-cudajit creates on Windows (whose SDK path
