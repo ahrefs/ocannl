@@ -472,7 +472,13 @@
  (package arrayjit)
  (modules test_backend_compile_driver)
  (deps ocannl_config ocannl_ambient)
- (libraries arrayjit.ll_builders base pprint arrayjit.ir arrayjit.verdict))
+ (libraries
+  arrayjit.ll_builders
+  base
+  pprint
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- tests the live CUDA/HIP scalar descriptors without optional runtimes.

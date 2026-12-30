@@ -296,8 +296,37 @@ module C_syntax (_ : C_syntax_config) : sig
   *)
 end
 
-(** Renders and compiles routines for a backend, attributing name-caused compile failures to the
-    name. *)
+type 'kparams rendered_batch = {
+  entries : ('kparams * string * Low_level.launch_dims) array;
+      (** Per kernel, in batch order: its parameters, its emitted name and its launch geometry. *)
+  assemble : int list -> string;
+      (** The source of one translation unit holding the kernels at these indices, in the given
+          order: the includes, the builtins those kernels use and their definitions, conditional
+          includes applied. [assemble] of every index in order is the batch source a whole-batch
+          compile hands its compiler; [assemble [i]] is kernel [i]'s standalone source, which a
+          kernel code cache keys on (gh-ocannl-1314). *)
+  assemble_units : int list -> max_units:int -> min_unit_bytes:int -> string list;
+      (** gh-ocannl-1603: the same kernels as {!assemble} as several translation units, to be
+          compiled concurrently and linked into one library: their units -- a kernel, or an outlined
+          kernel's parts and the kernel -- packed by size into at most [max_units] sources of at
+          least about [min_unit_bytes] each ([0]: no minimum), each with its own prelude. One unit
+          is [[assemble idxs]] exactly. *)
+  attribute : 'a. int list -> exn -> Stdlib.Printexc.raw_backtrace -> 'a;
+      (** Re-raises a failed compile of [assemble idxs] attributed to a routine's name when the
+          report points at one of those kernels' declarations. *)
+  key_text : int -> string;
+      (** Kernel [i]'s standalone source as a kernel code cache keys it (gh-ocannl-1525): its
+          prelude verbatim, its definition without width-dependent wrapping and through
+          {!Kernel_code_cache.canonical_kernel} -- the names it owns (symbols, scope locals, its
+          nodes' identifiers, the emitter's {!minted_derivations} of them) renamed by first
+          occurrence and its segment index dropped, so that an unchanged kernel keys alike whatever
+          names the rest of the batch made it take. The backend adds the compiler options and looks
+          the code up by the stored symbol. *)
+}
+(** A batch rendered but not compiled ({!Compile_driver.render_batch}): per-kernel entries, and
+    source assemblers over kernel indices. *)
+
+(** Renders a backend's batches. {!Batch_compile} compiles them. *)
 module Compile_driver
     (_ : functor
       (_ : sig
@@ -311,35 +340,14 @@ module Compile_driver
     prelude:string -> compile:(string -> (unit, string) Result.t) -> routine_name_probe
   (** {!C_syntax.routine_name_probe} of the backend's config over no kernels. *)
 
-  type 'kparams rendered = {
+  type 'kparams rendered = 'kparams rendered_batch = {
     entries : ('kparams * string * Low_level.launch_dims) array;
-        (** Per kernel, in batch order: its parameters, its emitted name and its launch geometry. *)
     assemble : int list -> string;
-        (** The source of one translation unit holding the kernels at these indices, in the given
-            order: the includes, the builtins those kernels use and their definitions, conditional
-            includes applied. [assemble] of every index in order is the batch source
-            {!compile_batch} hands its compiler; [assemble [i]] is kernel [i]'s standalone source,
-            which a kernel code cache keys on (gh-ocannl-1314). *)
     assemble_units : int list -> max_units:int -> min_unit_bytes:int -> string list;
-        (** gh-ocannl-1603: the same kernels as {!assemble} as several translation units, to be
-            compiled concurrently and linked into one library: their units -- a kernel, or an
-            outlined kernel's parts and the kernel -- packed by size into at most [max_units]
-            sources of at least about [min_unit_bytes] each ([0]: no minimum), each with its own
-            prelude. One unit is [[assemble idxs]] exactly. *)
     attribute : 'a. int list -> exn -> Stdlib.Printexc.raw_backtrace -> 'a;
-        (** Re-raises a failed compile of [assemble idxs] as {!compile_batch} would: attributed to a
-            routine's name when the report points at one of those kernels' declarations. *)
     key_text : int -> string;
-        (** Kernel [i]'s standalone source as a kernel code cache keys it (gh-ocannl-1525): its
-            prelude verbatim, its definition without width-dependent wrapping and through
-            {!Kernel_code_cache.canonical_kernel} -- the names it owns (symbols, scope locals, its
-            nodes' identifiers, the emitter's {!minted_derivations} of them) renamed by first
-            occurrence and its segment index dropped, so that an unchanged kernel keys alike
-            whatever names the rest of the batch made it take. The backend adds the compiler options
-            and looks the code up by the stored symbol. *)
   }
-  (** A batch rendered but not compiled: per-kernel entries, and source assemblers over kernel
-      indices. *)
+  (** {!type-rendered_batch}. *)
 
   val render_batch :
     names:string array ->
@@ -351,31 +359,4 @@ module Compile_driver
     unit ->
     (string * Backend_intf.kparam_source) list rendered
   (** Render a batch with one syntax instance over all of it, without compiling. *)
-
-  val compile :
-    name:string ->
-    'a Indexing.bindings ->
-    Low_level.sealed_routine ->
-    includes:string ->
-    builtins:(string * string * string list) list ->
-    ?conditional_includes:(string * string) list ->
-    ?compiles_source:bool ->
-    compile_source:(name:string -> string -> 'b) ->
-    unit ->
-    'b * (string * Backend_intf.kparam_source) list * string * Low_level.launch_dims
-  (** Render one routine into a source and compile it, attributing name-caused failures to the name:
-      the compile's result, its parameters, emitted name and launch geometry. *)
-
-  val compile_batch :
-    names:string array ->
-    'a Indexing.bindings ->
-    Low_level.sealed_routine array ->
-    includes:string ->
-    builtins:(string * string * string list) list ->
-    ?conditional_includes:(string * string) list ->
-    ?compiles_source:bool ->
-    compile_source:(name:string -> string -> 'b) ->
-    unit ->
-    'b * ((string * Backend_intf.kparam_source) list * string * Low_level.launch_dims) array
-  (** {!val-compile} for a batch, rendered into one source named by the routines' common prefix. *)
 end

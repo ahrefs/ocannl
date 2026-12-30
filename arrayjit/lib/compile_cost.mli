@@ -15,11 +15,11 @@
       search's pre-codegen gate), or the default schedules when none is given.
     - [backend_compile_s]: the backend's [compile] / [compile_batch] call as a whole: rendering the
       kernels to source, then the vendor compiler on that source.
-    - [device_s]: the share of [backend_compile_s] spent in the backend's [compile_source] callback:
-      the vendor compiler (gcc for [cc], nvrtc, hiprtc) together with what the backend does around
-      it -- writing debug artifacts, and on [cc] signing and loading the shared object. It is an
-      upper bound on the vendor compiler's time, not that time alone. [None] when no compile in the
-      bracket timed one: Metal compiles its library at link, so there [link_s] carries it.
+    - [device_s]: the share of [backend_compile_s] spent in the calls {!Batch_compile.compile}
+      times: the vendor compiler (gcc for [cc], nvrtc, hiprtc) together with what the backend does
+      around it -- writing debug artifacts, and on [cc] signing and loading the shared object. It is
+      an upper bound on the vendor compiler's time, not that time alone. [None] when no compile in
+      the bracket timed one: Metal compiles its library at link, so there [link_s] carries it.
     - [link_s]: [Backend.link] (module loading, buffer allocation, the per-kernel checks).
     - [link_delta_s]: the share of [link_s] spent allocating and initializing the routine's buffers
       ([Backends.allocate_delta]: pool allocation, zero fills, host uploads). It is the part of a

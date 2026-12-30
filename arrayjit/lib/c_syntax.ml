@@ -7733,11 +7733,16 @@ module C_syntax (Raw : C_syntax_config) = struct
     (params, PPrint.separate PPrint.hardline units, launch)
 end
 
-(** One driver owns naming, binding order, emission order and batch source assembly. The compiler
-    callback retains ownership of its artifacts and libraries; its return value is shared by every
-    batch member, and its exceptions cross this boundary unchanged -- except one whose compiler
-    report points at a routine's declaration, which is re-raised as the routine NAME's failure
-    ({!attribute_routine_name_failure}, gh-ocannl-707). *)
+type 'kparams rendered_batch = {
+  entries : ('kparams * string * Low_level.launch_dims) array;
+  assemble : int list -> string;
+  assemble_units : int list -> max_units:int -> min_unit_bytes:int -> string list;
+  attribute : 'a. int list -> exn -> Stdlib.Printexc.raw_backtrace -> 'a;
+  key_text : int -> string;
+}
+
+(** Renders a backend's batches: one rendering owns naming, binding order, emission order and source
+    assembly. {!Batch_compile} compiles what it answers. *)
 module Compile_driver
     (Config : functor
       (Input : sig
@@ -7759,32 +7764,12 @@ struct
     let module Syntax = C_syntax (Config (No_procs)) in
     Syntax.routine_name_probe ~prelude ~compile
 
-  type 'kparams rendered = {
+  type 'kparams rendered = 'kparams rendered_batch = {
     entries : ('kparams * string * Low_level.launch_dims) array;
-        (** Per kernel, in batch order: its parameters, its emitted name and its launch geometry. *)
     assemble : int list -> string;
-        (** The source of one translation unit holding the kernels at these indices, in the given
-            order: the includes, the builtins those kernels use and their definitions, conditional
-            includes applied. [assemble] of every index in order is the batch source
-            {!compile_batch} hands its compiler; [assemble [i]] is kernel [i]'s standalone source,
-            which a kernel code cache keys on (gh-ocannl-1314). *)
     assemble_units : int list -> max_units:int -> min_unit_bytes:int -> string list;
-        (** gh-ocannl-1603: the same kernels as {!assemble} as several translation units, to be
-            compiled concurrently and linked into one library: their units -- a kernel, or an
-            outlined kernel's parts and the kernel -- packed by size into at most [max_units]
-            sources of at least about [min_unit_bytes] each ([0]: no minimum), each with its own
-            prelude. One unit is [[assemble idxs]] exactly. *)
     attribute : 'a. int list -> exn -> Stdlib.Printexc.raw_backtrace -> 'a;
-        (** Re-raises a failed compile of [assemble idxs] as {!compile_batch} would: attributed to a
-            routine's name when the report points at one of those kernels' declarations. *)
     key_text : int -> string;
-        (** Kernel [i]'s standalone source as a kernel code cache keys it (gh-ocannl-1525): its
-            prelude verbatim, its definition without width-dependent wrapping and through
-            {!Kernel_code_cache.canonical_kernel} -- the names it owns (symbols, scope locals, its
-            nodes' identifiers, the emitter's {!minted_derivations} of them) renamed by first
-            occurrence and its segment index dropped, so that an unchanged kernel keys alike
-            whatever names the rest of the batch made it take. The backend adds the compiler options
-            and looks the code up by the stored symbol. *)
   }
 
   type rendered_body = {
@@ -7794,8 +7779,8 @@ struct
   }
 
   (** Renders a batch without compiling it: the kernels are rendered by one syntax instance over the
-      whole batch, exactly as {!compile_batch} renders them, so a kernel's text is the same
-      whichever subset of the batch is later assembled into a translation unit. *)
+      whole batch, so a kernel's text is the same whichever subset of the batch is later assembled
+      into a translation unit. *)
   let render_batch ~names bindings lowereds ~includes ~builtins ?(conditional_includes = []) () =
     let module Syntax = C_syntax (Config (struct
       let procs = Array.map lowereds ~f:(fun l -> l.Low_level.llc)
@@ -7901,61 +7886,4 @@ struct
       | None -> canonical ~bound:[] full
     in
     { entries = Array.map rendered ~f:fst; assemble; assemble_units; attribute; key_text }
-
-  (* Render kernels into one source and compile it, attributing name-caused failures to the name.
-     [compiles_source]: whether [compile_source] runs the vendor compiler, timed as the compile's
-     [device_s] ({!Compile_cost}); false for a backend that only retains the source and compiles it
-     at link (Metal), where the link's time carries it. *)
-  let drive ~batch ~names bindings lowereds ~includes ~builtins ?(conditional_includes = [])
-      ?(compiles_source = true) ~compile_source () =
-    let module Syntax = C_syntax (Config (struct
-      let procs = Array.map lowereds ~f:(fun l -> l.Low_level.llc)
-    end))
-    in
-    let given_names = names in
-    let names = Array.map names ~f:Syntax.kernel_ident in
-    let idx_params = Indexing.bound_symbols bindings in
-    let entries =
-      Array.map2_exn names lowereds ~f:(fun name lowered ->
-          let kparams, doc, launch = Syntax.compile_proc ~name idx_params lowered in
-          ((kparams, name, launch), doc))
-    in
-    let proc_doc = PPrint.separate PPrint.hardline (List.map (Array.to_list entries) ~f:snd) in
-    let source =
-      Syntax.filter_and_prepend_builtins ~conditional_includes ~routine_names:(Array.to_list names)
-        ~includes ~builtins ~proc_doc ()
-    in
-    let name =
-      if batch then String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list names))
-      else names.(0)
-    in
-    (* Before the call: a failed compile was still given these kernels. A backend that only retains
-       the source counts them where its compiler runs (Metal's link). *)
-    Compile_cost.record_kernels ~rendered:(Array.length names)
-      ~compiled:(if compiles_source then Array.length names else 0);
-    let result =
-      try
-        if compiles_source then Compile_cost.time_device (fun () -> compile_source ~name source)
-        else compile_source ~name source
-      with exn ->
-        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        attribute_routine_name_failure
-          ~routine_names:(Array.to_list (Array.zip_exn names given_names))
-          exn backtrace
-    in
-    (result, Array.map entries ~f:fst)
-
-  let compile ~name bindings lowered ~includes ~builtins ?conditional_includes ?compiles_source
-      ~compile_source () =
-    let result, entries =
-      drive ~batch:false ~names:[| name |] bindings [| lowered |] ~includes ~builtins
-        ?conditional_includes ?compiles_source ~compile_source ()
-    in
-    let kparams, name, launch = entries.(0) in
-    (result, kparams, name, launch)
-
-  let compile_batch ~names bindings lowereds ~includes ~builtins ?conditional_includes
-      ?compiles_source ~compile_source () =
-    drive ~batch:true ~names bindings lowereds ~includes ~builtins ?conditional_includes
-      ?compiles_source ~compile_source ()
 end

@@ -350,95 +350,58 @@ let kernel_cache_capacity_bytes =
   Kernel_code_cache.configured_capacity ~key:"cc_kernel_cache_mib"
     (lazy (Utils.registered_int ~arg_name:"cc_kernel_cache_mib"))
 
-let kernel_cache : (Cc_compile.library * string) Kernel_code_cache.t =
-  Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
+let kernel_cache : Cc_compile.library Batch_compile.t =
+  Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
+    {
+      facts = Backend_intf.cc_facts;
+      empty_prefix_name = "";
+      compiler_writes_sources = true;
+      uncached_compile_locks = false;
+      always_lock = false;
+      stale_artifacts = Stale_kept;
+      at_link = false;
+    }
 
-let kernel_cache_stats () = Kernel_code_cache.stats kernel_cache
-
-(* Held from the lookups of a batch's misses to their publication, so two domains compiling the same
-   kernels compile them once. *)
-let kernel_compile_lock = Stdlib.Mutex.create ()
-
-let write_source_artifact ~name source =
-  ignore (C_syntax.write_source_artifact Backend_intf.cc_facts ~name source : string option)
+let kernel_cache_stats () = Batch_compile.stats kernel_cache
 
 let compile_kernels ~batch ~names bindings (lowereds : Low_level.sealed_routine array) :
     procedure array =
-  Compile_cost.record_reuse_capable ();
-  let r =
-    Compile.render_batch ~names bindings lowereds ~includes:Builtins_cc.includes
-      ~builtins:Builtins_cc.builtins ()
+  let b =
+    Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+        Compile.render_batch ~names bindings lowereds ~includes:Builtins_cc.includes
+          ~builtins:Builtins_cc.builtins ())
   in
-  let n = Array.length r.entries in
-  Compile_cost.record_kernels ~rendered:n ~compiled:0;
-  let all = List.init n ~f:Fn.id in
-  let kernel_names = Array.map r.entries ~f:(fun (_, name, _) -> name) in
-  (* The artifacts' name, as [Compile_driver.drive] derives it. *)
-  let name =
-    if batch then
-      String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list kernel_names))
-    else kernel_names.(0)
-  in
-  (* Not under device debugging, as on the GPUs, nor when the caller asked for the routine's library
-     as an artifact ([output_dlls_in_build_directory]): what is kept is then the routine's own whole
-     library, compiled as before. *)
-  let enabled =
-    Kernel_code_cache.enabled kernel_cache
-    && (not (Utils.with_runtime_debug ()))
-    && not (Utils.get_global_flag ~default:false ~arg_name:"output_dlls_in_build_directory")
-  in
-  (* One library of [idxs]. A library of every kernel in batch order compiles the routine's own
-     source as [<name>.c]; any other is compiled as [<name>.part<k>.c], and the routine's full
-     source is still written as [<name>.c] (what tests read through [Generated] does not depend on
-     what the cache held). [.part<k>] is a spelling no routine name takes. *)
-  let compile_group ~group ~n_groups idxs =
-    let whole = n_groups = 1 && List.equal Int.equal idxs all in
-    let part = if whole then "" else ".part" ^ Int.to_string group in
-    (* Before the call: a failed compile was still given these kernels. *)
-    Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length idxs);
-    let lib =
-      let { part_weight = _; jobs; unit_min_bytes } = Cc_identity.split_settings () in
-      let sources =
-        if jobs <= 1 then [ r.assemble idxs ]
-        else r.assemble_units idxs ~max_units:jobs ~min_unit_bytes:unit_min_bytes
-      in
-      (* Several units: the routine's full source is still [<name>.c] (read through [Generated]). *)
-      if List.length sources > 1 && whole then write_source_artifact ~name (r.assemble all);
-      try Compile_cost.time_device (fun () -> Cc_compile.compile_source ~name ~part sources)
-      with exn ->
-        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        r.attribute idxs exn backtrace
+  let name = b.artifact_name in
+  let start (job : Batch_compile.job) =
+    let { part_weight = _; jobs; unit_min_bytes } = Cc_identity.split_settings () in
+    let sources =
+      if jobs <= 1 then [ job.source ]
+      else b.rendered.assemble_units job.kernels ~max_units:jobs ~min_unit_bytes:unit_min_bytes
     in
-    (lib, lib.bytes)
+    (* Several units: the routine's full source is still [<name>.c] (read through [Generated]). *)
+    if List.length sources > 1 && String.is_empty job.suffix then
+      ignore (C_syntax.write_source_artifact Backend_intf.cc_facts ~name job.source : string option);
+    fun () -> Cc_compile.compile_source ~name ~part:job.suffix sources
   in
   let resolved =
-    if not enabled then
-      let lib, _ = compile_group ~group:0 ~n_groups:1 all in
-      Array.map kernel_names ~f:(fun symbol -> (lib, symbol))
-    else
-      let toolchain =
-        [
-          compiler_command ();
-          compiler_executable_identity (compiler_command ());
-          kernel_compiler_flags ();
-          Lazy.force kernel_link_flags;
-        ]
-      in
-      let keys =
-        Array.init n ~f:(fun i -> Kernel_code_cache.key ~parts:(toolchain @ [ r.key_text i ]))
-      in
-      let resolved =
-        Kernel_code_cache.resolve kernel_cache ~lock:kernel_compile_lock ~keys
-          ~options:(Array.create ~len:n toolchain) ~symbols:kernel_names
-          ~compile_group:(fun ~group ~n_groups _ idxs -> compile_group ~group ~n_groups idxs)
-          ()
-      in
-      (* The routine's own full source as [<name>.c], whatever was compiled (a whole-batch library
-         wrote the same text there already). *)
-      write_source_artifact ~name (r.assemble all);
-      resolved
+    Batch_compile.compile kernel_cache b
+      ~cacheable:(fun () ->
+        (* The caller asked for the routine's own whole library as an artifact. *)
+        not (Utils.get_global_flag ~default:false ~arg_name:"output_dlls_in_build_directory"))
+      ~options:
+        (Per_batch
+           (fun () ->
+             [
+               compiler_command ();
+               compiler_executable_identity (compiler_command ());
+               kernel_compiler_flags ();
+               Lazy.force kernel_link_flags;
+             ]))
+      ~start
+      ~program_of:(fun _ lib -> (lib, lib.bytes))
+      ()
   in
-  Array.mapi r.entries ~f:(fun i (kparams, name, _launch) ->
+  Array.mapi b.rendered.entries ~f:(fun i (kparams, name, _launch) ->
       let result, symbol = resolved.(i) in
       { result; kparams; bindings; name; symbol })
 

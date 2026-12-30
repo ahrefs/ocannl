@@ -39,6 +39,7 @@ let modules =
     "ll_accum.ml";
     "ll_scope.ml";
     "c_syntax.ml";
+    "batch_compile.ml";
     (* A key read in a module split out of [c_syntax.ml], such as [grid_policy.ml], is just as
        invisible to the digest as one read in [c_syntax.ml]. *)
     "c_identifiers.ml";

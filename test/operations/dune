@@ -2883,6 +2883,20 @@
   (diff bandwidth_calibration.expected bandwidth_calibration.actual)))
 
 (test
+ ; ocannl-backend: none -- compiles nothing: a fake compiler under each backend's conventions.
+ (name batch_compile_artifacts)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules batch_compile_artifacts)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  test_utils))
+
+(test
  (name batch_norm_closure)
  (package neural_nets_lib)
  (deps

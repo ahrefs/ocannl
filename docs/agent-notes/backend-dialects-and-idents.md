@@ -865,9 +865,12 @@ configuration.
 - `Cuda_like_config.Make` owns the CUDA/HIP scalar operator table (gh-ocannl-770); its live
   `Cuda` and `Hip` descriptors retain bf16 arithmetic/ReLU, approximate-tanh and fp8 narrowing
   differences. Vendor conversion overloads, accumulator residency and MMA hooks remain local.
-  `C_syntax.Compile_driver` owns single/batch naming, binding order and source assembly; Metal
-  retains source until link time, while cc/CUDA/HIP compile once per batch. Compiler callbacks
-  keep artifact ownership and typed exceptions; `with_compiler_options` attaches effective flags.
+  `C_syntax.Compile_driver` owns naming, binding order and source assembly; Metal retains the
+  rendering until link time, while cc/CUDA/HIP compile once per batch. The cached compile is
+  `Batch_compile`'s on every backend: the artifact names, the `.part<k>` sources, the keys, the
+  census and failure attribution, with each backend's differences in one `conventions` record
+  (ahrefs/ocannl#2666, row H4). `test_backend_compile_driver` and `batch_compile_artifacts` pin
+  every field with a fake compiler. A change to one of these is made there, once.
 - Conditional vendor headers and builtin selection share `C_syntax.Source_tokens` (gh-ocannl-770).
   Qualified markers match across whitespace/comments, while longer identifiers and quoted literals
   cannot activate a header. Direct CUDA/HIP compiler seams prepare headers idempotently too, so

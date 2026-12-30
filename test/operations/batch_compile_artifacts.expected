@@ -1,0 +1,10 @@
+the full and part sources are written before the compiler runs: true
+the full source holds every kernel whatever was compiled: true
+and the part what was compiled: true
+a compiler that writes its own sources finds none: true
+and the full source is written after it: true
+outputs and parts are cleared, and the all-hit log is written: true
+with its header alone: true
+source parts alone are cleared: true
+nothing is cleared: true
+an all-hit compile that does not take the lock clears nothing: true

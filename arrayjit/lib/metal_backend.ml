@@ -610,14 +610,10 @@ module Impl = struct
   (* What a link needs to compile any subset of a code value's kernels: Metal compiles at link, when
      a device is available, so the rendering is retained ([Compile_driver.render_batch]). *)
   type kernels = {
-    artifact_name : string;  (** The name the routine's [.metal] artifact is written under. *)
-    source : string;  (** Every kernel, in batch order: the routine's full source. *)
-    symbols : string array;  (** Each kernel's emitted name. *)
+    batch : (string * kparam_source) list Batch_compile.batch;
     given_names : string array;
         (** The names the caller asked for: a link-time compile attributes a name-caused failure to
             them (gh-ocannl-707). *)
-    assemble : (int list -> string[@sexp.opaque]);
-    key_text : (int -> string[@sexp.opaque]);
     routine_logging : bool;
         (** Whether the source was rendered with routine logging ([Utils.debug_log_from_routines]):
             the compile option that has to agree with the text. Read when the source is rendered,
@@ -1406,11 +1402,6 @@ module Impl = struct
   let kernels_option_state (k : kernels) =
     Compiler_options.metal ~routine_logging:k.routine_logging ~math_api:(runtime_math_api ())
 
-  (* Writes [source] as the [<name>.metal] build artifact when debug files are on: the extension is
-     the backend's stated [source_extension] fact, which test-side readers are held equal to. *)
-  let write_source_artifact ?suffix ~name source =
-    C_syntax.write_source_artifact Backend_intf.metal_facts ?suffix ~name source
-
   (* The [MTLCompileOptions] an option state names. *)
   let metal_compile_options option_state =
     let options = Me.CompileOptions.init () in
@@ -1434,9 +1425,6 @@ module Impl = struct
       =
     let options = metal_compile_options option_state in
     [%log "metal options", (Compiler_options.render_metal option_state : string)];
-    (* The kernels this library compiles, counted where Metal's compiler runs (gh-ocannl-1314):
-       [Compile_driver] counted them as rendered only. *)
-    Compile_cost.record_kernels ~rendered:0 ~compiled:(List.length routine_names);
     try
       let lib = Me.Library.on_device device ~source options in
       Alloc_census.count_module_loaded ();
@@ -1485,9 +1473,9 @@ module Impl = struct
           Stdio.prerr_endline error_msg;
           Failure error_msg
       in
-      (* Metal compiles here, at link time, so the failure never crosses [Compile_driver]'s
-         attribution; this is the same check (gh-ocannl-707). Attributed on [msg] alone: the untyped
-         [error_msg] embeds the source, where every routine's declaration appears. *)
+      (* The attribution [Batch_compile] leaves to a compile at link (gh-ocannl-707). Attributed on
+         [msg] alone: the untyped [error_msg] embeds the source, where every routine's declaration
+         appears. *)
       let backtrace = Stdlib.Printexc.get_callstack 16 in
       C_syntax.attribute_routine_name_failure ~report:msg ~routine_names exn backtrace
 
@@ -1508,54 +1496,6 @@ module Impl = struct
       | exception Failure msg -> Error msg
     in
     Compile.routine_name_probe ~prelude ~compile
-
-  (* Metal compiles at link time, when a device is available: the rendering is retained, so the link
-     can compile any subset of the kernels (gh-ocannl-1605). [artifact_name] is the name the link's
-     [.metal] artifact takes: the kernel's own, or the common prefix of a batch's names -- fissioned
-     segments of one routine share the routine name as a prefix, and a fixed name would collide
-     across routines. *)
-  let render ~batch ~names bindings lowereds =
-    (* Whether or not the cache is enabled: a test gated on this flag must then see reuse fail. *)
-    Compile_cost.record_reuse_capable ();
-    let r =
-      Compile.render_batch ~names bindings lowereds ~includes:(metal_includes ())
-        ~builtins:Builtins_metal.builtins ~conditional_includes ()
-    in
-    let n = Array.length r.entries in
-    (* Rendered here; compiled where Metal's compiler runs, at link ([compile_metal_source]). *)
-    Compile_cost.record_kernels ~rendered:n ~compiled:0;
-    let symbols = Array.map r.entries ~f:(fun (_, name, _) -> name) in
-    let artifact_name =
-      if batch then
-        let prefix =
-          String.(strip ~drop:(equal_char '_') @@ common_prefix (Array.to_list symbols))
-        in
-        if String.is_empty prefix then "batch" else prefix
-      else symbols.(0)
-    in
-    let source = r.assemble (List.init n ~f:Fn.id) in
-    Backend_intf.record_select_source ~facts:Backend_intf.metal_facts source;
-    ( r.entries,
-      {
-        artifact_name;
-        source;
-        symbols;
-        given_names = names;
-        assemble = r.assemble;
-        key_text = r.key_text;
-        routine_logging = Utils.debug_log_from_routines ();
-        resolved = ref None;
-      } )
-
-  let compile ~name bindings lowered =
-    let entries, kernels = render ~batch:false ~names:[| name |] bindings [| lowered |] in
-    let kparams, func_name, launch = entries.(0) in
-    { kernels; func_name; kparams; bindings; launch }
-
-  let compile_batch ~names bindings lowereds =
-    let entries, batch_kernels = render ~batch:true ~names bindings lowereds in
-    let funcs = Array.map entries ~f:(fun (kparams, name, launch) -> (name, kparams, launch)) in
-    { batch_kernels; funcs; bindings }
 
   (* {2 The kernel code cache (gh-ocannl-1605)}
 
@@ -1589,12 +1529,46 @@ module Impl = struct
     Kernel_code_cache.configured_capacity ~key:"metal_kernel_cache_mib"
       (lazy (Utils.registered_int ~arg_name:"metal_kernel_cache_mib"))
 
-  let kernel_cache : (program * string) Kernel_code_cache.t =
-    Kernel_code_cache.create ~capacity_bytes:kernel_cache_capacity_bytes
+  let kernel_cache : program Batch_compile.t =
+    Batch_compile.create ~capacity_bytes:kernel_cache_capacity_bytes
+      {
+        facts = Backend_intf.metal_facts;
+        empty_prefix_name = "batch";
+        compiler_writes_sources = false;
+        uncached_compile_locks = true;
+        always_lock = true;
+        stale_artifacts = Stale_parts_cleared;
+        at_link = true;
+      }
 
-  (* Held from the cache lookups to the publication of what they missed, so two domains linking the
-     same kernels cannot both miss and both compile them. *)
-  let kernel_compile_lock = Stdlib.Mutex.create ()
+  (* Metal compiles at link time, when a device is available: the rendering is retained, so the link
+     can compile any subset of the kernels (gh-ocannl-1605). *)
+  let render ~batch ~names bindings lowereds =
+    let batch =
+      Batch_compile.prepare kernel_cache ~batch ~render:(fun () ->
+          Compile.render_batch ~names bindings lowereds ~includes:(metal_includes ())
+            ~builtins:Builtins_metal.builtins ~conditional_includes ())
+    in
+    Backend_intf.record_select_source ~facts:Backend_intf.metal_facts batch.full_source;
+    {
+      batch;
+      given_names = names;
+      routine_logging = Utils.debug_log_from_routines ();
+      resolved = ref None;
+    }
+
+  let compile ~name bindings lowered =
+    let kernels = render ~batch:false ~names:[| name |] bindings [| lowered |] in
+    let kparams, func_name, launch = kernels.batch.rendered.entries.(0) in
+    { kernels; func_name; kparams; bindings; launch }
+
+  let compile_batch ~names bindings lowereds =
+    let batch_kernels = render ~batch:true ~names bindings lowereds in
+    let funcs =
+      Array.map batch_kernels.batch.rendered.entries ~f:(fun (kparams, name, launch) ->
+          (name, kparams, launch))
+    in
+    { batch_kernels; funcs; bindings }
 
   (* Each device's registry ID, by ordinal, read once: [Me.Device.get_attributes] queries every
      attribute and GPU family to answer it, and every resolve keys on it (gh-ocannl-1675). *)
@@ -1602,72 +1576,29 @@ module Impl = struct
     once (fun () ->
         Array.map (metal_devices ()) ~f:(fun d -> (Me.Device.get_attributes d).registry_id))
 
-  (* Removes the [<name>.part<k>.metal] artifacts an earlier link of this name left, which are not
-     this link's. [.part<k>] is a spelling no routine name takes. *)
-  let clear_part_artifacts name =
-    if Utils.settings.output_debug_files_in_build_directory then
-      let extension = Backend_intf.metal_facts.source_extension in
-      let dir = Stdlib.Filename.dirname (Utils.routine_artifact_path ~extension name) in
-      let part_prefix = Utils.routine_artifact_name ~suffix:".part" ~extension:"" name in
-      try
-        Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
-            if String.is_prefix file ~prefix:part_prefix && String.is_suffix file ~suffix:extension
-            then try Stdlib.Sys.remove (Stdlib.Filename.concat dir file) with Sys_error _ -> ())
-      with Sys_error _ -> ()
-
   (* Every kernel of [k] as a program on [device] and the symbol to look it up by: from the kernel
      code cache where an earlier link produced it, the misses compiled as one library. *)
   let resolve_kernels_afresh (device : device) (k : kernels) =
-    let n = Array.length k.symbols in
-    let all = List.init n ~f:Fn.id in
     let option_state = kernels_option_state k in
-    (* The routine's full source is its [.metal] artifact whatever is compiled: the debug view of
-       what codegen emitted (and what tests read) does not depend on what the cache held. *)
-    let metal_file = write_source_artifact ~name:k.artifact_name k.source in
-    (* One library of [idxs]. Every kernel in batch order is the routine's own source, already
-       written; any other subset is written as [<name>.part<k>.metal], under the name its
-       diagnostics then carry. *)
-    let compile_group ~group ~n_groups idxs =
-      let whole = n_groups = 1 && List.equal Int.equal idxs all in
-      let name, source, metal_file =
-        if whole then (k.artifact_name, k.source, metal_file)
-        else
-          let suffix = ".part" ^ Int.to_string group in
-          let source = k.assemble idxs in
-          ( k.artifact_name ^ suffix,
-            source,
-            write_source_artifact ~suffix ~name:k.artifact_name source )
-      in
-      let routine_names = List.map idxs ~f:(fun i -> (k.symbols.(i), k.given_names.(i))) in
-      let library =
-        compile_metal_source ~name ~routine_names ~source ~metal_file ~option_state
-          ~device:device.dev
-      in
-      (new_program library, String.length source)
-    in
-    if not (Kernel_code_cache.enabled kernel_cache && not (Utils.with_runtime_debug ())) then
-      Stdlib.Mutex.protect kernel_compile_lock (fun () ->
-          clear_part_artifacts k.artifact_name;
-          let program, _ = compile_group ~group:0 ~n_groups:1 all in
-          Array.map k.symbols ~f:(fun symbol -> (program, symbol)))
-    else
+    let options () =
       let registry_id = (registry_ids ()).(device.ordinal) in
-      let options =
-        [
-          Compiler_options.render_metal option_state;
-          [%string
-            "metal device %{device.ordinal#Int} registry %{Unsigned.ULLong.to_string registry_id}"];
-        ]
-      in
-      let options = Array.create ~len:n options in
-      let keys =
-        Array.init n ~f:(fun i -> Kernel_code_cache.key ~parts:(options.(i) @ [ k.key_text i ]))
-      in
-      Kernel_code_cache.resolve kernel_cache ~lock:kernel_compile_lock ~keys ~options
-        ~symbols:k.symbols ~always_lock:Utils.settings.output_debug_files_in_build_directory
-        ~before_compile:(fun ~n_compiled:_ ~n_groups:_ -> clear_part_artifacts k.artifact_name)
-        ~compile_group:(fun ~group ~n_groups _options idxs -> compile_group ~group ~n_groups idxs)
-        ()
+      [
+        Compiler_options.render_metal option_state;
+        [%string
+          "metal device %{device.ordinal#Int} registry %{Unsigned.ULLong.to_string registry_id}"];
+      ]
+    in
+    Batch_compile.compile kernel_cache k.batch ~options:(Per_batch options)
+      ~start:(fun job () ->
+        let routine_names =
+          List.map job.kernels ~f:(fun i -> (k.batch.symbols.(i), k.given_names.(i)))
+        in
+        compile_metal_source
+          ~name:(k.batch.artifact_name ^ job.suffix)
+          ~routine_names ~source:job.source ~metal_file:job.source_path ~option_state
+          ~device:device.dev)
+      ~program_of:(fun job library -> (new_program library, String.length job.source))
+      ()
 
   (* At most once per code value and device ([resolved_memo]). Counted as a device compile at link
      time whether its kernels were compiled or taken from the cache, as an all-hit compile counts on
