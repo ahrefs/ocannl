@@ -174,7 +174,6 @@
   refusal_section_heads
   refusal_control_manifest
   refusal_manifest_sync
-  optional_arg_scan
   source_inventory
   lexical_scope
   ll_test_scan
@@ -210,7 +209,6 @@
   arrayjit.utils
   arrayjit.ir
   arrayjit.verdict
-  einsum_parser
   ppxlib
   prose_lexemes
   sexplib)

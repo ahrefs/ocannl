@@ -222,19 +222,6 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   inputs into a `%{read-lines:...}` dynamic-dependency manifest; its committed ocamllex fixture
   carries a forbidden rename that must arrive through that derived set, so either a blind derivation
   or disconnected scan wiring fails permanently (gh-ocannl-862).
-- Public optional arguments in `lib/` follow the caller-visible underscore policy enforced by
-  `optional_arg_inventory`: a discard-only value is exposed as `?_feature`, while an implemented
-  value uses `?feature`; both mismatches fail. `Optional_arg_scan` parses the source and distinguishes
-  real uses from `let _ = feature` / an unused `let _unused = feature` / calls to the unshadowed
-  standard `ignore`, including later and nested optional defaults, destructured option patterns,
-  functions exported through tuple destructuring, optional closures returned directly or through
-  result-position control flow, sequential top-level and local-module bindings, and the identifiers
-  that exact unqualified structure- or expression-level `%op`/`%cd` einsum operands (plus `%op`'s
-  concat) with the PPX's `=>` dispatch guard turn into generated coefficient /
-  legacy-`use_padding` reads under the same lexical scope.
-  `optional_arg_scan_cases.expected` ratchets the violating discard forms plus their nearest honest
-  counterparts so losing a control is itself a golden change (gh-ocannl-811). Optimizer
-  forwarders still need executed oracles — syntactic use proves only that the value was forwarded.
 
 - Ambient gates in `env_var_deps` (gh-ocannl-920) are uncached actions running a program that
   directly declares `arrayjit.utils` and an effective `(link_flags -linkall)`, resolved through
@@ -1198,11 +1185,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The engine builds that module's directory and compiles each such arm with the flags dune
   itself reports for the module (`dune ocaml-merlin`: the `-ppx` driver, the `-open`s, every
   library's `-I`), so the context is the stanza's reading, never a restated copy of its fields
-  (gh-ocannl-1587). Doing it found the `let%op` arms of `optional_arg_scan_cases` in a spelling
-  no compiler builds: an `%op` function with no `()` parameter then read even an optional
-  parameter as a label source (`stride.Tensor.value`; gh-ocannl-1787 exempts optional ones), and
-  a `"stride*o+k"` spec reads `use_padding`, so the arms took a `()` and the stub a
-  `use_padding`. An extension no preprocessor expands (`[%%ext …]`) is then
+  (gh-ocannl-1587). An extension no preprocessor expands (`[%%ext …]`) is
   an ordinary rejection, listed where the arm is that parse shape on purpose. A snippet passed as
   `~interface:` is compiled as a signature. The context needs the project's libraries, so the harness's
   leg 1 runs `--no-project-context` (project arms REFUSED) and the `#project` legs check them:
