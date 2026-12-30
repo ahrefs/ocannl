@@ -1746,3 +1746,22 @@ let unshadowed_generated =
       fun x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
           (fun () -> __ocannl_body x)
+let unshadowed_generated_late =
+  let open! TDSL.O in
+    fun a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (NTDSL.neg (TDSL.O.einsum1 ?label:None "i => i" a)))
+           "w") () in
+      let __ocannl_body einsum1 x =
+        ( * ) ?label:(Some ["unshadowed_generated_late"]) w (einsum1 x) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"unshadowed_generated_late"
+          ~arity:2
+          (function
+           | einsum1::x::[] -> __ocannl_body einsum1 x
+           | _ -> assert false) in
+      fun einsum1 x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [einsum1; x]
+          (fun () -> __ocannl_body einsum1 x)
