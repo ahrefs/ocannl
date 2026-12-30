@@ -5,8 +5,8 @@
    for an exactness their geometry cannot exercise. [Operation.einmax1]/[Operation.tropical] now
    take [?nonoverlapping] restoring the input-space ([_rhs1]) gate on the domain where the two
    formulations agree exactly — each RHS1 position feeds at most one result position — and
-   [Nn_blocks.max_pool2d]/[max_pool2d_copy] dispatch on [stride >= window_size] by shadowing the
-   [tropical] the [@^+] operator expands to.
+   [Nn_blocks.max_pool2d]/[max_pool2d_copy] dispatch on [stride >= window_size] by calling
+   [tropical], the named form of the [@^+] operator, with the flag.
 
    Pinned here, backend-independent:
 
