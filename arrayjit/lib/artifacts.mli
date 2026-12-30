@@ -20,10 +20,11 @@ val build_file : String.t -> String.t
     than calling this directly. *)
 
 val remove_build_files : f:(String.t -> bool) -> unit
-(** Removes the files of {!build_files_dir} whose names satisfy the predicate, unless another
-    process that writes there is running, whose files they may be: then it removes nothing, nor when
-    it cannot take the lock that tells. On Windows, and where the file system has no locks, it
-    cannot tell and removes them all the same. *)
+(** Removes the files of {!build_files_dir} whose names satisfy the predicate, only while this
+    process holds the directory's lock exclusively: when another process holds it, or this one
+    cannot take it for any reason, nothing is removed. The lock protects the processes that hold it
+    and no others: the files of a process that writes without it, having failed to take it, can go.
+    On Windows the files are removed without the lock. *)
 
 val dynamic_library_extension : string
 (** The file extension of a dynamically loaded library on this platform. *)

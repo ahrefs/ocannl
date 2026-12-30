@@ -17,10 +17,10 @@
     file named [<name>.part<k>] or [<name>.part<k>.tu<j>] and an extension, a spelling no routine
     name takes.
 
-    Nothing is removed while another process that writes to the directory is running
-    ({!Utils.remove_build_files}, which says where that cannot be told): the files are named for the
-    routine alone and may be that process's. They then stay until a compile of the name that finds
-    no such process. cc's owner-named source copies and libraries are never removed.
+    They are removed by {!Utils.remove_build_files}, whose rule says when they stay because another
+    process may have written them: they are named for the routine alone. They then go with a later
+    compile of the name, or with the cleanup at a program's start. cc's owner-named source copies
+    and libraries are never removed.
 
     {b Boundary.} Writes are not coordinated: processes that compile one name in one directory
     overwrite each other's files, which can then show a mixture of the two. *)

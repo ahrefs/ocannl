@@ -137,22 +137,19 @@ module Artifacts_lock = struct
   let open_ ~scope base =
     Unix.openfile (path_in ~scope base) [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o666
 
-  (* Best effort: where the lock cannot be taken (a file system without locks) the process goes
-     unprotected, as every process did before gh-ocannl-1335. Blocking: a sibling about to write
-     holds the lock exclusively only while it empties the directory, and what this process is about
-     to write there must not land in the middle of that. The descriptors are kept, not just the
-     fact: an unreachable descriptor would be free to close. *)
   let mutex = Stdlib.Mutex.create ()
-
-  (* [Not_taken]: for want of access or of descriptors, say, so another process may hold it. *)
-  type held = Held of Unix.file_descr | No_locks | Not_taken
-
-  let holds : (string, held) Hashtbl.t = Hashtbl.create (module String)
+  let holds : (string, Unix.file_descr option) Hashtbl.t = Hashtbl.create (module String)
 
   (* With this process's id: POSIX does not carry record locks across [fork], so a forked child,
      inheriting the table, takes the lock afresh. *)
   let key ~scope base = Printf.sprintf "%d:%s" (os_process_id ()) (path_in ~scope base)
 
+  (* Best effort: where the lock cannot be taken (a file system without locks) the process goes
+     unprotected, as every process did before gh-ocannl-1335. Blocking: a sibling holds the lock
+     exclusively only while it empties the directory before its first write, or removes files in
+     {!when_alone}, and what this process is about to write there must not land in the middle of
+     that. The descriptors are kept, not just the fact: an unreachable descriptor would be free to
+     close. *)
   let hold ~scope base =
     let key = key ~scope base in
     Stdlib.Mutex.protect mutex (fun () ->
@@ -168,36 +165,37 @@ module Artifacts_lock = struct
               in
               try
                 Unix.lockf fd Unix.F_RLOCK 0;
-                Held fd
-              with Unix.Unix_error (error, _, _) -> (
+                Some fd
+              with Unix.Unix_error _ ->
                 Unix.close fd;
-                match error with
-                | Unix.ENOLCK | Unix.EOPNOTSUPP | Unix.ENOSYS | Unix.EINVAL -> No_locks
-                | _ -> Not_taken)
-            with Unix.Unix_error _ -> Not_taken
+                None
+            with Unix.Unix_error _ -> None
           in
           Hashtbl.set holds ~key ~data:fd)
 
-  (* Runs [f] while no other process holds the lock of [base], and not at all while one does. The
-     lock this process holds is made exclusive without waiting, through the descriptor that holds it
-     (a second one would drop it on closing), and shared again whatever [f] does: a sibling that is
-     starting waits for it in {!hold}. A refused conversion leaves the shared lock as it was. Any
-     refusal counts as a sibling, one for a descriptor opened read-only too, and so does a lock this
-     process could not take.
+  (* Runs [f], which removes files a sibling may have written, only while this process holds the
+     lock of [base] exclusively; for whatever reason it cannot, [f] does not run
+     (ahrefs/ocannl#2639). The limit: the lock protects the processes that hold it and no others, so
+     the files of a process that writes without it ({!hold} is best effort) can go, as in the
+     cleanup at startup.
 
-     Unprotected where the file system has no locks, and on Windows, where the conversion is
-     expected to be refused even without a sibling (untested): [f] runs whether or not a sibling
-     does. *)
-  let unless_sibling ~scope base f =
+     The shared lock this process holds is converted without waiting, through the descriptor that
+     holds it (closing a second one would drop it), and shared again whatever [f] does, since a
+     starting sibling waits for it in {!hold}. A refused conversion leaves it shared.
+
+     On Windows [f] runs unprotected: the conversion is expected to be refused there even without a
+     sibling (untested). *)
+  let when_alone ~scope base f =
     hold ~scope base;
     Stdlib.Mutex.protect mutex (fun () ->
-        match Hashtbl.find_exn holds (key ~scope base) with
-        | Held fd when not Sys.win32 -> (
-            match Unix.lockf fd Unix.F_TLOCK 0 with
-            | () -> Exn.protect ~f ~finally:(fun () -> Unix.lockf fd Unix.F_RLOCK 0)
-            | exception Unix.Unix_error _ -> ())
-        | Not_taken when not Sys.win32 -> ()
-        | Held _ | No_locks | Not_taken -> f ())
+        if Sys.win32 then f ()
+        else
+          match Hashtbl.find_exn holds (key ~scope base) with
+          | None -> ()
+          | Some fd -> (
+              match Unix.lockf fd Unix.F_TLOCK 0 with
+              | () -> Exn.protect ~f ~finally:(fun () -> Unix.lockf fd Unix.F_RLOCK 0)
+              | exception Unix.Unix_error _ -> ()))
 end
 
 (** The file extension of a dynamically loaded library on this platform. *)
@@ -592,12 +590,12 @@ let build_file fname =
   Artifacts_lock.hold ~scope "build_files";
   filename_concat dir @@ clean_filename fname
 
-(** [remove_build_files ~f] removes the files of {!build_files_dir} whose names satisfy [f], unless
-    another process that writes there is running: they may be its own ({!Artifacts_lock}). *)
+(** [remove_build_files ~f] removes the files of {!build_files_dir} whose names satisfy [f], under
+    the rule of [Artifacts_lock.when_alone]. *)
 let remove_build_files ~f =
   let scope = artifacts_subdir () in
   let dir = build_files_dir () in
-  Artifacts_lock.unless_sibling ~scope "build_files" (fun () ->
+  Artifacts_lock.when_alone ~scope "build_files" (fun () ->
       try
         Array.iter (Stdlib.Sys.readdir dir) ~f:(fun file ->
             if f file then try Stdlib.Sys.remove (filename_concat dir file) with Sys_error _ -> ())
