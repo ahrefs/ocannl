@@ -170,7 +170,9 @@ let () =
         | Some devs when not (Array.is_empty devs) ->
             let expected = HL.ranking_rates ~wave:32 devs in
             Stdio.eprintf
-              "hip_ranking_rates: devices=%s observed=%s expected=%s (not part of the golden)\n%!"
+              "hip_ranking_rates: devices (residency sizes not queried, shown as 0)=%s observed=%s \
+               expected=%s (not part of the golden)\n\
+               %!"
               (Sexp.to_string_mach (Array.sexp_of_t HL.sexp_of_device_summary devs))
               (Sexp.to_string_mach (HL.sexp_of_ranking_rates observed))
               (Sexp.to_string_mach (HL.sexp_of_ranking_rates expected));
