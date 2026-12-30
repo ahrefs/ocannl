@@ -72,7 +72,7 @@ on_error() {
     tuf_unguarded tuf_unguarded_prep tuf_unguarded_box tuf_unguarded_wsl tuf_cancelled \
     guard_held guard_refused guard_stalled \
     guard_absent \
-    after_cancel prune_raced local_remote local_replaced local_busy local_prep_error local_control \
+    after_cancel prune_raced local_remote local_replaced local_busy local_prep_error local_control local_tokens \
     box_gap box_ready box_broken wmma_holds wmma_broke wmma_cpu; do
     [ -n "${!name:-}" ] || continue
     printf -- '--- %s ---\n' "$name" >&2
