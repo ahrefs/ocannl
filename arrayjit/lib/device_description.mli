@@ -20,8 +20,8 @@ val sexp_of_timing_identity_key : timing_identity -> Sexp.t
     is the form the field had while it carried printed text (before gh-ocannl-2826), so keys minted
     then stay the keys minted now. *)
 
-val hip_device_workgroup_residency : hip_device_residency_query -> mp_residency_limits option
-val hip_workgroup_residency_of_devices : hip_device_residency_query list -> mp_residency_limits list
+val hip_device_workgroup_residency : Hip_limits.device_summary -> mp_residency_limits option
+val hip_workgroup_residency_of_devices : Hip_limits.device_summary list -> mp_residency_limits list
 
 val device_wavefronts_of_warp_sizes : int list -> int option list
 (** Normalize raw per-device warp/wavefront widths into the deduplicated list stored in
@@ -29,7 +29,7 @@ val device_wavefronts_of_warp_sizes : int list -> int option list
     [None] rather than dropped so a device missing its width beside a known device still prevents
     assuming a single common wavefront. *)
 
-val hip_device_wavefronts_of_devices : hip_device_residency_query list -> int option list
+val hip_device_wavefronts_of_devices : Hip_limits.device_summary list -> int option list
 (** Per-device wavefronts across every queried HIP device, whether or not
     {!hip_device_workgroup_residency} classifies its LDS residency unit (gh-ocannl-2864). *)
 

@@ -582,6 +582,9 @@ end = struct
       Hip_limits.integrated = a.integrated;
       gcn_arch_name = a.gcn_arch_name;
       warp_size = a.warp_size;
+      multiprocessor_count = a.multiprocessor_count;
+      max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
+      shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
     }
 
   (* --- Cooperative tile-MMA (rocWMMA) capability, shared by [hardware_limits] and [mma_syntax].
@@ -2059,19 +2062,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
             transaction count reads [device_wavefronts] over every queried device independently of
             residency classification (gh-ocannl-2567, gh-ocannl-2864). *)
          let wave = 32 in
-         let hip_devices =
-           Array.to_list attrs
-           |> List.map ~f:(fun (a : H.Device.attributes) ->
-               {
-                 Backend_intf.hip_gcn_arch_name = a.gcn_arch_name;
-                 hip_warp_size = a.warp_size;
-                 hip_integrated = a.integrated;
-                 hip_multiprocessor_count = a.multiprocessor_count;
-                 hip_max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
-                 hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;
-               })
-         in
-         let rates = Hip_limits.ranking_rates ~wave (Array.map attrs ~f:device_summary) in
+         let summaries = Array.map attrs ~f:device_summary in
+         let hip_devices = Array.to_list summaries in
+         let rates = Hip_limits.ranking_rates ~wave summaries in
          {
            Backend_intf.max_threads_per_workgroup =
              min_over (fun (a : H.Device.attributes) -> a.max_threads_per_block);

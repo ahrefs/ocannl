@@ -195,17 +195,6 @@ type mp_residency_limits = {
     without altering the seed space. [mp_integrated] keeps the memory model with the device whose
     residency it qualifies for bank-padding sibling selection (gh-ocannl-2576). *)
 
-type hip_device_residency_query = {
-  hip_gcn_arch_name : string;
-  hip_warp_size : int;
-  hip_multiprocessor_count : int;
-  hip_max_threads_per_multiprocessor : int;
-  hip_shared_mem_per_multiprocessor : int;
-  hip_integrated : bool;
-}
-(** Raw HIP device attributes needed to classify one device's physical LDS accounting unit
-    independently of MMA support (gh-ocannl-2518). *)
-
 type untimed_limits = {
   cache_capacity_bytes : int option; [@sexp.option]
       (** [Untimed] (see {!Device_description.limits_key}): the cache capacity of the cost model's
