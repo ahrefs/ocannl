@@ -95,6 +95,7 @@ let events_are (_, events, _) = List.equal String.equal events
 let answers (outcome, _, _) = match outcome with Ok answer -> answer = 42 | Error _ -> false
 let raises (outcome, _, _) exn = match outcome with Ok _ -> false | Error e -> phys_equal e exn
 let raise_at name exn at = if String.equal name at then raise exn
+let ok (outcome, _, _) = Result.is_ok outcome
 let sleeps (_, events, _) = List.filter events ~f:(String.is_prefix ~prefix:"sleep")
 let events_of (_, events, _) = events
 let calls (_, events, _) = List.count events ~f:(String.equal "call")
@@ -244,7 +245,6 @@ let arguments () =
   let everything =
     [ BI.Kparam_ptr b; Log_file_name; Kparam_ptr a; Static_idx index; Merge_buffer ]
   in
-  let ok (outcome, _, _) = Result.is_ok outcome in
   alloc 1 64;
   alloc 2 64;
   alloc merge 16;
@@ -328,11 +328,11 @@ let arguments () =
 let log_window () =
   let open Setup () in
   let stream_name = "fake-stream" in
-  let launch () =
-    Launches.with_routine_log ~log_id:77 ~stream_name (fun () ->
-        event "launch";
-        if Utils.debug_log_from_routines () then
-          Stdio.printf "%s77: a line of the routine\n%!" !Utils.captured_log_prefix)
+  let launch () = Launches.with_routine_log ~log_id:77 ~stream_name (fun () -> event "launch") in
+  (* The runtimes hand over a kernel's [printf] at a synchronization, not at its launch. *)
+  let print_when_synchronized name =
+    if String.equal name "synchronize the context" then
+      Stdio.printf "%s77: a line of the routine\n%!" !Utils.captured_log_prefix
   in
   case "the log window" (fun () ->
       let file = Utils.diagn_log_file (stream_name ^ ".log") in
@@ -342,13 +342,14 @@ let log_window () =
       let r =
         Utils.with_stated_config
           [ ("debug_log_to_stream_files", "true"); ("never_capture_stdout", "false") ]
-          (fun () -> step launch)
+          (fun () -> step launch ~at:print_when_synchronized)
       in
+      let logged = if Stdlib.Sys.file_exists file then Stdio.In_channel.read_lines file else [] in
       p "a logged launch is drained inside its window, and its lines reach the stream's log"
         ~detail:(show r)
-        (events_are r [ "launch"; "synchronize the context" ]
-        && List.equal String.equal (Stdio.In_channel.read_lines file) [ "a line of the routine" ]);
-      Stdlib.Sys.remove file;
+        (ok r
+        && events_are r [ "launch"; "synchronize the context" ]
+        && List.equal String.equal logged [ "a line of the routine" ]);
       Utils.settings.debug_log_from_routines <- false;
       let r = step launch in
       p "without logging a launch is not waited for" ~detail:(show r) (events_are r [ "launch" ]))

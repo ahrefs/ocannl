@@ -24,7 +24,9 @@ type demand =
           Forced after the query. *)
 
 type counts = {
-  retries : int;  (** Refusals that were followed by another attempt. *)
+  retries : int;
+      (** Refusals for which a retry was scheduled: counted before the pause, which can be
+          interrupted. *)
   refusals : int;  (** Refusals that were raised to the caller. *)
 }
 
