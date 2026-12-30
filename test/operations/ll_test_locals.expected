@@ -1,0 +1,6 @@
+a node over the stack threshold that loses its Local proposal is refused: true
+the refusal names the node, the routine and the placement: true
+the refusal gives the reason, with the size and the threshold: true
+(control) in ~locals alone a node over the threshold is Local: true
+(control) at the threshold both requests leave the node Local: true
+an observed node is refused at any size, for that reason: true

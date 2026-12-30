@@ -12319,6 +12319,16 @@
   exact_sums
   ll_test))
 
+; Ll_test.optimize refuses a ~locals node that would not be sealed Local.
+
+(test
+ ; ocannl-backend: none -- hand-built IR is optimized and its placements read, never linked.
+ (name ll_test_locals)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules ll_test_locals)
+ (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+
 (executable
  (name ll_test_ratchet)
  (modules ll_test_ratchet)
