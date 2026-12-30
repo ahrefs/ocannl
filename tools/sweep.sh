@@ -38,6 +38,10 @@
 # after a green suite, the suite again at the native PTX target. Each asks the box's
 # own toolkit or device, and says its verdict on a summary line of its own.
 #
+# Before a box's first build, tools/switch-floors.pl compares its opam switch with what the swept
+# commit asks for (switch_check, gh-ocannl-3208). A box whose switch is behind records `error` for
+# its units, with the package named on a line of the box's own, and the other boxes go on.
+#
 # Each machine's units run as one LANE, and the lanes run concurrently (see
 # run_lane): units that share a box run one after another, units on different
 # boxes do not wait for each other.
@@ -72,6 +76,8 @@
 #                                      # its serial rerun start with (or name a stand-in for
 #                                      # bin/device_props; _CAP bounds it, default 60s; see
 #                                      # device_probe_cmd)
+#   OCANNL_TOOL_SWEEP_SWITCH_CAP=300 tools/sweep.sh  # how long a box's switch check may take
+#                                      # before its units run unchecked (default 120s)
 #   OCANNL_TOOL_FLEET_WORKER=none tools/sweep.sh  # do not consult the fleet's execution registry,
 #                                      # which otherwise skips a unit whose box is under an
 #                                      # exclusive measurement (sweep_fleet_under_measurement), nor
@@ -410,6 +416,13 @@ esac
 # CAP: see collect_rtc_context for why sharing the unit's deadline would let a
 # diagnostic overwrite the verdict it is explaining.
 CONTEXT_CAP=${OCANNL_TOOL_SWEEP_CONTEXT_CAP:-300}
+# The switch check reads files and asks a few local git questions: under a second on a healthy box.
+SWITCH_CAP=${OCANNL_TOOL_SWEEP_SWITCH_CAP:-120}
+case $SWITCH_CAP in
+  '' | 0* | *[!0-9]*)
+    echo "sweep: OCANNL_TOOL_SWEEP_SWITCH_CAP must be a positive number of seconds, not '$SWITCH_CAP'" >&2
+    exit 2 ;;
+esac
 # Minimum consecutive judged sweeps for tools/sweep-streaks.sh to flag a persistent
 # all-box/all-backend skip, 100%-bypassed unit, or UNVERIFIED claim (gh-ocannl-2424).
 STREAK_MIN=${OCANNL_TOOL_SWEEP_STREAK_MIN:-3}
@@ -2805,6 +2818,63 @@ say_token_warning() { # log label
   say "  $2: ${line#sweep: }"
 }
 
+# The box's opam switch against the version floors and pins of the swept commit (gh-ocannl-3208):
+# tools/switch-floors.pl, once per lane, in the worktree of the first unit prepared there, so before
+# the box's first build, and through `opam exec`, so of the switch the units' dune comes from. A
+# package that is behind fails whatever test meets it, hours in and under that test's name; here it
+# is the BOX's failure, and no unit of the lane starts dune (refuse_unit).
+# Only the script's exit 1 with a package named is that verdict. Anything else (no opam, no perl, a
+# timeout, a lost connection, a ref without the script, no switch it can read) is said, and the units
+# run as they would without the check. So it takes no worktree lock, which it needs for nothing it
+# reads: a checker that outlives its lost connection would hold it against the suite.
+LANE_SWITCH_CHECKED=0
+LANE_SWITCH_BEHIND= # the check's log, once it found the switch behind
+switch_check() { # machine host wt path_prefix -- 1 where the switch is behind
+  local machine=$1 host=$2 wt=$3 path_prefix=$4 log cmd rc line behind unread
+  [ "$LANE_SWITCH_CHECKED" = 0 ] || return 0
+  LANE_SWITCH_CHECKED=1
+  if ! git -C "$MAIN" cat-file -e "$full_sha:tools/switch-floors.pl" 2>/dev/null; then
+    say "  $machine: switch check: not at $run_sha"
+    return 0
+  fi
+  log=$LOGS/$stamp-$machine-switch-check.log
+  cmd="cd \"$wt\" || exit 127; opam exec -- perl tools/switch-floors.pl ."
+  if [ -n "$host" ]; then
+    run_capped "$(( SWITCH_CAP + 60 ))" ssh -o BatchMode=yes -o ConnectTimeout=8 \
+      -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+      "$host" "$(remote_leg "$LEG_TOKEN" \
+        "$(remote_capped "$SWITCH_CAP" "$path_prefix $cmd" "$(sleep_guard_why "$host" switch-check)")")" \
+      >"$log" 2>&1
+  else
+    run_capped "$SWITCH_CAP" /bin/sh -c "$cmd" >"$log" 2>&1
+  fi
+  rc=$?
+  say_unguarded "$log" "$machine: switch check"
+  # Every line that refuses, and none of the notes, says what `this tree needs`.
+  behind=$(grep '^switch-floors: .*this tree needs' "$log" 2>/dev/null)
+  unread=$(sed -n 's/^switch-floors: \(.*no version floor was compared.*\)/\1/p' "$log" 2>/dev/null | head -n 1)
+  case $rc:${behind:+behind}:${unread:+unread} in
+    1:behind:*)
+      say "  $machine: switch check: OPAM SWITCH BEHIND the swept commit -- this box's failure, not a test's; no unit runs on it -- $log"
+      while IFS= read -r line; do say "    $line"; done <<<"$behind"
+      LANE_SWITCH_BEHIND=$log
+      return 1
+      ;;
+    0:*:unread) say "  $machine: switch check: compared nothing, units run unchecked: $unread -- $log" ;;
+    0:*) say "  $machine: switch check: no package behind -- $log" ;;
+    *) say "  $machine: switch check: could not run (exit $rc), units run unchecked -- $log" ;;
+  esac
+  return 0
+}
+
+# A unit of a box whose switch is behind: `error`, since nothing was judged, with the check's log as
+# its own unless it has one. No fingerprint: nothing of the unit failed.
+refuse_unit() { # machine backend seconds [log]
+  say "  $1/$2: error (the box's opam switch is behind the swept commit; dune not started)"
+  record "$1" "$2" error "$3" "${4:-$LANE_SWITCH_BEHIND}"
+  sweep_state_update "$1" "$2" error
+}
+
 # One unit, start to finish: preparation, the capped suite, the recorded row, and
 # the post-unit phases (RTC context, serial rerun, fingerprint, unit state), all
 # on the machine that owns the unit and inside its lane. The post-unit phases
@@ -2972,6 +3042,14 @@ run_unit() { # machine backend host
     # The suite's log replaces the preparation's, so a guard the preparation alone was refused is
     # read now or never.
     say_unguarded "$log" "$machine/$backend"
+    if ! switch_check "$machine" "$host" "$wt" "$path_prefix"; then
+      # On the unit's own log, beside which its window and its GPU-token readings are.
+      cat "$LANE_SWITCH_BEHIND" >>"$log"
+      refuse_unit "$machine" "$backend" "$(( $(date +%s) - started ))" "$log"
+      finish_remote_window "$machine" "$backend" "$host" "$log" error \
+        "${remote_started:-}" "${remote_boot:-}" "${remote_state:-}"
+      return 0
+    fi
     # The cap is applied on the FAR side: killing the local ssh would leave the
     # remote dune running. ONE cap around the whole unit -- the same perl
     # supervisor capped() uses locally, see remote_capped -- because a
@@ -3018,6 +3096,10 @@ run_unit() { # machine backend host
       record "$machine" "$backend" error "$(( $(date +%s) - started ))" "$log"
       sweep_fingerprint_write "$log" "$machine/$backend"
       sweep_state_update "$machine" "$backend" error "$WRITTEN_FINGERPRINT"
+      return 0
+    fi
+    if ! switch_check "$machine" "" "$wt" ""; then
+      refuse_unit "$machine" "$backend" "$(( $(date +%s) - started ))"
       return 0
     fi
     run_capped "$CAP" /bin/sh -c "$(test_cmd "$backend" "$wt" "$(box_jobs_sweep_jobs "$machine" "$backend" "$host")" "$host")" >"$log" 2>&1
@@ -3370,6 +3452,8 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
   local lane=$1 unit machine backend host lane_host= lab_box= lab_lock_rc lane_names
   LANE_PIDS=
   LANE_BOX_CHECKED=0
+  LANE_SWITCH_CHECKED=0
+  LANE_SWITCH_BEHIND=
   IN_LANE=1
   UNIT_PID=
   LANE_OUT=$LANE_DIR/output.$lane
@@ -3441,6 +3525,12 @@ run_lane() { # machine -- only ever as a background job: it ends in `exit`
     IFS=: read -r machine backend host <<<"$unit"
     [ "$machine" = "$lane" ] || continue
     wanted "$machine" "$backend" || continue
+    # The lane's first prepared unit found the switch behind: there is nothing to dial the box for.
+    if [ -n "$LANE_SWITCH_BEHIND" ]; then
+      refuse_unit "$machine" "$backend" 0
+      flush_lane_output || die "cannot publish the $machine/$backend summary to stdout"
+      continue
+    fi
     # The registry's reservations on the box, which a GPU unit records beside its token readings;
     # only from THIS unit's read, never a previous unit's.
     BOX_RESERVATIONS=

@@ -5,9 +5,11 @@
 #   perl tools/switch-floors.pl TREE     # TREE: the directory holding the dune-project to read
 #
 # Callers: tools/merge-build-check.sh (on the merged tree), tools/test-run.sh (`affected`, which
-# `prepush` asks) and scripts/setup-ocaml-env.sh. It reads files, and asks git about the sources
-# opam keeps: no opam or dune process, no network, and nothing is written. Everything it prints
-# goes to stderr.
+# `prepush` asks), scripts/setup-ocaml-env.sh and tools/sweep.sh (on each box, before its first
+# build). It reads files, and asks git about the sources opam keeps: no opam or dune process, no
+# network, and nothing is written. Everything it prints goes to stderr. The sweep tells a refusal
+# from a check that broke by `this tree needs`, which every refusing line and no note says, and a
+# run with nothing to compare by `no version floor was compared`.
 #
 # Exit status: 1 when a package lags or a required one is absent, each named on its own line;
 # 2 a usage error; else 0. A 0 is no claim that every floor and pin is met: what could not be

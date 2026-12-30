@@ -76,7 +76,7 @@ on_error() {
     guard_held guard_refused guard_stalled \
     guard_absent \
     after_cancel prune_raced local_remote local_replaced local_busy local_prep_error local_control \
-    box_gap box_ready box_broken wmma_holds wmma_broke wmma_cpu; do
+    box_gap box_ready box_broken switch_behind switch_at switch_unasked switch_unread wmma_holds wmma_broke wmma_cpu; do
     [ -n "${!name:-}" ] || continue
     printf -- '--- %s ---\n' "$name" >&2
     printf '%s\n' "${!name}" | replayed >&2
@@ -161,7 +161,8 @@ unset SWEEP_TEST_CC_REPLACED SWEEP_TEST_CALLS SWEEP_TEST_ENV_CALLS SWEEP_TEST_WA
   SWEEP_TEST_REGISTRY_FROM SWEEP_TEST_REMOTE_DRIVER SWEEP_TEST_REMOTE_ROOT \
   SWEEP_TEST_REMOTE_CASE SWEEP_TEST_CREDENTIALS SWEEP_TEST_CREDENTIAL_PLAIN \
   SWEEP_TEST_SWITCH_CREDENTIALS SWEEP_TEST_OPAM_SELF SWEEP_TEST_SLOT_UNREACHABLE \
-  SWEEP_TEST_TOKEN_WAIT SWEEP_TEST_UNIT_CAP
+  SWEEP_TEST_TOKEN_WAIT SWEEP_TEST_UNIT_CAP \
+  SWEEP_TEST_SWITCH SWEEP_TEST_SWITCH_CHECK SWEEP_TEST_SWITCH_CAP
 # And the directory the launching sweep collects its own actions' verdict records in
 # (gh-ocannl-1114): the probe runs below are this harness's fixtures, and a skip they record
 # there would reach the OUTER sweep's aggregation as a claim the suite left unexecuted. Unset

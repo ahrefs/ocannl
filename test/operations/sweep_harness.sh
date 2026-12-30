@@ -347,6 +347,8 @@ grep -qF 'unit cap: 0s (0 disables)' <<<"$lifted_unit_cap"
 grep -q '^  result: NOT AGGREGATED$' <<<"$forced"
 # The swept ref has no benchmarks/check-box.sh, and the lane says so (`box-check` has the others).
 grep -q '^  m4-max: box check: not at ' <<<"$incremental"
+# Nor tools/switch-floors.pl (`switch-check` has the others).
+grep -q '^  m4-max: switch check: not at ' <<<"$incremental"
 fi
 
 if harness_leg 'unit-variants'; then
@@ -4196,6 +4198,65 @@ grep -q '^  m4-max: box check: could not run (exit 2) -- ' <<<"$box_broken"
 git -C "$main" rm -q benchmarks/check-box.sh
 git -C "$main" commit -qm 'drop the stand-in box check'
 git -C "$main" push -q origin master
+fi
+
+if harness_leg 'switch-check'; then
+# The box's switch check before its first build (gh-ocannl-3208), by the live tools/switch-floors.pl
+# over planted switches. The far side's, and a box behind beside one that is not, are in
+# sweep_remote_fixture.sh.
+commit_switch_check
+plant_switch "$tmp/switch-behind" behind
+plant_switch "$tmp/switch-at" at
+# Behind: the box's line names the package and both commits, neither unit starts dune, and both are
+# recorded as not judged, with the check's log.
+: >"$calls"
+switch_behind=$(SWEEP_TEST_SWITCH=$tmp/switch-behind run_sweep_args --slow --force --only cc --only metal)
+switch_log=$(sed -n "s/^  m4-max: switch check: OPAM SWITCH BEHIND the swept commit -- this box's failure, not a test's; no unit runs on it -- //p" \
+  <<<"$switch_behind")
+[ -f "$switch_log" ]
+[ "$(grep -c "^    switch-floors: binding: switch switch-behind was built from ${switch_old:0:7}, which does not contain the pinned ${switch_pinned:0:7}, and this tree needs it; " \
+  <<<"$switch_behind")" -eq 1 ]
+[ "$(cat "$calls")" = 'exec -- perl tools/switch-floors.pl .' ]
+[ "$(grep -c "^  m4-max/[a-z]*: error (the box's opam switch is behind the swept commit; dune not started)\$" \
+  <<<"$switch_behind")" -eq 2 ]
+switch_record=$(sed -n 's/^run:  *//p' <<<"$switch_behind")
+[ "$(awk -F '\t' '$1 == "unit" { print $3 ":" $4 ":" $5 ":" $6 }' "$switch_record")" = \
+  "$(printf 'cc:error:0:%s\nmetal:error:0:%s' "$switch_log" "$switch_log")" ]
+[ "$(awk -F '\t' '$1 == "run" { print $8 }' "$switch_record")" = complete ]
+manifest_finished "$switch_record" complete
+# At the pin: said once for the lane, ahead of the first build, and both units run.
+: >"$calls"
+switch_at=$(SWEEP_TEST_SWITCH=$tmp/switch-at run_sweep_args --only cc --only metal)
+[ "$(grep -c 'switch check' <<<"$switch_at")" -eq 1 ]
+grep -q '^  m4-max: switch check: no package behind -- ' <<<"$switch_at"
+grep -q '^  m4-max/cc: incremental-pass ' <<<"$switch_at"
+grep -q '^  m4-max/metal: incremental-pass ' <<<"$switch_at"
+[ "$(sed -n 1p "$calls")" = 'exec -- perl tools/switch-floors.pl .' ]
+[ "$(grep -c 'switch-floors' "$calls")" -eq 1 ]
+# A check that cannot run loses no unit: no opam or perl, an exit 1 that names no package, one that
+# never ends, and a switch it cannot read.
+for switch_case in 127:127: 1:1: hang:142:1; do
+  IFS=: read -r switch_answer switch_rc switch_cap <<<"$switch_case"
+  switch_unasked=$(SWEEP_TEST_SWITCH_CHECK=$switch_answer SWEEP_TEST_SWITCH_CAP=$switch_cap run_sweep)
+  grep -q "^  m4-max: switch check: could not run (exit $switch_rc), units run unchecked -- " <<<"$switch_unasked"
+  grep -q '^  m4-max/cc: incremental-pass ' <<<"$switch_unasked"
+done
+# A bound that would lift itself, or that the shell reads as octal, is refused at the start.
+for switch_cap in 00 08; do
+  set +e
+  switch_unasked=$(SWEEP_TEST_SWITCH_CAP=$switch_cap run_sweep 2>&1)
+  switch_rc=$?
+  set -e
+  [ "$switch_rc" -eq 2 ]
+  grep -qx "sweep: OCANNL_TOOL_SWEEP_SWITCH_CAP must be a positive number of seconds, not '$switch_cap'" \
+    <<<"$switch_unasked"
+done
+rm "$tmp/switch-at/.opam-switch/switch-state"
+switch_unread=$(SWEEP_TEST_SWITCH=$tmp/switch-at run_sweep)
+grep -q '^  m4-max: switch check: compared nothing, units run unchecked: no opam switch with a readable switch-state is active' \
+  <<<"$switch_unread"
+grep -q '^  m4-max/cc: incremental-pass ' <<<"$switch_unread"
+drop_switch_check
 fi
 
 if harness_leg 'matrix'; then
