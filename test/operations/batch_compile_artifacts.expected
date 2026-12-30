@@ -6,7 +6,9 @@ and the full source is written after it: true
 outputs and parts are cleared, and the all-hit log is written: true
 with its header alone: true
 source parts alone are cleared: true
-a part's compilation unit is cleared: true
-the owner-named copies a compiler reads are not: true
+source parts: a part's compilation unit is cleared: true
+source parts: a cc compile's owner-named files are not: true
+outputs: a part's compilation unit is cleared: true
+outputs: a cc compile's owner-named files are not: true
 with debug files on, every all-hit compile takes the lock: true
 with them off, none does: true

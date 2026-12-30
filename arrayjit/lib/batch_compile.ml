@@ -79,26 +79,28 @@ let clear_stale conventions ~name ?log_header () =
     with Sys_error _ -> ()
   in
   let part_prefix = Utils.routine_artifact_name ~suffix:part_suffix ~extension:"" name in
-  let is_part file = String.is_prefix file ~prefix:part_prefix in
-  (* [<k>] or [<k>.tu<j>] and nothing else: cc's compilers read copies of the parts named
-     [<name>.part<k>_pid...] ([Utils.owned_artifact_file]), and one may be running in another
-     process, which [lock] does not reach. *)
-  let is_part_source file =
+  (* [<k>] or [<k>.tu<j>] before the extension and nothing else: [<name>.part<k>_pid...] is a source
+     copy or a library of a cc compile ([Utils.owned_artifact_file]), which may be running in
+     another process, on whatever backend this one is; [lock] does not reach it. *)
+  let is_part ~extensions file =
     let number s = (not (String.is_empty s)) && String.for_all s ~f:Char.is_digit in
-    String.chop_prefix file ~prefix:part_prefix
-    |> Option.bind ~f:(String.chop_suffix ~suffix:conventions.facts.source_extension)
-    |> Option.exists ~f:(fun part ->
-        match String.split part ~on:'.' with
-        | [ k ] -> number k
-        | [ k; unit ] -> number k && Option.exists (String.chop_prefix unit ~prefix:"tu") ~f:number
-        | _ -> false)
+    let is_index part =
+      match String.split part ~on:'.' with
+      | [ k ] -> number k
+      | [ k; unit ] -> number k && Option.exists (String.chop_prefix unit ~prefix:"tu") ~f:number
+      | _ -> false
+    in
+    Option.exists (String.chop_prefix file ~prefix:part_prefix) ~f:(fun rest ->
+        List.exists extensions ~f:(fun suffix ->
+            Option.exists (String.chop_suffix rest ~suffix) ~f:is_index))
   in
+  let source = conventions.facts.source_extension in
   if Utils.settings.output_debug_files_in_build_directory then
     match conventions.stale_artifacts with
-    | Stale_parts_cleared -> clear ~ours:is_part_source
+    | Stale_parts_cleared -> clear ~ours:(is_part ~extensions:[ source ])
     | Stale_outputs_cleared { code; log } ->
         clear ~ours:(fun file ->
-            is_part file
+            is_part ~extensions:[ source; code; log ] file
             || List.exists [ code; log ] ~f:(fun extension ->
                 String.equal file (Utils.routine_artifact_name ~extension name)));
         Option.iter log_header ~f:(fun data ->

@@ -14,20 +14,22 @@
     each difference rather than choosing among them. *)
 
 (** What is removed, with debug files on, before a compile writes its own artifacts. A part is a
-    file named [<name>.part<k>...], a spelling no routine name takes.
+    file named [<name>.part<k>] or [<name>.part<k>.tu<j>] and an extension, a spelling no routine
+    name takes.
 
-    The files removed are views, which no compiler reads: processes that share the directory
-    overwrite each other's, so a view shows the last compile of its name by any of them. The compile
-    lock is this process's alone. What protects a compile running in another process is that its
-    compiler reads its source from memory or, on cc, from an owner-named copy. *)
+    The compile lock is this process's alone. What protects a compile running in another process is
+    that no compiler reads a file removed here: it reads its source from memory or, on cc, from an
+    owner-named copy, which is never removed, nor is an owner-named library.
+
+    {b Boundary.} The files removed are debug views named for the routine alone. Processes that
+    share the directory are not coordinated: each overwrites, and removes, the views of a name the
+    other compiled, so they can show a mixture of the two. *)
 type stale_artifacts =
-  | Stale_parts_cleared
-      (** The source parts of an earlier compile of the name (cc, Metal), and not the owner-named
-          copies and libraries cc keeps beside them. *)
+  | Stale_parts_cleared  (** The source parts of an earlier compile of the name (cc, Metal). *)
   | Stale_outputs_cleared of { code : string; log : string }
-      (** Every part, and the compiled code and the compiler's log, by extension (CUDA, HIP). A
-          compile whose kernels all hit then writes the log's header alone, having no compiler call
-          to write it. *)
+      (** The parts' sources, compiled code and compiler's logs, and the compiled code and log of
+          the whole, by extension (CUDA, HIP). A compile whose kernels all hit then writes the log's
+          header alone, having no compiler call to write it. *)
 
 type conventions = {
   facts : Backend_intf.backend_facts;  (** Whose [source_extension] the sources take. *)
