@@ -87,18 +87,22 @@ val fill :
 val accumulate :
   placements:Tn.Placements.open_ ->
   accum:Ops.binop ->
+  op:Ops.op ->
   fresh_sizes:int Base.Map.M(Indexing.Symbol).t ->
   lhs_conds:Low_level.scalar_arg list ref ->
   rhs_conds:Low_level.scalar_arg list ref ->
   margin_writes:Tn.t list ref ->
-  store_only:bool ->
+  sole_from_neutral:bool ->
   Tn.t ->
   Indexing.Index_vec.t ->
   current:(unit -> Low_level.scalar_t) ->
   Low_level.scalar_t ->
   Low_level.t
 (** One accumulation statement: a read clamped out of range contributes the accumulation's identity,
-    an out-of-range target skips the statement, and [store_only] stores the value alone. *)
+    and an out-of-range target skips the statement. [op] is the operator whose result the value is.
+    [sole_from_neutral] says that the cell starts at the neutral element and gets no other
+    contribution: the statement then stores [neutral accum value] without reading the target, as the
+    bare value where {!Ops.neutral_is_identity}. *)
 
 (** {1 Product-space nests} *)
 

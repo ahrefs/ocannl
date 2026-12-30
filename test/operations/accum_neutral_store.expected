@@ -1,0 +1,173 @@
+single: stores any operand: =:+ =:* =:?/ =:?^ =:@^ =:@-
+single: accumulates: =:- =:/ =:** =:|| =:&&
+single: an operator that stores its operand keeps every probe: true
+single: an operator that accumulates changes some probe: true
+single: stores a truth value: =:|| =:&&
+single: an operator that stores a truth value keeps both: true
+int32: stores any operand: =:+ =:* =:?/ =:@^ =:@-
+int32: accumulates: =:- =:/ =:** =:?^ =:|| =:&&
+int32: an operator that stores its operand keeps every probe: true
+int32: an operator that accumulates changes some probe: true
+int32: stores a truth value: =:|| =:&&
+int32: an operator that stores a truth value keeps both: true
+single =:+, j=1: documented [4.0000 -2.0000 0.5000 8.0000]
+single =:+, j=1: each cell is written once exactly when j has size 1: true
+single =:+, j=1: the value is the documented one: true
+single =:+, j=2: documented [6.0000 6.0000 -3.5000 8.2500]
+single =:+, j=2: each cell is written once exactly when j has size 1: true
+single =:+, j=2: the value is the documented one: true
+single =:-, j=1: documented [-4.0000 2.0000 -0.5000 -8.0000]
+single =:-, j=1: each cell is written once exactly when j has size 1: true
+single =:-, j=1: the value is the documented one: true
+single =:-, j=2: documented [-6.0000 -6.0000 3.5000 -8.2500]
+single =:-, j=2: each cell is written once exactly when j has size 1: true
+single =:-, j=2: the value is the documented one: true
+single =:*, j=1: documented [4.0000 -2.0000 0.5000 8.0000]
+single =:*, j=1: each cell is written once exactly when j has size 1: true
+single =:*, j=1: the value is the documented one: true
+single =:*, j=2: documented [8.0000 -16.0000 -2.0000 2.0000]
+single =:*, j=2: each cell is written once exactly when j has size 1: true
+single =:*, j=2: the value is the documented one: true
+single =:/, j=1: documented [0.2500 -0.5000 2.0000 0.1250]
+single =:/, j=1: each cell is written once exactly when j has size 1: true
+single =:/, j=1: the value is the documented one: true
+single =:/, j=2: documented [0.1250 -0.0625 -0.5000 0.5000]
+single =:/, j=2: each cell is written once exactly when j has size 1: true
+single =:/, j=2: the value is the documented one: true
+single =:**, j=1: documented [1.0000 1.0000 1.0000 1.0000]
+single =:**, j=1: each cell is written once exactly when j has size 1: true
+single =:**, j=1: the value is the documented one: true
+single =:**, j=2: documented [1.0000 1.0000 1.0000 1.0000]
+single =:**, j=2: each cell is written once exactly when j has size 1: true
+single =:**, j=2: the value is the documented one: true
+single =:?/, j=1: documented [4.0000 -2.0000 0.5000 8.0000]
+single =:?/, j=1: each cell is written once exactly when j has size 1: true
+single =:?/, j=1: the value is the documented one: true
+single =:?/, j=2: documented [4.0000 0.0000 0.5000 8.0000]
+single =:?/, j=2: each cell is written once exactly when j has size 1: true
+single =:?/, j=2: the value is the documented one: true
+single =:?^, j=1: documented [4.0000 -2.0000 0.5000 8.0000]
+single =:?^, j=1: each cell is written once exactly when j has size 1: true
+single =:?^, j=1: the value is the documented one: true
+single =:?^, j=2: documented [0.0000 0.0000 0.5000 0.0000]
+single =:?^, j=2: each cell is written once exactly when j has size 1: true
+single =:?^, j=2: the value is the documented one: true
+single =:||, j=1: documented [1.0000 0.0000 1.0000 0.0000]
+single =:||, j=1: each cell is written once exactly when j has size 1: true
+single =:||, j=1: the value is the documented one: true
+single =:||, j=2: documented [1.0000 0.0000 1.0000 1.0000]
+single =:||, j=2: each cell is written once exactly when j has size 1: true
+single =:||, j=2: the value is the documented one: true
+single =:&&, j=1: documented [1.0000 0.0000 1.0000 0.0000]
+single =:&&, j=1: each cell is written once exactly when j has size 1: true
+single =:&&, j=1: the value is the documented one: true
+single =:&&, j=2: documented [0.0000 0.0000 1.0000 0.0000]
+single =:&&, j=2: each cell is written once exactly when j has size 1: true
+single =:&&, j=2: the value is the documented one: true
+single =:@^, j=1: documented [4.0000 -2.0000 0.5000 8.0000]
+single =:@^, j=1: each cell is written once exactly when j has size 1: true
+single =:@^, j=1: the value is the documented one: true
+single =:@^, j=2: documented [4.0000 8.0000 0.5000 8.0000]
+single =:@^, j=2: each cell is written once exactly when j has size 1: true
+single =:@^, j=2: the value is the documented one: true
+single =:@-, j=1: documented [4.0000 -2.0000 0.5000 8.0000]
+single =:@-, j=1: each cell is written once exactly when j has size 1: true
+single =:@-, j=1: the value is the documented one: true
+single =:@-, j=2: documented [2.0000 -2.0000 -4.0000 0.2500]
+single =:@-, j=2: each cell is written once exactly when j has size 1: true
+single =:@-, j=2: the value is the documented one: true
+every initializing operator of %cd has a case: true
+int32 =:+, j=1: documented [16777217.0000 -3.0000 1.0000 2.0000]
+int32 =:+, j=1: each cell is written once exactly when j has size 1: true
+int32 =:+, j=1: the value is the documented one: true
+int32 =:+, j=2: documented [16777222.0000 -1.0000 -6.0000 3.0000]
+int32 =:+, j=2: each cell is written once exactly when j has size 1: true
+int32 =:+, j=2: the value is the documented one: true
+int32 =:-, j=1: documented [-16777217.0000 3.0000 -1.0000 -2.0000]
+int32 =:-, j=1: each cell is written once exactly when j has size 1: true
+int32 =:-, j=1: the value is the documented one: true
+int32 =:-, j=2: documented [-16777222.0000 1.0000 6.0000 -3.0000]
+int32 =:-, j=2: each cell is written once exactly when j has size 1: true
+int32 =:-, j=2: the value is the documented one: true
+int32 =:*, j=1: documented [16777217.0000 -3.0000 1.0000 2.0000]
+int32 =:*, j=1: each cell is written once exactly when j has size 1: true
+int32 =:*, j=1: the value is the documented one: true
+int32 =:*, j=2: documented [83886085.0000 -6.0000 -7.0000 2.0000]
+int32 =:*, j=2: each cell is written once exactly when j has size 1: true
+int32 =:*, j=2: the value is the documented one: true
+int32 =:/, j=1: documented [0.0000 0.0000 1.0000 0.0000]
+int32 =:/, j=1: each cell is written once exactly when j has size 1: true
+int32 =:/, j=1: the value is the documented one: true
+int32 =:/, j=2: documented [0.0000 0.0000 0.0000 0.0000]
+int32 =:/, j=2: each cell is written once exactly when j has size 1: true
+int32 =:/, j=2: the value is the documented one: true
+int32 =:?/, j=1: documented [16777217.0000 -3.0000 1.0000 2.0000]
+int32 =:?/, j=1: each cell is written once exactly when j has size 1: true
+int32 =:?/, j=1: the value is the documented one: true
+int32 =:?/, j=2: documented [16777217.0000 0.0000 1.0000 2.0000]
+int32 =:?/, j=2: each cell is written once exactly when j has size 1: true
+int32 =:?/, j=2: the value is the documented one: true
+int32 =:?^, j=1: documented [0.0000 0.0000 0.0000 0.0000]
+int32 =:?^, j=1: each cell is written once exactly when j has size 1: true
+int32 =:?^, j=1: the value is the documented one: true
+int32 =:?^, j=2: documented [0.0000 0.0000 0.0000 0.0000]
+int32 =:?^, j=2: each cell is written once exactly when j has size 1: true
+int32 =:?^, j=2: the value is the documented one: true
+int32 =:||, j=1: documented [1.0000 0.0000 1.0000 1.0000]
+int32 =:||, j=1: each cell is written once exactly when j has size 1: true
+int32 =:||, j=1: the value is the documented one: true
+int32 =:||, j=2: documented [1.0000 0.0000 1.0000 1.0000]
+int32 =:||, j=2: each cell is written once exactly when j has size 1: true
+int32 =:||, j=2: the value is the documented one: true
+int32 =:&&, j=1: documented [1.0000 0.0000 1.0000 1.0000]
+int32 =:&&, j=1: each cell is written once exactly when j has size 1: true
+int32 =:&&, j=1: the value is the documented one: true
+int32 =:&&, j=2: documented [0.0000 0.0000 1.0000 1.0000]
+int32 =:&&, j=2: each cell is written once exactly when j has size 1: true
+int32 =:&&, j=2: the value is the documented one: true
+int32 =:@^, j=1: documented [16777217.0000 -3.0000 1.0000 2.0000]
+int32 =:@^, j=1: each cell is written once exactly when j has size 1: true
+int32 =:@^, j=1: the value is the documented one: true
+int32 =:@^, j=2: documented [16777217.0000 2.0000 1.0000 2.0000]
+int32 =:@^, j=2: each cell is written once exactly when j has size 1: true
+int32 =:@^, j=2: the value is the documented one: true
+int32 =:@-, j=1: documented [16777217.0000 -3.0000 1.0000 2.0000]
+int32 =:@-, j=1: each cell is written once exactly when j has size 1: true
+int32 =:@-, j=1: the value is the documented one: true
+int32 =:@-, j=2: documented [5.0000 -3.0000 -7.0000 1.0000]
+int32 =:@-, j=2: each cell is written once exactly when j has size 1: true
+int32 =:@-, j=2: the value is the documented one: true
+single =:|| of a negation, j=1: documented [0.0000 1.0000 0.0000 1.0000]
+single =:|| of a negation, j=1: each cell is written once exactly when j has size 1: true
+single =:|| of a negation, j=1: the value is the documented one: true
+single =:|| of a negation, j=2: documented [1.0000 1.0000 0.0000 1.0000]
+single =:|| of a negation, j=2: each cell is written once exactly when j has size 1: true
+single =:|| of a negation, j=2: the value is the documented one: true
+single =:&& of a negation, j=1: documented [0.0000 1.0000 0.0000 1.0000]
+single =:&& of a negation, j=1: each cell is written once exactly when j has size 1: true
+single =:&& of a negation, j=1: the value is the documented one: true
+single =:&& of a negation, j=2: documented [0.0000 1.0000 0.0000 0.0000]
+single =:&& of a negation, j=2: each cell is written once exactly when j has size 1: true
+single =:&& of a negation, j=2: the value is the documented one: true
+scatter =:+: documented [4.0000 -2.0000 0.5000 8.0000]
+scatter =:+: the value is the documented one: true
+scatter =:-: documented [-4.0000 2.0000 -0.5000 -8.0000]
+scatter =:-: the value is the documented one: true
+scatter =:*: documented [4.0000 -2.0000 0.5000 8.0000]
+scatter =:*: the value is the documented one: true
+scatter =:/: documented [0.2500 -0.5000 2.0000 0.1250]
+scatter =:/: the value is the documented one: true
+scatter =:**: documented [1.0000 1.0000 1.0000 1.0000]
+scatter =:**: the value is the documented one: true
+scatter =:?/: documented [4.0000 -2.0000 0.5000 8.0000]
+scatter =:?/: the value is the documented one: true
+scatter =:?^: documented [4.0000 -2.0000 0.5000 8.0000]
+scatter =:?^: the value is the documented one: true
+scatter =:@^: documented [4.0000 -2.0000 0.5000 8.0000]
+scatter =:@^: the value is the documented one: true
+scatter =:@-: documented [4.0000 -2.0000 0.5000 8.0000]
+scatter =:@-: the value is the documented one: true
+scatter =:||: documented [1.0000 0.0000 1.0000 0.0000]
+scatter =:||: the value is the documented one: true
+scatter =:&&: documented [1.0000 0.0000 1.0000 0.0000]
+scatter =:&&: the value is the documented one: true

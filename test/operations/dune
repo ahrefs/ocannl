@@ -674,6 +674,20 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+;; gh-ocannl-3245: every initializing operator of %cd gives its documented value, whether or not
+;; each cell is written once.
+
+(test
+ (name accum_neutral_store)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules accum_neutral_store)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 (test
  (name accum_width)
  (package neural_nets_lib)

@@ -865,6 +865,15 @@ files.
   mixed slice/whole concat coordinates and proof-arithmetic overflow decline.
   `test/operations/affine_surjectivity.ml` checks finite images and executed scatters against
   explicit neutral initialization.
+- **Skipping the read of the target is not storing the operand** (gh-ocannl-3245). An initializing
+  accumulation that writes no cell twice stores `neutral accum e` (`Projection_nests.accumulate`'s
+  `sole_from_neutral`, from both `loop_accum` and `loop_accum_rev`), and the bare `e` only where
+  `Ops.neutral_is_identity` says they are equal: always for `Add`, `Mul`, `Max`, `Min` and
+  `Relu_gate`; for `Satur01_gate` not at an integer precision, whose slot cannot hold its 0.5; for
+  `Or` and `And` when the operand's operator yields a truth value (`tropical`'s `=:|| eq (t1, t1)`);
+  never for `Sub`, `Div` and `ToPowOf`, whose identity is on the right. `x =:- w` used to store `+w`
+  at an axis of size 1 and `-(w1 + w2)` at size 2. `test/operations/accum_neutral_store.ml` runs
+  every initializing `%cd` operator both ways, and the reverse scatter.
 
 ## Margins and reader reachability
 
