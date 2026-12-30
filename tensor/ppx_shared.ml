@@ -717,17 +717,8 @@ let assignment_ops =
       ("=:@-", fun loc -> (true, [%expr Ir.Ops.Min]));
     ]
 
-let einsum_binary_ops =
-  Hashtbl.of_alist_exn
-    (module String)
-    (List.map Einsum_parser.binary_operator_functions ~f:(fun (operator, fn) ->
-         (operator, fun loc -> Ast_builder.Default.evar ~loc fn)))
-
-let einsum_unary_ops =
-  Hashtbl.of_alist_exn
-    (module String)
-    (List.map Einsum_parser.unary_operator_functions ~f:(fun (operator, fn) ->
-         (operator, fun loc -> Ast_builder.Default.evar ~loc fn)))
+let einsum_binary_ops = Hashtbl.of_alist_exn (module String) Einsum_parser.binary_operator_functions
+let einsum_unary_ops = Hashtbl.of_alist_exn (module String) Einsum_parser.unary_operator_functions
 
 (* Named forms keep their runtime parse error for unparseable specs. A parsed coefficient that
    cannot name an OCaml value must surface its PPX error here as it does for operators. *)
@@ -1156,12 +1147,17 @@ let einsum_captures ~loc = function
       (vbs, Some capture_dims)
   | _ -> (no_vbs, None)
 
-let einsum_application ~loc ?(labelled = []) ~capture_dims { op_ident; spec; operands } args =
-  let fn =
-    match operands with
-    | Einsum_binary _ -> Hashtbl.find_exn einsum_binary_ops op_ident loc
-    | Einsum_unary _ -> Hashtbl.find_exn einsum_unary_ops op_ident loc
+let dsl_o_op ~loc ~dsl_name op =
+  let loc = { loc with loc_ghost = true } in
+  let txt = Ldot (Ldot (Lident dsl_name, "O"), op) in
+  Ast_builder.Default.pexp_ident ~loc { txt; loc }
+
+let einsum_application ~loc ~dsl_name ?(labelled = []) ~capture_dims { op_ident; spec; operands }
+    args =
+  let table =
+    match operands with Einsum_binary _ -> einsum_binary_ops | Einsum_unary _ -> einsum_unary_ops
   in
+  let fn = dsl_o_op ~loc ~dsl_name (Hashtbl.find_exn table op_ident) in
   let capture_dims =
     Option.value_map capture_dims ~default:[] ~f:(fun dims -> [ (Labelled "capture_dims", dims) ])
   in
@@ -1391,10 +1387,47 @@ let dsl_function_names =
 
 let dsl_functions = Hash_set.of_list (module String) dsl_function_names
 
-let dsl_o_op ~loc ~dsl_name op =
-  let loc = { loc with loc_ghost = true } in
-  let txt = Ldot (Ldot (Lident dsl_name, "O"), op) in
-  Ast_builder.Default.pexp_ident ~loc { txt; loc }
+(* The name of a [dsl_functions] member that the translation generated as a [dsl_o_op] head, for an
+   einsum operator or a block tensor. The ghost location tells it from one the user qualified. *)
+let generated_dsl_function e =
+  match e.pexp_desc with
+  | Pexp_ident { txt = Ldot (Ldot (_, "O"), name); loc }
+    when loc.loc_ghost && Hash_set.mem dsl_functions name ->
+      Some name
+  | _ -> None
+
+(* [body], translated under [let open <decl>], with its generated heads taken from the opened module
+   where that is the [O] of a DSL: in [NTDSL.O.(x ++ "i => ")] the user chose the DSL. Any other
+   open leaves the heads alone, as the names it brings in are unknown here. A DSL opened deeper in
+   [body] has already claimed its own heads. The qualified heads no longer use the [open], so it
+   becomes an [open!], which is not reported as unused. *)
+let retarget_opened_dsl decl body =
+  let dsl_o = function
+    | { popen_expr = { pmod_desc = Pmod_ident { txt = Ldot (dsl, "O") as o; _ }; _ }; _ } -> (
+        match dsl with
+        | Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL")) -> Some o
+        | _ -> None)
+    | _ -> None
+  in
+  match dsl_o decl with
+  | None -> (decl, body)
+  | Some o ->
+      let found = ref false in
+      let retarget =
+        object
+          inherit Ast_traverse.map as super
+
+          method! expression e =
+            match (e.pexp_desc, generated_dsl_function e) with
+            | Pexp_open (decl, _), _ when Option.is_some (dsl_o decl) -> e
+            | Pexp_ident id, Some name ->
+                found := true;
+                { e with pexp_desc = Pexp_ident { id with txt = Ldot (o, name) } }
+            | _ -> super#expression e
+        end
+      in
+      let body = retarget#expression body in
+      ((if !found then { decl with popen_override = Override } else decl), body)
 
 (* [Ppx_op.translate] applies this head in [**.]'s infix order, base then exponent, keeping a
    literal exponent a float rather than a tensor. Its ghost location tells it from a qualified [**.]
@@ -1410,9 +1443,12 @@ let rec tuple_arity expr =
   | _ -> None
 
 let qualify_ident ~module_name fn =
-  match (shadowed_head_refusal fn, fn.pexp_desc) with
-  | Some refusal, _ -> refusal
-  | None, Pexp_ident { txt = Lident name; loc } ->
+  match (shadowed_head_refusal fn, generated_dsl_function fn, fn.pexp_desc) with
+  | Some refusal, _, _ -> refusal
+  | None, Some name, _ ->
+      let loc = fn.pexp_loc in
+      Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, name); loc }
+  | None, None, Pexp_ident { txt = Lident name; loc } ->
       let op_name = Option.value ~default:name @@ Hashtbl.find operators name in
       Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
   | _ -> fn
@@ -1444,10 +1480,8 @@ let qualify_ident ~module_name fn =
    the qualifier would prefix it: [refuse_shadowed] gives the error for it, which the name carries
    to the qualifier (gh-ocannl-3219). It is told whether the source applies the name, as the
    translation applies some that it does not. Only the qualifier knows whether it prefixes a name --
-   in a [match] it does not -- and a name that the translation generates, such as the [einsum1] of a
-   [++], carries no error, as the user did not write it. A [replaced_operator] is called as written
-   instead, but not under an [[%oc]]: [translate] does not enter that one, and the qualifier
-   does. *)
+   in a [match] it does not. A [replaced_operator] is called as written instead, but not under an
+   [[%oc]]: [translate] does not enter that one, and the qualifier does. *)
 let mark_own_names ?(refuse_shadowed = fun ~applied:_ ~loc:_ _ -> None) expr =
   let bind own pats = Set.union_list (module String) (own :: List.map pats ~f:collect_pat_idents) in
   let rec mark ~applied ~escaped own e =
@@ -1739,7 +1773,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
            || (Hash_set.mem dsl_functions name && not (shadows_dsl name)) ->
         Some name
     | Pexp_ident { txt = Ldot (Ldot (Lident _, "O"), "**."); loc } when loc.loc_ghost -> Some "**."
-    | _ -> None
+    | _ -> generated_dsl_function e
   in
   let rec constrained_head e =
     match e.pexp_desc with

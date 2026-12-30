@@ -114,9 +114,9 @@ files.
   `mark_own_names ~refuse_shadowed` attaches the error (`Ppx_op_late.refuse_shadowed_head`, from
   `late`) to the head as an attribute, also to a bare primitive (`{ w = relu }`), which `translate`
   applies to a label, and `qualify_ident` returns it instead of the
-  qualified name. The two steps are needed: only the source tells a name the user wrote from one that
-  `translate` generates (`einsum1` for `++`), and only the qualifier tells which heads it prefixes (not
-  those in a `match`). `guard_late` runs between them and gives the same error for a name bound too
+  qualified name, so the refusal is tested before anything else there. The two steps are needed: only
+  the source tells whether the user applied the name, and only the qualifier tells which heads it
+  prefixes (not those in a `match`). `guard_late` runs between them and gives the same error for a name bound too
   late. A `replaced_operator` such as `**.` gets no mark, as it is called as written. Pinned by the
   `shadowed_` and `unshadowed_` cases of `test_param_errors`.
 - `%extend_dsls` marks its definitions the same way (gh-ocannl-3212), parameters included: `let f a b =
@@ -145,9 +145,19 @@ files.
   only the DSL's name before. `non_tensor_evidence` discounts the operand of an own operator, in the
   operator's scope (`Ppx_op_late.scoped_iter`, which `guard_late` shares).
   `tensor_operand_evidence` does not: a labelled non-tensor passed as the left operand of an own `**.`
-  is taken for a tensor and fails to type-check. The reverse is not covered: `a ++ "i => i"` expands to
-  the bare name `einsum1`, and a block tensor to `stack`, so a local function of that name that takes
-  `?label` captures the DSL's operator. Values are in `test_operand_own_names`.
+  is taken for a tensor and fails to type-check. Values are in `test_operand_own_names`.
+- The names that an expansion generates for an operator are qualified by the active DSL's `O`
+  (`Ppx_shared.dsl_o_op`, gh-ocannl-3226), as a bare `einsum1` for `++` or `stack` for `[a; b]` was
+  captured by a local function of that name. An arm that generates a new one must do the same. In an
+  initializer `qualify_ident` turns the head into the named operation (`generated_dsl_function`, told
+  from a user's `TDSL.O.einsum1` by its ghost location). A bare name also followed an `open` of
+  another DSL, which `Nn_blocks.softmax` relies on: `NTDSL.O.(x @^^ spec)` cuts the gradient.
+  `retarget_opened_dsl` keeps that for a syntactic open of a `TDSL`'s or `NTDSL`'s `O`, and makes the
+  open an `open!`, which its qualified heads leave unused. `**.` does not follow the open.
+  `max_pool` used the capture on purpose, to pass `~nonoverlapping`; the named form with `~label` and
+  hand-made capture references does that now. The one bare name left is `use_padding` in a `+` window
+  spec, which is a variable of the program by design, like a stride. Values are in
+  `test_operand_own_names`.
 - Unary minus in an inline initializer qualifies to `NTDSL.neg` (gh-ocannl-2201), leaving
   its final `()` for parameter construction. Qualification drops the translated operator's
   generated `?label:None`, so the initializer retains the full `Tensor.op_fun` label argument.

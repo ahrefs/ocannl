@@ -275,6 +275,8 @@ Where a definition binds an operator or a function under a name that the DSL has
 
 The binders are `let`, `let rec`, binding operators such as `let*`, function parameters, and `match`, `function` and `try` patterns, each in its usual OCaml scope. An `open` is not among them: `%op` cannot see which names it brings in, so in `let open M in neg (a **. 2.0)` the power is the DSL's, whatever `M` binds. Write `M.( **. ) a 2.0`. If the definition also binds `**.` outside the `open`, the call is left as written and OCaml resolves it. A name bound outside the definition is hidden, because the DSL's operators are opened around the definition.
 
+The names that an expansion only stands for are the DSL's, whatever is bound under them (gh-ocannl-3226): `++` applies the DSL's `einsum1`, not a local function `einsum1`, and so do the other einsum operators with their functions, and block tensors such as `[a; b]` with `stack`, in `%op`, `%cd` and `%%extend_dsls`. An `open` of the `O` module of a `TDSL` or `NTDSL` is the one that chooses: `NTDSL.O.(x ++ "i => ")` inside `%op` is the operation without a gradient. To pass an option that an operator has no syntax for, such as `~nonoverlapping`, call the function by its name instead of the operator: `tropical ~nonoverlapping:true ~capture_dims:[ w ] "2*o+w; w => o" x (stretch 0.0)`, with `w` bound by `Shape.get_variable_ref "w"`. Such a call passes no result label by itself: give it a `~label`.
+
 An inline declaration is created outside the body of the definition, so its initializer cannot call an operator that the body binds: `%op` refuses it with an error that names the operator. A parameter before the `()` is in scope there, and `{ w = a **. 2.0 }` calls it.
 
 ## The syntax for %cd
@@ -786,7 +788,7 @@ Multi-argument syntax for `%cd` (needed for tensor concatenation with multiple s
 
 ### Block tensor syntax
 
-The tensor literal syntax is generalized to support block tensor construction: when a list, tuple, or array literal inside `%op` contains tensor expressions (rather than numeric literals), it desugars into a call to the `stack` operation (which composes `einsum1` unsqueeze + `concat` along a fresh leading axis). The result has rank = operand rank + 1 (true stacking, a new axis).
+The tensor literal syntax is generalized to support block tensor construction: when a list, tuple, or array literal inside `%op` contains tensor expressions (rather than numeric literals), it desugars into a call to the DSL's `stack` operation (which composes `einsum1` unsqueeze + `concat` along a fresh leading axis). The result has rank = operand rank + 1 (true stacking, a new axis).
 
 **Axis mapping by syntax form:**
 

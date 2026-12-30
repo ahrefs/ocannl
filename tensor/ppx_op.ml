@@ -182,7 +182,7 @@ let ndarray_op_with_label ?label ~ndarray_fn expr =
   | Some (String_list label) -> ndarray_op ~label ~ndarray_fn expr
   | Some (Node_label node_label) -> ndarray_op ~node_label ~ndarray_fn expr
 
-let translate_block_tensor ~loc ~loop ~label axis_kind elems =
+let translate_block_tensor ~loc ~dsl_name ~loop ~label axis_kind elems =
   match elems with
   | [] ->
       ( no_vbs,
@@ -197,7 +197,7 @@ let translate_block_tensor ~loc ~loop ~label axis_kind elems =
         | `Input -> [%expr `Input]
         | `Batch -> [%expr `Batch]
       in
-      let stack_call = apply_label_arg ~loc [%expr stack] label in
+      let stack_call = apply_label_arg ~loc (dsl_o_op ~loc ~dsl_name "stack") label in
       ( reduce_vbss vbss,
         in_source_order ~loc ~prefix:component_prefix translated ~f:(fun components ->
             [%expr
@@ -266,7 +266,7 @@ let rec is_uncurried_op table fn =
   | Pexp_constraint (inner, _) -> is_uncurried_op table inner
   | _ -> false
 
-let concat_fn ~loc = Ast_builder.Default.evar ~loc (snd Einsum_parser.concat_operator_function)
+let concat_fn ~loc ~dsl_name = dsl_o_op ~loc ~dsl_name (snd Einsum_parser.concat_operator_function)
 
 (* Positional arguments are counted independently of labels, for calls and pipelines alike. *)
 let concat_rhses_position fn args =
@@ -369,11 +369,11 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
           let vbs1, e1 = loop expr1 in
           let vbs2, e2 = loop expr2 in
           ( reduce_vbss [ vbs1; vbs2; capture_vbs ],
-            einsum_application ~loc ~labelled ~capture_dims form [ e1; e2 ] )
+            einsum_application ~loc ~dsl_name ~labelled ~capture_dims form [ e1; e2 ] )
       | Einsum_unary expr1 ->
           let vbs1, e1 = loop expr1 in
           ( reduce_vbss [ vbs1; capture_vbs ],
-            einsum_application ~loc ~labelled ~capture_dims form [ e1 ] ))
+            einsum_application ~loc ~dsl_name ~labelled ~capture_dims form [ e1 ] ))
   | _ when Option.is_some (recognize_concat expr) ->
       let form = Option.value_exn (recognize_concat expr) in
       let capture_vbs, capture_dims =
@@ -389,7 +389,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
             with_spec_source ~spec_str:form.concat_spec ~spec
               (Ast_helper.Exp.apply ~loc
-                 (apply_label_arg ~loc (concat_fn ~loc) label)
+                 (apply_label_arg ~loc (concat_fn ~loc ~dsl_name) label)
                  (capture_dims
                  @ [ (Nolabel, spec); (Nolabel, Ast_builder.Default.pexp_array ~loc rhses) ]))) )
   | { pexp_desc = Pexp_record ([], _); _ } ->
@@ -479,13 +479,15 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
   | [%expr [%e? _] :: [%e? _]] as list_expr ->
       if is_ndarray_constant_expr list_expr then
         (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") list_expr)
-      else translate_block_tensor ~loc ~loop:block_loop ~label `Output (collect_list [] list_expr)
+      else
+        translate_block_tensor ~loc ~dsl_name ~loop:block_loop ~label `Output
+          (collect_list [] list_expr)
   (* Array [|a; b|]: numeric first leaf -> ndarray constant; otherwise block tensor stacking along a
      new batch axis. *)
   | { pexp_desc = Pexp_array elems; _ } as arr_expr ->
       if is_ndarray_constant_expr arr_expr then
         (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") arr_expr)
-      else translate_block_tensor ~loc ~loop:block_loop ~label `Batch elems
+      else translate_block_tensor ~loc ~dsl_name ~loop:block_loop ~label `Batch elems
   (* A tensor literal whose outermost axis container carries an axis-label annotation, e.g. [([ 1.;
      2.; 3. ] : rgb)] or [([| … |] : batch)]. *)
   | {
@@ -528,7 +530,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
   | { pexp_desc = Pexp_tuple elems; _ } when (is_toplevel || in_block) && List.length elems >= 2 ->
       if is_ndarray_constant_expr expr then
         (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") expr)
-      else translate_block_tensor ~loc ~loop:block_loop ~label `Input elems
+      else translate_block_tensor ~loc ~dsl_name ~loop:block_loop ~label `Input elems
   (* A constrained tuple is still an uncurried call. Keep the type check on the translated tuple,
      evaluating it once before passing its components to the curried DSL operation. The head
      (including its result-label expression) also stays outside the generated binders' scope. *)
@@ -1131,6 +1133,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       (reduce_vbss (vbss1 @ [ vbs2 ]), { expr with pexp_desc = Pexp_let (recflag, bindings, body) })
   | { pexp_desc = Pexp_open (decl, body); _ } ->
       let vbs, body = loop ?label body in
+      let decl, body = retarget_opened_dsl decl body in
       (vbs, { expr with pexp_desc = Pexp_open (decl, body) })
   | { pexp_desc = Pexp_letmodule (name, module_expr, body); _ } ->
       let vbs, body = loop ?label body in

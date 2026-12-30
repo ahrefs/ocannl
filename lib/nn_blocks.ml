@@ -552,12 +552,13 @@ let%op depthwise_separable_conv2d ~label ?(kernel_size = 3) ?(stride = 1) ?(use_
    [binding_label], so its results keep their labels (gh-ocannl-2802). *)
 open struct
   let%op max_pool ~binding_label ~stride ~window_size ~use_padding () x =
-    (* [@^+] expands to the [tropical] in scope (TDSL.O's, unless shadowed) — dispatch the gradient
-       gate here, where the window geometry is a plain value. *)
-    let tropical ?label ?capture_dims ?spec_source spec t1 t2 =
-      tropical ?label ?capture_dims ?spec_source ~nonoverlapping:(Int.( >= ) stride window_size)
-        spec t1 t2
-    in
+    (* The named form of [@^+], which takes no optional argument: dispatch the gradient gate here,
+       where the window geometry is a plain value. It takes the label and the captures by hand. *)
+    let nonoverlapping = Int.( >= ) stride window_size in
+    let pwh = Shape.get_variable_ref "pwh" in
+    let pww = Shape.get_variable_ref "pww" in
+    let wh = Shape.get_variable_ref "wh" in
+    let ww = Shape.get_variable_ref "ww" in
     Shape.set_dim wh window_size;
     Shape.set_dim ww window_size;
     (* NOTE: the constant kernel = 0.0 carries the window size as an operand axis. Projection
@@ -570,13 +571,13 @@ open struct
     Shape.set_dim pwh window_size;
     Shape.set_dim pww window_size;
     if use_padding then
-      x
-      @^+ "... | stride*oh= + pwh, stride*ow= + pww, ..c..; |pwh, pww => ... | oh, ow, ..c.."
-            [ "pwh"; "pww" ] (stretch 0.0)
+      tropical ~label:binding_label ~nonoverlapping ~capture_dims:[ pwh; pww ]
+        "... | stride*oh= + pwh, stride*ow= + pww, ..c..; |pwh, pww => ... | oh, ow, ..c.." x
+        (stretch 0.0)
     else
-      x
-      @^+ "... | stride*oh< + wh, stride*ow< + ww, ..c..; |wh, ww => ... | oh, ow, ..c.."
-            [ "wh"; "ww" ] (stretch 0.0)
+      tropical ~label:binding_label ~nonoverlapping ~capture_dims:[ wh; ww ]
+        "... | stride*oh< + wh, stride*ow< + ww, ..c..; |wh, ww => ... | oh, ow, ..c.." x
+        (stretch 0.0)
   [@@ocannl.no_scheme]
 end
 

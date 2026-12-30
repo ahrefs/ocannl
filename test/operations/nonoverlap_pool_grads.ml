@@ -46,25 +46,26 @@ let mentions_label ~sub (update : Asgns.comp) : bool =
   in
   mem nodes
 
-(* [max_pool2d] with the gradient gate forced, mirroring its dispatch shadow — the product-space
-   twin for the parity legs (and, forced true, a canary that the shadow mechanism itself works). *)
+(* [max_pool2d] with the gradient gate forced, mirroring its dispatch — the product-space twin for
+   the parity legs (and, forced true, a canary that the flag reaches the operation). *)
 let%op pool_gate ?(nonoverlapping = false) ?(stride = 2) ?(window_size = 2) ?(use_padding = false)
     () x =
-  let tropical ?label ?capture_dims ?spec_source spec t1 t2 =
-    tropical ?label ?capture_dims ?spec_source ~nonoverlapping spec t1 t2
-  in
+  let pwh = Shape.get_variable_ref "pwh" in
+  let pww = Shape.get_variable_ref "pww" in
+  let wh = Shape.get_variable_ref "wh" in
+  let ww = Shape.get_variable_ref "ww" in
   Shape.set_dim wh window_size;
   Shape.set_dim ww window_size;
   Shape.set_dim pwh window_size;
   Shape.set_dim pww window_size;
   if use_padding then
-    x
-    @^+ "... | stride*oh= + pwh, stride*ow= + pww, ..c..; |pwh, pww => ... | oh, ow, ..c.."
-          [ "pwh"; "pww" ] (stretch 0.0)
+    tropical ~label:[%oc [ "pool_gate" ]] ~nonoverlapping ~capture_dims:[ pwh; pww ]
+      "... | stride*oh= + pwh, stride*ow= + pww, ..c..; |pwh, pww => ... | oh, ow, ..c.." x
+      (stretch 0.0)
   else
-    x
-    @^+ "... | stride*oh< + wh, stride*ow< + ww, ..c..; |wh, ww => ... | oh, ow, ..c.."
-          [ "wh"; "ww" ] (stretch 0.0)
+    tropical ~label:[%oc [ "pool_gate" ]] ~nonoverlapping ~capture_dims:[ wh; ww ]
+      "... | stride*oh< + wh, stride*ow< + ww, ..c..; |wh, ww => ... | oh, ow, ..c.." x
+      (stretch 0.0)
 
 (* Deterministic data with in-window ties: coarse quantization repeats values. The operand is [h; w]
    or [h; w; c], so the weights are cut to its rank. *)
@@ -154,10 +155,7 @@ let () =
 (* === Leg 3: einmax1's flag — a full reduction with ties, both gates bitwise-equal. === *)
 
 let%op emax_gate ?(nonoverlapping = false) () x =
-  let einmax1 ?label ?capture_dims ?spec_source spec t1 =
-    einmax1 ?label ?capture_dims ?spec_source ~nonoverlapping spec t1
-  in
-  x @^^ "i => 0"
+  einmax1 ~label:[%oc [ "emax_gate" ]] ~nonoverlapping "i => 0" x
 
 let () =
   let run ~label pool =
