@@ -382,6 +382,20 @@ let%op binding_label_returned () =
     ignore binding_label;
     relu (apply x)
 
+(* Accepted: the operator is the definition's own where the returned function is, so its operand
+   makes the parameter a tensor (gh-ocannl-3197). *)
+let%op binding_label_returned_own_operator () =
+  let ( !.. ) t = neg t in
+  fun ~binding_label:b x -> x + (b *. 2.0 |> ( !.. ))
+
+let%op binding_label_returned_own_parameter () =
+ fun ~embed:( !.. ) ~binding_label:b x -> x + (b *. 2.0 |> ( !.. ))
+
+(* Refused: the [open] gives [!%] back to the DSL, so its number is no tensor. *)
+let%op binding_label_returned_reopened ~embed:( !% ) () =
+  let open! NTDSL.O in
+  fun ~binding_label:n x -> x + (Int64.(n + n) |> ( !% ))
+
 let%op binding_label_returned_cases () =
  fun ~(binding_label : string list) -> function
   | x ->

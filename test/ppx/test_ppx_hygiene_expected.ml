@@ -1097,6 +1097,19 @@ let qualified_label_escaped =
                                ["qualified_label_escaped"];
                             (x.Tensor.value).Ir.Tnode.label]))
         x (TDSL.O.(!..) ~label:["size"] (let open Int in n + n))
+let bits_labelled =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["bits_labelled"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (TDSL.O.(!%) ~label:["bits"] (let open Int64 in n + n))
+let bits_node_labelled =
+  let open! TDSL.O in
+    fun ~n _x ->
+      TDSL.O.(!%) ~node_label:(Ir.Tnode.Label.of_list ["bits"])
+        (let open Int64 in n + n)
 let piped_qualified =
   let open! TDSL.O in
     fun ~n x ->
@@ -1121,6 +1134,34 @@ let piped_escaped =
                             [Ir.Tnode.Label.of_list ["piped_escaped"];
                             (x.Tensor.value).Ir.Tnode.label]))
         x (TDSL.O.(!..) (let open Int in n + n))
+let initializer_float_escaped =
+  let open! TDSL.O in
+    fun ~s () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:(Some s) ?values:None
+           ?param_init:None "w") () in
+      let __ocannl_body x =
+        (+) ?label:(Some ["initializer_float_escaped"]) x w in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"initializer_float_escaped"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let initializer_int_escaped =
+  let open! TDSL.O in
+    fun ~n () ->
+      let w =
+        (TDSL.param ?more_label:None
+           ?value:(Some (Stdlib.Float.of_int (Int.succ n))) ?values:None
+           ?param_init:None "w") () in
+      let __ocannl_body x = (+) ?label:(Some ["initializer_int_escaped"]) x w in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"initializer_int_escaped"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
 let own_bits =
   let open! TDSL.O in
     let __ocannl_body ~a x =
@@ -1160,7 +1201,29 @@ let own_piped =
                             (x.Tensor.value).Ir.Tnode.label]))
         x
         (let __x = ( *. ) ?label:None a (TDSL.number ?label:None 2.0) in
-         ((!..) ?label:None) __x)
+         Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !.. __x))
+let own_piped_unlabelled =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      let (!.) t =
+        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+          (fun () -> NTDSL.O.neg t) in
+      let (!..) t = let open NTDSL.O in (+) ?label:(Some ["!.."]) t t in
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["own_piped_unlabelled"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        ((+) ?label:None x
+           (let __x = TDSL.number ?label:None 2.0 in
+            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !. __x)))
+        (let __x = TDSL.number (Stdlib.Float.of_int 3) in
+         Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !.. __x)) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"own_piped_unlabelled" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
 let own_pipeline =
   let open! TDSL.O in
     fun ~pipe:(|>) ~n x ->
@@ -1197,9 +1260,13 @@ let () =
     ((qualified_bits ~n:7L), 114.0);
     ((qualified_labelled ~n:8), 116.0);
     ((qualified_label_escaped ~n:12), 124.0);
+    ((bits_labelled ~n:13L), 126.0);
+    ((bits_node_labelled ~n:14L), 28.0);
     ((piped_qualified ~n:9L), 118.0);
     ((number_escaped ~s:3.0), 91.0);
-    ((piped_escaped ~n:11), 122.0)]
+    ((piped_escaped ~n:11), 122.0);
+    (((fun x -> initializer_float_escaped ~s:1.25 () x)), 101.25);
+    (((fun x -> initializer_int_escaped ~n:2 () x)), 103.0)]
     ~f:(fun (f, expected) -> Float.equal (value f) expected);
   (let negate ?label:_ t = let open NTDSL.O in - t in
    p_all
@@ -1207,5 +1274,6 @@ let () =
      [(((fun x -> own_bits ~a:(mk_val 3.0) x)), 94.0);
      (((fun x -> own_bits_parameter ~embed:negate ~a:(mk_val 4.0) x)), 92.0);
      (((fun x -> own_piped ~embed:negate ~a:(mk_val 5.0) x)), 90.0);
+     (own_piped_unlabelled, 104.0);
      (((fun x -> own_pipeline ~pipe:(fun n embed -> embed (n + 1)) ~n:6 x)),
        107.0)] ~f:(fun (f, expected) -> Float.equal (value f) expected))

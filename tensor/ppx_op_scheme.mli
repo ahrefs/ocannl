@@ -36,7 +36,11 @@ val tensor_params :
 val schemed_name : expression -> expression option
 val mark_tail : name:expression -> expression -> expression
 val function_body : expression -> function_body -> expression
-val tail_function : expression -> (function_param list * expression) option
+
+val tail_function :
+  own:(string -> bool) -> expression -> (function_param list * expression * (string -> bool)) option
+(** The function that the expression returns: its parameters, its body, and {!own_or_param} in that
+    body, given [own] around the expression. *)
 
 val wrap_schemed :
   loc:location ->

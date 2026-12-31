@@ -258,7 +258,10 @@ files.
   embedding is: prefix, piped (`Int64.(n + n) |> ( !% )`) or qualified (`TDSL.O.( !.. ) n`), and not
   an operator that the definition binds. `translate`, `tensor_operand_evidence` and
   `non_tensor_evidence` all read it; when the last two had lists of their own, a piped `~n` was a
-  tensor to one and a number to the other. It does not see through a constraint on the operator. An
+  tensor to one and a number to the other. Its `own` must be the scope of the very expression it is
+  given: `tail_function` returns it with the body of the function behind a `()`, whose operators a
+  `let`, a parameter or an open of a DSL's `O` on the way can change. It does not see through a
+  constraint on the operator. An
   initializer's result is read by `constant_param_value` and `refuse_bits_initializer`, which know
   the prefix form only: a piped or qualified one there is a type error, `Tensor.t` for an
   initializer.

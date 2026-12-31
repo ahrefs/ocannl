@@ -326,17 +326,23 @@ let function_body (e : expression) = function
   | Pfunction_body body -> body
   | Pfunction_cases _ as cases -> { e with pexp_desc = Pexp_function ([], None, cases) }
 
-(* The function [mark_tail] reaches, as its parameters and its body: the stage a unit body returns,
-   when it returns one directly or behind [let]s, sequences, constraints and opens. *)
-let rec tail_function (e : expression) =
+(* The function [mark_tail] reaches, as its parameters, its body and [own] there: the stage a unit
+   body returns, when it returns one directly or behind [let]s, sequences, constraints and opens. *)
+let rec tail_function ~own (e : expression) =
   match e.pexp_desc with
-  | Pexp_function (params, _, body) -> Some (params, function_body e body)
+  | Pexp_function (params, _, body) -> Some (params, function_body e body, own_or_param ~own params)
+  | Pexp_let (_, bindings, body) ->
+      let binds name =
+        List.exists bindings ~f:(fun vb -> Set.mem (collect_pat_idents vb.pvb_pat) name)
+      in
+      tail_function ~own:(fun name -> binds name || own name) body
+  | Pexp_open (decl, body) when Option.is_some (opened_dsl_o decl) ->
+      tail_function ~own:(fun name -> own name && not (bound_by_dsl_o name)) body
   | Pexp_constraint (body, _)
-  | Pexp_let (_, _, body)
   | Pexp_sequence (_, body)
   | Pexp_open (_, body)
   | Pexp_letmodule (_, _, body) ->
-      tail_function body
+      tail_function ~own body
   | _ -> None
 
 (* The schemed form of a translated function [fn] with tensor parameters [params]: [let
