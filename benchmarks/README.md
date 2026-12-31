@@ -962,7 +962,19 @@ reused. The runner exits before tuning, compiling the benchmark step, or timing 
   is named BIMODAL under the report's Modes section, which states the rule and pairs the rounds
   within each mode beside the pooled table (gh-ocannl-2308); `bin_cells.py report DIR` re-renders
   a finished run's report from its `manifest.json` and `cells.jsonl`, so a run saved before a
-  report change is read under the current one. Device and loader runtime controls (`CUDA_*`, `HSA_*`, `MTL_*`,
+  report change is read under the current one. For a measurement window of fixed length
+  (gh-ocannl-3185), `--budget SECONDS` ends the run at a whole pair of rounds: the time counts from
+  the driver's start, build and box gate included, `--rounds` becomes the most it runs, and the
+  report says how many rounds were run and how long they took. A pair is started only when the
+  longest one so far would still fit, so a last pair slower than every earlier one, or a first pair
+  longer than the budget, ends late: leave a margin. `ab.py` does not take it. To combine
+  two windows, `bin_cells.py report DIR DIR...` pools their runs into one report, each pair of
+  cells still from one round. It exits 2, naming the difference, unless the runs agree in everything
+  their manifests record: executables by sha256, arms, arguments, environments, stated files,
+  box, runtime controls, toolchain and kernel compiler. Only the rounds run, the commit and
+  path of an executable with the same sha256, and the names of cleared or unrecorded variables
+  may differ (`POOL_FREE` in the driver). What no manifest records, such as the GPU driver's
+  version, is yours to check. Device and loader runtime controls (`CUDA_*`, `HSA_*`, `MTL_*`,
   `DYLD_*`, ...) and the toolchain variables pass through and are recorded with their values (every
   other variable by name only), the kernel compiler a cc cell runs is fingerprinted per arm, and
   the build is pinned to the checkout with `dune build --root --build-dir`. Example, the gh-ocannl-755 geometry A/B:

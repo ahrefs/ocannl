@@ -74,12 +74,28 @@ revisions.
   (gh-ocannl-755's twelve pairs). Repeat `--pair A:B` to also report A / B for named arms,
   in either a new run or `bin_cells.py report DIR`. Named pairs use the same successful cell
   records and join by variant and round.
+- Bounded, on request (gh-ocannl-3185). `--budget SECONDS` ends the run at a whole pair of rounds:
+  the time counts from the driver's start (its build and box gate included), `--rounds` is then the
+  most it runs, and a pair is started only when the longest pair so far would still fit. The report
+  says how many rounds were run. Boundary: this is a forecast, not a cap. The first pair has nothing
+  to be judged by, and a last pair slower than every earlier one ends past the budget, by the
+  difference; the report states the time taken. Leave a margin inside a window of fixed length.
 
 When a variant has an arm whose cells fall into two modes (a device or process state), its pooled
 ratios mix them: the report's Modes section states `cells.MODE_RULE`, names the bimodal arms, and
 pairs the rounds within each mode (gh-ocannl-2308). `bin_cells.py report DIR` re-renders a finished
 run's report from DIR's `manifest.json` and `cells.jsonl`, so an older run is read under the
 current report without hand work.
+
+`bin_cells.py report DIR DIR...` pools runs of the same binaries and settings on one box into one
+report, their rounds side by side (gh-ocannl-3185). Everything a manifest records must be recorded
+by each run and be equal: the executables by sha256, the arms and their order, arguments, stated
+environments, stated files by content, the host, the runtime controls, the toolchain variables, the
+kernel compilers, the cell cap, a key this reader does not know. `POOL_FREE` lists what may differ,
+and why. An arm that resolved a library setting differently in two runs is refused too, and so is
+one run given twice. A refusal names what differs and exits 2. Boundary: what no manifest records
+is not compared -- the driver version, the device's state, the values of the other environment
+variables, the content of a file named only in an argument.
 
 DIR must not exist yet or be empty, and must lie outside the checkout. It receives `manifest.json`
 (what ran: commit, host, bench, arms, design, the variables cleared), `cells.jsonl` (one record per
@@ -107,6 +123,8 @@ import math
 import os
 import statistics
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import bench_output
@@ -183,18 +201,19 @@ def cell_losses(out, rec):
     return losses if isinstance(losses, list) else None
 
 
-def parity_lines(out, manifest, records):
-    """The Parity losses section of a record-reading run: per arm, how many distinct loss
-    sequences its clean cells reported, and whether they are the reference arm's. Informational:
-    a treatment may change numerics on purpose (a precision, a reassociation), so a difference is
-    reported, never failed."""
+def parity_lines(manifest, runs):
+    """The Parity losses section of record-reading `runs` ([(directory, records)], one unless
+    pooled): per arm, how many distinct loss sequences its clean cells reported, and whether
+    they are the reference arm's. Informational: a treatment may change numerics on purpose (a
+    precision, a reassociation), so a difference is reported, never failed."""
     arms = [a["label"] for a in manifest["arms"]]
     seqs = {a: [] for a in arms}
-    for r in records:
-        if r["ok"]:
-            losses = cell_losses(out, r)
-            if losses is not None:
-                seqs[r["arm"]].append(json.dumps(losses))
+    for out, records in runs:
+        for r in records:
+            if r["ok"]:
+                losses = cell_losses(out, r)
+                if losses is not None:
+                    seqs[r["arm"]].append(json.dumps(losses))
     ref = set(seqs[arms[0]])
     rows = [(display_value(a), str(len(seqs[a])), str(len(set(seqs[a]))),
              "(reference)" if a == arms[0] else "-" if not seqs[a] or not ref else
@@ -288,9 +307,17 @@ def mode_lines(arms, variants, by):
     return lines
 
 
+def budget_text(manifest):
+    """How a run under `--budget` ended, or the empty string for one without."""
+    b = manifest.get("budget")
+    if b is None:
+        return ""
+    return (f"{manifest['rounds']} run of at most {b['max_rounds']} under --budget "
+            f"{b['seconds']:g} s; the run took {b['elapsed_s']:.1f} s")
+
+
 def render_report(manifest, records, problems, title="bin/ bench cells", extra=(), *, pairs=()):
     arms = [a["label"] for a in manifest["arms"]]
-    rounds = manifest["rounds"]
     lines = [f"# {title}: {display_value(manifest['bench'])} on {manifest['backend']}", ""]
     lines.append("## Identity")
     lines.append("")
@@ -324,7 +351,10 @@ def render_report(manifest, records, problems, title="bin/ bench cells", extra=(
                               + (f"; stated environment {assignments(env)}" if env else "")))
     for path, digest in manifest.get("stated_files", {}).items():
         lines.append(log_line(f"- stated file {display_value(path)}: sha256 {digest}"))
-    lines.append(log_line(cells.design_line(len(arms), rounds)))
+    lines.append(log_line(cells.design_line(len(arms), manifest["orders"])))
+    if budget_text(manifest):
+        lines.append(log_line("- rounds: " + budget_text(manifest)))
+    lines += [log_line(line) for line in manifest.get("pooled", ())]
 
     ok = [r for r in records if r["ok"]]
     by, unchecked = {}, {}
@@ -471,7 +501,7 @@ def build_parser():
         prog="bin_cells.py", description=__doc__.split("\n\n", 1)[0],
         usage="%(prog)s [--bench NAME | --exe PATH] --backend B --out DIR [--rounds R] "
               "[--arm LABEL=ARGS]... [--arm-exe LABEL=PATH]... [--env NAME=VALUE]... "
-              "[--pair A:B]... [--cell-timeout S] [-- BENCH-ARGS...]")
+              "[--pair A:B]... [--cell-timeout S] [--budget S] [-- BENCH-ARGS...]")
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--bench", help="a bin/ executable's dune name, built as bin/<NAME>.exe")
     which.add_argument("--exe", type=Path, help="run this prebuilt executable instead")
@@ -479,6 +509,10 @@ def build_parser():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--rounds", type=int, default=6,
                         help="even; each round runs every arm once (default 6)")
+    parser.add_argument("--budget", type=float, metavar="S",
+                        help="end the run at a whole pair of rounds, S seconds after the driver's "
+                             "start at the latest as judged by its longest pair so far; --rounds "
+                             "is then the most it runs")
     parser.add_argument("--arm", action="append", type=parse_arm, default=[],
                         help="LABEL=ARGS, the arm's own arguments (shell-split; leading NAME=VALUE "
                              "words are its stated environment); the first arm is the reference "
@@ -567,48 +601,154 @@ REPORT_RECORD_KEYS = {"cell", "round", "position", "arm", "status", "results", "
                       "refused", "ok"}
 
 
+# Pooling (gh-ocannl-3185) is an allowlist of differences: a manifest key outside `POOL_FREE` must be
+# equal across the runs, a key added later included, and those of `POOL_RECORDED` must be there, so
+# that two runs too old to record a setting are not read as agreeing on it.
+POOL_RECORDED = ("bench", "backend", "executable_sha256", "host", "system", "cpu", "common_args",
+                 "common_env", "arms", "reader", "stated_files", "pins", "runtime_controls",
+                 "environment_values", "cell_timeout_s")
+POOL_FREE = {
+    "rounds": "each run may have stopped at its own budget",
+    "orders": "the balance is computed over the pooled rounds",
+    "budget": "how a run ended, stated per run",
+    "started": "when a run started, stated per run",
+    "commit": "the sources' name; the executable is compared by sha256",
+    "executable": "a path; the executable is compared by sha256",
+    "cleared": "variables no cell received",
+    "environment_names": "variables recorded without their values, most of them the session's",
+}
+
+
+NOT_RECORDED = "(not recorded)"  # told apart from a recorded null
+
+
+def pool_difference(key, a, b):
+    """What differs between two runs' values of the manifest key `key`, a mapping's by entry."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return "; ".join(pool_difference(f"{key}.{k}", a.get(k, NOT_RECORDED),
+                                         b.get(k, NOT_RECORDED))
+                         for k in sorted(set(a) | set(b))
+                         if a.get(k, NOT_RECORDED) != b.get(k, NOT_RECORDED))
+    return f"{key}: {a!r} and {b!r}"
+
+
+def pool_runs(runs):
+    """One (manifest, records) of several finished `runs` [(directory, manifest, records)], cells
+    and rounds renumbered in the order given; ValueError naming what forbids it."""
+    def compared(manifest):
+        kept = {k: v for k, v in manifest.items() if k not in POOL_FREE}
+        if "arms" in kept:
+            kept["arms"] = [{k: v for k, v in arm.items() if k not in POOL_FREE}
+                            for arm in kept["arms"]]
+        return kept
+    first_dir, first, _ = runs[0]
+    for n, (run_dir, manifest, records) in enumerate(runs):
+        required = [*POOL_RECORDED, *(["metrics"] if manifest.get("reader") == "record" else []),
+                    *(["kernel_compilers"] if manifest.get("backend") in cells.C_BACKENDS else [])]
+        lacking = [k for k in required if k not in manifest]
+        if lacking:
+            raise ValueError(f"{run_dir} does not record {', '.join(lacking)}")
+        for arm in manifest["arms"]:
+            if (arm.get("executable_sha256") or manifest["executable_sha256"]) is None:
+                raise ValueError(f"{run_dir} records no sha256 for arm {arm['label']}")
+            if "error" in manifest.get("kernel_compilers", {}).get(arm["label"], {}):
+                raise ValueError(f"{run_dir} does not know arm {arm['label']}'s kernel compiler")
+        mine, base = compared(manifest), compared(first)
+        if mine != base:
+            differing = [pool_difference(k, base.get(k, NOT_RECORDED), mine.get(k, NOT_RECORDED))
+                         for k in sorted(set(base) | set(mine))
+                         if base.get(k, NOT_RECORDED) != mine.get(k, NOT_RECORDED)]
+            raise ValueError(f"{first_dir} and {run_dir} differ in " + "; ".join(differing))
+        for other_dir, other, other_records in runs[:n]:
+            # A copy too: a second reading of the same cells would double every count. A run saved
+            # before `started` was recorded is known by its cells.
+            starts = manifest.get("started"), other.get("started")
+            if starts[0] == starts[1] if all(starts) else records == other_records:
+                raise ValueError(f"{other_dir} and {run_dir} are the same run")
+    pooled, lines, orders = [], [], []
+    for run_dir, manifest, records in runs:
+        cell0, round0 = sum(map(len, orders)), len(orders)
+        pooled += [{**r, "cell": r["cell"] + cell0, "round": r["round"] + round0} for r in records]
+        orders += manifest["orders"]
+        ended = budget_text(manifest)
+        lines.append(f"- pooled run {display_value(str(run_dir))}: rounds {round0}-{len(orders) - 1}, "
+                     f"cells from {cell0}, commit {display_value(str(manifest.get('commit')))}, started "
+                     f"{display_value(str(manifest.get('started', 'n/a')))}"
+                     + (f"; {ended}" if ended else ""))
+    drift = consistency_problems([r for r in pooled if r["ok"]])
+    if drift:
+        raise ValueError("the runs' cells resolved different settings (pooled cell numbers): "
+                         + "; ".join(drift))
+    merged = {**first, "rounds": len(orders), "orders": orders, "pooled": lines,
+              "cleared": sorted({v for _, m, _ in runs for v in m.get("cleared", ())})}
+    merged.pop("budget", None)
+    # One executable may have been built at several commits: name each.
+    def commits(of):
+        return ", ".join(dict.fromkeys(str(d["commit"]) for d in of if "commit" in d))
+    merged["commit"] = commits(m for _, m, _ in runs)
+    merged["arms"] = [{**arm, **({"commit": commits(m["arms"][i] for _, m, _ in runs)}
+                                 if "commit" in arm else {})}
+                      for i, arm in enumerate(first["arms"])]
+    return merged, pooled
+
+
 def report_main(argv):
-    """`bin_cells.py report RUN_DIR`: the report of a finished run re-rendered from its saved
+    """`bin_cells.py report RUN_DIR...`: the report of a finished run re-rendered from its saved
     `manifest.json` and `cells.jsonl` (the run's verdict re-judged as `run_problems` judges it), on
-    stdout; nothing is run or written. A record-reader run's parity losses are re-read only where
-    the directory still keeps its cells' streams (`cells/`)."""
+    stdout; nothing is run or written. Several runs are pooled (`pool_runs`) or
+    refused. A record-reader run's parity losses are re-read only where the directory still keeps
+    its cells' streams (`cells/`)."""
     parser = argparse.ArgumentParser(
         prog="bin_cells.py report",
-        description="Re-render a finished run's report from its manifest.json and cells.jsonl.")
-    parser.add_argument("run_dir", type=Path, metavar="RUN_DIR")
+        description="Re-render a finished run's report from its manifest.json and cells.jsonl; "
+                    "several runs of the same binaries and settings are pooled into one report.")
+    parser.add_argument("run_dirs", type=Path, metavar="RUN_DIR", nargs="+")
     add_pair_argument(parser)
     args = parser.parse_args(argv)
-    try:
-        manifest, records = cells.read_run(args.run_dir)
-    except (OSError, ValueError) as e:
-        parser.exit(2, f"{DRIVER} report: {args.run_dir}: {e}\n")
+    runs, incomplete = [], []
+    for run_dir in args.run_dirs:
+        try:
+            manifest, records = cells.read_run(run_dir)
+        except (OSError, ValueError) as e:
+            parser.exit(2, f"{DRIVER} report: {run_dir}: {e}\n")
+        # A record of an older runner lacks fields the verdict reads, and one saved before the
+        # configuration-record schema (gh-ocannl-1566) names no layer/origin: a usage error, never a
+        # traceback or a verdict over guessed fields.
+        lacking = sorted({k for r in records for k in REPORT_RECORD_KEYS - set(r)})
+        if lacking:
+            parser.exit(2, f"{DRIVER} report: {run_dir}: its cell records lack "
+                           f"{', '.join(lacking)}; this report cannot read them\n")
+        if any(not REPORT_CONFIG_KEYS <= set(entry)
+               for r in records for entry in (r["config"] or {}).values()):
+            parser.exit(2, f"{DRIVER} report: {run_dir}: its configuration records predate the "
+                           "source/layer/origin schema (gh-ocannl-1566); this report cannot read "
+                           "them\n")
+        # An interrupted run keeps its manifest and the cells that finished: a missing cell is a
+        # fault, never a clean verdict over the cells that happen to be there.
+        planned = {(r, manifest["arms"][i]["label"]) for r, order in enumerate(manifest["orders"])
+                   for i in order}
+        missing = planned - {(r["round"], r["arm"]) for r in records}
+        if missing:
+            incomplete.append(("the saved run" if len(args.run_dirs) == 1
+                               else display_value(str(run_dir)))
+                              + f" is incomplete: {len(missing)} of {len(planned)} planned "
+                              "cells have no record")
+        runs.append((run_dir, manifest, records))
+    if len(runs) > 1:
+        try:
+            manifest, records = pool_runs(runs)
+        except ValueError as e:
+            parser.exit(2, log_line(f"{DRIVER} report: not pooled: {display_value(str(e))}") + "\n")
     pairs = resolve_pairs(args.pair, manifest["arms"], parser)
-    # A record of an older runner lacks fields the verdict reads, and one saved before the
-    # configuration-record schema (gh-ocannl-1566) names no layer/origin: a usage error, never a
-    # traceback or a verdict over guessed fields.
-    lacking = sorted({k for r in records for k in REPORT_RECORD_KEYS - set(r)})
-    if lacking:
-        parser.exit(2, f"{DRIVER} report: {args.run_dir}: its cell records lack "
-                       f"{', '.join(lacking)}; this report cannot read them\n")
-    if any(not REPORT_CONFIG_KEYS <= set(entry)
-           for r in records for entry in (r["config"] or {}).values()):
-        parser.exit(2, f"{DRIVER} report: {args.run_dir}: its configuration records predate the "
-                       "source/layer/origin schema (gh-ocannl-1566); this report cannot read them\n")
     extra = ()
     if manifest.get("reader") == "record":
-        extra = (parity_lines(args.run_dir, manifest, records)
-                 if (args.run_dir / "cells").is_dir() else
+        extra = (parity_lines(manifest, [(run_dir, recs) for run_dir, _, recs in runs])
+                 if all((run_dir / "cells").is_dir() for run_dir in args.run_dirs) else
                  ["", "## Parity losses", "",
-                  "Not re-read: this run directory keeps no cell streams (`cells/`)."])
-    problems = cells.run_problems(manifest, records)
-    # An interrupted run keeps its manifest and the cells that finished: a missing cell is a fault,
-    # never a clean verdict over the cells that happen to be there.
-    planned = {(r, manifest["arms"][i]["label"]) for r, order in enumerate(manifest["orders"])
-               for i in order}
-    missing = planned - {(r["round"], r["arm"]) for r in records}
-    if missing:
-        problems.append(f"the saved run is incomplete: {len(missing)} of {len(planned)} planned "
-                        "cells have no record")
+                  "Not re-read: this run directory keeps no cell streams (`cells/`)."
+                  if len(runs) == 1 else
+                  "Not re-read: a pooled run directory keeps no cell streams (`cells/`)."])
+    problems = cells.run_problems(manifest, records) + incomplete
     sys.stdout.write(render_report(manifest, records, problems, extra=extra, pairs=pairs))
     return cells.exit_status(records, problems)
 
@@ -617,6 +757,7 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["report"]:
         return report_main(argv[1:])
+    began = time.monotonic()
     split = argv.index("--") if "--" in argv else len(argv)
     parser = build_parser()
     args = parser.parse_args(argv[:split])
@@ -635,11 +776,15 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
     reader = bench_result_reader if args.reader == "bench-result" else record_reader(metrics)
     fixtures = stated_fixtures(common_env, arms)
     try:
-        orders = design_orders(len(arms), args.rounds)
+        orders = (design_orders if args.budget is None else cells.budget_orders)(len(arms),
+                                                                                 args.rounds)
     except ValueError as e:
         sys.exit(f"{DRIVER}: {e}")
     if not args.cell_timeout > 0:
         sys.exit(f"{DRIVER}: --cell-timeout must be positive")
+    if args.budget is not None and not 0 < args.budget < math.inf:
+        sys.exit(f"{DRIVER}: --budget must be a positive number of seconds")
+    deadline = None if args.budget is None else began + args.budget
     out = cells.fresh_out_dir(args.out, DRIVER)
     cells.install_cancellation(DRIVER)
     if fixtures:
@@ -663,11 +808,11 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
         exe = cells.build_target(ROOT, f"bin/{bench}.exe", out / "build.log", DRIVER)
     for a in shared:
         a["exe"] = exe
-    out.mkdir(parents=True, exist_ok=True)
 
     env, cleared = cells.hermetic_env(os.environ)
     manifest = {
         "bench": bench, "backend": args.backend, "rounds": args.rounds, "commit": commit,
+        "started": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
         "executable": None if exe is None else str(exe),
         "executable_sha256": None if exe is None else cells.sha256(exe), **cells.host_identity(),
         "common_args": common, "common_env": common_env,
@@ -684,22 +829,33 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
         "environment_names": sorted(env),
         "cell_timeout_s": args.cell_timeout, "orders": orders,
     }
+    if deadline is not None and time.monotonic() >= deadline:
+        sys.exit(f"{DRIVER}: the build, the box gate and the setup used up --budget "
+                 f"{args.budget:g} s; no cell was run")
+    out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
     try:
         records = cells.run_cells(arms=arms, orders=orders, out=out, env=env,
                                   backend=args.backend, common=common, common_env=common_env,
                                   timeout=args.cell_timeout, reader=reader, driver=DRIVER,
-                                  validate_cell=validate_cell)
+                                  validate_cell=validate_cell, deadline=deadline)
     except cell_group.CleanupFailed as e:
         print(log_line(display_value(str(e))), file=sys.stderr, flush=True)
         return cells.SURVIVOR_EXIT
-    if args.backend in ("cc", "multidev_cc"):
+    if args.backend in cells.C_BACKENDS:
         manifest["kernel_compilers"] = cells.kernel_compilers(arms, records, env, out)
-        (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    if deadline is not None:
+        # The manifest states the rounds that were run, as its readers take it to. Until here it
+        # states the most there can be, so an interrupted run still reads as incomplete.
+        manifest["orders"] = orders[:records[-1]["round"] + 1]
+        manifest["rounds"] = len(manifest["orders"])
+        manifest["budget"] = {"seconds": args.budget, "max_rounds": args.rounds,
+                              "elapsed_s": round(time.monotonic() - began, 3)}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     problems = cells.run_problems(manifest, records)
     report = render_report(manifest, records, problems,
-                           extra=parity_lines(out, manifest, records)
+                           extra=parity_lines(manifest, [(out, records)])
                            if args.reader == "record" else (), pairs=pairs)
     (out / "report.md").write_text(report)
     sys.stdout.write(report)

@@ -95,7 +95,8 @@ from display_safe import display_value, log_line
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BACKENDS = ("cc", "multidev_cc", "cuda", "hip", "metal")
+C_BACKENDS = ("cc", "multidev_cc")  # they compile kernels with the box's C compiler
+BACKENDS = (*C_BACKENDS, "cuda", "hip", "metal")
 # The environment families a cell must not inherit: the library's settings, the benchmark runners'
 # modes, and the OpenMP runtime's controls (team size and placement shape the cc backend's Grid
 # kernels).
@@ -174,12 +175,25 @@ def design_balance(arms, orders):
     return exchanged, equal, (min(edges), max(edges))
 
 
-def design_line(arms, rounds):
-    """The report's one line on the design: its balance, as computed, not as claimed."""
-    exchanged, equal, (lo, hi) = design_balance(arms, design_orders(arms, rounds))
-    return (f"- design: spread mirrored rotation, {arms} arm(s) x {rounds} rounds; every pair "
-            f"exchanged: {str(exchanged).lower()}; position histograms equal: {str(equal).lower()} "
-            f"(exact at multiples of {exact_batches(arms)} rounds); edge visits per arm {lo}-{hi}")
+def budget_orders(arms, batches):
+    """The visiting order of a run that may stop after any pair of batches: `design_orders` of the
+    least exactly balanced count, repeated. `design_orders(arms, batches)` spreads its rotation over
+    all the batches, so a run stopped early would have visited only the first offsets."""
+    design_orders(arms, batches)  # refuses a bad count
+    block = design_orders(arms, min(batches, exact_batches(arms)))
+    return [list(block[b % len(block)]) for b in range(batches)]
+
+
+def design_line(arms, orders):
+    """The report's one line on the design: its balance, as computed over the rounds in `orders`,
+    not as claimed."""
+    exchanged, equal, (lo, hi) = design_balance(arms, orders)
+    exact = exact_batches(arms)
+    # Pooled runs that each stopped inside a block can add up to a multiple without being exact.
+    note = "" if not equal and len(orders) % exact == 0 else f" (exact at multiples of {exact} rounds)"
+    return (f"- design: spread mirrored rotation, {arms} arm(s) x {len(orders)} rounds; every pair "
+            f"exchanged: {str(exchanged).lower()}; position histograms equal: {str(equal).lower()}"
+            f"{note}; edge visits per arm {lo}-{hi}")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -678,9 +692,12 @@ def parse_arm(text, flag="--arm"):
 
 
 def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, reader, driver,
-              validate_cell=None):
+              validate_cell=None, deadline=None):
     """Run every cell of the design and return its records, one per cell, also appended to
     `out/cells.jsonl` as they finish.
+
+    With a `deadline` (a `time.monotonic` value) the run ends after a whole pair of rounds: a pair
+    after the first is started only when the longest pair so far would still end by the deadline.
 
     `arms`: [{"label", "exe", "args", "env"}], `exe` the arm's executable. A cell's command line is
     the arm's executable, `pins(backend)`, the `common` arguments, then the arm's own; its
@@ -694,8 +711,15 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
     refusal. A driver can validate a clean cell's provenance with `validate_cell(arm, stdout)`
     before its readings are admitted. A ValueError rejects the cell."""
     records = []
+    pair_started, longest_pair = time.monotonic(), 0.0
     with open(out / "cells.jsonl", "w") as jsonl:
         for rnd, order in enumerate(orders):
+            if rnd and rnd % 2 == 0:
+                now = time.monotonic()
+                longest_pair = max(longest_pair, now - pair_started)
+                pair_started = now
+                if deadline is not None and now + longest_pair > deadline:
+                    break
             for pos, a in enumerate(order):
                 arm = arms[a]
                 cell = len(records)
