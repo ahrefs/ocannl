@@ -82,6 +82,15 @@ the gradient of the power under a signature that declares the alias's name has n
 the gradient of the power where a module without O replaces NTDSL has nothing from the power: true
 the gradient of the power where NTDSL is unpacked under NTDSL.O has nothing from the power: true
 the gradient of the einsum where an open rebinds NTDSL has nothing from the einsum: true
+the gradient of x *. f x, where f is an extended TDSL's power under NTDSL.O, has nothing from f: true
+the gradient of x *. f x, where f is an extended TDSL's sum under NTDSL.O, has nothing from f: true
+the gradient of x *. f x, where f is an extended TDSL's add of a tuple under NTDSL.O, has nothing from f: true
+the gradient of x *. f x, where f is an extended TDSL's sum under no open, has f's: true
+the gradient of x *. f x, where f is an extended TDSL's sum under NTDSL.O.(TDSL.O.(...)), has f's: true
+the gradient of x *. f x, where f is an extended NTDSL's sum under NTDSL.O.(TDSL.O.(...)), has f's: true
+the gradient of x *. f x, where f is an extended TDSL's sum under TDSL.O.(NTDSL.O.(...)), has nothing from f: true
+the gradient of x *. f x, where f is an extended TDSL's sum where an open rebinds NTDSL, has nothing from f: true
+the gradient of x *. f x, where f is an extended TDSL's call of an extension under NTDSL.O, has nothing from f: true
 %cd: ++ beside a parameter einsum1 copies the source: true
 %cd: a power of another name is called: true
 %cd: an operator in an operand is called: true

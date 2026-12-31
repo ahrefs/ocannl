@@ -436,6 +436,33 @@ let ext_escaped a =
   let ( **. ) b _ = NTDSL.O.relu b in
   [%oc NTDSL.neg (a **. 2.0)]]
 
+(* The [open] chooses the DSL of a definition's result, too (gh-ocannl-3272). Where the result
+   itself does not need the [open], [relu] in the other branch uses it, so that no warning tells. *)
+module Extended_result = struct
+  [%%extend_dsls
+  let own_sum x = x + x
+  let power x = NTDSL.O.(if true then x **. 2.0 else relu x)
+  let sum x = NTDSL.O.(if true then x + x else relu x)
+  let tupled_sum x = NTDSL.O.(if true then add (x, x) else relu x)
+  let sum_under_tdsl x = NTDSL.O.(TDSL.O.(if true then x + x else relu x))
+  let sum_around_tdsl x = TDSL.O.(NTDSL.O.(if true then x + x else relu x))
+
+  let sum_dsl_rebound x =
+    NTDSL.O.(
+      let open! struct
+        module NTDSL = TDSL
+      end in
+      ignore NTDSL.O.relu;
+      if true then x + x else relu x)]
+
+  (* The head is a function that only an extension has. *)
+  module Chained = struct
+    open DSL_modules
+
+    [%%extend_dsls let sum x = NTDSL.O.(if true then own_sum x else relu x)]
+  end
+end
+
 let () =
   let source = Tensor.term_init [| 2.; -4.; 8.; -16. |] ~grad_spec:Prohibit_grad () in
   (* The initializers read [source]. *)
@@ -629,6 +656,31 @@ let () =
     cut;
   slope_is "the einsum where an open rebinds NTDSL has nothing from the einsum" einsum_dsl_rebound
     [| 3.; -2. |];
+  (* [x *. (x + x)] has the slope 4x, and 2x where the sum is cut. *)
+  let extended_slope_is what f expected =
+    slope_is ("x *. f x, where f is " ^ what) (fun x -> TDSL.O.(x *. f x)) expected
+  in
+  let whole_sum = [| 12.; -8. |] and cut_sum = [| 6.; -4. |] in
+  let module Extended = Extended_result.DSL_modules in
+  let module Chained = Extended_result.Chained.DSL_modules in
+  extended_slope_is "an extended TDSL's power under NTDSL.O, has nothing from f"
+    Extended.TDSL.O.power cut;
+  extended_slope_is "an extended TDSL's sum under NTDSL.O, has nothing from f" Extended.TDSL.O.sum
+    cut_sum;
+  extended_slope_is "an extended TDSL's add of a tuple under NTDSL.O, has nothing from f"
+    Extended.TDSL.O.tupled_sum cut_sum;
+  extended_slope_is "an extended TDSL's sum under no open, has f's" Extended.TDSL.O.own_sum
+    whole_sum;
+  extended_slope_is "an extended TDSL's sum under NTDSL.O.(TDSL.O.(...)), has f's"
+    Extended.TDSL.O.sum_under_tdsl whole_sum;
+  extended_slope_is "an extended NTDSL's sum under NTDSL.O.(TDSL.O.(...)), has f's"
+    Extended.NTDSL.O.sum_under_tdsl whole_sum;
+  extended_slope_is "an extended TDSL's sum under TDSL.O.(NTDSL.O.(...)), has nothing from f"
+    Extended.TDSL.O.sum_around_tdsl cut_sum;
+  extended_slope_is "an extended TDSL's sum where an open rebinds NTDSL, has nothing from f"
+    Extended.TDSL.O.sum_dsl_rebound cut_sum;
+  extended_slope_is "an extended TDSL's call of an extension under NTDSL.O, has nothing from f"
+    Chained.TDSL.O.sum cut_sum;
   let assigns ctx what assign expected =
     let dst = NTDSL.term ~label:[ "dst" ] () in
     let ctx, routine =

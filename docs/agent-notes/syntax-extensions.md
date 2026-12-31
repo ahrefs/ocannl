@@ -196,8 +196,12 @@ files.
   open an `open!`, which its qualified heads leave unused. It takes every head of `dsl_o_op`, so
   `**.` follows too, in `%cd` as well (gh-ocannl-3253). Where the body can bind a module name (`let module`, another
   `open`, an unpacking pattern), the heads go through an alias bound in front of the `open`,
-  `Ocannl_opened_dsl` (a fresh name): a path copied to the operator would follow the inner binding. Not covered: a result of `%extend_dsls`,
-  which is qualified by the module being extended whatever is opened around it, for every operator.
+  `Ocannl_opened_dsl` (a fresh name): a path copied to the operator would follow the inner binding. The result of an
+  `%extend_dsls` definition follows it as well (gh-ocannl-3272): the qualifier runs before `translate`
+  and prefixes the module being extended, marking the head (`named_operation`, `mark_extended_result`),
+  and `retarget_opened_dsl` replaces the prefix of a marked head. The mark is an attribute and no ghost
+  location, which the `TDSL.param` of a declaration may have too. An initializer's head has no mark
+  and stays `NTDSL`'s.
   `max_pool` used the capture on purpose, to pass `~nonoverlapping`; the named form with `~label` and
   hand-made capture references does that now. The one bare name left is `use_padding` in a `+` window
   spec, which is a variable of the program by design, like a stride. Values are in
@@ -220,7 +224,7 @@ files.
   `op_initializer_heads` (`source **. 2` from `[2; -4; 8; -16]` is `[4; 16; 64; 256]`; the
   swapped order gives fractions). `%extend_dsls` qualifies before translation, so there the
   qualifier meets the bare `**.` head (gh-ocannl-2320) and gives it the same swap, wrapping the
-  exponent, an integer literal converted, in `[%oc]` (`~before_translation`) so the `translate`
+  exponent, an integer literal converted, in `[%oc]` (an `` `Extension `` target) so the `translate`
   run afterwards neither makes a tensor of it nor rewrites an operator inside it (`!counter`
   would become `(!) ?label:None counter`).
   Pinned by `test_extend_dsls` (values, both DSLs) and the `test_extend_dsls_power` expansion; a

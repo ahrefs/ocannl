@@ -1644,6 +1644,367 @@ module DSL_modules =
           end
       end
   end
+module Extended_result =
+  struct
+    module DSL_modules =
+      struct
+        module Ir = Ir
+        module Shape = Shape
+        module Tensor = Tensor
+        module TDSL =
+          struct
+            include TDSL
+            let own_sum =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> TDSL.add x x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:443"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            and power =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  let open! NTDSL.O in
+                    if true
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.pointpow 2.0 x)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.relu x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:444"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            and sum =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  let open! NTDSL.O in
+                    if true
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.add x x)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.relu x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:445"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            and tupled_sum =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  let open! NTDSL.O in
+                    if true
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.add x x)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.relu x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:446"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            and sum_under_tdsl =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  let open NTDSL.O in
+                    let open! TDSL.O in
+                      if true
+                      then
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> TDSL.add x x)
+                      else
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> TDSL.relu x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:447"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            and sum_around_tdsl =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  let open TDSL.O in
+                    let open! NTDSL.O in
+                      if true
+                      then
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.add x x)
+                      else
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.relu x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:448"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            and sum_dsl_rebound =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  let module Ocannl_opened_dsl = NTDSL in
+                    let open! NTDSL.O in
+                      let open! struct module NTDSL = TDSL end in
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> ignore NTDSL.O.relu);
+                        if true
+                        then
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> Ocannl_opened_dsl.add x x)
+                        else
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> Ocannl_opened_dsl.relu x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_operand_own_names.ml:450"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            module O =
+              struct
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = own_sum
+                        and ext_1 = power
+                        and ext_2 = sum
+                        and ext_3 = tupled_sum
+                        and ext_4 = sum_under_tdsl
+                        and ext_5 = sum_around_tdsl
+                        and ext_6 = sum_dsl_rebound
+                      end
+                  end
+                include TDSL.O
+                let own_sum ?label ?node_label x =
+                  Ocannl_ext_callees.ext_0 x ?label ?node_label ()
+                and power ?label ?node_label x =
+                  Ocannl_ext_callees.ext_1 x ?label ?node_label ()
+                and sum ?label ?node_label x =
+                  Ocannl_ext_callees.ext_2 x ?label ?node_label ()
+                and tupled_sum ?label ?node_label x =
+                  Ocannl_ext_callees.ext_3 x ?label ?node_label ()
+                and sum_under_tdsl ?label ?node_label x =
+                  Ocannl_ext_callees.ext_4 x ?label ?node_label ()
+                and sum_around_tdsl ?label ?node_label x =
+                  Ocannl_ext_callees.ext_5 x ?label ?node_label ()
+                and sum_dsl_rebound ?label ?node_label x =
+                  Ocannl_ext_callees.ext_6 x ?label ?node_label ()
+              end
+          end
+        module NTDSL =
+          struct
+            include NTDSL
+            let own_sum =
+              let open! NTDSL.O in
+                fun x ->
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> NTDSL.add x x)
+            and power =
+              let open! NTDSL.O in
+                fun x ->
+                  let open! NTDSL.O in
+                    if true
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.pointpow 2.0 x)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.relu x)
+            and sum =
+              let open! NTDSL.O in
+                fun x ->
+                  let open! NTDSL.O in
+                    if true
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.add x x)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.relu x)
+            and tupled_sum =
+              let open! NTDSL.O in
+                fun x ->
+                  let open! NTDSL.O in
+                    if true
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.add x x)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.relu x)
+            and sum_under_tdsl =
+              let open! NTDSL.O in
+                fun x ->
+                  let open NTDSL.O in
+                    let open! TDSL.O in
+                      if true
+                      then
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> TDSL.add x x)
+                      else
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> TDSL.relu x)
+            and sum_around_tdsl =
+              let open! NTDSL.O in
+                fun x ->
+                  let open TDSL.O in
+                    let open! NTDSL.O in
+                      if true
+                      then
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.add x x)
+                      else
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.relu x)
+            and sum_dsl_rebound =
+              let open! NTDSL.O in
+                fun x ->
+                  let module Ocannl_opened_dsl = NTDSL in
+                    let open! NTDSL.O in
+                      let open! struct module NTDSL = TDSL end in
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> ignore NTDSL.O.relu);
+                        if true
+                        then
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> Ocannl_opened_dsl.add x x)
+                        else
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> Ocannl_opened_dsl.relu x)
+            module O =
+              struct
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = own_sum
+                        and ext_1 = power
+                        and ext_2 = sum
+                        and ext_3 = tupled_sum
+                        and ext_4 = sum_under_tdsl
+                        and ext_5 = sum_around_tdsl
+                        and ext_6 = sum_dsl_rebound
+                      end
+                  end
+                include NTDSL.O
+                let own_sum ?label ?node_label x =
+                  Ocannl_ext_callees.ext_0 x ?label ?node_label ()
+                and power ?label ?node_label x =
+                  Ocannl_ext_callees.ext_1 x ?label ?node_label ()
+                and sum ?label ?node_label x =
+                  Ocannl_ext_callees.ext_2 x ?label ?node_label ()
+                and tupled_sum ?label ?node_label x =
+                  Ocannl_ext_callees.ext_3 x ?label ?node_label ()
+                and sum_under_tdsl ?label ?node_label x =
+                  Ocannl_ext_callees.ext_4 x ?label ?node_label ()
+                and sum_around_tdsl ?label ?node_label x =
+                  Ocannl_ext_callees.ext_5 x ?label ?node_label ()
+                and sum_dsl_rebound ?label ?node_label x =
+                  Ocannl_ext_callees.ext_6 x ?label ?node_label ()
+              end
+          end
+      end
+    module Chained =
+      struct
+        open DSL_modules
+        module DSL_modules =
+          struct
+            module Ir = Ir
+            module Shape = Shape
+            module Tensor = Tensor
+            module TDSL =
+              struct
+                include TDSL
+                let sum =
+                  let open! TDSL.O in
+                    let __ocannl_body x =
+                      let open! NTDSL.O in
+                        if true
+                        then
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> NTDSL.own_sum x)
+                        else
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> NTDSL.relu x) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_operand_own_names.ml:462"
+                        ~arity:1
+                        (function
+                         | x::[] -> __ocannl_body x
+                         | _ -> assert false) in
+                    fun x ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                        (fun () -> __ocannl_body x)
+                module O =
+                  struct
+                    open
+                      struct
+                        module Ocannl_ext_callees =
+                          struct let ext_0 = sum end
+                      end
+                    include TDSL.O
+                    let sum ?label ?node_label x =
+                      Ocannl_ext_callees.ext_0 x ?label ?node_label ()
+                  end
+              end
+            module NTDSL =
+              struct
+                include NTDSL
+                let sum =
+                  let open! NTDSL.O in
+                    fun x ->
+                      let open! NTDSL.O in
+                        if true
+                        then
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> NTDSL.own_sum x)
+                        else
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> NTDSL.relu x)
+                module O =
+                  struct
+                    open
+                      struct
+                        module Ocannl_ext_callees =
+                          struct let ext_0 = sum end
+                      end
+                    include NTDSL.O
+                    let sum ?label ?node_label x =
+                      Ocannl_ext_callees.ext_0 x ?label ?node_label ()
+                  end
+              end
+          end
+      end
+  end
 let () =
   let source =
     Tensor.term_init [|2.;(-4.);8.;(-16.)|] ~grad_spec:Prohibit_grad () in
@@ -1842,27 +2203,60 @@ let () =
     slope_is
       "the einsum where an open rebinds NTDSL has nothing from the einsum"
       einsum_dsl_rebound [|3.;(-2.)|];
-    (let assigns ctx what assign expected =
-       let dst = NTDSL.term ~label:["dst"] () in
-       let (ctx, routine) =
-         Train.to_routine
-           ~requests:[((dst.Tensor.value), Materialize);
-                     ((dst.Tensor.value), Observe)] ctx Ir.Indexing.Empty
-           (assign dst source) in
-       Train.run ctx routine;
-       Verdict.Claims.pf "%%cd: %s" what
-         (Array.for_all2 Float.equal
-            (Context.get_values ctx dst.Tensor.value) expected);
-       ctx in
-     let ctx =
-       assigns ctx "++ beside a parameter einsum1 copies the source"
-         (assign_beside ~einsum1:relu_einsum1) [|2.;(-4.);8.;(-16.)|] in
-     let ctx =
-       assigns ctx "a power of another name is called"
-         (assign_other_name ~power:pow) relu in
-     let ctx =
-       assigns ctx "an operator in an operand is called"
-         (assign_operand ~times:pow) neg_relu in
-     ignore
-       (assigns ctx "under NTDSL.O, **. is the DSL's"
-          (assign_under_ntdsl ~pow) [|4.;16.;64.;256.|]))))
+    (let extended_slope_is what f expected =
+       slope_is ("x *. f x, where f is " ^ what)
+         (fun x -> let open TDSL.O in x *. (f x)) expected in
+     let whole_sum = [|12.;(-8.)|]
+     and cut_sum = [|6.;(-4.)|] in
+     let module Extended = Extended_result.DSL_modules in
+       let module Chained = Extended_result.Chained.DSL_modules in
+         extended_slope_is
+           "an extended TDSL's power under NTDSL.O, has nothing from f"
+           Extended.TDSL.O.power cut;
+         extended_slope_is
+           "an extended TDSL's sum under NTDSL.O, has nothing from f"
+           Extended.TDSL.O.sum cut_sum;
+         extended_slope_is
+           "an extended TDSL's add of a tuple under NTDSL.O, has nothing from f"
+           Extended.TDSL.O.tupled_sum cut_sum;
+         extended_slope_is "an extended TDSL's sum under no open, has f's"
+           Extended.TDSL.O.own_sum whole_sum;
+         extended_slope_is
+           "an extended TDSL's sum under NTDSL.O.(TDSL.O.(...)), has f's"
+           Extended.TDSL.O.sum_under_tdsl whole_sum;
+         extended_slope_is
+           "an extended NTDSL's sum under NTDSL.O.(TDSL.O.(...)), has f's"
+           Extended.NTDSL.O.sum_under_tdsl whole_sum;
+         extended_slope_is
+           "an extended TDSL's sum under TDSL.O.(NTDSL.O.(...)), has nothing from f"
+           Extended.TDSL.O.sum_around_tdsl cut_sum;
+         extended_slope_is
+           "an extended TDSL's sum where an open rebinds NTDSL, has nothing from f"
+           Extended.TDSL.O.sum_dsl_rebound cut_sum;
+         extended_slope_is
+           "an extended TDSL's call of an extension under NTDSL.O, has nothing from f"
+           Chained.TDSL.O.sum cut_sum;
+         (let assigns ctx what assign expected =
+            let dst = NTDSL.term ~label:["dst"] () in
+            let (ctx, routine) =
+              Train.to_routine
+                ~requests:[((dst.Tensor.value), Materialize);
+                          ((dst.Tensor.value), Observe)] ctx
+                Ir.Indexing.Empty (assign dst source) in
+            Train.run ctx routine;
+            Verdict.Claims.pf "%%cd: %s" what
+              (Array.for_all2 Float.equal
+                 (Context.get_values ctx dst.Tensor.value) expected);
+            ctx in
+          let ctx =
+            assigns ctx "++ beside a parameter einsum1 copies the source"
+              (assign_beside ~einsum1:relu_einsum1) [|2.;(-4.);8.;(-16.)|] in
+          let ctx =
+            assigns ctx "a power of another name is called"
+              (assign_other_name ~power:pow) relu in
+          let ctx =
+            assigns ctx "an operator in an operand is called"
+              (assign_operand ~times:pow) neg_relu in
+          ignore
+            (assigns ctx "under NTDSL.O, **. is the DSL's"
+               (assign_under_ntdsl ~pow) [|4.;16.;64.;256.|])))))

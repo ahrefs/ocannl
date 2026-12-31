@@ -768,6 +768,22 @@ let shadowed_head_refusal e =
         Some refusal
     | _ -> None)
 
+(* The mark on the head of a definition's result in [%extend_dsls] that the qualifier prefixed with
+   the extended module: [retarget_opened_dsl] takes such a head from the DSL whose [O] is opened
+   around it. It is not told by a ghost location, as the heads of [dsl_o_op] are: the [TDSL.param]
+   of an inline declaration may have one too, and must not follow the [open]. *)
+let extended_result_attr = "ocannl.extended_result"
+let is_extended_result_attr a = String.equal a.attr_name.txt extended_result_attr
+
+let mark_extended_result e =
+  let loc = e.pexp_loc in
+  let attr =
+    Ast_builder.Default.attribute ~loc ~name:{ txt = extended_result_attr; loc } ~payload:(PStr [])
+  in
+  { e with pexp_attributes = attr :: e.pexp_attributes }
+
+let is_extended_result e = List.exists e.pexp_attributes ~f:is_extended_result_attr
+
 let is_named_spec_function (fn : expression) =
   match fn.pexp_desc with
   | Pexp_ident { txt = Lident name; _ } when not (is_own_name fn) ->
@@ -1511,34 +1527,39 @@ let fresh_from_strings expr base =
 
 (* [open_expr] is a [let open <decl>] whose [body] is translated. Where the opened module is the [O]
    of a DSL, the generated heads in [body] are taken from it: in [NTDSL.O.(x ++ "i => ")] the user
-   chose the DSL. Any other open leaves the heads alone, as the names it brings in are unknown here.
-   A DSL opened deeper in [body] has already claimed its own heads. The qualified heads no longer
-   use the [open], so it becomes an [open!], which is not reported as unused. Where [body] may
-   rebind the DSL's name, the heads go through an alias bound in front of the [open]. The alias
-   encloses the path of the [open] and [body], and is named apart from all that is written in
-   either; a name that an [open] inside brings in is not seen. Its ghost location tells it from a
-   [let module] of the user's. *)
+   chose the DSL. So is the head of a definition's result in [%extend_dsls], from the DSL itself
+   rather than its [O] (gh-ocannl-3272). Any other open leaves the heads alone, as the names it
+   brings in are unknown here. A DSL opened deeper in [body] has already claimed its own heads. The
+   qualified heads no longer use the [open], so it becomes an [open!], which is not reported as
+   unused. Where [body] may rebind the DSL's name, the heads go through an alias bound in front of
+   the [open]. The alias encloses the path of the [open] and [body], and is named apart from all
+   that is written in either; a name that an [open] inside brings in is not seen. Its ghost location
+   tells it from a [let module] of the user's. *)
 let retarget_opened_dsl open_expr decl body =
   let opened decl body = { open_expr with pexp_desc = Pexp_open (decl, body) } in
   match opened_dsl_o decl with
   | None -> opened decl body
-  | Some (dsl, o) ->
+  | Some (dsl, _) ->
       let alias =
         Option.some_if (may_bind_module body)
           (fresh_from_strings (opened decl body) "Ocannl_opened_dsl")
       in
-      let o = Option.value_map alias ~default:o ~f:(fun alias -> Ldot (Lident alias, "O")) in
+      let heads_dsl = Option.value_map alias ~default:dsl ~f:(fun alias -> Lident alias) in
       let found = ref false in
       let retarget =
         object
           inherit Ast_traverse.map as super
 
           method! expression e =
+            let head id txt =
+              found := true;
+              { e with pexp_desc = Pexp_ident { id with txt } }
+            in
             match (e.pexp_desc, generated_dsl_head e) with
             | Pexp_open (decl, _), _ when Option.is_some (opened_dsl_o decl) -> e
-            | Pexp_ident id, Some name ->
-                found := true;
-                { e with pexp_desc = Pexp_ident { id with txt = Ldot (o, name) } }
+            | Pexp_ident id, Some name -> head id (Ldot (Ldot (heads_dsl, "O"), name))
+            | Pexp_ident ({ txt = Ldot (_, name); _ } as id), None when is_extended_result e ->
+                head id (Ldot (heads_dsl, name))
             | _ -> super#expression e
         end
       in
@@ -1565,15 +1586,21 @@ let rec tuple_arity expr =
   | Pexp_tuple elems -> Some (List.length elems)
   | _ -> None
 
-let qualify_ident ~module_name fn =
+(* The operation [name] of the module that the qualifier prefixes with. *)
+let named_operation ~target ~loc name =
+  let head module_name =
+    Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, name); loc }
+  in
+  match target with
+  | `Initializer -> head "NTDSL"
+  | `Extension module_name -> mark_extended_result (head module_name)
+
+let qualify_ident ~target fn =
   match (shadowed_head_refusal fn, generated_dsl_function fn, fn.pexp_desc) with
   | Some refusal, _, _ -> refusal
-  | None, Some name, _ ->
-      let loc = fn.pexp_loc in
-      Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, name); loc }
+  | None, Some name, _ -> named_operation ~target ~loc:fn.pexp_loc name
   | None, None, Pexp_ident { txt = Lident name; loc } ->
-      let op_name = Option.value ~default:name @@ Hashtbl.find operators name in
-      Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
+      named_operation ~target ~loc (Option.value ~default:name @@ Hashtbl.find operators name)
   | _ -> fn
 
 (* The one walk over the positions where the result of an initializer, or of a definition of
@@ -1739,7 +1766,8 @@ let unmark_own_names =
       | _ -> super#expression e
 
     method! attributes attrs =
-      List.filter attrs ~f:(fun a -> not (is_own_name_attr a || is_shadowed_head_attr a))
+      List.filter attrs ~f:(fun a ->
+          not (is_own_name_attr a || is_shadowed_head_attr a || is_extended_result_attr a))
   end
 
 (* After translation the head of a destructured tuple call is a local binder. Qualify the primitives
@@ -1764,8 +1792,7 @@ let qualify_primitive_application ~target ~is_primitive expr =
       let bare, restore_head = peel fn in
       match bare.pexp_desc with
       | Pexp_ident { txt = Lident name; _ } when is_primitive name -> (
-          let module_name = match target with `Initializer -> "NTDSL" | `Extension m -> m in
-          let head = restore_head (qualify_ident ~module_name bare) in
+          let head = restore_head (qualify_ident ~target bare) in
           let apply head args =
             Some (restore_call { app with pexp_desc = Pexp_apply (head, args) })
           in
@@ -1790,9 +1817,9 @@ let qualify_primitive_application ~target ~is_primitive expr =
       | _ -> None)
   | _ -> None
 
-let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
-    ?(is_primitive = fun _ -> false) ?(shadows_dsl = fun _ -> false) ?(before_translation = false)
-    expr =
+let add_module_qualifier_to_applied_function ~target ?(is_primitive = fun _ -> false)
+    ?(shadows_dsl = fun _ -> false) expr =
+  let before_translation = match target with `Extension _ -> true | `Initializer -> false in
   let is_ident_of names e =
     match e.pexp_desc with
     | Pexp_ident { txt = Lident name; _ } -> List.mem names name ~equal:String.equal
@@ -1845,7 +1872,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         match drop_absent_label args with
         | [] -> fn
         | args -> { e with pexp_desc = Pexp_apply (fn, args) })
-    | _ -> qualify_ident ~module_name e
+    | _ -> qualify_ident ~target e
   in
   let is_constrained_dsl_call ~shadows_dsl ~position expr =
     let rec head e =
@@ -1886,7 +1913,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     match position with
     | `As_written -> expr
     | _ when before_translation ->
-        qualify_primitive_application ~target:(`Extension module_name) ~is_primitive expr
+        qualify_primitive_application ~target ~is_primitive expr
         |> Option.value_or_thunk ~default:(fun () -> process_other ~shadows_dsl ~position expr)
     | _ -> process_other ~shadows_dsl ~position expr
   and process_other ~shadows_dsl ~position expr =
@@ -1938,8 +1965,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         in
         let pointpow exponent base =
           Ast_builder.Default.pexp_apply ~loc
-            (Ast_builder.Default.pexp_ident ~loc
-               { txt = Ldot (Lident module_name, "pointpow"); loc })
+            (named_operation ~target ~loc "pointpow")
             (labelled @ [ (Nolabel, exponent_value exponent); (Nolabel, base) ])
         in
         (* The infix application evaluates the exponent first, as OCaml runs arguments right to
@@ -1961,7 +1987,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply _ when is_left_whole ~shadows_dsl ~position expr -> expr
     | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
-        let qualified_fn = qualify_ident ~module_name fn in
+        let qualified_fn = qualify_ident ~target fn in
         let args =
           match fn with
           | { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
