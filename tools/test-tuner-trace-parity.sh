@@ -43,8 +43,8 @@
 # and several leaders polled in one pass. How a process reaper other than init treats an already
 # dead grandchild is not tested.
 #
-# Leg 12: a `git rev-parse` that fails to name a git directory is seen, also by Bash 3.2
-# (gh-ocannl-3255).
+# Leg 12: the scratch directory and its removal (tools/scratch-worktree-harness.sh,
+# gh-ocannl-3214).
 #
 # It needs git, dune, ocamlc and perl; without them every leg is a counted skip.
 
@@ -53,6 +53,7 @@ set -u
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 subject="$script_dir/tuner-trace-parity.sh"
 . "$script_dir/../scripts/harness-support.sh"
+. "$script_dir/scratch-worktree-harness.sh"
 . "$script_dir/../scripts/process-group.sh"
 harness_args "$@"
 harness_scratch test-tuner-trace-parity
@@ -560,7 +561,7 @@ fixture() {
 }
 short() { git -C "$R" rev-parse --short=12 "$1"; }
 mutated() { # NAME FROM TO
-  mkdir -p "$TMP/$1" && cp "$script_dir/credential-env.sh" "$script_dir/opam-env.sh" "$TMP/$1/" &&
+  mkdir -p "$TMP/$1" && cp "$script_dir/credential-env.sh" "$script_dir/opam-env.sh" "$script_dir/scratch-worktree.sh" "$TMP/$1/" &&
     harness_line_mutant "$subject" "$TMP/$1/tuner-trace-parity.sh" "$2" "$3" &&
     chmod +x "$TMP/$1/tuner-trace-parity.sh" && printf '%s' "$TMP/$1/tuner-trace-parity.sh"
 }
@@ -903,11 +904,15 @@ leg6() {
 }
 harness_leg_run '6: dirty checkout, usage errors, --out destination kinds, and relative --out' leg6
 
-leg7() {
-  fixture || return
+# LABEL WANT GROUP SIGNAL: SIGNAL ends a run while its test sleeps, sent to the subject or (GROUP 1)
+# to its process group. The subject starts with HUP at its default, whatever this harness inherited.
+cancel_sleeper() {
+  local label=$1 want=$2 group=$3 sig=$4 spid waited=0 child_pid= gchild_pid= target
   rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
-  TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" sleeper sleeper >"$out" 2>"$err" &
-  local spid=$! waited=0 child_pid= gchild_pid=
+  TMPDIR="$TMP/subject-tmp" perl -e '$SIG{HUP} = "DEFAULT"; setpgrp(0, 0) if shift; exec @ARGV; die' \
+    "$group" "$subject" -C "$R" sleeper sleeper >"$out" 2>"$err" &
+  spid=$! target=$!
+  [ "$group" = 0 ] || target=-$spid
   while [ "$waited" -lt 150 ]; do
     if [ -s "$TUNER_PARITY_SLEEPER_PID" ] && [ -s "$TUNER_PARITY_GRANDCHILD_PID" ]; then
       child_pid=$(cat "$TUNER_PARITY_SLEEPER_PID")
@@ -918,30 +923,37 @@ leg7() {
     waited=$((waited + 1))
   done
   if [ -n "$child_pid" ] && [ -n "$gchild_pid" ]; then
-    report 0 "sleeper child ($child_pid) and grandchild ($gchild_pid) started"
-    kill -TERM "$spid" 2>/dev/null || :
+    report 0 "$label: sleeper child ($child_pid) and grandchild ($gchild_pid) started"
+    kill -"$sig" -- "$target" 2>/dev/null || :
     rc=0
     wait "$spid" || rc=$?
-    if [ "$rc" = 143 ]; then report 0 "TERM cancels parity run promptly (exit 143)"
-    else report 1 "TERM cancels parity run promptly (exit 143)" "exited $rc"; fi
+    if [ "$rc" = "$want" ]; then report 0 "$label cancels parity run promptly (exit $want)"
+    else report 1 "$label cancels parity run promptly (exit $want)" "exited $rc"; fi
     if pid_alive "$child_pid"; then
       kill -KILL "$child_pid" 2>/dev/null || :
-      report 1 "TERM terminated and reaped the sleeping test child" "child $child_pid still alive"
+      report 1 "$label terminated and reaped the sleeping test child" "child $child_pid still alive"
     else
-      report 0 "TERM terminated and reaped the sleeping test child"
+      report 0 "$label terminated and reaped the sleeping test child"
     fi
     if pid_alive "$gchild_pid"; then
       kill -KILL "$gchild_pid" 2>/dev/null || :
-      report 1 "TERM terminated the sleeping grandchild process" "grandchild $gchild_pid still alive"
+      report 1 "$label terminated the sleeping grandchild process" "grandchild $gchild_pid still alive"
     else
-      report 0 "TERM terminated the sleeping grandchild process"
+      report 0 "$label terminated the sleeping grandchild process"
     fi
   else
     kill -TERM "$spid" 2>/dev/null || :
     wait "$spid" 2>/dev/null || :
-    report 1 "sleeper child and grandchild started" "pid files never appeared"
+    report 1 "$label: sleeper child and grandchild started" "pid files never appeared"
   fi
   untouched
+}
+
+leg7() {
+  fixture || return
+  local spid waited child_pid gchild_pid
+  cancel_sleeper TERM 143 0 TERM
+  cancel_sleeper "a HUP of the process group" 129 1 HUP
 
   # Stopped-leader cancellation control: SIGSTOP the test leader before sending TERM to the
   # parity script. Bounded nonblocking reaping must escalate to KILL instead of hanging.
@@ -1501,25 +1513,8 @@ harness_leg_run '11: --base-only skips head-only ADDED tests while keeping them 
 
 leg12() {
   fixture || return
-  local stub="$TMP/stub-git" bystander="$R/.git/worktrees/bystander"
-  mkdir -p "$stub/nogit" "$stub/noadmin" "$bystander"
-  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
-  printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
-    "$(command -v git)" >"$stub/noadmin/git"
-  chmod +x "$stub"/*/git
-  PATH="$stub/nogit:$PATH" run broken broken
-  expect_rc "a repository whose git directory cannot be read" 2 "'s git directory"
-  # Run from inside another worktree's registration: the current directory, taken for the
-  # unreadable one of this run's worktree, would be removed as its registration.
-  rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run broken broken && echo "$rc")
-  expect_rc "a worktree whose git directory cannot be read" 2 "dune failed to build the scripted tuner tests"
-  if [ -d "$bystander" ]; then report 0 "the registration the caller stands in is kept"
-  else report 1 "the registration the caller stands in is kept" "removed: $bystander"
-  fi
-  # The run's own registration stays, for git to prune: nothing names it.
-  git -C "$R" worktree prune
-  untouched
+  scratch_worktree_leg base base
 }
-harness_leg_run '12: a git directory git cannot name is refused, and is never taken for the current directory' leg12
+harness_leg_run '12: the scratch directory is on disk or under TMPDIR, and a signal leaves nothing behind' leg12
 
 finish

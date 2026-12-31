@@ -56,6 +56,11 @@
 # not see forcing-order or memo side effects (the recipe's own caveat), the rest of the suite, or
 # any configuration but the test directory's own with the cc backend pinned.
 #
+# Scratch space: both revisions build under TMPDIR when it is set, else under /var/tmp
+# (tools/scratch-worktree.sh, whose header states what a signal or a SIGKILL leaves). The room there
+# is not checked. A run peaked at about
+# 0.7 GiB, measured on Linux over the trees of 06ebed5a9 and 55bf57b26.
+#
 # Exit status: 0 every pin's output is identical, 1 some differ, 2 a usage error, an unresolvable
 # revision, a refusal under the ancestry rules above, a dirty checkout without --head,
 # or a side that does not build, lacks its `ocannl_config` or resolves another backend.
@@ -98,6 +103,8 @@ done
 # shellcheck source=credential-env.sh
 . "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
+# shellcheck source=scratch-worktree.sh
+. "$here/scratch-worktree.sh" || die "cannot read $here/scratch-worktree.sh"
 # Both builds go to the throwaway worktree's own `_build`, where the pins are run from.
 unset DUNE_BUILD_DIR
 # A hook's GIT_DIR/GIT_WORK_TREE override every `git -C` below: the head's checkout would move the
@@ -151,32 +158,9 @@ done < <(compgen -e)
 [ -z "$dropped" ] || echo "$me: ambient settings removed:$dropped" >&2
 export OCANNL_BACKEND=$backend
 
-# `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success, so a failing
-# rev-parse would name the current directory.
-git_common=$(cd "$repo" && dir=$(git rev-parse --git-common-dir) && cd "$dir" && pwd -P) || die "cannot find $repo's git directory"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
+scratch_worktree_open
 [ -n "$out" ] || out=$tmp/out
 mkdir -p "$out" || die "cannot create $out"
-wt=$tmp/tree
-wt_added=0 wt_admin=
-remove_tree() {
-  [ "$wt_added" = 1 ] || return 0
-  wt_added=0
-  # Only this invocation's registration goes: never a repository-wide `worktree prune`, which
-  # could unregister another worktree whose path is unavailable for the moment.
-  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 && return 0
-  rm -rf "${wt:?}"
-  case $wt_admin in
-    "$git_common"/worktrees/?*) rm -rf "${wt_admin:?}" ;;
-  esac
-}
-cleanup() {
-  remove_tree
-  rm -rf "${tmp:?}"
-}
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap cleanup EXIT
 
 pins=(dropout_mask_varies row_glb_reach_executed shape_program_sweep)
 pin_args() { # PIN: the pin's arguments
@@ -186,15 +170,7 @@ pin_args() { # PIN: the pin's arguments
 # side ROLE SHA: check SHA out in the worktree, build it, and run the pins into $out/ROLE.
 side() {
   local role=$1 sha=$2 dir pin resolved targets=() st
-  if [ "$wt_added" = 0 ]; then
-    git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
-      >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-    wt_added=1
-    wt_admin=$(dir=$(git -C "$wt" rev-parse --absolute-git-dir) && cd "$dir" && pwd -P) 2>/dev/null || wt_admin=
-  else
-    git -C "$wt" -c core.hooksPath=/dev/null checkout --detach --quiet "$sha" >"$tmp/log" 2>&1 ||
-      { cat "$tmp/log" >&2; die "$role: cannot check $sha out in the worktree"; }
-  fi
+  scratch_worktree_checkout "$role" "$sha"
   targets=(./test/operations/ocannl_config ./test/config/ocannl_read_config.exe)
   for pin in "${pins[@]}"; do targets+=("./test/operations/$pin.exe"); done
   dune build --root "$wt" --build-dir "$wt/_build" --no-print-directory ${jobs:+-j "$jobs"} \
@@ -225,7 +201,7 @@ untimed() {
 
 side base "$base"
 side head "$head"
-remove_tree
+scratch_worktree_remove
 
 rc=0
 (cd "$out" && diff -ru base head) >"$tmp/diff" || rc=$?

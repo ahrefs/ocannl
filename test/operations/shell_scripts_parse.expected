@@ -856,6 +856,8 @@ tools/refusal-manifest-sync.sh parses: true
 tools/repeat-steps.sh parses: true
 tools/replay-rules.sh parses: true
 tools/row-solver-diff.sh parses: true
+tools/scratch-worktree-harness.sh parses: true
+tools/scratch-worktree.sh parses: true
 tools/sweep-fingerprint.sh parses: true
 tools/sweep-streaks.sh parses: true
 tools/sweep-summary.sh parses: true

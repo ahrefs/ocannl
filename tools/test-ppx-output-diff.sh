@@ -17,8 +17,8 @@
 # worktree list -- and the subject's scratch directory removed, refusals included. Leg 7 checks
 # --expect-source-changes: exits 0 iff EXPANSION, ADDED and REMOVED are 0 and every SOURCE file's
 # own input changed in `git diff BASE HEAD` (rejecting EXPANSION, ADDED, REMOVED, and copied
-# sources whose own path did not change). Leg 8: a `git rev-parse` that fails to name a git
-# directory is seen, also by Bash 3.2 (gh-ocannl-3255).
+# sources whose own path did not change). Leg 8: the scratch directory and its
+# removal (tools/scratch-worktree-harness.sh, gh-ocannl-3214).
 #
 # It needs git, dune and ocamlc, and ppxlib installed for dune (the toolchain CI job has it);
 # without them every leg is a counted skip.
@@ -28,6 +28,7 @@ set -u
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 subject="$script_dir/ppx-output-diff.sh"
 . "$script_dir/../scripts/harness-support.sh"
+. "$script_dir/scratch-worktree-harness.sh"
 harness_args "$@"
 harness_scratch test-ppx-output-diff
 # A CI step does not carry setup-ocaml's switch on its PATH: load it as the other toolchain
@@ -320,25 +321,8 @@ harness_leg_run '7: --expect-source-changes exits 0 iff EXPANSION/ADDED/REMOVED 
 
 leg8() {
   fixture || return
-  local stub="$TMP/stub-git" bystander="$R/.git/worktrees/bystander"
-  mkdir -p "$stub/nogit" "$stub/noadmin" "$bystander"
-  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
-  printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
-    "$(command -v git)" >"$stub/noadmin/git"
-  chmod +x "$stub"/*/git
-  PATH="$stub/nogit:$PATH" run broken broken
-  expect_rc "a repository whose git directory cannot be read" 2 "'s git directory"
-  # Run from inside another worktree's registration: the current directory, taken for the
-  # unreadable one of this run's worktree, would be removed as its registration.
-  rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run broken broken && echo "$rc")
-  expect_rc "a worktree whose git directory cannot be read" 2 "dune failed to build the renderings"
-  if [ -d "$bystander" ]; then report 0 "the registration the caller stands in is kept"
-  else report 1 "the registration the caller stands in is kept" "removed: $bystander"
-  fi
-  # The run's own registration stays, for git to prune: nothing names it.
-  git -C "$R" worktree prune
-  untouched
+  scratch_worktree_leg base base
 }
-harness_leg_run '8: a git directory git cannot name is refused, and is never taken for the current directory' leg8
+harness_leg_run '8: the scratch directory is on disk or under TMPDIR, and a signal leaves nothing behind' leg8
 
 finish

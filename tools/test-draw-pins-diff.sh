@@ -25,8 +25,8 @@
 # refused by the reader check. Leg 6 refuses what is no verdict, exit 2. Leg 7: a dirty checkout
 # is refused unless --head names the commit. Leg 8 is the usage errors. Leg 9: a relative --out
 # names a directory under the caller's, although the pins run elsewhere. Leg 10 checks which
-# revision supplies the base when the two tags are siblings. Leg 11: a `git rev-parse` that fails
-# to name a git directory is seen, also by Bash 3.2 (gh-ocannl-3255). Every leg checks the
+# revision supplies the base when the two tags are siblings. Leg 11: the scratch directory and
+# its removal (tools/scratch-worktree-harness.sh, gh-ocannl-3214). Every leg checks the
 # planted repository is left as it was -- HEAD, status and worktree list -- and the subject's
 # scratch directory removed, refusals included.
 #
@@ -37,6 +37,7 @@ set -u
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 subject="$script_dir/draw-pins-diff.sh"
 . "$script_dir/../scripts/harness-support.sh"
+. "$script_dir/scratch-worktree-harness.sh"
 harness_args "$@"
 harness_scratch test-draw-pins-diff
 # A CI step does not carry setup-ocaml's switch on its PATH: load it as the other toolchain
@@ -76,6 +77,12 @@ let env k = match Sys.getenv_opt k with Some v -> v | None -> "unset"
 let () =
   Printf.printf "backend %s; config %b; ambient %s\n" (env "OCANNL_BACKEND")
     (Sys.file_exists "ocannl_config") (env "OCANNL_LOG_LEVEL");
+  (* As the real pin's compiler does. *)
+  let temp = Filename.temp_file "pin" ".c" in
+  let oc = open_out (Sys.getenv "DRAW_PINS_FIXTURE_TEMP") in
+  output_string oc temp;
+  close_out oc;
+  Sys.remove temp;
   prerr_endline "seed 7: 16 distinct of 16 (not part of the golden)"
 EOF
 cat >"$ops/row_glb_reach_executed".ml <<'EOF'
@@ -130,7 +137,7 @@ snapshot() {
   git -C "$R" worktree list --porcelain
 }
 snapshot >"$TMP/before" 2>&1 || fixture_ok=0
-export DRAW_PINS_FIXTURE_CLOCK=$TMP/clock
+export DRAW_PINS_FIXTURE_CLOCK=$TMP/clock DRAW_PINS_FIXTURE_TEMP=$TMP/pin-temp
 
 out="$TMP/out" err="$TMP/err"
 run_with() { # SUBJECT ARG...: status in $rc, stdout in $out, stderr in $err
@@ -183,7 +190,7 @@ short() { git -C "$R" rev-parse --short=12 "$1"; }
 clock() { cat "$DRAW_PINS_FIXTURE_CLOCK" 2>/dev/null || echo 0; }
 # A copy of the subject with one line rewritten, beside the helpers it sources.
 mutated() { # NAME FROM TO: prints the mutant's path
-  mkdir -p "$TMP/$1" && cp "$script_dir/credential-env.sh" "$script_dir/opam-env.sh" "$TMP/$1/" &&
+  mkdir -p "$TMP/$1" && cp "$script_dir/credential-env.sh" "$script_dir/opam-env.sh" "$script_dir/scratch-worktree.sh" "$TMP/$1/" &&
     harness_line_mutant "$subject" "$TMP/$1/draw-pins-diff.sh" "$2" "$3" &&
     chmod +x "$TMP/$1/draw-pins-diff.sh" && printf '%s' "$TMP/$1/draw-pins-diff.sh"
 }
@@ -442,25 +449,20 @@ harness_leg_run '10: a sibling base requires the merge base or an explicit direc
 
 leg11() {
   fixture || return
-  local stub="$TMP/stub-git" bystander="$R/.git/worktrees/bystander"
-  mkdir -p "$stub/nogit" "$stub/noadmin" "$bystander"
-  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
-  printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
-    "$(command -v git)" >"$stub/noadmin/git"
-  chmod +x "$stub"/*/git
-  PATH="$stub/nogit:$PATH" run --base broken --head broken
-  expect_rc "a repository whose git directory cannot be read" 2 "'s git directory"
-  # Run from inside another worktree's registration: the current directory, taken for the
-  # unreadable one of this run's worktree, would be removed as its registration.
-  rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run --base broken --head broken && echo "$rc")
-  expect_rc "a worktree whose git directory cannot be read" 2 "dune failed to build the pins"
-  if [ -d "$bystander" ]; then report 0 "the registration the caller stands in is kept"
-  else report 1 "the registration the caller stands in is kept" "removed: $bystander"
+  local temp
+  scratch_worktree_leg --base base --head base
+  # The pins run elsewhere, and make their temporary files where the caller's relative TMPDIR is.
+  rm -f "$DRAW_PINS_FIXTURE_TEMP"
+  rc=$(cd "$TMP" && { TMPDIR=subject-tmp harness_dune_colour "$subject" -C "$R" --base base --head base >"$out" 2>"$err"; echo $?; })
+  expect_rc "a comparison under a relative TMPDIR" 0
+  has "every pin runs to its end" "$err" 'draw-pins-diff: SAME     dropout_mask_varies (exit 0)'
+  temp=$(cat "$DRAW_PINS_FIXTURE_TEMP" 2>/dev/null) || temp=
+  if [ -n "$temp" ] && [ "${temp#/}" != "$temp" ] && [ "$(dirname "$temp")" -ef "$TMP/subject-tmp" ]; then
+    report 0 "a pin's temporary file is under the relative TMPDIR"
+  else report 1 "a pin's temporary file is under the relative TMPDIR" "temporary file: '$temp'"
   fi
-  # The run's own registration stays, for git to prune: nothing names it.
-  git -C "$R" worktree prune
   untouched
 }
-harness_leg_run '11: a git directory git cannot name is refused, and is never taken for the current directory' leg11
+harness_leg_run '11: the scratch directory is on disk or under TMPDIR, and a signal leaves nothing behind' leg11
 
 finish
