@@ -205,6 +205,15 @@ let%op tensor_binding_label_returned_operand () =
   let apply = Fun.id in
   fun ~binding_label x -> binding_label + apply x
 
+(* The operand of an operator that the returned function's scope binds, and not of the embedding of
+   that name (gh-ocannl-3197). *)
+let%op tensor_binding_label_own_operator () =
+  let ( !.. ) t = neg t in
+  fun ~binding_label x -> x + (binding_label *. 2.0 |> ( !.. ))
+
+let%op tensor_binding_label_own_parameter () =
+ fun ~embed:( !.. ) ~binding_label x -> x + (binding_label *. 2.0 |> ( !.. ))
+
 let%op tensor_binding_label_late_operand () ~binding_label x = binding_label + x
 
 let%op tensor_binding_label_returned_cases () =
@@ -219,6 +228,12 @@ let () =
   claim "a tensor named binding_label: an operand in the function () returns"
     (tensor_binding_label_returned_operand () ~binding_label:x x)
     [ "+"; "tensor_binding_label_returned_operand" ];
+  claim "a tensor named binding_label: an operand of an operator bound around that function"
+    (tensor_binding_label_own_operator () ~binding_label:x x)
+    [ "+"; "tensor_binding_label_own_operator" ];
+  claim "a tensor named binding_label: an operand of an operator that function takes"
+    (tensor_binding_label_own_parameter () ~embed:(fun t -> NTDSL.O.(~-t)) ~binding_label:x x)
+    [ "+"; "tensor_binding_label_own_parameter" ];
   claim "a tensor named binding_label: an operand in the cases () returns"
     (tensor_binding_label_returned_cases () ~binding_label:x x)
     [ "+"; "tensor_binding_label_returned_cases" ];

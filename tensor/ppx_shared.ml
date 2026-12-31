@@ -1480,15 +1480,42 @@ let generated_dsl_function e = Option.filter (generated_dsl_head e) ~f:(Hash_set
 (* The generated head of [**.] ([power_head]), whose named operation has neither. *)
 let is_power_head e = Option.equal String.equal (generated_dsl_head e) (Some "**.")
 
+(* The DSL whose [O] the path names, by its spelling. *)
+let dsl_of_o = function
+  | Ldot (((Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL"))) as dsl), "O") -> Some dsl
+  | _ -> None
+
 (* The DSL whose [O] [decl] opens, and that [O], where it is one by its spelling. *)
 let opened_dsl_o decl =
   match decl.popen_expr.pmod_desc with
-  | Pmod_ident
-      {
-        txt = Ldot (((Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL"))) as dsl), "O") as o;
-        _;
-      } ->
-      Some (dsl, o)
+  | Pmod_ident { txt = o; _ } -> Option.map (dsl_of_o o) ~f:(fun dsl -> (dsl, o))
+  | _ -> None
+
+type number_embedding = {
+  embedding : string;
+  embedding_head : expression;
+  embedding_labelled : (arg_label * expression) list;
+  embedded : expression;
+}
+
+(* The translation and both kinds of evidence about a parameter ([Ppx_op_scheme]) read the
+   embeddings through this function alone: where they disagreed, a number would be translated as a
+   tensor expression, or its parameter taken for a tensor (gh-ocannl-3197). *)
+let recognize_number_embedding ~own expr =
+  let head embedding_head args =
+    let positional, embedding_labelled =
+      List.partition_tf args ~f:(function Nolabel, _ -> true | _ -> false)
+    in
+    match (embedding_head.pexp_desc, positional) with
+    | Pexp_ident { txt = (Lident op | Ldot (_, op)) as path; _ }, [ (_, embedded) ]
+      when List.mem [ "!."; "!.."; "!%" ] op ~equal:String.equal
+           && match path with Ldot (o, _) -> Option.is_some (dsl_of_o o) | _ -> not (own op) ->
+        Some { embedding = op; embedding_head; embedding_labelled; embedded }
+    | _ -> None
+  in
+  match expr with
+  | [%expr [%e? number] |> [%e? fn]] when not (own "|>") -> head fn [ (Nolabel, number) ]
+  | { pexp_desc = Pexp_apply (fn, args); _ } -> head fn args
   | _ -> None
 
 (* Whether a module name can have another meaning somewhere in [body] than in front of it. In an
@@ -2024,9 +2051,10 @@ let add_module_qualifier_to_applied_function ~target ?(is_primitive = fun _ -> f
     | _ -> Option.value (map_results expr ~f:process_inner) ~default:expr
   in
   (* A type constraint around an initializer, or along its operator's head, keeps its place
-     (gh-ocannl-3167). Only the initializer itself is read this way: a constrained call in the body
-     of a [let], an [open] or a function may name the user's own function, or return a tensor. So
-     may one of a head that the DSL does not bind: it stays as written. *)
+     (gh-ocannl-3167). One whose head the DSL does not bind, and any constraint deeper in the
+     initializer, is left to [process_expr]. That reads what is under a constraint as an [`Arm]: a
+     name of the DSL is qualified, and the user's own function or operator stays as written
+     (gh-ocannl-3218). *)
   let rec operator_head e =
     match e.pexp_desc with
     | Pexp_constraint (e, _) | Pexp_apply (e, _) -> operator_head e

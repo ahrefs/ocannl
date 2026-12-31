@@ -411,6 +411,23 @@ let embedded_int =
   let open! TDSL.O in
     [%ocaml.error
       "ppx_ocannl %op: the unlabelled parameter count is taken for a tensor, but it is the integer that !.. embeds. Label it (~count), or bind it before a unit parameter: fun count () ..."]
+let embedded_bits =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter n is taken for a tensor, but it is the int64 that !% embeds. Label it (~n), or bind it before a unit parameter: fun n () ..."]
+let embedded_bits_after_unit =
+  let open! TDSL.O in
+    fun () ->
+      [%ocaml.error
+        "ppx_ocannl %op: the unlabelled parameter n is taken for a tensor, but it is the int64 that !% embeds. Label it (~n), or bind it before a unit parameter: fun n () ..."]
+let embedded_piped =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter n is taken for a tensor, but it is the int64 that !% embeds. Label it (~n), or bind it before a unit parameter: fun n () ..."]
+let embedded_qualified =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter scale is taken for a tensor, but it is the float that !. embeds. Label it (~scale), or bind it before a unit parameter: fun scale () ..."]
 let float_exponent =
   let open! TDSL.O in
     [%ocaml.error
@@ -485,6 +502,41 @@ let own_embedding =
                             (n.Tensor.value).Ir.Tnode.label;
                             (x.Tensor.value).Ir.Tnode.label]))
         x (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !. n))
+let own_embedding_bits =
+  let open! TDSL.O in
+    fun ~embed:(!%) n x ->
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["own_embedding_bits"];
+                            (n.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x ((!%) ?label:None n)
+let own_embedding_piped =
+  let open! TDSL.O in
+    fun ~embed:(!..) n x ->
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["own_embedding_piped"];
+                            (n.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let __x = n in
+         Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !.. __x))
+let own_pipeline_embedding =
+  let open! TDSL.O in
+    fun ~pipe:(|>) n x ->
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["own_pipeline_embedding"];
+                            (n.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+           (fun () -> n |> ((!..) ?label:None)))
 let own_operator_elsewhere =
   let open! TDSL.O in
     [%ocaml.error
@@ -598,7 +650,7 @@ let conversion_in_oc =
                             [Ir.Tnode.Label.of_list ["conversion_in_oc"];
                             (n.Tensor.value).Ir.Tnode.label;
                             (x.Tensor.value).Ir.Tnode.label]))
-        x (TDSL.O.(!.) ([%oc Float.of_int n])) in
+        x (TDSL.O.(!.) (Float.of_int n)) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"conversion_in_oc" ~arity:2
         (function | n::x::[] -> __ocannl_body n x | _ -> assert false) in
@@ -1120,6 +1172,34 @@ let binding_label_operand_rebound_late =
     [%ocaml.error
       "ppx_ocannl %op: a ~binding_label parameter must come before the unit parameter (), where the result's label is fixed"]
 let binding_label_returned =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: a ~binding_label parameter must come before the unit parameter (), where the result's label is fixed"]
+let binding_label_returned_own_operator =
+  let open! TDSL.O in
+    fun () ->
+      let (!..) t = neg ?label:(Some ["!.."]) t in
+      let __ocannl_body ~binding_label:b x =
+        (+) ?label:(Some ["binding_label_returned_own_operator"]) x
+          (let __x = ( *. ) ?label:None b (TDSL.number ?label:None 2.0) in
+           Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !.. __x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure
+          ~name:"binding_label_returned_own_operator" ~arity:2
+          (function
+           | b::x::[] -> __ocannl_body ~binding_label:b x
+           | _ -> assert false) in
+      fun ~binding_label:b x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [b; x]
+          (fun () -> __ocannl_body ~binding_label:b x)
+let binding_label_returned_own_parameter =
+  let open! TDSL.O in
+    fun () ->
+      fun ~embed:(!..) ~binding_label:b x ->
+        (+) ?label:(Some ["binding_label_returned_own_parameter"]) x
+          (let __x = ( *. ) ?label:None b (TDSL.number ?label:None 2.0) in
+           Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> !.. __x))
+let binding_label_returned_reopened =
   let open! TDSL.O in
     [%ocaml.error
       "ppx_ocannl %op: a ~binding_label parameter must come before the unit parameter (), where the result's label is fixed"]

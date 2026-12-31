@@ -89,6 +89,10 @@ let%op spec_stride stride x = x +* "stride*o<+k; k => o" { kernel }
 let%op spec_dilation dil x = x +* "o<+dil*k; k => o" { kernel }
 let%op embedded_float scale x = x *. !.scale
 let%op embedded_int count x = x *. !..count
+let%op embedded_bits n x = x + !%n
+let%op embedded_bits_after_unit () n x = x + !%n
+let%op embedded_piped n x = x + (n |> ( !% ))
+let%op embedded_qualified scale x = x *. TDSL.O.( !. ) scale
 let%op float_exponent n x = x **. n
 let%op stride_after_unit () stride x = x +* "stride*o<+k; k => o" { kernel }
 
@@ -107,6 +111,9 @@ let%op own_exponent n x =
   x + (x **. n)
 
 let%op own_embedding ~embed:( !. ) n x = x *. !.n
+let%op own_embedding_bits ~embed:( !% ) n x = x *. !%n
+let%op own_embedding_piped ~embed:( !.. ) n x = x *. (n |> ( !.. ))
+let%op own_pipeline_embedding ~pipe:( |> ) n x = x *. (n |> ( !.. ))
 
 (* Refused: this power is outside the scope of the definition's own. *)
 let%op own_operator_elsewhere n x =
@@ -374,6 +381,20 @@ let%op binding_label_returned () =
   fun ~(binding_label : string list) x ->
     ignore binding_label;
     relu (apply x)
+
+(* Accepted: the operator is the definition's own where the returned function is, so its operand
+   makes the parameter a tensor (gh-ocannl-3197). *)
+let%op binding_label_returned_own_operator () =
+  let ( !.. ) t = neg t in
+  fun ~binding_label:b x -> x + (b *. 2.0 |> ( !.. ))
+
+let%op binding_label_returned_own_parameter () =
+ fun ~embed:( !.. ) ~binding_label:b x -> x + (b *. 2.0 |> ( !.. ))
+
+(* Refused: the [open] gives [!%] back to the DSL, so its number is no tensor. *)
+let%op binding_label_returned_reopened ~embed:( !% ) () =
+  let open! NTDSL.O in
+  fun ~binding_label:n x -> x + (Int64.(n + n) |> ( !% ))
 
 let%op binding_label_returned_cases () =
  fun ~(binding_label : string list) -> function

@@ -71,6 +71,9 @@ class scoped_iter =
     val under_dsl_o = false
     method private is_reopened name = under_dsl_o && bound_by_dsl_o name && not (Set.mem bound name)
 
+    method private is_own_here ~own name =
+      Set.mem bound name || (own name && not (self#is_reopened name))
+
     method private visit_bindings bound rec_flag bindings =
       let body_bound =
         List.fold bindings ~init:bound ~f:(fun bound vb -> bind_pattern bound vb.pvb_pat)

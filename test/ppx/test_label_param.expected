@@ -81,6 +81,10 @@ a tensor named binding_label: in the function () returns: [+; tensor_binding_lab
 a tensor named binding_label: in the function () returns: the label is as stated: true
 a tensor named binding_label: an operand in the function () returns: [+; tensor_binding_label_returned_operand]
 a tensor named binding_label: an operand in the function () returns: the label is as stated: true
+a tensor named binding_label: an operand of an operator bound around that function: [+; tensor_binding_label_own_operator]
+a tensor named binding_label: an operand of an operator bound around that function: the label is as stated: true
+a tensor named binding_label: an operand of an operator that function takes: [+; tensor_binding_label_own_parameter]
+a tensor named binding_label: an operand of an operator that function takes: the label is as stated: true
 a tensor named binding_label: an operand in the cases () returns: [+; tensor_binding_label_returned_cases]
 a tensor named binding_label: an operand in the cases () returns: the label is as stated: true
 a tensor named binding_label: an operand after (): [+; tensor_binding_label_late_operand]

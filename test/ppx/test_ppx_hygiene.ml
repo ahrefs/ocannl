@@ -397,6 +397,45 @@ let%op bits_initializer_operand ~n () x = x + { w = 1.0 + !%Int64.(n + n) }
 let%op number_int ~n x = x + !..Int.((n * n) - 1)
 let%op number_float ~s x = x + !.Float.((s * s) - 0.5)
 
+(* gh-ocannl-3197: the operand is the same OCaml number in a pipeline and under the qualified
+   operator. No parameter but [x] is a tensor here either. *)
+let%op piped_int ~n x = x + (Int.(n + n) |> ( !.. ))
+let%op piped_float ~s x = x + (Float.(s * s) |> ( !. ))
+let%op piped_bits ~n x = x + (Int64.(n + n) |> ( !% ))
+let%op qualified_int ~n x = x + TDSL.O.( !.. ) Int.(n + n)
+let%op qualified_float ~s x = x + TDSL.O.( !. ) Float.(s * s)
+let%op qualified_bits ~n x = x + NTDSL.O.( !% ) Int64.(n + n)
+let%op qualified_labelled ~n x = x + TDSL.O.( !.. ) ~label:[ "size" ] Int.(n + n)
+let%op qualified_label_escaped ~n x = x + TDSL.O.( !.. ) ~label:[%oc [ "size" ]] Int.(n + n)
+let%op bits_labelled ~n x = x + ( !% ) ~label:[ "bits" ] Int64.(n + n)
+
+let%op bits_node_labelled ~n _x =
+  ( !% ) ~node_label:[%oc Ir.Tnode.Label.of_list [ "bits" ]] Int64.(n + n)
+
+let%op piped_qualified ~n x = x + (Int64.(n + n) |> TDSL.O.( !% ))
+let%op number_escaped ~s x = x + !.(Float.neg [%oc Float.(s * s)])
+let%op piped_escaped ~n x = x + ([%oc Int.(n + n)] |> ( !.. ))
+let%op initializer_float_escaped ~s () x = x + { w = !.[%oc s] }
+let%op initializer_int_escaped ~n () x = x + { w = !..(Int.succ [%oc n]) }
+
+(* An operator that the definition binds embeds no number, whatever its name: its operand is a
+   tensor expression, and [a] in it a tensor, also for the scheme and the result's label. *)
+let%op own_bits ~a x =
+  let ( !% ) ?label:_ t = neg t in
+  x + !%(a *. 2.0)
+
+let%op own_bits_parameter ~embed:( !% ) ~a x = x + !%(a *. 2.0)
+let%op own_piped ~embed:( !.. ) ~a x = x + (a *. 2.0 |> ( !.. ))
+
+(* As in prefix form, [!.] and [!..] of the definition's own need take no [?label]. *)
+let%op own_piped_unlabelled x =
+  let ( !. ) t = NTDSL.O.neg t in
+  let ( !.. ) t = NTDSL.O.(t + t) in
+  x + (2.0 |> ( !. )) + (3 |> ( !.. ))
+
+(* A pipeline of the definition's own decides itself what the operator is applied to. *)
+let%op own_pipeline ~pipe:( |> ) ~n x = x + (n |> ( !.. ))
+
 let () =
   let value f =
     Tensor.unsafe_reinitialize ();
@@ -417,5 +456,30 @@ let () =
       ((fun x -> bits_initializer_operand ~n:6L () x), 113.0);
       (number_int ~n:5, 124.0);
       (number_float ~s:1.5, 101.75);
+      (piped_int ~n:4, 108.0);
+      (piped_float ~s:1.5, 102.25);
+      (piped_bits ~n:5L, 110.0);
+      (qualified_int ~n:6, 112.0);
+      (qualified_float ~s:2.5, 106.25);
+      (qualified_bits ~n:7L, 114.0);
+      (qualified_labelled ~n:8, 116.0);
+      (qualified_label_escaped ~n:12, 124.0);
+      (bits_labelled ~n:13L, 126.0);
+      (bits_node_labelled ~n:14L, 28.0);
+      (piped_qualified ~n:9L, 118.0);
+      (number_escaped ~s:3.0, 91.0);
+      (piped_escaped ~n:11, 122.0);
+      ((fun x -> initializer_float_escaped ~s:1.25 () x), 101.25);
+      ((fun x -> initializer_int_escaped ~n:2 () x), 103.0);
+    ]
+    ~f:(fun (f, expected) -> Float.equal (value f) expected);
+  let negate ?label:_ t = NTDSL.O.(~-t) in
+  p_all "%op calls the definition's own operator, not the embedding or pipeline of that name"
+    [
+      ((fun x -> own_bits ~a:(mk_val 3.0) x), 94.0);
+      ((fun x -> own_bits_parameter ~embed:negate ~a:(mk_val 4.0) x), 92.0);
+      ((fun x -> own_piped ~embed:negate ~a:(mk_val 5.0) x), 90.0);
+      (own_piped_unlabelled, 104.0);
+      ((fun x -> own_pipeline ~pipe:(fun n embed -> embed (n + 1)) ~n:6 x), 107.0);
     ]
     ~f:(fun (f, expected) -> Float.equal (value f) expected)

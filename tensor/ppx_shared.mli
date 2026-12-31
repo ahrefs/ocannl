@@ -262,6 +262,20 @@ val bound_by_dsl_o : string -> bool
 val opened_dsl_o : open_declaration -> (longident * longident) option
 (** The [TDSL] or [NTDSL] whose [O] a [let open] opens, and that [O], where it is spelled so. *)
 
+type number_embedding = {
+  embedding : string;  (** [!.], [!..] or [!%]. *)
+  embedding_head : expression;  (** The operator as written, bare or qualified. *)
+  embedding_labelled : (arg_label * expression) list;
+  embedded : expression;  (** The number: OCaml code, not a tensor expression. *)
+}
+
+val recognize_number_embedding : own:(string -> bool) -> expression -> number_embedding option
+(** The surface forms of a number embedding in [%op], for [( op )] either the bare operator or one
+    qualified by the [O] of a [TDSL] or [NTDSL], spelled so: [op e], and [e |> ( op )]. A bare
+    operator that is [own] is the definition's, and so is a [|>]: neither makes an embedding. Not
+    seen through are a type constraint on the operator, and arguments that a pipeline's operator
+    already has. *)
+
 val retarget_opened_dsl : expression -> open_declaration -> expression -> expression
 (** [retarget_opened_dsl open_expr decl body] is the [let open] [open_expr] of [decl] around its
     translated [body]. Where the opened module is the [O] of a [TDSL] or [NTDSL], the heads that the
@@ -331,9 +345,9 @@ val add_module_qualifier_to_applied_function :
     preserving the full initializer signature after [%op] translation. A head that {!mark_own_names}
     marked stays as written, and so do one of the {!ocaml_operators}, a constrained call of a
     {!dsl_function_names} member that [shadows_dsl] (default: none) holds of, and in an arm of an
-    initializer's [match], [function] or [try] every name that is neither the DSL's nor an operator.
-    A {!power_head} application becomes the module's [pointpow], exponent first. Type constraints
-    around an initializer, or along the head of its operator application, are kept in place and seen
-    through; those deeper in it, and an extension's, leave their expression to [O]. An [`Extension]
-    does the same for a bare [**.] one, and wraps the exponent in [%oc], so that the [translate] run
-    afterwards keeps it a float. *)
+    initializer's [match], [function] or [try] every name that is not the DSL's, of a function or an
+    operator alike. A {!power_head} application becomes the module's [pointpow], exponent first.
+    Type constraints around an initializer, or along the head of its operator application, are kept
+    in place and seen through; one deeper in it is read as an arm is, and an extension's leaves its
+    expression to [O]. An [`Extension] does the same for a bare [**.] one, and wraps the exponent in
+    [%oc], so that the [translate] run afterwards keeps it a float. *)
