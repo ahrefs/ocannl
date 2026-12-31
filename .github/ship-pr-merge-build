@@ -99,11 +99,11 @@
 # merges drained, mac-studio, macbook-pro, rog-nv-linux, minix-amd-linux and tuf-amd-linux all
 # accepted the line at `7cea8c06` and resolved the same state on mac-studio (gh-ocannl-2398).
 #
-# Grammar floor and post-merge upkeep. `requires-grammar 5` is the first non-blank, non-comment
-# line so any reader below grammar 5 refuses on the floor rather than on `post-merge`
-# (lukstafi/ludics#936, lukstafi/ludics#1997, gh-ocannl-3068). On 2026-12-26 all six fleet boxes
-# reported `VERSION = 6` in `~/ludics/lib/ludics/grammar.py` (mac-studio, macbook-pro,
-# rog-nv-linux, minix-amd-linux, elite-nv-wsl at `66687647`, and tuf-amd-linux at `a866b9a7`).
+# Grammar floor and post-merge upkeep. `requires-grammar 6` is the first non-blank, non-comment
+# line so any reader below grammar 6 refuses on the floor rather than on `evidence`
+# (lukstafi/ludics#936, lukstafi/ludics#2024). On 2026-12-31 mac-studio, macbook-pro,
+# rog-nv-linux, elite-nv-wsl and tuf-amd-linux reported `VERSION = 8` in
+# `~/ludics/lib/ludics/grammar.py` at `1aea63ed`; minix-amd-linux, down that day, had reported 6.
 # `post-merge` runs once `merge` confirms the PR merged (after the merge lease is released, in a
 # scratch checkout of the merge commit, bounded at 300 s, without changing merge's exit status on
 # warning). Plain prune deletes Git owed-run refs for heads reachable from master, including
@@ -112,11 +112,28 @@
 # even if the first fails and exits with the last failure. See the prune header in
 # tools/owed-run.sh for leased deletes and docs/agent-notes/build-and-test.md for recovery.
 #
+# Evidence. A PR that changes an `evidence-input` path owes the named run: `merge` refuses its head
+# until the run's result is posted there (gh-ocannl-2880). The build above and the cc integration
+# loop run on cc, where these tests skip the device's claims or take the CPU's branch, so a menu
+# change that re-promotes the stand-in goldens (conv_family_tree, sketch_family_tree) can land with
+# the device's red. A test is named when a mutant of the listed paths turned a claim of it red on
+# that GPU and not on cc. The menu's paths are the sketch modules and the two that decide which
+# segments are seeded and count what is enumerated (autotune_replay.ml, autotune_search_state.ml).
+# The seeding gate's paths are the files that decide it or compute its score, the same three for
+# every device that runs it: CUDA and HIP's two memory models, which publish different rates and
+# cache readings, so a change can break the gate on one of them alone.
+# Outside the gate's lines, a closed list (decided on gh-ocannl-2880): the sketch menu, which has the
+# Metal line; the schedule transforms (schedule*.ml); each backend's own files and rates;
+# hardware_gate.ml; and the search harness (autotune.ml). None but the menu is held by any line.
+# docs/agent-notes/build-and-test.md, *The owed-run record*, has how to answer a hold, a box that is
+# down included. tools/test-merge-build-check-compile.sh fails on a glob or an alias that names
+# nothing, and on one its own header does not declare.
+#
 # Trust. The command is this repository's own code, trusted as a developer's build is: the
 # scratch repository is a place to build, not a sandbox. It runs from whatever environment
 # `merge` has; tools/merge-build-check.sh states its tiers, what selects them, their measured
 # cost and how it finds dune when that environment lacks the opam switch.
-requires-grammar 5
+requires-grammar 6
 command tools/merge-build-check.sh
 plan tools/merge-build-check.sh --plan-merge
 plan-timeout 600
@@ -126,3 +143,19 @@ input *
 trigger always
 lease fleet
 timeout 1800
+evidence metal-sketch-menu on a Mac: env OCANNL_BACKEND=metal tools/test-run.sh run --expect-backend metal build @test/operations/runtest-schedule_conv_gemm @test/operations/runtest-schedule_coalesce @test/operations/runtest-schedule_epilogue_fusion
+evidence-input metal-sketch-menu arrayjit/lib/sketch_*.ml
+evidence-input metal-sketch-menu arrayjit/lib/autotune_replay.ml
+evidence-input metal-sketch-menu arrayjit/lib/autotune_search_state.ml
+evidence cuda-seeded-plan on a CUDA box: env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda build @test/operations/runtest-model_seeded_anchor @test/operations/runtest-seeded_default
+evidence-input cuda-seeded-plan arrayjit/lib/autotune_seeded.ml
+evidence-input cuda-seeded-plan arrayjit/lib/autotune_ranking.ml
+evidence-input cuda-seeded-plan arrayjit/lib/cost_model.ml
+evidence hip-discrete-seeded-plan on a discrete HIP box (tuf-amd-linux): env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip build @test/operations/runtest-model_seeded_anchor
+evidence-input hip-discrete-seeded-plan arrayjit/lib/autotune_seeded.ml
+evidence-input hip-discrete-seeded-plan arrayjit/lib/autotune_ranking.ml
+evidence-input hip-discrete-seeded-plan arrayjit/lib/cost_model.ml
+evidence hip-unified-seeded-plan on a unified-memory HIP box (minix-amd-linux): env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip build @test/operations/runtest-model_seeded_anchor
+evidence-input hip-unified-seeded-plan arrayjit/lib/autotune_seeded.ml
+evidence-input hip-unified-seeded-plan arrayjit/lib/autotune_ranking.ml
+evidence-input hip-unified-seeded-plan arrayjit/lib/cost_model.ml

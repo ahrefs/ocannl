@@ -7051,7 +7051,35 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   that `prune` removes after merge); post-merge coverage is carried by the retained merge-build
   log naming the admitting statement together with the fleet registry's integration records and
   git ancestry.
-- **After the merge,** `.github/ship-pr-merge-build` (opening with `requires-grammar 5`,
+- **GPU runs a merge is held for (gh-ocannl-2880).** The `evidence` lines of
+  `.github/ship-pr-merge-build` name a GPU run that a change of the paths in their `evidence-input`
+  globs owes: `metal-sketch-menu` for the modules that build and enumerate the sketch menu, and
+  `cuda-seeded-plan`, `hip-discrete-seeded-plan` and `hip-unified-seeded-plan` for the seeding gate.
+  The gate's paths are the files that decide it or compute its score (`autotune_seeded.ml`,
+  `autotune_ranking.ml`, `cost_model.ml`), the same three for every device that runs it: unified HIP
+  publishes a cache rate and no capacity, so a change of `Cost_model.priced_reuse` can break the gate
+  there alone. Outside the gate's lines, a closed list: the sketch menu, the schedule transforms,
+  each backend's own files and rates, `hardware_gate.ml` and the search harness.
+  `pr-review.sh merge` refuses
+  the PR until a comment whose first line is
+  `ship-pr-evidence: clean|finding <name> head=<head sha> run=<box>:<run dir>` stands at the head
+  being merged, for each name it owes. Run them once on the final head, before asking for the merge:
+  a push owes them again, unless no input of the run changed and the line is restated for the new
+  head. When no box can make a run, post a `finding` that says below its
+  line that the run is outstanding: only the wave coordinator's answer lets the merge through. While
+  minix-amd-linux, the one unified-memory HIP box, is down, that is
+  `ship-pr-evidence: finding hip-unified-seeded-plan head=<head sha> run=ahrefs/ocannl/issues/3228`,
+  and the PR is added to the list of merges on that issue, which is what runs when the box is back.
+  The merge build and the cc loop cannot
+  stand in: withholding the conv depth twins of a masked accumulator (the menu before 6cb7e6ada)
+  passes `schedule_conv_gemm` on cc and CUDA and fails its literal seed count on Metal alone. The
+  list is the least a merge waits for. A change to the seeding gate still owes the wider set of
+  readers in scheduling-and-autotune.md#contraction-detection-and-strided-axes, and literal counts
+  miss a change of the seeds' order or content that keeps their number. Add a line only for a test
+  that a mutant of its paths turns red on that backend and not on cc, since each line costs a run
+  at every such merge, and add its paths to the `#evidence` declaration in the header of
+  `tools/test-merge-build-check-compile.sh`, which fails until they are there.
+- **After the merge,** `.github/ship-pr-merge-build` (opening with `requires-grammar 6`,
   gh-ocannl-3068) runs both prune forms automatically via `post-merge` once ship-pr confirms the PR
   merged. Plain `prune` uses master reachability to remove records of the merged head and its
   earlier heads that reached master (gh-ocannl-3117). `prune --pr "$SHIP_PR_MERGE_PR"` handles
