@@ -139,6 +139,9 @@ let () =
     let values = Context.get_values ctx x in
     (Generated.read name, values, List.length (stream_lines ()) - before)
   in
+  (* The kernel writes a file of its own, [debug-<stream>-<routine>.log], which the launch then
+     moves to the stream file and removes: one that is left was written and not wanted. *)
+  let log_files () = Array.to_list (Stdlib.Sys.readdir (Utils.log_files_dir ())) in
   let kept = lazy (logged_run ~discard:false) and discarded = lazy (logged_run ~discard:true) in
   in_leg ~leg:c_leg "discarding the logs leaves the emitted code as it was" (fun label ->
       let source, _, _ = Lazy.force kept and source', _, _ = Lazy.force discarded in
@@ -148,4 +151,7 @@ let () =
       p_all2 label values (Array.map av ~f:(fun v -> v +. 1.)) ~f:Float.equal);
   in_leg ~leg:c_leg "a routine writes its lines unless its logs are discarded" (fun label ->
       let _, _, lines = Lazy.force kept and _, _, lines' = Lazy.force discarded in
-      p label (lines > 0 && lines' = 0))
+      p label (lines > 0 && lines' = 0));
+  in_leg ~leg:c_leg "a kernel whose logs are discarded writes no log of its own" (fun label ->
+      let _ = Lazy.force discarded in
+      p_none label (log_files ()) ~f:(String.is_prefix ~prefix:"debug-"))

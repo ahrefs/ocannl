@@ -75,7 +75,7 @@
 # (`debug_log_from_routines=true`, `log_level=2`, `debug_log_to_stream_files=true`), the emitters'
 # logging paths. The logs themselves are not wanted, and one test alone can write 16 GB of them
 # (gh-ocannl-3216), so `OCANNL_TOOL_DISCARD_ROUTINE_LOGS=1` has the C kernels write none: it decides
-# a launch argument, not the emitted code. The inventory's tests that judge their own log clear it.
+# a launch argument, not the emitted code. The rules of tests that judge their own log clear it.
 # A GPU backend ignores it, and so does a revision older than it: those still write their logs.
 # --logged-only runs only that logged pass (`modes: logged`), skipping the plain build when plain
 # has already been verified on the same revision pair; it is mutually exclusive
@@ -179,9 +179,9 @@
 # under TMPDIR when it is set, else under /var/tmp (tools/scratch-worktree.sh, whose header states
 # what a signal or a SIGKILL leaves). The room there is not checked, so a TMPDIR in memory is the
 # caller's to size. Over the whole inventory on cc, measured for gh-ocannl-3216, a plain run peaked
-# at 5589 MiB and a --logged-only one at 5853; --logged keeps both builds, so it needs at most their
-# sum. A side that writes its routine logs (see --logged) peaked at 18737, up to 15402 of it the logs
-# of the one alias running, so no count of aliases predicts what such a side needs.
+# at about 5.5 GiB and a --logged-only one at about 6; --logged keeps both builds. A side that writes
+# its routine logs (see --logged) peaked at about 18, up to 15 of it the logs of the one alias
+# running, so no count of aliases predicts what such a side needs.
 #
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
 # ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged or

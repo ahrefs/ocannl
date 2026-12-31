@@ -7,3 +7,4 @@ the logged run's lines reach its stream file: true
 discarding the logs leaves the emitted code as it was: true
 a routine whose logs are discarded computes its values: true
 a routine writes its lines unless its logs are discarded: true
+a kernel whose logs are discarded writes no log of its own: true
