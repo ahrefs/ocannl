@@ -170,7 +170,9 @@ life_check() { # expected status, output pattern, label
     report 1 "lifecycle: $3" "exit $life_rc; $(cat "$TMP/lifecycle.out" "$TMP/lifecycle.err")"
   fi
 }
-life_dead() { case $(pstate "$1") in ''|Z) return 0 ;; *) return 1 ;; esac; }
+# Not `pstate` alone: where no state can be read it is empty for a live process too, and
+# harness_wait_child would then wait with no deadline.
+life_dead() { ! kill -0 "$1" 2>/dev/null || [ "$(pstate "$1")" = Z ]; }
 life_await_dead() {
   local i
   for ((i=0; i<300; i++)); do life_dead "$1" && return 0; sleep .05; done
