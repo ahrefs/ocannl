@@ -284,10 +284,13 @@ val forward_recomputed : ?placements:Tnode.Placements.open_ -> comp -> Set.M(Tno
 
     An initializing accumulation clears its target first, so an operand that is the target is no use
     of its value. With [placements], where slice views are resolved, neither is a view of rows the
-    clear covers; without them (the default) such a view counts as a use.
+    clear covers. A view by another index still is, as it may be of other rows, and so is every view
+    without [placements] (the default).
 
     A [Slice] counts exactly when its parent does, the view being taken as an alias of it; whether
-    it is one is {!forward_fetched}'s question, for a caller with settled shapes.
+    it is one is {!forward_fetched}'s question, for a caller with settled shapes. A slice that
+    copies is taken so too: a read of it counts as a read of the parent's current value, though it
+    holds the value from when it was taken (gh-ocannl-3265).
 
     Nothing here asks who owns a write, so a gradient's zeroing or a parameter's initializer in
     [comp] counts. [Context] asks it of each compiled routine, keeping the nodes whose [Fwd]

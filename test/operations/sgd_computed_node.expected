@@ -73,6 +73,7 @@ a cleared view reading a view of its row: run 1: true
 a cleared view reading a view of its row: run 2: true
 a cleared view reading a view by another index: the operand is a view exactly when it does not copy: true
 a cleared view reading a view by another index: run 1: true
+a cleared view reading a view by another index: run 2: true
 a cleared parent reading its view: the marked step is refused: true
 a cleared parent reading its view: the operand is a view exactly when it does not copy: true
 a cleared parent reading its view: run 1: true

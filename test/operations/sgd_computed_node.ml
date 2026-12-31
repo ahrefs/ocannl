@@ -326,7 +326,9 @@ let step_before_forward_refused () =
    [s], then a step of -0.25 on the target. [s] starts as [[1, 2], [3, 4]] and the slices are at row
    0, but for [Other_row]'s operand. Where the clear covers the operand, each run gives the same
    value, so the step is undone, and the marked step is refused. A copying slice keeps what the
-   clear erases, and a view by another index may be of another row: there the step lasts. *)
+   clear erases, and the step lasts. A view by another index may be of a row the clear leaves alone,
+   which counts as a use of the old value: the marked step is accepted, though it is lost here,
+   where row 0 is computed from row 1 on every run. *)
 type reads = Same_row | Other_row | View_of_target | Copy
 
 let clear_then_step reads =
@@ -401,7 +403,9 @@ let clear_then_step reads =
         | _ -> [| -0.25; -0.25; -0.25; -0.25 |]
       in
       runs ~marked:false ~expected:[ every_run; every_run ]
-  | Other_row -> runs ~marked:true ~expected:[ [| 2.75; 3.75; 3.; 4. |] ]
+  | Other_row ->
+      let every_run = [| 2.75; 3.75; 3.; 4. |] in
+      runs ~marked:true ~expected:[ every_run; every_run ]
   | Copy -> runs ~marked:true ~expected:[ [| 0.75; 1.75; 0.75; 1.75 |]; [| 0.5; 1.5; 0.5; 1.5 |] ]
 
 let bare_step_refused () =
