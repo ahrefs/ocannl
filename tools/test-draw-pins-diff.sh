@@ -25,7 +25,8 @@
 # refused by the reader check. Leg 6 refuses what is no verdict, exit 2. Leg 7: a dirty checkout
 # is refused unless --head names the commit. Leg 8 is the usage errors. Leg 9: a relative --out
 # names a directory under the caller's, although the pins run elsewhere. Leg 10 checks which
-# revision supplies the base when the two tags are siblings. Every leg checks the
+# revision supplies the base when the two tags are siblings. Leg 11: a `git rev-parse` that fails
+# to name a git directory is seen, also by Bash 3.2 (gh-ocannl-3255). Every leg checks the
 # planted repository is left as it was -- HEAD, status and worktree list -- and the subject's
 # scratch directory removed, refusals included.
 #
@@ -438,5 +439,28 @@ leg10() {
   untouched
 }
 harness_leg_run '10: a sibling base requires the merge base or an explicit direct comparison' leg10
+
+leg11() {
+  fixture || return
+  local stub="$TMP/stub-git" bystander="$R/.git/worktrees/bystander"
+  mkdir -p "$stub/nogit" "$stub/noadmin" "$bystander"
+  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
+  printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" >"$stub/noadmin/git"
+  chmod +x "$stub"/*/git
+  PATH="$stub/nogit:$PATH" run --base broken --head broken
+  expect_rc "a repository whose git directory cannot be read" 2 "'s git directory"
+  # Run from inside another worktree's registration: the current directory, taken for the
+  # unreadable one of this run's worktree, would be removed as its registration.
+  rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run --base broken --head broken && echo "$rc")
+  expect_rc "a worktree whose git directory cannot be read" 2 "dune failed to build the pins"
+  if [ -d "$bystander" ]; then report 0 "the registration the caller stands in is kept"
+  else report 1 "the registration the caller stands in is kept" "removed: $bystander"
+  fi
+  # The run's own registration stays, for git to prune: nothing names it.
+  git -C "$R" worktree prune
+  untouched
+}
+harness_leg_run '11: a git directory git cannot name is refused, and is never taken for the current directory' leg11
 
 finish

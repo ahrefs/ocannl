@@ -100,12 +100,14 @@ if [ -n "$out" ]; then
   mkdir -p "$out" || die "cannot create $out"
 fi
 
+# `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success, so a failing
+# rev-parse would name the current directory.
+git_common=$(cd "$repo" && dir=$(git rev-parse --git-common-dir) && cd "$dir" && pwd -P) || die "cannot find $repo's git directory"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
 [ -n "$out" ] || out=$tmp/out
 mkdir -p "$out" || die "cannot create $out"
 wt=$tmp/tree
 wt_added=0 wt_admin=
-git_common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "cannot find $repo's git directory"
 remove_tree() {
   [ "$wt_added" = 1 ] || return 0
   wt_added=0
@@ -143,7 +145,7 @@ render() {
   git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
     >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
   wt_added=1
-  wt_admin=$(cd "$(git -C "$wt" rev-parse --absolute-git-dir)" && pwd -P) 2>/dev/null || wt_admin=
+  wt_admin=$(dir=$(git -C "$wt" rev-parse --absolute-git-dir) && cd "$dir" && pwd -P) 2>/dev/null || wt_admin=
   while IFS= read -r d; do
     d=$(dirname -- "$d")
     in_scope "$d" && dirs+=("$d")

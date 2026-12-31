@@ -1347,6 +1347,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   Bash coverage. The planted nested nounset empty array passed the base dispatcher
   at widths 1 and 4 and failed the pinned leg at both widths; the same subject
   exited 1 under `/bin/bash` 3.2 and 0 under Homebrew 5.3.
+- Bash 3.2 takes `cd ""` as a success, where Bash 5.3 fails (gh-ocannl-3255), so in
+  `cd "$(git rev-parse ...)" && pwd -P` a failing git names the current directory. Write
+  `dir=$(git rev-parse ...) && cd "$dir" && pwd -P`: the assignment has git's status.
 - Under Bash 3.2, unsetting a function-local variable can uncover a caller's export
   (gh-ocannl-2483, gh-ocannl-2504). Use `env -u` at launch when a fixture needs a variable absent
   from a child. `scripts/harness-support.sh` unsets `FLEET_LEG_RUN_RECORD`,

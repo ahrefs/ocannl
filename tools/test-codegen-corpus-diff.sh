@@ -42,7 +42,8 @@
 # file-set-only changes, leg 8 the rewrite corpus, leg 16 an operator changed amid renumbering.
 # Leg 18 compares siblings directly and from their fork and checks the default refusal.
 # Leg 19 is the scratch directory: under /var/tmp by default, under an explicit TMPDIR otherwise,
-# and removed also after a signal at each step that makes something to remove.
+# and removed also after a signal at each step that makes something to remove; and a `git
+# rev-parse` that fails to name a git directory is seen, also by Bash 3.2 (gh-ocannl-3255).
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 # affected-reads: tools/codegen-corpus-diff.pl
@@ -1185,7 +1186,7 @@ scratch_is() { # LABEL PARENT: the run used, and removed, a directory of its own
 }
 leg19() {
   fixture || return
-  local stub step subject=$subject subject_tmpdir=
+  local stub step subject=$subject subject_tmpdir= bystander="$R/.git/worktrees/bystander"
   if [ -d /var/tmp ] && [ -w /var/tmp ]; then
     run base base
     expect_rc "a run without TMPDIR" 0
@@ -1202,13 +1203,15 @@ leg19() {
   # subject's own pid. TERM alone: a caller may have started this harness with INT or HUP ignored,
   # which no child can undo.
   stub="$TMP/stub-signal"
-  mkdir -p "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit"
+  mkdir -p "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit" "$stub/noadmin"
   printf '#!/bin/sh\necho $$ >"%s"\nexec "%s" "$@"\n' "$TMP/subject-pid" "$subject" >"$stub/subject"
   printf '#!/bin/sh\n"%s" "$@"\nkill -TERM "$(cat "%s")"\n' "$(command -v mktemp)" "$TMP/subject-pid" >"$stub/mktemp/mktemp"
   printf '#!/bin/sh\n"%s" "$@" || exit\ncase " $* " in *" worktree add "*) kill -TERM "$(cat "%s")" ;; esac\n' \
     "$(command -v git)" "$TMP/subject-pid" >"$stub/worktree/git"
   printf '#!/bin/sh\nkill -TERM "$(cat "%s")"\n' "$TMP/subject-pid" >"$stub/dune/dune"
   printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
+  printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" >"$stub/noadmin/git"
   chmod +x "$stub"/subject "$stub"/*/*
   subject=$stub/subject
   for step in mktemp worktree dune; do
@@ -1219,6 +1222,17 @@ leg19() {
   scratch_is "it" "$TMP/subject-tmp"
   PATH="$stub/nogit:$PATH" run base base
   expect_rc "a repository whose git directory cannot be read" 2 "git directory"
+  untouched
+  # Run from inside another worktree's registration: the current directory, taken for the
+  # unreadable one of this run's worktree, would be removed as its registration.
+  mkdir -p "$bystander"
+  rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run base base && echo "$rc")
+  # Its own registration stays, for git to prune: nothing names it, and git keeps the head off its path.
+  expect_rc "a worktree whose git directory cannot be read" 2 "head: cannot check $(git -C "$R" rev-parse base) out in a worktree"
+  if [ -d "$bystander" ]; then report 0 "the registration the caller stands in is kept"
+  else report 1 "the registration the caller stands in is kept" "removed: $bystander"
+  fi
+  git -C "$R" worktree prune
   untouched
 }
 harness_leg_run '19: the scratch directory is under /var/tmp or TMPDIR, and removed also after a signal' leg19
