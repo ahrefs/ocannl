@@ -2339,11 +2339,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   pointer, once, after a failed attempt, and a query counts as live by its recorded start
   token, never its pid alone. So the announced wait never starts for a run. Before a
   refusal there can be one pause of up to 5 s, when the record names a query that has
-  exited and whose keeper lives: `acquire_query_lock`'s retry for that keeper's lock probe
-  (gh-ocannl-2238, leg 124). The probe is two adjacent `flock` calls, so only a busy
-  scheduler stretches it (the limit was 0.2 s until gh-ocannl-3287); a leftover of the
-  query cannot be told from it here, and is refused that much later. The attempt after it
-  is a single try and adds none. The accepted limit: a query
+  exited: `acquire_query_lock`'s retry for its keeper's lock probe (gh-ocannl-2238,
+  leg 124), which a run in its gap behind such a record meets too. A probe has the lock for
+  a few system calls, so only a busy scheduler stretches it (the limit was 0.2 s until
+  gh-ocannl-3287); a leftover of the query cannot be told from it here, and is refused that
+  much later. The recorded keeper's exit does not end the retry, since an earlier query's
+  keeper and `lock-status`/`idle` probe the lock under the same record. The attempt after
+  it is a single try and adds none. The accepted limit: a query
   has the lock for a moment before its name is on record, and a launch in that gap is
   refused with exit 2, perhaps naming an earlier holder; starting it again works. A lock file
   around the two steps was tried and removed, since its own holder is as anonymous. If the

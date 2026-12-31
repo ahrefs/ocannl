@@ -543,7 +543,7 @@
 # outside the run's cap. A query that is gone while a leftover of it holds the
 # lock is refused: `recover-query`. That wait never starts for a run; a refusal
 # can come up to 5 s late when the owner record names a query that has exited,
-# whose keeper may be testing the lock. Not covered: a launch that meets a query
+# as its keeper may be testing the lock. Not covered: a launch that meets a query
 # in the moment between its taking the lock and its name being on record is
 # refused (exit 2; start it again), perhaps naming an earlier holder; a dune
 # started by hand (its own `_build` lock answers); and `list`, which shows a waiting launch as
@@ -2189,15 +2189,15 @@ sub census_zombie {
   return $s =~ /\A\s*Z/;
 }
 # Waiting grants no signal authority. Only the six-field protocol for an
-# exited query gets a retry, covering its keeper unlock probe, and only while
-# that keeper lives: it exits once it has found the lock free, so with it gone
-# somebody else has the lock. A live query, changed token or any other owner
-# remains an immediate refusal.
+# exited query gets a retry, covering its keeper unlock probe. A live query,
+# changed token or any other owner remains an immediate refusal. That the
+# recorded keeper is gone ends no retry: the keeper of an earlier query and
+# probe_locks test the lock too, under the same record.
 #
-# The limit is 5 s, which is enough: the keeper has the lock from one flock
-# call to the next, so only a busy scheduler can stretch that, and 5 s without
-# a turn is a stopped process, not a slow one. It is no longer, since a leftover
-# of the query looks the same from here and its refusal comes that late.
+# The limit is 5 s, which is enough: a probe has the lock for a few system
+# calls, so only a busy scheduler can stretch that, and 5 s without a turn is a
+# stopped process, not a slow one. It is no longer, since a leftover of the
+# query looks the same from here and its refusal comes that late.
 sub acquire_query_lock {
   my ($fd, $owner) = @_;
   my $flags = Fcntl::LOCK_EX() | Fcntl::LOCK_NB();
@@ -2212,7 +2212,6 @@ sub acquire_query_lock {
       $q =~ /\A[1-9][0-9]*\z/ && $k =~ /\A[1-9][0-9]*\z/ && length $qt && length $kt;
     my $now = census_token($q);
     last if length $now && ($now ne $qt || !census_zombie($q));
-    last unless census_same($k, $kt) && !census_zombie($k);
     select undef, undef, undef, .02;
   }
   # The keeper may have finished during the identity read above.
@@ -2782,13 +2781,14 @@ supervisor_perl=$lock_census_perl'
 # wait never starts for a run. Any other owner gets one more attempt, a single
 # try, for a query that ended meanwhile, and then the refusal. The one pause
 # before a refusal is acquire_query_lock's, up to 5 s, when the record names an
-# exited query whose keeper lives. ACCEPTED LIMIT: an acquirer has
+# exited query; a run in the gap below, behind such a record, meets it too, until
+# it has published. ACCEPTED LIMIT: an acquirer has
 # the lock for a moment before its name is in the pointer, and a launch meeting
 # a query in that gap is refused, perhaps naming the holder before it; starting
 # the launch again works.
 #
 # The pauses are short because bash runs the launcher's traps only between
-# commands; an attempt that retries for a keeper delays one by its 5 s at most.
+# commands; an attempt that retries for a probe delays one by its 5 s at most.
 # A signal ends the wait whatever the attempt it landed in
 # answered, one that took the lock or that the signal killed included: nothing
 # has launched. Only a first attempt that succeeds, with no wait, leaves the
