@@ -37,12 +37,14 @@
    [Autotune.model_admits]' refusal of the fused [coal-n] leaves costs here. After the search, four
    routines are re-timed together, each linked twice: what [Autotune.model_default] compiles
    ([kept]), the leaf it would pick were those leaves admitted ([lifted]; [kept] again where none
-   ranks strictly below every admitted candidate), and the search's fastest fused [coal-n] and
-   uncoalesced whole-routine leaves. [BENCH_RETIME_CALLS] (default 24, which balances the visiting
-   order for 4, 6 and 8 links) readings each. A round with a refused reading is dropped whole. One
-   [rank-site: duel] line per comparison carries [Bench_retime.controlled_ratio]'s verdict and the
-   median ratio of each identical pair ([base_repeat], [variant_repeat]), and the outputs of all
-   links must be equal: every input is a small dyadic, so every order sums exactly. *)
+   ranks strictly below every admitted candidate), and the fused [coal-n] and the uncoalesced
+   whole-routine leaf the search itself read as fastest, taken from the rows it appends to config
+   [autotune_calibration_file], which must be set. [BENCH_RETIME_CALLS] (default 24, which balances
+   the visiting order for 4, 6 and 8 links) readings each. A round with a refused reading is dropped
+   whole. One [rank-site: duel] line per comparison carries [Bench_retime.controlled_ratio]'s
+   verdict and the median ratio of each identical pair ([base_repeat], [variant_repeat]), and the
+   outputs of all links must be equal: every input is a small dyadic, so every order sums exactly.
+   [zeros] counts the outputs the relu clipped. *)
 
 open Base
 open Ocannl
@@ -95,13 +97,31 @@ let is_fused_columns (p : Autotune.sketch_params) =
 (* As the search and [model_explain] label a whole-routine sketch. *)
 let whole_label p = "W_sketch[" ^ Autotune.sketch_params_label p ^ "]"
 
-(* The search's whole-routine leaves on [opt]. *)
+(* The whole-routine leaves the search seeds on [opt], from its own enumeration. *)
 let whole_leaves ctx opt =
   let capabilities = Context.codegen_capabilities ctx and limits = Context.hardware_limits ctx in
-  (match Autotune.sketch_family_tree ~capabilities ~is_gpu:true ~is_cpu:false ~limits opt with
-    | Some tree -> Ir.Schedule_space.leaves tree
-    | None -> [])
-  @ Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits opt
+  (Autotune.search_seeding
+     ~census:(fun ~where:_ _ -> ())
+     ~capabilities ~is_gpu:true ~is_cpu:false ~limits ~static_indices:[] opt)
+    .Autotune.ss_whole
+
+(* What the search read for each candidate, by label: the calibration rows it appended to [file]
+   past [from] bytes. The search ranks a candidate by that same number, the least per-launch time of
+   its admitted window. *)
+let search_readings ~file ~from =
+  let text =
+    Stdio.In_channel.with_file file ~f:(fun ic ->
+        Stdio.In_channel.seek ic from;
+        Stdio.In_channel.input_all ic)
+  in
+  List.fold (String.split_lines text)
+    ~init:(Map.empty (module String))
+    ~f:(fun readings line ->
+      match Ir.Calibration.of_line line with
+      | None -> failwith ("bench_rank_site: unreadable calibration row: " ^ line)
+      | Some { admission = Admitted; measured_ms = Some ms; label; _ } ->
+          Map.update readings label ~f:(Option.value_map ~default:ms ~f:(Float.min ms))
+      | Some _ -> readings)
 
 let compile_leaf ctx ~name comp label =
   let limits = Context.hardware_limits ctx in
@@ -118,7 +138,7 @@ let compile_leaf ctx ~name comp label =
             ])
     ctx comp Ir.Indexing.Empty
 
-(* [timed]: each label's least admitted window median in the search, per launch. *)
+(* [timed]: {!search_readings} of the search. *)
 let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
   let leaves =
     Context.lowered_for_decisions ~name ctx comp Ir.Indexing.Empty
@@ -128,10 +148,13 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
   let fused = labels ~f:is_fused_columns in
   let uncoalesced = labels ~f:(fun p -> Option.is_none p.Autotune.sk_coalesce) in
   let fastest what among =
-    List.filter_map among ~f:(fun l -> Option.map (Hashtbl.find timed l) ~f:(fun ms -> (l, ms)))
+    List.filter_map among ~f:(fun l -> Option.map (Map.find timed l) ~f:(fun ms -> (l, ms)))
     |> List.min_elt ~compare:(fun (_, a) (_, b) -> Float.compare a b)
     |> function
-    | Some (l, _) -> l
+    | Some (l, ms) ->
+        Stdio.printf "rank-site: fastest site=%s among=%S label=%S search_ms=%.6f\n%!" site what l
+          ms;
+        l
     | None -> failwith (Printf.sprintf "bench_rank_site: the search timed no %s leaf" what)
   in
   let fastest_fused = fastest "fused coal-n" fused
@@ -232,7 +255,10 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
           (Bench_retime.spread_fields ~name:"base_ms" (Bench_retime.spread_of (base against)))
           (Autotune.timing_string timing));
   if not equal_values then failwith "bench_rank_site: the duel's links computed different values";
-  Stdio.printf "rank-site: values site=%s links=%d equal=true\n%!" site n
+  let cells = List.hd_exn values in
+  Stdio.printf "rank-site: values site=%s links=%d equal=true zeros=%d/%d\n%!" site n
+    (Array.count cells ~f:(Float.equal 0.))
+    (Array.length cells)
 
 let () =
   Bench_harness.install_timing_trace ();
@@ -244,6 +270,16 @@ let () =
   let tune = Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_TUNE") (Some "1") in
   let cyc n m stride = Array.init n ~f:(fun c -> Float.of_int (1 + (c % m)) *. stride) in
   let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+  (* Signed, and mixed from the index in order: exchanging two axes or skipping the relu changes the
+     result, which [cell]'s positive values and index sums would hide. In eighths within [-1, 1], so
+     a sum of products over any [k] here is exact in single precision. *)
+  let signed salt idx =
+    let mix acc i =
+      let h = acc lxor (i + 1) * 0x9E3779B1 land 0x7FFFFFFF in
+      h lxor (h lsr 15)
+    in
+    Float.of_int ((Array.fold idx ~init:salt ~f:mix % 17) - 8) *. 0.125
+  in
   let name, result =
     match site with
     | "wgrad" ->
@@ -289,9 +325,13 @@ let () =
           | [ b; s; h; e; k ] -> (b, s, h, e, k)
           | _ -> failwith "BENCH_SITE_DIMS must be b,s,h,e,k for the qkv_tail site"
         in
-        let w = NTDSL.init ~l:"rs_wqkvt" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~i:[ nk ] ~f:cell () in
-        let x = NTDSL.init ~l:"rs_xqkvt" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nk ] ~f:cell () in
-        let b = NTDSL.init ~l:"rs_bqkvt" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~f:cell () in
+        let w =
+          NTDSL.init ~l:"rs_wqkvt" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~i:[ nk ] ~f:(signed 1) ()
+        in
+        let x =
+          NTDSL.init ~l:"rs_xqkvt" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nk ] ~f:(signed 2) ()
+        in
+        let b = NTDSL.init ~l:"rs_bqkvt" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~f:(signed 3) () in
         let%op d = relu ((w * x) + b) in
         (Printf.sprintf "rs_qkv_tail_b%d" nb, d)
     | "outproj" ->
@@ -338,6 +378,9 @@ let () =
   let ctx = Context.auto () in
   if duel && not (tune && (Context.backend_facts ctx).Ir.Backend_intf.seeds_untuned_default) then
     failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs BENCH_TUNE=1 on CUDA or HIP";
+  let calibration_file = Utils.registered_text ~arg_name:"autotune_calibration_file" in
+  if duel && String.is_empty calibration_file then
+    failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs --ocannl_autotune_calibration_file=PATH";
   let ms = Option.value_map ~default:"n/a" ~f:(Printf.sprintf "%.6f") in
   let sum =
     Option.value_map ~default:"n/a" ~f:(fun xs ->
@@ -471,17 +514,13 @@ let () =
         print_seed (Option.value_or_thunk !observed ~default:listing_seed);
         result
     in
-    let timed = Hashtbl.create (module String) in
-    (* An observer, not [on_candidate_measured]: a replaced seam turns the search's hopeless-window
-       cut off. *)
-    let note (c : Autotune.timing_call) =
-      match (c.call_label, c.window_verdict.admission) with
-      | Some label, Admitted ->
-          let ms = c.window.median_wall_ms /. Float.of_int c.decision.depth in
-          Hashtbl.update timed label ~f:(Option.value_map ~default:ms ~f:(Float.min ms))
-      | _ -> ()
+    (* The rows, not [on_candidate_measured]: a replaced seam turns the search's hopeless-window cut
+       off. *)
+    let rows_before =
+      if duel && Stdlib.Sys.file_exists calibration_file then
+        Stdio.In_channel.with_file calibration_file ~f:Stdio.In_channel.length
+      else 0L
     in
-    let run_tune () = Autotune.with_timing_call_observer note run_tune in
     let _ctx, _routine =
       if not phase_trace then run_tune ()
       else Bench_phase_trace.observe ~site ~emit:(fun line -> Stdio.eprintf "%s\n%!" line) run_tune
@@ -505,4 +544,6 @@ let () =
           (Autotune.outcome_name r.Autotune.outcome)
           r.Autotune.best_label r.Autotune.best_ms r.Autotune.candidates_timed
           (Autotune.finals_fields r) timing_decisions;
-        if duel then fused_columns_duel ~site ~name ~timed ctx comp result
+        if duel then
+          let timed = search_readings ~file:calibration_file ~from:rows_before in
+          fused_columns_duel ~site ~name ~timed ctx comp result

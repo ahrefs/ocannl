@@ -1880,9 +1880,10 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   backend's source extension. Stderr maps the exact calibration label to its file with a
   `rank-site: source` line. Candidates listed only by the cost model have no compiled source.
 - **What an untuned refusal costs at one site** (gh-ocannl-3209). `BENCH_SITE=qkv_tail
-  BENCH_TUNE=1 BENCH_FUSED_COLUMNS=1` with `--ocannl_autotune_keep_fraction=1` re-times, after the
-  search, `model_default`'s pick, the fused `coal-n` leaf it would take were those leaves admitted,
-  and the search's fastest fused and uncoalesced leaves, each linked twice. A `rank-site: duel`
+  BENCH_TUNE=1 BENCH_FUSED_COLUMNS=1` with `--ocannl_autotune_keep_fraction=1` and
+  `--ocannl_autotune_calibration_file=PATH` re-times, after the search, `model_default`'s pick, the
+  fused `coal-n` leaf it would take were those leaves admitted, and the fused and the uncoalesced
+  leaf the search read as fastest (from the rows it wrote to that file), each linked twice. A `rank-site: duel`
   line's `verdict` is `faster` or `slower` only when every cross pairing of the copies clears the
   spread of the identical pairs. `BENCH_SITE=gpt2` searches a GPT-2 graph; with
   `--ocannl_autotune_log_seeding=true` its census shows which segments get which seeds.
