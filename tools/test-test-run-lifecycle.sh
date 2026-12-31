@@ -140,9 +140,9 @@ case $1 in
   background)
     # The child closes the lock as well: lock freedom alone cannot prove the
     # supervisor reaped a descendant that could still modify the build tree.
-    perl -e '$SIG{TERM}="IGNORE"; open my $f, ">", "$ARGV[0].child" or die $!;
-      print {$f} "$$\n"; close $f; sleep 60' "$LIFECYCLE_PREFIX" 9>&- </dev/null >/dev/null 2>&1 &
-    while [ ! -s "$LIFECYCLE_PREFIX.child" ]; do sleep .05; done
+    perl -e 'require "$ENV{LIFECYCLE_PREFIX}.lease.pl"; $SIG{TERM}="IGNORE"; open my $f, ">", "$ARGV[0].child" or die $!;
+      print {$f} "$$\n"; close $f; select undef, undef, undef, .05 while leased()' "$LIFECYCLE_PREFIX" 9>&- </dev/null >/dev/null 2>&1 &
+    while [ ! -s "$LIFECYCLE_PREFIX.child" ]; do kill -0 $! 2>/dev/null || exit 1; sleep .05; done
     . "$LIFECYCLE_TOKEN_HELPER"
     ps_token "$(cat "$LIFECYCLE_PREFIX.child")" >"$LIFECYCLE_PREFIX.child-token"
     echo 'left a background child'
@@ -613,6 +613,7 @@ leg_122() {
   lock=$(life paths lock)
   perl -MFcntl=:flock -e '
     use POSIX ();
+    require $ARGV[3];
     open my $f, ">>", $ARGV[0] or die $!;
     flock($f, LOCK_EX|LOCK_NB) or die $!;
     POSIX::dup2(fileno($f), 9) >= 0 or die $!; close $f;
@@ -620,12 +621,12 @@ leg_122() {
     my $pid = fork(); die $! unless defined $pid;
     if (!$pid) {
       open my $r, ">", $ARGV[1] or die $!; print $r "$$\n"; close $r;
-      while (!-e $ARGV[2] && getppid == $parent && kill 0, $ARGV[3]) { select undef, undef, undef, .05 };
+      while (!-e $ARGV[2] && getppid == $parent && leased()) { select undef, undef, undef, .05 };
       exit;
     }
     POSIX::close(9);
     waitpid($pid, 0);
-  ' "$lock" "$TMP/122-child" "$TMP/122-child-release" "$$" &
+  ' "$lock" "$TMP/122-child" "$TMP/122-child-release" "$life_prefix.lease.pl" &
   child=$!
   if ! await_fixture_ready "$TMP/122-child"; then
     leg_122_abandoned "$child" 'the inherited-holder control never became ready'; return
@@ -1348,7 +1349,7 @@ exec perl -e '
     exit;
   }
   # The harness waits for this query to return, so the limit of await_fixture_ready is kept here.
-  for (1 .. 600) { exit if -s "$ARGV[0].probe-holder"; select undef, undef, undef, .05 }
+  for (1 .. 600) { exit if -s "$ARGV[0].probe-holder" || !leased(); select undef, undef, undef, .05 }
 ' "$LIFECYCLE_PREFIX"
 EOF
   for mode in launch recovery recovery-token; do
