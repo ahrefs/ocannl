@@ -70,6 +70,10 @@ end
 let show (_, events) () = String.concat ~sep:"; " events
 let events_are (_, events) = List.equal String.equal events
 let ok (outcome, _) = Result.is_ok outcome
+
+(* For every claim of success: the events alone would also match a step that raised after the last
+   of them. *)
+let succeeds_with r events = ok r && events_are r events
 let raises_with (outcome, _) f = match outcome with Ok _ -> false | Error exn -> f exn
 let is_foreign = function Foreign -> true | _ -> false
 let raise_at name at = if String.equal name at then raise Foreign
@@ -85,10 +89,10 @@ let opening () =
       let open Setup () in
       let first = open_ 1 in
       p "opening connects, prepares, then creates the device's stream" ~detail:(show first)
-        (events_are first [ "count"; "connect 1"; "before the stream"; "create stream 101" ]);
+        (succeeds_with first [ "count"; "connect 1"; "before the stream"; "create stream 101" ]);
       let again = open_ 1 in
       p "opening again answers the same device and calls nothing" ~detail:(show again)
-        (events_are again [ "count" ]
+        (succeeds_with again [ "count" ]
         &&
         match (fst first, fst again) with
         | Ok a, Ok b -> phys_equal a b && a.ordinal = 1 && a.runner = 101 && a.dev.context = 11
@@ -137,7 +141,7 @@ let printf_size () =
       while_logging (fun () ->
           sized (Some 4096) (fun r _ _ ->
               p "a configured size is set before the stream is created" ~detail:(show r)
-                (events_are r
+                (succeeds_with r
                    [
                      "count";
                      "connect 0";
@@ -148,7 +152,7 @@ let printf_size () =
                    ]));
           sized None (fun r _ _ ->
               p "with none configured the driver's own is kept" ~detail:(show r)
-                (events_are r
+                (succeeds_with r
                    [
                      "count"; "connect 0"; "read the size"; "before the stream"; "create stream 101";
                    ]));
@@ -199,16 +203,18 @@ let failures () =
 let domains () =
   (* A mutex refuses a second lock by its owner, so a table lock held at the step, or a lock shared
      by the two ordinals, would make the inner opening raise. *)
-  p_all ~min:4 "another ordinal can be opened from inside every step of an opening"
-    [ "count"; "connect 0"; "before the stream"; "create stream 101" ] ~f:(fun step_name ->
+  p_all ~min:6 "another ordinal can be opened from inside every step of an opening"
+    [ "count"; "connect 0"; "read the size"; "set 4096"; "before the stream"; "create stream 101" ]
+    ~f:(fun step_name ->
       let open Setup () in
+      fifo_size := Some 4096;
       let inner = ref None in
       let at name =
         if String.equal name step_name && Option.is_none !inner then (
           inner := Some (Error Foreign);
           inner := Some (Result.try_with (fun () -> Devices.get_device ~ordinal:1)))
       in
-      let outer = open_ 0 ~at in
+      let outer = while_logging (fun () -> open_ 0 ~at) in
       match (fst outer, !inner) with
       | Ok zero, Some (Ok one) ->
           zero.ordinal = 0 && one.ordinal = 1
@@ -263,12 +269,12 @@ let open_device () =
       let await () = step (fun () -> Devices.await device) in
       let quiet = await () and logged = while_logging await in
       p "awaiting a device waits for its stream" ~detail:(show quiet)
-        (events_are quiet [ "current 10"; "synchronize 101" ]);
+        (succeeds_with quiet [ "current 10"; "synchronize 101" ]);
       p "while routines log it waits for the context" ~detail:(show logged)
-        (events_are logged [ "current 10"; "synchronize the context" ]);
+        (succeeds_with logged [ "current 10"; "synchronize the context" ]);
       let memory = step (fun () -> Devices.get_free_and_total_memory device) in
       p "the memory query is of the device asked about" ~detail:(show memory)
-        (events_are memory [ "current 10"; "query" ]
+        (succeeds_with memory [ "current 10"; "query" ]
         &&
         match fst memory with
         | Ok (Some (free, total)) -> free = Driver.free_memory && total = Driver.total_memory
@@ -281,7 +287,7 @@ let open_device () =
       let r = step (fun () -> Devices.finalize device) in
       p "finalizing waits for the device, then frees each constant slab once and no other"
         ~detail:(show r)
-        (events_are r [ "current 10"; "synchronize the context"; "free #1"; "free #2" ]
+        (succeeds_with r [ "current 10"; "synchronize the context"; "free #1"; "free #2" ]
         && Slab.has_pool device ~pool_id:6));
 
   case "a dropped device" (fun () ->
@@ -322,9 +328,9 @@ let transfers () =
                     Transfer.from_host ~around:plain ~dst:ctx ~dst_loc:loc (host prec 6))
               in
               let down = step (fun () -> Transfer.to_host ~src:ctx ~src_loc:loc (host prec 6)) in
-              events_are up
+              succeeds_with up
                 [ "current 11"; Printf.sprintf "stream 101: host to #1+%d, %d B" offset bytes ]
-              && events_are down
+              && succeeds_with down
                    [ "current 11"; Printf.sprintf "stream 101: #1+%d to host, %d B" offset bytes ]));
       let around copy =
         event "pin";
@@ -338,7 +344,7 @@ let transfers () =
       in
       let r = upload 3 in
       p "the backend's part runs around the copy, inside the device's context" ~detail:(show r)
-        (events_are r [ "current 11"; "pin"; "stream 101: host to #1+0, 8 B"; "wait" ]);
+        (succeeds_with r [ "current 11"; "pin"; "stream 101: host to #1+0, 8 B"; "wait" ]);
       let missing = upload 4 in
       let missing_down =
         step (fun () ->
@@ -367,11 +373,11 @@ let transfers () =
       in
       let within = copy No ~dst_loc:(loc 4 24) in
       p "a copy within a device is queued on its stream" ~detail:(show within)
-        (events_are within [ "current 10"; "stream 101: #1+16 to #2+24, 8 B" ]);
+        (succeeds_with within [ "current 10"; "stream 101: #1+16 to #2+24, 8 B" ]);
       let across = copy No ~dst_loc:(loc 4 24) ~src:far_ctx in
       p "one between devices runs on the destination's stream and names each end's device"
         ~detail:(show across)
-        (events_are across [ "current 10"; "stream 101: #3+16 of 11 to #2+24 of 10, 8 B" ]);
+        (succeeds_with across [ "current 10"; "stream 101: #3+16 of 11 to #2+24 of 10, 8 B" ]);
       let nowhere = copy No in
       p "a copy to nowhere is refused in the backend's name" ~detail:(show nowhere)
         (events_are nowhere []
@@ -384,15 +390,15 @@ let transfers () =
         ((not (ok unsourced)) && events_are unsourced [] && not (Slab.has_pool near ~pool_id:merge));
       let first = copy Copy in
       p "a first merge copy allocates the merge slab" ~detail:(show first)
-        (events_are first
+        (succeeds_with first
            [ "current 10"; "current 10"; "alloc 8"; "stream 101: #1+16 to #4+0, 8 B" ]);
       let smaller = copy Copy ~cells:1 and same = copy Copy ~dst_loc:(loc 4 24) in
       p "one that fits reuses it, whatever location it is given" ~detail:(show same)
-        (events_are smaller [ "current 10"; "stream 101: #1+16 to #4+0, 4 B" ]
-        && events_are same [ "current 10"; "stream 101: #1+16 to #4+0, 8 B" ]);
+        (succeeds_with smaller [ "current 10"; "stream 101: #1+16 to #4+0, 4 B" ]
+        && succeeds_with same [ "current 10"; "stream 101: #1+16 to #4+0, 8 B" ]);
       let larger = copy Copy ~cells:3 ~src:far_ctx in
       p "a larger one replaces it first" ~detail:(show larger)
-        (events_are larger
+        (succeeds_with larger
            [
              "current 10";
              "current 10";
