@@ -995,6 +995,20 @@ leg_cost() {
 }
 harness_leg_run 'cost' leg_cost
 
+# prepush and the merge plan run `cost` under a Mac's own awk, which tools/test-harnesses.sh
+# replaces with mawk for every other leg (gh-ocannl-3273).
+leg_cost_system_awk() {
+  if [ "$(uname -s)" != Darwin ]; then
+    harness_not_applicable "only macOS ships BWK awk as /usr/bin/awk"; return
+  fi
+  mkdir -p "$TMP/system-awk" && ln -s /usr/bin/awk "$TMP/system-awk/awk"
+  printf '%s\n' @test/operations/runtest-heavy @test/operations/runtest-a >"$TMP/cost-list"
+  [ -x "$TMP/system-awk/awk" ] &&
+    out=$(PATH="$TMP/system-awk:$PATH" subject cost "$TMP/cost-list" 2>&1) && [ "$out" = 11 ]
+  report $? "cost runs under macOS's own awk" "${out-no /usr/bin/awk}"
+}
+harness_leg_run 'cost: the system awk of macOS' leg_cost_system_awk
+
 leg_gap() {
   gap_fixture 00Z complete >"$TMP/gap.json"
   out=$(subject check-gap "$TMP/gap.json") && [[ $out == "ci-shard: "*"(gap 180s)" ]]

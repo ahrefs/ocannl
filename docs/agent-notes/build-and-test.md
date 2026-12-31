@@ -7216,6 +7216,11 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `tools/test-merge-build-check-common.sh`'s `SYS_PATH`) carry the caller's active `bash` and `awk`
   shims in a private two-tool directory so isolated sub-calls stay under those pins without
   leaking toolchain binaries (gh-ocannl-2496).
+- **The `mawk` pin hides what only BWK awk refuses (gh-ocannl-3273).** A tool run outside the
+  harnesses, `prepush` and the merge plan included, gets macOS's `/usr/bin/awk`, which rejects a
+  comparison in a `print`/`printf` list unless it is in parentheses (`printf "%d", (a == b ? a : c)`).
+  A check for such a tool puts `/usr/bin/awk` first on `PATH` itself, as `tools/test-ci-shard.sh`
+  does for `cost`.
 - On macOS, `runtest-sweep_mawk_pin_probe` puts system awk first in the driver's input PATH. Its
   child runs the planted staging#2244 probe with a system-only PATH and with the driver's PATH.
   It checks for the exact BWK result (exit 0) and mawk defect (exit 1), so a lost symlink or
