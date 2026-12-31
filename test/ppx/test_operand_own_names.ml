@@ -64,6 +64,41 @@ let%op concatenation a =
   let ( ++^ ) b _ = NTDSL.O.relu b in
   neg (a ++^ "i => i")
 
+(* A local function named like an einsum form takes any string: it is no spec, and [stride] is a
+   tensor beside it (gh-ocannl-3218). The local [concat] gets its array as the block tensor that any
+   other function would. *)
+
+let%op named_form a stride =
+  let einsum1 (_ : string) x = NTDSL.O.neg x in
+  einsum1 "stride*i => i" a + stride
+
+let%op named_form_parameter ~einsum1 a stride = einsum1 "stride*i => i" a + stride
+
+let%op piped_named_form a stride =
+  let einsum1 (_ : string) x = NTDSL.O.neg x in
+  (a |> einsum1 "stride*i => i") + stride
+
+let%op named_concat a =
+  let concat (_ : string) x = NTDSL.O.neg x in
+  concat "i; j => i^j" [| a |] ++ "...|i => i"
+
+let%op piped_named_concat a =
+  let concat (_ : string) x = NTDSL.O.neg x in
+  ([| a |] |> concat "i; j => i^j") ++ "...|i => i"
+
+(* Under a DSL's [O], its operators and functions are the DSL's again (gh-ocannl-3218). *)
+let%op power_under_dsl_open ~pow:( **. ) x = NTDSL.O.(x **. 2.0) + (x **. 2.0)
+
+let%op power_initializer_under_dsl_open x () =
+  {
+    w =
+      (let ( **. ) b _ = NTDSL.neg b in
+       if false then x **. 0.0 else NTDSL.O.(x **. 2.0));
+  }
+
+let%op named_form_under_dsl_open ~einsum1 ~k:stride a =
+  NTDSL.O.(einsum1 "stride*i => i" a) + einsum1 "i" a
+
 (* Each position of a call. *)
 
 let%op result a =
@@ -376,6 +411,7 @@ let () =
       ~requests:[ (source.Tensor.value, Materialize) ]
       (Context.cpu ()) (TDSL.O.neg source)
   in
+  let zero = NTDSL.number 0.0 in
   let relu = [| 2.; 0.; 8.; 0. |] and neg_relu = [| -2.; 0.; -8.; 0. |] in
   let minus_two = [| 0.; -6.; 6.; -18. |] and doubled = [| 4.; -8.; 16.; -32. |] in
   let negated = [| -2.; 4.; -8.; 16. |] and neg_doubled = [| -4.; 8.; -16.; 32. |] in
@@ -414,6 +450,22 @@ let () =
         embedding_before_unit ~embed:(fun _ -> NTDSL.relu source) (),
         relu );
       ("a name from an open", name_from_open source, neg_square);
+      ("a local einsum1", named_form source zero, negated);
+      ( "a parameter einsum1",
+        named_form_parameter ~einsum1:(fun _ x -> NTDSL.O.neg x) source zero,
+        negated );
+      ("a pipeline into a local einsum1", piped_named_form source zero, negated);
+      ("a local concat", named_concat source, negated);
+      ("a pipeline into a local concat", piped_named_concat source, negated);
+      ( "**. under NTDSL.O, beside a parameter **.",
+        power_under_dsl_open ~pow:(fun x _ -> NTDSL.O.neg x) source,
+        [| 2.; 20.; 56.; 272. |] );
+      ( "**. under NTDSL.O, beside a local **. of an initializer",
+        power_initializer_under_dsl_open source (),
+        [| 4.; 16.; 64.; 256. |] );
+      ( "einsum1 under NTDSL.O, beside a parameter einsum1",
+        named_form_under_dsl_open ~einsum1:(fun _ x -> NTDSL.O.(x + x)) ~k:1 source,
+        [| 6.; -12.; 24.; -48. |] );
       ("let, then an open", let_then_open source, neg_relu);
       ("++ beside a local einsum1", beside_einsum1 source, negated);
       ("@^^ beside a local einmax1", beside_einmax1 source, negated);

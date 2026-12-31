@@ -63,6 +63,13 @@ let power a =
   let ( **. ) base _ = NTDSL.relu base in
   a **. 2.0
 
+(* A pipeline into a larger expression whose results are all names of the definition. The operand is
+   translated once, by the DSL that is extended. *)
+let pipeline ~own a b =
+  let sub b a = NTDSL.sub b a in
+  let add b a = NTDSL.sub a b in
+  a + 0.0 |> if own then sub b else add b
+
 (* An escape around the head does not send the call to the DSL either. *)
 let escaped_head a b =
   let add a b = NTDSL.sub a b in
@@ -103,6 +110,8 @@ let () =
       ("sequence", sequence source other, difference);
       ("infix operator", infix source other, sum);
       ("power operator", power source, positives);
+      ("pipeline into a branch", pipeline ~own:true source other, [| -1.; 6.; -11.; 20. |]);
+      ("pipeline into the other branch", pipeline ~own:false source other, difference);
       ("escaped head", escaped_head source other, difference);
       ("name from an open", name_from_open source other, sum);
       ("let, then an open", let_then_open source other, difference);

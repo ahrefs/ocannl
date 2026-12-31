@@ -1634,11 +1634,6 @@ let refuse_own_operator ~loc name =
              called"
             name name))
 
-(* Whether the [O] of a DSL binds [name], for a name in the tables of [%cd]. *)
-let bound_by_dsl_o name =
-  Hashtbl.mem operators name || Ppx_op.is_op_primitive name
-  || List.mem dsl_function_names name ~equal:String.equal
-
 let process_assignment ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope = function
   | Set_vec { lhs; op; rhs; projections } ->
       process_vec_unop ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op:op ~rhs
@@ -2327,7 +2322,8 @@ let translate ?ident_label (expr : expression) : result =
         (* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is
            unknown here. *)
         let own =
-          if Option.is_some (opened_dsl_o decl) then Set.filter own ~f:(Fn.non bound_by_dsl_o)
+          if Option.is_some (opened_dsl_o decl) then
+            Set.filter own ~f:(Fn.non Ppx_op.bound_by_dsl_o)
           else own
         in
         let res1 = transl ~bad_pun_hints ~own ~proj_in_scope expr1 in

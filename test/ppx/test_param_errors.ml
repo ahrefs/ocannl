@@ -432,14 +432,6 @@ let%op shadowed_inner_power a ( **. ) () x =
   }
   * x
 
-let%op shadowed_inner_pipeline a ( |> ) g () x =
-  {
-    w =
-      (let _unused = 1 in
-       [%oc a |> g]);
-  }
-  * x
-
 (* A primitive or an operator that is not applied gets a label, and with it the prefix. *)
 let%op shadowed_bare relu () x = { w = relu } * x
 let%op shadowed_bare_constrained ( + ) () x = { w = (( + ) : _) } * x
@@ -478,6 +470,57 @@ let%op unshadowed_rebound uniform () x =
   * x
 
 let%op unshadowed_generated a einsum1 () x = { w = a ++ "i => i" } * einsum1 x
+
+(* OCaml's operators are not the DSL's: one reaches the parameter in an escape within the
+   initializer too (gh-ocannl-3218). *)
+let%op unshadowed_inner_pipeline a ( |> ) g () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc a |> g]);
+  }
+  * x
+
+let%op unshadowed_inner_application a ( @@ ) g () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc g @@ a]);
+  }
+  * x
+
+(* In an arm a name that the definition binds is left as written, a named einsum form included. *)
+let%op unshadowed_arm ~stride ~k einsum1 a () x =
+  { w = (match k with 0 -> uniform () | _ -> einsum1 "stride*o => o" a) } * x
+
+(* No operator of the DSL is ever bare in an initializer's result: [NTDSL] has no [( > )] or [( >=
+   )], and bare they would be [TDSL.O]'s. Nor is an operator that the PPX does not know, which an
+   extension of the DSL may have. *)
+let comparison a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a > x]);
+    }]
+
+let comparison_or_equal a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a >= x]);
+    }]
+
+let comparison_arm k a b = [%op { w = (match k with 0 -> a > b | _ -> [%oc a >= b]) }]
+
+let unknown_operator a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a <+> x]);
+    }]
 
 (* A parameter that the declaration does not name may be bound after the [()]. *)
 let%op unshadowed_generated_late a () einsum1 x = { w = neg (a ++ "i => i") } * einsum1 x

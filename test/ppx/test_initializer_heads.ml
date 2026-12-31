@@ -441,9 +441,88 @@ let own_operand a b =
          NTDSL.neg (add a b));
     }]
 
+(* OCaml's own operators under a nested escape are called as written (gh-ocannl-3218). *)
+let escaped_pipeline a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a |> NTDSL.sub x]);
+    }]
+
+let escaped_application a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc NTDSL.sub x @@ a]);
+    }]
+
+let escaped_reference init =
+  [%op
+    {
+      w =
+        (let r = init in
+         [%oc !r]);
+    }]
+
+let own_escaped_application a b =
+  [%op
+    {
+      w =
+        (let sub b a = NTDSL.sub a b in
+         [%oc sub b @@ a]);
+    }]
+
+let own_bits_under_exception a =
+  [%op
+    {
+      w =
+        (let exception E in
+         let ( !% ) y = try NTDSL.neg y with E -> raise E in
+         !%a);
+    }]
+
+(* The DSL's functions in the arms of an initializer (gh-ocannl-3218). *)
+let einsum_result a = [%op { w = a ++ "i => i" }]
+let match_arms k = [%op { w = (match k with 0 -> uniform () | _ -> uniform1 ()) }]
+let function_arms k = [%op { w = (function 0 -> uniform () | _ -> uniform1 ()) k }]
+let piped_arms k = [%op { w = (k |> function 0 -> uniform () | _ -> uniform1 ()) }]
+let try_arms f = [%op { w = (try uniform () with Stdlib.Exit -> f () | _ -> uniform1 ()) }]
+
+let operator_arms k a b idx =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 -> a + 2.0
+        | 1 -> a **. 2.0
+        | 2 -> a ++ "i => i"
+        | 3 -> add (a, b)
+        | 4 -> [ a; b ]
+        | 5 -> a @| idx
+        | _ -> -a);
+    }]
+
+let nested_arms k flag a =
+  [%op
+    {
+      w =
+        (let b = [%oc a] in
+         match k with
+         | 0 -> if flag then uniform () else relu b
+         | 1 ->
+             ignore b;
+             uniform1 ()
+         | _ -> ( match flag with true -> NTDSL.O.(b ++ "i => i") | false -> neg b));
+    }]
+
 (* A constrained call of a function that [TDSL.O] binds is the DSL's; of any other name, the
    caller's. *)
 let my_init () = NTDSL.uniform ()
+
+(* An arm is not the place where every name is prefixed: the user's function needs no escape. *)
+let user_function_arms k = [%op { w = (match k with 0 -> my_init () | _ -> uniform ()) }]
 let constrained_uniform () = [%op { w = (uniform () : _) }]
 let constrained_uniform_head () = [%op { w = ((uniform : _) () : Tensor.op_fun) }]
 let constrained_stretch a = [%op { w = (stretch a : _) }]
@@ -467,6 +546,19 @@ let _ =
     own_case,
     own_match,
     own_operand,
+    escaped_pipeline,
+    escaped_application,
+    escaped_reference,
+    own_escaped_application,
+    own_bits_under_exception,
+    einsum_result,
+    match_arms,
+    function_arms,
+    piped_arms,
+    try_arms,
+    operator_arms,
+    nested_arms,
+    user_function_arms,
     constrained_uniform,
     constrained_uniform_head,
     constrained_stretch,
@@ -506,6 +598,31 @@ module Extended_own = struct
   let own_constrained_pipeline a b =
     let sub b a = NTDSL.sub a b in
     a |> (sub b : _)
+
+  (* The function of the pipeline is a larger expression, and each of its results is a name that the
+     definition binds (gh-ocannl-3218). *)
+  let own_let_pipeline a b =
+    a
+    |>
+    let sub b a = NTDSL.sub a b in
+    sub b
+
+  let own_if_pipeline ~flag a b =
+    let sub b a = NTDSL.sub a b in
+    let add b a = NTDSL.add a b in
+    a |> if flag then sub b else add b
+
+  let own_match_pipeline ~f a b =
+    let sub b a = NTDSL.sub a b in
+    a |> match f with Some f -> f b | None -> sub b
+
+  let own_function_pipeline a b =
+    let sub b a = NTDSL.sub a b in
+    a |> fun x -> sub b x
+
+  let own_nested_pipeline a b =
+    let sub b a = NTDSL.sub a b in
+    a |> (b |> sub)
 
   (* Each application keeps its own arguments: the pipeline is not the outermost one, and the [2.0]
      is not before the [()] of its application. *)

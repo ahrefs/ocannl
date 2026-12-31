@@ -196,6 +196,17 @@ let read_operation_cmi path =
                 (read_at [ "DSL_modules"; "NTDSL"; "O" ])
                 ~f:(fun ntdsl_o -> { tdsl; tdsl_o; ntdsl; ntdsl_o }))))
 
+(* The values of the standard library whose result, after all arguments, has any type. *)
+let stdlib_names_of_any_result () =
+  let cmi = Cmi_format.read_cmi (Stdlib.Filename.concat Config.standard_library "stdlib.cmi") in
+  let rec result ty =
+    match Types.get_desc (unwind ty) with Types.Tarrow (_, _, cod, _) -> result cod | desc -> desc
+  in
+  List.filter_map cmi.Cmi_format.cmi_sign ~f:(function
+    | Types.Sig_value (id, vd, _) -> (
+        match result vd.Types.val_type with Types.Tvar _ -> Some (Ident.name id) | _ -> None)
+    | _ -> None)
+
 let is_all_tensor_op (v : value_info) =
   (not (List.is_empty v.positional_params))
   && List.for_all v.positional_params ~f:(function

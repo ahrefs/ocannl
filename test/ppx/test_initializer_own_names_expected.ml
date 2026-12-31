@@ -136,7 +136,9 @@ let parameter_pipeline =
         (TDSL.param ?more_label:None ?value:None ?values:None
            ?param_init:(Some (a |> b)) "w") () in
       w
-module Own_add = struct let add a b = NTDSL.sub a b end
+module Own_add =
+  struct let add a b = NTDSL.sub a b
+         let stretch a = NTDSL.neg a end
 let name_from_open a b =
   let open! TDSL.O in
     let w =
@@ -158,6 +160,58 @@ let let_then_open a b =
                          let _ = add in let open! Own_add in add a b)) "w")
         () in
     w
+let apart a b = NTDSL.sub a b
+let arm k a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with | 0 -> NTDSL.add a b | _ -> apart a b))
+         "w") () in
+    w
+let arm_under_open k a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let open! Own_add in
+                           match k with | 0 -> stretch a | _ -> NTDSL.relu a))
+         "w") () in
+    w
+let arm_with_open k a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with
+                         | 0 -> let open Own_add in stretch a
+                         | _ -> NTDSL.relu a)) "w") () in
+    w
+let arm_own k a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let add a b = NTDSL.sub a b in
+                         match k with | 0 -> add a b | _ -> NTDSL.relu a))
+         "w") () in
+    w
+let arm_parameter =
+  let open! TDSL.O in
+    fun ~k ~stretch:(stretch : Tensor.t -> Tensor.op_fun) a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (match k with | 0 -> stretch a | _ -> NTDSL.relu a))
+           "w") () in
+      w
+let inner_pipeline_parameter =
+  let open! TDSL.O in
+    fun (|>) a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (let _ = () in a |> b)) "w") () in
+      w
 let () =
   let source =
     Tensor.term_init [|2.;(-4.);8.;(-16.)|] ~grad_spec:Prohibit_grad () in
@@ -169,6 +223,7 @@ let () =
       (TDSL.O.add source other) in
   let sum = [|3.;(-2.);5.;(-12.)|]
   and difference = [|1.;(-6.);11.;(-20.)|] in
+  let negated = [|(-2.);4.;(-8.);16.|] in
   let cases =
     [("let", (let_bound source other), difference);
     ("let without a label", (let_unlabelled source other), difference);
@@ -210,7 +265,18 @@ let () =
     ("name from an open", (name_from_open source other), sum);
     ("name qualified by its module", (name_through_open source other),
       difference);
-    ("let, then an open", (let_then_open source other), difference)] in
+    ("let, then an open", (let_then_open source other), difference);
+    ("an arm calling the DSL", (arm 0 source other), sum);
+    ("an arm calling an outer function", (arm 1 source other), difference);
+    ("an arm under an open", (arm_under_open 0 source), negated);
+    ("an arm with an open", (arm_with_open 0 source), negated);
+    ("an arm calling a local add", (arm_own 0 source other), difference);
+    ("an arm calling a parameter before ()",
+      (arm_parameter ~k:0 ~stretch:(fun a -> NTDSL.sub a other) source ()),
+      difference);
+    ("escaped pipeline operator before ()",
+      (inner_pipeline_parameter (fun a b -> NTDSL.sub a b) source other ()),
+      difference)] in
   let requests =
     List.concat_map
       (fun (_, t, _) ->

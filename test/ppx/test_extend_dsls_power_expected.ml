@@ -86,6 +86,14 @@ module DSL_modules =
             fun x ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
                 (fun () -> __ocannl_body x)
+        and piped_mixed =
+          let open! TDSL.O in
+            fun ~flag x ->
+              let own a =
+                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                  (fun () -> NTDSL.neg a) in
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () -> TDSL.(|>) x (if flag then own else M.relu))
         module O =
           struct
             open
@@ -98,6 +106,7 @@ module DSL_modules =
                     and ext_3 = nested_power
                     and ext_4 = power_of_two
                     and ext_5 = piped_open
+                    and ext_6 = piped_mixed
                   end
               end
             include TDSL.O
@@ -113,6 +122,8 @@ module DSL_modules =
               Ocannl_ext_callees.ext_4 () ?label ?node_label ()
             and piped_open ?label ?node_label x =
               Ocannl_ext_callees.ext_5 x ?label ?node_label ()
+            and piped_mixed ?label ?node_label ~flag x =
+              Ocannl_ext_callees.ext_6 ~flag x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -157,6 +168,14 @@ module DSL_modules =
             fun x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () -> NTDSL.(|>) x (let open! M in relu ?label:None))
+        and piped_mixed =
+          let open! NTDSL.O in
+            fun ~flag x ->
+              let own a =
+                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                  (fun () -> NTDSL.neg a) in
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () -> NTDSL.(|>) x (if flag then own else M.relu))
         module O =
           struct
             open
@@ -169,6 +188,7 @@ module DSL_modules =
                     and ext_3 = nested_power
                     and ext_4 = power_of_two
                     and ext_5 = piped_open
+                    and ext_6 = piped_mixed
                   end
               end
             include NTDSL.O
@@ -184,6 +204,8 @@ module DSL_modules =
               Ocannl_ext_callees.ext_4 () ?label ?node_label ()
             and piped_open ?label ?node_label x =
               Ocannl_ext_callees.ext_5 x ?label ?node_label ()
+            and piped_mixed ?label ?node_label ~flag x =
+              Ocannl_ext_callees.ext_6 ~flag x ?label ?node_label ()
           end
       end
   end

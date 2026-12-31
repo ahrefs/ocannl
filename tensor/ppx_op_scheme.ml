@@ -156,8 +156,8 @@ let tensor_operand_evidence name body =
    [%oc]): a stride or dilation of a literal einsum spec, of an operator (gh-ocannl-1987) or of a
    named form (gh-ocannl-2060), the operand of a number embedding or the exponent of the pointwise
    power (gh-ocannl-1987), or the argument of an integer-to-float conversion (gh-ocannl-2060). An
-   operator that the definition binds, around [body] ([own]) or in it, is not the DSL's and says
-   nothing of its operands (gh-ocannl-3223). *)
+   operator or function that the definition binds, around [body] ([own]) or in it, is none of these
+   and says nothing of its operands (gh-ocannl-3223, gh-ocannl-3218). *)
 let non_tensor_evidence ~own name body =
   let found = ref None in
   let note why = if Option.is_none !found then found := Some why in
@@ -175,9 +175,7 @@ let non_tensor_evidence ~own name body =
         | Pexp_extension ({ txt = "oc"; _ }, _) -> ()
         | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; _ }; _ }, args) ->
             (match (fn, positional args) with
-            | _ when Option.exists (replaced_operator e) ~f:(fun op -> own op || Set.mem bound op)
-              ->
-                ()
+            | Lident name, _ when own name || Set.mem bound name -> ()
             | Lident "!.", a :: _ when is_ident name a -> note "it is the float that !. embeds"
             | Lident "!..", a :: _ when is_ident name a -> note "it is the integer that !.. embeds"
             | Lident "**.", [ _; a ] when is_ident name a -> note "it is the float exponent of **."

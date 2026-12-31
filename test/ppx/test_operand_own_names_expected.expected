@@ -24,6 +24,14 @@
 %op, **. before (), in an initializer: the definition computes its expected values: true
 %op, !. before (), in an initializer: the definition computes its expected values: true
 %op, a name from an open: the definition computes its expected values: true
+%op, a local einsum1: the definition computes its expected values: true
+%op, a parameter einsum1: the definition computes its expected values: true
+%op, a pipeline into a local einsum1: the definition computes its expected values: true
+%op, a local concat: the definition computes its expected values: true
+%op, a pipeline into a local concat: the definition computes its expected values: true
+%op, **. under NTDSL.O, beside a parameter **.: the definition computes its expected values: true
+%op, **. under NTDSL.O, beside a local **. of an initializer: the definition computes its expected values: true
+%op, einsum1 under NTDSL.O, beside a parameter einsum1: the definition computes its expected values: true
 %op, let, then an open: the definition computes its expected values: true
 %op, ++ beside a local einsum1: the definition computes its expected values: true
 %op, @^^ beside a local einmax1: the definition computes its expected values: true

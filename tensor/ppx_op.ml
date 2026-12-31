@@ -248,6 +248,11 @@ let op_primitive_names =
 let op_primitives = Hash_set.of_list (module String) op_primitive_names
 let is_op_primitive name = is_primitive_op name && Hash_set.mem op_primitives name
 
+(* Whether the [O] of a DSL binds [name]. *)
+let bound_by_dsl_o name =
+  Hashtbl.mem operators name || is_op_primitive name
+  || List.mem (unmapped_operators @ dsl_function_names) name ~equal:String.equal
+
 (* A pipeline can supply the last argument to a partial application. Both application arms classify
    the same source head, before translation adds labels or site wrappers. *)
 let rec is_dsl_application_head fn =
@@ -328,6 +333,17 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
   let dsl_fn = dsl_fn ~loc dsl_name in
   (* Whether the definition binds [name] around this expression. *)
   let own name = List.Assoc.mem late ~equal:String.equal name in
+  (* A named einsum form that the definition binds is a function like any other: its string is no
+     spec (gh-ocannl-3218). *)
+  let rec mark_own_form fn =
+    match fn.pexp_desc with
+    | Pexp_ident { txt = Lident name; _ } when is_named_spec_function fn && own name ->
+        mark_own_name fn
+    | Pexp_apply (head, args) -> { fn with pexp_desc = Pexp_apply (mark_own_form head, args) }
+    | Pexp_constraint (head, typ) ->
+        { fn with pexp_desc = Pexp_constraint (mark_own_form head, typ) }
+    | _ -> fn
+  in
   match expr with
   (* %oc anti-quotation: preserve the expression without transformation *)
   | [%expr [%oc [%e? oc_expr]]] -> (no_vbs, oc_expr)
@@ -451,7 +467,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                            refuse_shadowed_head ~late ~decl:tensor_name ~source:first_value ~loc
                              name
                          else None)
-                       first_value)
+                       ~bound_by_dsl_o first_value)
                 in
                 let source =
                   qualify_primitive_application ~target:`Initializer ~is_primitive:is_op_primitive
@@ -571,6 +587,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
          them. Then consider removing this case, but maybe not... *)
       (* The pipeline's function may already have arguments ([einsum1 "ab=>a"], [( + ) y]).
          Classify its source head before translation adds labels or site wrappers. *)
+      let fn = mark_own_form fn in
       let operator = is_dsl_application_head fn in
       let vbs1, arg =
         match fn.pexp_desc with
@@ -590,6 +607,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
           let [%p Ast_builder.Default.pvar ~loc x_var] = [%e arg] in
           [%e if operator then app else at_site ~loc app]] )
   | { pexp_desc = Pexp_apply (fn_expr, args); _ } ->
+      let fn_expr = mark_own_form fn_expr in
       (* Smart application handling with unit-parameter heuristic: If there's a unit () argument,
          don't transform args before it *)
       let unit_position =
@@ -617,7 +635,8 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                 (vbs, (arg_label, e))
             | Some unit_pos when i < unit_pos ->
                 (* Before unit: preserve as OCaml expression *)
-                (no_vbs, (arg_label, arg_expr))
+                let vbs, e = preserve_ocaml arg_expr in
+                (vbs, (arg_label, e))
             | _ ->
                 let vbs, e = loop_grouping arg_expr in
                 (vbs, (arg_label, e)))
@@ -1132,7 +1151,14 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       let vbs2, body = loop_bound ?label body in
       (reduce_vbss (vbss1 @ [ vbs2 ]), { expr with pexp_desc = Pexp_let (recflag, bindings, body) })
   | { pexp_desc = Pexp_open (decl, body); _ } ->
-      let vbs, body = loop ?label body in
+      (* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is
+         unknown here. *)
+      let late =
+        if Option.is_some (opened_dsl_o decl) then
+          List.filter late ~f:(fun (name, _) -> not (bound_by_dsl_o name))
+        else late
+      in
+      let vbs, body = translate ~dsl_name ~is_toplevel:false ~opt_label ~late ?label body in
       (vbs, retarget_opened_dsl expr decl body)
   | { pexp_desc = Pexp_letmodule (name, module_expr, body); _ } ->
       let vbs, body = loop ?label body in

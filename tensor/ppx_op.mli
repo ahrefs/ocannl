@@ -29,5 +29,8 @@ val op_primitive_names : string list
 val is_op_primitive : string -> bool
 (** Whether [name] is a shared primitive that [Operation.Make_DSL.O] binds. *)
 
+val bound_by_dsl_o : string -> bool
+(** Whether [Operation.Make_DSL.O] binds [name]. *)
+
 val tensor_operand_op_names : string list
 (** The operator names whose positional arguments count as tensor-operand evidence in [%op]. *)
