@@ -127,6 +127,8 @@ leg_102b() {
   local target=$TMP/subj/checkout foreign=$TMP/subj/foreign member probe_member
   local empty before_sib first missing_sib bad_source bad_group next other digest group_digest stock mutant line
   local sib_check_file sib_out sib_rc bad_line first_file
+  # Split, as this file's header declares the dispatcher for this leg alone.
+  local dispatcher=test-test-'run.sh'
   mkdir -p "$target/tools" "$target/scripts" "$foreign/tools"
   harness_git init -q "$target"
   harness_git init -q "$foreign"
@@ -211,7 +213,7 @@ leg_102b() {
   other=$(subj_commit "$foreign" foreign)
   harness_git -C "$foreign" update-ref refs/heads/selected "$other"
 
-  cp "$SELF" "$HERE/test-test-run-common.sh" "$HERE/test-test-run.sh" "$JOBS_SRC" "$SWEEP_SRC" "$target/tools/"
+  cp "$SELF" "$HERE/test-test-run-common.sh" "$HERE/$dispatcher" "$JOBS_SRC" "$SWEEP_SRC" "$target/tools/"
   cp "$HERE/../scripts/harness-support.sh" "$HERE/../scripts/fake-dune-prelude.sh" "$GROUP_SRC" "$HOOK_SRC" "$target/scripts/"
   member=$target/tools/${SELF##*/}
   probe_member=$target/tools/test-test-run-revprobe.sh
@@ -341,7 +343,7 @@ case ${0##*/} in
 esac
 MEMBER
   done
-  subj_run "$target/tools/test-test-run.sh" "NEXT_SUBJECT=$next" -- --subject-rev=selected
+  subj_run "$target/tools/$dispatcher" "NEXT_SUBJECT=$next" -- --subject-rev=selected
   [ "$subj_rc" = 0 ]
   [ "$(harness_git -C "$target" rev-parse selected)" = "$next" ]
   [ "$(grep '^subject argv ' <<<"$subj_out")" = "$(printf 'subject argv --subject-rev=%s\n' "$first" "$first")" ]

@@ -121,7 +121,7 @@ let allowed =
     {
       golden = Golden "test/operations/harness_census.expected";
       pattern =
-        "^[A-Za-z0-9_./-]+\\.\\(sh\\|py\\)\t[A-Za-z_.][A-Za-z0-9_./*-]*\\(\ttie\\|\tdeclares\t\\(-\\|--only \
+        "^[A-Za-z0-9_./-]+\\.\\(sh\\|py\\)\t[A-Za-z_.*][A-Za-z0-9_./*-]*\\(\ttie\\|\tdeclares\t\\(-\\|--only \
          '[^'\t]+'\\)\\)?$";
       reason = "a census row quotes repository paths and a harness's literal leg selector";
     };
@@ -457,9 +457,15 @@ let controls () =
     && List.length (refused_by "x/a.expected" adopted_row) = 2);
   let census_golden = "test/operations/harness_census.expected" in
   let census_row = "tools/test-test-run-options.sh\ttest/operations/fixture.py" in
+  let selector_rows =
+    [
+      census_row ^ "\tdeclares\t--only '^102b:'";
+      "tools/test-test-run-width.sh\t*/*/fixture_config\tdeclares\t--only '^57:'";
+    ]
+  in
   p_empty "the harness census allows numbers in literal leg selectors"
-    ~over:(numbers_of ~golden:census_golden (census_row ^ "\tdeclares\t--only '^102b:'"))
-    (refused_by census_golden (census_row ^ "\tdeclares\t--only '^102b:'"));
+    ~over:(List.concat_map selector_rows ~f:(numbers_of ~golden:census_golden))
+    (List.concat_map selector_rows ~f:(refused_by census_golden));
   p_all "the harness census refuses standalone or trailing totals"
     [ "total\t510"; census_row ^ " 510" ]
     ~f:(fun text -> List.length (refused_by census_golden text) = 1);

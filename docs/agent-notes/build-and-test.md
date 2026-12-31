@@ -1465,7 +1465,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   for, and otherwise cut work. A file one or two legs read is declared for them
   (`# affected-reads: PATH --only 'ERE'`) and its name written in two parts in the code, since
   what the text names reaches every leg: this note costs legs 36f and 36g of `digest`, and
-  `codegen_text_inventory.expected` leg 119 of `aliases`.
+  `codegen_text_inventory.expected` leg 119 of `aliases`. A leg that moves can lose a file it
+  derives rather than names, where only a neighbour's text named it: leg 58 lost its two backend
+  readers so. `strace -f -y -e trace=openat` over a member lists the files it opens, to compare
+  with its lines in `harness_census.expected`.
 - The harness of `tools/affected-tests.sh` is split the same way (gh-ocannl-2994):
   `tools/test-affected-tests-NAME.sh` over `tools/test-affected-tests-common.sh`, run from one
   command by `tools/test-affected-tests.sh`, which sources `tools/test-test-run.sh` and so runs

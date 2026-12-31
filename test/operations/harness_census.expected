@@ -1190,14 +1190,19 @@ tools/test-test-run-subject.sh	tools/test-run.sh
 tools/test-test-run-subject.sh	tools/test-test-run-common.sh
 tools/test-test-run-subject.sh	tools/test-test-run-last.sh
 tools/test-test-run-subject.sh	tools/test-test-run-subject.sh
-tools/test-test-run-subject.sh	tools/test-test-run.sh
 tools/test-test-run-subject.sh	tools/test-test-run.sh	declares	--only '^102b:'
+tools/test-test-run-width.sh	*/*/*/*/ocannl_config	declares	--only '^57:'
+tools/test-test-run-width.sh	*/*/*/ocannl_config	declares	--only '^57:'
+tools/test-test-run-width.sh	*/*/ocannl_config	declares	--only '^57:'
+tools/test-test-run-width.sh	*/ocannl_config	declares	--only '^57:'
 tools/test-test-run-width.sh	scripts/fake-dune-prelude.sh
 tools/test-test-run-width.sh	scripts/harness-support.sh
 tools/test-test-run-width.sh	scripts/process-group.sh
 tools/test-test-run-width.sh	scripts/setup-ocaml-env.sh
 tools/test-test-run-width.sh	test/config/config_reads.ml
 tools/test-test-run-width.sh	test/config/dune
+tools/test-test-run-width.sh	test/config/ocannl_read_config.ml	declares	--only '^58:'
+tools/test-test-run-width.sh	test/config/ocannl_slot_kind.ml	declares	--only '^58:'
 tools/test-test-run-width.sh	test/operations/slot_kind_cases.expected
 tools/test-test-run-width.sh	test/support/slot_kind.ml
 tools/test-test-run-width.sh	tools/batch-backends.sh

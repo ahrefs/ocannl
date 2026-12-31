@@ -15,6 +15,8 @@
 # and the fixtures the legs run against -- are tools/test-test-run-common.sh's
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
+# affected-reads: */ocannl_config */*/ocannl_config */*/*/ocannl_config */*/*/*/ocannl_config --only '^57:'
+# affected-reads: test/config/ocannl_read_config.ml test/config/ocannl_slot_kind.ml --only '^58:'
 #
 # Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #hermetic (70).
 #
@@ -905,7 +907,12 @@ harness_leg_run '56: no slot where the fleet cannot give one safely #slot' leg_5
 # batch-backends.sh's BATCH_CONFIG_DIRS (the test directories copy theirs from
 # test/config), so a new directory with a backend of its own fails here until
 # the runner reads it too.
-# Legs 57 and 58 share this checkout inventory, including when run alone.
+# Legs 57 and 58 share this checkout inventory, including when run alone. Both read files they
+# find rather than name, so tools/affected-tests.sh selects them by this file's header, and each
+# fails on a file it reads that the header does not declare for it.
+width_declares() { # LEG GLOB
+  grep -E "^# affected-reads: .* --only '\\^$1:'\$" "$SELF" | grep -qF -- " $2 "
+}
 if [ -z "$subject_rev" ]; then
   slot_dirs=$(sed -n 's/^BATCH_CONFIG_DIRS="\(.*\)"$/\1/p' "$HERE/batch-backends.sh")
 fi
@@ -919,6 +926,8 @@ slot_detail=
 [ -n "$slot_dirs" ] || slot_detail="BATCH_CONFIG_DIRS not found in batch-backends.sh"
 if [ -z "$slot_detail" ] && git -C "$HERE/.." rev-parse --git-dir >/dev/null 2>&1; then
   while IFS= read -r cfg; do
+    width_declares 57 "$(sed 's|[^/]*/|*/|g' <<<"$cfg")" ||
+      { slot_detail="$cfg is at a depth this file's affected-reads line for leg 57 does not declare"; break; }
     grep -Eq '^[[:space:]]*backend[[:space:]]*=' "$HERE/../$cfg" || continue
     d=$(dirname "$cfg")
     case " $slot_dirs " in *" $d "*) continue ;; esac
@@ -967,6 +976,8 @@ else
     esac
     grep -q "^ (name $(basename "$exe"))$" "$HERE/../test/config/dune" ||
       { slot_detail="test/config/dune has no executable named $(basename "$exe")"; break; }
+    width_declares 58 "$exe.ml" ||
+      { slot_detail="this file's affected-reads line for leg 58 does not declare $exe.ml"; break; }
   done
 fi
 # The answer itself lives in test/config/config_reads.ml (gh-ocannl-1581), the
