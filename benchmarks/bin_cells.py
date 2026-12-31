@@ -75,11 +75,13 @@ revisions.
   in either a new run or `bin_cells.py report DIR`. Named pairs use the same successful cell
   records and join by variant and round.
 - Bounded, on request (gh-ocannl-3185). `--budget SECONDS` ends the run at a whole pair of rounds:
-  the time counts from the driver's start (its build and box gate included), `--rounds` is then the
-  most it runs, and a pair is started only when the longest pair so far would still fit. The report
-  says how many rounds were run. Boundary: this is a forecast, not a cap. The first pair has nothing
-  to be judged by, and a last pair slower than every earlier one ends past the budget, by the
-  difference; the report states the time taken. Leave a margin inside a window of fixed length.
+  a pair is started only when the longest pair so far would still end by that time, `--rounds` is
+  then the most it runs, and the report says how many rounds were run and how long that took.
+  Boundary: the budget bounds the START of pairs only. Its time counts from the driver's start, but
+  the box gate and the build run under caps of their own, so build before the window opens; one that
+  uses up the budget leaves no pair to run, and the run ends saying so. The first pair has nothing to
+  be judged by, and a last pair slower than every earlier one ends late, by the difference. Leave a
+  margin inside a window of fixed length.
 
 When a variant has an arm whose cells fall into two modes (a device or process state), its pooled
 ratios mix them: the report's Modes section states `cells.MODE_RULE`, names the bimodal arms, and
@@ -512,9 +514,10 @@ def build_parser():
     parser.add_argument("--rounds", type=int, default=6,
                         help="even; each round runs every arm once (default 6)")
     parser.add_argument("--budget", type=float, metavar="S",
-                        help="end the run at a whole pair of rounds, S seconds after the driver's "
-                             "start at the latest as judged by its longest pair so far; --rounds "
-                             "is then the most it runs")
+                        help="start a pair of rounds only when the longest so far would still end "
+                             "within S seconds of the driver's start; --rounds is then the most it "
+                             "runs. Only pairs are bounded: the box gate and the build run under "
+                             "their own caps, so build before a measurement window opens")
     parser.add_argument("--arm", action="append", type=parse_arm, default=[],
                         help="LABEL=ARGS, the arm's own arguments (shell-split; leading NAME=VALUE "
                              "words are its stated environment); the first arm is the reference "
@@ -802,9 +805,6 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
     cells.install_cancellation(DRIVER)
     if fixtures:
         gate_fixtures(args, fixtures)
-    spent = f"{DRIVER}: --budget {args.budget} s was used up before the first cell; no cell was run"
-    if deadline is not None and time.monotonic() >= deadline:
-        sys.exit(spent)  # before the build, whose own cap is much longer
 
     shared = [a for a in arms if "exe" not in a]
     exe = None
@@ -857,7 +857,8 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
         print(log_line(display_value(str(e))), file=sys.stderr, flush=True)
         return cells.SURVIVOR_EXIT
     if not records:
-        sys.exit(spent)
+        sys.exit(f"{DRIVER}: --budget {args.budget:g} s was used up before the first pair of rounds; "
+                 "no cell was run")
     if args.backend in cells.C_BACKENDS:
         manifest["kernel_compilers"] = cells.kernel_compilers(arms, records, env, out)
     if deadline is not None:

@@ -310,15 +310,11 @@ with tempfile.TemporaryDirectory() as scratch:
         raise SystemExit("an unknown arm started a run")
 
     # --- A time budget (gh-ocannl-3185), on a clock only the cells move. ----------------------------
-    def budgeted(out, cost, *argv, stop_at=None, hashing=0, finish=0):
-        """`main` in this process over real cells, where cell `i` takes `cost(i)` seconds, each file
-        hashed `hashing`, and each arm's compiler lookup after the cells `finish`."""
+    def budgeted(out, cost, *argv, stop_at=None, finish=0):
+        """`main` in this process over real cells, where cell `i` takes `cost(i)` seconds and each
+        arm's compiler lookup after the cells `finish`."""
         clock, ran = [1000.0], []
-        run_in_group, sha256 = bc.cells.run_in_group, bc.cells.sha256
-
-        def hashed(path):
-            clock[0] += hashing
-            return sha256(path)
+        run_in_group = bc.cells.run_in_group
 
         def timed(cmd, *rest):
             if cmd[0] != str(probe):
@@ -333,7 +329,7 @@ with tempfile.TemporaryDirectory() as scratch:
         fake = types.SimpleNamespace(monotonic=lambda: clock[0])
         printed = io.StringIO()
         bc.time = bc.cells.time = fake
-        bc.cells.run_in_group, bc.cells.sha256 = timed, hashed
+        bc.cells.run_in_group = timed
         bc.cells.install_cancellation = lambda _driver: None
         try:
             with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
@@ -342,11 +338,9 @@ with tempfile.TemporaryDirectory() as scratch:
                                   *argv])
         except KeyboardInterrupt:
             status = "interrupted"
-        except SystemExit as e:
-            status = str(e)
         finally:
             bc.time = bc.cells.time = time
-            bc.cells.run_in_group, bc.cells.sha256 = run_in_group, sha256
+            bc.cells.run_in_group = run_in_group
         return status, printed.getvalue(), len(ran)
 
     def report_dirs(*dirs):
@@ -387,32 +381,10 @@ with tempfile.TemporaryDirectory() as scratch:
           status == "interrupted" and ran == 4 and cut.returncode == 1
           and "the saved run is incomplete: 4 of 8 planned cells have no record" in cut.stdout)
     late = drive("budget_late", "--budget", "0.000000001")
-    claim("a budget used up before the first cell runs nothing",
+    claim("a budget used up before the first pair runs no cell, says so, and reads as incomplete",
           late.returncode == 1 and "no cell was run" in late.stderr
-          and not (scratch / "budget_late").exists())
-    status, _, ran = budgeted("budget_setup", lambda _: 5, "--budget", "100", hashing=200)
-    claim("so does one used up by the setup before it, and the run reads as incomplete",
-          "no cell was run" in str(status) and ran == 0
-          and "is incomplete: 12 of 12 planned" in report_dirs("budget_setup").stdout)
-
-    # The box gate uses up the budget of a run that has its bench to build.
-    (scratch / "f.safetensors").write_text("")
-    clock, built = [0.0], []
-    gate_fixtures, build_target = bc.gate_fixtures, bc.cells.build_target
-    bc.time = types.SimpleNamespace(monotonic=lambda: clock[0])
-    bc.gate_fixtures = lambda *_: clock.__setitem__(0, 200.0)
-    bc.cells.build_target = lambda *_: built.append(1) or probe
-    try:
-        bc.main(["--bench", "b", "--backend", "cc", "--out", str(scratch / "budget_gate"), "--env",
-                 f"BENCH_FIXTURE={scratch / 'f.safetensors'}", "--budget", "100"])
-        status = 0
-    except SystemExit as e:
-        status = str(e)
-    finally:
-        bc.time, bc.gate_fixtures, bc.cells.build_target = time, gate_fixtures, build_target
-    claim("a budget used up by the box gate starts no build",
-          "no cell was run" in str(status) and not built
-          and not (scratch / "budget_gate").exists())
+          and not (scratch / "budget_late/cells").exists()
+          and "is incomplete: 6 of 6 planned" in report_dirs("budget_late").stdout)
     status, text, ran = budgeted("budget_finish", lambda _: 5, "--rounds", "2", "--budget", "100",
                                  finish=30)
     claim("the time a run took includes the compiler lookup after its cells",
