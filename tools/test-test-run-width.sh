@@ -572,7 +572,7 @@ if [ -z "$native_detail" ]; then
            open(my $r, ">", $ARGV[1]); close $r;
            sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2]' "$plan_lock" "$TMP/plan-lock.ready" "$$" &
   plan_lock_pid=$!
-  for _ in $(seq 1 50); do [ -e "$TMP/plan-lock.ready" ] && break; sleep 0.1; done
+  await_fixture_ready "$TMP/plan-lock.ready" || native_detail="the plan lock's holder never became ready"
   argv_runs=$plan_lock_runs native_probe native-plan-locked "$dxg_absent" "$kfd_small" "$nv_absent" "" plan build @cheap
   argv_runs=
   kill "$plan_lock_pid" 2>/dev/null

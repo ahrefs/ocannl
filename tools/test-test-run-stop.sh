@@ -566,20 +566,16 @@ leg_8() {
   : >"$no_runs_dir/log"
   printf '%s\n' "$no_runs_real" >"$STOP_WT/.test-run.lock.owner"
   printf '%s\n' "$no_runs_real" >"$stop_last"
-  rm -f "$TMP/no-runs.pid"
+  rm -f "$TMP/no-runs.pid" "$TMP/no-runs.ready"
   perl -e 'use Fcntl ":flock";
            open(my $fh, ">>", $ARGV[0]) or exit 1;
            flock($fh, LOCK_EX | LOCK_NB) or exit 1;
-           $| = 1; print "$$\n";
+           $| = 1; print "$$\n"; open(my $r, ">", $ARGV[2]) or exit 1; close $r;
            sleep 1 while getppid == $ARGV[1] && kill 0, $ARGV[1]' \
-    "$STOP_WT/.test-run.lock" "$$" >"$TMP/no-runs.pid" 2>/dev/null </dev/null &
+    "$STOP_WT/.test-run.lock" "$$" "$TMP/no-runs.ready" >"$TMP/no-runs.pid" 2>/dev/null </dev/null &
   # Registered in cleanup_fixture's shared slot (tools/test-test-run-common.sh).
   legacy_holder=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    [ -s "$TMP/no-runs.pid" ] && break
-    sleep 0.1
-  done
-  if [ ! -s "$TMP/no-runs.pid" ] || ! kill -0 "$legacy_holder" 2>/dev/null; then
+  if ! await_fixture_ready "$TMP/no-runs.ready" || ! kill -0 "$legacy_holder" 2>/dev/null; then
     bad="the fixture holder did not take the in-tree lock"
   else
     for verb in 'paths run' 'paths executed'; do
@@ -635,7 +631,7 @@ leg_8() {
   wait "$legacy_holder" 2>/dev/null
   legacy_holder=""
   q_refuse "$release" || bad="${bad:-the scans wrapper or its guardian did not drain}"
-  rm -f "$STOP_WT/.test-run.lock" "$STOP_WT/.test-run.lock.owner" "$TMP/no-runs.pid" "$TMP/no-runs.err"
+  rm -f "$STOP_WT/.test-run.lock" "$STOP_WT/.test-run.lock.owner" "$TMP/no-runs.pid" "$TMP/no-runs.ready" "$TMP/no-runs.err"
   if [ -z "$bad" ]; then
     report 0 "$l_refuse"
   else
@@ -717,20 +713,17 @@ inherit_start() { # sets inherit_holder, inherit_acquirer, inherit_named_pids, o
   local line
   inherit_holder= inherit_acquirer= inherit_named_pids= inherit_err=
   printf '%s\n' "$inherit_dir" >"$inherit_owner" || { inherit_err="cannot write $inherit_owner"; return 1; }
-  rm -f "$TMP/inherited.pids"
+  rm -f "$TMP/inherited.pids" "$TMP/inherited.ready"
   perl -e 'use Fcntl ":flock"; use POSIX ();
            open(my $fh, ">>", $ARGV[0]) or exit 1;
            defined(my $kid = fork) or exit 1;
            POSIX::_exit(flock($fh, LOCK_EX | LOCK_NB) ? 0 : 1) if !$kid;
            waitpid($kid, 0) == $kid && $? == 0 or exit 1;
-           $| = 1; print "$$ $kid\n";
+           $| = 1; print "$$ $kid\n"; open(my $r, ">", $ARGV[2]) or exit 1; close $r;
            sleep 1 while getppid == $ARGV[1] && kill 0, $ARGV[1]' \
-    "$inherit_lock" "$$" >"$TMP/inherited.pids" 2>/dev/null </dev/null &
+    "$inherit_lock" "$$" "$TMP/inherited.ready" >"$TMP/inherited.pids" 2>/dev/null </dev/null &
   inherit_holder=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    [ -s "$TMP/inherited.pids" ] && break
-    sleep 0.1
-  done
+  await_fixture_ready "$TMP/inherited.ready" # its report is judged below, a missing one too
   read -r line inherit_acquirer <"$TMP/inherited.pids" 2>/dev/null
   if [ "${line:-}" != "$inherit_holder" ] || [ -z "${inherit_acquirer:-}" ]; then
     inherit_err="the holder did not report taking the lock through a reaped acquirer"; return 1
