@@ -317,7 +317,8 @@ let forward_fetched ?(fetched_elsewhere = fun _ -> false)
     | Fetch _ | Accum_op _ | Set_vec_unop _ -> acc)
 
 let can_skip_accumulation ~projections =
-  (* We can skip accumulation (use = instead of +=) only if the projection is injective *)
+  (* No cell gets two contributions, so the target need not be read. What is stored then is still
+     [neutral accum value]: [Projection_nests.accumulate]. *)
   Affine.is_injective projections
 
 (** The nodes a routine of [asgns] can need a context buffer for: every node its leaves write, read
@@ -951,8 +952,8 @@ let%track4_sexp loop_accum ~placements ~static_indices ~initialize_neutral ~accu
                  "Ambiguous indices in concatenation: multiple blocks viable for same position"
           else apply_op op rhses_ll
         in
-        accumulate ~placements ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
-          ~store_only:(initialize_neutral && can_skip_accumulation ~projections)
+        accumulate ~placements ~accum ~op ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+          ~sole_from_neutral:(initialize_neutral && can_skip_accumulation ~projections)
           lhs lhs_idcs
           ~current:(fun () -> lhs_ll)
           rhs2)
@@ -1122,8 +1123,8 @@ let%track4_sexp loop_accum_rev ~placements ~static_indices ~initialize_neutral ~
         let i, target_buf, lhs_idcs = targets.(0) in
         let rhs2 = apply_op op [| rhs_ll |] in
         let target_tn = target_tn_exn target_buf in
-        accumulate ~placements ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
-          ~store_only:(initialize_neutral && target_can_skip.(i))
+        accumulate ~placements ~accum ~op ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+          ~sole_from_neutral:(initialize_neutral && target_can_skip.(i))
           target_tn lhs_idcs
           ~current:(fun () -> get ~placements target_buf lhs_idcs)
           rhs2)

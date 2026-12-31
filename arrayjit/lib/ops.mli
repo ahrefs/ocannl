@@ -362,7 +362,9 @@ val neutral_elem_at : prec -> binop -> (float, int64) Either.t
     clang dropped the whole accumulation over it (gh-ocannl-2081). There the neutral element is the
     range's other end. [First c] is a [Constant], [Second bits] a [Constant_bits]: an upper bound
     above 2^24 goes as bits, since Metal has no [double] to read [2147483647.0] at and 2^63-1 and
-    2^64-1 have none anywhere ([Uint64]'s bit pattern is [-1L]). *)
+    2^64-1 have none anywhere ([Uint64]'s bit pattern is [-1L]).
+
+    [Satur01_gate]'s [0.5] is no integer: such a slot holds [0], which closes the gate. *)
 
 val interpret_binop : binop -> float -> float -> float
 val interpret_unop : unop -> float -> float
@@ -569,3 +571,23 @@ val binop_integer_valuation : binop -> integer_valuation
 
 val ternop_integer_valuation : ternop -> integer_valuation
 (** [Where] follows its two arms; its condition keeps its own precision and type, as in C. *)
+
+val neutral_is_identity : prec -> binop -> operand:op -> bool
+(** [neutral_is_identity prec accum ~operand]: is [neutral accum e = e] at [prec], for
+    [neutral = neutral_elem_at prec accum] and every value [e] of the operator [operand]? Where it
+    is, an initializing accumulation that writes a cell once may store [e] itself
+    ({!Projection_nests.accumulate}).
+
+    {!neutral_elem} promises an identity on one side only: [Sub], [Div] and [ToPowOf] have theirs on
+    the right, and [0 - e], [1 / e] and [1 ** e] are not [e]. [Or] and [And] return a truth value,
+    so they keep [e] only where it is one already, which {!integer_valuation} says of [operand].
+
+    [e] is the operator's result before the store converts it to [prec]. At an integer precision
+    [Max] and [Min] start from the end of the slot's range, so they clamp an [e] outside it, which
+    the conversion would wrap: they keep [e] only where it cannot be outside. A [Real_valued]
+    operator's result can, and so can one computed in C's [int] ({!promoted_to_int}). The other
+    accumulations give the same converted value with or without their neutral element.
+
+    Equality is of numbers. The two exceptions are accepted, as a store is what the library's sums
+    and maxima compile to: a stored [-0.] stays [-0.], where [0. +. -0.] is [+0.], and a stored NaN
+    stays NaN, where a backend's [fmax]/[fmin] may return the infinity. *)

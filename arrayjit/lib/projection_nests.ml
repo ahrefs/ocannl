@@ -277,25 +277,29 @@ let fill ~placements array dims value =
 
 (* The two accumulation walkers' statement, [loop_accum]'s and [loop_accum_rev]'s alike. A read
    clamped out of range ([rhs_conds]) contributes the accumulation identity: exactly the semantics
-   of a padded window spec, so clamping is semantically exact (gh-504). The target [tn] is stored to
-   when [store_only], else read ([current]) and accumulated into; an out-of-range write target
-   ([lhs_conds], the transposed clamp of a backward scatter) skips the whole statement. *)
-let accumulate ~placements ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes ~store_only tn
-    idcs ~current value : Low_level.t =
+   of a padded window spec, so clamping is semantically exact (gh-504). The target [tn] is read
+   ([current]) and accumulated into, unless this is the one contribution to a cell that starts at
+   the neutral element ([sole_from_neutral]): then the result is known without the read, and is the
+   value itself only for an accumulation that keeps it (gh-ocannl-3245). An out-of-range write
+   target ([lhs_conds], the transposed clamp of a backward scatter) skips the whole statement. *)
+let accumulate ~placements ~accum ~op ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+    ~sole_from_neutral tn idcs ~current value : Low_level.t =
+  let prec = Lazy.force tn.Tn.storage_prec in
   let value =
     match !rhs_conds with
     | [] -> value
     | conds ->
         let cond, _ = and_all conds in
         Low_level.apply_op (Ops.Ternop Ops.Where)
-          [| cond; value; Low_level.neutral_scalar (Lazy.force tn.Tn.storage_prec) accum |]
+          [| cond; value; Low_level.neutral_scalar prec accum |]
   in
   let clamp = (accum, fresh_sizes, lhs_conds) in
+  let onto start = Low_level.apply_op (Ops.Binop accum) [| start; value |] in
   let stmt =
-    if store_only then set ~placements ~clamp ~margin_writes tn idcs value
-    else
-      set ~placements ~clamp ~margin_writes tn idcs
-      @@ Low_level.apply_op (Ops.Binop accum) [| current (); value |]
+    set ~placements ~clamp ~margin_writes tn idcs
+      (if not sole_from_neutral then onto (current ())
+       else if Ops.neutral_is_identity prec accum ~operand:op then value
+       else onto (Low_level.neutral_scalar prec accum))
   in
   match !lhs_conds with [] -> stmt | conds -> Low_level.If { cond = and_all conds; body = stmt }
 

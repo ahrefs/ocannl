@@ -481,6 +481,7 @@ let neutral_elem_at prec op : (float, int64) Either.t =
   | Min, Uint32_prec _ -> Second 0xFFFF_FFFFL
   | Min, Int64_prec _ -> Second Int64.max_value
   | Min, Uint64_prec _ -> Second (-1L)
+  | Satur01_gate, prec when is_integer prec -> First 0.
   | _ -> First (neutral_elem op)
 
 let interpret_binop =
@@ -599,6 +600,27 @@ let binop_integer_valuation = function
       Integer_table
 
 let ternop_integer_valuation = function Where | Mul3 -> Follows_operands | FMA -> Integer_table
+
+let neutral_is_identity prec accum ~operand =
+  let valuation =
+    match operand with
+    | Unop op -> unop_integer_valuation op
+    | Binop op -> binop_integer_valuation op
+    | Ternop op -> ternop_integer_valuation op
+  in
+  match accum with
+  | Add | Mul | Relu_gate | Arg2 -> true
+  | (Max | Min) when is_integer prec -> (
+      match (operand, valuation) with
+      | Unop Identity, _ | _, (Truth | Projection) -> true
+      | _, Real_valued -> false
+      | _, (Follows_operands | Integer_only | Integer_table) -> not (promoted_to_int prec))
+  | Max | Min -> true
+  | Satur01_gate -> not (is_integer prec)
+  | Or | And -> equal_integer_valuation Truth valuation
+  | Sub | Div | ToPowOf | Arg1 | Mod | Cmplt | Cmple | Cmpeq | Cmpne | Threefry4x32_crypto
+  | Threefry4x32_light | Uint4x32_to_prec_uniform_lane ->
+      false
 
 let is_binop_nice_infix = function
   | Arg1 | Arg2 | Relu_gate | Satur01_gate | Max | Min -> false
