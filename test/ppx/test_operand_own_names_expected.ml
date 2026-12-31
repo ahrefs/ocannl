@@ -762,7 +762,7 @@ let assign_under_ntdsl =
   let open! NTDSL.O in
     fun ~pow:( **. ) dst a ->
       let __comment_block =
-        let open NTDSL.O in
+        let open! NTDSL.O in
           let __cd_rhs1 = NTDSL.O.( **. ) a 2.0 in
           Ir.Assignments.sequence
             (let __cd_fwd1 =
@@ -841,6 +841,276 @@ let stack_under_ntdsl =
     fun a ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
         (fun () -> __ocannl_body a)
+let power_under_ntdsl =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_under_ntdsl"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x (let open! NTDSL.O in NTDSL.O.( **. ) ?label:None x 2.0) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_under_ntdsl" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_or_relu_under_ntdsl =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["power_or_relu_under_ntdsl"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let open! NTDSL.O in
+           if true
+           then NTDSL.O.( **. ) ?label:None x (Stdlib.Float.of_int 2)
+           else relu ?label:None x) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_or_relu_under_ntdsl"
+        ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_or_relu =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_or_relu"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (if true
+         then TDSL.O.( **. ) ?label:None x (Stdlib.Float.of_int 2)
+         else relu ?label:None x) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_or_relu" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_under_tdsl =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_under_tdsl"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let open NTDSL.O in
+           let open! TDSL.O in TDSL.O.( **. ) ?label:None x 2.0) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_under_tdsl" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_initializer_under_ntdsl =
+  let open! TDSL.O in
+    fun a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let open! Ocannl.Nn_blocks.DSL_modules.NTDSL.O in
+                             NTDSL.pointpow 2.0 a)) "w") () in
+      w
+module type Exponent  = sig val p : float end
+let power_dsl_rebound =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_dsl_rebound"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl = NTDSL in
+           let open! NTDSL.O in
+             let module NTDSL = TDSL in
+               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                 (fun () -> ignore NTDSL.O.relu);
+               Ocannl_opened_dsl.O.( **. ) ?label:None x 2.0) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_dsl_rebound" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_alias_rebound =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_alias_rebound"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl_ = NTDSL in
+           let open! NTDSL.O in
+             let module Ocannl_opened_dsl = TDSL in
+               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                 (fun () -> ignore Ocannl_opened_dsl.O.relu);
+               Ocannl_opened_dsl_.O.( **. ) ?label:None x 2.0) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_alias_rebound" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+module Path_with_inner_dsl =
+  struct
+    module Ocannl_opened_dsl =
+      struct module NTDSL = struct include NTDSL
+                                   module NTDSL = TDSL end end
+    let power =
+      let open! TDSL.O in
+        let __ocannl_body x =
+          ( *.
+            ) ?node_label:(Some
+                             (Ir.Tnode.Label.concat
+                                [Ir.Tnode.Label.of_list ["power"];
+                                (x.Tensor.value).Ir.Tnode.label]))
+            x
+            (let module Ocannl_opened_dsl_ = Ocannl_opened_dsl.NTDSL in
+               let open! Ocannl_opened_dsl.NTDSL.O in
+                 let module E = struct let p = 2.0 end in
+                   (+) ?label:None x
+                     (Ocannl_opened_dsl_.O.( **. ) ?label:None x E.p)) in
+        let __ocannl_scheme =
+          Tensor.Scheme.For_ppx.deferred ~name:"power" ~arity:1
+            (function | x::[] -> __ocannl_body x | _ -> assert false) in
+        fun x ->
+          Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+            (fun () -> __ocannl_body x)
+  end
+module Path_without_inner_dsl =
+  struct
+    module Ocannl_opened_dsl = struct module NTDSL = NTDSL end
+    let power =
+      let open! TDSL.O in
+        let __ocannl_body x =
+          ( *.
+            ) ?node_label:(Some
+                             (Ir.Tnode.Label.concat
+                                [Ir.Tnode.Label.of_list ["power"];
+                                (x.Tensor.value).Ir.Tnode.label]))
+            x
+            (let module Ocannl_opened_dsl_ = Ocannl_opened_dsl.NTDSL in
+               let open! Ocannl_opened_dsl.NTDSL.O in
+                 let module E = struct let p = 2.0 end in
+                   (+) ?label:None x
+                     (Ocannl_opened_dsl_.O.( **. ) ?label:None x E.p)) in
+        let __ocannl_scheme =
+          Tensor.Scheme.For_ppx.deferred ~name:"power" ~arity:1
+            (function | x::[] -> __ocannl_body x | _ -> assert false) in
+        fun x ->
+          Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+            (fun () -> __ocannl_body x)
+  end
+module Has_alias_name = struct module Ocannl_opened_dsl = TDSL end
+let power_alias_in_signature =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["power_alias_in_signature"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl_ = NTDSL in
+           let open! NTDSL.O in
+             if true
+             then
+               let open! (Has_alias_name :
+                           sig module Ocannl_opened_dsl : module type of TDSL
+                           end) in
+                 Ocannl_opened_dsl_.O.( **. ) ?label:None x 2.0
+             else Ocannl_opened_dsl_.O.( **. ) ?label:None x 2.0) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_alias_in_signature"
+        ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_dsl_replaced =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_dsl_replaced"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl = NTDSL in
+           let open! NTDSL.O in
+             let module NTDSL = struct let p = 2.0 end in
+               Ocannl_opened_dsl.O.( **. ) ?label:None (relu ?label:None x)
+                 NTDSL.p) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_dsl_replaced" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_dsl_unpacked =
+  let open! TDSL.O in
+    fun ~exponent x ->
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["power_dsl_unpacked"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl = NTDSL in
+           let open! NTDSL.O in
+             match exponent with
+             | ((module NTDSL)  : (module Exponent)) ->
+                 Ocannl_opened_dsl.O.( **. ) ?label:None x NTDSL.p)
+let einsum_dsl_rebound =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["einsum_dsl_rebound"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl = NTDSL in
+           let open! NTDSL.O in
+             let open! struct module NTDSL = TDSL end in
+               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                 (fun () -> ignore NTDSL.O.relu);
+               Ocannl_opened_dsl.O.einsum1 ?label:None "i => i" x) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"einsum_dsl_rebound" ~arity:1
+        (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
+let power_initializer_nested_open =
+  let open! TDSL.O in
+    fun a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let module Ocannl_opened_dsl = NTDSL in
+                             let open! NTDSL.O in
+                               let open! Own_power in NTDSL.pointpow 2.0 a))
+           "w") () in
+      w
+let cd_power = let open! NTDSL.O in fun a -> NTDSL.O.( **. ) a 2.0
+let cd_power_under_tdsl =
+  let open! NTDSL.O in fun a -> let open! TDSL.O in TDSL.O.( **. ) a 2.0
+let cd_integer_power_under_tdsl =
+  let open! NTDSL.O in
+    fun a -> let open! TDSL.O in TDSL.O.( **. ) a (Stdlib.Float.of_int 2)
 module DSL_modules =
   struct
     module Ir = Ir
@@ -862,7 +1132,7 @@ module DSL_modules =
                         (fun () -> my_op a (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:223"
+                ~name:"%op function at ./test_operand_own_names.ml:334"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -881,7 +1151,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:227"
+                ~name:"%op function at ./test_operand_own_names.ml:338"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -908,7 +1178,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg y) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:233"
+                ~name:"%op function at ./test_operand_own_names.ml:344"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -927,7 +1197,7 @@ module DSL_modules =
                         (fun () -> !. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:238"
+                ~name:"%op function at ./test_operand_own_names.ml:349"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -950,7 +1220,7 @@ module DSL_modules =
                         (fun () -> a |> double))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:242"
+                ~name:"%op function at ./test_operand_own_names.ml:353"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -969,7 +1239,7 @@ module DSL_modules =
                         (fun () -> a ++ "i => i"))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:247"
+                ~name:"%op function at ./test_operand_own_names.ml:358"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -985,7 +1255,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg (TDSL.O.einsum1 ?label:None "i => i" a)) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:251"
+                ~name:"%op function at ./test_operand_own_names.ml:362"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1004,7 +1274,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:256"
+                ~name:"%op function at ./test_operand_own_names.ml:367"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1246,7 +1516,11 @@ let () =
       (beside_parameter ~einsum1:relu_einsum1 source), negated);
     ("++ beside an einsum1 from an open", (beside_open source), negated);
     ("++ in an initializer, beside a parameter einsum1",
-      (beside_before_unit ~einsum1:relu_einsum1 source ()), negated)] in
+      (beside_before_unit ~einsum1:relu_einsum1 source ()), negated);
+    ("**. under an open, in an initializer",
+      (power_initializer_under_ntdsl source ()), [|4.;16.;64.;256.|]);
+    ("**. under two opens, in an initializer",
+      (power_initializer_nested_open source ()), [|4.;16.;64.;256.|])] in
   let tdsl =
     let open DSL_modules.TDSL.O in
       [("a power of another name", (ext_other_power source), neg_relu);
@@ -1292,27 +1566,80 @@ let () =
    Verdict.Claims.p
      "the innermost open chooses: TDSL.O.(a ++ spec) takes one"
      (differentiable (under_tdsl leaf));
-   (let assigns ctx what assign expected =
-      let dst = NTDSL.term ~label:["dst"] () in
+   Verdict.Claims.p "%cd: a **. 2.0 takes no gradient"
+     (not (differentiable (cd_power leaf)));
+   Verdict.Claims.p "%cd: TDSL.O.(a **. 2.0) takes one"
+     (differentiable (cd_power_under_tdsl leaf));
+   Verdict.Claims.p "%cd: TDSL.O.(a **. 2) takes one"
+     (differentiable (cd_integer_power_under_tdsl leaf));
+   (let slope_is what f expected =
+      let x =
+        Tensor.term_init [|3.;(-2.)|] ~output_dims:[2]
+          ~grad_spec:Require_grad () in
+      let grad = (Option.get x.Tensor.diff).grad in
       let (ctx, routine) =
-        Train.to_routine
-          ~requests:[((dst.Tensor.value), Materialize);
-                    ((dst.Tensor.value), Observe)] ctx Ir.Indexing.Empty
-          (assign dst source) in
+        Train.to_routine ~requests:[(grad, Observe)] (Context.cpu ())
+          Ir.Indexing.Empty
+          (Train.grad_update (TDSL.O.einsum1 "i => 0" (f x))) in
       Train.run ctx routine;
-      Verdict.Claims.pf "%%cd: %s" what
-        (Array.for_all2 Float.equal (Context.get_values ctx dst.Tensor.value)
-           expected);
-      ctx in
-    let ctx =
-      assigns ctx "++ beside a parameter einsum1 copies the source"
-        (assign_beside ~einsum1:relu_einsum1) [|2.;(-4.);8.;(-16.)|] in
-    let ctx =
-      assigns ctx "a power of another name is called"
-        (assign_other_name ~power:pow) relu in
-    let ctx =
-      assigns ctx "an operator in an operand is called"
-        (assign_operand ~times:pow) neg_relu in
-    ignore
-      (assigns ctx "under NTDSL.O, **. is the DSL's"
-         (assign_under_ntdsl ~pow) [|4.;16.;64.;256.|])))
+      Verdict.Claims.pf "the gradient of %s" what
+        (Array.for_all2 Float.equal (Context.get_values ctx grad) expected) in
+    let whole = [|27.;12.|]
+    and cut = [|9.;4.|] in
+    slope_is "x *. NTDSL.O.(x **. 2.0) has nothing from the power"
+      power_under_ntdsl cut;
+    slope_is
+      "the power beside a relu under NTDSL.O has nothing from the power"
+      power_or_relu_under_ntdsl cut;
+    slope_is "the same expression without NTDSL.O has the power's"
+      power_or_relu whole;
+    slope_is "the power under NTDSL.O.(TDSL.O.(...)) has the power's"
+      power_under_tdsl whole;
+    slope_is
+      "the power where NTDSL is rebound to TDSL under NTDSL.O has nothing from the power"
+      power_dsl_rebound cut;
+    slope_is
+      "the power where the body has a module of the alias's name has nothing from the power"
+      power_alias_rebound cut;
+    slope_is
+      "the sum under an open whose path has the alias's name has nothing from the sum"
+      Path_with_inner_dsl.power [|12.;2.|];
+    slope_is
+      "the sum under an open whose path has it, with no inner DSL, has nothing from the sum"
+      Path_without_inner_dsl.power [|12.;2.|];
+    slope_is
+      "the power under a signature that declares the alias's name has nothing from the power"
+      power_alias_in_signature cut;
+    slope_is
+      "the power where a module without O replaces NTDSL has nothing from the power"
+      power_dsl_replaced [|9.;0.|];
+    slope_is
+      "the power where NTDSL is unpacked under NTDSL.O has nothing from the power"
+      (power_dsl_unpacked ~exponent:(module struct let p = 2.0 end)) cut;
+    slope_is
+      "the einsum where an open rebinds NTDSL has nothing from the einsum"
+      einsum_dsl_rebound [|3.;(-2.)|];
+    (let assigns ctx what assign expected =
+       let dst = NTDSL.term ~label:["dst"] () in
+       let (ctx, routine) =
+         Train.to_routine
+           ~requests:[((dst.Tensor.value), Materialize);
+                     ((dst.Tensor.value), Observe)] ctx Ir.Indexing.Empty
+           (assign dst source) in
+       Train.run ctx routine;
+       Verdict.Claims.pf "%%cd: %s" what
+         (Array.for_all2 Float.equal
+            (Context.get_values ctx dst.Tensor.value) expected);
+       ctx in
+     let ctx =
+       assigns ctx "++ beside a parameter einsum1 copies the source"
+         (assign_beside ~einsum1:relu_einsum1) [|2.;(-4.);8.;(-16.)|] in
+     let ctx =
+       assigns ctx "a power of another name is called"
+         (assign_other_name ~power:pow) relu in
+     let ctx =
+       assigns ctx "an operator in an operand is called"
+         (assign_operand ~times:pow) neg_relu in
+     ignore
+       (assigns ctx "under NTDSL.O, **. is the DSL's"
+          (assign_under_ntdsl ~pow) [|4.;16.;64.;256.|]))))

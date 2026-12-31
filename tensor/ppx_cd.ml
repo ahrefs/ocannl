@@ -1901,11 +1901,17 @@ let translate ?ident_label (expr : expression) : result =
         {
           res1 with
           typ = Tensor;
-          expr = [%expr NTDSL.O.( **. ) [%e res1.expr] (Stdlib.Float.of_int [%e i])];
+          expr =
+            [%expr
+              [%e power_head ~loc ~dsl_name:"NTDSL"] [%e res1.expr] (Stdlib.Float.of_int [%e i])];
         }
     | [%expr [%e? expr1] **. [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
-        { res1 with typ = Tensor; expr = [%expr NTDSL.O.( **. ) [%e res1.expr] [%e expr2]] }
+        {
+          res1 with
+          typ = Tensor;
+          expr = [%expr [%e power_head ~loc ~dsl_name:"NTDSL"] [%e res1.expr] [%e expr2]];
+        }
     | _ when Option.is_some (recognize_einsum expr) -> (
         let form = Option.value_exn (recognize_einsum expr) in
         let capture_vbs, capture_dims = einsum_captures ~loc form in
@@ -2325,10 +2331,7 @@ let translate ?ident_label (expr : expression) : result =
           else own
         in
         let res1 = transl ~bad_pun_hints ~own ~proj_in_scope expr1 in
-        let wrap inner =
-          let decl, inner = retarget_opened_dsl decl inner in
-          { expr with pexp_desc = Pexp_open (decl, inner) }
-        in
+        let wrap = retarget_opened_dsl expr decl in
         { res1 with typ = wrap_expr_type ~wrap res1.typ; expr = wrap res1.expr }
     | { pexp_desc = Pexp_letmodule (name, module_expr, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
