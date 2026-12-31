@@ -92,12 +92,14 @@ let () =
     (String.is_substring detail ~substring:"Metal's own retries");
   p "the detail does not claim an OCANNL codegen bug"
     (not (String.is_substring detail ~substring:Ir.C_syntax.codegen_bug_claim_prefix));
-  List.iter [ SO.Backend_compile; SO.Backend_link ] ~f:(fun phase ->
+  List.iter
+    [ (SO.Backend_compile, SO.compile_decline); (SO.Backend_link, SO.link_decline) ]
+    ~f:(fun (phase, decline) ->
       let phase_name = Sexp.to_string (SO.sexp_of_phase phase) in
       p
         (Printf.sprintf "the crash is containable at %s" phase_name)
         (not (SO.uncontainable phase cause));
-      let typed = protect phase (fun () -> raise (SO.Cause_at (phase, cause))) in
+      let typed = protect phase (fun () -> raise (decline cause)) in
       Stdio.printf "typed at %s: %s\n" phase_name (describe typed);
       p
         (Printf.sprintf "typed at %s, the crash is a decline that wrote nothing" phase_name)

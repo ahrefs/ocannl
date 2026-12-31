@@ -7658,7 +7658,7 @@ let apply_classified ?(static_indices = []) (sched : schedule) (opt : Low_level.
 
 let or_raise_transform = function
   | Ok value -> value
-  | Error cause -> raise (Schedule_outcome.Cause_at (Schedule_outcome.Transform, cause))
+  | Error cause -> raise (Schedule_outcome.transform_decline cause)
 
 let apply ?static_indices sched opt =
   match apply_classified ?static_indices sched opt with

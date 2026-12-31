@@ -366,7 +366,7 @@ let model_prefilter_params (inputs : seed_menu_inputs) ~seg_opt ~family params =
                   execution_effect = Outcome.No_device_writes;
                 };
               None
-          | Error cause -> raise (Outcome.Cause_at (Outcome.Transform, cause))
+          | Error cause -> raise (Outcome.transform_decline cause)
           | Ok sched ->
               Some
                 ( p,

@@ -1460,19 +1460,17 @@ module Impl = struct
                 "the generated .metal file (rerun with \
                  --ocannl_output_debug_files_in_build_directory=true to write it)"
           in
-          Schedule_outcome.Cause_at
-            ( Schedule_outcome.Backend_compile,
-              C_syntax.compiler_rejection ~backend:Device_config.name ~kernel:name
-                ~artifact:source_note
-                ~invocation:("metal options: " ^ options_rendered)
-                ~compiler:"Compiler" msg )
+          Schedule_outcome.compile_decline
+            (C_syntax.compiler_rejection ~backend:Device_config.name ~kernel:name
+               ~artifact:source_note
+               ~invocation:("metal options: " ^ options_rendered)
+               ~compiler:"Compiler" msg)
         else if Metal_failure.compiler_service_crash msg then
           (* The compiler service crashed on this library, past Metal's own retries: a decline of
              these kernels, as at pipeline creation ([pipeline_of], gh-ocannl-1436). *)
-          Schedule_outcome.Cause_at
-            ( Schedule_outcome.Backend_compile,
-              Metal_failure.compiler_service_crash_cause ~backend:Device_config.name
-                ~request:"the library" ~kernel:name msg )
+          Schedule_outcome.compile_decline
+            (Metal_failure.compiler_service_crash_cause ~backend:Device_config.name
+               ~request:"the library" ~kernel:name msg)
         else
           (* No compiler diagnostic, or a header the compiler could not open: nothing establishes
              that the failure is this kernel's rather than the environment's (an unavailable
@@ -1687,9 +1685,8 @@ module Impl = struct
      would end the search. *)
   let reject_link resource ~requested ~limit detail =
     raise
-    @@ Schedule_outcome.Cause_at
-         ( Schedule_outcome.Backend_link,
-           Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail } )
+    @@ Schedule_outcome.link_decline
+         (Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail })
 
   (* The function and compute pipeline state of the kernel [program] holds under [symbol], created
      on its first use and kept with the program, so every later link of the kernel -- this code
@@ -1727,10 +1724,9 @@ module Impl = struct
                          bytes (driver: %{msg})"]
                 | Compiler_service_crash ->
                     raise
-                    @@ Schedule_outcome.Cause_at
-                         ( Schedule_outcome.Backend_link,
-                           Metal_failure.compiler_service_crash_cause ~backend:Device_config.name
-                             ~request:"the pipeline" ~kernel:func_name msg )
+                    @@ Schedule_outcome.link_decline
+                         (Metal_failure.compiler_service_crash_cause ~backend:Device_config.name
+                            ~request:"the pipeline" ~kernel:func_name msg)
                 | Unrecognized -> Stdlib.Printexc.raise_with_backtrace exn backtrace)
             in
             Compile_cost.record_pipeline_created ();

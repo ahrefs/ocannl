@@ -2012,15 +2012,14 @@ files.
   companion nest then reads it) — that is dependence analysis over barrier regions, the obligation
   of whoever mints the pin (`Stage`, `Tensorize`) or the binding (the annotator), as it was for
   every unpinned store before; a pairwise check tried in review refused exactly those pipelines. A
-  `Grid` axis is not a thread of workgroup-shared storage (one block, one copy). The renderer asks
-  it twice, through `refuse_unseparated_thread_write`: `C_syntax.compile_proc` with the kernel's
+  `Grid` axis is not a thread of workgroup-shared storage (one block, one copy). `Schedule.check_resolved`
+  asks it twice: with the kernel's
   thread axes — every axis `bound_register` binds plus cc's pool-parallel outermost Grid loops
   (`current_parallel_grid`: chunks are threads too, and `parallel_grid_safe` judged only local
   arrays; a per-loop binding, so a thread axis but not a launch slot) — deferring the
-  `Workgroup_reduce` lanes the shuffle may own (they still COVER their slot), and
-  `try_warp_reduce`'s decline arm with the one lane it is about to bind un-deferred. Both raise the
-  typed `Schedule_outcome.Cause_at (Backend_codegen, Illegal_schedule {check =
-  "hardware_binding_race"})`, one candidate's decline under the autotuner and `Invalid_argument`
+  `Workgroup_reduce` lanes the shuffle may own (they still COVER their slot), and with each lane
+  `decide_warp_reduce` leaves to ordinary binding un-deferred. Both find a `Hardware_binding_race`,
+  counted as an `Illegal_schedule` under `"hardware_binding_race"`: one candidate's decline under the autotuner and `Invalid_argument`
   at the `Context.compile` boundary. `validate_parallel` stays structural (its one backend input
   is the shuffle width that decides which barriers and shuffles the renderer inserts, gh-ocannl-1238/1334); the check lives at the binding because a `Workgroup` loop on cc iterates,
   so the reduction-axis-to-`Workgroup` form `reduction_forms` runs cpu-only is legal there and

@@ -152,7 +152,10 @@ let render_lines ?(opt = opt) ?(vector_bytes = 0) ?(entry = `Routine) ~width ~sy
       let doc =
         match entry with
         | `Routine ->
-            let _, doc, _ = Pool.compile_proc ~name:"pool_bounds" [] proc in
+            let _, doc, _ =
+              Pool.compile_proc
+                (Ir.Schedule.or_decline_kernel (Pool.check_kernel ~name:"pool_bounds" [] proc))
+            in
             doc
         | `Body -> Pool.compile_main (Pool.create_render_ctx ~name:"pool_bounds" proc) llc
       in
@@ -360,6 +363,38 @@ let () =
   p "body only: the largest accepted serial loop ends"
     (one_scalar_loop ~width:Narrow ~first:0 ~last:(widest - 1) (Ir.Indexing.symbol_ident i)
        (render_lines ~entry:`Body ~width:Narrow ~syntax:`None ~chunks:2 llc))
+
+(* [Schedule.Validated.check], which renders nothing, finds the same loops illegal by the same
+   limits. *)
+let () =
+  let widest = snd (index_range Narrow) and lowest = fst (index_range Narrow) in
+  let verdict (width, (i, llc)) =
+    with_width width (fun () ->
+        match Ir.Schedule.Validated.check ~facts:(cc_legality_facts ()) { opt with LL.llc } with
+        | Ok (_ : Ir.Schedule.Validated.t) -> `Legal
+        | Error (Ir.Schedule.Loop_index_extent { index; limit; _ })
+          when Ir.Indexing.equal_symbol index i ->
+            `Refused limit
+        | Error _ -> `Other)
+  in
+  let refused_by limit case =
+    match verdict case with
+    | `Refused found -> Ir.Schedule.equal_loop_extent_limit found limit
+    | `Legal | `Other -> false
+  in
+  p_all "without a renderer: a loop past the 32-bit index type is refused by its width"
+    ~f:(refused_by Ir.Schedule.Index_width_exceeded)
+    [
+      (Narrow, counted Serial widest);
+      (Narrow, padded_past_int32 LL.Grid);
+      (Narrow, counted ~from_:lowest Backward (lowest + 2));
+    ];
+  p_all "without a renderer: an extent past the compiler's integers is refused by its count"
+    ~f:(refused_by Ir.Schedule.Trip_count_overflow)
+    [ (Wide, counted Serial Int.max_value); (Wide, grid Int.max_value) ];
+  p_all "without a renderer: the largest accepted loops are legal"
+    ~f:(fun case -> match verdict case with `Legal -> true | `Refused _ | `Other -> false)
+    [ (Narrow, counted Serial (widest - 1)); (Wide, counted Serial (Int.max_value - 1)) ]
 
 (* A vectorized main loop tests [index + step <= extent], so its last test reaches past the extent
    by up to a step. Where that leaves the index type the loop renders serially. *)

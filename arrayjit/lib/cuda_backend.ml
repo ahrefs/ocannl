@@ -1185,9 +1185,8 @@ end = struct
 
   let reject_link resource ~requested ~limit detail =
     raise
-    @@ Schedule_outcome.Cause_at
-         ( Schedule_outcome.Backend_link,
-           Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail } )
+    @@ Schedule_outcome.link_decline
+         (Schedule_outcome.Resource_exceeded { resource; requested; limit = Some limit; detail })
 
   (* gh-ocannl-536, gh-ocannl-1530: what the linked kernel can be launched with, asked of the driver
      ([cuFuncGetAttribute]) before the first launch, in the shape of Metal's post-link checks

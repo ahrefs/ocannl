@@ -131,8 +131,17 @@ Placements.open_ is abstract and has no accessible proposals field: true
 sealed routines reach code generation and open ones reach schedule transforms: true
 passing an open placement to C_syntax is a type error: true
 passing an open placement to Lowered_backend.compile is a type error: true
-passing an open placement to validate_parallel_classified is a type error: true
+passing an open placement to Schedule.check_parallel is a type error: true
 passing an open placement to input_and_output_nodes is a type error: true
+judging a kernel then rendering it compiles, and so do matching a violation, matching a typed cause, and raising one at another phase: true
+rendering a sealed routine without its judgment is a type error: true
+rendering the judgment's result without asking it is a type error: true
+rendering another backend's evidence is a type error: true
+raising Cause_at outside Schedule_outcome is rejected as a private construction: true
+rebinding Cause_at under another name is rejected: true
+a renderer's own legality violation is rejected as a private construction: true
+building a render-time decline is refused by the repository's alert: true
+a waiver at one render-time decline does not cover the next one in its file: true
 passing a sealed routine to Schedule.apply is a type error: true
 reading lowered IR Index_vec.t and store debug fields compiles: true
 in-place array write on Low_level.Set.idcs is rejected as a type error: true

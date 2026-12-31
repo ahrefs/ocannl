@@ -260,7 +260,10 @@ module C_syntax (_ : C_syntax_config) : sig
   (** Render a statement under the given rendering context. *)
 
   val create_render_ctx : name:string -> Low_level.sealed_routine -> render_ctx
-  (** A fresh rendering context for routine [name], from its optimized lowering. *)
+  (** A fresh rendering context for routine [name], from its optimized lowering. With
+      {!compile_main}, the seam by which tests render a body without its kernel: nothing compiles
+      from it, and it asks {!Schedule.check_loop_extents} alone, declining through
+      {!Schedule.or_decline_kernel}. *)
 
   val zero_out_seen : render_ctx -> int Hash_set.t
   (** The uids whose [Zero_out] has rendered; exposed for [test_render_context]'s white-box checks.
@@ -287,10 +290,23 @@ module C_syntax (_ : C_syntax_config) : sig
       [budget] or overflow [int] (empty when [heap_local_arrays] is false). Default [bytes] is
       {!Tnode.size_in_bytes_peek}. Exposed for white-box unit checks. *)
 
-  val compile_proc :
+  type legal_kernel
+  (** Evidence that a finished kernel is legal on this backend (ahrefs/ocannl#2665), carrying the
+      prepared kernel that was judged. Nothing after it declines the kernel's schedule. Render it at
+      once: the judgment read the settings, such as routine logging, that rendering reads again. *)
+
+  val check_kernel :
     name:String.t ->
     Indexing.static_symbol List.t ->
     Low_level.sealed_routine ->
+    (legal_kernel, Schedule.legality_violation) Result.t
+  (** Prepares a kernel for this backend and judges it: {!Schedule.check_entry} on the kernel as
+      scheduled, then {!Schedule.check_loop_extents} and {!Schedule.check_resolved} on the kernel as
+      it renders, with the [Grid] loops [cc] gives its thread pool. Writes to no census. Malformed
+      code is a bug rather than a refusal: it raises. *)
+
+  val compile_proc :
+    legal_kernel ->
     (string * Backend_intf.kparam_source) list * PPrint.document * Low_level.launch_dims
   (** Render a kernel definition: its parameters with their sources, the code, its launch geometry.
   *)

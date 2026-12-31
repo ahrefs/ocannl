@@ -94,6 +94,13 @@ type failure = Classified of classified_cause | Fatal of fatal
 type 'a outcome = ('a, failure) Result.t
 
 exception Cause_at of phase * cause
+
+let transform_decline cause = Cause_at (Transform, cause)
+let limits_decline cause = Cause_at (Hardware_limits, cause)
+let compile_decline cause = Cause_at (Backend_compile, cause)
+let link_decline cause = Cause_at (Backend_link, cause)
+let codegen_decline cause = Cause_at (Backend_codegen, cause)
+
 exception Raised_at of phase * exn * Stdlib.Printexc.raw_backtrace
 exception Link_floor_violation of string
 

@@ -67,9 +67,8 @@ let attribution_keeps severity =
       routine routine
   in
   let exn =
-    Outcome.Cause_at
-      ( Outcome.Backend_compile,
-        Outcome.Backend_rejected { backend = "cc"; stage = "test"; severity; detail } )
+    Outcome.compile_decline
+      (Outcome.Backend_rejected { backend = "cc"; stage = "test"; severity; detail })
   in
   match
     Ir.C_syntax.attribute_routine_name_failure

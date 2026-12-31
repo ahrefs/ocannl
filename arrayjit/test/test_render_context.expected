@@ -44,3 +44,12 @@ nesting another single-census bracket inside with_volatility_census preserves re
 with_compile_census restores collection switches and flags when an outermost body raises: true
 with_compile_census restores exposed census list cells when an outermost body raises: true
 an enclosing with_compile_census preserves outer state and inner entries when a nested body raises: true
+a kernel with a loop its index cannot count is refused by the judgment: true
+a kernel judged before a census bracket is counted in the bracket each time it renders: true
+a judged kernel that is refused or never rendered enters no Grid census: true
+nor does judging one say that the pool was available: true
+one judgment renders twice to the same text and launch geometry: true
+writing the launch arrays of one rendering leaves those of another alone: true
+the pool's chunks storing one cell are refused as a race: true
+a kernel refused after its pool loops are chosen enters no Grid census: true
+nor does that refusal say that the pool was available: true

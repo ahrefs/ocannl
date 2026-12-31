@@ -1453,8 +1453,8 @@ files.
 - A schedule can pass `Schedule.apply`'s validation and still be one the RENDERER cannot express:
   the pipelined-tile checks in `c_syntax.ml` (a read reached outside its rotor loop; a rotor loop no
   longer `Serial`) are positional facts about the final IR, which schedule application does not
-  re-derive. Such a check must raise `Schedule_outcome.Cause_at (Backend_codegen, Unsupported …)`,
-  not `invalid_arg` — an untyped exception at a compile-side phase is `Fatal` under
+  re-derive. Such a check belongs to the finished-kernel judgment ("Render-time typed declines"),
+  not to an `invalid_arg` — an untyped exception at a compile-side phase is `Fatal` under
   `strict_failure_classification`, so one composed candidate ends the whole search (seen on Metal
   searches over `tile_acr_ma`). `raise_cause` re-renders the same `Invalid_argument` at the public
   `Context.compile` boundary, so typing one costs nothing for hand-written schedules. To probe a
@@ -1490,11 +1490,11 @@ files.
   `Schedule.pipeline_violation` (gh-ocannl-1231): `op_legality` refuses any op leaving one — a
   `Split` or materializing `Unroll` of the rotor (its binder vanishes, so the reads fall outside),
   an in-place `Unroll` or retype of it — so the beam menu, seeding's `schedule_legality` and the
-  renderer agree, and the renderer's declines are the backstop. The renderer builds those declines
+  finished-kernel judgment agree, and the judgment's declines are the backstop. It builds them
   from the same type (`Schedule.pipeline_violation_cause`), so each fact has one wording and one
   decline feature. A new op whose output can move a tile read or rewrite a loop needs nothing
-  extra; a new pipelined-rendering precondition is a new constructor, raised by the renderer
-  through that function, plus a fixture producing it: `pipelined_move_legality` derives the
+  extra; a new pipelined-rendering precondition is a new constructor, found by
+  `pipeline_violation`, plus a fixture producing it: `pipelined_move_legality` derives the
   oracle's reasons from the type (ppx_variants_conv) and fails until the fixtures exercise every
   one, and on GPU backends it relates each renderer decline to the oracle's violations of the
   very IR it was compiled from, in both directions.
@@ -1763,91 +1763,45 @@ files.
   window in most runs, so a quiet-host gate alone skipped `autotune_measured_refusal`'s dedup claim
   on every sweep box (2026-11-22).
 ## Render-time typed declines
-- This section is the inventory of every render-time typed decline (gh-ocannl-1351): a
-  `Schedule_outcome.Cause_at` constructed at phase `Backend_codegen`, one candidate's decline
-  raised while its code is generated, before any backend compiler runs. Each entry opens with the
-  decline's key in backticks — the literal the cause's record names it by (an `Illegal_schedule`'s
-  `check`, an `Unsupported`'s `feature`), or the oracle constructor it is built from — and is classified against
-  `Schedule.op_legality`. "paired (`Schedule.X`)" means the renderer builds the decline from the
-  oracle's own reason `X` through a `Schedule.*_cause` function, so the oracle refuses the moves
-  that produce it and the renderer is the backstop. "render-only, because" says why no op verdict
-  can state the fact. `render_decline_inventory` (in `@scans`) parses every `arrayjit/lib` source
-  and this section, and fails on a decline no entry classifies, an entry no site raises, a "paired"
-  entry over a literal site or a "render-only" one over an oracle-built site, a paired constructor
-  that `op_legality` can no longer reach (the scan follows lexical bindings transitively in
-  `schedule_legality.ml` with `schedule_transforms.ml` as its prefix), a cause it cannot read,
-  a `Cause_at` anywhere whose phase is not a spelled-out constructor, a module
-  bound under the oracle's name `Schedule` (which would make a `Schedule.*_cause` call name
-  something else), an exception rebinding `Cause_at` under another name, and a `C_syntax` `Cause_at`
-  at any other phase. So a new typed decline lands with its entry here, and a new render-time
-  precondition the oracle can state lands as an oracle constructor raised through its `*_cause`
-  function, the gh-ocannl-1231 pattern above.
-- `Read_outside_rotor` (`C_syntax.compile_proc` via `Schedule.check_entry` / `Schedule.check_resolved`):
-  paired (`Schedule.Read_outside_rotor`). A read of a pipelined tile with no rotor value in scope;
-  `pipelined_move_legality` relates the renderer's decline to the oracle's violation on the IR it
-  compiled, including on `cc`'s serialized workgroup-staging path. Downstream `pp_pipelined_rotation`
-  is an `invalid_arg` internal-invariant backstop.
-- `Rotor_not_serial` (`C_syntax.compile_proc` via `Schedule.check_entry`): paired
-  (`Schedule.Rotor_not_serial`). The rotor loop retyped, or unrolled in place, so the rotation would
-  freeze at copy 0. Downstream `check_rotors` is an `invalid_arg` internal-invariant backstop.
-- `Privatize_tile_split` (`C_syntax.compile_proc` via `Schedule.check_entry`): paired
-  (`Schedule.Privatize_tile_split`). A hardware-typed loop inside the per-thread lifetime of a
-  `Privatize` tile recorded on `Low_level.optimized.privatized_tiles`, refused per move by
-  `op_legality` and `apply_classified` and at finished-kernel entry validation.
-- `dynamic_access_of_swizzled_or_pipelined_tile` (`C_syntax.compile_proc` via `Schedule.check_entry`):
-  render-only, because `Get_dynamic` / `Set_dynamic` offsets are not swizzle-remapped or rotated
-  against a pipelined buffer, checked over the finished scheduled IR before emission (`pp_set_dynamic`
-  and `pp_get_dynamic` stay `invalid_arg` internal-invariant backstops).
-- `hardware_binding_race` (`C_syntax.compile_proc` via `Schedule.check_resolved`): render-only,
-  because full-kernel thread identity depends on the backend's binding facts (`Schedule.resolve_bindings`)
-  and, on `cc`, on which outermost `Grid` loops `collect_parallel_grid` dispatches on the host pool,
-  plus which `Workgroup_reduce` lanes fall through from `Schedule.decide_warp_reduce` to ordinary
-  hardware binding. Per-move store separation for newly bound `Grid`/`Workgroup` axes is already
-  refused by `op_legality ?facts` (leaving sibling-nest coverage to finished-kernel validation).
-  Without a device or rendering, `Schedule.Validated.check` answers the finished-kernel judgment
-  directly (retiring `Compile_driver.binding_race`; `Ll_test.cuda_like_binding_race` wraps it).
-- `warp_shuffle_nested_accumulation` (`C_syntax.compile_proc` via `Schedule.check_resolved` and
-  `Schedule.decide_warp_reduce`): render-only, because this dialect binds a `Workgroup_reduce` lane
-  to a hardware register and cannot shuffle the recognized unguarded accumulation below this level
-  as a single statement (gh-ocannl-754). Without a shuffle, the bound lanes would update the same
-  cell. On a serial dialect the same nest can localize its accumulator and execute.
-  `hardware_warp_shuffle` checks the typed refusal through both `Schedule.Validated.check` and
-  CUDA rendering on any host (gh-ocannl-1879).
-- `warp_shuffle_launch_geometry` (`C_syntax.compile_proc` via `Schedule.check_resolved` and
-  `Schedule.decide_warp_reduce`): render-only, because slot 0 placement, full workgroup `.x`
-  coverage against sibling extents, sole workgroup axis past one warp, dead-level extent, and
-  enclosing control uniformity depend on the finished kernel's launch geometry and can be repaired
-  by a later move in a chain (`try_warp_reduce` keeps `invalid_arg` as an internal-invariant
-  backstop).
-- `warp_shuffle_unsupported` (`C_syntax.compile_proc` via `Schedule.check_resolved` and
-  `Schedule.decide_warp_reduce`): render-only, because warp-multiple extent, power-of-two warp count
-  within warp size, accumulator residency width, RNG-widened storage pin, workgroup staging support,
-  and routine-logging state are adjudicated once over the finished kernel (`apply_split` can change
-  a `Workgroup_reduce` loop's extent mid-chain, and `debug_log_from_routines` is a process setting;
-  `try_warp_reduce` keeps `invalid_arg` as an internal-invariant backstop).
-- `loop_index_extent` (`C_syntax.render_ctx_of`, in `refuse_uncountable_loops`): render-only, because
-  the width of a loop index is the `large_models` setting, and every rendering of every loop of the
-  finished kernel shares it (gh-ocannl-3157, gh-ocannl-3204). One value past each end of a loop must
-  fit the index type, since a loop whose last index is the type's largest value never ends; and the
-  number of iterations must fit OCaml's `int`. `Pad` can round a loop past the node it indexes.
-  Inside that limit, a vectorized loop whose step would leave the index type renders serially. The
-  register-tiled `Tile_mma`'s own band loops, which step by the tile's rows and columns, are not
-  checked. `cc_pool_chunk_bounds` pins the last accepted and the first refused extent of each
-  rendering.
-- `Low_level.validate_parallel` (`Low_level.validate_parallel_classified` and
-  `C_syntax.compile_proc` via `Schedule.check_entry`): render-only, because it is a fact about the
-  finished schedule, not about one op. Its coverage rule (a materialized write sits under bound
-  loops of every active slot) and its barrier rules (equal workgroup extents, no barrier under a
-  guard or non-uniform control) are kernel-global, and a legal chain passes through states that
-  break them: retyping one nest of a two-nest kernel leaves the other nest's materialized writes
-  uncovered until the next op retypes it. The search asks it of finished schedules wherever it ranks
-  without compiling (`Autotune.validate_segments_for_model`: model ranking, seeded replay); Stage A
-  validation is the compilation gate before a line is emitted.
-- Outside the inventory: the renderer's silent fallbacks (`declinef`, logged under
-  `schedule_log_declines`), where the candidate still renders, of which the fragment scope's
-  lane-0 fallback has its oracle counterpart (`Schedule.fragment_scope_violations`,
-  gh-ocannl-1342, above); and `C_syntax`'s untyped `invalid_arg`s, which are not declines but
-  fatal under `strict_failure_classification`.
+- The renderer declines nothing (ahrefs/ocannl#2665). `C_syntax.compile_proc` takes a
+  `legal_kernel`, the evidence that a finished kernel is legal on that backend, which carries the
+  prepared kernel it was found legal of; only `C_syntax.check_kernel` makes one, and it returns a
+  `Schedule.legality_violation` otherwise. The judgment has two stages: `Schedule.check_entry` on
+  the kernel as scheduled, then `Schedule.check_loop_extents` and `Schedule.check_resolved` on the
+  kernel as it renders, with the `Grid` loops `cc`'s pool takes. `Schedule.Validated.check` asks the
+  same without a renderer, with no pool loops: a query, not evidence.
+- `Schedule.legality_violation` is the inventory of reasons, one constructor each, documented there
+  with why the per-move oracle does not state it. `Schedule.op_legality` states three as well
+  (`Rotor_not_serial`, `Read_outside_rotor`, `Privatize_tile_split`; `pipelined_move_legality` and
+  `privatize_recheck` relate the two by execution). The others are facts about the finished kernel:
+  a legal chain of moves passes through states that break them.
+- **A new render-time precondition** is a constructor of `legality_violation` and a check in
+  `schedule.ml` that finds it. The type is private, `Schedule_outcome.Cause_at` is private too, and
+  the one function that builds it at `Backend_codegen` is refused by an alert that
+  `Schedule.or_decline_kernel` alone waives, so a decline written anywhere else does not compile.
+  Before adding one, ask whether a single move can be refused for it: then `op_legality` states it
+  too, and the beam menu prunes the move instead of meeting the decline at the render.
+- `check_kernel` writes to no census and counts nothing: a refused kernel leaves no `Grid` loop in
+  the pool census, and `compile_proc` records what it renders.
+- What the types leave out: an `invalid_arg` in the renderer still compiles. That is right for
+  malformed code (`Low_level.validate_scope_bodies`) and for the backstops behind the judgment
+  (`check_rotors`, `pp_pipelined_rotation`, `try_warp_reduce`), which are fatal under
+  `strict_failure_classification`, and wrong for a schedule the renderer cannot express: that is a
+  check the judgment is missing. A silent fallback (`declinef`, logged under
+  `schedule_log_declines`) is neither, since the candidate still renders; the fragment scope's
+  lane-0 fallback has its oracle counterpart (`Schedule.fragment_scope_violations`, gh-ocannl-1342).
+- The search asks the parallel rules alone wherever it ranks finished schedules without compiling
+  (`Autotune.validate_segments_for_model`: model ranking, seeded replay), so the other reasons are
+  met at the compile.
+- `loop_index_extent` (gh-ocannl-3157, gh-ocannl-3204): one value past each end of a loop must fit
+  the index type that `large_models` chooses, since a loop whose last index is the type's largest
+  value never ends; and the number of iterations must fit OCaml's `int`. The second is asked of the kernel as
+  scheduled too, ahead of the serialization of workgroup staging, which computes with the counts.
+  Inside the limit, a
+  vectorized loop whose step would leave the index type renders serially. `cc_pool_chunk_bounds`
+  pins the last accepted and the first refused extent of each rendering.
+- `hardware_warp_shuffle` checks the nested-accumulation refusal through both
+  `Schedule.Validated.check` and CUDA rendering on any host (gh-ocannl-1879).
 ## Search evidence and tensorization
 - Rounded virtual matmul operands can seed GPU tensor tiles only in a staged geometry
   (`sk_bk > 0`, gh-ocannl-2080). The capability test uses `operand_prec`, the read's format,

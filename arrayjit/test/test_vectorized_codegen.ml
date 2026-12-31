@@ -65,7 +65,9 @@ let compile_with_pure_config ~name optimized =
     let full_printf_support = true
   end))
   in
-  let _kparams, doc, _launch = Syntax.compile_proc ~name [] optimized in
+  let _kparams, doc, _launch =
+    Syntax.compile_proc (Ir.Schedule.or_decline_kernel (Syntax.check_kernel ~name [] optimized))
+  in
   doc
 
 let () =
@@ -90,7 +92,9 @@ let () =
     let vectorize_pragma = []
   end) in
   let _kparams, doc2, _launch =
-    Fallback_syntax.compile_proc ~name:"vec_fallback_kernel" [] optimized2
+    Fallback_syntax.compile_proc
+      (Ir.Schedule.or_decline_kernel
+         (Fallback_syntax.check_kernel ~name:"vec_fallback_kernel" [] optimized2))
   in
   PPrint.ToChannel.pretty 0.9 100 Stdio.stdout doc2;
   Stdio.printf "\n";
@@ -129,7 +133,9 @@ let () =
       let vector_file = { Ir.Vector_file.bytes = 32; registers = 16 }
       let compiler_contraction_off () = contraction_off
     end) in
-    let _kparams, doc, _launch = Syntax.compile_proc ~name [] optimized in
+    let _kparams, doc, _launch =
+      Syntax.compile_proc (Ir.Schedule.or_decline_kernel (Syntax.check_kernel ~name [] optimized))
+    in
     doc
   in
   let inp = make_on_device 7 "inp" in

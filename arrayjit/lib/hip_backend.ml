@@ -752,7 +752,7 @@ end = struct
                            %{message}"];
                     }
                 in
-                Some (Schedule_outcome.Cause_at (Schedule_outcome.Backend_compile, cause)))
+                Some (Schedule_outcome.compile_decline cause))
         | _ -> None)
     | _ -> None
 
@@ -1572,23 +1572,22 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         in
         if Hip_limits.scratch_allocated_per_work_item requested > limit then
           raise
-          @@ Schedule_outcome.Cause_at
-               ( Schedule_outcome.Backend_link,
-                 Schedule_outcome.Resource_exceeded
-                   {
-                     resource = Schedule_outcome.Thread_scratch;
-                     requested;
-                     limit = Some limit;
-                     detail =
-                       [%string
-                         "HIP: kernel %{name} needs %{requested#Int} bytes of private (scratch) \
-                          memory per work-item, above the %{limit#Int} bytes this device can back \
-                          at full occupancy (%{attrs.max_threads_per_multiprocessor#Int} \
-                          work-items x %{attrs.multiprocessor_count#Int} CUs against a \
-                          %{Hip_limits.scratch_total_cap_bytes#Int}-byte scratch allocation). \
-                          Launching it would abort the queue rather than fail cleanly \
-                          (gh-ocannl-533)"];
-                   } ))
+          @@ Schedule_outcome.link_decline
+               (Schedule_outcome.Resource_exceeded
+                  {
+                    resource = Schedule_outcome.Thread_scratch;
+                    requested;
+                    limit = Some limit;
+                    detail =
+                      [%string
+                        "HIP: kernel %{name} needs %{requested#Int} bytes of private (scratch) \
+                         memory per work-item, above the %{limit#Int} bytes this device can back \
+                         at full occupancy (%{attrs.max_threads_per_multiprocessor#Int} work-items \
+                         x %{attrs.multiprocessor_count#Int} CUs against a \
+                         %{Hip_limits.scratch_total_cap_bytes#Int}-byte scratch allocation). \
+                         Launching it would abort the queue rather than fail cleanly \
+                         (gh-ocannl-533)"];
+                  }))
 
   (* gh-ocannl-1872: the HIP twin of the CUDA launch's back-off (gh-ocannl-1773). A launch, a
      graph's instantiation or a graph launch the runtime refuses with [HIP_ERROR_OUT_OF_MEMORY] was

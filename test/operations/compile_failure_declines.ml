@@ -155,7 +155,7 @@ let () =
                      { phase = Transform; cause; execution_effect = No_device_writes })));
           claimf "%s: the refusal raised is the same failure" label
             (equal_failure returned
-               (compile ~provenance (fun _ -> raise (Outcome.Cause_at (Outcome.Transform, cause)))))));
+               (compile ~provenance (fun _ -> raise (Outcome.transform_decline cause))))));
   (* The entries only return refusals at [Transform], where every cause is containable. *)
   let judge protect = protect ~classify_backend:(fun _ _ -> None) ~provenance:Outcome.Candidate in
   let phase = Outcome.Backend_link in
@@ -168,7 +168,7 @@ let () =
         (Sexp.to_string (Outcome.sexp_of_rejection_key (Outcome.key_of_cause cause)))
         (equal_failure returned
            (judge (Outcome.protect ?strict:None) ~phase ?candidate:(Some "c") (fun () ->
-                raise (Outcome.Cause_at (phase, cause))))
+                raise (Outcome.link_decline cause)))
         && Bool.equal
              (Outcome.uncontainable phase cause)
              (match returned with Error (Fatal _) -> true | _ -> false)))

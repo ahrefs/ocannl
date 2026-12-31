@@ -64,7 +64,10 @@ let compile_to_c ~name llc =
     let full_printf_support = true
   end))
   in
-  let _kparams, doc, _launch = Syntax.compile_proc ~name [] (Ll_builders.sealed optimized) in
+  let _kparams, doc, _launch =
+    Syntax.compile_proc
+      (Ir.Schedule.or_decline_kernel (Syntax.check_kernel ~name [] (Ll_builders.sealed optimized)))
+  in
   doc_to_string doc
 
 let index_prec = Ops.index_prec ()

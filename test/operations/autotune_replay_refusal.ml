@@ -257,8 +257,8 @@ let () =
     [
       ("an untyped exception", Invalid_argument "injected decoder bug");
       ( "a typed cause",
-        Outcome.Cause_at
-          (Outcome.Transform, Outcome.Unsupported { feature = "injected"; detail = "injected" }) );
+        Outcome.transform_decline
+          (Outcome.Unsupported { feature = "injected"; detail = "injected" }) );
     ]
     ~f:(fun (label, injected) ->
       claimf "%s raised inside the decoder escapes it" label
@@ -290,7 +290,7 @@ let () =
   let cause = Outcome.Unsupported { feature = "injected"; detail = "injected" } in
   claim
     "a typed [Transform] cause raised in a replay's decoder is a decline at the compile's boundary"
-    (match replay (Outcome.Cause_at (Outcome.Transform, cause)) with
+    (match replay (Outcome.transform_decline cause) with
     | Error (Outcome.Classified classified) ->
         Outcome.equal_classified_cause classified
           { phase = Outcome.Transform; cause; execution_effect = Outcome.No_device_writes }

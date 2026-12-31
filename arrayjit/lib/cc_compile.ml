@@ -424,17 +424,16 @@ module Compile_steps = struct
     match toolchain_fault () with
     | Some fault ->
         raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_compile,
-               Schedule_outcome.Backend_rejected
-                 {
-                   backend = Cc_toolchain.name;
-                   stage = Schedule_outcome.toolchain_stage;
-                   severity = Schedule_outcome.Configuration;
-                   detail =
-                     toolchain_failure_detail fault ~exit_code:run.exit_code ~command:run.command
-                       ~compiler_output;
-                 } ))
+          (Schedule_outcome.compile_decline
+             (Schedule_outcome.Backend_rejected
+                {
+                  backend = Cc_toolchain.name;
+                  stage = Schedule_outcome.toolchain_stage;
+                  severity = Schedule_outcome.Configuration;
+                  detail =
+                    toolchain_failure_detail fault ~exit_code:run.exit_code ~command:run.command
+                      ~compiler_output;
+                }))
     | None ->
         (* A header the compiler could not open is the toolchain's fault, and fails every kernel
            alike: it propagates untyped rather than as a decline of this kernel
@@ -451,20 +450,17 @@ module Compile_steps = struct
                 %s"
                run.exit_code run.command compiler_output);
         raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_compile,
-               compile_rejection ~exit_code:run.exit_code ~source_note:run.source_note
-                 ~command:run.command ~compiler_output ))
+          (Schedule_outcome.compile_decline
+             (compile_rejection ~exit_code:run.exit_code ~source_note:run.source_note
+                ~command:run.command ~compiler_output))
 
   (* All three post-compile host-boundary failures are typed, uncontainable link rejections. *)
   let reject_link ~library ?(severity = Schedule_outcome.Compiler_bug) stage detail =
     (* Cleanup must not replace the typed rejection: [remove_slot] swallows its own failure. *)
     remove_library library;
     raise
-      (Schedule_outcome.Cause_at
-         ( Schedule_outcome.Backend_link,
-           Schedule_outcome.Backend_rejected
-             { backend = Cc_toolchain.name; stage; severity; detail } ))
+      (Schedule_outcome.link_decline
+         (Schedule_outcome.Backend_rejected { backend = Cc_toolchain.name; stage; severity; detail }))
 
   (* A successful compiler must produce its artifact. A missing library says nothing about the
      candidate's schedule, so keep it fatal under permissive classification (gh-ocannl-1142); nor

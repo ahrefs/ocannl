@@ -28,6 +28,9 @@ body only: a loop padded past the 32-bit index type is refused on the pool: true
 body only: a pool extent past the compiler's integers is refused as that: true
 body only: a backward scan down to the smallest index is refused: true
 body only: the largest accepted serial loop ends: true
+without a renderer: a loop past the 32-bit index type is refused by its width: true
+without a renderer: an extent past the compiler's integers is refused by its count: true
+without a renderer: the largest accepted loops are legal: true
 vectorized elementwise: the main loop stops inside the index type: true
 vectorized elementwise: an extent within a step of the limit renders serially: true
 vectorized reduction: the main loop stops inside the index type: true
