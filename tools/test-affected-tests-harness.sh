@@ -10,6 +10,9 @@
 #
 # The isolated-addition leg queries tracked test-suite stanza paths without
 # opening them; synthetic readers pin conservative handling of printed paths.
+# It lists the legs the members' declarations send a stanza edit to, and the
+# legs declaring that they read them all:
+# affected-reads: @declarations --only '^(isolated test addition|changed declarations of this repository)$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 harness_fixture
@@ -882,6 +885,79 @@ if harness_leg 'harness negative controls'; then
   hcontrol 'Python backslash-newline string continuation exposes trailing reassignment' \
     'if (!$triple && !$was_esc) { $q = ""; $is_fstr = 0 }' 'if (!$triple) { $q = ""; $is_fstr = 0 }' \
     --harnesses --files data/twin.py -- tools/test_p.py
+fi
+
+if harness_leg 'changed declarations'; then
+  # The reader is test-b.sh, which names neither test-c.sh nor what it declares.
+  { head -n 1 "$hrepo/tools/test-b.sh"; printf '%s\n' "$mark @declarations --only '^2:'"; tail -n +2 "$hrepo/tools/test-b.sh"; } >"$TMP/test-b.sh" &&
+    cat "$TMP/test-b.sh" >"$hrepo/tools/test-b.sh" || exit 2
+  h_git() { git -C "$hrepo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+  h_git commit -qam reader || exit 2
+  reader="tools/test-b.sh --only '^2:'"
+  sed "3s/1|3/1|4/" "$TMP/test-c.sh.orig" >"$hrepo/tools/test-c.sh"
+  haffected --harnesses --since HEAD
+  hexpect 'a changed declaration reaches the legs reading every declaration' 0 "$reader" tools/test-c.sh
+  herr 'and says whose' "affected: @declarations of tools/test-c.sh: read by 1 harness(es): tools/test-b.sh (legs '^2:': its affected-reads line 2)"
+  { head -n 2 "$TMP/test-c.sh.orig"; printf '%s\n' "$mark data/x.txt"; tail -n +3 "$TMP/test-c.sh.orig"; } >"$hrepo/tools/test-c.sh"
+  haffected --harnesses --since HEAD
+  hexpect 'so does an added one' 0 "$reader" tools/test-c.sh
+  sed 5d "$TMP/test-c.sh.orig" >"$hrepo/tools/test-c.sh"
+  haffected --harnesses --since HEAD
+  hexpect 'and a removed one' 0 "$reader" tools/test-c.sh
+  { head -n 2 "$TMP/test-c.sh.orig"; printf '%s\n' "$mark *"; tail -n +3 "$TMP/test-c.sh.orig"; } >"$hrepo/tools/test-c.sh"
+  haffected --harnesses --since HEAD
+  if [ "$rc" = 0 ] && ! grep '^affected: @declarations' "$err" | grep -q 'tools/test-c.sh ('; then report 0 'a path glob is no reader of the declarations'
+  else report 1 'a path glob is no reader of the declarations' "exit $rc; $(cat "$err")"; fi
+  sed 5d "$TMP/test-c.sh.orig" >"$hrepo/tools/test-c.sh"
+  hcontrol 'the two sides of a member are compared' \
+    '! cmp -s "$tmp/declared-old" "$tmp/declared-new" || continue' 'continue' \
+    --harnesses --since HEAD -- "$reader" tools/test-c.sh
+  h_git commit -qam removed || exit 2
+  haffected --harnesses HEAD~1..HEAD
+  hexpect 'a range compares its own two sides' 0 "$reader" tools/test-c.sh
+  echo ': more' >>"$hrepo/tools/test-c.sh"
+  haffected --harnesses --since HEAD
+  hexpect 'an edit leaving the declarations alone does not' 0 tools/test-c.sh
+  hcontrol 'an unchanged header is told from a changed one' \
+    '! cmp -s "$tmp/declared-old" "$tmp/declared-new" || continue' ':' \
+    --harnesses --since HEAD -- tools/test-c.sh
+  haffected --harnesses --files tools/test-c.sh
+  hexpect 'a member named by --files has no old side, so it may have changed' 0 "$reader" tools/test-c.sh
+  haffected --harnesses --files ./tools/test-c.sh
+  hexpect 'and so named with a leading ./' 0 "$reader" tools/test-c.sh
+  haffected --harnesses --files tools/sub.sh
+  hexpect 'a script that is no member does not' 0 tools/test-a.sh
+fi
+
+if harness_leg 'changed declarations of this repository'; then
+  # A copy of the shell tools and the manifest's members, asked as a shell change's pre-push asks.
+  copy=$TMP/declarations
+  mkdir -p "$copy" && cp -R "$root/tools" "$root/scripts" "$copy/" || exit 2
+  "${BASH:-bash}" "$root/tools/test-harnesses.sh" --list >"$TMP/members" || exit 2
+  while IFS= read -r h; do
+    mkdir -p "$copy/$(dirname "$h")" && cp "$root/$h" "$copy/$h" || exit 2
+  done <"$TMP/members"
+  c_git() { git -C "$copy" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+  # The edited member is the manifest's first, given a declaration of its own.
+  subject=$(head -n 1 "$TMP/members")
+  { head -n 1 "$root/$subject"; printf '%s\n' "$mark data/x.txt"; sed "1d; /^$mark /d" "$root/$subject"; } >"$TMP/subject" &&
+    cat "$TMP/subject" >"$copy/$subject" || exit 2
+  c_git init -q && c_git add -A && c_git commit -qm base || exit 2
+  for edit in "changed|2s/x/y/" "added|2a\\
+$mark data/y.txt" "removed|2d"; do
+    sed "${edit#*|}" "$TMP/subject" >"$copy/$subject"
+    rc=0
+    (cd "$TMP" && "${BASH:-bash}" "$copy/tools/test-harnesses.sh" --affected --list --since HEAD) >"$out" 2>"$err" || rc=$?
+    # Every leg that asks what this repository's declarations select. The other harnesses are
+    # spelled in two parts: a whole name would reach this one by its text.
+    for want in "tools/${0##*/} --only '^(isolated test addition|changed declarations of this repository)\$'" \
+      "tools/test-affected-tests-repository"".sh --only '^harness legs of this repository\$'" \
+      "tools/test-affected-tests-sources"".sh --only '^source-only reach\$'" \
+      "tools/test-merge-build-check-scope"".sh --only '#mapping'"; do
+      if [ "$rc" = 0 ] && grep -qxF -- "$want" "$out"; then report 0 "$subject: a declaration ${edit%%|*} selects $want"
+      else report 1 "$subject: a declaration ${edit%%|*} selects $want" "exit $rc; [$(tr '\n' '|' <"$out")]; $(tail -n 3 "$err")"; fi
+    done
+  done
 fi
 
 if harness_leg 'isolated test addition'; then
