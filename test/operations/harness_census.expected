@@ -274,6 +274,8 @@ tools/test-codegen-corpus-diff.sh	tools/codegen-corpus-diff.pl	declares	-
 tools/test-codegen-corpus-diff.sh	tools/codegen-corpus-diff.sh
 tools/test-codegen-corpus-diff.sh	tools/credential-env.sh
 tools/test-codegen-corpus-diff.sh	tools/opam-env.sh
+tools/test-codegen-corpus-diff.sh	tools/scratch-worktree-harness.sh
+tools/test-codegen-corpus-diff.sh	tools/scratch-worktree.sh
 tools/test-codegen-corpus-diff.sh	tools/test-codegen-corpus-diff.sh
 tools/test-comment-only-check.sh	scripts/harness-support.sh
 tools/test-comment-only-check.sh	test/support/scan_attempt.ml	declares	-
@@ -302,6 +304,8 @@ tools/test-draw-pins-diff.sh	scripts/harness-support.sh
 tools/test-draw-pins-diff.sh	tools/credential-env.sh
 tools/test-draw-pins-diff.sh	tools/draw-pins-diff.sh
 tools/test-draw-pins-diff.sh	tools/opam-env.sh
+tools/test-draw-pins-diff.sh	tools/scratch-worktree-harness.sh
+tools/test-draw-pins-diff.sh	tools/scratch-worktree.sh
 tools/test-draw-pins-diff.sh	tools/test-draw-pins-diff.sh
 tools/test-fmt-check.sh	.ocamlformat
 tools/test-fmt-check.sh	scripts/harness-support.sh
@@ -603,6 +607,8 @@ tools/test-ppx-output-diff.sh	scripts/harness-support.sh
 tools/test-ppx-output-diff.sh	tools/credential-env.sh
 tools/test-ppx-output-diff.sh	tools/opam-env.sh
 tools/test-ppx-output-diff.sh	tools/ppx-output-diff.sh
+tools/test-ppx-output-diff.sh	tools/scratch-worktree-harness.sh
+tools/test-ppx-output-diff.sh	tools/scratch-worktree.sh
 tools/test-ppx-output-diff.sh	tools/test-ppx-output-diff.sh
 tools/test-promote.sh	scripts/harness-support.sh
 tools/test-promote.sh	tools/credential-env.sh
@@ -939,6 +945,8 @@ tools/test-tuner-trace-parity.sh	scripts/harness-support.sh
 tools/test-tuner-trace-parity.sh	scripts/process-group.sh
 tools/test-tuner-trace-parity.sh	tools/credential-env.sh
 tools/test-tuner-trace-parity.sh	tools/opam-env.sh
+tools/test-tuner-trace-parity.sh	tools/scratch-worktree-harness.sh
+tools/test-tuner-trace-parity.sh	tools/scratch-worktree.sh
 tools/test-tuner-trace-parity.sh	tools/test-tuner-trace-parity.sh
 tools/test-tuner-trace-parity.sh	tools/tuner-trace-parity.sh
 tools/test-typecheck-scan-cases.sh	lib/nn_blocks.ml

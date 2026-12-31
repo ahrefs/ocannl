@@ -44,6 +44,11 @@
 # with a warm dune cache), and the script takes no fleet slot itself: on a fleet box run it under
 # `fleet-worker.sh execution slot --cpu --` (it holds no device). -j N is passed to dune.
 #
+# Scratch space: both revisions build under TMPDIR when it is set, else under /var/tmp
+# (tools/scratch-worktree.sh, whose header states what a signal or a SIGKILL leaves). The room there
+# is not checked. A run over the whole tree peaked at 1269 MiB,
+# measured once at 55bf57b26 on Linux.
+#
 # Exit status: 0 the renderings are identical (or, with --expect-source-changes, EXPANSION, ADDED
 # and REMOVED are 0 and every SOURCE file's own input changed in `git diff BASE HEAD`), 1 they
 # differ otherwise, 2 a usage error, an unresolvable revision, a failed worktree, enumeration,
@@ -83,6 +88,8 @@ done
 # shellcheck source=credential-env.sh
 . "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
+# shellcheck source=scratch-worktree.sh
+. "$here/scratch-worktree.sh" || die "cannot read $here/scratch-worktree.sh"
 # Both builds go to the throwaway worktree's own `_build`, which is where the renderings are read:
 # an exported DUNE_BUILD_DIR would send them elsewhere.
 unset DUNE_BUILD_DIR
@@ -100,32 +107,9 @@ if [ -n "$out" ]; then
   mkdir -p "$out" || die "cannot create $out"
 fi
 
-# `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success, so a failing
-# rev-parse would name the current directory.
-git_common=$(cd "$repo" && dir=$(git rev-parse --git-common-dir) && cd "$dir" && pwd -P) || die "cannot find $repo's git directory"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
+scratch_worktree_open
 [ -n "$out" ] || out=$tmp/out
 mkdir -p "$out" || die "cannot create $out"
-wt=$tmp/tree
-wt_added=0 wt_admin=
-remove_tree() {
-  [ "$wt_added" = 1 ] || return 0
-  wt_added=0
-  # Only this invocation's registration goes: never a repository-wide `worktree prune`, which
-  # could unregister another worktree whose path is unavailable for the moment.
-  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 && return 0
-  rm -rf "${wt:?}"
-  case $wt_admin in
-    "$git_common"/worktrees/?*) rm -rf "${wt_admin:?}" ;;
-  esac
-}
-cleanup() {
-  remove_tree
-  rm -rf "${tmp:?}"
-}
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap cleanup EXIT
 
 in_scope() { # DIR: whether a directory holding a dune file is in the requested scope
   local s
@@ -142,10 +126,7 @@ in_scope() { # DIR: whether a directory holding a dune file is in the requested 
 # rendering's preprocessor input (by blob hash) in $tmp/ROLE.inputs as `PATH<TAB>HASH`.
 render() {
   local role=$1 sha=$2 dirs=() d line cur= targets=() t n=0 src
-  git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
-    >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-  wt_added=1
-  wt_admin=$(dir=$(git -C "$wt" rev-parse --absolute-git-dir) && cd "$dir" && pwd -P) 2>/dev/null || wt_admin=
+  scratch_worktree_checkout "$role" "$sha"
   while IFS= read -r d; do
     d=$(dirname -- "$d")
     in_scope "$d" && dirs+=("$d")
@@ -199,7 +180,7 @@ render() {
     n=$((n + 1))
   done
   echo "$me: $role ${sha:0:12}: $n rendering(s) from ${#dirs[@]} director(ies)" >&2
-  remove_tree
+  scratch_worktree_remove
 }
 
 render base "$base"

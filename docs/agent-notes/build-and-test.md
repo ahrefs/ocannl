@@ -4772,6 +4772,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   up to 16.2 of it one alias's routine logs. A SIGKILLed run leaves
   `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which a reboot does not clear.
   Harness: `tools/test-codegen-corpus-diff.sh`.
+- **A tool that builds two revisions to compare them takes its directory and worktree from
+  `tools/scratch-worktree.sh`** (gh-ocannl-3214), as `codegen-corpus-diff.sh`, `draw-pins-diff.sh`,
+  `ppx-output-diff.sh` and `tuner-trace-parity.sh` do. While each had its own copy, the `/tmp`
+  default, the late traps and the `cd ""` fault of gh-ocannl-3255 were each fixed in one copy and
+  left in others. Its harness calls `scratch_worktree_leg` of `tools/scratch-worktree-harness.sh`,
+  which ends the tool as each thing it must remove is made. Measured peaks: 0.7 GiB for the draw
+  pins, 1.2 for the ppx renderings, 1.9 for the tuner traces.
 - **A comment-only or doc-only change proves it with `tools/comment-only-check.sh BASE [HEAD]
   [-- PATHSPEC...]`** (gh-ocannl-2798). Each changed `.ml`/`.mli` is parsed at both revisions
   through ppxlib (`tools/comment_only_check.exe`, built by the script, its failures told apart by

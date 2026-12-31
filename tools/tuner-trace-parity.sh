@@ -162,6 +162,11 @@
 # names tests with nonzero exits on both sides, even when their statuses or traces differ. This
 # count is independent of parity: identical failures still compare SAME and do not change the exit.
 #
+# Scratch space: both revisions build under TMPDIR when it is set, else under /var/tmp
+# (tools/scratch-worktree.sh, whose header states what a signal or a SIGKILL leaves). The room there
+# is not checked. A run over every scripted test at -j 4 peaked at 1955 MiB,
+# measured once at 55bf57b26 on Linux.
+#
 # Exit status: 0 every compared test matches identically (under `--base-only`, head-only ADDED
 # tests are listed and skipped); 1 some compared test differs, is REMOVED, or (without
 # `--base-only`) is ADDED; 2 a usage error, an unresolvable revision, a dirty checkout without
@@ -211,6 +216,8 @@ done
 # shellcheck source=credential-env.sh
 . "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
+# shellcheck source=scratch-worktree.sh
+. "$here/scratch-worktree.sh" || die "cannot read $here/scratch-worktree.sh"
 # Both builds go to the throwaway worktree's own `_build`, where the executables are run from.
 unset DUNE_BUILD_DIR
 # A hook's GIT_DIR/GIT_WORK_TREE override every `git -C` below: the head's checkout would move the
@@ -280,14 +287,10 @@ export OCANNL_BACKEND=$backend
 export OCANNL_AUTOTUNE_LOG=true
 export OCANNL_AUTOTUNE_PROGRESS=true
 
-# `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success, so a failing
-# rev-parse would name the current directory.
-git_common=$(cd "$repo" && dir=$(git rev-parse --git-common-dir) && cd "$dir" && pwd -P) || die "cannot find $repo's git directory"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
+scratch_worktree_open
 [ -n "$out" ] || out=$tmp/out
 mkdir -p "$out" || die "cannot create $out"
-wt=$tmp/tree
-wt_added=0 wt_admin= active_pid=
+active_pid=
 stop_active() {
   if [ -n "${active_pid:-}" ]; then
     kill -TERM "$active_pid" 2>/dev/null || :
@@ -295,29 +298,7 @@ stop_active() {
     active_pid=
   fi
 }
-remove_tree() {
-  [ "$wt_added" = 1 ] || return 0
-  wt_added=0
-  # Only this invocation's registration goes: never a repository-wide `worktree prune`, which
-  # could unregister another worktree whose path is unavailable for the moment.
-  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 && return 0
-  rm -rf "${wt:?}"
-  case $wt_admin in
-    "$git_common"/worktrees/?*) rm -rf "${wt_admin:?}" ;;
-  esac
-}
-cleanup() {
-  stop_active
-  remove_tree
-  rm -rf "${tmp:?}"
-}
-on_signal() {
-  stop_active
-  exit "$1"
-}
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
-trap cleanup EXIT
+trap 'stop_active; scratch_worktree_close' EXIT
 
 # Sole owner of the expected-noise set: both filtering/reporting here and
 # `test/operations/tuner_silenced_stream_scan.ml` read this function.
@@ -1198,15 +1179,7 @@ PERL
 # configuration, run the tests, and normalize their stderr.
 side() {
   local role=$1 sha=$2 dir t targets=() resolved_be resolved_log resolved_prog n_tests
-  if [ "$wt_added" = 0 ]; then
-    git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
-      >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-    wt_added=1
-    wt_admin=$(dir=$(git -C "$wt" rev-parse --absolute-git-dir) && cd "$dir" && pwd -P) 2>/dev/null || wt_admin=
-  else
-    git -C "$wt" -c core.hooksPath=/dev/null checkout --detach --quiet "$sha" >"$tmp/log" 2>&1 ||
-      { cat "$tmp/log" >&2; die "$role: cannot check $sha out in the worktree"; }
-  fi
+  scratch_worktree_checkout "$role" "$sha"
   targets=(./test/operations/ocannl_config ./test/config/ocannl_read_config.exe)
   n_tests=0
   while IFS= read -r t; do
@@ -1251,7 +1224,7 @@ side() {
 
 side base "$base"
 side head "$head"
-remove_tree
+scratch_worktree_remove
 
 # Count positive evidence that a tune call ran (`autotune-progress:` or `autotune-crown:`).
 # Structural `autotune:` diagnostics (such as `seeded_default:`, `menu:`, `model_default:`) can

@@ -172,10 +172,9 @@
 # instead of run.
 #
 # Scratch space: both revisions build, one after the other, in a fresh directory named on stderr,
-# under TMPDIR when it is set, else under /var/tmp, else (no such writable directory) under /tmp.
-# It is removed on exit and after INT, TERM or HUP. After a SIGKILL the directory and its worktree
-# registration stay, and under /var/tmp they outlive a reboot. The room there is not checked, so a
-# TMPDIR in memory is the caller's to size. Over the whole inventory on cc, measured at 96b631144,
+# under TMPDIR when it is set, else under /var/tmp (tools/scratch-worktree.sh, whose header states
+# what a signal or a SIGKILL leaves). The room there is not checked, so a TMPDIR in memory is the
+# caller's to size. Over the whole inventory on cc, measured at 96b631144,
 # a plain run peaked at 5449 MiB and a --logged-only one at 19810, of which the routine logs of
 # the alias running, which dune deletes as the next one starts, were up to 16560. No count of
 # aliases predicts the need: one alias can write most of it.
@@ -249,6 +248,8 @@ done
 pl=$here/codegen-corpus-diff.pl
 [ -f "$pl" ] || die "cannot read $pl"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
+# shellcheck source=scratch-worktree.sh
+. "$here/scratch-worktree.sh" || die "cannot read $here/scratch-worktree.sh"
 # Every build goes to the throwaway worktree's own build directories, which is where the corpus is
 # read: an exported DUNE_BUILD_DIR would send it elsewhere.
 unset DUNE_BUILD_DIR
@@ -338,41 +339,7 @@ if [ "$list" = 0 ] && { [ "$logged" = 1 ] || [ "$logged_only" = 1 ]; } && [ "$al
   done
 fi
 
-# /tmp is a tmpfs on a systemd box, shared with every other program there; /var/tmp is on disk.
-if [ -n "${TMPDIR:-}" ]; then
-  scratch=$TMPDIR
-elif [ -d /var/tmp ] && [ -w /var/tmp ]; then
-  scratch=/var/tmp
-else
-  scratch=/tmp
-fi
-tmp= wt= wt_added=0 wt_admin=
-# `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success, so a failing
-# rev-parse would name the current directory.
-git_common=$(cd "$repo" && dir=$(git rev-parse --git-common-dir) && cd "$dir" && pwd -P) || die "cannot find $repo's git directory"
-remove_tree() {
-  [ "$wt_added" = 1 ] || return 0
-  wt_added=0
-  # Only this invocation's registration goes: never a repository-wide `worktree prune`, which
-  # could unregister another worktree whose path is unavailable for the moment.
-  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 && return 0
-  rm -rf "${wt:?}"
-  case $wt_admin in
-    "$git_common"/worktrees/?*) rm -rf "${wt_admin:?}" ;;
-  esac
-}
-cleanup() {
-  remove_tree
-  [ -z "$tmp" ] || rm -rf "${tmp:?}"
-}
-# Armed before there is anything to remove. A trapped signal waits for the command in the
-# foreground, so $tmp is assigned by the time one that arrives during mktemp is acted on.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap cleanup EXIT
-tmp=$(mktemp -d "$scratch/$me.XXXXXX") || die "cannot create a temporary directory in $scratch"
-wt=$tmp/tree
+scratch_worktree_open
 [ "$list" = 1 ] || echo "$me: scratch directory: $tmp" >&2
 
 nl='
@@ -599,11 +566,7 @@ harvest() {
 # build ROLE SHA: build every alias of every mode at SHA, harvesting each into $out/ROLE/MODE/ALIAS.
 build() {
   local role=$1 sha=$2 mode alias bdir rc n total=0 k=0 per_mode
-  # Before the command: a signal during it is acted on as soon as it returns.
-  wt_added=1 wt_admin=
-  git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
-    >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-  wt_admin=$(dir=$(git -C "$wt" rev-parse --absolute-git-dir) && cd "$dir" && pwd -P) 2>/dev/null || wt_admin=
+  scratch_worktree_checkout "$role" "$sha"
   : >"$out/$role.status"
   for mode in $modes; do
     bdir=$wt/_build_$mode
@@ -645,7 +608,7 @@ build() {
     write_base_key "$out/base.key" "$wt_emb"
   fi
   echo "$me: $role ${sha:0:12}: $total file(s) from $n_aliases alias(es), modes: $modes" >&2
-  remove_tree
+  scratch_worktree_remove
 }
 
 : >"$tmp/other"
