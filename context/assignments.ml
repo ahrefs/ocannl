@@ -504,7 +504,12 @@ let forward_recomputed ?(placements = Tn.Placements.empty) (comp : comp) =
   in
   let storage = slice_storage parents in
   let written = Set.map (module Tn) (collect_written comp.asgns) ~f:storage in
-  let step built_from leaf =
+  let write built_from tn sources = Map.set built_from ~key:(storage tn) ~data:sources in
+  let reads_target leaf =
+    let buffers nodes = Set.map (module Tn) nodes ~f:(resolved_buffer ~placements) in
+    not (Set.are_disjoint (buffers (collect_written leaf)) (buffers (collect_value_reads leaf)))
+  in
+  let rec step built_from leaf =
     let current tn =
       let tn = storage tn in
       match Map.find built_from tn with
@@ -516,26 +521,19 @@ let forward_recomputed ?(placements = Tn.Placements.empty) (comp : comp) =
       |> List.map ~f:current
       |> Set.union_list (module Tn)
     in
-    let write built_from tn sources = Map.set built_from ~key:(storage tn) ~data:sources in
     match leaf with
+    (* Its operands see the clear (gh-ocannl-3244): folded as the two statements it stands for. *)
+    | Accum_op ({ initialize_neutral = true; _ } as accum) when reads_target (Leaf leaf) ->
+        let clear built_from tn = write built_from tn no_nodes in
+        step
+          (Set.fold (collect_written (Leaf leaf)) ~init:built_from ~f:clear)
+          (Accum_op { accum with initialize_neutral = false })
     | Accum_op { initialize_neutral; accum; lhs; rhs; _ } -> (
         let keeps_old, takes_new =
           match Ops.binop_conditionality accum with
           | Ops.Only_first -> (not initialize_neutral, false)
           | Ops.Only_second -> (false, true)
           | Ops.Both_operands | Ops.Gated_second -> (not initialize_neutral, true)
-        in
-        (* An initializing accumulation is a clear, then an accumulation (gh-ocannl-3244): an
-           operand in a target's buffer holds nothing of the incoming value. Views of different rows
-           too, as [write] replaces the whole parent's entry where the clear is a statement. *)
-        let targets = if initialize_neutral then collect_written (Leaf leaf) else no_nodes in
-        let cleared_buffers = Set.map (module Tn) targets ~f:(resolved_buffer ~placements) in
-        let cleared tn = Set.mem cleared_buffers (resolved_buffer ~placements tn) in
-        let current_of buffers =
-          current_of
-            (List.filter buffers ~f:(function
-              | Node tn -> not (cleared tn)
-              | Merge_buffer _ -> true))
         in
         let accumulated tn sources =
           Set.union

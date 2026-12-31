@@ -91,6 +91,14 @@ a cleared parent reading its view: run 2: true
 a cleared parent reading its view, the clear written out: the marked step is refused: true
 a cleared parent reading its view, the clear written out: run 1: true
 a cleared parent reading its view, the clear written out: run 2: true
+a cleared parent reading itself and a copy of its row: the marked step is refused: true
+a cleared parent reading itself and a copy of its row: the saved slice is a copy: true
+a cleared parent reading itself and a copy of its row: run 1: true
+a cleared parent reading itself and a copy of its row: run 2: true
+a cleared parent reading itself and a copy of its row, the clear written out: the marked step is refused: true
+a cleared parent reading itself and a copy of its row, the clear written out: the saved slice is a copy: true
+a cleared parent reading itself and a copy of its row, the clear written out: run 1: true
+a cleared parent reading itself and a copy of its row, the clear written out: run 2: true
 a step on the row beside a cleared one: the marked step is refused: true
 a step on the row beside a cleared one: run 1: true
 a step on the row beside a cleared one: run 2: true
@@ -119,6 +127,12 @@ a cleared parent restored from a copy of its row, the clear written out: the mar
 a cleared parent restored from a copy of its row, the clear written out: the saved slice is a copy: true
 a cleared parent restored from a copy of its row, the clear written out: run 1: true
 a cleared parent restored from a copy of its row, the clear written out: run 2: true
+a cleared row restored through a view that an earlier routine took: the marked step is accepted: true
+a cleared row restored through a view that an earlier routine took: run 1: true
+a cleared row restored through a view that an earlier routine took: run 2: true
+a cleared row restored through a view that an earlier routine took, the clear written out: the marked step is accepted: true
+a cleared row restored through a view that an earlier routine took, the clear written out: run 1: true
+a cleared row restored through a view that an earlier routine took, the clear written out: run 2: true
 a cleared parent reading its copying slice: the slice is a copy: true
 a cleared parent reading its copying slice: run 1: true
 a cleared parent reading its copying slice: run 2: true
