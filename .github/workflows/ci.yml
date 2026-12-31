@@ -1977,12 +1977,17 @@ jobs:
   # mawk. Scheduled only: a merge build on a Mac would otherwise run each
   # harness twice.
   # Not every harness: the whole set took 36 minutes here, most of it for tools
-  # whose awk another member already runs, and some members hold deadlines this
-  # small runner misses. The first step picks cheap harnesses that between them
-  # run nearly all the awk programs the shell harnesses reach; add one here with
-  # a tool whose awk none of them runs. It comes before the toolchain, because
-  # the real-dune legs hold such deadlines too. Every step is strict, against
-  # its list of skips or none.
+  # whose awk another member already runs. These two jobs, side by side, run each
+  # awk program of a tool that any harness runs, measured by logging the awk calls
+  # of all of them. A tool that gains an awk program needs its harness in one of
+  # them. This one has no OCaml: its list of skips names the real-dune checks.
+  # Not covered: `tools/harness-legs-alone-impl.sh`'s line for a skipped leg,
+  # `repeat --load` against a real dune (it misses its deadlines on this small
+  # runner; its awk runs in other legs), the sweep tools, whose Dune-run tests
+  # pin mawk themselves, and awk no harness runs under any awk.
+  # The steps that name legs run a harness directly, which takes the awk on PATH.
+  # `tools/test-test-run-actions.sh` leaves out its leg 80, which holds a deadline
+  # this runner misses by a second.
   # Run against the workflow ref's revision: an older expected_sha may check
   # out a dispatcher that predates --system-awk.
   harnesses-system-awk:
@@ -2006,6 +2011,7 @@ jobs:
           --member tools/test-test-run-aliases.sh \
           --member tools/test-test-run-digest.sh \
           --member tools/test-test-run-repeat.sh \
+          --member tools/test-test-run-bisect.sh \
           --member tools/test-test-run-width.sh \
           --member tools/test-windows-opam-cache.sh \
           --member tools/test-ci-durations.sh \
@@ -2019,28 +2025,53 @@ jobs:
           --member benchmarks/test-gh834-cells.sh \
           --member benchmarks/test-check-box.sh \
           --member benchmarks/test-box-gate.sh
-    - uses: ocaml/setup-ocaml@v3
+    - name: Test the fresh run's tables and the build-failure digest
       if: ${{ !cancelled() }}
+      env:
+        OCANNL_TOOL_HARNESS_STRICT: 1
+      run: |
+        test "$(command -v awk)" = /usr/bin/awk
+        tools/test-test-run-actions.sh --only '^(81|92):'
+    - name: Test the harness runner's own selections
+      if: ${{ !cancelled() }}
+      env:
+        OCANNL_TOOL_HARNESS_STRICT: 1
+      run: |
+        test "$(command -v awk)" = /usr/bin/awk
+        tools/test-test-harnesses.sh --only '^(12|16):'
+
+  # The other half: the harnesses that need a toolchain, with the project's
+  # dependencies, so every step is strict and expects no skip.
+  harnesses-system-awk-dune:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
+    name: Toolchain harnesses (macOS's own awk)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ inputs.expected_sha }}
+    - uses: ocaml/setup-ocaml@v3
       with:
         ocaml-compiler: 5.5.x
         allow-prerelease-opam: false
         opam-pin: false
-    # The versions as the fmt job reads them, and its list of skips.
-    - name: Install formatting dependencies
-      id: install-formatting-deps
-      if: ${{ !cancelled() }}
+    - name: Install opam dependencies
+      id: system-awk-deps
+      run: opam install . -y --deps-only --with-test --with-doc --with-dev-setup
+    - name: Test repeat's replay of a real dune run
+      env:
+        OCANNL_TOOL_HARNESS_STRICT: 1
       run: |
-        ocamlformat_version=$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' .ocamlformat)
-        ppxlib_below=$(sed -n 's/^ *"ppxlib" {.*< *"\([^"]*\)".*}$/\1/p' arrayjit.opam)
-        test -n "$ocamlformat_version" && test -n "$ppxlib_below"
-        opam install dune "ocamlformat=$ocamlformat_version" "ppxlib<$ppxlib_below"
+        test "$(opam exec -- sh -c 'command -v awk')" = /usr/bin/awk
+        opam exec -- tools/test-test-run-repeat.sh --only '^84:'
     - name: Test the toolchain harnesses
-      if: ${{ !cancelled() && steps.install-formatting-deps.outcome == 'success' }}
-      run: >-
-        opam exec -- tools/test-harnesses.sh --toolchain --system-awk --timings --jobs 3
-        --expected-skips tools/harness-skips-ci-toolchain.txt
+      if: ${{ !cancelled() && steps.system-awk-deps.outcome == 'success' }}
+      env:
+        OCANNL_TOOL_HARNESS_STRICT: 1
+      run: opam exec -- tools/test-harnesses.sh --toolchain --system-awk --timings --jobs 3
     - name: Test the failed-rule listing's harness
-      if: ${{ !cancelled() && steps.install-formatting-deps.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.system-awk-deps.outcome == 'success' }}
       env:
         OCANNL_TOOL_HARNESS_STRICT: 1
       run: opam exec -- tools/test-harnesses.sh --system-awk --timings --member tools/test-ci-failed-rules.sh
@@ -2491,7 +2522,7 @@ jobs:
   # run).
   notify-triage-routine:
     name: Fire CI-red triage routine
-    needs: [run, shard-balance, fmt, promotion-floor, harnesses, harness-real-dune, harnesses-system-awk, harness-affected-self-check, harness-legs-alone, torch-runner, shape-cross-check]
+    needs: [run, shard-balance, fmt, promotion-floor, harnesses, harness-real-dune, harnesses-system-awk, harnesses-system-awk-dune, harness-affected-self-check, harness-legs-alone, torch-runner, shape-cross-check]
     if: >-
       failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
       && !(github.event_name == 'workflow_dispatch' && (inputs.expected_sha || inputs.per_pr_only || inputs.windows_smoke_only))

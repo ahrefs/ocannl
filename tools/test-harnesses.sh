@@ -27,9 +27,10 @@
 # and never falls back to BWK awk. Non-Darwin hosts are unaffected.
 # --system-awk pins `/usr/bin/awk` there instead and needs no mawk: a tool run by
 # hand on a Mac gets that awk, which refuses programs mawk accepts
-# (gh-ocannl-3274). The scheduled `harnesses-system-awk` CI job runs it over the
-# harnesses that exercise the tools' awk programs. Off
-# macOS it is refused (exit 2), since no other host's awk stands for that one.
+# (gh-ocannl-3274). The scheduled `harnesses-system-awk` and
+# `harnesses-system-awk-dune` CI jobs run it over the harnesses that exercise
+# the tools' awk programs. Off macOS it is refused (exit 2), since no other
+# host's awk stands for that one.
 # HARNESS opening lines name that interpreter (and the pinned `awk` on macOS).
 # A private PATH entry carries both to nested `bash`/`awk` calls and
 # `#!/usr/bin/env bash` or `#!/usr/bin/env awk` subjects; ${BASH} also names
