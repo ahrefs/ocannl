@@ -117,12 +117,15 @@
 # loop run on cc, where these tests skip the device's claims or take the CPU's branch, so a menu
 # change that re-promotes the stand-in goldens (conv_family_tree, sketch_family_tree) can land with
 # the device's red. A test is named when a mutant of the listed paths turned a claim of it red on
-# that GPU and not on cc; autotune_sketch_placements is named for staging#2115, which did.
+# that GPU and not on cc. The menu's paths are the sketch modules and the two that decide which
+# segments are seeded and count what is enumerated (autotune_replay.ml, autotune_search_state.ml).
+# The gate's paths owe HIP beside CUDA, one name per memory model: the three publish different cache
+# readings, so one can leave the ranked gate while the others keep it.
 # Not listed, so not held: a backend's own files (their author runs that backend), hardware_gate.ml
-# (its tests hand it stand-in limits on cc), the search harness (autotune.ml), the transforms
-# (schedule*.ml), and HIP, whose seeded plan makes the claims CUDA's does.
-# docs/agent-notes/build-and-test.md, *The owed-run record*, has how to answer a hold. A glob or an
-# alias that names nothing fails tools/test-merge-build-check-compile.sh.
+# (its tests hand it stand-in limits on cc), the search harness (autotune.ml) and the transforms
+# (schedule*.ml). docs/agent-notes/build-and-test.md, *The owed-run record*, has how to answer a
+# hold, a box that is down included. tools/test-merge-build-check-compile.sh fails on a glob or an
+# alias that names nothing, and on one its own header does not declare.
 #
 # Trust. The command is this repository's own code, trusted as a developer's build is: the
 # scratch repository is a place to build, not a sandbox. It runs from whatever environment
@@ -140,7 +143,15 @@ lease fleet
 timeout 1800
 evidence metal-sketch-menu on a Mac: env OCANNL_BACKEND=metal tools/test-run.sh run --expect-backend metal build @test/operations/runtest-schedule_conv_gemm @test/operations/runtest-schedule_coalesce @test/operations/runtest-schedule_epilogue_fusion
 evidence-input metal-sketch-menu arrayjit/lib/sketch_*.ml
-evidence cuda-seeded-plan on a CUDA box: env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda build @test/operations/runtest-model_seeded_anchor @test/operations/runtest-seeded_default @test/operations/runtest-autotune_sketch_placements
+evidence-input metal-sketch-menu arrayjit/lib/autotune_replay.ml
+evidence-input metal-sketch-menu arrayjit/lib/autotune_search_state.ml
+evidence cuda-seeded-plan on a CUDA box: env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda build @test/operations/runtest-model_seeded_anchor @test/operations/runtest-seeded_default
 evidence-input cuda-seeded-plan arrayjit/lib/autotune_seeded.ml
 evidence-input cuda-seeded-plan arrayjit/lib/autotune_ranking.ml
 evidence-input cuda-seeded-plan arrayjit/lib/cost_model.ml
+evidence hip-discrete-seeded-plan on a discrete HIP box (tuf-amd-linux): env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip build @test/operations/runtest-model_seeded_anchor
+evidence-input hip-discrete-seeded-plan arrayjit/lib/autotune_seeded.ml
+evidence-input hip-discrete-seeded-plan arrayjit/lib/autotune_ranking.ml
+evidence hip-unified-seeded-plan on a unified-memory HIP box (minix-amd-linux): env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip build @test/operations/runtest-model_seeded_anchor
+evidence-input hip-unified-seeded-plan arrayjit/lib/autotune_seeded.ml
+evidence-input hip-unified-seeded-plan arrayjit/lib/autotune_ranking.ml

@@ -369,6 +369,12 @@ tools/test-machine-verify.sh	tools/per-test-cap.sh
 tools/test-machine-verify.sh	tools/sweep-supervisor.sh
 tools/test-machine-verify.sh	tools/test-machine-verify.sh
 tools/test-merge-build-check-compile.sh	.github/ship-pr-merge-build
+tools/test-merge-build-check-compile.sh	arrayjit/lib/autotune_ranking.ml	declares	--only '#evidence'
+tools/test-merge-build-check-compile.sh	arrayjit/lib/autotune_replay.ml	declares	--only '#evidence'
+tools/test-merge-build-check-compile.sh	arrayjit/lib/autotune_search_state.ml	declares	--only '#evidence'
+tools/test-merge-build-check-compile.sh	arrayjit/lib/autotune_seeded.ml	declares	--only '#evidence'
+tools/test-merge-build-check-compile.sh	arrayjit/lib/cost_model.ml	declares	--only '#evidence'
+tools/test-merge-build-check-compile.sh	arrayjit/lib/sketch_*.ml	declares	--only '#evidence'
 tools/test-merge-build-check-compile.sh	benchmarks/*.py	declares	--only '#compile-output'
 tools/test-merge-build-check-compile.sh	benchmarks/bench_output.py
 tools/test-merge-build-check-compile.sh	benchmarks/bench_venv.py
@@ -391,6 +397,7 @@ tools/test-merge-build-check-compile.sh	benchmarks/test/*.py	declares	--only '#c
 tools/test-merge-build-check-compile.sh	benchmarks/test/test_cell_group.py
 tools/test-merge-build-check-compile.sh	scripts/harness-support.sh
 tools/test-merge-build-check-compile.sh	scripts/process-group.sh
+tools/test-merge-build-check-compile.sh	test/operations/dune	declares	--only '#evidence'
 tools/test-merge-build-check-compile.sh	tools/batch-backends.sh
 tools/test-merge-build-check-compile.sh	tools/box-jobs.sh
 tools/test-merge-build-check-compile.sh	tools/checkout-record.sh

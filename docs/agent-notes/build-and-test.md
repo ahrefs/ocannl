@@ -7053,20 +7053,24 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   git ancestry.
 - **GPU runs a merge is held for (gh-ocannl-2880).** The `evidence` lines of
   `.github/ship-pr-merge-build` name a GPU run that a change of the paths in their `evidence-input`
-  globs owes: `metal-sketch-menu` for the sketch menu (`arrayjit/lib/sketch_*.ml`) and
-  `cuda-seeded-plan` for the seeding gate and its score. `pr-review.sh merge` refuses the PR until a
-  comment whose first line is
+  globs owes: `metal-sketch-menu` for the modules that build and enumerate the sketch menu,
+  `cuda-seeded-plan` for the seeding gate and its score, and `hip-discrete-seeded-plan` and
+  `hip-unified-seeded-plan` for the gate on HIP's two memory models. `pr-review.sh merge` refuses
+  the PR until a comment whose first line is
   `ship-pr-evidence: clean|finding <name> head=<head sha> run=<box>:<run dir>` stands at the head
-  being merged. Run it once on the final head, before asking for the merge: a push owes it again,
-  unless no input of the run changed and the line is restated for the new head. A run no box can
-  make is a `finding`, which the wave's coordinator answers. The merge build and the cc loop cannot
+  being merged, for each name it owes. Run them once on the final head, before asking for the merge:
+  a push owes them again, unless no input of the run changed and the line is restated for the new
+  head. When no box can make a run (its only box is down), post a `finding` whose `run=` names what
+  says so, such as the fleet's record of the outage: the wave's coordinator answers it, and nothing
+  else lets the merge through. The merge build and the cc loop cannot
   stand in: withholding the conv depth twins of a masked accumulator (the menu before 6cb7e6ada)
   passes `schedule_conv_gemm` on cc and CUDA and fails its literal seed count on Metal alone. The
   list is the least a merge waits for. A change to the seeding gate still owes the wider set of
   readers in scheduling-and-autotune.md#contraction-detection-and-strided-axes, and literal counts
   miss a change of the seeds' order or content that keeps their number. Add a line only for a test
   that a mutant of its paths turns red on that backend and not on cc, since each line costs a run
-  at every such merge.
+  at every such merge, and add its paths to the `#evidence` declaration in the header of
+  `tools/test-merge-build-check-compile.sh`, which fails until they are there.
 - **After the merge,** `.github/ship-pr-merge-build` (opening with `requires-grammar 6`,
   gh-ocannl-3068) runs both prune forms automatically via `post-merge` once ship-pr confirms the PR
   merged. Plain `prune` uses master reachability to remove records of the merged head and its

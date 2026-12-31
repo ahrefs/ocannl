@@ -10,6 +10,7 @@
 # The real output leg compares fixture logs and rejects the exact unittest timing
 # line while requiring the traceback, FAILED summary and failing status.
 # affected-reads: benchmarks/dune benchmarks/*.py benchmarks/test/*.py benchmarks/runners/*.py benchmarks/runners/*/*.py benchmarks/ocannl_config --only '#compile-output'
+# affected-reads: test/operations/dune arrayjit/lib/sketch_*.ml arrayjit/lib/autotune_replay.ml arrayjit/lib/autotune_search_state.ml arrayjit/lib/autotune_seeded.ml arrayjit/lib/autotune_ranking.ml arrayjit/lib/cost_model.ml --only '#evidence'
 # Usage: tools/test-merge-build-check-compile.sh [--keep] [--only REGEX] [--list-legs]
 . "$(cd "$(dirname "$0")" && pwd)/test-merge-build-check-common.sh"
 
@@ -427,15 +428,19 @@ defines_test_alias() {
     END { exit !found }' "$1"
 }
 
-if harness_leg "the config's evidence lines name live paths and test aliases #config"; then
+if harness_leg "the config's evidence lines name live paths and test aliases #evidence"; then
   config=$HERE/../.github/ship-pr-merge-build
   read_merge_build_config "$config"
   # A renamed module leaves a glob that owes nothing, and a renamed test a run that cannot be made.
-  # The names' pairing and the grammar are ship-pr's own refusal.
-  label="every evidence-input glob matches a tracked path, and every alias an evidence line names is defined"
-  dead= aliases=0
+  # The names' pairing and the grammar are ship-pr's own refusal. The header's `#evidence` declaration
+  # is what selects this leg for a rename that touches neither the config nor this script, so it has
+  # to name every glob and dune file read here.
+  label="every evidence-input glob matches a tracked path, and every alias an evidence line names is defined, each declared in this harness's header"
+  dead= undeclared= aliases=0
+  declared=" $(sed -n "s/^# affected-reads: \(.*\) --only '#evidence'\$/\1/p" "$HERE/test-merge-build-check-compile.sh") "
   for g in ${cfg_ev_globs[@]+"${cfg_ev_globs[@]}"}; do
     glob=${g#* } hit=0
+    case $declared in *" $glob "*) ;; *) undeclared="$undeclared $glob" ;; esac
     while IFS= read -r -d '' p; do
       # shellcheck disable=SC2053 # the glob is a pattern, as fnmatch reads it
       if [[ $p == $glob ]]; then hit=1; break; fi
@@ -448,6 +453,7 @@ if harness_leg "the config's evidence lines name live paths and test aliases #co
       case $word in
         @*/runtest-*)
           aliases=$((aliases + 1)) dir=${word#@}
+          case $declared in *" ${dir%/*}/dune "*) ;; *) undeclared="$undeclared ${dir%/*}/dune" ;; esac
           defines_test_alias "$HERE/../${dir%/*}/dune" "${word##*/runtest-}" || dead="$dead $word" ;;
       esac
     done
@@ -456,6 +462,7 @@ if harness_leg "the config's evidence lines name live paths and test aliases #co
   if [ ${#cfg_ev_globs[@]} = 0 ] || [ "$aliases" = 0 ]; then
     report 1 "$label" "read ${#cfg_ev_globs[@]} evidence-input glob(s) and $aliases alias(es): nothing was checked"
   elif [ -n "$dead" ]; then report 1 "$label" "matches or defines nothing:$dead"
+  elif [ -n "$undeclared" ]; then report 1 "$label" "missing from the \`# affected-reads: ... --only '#evidence'\` line:$undeclared"
   else report 0 "$label (${#cfg_ev_globs[@]} globs, $aliases aliases)"; fi
 fi
 
