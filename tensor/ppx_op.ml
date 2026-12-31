@@ -1133,8 +1133,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       (reduce_vbss (vbss1 @ [ vbs2 ]), { expr with pexp_desc = Pexp_let (recflag, bindings, body) })
   | { pexp_desc = Pexp_open (decl, body); _ } ->
       let vbs, body = loop ?label body in
-      let decl, body = retarget_opened_dsl decl body in
-      (vbs, { expr with pexp_desc = Pexp_open (decl, body) })
+      (vbs, retarget_opened_dsl expr decl body)
   | { pexp_desc = Pexp_letmodule (name, module_expr, body); _ } ->
       let vbs, body = loop ?label body in
       (vbs, { expr with pexp_desc = Pexp_letmodule (name, module_expr, body) })

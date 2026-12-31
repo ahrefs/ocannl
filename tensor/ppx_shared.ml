@@ -1401,23 +1401,54 @@ let generated_dsl_function e = Option.filter (generated_dsl_head e) ~f:(Hash_set
 (* The generated head of [**.] ([power_head]), whose named operation has neither. *)
 let is_power_head e = Option.equal String.equal (generated_dsl_head e) (Some "**.")
 
-(* The module that [decl] opens, where that is the [O] of a DSL by its spelling. *)
+(* The DSL whose [O] [decl] opens, and that [O], where it is one by its spelling. *)
 let opened_dsl_o decl =
   match decl.popen_expr.pmod_desc with
   | Pmod_ident
-      { txt = Ldot ((Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL"))), "O") as o; _ } ->
-      Some o
+      {
+        txt = Ldot (((Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL"))) as dsl), "O") as o;
+        _;
+      } ->
+      Some (dsl, o)
   | _ -> None
 
-(* [body], translated under [let open <decl>], with its generated heads taken from the opened module
-   where that is the [O] of a DSL: in [NTDSL.O.(x ++ "i => ")] the user chose the DSL. Any other
-   open leaves the heads alone, as the names it brings in are unknown here. A DSL opened deeper in
-   [body] has already claimed its own heads. The qualified heads no longer use the [open], so it
-   becomes an [open!], which is not reported as unused. *)
-let retarget_opened_dsl decl body =
+(* Whether a module name can have another meaning somewhere in [body] than in front of it. In an
+   expression only these bind one: [let module], an [open], and an unpacking pattern. The [O] of a
+   DSL has no modules. *)
+let may_bind_module body =
+  let visitor =
+    object
+      inherit [bool] Ast_traverse.fold as super
+
+      method! expression e found =
+        match e.pexp_desc with
+        | Pexp_letmodule _ -> true
+        | Pexp_open (decl, _) when Option.is_none (opened_dsl_o decl) -> true
+        | _ -> found || super#expression e found
+
+      method! pattern p found =
+        match p.ppat_desc with Ppat_unpack _ -> true | _ -> found || super#pattern p found
+    end
+  in
+  visitor#expression body false
+
+(* The name that [retarget_opened_dsl] binds to an opened DSL. One name is enough: a head belongs to
+   the innermost [open], so none refers to an outer alias from under an inner one. *)
+let opened_dsl_alias = "Ocannl_opened_dsl"
+
+(* [open_expr] is a [let open <decl>] whose [body] is translated. Where the opened module is the [O]
+   of a DSL, the generated heads in [body] are taken from it: in [NTDSL.O.(x ++ "i => ")] the user
+   chose the DSL. Any other open leaves the heads alone, as the names it brings in are unknown here.
+   A DSL opened deeper in [body] has already claimed its own heads. The qualified heads no longer
+   use the [open], so it becomes an [open!], which is not reported as unused. Where [body] may
+   rebind the DSL's name, the heads go through an alias bound in front of the [open]. *)
+let retarget_opened_dsl open_expr decl body =
+  let opened decl body = { open_expr with pexp_desc = Pexp_open (decl, body) } in
   match opened_dsl_o decl with
-  | None -> (decl, body)
-  | Some o ->
+  | None -> opened decl body
+  | Some (dsl, o) ->
+      let aliased = may_bind_module body in
+      let o = if aliased then Ldot (Lident opened_dsl_alias, "O") else o in
       let found = ref false in
       let retarget =
         object
@@ -1433,7 +1464,16 @@ let retarget_opened_dsl decl body =
         end
       in
       let body = retarget#expression body in
-      ((if !found then { decl with popen_override = Override } else decl), body)
+      if not !found then opened decl body
+      else
+        let result = opened { decl with popen_override = Override } body in
+        if not aliased then result
+        else
+          let loc = decl.popen_loc in
+          Ast_builder.Default.pexp_letmodule ~loc:open_expr.pexp_loc
+            { txt = Some opened_dsl_alias; loc }
+            (Ast_builder.Default.pmod_ident ~loc { txt = dsl; loc })
+            result
 
 (* [Ppx_op.translate] applies this head in [**.]'s infix order, base then exponent, keeping a
    literal exponent a float rather than a tensor. Its ghost location tells it from a qualified [**.]
@@ -1752,6 +1792,10 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_open (decl, expr) ->
         let processed_expr = process_expr expr in
         Ast_builder.Default.pexp_open ~loc decl processed_expr
+    (* The alias in front of a translated [open]. A user's own [let module] stays as written. *)
+    | Pexp_letmodule (({ txt = Some name; _ } as alias), dsl, body)
+      when String.equal name opened_dsl_alias ->
+        Ast_builder.Default.pexp_letmodule ~loc alias dsl (process_expr body)
     | Pexp_function (params, cnstr, Pfunction_body body) ->
         let body = process_expr body in
         Ast_builder.Default.pexp_function ~loc params cnstr (Pfunction_body body)

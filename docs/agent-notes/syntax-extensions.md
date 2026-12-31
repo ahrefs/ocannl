@@ -164,7 +164,9 @@ files.
   another DSL, which `Nn_blocks.softmax` relies on: `NTDSL.O.(x @^^ spec)` cuts the gradient.
   `retarget_opened_dsl` keeps that for a syntactic open of a `TDSL`'s or `NTDSL`'s `O`, and makes the
   open an `open!`, which its qualified heads leave unused. It takes every head of `dsl_o_op`, so
-  `**.` follows too, in `%cd` as well (gh-ocannl-3253). Not covered: a result of `%extend_dsls`,
+  `**.` follows too, in `%cd` as well (gh-ocannl-3253). Where the body can bind a module name (`let module`, another
+  `open`, an unpacking pattern), the heads go through an alias bound in front of the `open`,
+  `Ocannl_opened_dsl`: a path copied to the operator would follow the inner binding. Not covered: a result of `%extend_dsls`,
   which is qualified by the module being extended whatever is opened around it, for every operator.
   `max_pool` used the capture on purpose, to pass `~nonoverlapping`; the named form with `~label` and
   hand-made capture references does that now. The one bare name left is `use_padding` in a `+` window

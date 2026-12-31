@@ -227,6 +227,47 @@ let%op power_under_tdsl x = x *. NTDSL.O.(TDSL.O.(x **. 2.0))
 
 (* The module path of the [open] may be longer than the generated one. *)
 let%op power_initializer_under_ntdsl a () = { w = Ocannl.Nn_blocks.DSL_modules.NTDSL.O.(a **. 2.0) }
+
+(* The [open] chooses the DSL also where its name has another meaning at the operator. *)
+module type Exponent = sig
+  val p : float
+end
+
+let%op power_dsl_rebound x =
+  x
+  *. NTDSL.O.(
+       let module NTDSL = TDSL in
+       ignore NTDSL.O.relu;
+       x **. 2.0)
+
+let%op power_dsl_replaced x =
+  x
+  *. NTDSL.O.(
+       let module NTDSL = struct
+         let p = 2.0
+       end in
+       relu x **. NTDSL.p)
+
+let%op power_dsl_unpacked ~exponent x =
+  x *. NTDSL.O.(match exponent with (module NTDSL : Exponent) -> x **. NTDSL.p)
+
+let%op einsum_dsl_rebound x =
+  x
+  *. NTDSL.O.(
+       let open! struct
+         module NTDSL = TDSL
+       end in
+       ignore NTDSL.O.relu;
+       x ++ "i => i")
+
+let%op power_initializer_nested_open a () =
+  {
+    w =
+      NTDSL.O.(
+        let open! Own_power in
+        a **. 2.0);
+  }
+
 let%cd cd_power a = a **. 2.0
 let%cd cd_power_under_tdsl a = TDSL.O.(a **. 2.0)
 let%cd cd_integer_power_under_tdsl a = TDSL.O.(a **. 2)
@@ -333,6 +374,9 @@ let () =
       ( "**. under an open, in an initializer",
         power_initializer_under_ntdsl source (),
         [| 4.; 16.; 64.; 256. |] );
+      ( "**. under two opens, in an initializer",
+        power_initializer_nested_open source (),
+        [| 4.; 16.; 64.; 256. |] );
     ]
   in
   let tdsl =
@@ -406,6 +450,19 @@ let () =
     power_or_relu_under_ntdsl cut;
   slope_is "the same expression without NTDSL.O has the power's" power_or_relu whole;
   slope_is "the power under NTDSL.O.(TDSL.O.(...)) has the power's" power_under_tdsl whole;
+  slope_is "the power where NTDSL is rebound to TDSL under NTDSL.O has nothing from the power"
+    power_dsl_rebound cut;
+  slope_is "the power where a module without O replaces NTDSL has nothing from the power"
+    power_dsl_replaced [| 9.; 0. |];
+  slope_is "the power where NTDSL is unpacked under NTDSL.O has nothing from the power"
+    (power_dsl_unpacked
+       ~exponent:
+         (module struct
+           let p = 2.0
+         end))
+    cut;
+  slope_is "the einsum where an open rebinds NTDSL has nothing from the einsum" einsum_dsl_rebound
+    [| 3.; -2. |];
   let assigns ctx what assign expected =
     let dst = NTDSL.term ~label:[ "dst" ] () in
     let ctx, routine =

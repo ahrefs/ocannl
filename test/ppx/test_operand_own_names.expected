@@ -38,6 +38,7 @@
 %op, ++ beside an einsum1 from an open: the definition computes its expected values: true
 %op, ++ in an initializer, beside a parameter einsum1: the definition computes its expected values: true
 %op, **. under an open, in an initializer: the definition computes its expected values: true
+%op, **. under two opens, in an initializer: the definition computes its expected values: true
 extended TDSL, a power of another name: the definition computes its expected values: true
 extended TDSL, **.: the definition computes its expected values: true
 extended TDSL, parameter: the definition computes its expected values: true
@@ -60,6 +61,10 @@ the gradient of x *. NTDSL.O.(x **. 2.0) has nothing from the power: true
 the gradient of the power beside a relu under NTDSL.O has nothing from the power: true
 the gradient of the same expression without NTDSL.O has the power's: true
 the gradient of the power under NTDSL.O.(TDSL.O.(...)) has the power's: true
+the gradient of the power where NTDSL is rebound to TDSL under NTDSL.O has nothing from the power: true
+the gradient of the power where a module without O replaces NTDSL has nothing from the power: true
+the gradient of the power where NTDSL is unpacked under NTDSL.O has nothing from the power: true
+the gradient of the einsum where an open rebinds NTDSL has nothing from the einsum: true
 %cd: ++ beside a parameter einsum1 copies the source: true
 %cd: a power of another name is called: true
 %cd: an operator in an operand is called: true
