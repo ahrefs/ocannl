@@ -555,6 +555,17 @@ harness_leg_run '40-47b: run/start lifecycle (signals, publication window) #life
 # Lock ownership after ordinary failures (gh-ocannl-2207). The child control
 # deliberately inherits fd 9 from a parent that then closes it, as a run descendant
 # would. No claim here covers Dune's own lock.
+# The end of leg 122 when its lock fixture failed: with the parent reaped nothing can take the lock
+# again, so `idle` says the holder is gone, whether or not it ever reported ready.
+leg_122_abandoned() { # PARENT WHAT
+  local i detail='its lock is still held'
+  kill -KILL "$1" 2>/dev/null; wait "$1" 2>/dev/null
+  for ((i=0; i<300; i++)); do
+    if [ "$(life lock-status)" = idle ]; then detail='its lock is free again'; break; fi
+    sleep .05
+  done
+  report 1 "$2" "$detail"
+}
 leg_122() {
   local code completed lock child query_pid query_holder
   for code in 1 65; do
@@ -582,8 +593,7 @@ leg_122() {
   ' "$lock" "$TMP/122-child" "$TMP/122-child-release" "$$" &
   child=$!
   if ! await_fixture_ready "$TMP/122-child"; then
-    kill -KILL "$child" 2>/dev/null; wait "$child" 2>/dev/null
-    report 1 'lock: inherited-holder control became ready'; return
+    leg_122_abandoned "$child" 'lock: inherited-holder control became ready'; return
   fi
   life_capture run --cap 30 ok
   if [ "$life_rc" = 2 ] && grep -qF "status $completed" "$TMP/lifecycle.err"; then
@@ -594,9 +604,9 @@ leg_122() {
     report 0 'lock: a completed holder reports its verdict and safe stop recovery'
   else report 1 'lock: a completed holder reports its verdict and safe stop recovery' "$(cat "$TMP/lifecycle.err")"; fi
   if ! touch "$TMP/122-child-release"; then
-    kill -KILL "$child"; wait "$child" 2>/dev/null # the holder ends once it sees its parent gone
-    if ! life_await_dead "$(cat "$TMP/122-child")"; then report 1 'lock: the inherited holder ends with its parent'; return; fi
-  else wait "$child"; fi
+    leg_122_abandoned "$child" 'lock: inherited-holder control was released'; return
+  fi
+  wait "$child"
   # The real affected entry point takes the lock, then execs this stand-in.
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
