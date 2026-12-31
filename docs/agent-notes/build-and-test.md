@@ -5307,6 +5307,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     a harness's fixture writes one through a variable. gh-ocannl-1797's two CI reds read this way:
     `tools/test-run.sh` reaches the members of `tools/test-test-run.sh`, `benchmarks/fixture_digest.py`
     `benchmarks/test-check-box.sh`.
+    A harness pinning what the declarations themselves select says
+    `# affected-reads: @declarations --only 'ERE'` (gh-ocannl-3259): a change to any member's
+    declaration lines reaches it. `--files`, the merge build's form, has no old side to compare,
+    so there every member it names does.
     A name with several owners (a shared basename) reaches those sharing the most trailing path
     parts with the run that named it, and every owner on a tie, so a bare basename, or one under
     an unknown `$V/`, reaches them all; a shell `$here/NAME` in a file of the harness's own

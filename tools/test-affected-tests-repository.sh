@@ -13,6 +13,8 @@
 # tools/test-affected-tests-common.sh's header.
 # This leg reads the scan-case stubs directory:
 # affected-reads: test/operations/scan_case_stubs/* --only '^harness legs of this repository$'
+# It pins what every member's declarations select:
+# affected-reads: @declarations --only '^harness legs of this repository$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 harness_require python3

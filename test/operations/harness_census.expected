@@ -142,6 +142,7 @@ tools/test-affected-tests-backends.sh	tools/dune-sexp.pl
 tools/test-affected-tests-backends.sh	tools/opam-env.sh
 tools/test-affected-tests-backends.sh	tools/test-affected-tests-backends.sh
 tools/test-affected-tests-backends.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-harness.sh	@declarations	declares	--only '^isolated test addition$'
 tools/test-affected-tests-harness.sh	scripts/harness-support.sh
 tools/test-affected-tests-harness.sh	tools/affected-tests.sh
 tools/test-affected-tests-harness.sh	tools/checkout-record.sh
@@ -174,6 +175,7 @@ tools/test-affected-tests-reader.sh	tools/pin-depends.pl
 tools/test-affected-tests-reader.sh	tools/pin-depends.pl	declares	-
 tools/test-affected-tests-reader.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-reader.sh	tools/test-affected-tests-reader.sh
+tools/test-affected-tests-repository.sh	@declarations	declares	--only '^harness legs of this repository$'
 tools/test-affected-tests-repository.sh	benchmarks/box-gate.sh
 tools/test-affected-tests-repository.sh	benchmarks/fixture_digest.py
 tools/test-affected-tests-repository.sh	benchmarks/test-check-box.sh

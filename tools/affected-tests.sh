@@ -684,6 +684,14 @@
 #     Any other `affected-reads` line, in the header or out of it, and an ERE
 #     bash refuses, stop the run (exit 2); a GLOB matching no file is warned
 #     about.
+#   - The word `@declarations` in place of a GLOB (gh-ocannl-3259) stands for
+#     the `# affected-reads: ` lines of every member: a harness pinning what
+#     this repository's declarations select reads them all, and names none. It
+#     is reached when those lines of a changed member differ between the two
+#     sides of the diff (one changed, added, removed or moved). `--files` names
+#     no old side, so there any member it names reaches it. Only current
+#     members are compared: joining or leaving the manifest edits
+#     tools/test-harnesses.sh, which a harness listing the members names.
 #   - A harness's command is whole when any changed path reaches it whole; else
 #     `--only` carries each declared ERE, `(A)|(B)` for several.
 #   A module source no stanza of this build lists (not even one it does not
@@ -1382,7 +1390,10 @@ fi
 # The harness legs (gh-ocannl-1900; the header's boundary): their membership
 # from CI's own list, every file their text may name, and harness.pl's reading
 # of that text. Dune is not asked: `--harnesses` stops here.
-for x in harness-cmds harness-err harness-read harness-eres; do : >"$tmp/$x"; done
+for x in harness-cmds harness-err harness-read harness-eres harness-declared; do : >"$tmp/$x"; done
+harness_declarations() { # REV MEMBER: its declaration lines at REV (the worktree's when empty), none where it is absent
+  if [ -n "$1" ]; then git show "$1:$2" 2>/dev/null; else cat -- "$2" 2>/dev/null; fi | grep '^# affected-reads: '
+}
 if [ "$reader_kind" = sh ] || [ -f tools/test-harnesses.sh ]; then
   if [ "$reader_kind" = sh ]; then
     : >"$tmp/harness-members"
@@ -1397,10 +1408,20 @@ $(cat "$tmp/err")"
       find . \( -name _build -o -name .git \) -prune -o -type f -print0 >"$tmp/files" ||
         die "cannot list files"
     fi
+    # The changed members whose declarations moved, or may have: `@declarations`.
+    while IFS= read -r m; do
+      if [ "$mode" = git ]; then
+        harness_declarations "$old_rev" "$m" >"$tmp/declared-old"
+        harness_declarations "$new_rev" "$m" >"$tmp/declared-new"
+        ! cmp -s "$tmp/declared-old" "$tmp/declared-new" || continue
+      fi
+      printf '%s\n' "$m"
+    done < <(grep -Fxf "$tmp/harness-members" "$tmp/changed" | sort -u) >"$tmp/harness-declared"
   fi
   cat >"$tmp/harness.pl" <<'HARNESS'
 # harness.pl TMP: the harness legs the changed paths reach (the header's
-# boundary). Reads TMP/changed, TMP/files and TMP/harness-members; writes
+# boundary). Reads TMP/changed, TMP/files, TMP/harness-members and
+# TMP/harness-declared (the members `@declarations` is reached by); writes
 # harness-cmds (one command per line), harness-err (lines for stderr),
 # harness-read (`PATH<TAB>N` for each changed path N harnesses read) and
 # harness-eres (`ERE<TAB>HARNESS:LINE` for every declared selector).
@@ -3664,8 +3685,9 @@ for my $h (@members) {
     $l[$i] =~ m{\A# affected-reads: (\S+(?: \S+)*?)(?: --only '([^'\t\n\r]+)')?\z}
       or fail("$where: not of the form `# affected-reads: GLOB... [--only 'ERE']`: $l[$i]");
     my ($globs, $ere) = ($1, $2);
-    my @re;
+    my (@re, $all);
     for my $g (split / /, $globs) {
+      if ($g eq '@declarations') { $all = 1; next }
       fail("$where: '$g' contains unsupported `**`; use `*` within one segment and an explicit list of directories for depth")
         if index($g, "**") >= 0;
       $g =~ m{\A[A-Za-z0-9_.*][A-Za-z0-9_.*-]*(?:/[A-Za-z0-9_.*-]+)*\z} && $g !~ m{(?:\A|/)\.\.?(?:/|\z)}
@@ -3674,7 +3696,7 @@ for my $h (@members) {
       push @re, qr/\A$re\z/;
       push @err, "affected: warning: $where: $g matches no file here" unless grep { $_ =~ $re[-1] } @known;
     }
-    push @{$decl{$h}}, { re => \@re, globs => [split / /, $globs], ere => $ere, line => $i + 1 };
+    push @{$decl{$h}}, { re => \@re, all => $all, globs => [split / /, $globs], ere => $ere, line => $i + 1 };
     push @eres, "$ere\t$where" if defined $ere;
   }
 }
@@ -3761,12 +3783,14 @@ if (%hand_run) {
 
 my (%whole, %some);
 open my $rd, ">", "$tmp/harness-read" or fail("cannot write $tmp/harness-read");
-for my $p (@changed) {
+my @declared = lines("$tmp/harness-declared");
+my $moved = "\0";   # stands for @declared below, and is no path
+for my $p (@changed, @declared ? $moved : ()) {
   my @hits;
   for my $h (@members) {
     # What the text reaches is every leg's; a declaration only adds the legs
     # it names for a path the text does not reach.
-    my @d = grep { my $d = $_; grep { $p =~ $_ } @{$d->{re}} } @{$decl{$h} // []};
+    my @d = grep { my $d = $_; $p eq $moved ? $d->{all} : grep { $p =~ $_ } @{$d->{re}} } @{$decl{$h} // []};
     if (exists $reach{$h}{$p}) {
       $whole{$h} = 1;
       push @hits, "$h (every leg: " . chain($h, $p) . ")";
@@ -3781,8 +3805,9 @@ for my $p (@changed) {
     }
   }
   if (@hits) {
-    print $rd "$p\t" . scalar(@hits) . "\n";
-    push @err, "affected: $p: read by " . scalar(@hits) . " harness(es): " . join("; ", @hits);
+    print $rd "$p\t" . scalar(@hits) . "\n" unless $p eq $moved;
+    my $of = $p eq $moved ? "\@declarations of " . join(" ", @declared) : $p;
+    push @err, "affected: $of: read by " . scalar(@hits) . " harness(es): " . join("; ", @hits);
   } elsif ($hand_run{$p}) {
     push @err, "affected: $p: verified hand-run harness marker";
   } elsif (is_script($p)) {
