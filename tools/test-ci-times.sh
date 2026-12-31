@@ -12,6 +12,7 @@
 #
 #   tools/test-ci-times.sh          # run every leg
 #   tools/test-ci-times.sh --keep   # keep the scratch directory
+#   tools/test-ci-times.sh --only '^controls$'   # one leg; --list-legs names them
 #
 # Each shipping assertion has a fault-injected twin: a mutated copy of the
 # subject with exactly one guard removed, which the same oracle must reject.
@@ -285,25 +286,34 @@ oracle_no_run_loud() { # oracle_no_run_loud SUBJECT LABEL
     && [ ! -s "$dir/stdout" ]
 }
 
-if oracle_explicit_run "$SRC" shipping-explicit; then
-  report 0 "measured jobs and steps: exact durations, long steps only"
-  report 0 "reversed skipped timestamps: reported as no duration, not negative"
-  report 0 "absent timestamps: queued, running and completed each labelled"
-  report 0 "equal timestamps: 0s stays a measurement"
-  report 0 "run query: the checkout's repository, one paginated jobs call"
-else
-  report 1 "shipping run of an explicit run id" "see $TMP/runs/shipping-explicit"
-fi
-if oracle_latest_run "$SRC" shipping-latest; then
-  report 0 "no run id: resolves the latest completed ci.yml run and says so"
-else
-  report 1 "shipping run with no run id" "see $TMP/runs/shipping-latest"
-fi
-if oracle_no_run_loud "$SRC" shipping-no-run; then
-  report 0 "no completed run: fails loudly without printing a table"
-else
-  report 1 "no completed run available" "see $TMP/runs/shipping-no-run"
-fi
+leg_explicit() {
+  if oracle_explicit_run "$SRC" shipping-explicit; then
+    report 0 "measured jobs and steps: exact durations, long steps only"
+    report 0 "reversed skipped timestamps: reported as no duration, not negative"
+    report 0 "absent timestamps: queued, running and completed each labelled"
+    report 0 "equal timestamps: 0s stays a measurement"
+    report 0 "run query: the checkout's repository, one paginated jobs call"
+  else
+    report 1 "shipping run of an explicit run id" "see $TMP/runs/shipping-explicit"
+  fi
+}
+harness_leg_run 'explicit run id' leg_explicit
+leg_latest() {
+  if oracle_latest_run "$SRC" shipping-latest; then
+    report 0 "no run id: resolves the latest completed ci.yml run and says so"
+  else
+    report 1 "shipping run with no run id" "see $TMP/runs/shipping-latest"
+  fi
+}
+harness_leg_run 'latest run' leg_latest
+leg_no_run() {
+  if oracle_no_run_loud "$SRC" shipping-no-run; then
+    report 0 "no completed run: fails loudly without printing a table"
+  else
+    report 1 "no completed run available" "see $TMP/runs/shipping-no-run"
+  fi
+}
+harness_leg_run 'no completed run' leg_no_run
 
 
 # Mutate the shared reader beside a copy of the real shell entry point.
@@ -323,11 +333,14 @@ Path(sys.argv[2]).write_text(source)
 PYTHON
   printf '%s' "$TMP/$name/ci-times.sh"
 }
-sign_mutant=$(make_mutant negative-durations)
-expect_rejected "negative interval printed as a duration" "$sign_mutant" \
-  oracle_explicit_run '^ *-1m59s  Build \(macos'
-label_mutant=$(make_mutant status-label)
-expect_rejected "no duration reported as (completed)" "$label_mutant" \
-  oracle_explicit_run '^\(completed\)  Build \(macos'
+leg_controls() {
+  sign_mutant=$(make_mutant negative-durations)
+  expect_rejected "negative interval printed as a duration" "$sign_mutant" \
+    oracle_explicit_run '^ *-1m59s  Build \(macos'
+  label_mutant=$(make_mutant status-label)
+  expect_rejected "no duration reported as (completed)" "$label_mutant" \
+    oracle_explicit_run '^\(completed\)  Build \(macos'
+}
+harness_leg_run 'controls' leg_controls
 
 finish

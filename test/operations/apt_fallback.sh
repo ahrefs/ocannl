@@ -11,15 +11,16 @@
 # require it to reach the stubbed second attempt.
 # affected-reads: .github/workflows/*.yml
 # ocannl-harness: standalone
-# Usage: test/operations/apt_fallback.sh [--keep|--help]
+# One Python program, so one leg. Usage: test/operations/apt_fallback.sh [--keep|--help]
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/harness-support.sh"
 harness_args "$@"
 harness_require python3
 harness_scratch apt-fallback
-rc=0
-python3 - "$root" "$TMP" "$BASH" <<'PY' || rc=$?
+leg_fallback() {
+  rc=0
+  python3 - "$root" "$TMP" "$BASH" <<'PY' || rc=$?
 import json
 import os
 from pathlib import Path
@@ -263,5 +264,7 @@ for layout in ('deb822', 'one-line'):
     else:
         raise AssertionError('historical layout bug accepted')
 PY
-report "$rc" "apt mirror fallback fixtures and controls"
+  report "$rc" "apt mirror fallback fixtures and controls"
+}
+harness_leg_run 'apt mirror fallback fixtures and controls' leg_fallback
 finish
