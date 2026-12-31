@@ -3250,8 +3250,10 @@ files.
   and its layout. A batch axis of extent 1 gets no
   fused seed ("the tail nest's depth does not match the reduction output's rank"), a program without
   a batch axis does: the `gpt2` site's tuned search seeds `q`, `k` and `v` alike and crowned one.
-  HIP with unified memory and Metal were not timed. The numbers (the leaf ratios of the first and
-  third size are unresolved: some pairing stayed inside the spread of the identical pairs):
+  Metal was not timed, nor HIP with unified memory, where the pick changes at `8,128,16,16,256`
+  alone (gfx1151). A later timing of the picks, each round's time kept, is in staging#3366. The
+  numbers (the leaf ratios of the first and third size are unresolved: some pairing stayed inside
+  the spread of the identical pairs):
 
   | `b,s,h,e,k` | rog pick | rog leaf | tuf pick | tuf leaf |
   |---|---|---|---|---|
