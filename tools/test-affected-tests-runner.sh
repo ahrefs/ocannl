@@ -271,7 +271,7 @@ ML
        grep -qxF "$comment_alias" "$out" && ! grep -q '^affected: comment-only reason:' "$err"; then
       report 0 "$label"
     else report 1 "$label" "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
-    if run_affected_mutant "$mutant_label" "$2" "$3" HEAD; then
+    if run_affected_mutant "$mutant_label" "$2" "$3" HEAD; then # anchors: from the caller
       if ! alias_reader_completed; then
         report_mutant 2 "$mutant_label" "exit $rc, trailer $verdict; $(head -n 4 "$err")"
       elif [ "$rc" = 0 ] && [ "$verdict" = ok ] &&

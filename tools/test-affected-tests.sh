@@ -8,7 +8,7 @@
 #   tools/test-affected-tests.sh --only '^explain$' # the members holding a leg whose name matches
 #   tools/test-affected-tests.sh --self-check       # every member, each control given a no-op
 #   tools/test-affected-tests.sh --self-check --jobs 4
-#   tools/test-affected-tests.sh --check-anchors    # whether each control's quoted text occurs once, in seconds
+#   tools/test-affected-tests.sh --check-anchors    # name the controls whose quoted text moved, in seconds
 #   tools/test-affected-tests.sh --members          # list the members, and run nothing
 #   tools/test-affected-tests.sh --list-legs        # every member's legs
 #

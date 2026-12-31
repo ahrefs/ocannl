@@ -37,8 +37,8 @@
 # or FROM == TO, removes the scratch mutant, and names the control and anchor
 # in its report diagnostic (gh-ocannl-2967). Every member's controls go through
 # it; the 'mutant anchor static checks' leg (the reader member) pins it for all.
-# tools/test-affected-tests.sh --check-anchors asks it of every control's text
-# without running a leg (gh-ocannl-3291).
+# tools/test-affected-tests.sh --check-anchors asks it ahead of the legs, from the
+# text of the calls, in the forms tools/affected-control-anchors.pl lists (gh-ocannl-3291).
 #
 # The fixture mirrors the shapes the three CI catches of gh-ocannl-1235 had: a
 # library module reached from tests in other directories through a chain of
@@ -475,7 +475,7 @@ control() { # LABEL FROM TO [--stops REASON] ARGS... -- WANT...: --stops, a cut 
   # WANT is the shipping list: one stale here would pass a no-op mutant (gh-ocannl-2356).
   affected "${args[@]}"
   expect "$label (the shipping list)" 0 "$@"
-  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
+  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return # anchors: from the caller
   printf '%s\n' "$@" | sort >"$TMP/want"
   sort "$out" >"$TMP/got"
   # A mutant that stops before its verdict trailer (a cut that breaks the
@@ -510,7 +510,7 @@ reach_control() { # LABEL FROM TO ARGS... -- SHIPPING... -- MUTANT...
   fi
   affected "${args[@]}"
   expect "$label (the shipping list)" 0 ${ship[@]+"${ship[@]}"}
-  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
+  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return # anchors: from the caller
   expect_mutant "$label" 0 "$@"
 }
 reached_by_core='@t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t2/runtest-scenario_x @t2/slow-gen

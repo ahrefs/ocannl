@@ -613,8 +613,8 @@ if harness_leg 'deleted module'; then
       report 0 "a module deleted with its library stays UNMAPPED while $1"
     else report 1 "a module deleted with its library stays UNMAPPED while $1" "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   }
-  gone_mutant() { # LABEL ORIGINAL MUTATED -- the tree gone_named left, wrongly mapped
-    run_affected_mutant "negative control: $1" "$2" "$3" HEAD || return 0
+  gone_mutant() { # LABEL FROM TO -- the tree gone_named left, wrongly mapped
+    run_affected_mutant "negative control: $1" "$2" "$3" HEAD || return 0 # anchors: from the caller
     if [ "$rc" = 0 ] && ! grep -q 'UNMAPPED' "$err"; then report_mutant 0 "negative control: $1"
     else report_mutant 1 "negative control: $1" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   }
@@ -1325,7 +1325,7 @@ if harness_leg 'helper definitions'; then
   else report 1 'what names neither is ranked link-only, and named on stderr' "$(cat "$err")"; fi
   hctl() { # LABEL FROM TO ALIAS: the mutant must list ALIAS under --referenced-only
     local label="negative control: $1"
-    if run_affected_mutant "$label" "$2" "$3" --referenced-only --files lib/helper.ml; then
+    if run_affected_mutant "$label" "$2" "$3" --referenced-only --files lib/helper.ml; then # anchors: from the caller
       if [ "$rc" = 0 ] && grep -qx "$4" "$out"; then report_mutant 0 "$label"
       else report_mutant 1 "$label" "exit $rc; $(cat "$out")"; fi
     fi

@@ -5108,10 +5108,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   a control over an invalid invocation. On every run, `run_affected_mutant` statically rejects an
   empty `FROM`, a `FROM` that does not occur exactly once in the subject, or `FROM == TO`,
   removing the scratch file and naming the control and anchor in its `FAIL` diagnostic
-  (gh-ocannl-2967). After editing `tools/affected-tests.sh`, ask that of every control at once
-  with `tools/test-affected-tests.sh --check-anchors`: under a second, no dune, each stale
-  control named by `FILE:LINE` (gh-ocannl-3291; `runtest-affected_control_anchors` runs it in
-  `@scans`; its script's header says which calls it reads). A no-op oracle whose anchor still
+  (gh-ocannl-2967). After editing `tools/affected-tests.sh`, run
+  `tools/test-affected-tests.sh --check-anchors` for an early warning of that: under a second, no
+  dune, a stale control named by `FILE:LINE` (gh-ocannl-3291; `runtest-affected_control_anchors`
+  runs it in `@scans`; its script's header lists the forms of a call it reads). A no-op oracle whose anchor still
   occurs exactly once is caught by explicit
   `tools/test-affected-tests.sh --self-check --only REGEX` (when adding or changing a control,
   run it and cite the result in the PR) or the nightly `harness-affected-self-check` CI job.

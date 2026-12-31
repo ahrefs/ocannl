@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The controls of tools/affected-tests.sh's harness still quote text that occurs
 # once in it (gh-ocannl-3291). First what the check says of a harness of a few
-# calls, one per form it reads, per way a control goes stale and per form it has to
-# refuse, each time beside sound controls; then the live one.
+# calls, one per form it recognises, per way a control goes stale and per form it
+# refuses, each time beside a sound control; then the live one.
 set -eu
 export LC_ALL=C
 tools=$(cd "$(dirname "$0")/../../tools" && pwd)
@@ -17,52 +17,51 @@ once { $x{"a"} }
   one anchor
 twice
 twice
-<$computed> "$computed"
+"$computed"
 SUBJECT
 member=$tmp/test-affected-tests-forms.sh
+# The members' commands leave $TMP/ran: the check reads them and runs none.
 verdict() { # LABEL EXIT: the check's status, and its output against stdin
-  local rc=0
-  perl "$tmp/affected-control-anchors.pl" --check >"$tmp/got" 2>&1 || rc=$?
+  local rc=0 ran=
+  TMP=$tmp perl "$tmp/affected-control-anchors.pl" --check >"$tmp/got" 2>"$tmp/got-err" || rc=$?
+  cat "$tmp/got-err" >>"$tmp/got"
   cat >"$tmp/want"
-  if [ "$rc" != "$2" ] || ! diff -u "$tmp/want" "$tmp/got" || [ -e "$tmp/ran" ]; then
-    echo "affected_control_anchors: $1: exit $rc, expected $2$([ ! -e "$tmp/ran" ] || echo ', and the member ran a command')" >&2
+  [ ! -e "$tmp/ran" ] || ran=', and a command of the member ran'
+  if [ "$rc" != "$2" ] || ! diff -u "$tmp/want" "$tmp/got" || [ -n "$ran" ]; then
+    echo "affected_control_anchors: $1: exit $rc, expected $2$ran" >&2
     exit 1
   fi
 }
 
 cat >"$member" <<'MEMBER'
+touch "$TMP/ran"
 if harness_leg 'sound'; then
   if run_affected_mutant 'direct' 'once {' '' HEAD; then
     report_mutant 0 'direct'
   fi
+  # A comment line may name part, and the value may take two lines.
   part='  two lines,
   one'
-  probe_edit 's/a/b/' && X=1 run_affected_mutant 'built' "$part"' anchor' '' --files "$elsewhere"
+  probe_edit 's/a/b/' && X=1 run_affected_mutant "$label" "$part"' anchor' '' --files "$elsewhere"
   X='two words' Y=$(touch "$TMP/ran") run_affected_mutant 'behind assignments' 'once' 'x' HEAD
   X=1 \
-  run_affected_mutant 'on the next line' 'once' 'x' HEAD
-  control 'through a wrapper' 'once { $x{"a"} }' '' --files a -- @a
+  run_affected_mutant 'on the next line' "once { \$x{\"a\"} }" 'x' HEAD
+  control 'through a wrapper' once x --files a -- @a
   control 'a stop' 'once' '' --stops 'a reason' --files a -- @a
-  reach_control 'with two lists' "two lines" 'x' HEAD -- @a -- @b
-  if run_affected_mutant 'two edits' 'once' 'x' \
+  reach_control 'with two lists' "two lines" 'x' "$a..$b" -- @a -- @b
+  if run_affected_mutant 'two edits' 'once' 'x' --noop-refuses "$why" \
       --edit 'two lines,
   one anchor' 'y' HEAD; then :; fi
-  local_wrapper() { # LABEL FROM TO
+  local_wrapper() { # LABEL FROM TO, of this leg
     touch "$TMP/ran"
-    local text=$2 to=$3
-    run_affected_mutant "$1" "$text" "$to" HEAD || return 0
-  }
+    run_affected_mutant "$1" "$2" "$3" HEAD || return 0 # anchors: from the caller
+  } # its end
   local_wrapper 'of the member' 'one anchor' 'x'
   run_affected_mutant 'the check itself' 'gone' '' HEAD # anchors: synthetic
 fi
-leg_body() {
-  local here=once
-  run_affected_mutant 'in a leg function' "$here" 'x' HEAD
-}
-harness_leg_run "a leg" leg_body
 MEMBER
-verdict 'every form is read' 0 <<'WANT'
-affected-control-anchors: 10 control calls read, 0 bad
+verdict 'every recognised form is read' 0 <<'WANT'
+affected-control-anchors: 9 control calls read, 0 bad
 WANT
 
 cat >"$member" <<'MEMBER'
@@ -74,81 +73,116 @@ run_affected_mutant 'no edit' 'once' 'once' HEAD
 X=$(printf ok) run_affected_mutant 'behind a command' gone 'x' HEAD
 X=1 \
 run_affected_mutant 'behind a split line' gone 'x' HEAD
-from=once
-from=gone; run_affected_mutant 'behind a reassignment' "$from" 'x' HEAD
 leg_body() {
   run_affected_mutant 'in a leg function' 'gone' 'x' HEAD
 }
 harness_leg_run "a leg" leg_body
+w() { # LABEL FROM TO
+  run_affected_mutant "$1" "$2" "$3" HEAD # anchors: from the caller
+} # end wrapper
+w 'after a commented brace' gone x
 MEMBER
 verdict 'every stale control is named' 1 <<'WANT'
-BAD  tools/test-affected-tests-forms.sh:2: negative control: a moved line
+BAD  tools/test-affected-tests-forms.sh:2: control 'a moved line'
      expected one match for [gone], got 0
-BAD  tools/test-affected-tests-forms.sh:3: a repeated line
+BAD  tools/test-affected-tests-forms.sh:3: run_affected_mutant 'a repeated line'
      expected one match for [twice], got 2
-BAD  tools/test-affected-tests-forms.sh:4: its second edit
+BAD  tools/test-affected-tests-forms.sh:4: run_affected_mutant 'its second edit'
      expected one match for [gone too], got 0
-BAD  tools/test-affected-tests-forms.sh:5: no edit
+BAD  tools/test-affected-tests-forms.sh:5: run_affected_mutant 'no edit'
      no-op mutant edit: FROM and TO are identical [once]
-BAD  tools/test-affected-tests-forms.sh:6: behind a command
+BAD  tools/test-affected-tests-forms.sh:6: run_affected_mutant 'behind a command'
      expected one match for [gone], got 0
-BAD  tools/test-affected-tests-forms.sh:8: behind a split line
+BAD  tools/test-affected-tests-forms.sh:8: run_affected_mutant 'behind a split line'
      expected one match for [gone], got 0
-BAD  tools/test-affected-tests-forms.sh:10: behind a reassignment
+BAD  tools/test-affected-tests-forms.sh:10: run_affected_mutant 'in a leg function'
      expected one match for [gone], got 0
-BAD  tools/test-affected-tests-forms.sh:12: in a leg function
+BAD  tools/test-affected-tests-forms.sh:16: w 'after a commented brace'
      expected one match for [gone], got 0
 affected-control-anchors: 9 control calls read, 8 bad
 WANT
 
 cat >"$member" <<'MEMBER'
 run_affected_mutant 'sound' 'once' 'x' HEAD
-computed=once
-computed=$(touch "$TMP/ran"; printf once)
-run_affected_mutant 'a computed value' "$computed" 'x' HEAD
-run_affected_mutant 'a value of another file' "$elsewhere" 'x' HEAD
-flag=1
+computed=$(touch "$TMP/ran"; printf gone)
+run_affected_mutant "$computed" "$computed" 'x' HEAD
+run_affected_mutant 'of another file' "$elsewhere" 'x' HEAD
 run_affected_mutant 'a computed word' ${flag:+$(touch "$TMP/ran"; printf once)} 'x' HEAD
-word=once
+from=once
+from=gone; run_affected_mutant 'set twice' "$from" 'x' HEAD
 for word in once; do run_affected_mutant 'a loop variable' "$word" 'x' HEAD; done
-computing() { run_affected_mutant "$1" "$(touch "$TMP/ran"; printf once)" "$3" HEAD; }
-computing 'a computing wrapper' 'once' 'x'
-other_leg() {
-  local text=once
-}
-run_affected_mutant 'a value local elsewhere' "$text" 'x' HEAD
-given=once
-given=gone true
-run_affected_mutant 'a value given to one command' "$given" 'x' HEAD
+given=once true
+run_affected_mutant 'given to one command' "$given" 'x' HEAD
+local first=once second=$first
+run_affected_mutant 'from another variable' "$second" 'x' HEAD
+run_affected_mutant 'set below' "$below" 'x' HEAD
+below=once
+trailing=once # a comment naming trailing
+run_affected_mutant 'named in a comment after code' "$trailing" 'x' HEAD
+undeclared() { run_affected_mutant "$1" "$2" 'x' HEAD; }
+run_affected_mutant 'a quoted option' once x '--edit' gone y HEAD
+run_affected_mutant 'an option quoted in part' once x --"edit" gone y HEAD
+run_affected_mutant 'a continued word' once\
+gone x HEAD
 control 'an edit through a wrapper' 'once' 'x' --edit 'gone' 'x' HEAD -- @a
 report 0 'prose naming the control and more'
 MEMBER
-elsewhere=once verdict 'what is not known is refused, and nothing runs' 1 <<'WANT'
-BAD  tools/test-affected-tests-forms.sh:4: a computed value
-     its text is not known: "$computed"
-BAD  tools/test-affected-tests-forms.sh:5: a value of another file
-     its text is not known: "$elsewhere"
-BAD  tools/test-affected-tests-forms.sh:7: run_affected_mutant
-     not a call this reads
-BAD  tools/test-affected-tests-forms.sh:9: a loop variable
-     its text is not known: "$word"
-BAD  tools/test-affected-tests-forms.sh:10: run_affected_mutant
-     not a call this reads
-BAD  tools/test-affected-tests-forms.sh:15: a value local elsewhere
-     its text is not known: "$text"
-BAD  tools/test-affected-tests-forms.sh:18: a value given to one command
-     its text is not known: "$given"
-BAD  tools/test-affected-tests-forms.sh:19: an edit through a wrapper
-     control: an --edit through a wrapper is not read
-BAD  tools/test-affected-tests-forms.sh:20: control
-     not a call this reads
-affected-control-anchors: 10 control calls read, 9 bad
+elsewhere=once verdict 'what is not recognised is refused' 1 <<'WANT'
+BAD  tools/test-affected-tests-forms.sh:3: run_affected_mutant "$computed"
+     the value of "$computed" is not known here
+BAD  tools/test-affected-tests-forms.sh:4: run_affected_mutant 'of another file'
+     the value of "$elsewhere" is not known here
+BAD  tools/test-affected-tests-forms.sh:5: run_affected_mutant
+     not LABEL FROM TO in words this reads
+BAD  tools/test-affected-tests-forms.sh:7: run_affected_mutant 'set twice'
+     the value of "$from" is not known here
+BAD  tools/test-affected-tests-forms.sh:8: run_affected_mutant 'a loop variable'
+     the value of "$word" is not known here
+BAD  tools/test-affected-tests-forms.sh:10: run_affected_mutant 'given to one command'
+     the value of "$given" is not known here
+BAD  tools/test-affected-tests-forms.sh:12: run_affected_mutant 'from another variable'
+     the value of "$second" is not known here
+BAD  tools/test-affected-tests-forms.sh:13: run_affected_mutant 'set below'
+     the value of "$below" is not known here
+BAD  tools/test-affected-tests-forms.sh:16: run_affected_mutant 'named in a comment after code'
+     the value of "$trailing" is not known here
+BAD  tools/test-affected-tests-forms.sh:17: run_affected_mutant "$1"
+     the value of "$2" is not known here
+BAD  tools/test-affected-tests-forms.sh:18: run_affected_mutant 'a quoted option'
+     an option with a quoted part
+BAD  tools/test-affected-tests-forms.sh:19: run_affected_mutant 'an option quoted in part'
+     an option with a quoted part
+BAD  tools/test-affected-tests-forms.sh:20: run_affected_mutant
+     not LABEL FROM TO in words this reads
+BAD  tools/test-affected-tests-forms.sh:22: control 'an edit through a wrapper'
+     an --edit to a wrapper
+BAD  tools/test-affected-tests-forms.sh:23: control
+     not LABEL FROM TO in words this reads
+affected-control-anchors: 16 control calls read, 15 bad
 WANT
 
-sed 's/run_affected_mutant "$label" "$from"/run_affected_mutant "$label" "$(cat x)"/' \
-  "$tools/test-affected-tests-common.sh" >"$common"
-verdict 'a shared wrapper that cannot be read is no missing control' 2 <<'WANT'
-affected-control-anchors: test-affected-tests-common.sh: cannot read the call of run_affected_mutant in control()
+cat >"$member" <<'MEMBER'
+run_affected_mutant 'sound' 'once' 'x' HEAD
+w() { # LABEL FROM TO
+  run_affected_mutant "$1" "$2" "$3" HEAD # anchors: from the caller
+}
+w 'the first' gone x
+w() { # FROM and TO the other way round
+  run_affected_mutant "$1" "$3" "$2" HEAD
+}
+MEMBER
+verdict 'a wrapper defined twice is refused' 2 <<'WANT'
+affected-control-anchors: tools/test-affected-tests-forms.sh: the wrapper w is defined 2 times
+WANT
+
+printf '%s\n' 'leg() {' "  run_affected_mutant 'marked' 'gone' 'x' HEAD # anchors: from the caller" '}' >"$member"
+verdict 'the marker holds in a wrapper alone' 2 <<'WANT'
+affected-control-anchors: tools/test-affected-tests-forms.sh:2: marked as a wrapper's own call, and in none
+WANT
+
+echo "run_affected_mutant 'shared' 'gone' 'x' HEAD" >"$common"
+verdict 'the shared file holds wrappers alone' 2 <<'WANT'
+affected-control-anchors: tools/test-affected-tests-common.sh:1: a call of run_affected_mutant that is not marked as a wrapper's own
 WANT
 cat "$tools/test-affected-tests-common.sh" >"$common"
 

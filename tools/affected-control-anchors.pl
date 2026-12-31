@@ -6,27 +6,33 @@
 #     run_affected_mutant's edit of the subject, printed; a FROM that is empty, equal
 #     to its TO or not there exactly once is refused. NOOP 1 prints the subject as is.
 #   affected-control-anchors.pl --check    (tools/test-affected-tests.sh --check-anchors)
-#     the same refusals for every control at once, from the text of the members
-#     beside this file. No shell, dune or fixture is started, and nothing is written.
+#     an early warning: names, from their text alone, the controls written in a form
+#     below whose FROM that check refuses. It runs nothing and writes nothing.
 #
-# What --check reads:
-#   - A call is any mention of run_affected_mutant, or of a wrapper, followed by a
-#     blank, whatever stands before it. A wrapper is a function, of the member or of
-#     test-affected-tests-common.sh, that hands arguments of its own on as a FROM or
-#     TO; its call inside is read with each caller's arguments. A mention that does
-#     not read as LABEL FROM TO [--edit FROM TO]... is reported, prose included.
-#   - A word is plain characters, '...', "..." and \x, with $name or ${name} in double
-#     quotes. A variable's value is the assignment that is the last mention of its
-#     name above, in file order: branches, loops and subshells are not followed.
-#   - Anything else (a command, another expansion, a variable last set another way or
-#     in another file) is unknown, and a FROM or TO that needs it is reported.
-# What it does not: comment lines, a name in quotes, lines ending in
-# `# anchors: synthetic` (the harness's own tests of the check), and the controls of
-# other harnesses. It judges text only: a leg can still fail where its control passes.
+# A control it misses is still caught when its leg runs, by the same check.
 #
-# Exit of --check: 0 every FROM occurs once; 1 one does not, or could not be read;
-# 2 a file, or a call in test-affected-tests-common.sh, could not be read, or no control
-# was found.
+# Recognised forms (closed), in the members beside this file:
+#   - A call: run_affected_mutant or a wrapper's name, then LABEL FROM TO, then any of
+#     --edit FROM TO (not to a wrapper), --noop-refuses X, --cwd X, --stops X. It may
+#     follow anything on its line; its words are apart by blanks, which a backslash
+#     at a line's end may follow.
+#   - A word: plain characters, '...' and "...", joined. In "..." a backslash quotes
+#     one of \ " $ `, and $name stands for a variable. The LABEL is only printed.
+#   - A variable in a FROM or TO: its bare name occurs once in the member, above the
+#     call, in an assignment of a word without variables that is a line of its own.
+#     A mention in a comment line does not count; one in a comment after code does.
+#   - A wrapper: a function whose first line reads `NAME() { # LABEL FROM TO`, in the
+#     member or in test-affected-tests-common.sh, and is the only one of that name
+#     there. The line of its own call ends in `# anchors: from the caller`.
+# Refused, with its line: any other mention of those names before a blank (prose
+# included), and an option with a quoted part.
+# Not covered: a name in quotes or before anything but a blank; comment lines; an option
+# that a variable supplies; an assignment some branch or function above the call may not have run; a wrapper that
+# changes what it was given; a line ending in `# anchors: synthetic` (the harness's own
+# tests of the check); and the controls of other harnesses.
+#
+# Exit of --check: 0 none is bad; 1 one was refused; 2 a file or a wrapper could not
+# be read, or no control was found.
 use strict;
 use warnings;
 
@@ -61,102 +67,61 @@ unless ($mode eq "--check" && !@ARGV) {
   exit 2;
 }
 
-my $blank = qr/(?:[ \t]|\\\n)+/;
-# The word at pos: { raw, parts => [[text] | [undef, variable, quoted]] }, or undef.
+my $blank = qr/[ \t]+(?:\\\n[ \t]*)*/;
+# The word at pos: { raw, parts => [[text] | [undef, variable]]... }, or undef.
 sub word {
   my ($t) = @_;
   my ($from, @parts) = pos $$t;
-  until ($$t =~ /\G(?:[\s;&|)]|\\\n|\z)/) {
-    if ($$t =~ /\G'([^']*)'/gc || $$t =~ /\G([\w.,:\/\@%+=-]+)/gc || $$t =~ /\G\\([^\n])/gc) { push @parts, [$1] }
-    elsif ($$t =~ /\G\$(\w+)/gc || $$t =~ /\G\$\{(\w+)\}/gc) { push @parts, [undef, $1, 0] }
-    elsif ($$t =~ /\G"/gc) {
-      push @parts, [""];
-      until ($$t =~ /\G"/gc) {
-        if ($$t =~ /\G([^\\"\$`]+)/gc || $$t =~ /\G\\([\\"\$`])/gc) { push @parts, [$1] }
-        elsif ($$t =~ /\G\\\n/gc) { }
-        elsif ($$t =~ /\G(\\)/gc) { push @parts, [$1] }
-        elsif ($$t =~ /\G\$(\w+)/gc || $$t =~ /\G\$\{(\w+)\}/gc) { push @parts, [undef, $1, 1] }
-        else { return }
-      }
-    } else { return }
+  until ($$t =~ /\G(?:[\s;&|)]|\z)/) {
+    if ($$t =~ /\G'([^']*)'/gc || $$t =~ /\G([\w.,:\/\@%+=-]+)/gc) { push @parts, [$1]; next }
+    $$t =~ /\G"/gc or return;
+    push @parts, [""];
+    until ($$t =~ /\G"/gc) {
+      if ($$t =~ /\G([^\\"\$`]+)/gc || $$t =~ /\G\\([\\"\$`])/gc || $$t =~ /\G(\\)(?!\n)/gc) { push @parts, [$1] }
+      elsif ($$t =~ /\G\$(\w+)/gc) { push @parts, [undef, $1] }
+      else { return }
+    }
   }
   @parts ? { raw => substr($$t, $from, pos($$t) - $from), parts => \@parts } : undef;
 }
-sub load { # FILE -> its text with comment lines blanked, and its functions' extents
+# The value of a word used at $at, or undef.
+sub value {
+  my ($t, $word, $at) = @_;
+  my $value = "";
+  for my $p (@{$word->{parts}}) {
+    if (defined $p->[0]) { $value .= $p->[0]; next }
+    my ($name, @mentions) = $p->[1];
+    pos($$t) = 0;
+    push @mentions, $-[0] while $$t =~ /(?<![\w\$])(?<!\$\{)$name(?!\w)|\$\{$name:?=/g;
+    return unless @mentions == 1 && $mentions[0] < $at;
+    pos($$t) = 1 + rindex $$t, "\n", $mentions[0];
+    my $set = $$t =~ /\G[ \t]*$name=/gc && word($t);
+    return if !$set || $$t !~ /\G[ \t]*(?:\n|\z)/ || grep { !defined $_->[0] } @{$set->{parts}};
+    $value .= $_->[0] for @{$set->{parts}};
+  }
+  $value;
+}
+# The call whose name ends at pos: (undef, LABEL, FROM, TO...), or why it does not read.
+sub call {
+  my ($t, $wrapper) = @_;
+  my $next = sub { $$t =~ /\G$blank/gc ? word($t) : undef };
+  my @w = map { scalar $next->() } 1 .. 3;
+  return "not LABEL FROM TO in words this reads" if grep { !$_ } @w;
+  while ($$t =~ /\G$blank(?=\S)/gc) {
+    return ("an option with a quoted part", @w) if $$t =~ /\G(?=\S*['"\\\$`])['"\\\$`]*-/;
+    last unless $$t =~ /\G--(edit|noop-refuses|cwd|stops)(?=[ \t])/gc;
+    my $edit = $1 eq "edit";
+    return ("an --edit to a wrapper", @w) if $edit && $wrapper;
+    my @o = map { scalar $next->() } 1 .. ($edit ? 2 : 1);
+    return ("an option in words this does not read", @w) if grep { !$_ } @o;
+    push @w, @o if $edit;
+  }
+  (undef, @w);
+}
+sub load { # FILE -> its text, comment lines blanked
   my $t = slurp($_[0]);
   $t =~ s/^([ \t]*#[^\n]*)/" " x length $1/gme;
-  my @fn;
-  while ($t =~ /^([ \t]*)(\w+)\(\) \{/mg) {
-    my ($in, $body) = ($1, pos $t);
-    my $f = { name => $2, from => $-[0] };
-    $f->{to} = $t =~ /\G(?:[^\n]*\}[ \t]*$|.*?^\Q$in\E\}[ \t]*$)/gcms ? pos $t : length $t;
-    push @fn, $f;
-    pos($t) = $body;
-  }
-  { text => \$t, fn => \@fn };
-}
-sub inside { # FILE POS -> the innermost function there
-  my ($file, $at) = @_;
-  (grep { $_->{from} <= $at && $at < $_->{to} } @{$file->{fn}})[-1];
-}
-# The value of a word where it stands, or undef. $scope: file, at, and in a wrapper
-# its function and the arguments it was called with.
-sub value {
-  my ($word, $scope, $assigned) = @_;
-  my $v = "";
-  for my $p (@{$word->{parts}}) {
-    my $part = defined $p->[0] ? $p->[0] : $p->[2] || $assigned ? variable($p->[1], $scope) : undef;
-    return unless defined $part;
-    $v .= $part;
-  }
-  $v;
-}
-sub variable {
-  my ($name, $scope) = @_;
-  my ($t, $fn) = ($scope->{file}{text}, $scope->{fn});
-  my $from = $fn ? $fn->{from} : 0;
-  my $above = substr $$t, $from, $scope->{at} - $from;
-  if ($name =~ /^\d+$/) {
-    return if !$fn || $name !~ /^[1-9]$/ || $above =~ /(?<!\w)(?:shift|set)(?!\w)/;
-    return $scope->{args}[$name - 1];
-  }
-  my $last;
-  $last = $from + $-[0] while $above =~ /(?<![\w\$\{#!-])$name(?!\w)|\$\{$name:?=/g;
-  return unless defined $last;
-  my $owner = inside($scope->{file}, $last);
-  return if $owner && $scope->{at} >= $owner->{to};
-  # That mention has to be of a line that starts with assignments and nothing else.
-  my $line = rindex($$t, "\n", $last - 1) + 1;
-  return if $line >= 2 && substr($$t, $line - 2, 2) eq "\\\n";
-  pos($$t) = $line;
-  $$t =~ /\G[ \t]*(?:local$blank)?/gc;
-  my $word;
-  while ($$t =~ /\G(\w+)=/gc) {
-    my $here = $-[0] == $last && $1 eq $name;
-    my $w = $$t =~ /\G(?=[\s;&|])/ ? { parts => [[""]] } : word($t);
-    return unless $w;
-    $word = $w if $here;
-    $$t =~ /\G$blank/gc;
-  }
-  return unless $word && $$t =~ /\G(?:\n|;|&&|\|\||\z)/;
-  value($word, { %$scope, at => $last }, 1);
-}
-# The call whose name ends at pos: its label and its FROM and TO words, or undef.
-sub call {
-  my ($t) = @_;
-  my @w;
-  for (1 .. 3) { $$t =~ /\G$blank/gc or return; push @w, word($t) || return }
-  my ($label, @edits) = @w;
-  my $more = 0;
-  while ($$t =~ /\G$blank--(edit|noop-refuses|cwd|stops)$blank/gc) {
-    my $option = $1;
-    push @w, word($t) || return;
-    next unless $option eq "edit";
-    $$t =~ /\G$blank/gc or return;
-    push @edits, $w[-1], word($t) || return;
-    $more = 1;
-  }
-  { label => $label, edits => \@edits, more => $more };
+  $t;
 }
 
 (my $here = $0) =~ s{[^/\\]*\z}{};
@@ -166,76 +131,42 @@ my ($read, $bad) = (0, 0);
 eval {
   my $subject = slurp("${here}affected-tests.sh");
   my $common = load("${here}test-affected-tests-common.sh");
-  my @members = grep { !/-common\.sh\z/ } sort glob "'${here}test-affected-tests-*.sh'";
-  for my $path (@members) {
+  for my $path (grep { !/-common\.sh\z/ } sort glob "'${here}test-affected-tests-*.sh'") {
     my $member = load($path);
     (my $shown = $path) =~ s{.*/}{tools/};
-    my %wrapper;
-    my $names;
-    my $mentions = sub { # FILE FROM TO -> [name, offset, pos after it]...
-      my ($file, $from, $to) = @_;
-      my ($t, @found) = $file->{text};
-      pos($$t) = $from;
-      while ($$t =~ /(?<![\w'"\$.\/-])($names)(?=[ \t]|\\\n)/g) {
-        my ($name, $at, $end) = ($1, $-[0], pos $$t);
-        last if $at >= $to;
-        $$t =~ /\G([^\n]*)/gc;
-        push @found, [$name, $at, $end] unless $1 =~ /# anchors: synthetic$/;
-        pos($$t) = $end;
-      }
-      @found;
-    };
-    # Its calls of the check, with the arguments a caller gave: [error] or [undef, label, edits].
-    my $resolve; $resolve = sub {
-      my ($file, $m, $fn, $args) = @_;
-      my ($name, $at, $end) = @$m;
-      pos(${$file->{text}}) = $end;
-      my $c = call($file->{text}) or return [$fn ? "$name in $fn->{name}: not a call this reads" : "not a call this reads", $name];
-      my $scope = { file => $file, at => $at, fn => $fn, args => $args };
-      my $label = value($c->{label}, $scope);
-      $label = $c->{label}{raw} unless defined $label;
-      my @v = map { scalar value($_, $scope) } @{$c->{edits}};
-      if ($name eq "run_affected_mutant") {
-        my ($unknown) = map { $c->{edits}[$_]{raw} } grep { !defined $v[$_] } 0 .. $#v;
-        return [defined $unknown ? "its text is not known: $unknown" : undef, $label, @v];
-      }
-      return ["$name: an --edit through a wrapper is not read", $label] if $c->{more};
-      my $w = $wrapper{$name};
-      map { $resolve->($w->{file}, $_, $w, [$label, @v]) }
-        grep { inside($w->{file}, $_->[1]) == $w } $mentions->($w->{file}, $w->{from}, $w->{to});
-    };
-    for (my $n = -1; $n != keys %wrapper;) {
-      $n = keys %wrapper;
-      $names = join "|", "run_affected_mutant", sort keys %wrapper;
-      for my $file ($common, $member) {
-        for my $m ($mentions->($file, 0, length ${$file->{text}})) {
-          my $fn = inside($file, $m->[1]) or next;
-          pos(${$file->{text}}) = $m->[2];
-          my $c = call($file->{text}) or next;
-          my $scope = { file => $file, at => $m->[1], fn => $fn, args => [("\0") x 9] };
-          ($fn->{file}, $wrapper{$fn->{name}}) = ($file, $fn) if grep { defined && /\0/ } map { scalar value($_, $scope) } @{$c->{edits}};
+    my %wrapper = map { $_ => 1 } "$common\n$member" =~ /^[ \t]*(\w+)\(\) \{ # LABEL FROM TO\b/mg;
+    for my $name (sort keys %wrapper) {
+      my $n = () = "$common\n$member" =~ /^[ \t]*(?:function[ \t]+)?$name[ \t]*\(\)/mg;
+      die "$shown: the wrapper $name is defined $n times\n" if $n != 1;
+    }
+    my $names = join "|", "run_affected_mutant", sort keys %wrapper;
+    for ([$common, "tools/test-affected-tests-common.sh"], [$member, $shown]) {
+      my ($t, $file) = @$_;
+      while ($t =~ /(?<![\w'"\$.\/-])($names)(?=[ \t])/g) {
+        my ($name, $at, $end) = ($1, $-[0], pos $t);
+        my $line = 1 + (substr($t, 0, $at) =~ tr/\n//);
+        my ($rest) = $t =~ /\G([^\n]*)/gc;
+        pos($t) = $end;
+        next if $rest =~ /# anchors: synthetic$/;
+        if ($rest =~ /# anchors: from the caller$/) {
+          my ($first) = substr($t, 0, $at) =~ /.*^([ \t]*\w+\(\) \{[^\n]*)/ms;
+          next if defined $first && $first =~ /\{ # LABEL FROM TO\b/;
+          die "$file:$line: marked as a wrapper's own call, and in none\n";
         }
+        die "$file:$line: a call of $name that is not marked as a wrapper's own\n" if $file ne $shown;
+        $read++;
+        my ($why, $label, @edits) = call(\$t, $name ne "run_affected_mutant");
+        unless (defined $why) {
+          my @v = map { scalar value(\$t, $_, $at) } @edits;
+          my ($unknown) = map { $edits[$_]{raw} } grep { !defined $v[$_] } 0 .. $#v;
+          $why = "the value of $unknown is not known here" if defined $unknown;
+          defined $unknown or eval { mutate($subject, 0, @v); 1 } or chomp($why = $@);
+        }
+        pos($t) = $end;
+        next unless defined $why;
+        $bad++;
+        print "BAD  $shown:$line: $name", $label ? " $label->{raw}" : "", "\n     $why\n";
       }
-    }
-    for my $m ($mentions->($common, 0, length ${$common->{text}})) {
-      my $fn = inside($common, $m->[1]);
-      die "test-affected-tests-common.sh: cannot read the call of $m->[0] in " . ($fn ? "$fn->{name}()" : "no function") . "\n"
-        unless $fn && $fn->{file};
-    }
-    for my $m ($mentions->($member, 0, length ${$member->{text}})) {
-      my $fn = inside($member, $m->[1]);
-      next if $fn && $fn->{file}; # a wrapper's own call
-      $read++;
-      my @why;
-      for my $r ($resolve->($member, $m)) {
-        my ($why, $label, @edits) = @$r;
-        unless (defined $why) { eval { mutate($subject, 0, @edits); 1 } or chomp($why = $@) }
-        push @why, "$label\n     $why" if defined $why;
-      }
-      next unless @why;
-      $bad++;
-      my $line = 1 + (substr(${$member->{text}}, 0, $m->[1]) =~ tr/\n//);
-      print "BAD  $shown:$line: $_\n" for @why;
     }
   }
   1;
