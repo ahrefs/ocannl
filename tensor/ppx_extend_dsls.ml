@@ -224,18 +224,31 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
   let item_TDSL, o_items_TDSL = items_for_dsl "TDSL" in
   let item_NTDSL, o_items_NTDSL = items_for_dsl "NTDSL" in
   let o_mod items = Ast_helper.Mod.structure ~loc items in
+  (* The definitions are not recursive, so [TDSL] is the module from before the extension in both
+     copies of them (gh-ocannl-3272): the extended one takes that name after [NTDSL]. *)
+  let avoid = Hash_set.create (module String) in
+  (collect_idents_visitor avoid)#structure str_items;
+  let extended = fresh_ident ~avoid "Ocannl_extended_tdsl" in
+  let private_tdsl =
+    [%str
+      include TDSL
+
+      [%%i item_TDSL]
+
+      module O = [%m o_mod o_items_TDSL]]
+    |> Ast_helper.Mod.structure ~loc
+    |> Ast_helper.Mb.mk ~loc { txt = Some extended; loc }
+    |> Ast_helper.Str.module_ ~loc
+  in
+  let extended_tdsl = Ast_helper.Mod.ident ~loc { txt = Lident extended; loc } in
   [%stri
     module DSL_modules = struct
       module Ir = Ir
       module Shape = Shape
       module Tensor = Tensor
 
-      module TDSL = struct
-        include TDSL
-
-        [%%i item_TDSL]
-
-        module O = [%m o_mod o_items_TDSL]
+      open struct
+        [%%i private_tdsl]
       end
 
       module NTDSL = struct
@@ -245,4 +258,6 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
 
         module O = [%m o_mod o_items_NTDSL]
       end
+
+      module TDSL = [%m extended_tdsl]
     end]

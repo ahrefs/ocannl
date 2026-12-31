@@ -61,9 +61,15 @@ extended TDSL, |>: the definition computes its expected values: true
 extended TDSL, ++: the definition computes its expected values: true
 extended TDSL, ++ beside a local einsum1: the definition computes its expected values: true
 extended TDSL, an escaped result: the definition computes its expected values: true
+extended TDSL, a sub that swaps: the definition computes its expected values: true
+extended TDSL, + beside an own add: the definition computes its expected values: true
+extended TDSL, + in a unary add: the definition computes its expected values: true
 extended NTDSL, a power of another name: the definition computes its expected values: true
 extended NTDSL, **.: the definition computes its expected values: true
 extended NTDSL, parameter: the definition computes its expected values: true
+extended NTDSL, a sub that swaps: the definition computes its expected values: true
+extended NTDSL, + beside an own add: the definition computes its expected values: true
+extended NTDSL, + in a unary add: the definition computes its expected values: true
 NTDSL.O.(a ++ spec) takes no gradient: true
 NTDSL.O.([ a; a ]) takes no gradient: true
 the innermost open chooses: TDSL.O.(a ++ spec) takes one: true
@@ -91,6 +97,8 @@ the gradient of x *. f x, where f is an extended NTDSL's sum under NTDSL.O.(TDSL
 the gradient of x *. f x, where f is an extended TDSL's sum under TDSL.O.(NTDSL.O.(...)), has nothing from f: true
 the gradient of x *. f x, where f is an extended TDSL's sum where an open rebinds NTDSL, has nothing from f: true
 the gradient of x *. f x, where f is an extended TDSL's call of an extension under NTDSL.O, has nothing from f: true
+the gradient of x *. f x, where f is an extended TDSL's sub that swaps under TDSL.O, has f's: true
+the gradient of x *. f x, where f is an extended NTDSL's sub that swaps under TDSL.O, has f's: true
 %cd: ++ beside a parameter einsum1 copies the source: true
 %cd: a power of another name is called: true
 %cd: an operator in an operand is called: true

@@ -201,7 +201,10 @@ files.
   and prefixes the module being extended, marking the head (`named_operation`, `mark_extended_result`),
   and `retarget_opened_dsl` replaces the prefix of a marked head. The mark is an attribute and no ghost
   location, which the `TDSL.param` of a declaration may have too. An initializer's head has no mark
-  and stays `NTDSL`'s.
+  and stays `NTDSL`'s. In the expansion the extended `TDSL` has a private name until the extended
+  `NTDSL` is complete: definitions are not recursive, so a `TDSL` in either copy of them, written or
+  retargeted, is the module from before the extension. With the two in sequence, `let sub a b =
+  TDSL.O.(b - a)` called itself in the `NTDSL` copy and swapped twice.
   `max_pool` used the capture on purpose, to pass `~nonoverlapping`; the named form with `~label` and
   hand-made capture references does that now. The one bare name left is `use_padding` in a `+` window
   spec, which is a variable of the program by design, like a stride. Values are in

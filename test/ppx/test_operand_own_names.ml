@@ -461,6 +461,31 @@ module Extended_result = struct
 
     [%%extend_dsls let sum x = NTDSL.O.(if true then own_sum x else relu x)]
   end
+
+  (* A definition is not recursive: in either extended module, the opened DSL is the one from before
+     the extension, also where a definition has the name of the operation. *)
+  module Override = struct
+    [%%extend_dsls
+    let sub a b =
+      let open! TDSL.O in
+      b - a]
+  end
+
+  module Sibling = struct
+    [%%extend_dsls
+    let add a b = a - b
+
+    let twice x =
+      let open! TDSL.O in
+      x + x]
+  end
+
+  module Other_arity = struct
+    [%%extend_dsls
+    let add x =
+      let open! TDSL.O in
+      x + x]
+  end
 end
 
 let () =
@@ -576,6 +601,9 @@ let () =
       ("++", ext_einsum source, neg_relu);
       ("++ beside a local einsum1", ext_beside_einsum1 source, negated);
       ("an escaped result", ext_escaped source, neg_relu);
+      ("a sub that swaps", Extended_result.Override.DSL_modules.TDSL.O.sub source zero, negated);
+      ("+ beside an own add", Extended_result.Sibling.DSL_modules.TDSL.O.twice source, doubled);
+      ("+ in a unary add", Extended_result.Other_arity.DSL_modules.TDSL.O.add source, doubled);
     ]
   in
   let ntdsl =
@@ -584,6 +612,9 @@ let () =
       ("a power of another name", ext_other_power source, neg_relu);
       ("**.", ext_power source, neg_relu);
       ("parameter", ext_parameter ~pow source, neg_relu);
+      ("a sub that swaps", Extended_result.Override.DSL_modules.NTDSL.O.sub source zero, negated);
+      ("+ beside an own add", Extended_result.Sibling.DSL_modules.NTDSL.O.twice source, doubled);
+      ("+ in a unary add", Extended_result.Other_arity.DSL_modules.NTDSL.O.add source, doubled);
     ]
   in
   let cases =
@@ -681,6 +712,15 @@ let () =
     Extended.TDSL.O.sum_dsl_rebound cut_sum;
   extended_slope_is "an extended TDSL's call of an extension under NTDSL.O, has nothing from f"
     Chained.TDSL.O.sum cut_sum;
+  (* [x *. (1 - x)] has the slope 1 - 2x. *)
+  let swapped_slope = [| -5.; 5. |] in
+  let module Override = Extended_result.Override.DSL_modules in
+  extended_slope_is "an extended TDSL's sub that swaps under TDSL.O, has f's"
+    (fun x -> Override.TDSL.O.sub x (NTDSL.number 1.0))
+    swapped_slope;
+  extended_slope_is "an extended NTDSL's sub that swaps under TDSL.O, has f's"
+    (fun x -> Override.NTDSL.O.sub x (NTDSL.number 1.0))
+    swapped_slope;
   let assigns ctx what assign expected =
     let dst = NTDSL.term ~label:[ "dst" ] () in
     let ctx, routine =

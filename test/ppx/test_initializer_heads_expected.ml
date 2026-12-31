@@ -289,27 +289,31 @@ module DSL_modules =
     module Ir = Ir
     module Shape = Shape
     module Tensor = Tensor
-    module TDSL =
+    open
       struct
-        include TDSL
-        let take_slice =
-          let open! TDSL.O in
-            fun ~order ~idx source ->
-              let __slice_arg1 = record_operand order "index" idx in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.slice __slice_arg1
-                     (record_operand order "source" source))
-        module O =
+        module Ocannl_extended_tdsl =
           struct
-            open
+            include TDSL
+            let take_slice =
+              let open! TDSL.O in
+                fun ~order ~idx source ->
+                  let __slice_arg1 = record_operand order "index" idx in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () ->
+                       TDSL.slice __slice_arg1
+                         (record_operand order "source" source))
+            module O =
               struct
-                module Ocannl_ext_callees = struct let ext_0 = take_slice end
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct let ext_0 = take_slice end
+                  end
+                include TDSL.O
+                let take_slice ?label ?node_label ~order ~idx source =
+                  Ocannl_ext_callees.ext_0 ~order ~idx source ?label
+                    ?node_label ()
               end
-            include TDSL.O
-            let take_slice ?label ?node_label ~order ~idx source =
-              Ocannl_ext_callees.ext_0 ~order ~idx source ?label ?node_label
-                ()
           end
       end
     module NTDSL =
@@ -335,6 +339,7 @@ module DSL_modules =
                 ()
           end
       end
+    module TDSL = Ocannl_extended_tdsl
   end
 module Extended_mul =
   struct
@@ -343,35 +348,39 @@ module Extended_mul =
         module Ir = Ir
         module Shape = Shape
         module Tensor = Tensor
-        module TDSL =
+        open
           struct
-            include TDSL
-            let scaled_product =
-              let open! TDSL.O in
-                let __ocannl_body factor source =
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> TDSL.pointmul source factor) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:187"
-                    ~arity:2
-                    (function
-                     | factor::source::[] -> __ocannl_body factor source
-                     | _ -> assert false) in
-                fun factor source ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme
-                    [factor; source] (fun () -> __ocannl_body factor source)
-            module O =
+            module Ocannl_extended_tdsl =
               struct
-                open
+                include TDSL
+                let scaled_product =
+                  let open! TDSL.O in
+                    let __ocannl_body factor source =
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> TDSL.pointmul source factor) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:187"
+                        ~arity:2
+                        (function
+                         | factor::source::[] -> __ocannl_body factor source
+                         | _ -> assert false) in
+                    fun factor source ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme
+                        [factor; source]
+                        (fun () -> __ocannl_body factor source)
+                module O =
                   struct
-                    module Ocannl_ext_callees =
-                      struct let ext_0 = scaled_product end
+                    open
+                      struct
+                        module Ocannl_ext_callees =
+                          struct let ext_0 = scaled_product end
+                      end
+                    include TDSL.O
+                    let scaled_product ?label ?node_label factor source =
+                      Ocannl_ext_callees.ext_0 factor source ?label
+                        ?node_label ()
                   end
-                include TDSL.O
-                let scaled_product ?label ?node_label factor source =
-                  Ocannl_ext_callees.ext_0 factor source ?label ?node_label
-                    ()
               end
           end
         module NTDSL =
@@ -395,6 +404,7 @@ module Extended_mul =
                     ()
               end
           end
+        module TDSL = Ocannl_extended_tdsl
       end
     let _ =
       (DSL_modules.TDSL.O.scaled_product, DSL_modules.NTDSL.O.scaled_product)
@@ -457,86 +467,89 @@ module Extended_tuple =
         module Ir = Ir
         module Shape = Shape
         module Tensor = Tensor
-        module TDSL =
+        open
           struct
-            include TDSL
-            let f =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> TDSL.add a b) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:218"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and returned =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  fun ?label:(_ : string list option)
-                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
-                    (add
-                       ?node_label:(Some
-                                      (Ir.Tnode.Label.concat
-                                         [Ir.Tnode.Label.of_list [];
-                                         (a.Tensor.value).Ir.Tnode.label;
-                                         (b.Tensor.value).Ir.Tnode.label])) a
-                       b : Tensor.t) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:221"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and returned_head =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  fun ?label:(_ : string list option)
-                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
-                    ((add : _)
-                       ?node_label:(Some
-                                      (Ir.Tnode.Label.concat
-                                         [Ir.Tnode.Label.of_list [];
-                                         (a.Tensor.value).Ir.Tnode.label;
-                                         (b.Tensor.value).Ir.Tnode.label])))
-                      a b in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:225"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            module O =
+            module Ocannl_extended_tdsl =
               struct
-                open
+                include TDSL
+                let f =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> TDSL.add a b) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:218"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and returned =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      fun ?label:(_ : string list option)
+                        ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                        (add
+                           ?node_label:(Some
+                                          (Ir.Tnode.Label.concat
+                                             [Ir.Tnode.Label.of_list [];
+                                             (a.Tensor.value).Ir.Tnode.label;
+                                             (b.Tensor.value).Ir.Tnode.label]))
+                           a b : Tensor.t) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:221"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and returned_head =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      fun ?label:(_ : string list option)
+                        ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                        ((add : _)
+                           ?node_label:(Some
+                                          (Ir.Tnode.Label.concat
+                                             [Ir.Tnode.Label.of_list [];
+                                             (a.Tensor.value).Ir.Tnode.label;
+                                             (b.Tensor.value).Ir.Tnode.label])))
+                          a b in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:225"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                module O =
                   struct
-                    module Ocannl_ext_callees =
+                    open
                       struct
-                        let ext_0 = f
-                        and ext_1 = returned
-                        and ext_2 = returned_head
+                        module Ocannl_ext_callees =
+                          struct
+                            let ext_0 = f
+                            and ext_1 = returned
+                            and ext_2 = returned_head
+                          end
                       end
+                    include TDSL.O
+                    let f ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                    and returned ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                    and returned_head ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
                   end
-                include TDSL.O
-                let f ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
-                and returned ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
-                and returned_head ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
               end
           end
         module NTDSL =
@@ -591,6 +604,7 @@ module Extended_tuple =
                   Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
               end
           end
+        module TDSL = Ocannl_extended_tdsl
       end
     let _ = (DSL_modules.TDSL.O.f, DSL_modules.NTDSL.O.f)
     let _check a b : Tensor.t list=
@@ -686,92 +700,95 @@ module Extended_pointwise =
         module Ir = Ir
         module Shape = Shape
         module Tensor = Tensor
-        module TDSL =
+        open
           struct
-            include TDSL
-            let returned_mul =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  fun ?label:(_ : string list option)
-                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
-                    (( *.
-                       ) ?node_label:(Some
-                                        (Ir.Tnode.Label.concat
-                                           [Ir.Tnode.Label.of_list [];
-                                           (a.Tensor.value).Ir.Tnode.label;
-                                           (b.Tensor.value).Ir.Tnode.label]))
-                       a b : Tensor.t) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:283"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and returned_div =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  fun ?label:(_ : string list option)
-                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
-                    ((/.) ?node_label:(Some
-                                         (Ir.Tnode.Label.concat
-                                            [Ir.Tnode.Label.of_list [];
-                                            (a.Tensor.value).Ir.Tnode.label;
-                                            (b.Tensor.value).Ir.Tnode.label]))
-                       a b : Tensor.t) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:287"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and returned_partial =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  fun ?label:(_ : string list option)
-                    ?node_label:(_ : Ir.Tnode.Label.t option) () ->
-                    (add
-                       ?node_label:(Some
-                                      (Ir.Tnode.Label.concat
-                                         [Ir.Tnode.Label.of_list [];
-                                         (a.Tensor.value).Ir.Tnode.label;
-                                         (b.Tensor.value).Ir.Tnode.label])) a : 
-                      _) b in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:291"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            module O =
+            module Ocannl_extended_tdsl =
               struct
-                open
+                include TDSL
+                let returned_mul =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      fun ?label:(_ : string list option)
+                        ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                        (( *.
+                           ) ?node_label:(Some
+                                            (Ir.Tnode.Label.concat
+                                               [Ir.Tnode.Label.of_list [];
+                                               (a.Tensor.value).Ir.Tnode.label;
+                                               (b.Tensor.value).Ir.Tnode.label]))
+                           a b : Tensor.t) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:283"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and returned_div =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      fun ?label:(_ : string list option)
+                        ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                        ((/.) ?node_label:(Some
+                                             (Ir.Tnode.Label.concat
+                                                [Ir.Tnode.Label.of_list [];
+                                                (a.Tensor.value).Ir.Tnode.label;
+                                                (b.Tensor.value).Ir.Tnode.label]))
+                           a b : Tensor.t) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:287"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and returned_partial =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      fun ?label:(_ : string list option)
+                        ?node_label:(_ : Ir.Tnode.Label.t option) () ->
+                        (add
+                           ?node_label:(Some
+                                          (Ir.Tnode.Label.concat
+                                             [Ir.Tnode.Label.of_list [];
+                                             (a.Tensor.value).Ir.Tnode.label;
+                                             (b.Tensor.value).Ir.Tnode.label]))
+                           a : _) b in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:291"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                module O =
                   struct
-                    module Ocannl_ext_callees =
+                    open
                       struct
-                        let ext_0 = returned_mul
-                        and ext_1 = returned_div
-                        and ext_2 = returned_partial
+                        module Ocannl_ext_callees =
+                          struct
+                            let ext_0 = returned_mul
+                            and ext_1 = returned_div
+                            and ext_2 = returned_partial
+                          end
                       end
+                    include TDSL.O
+                    let returned_mul ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                    and returned_div ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                    and returned_partial ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
                   end
-                include TDSL.O
-                let returned_mul ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
-                and returned_div ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
-                and returned_partial ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
               end
           end
         module NTDSL =
@@ -832,6 +849,7 @@ module Extended_pointwise =
                   Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
               end
           end
+        module TDSL = Ocannl_extended_tdsl
       end
     let _check a b : Tensor.t list=
       let open DSL_modules in
@@ -1196,542 +1214,557 @@ module Extended_own =
         module Ir = Ir
         module Shape = Shape
         module Tensor = Tensor
-        module TDSL =
+        open
           struct
-            include TDSL
-            let own_function =
-              let open! TDSL.O in
-                let __ocannl_body a =
-                  let my_init a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.neg a) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> my_init a) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:647"
-                    ~arity:1
-                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
-                fun a ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
-                    (fun () -> __ocannl_body a)
-            and own_pipeline =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let sub b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                          (fun () -> sub b)) __x) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:651"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_constrained_pipeline =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let sub b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                          (fun () -> sub b) : _) __x) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:655"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_let_pipeline =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (let sub b a =
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> NTDSL.sub a b) in
-                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                          (fun () -> sub b)) __x) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:661"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_if_pipeline =
-              let open! TDSL.O in
-                fun ~flag a b ->
-                  let sub b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let add b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.add a b) in
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (if flag
-                        then
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> sub b)
-                        else
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> add b)) __x)
-            and own_match_pipeline =
-              let open! TDSL.O in
-                fun ~f a b ->
-                  let sub b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (match f with
-                        | Some f ->
-                            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                              (fun () -> f b)
-                        | None ->
-                            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                              (fun () -> sub b)) __x)
-            and own_function_pipeline =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let sub b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let __x = a in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (fun x ->
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> sub b x)) __x) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:676"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_nested_pipeline =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let sub b a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let __x_ = a in
-                  (let __x = b in
-                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                     (fun () -> sub __x)) __x_ in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:680"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_applied_pipeline =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  (let __x = a in
-                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                     (fun () -> add __x)) b in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:686"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_unit_stage =
-              let open! TDSL.O in
-                let __ocannl_body a =
-                  let add x () =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a x) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                         (fun () -> add (TDSL.number ?label:None 2.0)) ()) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:690"
-                    ~arity:1
-                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
-                fun a ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
-                    (fun () -> __ocannl_body a)
-            and own_let_head =
-              let open! TDSL.O in
-                let __ocannl_body a =
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                         (fun () ->
-                            (let add x () =
-                               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                                 (fun () -> NTDSL.sub a x) in
-                             add) (TDSL.number ?label:None 2.0)) ()) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:694"
-                    ~arity:1
-                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
-                fun a ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
-                    (fun () -> __ocannl_body a)
-            and own_constrained =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                     (fun () -> add a b) : Tensor.op_fun) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:700"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_pair =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add (a, b) =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> add (a, b)) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:704"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_named_form =
-              let open! TDSL.O in
-                let __ocannl_body a =
-                  let einsum1 (_ : string) a =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.neg a) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> einsum1 "stride*o => o" a) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:708"
-                    ~arity:1
-                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
-                fun a ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
-                    (fun () -> __ocannl_body a)
-            and own_comparison =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let (>) a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> a > b) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:712"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_match =
-              let open! TDSL.O in
-                fun ~f a b ->
-                  match f with
-                  | Some add ->
-                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                        (fun () -> add a b)
-                  | None ->
-                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                        (fun () -> NTDSL.sub a b)
-            and own_try =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  try
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> add a b)
-                  with
-                  | _ ->
-                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                        (fun () -> add b a) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:718"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_local_module =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let module M = NTDSL.O in
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () ->
-                         add a
-                           (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                              (fun () -> M.relu b))) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:722"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_binding_operator =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  let* sub = add
-                   in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> sub a b) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:727"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_inner_parameter =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       (fun add ->
-                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                            (fun () -> add a b))
-                         (fun a b ->
-                            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                              (fun () -> NTDSL.sub a b))) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:732"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_value =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  add in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:734"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_escaped =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> add a b) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:738"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_escaped_power =
-              let open! TDSL.O in
-                let __ocannl_body a =
-                  let ( **. ) base _ =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.relu base) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> a **. (TDSL.number ?label:None 2.0)) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:742"
-                    ~arity:1
-                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
-                fun a ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
-                    (fun () -> __ocannl_body a)
-            and own_under_escape =
-              let open! TDSL.O in
-                let __ocannl_body a b =
-                  let add a b =
-                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                      (fun () -> NTDSL.sub a b) in
-                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> add a b) in
-                let __ocannl_scheme =
-                  Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:746"
-                    ~arity:2
-                    (function
-                     | a::b::[] -> __ocannl_body a b
-                     | _ -> assert false) in
-                fun a b ->
-                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                    (fun () -> __ocannl_body a b)
-            and own_escaped_case =
-              let open! TDSL.O in fun ~f a b -> match f with | add -> add a b
-            module O =
+            module Ocannl_extended_tdsl =
               struct
-                open
+                include TDSL
+                let own_function =
+                  let open! TDSL.O in
+                    let __ocannl_body a =
+                      let my_init a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.neg a) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> my_init a) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:647"
+                        ~arity:1
+                        (function
+                         | a::[] -> __ocannl_body a
+                         | _ -> assert false) in
+                    fun a ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                        (fun () -> __ocannl_body a)
+                and own_pipeline =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let sub b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let __x = a in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                              (fun () -> sub b)) __x) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:651"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_constrained_pipeline =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let sub b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let __x = a in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                              (fun () -> sub b) : _) __x) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:655"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_let_pipeline =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let __x = a in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (let sub b a =
+                              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                (fun () -> NTDSL.sub a b) in
+                            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                              (fun () -> sub b)) __x) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:661"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_if_pipeline =
+                  let open! TDSL.O in
+                    fun ~flag a b ->
+                      let sub b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let add b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.add a b) in
+                      let __x = a in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (if flag
+                            then
+                              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                (fun () -> sub b)
+                            else
+                              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                (fun () -> add b)) __x)
+                and own_match_pipeline =
+                  let open! TDSL.O in
+                    fun ~f a b ->
+                      let sub b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let __x = a in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (match f with
+                            | Some f ->
+                                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                  (fun () -> f b)
+                            | None ->
+                                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                  (fun () -> sub b)) __x)
+                and own_function_pipeline =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let sub b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let __x = a in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (fun x ->
+                              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                (fun () -> sub b x)) __x) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:676"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_nested_pipeline =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let sub b a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let __x_ = a in
+                      (let __x = b in
+                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () -> sub __x)) __x_ in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:680"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_applied_pipeline =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      (let __x = a in
+                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () -> add __x)) b in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:686"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_unit_stage =
+                  let open! TDSL.O in
+                    let __ocannl_body a =
+                      let add x () =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a x) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                             (fun () -> add (TDSL.number ?label:None 2.0)) ()) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:690"
+                        ~arity:1
+                        (function
+                         | a::[] -> __ocannl_body a
+                         | _ -> assert false) in
+                    fun a ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                        (fun () -> __ocannl_body a)
+                and own_let_head =
+                  let open! TDSL.O in
+                    let __ocannl_body a =
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                             (fun () ->
+                                (let add x () =
+                                   Tensor.Scheme.For_ppx.at_site
+                                     Stdlib.__POS__ (fun () -> NTDSL.sub a x) in
+                                 add) (TDSL.number ?label:None 2.0)) ()) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:694"
+                        ~arity:1
+                        (function
+                         | a::[] -> __ocannl_body a
+                         | _ -> assert false) in
+                    fun a ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                        (fun () -> __ocannl_body a)
+                and own_constrained =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                         (fun () -> add a b) : Tensor.op_fun) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:700"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_pair =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add (a, b) =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> add (a, b)) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:704"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_named_form =
+                  let open! TDSL.O in
+                    let __ocannl_body a =
+                      let einsum1 (_ : string) a =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.neg a) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> einsum1 "stride*o => o" a) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:708"
+                        ~arity:1
+                        (function
+                         | a::[] -> __ocannl_body a
+                         | _ -> assert false) in
+                    fun a ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                        (fun () -> __ocannl_body a)
+                and own_comparison =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let (>) a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> a > b) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:712"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_match =
+                  let open! TDSL.O in
+                    fun ~f a b ->
+                      match f with
+                      | Some add ->
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> add a b)
+                      | None ->
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> NTDSL.sub a b)
+                and own_try =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      try
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> add a b)
+                      with
+                      | _ ->
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> add b a) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:718"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_local_module =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let module M = NTDSL.O in
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () ->
+                             add a
+                               (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                  (fun () -> M.relu b))) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:722"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_binding_operator =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      let* sub = add
+                       in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> sub a b) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:727"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_inner_parameter =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () ->
+                           (fun add ->
+                              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                (fun () -> add a b))
+                             (fun a b ->
+                                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                                  (fun () -> NTDSL.sub a b))) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:732"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_value =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      add in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:734"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_escaped =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> add a b) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:738"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_escaped_power =
+                  let open! TDSL.O in
+                    let __ocannl_body a =
+                      let ( **. ) base _ =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.relu base) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> a **. (TDSL.number ?label:None 2.0)) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:742"
+                        ~arity:1
+                        (function
+                         | a::[] -> __ocannl_body a
+                         | _ -> assert false) in
+                    fun a ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                        (fun () -> __ocannl_body a)
+                and own_under_escape =
+                  let open! TDSL.O in
+                    let __ocannl_body a b =
+                      let add a b =
+                        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                          (fun () -> NTDSL.sub a b) in
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> add a b) in
+                    let __ocannl_scheme =
+                      Tensor.Scheme.For_ppx.deferred
+                        ~name:"%op function at ./test_initializer_heads.ml:746"
+                        ~arity:2
+                        (function
+                         | a::b::[] -> __ocannl_body a b
+                         | _ -> assert false) in
+                    fun a b ->
+                      Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                        (fun () -> __ocannl_body a b)
+                and own_escaped_case =
+                  let open! TDSL.O in
+                    fun ~f a b -> match f with | add -> add a b
+                module O =
                   struct
-                    module Ocannl_ext_callees =
+                    open
                       struct
-                        let ext_0 = own_function
-                        and ext_1 = own_pipeline
-                        and ext_2 = own_constrained_pipeline
-                        and ext_3 = own_let_pipeline
-                        and ext_4 = own_if_pipeline
-                        and ext_5 = own_match_pipeline
-                        and ext_6 = own_function_pipeline
-                        and ext_7 = own_nested_pipeline
-                        and ext_8 = own_applied_pipeline
-                        and ext_9 = own_unit_stage
-                        and ext_10 = own_let_head
-                        and ext_11 = own_constrained
-                        and ext_12 = own_pair
-                        and ext_13 = own_named_form
-                        and ext_14 = own_comparison
-                        and ext_15 = own_match
-                        and ext_16 = own_try
-                        and ext_17 = own_local_module
-                        and ext_18 = own_binding_operator
-                        and ext_19 = own_inner_parameter
-                        and ext_20 = own_value
-                        and ext_21 = own_escaped
-                        and ext_22 = own_escaped_power
-                        and ext_23 = own_under_escape
-                        and ext_24 = own_escaped_case
+                        module Ocannl_ext_callees =
+                          struct
+                            let ext_0 = own_function
+                            and ext_1 = own_pipeline
+                            and ext_2 = own_constrained_pipeline
+                            and ext_3 = own_let_pipeline
+                            and ext_4 = own_if_pipeline
+                            and ext_5 = own_match_pipeline
+                            and ext_6 = own_function_pipeline
+                            and ext_7 = own_nested_pipeline
+                            and ext_8 = own_applied_pipeline
+                            and ext_9 = own_unit_stage
+                            and ext_10 = own_let_head
+                            and ext_11 = own_constrained
+                            and ext_12 = own_pair
+                            and ext_13 = own_named_form
+                            and ext_14 = own_comparison
+                            and ext_15 = own_match
+                            and ext_16 = own_try
+                            and ext_17 = own_local_module
+                            and ext_18 = own_binding_operator
+                            and ext_19 = own_inner_parameter
+                            and ext_20 = own_value
+                            and ext_21 = own_escaped
+                            and ext_22 = own_escaped_power
+                            and ext_23 = own_under_escape
+                            and ext_24 = own_escaped_case
+                          end
                       end
+                    include TDSL.O
+                    let own_function ?label ?node_label a =
+                      Ocannl_ext_callees.ext_0 a ?label ?node_label ()
+                    and own_pipeline ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                    and own_constrained_pipeline ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
+                    and own_let_pipeline ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_3 a b ?label ?node_label ()
+                    and own_if_pipeline ?label ?node_label ~flag a b =
+                      Ocannl_ext_callees.ext_4 ~flag a b ?label ?node_label
+                        ()
+                    and own_match_pipeline ?label ?node_label ~f a b =
+                      Ocannl_ext_callees.ext_5 ~f a b ?label ?node_label ()
+                    and own_function_pipeline ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_6 a b ?label ?node_label ()
+                    and own_nested_pipeline ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_7 a b ?label ?node_label ()
+                    and own_applied_pipeline ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
+                    and own_unit_stage ?label ?node_label a =
+                      Ocannl_ext_callees.ext_9 a ?label ?node_label ()
+                    and own_let_head ?label ?node_label a =
+                      Ocannl_ext_callees.ext_10 a ?label ?node_label ()
+                    and own_constrained ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
+                    and own_pair ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
+                    and own_named_form ?label ?node_label a =
+                      Ocannl_ext_callees.ext_13 a ?label ?node_label ()
+                    and own_comparison ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
+                    and own_match ?label ?node_label ~f a b =
+                      Ocannl_ext_callees.ext_15 ~f a b ?label ?node_label ()
+                    and own_try ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_16 a b ?label ?node_label ()
+                    and own_local_module ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_17 a b ?label ?node_label ()
+                    and own_binding_operator ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_18 a b ?label ?node_label ()
+                    and own_inner_parameter ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_19 a b ?label ?node_label ()
+                    and own_value ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_20 a b ?label ?node_label ()
+                    and own_escaped ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_21 a b ?label ?node_label ()
+                    and own_escaped_power ?label ?node_label a =
+                      Ocannl_ext_callees.ext_22 a ?label ?node_label ()
+                    and own_under_escape ?label ?node_label a b =
+                      Ocannl_ext_callees.ext_23 a b ?label ?node_label ()
+                    and own_escaped_case ?label ?node_label ~f a b =
+                      Ocannl_ext_callees.ext_24 ~f a b ?label ?node_label ()
                   end
-                include TDSL.O
-                let own_function ?label ?node_label a =
-                  Ocannl_ext_callees.ext_0 a ?label ?node_label ()
-                and own_pipeline ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
-                and own_constrained_pipeline ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
-                and own_let_pipeline ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_3 a b ?label ?node_label ()
-                and own_if_pipeline ?label ?node_label ~flag a b =
-                  Ocannl_ext_callees.ext_4 ~flag a b ?label ?node_label ()
-                and own_match_pipeline ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_5 ~f a b ?label ?node_label ()
-                and own_function_pipeline ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_6 a b ?label ?node_label ()
-                and own_nested_pipeline ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_7 a b ?label ?node_label ()
-                and own_applied_pipeline ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
-                and own_unit_stage ?label ?node_label a =
-                  Ocannl_ext_callees.ext_9 a ?label ?node_label ()
-                and own_let_head ?label ?node_label a =
-                  Ocannl_ext_callees.ext_10 a ?label ?node_label ()
-                and own_constrained ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
-                and own_pair ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
-                and own_named_form ?label ?node_label a =
-                  Ocannl_ext_callees.ext_13 a ?label ?node_label ()
-                and own_comparison ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
-                and own_match ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_15 ~f a b ?label ?node_label ()
-                and own_try ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_16 a b ?label ?node_label ()
-                and own_local_module ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_17 a b ?label ?node_label ()
-                and own_binding_operator ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_18 a b ?label ?node_label ()
-                and own_inner_parameter ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_19 a b ?label ?node_label ()
-                and own_value ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_20 a b ?label ?node_label ()
-                and own_escaped ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_21 a b ?label ?node_label ()
-                and own_escaped_power ?label ?node_label a =
-                  Ocannl_ext_callees.ext_22 a ?label ?node_label ()
-                and own_under_escape ?label ?node_label a b =
-                  Ocannl_ext_callees.ext_23 a b ?label ?node_label ()
-                and own_escaped_case ?label ?node_label ~f a b =
-                  Ocannl_ext_callees.ext_24 ~f a b ?label ?node_label ()
               end
           end
         module NTDSL =
@@ -2073,5 +2106,6 @@ module Extended_own =
                   Ocannl_ext_callees.ext_24 ~f a b ?label ?node_label ()
               end
           end
+        module TDSL = Ocannl_extended_tdsl
       end
   end
