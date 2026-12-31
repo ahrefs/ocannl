@@ -54,9 +54,10 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
   printf '#!/bin/sh\n"%s" "$@"\n%s\n' "$stub/all/mktemp" "$term" >"$stub/mktemp/mktemp"
   printf '#!/bin/sh\n"%s" "$@" || exit\ncase " $* " in *" worktree add "*) %s ;; esac\n' "$git" "$term" >"$stub/worktree/git"
   printf '#!/bin/sh\n%s\n' "$term" >"$stub/dune/dune"
-  # The git directory the subject's environment gives the tree it asks dune to build.
-  printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" != --root ] || root=$2; shift; done\n"%s" -C "$root" rev-parse --absolute-git-dir >"%s"\n%s\n' \
-    "$git" "$TMP/hooked-git-dir" "$term" >"$stub/hooked/dune"
+  # The git directory, and the configuration, the subject's environment gives the tree it asks dune
+  # to build.
+  printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" != --root ] || root=$2; shift; done\n"%s" -C "$root" rev-parse --absolute-git-dir >"%s"\n"%s" config planted.kept >"%s"\n%s\n' \
+    "$git" "$TMP/hooked-git-dir" "$git" "$TMP/hooked-config" "$term" >"$stub/hooked/dune"
   printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$git" >"$stub/nogit/git"
   printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
     "$git" >"$stub/noadmin/git"
@@ -93,8 +94,9 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
     untouched
   done
   # As a git hook of the caller's checkout runs it.
-  rm -f "$TMP/hooked-git-dir"
-  GIT_DIR="$R/.git" GIT_WORK_TREE="$R" scratch_worktree_run hooked "$TMP/subject-tmp" "$@"
+  rm -f "$TMP/hooked-git-dir" "$TMP/hooked-config"
+  GIT_DIR="$R/.git" GIT_WORK_TREE="$R" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=planted.kept GIT_CONFIG_VALUE_0=yes \
+    scratch_worktree_run hooked "$TMP/subject-tmp" "$@"
   expect_rc "a SIGTERM during a build under a hook's GIT_DIR and GIT_WORK_TREE" 143
   made=$(cat "$TMP/scratch-made" 2>/dev/null) || made=
   admin=$(cat "$TMP/hooked-git-dir" 2>/dev/null) || admin=
@@ -102,6 +104,9 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
     */.git/worktrees/"${made##*/}") report 0 "under a hook's variables git reads the throwaway worktree, not the caller's checkout" ;;
     *) report 1 "under a hook's variables git reads the throwaway worktree, not the caller's checkout" "git directory '$admin' for '$made'" ;;
   esac
+  if [ "$(cat "$TMP/hooked-config" 2>/dev/null)" = yes ]; then report 0 "configuration passed in the environment is kept"
+  else report 1 "configuration passed in the environment is kept" "planted.kept: '$(cat "$TMP/hooked-config" 2>/dev/null)'"
+  fi
   untouched
   rm -f "$TMP/other-run"
   scratch_worktree_run retaken "$TMP/subject-tmp" "$@"
