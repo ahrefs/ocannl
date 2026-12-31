@@ -4791,7 +4791,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   sizing it: over the whole inventory on cc a plain run peaked at about 5.5 GiB and a
   `--logged-only` one at about 6. The logged builds run under `OCANNL_TOOL_DISCARD_ROUTINE_LOGS=1` (gh-ocannl-3216), which
   has C kernels write no routine log; a revision older than that variable still writes them, which
-  peaked at about 18 GiB, up to 15 of it one alias's. A test that judges its own log clears the
+  peaked at about 19 GiB, up to 16 of it one alias's. A test that judges its own log clears the
   variable in its rule. A SIGKILLed run leaves
   `/var/tmp/codegen-corpus-diff.*` and a registered worktree, which a reboot does not clear.
   Harness: `tools/test-codegen-corpus-diff.sh`.

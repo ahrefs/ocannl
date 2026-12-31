@@ -180,7 +180,7 @@
 # what a signal or a SIGKILL leaves). The room there is not checked, so a TMPDIR in memory is the
 # caller's to size. Over the whole inventory on cc, measured for gh-ocannl-3216, a plain run peaked
 # at about 5.5 GiB and a --logged-only one at about 6; --logged keeps both builds. A side that writes
-# its routine logs (see --logged) peaked at about 18, up to 15 of it the logs of the one alias
+# its routine logs (see --logged) peaked at about 19, up to 16 of it the logs of the one alias
 # running, so no count of aliases predicts what such a side needs.
 #
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
