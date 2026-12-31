@@ -171,6 +171,16 @@ life_start() {
     report 1 'lifecycle: Dune reached readiness'; return 1
   fi
 }
+life_hold_lock() { # LOCK -- by $life_pid, as long as this harness lives, however slow the commands that meet it
+  rm -f "$life_prefix.lock-ready"
+  perl -MFcntl=:flock -e 'open my $f, ">>", $ARGV[0] or die $!;
+    flock($f, LOCK_EX|LOCK_NB) or die $!;
+    open my $r, ">", $ARGV[1] or die $!; close $r;
+    sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2]' \
+    "$1" "$life_prefix.lock-ready" "$$" &
+  life_pid=$!
+  if ! await_fixture_ready "$life_prefix.lock-ready"; then report 1 'lifecycle: lock fixture ready'; return 1; fi
+}
 life_no_survivors() {
   local pg idle
   pg=$(cat "$life_run/pgid")
@@ -511,16 +521,6 @@ life_owner=$(life paths owner)
 life_lock=$(life paths lock)
 printf '%s\n' "$life_run" >"$life_owner"
 printf '%s\n' "$life_run" >"$life_last"
-life_hold_lock() { # held as long as this harness lives, however slow the commands that meet it
-  rm -f "$life_prefix.lock-ready"
-  perl -MFcntl=:flock -e 'open my $f, ">>", $ARGV[0] or die $!;
-    flock($f, LOCK_EX|LOCK_NB) or die $!;
-    open my $r, ">", $ARGV[1] or die $!; close $r;
-    sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2]' \
-    "$1" "$life_prefix.lock-ready" "$$" &
-  life_pid=$!
-  if ! await_fixture_ready "$life_prefix.lock-ready"; then report 1 'lifecycle: lock fixture ready'; return 1; fi
-}
 life_hold_lock "$life_lock" || return 1
 life_capture status last
 life_check 3 'launch in progress' 'status distinguishes the publication-to-record window'
@@ -593,8 +593,10 @@ leg_122() {
      grep -q 'safe to stop' "$TMP/lifecycle.err"; then
     report 0 'lock: a completed holder reports its verdict and safe stop recovery'
   else report 1 'lock: a completed holder reports its verdict and safe stop recovery' "$(cat "$TMP/lifecycle.err")"; fi
-  touch "$TMP/122-child-release" || kill -KILL "$child" # the holder ends with its parent
-  wait "$child"
+  if ! touch "$TMP/122-child-release"; then
+    kill -KILL "$child"; wait "$child" 2>/dev/null # the holder ends once it sees its parent gone
+    if ! life_await_dead "$(cat "$TMP/122-child")"; then report 1 'lock: the inherited holder ends with its parent'; return; fi
+  else wait "$child"; fi
   # The real affected entry point takes the lock, then execs this stand-in.
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -789,18 +791,11 @@ EOF
         # Drop only the retained child, then let an unrelated process acquire
         # the same inode. The stale owner pointer alone must grant no authority.
         harness_kill_recorded "$TMP/123-holder-pid" "$TMP/123-holder-token"; life_await_dead "$holder"
-        unlink "$life_prefix.unrelated-ready" 2>/dev/null
-        perl -MFcntl=:flock -e '
-          open my $f, ">>", $ARGV[0] or die $!;
-          flock($f, LOCK_EX|LOCK_NB) or die $!;
-          open my $r, ">", $ARGV[1] or die $!; close $r;
-          sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2];
-        ' "$(life paths lock)" "$life_prefix.unrelated-ready" "$$" &
-        life_pid=$! holder=$!
-        if ! await_fixture_ready "$life_prefix.unrelated-ready"; then
+        if ! life_hold_lock "$(life paths lock)"; then
           report 1 'query recovery: unrelated fixture ready'
-          kill -TERM "$holder" 2>/dev/null; life_wait_child; break
+          kill -TERM "$life_pid" 2>/dev/null; life_wait_child; break
         fi
+        holder=$life_pid
         printf '%s\n' "$holder" >"$TMP/123-holder-pid"
         ps_token "$holder" >"$TMP/123-holder-token"
         ;;
