@@ -25,10 +25,12 @@ scratch_worktree_run() { # STEP TMPDIR ARG...: end the subject at STEP; an empty
 }
 
 scratch_worktree_is_under() { # LABEL PARENT: the last run made, and removed, a directory of its own there
-  local made
+  local made parent
+  # As the tool spells it: a TMPDIR ending in a slash, as macOS sets it, doubles one in $TMP.
+  parent=$(CDPATH= cd -- "$2" && pwd) || parent=$2
   made=$(cat "$TMP/scratch-made" 2>/dev/null) || made=
   case $made in
-    "$2/$(basename "$subject" .sh)".*)
+    "$parent/$(basename "$subject" .sh)".*)
       if [ -e "$made" ]; then report 1 "$1" "left: $made"; else report 0 "$1"; fi ;;
     *) report 1 "$1" "scratch directory: '$made'" ;;
   esac
