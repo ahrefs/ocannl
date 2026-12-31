@@ -366,10 +366,18 @@ real_dune_legs() {
   printf '%s\t%s\n' tools/test-test-run-bisect.sh '^(79|121):'
   printf '%s\t%s\n' tools/test-merge-build-check-compile.sh '#compile-output|#compile-only-real'
 }
+# Whether this run's group and --member words keep a manifest line. Everything
+# that asks what the run selects asks here, a list's validation included.
+explicit_set=$'\n'
+selects() { # TIER SCRIPT
+  [ "$group" = all ] || [ "$1" = "$group" ] || return 1
+  [ ${#explicit_members[@]} -gt 0 ] || return 0
+  case $explicit_set in *$'\n'"$2"$'\n'*) return 0 ;; *) return 1 ;; esac
+}
 members() {
   local tier script
   while read -r tier script; do
-    [ "$group" = all ] || [ "$tier" = "$group" ] || continue
+    selects "$tier" "$script" || continue
     printf '%s\n' "$script"
   done < <(manifest)
 }
@@ -471,6 +479,25 @@ cleanup_harnesses() {
   rm -rf ${scratch[@]+"${scratch[@]}"}
 }
 trap cleanup_harnesses EXIT
+# Built before any list is read: a list is held to the members chosen here.
+if [ ${#explicit_members[@]} -gt 0 ]; then
+  every_members=$'\n'$(manifest | cut -d' ' -f2)$'\n'
+  for m in "${explicit_members[@]}"; do
+    case $m in
+      '' | *$'\n'* | *$'\t'* | *$'\r'*)
+        echo "test-harnesses.sh: --member: invalid harness name '$m'" >&2
+        exit_with 2 ;;
+    esac
+    case $every_members in
+      *$'\n'"$m"$'\n'*) ;;
+      *) echo "test-harnesses.sh: --member: '$m' is not a member of the manifest" >&2; exit_with 2 ;;
+    esac
+    case $explicit_set in
+      *$'\n'"$m"$'\n'*) echo "test-harnesses.sh: --member: '$m' listed more than once" >&2; exit_with 2 ;;
+    esac
+    explicit_set=$explicit_set$m$'\n'
+  done
+fi
 # Refuse a list (exit 2, before any member runs) holding any line but the
 # three forms the header names, or an entry naming a harness this run does not
 # select, or one listed twice.
@@ -591,25 +618,6 @@ read_affected() {
   done <"$dir/commands" >"$affected_table"
 }
 [ "$affected" = 0 ] || read_affected
-explicit_set=$'\n'
-if [ ${#explicit_members[@]} -gt 0 ]; then
-  every_members=$'\n'$(group=all members)$'\n'
-  for m in "${explicit_members[@]}"; do
-    case $m in
-      '' | *$'\n'* | *$'\t'* | *$'\r'*)
-        echo "test-harnesses.sh: --member: invalid harness name '$m'" >&2
-        exit_with 2 ;;
-    esac
-    case $every_members in
-      *$'\n'"$m"$'\n'*) ;;
-      *) echo "test-harnesses.sh: --member: '$m' is not a member of the manifest" >&2; exit_with 2 ;;
-    esac
-    case $explicit_set in
-      *$'\n'"$m"$'\n'*) echo "test-harnesses.sh: --member: '$m' listed more than once" >&2; exit_with 2 ;;
-    esac
-    explicit_set=$explicit_set$m$'\n'
-  done
-fi
 if [ "$affected" = 1 ] && [ ! -s "$affected_table" ]; then
   if [ "$list" = 0 ]; then
     if [ "$group" = all ]; then what='no harness'; else what="no harness of the $group group"; fi
@@ -698,19 +706,13 @@ cd "$root" || exit_with 2
 # (empty: every leg).
 run_scripts=() run_commands=() run_selectors=() run_tiers=()
 while read -r tier script; do
-  [ "$group" = all ] || [ "$tier" = "$group" ] || continue
+  selects "$tier" "$script" || continue
   selector=
   if [ "$ci_real_dune" = 1 ]; then
     selector=$(real_dune_legs | awk -F '\t' -v s="$script" '$1 == s { print $2 }')
     [ -n "$selector" ] || continue
   fi
   command=$script
-  if [ ${#explicit_members[@]} -gt 0 ]; then
-    case $explicit_set in
-      *$'\n'"$script"$'\n'*) ;;
-      *) continue ;;
-    esac
-  fi
   if [ "$affected" = 1 ]; then
     # `+` tells a member reached whole from one no line names.
     reached=$(awk -F '\t' -v s="$script" '$1 == s { print "+" $2 }' "$affected_table")

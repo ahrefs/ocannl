@@ -420,10 +420,14 @@ expected_skips_leg() {
      && grep -q '^harnesses: 1 run, 0 failed; 0 expected skip(s) did not occur$' "$TMP/out"; then
     report 0 '--member with a list runs strict against it'
   else report 1 '--member with a list runs strict against it' "exit $got; $(cat "$TMP/out")"; fi
-  run --member "$(sed -n 2p "$TMP/shell")" --expected-skips "$TMP/expected-listed"
-  if [ "$got" = 1 ] && grep -q '^harnesses: 1 run, 0 failed; 1 expected skip(s) did not occur$' "$TMP/out"; then
-    report 0 '--member with a list naming a harness not chosen fails the run'
-  else report 1 '--member with a list naming a harness not chosen fails the run' "exit $got; $(cat "$TMP/out")"; fi
+  for listing in '' --list; do
+    # shellcheck disable=SC2086 # no word, or the one option
+    run --member "$(sed -n 2p "$TMP/shell")" --expected-skips "$TMP/expected-listed" $listing
+    if refused_with "--expected-skips $TMP/expected-listed:3: a harness this run does not select ($SKIP_MEMBER)"; then
+      report 0 "--member ${listing:+with --list }refuses a list naming a harness not chosen before any harness executes"
+    else report 1 "--member ${listing:+with --list }refuses a list naming a harness not chosen before any harness executes" \
+      "exit $got; $(cat "$TMP/out")"; fi
+  done
   SKIP_MEMBER=
   run --shell --expected-skips "$TMP/expected-listed"
   if [ "$got" = 1 ] && cmp -s "$TMP/shell" "$RECORD" \
