@@ -4391,6 +4391,17 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The runner handles aliases Dune disables on the execution host. The regular file points to
   its `.slow.targets` companion and the routine-logging aggregate. The comments name any
   `manual-*` routes left for hand runs.
+- **A change to the generator alone that leaves the emitted text identical uses the `.text` pair**
+  (gh-ocannl-3192): `codegen_text_inventory.<backend>.text.targets` in the same command, plus each
+  alias of `codegen_text_inventory.<backend>.text.slow.targets` in its own batch. The same
+  inventory run writes both. They hold the text routes and the direct compiler callers, without
+  the aliases that only a kernel-execution route names. Show the identity first, with
+  `tools/codegen-corpus-diff.sh` or by comparing the edited tables byte for byte; the inventory
+  does not check it. The corpus builds the text routes only, so where the change edits an emitter
+  path that only a kernel-execution test reaches, use the full pair. Use it too for a change to
+  what happens to the text afterwards (compiler flags, linking, launch dimensions, buffers): a
+  kernel can break there with its text unchanged. Take the list from these files: one worked out
+  by hand missed a slow alias (staging#3287).
 - **Logged-only codegen changes do not require the full GPU kernel-execution list** (staging#2835,
   coordinator decision `logged-codegen-gpu-inventory-scope`). When a change alters emitted text
   solely under `Utils.debug_log_from_routines ()` — leaving non-logged kernels byte-identical and
