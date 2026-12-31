@@ -14,45 +14,57 @@ let lines text = if String.is_empty text then [] else String.split_lines text
 let paths rev = git [ "ls-tree"; "-r"; "--name-only"; rev ] |> lines
 let resolve rev = git [ "rev-parse"; "--verify"; "--end-of-options"; rev ^ "^{commit}" ]
 
-(* One source at one commit, its failure naming both (gh-ocannl-1264): the parse error of a file in
-   old history used to reach the user as a bare ("Syntaxerr.Error(_)"), with no way to tell which
-   file at which commit. History before 0.6.0 is where that happens; it is not read further, because
-   this aid serves editorial passes over recent windows. *)
+(* A refusal that names its file and commit already. *)
+exception Refused of string
+
+let refuse format = Printf.ksprintf (fun message -> raise (Refused message)) format
+
+(* [f ()], which reads [source] at [rev], its failure naming both (gh-ocannl-1264): the parse error
+   of a file in old history used to reach the user as a bare ("Syntaxerr.Error(_)"), with no way to
+   tell which file at which commit. History before 0.6.0 is where that happens; it is not read
+   further, because this aid serves editorial passes over recent windows. A {!Refused} passes
+   unchanged: it is about a file that [source] includes. *)
+let at_commit rev source f =
+  match
+    Test_scan.Scan_attempt.run (fun () ->
+        match f () with result -> Ok result | exception Refused message -> Error message)
+  with
+  | Scanned (Ok result) -> result
+  | Scanned (Error message) -> raise (Refused message)
+  | Unparsed where ->
+      refuse
+        "%s at commit %s does not parse (%s), so its declarations cannot be read -- start the \
+         window after that commit"
+        source rev where
+  | Raised exn -> refuse "reading %s at commit %s: %s" source rev exn
+
 let read rev source =
   let inventory = if String.equal (Stdlib.Filename.basename source) "dune" then paths rev else [] in
   let contents = git_raw [ "show"; rev ^ ":" ^ source ] in
-  match
-    Test_scan.Scan_attempt.run (fun () -> Surface.declarations ~paths:inventory ~source contents)
-  with
-  | Scanned declarations -> declarations
-  | Unparsed where ->
-      failwith
-        (Printf.sprintf
-           "%s at commit %s does not parse (%s), so its declarations cannot be read -- start the \
-            window after that commit"
-           source rev where)
-  | Raised exn -> failwith (Printf.sprintf "reading %s at commit %s: %s" source rev exn)
+  at_commit rev source (fun () -> Surface.declarations ~paths:inventory ~source contents)
 
 (* A file a Dune stanza includes. Git gives a symbolic link's path for its contents, and an edit of
    its target leaves it unchanged, so anything but a regular file is refused. *)
 let read_included rev source =
   if String.is_prefix (git [ "ls-tree"; rev; "--"; source ]) ~prefix:"100" then read rev source
   else
-    failwith
-      (Printf.sprintf
-         "%s at commit %s is included by a Dune file and is not a regular file (a symbolic link, \
-          say), so its contents cannot be read (gh-ocannl-3183)"
-         source rev)
+    refuse
+      "%s at commit %s is included by a Dune file and is not a regular file (a symbolic link, \
+       say), so its contents cannot be read (gh-ocannl-3183)"
+      source rev
 
 let source_paths rev =
   let paths = paths rev in
-  let dunes =
+  let dune_sources =
     List.filter paths ~f:(fun p ->
         String.equal (Stdlib.Filename.basename p) "dune"
         && Test_scan.Dead_export_scan.in_scan_root p)
-    |> List.map ~f:(fun p -> (p, git_raw [ "show"; rev ^ ":" ^ p ]))
+    |> List.concat_map ~f:(fun p ->
+        let contents = git_raw [ "show"; rev ^ ":" ^ p ] in
+        at_commit rev p (fun () ->
+            Surface.dune_sources ~read:(read_included rev) ~paths (p, contents)))
   in
-  Surface.sources ~read:(read_included rev) ~dunes paths
+  Surface.sources paths @ dune_sources
 
 let run ?context since until =
   let since = resolve since and until = resolve until in
@@ -127,7 +139,7 @@ let () =
         | _ -> fail usage
       in
       try run ?context since until with
-      | Failure message ->
+      | Failure message | Refused message ->
           eprintf "api-drift: %s\n" message;
           Stdlib.exit 1
       | exn ->

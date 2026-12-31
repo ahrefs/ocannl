@@ -272,9 +272,6 @@ let derived_module_inputs ~paths dunes =
             (Set.mem present input && Set.mem public_modules name && not (Set.mem present interface))
             (input, output, config)))
 
-let derived_inputs ~paths dunes =
-  derived_module_inputs ~paths dunes |> List.map ~f:(fun (input, _, _) -> input)
-
 let publication_inputs ?(paths = []) ~source contents =
   let libraries =
     consumed_stanzas source contents
@@ -318,9 +315,17 @@ let publication_inputs ?(paths = []) ~source contents =
   List.dedup_and_sort (libraries @ configurations) ~compare:(fun a b ->
       match String.compare a.name b.name with 0 -> String.compare a.text b.text | order -> order)
 
-(** The sources to read among [paths], the files of one commit. [dunes] are its Dune files with
-    their contents, and [read] gives the {!declarations} of a file they include: the caller reads
-    it, so that a refusal names the commit. *)
+(** The sources that one Dune file, given with its contents, adds to the ordinary ones among
+    [paths]: generator inputs, included files and the Dune file itself. [read] gives the
+    {!declarations} of a file it includes: the caller reads it, so that a refusal names the commit.
+*)
+let dune_sources ~read ~paths ((path, contents) as dune) =
+  List.map (derived_module_inputs ~paths [ dune ]) ~f:(fun (input, _, _) -> input)
+  @ followed_includes ~read ~paths dune
+  @ if List.is_empty (publication_inputs ~paths ~source:path contents) then [] else [ path ]
+
+(** The sources to read among [paths], the files of one commit: the ordinary ones, and the
+    {!dune_sources} of each of [dunes]. *)
 let sources ?(read = fun path -> failwith ("no reader given for " ^ path)) ?(dunes = []) paths =
   (* Ordinary sources follow the dead-export census. A module a library declares private stays: a
      public module can [include] or alias it, and its edits must then remain evidence. *)
@@ -328,10 +333,7 @@ let sources ?(read = fun path -> failwith ("no reader given for " ^ path)) ?(dun
       Dead_export_scan.in_scan_root path && String.is_suffix path ~suffix:".mli")
   @ List.filter (Dead_export_scan.implicit_implementations paths) ~f:(fun source ->
       Option.is_some (Dead_export_scan.module_name_of_source source))
-  @ derived_inputs ~paths dunes
-  @ List.concat_map dunes ~f:(followed_includes ~read ~paths)
-  @ List.filter_map dunes ~f:(fun (path, contents) ->
-      Option.some_if (not (List.is_empty (publication_inputs ~paths ~source:path contents))) path)
+  @ List.concat_map dunes ~f:(dune_sources ~read ~paths)
   |> List.dedup_and_sort ~compare:String.compare
 
 let declarations ?(paths = []) ~source contents =
