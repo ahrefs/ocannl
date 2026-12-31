@@ -1261,6 +1261,17 @@ ROWS
     [ "$orc" = 1 ] && grep -qE -- "run --expect-backend cc \[?--cap N\]? DUNE_ARGS" "$TMP/owed-out" ||
       bad="$bad [$words: exit $orc, $(cat "$TMP/owed-out")]"
   done
+  # `record RUN` judges what ran, so the cap's outcome and not its size: a run its cap ended is no
+  # evidence, and one that passed under the same cap ran every target.
+  cap_run=$(rundir cap-ended 142 '' cc 'build @runtest' "$cap_head")
+  printf '60\n' >"$cap_run/cap"
+  owed "$cap_url" record "$cap_run" --print
+  rec=$orc/$(grep -cF 'exited 142, not 0' "$TMP/owed-out")
+  printf '0\n' >"$cap_run/exit"
+  owed "$cap_url" record "$cap_run" --print
+  rec=$rec/$orc/$(grep -cF 'cmd=build @runtest' "$TMP/owed-out")
+  [ "$rec" = 2/1/0/1 ]
+  report $? 'record refuses a run its cap ended and prints the line of one that passed under that cap' "$rec: $(cat "$TMP/owed-out")"
   rm "$R/tools/per-test-cap.sh"
   owed "$cap_url" preflight run --expect-backend cc --cap 7200 build @runtest
   [ "$orc" = 2 ] || bad="$bad [default caps unreadable: exit $orc]"
