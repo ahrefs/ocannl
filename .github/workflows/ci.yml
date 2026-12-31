@@ -1981,10 +1981,9 @@ jobs:
   # awk program of a tool that any harness runs, measured by logging the awk calls
   # of all of them. A tool that gains an awk program needs its harness in one of
   # them. This one has no OCaml: its list of skips names the real-dune checks.
-  # Not covered: `tools/harness-legs-alone-impl.sh`'s line for a skipped leg,
-  # `repeat --load` against a real dune (it misses its deadlines on this small
-  # runner; its awk runs in other legs), the sweep tools, whose Dune-run tests
-  # pin mawk themselves, and awk no harness runs under any awk.
+  # Not covered: `repeat --load` against a real dune (it misses its deadlines on
+  # this small runner; its awk runs in other legs), the sweep tools, whose
+  # Dune-run tests pin mawk themselves, and awk no harness runs under any awk.
   # The steps that name legs run a harness directly, which takes the awk on PATH.
   # `tools/test-test-run-actions.sh` leaves out its leg 80, which holds a deadline
   # this runner misses by a second.
