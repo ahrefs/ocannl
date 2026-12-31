@@ -549,8 +549,10 @@ leg_times() {
   else report 1 'a listing without legs states its time too' "$(cat "$TMP/listings")"; fi
 }
 
-# The nightly job runs alone what discovery finds, so a manifest member that
-# discovery leaves out is checked by nobody.
+# The nightly job tries the candidates discovery finds, so a manifest member that
+# discovery leaves out is not even listed. A candidate is no more than that: the
+# member's text holds a gate. scripts/test-harness-support.sh is one for the gates
+# of the fixtures it writes, and lists no leg of its own.
 leg_manifest() {
   local repository=$here/.. missed
   "$repository/tools/test-harnesses.sh" --list >"$TMP/manifest" &&
@@ -558,8 +560,8 @@ leg_manifest() {
     { harness_abandon 'could not list this repository'; return; }
   missed=$(diff "$TMP/manifest" "$TMP/candidates")
   if [ -s "$TMP/manifest" ] && [ -z "$missed" ]; then
-    report 0 'every member of tools/test-harnesses.sh gates its legs'
-  else report 1 'every member of tools/test-harnesses.sh gates its legs' "$missed"; fi
+    report 0 'every member of tools/test-harnesses.sh is a candidate'
+  else report 1 'every member of tools/test-harnesses.sh is a candidate' "$missed"; fi
 }
 
 leg_locale() {

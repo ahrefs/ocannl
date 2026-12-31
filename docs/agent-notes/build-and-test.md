@@ -1650,9 +1650,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   it taking a suffix letter (`80b:`, `40-47b:`); and where the harness header declares its groups
   as `#NAME (LEGS)` (the members of `tools/test-test-run.sh`), each leg closes with a declared group that lists
   its numbers, and each listed number is carried by a leg of that group. A naming defect is an
-  ordinary `FAIL  leg naming: ...`. Every member of `tools/test-harnesses.sh` gates its legs
-  (gh-ocannl-1447), and `tools/test-harness-legs-alone.sh` compares the two scripts' `--list`, so a
-  new member without a leg, or with a gate the discovery does not read, is red there.
+  ordinary `FAIL  leg naming: ...`. Every member of `tools/test-harnesses.sh` is a
+  candidate of the nightly job (gh-ocannl-1447): `tools/test-harness-legs-alone.sh` compares the two
+  scripts' `--list`, so a new member with no gate in its text, or with a gate the discovery does not
+  read, is red there. That a candidate has legs only its listing says: `scripts/test-harness-support.sh`
+  is one for the gates in the fixtures it writes, gates none of its own checks, and is printed as
+  not checked.
   `test/operations/sweep_harness.sh` gates its groups too, but is a dune test and no member: the
   nightly job does not run its groups alone.
 - A new check of `tools/test-harnesses.sh` is a leg of `tools/test-test-harnesses.sh`
