@@ -2,6 +2,8 @@
 # Selection, tier order and timing, hand-run markers, and scoped harness reach.
 # Coverage accepts an exact named-dependency row for an alias in the selected test list.
 # The real-ask fixture exercises the production allowlist with literal and refused rows.
+# The #mapping leg pins what a manifest edit reaches, the members' declarations included:
+# affected-reads: @declarations --only '#mapping'
 # Usage: tools/test-merge-build-check-scope.sh [--keep] [--only REGEX] [--list-legs]
 . "$(cd "$(dirname "$0")" && pwd)/test-merge-build-check-common.sh"
 

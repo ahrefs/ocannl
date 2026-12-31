@@ -1019,7 +1019,8 @@ fi
 if [ "$mode" = census ] || [ -n "$reader_kind" ]; then
   : >"$tmp/changed"
 elif [ "$mode" = files ]; then
-  printf '%s\n' "${paths[@]}" >"$tmp/changed"
+  # `./P`, as a shell glob or `find .` spells it, is P here, as git spells it.
+  printf '%s\n' "${paths[@]#./}" >"$tmp/changed"
 else
   [ "$in_git" = 1 ] || die "not a git checkout; use --files"
   # No default base: which remote carries the base branch is the checkout's

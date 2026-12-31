@@ -10,8 +10,9 @@
 #
 # The isolated-addition leg queries tracked test-suite stanza paths without
 # opening them; synthetic readers pin conservative handling of printed paths.
-# It lists the legs the members' declarations send a stanza edit to:
-# affected-reads: @declarations --only '^isolated test addition$'
+# It lists the legs the members' declarations send a stanza edit to, and the
+# legs declaring that they read them all:
+# affected-reads: @declarations --only '^(isolated test addition|changed declarations of this repository)$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 harness_fixture
@@ -922,6 +923,8 @@ if harness_leg 'changed declarations'; then
     --harnesses --since HEAD -- tools/test-c.sh
   haffected --harnesses --files tools/test-c.sh
   hexpect 'a member named by --files has no old side, so it may have changed' 0 "$reader" tools/test-c.sh
+  haffected --harnesses --files ./tools/test-c.sh
+  hexpect 'and so named with a leading ./' 0 "$reader" tools/test-c.sh
   haffected --harnesses --files tools/sub.sh
   hexpect 'a script that is no member does not' 0 tools/test-a.sh
 fi
@@ -945,9 +948,12 @@ $mark data/y.txt" "removed|2d"; do
     sed "${edit#*|}" "$TMP/subject" >"$copy/$subject"
     rc=0
     (cd "$TMP" && "${BASH:-bash}" "$copy/tools/test-harnesses.sh" --affected --list --since HEAD) >"$out" 2>"$err" || rc=$?
-    # The other reader is spelled in two parts: a whole name would reach this harness by its text.
-    for want in "tools/${0##*/} --only '^isolated test addition\$'" \
-      "tools/test-affected-tests-repository"".sh --only '^harness legs of this repository\$'"; do
+    # Every leg that asks what this repository's declarations select. The other harnesses are
+    # spelled in two parts: a whole name would reach this one by its text.
+    for want in "tools/${0##*/} --only '^(isolated test addition|changed declarations of this repository)\$'" \
+      "tools/test-affected-tests-repository"".sh --only '^harness legs of this repository\$'" \
+      "tools/test-affected-tests-sources"".sh --only '^source-only reach\$'" \
+      "tools/test-merge-build-check-scope"".sh --only '#mapping'"; do
       if [ "$rc" = 0 ] && grep -qxF -- "$want" "$out"; then report 0 "$subject: a declaration ${edit%%|*} selects $want"
       else report 1 "$subject: a declaration ${edit%%|*} selects $want" "exit $rc; [$(tr '\n' '|' <"$out")]; $(tail -n 3 "$err")"; fi
     done

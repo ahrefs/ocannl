@@ -6,6 +6,8 @@
 # One member of the harness `tools/test-affected-tests.sh` runs whole; the
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
+# It lists the legs the members' declarations send a source edit to:
+# affected-reads: @declarations --only '^source-only reach$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 harness_fixture

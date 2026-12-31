@@ -142,7 +142,7 @@ tools/test-affected-tests-backends.sh	tools/dune-sexp.pl
 tools/test-affected-tests-backends.sh	tools/opam-env.sh
 tools/test-affected-tests-backends.sh	tools/test-affected-tests-backends.sh
 tools/test-affected-tests-backends.sh	tools/test-affected-tests-common.sh
-tools/test-affected-tests-harness.sh	@declarations	declares	--only '^isolated test addition$'
+tools/test-affected-tests-harness.sh	@declarations	declares	--only '^(isolated test addition|changed declarations of this repository)$'
 tools/test-affected-tests-harness.sh	scripts/harness-support.sh
 tools/test-affected-tests-harness.sh	tools/affected-tests.sh
 tools/test-affected-tests-harness.sh	tools/checkout-record.sh
@@ -225,6 +225,7 @@ tools/test-affected-tests-runner.sh	tools/prepush-rewrite.sh
 tools/test-affected-tests-runner.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-runner.sh	tools/test-affected-tests-runner.sh
 tools/test-affected-tests-runner.sh	tools/test-run.sh
+tools/test-affected-tests-sources.sh	@declarations	declares	--only '^source-only reach$'
 tools/test-affected-tests-sources.sh	scripts/harness-support.sh
 tools/test-affected-tests-sources.sh	tools/affected-tests.sh
 tools/test-affected-tests-sources.sh	tools/dune-sexp.pl
@@ -537,6 +538,7 @@ tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-common.sh
 tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-plan.sh
 tools/test-merge-build-check-plan.sh	tools/test-run.sh
 tools/test-merge-build-check-plan.sh	tools/traced-check.sh
+tools/test-merge-build-check-scope.sh	@declarations	declares	--only '#mapping'
 tools/test-merge-build-check-scope.sh	scripts/harness-support.sh
 tools/test-merge-build-check-scope.sh	scripts/process-group.sh
 tools/test-merge-build-check-scope.sh	tools/affected-tests.sh
