@@ -58,8 +58,8 @@
 #
 # Scratch space: both revisions build under TMPDIR when it is set, else under /var/tmp
 # (tools/scratch-worktree.sh, whose header states what a signal or a SIGKILL leaves). The room there
-# is not checked. A run peaked at 701 MiB,
-# measured once at 55bf57b26 on Linux.
+# is not checked. A run peaked at about
+# 0.7 GiB, measured on Linux over the trees of 06ebed5a9 and 55bf57b26.
 #
 # Exit status: 0 every pin's output is identical, 1 some differ, 2 a usage error, an unresolvable
 # revision, a refusal under the ancestry rules above, a dirty checkout without --head,

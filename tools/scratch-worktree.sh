@@ -10,14 +10,15 @@
 #   scratch_worktree_close [COMMAND]    the EXIT trap; a caller with more to undo arms it again after
 #                                       the open, with the command to run first
 #
-# The directory is a fresh `mktemp -d` under TMPDIR when that is set (a relative one is the caller's
-# current directory's), else under /var/tmp, else (no
-# such writable directory) under /tmp. The room there is not checked, so a TMPDIR in memory is the
-# caller's to size; each tool's header says what it was measured to need.
+# The directory is a fresh `mktemp -d` under TMPDIR when that is set, else under /var/tmp, else (no
+# such writable directory) under /tmp. An absolute TMPDIR is taken as it is; a relative one gets the
+# caller's working directory in front, for the programs a tool runs elsewhere too. The room there is
+# not checked, so a TMPDIR in memory is the caller's to size; each tool's header says what it was
+# measured to need.
 #
 # Boundary: directory and worktree are removed on exit and after INT, TERM or HUP, sent to the tool
 # or to its process group, from the open on. A signal during that removal is ignored. After a SIGKILL
-# they stay, and under /var/tmp they outlive a reboot. Nothing but what this run made is removed.
+# they stay, and under /var/tmp they outlive a reboot. Nothing but what this run made is removed, whatever the signal.
 
 scratch_worktree_open() {
   local parent
@@ -28,8 +29,8 @@ scratch_worktree_open() {
     die "cannot find $repo's git directory"
   # /tmp is a tmpfs on a systemd box, shared with every other program there; /var/tmp is on disk.
   if [ -n "${TMPDIR:-}" ]; then
-    # Absolute, since git is run from $repo and a caller may change directory.
-    parent=$(CDPATH= cd -- "$TMPDIR" && pwd) || die "TMPDIR is not a directory: $TMPDIR"
+    case $TMPDIR in /* | [A-Za-z]:[\\/]*) ;; *) TMPDIR=$PWD/$TMPDIR ;; esac
+    parent=$TMPDIR
   elif [ -d /var/tmp ] && [ -w /var/tmp ]; then
     parent=/var/tmp
   else
@@ -43,7 +44,9 @@ scratch_worktree_open() {
   trap 'exit 143' TERM
   trap scratch_worktree_close EXIT
   tmp=$(trap '' HUP INT TERM; mktemp -d "$parent/$me.XXXXXX") || die "cannot create a temporary directory in $parent"
-  wt=$tmp/tree
+  # Git names a registration after the last component, and frees the name as it removes one: this one
+  # no other run takes, so removing it a second time cannot reach another run's.
+  wt=$tmp/${tmp##*/}
 }
 
 scratch_worktree_checkout() { # ROLE SHA

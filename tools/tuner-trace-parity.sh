@@ -164,8 +164,8 @@
 #
 # Scratch space: both revisions build under TMPDIR when it is set, else under /var/tmp
 # (tools/scratch-worktree.sh, whose header states what a signal or a SIGKILL leaves). The room there
-# is not checked. A run over every scripted test at -j 4 peaked at 1955 MiB,
-# measured once at 55bf57b26 on Linux.
+# is not checked. A run over every scripted test at -j 4 peaked at about
+# 1.9 GiB, measured on Linux over the trees of 06ebed5a9 and 55bf57b26.
 #
 # Exit status: 0 every compared test matches identically (under `--base-only`, head-only ADDED
 # tests are listed and skipped); 1 some compared test differs, is REMOVED, or (without

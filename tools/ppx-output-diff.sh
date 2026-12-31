@@ -46,8 +46,8 @@
 #
 # Scratch space: both revisions build under TMPDIR when it is set, else under /var/tmp
 # (tools/scratch-worktree.sh, whose header states what a signal or a SIGKILL leaves). The room there
-# is not checked. A run over the whole tree peaked at 1269 MiB,
-# measured once at 55bf57b26 on Linux.
+# is not checked. A run over the whole tree peaked at about
+# 1.2 GiB, measured on Linux over the trees of 06ebed5a9 and 55bf57b26.
 #
 # Exit status: 0 the renderings are identical (or, with --expect-source-changes, EXPANSION, ADDED
 # and REMOVED are 0 and every SOURCE file's own input changed in `git diff BASE HEAD`), 1 they

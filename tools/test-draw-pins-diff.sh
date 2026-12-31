@@ -77,6 +77,12 @@ let env k = match Sys.getenv_opt k with Some v -> v | None -> "unset"
 let () =
   Printf.printf "backend %s; config %b; ambient %s\n" (env "OCANNL_BACKEND")
     (Sys.file_exists "ocannl_config") (env "OCANNL_LOG_LEVEL");
+  (* As the real pin's compiler does. *)
+  let temp = Filename.temp_file "pin" ".c" in
+  let oc = open_out (Sys.getenv "DRAW_PINS_FIXTURE_TEMP") in
+  output_string oc temp;
+  close_out oc;
+  Sys.remove temp;
   prerr_endline "seed 7: 16 distinct of 16 (not part of the golden)"
 EOF
 cat >"$ops/row_glb_reach_executed".ml <<'EOF'
@@ -131,7 +137,7 @@ snapshot() {
   git -C "$R" worktree list --porcelain
 }
 snapshot >"$TMP/before" 2>&1 || fixture_ok=0
-export DRAW_PINS_FIXTURE_CLOCK=$TMP/clock
+export DRAW_PINS_FIXTURE_CLOCK=$TMP/clock DRAW_PINS_FIXTURE_TEMP=$TMP/pin-temp
 
 out="$TMP/out" err="$TMP/err"
 run_with() { # SUBJECT ARG...: status in $rc, stdout in $out, stderr in $err
@@ -443,7 +449,19 @@ harness_leg_run '10: a sibling base requires the merge base or an explicit direc
 
 leg11() {
   fixture || return
+  local temp
   scratch_worktree_leg --base base --head base
+  # The pins run elsewhere, and make their temporary files where the caller's relative TMPDIR is.
+  rm -f "$DRAW_PINS_FIXTURE_TEMP"
+  rc=$(cd "$TMP" && { TMPDIR=subject-tmp harness_dune_colour "$subject" -C "$R" --base base --head base >"$out" 2>"$err"; echo $?; })
+  expect_rc "a comparison under a relative TMPDIR" 0
+  has "every pin runs to its end" "$err" 'draw-pins-diff: SAME     dropout_mask_varies (exit 0)'
+  temp=$(cat "$DRAW_PINS_FIXTURE_TEMP" 2>/dev/null) || temp=
+  if [ -n "$temp" ] && [ "${temp#/}" != "$temp" ] && [ "$(dirname "$temp")" -ef "$TMP/subject-tmp" ]; then
+    report 0 "a pin's temporary file is under the relative TMPDIR"
+  else report 1 "a pin's temporary file is under the relative TMPDIR" "temporary file: '$temp'"
+  fi
+  untouched
 }
 harness_leg_run '11: the scratch directory is on disk or under TMPDIR, and a signal leaves nothing behind' leg11
 
