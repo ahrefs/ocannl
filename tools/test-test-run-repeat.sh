@@ -1181,17 +1181,18 @@ repeat:   @t/runtest-det: 0 of 4" ]; } || direct_detail="tally: exit $direct_rc:
   DUNE_DIFF_COMMAND=$TMP/direct-patdiff direct_tally patdiff "$direct_want" @t/runtest-tally-gold @t/runtest-tally-exit
   [ -n "$direct_detail" ] || grep -q '^++++++ .*tally-gold.actual$' "$direct_dir/iteration-2/stderr" ||
     direct_detail="patdiff: dune ran another diff: $(cat "$direct_dir/iteration-2/stderr")"
-  CLICOLOR_FORCE=1 direct_tally color "$direct_want" @t/runtest-tally-gold @t/runtest-tally-exit
+  harness_dune_colour direct_tally color "$direct_want" @t/runtest-tally-gold @t/runtest-tally-exit
   [ -n "$direct_detail" ] || grep -q $'\033\\[[0-9;]*m+++ ' "$direct_dir/iteration-2/stderr" ||
     direct_detail="color: dune printed no colored header: $(cat "$direct_dir/iteration-2/stderr")"
-  # dune >= 3.25 names an alias action by its digest: the program of that action is also the
+  # dune >= 3.25 names an alias action by its digest, which an older one is given here: the program of that action is also the
   # program of `det`, whose own process no iteration's dune has.
   mv "$direct_root/tools/action-durations.sh" "$direct_root/tools/action-durations-named.sh"
   printf '#!/usr/bin/env bash\nset -o pipefail\nbash "$(dirname "$0")/action-durations-named.sh" "$@" | sed "s|@t/runtest-tally-act|@t/(anonymous-0abc1)|g"\n' \
     >"$direct_root/tools/action-durations.sh"
   direct_tally anonymous $'tally-act: 1 of 2 (iteration 2)\ndet: 0 of 2' @t/runtest-tally-act @t/runtest-det
-  [ -n "$direct_detail" ] || grep -qF '(anonymous-0abc1)' "$direct_dir/plan/rows" ||
-    direct_detail="anonymous: the plan's rows name the action: $(cat "$direct_dir/plan/rows")"
+  [ -n "$direct_detail" ] || awk -F '\t' '$1 == "@t/runtest-tally-act" && $6 ~ /^@t\/\(anonymous-[0-9a-f]+\)$/ { n++ }
+      END { exit !n }' "$direct_dir/plan/rows" ||
+    direct_detail="anonymous: the plan's row of tally-act names no digest: $(cat "$direct_dir/plan/rows")"
   mv "$direct_root/tools/action-durations-named.sh" "$direct_root/tools/action-durations.sh"
   # An alias action diffing an output of its own: placed when the set has one test only.
   if [ -z "$direct_detail" ]; then
