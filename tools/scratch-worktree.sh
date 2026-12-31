@@ -10,6 +10,9 @@
 #   scratch_worktree_close [COMMAND]    the EXIT trap; a caller with more to undo arms it again after
 #                                       the open, with the command to run first
 #
+# Sourcing it unsets git's repository-local variables (`git rev-parse --local-env-vars`) in the
+# caller, which therefore sources it before its first git call (gh-ocannl-3268).
+#
 # The directory is a fresh `mktemp -d` under TMPDIR when that is set, else under /var/tmp, else (no
 # such writable directory) under /tmp. An absolute TMPDIR is taken as it is; a relative one gets the
 # caller's working directory in front, for the programs a tool runs elsewhere too. The room there is
@@ -19,6 +22,13 @@
 # Boundary: directory and worktree are removed on exit and after INT, TERM or HUP, sent to the tool
 # or to its process group, from the open on. A signal during that removal is ignored. After a SIGKILL
 # they stay, and under /var/tmp they outlive a reboot. Nothing but what this run made is removed, whatever the signal.
+
+# A hook's GIT_DIR/GIT_WORK_TREE override every `git -C`: a tool would list, or move, its caller's
+# checkout instead of the throwaway one, and could report no difference it never looked for.
+scratch_worktree_git_vars=$(git rev-parse --local-env-vars 2>/dev/null) ||
+  die "cannot list git's repository-local variables"
+# shellcheck disable=SC2086 # a list of variable names, split on purpose
+unset $scratch_worktree_git_vars
 
 scratch_worktree_open() {
   local parent

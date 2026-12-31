@@ -10,8 +10,9 @@
 # preprocessed source changes and another is added; `broken`, where the ppx no longer compiles.
 # Leg 1 is the point of the tool: the planted ppx change shows up in the diff, as an EXPANSION of
 # a source that did not change, and nothing else does. Leg 2 tells a source edit (SOURCE) and a
-# new file (ADDED) from it. Leg 3 compares a revision with itself, under an exported
-# DUNE_BUILD_DIR the builds must not follow: exit 0, no diff, the renderings counted. Leg 4 refuses
+# new file (ADDED) from it, also a directory only the revision has, under a hook's GIT_DIR and
+# GIT_WORK_TREE naming the caller's checkout (gh-ocannl-3268). Leg 3 compares a revision with
+# itself, under an exported DUNE_BUILD_DIR the builds must not follow: exit 0, no diff, the renderings counted. Leg 4 refuses
 # what is no verdict, exit 2: a scope with no preprocessed file and a revision whose ppx does not
 # build. Leg 5 keeps the trees and the diff under --out. Leg 6 is the usage errors. Every leg checks the planted repository is left as it was -- HEAD, status and
 # worktree list -- and the subject's scratch directory removed, refusals included. Leg 7 checks
@@ -170,6 +171,11 @@ leg2() {
   has "the new file is one side's alone" "$out" 'Only in head/src: e.pp.ml'
   has "it is ADDED" "$err" 'ppx-output-diff: ADDED      src/e.pp.ml'
   lacks "the unchanged expansion is not" "$err" 'a.pp.ml'
+  untouched
+  # The caller's checkout, at `base`, has no `copied`: its listing would leave the directory out.
+  GIT_DIR="$R/.git" GIT_WORK_TREE="$R" run planted copy_base
+  expect_rc "a directory the revision adds, under a hook's GIT_DIR and GIT_WORK_TREE" 1
+  has "its rendering is ADDED" "$err" 'ppx-output-diff: ADDED      copied/b.pp.ml'
   untouched
 }
 harness_leg_run '2: a source edit is SOURCE and a new file ADDED, never EXPANSION' leg2

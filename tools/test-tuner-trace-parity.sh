@@ -560,9 +560,9 @@ fixture() {
   [ "$fixture_ok" = 1 ] || { harness_abandon "the planted repository could not be built"; return 1; }
 }
 short() { git -C "$R" rev-parse --short=12 "$1"; }
-mutated() { # NAME FROM TO
+mutated() { # NAME [FROM TO]
   mkdir -p "$TMP/$1" && cp "$script_dir/credential-env.sh" "$script_dir/opam-env.sh" "$script_dir/scratch-worktree.sh" "$TMP/$1/" &&
-    harness_line_mutant "$subject" "$TMP/$1/tuner-trace-parity.sh" "$2" "$3" &&
+    harness_line_mutant "$subject" "$TMP/$1/tuner-trace-parity.sh" "${@:2}" &&
     chmod +x "$TMP/$1/tuner-trace-parity.sh" && printf '%s' "$TMP/$1/tuner-trace-parity.sh"
 }
 
@@ -707,7 +707,9 @@ leg2() {
   untouched
 
   local m caller_at
-  m=$(mutated hooked 'unset $git_local_vars' ':') ||
+  m=$(mutated hooked) &&
+    harness_line_mutant "$script_dir/scratch-worktree.sh" "$TMP/hooked/scratch-worktree.sh" \
+      'unset $scratch_worktree_git_vars' ':' ||
     { harness_abandon "cannot write hooked mutant"; return; }
   run_hooked "$m"
   caller_at=$(git -C "$R" rev-parse HEAD)
