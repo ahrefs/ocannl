@@ -4,6 +4,7 @@
 #
 #   tools/test-typecheck-scan-cases.sh          # run every leg
 #   tools/test-typecheck-scan-cases.sh --keep   # keep the scratch directory
+#   tools/test-typecheck-scan-cases.sh --build-dir DIR   # build in DIR, not in a directory of its own
 #
 # Leg 1 runs the subject over the repository's own stubbed tables, which must stay clean: a new arm
 # no compiler accepts turns it red until the arm is fixed or listed as a known rejection. The other
@@ -19,12 +20,19 @@
 # Exit-2 expectations also require the refusal reason: leg 14 forces an engine build failure
 # under leg 5 and checks that neither refusal assertion passes.
 #
-# Another dune holding the build directory's lock refuses every build the subject asks for, which
-# is no verdict on any of the above: the subject exits 75 (LOCK HELD) and this harness abandons the
-# run there, with one ABANDONED line and exit 75, where it used to print a FAIL per check and pass
-# the checks expecting a failure (gh-ocannl-1940). Leg 13 holds the lock of a build directory of
-# its own with a real dune and runs the subject, and this harness, against it; a refusal met by the
-# dune the engine runs for an owning module's context is that same dune's text replayed.
+# The builds go to a directory under the scratch directory, whatever DUNE_BUILD_DIR the caller has:
+# a dune busy in the checkout's _build holds that directory's lock, and is no reason for this
+# harness to end (gh-ocannl-3210). --build-dir names another one, a relative DIR from the
+# checkout's root: CI's #project step passes the _build its @check has just filled, where no other
+# dune runs, and is spared a cold build.
+#
+# Another dune holding the lock of the directory used refuses every build the subject asks for,
+# which is no verdict on any of the above: the subject exits 75 (LOCK HELD) and this harness
+# abandons the run there, with one ABANDONED line and exit 75, where it used to print a FAIL per
+# check and pass the checks expecting a failure (gh-ocannl-1940). Leg 13 holds the lock of a build
+# directory of its own with a real dune and runs the subject, and this harness, against it; a
+# refusal met by the dune the engine runs for an owning module's context is that same dune's text
+# replayed.
 #
 # The legs tagged #project check project-syntax arms (`let%op`, extensions) in an owning module's
 # context, which builds that module of this repository and so needs the project's dependencies:
@@ -54,8 +62,17 @@ set -u
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 subject="$script_dir/typecheck-scan-cases.sh"
 . "$script_dir/../scripts/harness-support.sh"
+build_dir=
+harness_own_option --build-dir build_dir 'a directory'
 harness_args "$@"
 harness_scratch typecheck-scan-cases
+root=$(CDPATH= cd -- "$script_dir/.." && pwd -P) || exit 2
+case $build_dir in
+  '') build_dir=$(cd "$TMP" && pwd -P)/engine-build-dir || exit 2 ;;
+  /*) ;;
+  *) build_dir=$root/$build_dir ;;
+esac
+export DUNE_BUILD_DIR="$build_dir"
 # A CI step does not carry setup-ocaml's switch on its PATH: load it as the other toolchain
 # harnesses do, leaving a host with no opam to the counted skips below.
 command -v dune >/dev/null 2>&1 || . "$script_dir/opam-env.sh" 2>/dev/null
@@ -455,7 +472,7 @@ leg13() {
   local inner="$TMP/hold/inner" only
   for only in '^([1-9]|1[0-2]):' '^5:'; do
     rc=0
-    DUNE_BUILD_DIR=$TMP/hold/build "${BASH:-bash}" "$script_dir/test-typecheck-scan-cases.sh" --only "$only" \
+    "${BASH:-bash}" "$script_dir/test-typecheck-scan-cases.sh" --build-dir "$TMP/hold/build" --only "$only" \
       >"$inner" 2>&1 || rc=$?
     if [ "$rc" = 75 ] && [ "$(grep -c '^ABANDONED  ' "$inner")" = 1 ] &&
       grep -q "^ABANDONED  another dune holds the build directory's lock" "$inner" &&
@@ -466,6 +483,16 @@ leg13() {
         "exited $rc; $(grep -c '^FAIL' "$inner") FAIL, $(grep -c '^PASS' "$inner") PASS: $(head -n 6 "$inner" | tr '\n' '|')"
     fi
   done
+  # Inherited rather than asked for, the held directory is not the one this harness builds in.
+  rc=0
+  DUNE_BUILD_DIR=$TMP/hold/build "${BASH:-bash}" "$script_dir/test-typecheck-scan-cases.sh" --only '^5:' \
+    >"$inner" 2>&1 || rc=$?
+  if [ "$rc" = 0 ] && grep -q '^PASS' "$inner"; then
+    report 0 "this harness builds in a directory of its own, not in a held one it inherits"
+  else
+    report 1 "this harness builds in a directory of its own, not in a held one it inherits" \
+      "exited $rc: $(head -n 6 "$inner" | tr '\n' '|')"
+  fi
   hold_release
 
   # The lock taken after the engine was built: the engine's own dune, building an owning module's
@@ -533,7 +560,8 @@ leg15() {
   printf '(library (name missing) (libraries ocannl_nonexistent_colour_fixture))\n' >"$TMP/missing-library/dune"
   printf 'let x = 1\n' >"$TMP/missing-library/missing.ml"
   local build_rc=0
-  harness_dune_colour dune build --root "$TMP/missing-library" >"$err" 2>&1 || build_rc=$?
+  DUNE_BUILD_DIR=$TMP/missing-library/_build \
+    harness_dune_colour dune build --root "$TMP/missing-library" >"$err" 2>&1 || build_rc=$?
   # typecheck-scan-cases maps a context build refusal to its own exit 2.
   rc=2
   if [ "$build_rc" = 1 ] && LC_ALL=C grep -q "$(printf '\033')\[" "$err" &&
@@ -574,7 +602,7 @@ harness_leg_run '16: a checkout reached through a symbolic link checks as the di
 
 leg17() {
   local second="$TMP/t/second_table.ml" bad_stub="$TMP/t/bad_stub.txt" broken="$TMP/t/broken17.mli"
-  local root build_dir engine
+  local engine=$DUNE_BUILD_DIR/default/tools/scan_case_snippets.exe
   printf 'let cases = [ ("ok", {ocaml|let x = 1|ocaml}) ]\n' >"$second"
   printf 'val x : int\n' >"$bad_stub"
   printf 'val stand_in : no_such_type\n' >"$broken"
@@ -592,10 +620,6 @@ leg17() {
   has "wrapper also visits the second table on exit 2" "== $second"
 
   # Direct engine probes for every CLI usage refusal path (must exit 64, never 2).
-  root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
-  build_dir=${DUNE_BUILD_DIR:-_build}
-  case $build_dir in /*) ;; *) build_dir=$root/$build_dir ;; esac
-  engine=$build_dir/default/tools/scan_case_snippets.exe
   rc=0
   "$engine" --bogus "$table" >"$out" 2>"$err" || rc=$?
   expect_rc "engine given an unknown option" 64 "unknown option '--bogus'"
