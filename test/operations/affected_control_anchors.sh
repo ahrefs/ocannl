@@ -39,9 +39,15 @@ if harness_leg 'sound'; then
   if run_affected_mutant 'direct' 'once {' '' HEAD; then
     report_mutant 0 'direct'
   fi
+  run_affected_mutant 'a hash in quotes' 'once' 'x
+# control and more
+y' HEAD
   # A comment line may name part, and the value may take two lines.
   part='  two lines,
   one'
+  hashed='x
+# y'
+  run_affected_mutant 'a hash in a value' 'once' "$hashed" HEAD
   probe_edit 's/a/b/' && X=1 run_affected_mutant "$label" "$part"' anchor' '' --files "$elsewhere"
   X='two words' Y=$(touch "$TMP/ran") run_affected_mutant 'behind assignments' 'once' 'x' HEAD
   X=1 \
@@ -61,7 +67,7 @@ if harness_leg 'sound'; then
 fi
 MEMBER
 verdict 'every recognised form is read' 0 <<'WANT'
-affected-control-anchors: 9 control calls read, 0 bad
+affected-control-anchors: 11 control calls read, 0 bad
 WANT
 
 cat >"$member" <<'MEMBER'
@@ -81,6 +87,12 @@ w() { # LABEL FROM TO
   run_affected_mutant "$1" "$2" "$3" HEAD # anchors: from the caller
 } # end wrapper
 w 'after a commented brace' gone x
+run_affected_mutant 'its first edit made a second match' once 'x
+# one anchor
+y' --edit 'one anchor' z HEAD
+run_affected_mutant 'an edit after a hash' once 'x
+# disabled' --edit gone y HEAD
+run_affected_mutant 'sound too' once x HEAD
 MEMBER
 verdict 'every stale control is named' 1 <<'WANT'
 BAD  tools/test-affected-tests-forms.sh:2: control 'a moved line'
@@ -99,7 +111,11 @@ BAD  tools/test-affected-tests-forms.sh:10: run_affected_mutant 'in a leg functi
      expected one match for [gone], got 0
 BAD  tools/test-affected-tests-forms.sh:16: w 'after a commented brace'
      expected one match for [gone], got 0
-affected-control-anchors: 9 control calls read, 8 bad
+BAD  tools/test-affected-tests-forms.sh:17: run_affected_mutant 'its first edit made a second match'
+     expected one match for [one anchor], got 2
+BAD  tools/test-affected-tests-forms.sh:20: run_affected_mutant 'an edit after a hash'
+     expected one match for [gone], got 0
+affected-control-anchors: 12 control calls read, 10 bad
 WANT
 
 cat >"$member" <<'MEMBER'
@@ -126,6 +142,13 @@ run_affected_mutant 'a continued word' once\
 gone x HEAD
 control 'an edit through a wrapper' 'once' 'x' --edit 'gone' 'x' HEAD -- @a
 report 0 'prose naming the control and more'
+hidden=once
+X='
+# '; hidden=gone
+run_affected_mutant 'set again behind a hash' "$hidden" 'x' HEAD
+echo \
+  argument=once
+run_affected_mutant 'an argument of another command' "$argument" 'x' HEAD
 MEMBER
 elsewhere=once verdict 'what is not recognised is refused' 1 <<'WANT'
 BAD  tools/test-affected-tests-forms.sh:3: run_affected_mutant "$computed"
@@ -158,7 +181,11 @@ BAD  tools/test-affected-tests-forms.sh:22: control 'an edit through a wrapper'
      an --edit to a wrapper
 BAD  tools/test-affected-tests-forms.sh:23: control
      not LABEL FROM TO in words this reads
-affected-control-anchors: 16 control calls read, 15 bad
+BAD  tools/test-affected-tests-forms.sh:27: run_affected_mutant 'set again behind a hash'
+     the value of "$hidden" is not known here
+BAD  tools/test-affected-tests-forms.sh:30: run_affected_mutant 'an argument of another command'
+     the value of "$argument" is not known here
+affected-control-anchors: 18 control calls read, 17 bad
 WANT
 
 cat >"$member" <<'MEMBER'

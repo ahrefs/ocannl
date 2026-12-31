@@ -14,22 +14,26 @@
 # Recognised forms (closed), in the members beside this file:
 #   - A call: run_affected_mutant or a wrapper's name, then LABEL FROM TO, then any of
 #     --edit FROM TO (not to a wrapper), --noop-refuses X, --cwd X, --stops X. It may
-#     follow anything on its line; its words are apart by blanks, which a backslash
-#     at a line's end may follow.
-#   - A word: plain characters, '...' and "...", joined. In "..." a backslash quotes
-#     one of \ " $ `, and $name stands for a variable. The LABEL is only printed.
+#     follow anything on its line, unless that line starts with `#`; its words are
+#     apart by blanks, which a backslash at a line's end may follow.
+#   - A word: plain characters, '...' and "...", joined; a quoted part may hold lines
+#     that start with `#`. In "..." a backslash quotes one of \ " $ `, and $name
+#     stands for a variable. The LABEL is only printed.
 #   - A variable in a FROM or TO: its bare name occurs once in the member, above the
 #     call, in an assignment of a word without variables that is a line of its own.
-#     A mention in a comment line does not count; one in a comment after code does.
+#     Other than an assignment, a mention in a line that starts with `#` does not
+#     count; one in a comment after code does.
 #   - A wrapper: a function whose first line reads `NAME() { # LABEL FROM TO`, in the
 #     member or in test-affected-tests-common.sh, and is the only one of that name
 #     there. The line of its own call ends in `# anchors: from the caller`.
 # Refused, with its line: any other mention of those names before a blank (prose
 # included), and an option with a quoted part.
-# Not covered: a name in quotes or before anything but a blank; comment lines; an option
-# that a variable supplies; an assignment some branch or function above the call may not have run; a wrapper that
-# changes what it was given; a line ending in `# anchors: synthetic` (the harness's own
-# tests of the check); and the controls of other harnesses.
+# Not covered: a name in quotes or before anything but a blank; a call in a line that
+# starts with `#`, in quotes or not; an option that a variable supplies; an assignment
+# that is text of a string or heredoc, or that some branch or function above the call may
+# not have run; a variable changed without its bare name; a wrapper that changes what it
+# was given; a line ending in `# anchors: synthetic` (the harness's own tests of the
+# check); and the controls of other harnesses.
 #
 # Exit of --check: 0 none is bad; 1 one was refused; 2 a file or a wrapper could not
 # be read, or no control was found.
@@ -84,17 +88,20 @@ sub word {
   }
   @parts ? { raw => substr($$t, $from, pos($$t) - $from), parts => \@parts } : undef;
 }
-# The value of a word used at $at, or undef.
+# The value of a word used at $at, or undef. $code: the text without comment lines.
 sub value {
-  my ($t, $word, $at) = @_;
+  my ($t, $code, $word, $at) = @_;
   my $value = "";
   for my $p (@{$word->{parts}}) {
     if (defined $p->[0]) { $value .= $p->[0]; next }
     my ($name, @mentions) = $p->[1];
-    pos($$t) = 0;
-    push @mentions, $-[0] while $$t =~ /(?<![\w\$])(?<!\$\{)$name(?!\w)|\$\{$name:?=/g;
-    return unless @mentions == 1 && $mentions[0] < $at;
-    pos($$t) = 1 + rindex $$t, "\n", $mentions[0];
+    pos($$_) = 0 for $t, $code;
+    push @mentions, $-[0] while $$code =~ /(?<![\w\$])(?<!\$\{)$name(?!\w)|\$\{$name:?=/g;
+    my $sets = () = $$t =~ /(?<!\w)$name\+?=/g;
+    return unless @mentions == 1 && $sets == 1 && $mentions[0] < $at;
+    my $line = 1 + rindex $$t, "\n", $mentions[0];
+    return if substr($$t, 0, $line) =~ /\\\n\z/;
+    pos($$t) = $line;
     my $set = $$t =~ /\G[ \t]*$name=/gc && word($t);
     return if !$set || $$t !~ /\G[ \t]*(?:\n|\z)/ || grep { !defined $_->[0] } @{$set->{parts}};
     $value .= $_->[0] for @{$set->{parts}};
@@ -118,8 +125,8 @@ sub call {
   }
   (undef, @w);
 }
-sub load { # FILE -> its text, comment lines blanked
-  my $t = slurp($_[0]);
+sub code { # TEXT -> it with the lines that start with `#` blanked, each offset kept
+  my ($t) = @_;
   $t =~ s/^([ \t]*#[^\n]*)/" " x length $1/gme;
   $t;
 }
@@ -130,17 +137,19 @@ my $me = "affected-control-anchors";
 my ($read, $bad) = (0, 0);
 eval {
   my $subject = slurp("${here}affected-tests.sh");
-  my $common = load("${here}test-affected-tests-common.sh");
+  my $common = slurp("${here}test-affected-tests-common.sh");
   for my $path (grep { !/-common\.sh\z/ } sort glob "'${here}test-affected-tests-*.sh'") {
-    my $member = load($path);
+    my $member = slurp($path);
+    my $code = code($member);
     (my $shown = $path) =~ s{.*/}{tools/};
-    my %wrapper = map { $_ => 1 } "$common\n$member" =~ /^[ \t]*(\w+)\(\) \{ # LABEL FROM TO\b/mg;
+    my $both = code($common) . "\n$code";
+    my %wrapper = map { $_ => 1 } $both =~ /^[ \t]*(\w+)\(\) \{ # LABEL FROM TO\b/mg;
     for my $name (sort keys %wrapper) {
-      my $n = () = "$common\n$member" =~ /^[ \t]*(?:function[ \t]+)?$name[ \t]*\(\)/mg;
+      my $n = () = $both =~ /^[ \t]*(?:function[ \t]+)?$name[ \t]*\(\)/mg;
       die "$shown: the wrapper $name is defined $n times\n" if $n != 1;
     }
     my $names = join "|", "run_affected_mutant", sort keys %wrapper;
-    for ([$common, "tools/test-affected-tests-common.sh"], [$member, $shown]) {
+    for ([code($common), "tools/test-affected-tests-common.sh"], [$code, $shown]) {
       my ($t, $file) = @$_;
       while ($t =~ /(?<![\w'"\$.\/-])($names)(?=[ \t])/g) {
         my ($name, $at, $end) = ($1, $-[0], pos $t);
@@ -155,14 +164,14 @@ eval {
         }
         die "$file:$line: a call of $name that is not marked as a wrapper's own\n" if $file ne $shown;
         $read++;
-        my ($why, $label, @edits) = call(\$t, $name ne "run_affected_mutant");
+        pos($member) = $end;
+        my ($why, $label, @edits) = call(\$member, $name ne "run_affected_mutant");
         unless (defined $why) {
-          my @v = map { scalar value(\$t, $_, $at) } @edits;
+          my @v = map { scalar value(\$member, \$code, $_, $at) } @edits;
           my ($unknown) = map { $edits[$_]{raw} } grep { !defined $v[$_] } 0 .. $#v;
           $why = "the value of $unknown is not known here" if defined $unknown;
           defined $unknown or eval { mutate($subject, 0, @v); 1 } or chomp($why = $@);
         }
-        pos($t) = $end;
         next unless defined $why;
         $bad++;
         print "BAD  $shown:$line: $name", $label ? " $label->{raw}" : "", "\n     $why\n";
