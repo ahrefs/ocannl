@@ -6,7 +6,8 @@
 #        tools/test-harnesses.sh --ci-real-dune [--list] [--jobs N] [--timings]
 #        tools/test-harnesses.sh [GROUP] --affected [--list] [--jobs N] [--timings] --since BASE
 #        tools/test-harnesses.sh [GROUP] --affected [--list] [--jobs N] [--timings] --files PATH...
-#        tools/test-harnesses.sh --member HARNESS [--member HARNESS]... [--list] [--jobs N] [--timings]
+#        tools/test-harnesses.sh --member HARNESS [--member HARNESS]... [--list]
+#                               [--expected-skips FILE] [--jobs N] [--timings]
 #        tools/test-harnesses.sh --system-awk [any form above]
 # With no group, run all three. --shell needs no OCaml toolchain; --toolchain
 # runs the formatter controls and the scan-case type check (which links
@@ -26,7 +27,8 @@
 # and never falls back to BWK awk. Non-Darwin hosts are unaffected.
 # --system-awk pins `/usr/bin/awk` there instead and needs no mawk: a tool run by
 # hand on a Mac gets that awk, which refuses programs mawk accepts
-# (gh-ocannl-3274). The scheduled `harnesses-system-awk` CI job runs it. Off
+# (gh-ocannl-3274). The scheduled `harnesses-system-awk` CI job runs it over the
+# harnesses that exercise the tools' awk programs. Off
 # macOS it is refused (exit 2), since no other host's awk stands for that one.
 # HARNESS opening lines name that interpreter (and the pinned `awk` on macOS).
 # A private PATH entry carries both to nested `bash`/`awk` calls and
@@ -269,8 +271,8 @@ elif [ -n "$since" ] || [ ${#files[@]} -gt 0 ]; then
   exit_with 2
 fi
 if [ ${#explicit_members[@]} -gt 0 ]; then
-  [ "$group" = all ] && [ -z "$expected" ] && [ "$ci_shell" = 0 ] && [ "$ci_real_dune" = 0 ] && [ "$affected" = 0 ] || {
-    echo "test-harnesses.sh: --member cannot be combined with groups, --expected-skips, --affected or CI forms" >&2
+  [ "$group" = all ] && [ "$ci_shell" = 0 ] && [ "$ci_real_dune" = 0 ] && [ "$affected" = 0 ] || {
+    echo "test-harnesses.sh: --member cannot be combined with groups, --affected or CI forms" >&2
     exit_with 2
   }
 fi

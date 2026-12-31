@@ -7261,7 +7261,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   comparison in a `print`/`printf` list unless it is in parentheses (`printf "%d", (a == b ? a : c)`).
   `tools/test-harnesses.sh --system-awk` runs any selection of the harnesses under that awk on a Mac
   (`--member` for one, `--affected --since BASE` for a change's), and the nightly
-  `harnesses-system-awk` CI job runs all of them (gh-ocannl-3274).
+  `harnesses-system-awk` CI job runs those of the tools that use awk, by the list in
+  `.github/workflows/ci.yml` (gh-ocannl-3274). A new tool with an awk program needs its harness there.
 - On macOS, `runtest-sweep_mawk_pin_probe` puts system awk first in the driver's input PATH. Its
   child runs the planted staging#2244 probe with a system-only PATH and with the driver's PATH.
   It checks for the exact BWK result (exit 0) and mawk defect (exit 1), so a lost symlink or

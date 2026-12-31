@@ -414,6 +414,16 @@ expected_skips_leg() {
   if [ "$got" = 1 ] && grep -qxF "FAIL  $SKIP_LABEL" "$TMP/out"; then
     report 0 'an inherited list relaxes no strict run'
   else report 1 'an inherited list relaxes no strict run' "exit $got; $(cat "$TMP/out")"; fi
+  # Chosen members take a list too, which then names only them.
+  run --member "$SKIP_MEMBER" --expected-skips "$TMP/expected-listed"
+  if [ "$got" = 0 ] && [ "$(cat "$RECORD")" = "$SKIP_MEMBER" ] \
+     && grep -q '^harnesses: 1 run, 0 failed; 0 expected skip(s) did not occur$' "$TMP/out"; then
+    report 0 '--member with a list runs strict against it'
+  else report 1 '--member with a list runs strict against it' "exit $got; $(cat "$TMP/out")"; fi
+  run --member "$(sed -n 2p "$TMP/shell")" --expected-skips "$TMP/expected-listed"
+  if [ "$got" = 1 ] && grep -q '^harnesses: 1 run, 0 failed; 1 expected skip(s) did not occur$' "$TMP/out"; then
+    report 0 '--member with a list naming a harness not chosen fails the run'
+  else report 1 '--member with a list naming a harness not chosen fails the run' "exit $got; $(cat "$TMP/out")"; fi
   SKIP_MEMBER=
   run --shell --expected-skips "$TMP/expected-listed"
   if [ "$got" = 1 ] && cmp -s "$TMP/shell" "$RECORD" \
