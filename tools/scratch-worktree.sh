@@ -12,7 +12,7 @@
 #
 # Sourcing it unsets git's repository-local variables (`git rev-parse --local-env-vars`) in the
 # caller, which therefore sources it before its first git call (gh-ocannl-3268). Configuration
-# passed by GIT_CONFIG_COUNT or `git -c` stays.
+# passed by GIT_CONFIG_COUNT stays; what `git -c` passed goes.
 #
 # The directory is a fresh `mktemp -d` under TMPDIR when that is set, else under /var/tmp, else (no
 # such writable directory) under /tmp. An absolute TMPDIR is taken as it is; a relative one gets the
@@ -25,9 +25,11 @@
 # they stay, and under /var/tmp they outlive a reboot. Nothing but what this run made is removed, whatever the signal.
 
 # A hook's GIT_DIR/GIT_WORK_TREE override every `git -C`: a tool would list, or move, its caller's
-# checkout instead of the throwaway one, and could report no difference it never looked for. The
-# GIT_CONFIG_* ones select no repository, and force LF checkouts on Windows (build-and-test.md).
-scratch_worktree_git_vars=$(git rev-parse --local-env-vars 2>/dev/null | grep -v '^GIT_CONFIG_') ||
+# checkout instead of the throwaway one, and could report no difference it never looked for.
+# GIT_CONFIG_COUNT selects no repository, and forces LF checkouts on Windows (build-and-test.md).
+# GIT_CONFIG_PARAMETERS goes: `git -c http.extraHeader=...` puts a credential there, which dune
+# would record.
+scratch_worktree_git_vars=$(git rev-parse --local-env-vars 2>/dev/null | grep -vx GIT_CONFIG_COUNT) ||
   die "cannot list git's repository-local variables"
 # shellcheck disable=SC2086 # a list of variable names, split on purpose
 unset $scratch_worktree_git_vars
