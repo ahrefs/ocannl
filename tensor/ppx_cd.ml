@@ -1616,23 +1616,23 @@ let replaced_in_application = function
           None
       | name -> name)
 
+exception Own_operator of expression
+
 (* Replacing [name] would ignore the definition's own binding of it without a word (gh-ocannl-3227).
    Most of these operators are no calls in [%cd]: they select the operation of an assignment, whose
-   operands are tensor nodes. So none is called, and one rule covers all. *)
+   operands are tensor nodes. So none is called, and one rule covers all. The error takes the place
+   of the whole definition: what surrounds the operator would add errors about the projections of an
+   operand that has none, in front of this one. *)
 let refuse_own_operator ~loc name =
   let name = if is_operator name then Printf.sprintf "( %s )" name else name in
-  {
-    vbs = no_vbs;
-    typ = Error;
-    (* Any slot of its own, so that no error about projections comes on top of this one. *)
-    slot = Scalar;
-    expr =
-      Ast_builder.Default.pexp_extension ~loc
-      @@ Location.error_extensionf ~loc
-           "ppx_ocannl %%cd: %s stands for the operation of %%cd here, and not for the %s that the \
-            definition binds. Rename your own: under a name that %%cd does not have, it is called"
-           name name;
-  }
+  raise
+    (Own_operator
+       (Ast_builder.Default.pexp_extension ~loc
+       @@ Location.error_extensionf ~loc
+            "ppx_ocannl %%cd: %s stands for the operation of %%cd here, and not for the %s that \
+             the definition binds. Rename your own: under a name that %%cd does not have, it is \
+             called"
+            name name))
 
 (* Whether the [O] of a DSL binds [name], for a name in the tables of [%cd]. *)
 let bound_by_dsl_o name =
@@ -2345,7 +2345,10 @@ let translate ?ident_label (expr : expression) : result =
         { default_result with typ = Unknown; slot; expr = substitute_named_form_spec expr }
   in
   let no_names = Set.empty (module String) in
-  let res = transl ~proj_in_scope:false ~bad_pun_hints:no_names ~own:no_names expr in
+  let res =
+    try transl ~proj_in_scope:false ~bad_pun_hints:no_names ~own:no_names expr
+    with Own_operator error -> { vbs = no_vbs; typ = Error; slot = Undet; expr = error }
+  in
   match (res.typ, ident_label) with
   | Code { is_commented = false }, Some string_expr ->
       let loc = res.expr.pexp_loc in

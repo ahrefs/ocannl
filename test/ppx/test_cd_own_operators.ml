@@ -43,10 +43,8 @@ let spelled name = if Ppx.is_operator name then "( " ^ name ^ " )" else name
 let refuses name source =
   let start = Printf.sprintf "ppx_ocannl %%cd: %s stands for the operation of %%cd here" name in
   let errors = errors source in
-  (* An operand's error can be in the expansion twice, but no other error may join it. *)
-  let ok =
-    (not (List.is_empty errors)) && List.for_all errors ~f:(String.is_prefix ~prefix:start)
-  in
+  (* No other error may join it: OCaml shows the first. *)
+  let ok = match errors with [ message ] -> String.is_prefix message ~prefix:start | _ -> false in
   if not ok then
     eprintf "not refused for %s: %s\n  %s\n" name source (String.concat ~sep:"\n  " errors);
   ok
@@ -120,11 +118,16 @@ let () =
   power "in a commented block" {|fun ( **. ) -> ~~("about" x; x =: a **. 2.0)|};
   case (Some "( ~~ )") "a comment of several parts" {|fun ( ~~ ) -> ~~("about" x; x =: a)|};
   case (Some "( ++ )") "an einsum with captures" {|fun ( ++ ) -> x =: a ++ "i => i" [ "i" ]|};
+  (* Inside an operand whose projection would be read off its parts. *)
+  let operand what rhs = power what ("fun ( **. ) ~t ~t1 ~projections c f x -> v =: " ^ rhs) in
+  operand "in a branch of an operand" "(if c then t1 **. 2.0 else t1)";
+  operand "in a case of an operand" "((function true -> t1 **. 2.0 | false -> t1) c)";
+  operand "beside an unknown argument" "f (t1 **. 2.0) x";
+  operand "beside another slot" "f (t1 **. 2.0) t";
+  power "twice" "fun ( **. ) -> x =: a **. 2.0; y =: b **. 2.0";
   (* Uses that OCaml resolves, to the definition's own. *)
   accepted "a primitive in an operand" "fun add -> x =: relu (add a b)";
   accepted "a primitive that is not applied" "fun relu -> x =: f relu";
   accepted "an escaped call" "fun ( **. ) -> x =: [%oc a **. 2.0]";
   accepted "a copy, beside a parameter id" "fun id -> x =: a";
-  errors "fun ~pow:( **. ) ~t ~t1 ~projections -> v =: t1 **. 2.0"
-  |> List.dedup_and_sort ~compare:String.compare
-  |> List.iter ~f:print_endline
+  errors "fun ~pow:( **. ) ~t ~t1 ~projections -> v =: t1 **. 2.0" |> List.iter ~f:print_endline

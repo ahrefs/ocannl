@@ -153,6 +153,8 @@ files.
   A new operator in a table is covered, but a new arm that matches an operator by name must be added
   to `replaced_in_application`. `own` is not `bad_pun_hints`: a pattern's variable is in the first only,
   as it may label a tensor. An `open` of a DSL's `O` takes the names that `O` binds out of `own`.
+  The refusal is an exception that ends the translation: its error replaces the whole definition,
+  as an error node in an operand would draw errors about projections in front of it.
   `test_cd_own_operators` reads the operators from the tables.
 - The names that an expansion generates for an operator are qualified by the active DSL's `O`
   (`Ppx_shared.dsl_o_op`, gh-ocannl-3226), as a bare `einsum1` for `++` or `stack` for `[a; b]` was

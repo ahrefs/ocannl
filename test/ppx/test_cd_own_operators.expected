@@ -48,6 +48,11 @@ in a branch: refused: true
 in a commented block: refused: true
 a comment of several parts: refused: true
 an einsum with captures: refused: true
+in a branch of an operand: refused: true
+in a case of an operand: refused: true
+beside an unknown argument: refused: true
+beside another slot: refused: true
+twice: refused: true
 a primitive in an operand: translated: true
 a primitive that is not applied: translated: true
 an escaped call: translated: true
