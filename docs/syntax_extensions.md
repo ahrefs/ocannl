@@ -943,7 +943,13 @@ Recurring stumbling points, each verified against the sources:
   comparing them broadcasts to an `[n, n]` grid — the building block for `eye`, `triu`, and
   similar masks. Note `range_of_shape` gives row-major *flattened* offsets, not per-axis indices.
 - **Only numeric literals auto-lift to tensors in `%op`.** A `let`-bound float needs explicit
-  embedding: `r *. !.step`, not `r *. step`.
+  embedding: `r *. !.step`, not `r *. step`. The embeddings are `!.` (a float), `!..` (an `int`)
+  and `!%` (an `int64`, as raw bits). Their operand is OCaml code, so `!..Int.(n + n)` adds
+  integers. A pipeline and the operator qualified by the `O` of `TDSL` or `NTDSL` mean the same:
+  `Int.(n + n) |> ( !.. )`, `TDSL.O.( !.. ) Int.(n + n)` (gh-ocannl-3197). With a type constraint on
+  the operator the operand is translated as a tensor expression: escape its arithmetic with
+  `[%oc ...]`. The result of an [inline initializer](#implementation-strategy-for-the-initialization-syntax)
+  takes the prefix form only, `{ w = !.step }`.
 - **An operation result's shape closes down to its arguments'; `stretch` opts into use-site
   resolution** (gh-ocannl-544). A use site can broadcast an operation result in, but cannot widen
   it: `relu w` read by a batched matmul keeps `w`'s shape rather than materializing per-batch
@@ -1041,7 +1047,7 @@ Only the result's label changes. Inline declarations never take the binding's na
 Two uses of a parameter cannot work where a new user is likely to write them, and `%op` refuses them with an error naming the fix (gh-ocannl-1987):
 
 - An inline declaration field that names a parameter bound after the declaration is created: `let%op layer ~hid_dim x = ({ w } * x) + { b; o = [ hid_dim ] }` creates `b` once, at definition, where `hid_dim` is not bound. Give the function a unit parameter, with the configuration before it: `let%op layer ~hid_dim () x = ...`. The same holds for a parameter after the `()`, for the parameters of a function nested in the body, and for any name the body binds -- a `let`, a `match` or `function` case, a `for` loop (gh-ocannl-2058): `let%op layer ~dims () x = let n = List.length dims in x + { b; o = [ n ] }` creates `b` above the `let`. Bind the name before the unit parameter, or outside `%op`. A body binding that shadows a parameter bound before the `()` (`let n = [%oc n + 1] in ... { b; o = [ n ] }`) is refused too: the lifted declaration would silently read the parameter.
-- An unlabelled parameter that the body uses as an integer or a float -- a stride or dilation in a literal einsum spec (`"stride*o+k"`) of an operator or of a named form (`einsum "stride*o<+k; k => o" x w`, gh-ocannl-2060), the operand of `!.` or `!..`, the exponent of `**.`, the argument of `Float.of_int`, `float_of_int` or `Int.to_float` (spelled so): an unlabelled parameter is taken for a tensor, both as a label source and as an argument of the function's [shape scheme](#automatic-shape-schemes). Label it (`~stride`) or bind it before a unit parameter. An operator that the definition binds itself does not count. Other non-tensor uses of an unlabelled parameter are not detected and remain type errors at the use.
+- An unlabelled parameter that the body uses as an integer or a float -- a stride or dilation in a literal einsum spec (`"stride*o+k"`) of an operator or of a named form (`einsum "stride*o<+k; k => o" x w`, gh-ocannl-2060), the operand of a [number embedding](#einsum-gotchas-and-idioms) `!.`, `!..` or `!%`, the exponent of `**.`, the argument of `Float.of_int`, `float_of_int` or `Int.to_float` (spelled so): an unlabelled parameter is taken for a tensor, both as a label source and as an argument of the function's [shape scheme](#automatic-shape-schemes). Label it (`~stride`) or bind it before a unit parameter. An operator that the definition binds itself does not count. Other non-tensor uses of an unlabelled parameter are not detected and remain type errors at the use.
 
 ### Configuring inline declarations: inline output dimensions, initial values
 

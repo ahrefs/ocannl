@@ -145,8 +145,9 @@ files.
   `**.` is a parameter before `()`; one that the body binds is refused by `guard_late`, which saw
   only the DSL's name before. `non_tensor_evidence` discounts the operand of an own operator, in the
   operator's scope (`Ppx_op_late.scoped_iter`, which `guard_late` shares).
-  `tensor_operand_evidence` does not: a labelled non-tensor passed as the left operand of an own `**.`
-  is taken for a tensor and fails to type-check; annotate it (`~(n : float)`). An own operator over
+  `tensor_operand_evidence` does so for the number embeddings only: a labelled non-tensor passed as
+  the left operand of an own `**.` is taken for a tensor and fails to type-check; annotate it
+  (`~(n : float)`). An own operator over
   tensors is the likelier one, and without the evidence such a parameter would lose its scheme and
   its part of the result's label. A named einsum form that the definition binds is marked the same way
   (`mark_own_form`, gh-ocannl-3218), before anything asks `is_named_spec_function` about it. Under a
@@ -248,12 +249,19 @@ files.
   keeps `TDSL.O.( !. )` as an operand. Since a value can name a variable, `make_p` passes it
   through `Ppx_op_late.guard_late` like `param_init` and the extra fields (`late_number` in
   `test_param_errors`). Pinned by `test_initializer_heads` and `op_initializer_heads` (cc values).
-- `!% e` (gh-ocannl-3172) keeps its `int64` operand as OCaml, with its `[%oc ...]` escapes stripped,
+- `!% e` (gh-ocannl-3172) keeps its `int64` operand as OCaml, with its `[%oc ...]` escapes stripped
+  (since gh-ocannl-3197 `!.` and `!..` strip them too: `!.[%oc s]` was an uninterpreted extension),
   and still passes the result's label; `test_ppx_hygiene` checks the values. As an initializer's
   result it is refused (`Ppx_op.refuse_bits_initializer`, `test_param_errors`): it is a `Tensor.t`,
   and `param` has no constant fill of raw bits. As an operand of the result it stays valid.
-  Only the prefix form keeps the operand whole. A pipeline (`Int64.(n + n) |> ( !% )`) or a qualified
-  head translates it, as with `!.` and `!..`: escape the arithmetic with `[%oc ...]` there.
+- `Ppx_shared.recognize_number_embedding` (gh-ocannl-3197) is the one place that says what a number
+  embedding is: prefix, piped (`Int64.(n + n) |> ( !% )`) or qualified (`TDSL.O.( !.. ) n`), and not
+  an operator that the definition binds. `translate`, `tensor_operand_evidence` and
+  `non_tensor_evidence` all read it; when the last two had lists of their own, a piped `~n` was a
+  tensor to one and a number to the other. It does not see through a constraint on the operator. An
+  initializer's result is read by `constant_param_value` and `refuse_bits_initializer`, which know
+  the prefix form only: a piped or qualified one there is a type error, `Tensor.t` for an
+  initializer.
 
 ## Labels, refusals and primitive names
 

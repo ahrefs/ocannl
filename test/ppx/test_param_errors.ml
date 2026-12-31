@@ -89,6 +89,10 @@ let%op spec_stride stride x = x +* "stride*o<+k; k => o" { kernel }
 let%op spec_dilation dil x = x +* "o<+dil*k; k => o" { kernel }
 let%op embedded_float scale x = x *. !.scale
 let%op embedded_int count x = x *. !..count
+let%op embedded_bits n x = x + !%n
+let%op embedded_bits_after_unit () n x = x + !%n
+let%op embedded_piped n x = x + (n |> ( !% ))
+let%op embedded_qualified scale x = x *. TDSL.O.( !. ) scale
 let%op float_exponent n x = x **. n
 let%op stride_after_unit () stride x = x +* "stride*o<+k; k => o" { kernel }
 
@@ -107,6 +111,9 @@ let%op own_exponent n x =
   x + (x **. n)
 
 let%op own_embedding ~embed:( !. ) n x = x *. !.n
+let%op own_embedding_bits ~embed:( !% ) n x = x *. !%n
+let%op own_embedding_piped ~embed:( !.. ) n x = x *. (n |> ( !.. ))
+let%op own_pipeline_embedding ~pipe:( |> ) n x = x *. (n |> ( !.. ))
 
 (* Refused: this power is outside the scope of the definition's own. *)
 let%op own_operator_elsewhere n x =

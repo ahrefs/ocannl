@@ -9,7 +9,14 @@ val opted_out : expression -> bool
 val opt_out : expression -> expression
 val opt_out_binding : rec_flag -> value_binding -> value_binding
 val tensor_operand_op_names : string list
-val tensor_operand_evidence : string -> expression -> bool
+
+val own_or_param : own:(string -> bool) -> function_param list -> string -> bool
+(** [own] in the body of a function: whether the definition binds the name around the function, or a
+    parameter does. *)
+
+val tensor_operand_evidence : own:(string -> bool) -> string -> expression -> bool
+(** Whether the expression uses the name directly as an operand of a tensor operation. [own] tells
+    what the definition binds around the expression. *)
 
 val unlabelled_non_tensor :
   own:(string -> bool) -> function_param list -> expression -> expression option
@@ -20,7 +27,10 @@ type param_kind = Required | Option_valued
 val annotated_kind : core_type -> param_kind option
 
 val tensor_params :
-  function_param list -> expression -> (arg_label * string * param_kind) list option
+  own:(string -> bool) ->
+  function_param list ->
+  expression ->
+  (arg_label * string * param_kind) list option
 (** [None] when any parameter lacks tensor evidence. *)
 
 val schemed_name : expression -> expression option

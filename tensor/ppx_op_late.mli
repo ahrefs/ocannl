@@ -30,6 +30,10 @@ class scoped_iter : object
   val bound : Base.Set.M(Base.String).t
   val under_dsl_o : bool
   method private is_reopened : string -> bool
+
+  method private is_own_here : own:(string -> bool) -> string -> bool
+  (** Whether the definition binds the name where the visitor is: around the visited expression,
+      which [own] tells, or in it. *)
 end
 
 val guard_late : late:(string * late_kind) list -> decl:string -> expression -> expression

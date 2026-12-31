@@ -102,20 +102,27 @@ let scalar_under_open opened op =
       true
   | _ -> false
 
+let own_or_param ~own params =
+  let bound = Ppx_op_late.params_idents params in
+  fun name -> own name || List.mem bound name ~equal:String.equal
+
 (* Evidence is local to an occurrence. Skipping a scalar argument must leave other uses of the same
-   parameter visible. *)
-let tensor_operand_evidence name body =
+   parameter visible. An operator that the definition binds ([own], or in [body]) takes a tensor
+   expression, whatever its name, so it is no number embedding. *)
+let tensor_operand_evidence ~own name body =
   let found = ref false in
   let visitor =
     object (self)
-      inherit Ast_traverse.iter as super
+      inherit Ppx_op_late.scoped_iter as super
       val opened = None
+      method under_open e = super#expression e
 
       method! expression e =
         match e.pexp_desc with
         | Pexp_extension ({ txt = "oc"; _ }, _) -> ()
-        | Pexp_open ({ popen_expr = { pmod_desc = Pmod_ident path; _ }; _ }, body) ->
-            {<opened = Some path.txt>}#expression body
+        | Pexp_open ({ popen_expr = { pmod_desc = Pmod_ident path; _ }; _ }, _) ->
+            {<opened = Some path.txt>}#under_open e
+        | _ when Option.is_some (recognize_number_embedding ~own:(self#is_own_here ~own) e) -> ()
         | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; _ }; _ }, args) ->
             let op = match fn with Lident op -> op | _ -> Longident.name fn in
             let positional, labelled =
@@ -139,7 +146,6 @@ let tensor_operand_evidence name body =
             if List.exists operands ~f:(is_ident name) then found := true;
             let nested =
               match (op, positional) with
-              | ("!." | "!.." | "!%"), _ :: rest -> rest
               | "**.", base :: _ :: rest -> base :: rest
               | _, _ :: rest when List.mem int_to_float_conversions op ~equal:String.equal -> rest
               | _ -> positional
@@ -174,12 +180,19 @@ let non_tensor_evidence ~own name body =
       method! expression e =
         match e.pexp_desc with
         | Pexp_extension ({ txt = "oc"; _ }, _) -> ()
+        | _ when Option.is_some (recognize_number_embedding ~own:(self#is_own_here ~own) e) ->
+            let form =
+              Option.value_exn (recognize_number_embedding ~own:(self#is_own_here ~own) e)
+            in
+            (if is_ident name form.embedded then
+               let number =
+                 match form.embedding with "!." -> "float" | "!.." -> "integer" | _ -> "int64"
+               in
+               note (Printf.sprintf "it is the %s that %s embeds" number form.embedding));
+            super#expression e
         | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; _ }; _ }, args) ->
             (match (fn, positional args) with
-            | Lident name, _ when Set.mem bound name || (own name && not (self#is_reopened name)) ->
-                ()
-            | Lident "!.", a :: _ when is_ident name a -> note "it is the float that !. embeds"
-            | Lident "!..", a :: _ when is_ident name a -> note "it is the integer that !.. embeds"
+            | Lident name, _ when self#is_own_here ~own name -> ()
             | Lident "**.", [ _; a ] when is_ident name a -> note "it is the float exponent of **."
             | Lident op, operands
               when List.mem Einsum_parser.operators_with_generated_specs op ~equal:String.equal ->
@@ -210,8 +223,7 @@ let non_tensor_evidence ~own name body =
    fix. Such a parameter is read as a tensor -- a label source without [()], a scheme's argument
    after it -- which used to be a type error at its use, naming neither. *)
 let unlabelled_non_tensor ~own params body =
-  let bound = Ppx_op_late.params_idents params in
-  let own op = own op || List.mem bound op ~equal:String.equal in
+  let own = own_or_param ~own params in
   List.find_map params ~f:(fun param ->
       match param.pparam_desc with
       | Pparam_val (Nolabel, None, { ppat_desc = Ppat_var { txt; loc }; _ }) ->
@@ -242,7 +254,8 @@ let annotated_kind (t : core_type) =
   | _ -> None
 
 (* The tensor parameters of a function, or [None] when one parameter is not a tensor. *)
-let tensor_params params body =
+let tensor_params ~own params body =
+  let own = own_or_param ~own params in
   Option.all
   @@ List.map params ~f:(fun param ->
       match param.pparam_desc with
@@ -264,7 +277,7 @@ let tensor_params params body =
           | Some Option_valued -> Some (l, txt, Option_valued)
           | _ -> None)
       | Pparam_val (Labelled l, None, { ppat_desc = Ppat_var { txt; _ }; _ })
-        when tensor_operand_evidence txt body && not (Ppx_op_late.rebinds txt body) ->
+        when tensor_operand_evidence ~own txt body && not (Ppx_op_late.rebinds txt body) ->
           Some (Labelled l, txt, Required)
       | _ -> None)
 
@@ -286,10 +299,12 @@ let schemed_name (e : expression) =
         | _ -> None
       else None)
 
+(* The scope around [e] is not known here. A name taken for the definition's own can only add
+   evidence, and the translation of a marked function asks [tensor_params] again, with the scope. *)
 let eligible_function (e : expression) =
   match e.pexp_desc with
   | Pexp_function ((_ :: _ as params), _, Pfunction_body body) when not (opted_out e) ->
-      Option.is_some (tensor_params params body)
+      Option.is_some (tensor_params ~own:(fun _ -> true) params body)
   | _ -> false
 
 (* Marks [e]'s tail function -- through constraints, [let], [;], [let open] and [let module] -- when

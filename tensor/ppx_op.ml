@@ -464,16 +464,21 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         translate ~dsl_name ~is_toplevel ~in_block ?scheme_name ~opt_label ~late ?label inner
       in
       (vbs, { expr with pexp_desc = Pexp_constraint (inner, typ) })
-  | [%expr !.[%e? expr1]] ->
-      (* Hardcoding the patterns for (!.), (!..), and ( **. ) to avoid treating the constants as
-         already tensors. *)
-      (no_vbs, [%expr [%e dsl_o_op ~loc ~dsl_name "!."] [%e expr1]])
-  | [%expr !..[%e? expr1]] -> (no_vbs, [%expr [%e dsl_o_op ~loc ~dsl_name "!.."] [%e expr1]])
-  | { pexp_desc = Pexp_apply (([%expr ( !% )] as op), [ (Nolabel, bits) ]); _ } ->
-      (* The operand is an [int64], not a tensor: translated, its [+] would take a [?label]
+  | _ when Option.is_some (recognize_number_embedding ~own expr) ->
+      let form = Option.value_exn (recognize_number_embedding ~own expr) in
+      (* The operand is an OCaml number, not a tensor: translated, its [+] would take a [?label]
          (gh-ocannl-3172). *)
-      let vbs, bits = preserve_ocaml bits in
-      (vbs, Ast_builder.Default.pexp_apply ~loc (apply_label_arg ~loc op label) [ (Nolabel, bits) ])
+      let vbs, number = preserve_ocaml form.embedded in
+      let labelled =
+        List.map form.embedding_labelled ~f:(fun (l, arg) -> (l, snd (preserve_ocaml arg)))
+      in
+      let head =
+        match (form.embedding_head.pexp_desc, form.embedding) with
+        | Pexp_ident { txt = Lident _; _ }, "!%" -> apply_label_arg ~loc form.embedding_head label
+        | Pexp_ident { txt = Lident _; _ }, op -> dsl_o_op ~loc ~dsl_name op
+        | _ -> form.embedding_head
+      in
+      (vbs, Ast_builder.Default.pexp_apply ~loc head (labelled @ [ (Nolabel, number) ]))
   | [%expr [%e? base] **. [%e? exponent]] ->
       let vbs, base = loop base in
       let exponent =
@@ -609,7 +614,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       in
       let orig_body = function_body expr body in
       let labelled_tensor_evidence ?(body = orig_body) name =
-        tensor_operand_evidence name body && not (rebinds name body)
+        tensor_operand_evidence ~own:(own_or_param ~own args) name body && not (rebinds name body)
       in
       (* The parameter labelled [label] is the [string list] that enriches the result's label,
          unless it is a tensor by the evidence above (gh-ocannl-1885, gh-ocannl-1987). Without [()],
@@ -919,7 +924,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
               let fn =
                 match (expr.pexp_desc, String.equal dsl_name "TDSL" && not (opted_out expr)) with
                 | Pexp_function (_ :: _, _, Pfunction_body orig_body), true -> (
-                    match tensor_params args orig_body with
+                    match tensor_params ~own args orig_body with
                     | Some params ->
                         wrap_schemed ~loc ~at_unit:false
                           ~name:(default_scheme_name ~loc ?name:scheme_name ())
@@ -938,7 +943,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       let scheme =
         match (schemed_name expr, body) with
         | Some name, Pfunction_body orig_body ->
-            Option.map (tensor_params args orig_body) ~f:(fun params -> (name, params))
+            Option.map (tensor_params ~own args orig_body) ~f:(fun params -> (name, params))
         | _ -> None
       in
       let late = List.map (params_idents args) ~f:(fun n -> (n, Under_function)) @ late in

@@ -33,3 +33,4 @@
 %op concat-with-captures component temporary avoids tensor param __op_component1 in result label: true
 %op embeds Int.(n + 1) with a labelled integer (7 + 4 = 11): true
 %op embeds the value that each numeric module's arithmetic computes: true
+%op calls the definition's own operator, not the embedding or pipeline of that name: true
