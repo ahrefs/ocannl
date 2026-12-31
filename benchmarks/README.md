@@ -1879,6 +1879,13 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   Each filename uses the cleaned candidate label, a digest of the original label and the
   backend's source extension. Stderr maps the exact calibration label to its file with a
   `rank-site: source` line. Candidates listed only by the cost model have no compiled source.
+- **What an untuned refusal costs at one site** (gh-ocannl-3209). `BENCH_SITE=qkv_tail
+  BENCH_TUNE=1 BENCH_FUSED_COLUMNS=1` with `--ocannl_autotune_keep_fraction=1` re-times, after the
+  search, `model_default`'s pick, the fused `coal-n` leaf it would take were those leaves admitted,
+  and the search's fastest fused and uncoalesced leaves, each linked twice. A `rank-site: duel`
+  line's `verdict` is `faster` or `slower` only when every cross pairing of the copies clears the
+  spread of the identical pairs. `BENCH_SITE=gpt2` searches a GPT-2 graph; with
+  `--ocannl_autotune_log_seeding=true` its census shows which segments get which seeds.
 - **Re-timing a shipped routine reports a spread, not one minimum** (gh-ocannl-1524). The site
   runners that time what a compile shipped -- `bench_strided_1x1`'s arms, `bench_rank_site`'s
   pick against its untuned plan, `bench_wgrad`'s whole routine -- used to take one min-of-N
