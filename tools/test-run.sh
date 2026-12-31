@@ -248,8 +248,9 @@
 # that check them, and a rule that reaches none (`@bin-smoke`, a generated
 # source) is named on stderr. Read: rule, alias, test and inline-test library
 # stanzas, `subdir` included, and in them literal paths, relative to the
-# stanza's directory. NOT read: a path spelled through a variable or matched by
-# a glob, an alias another alias depends on, a module the executable links. A
+# stanza's directory: a whole atom, a whole `%{dep:P}`, `%{exe:P}` or
+# `%{read:P}`, a plain word of a `system` or `bash` line. NOT read: a path
+# spelled through a variable, inside a longer word or matched by a glob, an alias another alias depends on, a module the executable links. A
 # dune file that does not read (an `include`) is named on stderr.
 # For anything past that -- a helper module or an inline-test library's source
 # names no test, and is reported on stderr -- `affected --files` follows the
@@ -1478,16 +1479,24 @@ alias_runs_perl='
       my (@aliases, @targets, %reads, $inline);
       my $read;
       $read = sub {
-        my ($x) = @_;
-        # Every path-shaped word of an atom: %{dep:P}, a bare P, a shell line.
-        unless (ref $x) { $reads{at_dir($dir, $_)} = 1 for $x =~ m{[A-Za-z0-9_.+/-]+}g; return }
+        my ($x, $shell) = @_;
+        unless (ref $x) {
+          # A path is a whole %{dep:P} payload or a whole atom, whatever its
+          # characters; only a shell line is taken apart, into its words.
+          my @paths = $x =~ /%\{(?:dep|exe|read|read-lines|read-strings):([^{}]+)\}/g;
+          if ($shell) { (my $line = $x) =~ s/%\{[^{}]*\}/ /g; push @paths, $line =~ m{[A-Za-z0-9_.+/-]+}g }
+          elsif ($x !~ /%\{/) { push @paths, $x }
+          $reads{at_dir($dir, $_)} = 1 for grep { !m{^/} } @paths;
+          return;
+        }
         my ($head, @args) = @$x;
+        $shell ||= defined $head && !ref $head && $head =~ /^(?:system|bash)$/;
         # An action may name its targets where the rule does not.
         my $to = !defined $head || ref $head ? undef
           : $head =~ /^(?:with-(?:stdout|stderr|outputs)-to|write-file)$/ ? $args[0]
           : $head =~ /^copy#?$/ ? $args[1] : undef;
         push @targets, at_dir($dir, $to) if defined $to && !ref $to && $to !~ /%/;
-        $read->($_) for @$x;
+        $read->($_, $shell) for @$x;
       };
       for my $f (@fields) {
         my ($head, @args) = ref $f ? @$f : ($f);
