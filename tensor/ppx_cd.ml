@@ -2322,8 +2322,7 @@ let translate ?ident_label (expr : expression) : result =
         (* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is
            unknown here. *)
         let own =
-          if Option.is_some (opened_dsl_o decl) then
-            Set.filter own ~f:(Fn.non Ppx_op.bound_by_dsl_o)
+          if Option.is_some (opened_dsl_o decl) then Set.filter own ~f:(Fn.non bound_by_dsl_o)
           else own
         in
         let res1 = transl ~bad_pun_hints ~own ~proj_in_scope expr1 in

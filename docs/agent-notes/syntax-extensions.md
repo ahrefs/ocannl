@@ -59,7 +59,7 @@ files.
   fails inference (gh-ocannl-1507). A lifted initializer cannot name one; a capture that would
   shadow a lifted name is a clash, found through the `ocannl.bound_capture` marker `let_opt` checks.
 - Inline initializer qualification drops the generated `?label:None` for every operator in
-  `Ppx_shared.operators` and named heads recognized by `Ppx_op.is_op_primitive`
+  `Ppx_shared.operators` and named heads recognized by `Ppx_shared.is_op_primitive`
   (gh-ocannl-2237), retaining the full `Tensor.op_fun` that `param`
   labels. Binary tensor/tensor and tensor/literal initializers are pinned by
   `test_initializer_heads` (expansion and compilation) and `op_initializer_heads` (cc values).
@@ -151,14 +151,22 @@ files.
   tensors is the likelier one, and without the evidence such a parameter would lose its scheme and
   its part of the result's label. A named einsum form that the definition binds is marked the same way
   (`mark_own_form`, gh-ocannl-3218), before anything asks `is_named_spec_function` about it. Under a
-  syntactic open of a DSL's `O`, `late` and the names of `mark_own_names` lose those that `O` binds
-  (`Ppx_op.bound_by_dsl_o`), as `own` does in `%cd`. Values are in `test_operand_own_names`.
+  syntactic open of a DSL's `O` the names that `O` binds (`Ppx_shared.bound_by_dsl_o`) are the DSL's
+  again. Four walks follow that rule and must agree: `mark_own_names` and the qualifier's
+  `shadows_dsl`, `scoped_iter` (`is_reopened`: the lift guards and `non_tensor_evidence`), and
+  `translate`. The last must not drop the names from `late`: a declaration is lifted out of the
+  `open`, back to where a parameter before the `()` has the name, and `{ w = NTDSL.neg (stretch a) }`
+  under `NTDSL.O` silently called that parameter. So `late_under_open` adds a `Dsl_open` entry in
+  front of the bindings: `is_own` reads the first entry, `guard_dsl_open` the bindings behind it. It
+  runs after the qualifier, as a qualified result needs no `open`. In `%cd`, `own` just loses the
+  names. Values are in `test_operand_own_names`, refusals in `test_param_errors` (`opened_`).
 - Which heads of an initializer's result are qualified (gh-ocannl-3218). An operator with no entry in
   `Ppx_shared.operators` is qualified as spelled, so that one of `O`'s (`>`, `>=`: `unmapped_operators`)
   or an unknown one is an unbound name. Bare it could be `TDSL.O`'s. The exceptions are
   `ocaml_operators`: `|>`, `@@` and `!`, the operators of `Stdlib` whose result has any type and that
   `O` does not bind, which `ppx_dsl_operators` derives from both interfaces. In the arms of a `match`,
-  `try` or applied `function`, only a name of the DSL is qualified. Arms used to be left alone, so
+  `try` or applied `function`, only a name of the DSL is qualified, or an operator, which would
+  otherwise be called there without a word. Arms used to be left alone, so
   programs call their own functions there without an escape. For the same reason nothing is qualified
   in an arm under an `open` (`let open M in match k with 0 -> uniform () | ...` calls `M.uniform`) or
   in a function, which may return a tensor.
@@ -316,7 +324,7 @@ files.
   `%op` accepts also reaches the arm
   `tools/test-typecheck-scan-cases.sh` plants to be rejected through the ppx (its `#project` legs,
   CI's main shard 1), which `affected --harnesses` names for a change to any `tensor/ppx_*.ml`.
-- Primitive-name handling in `%op` uses `Ppx_op.is_op_primitive`, the subset of the shared
+- Primitive-name handling in `%op` uses `Ppx_shared.is_op_primitive`, the subset of the shared
   primitive tables that `Make_DSL.O` binds (gh-ocannl-2057); `%cd` retains the full tables.
   Other alphabetic names keep their OCaml calls, without tensor labels or tuple-call sugar.
   A regression probe must put its call in a translated position: `let%op chosen = max x y`
@@ -494,8 +502,9 @@ files.
   comma-separated multichar string; dynamic substitutions retain an affine marker, so its mode
   survives); `Ppx_shared.with_spec_source` then adds `~spec_source:"<literal>"`, which rides in
   `Shape.einsum_spec`'s `source` (messages read `Shape.spec_text`; parsing, captures and the
-  runtime capture hint read `exec` only). A local wrapper shadowing a named form must accept
-  `?spec_source`, or a runtime spec fails to typecheck ("applied to too many arguments").
+  runtime capture hint read `exec` only). Under `%cd` a local wrapper shadowing a named form must accept
+  `?spec_source`, or a runtime spec fails to typecheck ("applied to too many arguments"); `%op` calls
+  one that the definition binds as written, its string unread (gh-ocannl-3218).
   `test/operations/spec_source_refusals` executes each route; `capture_multichar_hint` pins the
   `"ab, => ab,"` repair's captured dimension and rank.
   Before rebuilding, the PPX checks that a parsed stride or dilation name is an OCaml value

@@ -1814,3 +1814,230 @@ let unshadowed_generated_late =
       fun einsum1 x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [einsum1; x]
           (fun () -> __ocannl_body einsum1 x)
+let opened_operand =
+  let open! TDSL.O in
+    fun ~stretch a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: the inline declaration { w } is created where the enclosing () is applied, outside the open of NTDSL.O that gives stretch its meaning here: there it is the parameter stretch. To use the one of NTDSL.O, open it inside the declaration -- NTDSL.O.( ... ) -- or rename the parameter. To use the parameter, move the declaration out of the open"]))
+           "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["opened_operand"]) (let open! NTDSL.O in w)
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"opened_operand" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let opened_operand_after_let =
+  let open! TDSL.O in
+    fun ~stretch a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: the inline declaration { w } is created where the enclosing () is applied, outside the open of NTDSL.O that gives stretch its meaning here: there it is the parameter stretch. To use the one of NTDSL.O, open it inside the declaration -- NTDSL.O.( ... ) -- or rename the parameter. To use the parameter, move the declaration out of the open"]))
+           "w") () in
+      let __ocannl_body x =
+        let stretch t =
+          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+            (fun () -> NTDSL.O.relu t) in
+        (+) ?label:(Some ["opened_operand_after_let"])
+          (let open! NTDSL.O in w)
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"opened_operand_after_let"
+          ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let opened_operator =
+  let open! TDSL.O in
+    fun (+) a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: the inline declaration { w } is created where the enclosing () is applied, outside the open of NTDSL.O that gives + its meaning here: there it is the parameter +. To use the one of NTDSL.O, open it inside the declaration -- NTDSL.O.( ... ) -- or rename the parameter. To use the parameter, move the declaration out of the open"]))
+           "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["opened_operator"]) (let open! NTDSL.O in w) x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"opened_operator" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let opened_field =
+  let open! TDSL.O in
+    fun ~offsets () ->
+      let b =
+        ((TDSL.param ?more_label:None ?value:None ?values:None
+            ?param_init:None "b")
+           ~output_dims:([%ocaml.error
+                           "ppx_ocannl %op: the inline declaration { b } is created where the enclosing () is applied, outside the open of NTDSL.O that gives offsets its meaning here: there it is the parameter offsets. To use the one of NTDSL.O, open it inside the declaration -- NTDSL.O.( ... ) -- or rename the parameter. To use the parameter, move the declaration out of the open"]))
+          () in
+      let __ocannl_body x =
+        (+) ?label:(Some ["opened_field"]) (let open! NTDSL.O in b) x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"opened_field" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let opened_result =
+  let open! TDSL.O in
+    fun ~uniform () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.uniform ())) "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["opened_result"]) (let open! NTDSL.O in w)
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> uniform x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"opened_result" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let open_in_initializer =
+  let open! TDSL.O in
+    fun ~uniform () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (let open! NTDSL.O in NTDSL.uniform ())) "w") () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["open_in_initializer"]) w
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> uniform x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"open_in_initializer" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let open_in_operand =
+  let open! TDSL.O in
+    fun ~stretch a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.neg (let open NTDSL.O in stretch a))) "w")
+          () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["open_in_operand"]) (let open! NTDSL.O in w)
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"open_in_operand" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let opened_let_only =
+  let open! TDSL.O in
+    fun a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.neg (stretch a))) "w") () in
+      let __ocannl_body x =
+        let stretch t =
+          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+            (fun () -> NTDSL.O.relu t) in
+        (+) ?label:(Some ["opened_let_only"]) (let open! NTDSL.O in w)
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"opened_let_only" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let rebound_in_initializer =
+  let open! TDSL.O in
+    fun ~stretch a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let open! NTDSL.O in
+                             let stretch t = NTDSL.neg t in stretch a)) "w")
+          () in
+      let __ocannl_body x =
+        ( * ) ?label:(Some ["rebound_in_initializer"]) w
+          (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"rebound_in_initializer" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let rebound_under_open =
+  let open! TDSL.O in
+    fun a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          ([%ocaml.error
+                             "ppx_ocannl %op: the inline declaration { w } is created where the enclosing () is applied (without a unit parameter: when the function is defined), outside the let that binds stretch. Bind stretch before the unit parameter -- fun ~stretch () ... -- or outside %op"]))
+           "w") () in
+      let __ocannl_body x =
+        let open! NTDSL.O in
+          let stretch t = relu ?label:(Some ["stretch"]) t in
+          ( * ) ?label:(Some ["rebound_under_open"]) w
+            (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+               (fun () -> stretch x)) in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"rebound_under_open" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)
+let opened_stride =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter stride is taken for a tensor, but the einsum spec \"stride*i => i\" reads it as an integer. Label it (~stride), or bind it before a unit parameter: fun stride () ..."]
+let opened_exponent =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter p is taken for a tensor, but it is the float exponent of **.. Label it (~p), or bind it before a unit parameter: fun p () ..."]
+let opened_exponent_after_let =
+  let open! TDSL.O in
+    [%ocaml.error
+      "ppx_ocannl %op: the unlabelled parameter p is taken for a tensor, but it is the float exponent of **.. Label it (~p), or bind it before a unit parameter: fun p () ..."]
+let rebound_exponent =
+  let open! TDSL.O in
+    let __ocannl_body x p =
+      let open! NTDSL.O in
+        let ( **. ) b e = (-) ?label:(Some ["**."]) b e in
+        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> x **. p) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"rebound_exponent" ~arity:2
+        (function | x::p::[] -> __ocannl_body x p | _ -> assert false) in
+    fun x p ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x; p]
+        (fun () -> __ocannl_body x p)
+let unknown_operator_arm k a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with
+                         | 0 -> NTDSL.(<+>) a b
+                         | _ -> NTDSL.add a b)) "w") () in
+    w
+let own_operator_arm =
+  let open! TDSL.O in
+    fun ~k (<+>) a b () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (match k with
+                           | 0 -> a <+> b
+                           | 1 -> my_init a
+                           | _ -> NTDSL.add a b)) "w") () in
+      let __ocannl_body x = ( * ) ?label:(Some ["own_operator_arm"]) w x in
+      let __ocannl_scheme =
+        Tensor.Scheme.For_ppx.closure ~name:"own_operator_arm" ~arity:1
+          (function | x::[] -> __ocannl_body x | _ -> assert false) in
+      fun x ->
+        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+          (fun () -> __ocannl_body x)

@@ -32,6 +32,11 @@
 %op, **. under NTDSL.O, beside a parameter **.: the definition computes its expected values: true
 %op, **. under NTDSL.O, beside a local **. of an initializer: the definition computes its expected values: true
 %op, einsum1 under NTDSL.O, beside a parameter einsum1: the definition computes its expected values: true
+%op, neg under an open in an initializer, beside a parameter neg: the definition computes its expected values: true
+%op, neg in an arm under an open in an initializer: the definition computes its expected values: true
+%op, neg in an arm of an initializer under an open: the definition computes its expected values: true
+%op, stretch under an open in an operand of an initializer: the definition computes its expected values: true
+%op, stretch in an initializer under an open, beside a local stretch: the definition computes its expected values: true
 %op, let, then an open: the definition computes its expected values: true
 %op, ++ beside a local einsum1: the definition computes its expected values: true
 %op, @^^ beside a local einmax1: the definition computes its expected values: true

@@ -99,6 +99,39 @@ let%op power_initializer_under_dsl_open x () =
 let%op named_form_under_dsl_open ~einsum1 ~k:stride a =
   NTDSL.O.(einsum1 "stride*i => i" a) + einsum1 "i" a
 
+(* And in an inline declaration, which is lifted out of an [open] around it. *)
+let%op result_under_open_inside ~neg a () =
+  {
+    w =
+      (let open! NTDSL.O in
+       neg a);
+  }
+  + neg a
+
+let%op arm_under_open_inside ~neg ~k a () =
+  {
+    w =
+      (let open! NTDSL.O in
+       match k with 0 -> neg a | _ -> relu a);
+  }
+  + neg a
+
+let%op arm_under_open_around ~neg ~k a () =
+  (let open! NTDSL.O in
+   { w = (match k with 0 -> neg a | _ -> relu a) })
+  + neg a
+
+let%op operand_under_open_inside ~stretch a () =
+  (let open! NTDSL.O in
+   { w = NTDSL.neg NTDSL.O.(stretch a) })
+  + stretch a
+
+let%op operand_under_open_around a () =
+  let stretch t = NTDSL.O.neg t in
+  (let open! NTDSL.O in
+   { w = NTDSL.neg (stretch a) })
+  + stretch a
+
 (* Each position of a call. *)
 
 let%op result a =
@@ -466,6 +499,21 @@ let () =
       ( "einsum1 under NTDSL.O, beside a parameter einsum1",
         named_form_under_dsl_open ~einsum1:(fun _ x -> NTDSL.O.(x + x)) ~k:1 source,
         [| 6.; -12.; 24.; -48. |] );
+      ( "neg under an open in an initializer, beside a parameter neg",
+        result_under_open_inside ~neg:(fun ?label:_ x -> NTDSL.O.(x + x)) source (),
+        [| 2.; -4.; 8.; -16. |] );
+      ( "neg in an arm under an open in an initializer",
+        arm_under_open_inside ~neg:(fun ?label:_ x -> NTDSL.O.(x + x)) ~k:0 source (),
+        [| 2.; -4.; 8.; -16. |] );
+      ( "neg in an arm of an initializer under an open",
+        arm_under_open_around ~neg:(fun ?label:_ x -> NTDSL.O.(x + x)) ~k:0 source (),
+        [| 2.; -4.; 8.; -16. |] );
+      ( "stretch under an open in an operand of an initializer",
+        operand_under_open_inside ~stretch:(fun x -> NTDSL.O.(x + x)) source (),
+        [| 2.; -4.; 8.; -16. |] );
+      ( "stretch in an initializer under an open, beside a local stretch",
+        operand_under_open_around source (),
+        [| -4.; 8.; -16.; 32. |] );
       ("let, then an open", let_then_open source, neg_relu);
       ("++ beside a local einsum1", beside_einsum1 source, negated);
       ("@^^ beside a local einmax1", beside_einmax1 source, negated);

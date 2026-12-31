@@ -351,6 +351,57 @@ let named_form_under_dsl_open =
                 [Stdlib.Int.to_string stride; "*"; "i"; " => "; "i"]) a)
         (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
            (fun () -> einsum1 "i" a))
+let result_under_open_inside =
+  let open! TDSL.O in
+    fun ~neg a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (let open! NTDSL.O in NTDSL.neg a)) "w") () in
+      (+) ?label:(Some ["result_under_open_inside"]) w (neg ?label:None a)
+let arm_under_open_inside =
+  let open! TDSL.O in
+    fun ~neg ~k a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (let open! NTDSL.O in
+                             match k with
+                             | 0 -> NTDSL.neg a
+                             | _ -> NTDSL.relu a)) "w") () in
+      (+) ?label:(Some ["arm_under_open_inside"]) w (neg ?label:None a)
+let arm_under_open_around =
+  let open! TDSL.O in
+    fun ~neg ~k a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some
+                          (match k with
+                           | 0 -> NTDSL.neg a
+                           | _ -> NTDSL.relu a)) "w") () in
+      (+) ?label:(Some ["arm_under_open_around"]) (let open! NTDSL.O in w)
+        (neg ?label:None a)
+let operand_under_open_inside =
+  let open! TDSL.O in
+    fun ~stretch a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.neg (let open NTDSL.O in stretch a))) "w")
+          () in
+      (+) ?label:(Some ["operand_under_open_inside"])
+        (let open! NTDSL.O in w)
+        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch a))
+let operand_under_open_around =
+  let open! TDSL.O in
+    fun a () ->
+      let w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.neg (stretch a))) "w") () in
+      let stretch t =
+        Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+          (fun () -> NTDSL.O.neg t) in
+      (+) ?label:(Some ["operand_under_open_around"])
+        (let open! NTDSL.O in w)
+        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> stretch a))
 let result =
   let open! TDSL.O in
     let __ocannl_body a =
@@ -1268,7 +1319,7 @@ module DSL_modules =
                         (fun () -> my_op a (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:369"
+                ~name:"%op function at ./test_operand_own_names.ml:402"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1287,7 +1338,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:373"
+                ~name:"%op function at ./test_operand_own_names.ml:406"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1314,7 +1365,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg y) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:379"
+                ~name:"%op function at ./test_operand_own_names.ml:412"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1333,7 +1384,7 @@ module DSL_modules =
                         (fun () -> !. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:384"
+                ~name:"%op function at ./test_operand_own_names.ml:417"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1356,7 +1407,7 @@ module DSL_modules =
                         (fun () -> a |> double))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:388"
+                ~name:"%op function at ./test_operand_own_names.ml:421"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1375,7 +1426,7 @@ module DSL_modules =
                         (fun () -> a ++ "i => i"))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:393"
+                ~name:"%op function at ./test_operand_own_names.ml:426"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1391,7 +1442,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg (TDSL.O.einsum1 ?label:None "i => i" a)) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:397"
+                ~name:"%op function at ./test_operand_own_names.ml:430"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1410,7 +1461,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:402"
+                ~name:"%op function at ./test_operand_own_names.ml:435"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1656,6 +1707,24 @@ let () =
       (named_form_under_dsl_open
          ~einsum1:(fun _ x -> let open NTDSL.O in x + x) ~k:1 source),
       [|6.;(-12.);24.;(-48.)|]);
+    ("neg under an open in an initializer, beside a parameter neg",
+      (result_under_open_inside
+         ~neg:(fun ?label:_ x -> let open NTDSL.O in x + x) source ()),
+      [|2.;(-4.);8.;(-16.)|]);
+    ("neg in an arm under an open in an initializer",
+      (arm_under_open_inside
+         ~neg:(fun ?label:_ x -> let open NTDSL.O in x + x) ~k:0 source ()),
+      [|2.;(-4.);8.;(-16.)|]);
+    ("neg in an arm of an initializer under an open",
+      (arm_under_open_around
+         ~neg:(fun ?label:_ x -> let open NTDSL.O in x + x) ~k:0 source ()),
+      [|2.;(-4.);8.;(-16.)|]);
+    ("stretch under an open in an operand of an initializer",
+      (operand_under_open_inside
+         ~stretch:(fun x -> let open NTDSL.O in x + x) source ()),
+      [|2.;(-4.);8.;(-16.)|]);
+    ("stretch in an initializer under an open, beside a local stretch",
+      (operand_under_open_around source ()), [|(-4.);8.;(-16.);32.|]);
     ("let, then an open", (let_then_open source), neg_relu);
     ("++ beside a local einsum1", (beside_einsum1 source), negated);
     ("@^^ beside a local einmax1", (beside_einmax1 source), negated);

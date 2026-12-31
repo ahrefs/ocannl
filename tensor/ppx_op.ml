@@ -63,8 +63,10 @@ let rec refuse_bits_initializer ~decl e =
 
 let make_p ~dsl_name ~opt_label ~late ~loc ?is_primitive ?value ?values ?param_init ~extra_args name
     =
-  let guard = guard_late ~late ~decl:name.txt in
-  let param_init = Option.map param_init ~f:guard in
+  let guard_late = guard_late ~late ~decl:name.txt in
+  let guard_dsl_open = guard_dsl_open ~late ~decl:name.txt in
+  let guard value = guard_dsl_open (guard_late value) in
+  let param_init = Option.map param_init ~f:guard_late in
   let extra_args = List.map extra_args ~f:(fun (label, value) -> (label, guard value)) in
   let more_label = match opt_label with Some more_label -> more_label | None -> [%expr None] in
   let value = match value with Some c -> [%expr Some [%e guard c]] | None -> [%expr None] in
@@ -75,9 +77,9 @@ let make_p ~dsl_name ~opt_label ~late ~loc ?is_primitive ?value ?values ?param_i
         [%expr
           Some
             [%e
-              add_module_qualifier_to_applied_function ~module_name:"NTDSL" ?is_primitive
-                ~shadows_dsl:(List.Assoc.mem late ~equal:String.equal)
-                c]]
+              guard_dsl_open
+                (add_module_qualifier_to_applied_function ~module_name:"NTDSL" ?is_primitive
+                   ~shadows_dsl:(is_own ~late) c)]]
     | None -> [%expr None]
   in
   let extra_args =
@@ -206,53 +208,6 @@ let translate_block_tensor ~loc ~dsl_name ~loop ~label axis_kind elems =
 
 let tensor_operand_op_names = Ppx_op_scheme.tensor_operand_op_names
 
-(* The shared primitive tables also serve [%cd]. Restrict their [%op] entries to names [Make_DSL.O]
-   binds; the other alphabetic names remain ordinary OCaml functions. Pinned against [Make_DSL.O]
-   and the shared primitive tables by [test/operations/ppx_dsl_operators.ml]. *)
-let op_primitive_names =
-  [
-    "+";
-    "-";
-    "*";
-    "<";
-    "<=";
-    "=";
-    "<>";
-    "add";
-    "sub";
-    "mul";
-    "div";
-    "lt";
-    "le";
-    "eq";
-    "ne";
-    "relu";
-    "sat01";
-    "exp";
-    "log";
-    "exp2";
-    "log2";
-    "sin";
-    "cos";
-    "sqrt";
-    "recip";
-    "recip_sqrt";
-    "neg";
-    "tanh";
-    "not";
-    "uint4x32_to_prec_uniform1";
-    "where";
-    "fma";
-  ]
-
-let op_primitives = Hash_set.of_list (module String) op_primitive_names
-let is_op_primitive name = is_primitive_op name && Hash_set.mem op_primitives name
-
-(* Whether the [O] of a DSL binds [name]. *)
-let bound_by_dsl_o name =
-  Hashtbl.mem operators name || is_op_primitive name
-  || List.mem (unmapped_operators @ dsl_function_names) name ~equal:String.equal
-
 (* A pipeline can supply the last argument to a partial application. Both application arms classify
    the same source head, before translation adds labels or site wrappers. *)
 let rec is_dsl_application_head fn =
@@ -332,7 +287,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
   let block_loop = translate ~dsl_name ~is_toplevel:false ~in_block:true ~opt_label ~late in
   let dsl_fn = dsl_fn ~loc dsl_name in
   (* Whether the definition binds [name] around this expression. *)
-  let own name = List.Assoc.mem late ~equal:String.equal name in
+  let own = is_own ~late in
   (* A named einsum form that the definition binds is a function like any other: its string is no
      spec (gh-ocannl-3218). *)
   let rec mark_own_form fn =
@@ -467,7 +422,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                            refuse_shadowed_head ~late ~decl:tensor_name ~source:first_value ~loc
                              name
                          else None)
-                       ~bound_by_dsl_o first_value)
+                       first_value)
                 in
                 let source =
                   qualify_primitive_application ~target:`Initializer ~is_primitive:is_op_primitive
@@ -1151,13 +1106,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       let vbs2, body = loop_bound ?label body in
       (reduce_vbss (vbss1 @ [ vbs2 ]), { expr with pexp_desc = Pexp_let (recflag, bindings, body) })
   | { pexp_desc = Pexp_open (decl, body); _ } ->
-      (* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is
-         unknown here. *)
-      let late =
-        if Option.is_some (opened_dsl_o decl) then
-          List.filter late ~f:(fun (name, _) -> not (bound_by_dsl_o name))
-        else late
-      in
+      let late = late_under_open ~late decl in
       let vbs, body = translate ~dsl_name ~is_toplevel:false ~opt_label ~late ?label body in
       (vbs, retarget_opened_dsl expr decl body)
   | { pexp_desc = Pexp_letmodule (name, module_expr, body); _ } ->

@@ -249,6 +249,16 @@ val dsl_function_names : string list
 (** The other names [Operation.Make_DSL.O] and [Operation.Make_DSL] both bind: those that are
     neither in {!operators} nor primitives of [%op]. *)
 
+val op_primitive_names : string list
+(** The primitive names [is_op_primitive] restricts [%op] to, pinned against [Operation.Make_DSL.O].
+*)
+
+val is_op_primitive : string -> bool
+(** Whether [name] is a shared primitive that [Operation.Make_DSL.O] binds. *)
+
+val bound_by_dsl_o : string -> bool
+(** Whether [Operation.Make_DSL.O] binds [name]. *)
+
 val opened_dsl_o : open_declaration -> (longident * longident) option
 (** The [TDSL] or [NTDSL] whose [O] a [let open] opens, and that [O], where it is spelled so. *)
 
@@ -282,15 +292,14 @@ val shadowed_head_refusal : expression -> expression option
 
 val mark_own_names :
   ?refuse_shadowed:(applied:bool -> loc:location -> string -> expression option) ->
-  bound_by_dsl_o:(string -> bool) ->
   expression ->
   expression
 (** An inline initializer, or a definition of [%extend_dsls], before translation, with the names
     that it binds itself marked where they head its result, for
     {!add_module_qualifier_to_applied_function} to leave as written. Another name there gets the
     error that [refuse_shadowed] (default: none) gives for it, which replaces the name where it
-    would be prefixed with the DSL; [applied] tells whether the source applies the name.
-    [bound_by_dsl_o] holds of the names that an [open] of a DSL's [O] gives back to the DSL. *)
+    would be prefixed with the DSL; [applied] tells whether the source applies the name. Neither is
+    done under an [open] of a DSL's [O] for a name that {!bound_by_dsl_o} holds of. *)
 
 val unmark_own_names : Ast_traverse.map
 (** Removes what {!mark_own_name} and {!mark_own_names} attached: the last step of [%op]'s
@@ -308,10 +317,10 @@ val add_module_qualifier_to_applied_function :
     (default: none), preserving the full initializer signature after [%op] translation. A head that
     {!mark_own_names} marked stays as written, and so do one of the {!ocaml_operators}, a
     constrained call of a {!dsl_function_names} member that [shadows_dsl] (default: none) holds of,
-    and in an arm of an initializer's [match], [function] or [try] every name that is not the DSL's.
-    A {!power_head} application becomes the module's [pointpow], exponent first. Type constraints
-    around an initializer, or along the head of its operator application, are kept in place and seen
-    through; those deeper in it, and an extension's, leave their expression to [O].
-    [before_translation] (default [false]: [%extend_dsls] sets it) does the same for a bare [**.]
-    one, and wraps the exponent in [%oc], so that the [translate] run afterwards keeps it a float.
-*)
+    and in an arm of an initializer's [match], [function] or [try] every name that is neither the
+    DSL's nor an operator. A {!power_head} application becomes the module's [pointpow], exponent
+    first. Type constraints around an initializer, or along the head of its operator application,
+    are kept in place and seen through; those deeper in it, and an extension's, leave their
+    expression to [O]. [before_translation] (default [false]: [%extend_dsls] sets it) does the same
+    for a bare [**.] one, and wraps the exponent in [%oc], so that the [translate] run afterwards
+    keeps it a float. *)

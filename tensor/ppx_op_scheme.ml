@@ -157,7 +157,8 @@ let tensor_operand_evidence name body =
    named form (gh-ocannl-2060), the operand of a number embedding or the exponent of the pointwise
    power (gh-ocannl-1987), or the argument of an integer-to-float conversion (gh-ocannl-2060). An
    operator or function that the definition binds, around [body] ([own]) or in it, is none of these
-   and says nothing of its operands (gh-ocannl-3223, gh-ocannl-3218). *)
+   and says nothing of its operands (gh-ocannl-3223, gh-ocannl-3218), unless an [open] of a DSL's
+   [O] in [body] makes the name the DSL's again. *)
 let non_tensor_evidence ~own name body =
   let found = ref None in
   let note why = if Option.is_none !found then found := Some why in
@@ -167,7 +168,7 @@ let non_tensor_evidence ~own name body =
       note (Printf.sprintf "the einsum spec %S reads it as an integer" spec)
   in
   let visitor =
-    object
+    object (self)
       inherit Ppx_op_late.scoped_iter as super
 
       method! expression e =
@@ -175,7 +176,8 @@ let non_tensor_evidence ~own name body =
         | Pexp_extension ({ txt = "oc"; _ }, _) -> ()
         | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; _ }; _ }, args) ->
             (match (fn, positional args) with
-            | Lident name, _ when own name || Set.mem bound name -> ()
+            | Lident name, _ when Set.mem bound name || (own name && not (self#is_reopened name)) ->
+                ()
             | Lident "!.", a :: _ when is_ident name a -> note "it is the float that !. embeds"
             | Lident "!..", a :: _ when is_ident name a -> note "it is the integer that !.. embeds"
             | Lident "**.", [ _; a ] when is_ident name a -> note "it is the float exponent of **."

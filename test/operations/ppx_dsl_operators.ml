@@ -131,7 +131,7 @@ let check_operators ~o_by_name ~dsl_by_name ~is_operator ~operators ~unmapped_ex
   dup_errs @ mapping_errs @ stale_swapped @ missing_errs @ stale_unmapped
 
 let check_op_primitives ~o_names ~shared_primitives ~op_primitive_names ~is_op_primitive =
-  let dup_errs = check_no_duplicates ~what:"Ppx_op.op_primitive_names" op_primitive_names in
+  let dup_errs = check_no_duplicates ~what:"Ppx_shared.op_primitive_names" op_primitive_names in
   let expected = sorted (List.filter shared_primitives ~f:(mem o_names)) in
   let actual = sorted op_primitive_names in
   let missing =
@@ -158,7 +158,7 @@ let check_op_primitives ~o_names ~shared_primitives ~op_primitive_names ~is_op_p
         if Bool.equal (is_op_primitive n) (mem op_primitive_names n) then None
         else
           Some
-            (Printf.sprintf "Ppx_op.is_op_primitive %S = %b disagrees with op_primitive_names" n
+            (Printf.sprintf "Ppx_shared.is_op_primitive %S = %b disagrees with op_primitive_names" n
                (is_op_primitive n)))
   in
   dup_errs @ missing @ extra @ pred_mismatch
@@ -471,7 +471,8 @@ let () =
     List.concat_map [ Ppx.binary_ops (); Ppx.unary_ops (); Ppx.ternary_ops () ] ~f:(List.map ~f:fst)
     |> List.dedup_and_sort ~compare:String.compare
   in
-  Verdict.case "Ppx_op.is_op_primitive pinned against (shared primitives ∩ Make_DSL.O)" (fun () ->
+  Verdict.case "Ppx_shared.is_op_primitive pinned against (shared primitives ∩ Make_DSL.O)"
+    (fun () ->
       let errs =
         check_op_primitives ~o_names:tdsl_o_names ~shared_primitives
           ~op_primitive_names:Ppx.op_primitive_names ~is_op_primitive:Ppx.is_op_primitive
