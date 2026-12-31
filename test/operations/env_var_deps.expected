@@ -216,6 +216,7 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/operations/dune                     @policy-invariance
   test/operations/dune                     @routine-logging
   test/operations/dune                     @runtest
+  test/operations/dune                     @runtest-affected_control_anchors
   test/operations/dune                     @runtest-agent_notes_structure
   test/operations/dune                     @runtest-agents_md_size
   test/operations/dune                     @runtest-api_drift_history

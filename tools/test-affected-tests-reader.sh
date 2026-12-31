@@ -1771,7 +1771,7 @@ leg_mutant_anchor_static_checks() {
       repo=$srepo out=$TMP/sa-out err=$TMP/sa-err self_check=$sc_mode pending_mutant=
       failures=0 harness_checks=0
       for kv in ${1+"$@"}; do export "$kv"; done
-      run_affected_mutant "$lbl" "$from" "$to" --harnesses --files x
+      run_affected_mutant "$lbl" "$from" "$to" --harnesses --files x # anchors: synthetic
     ) >"$TMP/sa-report" 2>&1 || sa_rc=$?
   }
 

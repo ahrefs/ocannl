@@ -780,6 +780,7 @@ scripts/test-setup-ocaml-env.sh uses the shared harness contract: true
 scripts/test-setup-ocaml-env.sh parses: true
 scripts/windows-curl-dlls.sh parses: true
 test/metal_probe/run_cells.sh parses: true
+test/operations/affected_control_anchors.sh parses: true
 test/operations/apt_fallback.sh uses the shared harness contract: true
 test/operations/apt_fallback.sh parses: true
 test/operations/cc_post_compile_stub.sh parses: true
@@ -799,6 +800,7 @@ test/operations/sweep_mawk_pin_probe.sh parses: true
 test/operations/sweep_remote.sh parses: true
 test/operations/sweep_remote_fixture.sh parses: true
 tools/action-durations.sh parses: true
+tools/affected-control-anchors.sh parses: true
 tools/affected-tests.sh parses: true
 tools/aggregate-bypasses.sh parses: true
 tools/aggregate-skips.sh parses: true

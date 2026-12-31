@@ -37,6 +37,8 @@
 # or FROM == TO, removes the scratch mutant, and names the control and anchor
 # in its report diagnostic (gh-ocannl-2967). Every member's controls go through
 # it; the 'mutant anchor static checks' leg (the reader member) pins it for all.
+# tools/test-affected-tests.sh --check-anchors asks it of every control's text
+# without running a leg (gh-ocannl-3291).
 #
 # The fixture mirrors the shapes the three CI catches of gh-ocannl-1235 had: a
 # library module reached from tests in other directories through a chain of
@@ -390,7 +392,7 @@ reader_completed() { # EXPECTED_REFUSAL QUERY
     esac
   fi
 }
-pending_mutant= mutants_checked=0
+pending_mutant= mutants_checked=0 anchors_only=
 run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REASON] [--cwd DIR] ARGS... -> $out, $err, $rc
   local label=$1 mutant=$repo/tools/affected-mutant.sh edits=("$2" "$3") noop_refusal= run_cwd=$TMP
   shift 3
@@ -429,6 +431,8 @@ run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REAS
     report 1 "$label" "could not construct the scratch mutant: $(tr '\n' ' ' <"$err" | sed 's/ *$//')"
     return 1
   fi
+  # tools/affected-control-anchors.sh asks for the check above and nothing more.
+  if [ -n "${anchors_only:-}" ]; then rm -f -- "$mutant"; anchors_only=checked; return 1; fi
   rc=0
   (cd "$run_cwd" && bash "$mutant" "$@") >"$out" 2>"$err" || rc=$?
   if ! rm -- "$mutant"; then

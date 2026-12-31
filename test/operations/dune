@@ -141,6 +141,8 @@
 ; `prepush_scan_membership` reads only this dune file to check the production scans reader.
 ; `harness_census` reads the live checkout through affected, whose file inventory can change
 ; independently of Dune's source tree. Its producer uses (universe) to rerun on every build.
+; `affected_control_anchors` reads one harness and its subject, and answers in seconds what else
+; only that harness's own run of many minutes would (gh-ocannl-3291).
 ; `ppx_dsl_operators` reads `ocannl_tensor__Operation.cmi` beside the live PPX and `Ir.Ops` tables
 ; rather than a repo-wide glob; it is a `(test)` listed here so edits to `Make_DSL.O`, `ppx_*`,
 ; `einsum_parser` or `ops.ml` trip `@scans`.
@@ -154,6 +156,7 @@
  (deps
   ; Python benchmark fixture guards read a local corpus, so membership is explicit.
   (alias ../../benchmarks/runtest-capped_fixture_scan)
+  (alias runtest-affected_control_anchors)
   (alias runtest-agent_notes_structure)
   (alias runtest-agents_md_size)
   (alias runtest-atomic_file_rename_scan)
@@ -443,6 +446,7 @@
 (alias
  (name runtest)
  (deps
+  (alias runtest-affected_control_anchors)
   (alias runtest-agent_notes_structure)
   (alias runtest-agents_md_size)
   (alias runtest-atomic_file_rename_scan)
@@ -734,6 +738,25 @@
   pprint)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+(rule
+ ; ocannl-backend: none -- reads the text of one shell harness and of the script it tests.
+ (alias runtest-affected_control_anchors)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config
+  ../../tools/affected-control-anchors.sh
+  ../../tools/affected-tests.sh
+  (glob_files ../../tools/test-affected-tests-*.sh)
+  (env_var ProgramFiles)
+  (env_var ProgramW6432)
+  (env_var "ProgramFiles(x86)")
+  (env_var LOCALAPPDATA)
+  sweep_harness_mawk.stamp)
+ (action
+  ; Reuse the sweep driver's Git Bash selection on Windows.
+  (run %{dep:sweep_harness_driver.exe} %{dep:affected_control_anchors.sh})))
 
 (test
  ; ocannl-backend: none -- pure Ir.Affine queries checked against enumerated cell addresses; nothing is compiled or run.
