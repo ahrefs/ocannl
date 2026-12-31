@@ -1100,13 +1100,19 @@ jobs:
     # and other extension arms of the scan tables, type-checked in their owning
     # modules' contexts, which need the project's libraries the fmt job's
     # toolchain step lacks (it expects these legs' skips). Strict, so a skip
-    # here is red; after the @check above, the owning modules are built.
+    # here is red; after the @check above, the owning modules are built in
+    # _build, which the harness is told to use in place of a cold directory of
+    # its own. A dispatch at an older revision runs a harness without that
+    # option, which builds in _build anyway.
     - name: Type-check the scan tables' project-syntax arms
       if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5.x' && matrix.suite == 'main' && startsWith(matrix.shard, '1/') }}
       shell: bash
       env:
         OCANNL_TOOL_HARNESS_STRICT: 1
-      run: opam exec -- tools/test-typecheck-scan-cases.sh --only '#project'
+      run: |
+        build_dir=()
+        ! grep -qF -e '--build-dir' tools/test-typecheck-scan-cases.sh || build_dir=(--build-dir _build)
+        opam exec -- tools/test-typecheck-scan-cases.sh "${build_dir[@]}" --only '#project'
     # The comment-only check's harness (gh-ocannl-2798): its engine links the repository's
     # test_scan library, which the fmt job's toolchain step cannot build (it expects this
     # harness's skip). Strict, so a skip here is red; after the @check above, the engine's

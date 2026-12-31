@@ -1701,6 +1701,16 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   other dune is done (one dune per worktree at a time). The subject's exit status is the signal,
   never dune's wording read by the harness; its leg 13 holds the lock of a scratch build
   directory with a real dune, so a dune that rewords the refusal turns that leg red.
+- **A harness that runs a real dune chooses where it builds** (gh-ocannl-3210), and never takes it
+  from the caller. One that builds this checkout's own code exports a `DUNE_BUILD_DIR` under its
+  scratch directory, so a dune busy in the checkout's `_build` cannot end it
+  (`tools/test-comment-only-check.sh`, `tools/test-typecheck-scan-cases.sh`; CI's `#project` step
+  hands the latter its warm, idle `_build` with `--build-dir _build`, relative because dune
+  rebuilds everything when `DUNE_BUILD_DIR` names the same `_build` absolutely). One that builds
+  throwaway projects unsets `DUNE_BUILD_DIR` and `DUNE_ROOT` before its first dune: inherited,
+  they moved the fixtures' builds into the caller's tree, which failed legs of
+  `tools/test-promote.sh`, `tools/test-test-run-digest.sh` and `tools/test-test-run-bisect.sh`,
+  and passed elsewhere while writing there. A leg about a moved build directory sets it itself.
 - A negative status needs the refusal's reason as well (gh-ocannl-2071). Exit 2 from
   `tools/typecheck-scan-cases.sh` covers both an engine build failure and invalid fixtures;
   its harness's `expect_rc` therefore requires a matching stderr reason for every exit-2
