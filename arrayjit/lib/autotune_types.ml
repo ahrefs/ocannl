@@ -1522,6 +1522,11 @@ type batch_decision = {
   probe_wall_ms : float;
       (** Their summed wall, against {!Autotune_core.queue_calibration_wall_ms}. *)
   budget_spent : bool;  (** Whether that budget was spent when the calibration ended. *)
+}
+(** One timing call's depth decision, from the policy's own metadata: complete when the calibration
+    ends, before the timed window has a verdict ({!type-window_verdict}). *)
+
+type window_verdict = {
   admission : batch_admission;
   retried : bool;  (** Whether a contended first window was discarded for one fresh retry. *)
   host_load : Utils.Host_load.verdict option;
@@ -1532,7 +1537,7 @@ type batch_decision = {
           {!Isolated}, a retry), so calibration time never dilutes it. For a dispersed window
           shorter than {!Utils.Host_load.min_span_s} the closing reading waits out the remainder. *)
 }
-(** One timing call's depth decision and admission verdict, from the policy's own metadata. *)
+(** What one timing call concluded about the window it returned. *)
 
 type timed_window = {
   samples : int;
@@ -1562,7 +1567,8 @@ type timing_call = {
   call_label : string option;
       (** The candidate label, [baseline], or the routine name when no label was supplied. [None]
           for a synthetic calibration without a routine. *)
-  decision : batch_decision;  (** The depth decision and the admission verdict. *)
+  decision : batch_decision;  (** The calibration's depth decision. *)
+  window_verdict : window_verdict;  (** The admission verdict on [window]. *)
   tagged : bool;
       (** Whether the call ran with [~tag_failures:true] — a search's baseline or candidate, whose
           pre-dispatch validation fired {!Autotune_core.on_candidate_preflight}. The diagnostic
@@ -1622,6 +1628,12 @@ type compile_record = {
     and to the observers of {!Autotune_core.install_compile_observer}. A host wall-clock reading,
     not a timing claim; it is never part of a candidate's measured time. *)
 
+type completed_calibration = {
+  completed_decision : batch_decision;  (** As {!timing_call}'s [decision]. *)
+  completed_probes : calibration_probe list;  (** As {!timing_call}'s [calibration_probes]. *)
+}
+(** A timing call's calibration, once it has settled on a depth. *)
+
 type timing_call_raised = {
   raised_label : string;
       (** {!Autotune_core.Make.time_routine}'s [label]: the candidate's label in a search,
@@ -1640,6 +1652,11 @@ type timing_call_raised = {
   raised_timing_phase : Ir.Hip_timing_phase.probe_event option;
       (** The same outcome as [timing_phase] if preparation returned before the call raised. [None]
           when no probe was needed or preparation never returned. *)
+  raised_calibration : completed_calibration option;
+      (** The calibration, if it settled on a depth before the call raised (gh-ocannl-2600): a raise
+          out of the timed window. [None] when the call raised earlier, in its validation, its
+          warmup or the calibration itself, whose partial history is not reported. Under {!Isolated}
+          there is nothing to calibrate, so it is [Some] with no probes from the warmup's end on. *)
   raised_finals : bool;  (** As {!timing_call}'s [finals]. *)
 }
 (** A tagged {!Autotune_core.Make.time_routine} call that raised after its pre-dispatch validation

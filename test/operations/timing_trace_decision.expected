@@ -1,5 +1,11 @@
 retained: timing-trace: decision 1: phase -, queued, depth 2 by measured_batch (cap 2048, target 10.0 ms, estimated wall 19.250000 ms), fit boundary_floor (depths 2/3, fixed 1.250000 ms, marginal 9.000000 ms), 0 cap-directed probes, bounded from -, fallback from -, rescue -, probes 2 of 9 (485.250 of 960 ms), admitted
+retained, had its window raised: timing-trace: calibration probe of raised 1: role provisional, depth 2, 12 batches, min 19.250000 ms, wall 231.000000 ms
+retained, had its window raised: timing-trace: calibration probe of raised 1: role confirmation, depth 3, 9 batches, min 28.250000 ms, wall 254.250000 ms
+retained, had its window raised: timing-trace: decision of raised 1: phase -, queued, depth 2 by measured_batch (cap 2048, target 10.0 ms, estimated wall 19.250000 ms), fit boundary_floor (depths 2/3, fixed 1.250000 ms, marginal 9.000000 ms), 0 cap-directed probes, bounded from -, fallback from -, rescue -, probes 2 of 9 (485.250 of 960 ms), window raised
 refused: timing-trace: decision 1: phase -, queued, depth 1 by measured_batch (cap 2048, target 10.0 ms, estimated wall 9.750000 ms), fit shallower_crossing (depths 2/3, fixed 0.000000 ms, marginal 10.500000 ms), 0 cap-directed probes, bounded from -, fallback from -, rescue -, probes 2 of 9 (504.000 of 960 ms), refused_unbatched
+refused, had its window raised: timing-trace: calibration probe of raised 1: role provisional, depth 2, 12 batches, min 21.000000 ms, wall 252.000000 ms
+refused, had its window raised: timing-trace: calibration probe of raised 1: role confirmation, depth 3, 8 batches, min 31.500000 ms, wall 252.000000 ms
+refused, had its window raised: timing-trace: decision of raised 1: phase -, queued, depth 1 by measured_batch (cap 2048, target 10.0 ms, estimated wall 9.750000 ms), fit shallower_crossing (depths 2/3, fixed 0.000000 ms, marginal 10.500000 ms), 0 cap-directed probes, bounded from -, fallback from -, rescue -, probes 2 of 9 (504.000 of 960 ms), window raised
 each call prints exactly one decision line: true
 the line's depth is the depth the call timed: true
 the line says admitted exactly when the call's reading is admitted: true

@@ -929,7 +929,7 @@ let on_retry (inst : call_instrumentation) () = inst.n_timings_retried <- inst.n
    diagnostic untuned control's -- so the counts belong to this call whatever else observes, and
    whatever runs in another domain. *)
 let on_call (inst : call_instrumentation) (c : timing_call) =
-  Hashtbl.incr inst.decision_counts (c.decision.settle, c.decision.admission)
+  Hashtbl.incr inst.decision_counts (c.decision.settle, c.window_verdict.admission)
 
 let timing_decisions (inst : call_instrumentation) =
   Hashtbl.to_alist inst.decision_counts

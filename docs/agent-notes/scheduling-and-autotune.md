@@ -3412,8 +3412,8 @@ files.
   cap 2048), unresolved outcomes already bypass rescue via `wall_bounded_fallback_depth` whenever an
   earlier batch fit the target, and across 51 real searches (1,778 returned timing calls — 475
   multi-probe GPU records: 1,010 / 315 on `rog-nv-linux` CUDA and 691 / 160 on `minix-amd-linux`
-  HIP unified memory — alongside 466 raised calls whose probe histories `BENCH_TIMING_TRACE=1` does
-  not emit, leaving their rescue incidence unknown), 0 of 13 recorded rescues (including 0 of 3
+  HIP unified memory — alongside 466 raised calls whose probe histories `BENCH_TIMING_TRACE=1` did
+  not emit before gh-ocannl-2600, leaving their rescue incidence unknown), 0 of 13 recorded rescues (including 0 of 3
   recorded rescues after a depth-one `shallower_crossing` fit, plus 10 after unresolved fallbacks)
   had a prior in-target batch, so probe ordering stays unchanged. A candidate without a supported
   batch is refused as `unbatched` and counted in
@@ -3589,7 +3589,10 @@ files.
   and dropped), so a call whose record was published cannot also reach the raised-call chain. A cut
   (`Timing_hopeless`) or budget-stopped (`Timing_stopped`) window raises too, and is named with
   them as `unranked`, told apart by the exception the observer is handed (gh-ocannl-2330): the
-  summary tallies those apart and still reads complete, and INCOMPLETE counts the `failed` rest. A cold schedule cache
+  summary tallies those apart and still reads complete, and INCOMPLETE counts the `failed` rest. The raised
+  record carries the calibration that had settled before the raise (`raised_calibration`,
+  gh-ocannl-2600), `None` when the raise came earlier, so a census of calibration behaviour over a
+  trace reads both its `decision` and its `decision of raised` lines. A cold schedule cache
   is not a cold session: the backend's own compiled-code cache persists across processes, and in
   gh-ocannl-834's CUDA pair the second session's compile-and-bookkeeping time was 64 s against the
   first's 406 s from the PTX ComputeCache alone — the driver gives each CUDA session an empty

@@ -337,8 +337,11 @@ print(f"injected run raised records (not part of the golden): {len(raised)}", fi
 # gh-ocannl-2330: a window cut as hopeless, or stopped by the budget, is unranked, not a failure.
 # Each run makes exactly one -- `trace-cut` on a scripted clock, `trace-stop` on a virtual budget
 # clock -- and prints that candidate's label off the exception its observer was handed.
-for run, verb, exn in (("trace_cut", "cut", "Timing_hopeless(_)"),
-                       ("trace_stop", "stopped", "Timing_stopped")):
+# gh-ocannl-2600: the stop comes in the timed window, so the trace prints the calibration that call
+# had finished; the cut comes in the calibration's own singles, so there is none to print.
+for run, verb, exn, calibration in (("trace_cut", "cut", "Timing_hopeless(_)", []),
+                                    ("trace_stop", "stopped", "Timing_stopped",
+                                     ["timing-trace: decision of raised 1"])):
     # The whole field: the text must not follow the exception's declaration to another module.
     printed = "Autotune_core__Autotune." + exn
     err = captured(run, "log")
@@ -357,6 +360,11 @@ for run, verb, exn in (("trace_cut", "cut", "Timing_hopeless(_)"),
     claim(f"its one raised record is that window, unranked, naming {exn.removesuffix('(_)')}",
           [(r["kind"], r["label"], r["phase"]) for r in raised] == [("unranked", labels[0], None)]
           and raised[0]["exception"] == printed, f"{labels}; {trace_detail}")
+    claim(f"the {verb} run traces " + ("the finished calibration" if calibration
+                                       else "no calibration") + " for that window",
+          [line.rsplit(": phase ")[0] for line in err.splitlines()
+           if line.startswith(bench_output.TRACE_PREFIX) and " of raised " in line]
+          == calibration, trace_detail)
     # The window's wall is measured, so it is bounded on both sides, never printed here: past
     # zero (its validation was timed) and within the trace's own wall.
     claim(f"the {verb} run's summary reads complete, with one unranked window and its wall",

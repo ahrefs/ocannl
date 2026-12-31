@@ -93,7 +93,7 @@ let () =
       in
       Stdio.printf "scope child: physical admission %s\n"
         (Option.value_map !record ~default:"none" ~f:(fun (c : Autotune.timing_call) ->
-             Autotune.batch_admission_name c.decision.admission));
+             Autotune.batch_admission_name c.window_verdict.admission));
       p_unless
         ~unless:
           [ ("isolated window contended", r.contended); ("isolated window unbatched", r.unbatched) ]
@@ -437,6 +437,7 @@ type synthetic_call = {
       (** The singles, when no probe follows them to carry them in its segment. *)
   reading : Autotune.timing_result;
   decisions : Autotune.batch_decision list;  (** The decision of each record the call delivered. *)
+  admissions : Autotune.batch_admission list;  (** Each record's admission verdict. *)
   batch_walls : (int * float) list;  (** Every batch the device dispatched, in order. *)
   cap : int;
   repeats : int;
@@ -520,10 +521,14 @@ let synthetic_call ?(repeats = 3) ?(retry_contended = false) ?prior_depth ?walls
     unreported_batches;
     reading;
     decisions = List.rev_map !records ~f:(fun c -> c.Autotune.decision);
+    admissions = List.rev_map !records ~f:(fun c -> c.Autotune.window_verdict.admission);
     batch_walls;
     cap;
     repeats;
   }
+
+(* The call delivered one record, and its verdict on the window is [reason]. *)
+let admission_is reason c = Poly.equal c.admissions [ reason ]
 
 let describe what c =
   synthetic_calls := (what, c) :: !synthetic_calls;
@@ -626,7 +631,7 @@ let () =
           && Poly.equal d.settle Autotune.Measured_batch
           && fit_is Autotune.Fit_boundary_floor ~fixed ~marginal d
           && Option.equal Float.equal d.estimated_wall_ms (Some (fixed +. (2. *. marginal)))
-          && Poly.equal d.admission Autotune.Admitted
+          && admission_is Autotune.Admitted c
       | None -> false);
   p "the opposing refusal is the same crossing without the floor, refused unbatched"
     (match decision above with
@@ -634,7 +639,7 @@ let () =
         d.depth = 1
         && fit_is Autotune.Fit_shallower_crossing ~fixed:0. ~marginal:10.5 d
         && Option.is_none d.rescue
-        && Poly.equal d.admission Autotune.Refused_unbatched
+        && admission_is Autotune.Refused_unbatched above
     | None -> false);
   p "a fixed-dominated refusal's decision names the fixed-dominated fit"
     (match decision fixed_dominated with
@@ -643,13 +648,13 @@ let () =
         && (match d.fit with
           | Some f -> Poly.equal f.verdict Autotune.Fit_fixed_dominated
           | None -> false)
-        && Poly.equal d.admission Autotune.Refused_unbatched
+        && admission_is Autotune.Refused_unbatched fixed_dominated
     | None -> false);
   p "an unresolved refusal's decision says its depth fell back to the singles"
     (match decision unresolved with
     | Some d ->
         d.depth = 1 && Option.is_some d.fallback_from
-        && Poly.equal d.admission Autotune.Refused_unbatched
+        && admission_is Autotune.Refused_unbatched unresolved
     | None -> false);
   (* Observing the decision changes nothing: the same device, with the seam left at its default,
      dispatches the same batches and returns the same reading. *)
@@ -739,7 +744,7 @@ let () =
       | Some d -> (
           d.depth = 1
           && Poly.equal d.settle Autotune.Measured_batch
-          && Poly.equal d.admission Autotune.Admitted
+          && admission_is Autotune.Admitted c
           &&
           match d.fit with
           | Some f ->
@@ -1056,8 +1061,7 @@ let () =
   in
   let rescue pair = call 4. (fun nth -> function 2 -> pair nth | 3 -> 10.543 | _ -> 24.6622) in
   let refused reason c =
-    Poly.equal (List.map c.decisions ~f:(fun d -> d.admission)) [ reason ]
-    && Option.is_none (Autotune.admitted_timing_ms c.reading)
+    admission_is reason c && Option.is_none (Autotune.admitted_timing_ms c.reading)
   in
   let miss = rescue (fun _ -> 10.01243) and hit = rescue (fun _ -> 10.) in
   p "a depth-2 rescue 12 microseconds over target still refuses the isolated fallback"
@@ -1757,7 +1761,7 @@ let () =
     match decision clock_settle with
     | Some d -> (
         Poly.equal d.settle Autotune.Measured_batch
-        && Poly.equal d.admission Autotune.Admitted
+        && admission_is Autotune.Admitted clock_settle
         && Option.is_none d.rescue
         &&
         match d.fit with
@@ -1773,7 +1777,7 @@ let () =
     match decision clock_settle_after_val with
     | Some d -> (
         Poly.equal d.settle Autotune.Measured_batch
-        && Poly.equal d.admission Autotune.Admitted
+        && admission_is Autotune.Admitted clock_settle_after_val
         &&
         match d.fit with
         | Some f -> Poly.equal f.verdict Autotune.Fit_negative_fixed
@@ -1786,7 +1790,7 @@ let () =
     match decision crossing_clock_settle with
     | Some d -> (
         Poly.equal d.settle Autotune.Measured_batch
-        && Poly.equal d.admission Autotune.Admitted
+        && admission_is Autotune.Admitted crossing_clock_settle
         &&
         match d.fit with
         | Some f -> Poly.equal f.verdict Autotune.Fit_negative_fixed
@@ -1802,7 +1806,7 @@ let () =
     match decision persistent_confirm_stall with
     | Some d ->
         Poly.equal d.settle Autotune.Cap_unresolved
-        && Poly.equal d.admission Autotune.Refused_unbatched
+        && admission_is Autotune.Refused_unbatched persistent_confirm_stall
     | None -> false);
   p "a stalled upper batch (>2x per-launch) in crossing interpolation still falls back to crossing"
     (stalled_upper_crossing.settled_depth = 8
@@ -2512,6 +2516,83 @@ let () =
     (String.equal raised.raised_label "gh2533_stopped"
     && Option.equal String.equal raised.raised_search_phase (Some "finals")
     && Option.is_none raised.raised_phase);
+
+  (* gh-ocannl-2600: a call that raises in its timed window reports the calibration it had finished,
+     the same one a returned call of the same clock records; one that raises before its calibration
+     settled reports none. The clock is the gh-ocannl-1184 boundary's, under the CUDA/HIP policy on
+     any backend: two probes, settling at depth 2. *)
+  let module Deep_driver : module type of Autotune.Context_driver = struct
+    include Autotune.Context_driver
+
+    let backend_facts _ctx = Ir.Backend_intf.hip_facts
+    let align_timing_queue _ctx ~await:_ = None
+  end
+  in
+  let module Deep_timing = Autotune.Make (Deep_driver) in
+  let batches = ref 0 in
+  let observed ?hopeless_against ?(stop_at = Int.max_value) ?(fail_at = Int.max_value) () =
+    let returned = ref None and raised = ref None in
+    batches := 0;
+    let wall ~depth ~ordinal _ =
+      if ordinal = fail_at then failwith "injected window failure";
+      Int.incr batches;
+      if depth = 1 then 9.75 else 1.25 +. (9. *. Float.of_int depth)
+    in
+    (try
+       Autotune.Seam.with_value Autotune.on_batch_wall wall (fun () ->
+           Autotune.with_timing_call_raised_observer
+             (fun r -> raised := Some r)
+             (fun () ->
+               ignore
+                 (Deep_timing.time_routine ~tag_failures:true ~label:"gh2600" ~phase:"seeds"
+                    ~on_call:(fun c -> returned := Some c)
+                    ~stop:(fun () -> !batches >= stop_at)
+                    ?hopeless_against ~repeats:3 ~timing:Autotune.Queued ctx routine
+                   : Autotune.timing_result)))
+     with Autotune.Timing_stopped | Autotune.Timing_hopeless _ | Failure _ -> ());
+    (!returned, !raised)
+  in
+  let whole =
+    match observed () with
+    | Some c, None -> c
+    | _ -> failwith "the undisturbed call returns its record and raises nothing"
+  in
+  let calibration_batches =
+    whole.calibration_singles
+    + List.sum
+        (module Int)
+        whole.calibration_probes
+        ~f:(fun (pr : Autotune.calibration_probe) -> pr.runs)
+  in
+  let calibration_of = function
+    | None, Some (r : Autotune.timing_call_raised) -> `Raised r.raised_calibration
+    | _ -> `Returned
+  in
+  p "the undisturbed call calibrates with two probes and settles at depth 2"
+    (List.length whole.calibration_probes = 2 && whole.decision.depth = 2);
+  p_all "a call that raises in its timed window reports the calibration it had finished"
+    [
+      ("stopped before the window's first batch", observed ~stop_at:calibration_batches ());
+      ("stopped inside the window", observed ~stop_at:(calibration_batches + 2) ());
+      ("cut as hopeless", observed ~hopeless_against:0.5 ());
+      ("failed", observed ~fail_at:calibration_batches ());
+    ]
+    ~f:(fun (what, outcome) ->
+      let ok =
+        match calibration_of outcome with
+        | `Raised (Some c) ->
+            Poly.equal c.completed_decision whole.decision
+            && Poly.equal c.completed_probes whole.calibration_probes
+        | `Raised None | `Returned -> false
+      in
+      if not ok then Stdio.eprintf "  %s: not the finished calibration\n%!" what;
+      ok);
+  p_all "a call that raises before its calibration settled reports none"
+    [ 0; 1; whole.calibration_singles; calibration_batches - 1 ]
+    ~f:(fun stop_at ->
+      match calibration_of (observed ~stop_at ()) with
+      | `Raised None -> true
+      | `Raised (Some _) | `Returned -> false);
 
   (* Both timing-call and raised-call observers contain ordinary failures and preserve Sys.Break. *)
   let call_fail_contained =

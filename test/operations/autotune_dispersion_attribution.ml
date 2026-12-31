@@ -340,17 +340,17 @@ let () =
       p
         (name ^ ": a quiet host admits it at the floor")
         (Option.equal Float.equal (Autotune.admitted_timing_ms quiet.result) (Some floor_ms)
-        && Poly.equal quiet.c.decision.admission Autotune.Admitted
-        && Option.exists quiet.c.decision.host_load ~f:is_quiet);
+        && Poly.equal quiet.c.window_verdict.admission Autotune.Admitted
+        && Option.exists quiet.c.window_verdict.host_load ~f:is_quiet);
       p
         (name ^ ": a co-tenant refuses it as contention")
         (Poly.equal (Autotune.timing_admission cotenant.result) Autotune.Refused_contended
-        && Poly.equal cotenant.c.decision.admission Autotune.Refused_contended
-        && Option.exists cotenant.c.decision.host_load ~f:is_cotenant);
+        && Poly.equal cotenant.c.window_verdict.admission Autotune.Refused_contended
+        && Option.exists cotenant.c.window_verdict.host_load ~f:is_cotenant);
       p
         (name ^ ": the dispersion-only policy refuses it and reads no load")
         (Poly.equal (Autotune.timing_admission refuse.result) Autotune.Refused_contended
-        && Option.is_none refuse.c.decision.host_load
+        && Option.is_none refuse.c.window_verdict.host_load
         && not (List.mem refuse.events `Load ~equal:Poly.equal));
       (* The span covers exactly the window's samples: after the reading that opens it come the
          window's batches and nothing else -- reused calibration singles counted, unused calibration
@@ -409,7 +409,7 @@ let () =
     "a short dispersed window reads once more after its wait and charges the span's foreign load \
      to it"
     ((match List.rev short.events with `Load :: `Load :: `Batch :: _ -> true | _ -> false)
-    && Option.exists short.c.decision.host_load ~f:is_cotenant
+    && Option.exists short.c.window_verdict.host_load ~f:is_cotenant
     && Poly.equal (Autotune.timing_admission short.result) Autotune.Refused_contended)
 
 (* --- Per-window verdict stream (config autotune_log_host_load, gh-ocannl-1640). --- *)

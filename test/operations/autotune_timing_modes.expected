@@ -176,4 +176,7 @@ time_routine publishes timing_phase at call return after warmup and timed batche
 the unstaged probe carries the routine name when the caller supplied no label: true
 time_routine carries completed timing_phase on timing_call_raised when a tagged call raises: true
 a stopped probe retains the candidate and search stage without a failure tag: true
+the undisturbed call calibrates with two probes and settles at depth 2: true
+a call that raises in its timed window reports the calibration it had finished: true
+a call that raises before its calibration settled reports none: true
 timing-call and raised-call observers contain ordinary failures and let Sys.Break escape: true

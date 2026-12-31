@@ -91,7 +91,7 @@ let () =
               "  (not part of the golden) %s: depth %d, samples %d, median batch wall %.4f ms\n%!"
               !attempt depth c.window.samples c.window.median_wall_ms;
             settle_window ();
-            unfollowed := Some (!attempt, c.decision.admission))
+            unfollowed := Some (!attempt, c.window_verdict.admission))
         @@ fun () ->
         (Autotune.Seam.set Autotune.on_candidate_attempt @@ fun label -> attempt := label);
         ( Autotune.Seam.set Autotune.on_candidate_measured @@ fun ~label ~digest ms ->

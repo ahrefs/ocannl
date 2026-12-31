@@ -86,7 +86,7 @@ let () = Fissioned_chain.small_menu ()
 
 (* A list of records as a report counts them: per (settle, admission), in constructor order. *)
 let tally (calls : Autotune.timing_call list) =
-  List.map calls ~f:(fun c -> (c.decision.settle, c.decision.admission))
+  List.map calls ~f:(fun c -> (c.decision.settle, c.window_verdict.admission))
   |> List.sort_and_group ~compare:Poly.compare
   |> List.map ~f:(fun group ->
       let settle, admission = List.hd_exn group in

@@ -19,9 +19,9 @@ open Verdict.Claims
 (* The decisions arrive through the domain's trace observer, as [BENCH_TIMING_TRACE] receives them;
    the depth through the call's own [on_call], as a search's accounting does. *)
 let call ~fixed ~marginal =
-  let decisions = ref [] and depth = ref None in
+  let records = ref [] and depth = ref None in
   Autotune.with_timing_call_observer
-    (fun c -> decisions := c.Autotune.decision :: !decisions)
+    (fun c -> records := c :: !records)
     (fun () ->
       let reading =
         Autotune.calibrate_and_time_with_retry_observer ~hopeless_against:None ~prior_depth:None
@@ -32,7 +32,7 @@ let call ~fixed ~marginal =
           ~queue_depth_cap:(Autotune.queue_depth_cap_for_backend Ir.Backend_intf.hip_facts)
           ~batch:(fun d -> if d = 1 then 9.75 else fixed +. (marginal *. Float.of_int d))
       in
-      (reading, !depth, !decisions))
+      (reading, !depth, List.rev !records))
 
 let () =
   Test_utils.set_binary_stdout ();
@@ -40,11 +40,19 @@ let () =
     List.map
       [ ("retained", 1.25, 9.); ("refused", 0., 10.5) ]
       ~f:(fun (what, fixed, marginal) ->
-        let reading, depth, decisions = call ~fixed ~marginal in
+        let reading, depth, records = call ~fixed ~marginal in
         let lines =
-          List.mapi (List.rev decisions) ~f:(fun i d -> Bench_harness.decision_line ~call:(i + 1) d)
+          List.mapi records ~f:(fun i (c : Autotune.timing_call) ->
+              Bench_harness.decision_line ~call:(i + 1) c.decision c.window_verdict)
         in
         List.iter lines ~f:(fun line -> Stdio.printf "%s: %s\n" what line);
+        (* gh-ocannl-2600: the same calibration as the trace prints it for a call whose window
+           raised, which has no verdict to print. *)
+        List.iteri records ~f:(fun i (c : Autotune.timing_call) ->
+            List.iter
+              ~f:(Stdio.printf "%s, had its window raised: %s\n" what)
+              (Bench_harness.raised_calibration_lines ~raised:(i + 1)
+                 { completed_decision = c.decision; completed_probes = c.calibration_probes }));
         (what, reading, depth, lines))
   in
   let says sub line = String.is_substring line ~substring:sub in
