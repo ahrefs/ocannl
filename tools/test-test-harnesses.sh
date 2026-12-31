@@ -2107,6 +2107,52 @@ PY_MAWK_FB
 }
 harness_leg_run '36: macOS mawk pin' mawk_pin_leg
 
+# --system-awk (gh-ocannl-3274): on Darwin the members get the awk macOS ships, with no mawk
+# needed; where that awk is absent, and off Darwin, the run is refused with no member started.
+system_awk_leg() {
+  leg_fixture mawk_stage || return
+  local twin=$fixture/tools/test-harnesses-system-awk.sh stub=$TMP/system-awk-stub case_rc uname_dir want label
+  printf '#!/bin/sh\nprintf "SYSTEM_AWK:%%s\\n" "$*"\n' >"$stub"
+  python3 - "$mawk_no_fallback" "$twin" "$stub" <<'PY_SYSTEM_AWK' || { harness_abandon 'the system-awk twin was not made'; return; }
+from pathlib import Path
+import sys
+text = Path(sys.argv[1]).read_text()
+anchor = 'darwin_system_awk=/usr/bin/awk\n'
+assert text.count(anchor) == 1
+Path(sys.argv[2]).write_text(text.replace(anchor, f'darwin_system_awk="{sys.argv[3]}"\n'))
+PY_SYSTEM_AWK
+  cat >"$fixture/$mawk_member" <<'SYSTEM_AWK_PROBE'
+#!/usr/bin/env bash
+echo ran >>"$RECORD"
+printf 'nested=%s\n' "$(bash -c 'awk probe')"
+SYSTEM_AWK_PROBE
+  chmod +x "$twin" "$fixture/$mawk_member"
+  for scenario in absent pinned linux; do
+    uname_dir=$mawk_darwin_bin want=2
+    case $scenario in
+      absent) label='--system-awk: a Mac without that awk is refused before any member' ;;
+      pinned) label="--system-awk: a Mac's members get the system awk, no mawk needed" want=0; chmod +x "$stub" ;;
+      linux) label='--system-awk: a host that is no Mac is refused before any member' uname_dir=$mawk_linux_bin ;;
+    esac
+    : >"$RECORD"
+    case_rc=0
+    (cd "$TMP" && env PATH="$uname_dir:$mawk_clean_bin" "$twin" --system-awk --member "$mawk_member") \
+      >"$TMP/system-awk.out" 2>&1 || case_rc=$?
+    if [ "$case_rc" = "$want" ] &&
+       case $scenario in
+         absent) [ ! -s "$RECORD" ] && grep -qF -- "--system-awk: no executable $stub" "$TMP/system-awk.out" ;;
+         pinned) [ -s "$RECORD" ] && grep -qF "; awk $stub)" "$TMP/system-awk.out" &&
+                   grep -qxF 'nested=SYSTEM_AWK:probe' "$TMP/system-awk.out" ;;
+         linux) [ ! -s "$RECORD" ] && grep -qF 'this host is not macOS' "$TMP/system-awk.out" ;;
+       esac; then
+      report 0 "$label"
+    else
+      report 1 "$label" "exit $case_rc; out=$(cat "$TMP/system-awk.out")"
+    fi
+  done
+}
+harness_leg_run '36b: --system-awk' system_awk_leg
+
 # Planted #2244 control with real mawk: `in`-inside-assignment yields `[; x]`
 # under mawk (failing the pinned Darwin run) while macOS BWK `/usr/bin/awk`
 # yields `[x]` (passing unpinned).

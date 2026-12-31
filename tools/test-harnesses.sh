@@ -7,6 +7,7 @@
 #        tools/test-harnesses.sh [GROUP] --affected [--list] [--jobs N] [--timings] --since BASE
 #        tools/test-harnesses.sh [GROUP] --affected [--list] [--jobs N] [--timings] --files PATH...
 #        tools/test-harnesses.sh --member HARNESS [--member HARNESS]... [--list] [--jobs N] [--timings]
+#        tools/test-harnesses.sh --system-awk [any form above]
 # With no group, run all three. --shell needs no OCaml toolchain; --toolchain
 # runs the formatter controls and the scan-case type check (which links
 # ppxlib) and --promotion the controls of tools that read
@@ -23,6 +24,10 @@
 # (gh-ocannl-2414). Where `mawk` is missing on macOS, the run refuses (exit 2)
 # before taking a fleet slot or starting any member, naming `brew install mawk`,
 # and never falls back to BWK awk. Non-Darwin hosts are unaffected.
+# --system-awk pins `/usr/bin/awk` there instead and needs no mawk: a tool run by
+# hand on a Mac gets that awk, which refuses programs mawk accepts
+# (gh-ocannl-3274). The scheduled `harnesses-system-awk` CI job runs it. Off
+# macOS it is refused (exit 2), since no other host's awk stands for that one.
 # HARNESS opening lines name that interpreter (and the pinned `awk` on macOS).
 # A private PATH entry carries both to nested `bash`/`awk` calls and
 # `#!/usr/bin/env bash` or `#!/usr/bin/env awk` subjects; ${BASH} also names
@@ -187,7 +192,7 @@ exit_with() {
   exit "$1"
 }
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit_with 2
-group=all list=0 expected= ci_shell=0 ci_real_dune=0 affected=0 since= files=() explicit_members=() jobs=1 timings=0 timings_printed=0 serial_running_idx= serial_running_started=0
+group=all list=0 expected= ci_shell=0 ci_real_dune=0 affected=0 since= files=() explicit_members=() jobs=1 timings=0 system_awk=0 timings_printed=0 serial_running_idx= serial_running_started=0
 original_args=("$@")
 while [ $# -gt 0 ]; do
   arg=$1
@@ -197,6 +202,7 @@ while [ $# -gt 0 ]; do
       group=${arg#--} ;;
     --list) list=1 ;;
     --timings) timings=1 ;;
+    --system-awk) system_awk=1 ;;
     --ci-shell) ci_shell=1 ;;
     --ci-real-dune) ci_real_dune=1 ;;
     --affected) affected=1 ;;
@@ -227,6 +233,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ "$system_awk" = 1 ] && [ "$list" = 0 ] && [ "$(uname -s 2>/dev/null)" != Darwin ]; then
+  echo "test-harnesses.sh: --system-awk runs the harnesses under the awk macOS ships, and this host is not macOS" >&2
+  exit_with 2
+fi
 if [ "$ci_shell" = 1 ] && [ "$ci_real_dune" = 1 ]; then
   echo "test-harnesses.sh: choose one of --ci-shell and --ci-real-dune" >&2
   exit_with 2
@@ -608,11 +618,20 @@ fi
 # On macOS, pin `awk` to `mawk` (gh-ocannl-2414) so harnesses exercise Linux
 # mawk semantics instead of macOS's BWK `/usr/bin/awk`. Checked before taking a
 # fleet slot so a missing `mawk` refuses immediately without waiting on a slot.
+darwin_system_awk=/usr/bin/awk
 darwin_mawk_fallbacks=(/opt/homebrew/bin/mawk /usr/local/bin/mawk)
 member_awk=
 resolve_darwin_awk() {
   local cand dir
   [ "$(uname -s 2>/dev/null)" = Darwin ] || return 0
+  if [ "$system_awk" = 1 ]; then
+    if ! [ -x "$darwin_system_awk" ]; then
+      echo "test-harnesses.sh: --system-awk: no executable $darwin_system_awk" >&2
+      exit_with 2
+    fi
+    member_awk=$darwin_system_awk
+    return 0
+  fi
   cand=$(type -P mawk 2>/dev/null || :)
   if [ -n "$cand" ] && [ -f "$cand" ] && [ -x "$cand" ]; then
     case $cand in
