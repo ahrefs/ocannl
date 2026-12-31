@@ -258,7 +258,7 @@ if harness_leg 'probe controls'; then
   # dune does not print among their dependencies, then reaches neither.
   # shellcheck disable=SC2086
   reach_control 'an (:include) is what leaves its alias blind' \
-    'if ($canon =~ /(?:^|[\s(])(:include|dynamic-run)[\s)]/) {' 'if (0) {' \
+    'if ($canon =~ $unprinted) {' 'if (0) {' \
     --files p1/inc.txt -- $probe_blind -- @p2/runtest-p2blind
   # The rule needing the helper loses it; the (alias) stanza needing it has no
   # target of its own and stays listed for its directory.

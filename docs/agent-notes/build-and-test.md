@@ -3193,7 +3193,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   load error (a dune file that does not parse, verified; an `(include)` of a missing file), the
   error on the same stream: read both streams and check every line's form, or compare against a
   listing known good, as `tools/affected-tests.sh` does. `dune rules` prints an `(:include)`
-  dependency as the included file alone, never what the file adds (`dynamic-run` likewise). And
+  dependency as the included file alone, never what the file adds (`dynamic-run` likewise), and no
+  dependency at all for a `%{read:FILE}`, only the text it had (gh-ocannl-3239). And
   `dune rules @ALIAS` expands the alias's DEPENDENCIES, helper aliases included, never its
   actions: dune evaluates an alias action lazily and records no dependency for it, so what an
   alias rule reads shows in no `dune rules` query. `affected` therefore rewrites each such rule
@@ -5031,7 +5032,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   rewritten into a TWIN -- the same rule writing a file of its own, its aliases kept defined by an
   `(alias (name X) (deps TWIN))` -- and every test given a golden, so dune makes its output rule.
   `dune rules` on a twin is what the action reads, dune's own evaluation of `%{dep:}`, `diff`
-  inference, nested or templated `chdir`, `%{workspace_root}` paths, globs and needed aliases. The
+  inference, nested or templated `chdir`, `%{workspace_root}` paths, globs and needed aliases. A file
+  read with `%{read:FILE}` is the exception: dune prints no dependency for it, so the probe adds one
+  to the stanza, and stderr names each stanza where it cannot (gh-ocannl-3239). The
   reader follows generated inputs even with compiler-like suffixes and uses target names only
   for blind or unprobed actions and removed targets, preferring a matching `NAME.` to the longest `UNIT_` prefix
   (gh-ocannl-3109). A literal PPX diff also owns its separately compiled golden. The converter

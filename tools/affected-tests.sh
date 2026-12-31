@@ -509,6 +509,14 @@
 #     to the build's. Dune 3.25 prints no such alias, but the files a
 #     `.packages/HASH` staging area holds for the action: each is read as the
 #     shared install area's link it stages, followed the same way.
+#   - A file a stanza reads with `%{read:P}`, `%{read-lines:P}` or
+#     `%{read-strings:P}` (gh-ocannl-3239) is no dependency in `dune rules`
+#     output, so the probe adds a dependency on P to each `rule` or `alias`
+#     stanza that names it, and to each `test` or `tests` one that does in its
+#     `action` or `deps`: the reader is then found through the rule that makes
+#     P. In any other stanza or field (compile flags, an inline-test library),
+#     beside an `(:include)` or a `dynamic-run`, and without the probe, it is
+#     not followed, which stderr says whatever changed.
 #   - A changed `dune` file compared across revisions (git forms only; both
 #     sides have it; the worktree's copy is the right-hand side's -- or `HEAD`'s
 #     when `HEAD` is a conflict-free two-parent merge whose `HEAD^2` is the
@@ -4030,6 +4038,19 @@ sub literal_names {   # DIR FIELDS: the sorted paths those fields name
   dep_tokens($dir, $fl, \%n);
   return sort keys %n;
 }
+# Each P of a `%{read:P}`, `%{read-lines:P}` or `%{read-strings:P}` in FORM, as the inside of a
+# quoted string. Dune takes the text of P into the rule and records no dependency on P, so
+# `dune rules` never shows it (gh-ocannl-3239). P holds no variable and is relative to the
+# stanza's directory, under a `chdir` too.
+sub read_paths {
+  my ($x) = @_;
+  return map { read_paths($_) } @$x if ref $x;
+  my @p = $x =~ /(?<!\\)(?:\\\\)*%\{read(?:-lines|-strings)?:([^}]+)\}/g;
+  return $x =~ /^"/ ? @p : map { s/\\/\\\\/gr } @p;
+}
+# The fields whose reads the probe can tie to the stanza's rule or alias. A test's others
+# (flags, preprocessing) belong to its compilation, which other aliases can need too.
+my %read_fields = (rule => qr/./, alias => qr/./, map { $_ => qr/^(?:action|deps)$/ } "test", "tests");
 my $unvouched = 0;   # notes saying a form is not described, so far
 sub note { $unvouched++ if $_[0] =~ /^(?:blind|blindtree|undescribed)$/; print $man join("\t", @_), "\n" }
 # Heads of stanzas that attach no action to an alias. One with an `(alias ...)`
@@ -4039,6 +4060,7 @@ sub note { $unvouched++ if $_[0] =~ /^(?:blind|blindtree|undescribed)$/; print $
 my %plain = map { $_ => 1 } "executable", "executables", "library", "test", "tests", "copy_files", "copy_files#",
   "ocamllex", "ocamlyacc", "menhir", "install", "env", "dirs", "data_only_dirs", "vendored_dirs", "include_subdirs",
   "documentation", "generate_sites_module", "foreign_library";
+my $unprinted = qr/(?:^|[\s(])(:include|dynamic-run)[\s)]/;
 my %written;
 sub convert {   # DIR FILE FORMS TOP [OCC] -> the rewritten forms
   my ($dir, $file, $forms, $top, $occ) = @_;
@@ -4080,6 +4102,26 @@ sub convert {   # DIR FILE FORMS TOP [OCC] -> the rewritten forms
       }
       push @out, $f; next;
     }
+    my @written_fields = @fl;
+    {
+      my $in = $canon =~ $unprinted ? undef : $read_fields{$h};
+      my (@tied, @loose);
+      for my $x (@fl) { push @{$in && is_field($x) && $x->[0] =~ $in ? \@tied : \@loose}, read_paths($x) }
+      note("unread", $dir, "a ($h) of $file reads " . join(", ", @loose)) if @loose;
+      if (@tied) {
+        # The short form, `(rule ACTION)`, has no fields.
+        @fl = (["action", $fl[0]]) if $h eq "rule" && @fl == 1 && !named($fl[0], "action");
+        # In the action where there is one: a path added to `(deps)` would change its `%{deps}`.
+        if (grep { named($_, "action") } @fl) {
+          my @echo = map { ["echo", "\"%{dep:$_}\""] } @tied;
+          @fl = map { named($_, "action") ? ["action", ["progn", @echo, @$_[1 .. $#$_]]] : $_ } @fl;
+        } else {
+          my ($deps) = grep { named($_, "deps") } @fl;
+          @fl = ((grep { !named($_, "deps") } @fl), [@{$deps // ["deps"]}, map { "\"$_\"" } @tied]);
+        }
+        $f = [$h, @fl];
+      }
+    }
     my @af = grep { named($_, "alias") || named($_, "aliases") } @fl;
     my @al = map { @$_[1 .. $#$_] } @af;
     if (grep { !name_lit($_) } @al) { note("blind", $dir, "$file has a $h whose alias name is not literal"); push @out, $f; next }
@@ -4087,7 +4129,7 @@ sub convert {   # DIR FILE FORMS TOP [OCC] -> the rewritten forms
     # read from FILE, or what a `dynamic-run` reports -- `dune rules` does not
     # print: a form with one is not vouched for, as an alias action or as the
     # rules of its directory.
-    if ($canon =~ /(?:^|[\s(])(:include|dynamic-run)[\s)]/) {
+    if ($canon =~ $unprinted) {
       my $what = $1;
       if ($h eq "rule" && @al) { note("undescribed", $dir, $_, "a rule of $file with a $what, whose dependencies dune rules does not print") for @al }
       else { note("blind", $dir, "$file has a ($h) with a $what, whose dependencies dune rules does not print") }
@@ -4111,7 +4153,7 @@ sub convert {   # DIR FILE FORMS TOP [OCC] -> the rewritten forms
                           grep { !named($_, "alias") && !named($_, "aliases") } @fl];
       push @out, ["alias", ["name", $_], ["deps", $twin]] for @al;
       note("twin", $dir, $twin, @al);
-      my @lit = literal_names($dir, \@fl);
+      my @lit = literal_names($dir, \@written_fields);
       note("names", $dir, $twin, @lit) if @lit;
       next;
     }
@@ -4318,7 +4360,7 @@ probe_ok=0
 old_ok=0
 for x in manifest forms manifest-old forms-old old-targets old-aliases scoped scoped-sides; do : >"$tmp/$x"; done
 if [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" = 0 ]; then
-  echo "affected: OCANNL_TOOL_AFFECTED_PROBE=0: no probe, so every alias action dune does not dump stays blind" >&2
+  echo "affected: OCANNL_TOOL_AFFECTED_PROBE=0: no probe, so every alias action dune does not dump stays blind, and no file a rule reads with %{read:} is followed" >&2
 elif make_tree "$tmp/probe"; then
   # The old probe: this one with every changed path as the comparison revision had it.
   if [ ${#scoped[@]} -gt 0 ]; then
@@ -4353,7 +4395,7 @@ elif make_tree "$tmp/probe"; then
   fi
 fi
 if [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" != 0 ] && [ "$probe_ok" = 0 ]; then
-  echo "affected: the probe failed, so every alias action dune does not dump stays blind: $(tail -5 "$tmp/err" 2>/dev/null)" >&2
+  echo "affected: the probe failed, so every alias action dune does not dump stays blind, and no file a rule reads with %{read:} is followed: $(tail -5 "$tmp/err" 2>/dev/null)" >&2
   if [ -s "$tmp/scoped" ]; then
     while IFS= read -r f; do printf '%s\t%s\n' "$f" "the probe failed" >>"$tmp/unscoped"; done <"$tmp/scoped"
   fi
@@ -4568,6 +4610,7 @@ for (split /\n/, slurp("$tmp/manifest")) {
   elsif ($k eq "undescribed") { $undescribed{$d}{$r[0]} //= $r[1] }
   elsif ($k eq "blind") { $blind{$d} //= $r[0] }
   elsif ($k eq "blindtree") { $blindtree{$d} //= $r[0] }
+  elsif ($k eq "unread") { print STDERR "affected: not followed: $r[0] with a %{read:} this reader does not follow, so an alias that needs it may be missing for a change to what makes that file\n" }
   elsif ($k eq "test") { $tested{$d}{"runtest-$r[0]"} = 1 }
   elsif ($k eq "names") { my $t = shift @r; $names_of{in_dir($d, $t)}{$_} = 1 for @r }
   elsif ($k eq "alias-witness") {
@@ -5182,7 +5225,7 @@ return 1;
 sub probe_query {
   local $rules_soft = $probe_ok;
   return if query_rules(@_);
-  print STDERR "affected: dune could not print a rule in the probe (an input its copy lacks?); reading again without it\n";
+  print STDERR "affected: dune could not print a rule in the probe (an input its copy lacks?); reading again without it, so no file a rule reads with %{read:} is followed\n";
   exit 4;
 }
 probe_query(@own_targets);
