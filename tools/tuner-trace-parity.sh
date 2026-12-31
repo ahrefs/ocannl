@@ -152,7 +152,7 @@
 # HEAD defaults to REPO's HEAD commit; a checkout with uncommitted changes to tracked files is
 # refused unless HEAD is given explicitly. REPO defaults to the repository holding this script. The
 # tests hold no GPU, so on a fleet box run under `fleet-worker.sh execution slot --cpu --`. `-j N`
-# is passed to dune and bounds parallel test execution per side. INT/TERM is forwarded to the
+# is passed to dune and bounds parallel test execution per side. INT/TERM/HUP is forwarded to the
 # active test pool so child processes are terminated and reaped before worktree cleanup.
 #
 # Output: stdout is `diff -ru base head` over the compared files without mtime headers. stderr
@@ -298,7 +298,7 @@ stop_active() {
     active_pid=
   fi
 }
-trap 'stop_active; scratch_worktree_close' EXIT
+trap 'scratch_worktree_close stop_active' EXIT
 
 # Sole owner of the expected-noise set: both filtering/reporting here and
 # `test/operations/tuner_silenced_stream_scan.ml` read this function.
@@ -1008,7 +1008,7 @@ PERL
 # run_tests_pool ROLE BIN_DIR CONFIG_FILE TESTS_FILE META_FILE PARALLELISM
 # Runs each test executable in its own fresh working directory containing a copy of ocannl_config,
 # applying per-test Dune fixture ENV/ARG settings and bounding concurrency to PARALLELISM.
-# Runs in a background child awaited by bash so INT/TERM traps fire immediately and forward
+# Runs in a background child awaited by bash so INT/TERM/HUP traps fire immediately and forward
 # cancellation to the pool, which terminates and reaps every running test child before exiting.
 run_tests_pool() {
   local role=$1 bin_dir=$2 cfg_file=$3 tfile=$4 mfile=$5 par=$6 rc=0
@@ -1102,6 +1102,9 @@ my $terminate_children = sub {
 };
 $SIG{INT}  = $terminate_children;
 $SIG{TERM} = $terminate_children;
+# A hangup of the whole process group reaches this pool but not the tests, each in a group of its
+# own: outlive it, for the TERM the shell's own HUP trap sends.
+$SIG{HUP} = "IGNORE";
 
 my $reap_one = sub {
   my $pid = waitpid(-1, 0);
@@ -1150,6 +1153,7 @@ while (!$stopping && (@queue || %running)) {
       POSIX::setpgid(0, 0);
       $SIG{INT} = "DEFAULT";
       $SIG{TERM} = "DEFAULT";
+      $SIG{HUP} = "DEFAULT";
       POSIX::sigprocmask(POSIX::SIG_SETMASK(), $old_mask) or POSIX::_exit(126);
       for my $ev (@envs) { $ENV{ $ev->[0] } = $ev->[1]; }
       chdir($wdir) or do { print STDERR "chdir $wdir: $!\n"; POSIX::_exit(126); };

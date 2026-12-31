@@ -7,16 +7,17 @@
 #                                       traps that remove both
 #   scratch_worktree_checkout ROLE SHA  check SHA out at $wt: a new worktree, or the one there moved
 #   scratch_worktree_remove             remove the worktree, so the next checkout starts a new one
-#   scratch_worktree_close              the EXIT trap; a caller with more to undo arms its own after
-#                                       the open, ending in this one
+#   scratch_worktree_close [COMMAND]    the EXIT trap; a caller with more to undo arms it again after
+#                                       the open, with the command to run first
 #
-# The directory is a fresh `mktemp -d` under TMPDIR when that is set, else under /var/tmp, else (no
+# The directory is a fresh `mktemp -d` under TMPDIR when that is set (a relative one is the caller's
+# current directory's), else under /var/tmp, else (no
 # such writable directory) under /tmp. The room there is not checked, so a TMPDIR in memory is the
 # caller's to size; each tool's header says what it was measured to need.
 #
-# Boundary: directory and worktree are removed on exit and after INT, TERM or HUP, from the open on.
-# After a SIGKILL, or a second signal while they are being removed, they stay, and under /var/tmp
-# they outlive a reboot. Nothing but what this run made is ever removed.
+# Boundary: directory and worktree are removed on exit and after INT, TERM or HUP, sent to the tool
+# or to its process group, from the open on. A signal during that removal is ignored. After a SIGKILL
+# they stay, and under /var/tmp they outlive a reboot. Nothing but what this run made is removed.
 
 scratch_worktree_open() {
   local parent
@@ -27,19 +28,21 @@ scratch_worktree_open() {
     die "cannot find $repo's git directory"
   # /tmp is a tmpfs on a systemd box, shared with every other program there; /var/tmp is on disk.
   if [ -n "${TMPDIR:-}" ]; then
-    parent=$TMPDIR
+    # Absolute, since git is run from $repo and a caller may change directory.
+    parent=$(CDPATH= cd -- "$TMPDIR" && pwd) || die "TMPDIR is not a directory: $TMPDIR"
   elif [ -d /var/tmp ] && [ -w /var/tmp ]; then
     parent=/var/tmp
   else
     parent=/tmp
   fi
   # Armed before there is anything to remove. A trapped signal waits for the command in the
-  # foreground, so $tmp is assigned by the time one that arrives during mktemp is acted on.
+  # foreground, so $tmp is assigned by the time one that arrives during mktemp is acted on; and
+  # mktemp ignores one sent to the group, which could end it between making and naming the directory.
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap scratch_worktree_close EXIT
-  tmp=$(mktemp -d "$parent/$me.XXXXXX") || die "cannot create a temporary directory in $parent"
+  tmp=$(trap '' HUP INT TERM; mktemp -d "$parent/$me.XXXXXX") || die "cannot create a temporary directory in $parent"
   wt=$tmp/tree
 }
 
@@ -59,17 +62,21 @@ scratch_worktree_checkout() { # ROLE SHA
 
 scratch_worktree_remove() {
   [ "$scratch_worktree_added" = 1 ] || return 0
-  scratch_worktree_added=0
+  # The mark goes last: a signal that ends git part way leaves the rest to the EXIT trap.
   # Only this invocation's registration goes: never a repository-wide `worktree prune`, which
   # could unregister another worktree whose path is unavailable for the moment.
-  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 && return 0
-  rm -rf "${wt:?}"
-  case $scratch_worktree_admin in
-    "$scratch_worktree_common"/worktrees/?*) rm -rf "${scratch_worktree_admin:?}" ;;
-  esac
+  if ! git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1; then
+    rm -rf "${wt:?}"
+    case $scratch_worktree_admin in
+      "$scratch_worktree_common"/worktrees/?*) rm -rf "${scratch_worktree_admin:?}" ;;
+    esac
+  fi
+  scratch_worktree_added=0
 }
 
-scratch_worktree_close() {
+scratch_worktree_close() { # [COMMAND]
+  trap '' HUP INT TERM
+  [ $# = 0 ] || "$1"
   scratch_worktree_remove
   [ -z "$tmp" ] || rm -rf "${tmp:?}"
 }

@@ -5,19 +5,22 @@
 # $out, $err, expect_rc and untouched, and has made $TMP/subject-tmp, empty. It creates its stand-ins
 # and records at fixed paths under $TMP, the harness's own scratch, and writes nowhere else.
 #
-# No run here builds anything: each is ended by a SIGTERM to the subject's own pid, sent by a
-# stand-in for the program that makes something to remove, as that program returns. TERM alone: a
-# caller may have started the harness with INT or HUP ignored, which no child can undo.
+# Each run is ended by a SIGTERM that a stand-in for a program the subject starts sends as that
+# program makes, or removes, something: to the subject's own pid as the program returns, or, in the
+# steps named group-*, to the process group before the program is done. Only group-remove builds first.
+# TERM alone: a caller may have started the harness with INT or HUP ignored, which no child can undo.
 
 scratch_worktree_run() { # STEP TMPDIR ARG...: end the subject at STEP; an empty TMPDIR is unset
-  local step=$1 dir=$2
+  local step=$1 dir=$2 lead=()
   shift 2
   rm -f "$TMP/scratch-made"
+  # A group of the subject's own, so that the signal does not reach this harness.
+  case $step in group-*) lead=(perl -e 'setpgrp(0, 0) or die; exec @ARGV; die') ;; esac
   rc=0
   (
     if [ -n "$dir" ]; then export TMPDIR="$dir"; else unset TMPDIR; fi
     PATH="$TMP/scratch-stub/$step:$TMP/scratch-stub/all:$PATH" \
-      exec "$TMP/scratch-stub/subject" -C "$R" "$@"
+      harness_dune_colour ${lead[@]+"${lead[@]}"} "$TMP/scratch-stub/subject" -C "$R" "$@"
   ) >"$out" 2>"$err" || rc=$?
 }
 
@@ -35,7 +38,8 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
   local stub="$TMP/scratch-stub" bystander="$R/.git/worktrees/bystander" step term git mktemp
   git=$(command -v git) mktemp=$(command -v mktemp)
   term="kill -TERM \"\$(cat \"$TMP/scratch-pid\")\""
-  mkdir -p "$stub/all" "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit" "$stub/noadmin"
+  mkdir -p "$stub/all" "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit" "$stub/noadmin" \
+    "$stub/group-mktemp" "$stub/group-remove"
   printf '#!/bin/sh\necho $$ >"%s"\nexec "%s" "$@"\n' "$TMP/scratch-pid" "$subject" >"$stub/subject"
   printf '#!/bin/sh\n"%s" "$@" | tee "%s"\n' "$mktemp" "$TMP/scratch-made" >"$stub/all/mktemp"
   printf '#!/bin/sh\n"%s" "$@"\n%s\n' "$stub/all/mktemp" "$term" >"$stub/mktemp/mktemp"
@@ -45,6 +49,10 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
   printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
     "$git" >"$stub/noadmin/git"
   cp "$stub/dune/dune" "$stub/noadmin/dune"
+  printf '#!/bin/sh\nmade=$("%s" "$@") || exit\nkill -TERM 0\necho "$made"\n' "$stub/all/mktemp" >"$stub/group-mktemp/mktemp"
+  # Ended with the tree no longer one git recognizes, as part way through its own removal.
+  printf '#!/bin/sh\ncase " $* " in *" worktree remove "*) for tree; do :; done; rm -f "$tree/.git"; kill -TERM 0 ;; esac\nexec "%s" "$@"\n' \
+    "$git" >"$stub/group-remove/git"
   chmod +x "$stub/subject" "$stub"/*/*
   if [ -d /var/tmp ] && [ -w /var/tmp ]; then
     scratch_worktree_run dune '' "$@"
@@ -54,12 +62,18 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
   else
     skip "the /var/tmp default: this host has no writable /var/tmp"
   fi
-  for step in mktemp worktree dune; do
+  for step in mktemp worktree dune group-mktemp group-remove; do
     scratch_worktree_run "$step" "$TMP/subject-tmp" "$@"
     expect_rc "a SIGTERM during $step" 143
     scratch_worktree_is_under "the scratch directory is under TMPDIR, and removed after a SIGTERM during $step" "$TMP/subject-tmp"
     untouched
   done
+  # A relative TMPDIR is the caller's directory's, also where git and dune run in another one: this
+  # run is ended only once a build has passed.
+  rc=$(cd "$TMP" && scratch_worktree_run group-remove subject-tmp "$@" && echo "$rc")
+  expect_rc "a SIGTERM after a build under a relative TMPDIR" 143
+  scratch_worktree_is_under "a relative TMPDIR is the caller's directory's" "$TMP/subject-tmp"
+  untouched
   # A `git rev-parse` that fails to name a git directory, which Bash 3.2 can take for the current
   # one (gh-ocannl-3255).
   scratch_worktree_run nogit "$TMP/subject-tmp" "$@"

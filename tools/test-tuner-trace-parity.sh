@@ -904,11 +904,15 @@ leg6() {
 }
 harness_leg_run '6: dirty checkout, usage errors, --out destination kinds, and relative --out' leg6
 
-leg7() {
-  fixture || return
+# LABEL WANT GROUP SIGNAL: SIGNAL ends a run while its test sleeps, sent to the subject or (GROUP 1)
+# to its process group. The subject starts with HUP at its default, whatever this harness inherited.
+cancel_sleeper() {
+  local label=$1 want=$2 group=$3 sig=$4 spid waited=0 child_pid= gchild_pid= target
   rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
-  TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" sleeper sleeper >"$out" 2>"$err" &
-  local spid=$! waited=0 child_pid= gchild_pid=
+  TMPDIR="$TMP/subject-tmp" perl -e '$SIG{HUP} = "DEFAULT"; setpgrp(0, 0) if shift; exec @ARGV; die' \
+    "$group" "$subject" -C "$R" sleeper sleeper >"$out" 2>"$err" &
+  spid=$! target=$!
+  [ "$group" = 0 ] || target=-$spid
   while [ "$waited" -lt 150 ]; do
     if [ -s "$TUNER_PARITY_SLEEPER_PID" ] && [ -s "$TUNER_PARITY_GRANDCHILD_PID" ]; then
       child_pid=$(cat "$TUNER_PARITY_SLEEPER_PID")
@@ -919,30 +923,37 @@ leg7() {
     waited=$((waited + 1))
   done
   if [ -n "$child_pid" ] && [ -n "$gchild_pid" ]; then
-    report 0 "sleeper child ($child_pid) and grandchild ($gchild_pid) started"
-    kill -TERM "$spid" 2>/dev/null || :
+    report 0 "$label: sleeper child ($child_pid) and grandchild ($gchild_pid) started"
+    kill -"$sig" -- "$target" 2>/dev/null || :
     rc=0
     wait "$spid" || rc=$?
-    if [ "$rc" = 143 ]; then report 0 "TERM cancels parity run promptly (exit 143)"
-    else report 1 "TERM cancels parity run promptly (exit 143)" "exited $rc"; fi
+    if [ "$rc" = "$want" ]; then report 0 "$label cancels parity run promptly (exit $want)"
+    else report 1 "$label cancels parity run promptly (exit $want)" "exited $rc"; fi
     if pid_alive "$child_pid"; then
       kill -KILL "$child_pid" 2>/dev/null || :
-      report 1 "TERM terminated and reaped the sleeping test child" "child $child_pid still alive"
+      report 1 "$label terminated and reaped the sleeping test child" "child $child_pid still alive"
     else
-      report 0 "TERM terminated and reaped the sleeping test child"
+      report 0 "$label terminated and reaped the sleeping test child"
     fi
     if pid_alive "$gchild_pid"; then
       kill -KILL "$gchild_pid" 2>/dev/null || :
-      report 1 "TERM terminated the sleeping grandchild process" "grandchild $gchild_pid still alive"
+      report 1 "$label terminated the sleeping grandchild process" "grandchild $gchild_pid still alive"
     else
-      report 0 "TERM terminated the sleeping grandchild process"
+      report 0 "$label terminated the sleeping grandchild process"
     fi
   else
     kill -TERM "$spid" 2>/dev/null || :
     wait "$spid" 2>/dev/null || :
-    report 1 "sleeper child and grandchild started" "pid files never appeared"
+    report 1 "$label: sleeper child and grandchild started" "pid files never appeared"
   fi
   untouched
+}
+
+leg7() {
+  fixture || return
+  local spid waited child_pid gchild_pid
+  cancel_sleeper TERM 143 0 TERM
+  cancel_sleeper "a HUP of the process group" 129 1 HUP
 
   # Stopped-leader cancellation control: SIGSTOP the test leader before sending TERM to the
   # parity script. Bounded nonblocking reaping must escalate to KILL instead of hanging.
