@@ -23,8 +23,8 @@
 # The builds go to a directory under the scratch directory, whatever DUNE_BUILD_DIR the caller has:
 # a dune busy in the checkout's _build holds that directory's lock, and is no reason for this
 # harness to end (gh-ocannl-3210). --build-dir names another one, a relative DIR from the
-# checkout's root: CI's #project step passes the _build its @check has just filled, where no other
-# dune runs, and is spared a cold build.
+# checkout's root. CI's steps do not pass it: they run on historical checkouts too, whose harness
+# has no such option.
 #
 # Another dune holding the lock of the directory used refuses every build the subject asks for,
 # which is no verdict on any of the above: the subject exits 75 (LOCK HELD) and this harness
@@ -483,15 +483,19 @@ leg13() {
         "exited $rc; $(grep -c '^FAIL' "$inner") FAIL, $(grep -c '^PASS' "$inner") PASS: $(head -n 6 "$inner" | tr '\n' '|')"
     fi
   done
-  # Inherited rather than asked for, the held directory is not the one this harness builds in.
+  # Inherited rather than asked for, the held directory is not the one this harness builds in; nor
+  # is the checkout's _build, which no leg may hold: the engine is found under the run's scratch.
+  local own=$TMP/hold/own engine=
+  mkdir -p "$own"
   rc=0
-  DUNE_BUILD_DIR=$TMP/hold/build "${BASH:-bash}" "$script_dir/test-typecheck-scan-cases.sh" --only '^5:' \
-    >"$inner" 2>&1 || rc=$?
-  if [ "$rc" = 0 ] && grep -q '^PASS' "$inner"; then
+  TMPDIR=$own DUNE_BUILD_DIR=$TMP/hold/build "${BASH:-bash}" "$script_dir/test-typecheck-scan-cases.sh" \
+    --keep --only '^5:' >"$inner" 2>&1 || rc=$?
+  for engine in "$own"/*/engine-build-dir/default/tools/scan_case_snippets.exe; do break; done
+  if [ "$rc" = 0 ] && grep -q '^PASS' "$inner" && [ -x "$engine" ]; then
     report 0 "this harness builds in a directory of its own, not in a held one it inherits"
   else
     report 1 "this harness builds in a directory of its own, not in a held one it inherits" \
-      "exited $rc: $(head -n 6 "$inner" | tr '\n' '|')"
+      "exited $rc; engine looked for at $engine: $(head -n 6 "$inner" | tr '\n' '|')"
   fi
   hold_release
 
