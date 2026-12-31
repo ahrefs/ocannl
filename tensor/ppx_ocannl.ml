@@ -41,7 +41,6 @@ module For_testing = struct
   let ocaml_operators = Ppx_shared.ocaml_operators
   let dsl_function_names = Ppx_shared.dsl_function_names
   let is_operator = Ppx_shared.is_operator
-  let is_operator_in_ocaml = Ppx_shared.is_operator_in_ocaml
 
   let late_entries_after_reopening ~name ~times =
     let loc = Location.none in

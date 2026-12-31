@@ -605,35 +605,20 @@ let%op rebound_exponent x p =
   let ( **. ) b e = b - e in
   x **. p
 
-(* In an arm too, an operator that the PPX does not know is not called without a word. One that the
-   definition binds is, and so is a function of the user's. *)
-let unknown_operator_arm k a b = [%op { w = (match k with 0 -> [%oc a <+> b] | _ -> add a b) }]
-
-let%op own_operator_arm ~k ( <+> ) a b () x =
-  { w = (match k with 0 -> [%oc a <+> b] | 1 -> [%oc my_init a] | _ -> add a b) } * x
-
-(* What is an operator is OCaml's to say. A word can be one, and an underscore is a letter. *)
-let word_operator_arms k a b =
+(* In an arm an operator of the user's needs no escape, like a function of theirs. *)
+let user_operator_arms k a b =
   [%op
     {
       w =
         (match k with
-        | 0 -> [%oc a mod b]
-        | 1 -> [%oc a land b]
-        | 2 -> [%oc a lor b]
-        | 3 -> [%oc a lxor b]
-        | 4 -> [%oc a lsl b]
-        | 5 -> [%oc a lsr b]
-        | 6 -> [%oc a asr b]
-        | 7 -> [%oc a or b]
-        | _ -> a mod b);
+        | 0 -> [%oc a <+> b]
+        | 1 -> [%oc a mod b]
+        | 2 -> [%oc a |> ( mod ) b]
+        | _ -> add a b);
     }]
 
-let%op own_word_operator_arm ~k ( mod ) a b () x =
-  { w = (match k with 0 -> [%oc a mod b] | _ -> add a b) } * x
-
-let underscore_function_arms k a =
-  [%op { w = (match k with 0 -> [%oc __ a] | 1 -> [%oc _init a] | _ -> neg a) }]
+let%op own_operator_arm ~k ( <+> ) a b () x =
+  { w = (match k with 0 -> [%oc a <+> b] | 1 -> [%oc my_init a] | _ -> add a b) } * x
 
 (* An operator in an argument is no result: it is OCaml's, as anywhere in an escape. *)
 let operator_argument_arms k n =
@@ -644,46 +629,4 @@ let operator_argument_arms k n =
         | 0 -> my_init [%oc n mod 2]
         | 1 -> [%oc my_init (n mod 2)]
         | _ -> uniform_at [%oc n mod 2] ());
-    }]
-
-(* The result is followed through every form, so an enclosing operator is not called without a word
-   in any. One that the initializer binds is, and so is one in an operand. *)
-let wrapped_operator_arms k a b =
-  [%op
-    {
-      w =
-        (match k with
-        | 0 ->
-            [%oc
-              let* x = a in
-              x mod b]
-        | 1 ->
-            [%oc
-              let exception E in
-              try a mod b with E -> NTDSL.add a b]
-        | 2 ->
-            [%oc
-              let module M = NTDSL.O in
-              a mod M.relu b]
-        | _ -> NTDSL.add a b);
-    }]
-
-let own_wrapped_operator_arms k a b =
-  [%op
-    {
-      w =
-        (match k with
-        | 0 ->
-            [%oc
-              let* ( mod ) = NTDSL.sub in
-              a mod b]
-        | 1 ->
-            [%oc
-              let ( mod ) = NTDSL.sub in
-              let exception E in
-              try a mod b with E -> NTDSL.add a b]
-        | _ ->
-            [%oc
-              let module M = NTDSL.O in
-              my_init (a mod M.relu b)]);
     }]

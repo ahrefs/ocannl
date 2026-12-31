@@ -577,15 +577,6 @@ let rec pat2expr pat =
 let non_alphanum_regexp = Str.regexp "^[^a-zA-Z0-9]+$"
 let is_operator ident = Str.string_match non_alphanum_regexp ident 0
 
-(* Whether OCaml reads the value name [ident] as an operator, which its printer then parenthesizes:
-   [mod] and [let*] are ones, unlike for [is_operator], and [__] is none. [is_operator] also decides
-   which calls get a label, and [n mod 2] must get none. Pinned against OCaml's lexer and parser by
-   [test/operations/ppx_dsl_operators.ml]. *)
-let is_operator_in_ocaml ident =
-  let loc = Location.none in
-  Ast_builder.Default.pexp_ident ~loc { txt = Lident ident; loc }
-  |> Pprintast.string_of_expression |> String.is_prefix ~prefix:"("
-
 let is_assignment ident =
   String.length ident > 1
   && Char.equal ident.[0] '='
@@ -1678,8 +1669,8 @@ let map_results e ~f =
    bound outside the [open] stays marked under it, so that OCaml picks between the two. Only under
    the [O] of a DSL are the names known, by [bound_by_dsl_o]: they are the DSL's again.
 
-   The result is followed by [map_results], and through the function of an application, of a [|>]
-   and of a [@@].
+   The result is followed by [map_results], and through the function of an application and of a
+   [|>].
 
    A [|>] whose function returns only names of its own gets the attribute itself: in [%extend_dsls]
    the qualifier then leaves it to [translate], which reads it like one without the attribute
@@ -1726,12 +1717,6 @@ let mark_own_names ?(refuse_shadowed = fun ~applied:_ ~loc:_ _ -> None) expr =
         let pipe = if !foreign then pipe else with_own_name_attr pipe in
         foreign := !foreign || foreign_before;
         { e with pexp_desc = Pexp_apply (pipe, [ arg; (label, fn) ]) }
-    | Pexp_apply
-        (({ pexp_desc = Pexp_ident { txt = Lident "@@"; _ }; _ } as apply), [ (label, fn); arg ])
-      when not (Set.mem own "@@") ->
-        let fn = mark_applied fn in
-        foreign := true;
-        { e with pexp_desc = Pexp_apply (apply, [ (label, fn); arg ]) }
     | Pexp_apply (fn, args) when (not escaped) && Option.is_some (replaced_operator e) ->
         let own_operator = Option.exists (replaced_operator e) ~f:(Set.mem own) in
         if not own_operator then foreign := true;
@@ -1818,20 +1803,12 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply (fn, args) -> decompose_app fn (args @ acc)
     | _ -> (expr, acc)
   in
-  (* Whether the DSL's [O] has the name of this head, bare or generated, or can have it by an
-     extension as an operator that is not OCaml's, and nothing around the initializer binds it. *)
+  (* Whether the DSL's [O] has the name of this head, bare or generated, and nothing around the
+     initializer binds it. *)
   let is_dsl_head ~shadows_dsl fn =
     match fn.pexp_desc with
-    | Pexp_ident { txt = Lident name; _ } ->
-        (is_operator_in_ocaml name || Hashtbl.mem operators name || is_primitive name
-       || Hash_set.mem dsl_functions name)
-        && not (is_ocaml_operator name || shadows_dsl name)
+    | Pexp_ident { txt = Lident name; _ } -> bound_by_dsl_o name && not (shadows_dsl name)
     | _ -> Option.is_some (generated_dsl_function fn)
-  in
-  (* An operator that no DSL has, and that is not OCaml's nor bound around the initializer. *)
-  let is_unknown_operator ~shadows_dsl name =
-    is_operator_in_ocaml name
-    && not (bound_by_dsl_o name || is_ocaml_operator name || shadows_dsl name)
   in
   (* An application with nothing to qualify is left whole, as the translation reads a [()] and a
      [|>] of one application at a time. *)
@@ -1843,11 +1820,10 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         || ((not before_translation)
            && match txt with Lident name -> is_ocaml_operator name | _ -> false)
         ||
-        match (position, txt) with
-        | `Arm, _ -> not (is_dsl_head ~shadows_dsl fn)
-        | `Operators, Lident name -> not (is_unknown_operator ~shadows_dsl name)
-        | (`Operators | `As_written), _ -> true
-        | (`Result | `Function | `Opened), _ -> false)
+        match position with
+        | `Arm -> not (is_dsl_head ~shadows_dsl fn)
+        | `As_written -> true
+        | `Result | `Function | `Opened -> false)
     | _ -> true
   in
   let drop_absent_label =
@@ -1885,29 +1861,26 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
   in
   (* Where [expr] stands says what is qualified there (gh-ocannl-3218). At [`Result], and in the
      body of a function at [`Function], it is the head of an application, whatever its name. At an
-     [`Arm] it is a name of the DSL or an unknown operator: the user's own functions are called
-     there without an escape, as under a constraint and in the forms that were once not entered. At
-     [`Operators] it is an unknown operator only, as a function in an arm may return a tensor, and
-     the body of a binding operator too. [`Opened] is as [`Result], but what is not directly in a
-     [`Block] below stays as written: under an [open], as the module can bring in any name, and in
-     [%extend_dsls]. [`As_written] is nothing.
+     [`Arm] it is a name of the DSL: the user's own functions and operators are called there without
+     an escape, as under a constraint and in the forms that were once not entered. [`Opened] is as
+     [`Result], but what is not directly in a [`Block] below stays as written: under an [open], as
+     the module can bring in any name, and in [%extend_dsls]. [`As_written] is nothing: a function
+     in an arm may return a tensor, and so may the body of a binding operator.
 
-     So an unknown operator is an unbound name of the DSL wherever no [open] can have brought it in,
-     and never a call of a function around the definition. [shadows_dsl] is the parameter of that
-     name, less what an [open] of a DSL's [O] gives back to the DSL. *)
+     A name of the DSL that is left bare returns a tensor, so where it is the result it is a type
+     error. [shadows_dsl] is the parameter of that name, less what an [open] of a DSL's [O] gives
+     back to the DSL. *)
   let enter position via =
     match (via, position) with
     | (`Block | `Escape | `Dsl_open), _ -> position
-    | _, `As_written -> `As_written
     | `Open, (`Result | `Function | `Opened) -> `Opened
-    | `Open, (`Arm | `Operators) -> `As_written
     | `Function, (`Result | `Function) -> `Function
     | `Function, `Opened -> `Opened
-    | `Function, (`Arm | `Operators) | `Binding, (`Result | `Function | `Arm | `Operators) ->
-        `Operators
     | (`Arm | `Wrapped | `Constraint), (`Result | `Arm) -> `Arm
-    | (`Arm | `Wrapped | `Constraint), (`Function | `Operators) -> `Operators
-    | (`Arm | `Wrapped | `Binding | `Constraint), `Opened -> `As_written
+    | (`Open | `Function), (`Arm | `As_written)
+    | (`Arm | `Wrapped | `Constraint), (`Function | `Opened | `As_written)
+    | `Binding, _ ->
+        `As_written
   in
   let rec process_expr ~shadows_dsl ~position expr =
     match position with
@@ -1916,27 +1889,6 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         qualify_primitive_application ~target:(`Extension module_name) ~is_primitive expr
         |> Option.value_or_thunk ~default:(fun () -> process_other ~shadows_dsl ~position expr)
     | _ -> process_other ~shadows_dsl ~position expr
-  (* The unknown operators in the function of an application, where that is no name. At [`Opened]
-     only a [|>] or a [@@] is a call of the result's own function: another can be the module's. *)
-  and process_function ~shadows_dsl ~position expr =
-    let operators = process_expr ~shadows_dsl ~position:`Operators in
-    let rec process expr =
-      match expr.pexp_desc with
-      | Pexp_apply (({ pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } as fn), args) -> (
-          let is_ocaml = not (is_own_name fn || shadows_dsl name) in
-          match (name, args) with
-          | "|>", [ arg; (label, fn') ] when is_ocaml ->
-              { expr with pexp_desc = Pexp_apply (fn, [ arg; (label, operators fn') ]) }
-          | "@@", [ (label, fn'); arg ] when is_ocaml ->
-              { expr with pexp_desc = Pexp_apply (fn, [ (label, operators fn'); arg ]) }
-          | _ -> expr)
-      | Pexp_apply (({ pexp_desc = Pexp_apply _; _ } as fn), args) ->
-          { expr with pexp_desc = Pexp_apply (process fn, args) }
-      | Pexp_apply (fn, args) when not (Poly.equal position `Opened) ->
-          { expr with pexp_desc = Pexp_apply (operators fn, args) }
-      | _ -> expr
-    in
-    process expr
   and process_other ~shadows_dsl ~position expr =
     let loc = expr.pexp_loc in
     let process_inner via _ inner =
@@ -1950,8 +1902,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     match expr.pexp_desc with
     | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as head), args)
       when (is_power_head head || (before_translation && Poly.equal txt (Lident "**.")))
-           && List.count args ~f:(function Nolabel, _ -> true | _ -> false) = 2
-           && not (Poly.equal position `Operators) -> (
+           && List.count args ~f:(function Nolabel, _ -> true | _ -> false) = 2 -> (
         (* An initializer reaches this rewrite with a generated ghost head (gh-ocannl-2274).
            [%extend_dsls] reaches it earlier, with the bare [**.] (gh-ocannl-2320). The named
            [pointpow] takes the exponent first and uses the target module's gradient policy. Leave
@@ -2007,8 +1958,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply ({ pexp_desc = Pexp_function ([], _, Pfunction_cases _); _ }, [ (Nolabel, _) ]) ->
         Option.value (map_results expr ~f:process_inner) ~default:expr
     | Pexp_apply _ when is_constrained_dsl_call ~shadows_dsl ~position expr -> qualify_head expr
-    | Pexp_apply _ when is_left_whole ~shadows_dsl ~position expr ->
-        process_function ~shadows_dsl ~position expr
+    | Pexp_apply _ when is_left_whole ~shadows_dsl ~position expr -> expr
     | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
         let qualified_fn = qualify_ident ~module_name fn in
@@ -2041,11 +1991,6 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
                   | _ -> apply args)
             | _ -> apply args)
         | _ -> apply args)
-    | Pexp_ident { txt = Lident name; _ } when is_unknown_operator ~shadows_dsl name -> (
-        match position with
-        | (`Result | `Function | `Arm | `Operators) when not (is_own_name expr) ->
-            qualify_ident ~module_name expr
-        | _ -> expr)
     | Pexp_extension ({ txt = "oc"; _ }, PStr [ { pstr_desc = Pstr_eval (e, _); _ } ])
       when not (is_own_name e) ->
         if before_translation then e else process_expr ~shadows_dsl ~position e

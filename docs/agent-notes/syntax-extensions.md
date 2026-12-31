@@ -103,7 +103,7 @@ files.
   attribute makes the qualifier skip it. Marking after `translate` would be too late for the last two.
   The binders are a closed list: `let`, `let rec`, binding operators, parameters, `match`,
   `function` and `try` patterns. The result forms followed are those of `Ppx_shared.map_results`, and
-  the function of an application, a `|>` or a `@@`. An `open` binds nothing the PPX knows, so a name under it is still qualified;
+  the function of an application or a `|>`. An `open` binds nothing the PPX knows, so a name under it is still qualified;
   the user-facing rule is in `docs/syntax_extensions.md`. Operands and right-hand sides are not
   marked by it, as they are never qualified.
   The cases that type-check either way are in `test_initializer_own_names`, by value; the others are
@@ -165,17 +165,17 @@ files.
   `ocaml_operators`: `|>`, `@@` and `!`, the operators of `Stdlib` whose result has any type and that
   `O` does not bind, which `ppx_dsl_operators` derives from both interfaces. Where a result can sit is
   one function, `Ppx_shared.map_results`, for `mark_own_names`, the qualifier and
-  `Ppx_op.refuse_bits_initializer`: it names every form of expression without a wildcard, as three
-  lists that differed let an unknown operator call an enclosing function in `let*` or `let exception`.
-  The qualifier's `enter` turns the form into what is qualified there: any head, a name of the DSL or
-  an operator (arms, `let module`, `let exception`, constraints: programs call their own functions
-  there without an escape), or an unknown operator only (functions in those, which may return a
-  tensor, and the body of a binding operator, as a user's `let*` may make the initializer of it). Left as written on purpose: an arm or such a form under an `open` that is not
-  of a DSL's `O` (`let open M in match k with 0 -> uniform () | ...` calls `M.uniform`), operands and
-  arguments, and an initializer escaped as a whole. `test_initializer_result_forms` is the table of
-  forms by heads. `is_operator_in_ocaml` decides what an operator is by OCaml's own printer (`mod` is
-  one, `__` is not), pinned against OCaml's lexer in `ppx_dsl_operators`. `is_operator` is another
-  question: it also decides which calls get a label, and `n mod 2` must not.
+  `Ppx_op.refuse_bits_initializer`: it names every form of expression without a wildcard, as the
+  three lists used to differ. The qualifier's `enter` turns the form into what is qualified there: any
+  head, a name of the DSL (arms, `let module`, `let exception`, constraints), or nothing (functions in
+  those, which may return a tensor, the body of a binding operator, as a user's `let*` may make the
+  initializer of it, and an arm or such a form under an `open` that is not of a DSL's `O`:
+  `let open M in match k with 0 -> uniform () | ...` calls `M.uniform`). A name of the DSL that this
+  misses is a type error, as it returns a tensor. In arms and the like programs call their own
+  functions without an escape, and their own operators too: do not make an operator that no DSL has
+  fail there. That was tried, and leaked through a new shape in each review: `let*`, `( |> ) a f b`, and
+  `(( mod ) a) b`, which `translate` wraps in a thunk before the qualifier runs.
+  `test_initializer_result_forms` is the table of forms by heads.
 - `%cd` refuses such an operator instead of calling it (gh-ocannl-3227): most of those it replaces
   select an assignment's operation over tensor nodes and are no calls, and one rule covers all.
   `Ppx_cd.replaced_in_assignment` and `replaced_in_application` name what an expression replaces;

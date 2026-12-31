@@ -2015,13 +2015,15 @@ let rebound_exponent =
     fun x p ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [x; p]
         (fun () -> __ocannl_body x p)
-let unknown_operator_arm k a b =
+let user_operator_arms k a b =
   let open! TDSL.O in
     let w =
       (TDSL.param ?more_label:None ?value:None ?values:None
          ?param_init:(Some
                         (match k with
-                         | 0 -> NTDSL.(<+>) a b
+                         | 0 -> a <+> b
+                         | 1 -> a mod b
+                         | 2 -> a |> ((mod) b)
                          | _ -> NTDSL.add a b)) "w") () in
     w
 let own_operator_arm =
@@ -2041,47 +2043,6 @@ let own_operator_arm =
       fun x ->
         Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
           (fun () -> __ocannl_body x)
-let word_operator_arms k a b =
-  let open! TDSL.O in
-    let w =
-      (TDSL.param ?more_label:None ?value:None ?values:None
-         ?param_init:(Some
-                        (match k with
-                         | 0 -> NTDSL.(mod) a b
-                         | 1 -> NTDSL.(land) a b
-                         | 2 -> NTDSL.(lor) a b
-                         | 3 -> NTDSL.(lxor) a b
-                         | 4 -> NTDSL.(lsl) a b
-                         | 5 -> NTDSL.(lsr) a b
-                         | 6 -> NTDSL.(asr) a b
-                         | 7 -> NTDSL.(or) a b
-                         | _ -> NTDSL.(mod) a b)) "w") () in
-    w
-let own_word_operator_arm =
-  let open! TDSL.O in
-    fun ~k (mod) a b () ->
-      let w =
-        (TDSL.param ?more_label:None ?value:None ?values:None
-           ?param_init:(Some
-                          (match k with | 0 -> a mod b | _ -> NTDSL.add a b))
-           "w") () in
-      let __ocannl_body x = ( * ) ?label:(Some ["own_word_operator_arm"]) w x in
-      let __ocannl_scheme =
-        Tensor.Scheme.For_ppx.closure ~name:"own_word_operator_arm" ~arity:1
-          (function | x::[] -> __ocannl_body x | _ -> assert false) in
-      fun x ->
-        Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-          (fun () -> __ocannl_body x)
-let underscore_function_arms k a =
-  let open! TDSL.O in
-    let w =
-      (TDSL.param ?more_label:None ?value:None ?values:None
-         ?param_init:(Some
-                        (match k with
-                         | 0 -> __ a
-                         | 1 -> _init a
-                         | _ -> NTDSL.neg a)) "w") () in
-    w
 let operator_argument_arms k n =
   let open! TDSL.O in
     let w =
@@ -2091,36 +2052,4 @@ let operator_argument_arms k n =
                          | 0 -> my_init (n mod 2)
                          | 1 -> my_init (n mod 2)
                          | _ -> NTDSL.uniform_at (n mod 2) ())) "w") () in
-    w
-let wrapped_operator_arms k a b =
-  let open! TDSL.O in
-    let w =
-      (TDSL.param ?more_label:None ?value:None ?values:None
-         ?param_init:(Some
-                        (match k with
-                         | 0 -> let* x = a
-                                 in NTDSL.(mod) x b
-                         | 1 ->
-                             let exception E  in
-                               (try NTDSL.(mod) a b with | E -> NTDSL.add a b)
-                         | 2 ->
-                             let module M = NTDSL.O in
-                               NTDSL.(mod) a (M.relu b)
-                         | _ -> NTDSL.add a b)) "w") () in
-    w
-let own_wrapped_operator_arms k a b =
-  let open! TDSL.O in
-    let w =
-      (TDSL.param ?more_label:None ?value:None ?values:None
-         ?param_init:(Some
-                        (match k with
-                         | 0 -> let* (mod) = NTDSL.sub
-                                 in a mod b
-                         | 1 ->
-                             let (mod) = NTDSL.sub in
-                             let exception E  in
-                               (try a mod b with | E -> NTDSL.add a b)
-                         | _ ->
-                             let module M = NTDSL.O in
-                               my_init (a mod (M.relu b)))) "w") () in
     w

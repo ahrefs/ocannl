@@ -207,29 +207,6 @@ let stdlib_names_of_any_result () =
         match result vd.Types.val_type with Types.Tvar _ -> Some (Ident.name id) | _ -> None)
     | _ -> None)
 
-let stdlib_value_names () =
-  let cmi = Cmi_format.read_cmi (Stdlib.Filename.concat Config.standard_library "stdlib.cmi") in
-  List.filter_map cmi.Cmi_format.cmi_sign ~f:(function
-    | Types.Sig_value (id, _, _) -> Some (Ident.name id)
-    | _ -> None)
-
-(* How OCaml reads [name], by its lexer: a lower-case identifier is an ordinary value name. Of the
-   rest, those that its parser takes for one between parentheses are operators. *)
-let value_name_class name =
-  let tokens text =
-    let lexbuf = Lexing.from_string text in
-    let rec all acc =
-      match Lexer.token lexbuf with Parser.EOF -> List.rev acc | token -> all (token :: acc)
-    in
-    all []
-  in
-  match tokens name with
-  | [ Parser.LIDENT _ ] -> `Ordinary
-  | _ | (exception _) -> (
-      match Parse.val_ident (Lexing.from_string ("( " ^ name ^ " )")) with
-      | Longident.Lident parsed when String.equal parsed name -> `Operator
-      | _ | (exception _) -> `No_value_name)
-
 let is_all_tensor_op (v : value_info) =
   (not (List.is_empty v.positional_params))
   && List.for_all v.positional_params ~f:(function

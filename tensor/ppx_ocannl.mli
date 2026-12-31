@@ -25,7 +25,6 @@ module For_testing : sig
   val ocaml_operators : string list
   val dsl_function_names : string list
   val is_operator : string -> bool
-  val is_operator_in_ocaml : string -> bool
 
   val late_entries_after_reopening : name:string -> times:int -> int
   (** The scope entries that [%op] keeps under [times] nested [let]s of [name], each with an [open]

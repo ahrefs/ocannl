@@ -60,10 +60,6 @@ val pat2expr : pattern -> expression
 (** The expression mirroring a pattern ([x as y] gives [y]); unsupported patterns give an error. *)
 
 val is_operator : string -> bool
-
-val is_operator_in_ocaml : string -> bool
-(** Whether OCaml reads the value name as an operator: also [mod] and [let*], but not [__]. *)
-
 (** Whether an identifier is an operator: non-empty, with no ASCII letter or digit. *)
 
 val is_assignment : string -> bool

@@ -557,18 +557,20 @@ To maintain the familiar concise syntax, yet allow for configurability during in
 
 A name that the initializer binds itself is not prefixed: where it heads the initializer's result, it is called as written, with or without a type constraint (gh-ocannl-3200). In `{ w = (let add a b = NTDSL.sub a b in add a b) }` the result is the difference. The binders are `let`, `let rec`, binding operators such as `let*`, function parameters, and `match`, `function` and `try` patterns, each in its usual OCaml scope: a non-recursive `let` does not bind in its own right-hand side, nor one case's pattern in the next case. "As written" includes the arguments' grouping, so `add (a, b)` passes the local `add` a pair.
 
-The initializer's result is followed through these forms: a type constraint, a coercion, the bodies of functions, `let`, `let open`, `let module`, `let exception` and binding operators, the last expression of a sequence, the branches of `if`, the cases of `match`, `function` and `try` (and the body of `try`), `[%oc ...]`, and the function of an application, of a `|>` or of a `@@`.
+The initializer's result is followed through these forms: a type constraint, a coercion, the bodies of functions, `let`, `let open`, `let module`, `let exception` and binding operators, the last expression of a sequence, the branches of `if`, the cases of `match`, `function` and `try` (and the body of `try`), `[%oc ...]`, and the function of an application or of a `|>` outside an escape.
 
 What is prefixed there depends on the form (gh-ocannl-3218):
 
-- Directly, and in `let`, a sequence, `if`, `[%oc ...]` within a larger initializer, and the body of a function: every function or operator that is applied, whatever its name.
-- In an arm, that is a case of a `match`, a `try` (with its body) or an applied `function`; in the body of `let module` or `let exception`; and under a type constraint or coercion: a name that the DSL has, or an operator. Your own function needs no escape there. In `{ w = (match k with 0 -> uniform () | _ -> my_init ()) }` the first arm calls `NTDSL.uniform` and the second the `my_init` in scope.
-- In the body of a binding operator such as `let*`, in the body of a function that is in one of the forms of the previous item, in such a form inside a function, and in the function of a `|>` or `@@` in an escape: only an operator that the DSL does not have. The value there need not be the initializer: your `let*` may take a tensor from its body, `{ w = (let* x = a in relu x) }`, and return the initializer. Where it returns what its body does, write `NTDSL.relu x`.
+- Directly, and in `let`, a sequence, `if`, `[%oc ...]` within a larger initializer, and the body of a function: every function or operator that is applied, whatever its name. An application that parentheses split, as in `(my_init a) b`, may be called as written.
+- In an arm, that is a case of a `match`, a `try` (with its body) or an applied `function`; in the body of `let module` or `let exception`; and under a type constraint or coercion: a name that the DSL has. In `{ w = (match k with 0 -> uniform () | _ -> my_init ()) }` the first arm calls `NTDSL.uniform` and the second the `my_init` in scope.
+- In the body of a binding operator such as `let*`, in the body of a function that is in one of the forms of the previous item, and in such a form inside a function: nothing. The value there need not be the initializer: your `let*` may take a tensor from its body, `{ w = (let* x = a in relu x) }`, and return the initializer. Where it returns what its body does, write `NTDSL.relu x`.
 
-So an operator that neither the definition nor the DSL has, such as `<+>` or `mod`, never calls a function around the definition without a word: `NTDSL.( <+> )` is an unbound name, unless an extension of the DSL adds it. Qualify your own with its module. What is an operator is OCaml's to say, so `__` is a function. There are three exceptions, where it is left as written on purpose:
+**Where your own functions need no escape, neither do your own operators.** With `let ( <+> ) a b = NTDSL.sub a b` in front of the definition, `[%oc a <+> b]` in an arm calls it. That escape is not about the prefix: elsewhere `%op` passes an operator made of symbols a `?label`, which yours does not take. One that is a word, such as `mod`, works without it. Applied directly it is `NTDSL.( <+> )`, an unbound name unless an extension of the DSL adds it: qualify yours with its module.
 
-- Under an `open`, as `%op` cannot see what the module brings in: in the body of `let open M in ...` in an arm, and in an arm or another form of the second item, a function or the body of a binding operator under such an `open`. The `O` module of a `TDSL` or `NTDSL`, spelled so, is no such module.
-- In an operand or an argument, as in `my_init [%oc n mod 2]`.
+Nothing is prefixed in these places either:
+
+- Under an `open` in an arm, and in an arm or another form of the second item under an `open`, as `%op` cannot see what the module brings in. The `O` module of a `TDSL` or `NTDSL`, spelled so, is no such module.
+- In an operand or an argument, as in `my_init [%oc n mod 2]`. In an escape that includes the function of a `|>` or a `@@`.
 - In an initializer that is escaped as a whole, `{ w = [%oc ...] }`: that turns the prefixing off.
 
 OCaml's own `|>`, `@@` and `!` are never prefixed, so inside a nested escape they mean what they do in OCaml: `{ w = (let x = b in [%oc a |> NTDSL.sub x]) }`. The DSL has no named form of `>` and `>=`, so as an initializer's result they are compile errors: write `b < a` for `a > b`.
@@ -587,7 +589,7 @@ Not covered:
 - Calls that are not the initializer's result, such as an operand or the right-hand side of a binding. They are never prefixed, but follow [the rule for the rest of a `%op` body](#operators-that-the-definition-binds-itself): a local function named like a primitive operation (`add`, `relu`) must accept `?label` there.
 - An application written with `@@` outside an `[%oc ...]`, which is a compile error: apply the function directly, or with `|>`.
 
-A type constraint does not stop the prefixing of a function that `TDSL.O` binds: `{ w = (uniform () : _) }` is `NTDSL.uniform ()`, unless `uniform` is a parameter before the `()`, which the call then uses. The call of any other function under a constraint is left as written, unless it is an operator, because it may be your own: `{ w = (my_init () : _) }` calls the `my_init` in scope. That includes the initializers that `Nn_blocks` adds, which need their qualifier under a constraint: `{ w = (NTDSL.kaiming uniform () : _) }`.
+A type constraint does not stop the prefixing of a function that `TDSL.O` binds: `{ w = (uniform () : _) }` is `NTDSL.uniform ()`, unless `uniform` is a parameter before the `()`, which the call then uses. The call of any other function under a constraint is left as written, because it may be your own: `{ w = (my_init () : _) }` calls the `my_init` in scope. That includes the initializers that `Nn_blocks` adds, which need their qualifier under a constraint: `{ w = (NTDSL.kaiming uniform () : _) }`.
 
 ## Using OCANNL's generalized einsum notation
 
