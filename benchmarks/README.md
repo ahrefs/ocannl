@@ -974,7 +974,8 @@ reused. The runner exits before tuning, compiling the benchmark step, or timing 
   their manifests record: executables by sha256, arms, arguments, environments, stated files,
   box, runtime controls, toolchain and kernel compiler. Only the rounds run, the commit, name and
   path of an executable with the same sha256, and the names of cleared or unrecorded variables
-  may differ (`POOL_FREE` in the driver). What no manifest records, such as the GPU driver's
+  may differ (`POOL_FREE` in the driver). A run that was cut off is pooled as a fault (exit 1), once
+  every arm had its first cell. What no manifest records, such as the GPU driver's
   version, is yours to check. Device and loader runtime controls (`CUDA_*`, `HSA_*`, `MTL_*`,
   `DYLD_*`, ...) and the toolchain variables pass through and are recorded with their values (every
   other variable by name only), the kernel compiler a cc cell runs is fingerprinted per arm, and

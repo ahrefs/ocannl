@@ -692,7 +692,7 @@ def parse_arm(text, flag="--arm"):
 
 
 def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, reader, driver,
-              validate_cell=None, deadline=None):
+              validate_cell=None, deadline=None, after_cell=None):
     """Run every cell of the design and return its records, one per cell, also appended to
     `out/cells.jsonl` as they finish.
 
@@ -710,7 +710,8 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
     configuration records state the treatment, and its reader found results and no problem. A cell
     exiting `REFUSED_EXIT` is marked `refused`, and its reader's complaints are not added to its
     refusal. A driver can validate a clean cell's provenance with `validate_cell(arm, stdout)`
-    before its readings are admitted. A ValueError rejects the cell."""
+    before its readings are admitted. A ValueError rejects the cell. `after_cell(record)` is called
+    once a cell's record is saved, before the next cell starts; its time counts into the pair's."""
     records = []
     pair_started, longest_pair = None, 0.0
     with open(out / "cells.jsonl", "w") as jsonl:
@@ -771,6 +772,8 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
                     f": exit {status}, {len(results)} result(s), {wall:.1f} s"
                     + ("" if not problems else " -- " + display_value("; ".join(problems)))),
                     file=sys.stderr, flush=True)
+                if after_cell is not None:
+                    after_cell(rec)
     return records
 
 
