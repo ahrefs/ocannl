@@ -163,6 +163,8 @@ an incomplete run among the pooled ones is a fault of the pooled report: true
 a run on cc cut off after a pair of rounds is pooled, as a fault: true
 a run on multidev_cc cut off after a pair of rounds is pooled, as a fault: true
 a first cell that stopped before it read its compiler setting does not settle the arm's: true
+an arm none of whose cells read its compiler setting has an unknown compiler: true
+without a clean cell, the first one that read the compiler setting names the compiler: true
 not pooled: a run cut off after 0 of its two arms' first cells: true
 not pooled: a run cut off after 1 of its two arms' first cells: true
 a failing cell fails the run: true

@@ -321,9 +321,9 @@ with tempfile.TemporaryDirectory() as scratch:
         raise SystemExit("an unknown arm started a run")
 
     # --- A time budget (gh-ocannl-3185), on a clock only the cells move. ----------------------------
-    def budgeted(out, cost, *argv, stop_at=None, finish=0, partial=False):
+    def budgeted(out, cost, *argv, stop_at=None, finish=0, partial=0):
         """`main` in this process over real cells, where cell `i` takes `cost(i)` seconds and each
-        arm's compiler lookup `finish`. A `partial` run's first cell times out before it reads the
+        arm's compiler lookup `finish`. The first `partial` cells time out before they read the
         compiler setting."""
         clock, ran = [1000.0], []
         run_in_group = bc.cells.run_in_group
@@ -335,7 +335,7 @@ with tempfile.TemporaryDirectory() as scratch:
             if len(ran) == stop_at:
                 raise KeyboardInterrupt
             status = run_in_group(cmd, *rest)
-            if partial and not ran:
+            if len(ran) < partial:
                 stderr = Path(rest[-1].name)
                 lines = stderr.read_text().splitlines(keepends=True)
                 kept = [l for l in lines if '"cc_backend_compiler_command"' not in l]
@@ -594,12 +594,26 @@ with tempfile.TemporaryDirectory() as scratch:
     stated_compiler = ("--rounds", "4", "--",
                        f"--ocannl_cc_backend_compiler_command={shlex.quote(str(probe))}")
     budgeted("compiler_whole", lambda _: 5, *stated_compiler)
-    budgeted("compiler_partial", lambda _: 5, *stated_compiler, stop_at=6, partial=True)
+    budgeted("compiler_partial", lambda _: 5, *stated_compiler, stop_at=6, partial=1)
     pool = report_dirs("compiler_whole", "compiler_partial")
     claim("a first cell that stopped before it read its compiler setting does not settle the arm's",
           json.loads((scratch / "compiler_partial/manifest.json").read_text())
           .get("kernel_compilers", {}).get("slow", {}).get("resolved") == os.path.realpath(probe)
           and pool.returncode == 1 and "timed out" in pool.stdout)
+    status, text, ran = budgeted("compiler_unread", lambda _: 5, *stated_compiler, partial=8)
+    unread = json.loads((scratch / "compiler_unread/manifest.json").read_text())["kernel_compilers"]
+    claim("an arm none of whose cells read its compiler setting has an unknown compiler",
+          status == 1 and ran == 8 and set(unread) == {"slow", "fast"}
+          and all(set(c) == {"error"} for c in unread.values())
+          and all(f"- kernel compiler ({arm}): UNKNOWN: " in text for arm in unread))
+    late = bc.cells.kernel_compilers(
+        [{"label": "a"}],
+        [{"arm": "a", "config": config}
+         for config in (None, {}, {"backend": {"value": "cc"}},
+                        {"cc_backend_compiler_command": {"value": shlex.quote(str(probe))}})],
+        env, scratch)
+    claim("without a clean cell, the first one that read the compiler setting names the compiler",
+          late["a"].get("resolved") == os.path.realpath(probe))
     # Two arms: the first cell is one arm's, so the other's compiler is not known yet.
     for n in (0, 1):
         for twin_run in ("", "_twin"):
