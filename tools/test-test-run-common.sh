@@ -404,6 +404,15 @@ hermetic_probes() {
     OCANNL_TOOL_NVIDIA_DEVICE=$probe_nvidia_default
 }
 hermetic_probes
+await_fixture_ready() { # MARKER [ATTEMPTS] -- never assume the fixture arrived
+  local marker=$1 attempts=${2:-300} attempt=0
+  while [ "$attempt" -lt "$attempts" ]; do
+    [ -e "$marker" ] && return 0
+    sleep 0.1
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
 cleanup_fixture() {
   if declare -F lifecycle_cleanup >/dev/null; then lifecycle_cleanup; fi
   # Leg 4's zombie maker STOPS ITSELF and is resumed at the end of the leg.
@@ -1405,15 +1414,6 @@ EOF
 chmod +x "$repeat_bin/diff"
 
 repeat_out= repeat_rc= repeat_dir=
-await_fixture_ready() { # MARKER [ATTEMPTS] -- never assume the fixture arrived
-  local marker=$1 attempts=${2:-300} attempt=0
-  while [ "$attempt" -lt "$attempts" ]; do
-    [ -e "$marker" ] && return 0
-    sleep 0.1
-    attempt=$((attempt + 1))
-  done
-  return 1
-}
 # Negative control for the timeout half of the helper's contract. The live
 # fixtures below prove its success half; this absent marker must be refused.
 # A shared fixture that is not what the legs assume is a FAIL here, outside any
