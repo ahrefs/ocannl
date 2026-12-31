@@ -66,6 +66,23 @@ val tile_mma_decline_forced : unit -> bool
 (** Whether every [Tile_mma] declines: {!force_tile_mma_decline}, else the variable. A value of the
     variable other than [1], [0] or empty raises [Invalid_argument] here, at its first use. *)
 
+(** {2 Logged kernels that write no log (gh-ocannl-3216)}
+
+    A tooling hook: with [OCANNL_TOOL_DISCARD_ROUTINE_LOGS=1] the C backends hand a kernel compiled
+    for routine logging no log file name. Its [if (log_file_name && log_file)] guards then skip
+    every log statement, so the emitted code is the one a logged run compiles and no log is written.
+    The [fflush(log_file)] after each traced store has no guard: on the null file it flushes the
+    process's C output streams, where a logged run writes to its file.
+    [tools/codegen-corpus-diff.sh] sets the hook, as it compares that code and reads no log.
+
+    It decides a launch argument only, so no cache key carries it. CUDA, HIP and Metal kernels take
+    no such name and ignore it. It is not a configuration key: whoever turns routine logging on
+    wants the lines. *)
+
+val routine_logs_discarded : unit -> bool
+(** Whether the hook is on, read from the environment at each call. A value other than [1], [0] or
+    empty raises [Invalid_argument]. *)
+
 external detach_c_stderr : unit -> bool = "ocannl_detach_c_stderr"
 (** Points C [stderr] at its own dup of the real stderr; the stub behind {!c_stderr_detached},
     unused in-tree, so a caller that took over fd 2 can redo the detachment. *)

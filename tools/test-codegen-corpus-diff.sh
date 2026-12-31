@@ -85,7 +85,7 @@ inventory @emit/runtest-emit @emit/runtest-emit-variant
 # run to run), and another process's artifact of that name; and a file outside the corpus's
 # extensions. It records the settings it ran under. PREFIX, shell text, runs first.
 emit_rule() { # ALIAS INPUT [PREFIX [SECOND-COPY-SED]]
-  printf '(rule\n (alias %s)\n (deps %s)\n (action\n  (system\n   "%smkdir -p build_files/emit && { cat %s; echo debug=$OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY search=$OCANNL_AUTOTUNE_SEARCH log=$OCANNL_DEBUG_LOG_FROM_ROUTINES; } > build_files/emit/k.c && cp build_files/emit/k.c build_files/emit/k_pid$$_n$(printf %%08x $$)_run3.c && sed %s build_files/emit/k.c > build_files/emit/k_pid1_n00000001_run3.c && echo binary > build_files/emit/k.so")))\n' \
+  printf '(rule\n (alias %s)\n (deps %s)\n (action\n  (system\n   "%smkdir -p build_files/emit && { cat %s; echo debug=$OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY search=$OCANNL_AUTOTUNE_SEARCH log=$OCANNL_DEBUG_LOG_FROM_ROUTINES discard=$OCANNL_TOOL_DISCARD_ROUTINE_LOGS; } > build_files/emit/k.c && cp build_files/emit/k.c build_files/emit/k_pid$$_n$(printf %%08x $$)_run3.c && sed %s build_files/emit/k.c > build_files/emit/k_pid1_n00000001_run3.c && echo binary > build_files/emit/k.so")))\n' \
     "$1" "$2" "${3:-}" "$2" "${4:-s/i3/i9/g}"
 }
 { emit_rule runtest-emit kernel.txt; emit_rule runtest-emit-variant variant.txt
@@ -429,7 +429,7 @@ leg2() {
     "$(ls "$TMP/kept2/base/${kfile%/k.c}" | tr '\n' ' ')"
   fi
   has "the rule saw debug files on, the search off and no routine logging" "$TMP/kept2/base/$kfile" \
-    'debug=true search=false log='
+    'debug=true search=false log= discard='
   has "each side's statuses are kept" "$TMP/kept2/head.status" 'plain @emit/runtest-emit-variant 0 3'
   untouched
 }
@@ -490,8 +490,8 @@ leg6() {
   fixture || return
   OCANNL_BACKEND=cc run --logged --out "$TMP/kept6" base base
   expect_rc "--logged, a revision against itself" 0
-  has "the logged build ran with routine logging on" "$TMP/kept6/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
-    'debug=true search=false log=true'
+  has "the logged build ran with routine logging on and its logs discarded" "$TMP/kept6/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
+    'debug=true search=false log=true discard=1'
   has "both modes are counted" "$err" \
     "codegen-corpus-diff: no difference between $(short base) and $(short base) over 12 file(s) from 2 alias(es) ($src at both revisions), modes: plain logged: 12 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
   printf '# the kernel alone\n\n@emit/runtest-emit\n' >"$TMP/targets"
@@ -983,8 +983,8 @@ leg15() {
   expect_rc "--logged-only, a revision against itself" 0
   has "--logged-only verdict says modes: logged" "$err" \
     "codegen-corpus-diff: no difference between $(short base) and $(short base) over 6 file(s) from 2 alias(es) ($src at both revisions), modes: logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
-  has "--logged-only ran with routine logging on" "$TMP/kept15/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
-    'debug=true search=false log=true'
+  has "--logged-only ran with routine logging on and its logs discarded" "$TMP/kept15/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
+    'debug=true search=false log=true discard=1'
   if [ ! -e "$TMP/kept15/head/plain" ] && [ ! -e "$TMP/kept15/base/plain" ] &&
      ! grep -q '^plain ' "$TMP/kept15/head.status" && [ "$(wc -l <"$TMP/kept15/head.status" | tr -d ' ')" = 2 ]; then
     report 0 "--logged-only keeps only logged trees and status rows (no plain build)"

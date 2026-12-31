@@ -8,10 +8,16 @@
    around each logged launch itself. The C backends log to files and never touched stdout, so there
    the claims hold trivially; the backend that ran is printed on stderr, since the golden is the
    same on every backend. Metal's shader logs are buffered C-side by its log handler and drained to
-   the stream file at synchronization (gh-ocannl-1594), so its claims run like the rest. *)
+   the stream file at synchronization (gh-ocannl-1594), so its claims run like the rest.
+
+   The last claims are the hook the corpus comparison logs under (gh-ocannl-3216): with
+   [OCANNL_TOOL_DISCARD_ROUTINE_LOGS=1] a C kernel is the one a logged run compiles, computes the
+   same values and writes no line. *)
 
 open Base
 open Verdict.Claims
+open Ocannl.Nn_blocks.DSL_modules
+module Generated = Test_utils.Generated
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 
@@ -44,11 +50,16 @@ let stdout_of f =
 
 let n = 4
 
+(* Stated for the whole test, whatever the environment it was started in says. *)
+let discard_logs on = Unix.putenv "OCANNL_TOOL_DISCARD_ROUTINE_LOGS" (if on then "1" else "")
+
 (* The descriptors this process holds open, where the host lists them. *)
 let fd_dir = "/dev/fd"
 let open_descriptors () = Array.length (Stdlib.Sys.readdir fd_dir)
 
 let () =
+  discard_logs false;
+  Generated.init ~backend_name;
   Stdio.eprintf "routine_log_stream_files: backend %s (not part of the golden)\n%!" backend_name;
   p "the run logs its routines to stream files"
     (Utils.debug_log_from_routines ()
@@ -102,8 +113,8 @@ let () =
   p quiet (String.is_empty out);
   (* The stream files are named after the stream that ran the routine:
      [<backend>-<ordinal>-<id>]. *)
-  let dir = Utils.log_files_dir () in
-  let stream_lines =
+  let stream_lines () =
+    let dir = Utils.log_files_dir () in
     Stdlib.Sys.readdir dir |> Array.to_list
     |> List.filter ~f:(fun file ->
         String.is_prefix file ~prefix:(Context.backend_name ctx ^ "-")
@@ -111,4 +122,30 @@ let () =
     |> List.concat_map ~f:(fun file ->
         Stdio.In_channel.read_lines (Stdlib.Filename.concat dir file))
   in
-  p_exists filed stream_lines ~f:(String.is_substring ~substring:"rlsf_x")
+  p_exists filed (stream_lines ()) ~f:(String.is_substring ~substring:"rlsf_x");
+  let c_leg =
+    Verdict.leg
+      ~when_:(Ir.Backend_intf.renders_on_host_pool (Context.backend_facts_of_name backend_name))
+      ~on:backend_name ()
+  in
+  (* One routine under one name, so the two sources are comparable whole. *)
+  let logged_run ~discard =
+    let name = "rlsf_discard" in
+    Utils.settings.output_debug_files_in_build_directory <- true;
+    Generated.arm name;
+    discard_logs discard;
+    let before = List.length (stream_lines ()) in
+    let ctx, _routine = Ll_test.run_routine ~name o ~seed:[ (a, av); (x, Ll_test.blank n) ] in
+    let values = Context.get_values ctx x in
+    (Generated.read name, values, List.length (stream_lines ()) - before)
+  in
+  let kept = lazy (logged_run ~discard:false) and discarded = lazy (logged_run ~discard:true) in
+  in_leg ~leg:c_leg "discarding the logs leaves the emitted code as it was" (fun label ->
+      let source, _, _ = Lazy.force kept and source', _, _ = Lazy.force discarded in
+      p label ((not (String.is_empty source)) && String.equal source source'));
+  in_leg ~leg:c_leg "a routine whose logs are discarded computes its values" (fun label ->
+      let _, values, _ = Lazy.force discarded in
+      p_all2 label values (Array.map av ~f:(fun v -> v +. 1.)) ~f:Float.equal);
+  in_leg ~leg:c_leg "a routine writes its lines unless its logs are discarded" (fun label ->
+      let _, _, lines = Lazy.force kept and _, _, lines' = Lazy.force discarded in
+      p label (lines > 0 && lines' = 0))

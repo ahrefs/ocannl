@@ -418,6 +418,7 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
      the file to open, so a routine that logs nothing leaves [log_files/] alone. *)
   let log_file = [%string "debug-%{runner_label}-%{stem}.log"] in
   let log_file_name = Utils.log_file_lookup log_file in
+  let discard_logs = Utils.routine_logs_discarded () in
   (* When [lowered_bindings] is given (batch linking, e.g. fissioned segments of one routine), the
      static-index refs are shared: looked up by the [Static_idx] param's symbol rather than freshly
      minted, so one bindings assoc drives every procedure of the batch. *)
@@ -442,10 +443,15 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
         | Bind (_, bs), Static_idx s :: ps -> Param_idx (idx_ref s, link bs ps Ctypes.(int @-> cs))
         | Empty, Static_idx _ :: _ -> invalid_arg "Cc_backend.link: too many static index params"
         | bs, Log_file_name :: ps ->
-            (* The kernel opens its log with C's [fopen], whose failure it skips silently. *)
-            let log_file_name = Utils.diagn_log_file log_file in
-            Utils.require_artifact_dir log_file_name;
-            Param_1 (ref (Some log_file_name), link bs ps Ctypes.(string @-> cs))
+            let log_file_name =
+              if discard_logs then None
+              else
+                let log_file_name = Utils.diagn_log_file log_file in
+                (* The kernel opens its log with C's [fopen], whose failure it skips silently. *)
+                Utils.require_artifact_dir log_file_name;
+                Some log_file_name
+            in
+            Param_1 (ref (Some log_file_name), link bs ps Ctypes.(string_opt @-> cs))
         | bs, Merge_buffer :: ps ->
             (* The device's merge buffer is a [buffer_loc] set (lazily) by a transfer routine;
                resolve it to the backend pointer at execution time. *)
@@ -489,7 +495,7 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
        launch on an unassigned parameter (gh-ocannl-940). *)
     Indexing.validate_lowered_bindings ~width64:Utils.settings.large_models bindings;
     Indexing.apply run_variadic ();
-    if Utils.debug_log_from_routines () then
+    if Utils.debug_log_from_routines () && not discard_logs then
       Utils.log_debug_routine_file ~log_file_name ~stream_name:runner_label
   in
   ( bindings,
