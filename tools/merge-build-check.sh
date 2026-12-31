@@ -509,7 +509,7 @@ ask_reach() {
 reaches_whole_manifest() {
   local reach_text=$1 manifest_all sorted_m sorted_r
   [ -n "$reach_text" ] || return 1
-  manifest_all=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --list 2>/dev/null </dev/null) || return 1
+  manifest_all=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --list </dev/null) || return 1
   [ -n "$manifest_all" ] || return 1
   sorted_m=$(printf '%s\n' "$manifest_all" | awk 'NF { print $0 }' | env LC_ALL=C sort -u) || return 1
   sorted_r=$(printf '%s\n' "$reach_text" | awk 'NF { print $1 }' | env LC_ALL=C sort -u) || return 1
@@ -792,7 +792,8 @@ list_ask() {
 }
 
 # list_over FILE sets `over` to what the alias list in FILE exceeds of what this build runs, or to
-# nothing. Status 1: the list's cost was not read, and `tests` is unread.
+# nothing. Status 1: the list's cost was not read, and `tests` is unread; the program's own
+# stderr, which says why, is on this script's.
 list_over() {
   local cost
   over=
@@ -800,7 +801,7 @@ list_over() {
     over="longer than the $TESTS_MAX aliases"
     return 0
   fi
-  cost=$("${BASH:-bash}" "$root/tools/ci-shard.sh" cost "$1" 2>/dev/null </dev/null) || cost=
+  cost=$("${BASH:-bash}" "$root/tools/ci-shard.sh" cost "$1" </dev/null) || cost=
   case $cost in
     '' | *[!0-9]*)
       tests=unread tests_why="tools/ci-shard.sh did not read the recorded cost of the tests-tier list"
@@ -1609,7 +1610,7 @@ resolve_loop_repo() {
     loop_why="invalid SHIP_PR_MERGE_REPO '$SHIP_PR_MERGE_REPO'"
     return 1
   fi
-  url=$("${BASH:-bash}" "$root/tools/owed-run.sh" url 2>/dev/null </dev/null) || url=
+  url=$("${BASH:-bash}" "$root/tools/owed-run.sh" url </dev/null) || url=
   case $url in *$'\n'* | '') url= ;; esac
   if [ -n "$url" ] && loop_repo=$(github_repo_of_url "$url"); then
     return 0

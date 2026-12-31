@@ -878,11 +878,12 @@ build --root . -j 4 @test/operations/runtest-fixture_costly @a/runtest-x" ] && !
      has 'tests tier: OWED -- the change is CROSS-CUTTING and its first tier is costlier than the 3000 recorded CPU seconds this build runs'; then
     report 0 'a cross-cutting change whose first tier costs too much builds nothing and says so'
   else report 1 'a cross-cutting change whose first tier costs too much builds nothing and says so' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
-  printf 'exit 3\n' >"$APART/tools/ci-shard.sh"
+  printf '%s\n' 'echo "awk: syntax error at source line 13" >&2' 'exit 3' >"$APART/tools/ci-shard.sh"
   FAKE_LIST=$TMP/costly-list R=$APART run "$TMP/dunebin"
-  if [ "$rc" = 1 ] && has 'tools/ci-shard.sh did not read the recorded cost of the tests-tier list'; then
-    report 0 'a list whose cost is not read fails the tier'
-  else report 1 'a list whose cost is not read fails the tier' "exit $rc; $(cat "$TMP/out")"; fi
+  if [ "$rc" = 1 ] && has 'tools/ci-shard.sh did not read the recorded cost of the tests-tier list' &&
+     has 'awk: syntax error at source line 13'; then
+    report 0 'a list whose cost is not read fails the tier and shows the program'"'"'s own error'
+  else report 1 'a list whose cost is not read fails the tier and shows the program'"'"'s own error' "exit $rc; $(cat "$TMP/out")"; fi
   R=$APART unweigh_fixture
   FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/long-list R=$APART run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&

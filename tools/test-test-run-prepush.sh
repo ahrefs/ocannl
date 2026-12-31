@@ -446,13 +446,13 @@ pp_limit_checks() {
 pp_limit_checks
 pp_limit_source_checks() {
   local fixture=$repeat_root/tools/merge-build-check.sh pp_out=$TMP/pp-limit-source.out
-  local scenario label
+  local scenario label shown cost_tool=$repeat_root/tools/ci-shard.sh
   local unread='cannot read a single positive decimal TESTS_MAX from tools/merge-build-check.sh'
   local reason
   awk 'BEGIN {for (i = 1; i <= 8; i++) print "@a/runtest-limit-" i}' >"$pp_out"
   mv "$fixture" "$TMP/pp-merge-build.sh" || { harness_abandon "cannot move the fixture's merge build"; return; }
-  for scenario in missing alternate costly ambiguous; do
-    reason=$unread
+  for scenario in missing alternate costly uncosted ambiguous; do
+    reason=$unread shown=
     case $scenario in
       missing) label="prepush refuses launch when the merge build's limit is unavailable" ;;
       alternate)
@@ -465,17 +465,25 @@ pp_limit_source_checks() {
         printf '%s\n' 'TESTS_MAX=8' 'TESTS_CPU_MAX=7' >"$fixture"
         label="prepush holds the list's recorded cost to the merge builder's limit"
         reason="8 kept aliases cost 8 recorded CPU seconds, over the merge build's limit of 7" ;;
+      uncosted)
+        mv "$cost_tool" "$TMP/pp-ci-shard.sh" || { harness_abandon "cannot move the fixture's ci-shard.sh"; return; }
+        printf '%s\n' 'echo "awk: syntax error at source line 13" >&2' 'exit 2' >"$cost_tool"
+        label="prepush shows the error of a cost program that could not run"
+        reason="tools/ci-shard.sh did not read the list's recorded cost; nothing run"
+        shown='awk: syntax error at source line 13' ;;
       ambiguous)
         printf '%s\n' 'TESTS_MAX=8' >>"$fixture"
         label="prepush refuses launch when the merge build's limit is ambiguous" ;;
     esac
     pp_probe "pp-limit-$scenario" 0 --since base
     if [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ -z "$argv_dir" ] &&
-       grep -Fq "$reason" <<<"$argv_err"; then
+       grep -Fq "$reason" <<<"$argv_err" && grep -Fq -- "$shown" <<<"$argv_err"; then
       report 0 "$label"
     else
       report 1 "$label" "exit $argv_rc; stderr: $argv_err"
     fi
+    [ "$scenario" != uncosted ] || mv "$TMP/pp-ci-shard.sh" "$cost_tool" ||
+      { harness_abandon "cannot restore the fixture's ci-shard.sh"; return; }
   done
   mv "$TMP/pp-merge-build.sh" "$fixture" || { harness_abandon "cannot restore the fixture's merge build"; return; }
 }
