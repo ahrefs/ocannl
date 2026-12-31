@@ -361,6 +361,21 @@ let rescreen ~read entries =
   let strip = List.map ~f:(fun (e, (r, _)) -> (e, r)) in
   (strip kept, strip dropped)
 
+(** [one_pick compile]: [compile ~name], which answers what it chose and the routine it linked, for
+    links that must all be copies of one choice. Each call answers the choice and the routine, and
+    is refused where the choice is not the first call's: a compile that may fall back, as
+    {!Autotune.model_default}'s may, would otherwise pass another schedule off as a copy. *)
+let one_pick compile =
+  let first = ref None in
+  fun ~name ->
+    let choice, linked = compile ~name in
+    match !first with
+    | Some first when not (String.equal first choice) ->
+        Error (Printf.sprintf "%s chose %s where the first link chose %s" name choice first)
+    | _ ->
+        first := Some choice;
+        Ok (choice, linked)
+
 (** [claim_calibration_file file]: refuses, before a search, a config [autotune_calibration_file]
     whose rows {!search_readings} could not take for that search's own: none is named, or it holds
     rows already. *)

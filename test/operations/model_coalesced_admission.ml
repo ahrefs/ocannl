@@ -165,6 +165,21 @@ let tuf_like =
         };
   }
 
+(* The model's walk over [base]'s family at site [what], by the real score: its pick and rank. *)
+let family_walk ~what ?admit ~limits ~coalesced base =
+  let capabilities = BI.no_codegen_capabilities in
+  let score segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
+  match
+    Autotune.model_family_search ?admit ~coalesced ~capabilities ~is_gpu:true ~is_cpu:false ~limits
+      ~static_indices:[] ~peak_flops:limits.BI.peak_flops
+      ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
+  with
+  | Some (Some (p, rank), _, _) ->
+      Stdio.eprintf "model_coalesced_admission: %s coalesced=%b pick %s rank %.6f ms%s\n" what
+        coalesced (Autotune.sketch_params_label p) rank " (not part of the golden)";
+      Some (p, rank)
+  | _ -> None
+
 let () =
   p "the coalesced layouts are ranked where the rate and the capacity both resolve"
     (Autotune.model_ranks_coalesced ~limits:minix_like);
@@ -221,20 +236,7 @@ let () =
     Context.lowered_for_decisions ~name:"mca_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
   let capabilities = BI.no_codegen_capabilities in
-  let ranked ~limits segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
-  let search ~limits ~coalesced () =
-    let score = ranked ~limits in
-    match
-      Autotune.model_family_search ~coalesced ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-        ~static_indices:[] ~peak_flops:limits.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
-    with
-    | Some (Some (p, rank), _, _) ->
-        Stdio.eprintf "model_coalesced_admission: coalesced=%b pick %s rank %.6f ms%s\n" coalesced
-          (Autotune.sketch_params_label p) rank " (not part of the golden)";
-        Some (p, rank)
-    | _ -> None
-  in
+  let search ~limits ~coalesced () = family_walk ~what:"b8" ~limits ~coalesced base in
   (* Every coalesced leaf's rank, for the record. *)
   List.iter
     (Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits:minix_like base)
@@ -291,14 +293,8 @@ let () =
     Context.lowered_for_decisions ~name:"mca_wgrad" ctx (Train.forward dw) Ir.Indexing.Empty
   in
   let wg_search ~limits =
-    let score = ranked ~limits in
-    match
-      Autotune.model_family_search ~coalesced:false ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-        ~static_indices:[] ~peak_flops:limits.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity wg_base
-    with
-    | Some (Some (p, _), _, _) -> Some (Autotune.sketch_params_label p)
-    | _ -> None
+    Option.map (family_walk ~what:"wgrad" ~limits ~coalesced:false wg_base) ~f:(fun (p, _) ->
+        Autotune.sketch_params_label p)
   in
   p "at guarded wgrad b8, a tight staged_idle_rate flips 64x64x8/4x4 to 32x32x8/4x4"
     (Option.equal String.equal
@@ -326,20 +322,7 @@ let () =
   let base =
     Context.lowered_for_decisions ~name:"mca_outproj256" ctx (Train.forward d) Ir.Indexing.Empty
   in
-  let capabilities = BI.no_codegen_capabilities in
-  let search ~limits ~coalesced =
-    let score segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
-    match
-      Autotune.model_family_search ~coalesced ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-        ~static_indices:[] ~peak_flops:limits.BI.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
-    with
-    | Some (Some (p, rank), _, _) ->
-        Stdio.eprintf "model_coalesced_admission: b256 coalesced=%b pick %s rank %.6f ms%s\n"
-          coalesced (Autotune.sketch_params_label p) rank " (not part of the golden)";
-        Some (p, rank)
-    | _ -> None
-  in
+  let search ~limits ~coalesced = family_walk ~what:"b256" ~limits ~coalesced base in
   let is_coal_k (p : Autotune.sketch_params) =
     match p.sk_coalesce with Some Autotune.Coalesce_contraction -> true | _ -> false
   in
@@ -437,23 +420,10 @@ let () =
   let base =
     Context.lowered_for_decisions ~name:"mca_qkv_tail" ctx (Train.forward d) Ir.Indexing.Empty
   in
-  let capabilities = BI.no_codegen_capabilities in
   let is_fused (q : Autotune.sketch_params) =
     q.sk_epilogue && match q.sk_coalesce with Some Autotune.Coalesce_columns -> true | _ -> false
   in
-  let pick ~limits ~admit =
-    let score segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
-    match
-      Autotune.model_family_search ~admit ~coalesced:true ~capabilities ~is_gpu:true ~is_cpu:false
-        ~limits ~static_indices:[] ~peak_flops:limits.BI.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
-    with
-    | Some (Some (q, rank), _, _) ->
-        Stdio.eprintf "model_coalesced_admission: qkv_tail pick %s rank %.6f ms%s\n"
-          (Autotune.sketch_params_label q) rank " (not part of the golden)";
-        Some (q, rank)
-    | _ -> None
-  in
+  let pick ~limits ~admit = family_walk ~what:"qkv_tail" ~admit ~limits ~coalesced:true base in
   List.iter
     [
       ("rog_like", rog_like, BI.cuda_facts, true);

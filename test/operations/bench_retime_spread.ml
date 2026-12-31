@@ -259,6 +259,32 @@ let () =
     && Option.is_none (R.screen_reading Float.nan)
     && Option.is_none (R.screen_reading Float.infinity))
 
+(* gh-ocannl-3209: the links a runner times as copies of one pick. A compile that falls back on a
+   later link reports another choice, and so does one that fell back on the first. *)
+let () =
+  let link choices =
+    let left = ref choices in
+    let compile =
+      R.one_pick (fun ~name ->
+          match !left with
+          | c :: rest ->
+              left := rest;
+              (c, name)
+          | [] -> failwith "no scripted choice left")
+    in
+    List.mapi choices ~f:(fun i _ -> compile ~name:(Printf.sprintf "l%d" i))
+  in
+  let taken = List.map ~f:Result.is_ok in
+  p "one pick: every link that repeats the first choice is taken, with the routine it linked"
+    (List.equal
+       (Result.equal (fun (a, m) (b, n) -> String.equal a b && String.equal m n) String.equal)
+       (link [ "a"; "a"; "a" ])
+       [ Ok ("a", "l0"); Ok ("a", "l1"); Ok ("a", "l2") ]);
+  p "one pick: a repeat that fell back is refused"
+    (List.equal Bool.equal (taken (link [ "a"; "default" ])) [ true; false ]);
+  p "one pick: a repeat of a first link that fell back is refused"
+    (List.equal Bool.equal (taken (link [ "default"; "a" ])) [ true; false ])
+
 (* gh-ocannl-3209: a runner that re-times the leaf a search read as fastest finds it in the
    calibration rows the search wrote. Each way the rows can fail to name it is refused, beside a
    file that does. *)

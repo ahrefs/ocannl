@@ -40,12 +40,13 @@
    the fused [coal-n] and the uncoalesced whole-routine leaf the search itself read as fastest,
    taken from the rows it writes to config [autotune_calibration_file]. The run stops where those
    rows cannot say which leaf that was: a file that held rows before, a row count other than the
-   search's, or a tie. [BENCH_RETIME_CALLS] (default 24, which balances the visiting order for 4, 6
-   and 8 links) readings each. A round with a refused reading is dropped whole. One [rank-site:
-   duel] line per comparison carries [Bench_retime.controlled_ratio]'s verdict and the median ratio
-   of each identical pair ([base_repeat], [variant_repeat]), and the outputs of all links must be
-   equal: every input is a small dyadic, so every order sums exactly. [zeros] counts the outputs the
-   relu clipped. *)
+   search's, or a tie. It stops too where a repeated link of the model's pick, which may fall back,
+   reports another pick than the first ([Bench_retime.one_pick]). [BENCH_RETIME_CALLS] (default 24,
+   which balances the visiting order for 4, 6 and 8 links) readings each. A round with a refused
+   reading is dropped whole. One [rank-site: duel] line per comparison carries
+   [Bench_retime.controlled_ratio]'s verdict and the median ratio of each identical pair
+   ([base_repeat], [variant_repeat]), and the outputs of all links must be equal: every input is a
+   small dyadic, so every order sums exactly. [zeros] counts the outputs the relu clipped. *)
 
 open Base
 open Ocannl
@@ -147,14 +148,19 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
     compile ~name:(Printf.sprintf "%s_duel%d" name !links)
   in
   let pick ?admit () =
-    let choice = ref None in
-    let compile ~name =
-      Autotune.model_default ~name ?admit
-        ~report:(fun c -> choice := Some c)
-        ctx comp Ir.Indexing.Empty
+    let compile =
+      Bench_retime.one_pick (fun ~name ->
+          let choice = ref None in
+          let linked =
+            Autotune.model_default ~name ?admit
+              ~report:(fun c -> choice := Some c)
+              ctx comp Ir.Indexing.Empty
+          in
+          ((Option.value_exn !choice).Autotune.mc_label, linked))
     in
-    let linked = link compile in
-    ((Option.value_exn !choice).Autotune.mc_label, compile, linked)
+    let compile ~name = or_refuse "the model's pick" (compile ~name) in
+    let label, linked = link compile in
+    (label, (fun ~name -> snd (compile ~name)), linked)
   in
   let lifted, compile_lifted, lifted_link = pick () in
   let kept, compile_kept, kept_link = pick ~admit:(fun p -> not (is_fused_columns p)) () in
