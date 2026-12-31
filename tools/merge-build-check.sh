@@ -497,10 +497,13 @@ EOF
 }
 
 # ask_reach PATH... sets `reach`, the commands of the harness members PATH reaches, one per line.
-# It fails when the ask does; `--list` takes no slot and runs nothing.
+# It fails when the ask does, showing the ask's stderr; `--list` takes no slot and runs nothing.
 ask_reach() {
+  local rc=0
   reach=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --affected --list --files "$@" \
-    2>"$tests_dir/harness-ask" </dev/null)
+    2>"$tests_dir/harness-ask" </dev/null) || rc=$?
+  [ "$rc" = 0 ] || cat "$tests_dir/harness-ask" >&2
+  return "$rc"
 }
 
 # reaches_whole_manifest REACH_TEXT: true when REACH_TEXT's distinct member paths (the first
@@ -931,6 +934,7 @@ owed_needs() {
       esac
       if [ "$dir" != "$last_dir" ]; then
         if ! dune show aliases --root . "$dir" >"$tests_dir/train-aliases" 2>&1 </dev/null; then
+          cat "$tests_dir/train-aliases" >&2
           tests=unread tests_why="Dune could not list prepush's train- aliases in $dir"; return
         fi
         last_dir=$dir
@@ -994,6 +998,7 @@ read_sweep_aliases() {
     "${BASH:-bash}" "$root/tools/test-run.sh" affected --files "${renamed_scripts[@]}" \
       >/dev/null 2>"$tests_dir/sweep-rename-ask" </dev/null || rrc=$?
     if [ "$rrc" != 0 ] && [ "$rrc" != 3 ]; then
+      cat "$tests_dir/sweep-rename-ask" >&2
       tests=unread tests_why="could not query sweep-driver reach for base-renamed script(s) (${renamed_scripts[*]}; exit $rrc)"
       return
     fi
@@ -1033,6 +1038,7 @@ read_sweep_aliases() {
     dir=${a%/*} dir=${dir#@} name=${a##*/}
     if [ "$dir" != "$last_dir" ]; then
       if ! dune show aliases --root . "$dir" >"$tests_dir/sweep-aliases" 2>&1 </dev/null; then
+        cat "$tests_dir/sweep-aliases" >&2
         tests=unread tests_why="Dune could not list sweep-driver aliases in $dir"; return
       fi
       last_dir=$dir

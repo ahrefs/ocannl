@@ -637,9 +637,10 @@ if harness_leg 'the real ask: an unrecognized line, an option-like path, another
   printf '#!/bin/sh\ncat "$FAKE_COMMANDS"\n' >"$R/tools/test-run.sh"
   printf '%s\n' "$shell_member" >"$FAKE_COMMANDS"
   plan
-  if [ "$rc" = 0 ] && has 'harness tier: SELECTED -- whole -- what -dash.sh reaches could not be asked (test-harnesses.sh exit 2)'; then
-    report 0 'a changed path reading as an option runs the whole tier'
-  else report 1 'a changed path reading as an option runs the whole tier' "exit $rc; $(cat "$TMP/out")"; fi
+  if [ "$rc" = 0 ] && has 'harness tier: SELECTED -- whole -- what -dash.sh reaches could not be asked (test-harnesses.sh exit 2)' &&
+     has "test-harnesses.sh: --affected: '-dash.sh' is no repository path --files can ask about"; then
+    report 0 'a changed path reading as an option runs the whole tier and shows the refusal'
+  else report 1 'a changed path reading as an option runs the whole tier and shows the refusal' "exit $rc; $(cat "$TMP/out")"; fi
   unset FAKE_COMMANDS
 fi
 

@@ -409,6 +409,14 @@ build --root . -j 4 @test/operations/runtest-sweep_harness" ] &&
   else report 1 'rename-only literal-dependency evidence lets the scheduled sweep alias cover the renamed script and skip harnesses' \
     "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
+  printf '%s\n' 'test-run: affected: the worktree lock is held' >"$TMP/ls-ren-refused"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_RENAME_NAMED=$TMP/ls-ren-refused FAKE_RENAME_RC=75 run "$linux_bin"
+  if [ "$rc" = 1 ] &&
+     has 'could not query sweep-driver reach for base-renamed script(s) (tools/sub/renamed.sh; exit 75)' &&
+     has 'test-run: affected: the worktree lock is held'; then
+    report 0 'a rename query that fails is refused and shows its own error'
+  else report 1 'a rename query that fails is refused and shows its own error' "exit $rc; $(cat "$TMP/out")"; fi
+
   # A failed head-path sort widens the two local tiers, but the renamed path still
   # needs its separate sweep-driver Dune alias even when the ordinary test list is empty.
   local ls_head_sort_bin=$TMP/ls-head-sort-bin ls_real_sort

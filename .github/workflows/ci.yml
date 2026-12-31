@@ -1974,11 +1974,13 @@ jobs:
   # Every harness under the awk macOS ships (gh-ocannl-3274). A tool run by hand
   # on a Mac gets that awk, which refuses programs mawk accepts, while every
   # other run of the harnesses there pins mawk. Scheduled only: a merge build on
-  # a Mac would otherwise run each harness twice. The project's dependencies, so
-  # that no harness of a tool using awk skips for want of a library; mawk for the
-  # dispatcher's own harness, whose fixtures run it without --system-awk.
-  # Run against the workflow ref's revision: an older expected_sha may check out
-  # a dispatcher that predates --system-awk.
+  # a Mac would otherwise run each harness twice.
+  # Strict in all three steps, against the job lists of `harnesses` above and
+  # none, so a green job skipped nothing else. The shell tier hides dune as that
+  # job does; its real-dune legs do not run under this awk. The other two need the project's libraries, formatter and odoc.
+  # Two members at once: the runner has three cores, and these harnesses hold
+  # deadlines. Run against the workflow ref's revision: an older expected_sha
+  # may check out a dispatcher that predates --system-awk.
   harnesses-system-awk:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.windows_smoke_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
     name: Shell harnesses (macOS's own awk)
@@ -1993,12 +1995,22 @@ jobs:
         ocaml-compiler: 5.5.x
         allow-prerelease-opam: false
         opam-pin: false
+    - name: Test the shell harnesses
+      run: tools/test-harnesses.sh --ci-shell --system-awk --timings --jobs 2
     - name: Install opam dependencies
-      run: opam install . -y --deps-only --with-test --with-doc
-    - name: Install mawk
-      run: command -v mawk >/dev/null 2>&1 || brew install mawk
-    - name: Test the shell harnesses under /usr/bin/awk
-      run: opam exec -- tools/test-harnesses.sh --system-awk --timings --jobs 3
+      id: install-deps
+      if: ${{ !cancelled() }}
+      run: opam install . -y --deps-only --with-test --with-doc --with-dev-setup
+    - name: Test the toolchain harnesses
+      if: ${{ !cancelled() && steps.install-deps.outcome == 'success' }}
+      env:
+        OCANNL_TOOL_HARNESS_STRICT: 1
+      run: opam exec -- tools/test-harnesses.sh --toolchain --system-awk --timings --jobs 2
+    - name: Test the promotion harnesses
+      if: ${{ !cancelled() && steps.install-deps.outcome == 'success' }}
+      env:
+        OCANNL_TOOL_HARNESS_STRICT: 1
+      run: opam exec -- tools/test-harnesses.sh --promotion --system-awk --timings --jobs 2
 
   # The affected reader's full no-op audit (gh-ocannl-2447) has its own
   # verdict so a failure in another harness cannot obscure it.

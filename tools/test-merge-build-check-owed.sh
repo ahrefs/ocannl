@@ -185,6 +185,9 @@ $(run_line "$APART_HEAD" 'build @test/training/train-a -j 1')"
   printf '%s\n' '@missing/train-a' >"$TMP/train-missing-dir"
   OCANNL_TOOL_OWED_RUN_URL=$OWED_FULL FAKE_LIST=$TMP/owed-list FAKE_TRAIN_N=1 FAKE_TRAIN_NAMES=$TMP/train-missing-dir run "$TMP/dunebin"
   unread_refused 'an unreadable training alias directory fails before reading a record' "Dune could not list prepush's train- aliases in missing"
+  if has 'dune: no aliases for: show aliases --root . missing'; then
+    report 0 "an unreadable training alias directory shows Dune's own error"
+  else report 1 "an unreadable training alias directory shows Dune's own error" "$(cat "$TMP/out")"; fi
   printf '%s\n' '@test/training/train-absent' >"$TMP/train-absent"
   OCANNL_TOOL_OWED_RUN_URL=$OWED_FULL FAKE_LIST=$TMP/owed-list FAKE_TRAIN_N=1 FAKE_TRAIN_NAMES=$TMP/train-absent run "$TMP/dunebin"
   unread_refused 'a named train- alias absent from the tree refuses even with an @train record' 'prepush named a train- alias this tree does not have: @test/training/train-absent'

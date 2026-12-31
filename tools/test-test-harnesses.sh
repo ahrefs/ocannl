@@ -62,9 +62,18 @@ else
     if [ -f "$cand" ] && [ -x "$cand" ]; then host_mawk=$cand; break; fi
   done
 fi
+# A host without mawk gets a stand-in, so the dispatches here that run members on a (real or
+# pretended) Mac need none installed; the legs about mawk itself read host_mawk or stage their own.
+if [ -z "$host_mawk" ]; then
+  mkdir -p "$TMP/stand-in-mawk"
+  host_mawk_path=$(CDPATH= cd -- "$TMP/stand-in-mawk" && pwd)/mawk
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P awk)" >"$host_mawk_path"
+  chmod +x "$host_mawk_path"
+  export PATH="${host_mawk_path%/*}:$PATH"
+fi
 expected_member_awk=
 if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
-  expected_member_awk=$host_mawk
+  expected_member_awk=${host_mawk:-$host_mawk_path}
   case $host_mawk_path in
     ''|/*) ;;
     *)
@@ -458,12 +467,6 @@ ci_shell_stage() {
     printf '#!/bin/sh\necho %s\n' "$os" >"$TMP/uname-$os/uname"
     chmod +x "$TMP/uname-$os/uname"
   done
-  # Keep fake-Darwin --ci-shell legs host-independent on Linux boxes without mawk.
-  if [ -z "$host_mawk" ]; then
-    host_awk=$(type -P awk 2>/dev/null || echo /usr/bin/awk)
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$host_awk" >"$TMP/uname-Darwin/mawk"
-    chmod +x "$TMP/uname-Darwin/mawk"
-  fi
   first=$(head -n 1 "$TMP/shell")
   SKIP_MEMBER=$first
   SKIP_LABEL='queries: a fixture platform check'
