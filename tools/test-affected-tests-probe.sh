@@ -479,6 +479,96 @@ if harness_leg 'moved pins beside a dune edit'; then
     -- @p9/t/runtest-t_added9 $probe_blind -- $probe_blind
 fi
 
+if harness_leg 'probe read files'; then
+  # Dune takes the text of a `%{read:FILE}` into the rule and prints no dependency for it
+  # (gh-ocannl-3239). The generated file is made in one directory and read in another, so nothing
+  # but the read ties its readers to the edited module. One reader per stanza kind and form.
+  mkdir -p "$repo/p13/gen" "$repo/p13/use" "$repo/p13/cram" "$repo/p13/mixed" || exit 2
+  cat >"$repo/p13/gen/dune" <<'DUNE'
+(library (name lib13) (wrapped false) (modules one13))
+(executable (name say13) (modules say13) (libraries lib13))
+(rule (target said13.txt) (action (with-stdout-to %{target} (run %{exe:say13.exe}))))
+(rule (mode promote) (action (with-stdout-to kept13.txt (run %{exe:say13.exe}))))
+DUNE
+  # A directory whose aliases are blind.
+  cat >"$repo/p13/cram/dune" <<'DUNE'
+(cram)
+(alias (name runtest-blind13) (deps %{read-lines:../gen/said13.txt}))
+(rule (alias runtest-made13) (target other13.txt) (action (with-stdout-to %{target} (echo %{read:../gen/said13.txt}))))
+DUNE
+  # An alias dune can print one part of, beside an action nothing here describes.
+  cat >"$repo/p13/mixed/dune" <<'DUNE'
+(executable (name checker13) (modules checker13))
+(rule (alias runtest-mixed13) (deps (:include list13.sexp)) (action (run %{exe:checker13.exe})))
+(rule (alias runtest-mixed13) (target stamp13.txt) (action (write-file %{target} ok)))
+DUNE
+  printf '()\n' >"$repo/p13/mixed/list13.sexp"
+  printf 'let () = ()\n' >"$repo/p13/mixed/checker13.ml"
+  cat >"$repo/p13/use/dune" <<'DUNE'
+(rule (alias runtest-depends13) (deps ../gen/said13.txt) (action (progn)))
+(rule (alias runtest-reads13) (action (echo %{read:../gen/said13.txt})))
+(rule (alias runtest-quoted13) (deps own13.txt) (action (chdir .. (echo "<%{read-lines:../gen/said13.txt}>"))))
+(rule (with-stdout-to short13.actual (echo %{read-strings:../gen/said13.txt})))
+(rule (alias runtest-short13) (action (diff short13.expected short13.actual)))
+(test (name t13) (modules t13) (action (run %{test} %{read:../gen/said13.txt})))
+(rule (target copied13.actual) (deps own13.txt) (action (progn (echo %{read:../gen/said13.txt}) (copy %{deps} %{target}))))
+(rule (alias runtest-copied13) (action (diff copied13.expected copied13.actual)))
+(alias (name runtest-names13) (deps %{read-lines:../gen/said13.txt}))
+(rule (alias runtest-promoted13) (action (echo %{read:../gen/kept13.txt})))
+(rule (target pick13.txt) (deps t13.exe.output) (action (with-stdout-to %{target} (system "if test -s t13.exe.output; then printf own13.txt; else printf quiet13.txt; fi"))))
+(rule (alias runtest-picks13) (deps %{read-lines:pick13.txt}) (action (progn)))
+(rule (alias runtest-escaped13) (action (echo "\%{read:../gen/said13.txt}")))
+DUNE
+  printf 'let say = "own13.txt"\n' >"$repo/p13/gen/one13.ml"
+  printf 'let () = print_string One13.say\n' >"$repo/p13/gen/say13.ml"
+  printf 'let () = ()\n' >"$repo/p13/use/t13.ml"
+  : >"$repo/p13/use/quiet13.txt"
+  printf 'own13.txt' | tee "$repo/p13/gen/kept13.txt" "$repo/p13/cram/own13.txt" "$repo/p13/use/own13.txt" "$repo/p13/use/copied13.expected" >"$repo/p13/use/short13.expected"
+  : >"$repo/p13/use/t13.expected"
+  git_q add -A p13 && git_q commit -qm read-files || exit 2
+  blind13=(@p13/cram/runtest-blind13 @p13/cram/runtest-made13)
+  read13=(@p13/use/runtest-copied13 @p13/use/runtest-depends13 @p13/use/runtest-reads13 @p13/use/runtest-quoted13
+    @p13/use/runtest-short13 @p13/use/runtest-t13 @p13/use/runtest-names13 @p13/use/runtest-picks13)
+  reach_control 'tying a read file to its stanza is what lists its readers' \
+    'if (@tied) {' 'if (0) {' --files p13/gen/one13.ml \
+    -- "${read13[@]}" @p13/use/runtest-promoted13 "${blind13[@]}" -- @p13/use/runtest-depends13
+  reach_control 'asking for the rule of a read file that is a source too is what follows a promoted one' \
+    '(!-e $rel || $read_file{$rel})' '!-e $rel' --files p13/gen/one13.ml \
+    -- "${read13[@]}" @p13/use/runtest-promoted13 "${blind13[@]}" -- "${read13[@]}" "${blind13[@]}"
+  reach_control 'asking dune about a blind alias is what follows its reads' \
+    'return unless $probe_ok && ($force' 'return unless $probe_ok && $a->{described} && ($force' --files p13/gen/one13.ml \
+    -- "${read13[@]}" @p13/use/runtest-promoted13 "${blind13[@]}" -- "${read13[@]}" @p13/use/runtest-promoted13
+  # The output of a test that reads a file is what it was: pick13.txt names what an empty one picks.
+  # shellcheck disable=SC2086
+  reach_control 'a silent dependency is what keeps the output of a test' '"ignore-stdout"' '"progn"' \
+    --files p13/use/quiet13.txt -- @p13/use/runtest-picks13 @p13/mixed/runtest-mixed13 "${blind13[@]}" $probe_blind \
+    -- @p13/mixed/runtest-mixed13 "${blind13[@]}" $probe_blind
+  reach_control 'staying unattributed is what keeps an alias dune knows one part of for its directory' \
+    '$a->{unattributed} || ' '' --files p13/mixed/checker13.ml -- @p13/mixed/runtest-mixed13 --
+
+  # Where the read is not followed, stderr says so, whatever changed, and only there.
+  cat >>"$repo/p13/use/dune" <<'DUNE'
+(executable (name flags13) (modules flags13) (ocamlopt_flags (:standard %{read-lines:../gen/said13.txt})))
+(test (name both13) (modules both13) (ocamlopt_flags (:standard %{read-lines:../gen/said13.txt})) (action (run %{test} %{read:../gen/said13.txt})))
+(rule (alias runtest-listed13) (deps (:include ../deps13.sexp)) (action (echo %{read:../gen/said13.txt})))
+DUNE
+  printf 'let () = ()\n' | tee "$repo/p13/use/flags13.ml" >"$repo/p13/use/both13.ml"
+  printf '()\n' >"$repo/p13/deps13.sexp"
+  affected --files p13/gen/one13.ml
+  for form in executable test rule; do
+    if grep -qF "affected: not followed: a ($form) of p13/use/dune reads ../gen/said13.txt with " "$err"; then
+      report 0 "a read in a form it does not follow is reported ($form)"
+    else report 1 "a read in a form it does not follow is reported ($form)" "$(tr '\n' '|' <"$err")"; fi
+  done
+  if [ "$(grep -c '^affected: not followed: ' "$err")" = 3 ]; then report 0 'a read that is followed is not reported'
+  else report 1 'a read that is followed is not reported' "$(tr '\n' '|' <"$err")"; fi
+  OCANNL_TOOL_AFFECTED_PROBE=0 affected --files p13/gen/one13.ml
+  if grep -q '^affected: .*no probe, .* no file a rule reads with %{read:} is followed$' "$err"; then
+    report 0 'without the probe, stderr says that no read is followed'
+  else report 1 'without the probe, stderr says that no read is followed' "$(tr '\n' '|' <"$err")"; fi
+  git_q checkout -q -- p13 && git_q clean -qfd p13 || exit 2
+fi
+
 if harness_leg 'probe old sources'; then
   # The old dune files are asked about beside the old sources (gh-ocannl-3233): a deleted module
   # leaves its stanza loadable there, and a rule dune must build for finds the modules it had.
@@ -532,7 +622,7 @@ DUNE
 
   # A module of a library starts naming one its dune file adds, and the directory whose rule
   # reads what that library prints gains a test. Every consumer of the library is still listed,
-  # the reader by the text its rule has on each side: dune prints no dependency for a `%{read:}`.
+  # the reader of its generated text included.
   perl -pi -e 's/\(modules one10\)/(modules one10 two10)/' "$repo/p10/l/dune"
   printf 'let say = Two10.word\n' >"$repo/p10/l/one10.ml"
   printf 'let word = "t"\n' >"$repo/p10/l/two10.ml"
