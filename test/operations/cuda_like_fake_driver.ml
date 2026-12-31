@@ -12,7 +12,8 @@
     succeeds, a launched exec is pending until its stream is synchronized or found ready, and any
     use of a destroyed stream but another destruction raises, as in the bindings. {!Make.violations}
     lists the uses the driver would fault on. What it does not model is the driver: timing, streams
-    that run behind the host, and memory contents. *)
+    that run behind the host, and memory contents. Nor does it retain the arguments of a launch, as
+    the bindings' streams do. *)
 
 open Base
 module Driver_intf = Ir.Cuda_like_driver
@@ -32,7 +33,40 @@ type call =
   | Launch_graph of { exec : int; stream : int }
   | Destroy_graph of int
   | Destroy_exec of int
+  | Synchronize_context
+  | Launch_kernel of {
+      func : string;
+      grid : int list;
+      block : int list;
+      shared_mem_bytes : int;
+      stream : int;
+      args : string list;
+    }
 [@@deriving sexp_of]
+
+(** One line for a call, in the words the tests' claims use. *)
+let call_name : call -> string = function
+  | Set_current context -> Printf.sprintf "current %d" context
+  | Query_memory -> "query"
+  | Alloc { size_in_bytes } -> Printf.sprintf "alloc %d" size_in_bytes
+  | Free ptr -> Printf.sprintf "free #%d" ptr
+  | Memset { stream; ptr; offset; length } ->
+      Printf.sprintf "memset stream %d #%d+%d for %d" stream ptr offset length
+  | Synchronize stream -> Printf.sprintf "synchronize %d" stream
+  | Query_stream stream -> Printf.sprintf "ready? %d" stream
+  | Destroy_stream stream -> Printf.sprintf "destroy stream %d" stream
+  | Begin_capture { stream; relaxed } ->
+      Printf.sprintf "begin %d%s" stream (if relaxed then " relaxed" else "")
+  | End_capture stream -> Printf.sprintf "end %d" stream
+  | Instantiate graph -> Printf.sprintf "instantiate graph %d" graph
+  | Launch_graph { exec; stream } -> Printf.sprintf "launch exec %d on %d" exec stream
+  | Destroy_graph graph -> Printf.sprintf "destroy graph %d" graph
+  | Destroy_exec exec -> Printf.sprintf "destroy exec %d" exec
+  | Synchronize_context -> "synchronize the context"
+  | Launch_kernel { func; grid; block; shared_mem_bytes; stream; args } ->
+      let dims dims = String.concat ~sep:"x" (List.map dims ~f:Int.to_string) in
+      Printf.sprintf "launch %s on %d, grid %s block %s shared %d (%s)" func stream (dims grid)
+        (dims block) shared_mem_bytes (String.concat ~sep:", " args)
 
 type status = Out_of_memory | Invalid_value
 
@@ -46,6 +80,7 @@ module Make () = struct
   let on_call : (call -> unit) ref = ref (fun _ -> ())
   let call c = !on_call c
   let free_memory = 1000
+  let total_memory = 2000
 
   (* The driver's state, by identity. *)
   let capturing : int list ref = ref []
@@ -69,7 +104,11 @@ module Make () = struct
     module Device = struct
       let get_free_and_total_mem () =
         call Query_memory;
-        (free_memory, 2 * free_memory)
+        (free_memory, total_memory)
+    end
+
+    module Context = struct
+      let synchronize () = call Synchronize_context
     end
 
     module Deviceptr = struct
@@ -92,6 +131,14 @@ module Make () = struct
 
       let is_freed ptr = ptr.freed
       let string_of ptr = Printf.sprintf "0x%d" ptr.id
+
+      type region = { base : t; offset_bytes : int }
+
+      let offset base ~bytes = { base; offset_bytes = bytes }
+    end
+
+    module Module = struct
+      type func = string
     end
 
     module Stream = struct
@@ -118,6 +165,41 @@ module Make () = struct
         if not (List.mem !destroyed_streams stream ~equal:Int.equal) then (
           destroyed_streams := stream :: !destroyed_streams;
           call (Destroy_stream stream))
+
+      type kernel_param =
+        | Tensor of Deviceptr.t
+        | Tensor_at of Deviceptr.region
+        | Int of int
+        | Size_t of Unsigned.size_t
+        | Single of float
+        | Double of float
+
+      let launch_kernel func ~grid_dim_x ?(grid_dim_y = 1) ?(grid_dim_z = 1) ~block_dim_x
+          ?(block_dim_y = 1) ?(block_dim_z = 1) ~shared_mem_bytes stream params =
+        use_stream "Stream.launch_kernel" stream;
+        let pointer (ptr : Deviceptr.t) offset =
+          if ptr.freed then raise (Use_after_free "Stream.launch_kernel");
+          Printf.sprintf "#%d+%d" ptr.id offset
+        in
+        let args =
+          List.map params ~f:(function
+            | Tensor ptr -> pointer ptr 0
+            | Tensor_at { base; offset_bytes } -> pointer base offset_bytes
+            | Int i -> Printf.sprintf "int %d" i
+            | Size_t n -> "size_t " ^ Unsigned.Size_t.to_string n
+            | Single x -> Printf.sprintf "single %h" x
+            | Double x -> Printf.sprintf "double %h" x)
+        in
+        call
+          (Launch_kernel
+             {
+               func;
+               grid = [ grid_dim_x; grid_dim_y; grid_dim_z ];
+               block = [ block_dim_x; block_dim_y; block_dim_z ];
+               shared_mem_bytes;
+               stream;
+               args;
+             })
     end
 
     module Graph = struct
@@ -179,13 +261,15 @@ module Make () = struct
           destroyed_execs := exec.exec :: !destroyed_execs)
     end
 
+    let out_of_memory_status = "FAKE_ERROR_OUT_OF_MEMORY"
+
     let error_of_exn = function
       | Driver_error { status; message } ->
           Some
             {
               Driver_intf.status =
                 (match status with
-                | Out_of_memory -> "FAKE_ERROR_OUT_OF_MEMORY"
+                | Out_of_memory -> out_of_memory_status
                 | Invalid_value -> "FAKE_ERROR_INVALID_VALUE");
               message;
               out_of_memory = (match status with Out_of_memory -> true | Invalid_value -> false);
@@ -216,6 +300,7 @@ module Make () = struct
 
     let set_current (dev : dev) = call (Set_current dev.context)
     let display_name = "FAKE"
+    let error_prefix = "Fake_backend"
     let graph_execs (dev : dev) = dev.graph_execs
   end
 

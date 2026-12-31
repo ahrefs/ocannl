@@ -23,24 +23,6 @@ type seen = { name : string; merge_held : bool; used : int; read_raised : string
 let all_seen : seen list ref = ref []
 let point point = "at " ^ Sexp.to_string (FI.sexp_of_point point)
 
-let call_name : Fake.call -> string = function
-  | Set_current context -> Printf.sprintf "current %d" context
-  | Query_memory -> "query"
-  | Alloc { size_in_bytes } -> Printf.sprintf "alloc %d" size_in_bytes
-  | Free ptr -> Printf.sprintf "free #%d" ptr
-  | Memset { stream; ptr; offset; length } ->
-      Printf.sprintf "memset stream %d #%d+%d for %d" stream ptr offset length
-  | Synchronize stream -> Printf.sprintf "synchronize %d" stream
-  | Query_stream stream -> Printf.sprintf "ready? %d" stream
-  | Destroy_stream stream -> Printf.sprintf "destroy stream %d" stream
-  | Begin_capture { stream; relaxed } ->
-      Printf.sprintf "begin %d%s" stream (if relaxed then " relaxed" else "")
-  | End_capture stream -> Printf.sprintf "end %d" stream
-  | Instantiate graph -> Printf.sprintf "instantiate graph %d" graph
-  | Launch_graph { exec; stream } -> Printf.sprintf "launch exec %d on %d" exec stream
-  | Destroy_graph graph -> Printf.sprintf "destroy graph %d" graph
-  | Destroy_exec exec -> Printf.sprintf "destroy exec %d" exec
-
 let stale_writer =
   lazy
     (Ir.Tnode.Create.node (Ir.Tnode.Default Ir.Ops.single) ~id:571
@@ -73,7 +55,7 @@ module Setup () = struct
 
   (* Once each, as a backend registers its callback. *)
   let () =
-    (Driver.on_call := fun c -> event (call_name c));
+    (Driver.on_call := fun c -> event (Fake.call_name c));
     Slab.set_on_invalidate_merge_slab (fun d ->
         event (Printf.sprintf "graphs of device %d" (d.device_id - device.device_id)))
 
@@ -399,7 +381,7 @@ module Graph_capture = struct
 
     let () =
       all_violations := (fun () -> !Driver.violations) :: !all_violations;
-      Driver.on_call := fun c -> event (call_name c)
+      Driver.on_call := fun c -> event (Fake.call_name c)
 
     (** Runs [f] with [at] at every event, and answers its outcome and the events it made. *)
     let step ?(at = fun _ -> ()) f =

@@ -62,15 +62,16 @@ let set_ctx ctx = H.Context.set_current ctx
 module Driver = struct
   include H
 
+  let out_of_memory_status = "HIP_ERROR_OUT_OF_MEMORY"
+
   let error_of_exn = function
     | Hip_error { status; message } ->
-        let status = sexp_of_result status in
+        let status = Sexp.to_string_hum (sexp_of_result status) in
         Some
           {
-            Cuda_like_driver.status = Sexp.to_string_hum status;
+            Cuda_like_driver.status;
             message;
-            out_of_memory =
-              (match status with Sexp.Atom "HIP_ERROR_OUT_OF_MEMORY" -> true | _ -> false);
+            out_of_memory = String.equal status out_of_memory_status;
           }
     | _ -> None
 end
@@ -81,6 +82,7 @@ module Driver_backend = struct
 
   let set_current dev = set_ctx dev.primary_context
   let display_name = Cuda_like_config.Hip.name
+  let error_prefix = Cuda_like_config.Hip.error_prefix
   let graph_execs dev = dev.graph_execs
 end
 
@@ -1597,54 +1599,17 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      scratch is budgeted per work-item and over-budget frames are declined at link
      ([validate_scratch_budget]), and [hipLimitStackSize] does not govern scratch. The stderr line
      states the kernel's private segment for the record. *)
-  let launch_memory_backoff_seconds = [ 0.5; 1.; 2.; 4.; 8. ]
-  let launch_memory_retries = Atomic.make 0
-  let launch_memory_refusals = Atomic.make 0
-
-  let is_out_of_memory = function
-    | H.Hip_error { status; _ } -> (
-        match H.sexp_of_result status with
-        | Sexp.Atom "HIP_ERROR_OUT_OF_MEMORY" -> true
-        | _ -> false)
-    | Resource_fault_injection.Simulated_launch_oom _ -> true
-    | _ -> false
+  module Launch =
+    Cuda_like_launch.Make (Driver_backend) (Slab)
+      (struct
+        let issue = "gh-ocannl-1872"
+        let sleep = Unix.sleepf
+      end)
 
   (* While [sequence_segments] stream-captures a routine's segments, kernel launches are only
      recorded: they must not sleep through a back-off mid-capture. The graph launch backs off for
      them. *)
   let capturing : bool Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> false)
-
-  let launch_with_memory_backoff ?(verb = "launching") ~name ~(scratch : string Lazy.t) launch =
-    let artifact = Resource_fault_injection.Routine { name } in
-    let rec attempt pauses =
-      try
-        Resource_fault_injection.hit ~artifact Gpu_launch_before_submit;
-        launch ()
-      with exn when is_out_of_memory exn ->
-        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        let free, total =
-          try
-            Resource_fault_injection.hit ~artifact Gpu_launch_backoff_before_mem_query;
-            H.Device.get_free_and_total_mem ()
-          with H.Hip_error _ -> (-1, -1)
-        in
-        let give_up = List.is_empty pauses in
-        Stdio.eprintf
-          "hip: %s %s was refused device memory (HIP_ERROR_OUT_OF_MEMORY): %s, with %d of %d B \
-           free; %s (gh-ocannl-1872)\n\
-           %!"
-          verb name (Lazy.force scratch) free total
-          (if give_up then "giving up after the back-off"
-           else Printf.sprintf "retrying in %gs" (List.hd_exn pauses));
-        if give_up then (
-          Atomic.incr launch_memory_refusals;
-          Stdlib.Printexc.raise_with_backtrace exn backtrace)
-        else (
-          Atomic.incr launch_memory_retries;
-          Unix.sleepf (List.hd_exn pauses);
-          attempt (List.tl_exn pauses))
-    in
-    attempt launch_memory_backoff_seconds
 
   let link_proc ~prior_context ~name ~symbol ~(kparams : (string * kparam_source) list)
       ~(launch : Low_level.launch_dims) ~ctx_buffers lowered_bindings run_module =
@@ -1656,12 +1621,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       ~static_workgroup_bytes:
         (H.Module.get_function_attribute func H.Module.HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES);
     let stream_name = get_name device in
-    (* Pre-resolve slab bases to keep the owning [Deviceptr.t]'s alive for the lifetime of the task
-       closure; region views ([Tensor_at]) are non-owning and must not outlive the slab base. *)
-    let ctx_bases = Map.map ctx_buffers ~f:(Slab.resolve_pool device) in
+    let buffers = Launch.resolve_buffers device ctx_buffers in
     let%diagn3_sexp work () : unit =
       let log_id = Utils.get_global_run_id () in
-      let log_id_prefix = Int.to_string log_id ^ ": " in
       [%log_result
         "Launching",
         name,
@@ -1669,73 +1631,36 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         stream_name,
         (log_id : int),
         (kparams : (string * kparam_source) list)];
-      let module S = H.Stream in
-      let args : S.kernel_param list =
-        (* TODO: should we prohibit or warn about local-only tensors that are in
-           prior_context.ctx_buffers? *)
-        List.map kparams ~f:(function
-          | _name, Kparam_ptr tn ->
-              let loc = Option.value_exn ~here:[%here] @@ Map.find ctx_buffers tn in
-              let base = Map.find_exn ctx_bases tn in
-              S.Tensor_at (H.Deviceptr.offset base ~bytes:loc.offset)
-          | _name, Log_file_name -> S.Int log_id
-          | _name, Merge_buffer ->
-              let loc = Option.value_exn ~here:[%here] !(device.merge_buffer) in
-              let base = Slab.resolve_pool device loc in
-              S.Tensor_at (H.Deviceptr.offset base ~bytes:loc.offset)
-          | _name, Static_idx s ->
-              let i = Indexing.find_exn lowered_bindings s in
-              (* Shared bind-time validation: negativity, range -- inclusive [0, range] for symbolic
-                 extents (gh-490), strict [0, range) for indices -- and index width. *)
-              Indexing.validate_bound_value ~width64:Utils.settings.large_models s !i;
-              S.Int !i
-          | _name, Kparam_serial_scratch _ -> invalid_arg "Hip_backend.link: CUDA scratch parameter"
-          | _name, (Kparam_pool_slab _ | Kparam_pool_slots _) ->
-              Backend_intf.unexpected_pooled_kparam ~backend:"Hip_backend")
-      in
+      let args = Launch.args device ~log_id buffers lowered_bindings kparams in
       set_ctx @@ ctx_of prior_context;
       [%log "launching the kernel"];
-      (* Launch dimensions derived from hardware-annotated loops (axis-types proposal §4);
-         all-Serial kernels launch 1x1x1, as before. Static [__shared__] declarations do not use the
-         dynamic pool, so [shared_mem_bytes] stays 0. *)
-      let submit () =
-        S.launch_kernel func ~grid_dim_x:launch.Low_level.grid.(0)
-          ~grid_dim_y:launch.Low_level.grid.(1) ~grid_dim_z:launch.Low_level.grid.(2)
-          ~block_dim_x:launch.Low_level.block.(0) ~block_dim_y:launch.Low_level.block.(1)
-          ~block_dim_z:launch.Low_level.block.(2) ~shared_mem_bytes:0 device.runner args
-      in
       let launch_kernel () =
+        let submit () = Launch.submit device func ~launch args in
         if Stdlib.Domain.DLS.get capturing then submit ()
         else
-          launch_with_memory_backoff ~name
-            ~scratch:
-              (lazy
-                (let attrs, _ = scratch_budget_of_device device in
-                 let per_item =
-                   H.Module.get_function_attribute func H.Module.HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
-                 in
-                 let resident = attrs.max_threads_per_multiprocessor * attrs.multiprocessor_count in
-                 Printf.sprintf
-                   "its private segment is %d B per work-item x %d resident work-items = %d B"
-                   per_item resident (per_item * resident)))
+          Launch.with_memory_backoff ~name
+            ~demand:
+              (Described
+                 (lazy
+                   (let attrs, _ = scratch_budget_of_device device in
+                    let per_item =
+                      H.Module.get_function_attribute func
+                        H.Module.HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+                    in
+                    let resident =
+                      attrs.max_threads_per_multiprocessor * attrs.multiprocessor_count
+                    in
+                    Printf.sprintf
+                      "its private segment is %d B per work-item x %d resident work-items = %d B"
+                      per_item resident (per_item * resident))))
             submit
       in
-      if Utils.debug_log_from_routines () then
-        (* The routine's log lines are device-side [printf]: under [debug_log_to_stream_files] the
-           window keeps them off stdout even when no caller opened one, draining the device before
-           it closes (the debug-only synchronization [await] uses, gh-ocannl-1636). *)
-        Utils.routine_log_window
-          ~drain:(fun () -> H.Context.synchronize ())
-          (fun () ->
-            Utils.add_log_processor ~prefix:log_id_prefix (fun log_contents ->
-                Utils.log_debug_routine_logs ~log_contents ~stream_name);
-            launch_kernel ())
-      else launch_kernel ();
+      Launch.with_routine_log ~log_id ~stream_name launch_kernel;
       [%log "kernel launched"]
     in
     Task.Task
       {
-        context_lifetime = (run_module, ctx_bases);
+        context_lifetime = (run_module, buffers);
         description = "launches " ^ name ^ " on " ^ stream_name;
         work;
       }
@@ -1789,8 +1714,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
       Exn.protect ~f:run ~finally:(fun () -> Stdlib.Domain.DLS.set capturing prior)
     in
     let instantiating instantiate =
-      launch_with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
-        ~scratch:(lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks)))
+      Launch.with_memory_backoff ~verb:"instantiating" ~name:("the graph of " ^ name)
+        ~demand:(Described (lazy (Printf.sprintf "a graph of %d kernels" (List.length tasks))))
         instantiate
     in
     Graph_capture.sequence_segments device ~stream_name:(get_name device) ~name ~bindings
@@ -1800,6 +1725,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 
   let get_global_debug_info () =
     let graphs = Graph_capture.counts () in
+    let launches = Launch.counts () in
     Sexp.message "hip_global_debug"
       [
         ("live_streams", [%sexp_of: int] @@ H.Stream.get_total_live_streams ());
@@ -1808,8 +1734,8 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         ("graph_execs_destroyed", [%sexp_of: int] graphs.destroyed);
         ("events_recorded", [%sexp_of: int] @@ Atomic.get events_recorded);
         (* gh-ocannl-1872: launches refused device memory, retried and given up on. *)
-        ("launch_memory_retries", [%sexp_of: int] @@ Atomic.get launch_memory_retries);
-        ("launch_memory_refusals", [%sexp_of: int] @@ Atomic.get launch_memory_refusals);
+        ("launch_memory_retries", [%sexp_of: int] launches.retries);
+        ("launch_memory_refusals", [%sexp_of: int] launches.refusals);
         ("graph_launch_memory_drops", [%sexp_of: int] graphs.launch_drops);
       ]
 

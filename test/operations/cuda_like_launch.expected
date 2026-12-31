@@ -1,0 +1,21 @@
+a call that is accepted runs once, with no query, no pause and no message: true
+a call refused fewer times than there are pauses succeeds after that many of them: true
+a device that keeps refusing is asked six times, over all five pauses: true
+a sized demand is computed before the memory query, once for all the retries: true
+a described one after the query, once for all the retries: true
+more than the device's memory is given up on at once: true
+all of the device's memory is waited for: true
+with no answer to the query no demand is hopeless, and the message says so: true
+the message names what was refused: true
+only a refusal of memory is retried: anything else is raised at once: true
+a simulated refusal is retried, and named as the driver would name it: true
+what is raised inside a query or a pause ends the back-off: true
+arguments keep the parameters' order, each address with its offset: true
+the merge buffer and the bindings are read at each launch: true
+a bound value outside its range is refused before the driver is called: true
+a parameter of another backend is refused in the backend's name: true
+a routine never launches on a slab that took the place of its own: true
+the buffers hold the base of each slab, and nothing else does: true
+the argument list holds the merge slab's base through a pause: true
+a logged launch is drained inside its window, and its lines reach the stream's log: true
+without logging a launch is not waited for: true

@@ -25,6 +25,11 @@ module type S = sig
     (** Of the device [Backend.set_current] made current. *)
   end
 
+  module Context : sig
+    val synchronize : unit -> unit
+    (** Waits for all the work of the current context, every stream's. *)
+  end
+
   module Deviceptr : sig
     type t
 
@@ -39,6 +44,16 @@ module type S = sig
 
     val string_of : t -> string
     (** Names the address, so two slabs held at once differ. *)
+
+    type region
+    (** An address inside an allocation. It keeps the allocation's pointer reachable. *)
+
+    val offset : t -> bytes:int -> region
+  end
+
+  module Module : sig
+    type func
+    (** A kernel of a loaded module, which it keeps loaded. *)
   end
 
   module Stream : sig
@@ -51,6 +66,30 @@ module type S = sig
 
     val is_ready : t -> bool
     val destroy : t -> unit
+
+    type kernel_param =
+      | Tensor of Deviceptr.t
+      | Tensor_at of Deviceptr.region
+      | Int of int
+      | Size_t of Unsigned.size_t
+      | Single of float
+      | Double of float
+
+    val launch_kernel :
+      Module.func ->
+      grid_dim_x:int ->
+      ?grid_dim_y:int ->
+      ?grid_dim_z:int ->
+      block_dim_x:int ->
+      ?block_dim_y:int ->
+      ?block_dim_z:int ->
+      shared_mem_bytes:int ->
+      t ->
+      kernel_param list ->
+      unit
+    (** Returns once the launch is queued. The stream retains the kernel and the arguments of an
+        accepted launch until it is synchronized or found ready. A freed pointer among the arguments
+        raises. *)
   end
 
   module Graph : sig
@@ -75,6 +114,9 @@ module type S = sig
         may be pending. *)
   end
 
+  val out_of_memory_status : string
+  (** The [status] of a refusal of device memory. *)
+
   val error_of_exn : exn -> error option
   (** [Some] for the binding's own error exception, and only for it: an injected fault or an
       interrupt is not the driver's answer. *)
@@ -89,6 +131,9 @@ module type Backend = sig
 
   val display_name : string
   (** The vendor's name in messages, where [name] is the backend's. *)
+
+  val error_prefix : string
+  (** The backend's module, in the message of an invalid argument. *)
 
   val graph_execs : dev -> Driver.Graph.exec Backend_impl.Weak_registry.t
   (** Every graph instantiated on the device, for as long as it is alive. *)

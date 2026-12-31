@@ -282,6 +282,7 @@
   (alias runtest-autotune_callback_release)
   (alias runtest-autotune_candidate_release)
   (alias runtest-autotune_device_memory)
+  (alias runtest-cuda_like_launch)
   (alias runtest-cuda_like_slab)
   (alias runtest-deferred_hit_compiles)
   (alias runtest-env_spelling_gate)
@@ -314,6 +315,7 @@
   (alias runtest-cc_routine_log_dir_refusal)
   (alias runtest-checked_range_folds)
   (alias runtest-compile_stages)
+  (alias runtest-cuda_like_launch)
   (alias runtest-declared_temporaries-logged)
   (alias runtest-device_open_race)
   (alias runtest-digest_identity_flips)
@@ -7758,9 +7760,29 @@
 (library
  (name cuda_like_fake_driver)
  (modules cuda_like_fake_driver)
- (libraries base arrayjit.ir)
+ (libraries base integers arrayjit.ir)
  (preprocess
   (pps ppx_sexp_conv)))
+
+; gh-ocannl-2666: a kernel launch as CUDA and HIP share it -- arguments, submission, back-off -- run
+; over a fake driver, with a sleep that only records its length.
+
+(test
+ ; ocannl-backend: none -- links arrayjit.ir alone and drives Ir.Cuda_like_launch over a fake driver.
+ ; ocannl-lifecycle: cuda_like_launch -- checks that a refused launch is retried, given up on and interrupted at each of its fault points
+ (name cuda_like_launch)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cuda_like_launch)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  cuda_like_fake_driver
+  gc_witness
+  stderr_capture))
 
 ; gh-ocannl-2666: the slab allocator and the graph capture CUDA and HIP share, run over a fake driver.
 
