@@ -37,7 +37,7 @@ if [ "${DISCOVERY:-0}" = list ]; then
   exit 0
 fi
 printf '%s\n' fixtures/gated.sh fixtures/ungated.sh
-[ "${DISCOVERY:-0}" = 0 ] || printf '%s\n' fixtures/continued.sh fixtures/commented.sh
+[ "${DISCOVERY:-0}" = 0 ] || printf '%s\n' fixtures/continued.sh fixtures/errexit.sh fixtures/commented.sh
 STUB
 cat >"$fixture/fixtures/gated.sh" <<'GATED'
 #!/usr/bin/env bash
@@ -68,6 +68,7 @@ $(printf 'fixture build progress %s\n' {1..60})"
   else report 0 'two'; fi
 }
 leg_3() {
+  [ "${SLOW:-0}" = 0 ] || sleep 2
   if [ "${SKIPLEAK:-0}" = 1 ] && [ ! -f "$TMP/from-one" ]; then skip 'three check' 'nothing from one'
   else report 0 'three'; fi
 }
@@ -120,6 +121,17 @@ cat >"$fixture/fixtures/commented.sh" <<'COMMENTED'
 # Fixture harness naming harness_leg_run only in this comment; running it fails.
 exit 1
 COMMENTED
+cat >"$fixture/fixtures/errexit.sh" <<'ERREXIT'
+#!/usr/bin/env bash
+# Fixture harness whose one leg runs under errexit.
+set -u
+. "$(dirname "$0")/../scripts/harness-support.sh"
+harness_args "$@"
+harness_scratch errexit
+contained() { report 0 'contained'; }
+harness_leg_run_errexit 'errexit leg' contained
+finish
+ERREXIT
 for member in a b c d; do
   cat >"$fixture/fixtures/list-$member.sh" <<'LIST_PROBE'
 #!/usr/bin/env bash
@@ -135,10 +147,19 @@ git -C "$fixture" init -q && git -C "$fixture" add -A &&
 subject="$fixture/tools/harness-legs-alone.sh"
 subject_impl="$fixture/tools/harness-legs-alone-impl.sh"
 unset OCANNL_TOOL_HARNESS_STRICT OCANNL_TOOL_HARNESS_SKIP_LEGS LEAK SKIPLEAK SHAREDSKIP RED DUP NEVER BROKEN HOLD \
-  LITTER REWRITE EMPTYDIR SELFTERM DISCOVERY TAB_NAME
+  LITTER REWRITE EMPTYDIR SELFTERM DISCOVERY TAB_NAME SLOW
+# Times vary from run to run, so the checks read $TMP/out without them. The
+# timing leg reads $TMP/timed, the output as printed.
 run() { # [subject arguments] -- from an unrelated directory
   rc=0
-  (cd "$TMP" && "${SUBJECT:-$subject}" "$@") >"$TMP/out" 2>&1 || rc=$?
+  (cd "$TMP" && "${SUBJECT:-$subject}" "$@") >"$TMP/timed" 2>&1 || rc=$?
+  strip_times <"$TMP/timed" >"$TMP/out"
+}
+strip_times() {
+  sed -e '/^  listing: [0-9]*\.[0-9]s$/d' \
+    -e 's/^\(  full run: [A-Z]* (.*)\), [0-9]*\.[0-9]s/\1/' \
+    -e 's/^\(  ALONE [A-Z]*\)  *[0-9]*\.[0-9]s  /\1  /' \
+    -e 's/^\(  ALONE MISS\)  *-  /\1  /'
 }
 has() { grep -qxF -- "$1" "$TMP/out"; }
 refusal_matches() {
@@ -323,6 +344,9 @@ dot abc #c'
      && ! grep -q 'commented' "$TMP/out"; then
     report 0 'discovery: a continued gate line is found, a gate named in a comment is not'
   else report 1 'discovery: a continued gate line is found, a gate named in a comment is not' "exit $rc; $(cat "$TMP/out")"; fi
+  if has 'HARNESS fixtures/errexit.sh: 1 leg(s), 0 group(s)' && has '  ALONE PASS  errexit leg'; then
+    report 0 'discovery: a harness gating only with harness_leg_run_errexit is found'
+  else report 1 'discovery: a harness gating only with harness_leg_run_errexit is found' "exit $rc; $(cat "$TMP/out")"; fi
 
   # A TERM to the check stops the harness it is running, and waits for it.
   hold="$TMP/hold.pid"
@@ -425,7 +449,7 @@ leg_shards() {
   fixture_members >"$TMP/unsharded"
   LC_ALL=C sort "$TMP/unsharded" >"$TMP/unsharded-sorted"
   sed -n '1p;3p' "$TMP/unsharded" >"$TMP/want-first"
-  sed -n '2p' "$TMP/unsharded" >"$TMP/want-second"
+  sed -n '2p;4p' "$TMP/unsharded" >"$TMP/want-second"
 
   if shard_members 1/2 2/2 && complete_shard_membership &&
      cmp -s "$TMP/want-first" "$TMP/shard-1" && cmp -s "$TMP/want-second" "$TMP/shard-2"; then
@@ -491,6 +515,55 @@ leg_list() {
   fi
 }
 
+tenths() { # PREFIX -- the time a printed line opening with PREFIX states, in tenths of a second
+  sed -n "s/^$1 *\([0-9]*\)\.\([0-9]\)s.*/\1\2/p" "$TMP/timed"
+}
+leg_times() {
+  local full slow group quick listing
+  SLOW=1 run fixtures/gated.sh
+  if [ "$rc" != 0 ]; then harness_abandon "exit $rc; $(cat "$TMP/timed")"; return; fi
+  listing=$(tenths '  listing:')
+  full=$(tenths '  full run: PASS (0 check(s) skipped),')
+  group=$(sed -n 's/^  ALONE PASS  *\([0-9]*\)\.\([0-9]\)s  #b$/\1\2/p' "$TMP/timed")
+  slow=$(sed -n 's/^  ALONE PASS  *\([0-9]*\)\.\([0-9]\)s  3: three .*/\1\2/p' "$TMP/timed")
+  quick=$(sed -n 's/^  ALONE PASS  *\([0-9]*\)\.\([0-9]\)s  1: one .*/\1\2/p' "$TMP/timed")
+  # Leg 3 sleeps two seconds: its own run, its group's and the full run hold
+  # them, and the listing and leg 1 do not. Leg 1 runs after the group, so times
+  # that add up over the runs fail here too.
+  if [ -n "$listing" ] && [ -n "$quick" ] && [ "${full:-0}" -ge 20 ] && [ "${group:-0}" -ge 20 ] &&
+     [ "${slow:-0}" -ge 20 ] && [ "$quick" -lt "$group" ] && [ "$listing" -lt "$slow" ]; then
+    report 0 'the listing, the full run, each group and each leg alone state the time that run took'
+  else report 1 'the listing, the full run, each group and each leg alone state the time that run took' "$(cat "$TMP/timed")"; fi
+  if [ "$(grep -c '^  ALONE ' "$TMP/timed")" = 9 ] &&
+     [ "$(grep -cE '^  ALONE PASS +[0-9]+\.[0-9]s  ' "$TMP/timed")" = 9 ]; then
+    report 0 'no selection is printed without its time'
+  else report 1 'no selection is printed without its time' "$(cat "$TMP/timed")"; fi
+  # A manifest run, whose ungated member lists no leg, then dies before a gate.
+  run
+  cp "$TMP/timed" "$TMP/listings"
+  BROKEN=1 run
+  cat "$TMP/timed" >>"$TMP/listings"
+  if grep -q ': gates no leg on this host' "$TMP/listings" && grep -q ': LISTING FAILED' "$TMP/listings" &&
+     [ "$(grep -c '^HARNESS ' "$TMP/listings")" = "$(grep -cE '^  listing: [0-9]+\.[0-9]s$' "$TMP/listings")" ]; then
+    report 0 'a listing without legs states its time too'
+  else report 1 'a listing without legs states its time too' "$(cat "$TMP/listings")"; fi
+}
+
+# The nightly job tries the candidates discovery finds, so a manifest member that
+# discovery leaves out is not even listed. A candidate is no more than that: the
+# member's text holds a gate. scripts/test-harness-support.sh is one for the gates
+# of the fixtures it writes, and lists no leg of its own.
+leg_manifest() {
+  local repository=$here/.. missed
+  "$repository/tools/test-harnesses.sh" --list >"$TMP/manifest" &&
+    "$repository/tools/harness-legs-alone.sh" --list >"$TMP/candidates" ||
+    { harness_abandon 'could not list this repository'; return; }
+  missed=$(diff "$TMP/manifest" "$TMP/candidates")
+  if [ -s "$TMP/manifest" ] && [ -z "$missed" ]; then
+    report 0 'every member of tools/test-harnesses.sh is a candidate'
+  else report 1 'every member of tools/test-harnesses.sh is a candidate' "$missed"; fi
+}
+
 leg_locale() {
   local seen=$TMP/hla-locale
   run_locale() { # ENV_ARGS... -- SUBJECT_ARGS...
@@ -537,5 +610,7 @@ harness_leg_run 'leg isolation controls' leg_isolation
 harness_leg_run 'log capture index' leg_index
 harness_leg_run 'shard membership and dealing' leg_shards
 harness_leg_run 'list candidates and shards without running members' leg_list
+harness_leg_run 'wall time of every run' leg_times
+harness_leg_run 'every manifest member is a candidate' leg_manifest
 harness_leg_run 'unset-locale startup guard' leg_locale
 finish

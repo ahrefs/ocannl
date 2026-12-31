@@ -5,7 +5,7 @@
 # (benchmarks/gh834_session.py). An arm whose nested objects precede its best_ms, or whose fields
 # come in another order, is still complete; an untimed, unsearched, failed, contended or
 # unbatched arm, a missing arm and an unparsable line are not.
-# Usage: benchmarks/test-gh834-cells.sh [--keep|--help]
+# Usage: benchmarks/test-gh834-cells.sh [--keep|--list-legs|--only REGEX|--help]
 #
 # The function is cut out of the shipping driver and run with OUT and the checker in a scratch
 # tree, so no dune, runner or fixture is reached. Each oracle has a mutated twin it must reject,
@@ -89,7 +89,7 @@ rejects() {
   grep -qx 'status=1' "$TMP/runs/$run/stdout" || return 1
   for p in "$@"; do grep -q -- "^== step s: $p" "$TMP/runs/$run/stdout" || return 1; done
 }
-leg() { # LABEL COMMAND...
+check_that() { # LABEL COMMAND...
   local label=$1
   shift
   if "$@"; then report 0 "$label"; else report 1 "$label" "see $TMP/runs (--keep)"; fi
@@ -99,76 +99,89 @@ A=$(arm A) B=$(arm B)
 complete=$(line "$A" "$B")
 case $complete in *'"timing_decisions":{"measured_batch":{'*'"best_ms":1.25'*) ;;
   *) echo "fixture does not put a nested object before best_ms: $complete" >&2; exit 2 ;; esac
-leg 'a complete session with nested objects before best_ms is complete' accepts complete "$complete"
-# The same arms with best_ms first and the name last: order is the runner's to choose.
-reordered=$(printf '%s' "$complete" | python3 -I -c '
+leg_complete() {
+  check_that 'a complete session with nested objects before best_ms is complete' accepts complete "$complete"
+  # The same arms with best_ms first and the name last: order is the runner's to choose.
+  reordered=$(printf '%s' "$complete" | python3 -I -c '
 import json, sys
 r = json.load(sys.stdin)
 r["tune"]["arms"] = [dict(reversed(list(a.items()))) for a in r["tune"]["arms"]]
 print(json.dumps(r, separators=(",", ":")))')
-leg 'field order within an arm does not matter' accepts reordered "$reordered"
-leg 'an arm that timed nothing is incomplete' \
-  rejects untimed "$(line "$A" "$(arm B best_ms=null)")" 'INCOMPLETE SESSION: arm B timed no candidate'
-leg 'an arm whose state says it timed nothing is untimed, whatever its best_ms (gh-ocannl-2310)' \
-  rejects searched-untimed "$(line "$A" "$(arm B state='"searched-untimed"')")" \
-  'INCOMPLETE SESSION: arm B timed no candidate'
-leg 'a budget fallback is incomplete even if the record carries a timing' \
-  rejects searched-budget-fallback "$(line "$A" "$(arm B state='"searched-budget-fallback"')")" \
-  'INCOMPLETE SESSION: arm B fell back to the unmeasured default after a budget cut'
-leg 'a non-JSON NaN timing is not a timing' \
-  rejects nan "$(line "$A" "$(arm B best_ms=NaN)")" 'INCOMPLETE SESSION: the result line is not JSON'
-overflow=$(line "$A" "$(arm B best_ms=7.5)")
-leg 'an overflowing timing is not a timing' \
-  rejects overflow "${overflow/\"best_ms\":7.5/\"best_ms\":1e999}" 'INCOMPLETE SESSION: the result line is not JSON'
-leg 'an arm that died is incomplete and its failure is named' \
-  rejects died "$(line "$(arm A state='"search-died"' \
-    terminal_failure='{"phase":"timing","candidate":"c","detail":"d"}')" "$B")" \
-  'INCOMPLETE SESSION: arm A did not complete a search' \
-  'INCOMPLETE SESSION: an arm carries a terminal failure'
-leg 'a missing arm is incomplete' \
-  rejects missing "$(line "$A")" 'INCOMPLETE SESSION: arm B did not complete a search' \
-  'INCOMPLETE SESSION: arm B timed no candidate'
-leg 'a contended arm is contended and unbatched' \
-  rejects contended "$(line "$A" "$(arm B timings_contended=2 timings_unbatched=1)")" \
-  'CONTENDED SESSION' 'UNBATCHED SESSION'
-only_unbatched() {
-  rejects unbatched "$(line "$A" "$(arm B timings_contended=1 timings_unbatched=1)")" \
-    'UNBATCHED SESSION' && ! grep -q 'CONTENDED SESSION' "$TMP/runs/unbatched/stdout"
+  check_that 'field order within an arm does not matter' accepts reordered "$reordered"
 }
-leg 'refusals that are all unbatched are not counted as contention' only_unbatched
-only_unreadable() {
-  rejects unreadable "$(line "$A" "$(arm B timings_contended=1 timings_unreadable=1)")" \
-    'UNREADABLE SESSION' && ! grep -q 'CONTENDED SESSION' "$TMP/runs/unreadable/stdout"
+harness_leg_run 'complete sessions' leg_complete
+leg_incomplete() {
+  check_that 'an arm that timed nothing is incomplete' \
+    rejects untimed "$(line "$A" "$(arm B best_ms=null)")" 'INCOMPLETE SESSION: arm B timed no candidate'
+  check_that 'an arm whose state says it timed nothing is untimed, whatever its best_ms (gh-ocannl-2310)' \
+    rejects searched-untimed "$(line "$A" "$(arm B state='"searched-untimed"')")" \
+    'INCOMPLETE SESSION: arm B timed no candidate'
+  check_that 'a budget fallback is incomplete even if the record carries a timing' \
+    rejects searched-budget-fallback "$(line "$A" "$(arm B state='"searched-budget-fallback"')")" \
+    'INCOMPLETE SESSION: arm B fell back to the unmeasured default after a budget cut'
+  check_that 'a non-JSON NaN timing is not a timing' \
+    rejects nan "$(line "$A" "$(arm B best_ms=NaN)")" 'INCOMPLETE SESSION: the result line is not JSON'
+  overflow=$(line "$A" "$(arm B best_ms=7.5)")
+  check_that 'an overflowing timing is not a timing' \
+    rejects overflow "${overflow/\"best_ms\":7.5/\"best_ms\":1e999}" 'INCOMPLETE SESSION: the result line is not JSON'
+  check_that 'an arm that died is incomplete and its failure is named' \
+    rejects died "$(line "$(arm A state='"search-died"' \
+      terminal_failure='{"phase":"timing","candidate":"c","detail":"d"}')" "$B")" \
+    'INCOMPLETE SESSION: arm A did not complete a search' \
+    'INCOMPLETE SESSION: an arm carries a terminal failure'
+  check_that 'a missing arm is incomplete' \
+    rejects missing "$(line "$A")" 'INCOMPLETE SESSION: arm B did not complete a search' \
+    'INCOMPLETE SESSION: arm B timed no candidate'
 }
-leg 'refusals that are all degenerate clock readings are not counted as contention' only_unreadable
-leg 'a dropped refusal count is not a pass' \
-  rejects dropped "$(line "$A" "$(arm B timings_unbatched=-)")" \
-  'INCOMPLETE SESSION: arm B carries no timings_unbatched'
-leg 'a dropped degenerate-reading count is not a pass' \
-  rejects dropped_unreadable "$(line "$A" "$(arm B timings_unreadable=-)")" \
-  'INCOMPLETE SESSION: arm B carries no timings_unreadable'
-leg 'a truncated result line is incomplete' \
-  rejects truncated "${complete%???}" 'INCOMPLETE SESSION: the result line is not JSON'
-leg 'a substituted ship is incomplete and names the discarded crown (gh-ocannl-1613)' \
-  rejects substituted_crown \
-  "$(TUNE_SHIP_FIELDS='"ship_substituted":true,"substituted_from":"grid 128",' line "$A" "$B")" \
-  'INCOMPLETE SESSION: the shipping compile substituted the untuned default (discarded grid 128)'
-leg 'a last-resort substituted ship is incomplete without a crown name (gh-ocannl-1613)' \
-  rejects substituted_last_resort \
-  "$(TUNE_SHIP_FIELDS='"ship_substituted":true,"substituted_from":null,' line "$A" "$B")" \
-  'INCOMPLETE SESSION: the shipping compile substituted the untuned default'
-leg 'a null ship_substituted is not a pass (gh-ocannl-1613)' \
-  rejects substituted_null \
-  "$(TUNE_SHIP_FIELDS='"ship_substituted":null,"substituted_from":null,' line "$A" "$B")" \
-  'INCOMPLETE SESSION: the tune record carries no boolean ship_substituted'
-leg 'a dropped ship_substituted is not a pass (gh-ocannl-1613)' \
-  rejects substituted_dropped \
-  "$(TUNE_SHIP_FIELDS='-' line "$A" "$B")" \
-  'INCOMPLETE SESSION: the tune record carries no boolean ship_substituted'
+harness_leg_run 'incomplete arms' leg_incomplete
+leg_refused() {
+  check_that 'a contended arm is contended and unbatched' \
+    rejects contended "$(line "$A" "$(arm B timings_contended=2 timings_unbatched=1)")" \
+    'CONTENDED SESSION' 'UNBATCHED SESSION'
+  only_unbatched() {
+    rejects unbatched "$(line "$A" "$(arm B timings_contended=1 timings_unbatched=1)")" \
+      'UNBATCHED SESSION' && ! grep -q 'CONTENDED SESSION' "$TMP/runs/unbatched/stdout"
+  }
+  check_that 'refusals that are all unbatched are not counted as contention' only_unbatched
+  only_unreadable() {
+    rejects unreadable "$(line "$A" "$(arm B timings_contended=1 timings_unreadable=1)")" \
+      'UNREADABLE SESSION' && ! grep -q 'CONTENDED SESSION' "$TMP/runs/unreadable/stdout"
+  }
+  check_that 'refusals that are all degenerate clock readings are not counted as contention' only_unreadable
+  check_that 'a dropped refusal count is not a pass' \
+    rejects dropped "$(line "$A" "$(arm B timings_unbatched=-)")" \
+    'INCOMPLETE SESSION: arm B carries no timings_unbatched'
+  check_that 'a dropped degenerate-reading count is not a pass' \
+    rejects dropped_unreadable "$(line "$A" "$(arm B timings_unreadable=-)")" \
+    'INCOMPLETE SESSION: arm B carries no timings_unreadable'
+  check_that 'a truncated result line is incomplete' \
+    rejects truncated "${complete%???}" 'INCOMPLETE SESSION: the result line is not JSON'
+}
+harness_leg_run 'refused timings and broken lines' leg_refused
+leg_substituted() {
+  check_that 'a substituted ship is incomplete and names the discarded crown (gh-ocannl-1613)' \
+    rejects substituted_crown \
+    "$(TUNE_SHIP_FIELDS='"ship_substituted":true,"substituted_from":"grid 128",' line "$A" "$B")" \
+    'INCOMPLETE SESSION: the shipping compile substituted the untuned default (discarded grid 128)'
+  check_that 'a last-resort substituted ship is incomplete without a crown name (gh-ocannl-1613)' \
+    rejects substituted_last_resort \
+    "$(TUNE_SHIP_FIELDS='"ship_substituted":true,"substituted_from":null,' line "$A" "$B")" \
+    'INCOMPLETE SESSION: the shipping compile substituted the untuned default'
+  check_that 'a null ship_substituted is not a pass (gh-ocannl-1613)' \
+    rejects substituted_null \
+    "$(TUNE_SHIP_FIELDS='"ship_substituted":null,"substituted_from":null,' line "$A" "$B")" \
+    'INCOMPLETE SESSION: the tune record carries no boolean ship_substituted'
+  check_that 'a dropped ship_substituted is not a pass (gh-ocannl-1613)' \
+    rejects substituted_dropped \
+    "$(TUNE_SHIP_FIELDS='-' line "$A" "$B")" \
+    'INCOMPLETE SESSION: the tune record carries no boolean ship_substituted'
+}
+harness_leg_run 'substituted ships' leg_substituted
 
-# The runner's own wire format, rendered from bench_json.ml's templates rather than from a second
-# copy of its field names: a field the checker reads that the runner renames or drops fails here.
-runner=$(python3 -I - "$here/runners/ocannl/bench_json.ml" <<'PY'
+leg_runner_format() {
+  # The runner's own wire format, rendered from bench_json.ml's templates rather than from a second
+  # copy of its field names: a field the checker reads that the runner renames or drops fails here.
+  runner=$(python3 -I - "$here/runners/ocannl/bench_json.ml" <<'PY'
 import json, re, sys
 src = open(sys.argv[1]).read()
 arm = re.search(r'\{\|(\{"arm":"%s".*?)\|\}', src, re.S).group(1)
@@ -183,8 +196,10 @@ t = render(tune.replace("[%s]", "[" + ",".join(arms) + "]"),
            **{'"ship_substituted":%s': '"ship_substituted":false'})
 print(json.dumps({"compile_s": 1.0, "searched": True, "tune": json.loads(t)}, separators=(",", ":")))
 PY
-) || { echo "could not render bench_json.ml's arm and tune templates" >&2; exit 2; }
-leg "the runner's own arm format reads as complete" accepts runner "$runner"
+  ) || { harness_abandon "could not render bench_json.ml's arm and tune templates"; return; }
+  check_that "the runner's own arm format reads as complete" accepts runner "$runner"
+}
+harness_leg_run "the runner's own format" leg_runner_format
 
 # Negative controls: a twin of the driver or of the checker that must lose a leg above.
 # [driver_accepts SUBJECT RUN]: SUBJECT's driver accepts the complete session.
@@ -213,8 +228,9 @@ checker_rejects_substituted() {
     "$(TUNE_SHIP_FIELDS='"ship_substituted":true,"substituted_from":"grid 128",' line "$A" "$B")"
   grep -qx 'status=1' "$TMP/runs/$2/stdout"
 }
-# The driver as it was: best_ms read by a scan from the arm's name to its first closing brace.
-cat >"$TMP/brace-scan.txt" <<'EOF'
+leg_driver_controls() {
+  # The driver as it was: best_ms read by a scan from the arm's name to its first closing brace.
+  cat >"$TMP/brace-scan.txt" <<'EOF'
   local line arm
   line=$(grep '^{' "$out/$1.out" | tail -1)
   for arm in A B; do
@@ -223,20 +239,22 @@ cat >"$TMP/brace-scan.txt" <<'EOF'
     esac
   done
 EOF
-scan=$(mutant brace-scan '
+  scan=$(mutant brace-scan '
   /^  local verdicts rc=0$/ { while ((getline l < repl) > 0) print l; skip = 1; next }
   skip && /^  fi$/ { skip = 0; next }
   skip { next }
-  { print }' -v repl="$TMP/brace-scan.txt") || exit 2
-cmp -s "$SRC" "$scan" && { echo "mutant brace-scan changed nothing" >&2; exit 2; }
-grep -q 'python3' <(sed -n '/^require_complete_session/,/^}/p' "$scan") &&
-  { echo "mutant brace-scan still calls the checker" >&2; exit 2; }
-expect_rejected 'a brace-bounded best_ms scan' "$scan" driver_accepts 'timed no candidate'
-# A driver that prints the checker's verdicts but does not fail on them.
-lenient=$(mutant lenient '/^    status=1$/ && !done { done = 1; next } { print }') || exit 2
-cmp -s "$SRC" "$lenient" && { echo "mutant lenient changed nothing" >&2; exit 2; }
-expect_rejected 'verdicts that do not fail the session' "$lenient" driver_rejects_untimed \
-  'timed no candidate'
+  { print }' -v repl="$TMP/brace-scan.txt") && ! cmp -s "$SRC" "$scan" ||
+    { harness_abandon "mutant brace-scan did not compile, or changed nothing"; return; }
+  grep -q 'python3' <(sed -n '/^require_complete_session/,/^}/p' "$scan") &&
+    { harness_abandon 'mutant brace-scan still calls the checker'; return; }
+  expect_rejected 'a brace-bounded best_ms scan' "$scan" driver_accepts 'timed no candidate'
+  # A driver that prints the checker's verdicts but does not fail on them.
+  lenient=$(mutant lenient '/^    status=1$/ && !done { done = 1; next } { print }') && ! cmp -s "$SRC" "$lenient" ||
+    { harness_abandon "mutant lenient did not compile, or changed nothing"; return; }
+  expect_rejected 'verdicts that do not fail the session' "$lenient" driver_rejects_untimed \
+    'timed no candidate'
+}
+harness_leg_run 'driver controls' leg_driver_controls
 # [py_mutant NAME AWK_PROGRAM]: a checked twin of the checker (mutant's Python counterpart).
 py_mutant() {
   local out="$TMP/$1.py"
@@ -245,22 +263,29 @@ py_mutant() {
   cmp -s "$CHECKER" "$out" && { echo "mutant $1 changed nothing" >&2; return 1; }
   printf '%s' "$out"
 }
-# A checker that never asks whether an arm timed anything.
-untimed=$(py_mutant untimed '/timed no candidate/ { print "            pass"; next } { print }') || exit 2
-expect_rejected 'an untimed arm reads as complete' "$untimed" checker_rejects_untimed 'status=0'
-# A checker that counts every refusal as contention.
-merged=$(py_mutant merged '{ sub(/\["timings_contended"\] > a\["timings_unbatched"\]/, "[\"timings_contended\"] > 0"); print }') || exit 2
-expect_rejected 'unbatched refusals counted as contention' "$merged" checker_splits_contention \
-  'CONTENDED SESSION'
-# A checker that counts degenerate clock readings as contention (gh-ocannl-1517).
-unreadable_merged=$(py_mutant unreadable_merged '{ sub(/ \+ a\["timings_unreadable"\]/, ""); print }') || exit 2
-expect_rejected 'degenerate clock readings counted as contention' "$unreadable_merged" \
-  checker_splits_unreadable 'CONTENDED SESSION'
-# A checker that ignores tune.ship_substituted (gh-ocannl-1613).
-no_sub=$(py_mutant no_sub '
+leg_checker_controls() {
+  # A checker that never asks whether an arm timed anything.
+  untimed=$(py_mutant untimed '/timed no candidate/ { print "            pass"; next } { print }') ||
+    { harness_abandon 'mutant untimed could not be built'; return; }
+  expect_rejected 'an untimed arm reads as complete' "$untimed" checker_rejects_untimed 'status=0'
+  # A checker that counts every refusal as contention.
+  merged=$(py_mutant merged '{ sub(/\["timings_contended"\] > a\["timings_unbatched"\]/, "[\"timings_contended\"] > 0"); print }') ||
+    { harness_abandon 'mutant merged could not be built'; return; }
+  expect_rejected 'unbatched refusals counted as contention' "$merged" checker_splits_contention \
+    'CONTENDED SESSION'
+  # A checker that counts degenerate clock readings as contention (gh-ocannl-1517).
+  unreadable_merged=$(py_mutant unreadable_merged '{ sub(/ \+ a\["timings_unreadable"\]/, ""); print }') ||
+    { harness_abandon 'mutant unreadable_merged could not be built'; return; }
+  expect_rejected 'degenerate clock readings counted as contention' "$unreadable_merged" \
+    checker_splits_unreadable 'CONTENDED SESSION'
+  # A checker that ignores tune.ship_substituted (gh-ocannl-1613).
+  no_sub=$(py_mutant no_sub '
   /if "ship_substituted" not in tune/ { skip = 1; next }
   skip && /^    for name in REQUIRED_ARMS:/ { skip = 0 }
   skip { next }
-  { print }') || exit 2
-expect_rejected 'a substituted ship reads as complete' "$no_sub" checker_rejects_substituted 'status=0'
+  { print }') ||
+    { harness_abandon 'mutant no_sub could not be built'; return; }
+  expect_rejected 'a substituted ship reads as complete' "$no_sub" checker_rejects_substituted 'status=0'
+}
+harness_leg_run 'checker controls' leg_checker_controls
 finish

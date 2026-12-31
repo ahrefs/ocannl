@@ -5,6 +5,7 @@
 # they compare calls to the fixture list, and stdout only to an explicit golden.
 # They do not diagnose host resource limits or inspect real GitHub calls.
 # Run with --keep to retain the artifacts too; failures print evidence without it.
+# --only REGEX runs the matching legs, --list-legs names them.
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
 harness_args "$@"
@@ -143,28 +144,41 @@ oracle() {
   [ "$(cat "$TMP/runs/$2/rc")" = 0 ] && cmp -s "$TMP/expected" "$TMP/runs/$2/stdout" \
     && cmp -s "$TMP/calls" "$TMP/runs/$2/calls" && [ ! -s "$TMP/runs/$2/stderr" ]
 }
-if oracle "$HERE/ci-durations.sh" shipping; then
-  report 0 "cross-run selectors: exact distributions, paired share/rest and API calls"
-else report 1 "cross-run selectors" "$(subject_detail shipping "$TMP/expected")"; fi
-run_subject "$HERE/ci-durations.sh" jobs --job '^Ubuntu$'
-if [ "$(cat "$TMP/runs/jobs/rc")" = 0 ] \
-  && grep -qE '^Ubuntu \[success\] +6 +0.0 +10.0 +20.0$' "$TMP/runs/jobs/stdout"; then
-  report 0 "whole-job aggregation retains zero and conclusion grouping"
-else report 1 "whole-job aggregation" "$(subject_detail jobs)"; fi
-run_subject "$HERE/ci-durations.sh" default
-if [ "$(cat "$TMP/runs/default/rc")" = 0 ] \
-  && cmp -s "$TMP/expected-default" "$TMP/runs/default/stdout" \
-  && cmp -s "$TMP/calls" "$TMP/runs/default/calls" && [ ! -s "$TMP/runs/default/stderr" ]; then
-  report 0 "selector-free default invocation aggregates all jobs without --job or --step"
-else report 1 "selector-free default invocation" "$(subject_detail default "$TMP/expected-default")"; fi
-run_subject "$HERE/ci-durations.sh" invalid --step '['
-if [ "$(cat "$TMP/runs/invalid/rc")" != 0 ] && [ ! -s "$TMP/runs/invalid/calls" ] \
-  && grep -q 'unterminated character set' "$TMP/runs/invalid/stderr"; then
-  report 0 "invalid selectors fail before API calls"
-else report 1 "invalid selector guard" "$(subject_detail invalid)"; fi
-# Restore the pre-selector interface without depending on Git history (CI
-# checkouts can be shallow). The original base was also rejected locally.
-python3 - "$HERE/ci-durations.sh" "$TMP/base.sh" <<'PYTHON'
+leg_selectors() {
+  if oracle "$HERE/ci-durations.sh" shipping; then
+    report 0 "cross-run selectors: exact distributions, paired share/rest and API calls"
+  else report 1 "cross-run selectors" "$(subject_detail shipping "$TMP/expected")"; fi
+}
+harness_leg_run 'job and step selectors' leg_selectors
+leg_jobs() {
+  run_subject "$HERE/ci-durations.sh" jobs --job '^Ubuntu$'
+  if [ "$(cat "$TMP/runs/jobs/rc")" = 0 ] \
+    && grep -qE '^Ubuntu \[success\] +6 +0.0 +10.0 +20.0$' "$TMP/runs/jobs/stdout"; then
+    report 0 "whole-job aggregation retains zero and conclusion grouping"
+  else report 1 "whole-job aggregation" "$(subject_detail jobs)"; fi
+}
+harness_leg_run 'job selector alone' leg_jobs
+leg_default() {
+  run_subject "$HERE/ci-durations.sh" default
+  if [ "$(cat "$TMP/runs/default/rc")" = 0 ] \
+    && cmp -s "$TMP/expected-default" "$TMP/runs/default/stdout" \
+    && cmp -s "$TMP/calls" "$TMP/runs/default/calls" && [ ! -s "$TMP/runs/default/stderr" ]; then
+    report 0 "selector-free default invocation aggregates all jobs without --job or --step"
+  else report 1 "selector-free default invocation" "$(subject_detail default "$TMP/expected-default")"; fi
+}
+harness_leg_run 'no selector' leg_default
+leg_invalid() {
+  run_subject "$HERE/ci-durations.sh" invalid --step '['
+  if [ "$(cat "$TMP/runs/invalid/rc")" != 0 ] && [ ! -s "$TMP/runs/invalid/calls" ] \
+    && grep -q 'unterminated character set' "$TMP/runs/invalid/stderr"; then
+    report 0 "invalid selectors fail before API calls"
+  else report 1 "invalid selector guard" "$(subject_detail invalid)"; fi
+}
+harness_leg_run 'invalid selector' leg_invalid
+leg_controls() {
+  # Restore the pre-selector interface without depending on Git history (CI
+  # checkouts can be shallow). The original base was also rejected locally.
+  python3 - "$HERE/ci-durations.sh" "$TMP/base.sh" <<'PYTHON'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
@@ -172,30 +186,32 @@ start = source.index("  --job | --step)")
 end = source.index("  -n)", start)
 Path(sys.argv[2]).write_text(source[:start] + source[end:])
 PYTHON
-run_subject "$TMP/base.sh" base --job '^Ubuntu$' --step 'Build and test|Dune checks'
-if [ "$(cat "$TMP/runs/base/rc")" != 0 ] && grep -q 'unknown argument: --job' "$TMP/runs/base/stderr"; then
-  report 0 "negative control: pre-selector interface refuses selection request"
-else report 1 "selector-interface negative control" "$(subject_detail base)"; fi
-# Dropping the shared sign guard must pollute step statistics, not fail to launch.
-mkdir -p "$TMP/sign-mutant"
-cp "$HERE/ci-durations.sh" "$TMP/sign-mutant/ci-durations.sh"
-sed 's/return d if d >= 0 else None/return d/' "$HERE/ci-timing.py" >"$TMP/sign-mutant/ci-timing.py"
-if oracle "$TMP/sign-mutant/ci-durations.sh" negative; then
-  report 1 "negative control: shared interval sign guard" "$(subject_detail negative "$TMP/expected")"
-elif [ "$(cat "$TMP/runs/negative/rc")" = 0 ] && grep -q 'step: 4 -0.0' "$TMP/runs/negative/stdout"; then
-  report 0 "negative control: shared interval sign guard changes measured population"
-else report 1 "sign mutation rejected for unrelated reason" "$(subject_detail negative "$TMP/expected")"; fi
-# Restoring inclusion of skipped alternatives must change the sample population.
-mkdir -p "$TMP/skip-mutant"
-cp "$HERE/ci-durations.sh" "$TMP/skip-mutant/ci-durations.sh"
-sed 's/selected = \[s for s in selected if s.get("conclusion") != "skipped"\]/selected = selected/' \
-  "$HERE/ci-timing.py" >"$TMP/skip-mutant/ci-timing.py"
-if oracle "$TMP/skip-mutant/ci-durations.sh" skipped-alternative; then
-  report 1 "negative control: skipped alternatives excluded" "$(subject_detail skipped-alternative "$TMP/expected")"
-elif [ "$(cat "$TMP/runs/skipped-alternative/rc")" = 0 ] \
-  && grep -q 'step: 3 0.0 10.0 18.0' "$TMP/runs/skipped-alternative/stdout"; then
-  report 0 "negative control: skipped alternatives change the measured population"
-else report 1 "skip mutation rejected for unrelated reason" "$(subject_detail skipped-alternative "$TMP/expected")"; fi
+  run_subject "$TMP/base.sh" base --job '^Ubuntu$' --step 'Build and test|Dune checks'
+  if [ "$(cat "$TMP/runs/base/rc")" != 0 ] && grep -q 'unknown argument: --job' "$TMP/runs/base/stderr"; then
+    report 0 "negative control: pre-selector interface refuses selection request"
+  else report 1 "selector-interface negative control" "$(subject_detail base)"; fi
+  # Dropping the shared sign guard must pollute step statistics, not fail to launch.
+  mkdir -p "$TMP/sign-mutant"
+  cp "$HERE/ci-durations.sh" "$TMP/sign-mutant/ci-durations.sh"
+  sed 's/return d if d >= 0 else None/return d/' "$HERE/ci-timing.py" >"$TMP/sign-mutant/ci-timing.py"
+  if oracle "$TMP/sign-mutant/ci-durations.sh" negative; then
+    report 1 "negative control: shared interval sign guard" "$(subject_detail negative "$TMP/expected")"
+  elif [ "$(cat "$TMP/runs/negative/rc")" = 0 ] && grep -q 'step: 4 -0.0' "$TMP/runs/negative/stdout"; then
+    report 0 "negative control: shared interval sign guard changes measured population"
+  else report 1 "sign mutation rejected for unrelated reason" "$(subject_detail negative "$TMP/expected")"; fi
+  # Restoring inclusion of skipped alternatives must change the sample population.
+  mkdir -p "$TMP/skip-mutant"
+  cp "$HERE/ci-durations.sh" "$TMP/skip-mutant/ci-durations.sh"
+  sed 's/selected = \[s for s in selected if s.get("conclusion") != "skipped"\]/selected = selected/' \
+    "$HERE/ci-timing.py" >"$TMP/skip-mutant/ci-timing.py"
+  if oracle "$TMP/skip-mutant/ci-durations.sh" skipped-alternative; then
+    report 1 "negative control: skipped alternatives excluded" "$(subject_detail skipped-alternative "$TMP/expected")"
+  elif [ "$(cat "$TMP/runs/skipped-alternative/rc")" = 0 ] \
+    && grep -q 'step: 3 0.0 10.0 18.0' "$TMP/runs/skipped-alternative/stdout"; then
+    report 0 "negative control: skipped alternatives change the measured population"
+  else report 1 "skip mutation rejected for unrelated reason" "$(subject_detail skipped-alternative "$TMP/expected")"; fi
+}
+harness_leg_run 'controls' leg_controls
 
 # Unset-locale startup guard (gh-ocannl-2484): urlenc runs inside $(...) with
 # local LC_ALL=C, so standalone invocations with unset or empty LANG/LC_ALL must
@@ -215,35 +231,38 @@ run_locale() { # LABEL ENV_ARGS... -- EXTRA_SUBJECT_ARGS...
     >"$TMP/runs/$label/stdout" 2>"$TMP/runs/$label/stderr" || rc=$?
   printf '%s\n' "$rc" >"$TMP/runs/$label/rc"
 }
-run_locale locale-unset -u LANG -u LC_ALL LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
-if [ "$(cat "$TMP/runs/locale-unset/rc")" = 0 ] &&
-   cmp -s "$TMP/expected" "$TMP/runs/locale-unset/stdout" &&
-   [ "$(cat "$TMP/runs/locale-unset/locale" 2>/dev/null)" = 'LANG=C LC_ALL=<unset> LC_CTYPE=UTF-8' ]; then
-  report 0 'unset LANG/LC_ALL exports LANG=C while preserving LC_CTYPE and exact output'
-else report 1 'unset LANG/LC_ALL exports LANG=C while preserving LC_CTYPE and exact output' \
-  "locale=$(cat "$TMP/runs/locale-unset/locale" 2>/dev/null); $(subject_detail locale-unset "$TMP/expected")"; fi
-run_locale locale-empty LANG= LC_ALL= LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
-if [ "$(cat "$TMP/runs/locale-empty/rc")" = 0 ] &&
-   [ "$(cat "$TMP/runs/locale-empty/locale" 2>/dev/null)" = 'LANG=C LC_ALL= LC_CTYPE=UTF-8' ]; then
-  report 0 'empty LANG/LC_ALL exports LANG=C while preserving LC_CTYPE'
-else report 1 'empty LANG/LC_ALL exports LANG=C while preserving LC_CTYPE' \
-  "locale=$(cat "$TMP/runs/locale-empty/locale" 2>/dev/null); $(subject_detail locale-empty)"; fi
-run_locale locale-lang -u LC_ALL LANG=en_US.UTF-8 LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
-if [ "$(cat "$TMP/runs/locale-lang/rc")" = 0 ] &&
-   [ "$(cat "$TMP/runs/locale-lang/locale" 2>/dev/null)" = 'LANG=en_US.UTF-8 LC_ALL=<unset> LC_CTYPE=UTF-8' ]; then
-  report 0 'caller-supplied LANG is preserved untouched'
-else report 1 'caller-supplied LANG is preserved untouched' \
-  "locale=$(cat "$TMP/runs/locale-lang/locale" 2>/dev/null); $(subject_detail locale-lang)"; fi
-run_locale locale-lcall -u LANG LC_ALL=POSIX LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
-if [ "$(cat "$TMP/runs/locale-lcall/rc")" = 0 ] &&
-   [ "$(cat "$TMP/runs/locale-lcall/locale" 2>/dev/null)" = 'LANG=<unset> LC_ALL=POSIX LC_CTYPE=UTF-8' ]; then
-  report 0 'caller-supplied LC_ALL is preserved untouched'
-else report 1 'caller-supplied LC_ALL is preserved untouched' \
-  "locale=$(cat "$TMP/runs/locale-lcall/locale" 2>/dev/null); $(subject_detail locale-lcall)"; fi
-non_ascii_wf=$(printf 'ci#\303\251.yml')
-run_locale locale-urlenc -u LANG -u LC_ALL LC_CTYPE=UTF-8 -- --workflow "$non_ascii_wf" --job '^Ubuntu$'
-if grep -q 'actions/workflows/ci%23%C3%A9\.yml/runs' "$TMP/runs/locale-urlenc/calls"; then
-  report 0 'urlenc percent-encodes non-ASCII bytes under unset LANG/LC_ALL and LC_CTYPE=UTF-8'
-else report 1 'urlenc percent-encodes non-ASCII bytes under unset LANG/LC_ALL and LC_CTYPE=UTF-8' \
-  "calls=$(cat "$TMP/runs/locale-urlenc/calls"); rc=$(cat "$TMP/runs/locale-urlenc/rc")"; fi
+leg_locale() {
+  run_locale locale-unset -u LANG -u LC_ALL LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
+  if [ "$(cat "$TMP/runs/locale-unset/rc")" = 0 ] &&
+     cmp -s "$TMP/expected" "$TMP/runs/locale-unset/stdout" &&
+     [ "$(cat "$TMP/runs/locale-unset/locale" 2>/dev/null)" = 'LANG=C LC_ALL=<unset> LC_CTYPE=UTF-8' ]; then
+    report 0 'unset LANG/LC_ALL exports LANG=C while preserving LC_CTYPE and exact output'
+  else report 1 'unset LANG/LC_ALL exports LANG=C while preserving LC_CTYPE and exact output' \
+    "locale=$(cat "$TMP/runs/locale-unset/locale" 2>/dev/null); $(subject_detail locale-unset "$TMP/expected")"; fi
+  run_locale locale-empty LANG= LC_ALL= LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
+  if [ "$(cat "$TMP/runs/locale-empty/rc")" = 0 ] &&
+     [ "$(cat "$TMP/runs/locale-empty/locale" 2>/dev/null)" = 'LANG=C LC_ALL= LC_CTYPE=UTF-8' ]; then
+    report 0 'empty LANG/LC_ALL exports LANG=C while preserving LC_CTYPE'
+  else report 1 'empty LANG/LC_ALL exports LANG=C while preserving LC_CTYPE' \
+    "locale=$(cat "$TMP/runs/locale-empty/locale" 2>/dev/null); $(subject_detail locale-empty)"; fi
+  run_locale locale-lang -u LC_ALL LANG=en_US.UTF-8 LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
+  if [ "$(cat "$TMP/runs/locale-lang/rc")" = 0 ] &&
+     [ "$(cat "$TMP/runs/locale-lang/locale" 2>/dev/null)" = 'LANG=en_US.UTF-8 LC_ALL=<unset> LC_CTYPE=UTF-8' ]; then
+    report 0 'caller-supplied LANG is preserved untouched'
+  else report 1 'caller-supplied LANG is preserved untouched' \
+    "locale=$(cat "$TMP/runs/locale-lang/locale" 2>/dev/null); $(subject_detail locale-lang)"; fi
+  run_locale locale-lcall -u LANG LC_ALL=POSIX LC_CTYPE=UTF-8 -- --job '^Ubuntu$' --step 'Build and test|Dune checks'
+  if [ "$(cat "$TMP/runs/locale-lcall/rc")" = 0 ] &&
+     [ "$(cat "$TMP/runs/locale-lcall/locale" 2>/dev/null)" = 'LANG=<unset> LC_ALL=POSIX LC_CTYPE=UTF-8' ]; then
+    report 0 'caller-supplied LC_ALL is preserved untouched'
+  else report 1 'caller-supplied LC_ALL is preserved untouched' \
+    "locale=$(cat "$TMP/runs/locale-lcall/locale" 2>/dev/null); $(subject_detail locale-lcall)"; fi
+  non_ascii_wf=$(printf 'ci#\303\251.yml')
+  run_locale locale-urlenc -u LANG -u LC_ALL LC_CTYPE=UTF-8 -- --workflow "$non_ascii_wf" --job '^Ubuntu$'
+  if grep -q 'actions/workflows/ci%23%C3%A9\.yml/runs' "$TMP/runs/locale-urlenc/calls"; then
+    report 0 'urlenc percent-encodes non-ASCII bytes under unset LANG/LC_ALL and LC_CTYPE=UTF-8'
+  else report 1 'urlenc percent-encodes non-ASCII bytes under unset LANG/LC_ALL and LC_CTYPE=UTF-8' \
+    "calls=$(cat "$TMP/runs/locale-urlenc/calls"); rc=$(cat "$TMP/runs/locale-urlenc/rc")"; fi
+}
+harness_leg_run 'unset-locale guard' leg_locale
 finish

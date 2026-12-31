@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real tar cache round trips, CA collision and checked-extraction controls.
 # Runs on POSIX and native Git Bash; never touches the user's opam root.
-# Usage: tools/test-windows-opam-cache.sh [--keep] [--real SWITCH CYGWIN]
+# Usage: tools/test-windows-opam-cache.sh [--keep|--list-legs|--only REGEX] [--real SWITCH CYGWIN]
 # --real adds a read-only pack of existing roots and a disposable restore;
 # requires GNU tar for full archive/content comparison and a mingw OCaml switch.
 set -u
@@ -96,10 +96,24 @@ roundtrip() {
     cmp "$base/source/cygwin/root/etc/setup/installed.db" "$base/fresh/cygwin/root/etc/setup/installed.db" &&
     cmp "$base/source/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0" "$base/fresh/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0"
 }
-roundtrip "$SRC" roundtrip; report $? 'archive round trip retains dependencies, mingw, symlinks and fresh CA'
-[ "$(tar -tvf "$TMP/roundtrip/payload/switch.tar" | awk '/^l/' | wc -l)" -eq 0 ] &&
-  [ -L "$TMP/roundtrip/source/switch/bin/tool.exe" ]
-report $? 'the switch payload stores its linked binary as a file'
+# The payload the round trip packs is the restore legs' input: packed by the
+# first leg that needs it.
+need_payload() {
+  [ -s "$TMP/roundtrip/payload/switch.tar" ] || roundtrip "$SRC" roundtrip ||
+    { harness_abandon "no payload could be packed: $(cat "$TMP"/roundtrip/*.log 2>&1)"; return 1; }
+}
+# Roots whose switch lacks its dependency: a restore that went on would put it back.
+emptied_roots() { # DIR
+  seed "$1"
+  rm "$1/switch/lib/dependency"
+}
+leg_roundtrip() {
+  roundtrip "$SRC" roundtrip; report $? 'archive round trip retains dependencies, mingw, symlinks and fresh CA'
+  [ "$(tar -tvf "$TMP/roundtrip/payload/switch.tar" | awk '/^l/' | wc -l)" -eq 0 ] &&
+    [ -L "$TMP/roundtrip/source/switch/bin/tool.exe" ]
+  report $? 'the switch payload stores its linked binary as a file'
+}
+harness_leg_run 'round trip' leg_roundtrip
 # A legacy payload with an actual tar symlink member, independent of Git Bash's
 # ln -s copy emulation or the user's Windows symlink privilege.
 perl -e '
@@ -122,16 +136,23 @@ ca_collision() {
   [ "$rc" = 0 ] && [ ! -L "$base/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0" ] &&
     grep -qx 'setup-ocaml fresh CA' "$base/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0"
 }
-ca_collision "$SRC" collision; report $? 'cached CA symlink never overlays setup-ocaml regular CA file'
+leg_collision() {
+  need_payload || return
+  ca_collision "$SRC" collision; report $? 'cached CA symlink never overlays setup-ocaml regular CA file'
+}
+harness_leg_run 'CA collision' leg_collision
 # A corrupted cache must fail before either root is modified.
-seed "$TMP/corrupt"
-mkdir "$TMP/corrupt/payload"
-cp "$TMP/roundtrip/payload/switch.tar" "$TMP/corrupt/payload/switch.tar"
-printf 'broken archive' >"$TMP/corrupt/payload/cygwin.tar"
-rm "$TMP/corrupt/switch/lib/dependency"
-rc=0
-bash "$SRC" restore "$TMP/corrupt/payload" "$TMP/corrupt/switch" "$TMP/corrupt/cygwin" >"$TMP/corrupt/log" 2>&1 || rc=$?
-[ "$rc" != 0 ] && [ ! -e "$TMP/corrupt/switch/lib/dependency" ]; report $? 'corrupt cache fails before restoring the switch'
+leg_corrupt() {
+  need_payload || return
+  emptied_roots "$TMP/corrupt"
+  mkdir "$TMP/corrupt/payload"
+  cp "$TMP/roundtrip/payload/switch.tar" "$TMP/corrupt/payload/switch.tar"
+  printf 'broken archive' >"$TMP/corrupt/payload/cygwin.tar"
+  rc=0
+  bash "$SRC" restore "$TMP/corrupt/payload" "$TMP/corrupt/switch" "$TMP/corrupt/cygwin" >"$TMP/corrupt/log" 2>&1 || rc=$?
+  [ "$rc" != 0 ] && [ ! -e "$TMP/corrupt/switch/lib/dependency" ]; report $? 'corrupt cache fails before restoring the switch'
+}
+harness_leg_run 'corrupt cache' leg_corrupt
 # Extraction refusal must remain fatal after valid archive listing.
 mkdir "$TMP/bin"
 cat >"$TMP/bin/tar" <<'SHIM'
@@ -143,54 +164,63 @@ exec "$CACHE_FIXTURE_TAR" "$@"
 SHIM
 chmod +x "$TMP/bin/tar"
 extraction_refused() {
-  local subject=$1 log=$2 rc=0
-  PATH="$TMP/bin:$PATH" CACHE_FIXTURE_TAR="$real_tar" bash "$subject" restore "$TMP/roundtrip/payload" "$TMP/corrupt/switch" "$TMP/corrupt/cygwin" >"$log" 2>&1 || rc=$?
-  [ "$rc" = 17 ] && grep -q 'fixture extraction refused' "$log" && [ ! -e "$TMP/corrupt/switch/lib/dependency" ]
+  local subject=$1 log=$2 base="$2.roots" rc=0
+  emptied_roots "$base"
+  PATH="$TMP/bin:$PATH" CACHE_FIXTURE_TAR="$real_tar" bash "$subject" restore "$TMP/roundtrip/payload" "$base/switch" "$base/cygwin" >"$log" 2>&1 || rc=$?
+  [ "$rc" = 17 ] && grep -q 'fixture extraction refused' "$log" && [ ! -e "$base/switch/lib/dependency" ]
 }
-extraction_refused "$SRC" "$TMP/refusal.log"; report $? 'extraction error stops warm-cache path'
+leg_refused() {
+  need_payload || return
+  extraction_refused "$SRC" "$TMP/refusal.log"; report $? 'extraction error stops warm-cache path'
+}
+harness_leg_run 'extraction refused' leg_refused
 # Mutants exercise the same behavioral oracles, with no source-text pass claim.
-pack_mutant=$(mutant pack-includes-ca '{sub(/tar --exclude="\$ca" -cf/, "tar -cf"); print}')
-if roundtrip "$pack_mutant" mutant-pack; then report 1 'negative control: omitted pack exclusion'; else
-  grep -q 'ca-trust/extracted' "$TMP/mutant-pack/members"; report $? 'negative control: omitted pack exclusion'
-fi
-restore_mutant=$(mutant restore-overlays-ca '{sub(/tar --exclude="\$ca" -xf/, "tar -xf"); print}')
-if ca_collision "$restore_mutant" mutant-restore; then report 1 'negative control: omitted restore exclusion'; else
-  # The same real symlink archive was listed and restore reached extraction.
-  grep -q 'ee37c333.0' "$TMP/mutant-restore/restore.log" || [ -L "$TMP/mutant-restore/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0" ] ||
-    ! grep -qx 'setup-ocaml fresh CA' "$TMP/mutant-restore/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0"
-  report $? 'negative control: omitted restore exclusion'
-fi
-links_mutant=$(mutant pack-keeps-switch-links '{sub(/tar -h -cf/, "tar -cf"); print}')
-if roundtrip "$links_mutant" mutant-links; then report 1 'negative control: switch packed with its symlinks'; else
-  grep -q 'switch payload carries a symlink' "$TMP/mutant-links/restore.log"
-  report $? 'negative control: switch packed with its symlinks'
-fi
-if [ "$msys" = 1 ]; then
-  # Without the refusal too, the link restores as an MSYS system link file,
-  # which cmd.exe -- like dune's CreateProcess -- cannot execute.
-  unguarded=$(mutant restores-switch-links '{sub(/tar -h -cf/, "tar -cf"); sub(/links=\$\(tar -tvf[^)]*\)/, "links="); print}')
-  if roundtrip "$unguarded" mutant-unguarded; then report 1 'negative control: switch restored with system link files'; else
-    native_run "$TMP/mutant-unguarded/fresh/switch/bin/tool.exe" | grep -q 'not compatible with the version of Windows'
-    report $? 'negative control: switch restored with system link files'
+leg_controls() {
+  need_payload || return
+  pack_mutant=$(mutant pack-includes-ca '{sub(/tar --exclude="\$ca" -cf/, "tar -cf"); print}')
+  if roundtrip "$pack_mutant" mutant-pack; then report 1 'negative control: omitted pack exclusion'; else
+    grep -q 'ca-trust/extracted' "$TMP/mutant-pack/members"; report $? 'negative control: omitted pack exclusion'
   fi
-else
-  skip 'negative control: switch restored with system link files' 'MSYS system link files exist only under Git Bash'
-fi
-error_mutant=$(mutant ignores-extraction-error '{sub(/set -euo pipefail/, "set -uo pipefail"); print}')
-if extraction_refused "$error_mutant" "$TMP/mutant-refusal.log"; then report 1 'negative control: ignored extraction status'; else
-  grep -q 'fixture extraction refused' "$TMP/mutant-refusal.log" && grep -q 'restore complete' "$TMP/mutant-refusal.log"
-  report $? 'negative control: ignored extraction status'
-fi
-case "$(uname -s)" in
-  MINGW*|MSYS*)
-    mode_mutant=$(mutant copies-symlinks '{sub(/export MSYS=winsymlinks:sys/, "export MSYS=winsymlinks:deepcopy"); print}')
-    if roundtrip "$mode_mutant" mutant-mode; then report 1 'negative control: MSYS deepcopy links'; else
-      grep -q 'Cannot create symlink' "$TMP/mutant-mode/restore.log"
-      report $? 'negative control: MSYS deepcopy links'
-    fi ;;
-  *) skip 'negative control: MSYS deepcopy links' 'the symlink-copy mode exists only in MSYS' ;;
-esac
-if [ -n "$real_switch" ]; then
+  restore_mutant=$(mutant restore-overlays-ca '{sub(/tar --exclude="\$ca" -xf/, "tar -xf"); print}')
+  if ca_collision "$restore_mutant" mutant-restore; then report 1 'negative control: omitted restore exclusion'; else
+    # The same real symlink archive was listed and restore reached extraction.
+    grep -q 'ee37c333.0' "$TMP/mutant-restore/restore.log" || [ -L "$TMP/mutant-restore/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0" ] ||
+      ! grep -qx 'setup-ocaml fresh CA' "$TMP/mutant-restore/cygwin/root/etc/pki/ca-trust/extracted/pem/directory-hash/ee37c333.0"
+    report $? 'negative control: omitted restore exclusion'
+  fi
+  links_mutant=$(mutant pack-keeps-switch-links '{sub(/tar -h -cf/, "tar -cf"); print}')
+  if roundtrip "$links_mutant" mutant-links; then report 1 'negative control: switch packed with its symlinks'; else
+    grep -q 'switch payload carries a symlink' "$TMP/mutant-links/restore.log"
+    report $? 'negative control: switch packed with its symlinks'
+  fi
+  if [ "$msys" = 1 ]; then
+    # Without the refusal too, the link restores as an MSYS system link file,
+    # which cmd.exe -- like dune's CreateProcess -- cannot execute.
+    unguarded=$(mutant restores-switch-links '{sub(/tar -h -cf/, "tar -cf"); sub(/links=\$\(tar -tvf[^)]*\)/, "links="); print}')
+    if roundtrip "$unguarded" mutant-unguarded; then report 1 'negative control: switch restored with system link files'; else
+      native_run "$TMP/mutant-unguarded/fresh/switch/bin/tool.exe" | grep -q 'not compatible with the version of Windows'
+      report $? 'negative control: switch restored with system link files'
+    fi
+  else
+    skip 'negative control: switch restored with system link files' 'MSYS system link files exist only under Git Bash'
+  fi
+  error_mutant=$(mutant ignores-extraction-error '{sub(/set -euo pipefail/, "set -uo pipefail"); print}')
+  if extraction_refused "$error_mutant" "$TMP/mutant-refusal.log"; then report 1 'negative control: ignored extraction status'; else
+    grep -q 'fixture extraction refused' "$TMP/mutant-refusal.log" && grep -q 'restore complete' "$TMP/mutant-refusal.log"
+    report $? 'negative control: ignored extraction status'
+  fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*)
+      mode_mutant=$(mutant copies-symlinks '{sub(/export MSYS=winsymlinks:sys/, "export MSYS=winsymlinks:deepcopy"); print}')
+      if roundtrip "$mode_mutant" mutant-mode; then report 1 'negative control: MSYS deepcopy links'; else
+        grep -q 'Cannot create symlink' "$TMP/mutant-mode/restore.log"
+        report $? 'negative control: MSYS deepcopy links'
+      fi ;;
+    *) skip 'negative control: MSYS deepcopy links' 'the symlink-copy mode exists only in MSYS' ;;
+  esac
+}
+harness_leg_run 'controls' leg_controls
+leg_real() {
   # Compare every archived member with GNU tar, then execute the restored
   # compiler. Neither pack nor this witness writes to the existing roots.
   case "$(uname -s)" in
@@ -220,5 +250,6 @@ if [ -n "$real_switch" ]; then
     printf 'retained system libraries: %s\n' "$(wc -l <"$TMP/real-source-libraries")"
   }
   real_roundtrip; report $? 'existing switch/Cygwin archive contents, metadata, compiler and fresh CA'
-fi
+}
+[ -z "$real_switch" ] || harness_leg_run 'existing roots' leg_real
 finish

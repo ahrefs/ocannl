@@ -316,10 +316,13 @@ tools/test-fmt-check.sh	tools/opam-env.sh
 tools/test-fmt-check.sh	tools/test-fmt-check.sh
 tools/test-harness-legs-alone.sh	scripts/harness-support.sh
 tools/test-harness-legs-alone.sh	scripts/process-group.sh
+tools/test-harness-legs-alone.sh	tools/checkout-record.sh
+tools/test-harness-legs-alone.sh	tools/fleet-worker-candidates.sh
 tools/test-harness-legs-alone.sh	tools/harness-legs-alone-impl.sh
 tools/test-harness-legs-alone.sh	tools/harness-legs-alone.sh
 tools/test-harness-legs-alone.sh	tools/opam-env.sh
 tools/test-harness-legs-alone.sh	tools/test-harness-legs-alone.sh
+tools/test-harness-legs-alone.sh	tools/test-harnesses.sh
 tools/test-isolated-apt.sh	scripts/harness-support.sh
 tools/test-isolated-apt.sh	tools/ci-aarch64-cross.sh	declares	-
 tools/test-isolated-apt.sh	tools/ci-compiler-test.sh	declares	-

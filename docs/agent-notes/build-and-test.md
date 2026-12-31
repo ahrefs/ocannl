@@ -1621,7 +1621,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   harness once in full, then every leg and every `#group` alone, reporting `ALONE FAIL` (with
   whether the full run passed), `ALONE SKIP` (a check skipped alone that the full run decided) and
   `ALONE MISS` (the selection did not run exactly the legs meant), and `CHECKOUT CHANGED` for any run
-  that leaves a tracked or untracked file behind (a later run could pass on it); with no argument it takes every
+  that leaves a tracked or untracked file behind (a later run could pass on it). It prints the wall
+  time of the listing, the full run and each selection, which is how to find the leg worth
+  splitting. With no argument it takes every
   member of `tools/test-harnesses.sh` whose gates list a leg. The scheduled and dispatched
   `harness-legs-alone` matrix deals candidates round-robin in `tools/test-harnesses.sh --list`
   order with `--shard K/N` (gh-ocannl-2353). `--list [--shard K/N]` prints that same candidate
@@ -1648,13 +1650,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   it taking a suffix letter (`80b:`, `40-47b:`); and where the harness header declares its groups
   as `#NAME (LEGS)` (the members of `tools/test-test-run.sh`), each leg closes with a declared group that lists
   its numbers, and each listed number is carried by a leg of that group. A naming defect is an
-  ordinary `FAIL  leg naming: ...`. Gated and alone-clean so far: the members of
-  `tools/test-test-run.sh`,
-  `tools/test-mutation-run.sh`, `tools/test-promote.sh`, `tools/test-machine-verify.sh`,
-  `scripts/test-setup-ocaml-env.sh`, the members of `tools/test-merge-build-check.sh`,
-  `tools/test-merge-build-replay.sh`, `tools/test-row-trace-compact.sh`,
-  `tools/test-test-harnesses.sh`, `tools/test-promotion-record.sh`,
-  the members of `tools/test-affected-tests.sh` and the two `benchmarks/test-*box*.sh`.
+  ordinary `FAIL  leg naming: ...`. Every member of `tools/test-harnesses.sh` is a
+  candidate of the nightly job (gh-ocannl-1447): `tools/test-harness-legs-alone.sh` compares the two
+  scripts' `--list`, so a new member with no gate in its text, or with a gate the discovery does not
+  read, is red there. That a candidate has legs only its listing says: `scripts/test-harness-support.sh`
+  is one for the gates in the fixtures it writes, gates none of its own checks, and is printed as
+  not checked.
+  `test/operations/sweep_harness.sh` gates its groups too, but is a dune test and no member: the
+  nightly job does not run its groups alone.
 - A new check of `tools/test-harnesses.sh` is a leg of `tools/test-test-harnesses.sh`
   (gh-ocannl-1447), tried alone with `--only '^14:'` in seconds where the whole file takes
   minutes. Its first line is `leg_fixture STAGE... || return`: a fresh copy of the fixture

@@ -8,7 +8,8 @@
 #   tools/harness-legs-alone.sh tools/test-promote.sh ...
 #   tools/harness-legs-alone.sh --logs DIR ...      # keep every run's output
 #
-# A leg gated by harness_leg/harness_leg_run (scripts/harness-support.sh) must
+# A leg gated by harness_leg/harness_leg_run/harness_leg_run_errexit
+# (scripts/harness-support.sh) must
 # pass when `--only` selects it alone: the shared fixtures outside the gates
 # run as in a full run, so a leg that needs anything an EARLIER leg's body
 # made -- a variable, a file, a process -- passes in every full run and fails
@@ -26,6 +27,10 @@
 # pass on what it left. State a leg keeps outside the checkout and its own
 # scratch directory is beyond this check, as it is beyond harness_scratch's
 # contract.
+# Each run's wall time is printed beside its verdict: the listing's, the full
+# run's, each group's and each leg's, from the run's start to its observed
+# exit. They are what one run took on this host, to find the leg worth
+# splitting; nothing here judges them.
 # A selected run is a finding when it fails (ALONE FAIL), when its coverage
 # account does not say it ran exactly the legs meant -- or the selector, read
 # by harness_leg's own matcher, would not select exactly them (ALONE MISS) --
@@ -50,8 +55,8 @@
 # Index I/O is best effort and does not change the harness verdict or output.
 #
 # With no HARNESS, discover candidates from the paths in tools/test-harnesses.sh
-# --list. The pre-filter looks for literal harness_leg or harness_leg_run
-# tokens on source lines. Shell syntax and indirect calls are outside its
+# --list. The pre-filter looks for a literal harness_leg, harness_leg_run or
+# harness_leg_run_errexit token on source lines. Shell syntax and indirect calls are outside its
 # scope. A candidate's --list-legs verdict decides whether it has legs here.
 # --shard K/N deals those candidates round-robin in manifest order, before
 # asking any candidate to list its legs. --list prints the selected paths one
@@ -111,7 +116,7 @@ if [ "$named" -eq 0 ]; then
     # A pre-filter only: a gate call outside a comment, its arguments on the
     # same line or a continued one. The listing below is the authority, and a
     # candidate that lists no leg is printed as not checked.
-    if grep -qE '^[^#]*(^|[^A-Za-z0-9_])harness_leg(_run)?([[:space:]]|\\|$)' "$root/$script" 2>/dev/null; then
+    if grep -qE '^[^#]*(^|[^A-Za-z0-9_])harness_leg(_run(_errexit)?)?([[:space:]]|\\|$)' "$root/$script" 2>/dev/null; then
       if [ "$((position % shard_count + 1))" -eq "$shard_index" ]; then
         harnesses+=("$script")
       fi
@@ -207,17 +212,21 @@ index_row() { # CAPTURE STATUS SELECTION
   selection=${selection//$'\r'/\\r}
   { printf '%s\t%s\t%s\n' "$1" "$2" "$selection" >>"$index"; } 2>/dev/null || :
 }
-member() { # LOG SCRIPT SELECTION [ARG...] -- one run; rc in $rc
-  local log=$1 script=$2 selection=$3 after
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+member() { # LOG SCRIPT SELECTION [ARG...] -- one run; rc in $rc, its wall time in $took
+  local log=$1 script=$2 selection=$3 after started
   shift 3
   rc=0 current_log=$log
   : >"$log.skips"
+  started=$(now_ms)
   OCANNL_TOOL_HARNESS_NAME=$script OCANNL_TOOL_HARNESS_SKIP_LEGS=$log.skips \
     "$root/$script" "$@" >"$log" 2>&1 </dev/null &
   child=$!
   # A signal to this check runs stop(); the member's own status, 143
   # included, is the member's verdict.
   wait_child "$child" || rc=$?
+  took=$(($(now_ms) - started))
+  took=$(printf '%d.%ds' "$((took / 1000))" "$((took % 1000 / 100))")
   child= current_log=
   if [ -f "$log" ]; then
     index_row "${log##*/}" "$rc" "$selection"
@@ -265,7 +274,7 @@ for script in "${harnesses[@]}"; do
   legs=$(sed -n 's/^LEG  //p' "$logs/$slug/list")
   if [ -z "$legs" ]; then
     if [ "$named" -gt 0 ]; then
-      echo "harness-legs-alone.sh: $script lists no leg (exit $rc; see $logs/$slug/list)" >&2
+      echo "harness-legs-alone.sh: $script lists no leg (exit $rc; $took; see $logs/$slug/list)" >&2
       exit 2
     fi
     # Only a listing that finished cleanly says the host gates no leg: one
@@ -274,16 +283,19 @@ for script in "${harnesses[@]}"; do
     if [ "$rc" != 0 ]; then
       bad_listing=$((bad_listing + 1))
       printf '\nHARNESS %s: LISTING FAILED (exit %s) before any gate: %s\n' "$script" "$rc" "$logs/$slug/list"
+      printf '  listing: %s\n' "$took"
       excerpt "$logs/$slug/list"
       continue
     fi
     printf '\nHARNESS %s: gates no leg on this host; not checked\n' "$script"
+    printf '  listing: %s\n' "$took"
     continue
   fi
   checked=$((checked + 1))
   groups=$(printf '%s\n' "$legs" | sed -n 's/.*#\([A-Za-z0-9_-][A-Za-z0-9_-]*\)$/\1/p' | env LC_ALL=C sort -u)
   printf '\nHARNESS %s: %s leg(s), %s group(s)\n' "$script" "$(printf '%s\n' "$legs" | wc -l | tr -d ' ')" \
     "$(printf '%s' "$groups" | grep -c . | tr -d ' ')"
+  printf '  listing: %s\n' "$took"
   if [ "$rc" != 0 ]; then
     bad_listing=$((bad_listing + 1))
     printf '  LISTING FAILED (exit %s): %s\n' "$rc" "$logs/$slug/list"
@@ -295,11 +307,11 @@ for script in "${harnesses[@]}"; do
   # nothing about another leg skipping it alone.
   LC_ALL=C sort -u "$logs/$slug/full.skips" -o "$logs/$slug/full.skips"
   if [ "$full" = 0 ]; then
-    printf '  full run: PASS (%s check(s) skipped)\n' "$(wc -l <"$logs/$slug/full.skips" | tr -d ' ')"
+    printf '  full run: PASS (%s check(s) skipped), %s\n' "$(wc -l <"$logs/$slug/full.skips" | tr -d ' ')" "$took"
     verdict='passes in the full run'
   else
     red=$((red + 1))
-    printf '  full run: FAIL (exit %s): %s\n' "$full" "$logs/$slug/full"
+    printf '  full run: FAIL (exit %s), %s: %s\n' "$full" "$took" "$logs/$slug/full"
     excerpt "$logs/$slug/full"
     verdict="the full run is red too (exit $full)"
   fi
@@ -327,8 +339,8 @@ for script in "${harnesses[@]}"; do
     if [ "$matched" != "$expected" ]; then
       findings=$((findings + 1))
       index_row "${log##*/}" 'not run' "$selection"
-      printf '  ALONE MISS  %s: --only %s selects %s leg(s), not exactly the ones meant; not run\n' \
-        "$selection" "$regex" "$want"
+      printf '  ALONE MISS  %7s  %s: --only %s selects %s leg(s), not exactly the ones meant; not run\n' \
+        - "$selection" "$regex" "$want"
       continue
     fi
     member "$log" "$script" "$selection" --only "$regex"
@@ -336,18 +348,18 @@ for script in "${harnesses[@]}"; do
     new_skips=$(env LC_ALL=C sort -u "$log.skips" | env LC_ALL=C comm -23 - "$logs/$slug/full.skips")
     if [ "$rc" != 0 ]; then
       findings=$((findings + 1))
-      printf '  ALONE FAIL  %s (exit %s; %s): %s\n' "$selection" "$rc" "$verdict" "$log"
+      printf '  ALONE FAIL  %7s  %s (exit %s; %s): %s\n' "$took" "$selection" "$rc" "$verdict" "$log"
       excerpt "$log"
     elif ! grep -qxF "ran $want leg(s):" "$log" || [ "$ran"$'\n' != "$expected" ]; then
       findings=$((findings + 1))
-      printf '  ALONE MISS  %s: --only %s did not run exactly the %s leg(s) selected: %s\n' \
-        "$selection" "$regex" "$want" "$log"
+      printf '  ALONE MISS  %7s  %s: --only %s did not run exactly the %s leg(s) selected: %s\n' \
+        "$took" "$selection" "$regex" "$want" "$log"
     elif [ -n "$new_skips" ]; then
       findings=$((findings + 1))
-      printf '  ALONE SKIP  %s: skips alone what the full run decided: %s\n' "$selection" "$log"
+      printf '  ALONE SKIP  %7s  %s: skips alone what the full run decided: %s\n' "$took" "$selection" "$log"
       printf '%s\n' "$new_skips" | awk -F '\t' '{ printf "        SKIP  %s  (in leg: %s)\n", $2, $1 }'
     else
-      printf '  ALONE PASS  %s\n' "$selection"
+      printf '  ALONE PASS  %7s  %s\n' "$took" "$selection"
     fi
   done < <(printf '%s\n' "$groups" | sed '/./s/^/#/'; printf '%s\n' "$legs")
 done

@@ -13,6 +13,7 @@
 #
 #   tools/test-pin-revisions.sh          # run every leg
 #   tools/test-pin-revisions.sh --keep   # keep the scratch directory
+#   tools/test-pin-revisions.sh --only '^controls$'   # one leg; --list-legs names them
 #
 # A failing leg reports the run directory holding the subject's stdout, stderr,
 # `$GITHUB_OUTPUT` and recorded fake-tool calls -- which is the only way to see
@@ -425,55 +426,67 @@ oracle_embedded_markers() { # oracle_embedded_markers SUBJECT LABEL
     && grep -q '^solution-digest=fc8f8f0ec7bf$' "$dir/github-output"
 }
 
-if oracle_happy "$SRC" shipping-happy mixed-a; then
-  report 0 "opam 2.5.2 output: exact solution and pin digests"
-  report 0 "local git+file pins: excluded from resolution and digest"
-  report 0 "project packages: excluded from the definition digest"
-  report 0 "definition digests: one distinct per-package hash per definition"
-  report 0 "OPAMCOLOR=always: no ANSI reaches names, URLs, or outputs"
-else
-  report 1 "shipping happy path" "see $TMP/runs/shipping-happy"
-fi
-if oracle_sha_pin "$SRC" shipping-sha-pin; then
-  report 0 "full commit-SHA pin: taken as resolved, no ls-remote, digest covers it"
-else
-  report 1 "full commit-SHA pin" "see $TMP/runs/shipping-sha-pin"
-fi
-if oracle_short_sha_loud "$SRC" shipping-short-sha-pin; then
-  report 0 "abbreviated SHA pin: still resolved, fails loudly without a pin digest"
-else
-  report 1 "abbreviated SHA pin" "see $TMP/runs/shipping-short-sha-pin"
-fi
-if oracle_project_only_loud "$SRC" shipping-project-only; then
-  report 0 "all-project solution: fails loudly without a solution digest"
-else
-  report 1 "all-project solution" "see $TMP/runs/shipping-project-only"
-fi
-if oracle_partial_definitions_loud "$SRC" shipping-partial-definitions; then
-  report 0 "partial opam show answer: fails loudly without a solution digest"
-else
-  report 1 "partial opam show answer" "see $TMP/runs/shipping-partial-definitions"
-fi
-if oracle_embedded_markers "$SRC" shipping-embedded-markers; then
-  report 0 "multiline markers and escaped quotes: correct package labels and exact digests with one opam show"
-else
-  report 1 "multiline opam fields" "see $TMP/runs/shipping-embedded-markers"
-fi
-if oracle_deterministic "$SRC" shipping-order; then
-  report 0 "pin ordering and duplicates: one stable resolution order and digest"
-else
-  report 1 "pin ordering and duplicates" "see $TMP/runs/shipping-order-{a,b}"
-fi
-if oracle_empty_loud "$SRC" shipping-empty; then
-  report 0 "empty pin registry: fails loudly without a pin digest"
-else
-  report 1 "empty pin registry" "see $TMP/runs/shipping-empty"
-fi
-if oracle_resolution_loud "$SRC" shipping-resolution; then
-  report 0 "empty git resolution: fails loudly without a pin digest"
-else
-  report 1 "empty git resolution" "see $TMP/runs/shipping-resolution"
-fi
+leg_happy() {
+  if oracle_happy "$SRC" shipping-happy mixed-a; then
+    report 0 "opam 2.5.2 output: exact solution and pin digests"
+    report 0 "local git+file pins: excluded from resolution and digest"
+    report 0 "project packages: excluded from the definition digest"
+    report 0 "definition digests: one distinct per-package hash per definition"
+    report 0 "OPAMCOLOR=always: no ANSI reaches names, URLs, or outputs"
+  else
+    report 1 "shipping happy path" "see $TMP/runs/shipping-happy"
+  fi
+}
+harness_leg_run 'solution and pin digests' leg_happy
+leg_commit_pins() {
+  if oracle_sha_pin "$SRC" shipping-sha-pin; then
+    report 0 "full commit-SHA pin: taken as resolved, no ls-remote, digest covers it"
+  else
+    report 1 "full commit-SHA pin" "see $TMP/runs/shipping-sha-pin"
+  fi
+  if oracle_short_sha_loud "$SRC" shipping-short-sha-pin; then
+    report 0 "abbreviated SHA pin: still resolved, fails loudly without a pin digest"
+  else
+    report 1 "abbreviated SHA pin" "see $TMP/runs/shipping-short-sha-pin"
+  fi
+}
+harness_leg_run 'commit pins' leg_commit_pins
+leg_definitions() {
+  if oracle_project_only_loud "$SRC" shipping-project-only; then
+    report 0 "all-project solution: fails loudly without a solution digest"
+  else
+    report 1 "all-project solution" "see $TMP/runs/shipping-project-only"
+  fi
+  if oracle_partial_definitions_loud "$SRC" shipping-partial-definitions; then
+    report 0 "partial opam show answer: fails loudly without a solution digest"
+  else
+    report 1 "partial opam show answer" "see $TMP/runs/shipping-partial-definitions"
+  fi
+  if oracle_embedded_markers "$SRC" shipping-embedded-markers; then
+    report 0 "multiline markers and escaped quotes: correct package labels and exact digests with one opam show"
+  else
+    report 1 "multiline opam fields" "see $TMP/runs/shipping-embedded-markers"
+  fi
+}
+harness_leg_run 'package definitions' leg_definitions
+leg_registry() {
+  if oracle_deterministic "$SRC" shipping-order; then
+    report 0 "pin ordering and duplicates: one stable resolution order and digest"
+  else
+    report 1 "pin ordering and duplicates" "see $TMP/runs/shipping-order-{a,b}"
+  fi
+  if oracle_empty_loud "$SRC" shipping-empty; then
+    report 0 "empty pin registry: fails loudly without a pin digest"
+  else
+    report 1 "empty pin registry" "see $TMP/runs/shipping-empty"
+  fi
+  if oracle_resolution_loud "$SRC" shipping-resolution; then
+    report 0 "empty git resolution: fails loudly without a pin digest"
+  else
+    report 1 "empty git resolution" "see $TMP/runs/shipping-resolution"
+  fi
+}
+harness_leg_run 'pin order, empty registry and resolution' leg_registry
 
 
 # Each mutant must reach its intended wrong result. A failed launch or unrelated
@@ -514,119 +527,122 @@ reason_order() {
     && ! cmp -s "$TMP/expected-output" "$TMP/runs/$1-a/github-output"
 }
 
-local_mutant=$(mutant local-pin-filter \
-  'index($0, "| sed") && index($0, "git+file:") { changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$local_mutant" ]; then
-  expect_rejected "removing local-pin exclusion is detected" "$local_mutant" oracle_happy "" reason_local_pin
-else
-  report 1 "negative control: local-pin mutant constructed"
-fi
+leg_controls() {
+  local_mutant=$(mutant local-pin-filter \
+    'index($0, "| sed") && index($0, "git+file:") { changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$local_mutant" ]; then
+    expect_rejected "removing local-pin exclusion is detected" "$local_mutant" oracle_happy "" reason_local_pin
+  else
+    report 1 "negative control: local-pin mutant constructed"
+  fi
 
-split_mutant=$(mutant unquoted-definition-split \
-  '/^  outside && \/\^opam-version:/ { sub(/outside && /, ""); changed++ } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$split_mutant" ]; then
-  expect_rejected "splitting multiline marker text is detected" "$split_mutant" oracle_embedded_markers "" reason_embedded_split
-else
-  report 1 "negative control: multiline-split mutant constructed"
-fi
+  split_mutant=$(mutant unquoted-definition-split \
+    '/^  outside && \/\^opam-version:/ { sub(/outside && /, ""); changed++ } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$split_mutant" ]; then
+    expect_rejected "splitting multiline marker text is detected" "$split_mutant" oracle_embedded_markers "" reason_embedded_split
+  else
+    report 1 "negative control: multiline-split mutant constructed"
+  fi
 
-identity_mutant=$(mutant unquoted-definition-identity \
-  '/^  outside && n > 0 && (name|version) ==/ { sub(/outside && /, ""); changed++ } { print } END { if (changed != 2) exit 9 }')
-if [ -n "$identity_mutant" ]; then
-  expect_rejected "reading identity fields inside strings is detected" "$identity_mutant" oracle_embedded_markers "" reason_embedded_identity
-else
-  report 1 "negative control: multiline-identity mutant constructed"
-fi
+  identity_mutant=$(mutant unquoted-definition-identity \
+    '/^  outside && n > 0 && (name|version) ==/ { sub(/outside && /, ""); changed++ } { print } END { if (changed != 2) exit 9 }')
+  if [ -n "$identity_mutant" ]; then
+    expect_rejected "reading identity fields inside strings is detected" "$identity_mutant" oracle_embedded_markers "" reason_embedded_identity
+  else
+    report 1 "negative control: multiline-identity mutant constructed"
+  fi
 
-project_mutant=$(mutant project-package-filter \
-  'index($0, "grep -qxF -- \"$name\"") { print "  if false; then"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$project_mutant" ]; then
-  expect_rejected "removing project-package exclusion is detected" "$project_mutant" oracle_happy "" reason_project_package
-else
-  report 1 "negative control: project-package mutant constructed"
-fi
+  project_mutant=$(mutant project-package-filter \
+    'index($0, "grep -qxF -- \"$name\"") { print "  if false; then"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$project_mutant" ]; then
+    expect_rejected "removing project-package exclusion is detected" "$project_mutant" oracle_happy "" reason_project_package
+  else
+    report 1 "negative control: project-package mutant constructed"
+  fi
 
-definitions_mutant=$(mutant definition-digest-listing \
-  'index($0, "echo \"Definition digests:\"") { skip = 1 } skip { changed++; if (index($0, "paste -d")) skip = 0; next } { print } END { if (changed != 2) exit 9 }')
-if [ -n "$definitions_mutant" ]; then
-  expect_rejected "dropping the per-definition listing is detected" "$definitions_mutant" oracle_happy "" reason_definitions
-else
-  report 1 "negative control: definition-listing mutant constructed"
-fi
+  definitions_mutant=$(mutant definition-digest-listing \
+    'index($0, "echo \"Definition digests:\"") { skip = 1 } skip { changed++; if (index($0, "paste -d")) skip = 0; next } { print } END { if (changed != 2) exit 9 }')
+  if [ -n "$definitions_mutant" ]; then
+    expect_rejected "dropping the per-definition listing is detected" "$definitions_mutant" oracle_happy "" reason_definitions
+  else
+    report 1 "negative control: definition-listing mutant constructed"
+  fi
 
-project_guard_mutant=$(mutant project-only-guard \
-  'index($0, "#definition_packages[@]") && index($0, "-gt 0") { print "true \\"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$project_guard_mutant" ]; then
-  expect_rejected "silent all-project digest is detected" "$project_guard_mutant" oracle_project_only_loud "" reason_project_only
-else
-  report 1 "negative control: project-only guard mutant constructed"
-fi
+  project_guard_mutant=$(mutant project-only-guard \
+    'index($0, "#definition_packages[@]") && index($0, "-gt 0") { print "true \\"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$project_guard_mutant" ]; then
+    expect_rejected "silent all-project digest is detected" "$project_guard_mutant" oracle_project_only_loud "" reason_project_only
+  else
+    report 1 "negative control: project-only guard mutant constructed"
+  fi
 
-definition_count_mutant=$(mutant definition-count-guard \
-  '/^\[/ && index($0, "wc -l <\"$work_dir/labels\"") { print "true \\"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$definition_count_mutant" ]; then
-  expect_rejected "silent partial definition listing is detected" "$definition_count_mutant" oracle_partial_definitions_loud "" reason_solution_published
-else
-  report 1 "negative control: definition-count guard mutant constructed"
-fi
+  definition_count_mutant=$(mutant definition-count-guard \
+    '/^\[/ && index($0, "wc -l <\"$work_dir/labels\"") { print "true \\"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$definition_count_mutant" ]; then
+    expect_rejected "silent partial definition listing is detected" "$definition_count_mutant" oracle_partial_definitions_loud "" reason_solution_published
+  else
+    report 1 "negative control: definition-count guard mutant constructed"
+  fi
 
-empty_mutant=$(mutant empty-registry-guard \
-  'index($0, "[ -n \"$specs\" ] ||") { print "if [ -z \"$specs\" ]; then"; print "  echo \"digest=$(printf %s \\\"\\\" | hash12)\" >>\"$GITHUB_OUTPUT\""; print "  exit 0"; print "fi"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$empty_mutant" ]; then
-  expect_rejected "silent empty-registry digest is detected" "$empty_mutant" oracle_empty_loud "" reason_digest_published
-else
-  report 1 "negative control: empty-registry mutant constructed"
-fi
+  empty_mutant=$(mutant empty-registry-guard \
+    'index($0, "[ -n \"$specs\" ] ||") { print "if [ -z \"$specs\" ]; then"; print "  echo \"digest=$(printf %s \\\"\\\" | hash12)\" >>\"$GITHUB_OUTPUT\""; print "  exit 0"; print "fi"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$empty_mutant" ]; then
+    expect_rejected "silent empty-registry digest is detected" "$empty_mutant" oracle_empty_loud "" reason_digest_published
+  else
+    report 1 "negative control: empty-registry mutant constructed"
+  fi
 
-sha_mutant=$(mutant sha-shortcut \
-  'index($0, "if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then") { print "  if false; then"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$sha_mutant" ]; then
-  expect_rejected "dropping the full-SHA shortcut is detected" "$sha_mutant" oracle_sha_pin "" reason_sha_lookup
-else
-  report 1 "negative control: full-SHA shortcut mutant constructed"
-fi
+  sha_mutant=$(mutant sha-shortcut \
+    'index($0, "if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then") { print "  if false; then"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$sha_mutant" ]; then
+    expect_rejected "dropping the full-SHA shortcut is detected" "$sha_mutant" oracle_sha_pin "" reason_sha_lookup
+  else
+    report 1 "negative control: full-SHA shortcut mutant constructed"
+  fi
 
-sha_width_mutant=$(mutant sha-shortcut-width \
-  'index($0, "if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then") { sub(/\{40\}/, "+"); changed++ } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$sha_width_mutant" ]; then
-  expect_rejected "taking an abbreviated SHA as resolved is detected" "$sha_width_mutant" oracle_short_sha_loud "" reason_digest_published
-else
-  report 1 "negative control: abbreviated-SHA mutant constructed"
-fi
+  sha_width_mutant=$(mutant sha-shortcut-width \
+    'index($0, "if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then") { sub(/\{40\}/, "+"); changed++ } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$sha_width_mutant" ]; then
+    expect_rejected "taking an abbreviated SHA as resolved is detected" "$sha_width_mutant" oracle_short_sha_loud "" reason_digest_published
+  else
+    report 1 "negative control: abbreviated-SHA mutant constructed"
+  fi
 
-storage_mutant=$(mutant opam-storage \
-  '/^set -euo pipefail$/ { print; print "root=$(opam var root)"; print "repo_file=\"$root/repo/default/repo\""; print "stamp=$(sed -n '\''s/^stamp:.*\"\\([^\"]*\\)\".*/\\1/p'\'' \"$repo_file\")"; print "[ -n \"$stamp\" ] || exit 1"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$storage_mutant" ]; then
-  expect_rejected "opam 2.5.0 repository-stamp assumption is detected" "$storage_mutant" oracle_happy "" reason_storage
-else
-  report 1 "negative control: opam-storage mutant constructed"
-fi
+  storage_mutant=$(mutant opam-storage \
+    '/^set -euo pipefail$/ { print; print "root=$(opam var root)"; print "repo_file=\"$root/repo/default/repo\""; print "stamp=$(sed -n '\''s/^stamp:.*\"\\([^\"]*\\)\".*/\\1/p'\'' \"$repo_file\")"; print "[ -n \"$stamp\" ] || exit 1"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$storage_mutant" ]; then
+    expect_rejected "opam 2.5.0 repository-stamp assumption is detected" "$storage_mutant" oracle_happy "" reason_storage
+  else
+    report 1 "negative control: opam-storage mutant constructed"
+  fi
 
-color_mutant="$TMP/opam-color.sh"
-sed 's/ --color=never//g' "$SRC" >"$color_mutant"
-if [ "$(grep -c -- '--color=never' "$SRC")" -eq 3 ] \
-  && ! grep -q -- '--color=never' "$color_mutant" \
-  && bash -n "$color_mutant"; then
-  expect_rejected "removing color suppression is detected" "$color_mutant" oracle_happy "" reason_color
-else
-  report 1 "negative control: OPAMCOLOR mutant constructed"
-fi
+  color_mutant="$TMP/opam-color.sh"
+  sed 's/ --color=never//g' "$SRC" >"$color_mutant"
+  if [ "$(grep -c -- '--color=never' "$SRC")" -eq 3 ] \
+    && ! grep -q -- '--color=never' "$color_mutant" \
+    && bash -n "$color_mutant"; then
+    expect_rejected "removing color suppression is detected" "$color_mutant" oracle_happy "" reason_color
+  else
+    report 1 "negative control: OPAMCOLOR mutant constructed"
+  fi
 
-sort_mutant=$(mutant pin-sort \
-  'BEGIN { in_specs=0 } /^specs=\$\(/ { in_specs=1 } in_specs && /LC_ALL=C sort -u\)/ { sub(/LC_ALL=C sort -u/, "cat"); changed++; in_specs=0 } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$sort_mutant" ]; then
-  expect_rejected "removing pin sort/dedup is detected" "$sort_mutant" oracle_deterministic "" reason_order
-else
-  report 1 "negative control: pin-sort mutant constructed"
-fi
+  sort_mutant=$(mutant pin-sort \
+    'BEGIN { in_specs=0 } /^specs=\$\(/ { in_specs=1 } in_specs && /LC_ALL=C sort -u\)/ { sub(/LC_ALL=C sort -u/, "cat"); changed++; in_specs=0 } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$sort_mutant" ]; then
+    expect_rejected "removing pin sort/dedup is detected" "$sort_mutant" oracle_deterministic "" reason_order
+  else
+    report 1 "negative control: pin-sort mutant constructed"
+  fi
 
-resolution_mutant=$(mutant resolution-guard \
-  'index($0, "[ -n \"$sha\" ] ||") { print "  [ -n \"$sha\" ] || sha=0000000000000000000000000000000000000000"; changed++; next } { print } END { if (changed != 1) exit 9 }')
-if [ -n "$resolution_mutant" ]; then
-  expect_rejected "silent empty resolution is detected" "$resolution_mutant" oracle_resolution_loud "" reason_digest_published
-else
-  report 1 "negative control: resolution mutant constructed"
-fi
+  resolution_mutant=$(mutant resolution-guard \
+    'index($0, "[ -n \"$sha\" ] ||") { print "  [ -n \"$sha\" ] || sha=0000000000000000000000000000000000000000"; changed++; next } { print } END { if (changed != 1) exit 9 }')
+  if [ -n "$resolution_mutant" ]; then
+    expect_rejected "silent empty resolution is detected" "$resolution_mutant" oracle_resolution_loud "" reason_digest_published
+  else
+    report 1 "negative control: resolution mutant constructed"
+  fi
+}
+harness_leg_run 'controls' leg_controls
 
 if [ "$failures" -ne 0 ]; then
   printf '%s pin-revisions test failure(s)\n' "$failures" >&2

@@ -28,6 +28,7 @@
 #
 #   tools/test-action-durations.sh          # run every leg
 #   tools/test-action-durations.sh --keep   # keep the scratch directory
+#   tools/test-action-durations.sh --only '^refusals$'   # one leg; --list-legs names them
 #
 # On no dune alias, like its siblings in CI's shell-harness job: the subject
 # runs `python3` under that exact name, which a host without one skips.
@@ -229,6 +230,13 @@ processes=1  open=1
      7.00  open  slow.exe                     test/operations/slow.output
 EOF
 
+{
+  printf '%s\t' 2.00 0 gate.exe "@test/operations/(anonymous-$(printf 'a%.0s' $(seq 32)))"
+  printf '%s\n' "@test/operations/(anonymous-$(printf 'a%.0s' $(seq 32)))"
+  printf '%s\t' 1.00 0 top.exe "@(anonymous-$(printf 'b%.0s' $(seq 32)))"
+  printf '%s\n' "@(anonymous-$(printf 'b%.0s' $(seq 32)))"
+} >"$TMP/anonymous.expected"
+
 # run_subject SUBJECT LABEL ARG... -> $TMP/runs/LABEL/{stdout,stderr,rc}
 run_subject() {
   local subject=$1 label=$2 rc=0
@@ -260,35 +268,35 @@ refused() {
   if [ -s "$TMP/runs/$label/stdout" ]; then return 1; fi
   grep -qE -- "$pattern" "$TMP/runs/$label/stderr"
 }
-leg() { # LABEL COMMAND...: report the command's verdict, pointing at the run on failure
+check() { # LABEL COMMAND...: report the command's verdict, pointing at the run on failure
   local label=$1 rc=0
   shift
   "$@" || rc=$?
   report "$rc" "$label" "see $TMP/runs"
 }
 
-leg "slowest actions, open process as a lower bound, canary-free" \
-  exact "$SUBJECT" table "$TMP/table.expected" "$TMP/trace"
-leg "--group prog sums repeated executables" \
-  exact "$SUBJECT" prog "$TMP/prog.expected" --group prog "$TMP/trace"
-leg "--group dir groups by the action's directory" \
-  exact "$SUBJECT" dir "$TMP/dir.expected" --group dir "$TMP/trace"
-leg "--prog filters by program basename and -n limits rows" \
-  exact "$SUBJECT" filtered "$TMP/filtered.expected" --prog '\.exe$' -n 2 "$TMP/trace"
-leg "--tsv prints the table's rows, tab-separated, without the header, every target after" \
-  exact "$SUBJECT" tsv "$TMP/tsv.expected" --tsv "$TMP/trace"
-leg "--tsv --dirs leads each row with its directory under the build directory, a sandbox's included" \
-  exact "$SUBJECT" tsv-dirs "$TMP/tsv-dirs.expected" --tsv --dirs "$TMP/trace"
-leg "--tsv --dirs reads a --build-dir trace alike" \
-  exact "$SUBJECT" tsv-dirs-build-dir "$TMP/tsv-dirs.expected" --tsv --dirs "$TMP/trace-build-dir"
-{
-  printf '%s\t' 2.00 0 gate.exe "@test/operations/(anonymous-$(printf 'a%.0s' $(seq 32)))"
-  printf '%s\n' "@test/operations/(anonymous-$(printf 'a%.0s' $(seq 32)))"
-  printf '%s\t' 1.00 0 top.exe "@(anonymous-$(printf 'b%.0s' $(seq 32)))"
-  printf '%s\n' "@(anonymous-$(printf 'b%.0s' $(seq 32)))"
-} >"$TMP/anonymous.expected"
-leg "--tsv names an alias action dune names by its digest alone @DIR/(anonymous-DIGEST)" \
-  exact "$SUBJECT" anonymous "$TMP/anonymous.expected" --tsv "$TMP/anonymous"
+leg_tables() {
+  check "slowest actions, open process as a lower bound, canary-free" \
+    exact "$SUBJECT" table "$TMP/table.expected" "$TMP/trace"
+  check "--group prog sums repeated executables" \
+    exact "$SUBJECT" prog "$TMP/prog.expected" --group prog "$TMP/trace"
+  check "--group dir groups by the action's directory" \
+    exact "$SUBJECT" dir "$TMP/dir.expected" --group dir "$TMP/trace"
+  check "--prog filters by program basename and -n limits rows" \
+    exact "$SUBJECT" filtered "$TMP/filtered.expected" --prog '\.exe$' -n 2 "$TMP/trace"
+}
+harness_leg_run 'tables' leg_tables
+leg_tsv() {
+  check "--tsv prints the table's rows, tab-separated, without the header, every target after" \
+    exact "$SUBJECT" tsv "$TMP/tsv.expected" --tsv "$TMP/trace"
+  check "--tsv --dirs leads each row with its directory under the build directory, a sandbox's included" \
+    exact "$SUBJECT" tsv-dirs "$TMP/tsv-dirs.expected" --tsv --dirs "$TMP/trace"
+  check "--tsv --dirs reads a --build-dir trace alike" \
+    exact "$SUBJECT" tsv-dirs-build-dir "$TMP/tsv-dirs.expected" --tsv --dirs "$TMP/trace-build-dir"
+  check "--tsv names an alias action dune names by its digest alone @DIR/(anonymous-DIGEST)" \
+    exact "$SUBJECT" anonymous "$TMP/anonymous.expected" --tsv "$TMP/anonymous"
+}
+harness_leg_run 'tsv' leg_tsv
 
 inventory_leg() {
   local empty=$TMP/executed-empty inventory=$TMP/executed anonymous=$TMP/executed-anonymous
@@ -320,18 +328,24 @@ inventory_leg() {
   ! leaked executed-windows && [ "$(cat "$TMP/runs/executed-windows/rc")" = 0 ] &&
     cmp -s "$TMP/executed-anonymous.expected" "$TMP/executed-windows"
 }
-leg "executed records cover only identified test processes from complete traces" inventory_leg
+leg_executed() {
+  check "executed records cover only identified test processes from complete traces" inventory_leg
+}
+harness_leg_run 'executed records' leg_executed
 
-mkdir -p "$TMP/repo/tools" "$TMP/repo/_build"
-cp "$SUBJECT" "$SUBJECT_PY" "$HERE/dune_trace_csexp.py" "$TMP/repo/tools/"
-cp "$TMP/trace" "$TMP/repo/_build/trace.csexp"
-leg "the default trace is _build/trace.csexp at the repository root" \
-  exact "$TMP/repo/tools/action-durations.sh" default "$TMP/table.expected"
+leg_build_dir() {
+  mkdir -p "$TMP/repo/tools" "$TMP/repo/_build"
+  cp "$SUBJECT" "$SUBJECT_PY" "$HERE/dune_trace_csexp.py" "$TMP/repo/tools/"
+  cp "$TMP/trace" "$TMP/repo/_build/trace.csexp"
+  check "the default trace is _build/trace.csexp at the repository root" \
+    exact "$TMP/repo/tools/action-durations.sh" default "$TMP/table.expected"
 
-leg "a --build-dir trace reads like a _build one (its config init names the directory)" \
-  exact "$SUBJECT" build-dir "$TMP/table.expected" "$TMP/trace-build-dir"
-leg "a trace without config init falls back to _build" \
-  exact "$SUBJECT" no-config "$TMP/table.expected" "$TMP/trace-no-config"
+  check "a --build-dir trace reads like a _build one (its config init names the directory)" \
+    exact "$SUBJECT" build-dir "$TMP/table.expected" "$TMP/trace-build-dir"
+  check "a trace without config init falls back to _build" \
+    exact "$SUBJECT" no-config "$TMP/table.expected" "$TMP/trace-no-config"
+}
+harness_leg_run 'trace and build directory' leg_build_dir
 
 truncated_leg() {
   run_subject "$SUBJECT" truncated "$TMP/truncated"
@@ -340,26 +354,32 @@ truncated_leg() {
   if ! cmp -s "$TMP/truncated.expected" "$TMP/runs/truncated/stdout"; then return 1; fi
   grep -qE 'warning: the trace ends inside an event at byte [0-9]+ of [0-9]+' "$TMP/runs/truncated/stderr"
 }
-leg "a trace cut mid-event is read up to there, with a warning" truncated_leg
+leg_cut() {
+  check "a trace cut mid-event is read up to there, with a warning" truncated_leg
+}
+harness_leg_run 'cut trace' leg_cut
 
-leg "a malformed trace is refused by offset, quoting no bytes" \
-  refused "$SUBJECT" malformed 1 'not a canonical-S-expression dune trace .*malformed at byte [0-9]+$' "$TMP/malformed"
-leg "a trace with no process is refused" \
-  refused "$SUBJECT" no-process 1 'no process in' "$TMP/no-process"
-leg "--prog matching nothing is refused" \
-  refused "$SUBJECT" no-match 1 'matches --prog' --prog '^nothing$' "$TMP/trace"
-leg "a missing trace is a usage error" \
-  refused "$SUBJECT" missing 2 'no trace at' "$TMP/no-such-trace"
-leg "an unknown --group is a usage error" \
-  refused "$SUBJECT" bad-group 2 'wants prog or dir' --group alias "$TMP/trace"
-leg "--tsv with --group is a usage error" \
-  refused "$SUBJECT" tsv-group 2 'not a --group summary' --tsv --group prog "$TMP/trace"
-leg "--dirs without --tsv is a usage error" \
-  refused "$SUBJECT" dirs-no-tsv 2 'it needs --tsv' --dirs "$TMP/trace"
-leg "a non-numeric -n is a usage error" \
-  refused "$SUBJECT" bad-n 2 'wants a count' -n x "$TMP/trace"
-leg "an invalid --prog regex is a usage error" \
-  refused "$SUBJECT" bad-regex 2 -- '--prog: ' --prog '[' "$TMP/trace"
+leg_refusals() {
+  check "a malformed trace is refused by offset, quoting no bytes" \
+    refused "$SUBJECT" malformed 1 'not a canonical-S-expression dune trace .*malformed at byte [0-9]+$' "$TMP/malformed"
+  check "a trace with no process is refused" \
+    refused "$SUBJECT" no-process 1 'no process in' "$TMP/no-process"
+  check "--prog matching nothing is refused" \
+    refused "$SUBJECT" no-match 1 'matches --prog' --prog '^nothing$' "$TMP/trace"
+  check "a missing trace is a usage error" \
+    refused "$SUBJECT" missing 2 'no trace at' "$TMP/no-such-trace"
+  check "an unknown --group is a usage error" \
+    refused "$SUBJECT" bad-group 2 'wants prog or dir' --group alias "$TMP/trace"
+  check "--tsv with --group is a usage error" \
+    refused "$SUBJECT" tsv-group 2 'not a --group summary' --tsv --group prog "$TMP/trace"
+  check "--dirs without --tsv is a usage error" \
+    refused "$SUBJECT" dirs-no-tsv 2 'it needs --tsv' --dirs "$TMP/trace"
+  check "a non-numeric -n is a usage error" \
+    refused "$SUBJECT" bad-n 2 'wants a count' -n x "$TMP/trace"
+  check "an invalid --prog regex is a usage error" \
+    refused "$SUBJECT" bad-regex 2 -- '--prog: ' --prog '[' "$TMP/trace"
+}
+harness_leg_run 'refusals' leg_refusals
 
 # Fault-injected twins. Each must change the subject (else the control is
 # vacuous) and be rejected by the canary check, not by some other difference.
@@ -393,29 +413,35 @@ twin_leg() { # NAME LABEL ORACLE...
     report 1 "negative control: $label" "rejected without the canary; see $TMP/runs/$name"
   fi
 }
-twin quoting \
-  "'malformed at byte %d' % (path, e.args[0]))" \
-  "'malformed at byte %d near %r' % (path, e.args[0], data[max(0, e.args[0] - 40):e.args[0]]))"
-twin_leg quoting "a refusal quoting the bytes before the bad offset leaks the canary" \
-  refused "$TMP/twin-quoting/action-durations.sh" quoting 1 'malformed at byte' "$TMP/malformed"
-for field in $PROCESS_SECRET; do
-  twin "decode-$field" \
-    "PROCESS = {b'prog', b'dir', b'target_files', b'exit', b'pid'}" \
-    "PROCESS = {b'prog', b'dir', b'target_files', b'exit', b'pid', b'$field'}" \
-    "% (s, ex, prog, action(f)[1]))" \
-    "% (s, ex, prog, action(f)[1] + ' ' + str(f.get('$field'))))"
-  twin_leg "decode-$field" "printing process field $field leaks the canary" \
-    exact "$TMP/twin-decode-$field/action-durations.sh" "decode-$field" "$TMP/table.expected" "$TMP/trace"
-done
-for field in $CONFIG_SECRET; do
-  twin "decode-config-$field" \
-    "(b'config', b'init'): {b'build_dir'}}" \
-    "(b'config', b'init'): {b'build_dir', b'$field'}}" \
-    "p[1] == 'open')))" \
-    "p[1] == 'open')) + ' ' + str(config.get('$field')))"
-  twin_leg "decode-config-$field" "printing config field $field leaks the canary" \
-    exact "$TMP/twin-decode-config-$field/action-durations.sh" "decode-config-$field" "$TMP/table.expected" "$TMP/trace"
-done
+leg_twins_process() {
+  twin quoting \
+    "'malformed at byte %d' % (path, e.args[0]))" \
+    "'malformed at byte %d near %r' % (path, e.args[0], data[max(0, e.args[0] - 40):e.args[0]]))"
+  twin_leg quoting "a refusal quoting the bytes before the bad offset leaks the canary" \
+    refused "$TMP/twin-quoting/action-durations.sh" quoting 1 'malformed at byte' "$TMP/malformed"
+  for field in $PROCESS_SECRET; do
+    twin "decode-$field" \
+      "PROCESS = {b'prog', b'dir', b'target_files', b'exit', b'pid'}" \
+      "PROCESS = {b'prog', b'dir', b'target_files', b'exit', b'pid', b'$field'}" \
+      "% (s, ex, prog, action(f)[1]))" \
+      "% (s, ex, prog, action(f)[1] + ' ' + str(f.get('$field'))))"
+    twin_leg "decode-$field" "printing process field $field leaks the canary" \
+      exact "$TMP/twin-decode-$field/action-durations.sh" "decode-$field" "$TMP/table.expected" "$TMP/trace"
+  done
+}
+harness_leg_run 'canary twins: refusal and process fields' leg_twins_process
+leg_twins_config() {
+  for field in $CONFIG_SECRET; do
+    twin "decode-config-$field" \
+      "(b'config', b'init'): {b'build_dir'}}" \
+      "(b'config', b'init'): {b'build_dir', b'$field'}}" \
+      "p[1] == 'open')))" \
+      "p[1] == 'open')) + ' ' + str(config.get('$field')))"
+    twin_leg "decode-config-$field" "printing config field $field leaks the canary" \
+      exact "$TMP/twin-decode-config-$field/action-durations.sh" "decode-config-$field" "$TMP/table.expected" "$TMP/trace"
+  done
+}
+harness_leg_run 'canary twins: config fields' leg_twins_config
 
 # The trust boundary, pinned rather than defended: the length prefixes are the
 # framing, so a tampered one leaks into a whitelisted field with exit 0. If
@@ -426,5 +452,8 @@ tampered_leg() {
   if [ "$(cat "$TMP/runs/tampered/rc")" != 0 ]; then return 1; fi
   grep -qF -- "$CANARY" "$TMP/runs/tampered/stdout"
 }
-leg "boundary: a tampered length prefix swallows the environment into prog (scrub at the producer)" tampered_leg
+leg_tampered() {
+  check "boundary: a tampered length prefix swallows the environment into prog (scrub at the producer)" tampered_leg
+}
+harness_leg_run 'trust boundary' leg_tampered
 finish
