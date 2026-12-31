@@ -11,8 +11,7 @@
 #
 # Globals read: OCANNL_TOOL_TEST_CAP, OCANNL_TOOL_PER_TEST_CAP, BASH,
 # runner_root, DUNE, run_dir, supervisor_perl, test_cap_watch, opt_value,
-# opt_shift, targets_spliced, fresh_aliases, fresh_jobs, FLEET_SLOT_HELD,
-# attribution_awk, compile_artifact_ere.
+# opt_shift, targets_spliced, fresh_aliases, fresh_jobs, FLEET_SLOT_HELD.
 # Globals written: cap, cap_default, test_cap, and repeat-local coordinator
 # state, plus signal/EXIT traps (`repeat_signal`, `repeat_exit`).
 
@@ -86,9 +85,12 @@ repeat_load_stop() {
 # Which tests failed in one iteration that exited nonzero, one name a line (gh-ocannl-3201).
 # A plain repeat names no tests, so its failures are the entries tools/ci-failed-rules.sh lists,
 # by path and line: its --names would shorten one failure differently from log to log. A direct set was given its tests, and each failure is
-# traced to the operand it belongs to: a replayed rule by its first target (`statuses`), an
-# alias action by its failed process, by the rule `fresh` times a test by (attribution_awk), and a
-# golden diff by the output dune compared, which is a replayed target. A failure none of these
+# traced to the operand it belongs to by what the plan attributed in the build phase
+# (_direct_plan), never by attributing the iteration's own processes, which lack the replayed
+# ones: a replayed rule by its first target (`statuses`), which fails every test the rule is an
+# action of; an alias action by the name its failed process has in both traces, a digest included;
+# and a golden diff by the output dune compared, named in the second of the two headers every
+# diff presentation the digest knows prints. A failure none of these
 # places (an alias action that writes and diffs its own output) keeps the name dune gave it, and
 # makes the operands' counts lower bounds; in a set of one test it is that test's.
 # Not named: a failed action that is neither a process nor a diff (`cmp`), beside one that is.
@@ -100,33 +102,33 @@ repeat_failed_awk='
   # Lists are led by their separator: whether `a[k] = (k in a) ? ..` sees the key it is about to
   # make differs between awks.
   function fail_all(list,   k, n, o) { n = split(list, o, "\t"); for (k = 2; k <= n; k++) fail(o[k]) }
-  function fail_target(t, fallback) { fail_all((t in owners) ? owners[t] : "\t" fallback) }
   function close_golden() { if (golden != "") fail(golden); golden = "" }
   part == "aliases" { only = $0; tests++; next }
-  part == "plan" {
-    for (k = NF > 6 ? 7 : 6; k <= NF; k++)
-      if ($k !~ /^[@(]/) owners[$k] = owners[$k] "\t" $1
-    next
-  }
-  part == "hits" { action_of[$2] = action_of[$2] "\t" $1; next }
+  part == "plan" { for (k = NF > 6 ? 7 : 6; k <= NF; k++) owners[$k] = owners[$k] "\t" $1; next }
+  part == "goldens" { checks[$2] = $1; next }
   # The diff commands dune starts run at its root, and are read from what they printed.
   part == "rows" {
-    if ($2 != "0" && $4 != "(in .)") fail_all((FNR in action_of) ? action_of[FNR] : "\t" $4)
+    if ($2 != "0" && $4 != "(in .)") fail_all(($4 in owners) ? owners[$4] : "\t" $4)
     next
   }
-  part == "statuses" { t = $0; if (sub(/: exit [0-9]+$/, "", t)) fail_target(t, t); next }
+  part == "statuses" {
+    t = $0; if (sub(/: exit [0-9]+$/, "", t)) fail_all((t in owners) ? owners[t] : "\t" t)
+    next
+  }
+  { gsub(sgr, ""); minus = header; header = /^---+ / }
   /^File "[^"]+", lines? [0-9]+(-[0-9]+)?, characters [0-9]+-[0-9]+:$/ {
     close_golden()
     golden = $0; sub(/^File "/, "", golden); sub(/".*/, "", golden)
     if (golden ~ /(^|\/)dune$/) golden = ""
     next
   }
-  golden != "" && /^\+\+\+ / {
-    t = substr($0, 5); sub(/\t.*/, "", t)
+  golden != "" && minus && /^\+\+\++ / {
+    t = $0; sub(/^\++ /, "", t); sub(/\t.*/, "", t)
     if (k = index(t, ENVIRON["REPEAT_CONTEXT"])) t = substr(t, k + length(ENVIRON["REPEAT_CONTEXT"]))
-    fail_target(t, golden)
+    fail((t in checks) ? checks[t] : golden)
     golden = ""
   }
+  BEGIN { sgr = sprintf("%c", 27) "\\[[0-9;]*m" }
   END { close_golden() }'
 repeat_failed_tests() { # <iteration dir>; a direct one also holds `rows`, its dune processes
   if [ "$direct" = 0 ]; then
@@ -134,11 +136,10 @@ repeat_failed_tests() { # <iteration dir>; a direct one also holds `rows`, its d
       sed -n 's/^  \([^ ]\)/\1/p' "$1/failed-rules"
     return
   fi
-  awk -F '\t' -v mode=rows -v art="$compile_artifact_ere" "$attribution_awk" \
-    "$run_dir/direct-aliases" "$1/rows" >"$1/hits" &&
-    REPEAT_CONTEXT=$repeat_build/default/ awk -F '\t' "$repeat_failed_awk" \
-      part=aliases "$run_dir/direct-aliases" part=plan "$run_dir/plan/rows" part=hits "$1/hits" \
-      part=rows "$1/rows" part=statuses "$1/statuses" part=stderr "$1/stderr"
+  REPEAT_CONTEXT=$repeat_build/default/ awk -F '\t' "$repeat_failed_awk" \
+    part=aliases "$run_dir/direct-aliases" part=plan "$run_dir/plan/rows" \
+    part=goldens "$run_dir/plan/goldens" part=rows "$1/rows" part=statuses "$1/statuses" \
+    part=stderr "$1/stderr"
 }
 
 # How many of the set's iterations each test failed in, from their `failed-tests` files: every
@@ -157,14 +158,19 @@ repeat_failure_counts() {
     awk -F '\t' -v completed="$completed" '
       !($2 in count) { name[++n] = $2; count[$2] = 0 }
       $1 == "" { operand[$2]; next }
-      { count[$2]++; at[$2] = at[$2] " " $1; if (!($2 in operand) && $2 !~ /^\(/) unplaced = 1 }
+      { at[$2, ++count[$2]] = $1; if (!($2 in operand) && $2 !~ /^\(/) unplaced = 1 }
       END {
-        for (i = 1; i <= n; i++)
-          printf "repeat:   %s: %s%d of %d%s\n", name[i],
-            ((name[i] in operand) && unplaced) ? "at least " : "", count[name[i]], completed,
-            ((count[name[i]] in all_or_none) ? "" : " (iteration" (count[name[i]] == 1 ? "" : "s") at[name[i]] ")")
-      }
-      BEGIN { all_or_none[0]; all_or_none[completed + 0] }'
+        for (i = 1; i <= n; i++) {
+          c = count[name[i]]
+          printf "repeat:   %s: %s%d of %d", name[i], ((name[i] in operand) && unplaced) ? "at least " : "", c, completed
+          if (c > 0 && c < completed) {
+            printf " (iteration%s", c == 1 ? "" : "s"
+            for (k = 1; k <= c; k++) printf " %s", at[name[i], k]
+            printf ")"
+          }
+          printf "\n"
+        }
+      }'
 }
 
 # The comparison of the set (gh-ocannl-3201): equality is transitive, so grouping the iterations
@@ -188,8 +194,11 @@ repeat_compare_perl='
   }
   my (%red, %both);
   $red{ $red[$_] }++, $both{"$red[$_] $diag[$_]"}++ for 1 .. $n;
-  my ($ref) = sort { $red{ $red[$b] } <=> $red{ $red[$a] }
-    || $both{"$red[$b] $diag[$b]"} <=> $both{"$red[$a] $diag[$a]"} || $a <=> $b } 1 .. $n;
+  my $ref = 1;
+  for (2 .. $n) {
+    $ref = $_ if ($red{ $red[$_] } <=> $red{ $red[$ref] }
+      || $both{"$red[$_] $diag[$_]"} <=> $both{"$red[$ref] $diag[$ref]"}) > 0;
+  }
   open my $out, ">", "$dir/versions" or die "$dir/versions: $!\n";
   for my $c (0 .. $#records) {
     my (%at, @order);
@@ -736,7 +745,7 @@ repeat_main() {
       repeat_failed_tests "$iter" >"$iter/failed-tests" ||
         printf 'repeat: the failed tests of iteration %s could not be read\n' "$i" | tee -a "$run_dir/log"
     fi
-    rm -f "$iter/rows" "$iter/hits" "$iter/failed-rules"
+    rm -f "$iter/rows" "$iter/failed-rules"
     [ "$first_nonzero" != 0 ] || [ "$iter_rc" = 0 ] || first_nonzero=$iter_rc
     {
       printf '=== repeat iteration %s/%s stdout ===\n' "$i" "$repeats"

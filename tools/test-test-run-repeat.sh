@@ -59,7 +59,9 @@
 #      test that does not build, the per-test cap timing and killing a
 #      replayed test, a replayed test's session-escaped child refusing the
 #      build tree's reuse, and non-alias operands refused; the iterations each
-#      test failed in are counted by golden, status and alias action, and as a
+#      test failed in are counted by golden, status and alias action, for tests
+#      that share a golden or a producing rule, under a colored and a patdiff
+#      presentation and a trace that names actions by digest, and as a
 #      lower bound where dune does not say whose a failure is (gh-ocannl-3201);
 #      a mutant without the replay shows dune alone does not re-run a target-producing test,
 #      and one closing the replay's inherited descriptors that the escaped
@@ -1018,6 +1020,22 @@ else
 (rule (target tally-exit.actual) (action (with-stdout-to tally-exit.actual (run %{dep:det.exe} tally exit 5 4))))
 (rule (alias runtest-tally-exit) (action (diff tally.expected tally-exit.actual)))
 (rule (alias runtest-tally-act) (action (run %{dep:det.exe} tally act 0 3)))
+(rule
+ (targets pair.actual pair_drift.actual)
+ (action
+  (progn
+   (with-stdout-to pair.actual (echo "ok\n"))
+   (with-stdout-to pair_drift.actual (run %{dep:det.exe} tally pair 3 0)))))
+(rule (alias runtest-pair) (action (diff tally.expected pair.actual)))
+(rule (alias runtest-pair_drift) (action (diff tally.expected pair_drift.actual)))
+(rule
+ (targets var.actual var.extension.actual)
+ (action
+  (progn
+   (with-stdout-to var.actual (echo "ok\n"))
+   (with-stdout-to var.extension.actual (run %{dep:det.exe} tally var 3 0)))))
+(rule (alias runtest-var) (action (diff tally.expected var.actual)))
+(rule (alias runtest-var-extension) (action (diff tally.expected var.extension.actual)))
 (rule (alias runtest-tally-own) (action (progn (run %{dep:det.exe} tally own 0 0) (diff tally.expected cfg))))
 (rule (target leak.actual) (action (with-stdout-to leak.actual (run %{dep:det.exe} leak))))
 (rule (alias runtest-leak) (action (diff leak.actual leak.actual)))
@@ -1144,6 +1162,37 @@ repeat:   @t/runtest-tally-exit: 2 of 4 (iterations 3 4)
 repeat:   @t/runtest-tally-act: 1 of 4 (iteration 2)
 repeat:   @t/runtest-det: 0 of 4" ]; } || direct_detail="tally: exit $direct_rc: $direct_out"
   fi
+  # TAG WANT ALIAS...: a set of two whose counts, one `NAME COUNT` a line, are WANT.
+  direct_tally() {
+    local tag=$1 want=$2 got
+    shift 2
+    [ -z "$direct_detail" ] || return 0
+    direct_probe "$tag" "$direct_root/tools/test-run.sh" --direct 2 "$@"
+    got=$(sed -n 's/^repeat:   @t\/runtest-//p; s/^repeat:   \([^@]\)/\1/p' <<<"$direct_out")
+    [ "$got" = "$want" ] || direct_detail="$tag: want: $want; got: $got; exit $direct_rc: $direct_out"
+  }
+  # One rule makes both tests' outputs, and only the second one's moves.
+  direct_tally shared $'pair: 0 of 2\npair_drift: 1 of 2 (iteration 2)\nvar: 0 of 2\nvar-extension: 1 of 2 (iteration 2)' \
+    @t/runtest-pair @t/runtest-pair_drift @t/runtest-var @t/runtest-var-extension
+  # The two tests of one golden, told apart in every presentation of the diff.
+  printf '#!/bin/sh\nprintf -- "------ %%s\\n++++++ %%s\\n@|-1,1 +1,1 ====\\n" "$1" "$2"\nexit 1\n' >"$TMP/direct-patdiff"
+  chmod +x "$TMP/direct-patdiff"
+  direct_want=$'tally-gold: 1 of 2 (iteration 2)\ntally-exit: 0 of 2'
+  DUNE_DIFF_COMMAND=$TMP/direct-patdiff direct_tally patdiff "$direct_want" @t/runtest-tally-gold @t/runtest-tally-exit
+  [ -n "$direct_detail" ] || grep -q '^++++++ .*tally-gold.actual$' "$direct_dir/iteration-2/stderr" ||
+    direct_detail="patdiff: dune ran another diff: $(cat "$direct_dir/iteration-2/stderr")"
+  CLICOLOR_FORCE=1 direct_tally color "$direct_want" @t/runtest-tally-gold @t/runtest-tally-exit
+  [ -n "$direct_detail" ] || grep -q $'\033\\[[0-9;]*m+++ ' "$direct_dir/iteration-2/stderr" ||
+    direct_detail="color: dune printed no colored header: $(cat "$direct_dir/iteration-2/stderr")"
+  # dune >= 3.25 names an alias action by its digest: the program of that action is also the
+  # program of `det`, whose own process no iteration's dune has.
+  mv "$direct_root/tools/action-durations.sh" "$direct_root/tools/action-durations-named.sh"
+  printf '#!/usr/bin/env bash\nset -o pipefail\nbash "$(dirname "$0")/action-durations-named.sh" "$@" | sed "s|@t/runtest-tally-act|@t/(anonymous-0abc1)|g"\n' \
+    >"$direct_root/tools/action-durations.sh"
+  direct_tally anonymous $'tally-act: 1 of 2 (iteration 2)\ndet: 0 of 2' @t/runtest-tally-act @t/runtest-det
+  [ -n "$direct_detail" ] || grep -qF '(anonymous-0abc1)' "$direct_dir/plan/rows" ||
+    direct_detail="anonymous: the plan's rows name the action: $(cat "$direct_dir/plan/rows")"
+  mv "$direct_root/tools/action-durations-named.sh" "$direct_root/tools/action-durations.sh"
   # An alias action diffing an output of its own: placed when the set has one test only.
   if [ -z "$direct_detail" ]; then
     direct_probe tally-one "$direct_root/tools/test-run.sh" --direct 2 @t/runtest-tally-own

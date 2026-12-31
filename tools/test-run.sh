@@ -3029,7 +3029,10 @@ fresh_argv() { # operands
 # for both. Input: the alias list, then tools/action-durations.sh's `--tsv`
 # rows. `mode=timings` prints `fresh`'s per-alias line (fresh_timings);
 # `mode=rows` prints `ALIAS<TAB>ROW` for each row (1-based) that is the
-# alias's action (_direct_plan). Both pass `-v art="$compile_artifact_ere"`.
+# alias's action, and `mode=goldens` `ALIAS<TAB>TARGET` for each file such a row
+# made, ALIAS being the one test whose golden is compared with it: of several
+# the row is an action of, the one TARGET is most closely named after, and none
+# where two are named alike (_direct_plan). All pass `-v art="$compile_artifact_ere"`.
 #
 # A compile artifact, by its file name: what a compile, link, preprocess or
 # dependency step produces -- never a test's output. One copy, read by the
@@ -3058,13 +3061,16 @@ attribution_awk='
       if (b ~ art) return 0
       return index(b, pre ".") == 1
     }
+    function output_of(s) { # the target s is named after the test
+      if (produces(s, name)) return 1
+      # BASE-VARIANT names BASE.VARIANT.* (runtest-top_down_prec-extension)
+      return match(name, /-[^-]*$/) && produces(s, substr(name, 1, RSTART - 1) "." substr(name, RSTART + 1))
+    }
     function action_of(j, k, s) { # a target of row j is the alias action, or the test output
       for (k = 1; k <= ntg[j]; k++) {
         s = tg[j, k]
         if (s == "@" p || (rec && index(s, "@" d "/") == 1 && ends(s, "/" base))) return 1
-        if (produces(s, name)) return 1
-        # BASE-VARIANT names BASE.VARIANT.* (runtest-top_down_prec-extension)
-        if (match(name, /-[^-]*$/) && produces(s, substr(name, 1, RSTART - 1) "." substr(name, RSTART + 1))) return 1
+        if (output_of(s)) return 1
       }
       return 0
     }
@@ -3122,6 +3128,23 @@ attribution_awk='
         for (i = 1; i <= n; i++) {
           nh = split(hits[i], hl, " ")
           for (q = 1; q <= nh; q++) printf "%s\t%d\n", alias[i], hl[q]
+        }
+        exit 0
+      }
+      if (mode == "goldens") {
+        for (i = 1; i <= n; i++) {
+          nh = split(hits[i], hl, " ")
+          for (q = 1; q <= nh; q++) { claims[hl[q]]++; claimant[hl[q], claims[hl[q]]] = i }
+        }
+        for (j = 1; j <= m; j++) for (k = 1; k <= ntg[j]; k++) {
+          if (!claims[j] || tg[j, k] ~ /^[@(]/) continue
+          best = claims[j] == 1 ? claimant[j, 1] : 0; len = 0
+          for (q = 1; q <= claims[j] && claims[j] > 1; q++) {
+            named(claimant[j, q])
+            if (length(name) < len || !output_of(tg[j, k])) continue
+            best = length(name) > len ? claimant[j, q] : 0; len = length(name)
+          }
+          if (best) printf "%s\t%s\n", alias[best], tg[j, k]
         }
         exit 0
       }
@@ -5614,6 +5637,7 @@ case $sub in
     fi
     cut -f2- "$pdir/rows-dirs.tsv" >"$pdir/rows.tsv" &&
       awk -F '\t' -v mode=rows -v art="$compile_artifact_ere" "$attribution_awk" "$run_dir/direct-aliases" "$pdir/rows.tsv" >"$pdir/hits" &&
+      awk -F '\t' -v mode=goldens -v art="$compile_artifact_ere" "$attribution_awk" "$run_dir/direct-aliases" "$pdir/rows.tsv" >"$pdir/goldens" &&
       awk -F '\t' 'NR == FNR { row[FNR] = $0; next } { print $1 "\t" row[$2] }' \
         "$pdir/rows-dirs.tsv" "$pdir/hits" >"$pdir/rows" ||
       { echo "test-run: the build phase's processes could not be attributed" >&2; exit 126; }
