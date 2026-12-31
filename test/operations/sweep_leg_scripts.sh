@@ -72,6 +72,13 @@ verdict: the hip table differs from this toolchain'"'"'s measurement' LEG_DUNE_R
   run_leg vendor-idents-check.sh hip
 [ "$leg_rc" -eq 1 ]
 [ "$(leg_verdict)" = "vendor-idents: verdict: TABLE STALE (the hip table differs from this toolchain's measurement: 2 missing, 1 superfluous; regenerate arrayjit/lib/vendor_idents_hip.ml from this report)" ]
+# An older toolkit accepts names the newest rejects: the table must keep them.
+LEG_DUNE_OUT='fail, yet kernel_ident passes them through (missing from the table): 0
+in the table, yet compile as kernel names (superfluous): 6
+verdict: the cuda table differs from this toolchain'"'"'s measurement' LEG_DUNE_RC=1 \
+  run_leg vendor-idents-check.sh cuda
+[ "$leg_rc" -eq 1 ]
+[ "$(leg_verdict)" = "vendor-idents: verdict: TABLE STALE (the cuda table differs from this toolchain's measurement: 0 missing, 6 superfluous; no name is missing: do not regenerate from this report, as another supported toolkit may reject the superfluous names)" ]
 LEG_DUNE_OUT='Error: Library "cudajit" not found.' LEG_DUNE_RC=1 run_leg vendor-idents-check.sh cuda
 [ "$leg_rc" -eq 2 ]
 [ "$(leg_verdict)" = 'vendor-idents: verdict: unavailable: dune exec tools/vendor_idents.exe exited 1 before a verdict' ]

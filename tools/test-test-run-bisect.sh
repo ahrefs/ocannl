@@ -1086,6 +1086,7 @@ front_label="the one command runs the members holding a selected leg, each with 
 front_nc_label="negative control: without the selector's match, the member holding no selected leg runs too"
 front_all_label="with no selector every member runs: a failed one exits 1 after the rest, a refused one 2, an interrupted one ends the run"
 front_list_label="a member that cannot list its legs refuses a selection, and no member runs"
+front_naming_label="a member whose listing fails on a naming defect has its own FAIL lines printed"
 front_manifest_label="a member list that ends in a failure refuses the run, and no member it printed runs"
 front_controls_label="the affected harness's command fails a selected --self-check only when no member checked a control"
 front_family_label="the affected harness's command, which sources it, runs that harness's members and not the runner's"
@@ -1175,6 +1176,19 @@ mv "$TMP/front/legs" "$TMP/front/tools/test-test-run-a.sh.legs"
 { [ "$front_rc $front_calls" = "2 " ] && grep -qF 'test-test-run-a.sh --list-legs exited' <<<"$front_out"; } ||
   detail="exit $front_rc (want 2), ran: $front_calls; $front_out"
 if [ -z "$detail" ]; then report 0 "$front_list_label"; else report 1 "$front_list_label" "$detail"; fi
+# A real harness whose two legs share a name: the front captures the stdout its report is on.
+mv "$TMP/front/tools/test-test-run-a.sh" "$TMP/front/member"
+printf '%s\n' '#!/usr/bin/env bash' ". $(printf %q "$HERE/../scripts/harness-support.sh")" 'harness_args "$@"' \
+  "harness_leg_run '1: one #x' :" "harness_leg_run '1: one #x' :" finish >"$TMP/front/tools/test-test-run-a.sh"
+front_run --only '^3:'
+mv "$TMP/front/member" "$TMP/front/tools/test-test-run-a.sh"
+if [ "$front_rc $front_calls" = "2 " ] && ! grep -q '^LEG  ' <<<"$front_out" &&
+   [[ $front_out == *"FAIL  leg naming: two legs are named '1: one #x'"$'\n'"      a leg's name is what selects it alone"* ]] &&
+   grep -qF 'test-test-run-a.sh --list-legs exited 1: nothing was run' <<<"$front_out"; then
+  report 0 "$front_naming_label"
+else
+  report 1 "$front_naming_label" "exit $front_rc (want 2), ran: $front_calls; $front_out"
+fi
 detail=
 cp "$TMP/front/tools/$lister" "$TMP/front/lister"
 printf '%s\n' 'echo tools/test-test-run-a.sh' 'exit 1' >"$TMP/front/tools/$lister"

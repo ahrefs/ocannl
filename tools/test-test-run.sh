@@ -114,6 +114,8 @@ if [ "$only_set" = 1 ]; then
     # leg runs. A member that cannot list its legs may hold the selected one.
     legs=$(unset OCANNL_TOOL_HARNESS_SUBJECT; "${BASH:-bash}" "$here/$member" --list-legs) || {
       rc=$?
+      # The member's own report is on the stdout captured here.
+      grep -v -e '^LEG  ' -e '^PASS  ' <<<"$legs" >&2
       echo "${0##*/}: tools/$member --list-legs exited $rc: nothing was run" >&2
       case $rc in 129|130|143) exit "$rc" ;; *) exit 2 ;; esac
     }

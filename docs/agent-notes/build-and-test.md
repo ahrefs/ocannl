@@ -9124,7 +9124,8 @@ box.
   (except the production supervisor) and refuses private copies or missing lifecycle calls.
   Standalone harnesses elsewhere declare `# ocannl-harness: standalone`, as
   `test/operations/ci_matrix.sh` does; Dune actions use the function-only API without that marker.
-  `mutant` retains checked AWK edits; `expect_rejected` requires a diagnostic pattern or reason callback,
+  `mutant` retains checked AWK edits, and `cut_mutant` (`tools/test-test-run-common.sh`) names in
+  `$cut_why` the step that did not make a mutant and what it said; `expect_rejected` requires a diagnostic pattern or reason callback,
   while `harness_rejected` requires both status and reason for in-process twins, including the
   Dune-run sweep's Metal fingerprint check without nested Dune. Owned-child deadlines and
   identity-checked cleanup are shared too; callers must probe their independent state reader

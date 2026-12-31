@@ -14,8 +14,9 @@
 # the same:
 #   vendor-idents: verdict: holds (...)          0  the table matches the measurement
 #   vendor-idents: verdict: TABLE STALE (...)    1  the toolchain declares names the table lacks, or
-#                                                   the table lists names that now compile: paste
-#                                                   the generated module the report prints
+#                                                   the table lists names that compile here. Paste
+#                                                   the generated module the report prints only
+#                                                   where a name is missing
 #   vendor-idents: verdict: unavailable: ...     2  nothing was measured (the arm is not built, the
 #                                                   headers were not found), or the tool stopped
 #                                                   before its own verdict (a failed build, a crash)
@@ -60,6 +61,10 @@ superfluous=$(sed -n 's/^in the table, yet compile as kernel names (superfluous)
 # Metal's table is the hand-kept grammar in Metal_backend (gh-ocannl-707), not a generated module.
 fix="regenerate arrayjit/lib/vendor_idents_$backend.ml from this report"
 [ "$backend" != metal ] || fix="extend Metal_backend's grammar"
+# The table is the newest toolkit's, so an older one accepts some of its names. Each such entry only
+# renames a routine; regenerating here would drop names that the newer toolkit rejects.
+[ "$missing" != 0 ] ||
+  fix="no name is missing: do not regenerate from this report, as another supported toolkit may reject the superfluous names"
 # Without its own verdict line, a status is the build's or a crash's, never the measurement's.
 case $rc:${said:+said} in
   0:said) verdict 0 "holds ($said)" ;;
