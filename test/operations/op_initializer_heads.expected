@@ -37,6 +37,14 @@ named mul initializer computes its expected values: true
 named div initializer computes its expected values: true
 named le initializer computes its expected values: true
 named exp2 initializer computes its expected values: true
+++ initializer computes its expected values: true
+@^^ initializer computes its expected values: true
++* initializer computes its expected values: true
++++ initializer computes its expected values: true
+@^+ initializer computes its expected values: true
+++^ initializer computes its expected values: true
+block tensor initializer computes its expected values: true
+nested block tensor initializer computes its expected values: true
 binary head computes its expected values: true
 binary head and tuple computes its expected values: true
 ternary head computes its expected values: true
